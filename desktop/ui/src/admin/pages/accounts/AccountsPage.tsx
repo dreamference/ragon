@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { copyText } from "../../../clipboard";
-import { Confirmation, Dialog, submit } from "../../ActionForm";
+import { Confirmation, Dialog, StepUpRefused, submit } from "../../ActionForm";
 import { en } from "../../english";
 import { inputRisk, needsStepUp, type Action, type AdminTransport, type NodeInfo, type Request, type Session } from "../../transport";
 import {
@@ -25,7 +25,7 @@ import {
 } from "./accounts";
 import { accountsText as text } from "./english";
 
-type Pending = { request: Request; action: Action; handOverUser?: string };
+type Pending = { request: Request; action: Action; handOverUser?: string; verb?: string; details?: ReactNode };
 
 function safeQrSrc(svg: string | undefined): string | undefined {
   if (!svg || !svg.startsWith("<svg ") || /<script/i.test(svg)) return undefined;
@@ -88,6 +88,7 @@ export function AccountsPage({ node, session, transport, openJob }: {
   const [snapshot, setSnapshot] = useState<AccountsSnapshot | undefined | null>(null);
   const [pending, setPending] = useState<Pending>();
   const [required, setRequired] = useState(false);
+  const [refused, setRefused] = useState(false);
   const [once, setOnce] = useState<{ values: Record<string, string>; handOverUser?: string }>();
   const [message, setMessage] = useState("");
   const [problem, setProblem] = useState("");
@@ -125,14 +126,17 @@ export function AccountsPage({ node, session, transport, openJob }: {
   }, [transport, node.id]);
 
   async function execute(item: Pending, proof?: string) {
+    const asked = required;
     setPending(undefined);
     setRequired(false);
+    setRefused(false);
     setBusy(true);
     try {
       const answer = await submit(transport, item.request, proof);
       if (needsStepUp(answer)) {
-        if (proof !== undefined) throw new Error(text.failed);
+        // Nothing ran: ask in the same dialog; after a proof, say it was not accepted.
         setRequired(true);
+        setRefused(proof !== undefined);
         setPending(item);
         return;
       }
@@ -143,18 +147,26 @@ export function AccountsPage({ node, session, transport, openJob }: {
       }
       if (answer.job) openJob(answer.job);
       await refresh();
-    } catch {
+    } catch (error) {
+      if (error instanceof StepUpRefused) {
+        // Nothing ran: the same dialog opens again, empty, with the reason.
+        setRequired(asked);
+        setRefused(true);
+        setPending(item);
+        return;
+      }
       setProblem(text.failed);
     } finally {
       setBusy(false);
     }
   }
 
-  function dispatch(baseAction: Action | undefined, request: Request, custom?: Partial<Action>, handOverUser?: string) {
+  function dispatch(baseAction: Action | undefined, request: Request, custom?: Partial<Action>, handOverUser?: string,
+    named?: Pick<Pending, "verb" | "details">) {
     if (!baseAction) return;
     const action: Action = { ...baseAction, ...custom };
     const resolved = inputRisk(action, request.inputs);
-    const item: Pending = { request, action, handOverUser };
+    const item: Pending = { request, action, handOverUser, ...named };
     if (resolved === "danger" || resolved === "risky") setPending(item);
     else void execute(item);
   }
@@ -221,7 +233,9 @@ export function AccountsPage({ node, session, transport, openJob }: {
               {text.demote}
             </button>}
             {account.username !== session.user && find("node.user.remove") && <button className="danger-button" type="button" disabled={busy}
-              onClick={() => dispatch(find("node.user.remove"), removeUserRequest(node.id, account.username, usernames))}>
+              aria-label={text.deleteNamed(account.username)} data-admin-control="accounts-delete-user"
+              onClick={() => dispatch(find("node.user.remove"), removeUserRequest(node.id, account.username, usernames),
+                undefined, undefined, { verb: text.deleteNamed(account.username) })}>
               {text.deleteUser}
             </button>}
           </li>;
@@ -417,32 +431,49 @@ export function AccountsPage({ node, session, transport, openJob }: {
         </ul>}
     </section>
 
-    <section aria-label={text.removedHeading}>
+    <section aria-label={text.removedHeading} data-admin-control="accounts-removed">
       <h2>{text.removedHeading}</h2>
-      {snapshot.removed.length === 0 ? <p>{text.noRemoved}</p> : <ul>
-        {snapshot.removed.map(entry => <li key={entry.selector}>
-          <strong>{entry.name}</strong> · {text.keptUntil(formatEpochUtc(entry.keptUntil))}
-          {find("node.user.restore") && <button type="button" disabled={busy}
-            onClick={() => dispatch(find("node.user.restore"), removedUserRequest(node.id, "node.user.restore", entry.selector, snapshot.removed), {
-              label: text.restoreUser,
-              effect: targetNode => text.restoreEffect(entry.name, targetNode),
-            })}>
-            {text.restoreUser}
-          </button>}
-          {find("node.user.purge") && <button className="danger-button" type="button" disabled={busy}
-            onClick={() => dispatch(find("node.user.purge"), removedUserRequest(node.id, "node.user.purge", entry.selector, snapshot.removed), {
-              label: text.purgeUser,
-              effect: targetNode => text.purgeEffect(entry.name, targetNode),
-            })}>
-            {text.purgeUser}
-          </button>}
-        </li>)}
-      </ul>}
+      {snapshot.removed.length === 0 ? <p>{text.noRemoved}</p> : <>
+        <ul>
+          {snapshot.removed.map(entry => <li key={entry.selector}>
+            <strong>{entry.name}</strong> · {text.keptUntil(formatEpochUtc(entry.keptUntil))}
+            {find("node.user.restore") && <button type="button" disabled={busy}
+              aria-label={text.restoreNamed(entry.name)} data-admin-control="accounts-restore"
+              onClick={() => dispatch(find("node.user.restore"), removedUserRequest(node.id, "node.user.restore", entry.selector, snapshot.removed), {
+                label: text.restoreUser,
+                effect: targetNode => text.restoreEffect(entry.name, targetNode),
+              }, undefined, { verb: text.restoreNamed(entry.name) })}>
+              {text.restoreUser}
+            </button>}
+          </li>)}
+        </ul>
+        {find("node.user.purge") && <section aria-labelledby="accounts-purge-heading" data-admin-control="accounts-purge">
+          <h3 id="accounts-purge-heading">{text.purgeHeading}</h3>
+          <p>{text.purgeNote}</p>
+          <ul>
+            {snapshot.removed.map(entry => <li key={entry.selector}>
+              <button className="danger-button" type="button" disabled={busy}
+                onClick={() => dispatch(find("node.user.purge"), removedUserRequest(node.id, "node.user.purge", entry.selector, snapshot.removed), {
+                  label: text.purgeUser,
+                  effect: targetNode => text.purgeEffect(entry.name, targetNode),
+                }, undefined, {
+                  verb: text.purgeNamed(entry.name),
+                  details: <>
+                    <p>{text.purgeDeadline(entry.name, formatEpochUtc(entry.keptUntil))}</p>
+                    <p>{text.purgeLoss}</p>
+                  </>,
+                })}>
+                {text.purgeNamed(entry.name)}
+              </button>
+            </li>)}
+          </ul>
+        </section>}
+      </>}
     </section>
 
     {pending && <Confirmation action={pending.action} inputs={pending.request.inputs} node={node}
-      accounts={session.accounts} stepUp={required}
-      close={() => { setPending(undefined); setRequired(false); }}
+      accounts={session.accounts} stepUp={required} refused={refused} verb={pending.verb} details={pending.details}
+      close={() => { setPending(undefined); setRequired(false); setRefused(false); }}
       confirm={proof => void execute(pending, proof === "" ? undefined : proof)} />}
     {once && <AccountsOnceDialog values={once.values} handOverUser={once.handOverUser} close={() => setOnce(undefined)} />}
   </div>;

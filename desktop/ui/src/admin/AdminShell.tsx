@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { adminLocaleAttributes, resolveAdminLocale } from "../i18n";
 import { Icon, type IconName } from "../icons";
-import { ActionForm, Dialog } from "./ActionForm";
+import { ActionForm, AdminPreview, Dialog } from "./ActionForm";
 import { areas, en, type Area } from "./english";
 import type { AdminTransport, NodeInfo, Session } from "./transport";
 import { AuditPage } from "./pages/audit/AuditPage";
@@ -145,7 +145,7 @@ export function AdminLayout({ session, transport, modes, phone, initialArea = "d
         <button key={id} aria-current={activeArea === id ? "page" : undefined}
           onClick={() => { setArea(id); setExpanded(false); }}><Icon name={areaIcons[id]} />{areas[id]}</button>)}</nav>}
     </aside>
-    <main><label>{en.node} <select value={node.id} onChange={event => { setTarget(event.target.value); setJobId(undefined); }}>
+    <main><AdminPreview.Provider value={transport.preview === true}><label>{en.node} <select value={node.id} onChange={event => { setTarget(event.target.value); setJobId(undefined); }}>
       {transport.nodes.map(item => <option key={item.id} value={item.id}>● {item.name} · {en[item.state]}</option>)}</select></label>
       {transport.preview && <p className="admin-preview">{en.preview}</p>}
       <AdminPage key={JSON.stringify([activeArea, node.id])} {...{ node, session, transport, phone }}
@@ -155,7 +155,7 @@ export function AdminLayout({ session, transport, modes, phone, initialArea = "d
           setArea(next);
           setExpanded(false);
         }} />
-    </main>
+    </AdminPreview.Provider></main>
     {job && <Dialog drawer title={en.job} close={() => setJobId(undefined)}>
       <h3>{en.page(job.label, node.name)}</h3><p>{en[job.state]}</p><pre>{job.log.join("\n")}</pre>
       {job.state === "running" && <button onClick={() => { transport.cancel(job.id); setJobId(undefined); }}>{en.stopJob}</button>}

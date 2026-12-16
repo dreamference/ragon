@@ -1,9 +1,11 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { copyText } from "../clipboard";
 import { en } from "./english";
 import { inputRisk, needsStepUp, type Action, type AdminTransport, type Inputs, type NodeInfo, type Request, type Result, type Session, type StepUpRequired } from "./transport";
 
-export function Dialog({ title, close, children, drawer }: { drawer?: boolean; title: string; close(): void; children: ReactNode }) {
+export function Dialog({ title, close, children, drawer, describedBy }: {
+  drawer?: boolean; title: string; close(): void; children: ReactNode; describedBy?: string;
+}) {
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const element = dialog.current;
@@ -11,35 +13,56 @@ export function Dialog({ title, close, children, drawer }: { drawer?: boolean; t
     return () => element?.close();
   }, []);
   return <dialog className="admin-dialog" ref={dialog} data-drawer={drawer || undefined} aria-label={title}
-    onCancel={event => { event.preventDefault(); close(); }}>
+    aria-describedby={describedBy} onCancel={event => { event.preventDefault(); close(); }}>
     <h2>{title}</h2>{children}
   </dialog>;
 }
 
+/** True only inside the sample-data preview: its password field is a sample, a live one is the account's own. */
+export const AdminPreview = createContext(false);
+
+/** The confirmation's typed secret or name was not accepted before anything ran. */
+export class StepUpRefused extends Error {}
+
 /** One attempt: with a proof, trade it for a bound token first; the primary may still answer `stepUp required`. */
 export async function submit(transport: AdminTransport, request: Request, proof?: string): Promise<Result | StepUpRequired> {
-  const token = proof === undefined ? undefined : await transport.stepUp(request, proof);
+  let token: string | undefined;
+  if (proof !== undefined) {
+    try { token = await transport.stepUp(request, proof); } catch { throw new StepUpRefused(en.failed); }
+  }
   return transport.run(request, token);
 }
 
-/** `stepUp` is the primary's `stepUp required` answer: the password field shows whatever the input risk said. */
-export function Confirmation({ action, inputs, node, accounts, stepUp, confirm, close }: {
+/**
+ * `stepUp` is the primary's `stepUp required` answer: the password field shows whatever the input risk said.
+ * Reading order: what happens and to whom, the password, then Cancel beside the button that names the action.
+ * `verb` names the action and its target when the target is not the node; `refused` says a typed proof was not accepted.
+ */
+export function Confirmation({ action, inputs, node, accounts, stepUp, confirm, close, verb, details, refused }: {
   action: Action; inputs: Inputs; node: NodeInfo; accounts: boolean; stepUp?: boolean;
-  confirm(proof: string): void; close(): void;
+  confirm(proof: string): void; close(): void; verb?: string; details?: ReactNode; refused?: boolean;
 }) {
   const [proof, setProof] = useState("");
+  const preview = useContext(AdminPreview);
+  const consequence = useId();
   const danger = stepUp === true || inputRisk(action, inputs) === "danger";
   const ready = !danger || (accounts ? proof.length > 0 : proof === node.name);
-  return <Dialog title={action.label} close={close}>
-    <button type="button" onClick={close}>{en.cancel}</button>
-    <p>{action.effect(node.name, inputs)}</p>
+  return <Dialog title={action.label} close={close} describedBy={consequence}>
+    <div id={consequence}>
+      <p>{action.effect(node.name, inputs)}</p>
+      {action.cuts && <p>{en.disconnect(node.name)}</p>}
+      {details}
+    </div>
     {stepUp && <p role="status">{en.stepNeeded}</p>}
-    {action.cuts && <p>{en.disconnect(node.name)}</p>}
+    {refused && <p role="alert">{en.stepRefused}</p>}
     <form onSubmit={event => { event.preventDefault(); if (ready) confirm(proof); }}>
-      {danger && <label>{accounts ? en.password : en.nameCheck(node.name)}
+      {danger && <label>{accounts ? (preview ? en.password : en.accountPassword) : en.nameCheck(node.name)}
         <input required type={accounts ? "password" : "text"} value={proof} autoComplete="off"
           onChange={event => setProof(event.target.value)} /></label>}
-      <button className={danger ? "danger-button" : "primary"} disabled={!ready}>{en.page(action.label, node.name)}</button>
+      <div className="dialog-buttons">
+        <button type="button" onClick={close}>{en.cancel}</button>
+        <button className={danger ? "danger-button" : "primary"} disabled={!ready}>{verb ?? en.page(action.label, node.name)}</button>
+      </div>
     </form>
   </Dialog>;
 }
@@ -89,6 +112,7 @@ export function ActionForm({ action, node, session, transport, openJob }: {
   const [inputs, setInputs] = useState<Inputs>({});
   const [pending, setPending] = useState<Request>();
   const [required, setRequired] = useState(false);
+  const [refused, setRefused] = useState(false);
   const [once, setOnce] = useState<Record<string, string>>();
   const [summary, setSummary] = useState("");
   const [busy, setBusy] = useState(false);
@@ -96,16 +120,18 @@ export function ActionForm({ action, node, session, transport, openJob }: {
   const active = useRef(false);
   useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
   async function run(request: Request, proof?: string) {
+    const asked = required;
     setPending(undefined);
     setRequired(false);
+    setRefused(false);
     setBusy(true);
     try {
       const result = await submit(transport, request, proof);
       if (!active.current) return;
       if (needsStepUp(result)) {
-        // Nothing ran. Ask for the password in the same dialog and send again; a refusal after a proof is a failure.
-        if (proof !== undefined) throw new Error(en.failed);
+        // Nothing ran. Ask for the password in the same dialog and send again; after a proof, say it was not accepted.
         setRequired(true);
+        setRefused(proof !== undefined);
         setPending(request);
         return;
       }
@@ -117,7 +143,17 @@ export function ActionForm({ action, node, session, transport, openJob }: {
       }
       if (result.job) openJob(result.job);
       setInputs({});
-    } catch { if (active.current) setSummary(en.failed); }
+    } catch (error) {
+      if (!active.current) return;
+      if (error instanceof StepUpRefused) {
+        // Nothing ran: the same dialog opens again, empty, with the reason.
+        setRequired(asked);
+        setRefused(true);
+        setPending(request);
+        return;
+      }
+      setSummary(en.failed);
+    }
     finally { if (active.current) setBusy(false); }
   }
   return <section className="admin-action">
@@ -146,7 +182,7 @@ export function ActionForm({ action, node, session, transport, openJob }: {
     ))}</code></details>
     {summary && <p role="status">{summary}</p>}
     {pending && <Confirmation action={action} inputs={pending.inputs} node={node} accounts={session.accounts} stepUp={required}
-      close={() => { setPending(undefined); setRequired(false); }}
+      refused={refused} close={() => { setPending(undefined); setRequired(false); setRefused(false); }}
       confirm={proof => void run(pending, required || inputRisk(action, pending.inputs) === "danger" ? proof : undefined)} />}
     {once && <Once values={once} close={() => setOnce(undefined)} />}
   </section>;
