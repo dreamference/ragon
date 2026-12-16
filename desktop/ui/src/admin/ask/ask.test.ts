@@ -134,6 +134,9 @@ describe("Ask session limits (18.2)", () => {
 
     session.dispose();
     expect(session.snapshot()).toEqual({ turns: [], pending: false, notice: undefined });
+    session.send("after a remount", context); await session.idle();
+    expect(session.snapshot().turns.map(turn => turn.words)).toEqual(["after a remount"]);
+    expect(session.snapshot().turns[0].reply).toBeDefined();
   });
 
   it("aborts the request in flight when the session ends and drops its late answer", async () => {

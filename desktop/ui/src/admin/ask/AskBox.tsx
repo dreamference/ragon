@@ -103,7 +103,12 @@ export function useAskBox(options: AskBoxOptions): AskBox {
 
   const close = useCallback(() => setOpen(false), []);
 
-  useEffect(() => { if (focusTick) input.current?.focus(); }, [focusTick]);
+  // After the frame: the phone sheet's showModal() moves focus to its first button, so focus the input after it.
+  useEffect(() => {
+    if (!focusTick) return;
+    const frame = requestAnimationFrame(() => input.current?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [focusTick]);
 
   // Focus goes back to what opened the box; if that is gone (the page changed), to the header button.
   useEffect(() => {
@@ -254,7 +259,7 @@ function AskPanelBody({ store, text, phone, area, node, model, field, close, go,
       <a href={reference} target="_blank" rel="noopener noreferrer">{t("admin.ask.reference")}</a></p>}
     <ol className="ask-log" role="log" aria-live="polite" aria-label={t("admin.ask.log")}>
       {snap.turns.length === 0 && <li className="ask-intro"><p>{t("admin.ask.intro")}</p><p>{t("admin.ask.sessionOnly")}</p></li>}
-      {snap.turns.map(turn => <li key={turn.id} className="ask-turn">
+      {snap.turns.map(turn => <li key={turn.id} className="ask-turn" data-testid="ask-turn" data-turn={turn.id}>
         <p className="ask-q"><span className="ask-who">{t("admin.ask.you")}</span> <span dir="auto">{turn.words}</span></p>
         {turn.reply && <div className="ask-a" data-testid="ask-reply" data-kind={turn.reply.kind}>
           <span className="ask-who">{t("admin.ask.answer")}</span>
