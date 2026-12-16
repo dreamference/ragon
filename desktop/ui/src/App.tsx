@@ -4099,10 +4099,10 @@ function Toasts(props: { messages: string[]; onDismiss: (index: number) => void 
   );
 }
 
-function StartupScreen(props: { modes: ReactNode; state: string; stderr: string[]; protocolErrors: string[]; notices: string[]; onRetry: () => void }) {
+export function StartupScreen(props: { modes: ReactNode; state: string; stderr: string[]; protocolErrors: string[]; notices: string[]; onRetry: () => void }) {
   const log = [...props.stderr, ...props.protocolErrors, ...props.notices];
   return (
-    <div className="startup">
+    <main className="startup">
       {props.modes}
       <RagonMark size={24} />
       <h1>{props.state === "exited" ? "The agent's server stopped" : "Starting Ragon…"}</h1>
@@ -4112,7 +4112,7 @@ function StartupScreen(props: { modes: ReactNode; state: string; stderr: string[
       <pre className="log">{log.join("\n") || "…"}</pre>
       {props.state === "exited" && needsNodeChoice(log) ? <NodePicker /> : null}
       {props.state === "exited" ? <button className="primary" onClick={props.onRetry}>Start again</button> : null}
-    </div>
+    </main>
   );
 }
 
