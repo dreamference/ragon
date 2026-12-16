@@ -1,6 +1,8 @@
 // English source for the Usage page; the keys move into the translation table in one step.
 export const usageText = {
-  title: "Usage",
+  title: "Usage", heading: "Fleet usage",
+  scope: "Fleet totals from the primary. Dates are in UTC.",
+  period: (from: string, to: string, by: string) => `${from} through ${to} (UTC) · ${by}`,
   from: "From", to: "To", by: "Group by", apply: "Show usage", export: "Export CSV",
   by_user: "User", by_group: "Group", by_day: "Day",
   countsOnly: "Counts only. No message text is stored or shown.",
