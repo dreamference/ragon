@@ -186,6 +186,9 @@ export function formatMessage(
   locale: string,
   isolate: boolean,
   context = source,
+  // The language the message is written in: its plural categories are that language's, while numbers
+  // keep the reader's digits and grouping (an English fallback in Japanese still says "1 node").
+  grammar = locale,
 ): string {
   const value = (name: string): string | number => {
     if (!Object.hasOwn(values, name)) throw new Error(`Missing placeholder ${name} for ${context}`);
@@ -206,7 +209,7 @@ export function formatMessage(
         const raw = value(node.name);
         const amount = typeof raw === "number" ? raw : Number(raw);
         const exact = node.cases[`=${amount}`];
-        const chosen = exact ?? node.cases[pluralCategory(locale, amount)] ?? node.cases.other;
+        const chosen = exact ?? node.cases[pluralCategory(grammar, amount)] ?? node.cases.other;
         return walk(chosen, amount);
       }
       case "select": {
