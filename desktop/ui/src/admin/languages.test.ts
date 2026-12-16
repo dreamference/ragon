@@ -2,6 +2,7 @@ import { createElement as h } from "react";
 import { renderToStaticMarkup as render } from "react-dom/server";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import english from "../../i18n/en.json";
+import { formatMessage } from "../i18n/format";
 import {
   adminLanguageNames, adminLocales, formatDateTime, isolated, loadAdminLocale, msg, resolveAdminLocale, setAdminLocale, storeAdminLanguage, translate,
   type AdminLocale,
@@ -76,10 +77,11 @@ describe("Admin in the reader's language", () => {
     expect(msg(message, { count: 1 })).toBe("1 node");
     expect(msg(message, { count: 1234 })).toBe("1,234 nodes");
     const arabic = "{n, plural, zero {لا شيء} one {واحد} two {اثنان} few {# قليلة} many {# كثيرة} other {# أخرى}}";
-    expect([0, 1, 2, 3, 11, 100].map(n => msg(arabic, { n }, "ar")))
+    // Messages written in the language itself: its own plural rules apply (msg() uses them for a translated row).
+    expect([0, 1, 2, 3, 11, 100].map(n => formatMessage(arabic, { n }, "ar", false)))
       .toEqual(["لا شيء", "واحد", "اثنان", "3 قليلة", "11 كثيرة", "100 أخرى"]);
     const russian = "{n, plural, one {# узел} few {# узла} many {# узлов} other {# узла}}";
-    expect([1, 3, 5, 21].map(n => msg(russian, { n }, "ru"))).toEqual(["1 узел", "3 узла", "5 узлов", "21 узел"]);
+    expect([1, 3, 5, 21].map(n => formatMessage(russian, { n }, "ru", false))).toEqual(["1 узел", "3 узла", "5 узлов", "21 узел"]);
     expect(msg("{n} of {m}", { n: 1234567, m: 2 }, "de")).toBe("1.234.567 of 2");
     expect(msg("{n} of {m}", { n: 1234567, m: 2 }, "hi")).toBe("12,34,567 of 2");
   });
