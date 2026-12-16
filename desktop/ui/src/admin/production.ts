@@ -550,7 +550,13 @@ const subjectFields: Record<string, string> = {
   "services.restart": "service",
 };
 
-function catalogueForms(offered: ObjectValue, presented: Action[]): Action[] {
+function formatChoices(value: string | string[], choiceLabel = (item: string) => item): string {
+  return Array.isArray(value) ? value.map(choiceLabel).join(", ") : choiceLabel(value);
+}
+
+function catalogueForms(offered: ObjectValue, presented: Action[], nodes: NodeInfo[]): Action[] {
+  const nodeNames = new Map(nodes.map(node => [node.id, node.name]));
+  const nodeLabel = (id: string) => nodeNames.get(id) ?? id;
   const existing = new Set(presented.map(action => action.id));
   const result: Action[] = [];
   for (const id of Object.keys(offered)) {
@@ -562,7 +568,8 @@ function catalogueForms(offered: ObjectValue, presented: Action[]): Action[] {
     const inputs: Action["inputs"] = {};
     for (const [name, kind] of Object.entries(spec.inputs)) {
       if (typeof kind === "string" || (Array.isArray(kind) && kind.every(v => typeof v === "string"))) {
-        inputs[name] = { label: catalogueText.fields[name], kind };
+        const choiceLabel = typeof kind === "string" && /^(?:list:)?pick:node\.list\??$/.test(kind) ? nodeLabel : undefined;
+        inputs[name] = { label: catalogueText.fields[name], kind, choiceLabel };
       }
     }
     if (Object.keys(inputs).length !== Object.keys(spec.inputs).length || Object.values(inputs).some(input => !input.label)) continue;
@@ -579,8 +586,12 @@ function catalogueForms(offered: ObjectValue, presented: Action[]): Action[] {
       catalogueForm: {
         unavailable: spec.planned ? catalogueText.planned : undefined,
         target: (node, values) => {
-          const chosen = values[subjectFields[id]];
-          return Array.isArray(chosen) ? chosen.join(", ") : typeof chosen === "string" && chosen ? chosen : node.name;
+          const field = subjectFields[id];
+          const chosen = values[field];
+          if (typeof chosen === "string" || Array.isArray(chosen)) {
+            return formatChoices(chosen, inputs[field].choiceLabel) || node.name;
+          }
+          return node.name;
         },
         validate: (values, picks) => {
           if (spec.oneOf && spec.oneOf.filter(group => group.some(field =>
@@ -594,11 +605,11 @@ function catalogueForms(offered: ObjectValue, presented: Action[]): Action[] {
         },
       },
       effect: (node, values) => {
-        const details = Object.entries(inputs).flatMap(([field, { label: fieldLabel, kind }]) => {
+        const details = Object.entries(inputs).flatMap(([field, { label: fieldLabel, kind, choiceLabel }]) => {
           const value = values[field];
           if (value === undefined || typeof kind === "string" && (kind.startsWith("secret") || kind.startsWith("upload:"))) return [];
           const displayed = typeof value === "boolean" ? (value ? catalogueText.yes : catalogueText.no)
-            : Array.isArray(value) ? value.join(", ") : String(value);
+            : typeof value === "string" || Array.isArray(value) ? formatChoices(value, choiceLabel) : String(value);
           return [catalogueText.option(fieldLabel, displayed)];
         });
         return [catalogueText.effect(label, node), ...details].join(" ");
@@ -620,7 +631,7 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
   const actions = object(catalogue.actions);
   const available = presentedActions().filter(action =>
     Object.hasOwn(actions, action.id) && object(actions[action.id]).risk === action.risk);
-  available.push(...catalogueForms(actions, available));
+  available.push(...catalogueForms(actions, available, nodes));
   const picks = new Map<string, string[]>();
   const jobs = new Map<string, Job>();
   const nodeSources = new Map<string, SourceCapability | null>();
