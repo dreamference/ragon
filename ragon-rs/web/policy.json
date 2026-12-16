@@ -356,7 +356,8 @@
         "nonce": "uuid",
         "stepUp": "secret?",
         "ask": "uuid?",
-        "confirm": "text:256?"
+        "confirm": "text:256?",
+        "confirmTarget": "text:256?"
       },
       "admin/askReview": {
         "node": "nodeId",

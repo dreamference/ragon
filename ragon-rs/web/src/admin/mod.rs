@@ -26,9 +26,12 @@ pub mod key_actions;
 pub mod keys;
 mod lock;
 pub mod placement;
+pub mod registry;
+mod rest;
 pub mod runtime;
 mod seams;
 mod text;
+mod wire_json;
 
 use std::net::IpAddr;
 use std::net::SocketAddr;
@@ -464,6 +467,22 @@ fn own_origin(server: &Server, headers: &HeaderMap) -> bool {
     server.addresses.origin_ok(Some(&origin)) && named.is_some() && named == host.as_deref()
 }
 
+fn rest_origin_ok(server: &Server, headers: &HeaderMap, method: &Method, caller: &Caller) -> bool {
+    if !headers.contains_key(header::ORIGIN) {
+        if !matches!(rest::one_header(headers, "sec-fetch-site"), Ok(None | Some("same-origin"))) {
+            return false;
+        }
+        return caller.key.is_none() && method == Method::GET;
+    }
+    if let Some(origin) = header_str(headers, header::ORIGIN) {
+        let origin = origin.trim().to_ascii_lowercase();
+        if origin.starts_with("app:") {
+            return matches!(origin.as_str(), "app://-" | "app://ragon");
+        }
+    }
+    own_origin(server, headers)
+}
+
 fn is_json(headers: &HeaderMap) -> bool {
     header_str(headers, header::CONTENT_TYPE)
         .and_then(|value| value.split(';').next())
@@ -505,10 +524,20 @@ struct Record<'a> {
 
 impl Admin {
     fn write(&self, caller: &Caller, record: Record<'_>) {
-        self.write_targeted(caller, None, record);
+        self.write_targeted_receipt(caller, None, None, record);
     }
 
     fn write_targeted(&self, caller: &Caller, selected_node: Option<&str>, record: Record<'_>) {
+        self.write_targeted_receipt(caller, selected_node, None, record);
+    }
+
+    fn write_targeted_receipt(
+        &self,
+        caller: &Caller,
+        selected_node: Option<&str>,
+        receipt_id: Option<&str>,
+        record: Record<'_>,
+    ) {
         let event = audit::Event {
             time: self.clock.now(),
             user: &caller.username,
@@ -525,6 +554,7 @@ impl Admin {
             step_up: record.step_up,
             result: record.result,
             job: record.job,
+            receipt_id,
             ask: caller.ask.as_deref(),
         };
         self.parts().audit.record(&event.line());
@@ -625,17 +655,47 @@ async fn dispatch(State(server): State<Arc<Server>>, request: Request) -> Respon
             return jobs::log_socket(&server, head, id).await;
         }
     }
-    let caller = match admit(&server, &head.headers, reach, &path).await {
+    let v1_path = rest.strip_prefix("v1/");
+    let wire_path = path.strip_prefix(registry::PREFIX).unwrap_or_default();
+    let command = v1_path.and_then(|_| registry::catalogue_route(head.method.as_str(), wire_path));
+    let fixed = v1_path.and_then(|_| registry::resource_route(head.method.as_str(), wire_path));
+    let resource = fixed.as_ref().map(|(op, _)| *op);
+    let audit_action = match v1_path {
+        None => path.as_str(),
+        Some(_) => command
+            .map(|(op, _)| op.id.as_str())
+            .or_else(|| resource.map(|op| op.id.as_str()))
+            .unwrap_or("admin/rest"),
+    };
+    if v1_path.is_some()
+        && ["authorization", "origin", "host"]
+            .iter()
+            .any(|name| rest::one_header(&head.headers, name).is_err())
+    {
+        return not_found();
+    }
+    let caller = match admit(&server, &head.headers, reach, audit_action).await {
         Ok(caller) => caller,
         Err(hidden) => return hidden,
     };
     let (method, headers) = (head.method.clone(), head.headers.clone());
     // The caller is an admin from here on: refusals say why, and are written to the audit.
-    let refuse = |status: StatusCode, key: &str, why: &str| {
-        server.admin.write(&caller, Record { node: "-", action: &path, inputs: json!({}), risk: "read", step_up: false, result: format!("refused: {why}"), job: None });
+    let refuse = |status: StatusCode, key: &str, why: &'static str| {
+        server.admin.write(&caller, Record { node: "-", action: audit_action, inputs: json!({}), risk: "read", step_up: false, result: format!("refused: {why}"), job: None });
         failure(status, key, json!({}))
     };
-    if !own_origin(&server, &headers) {
+    if v1_path.is_some()
+        && headers.contains_key(header::COOKIE)
+        && (caller.key.is_some() || (caller.owner && headers.contains_key(header::AUTHORIZATION)))
+    {
+        return refuse(StatusCode::FORBIDDEN, text::WRONG_ORIGIN, "mixed credentials");
+    }
+    let origin_ok = if v1_path.is_some() {
+        rest_origin_ok(&server, &headers, &method, &caller)
+    } else {
+        own_origin(&server, &headers)
+    };
+    if !origin_ok {
         return refuse(StatusCode::FORBIDDEN, text::WRONG_ORIGIN, "origin");
     }
     let now = server.admin.clock.now();
@@ -645,20 +705,74 @@ async fn dispatch(State(server): State<Arc<Server>>, request: Request) -> Respon
     // Reading the lists a page polls is no activity. Keys and the accounts-off owner have no password.
     let by_person = caller.key.is_none() && !caller.owner;
     if by_person {
-        let unlocking = method == Method::POST && rest == "unlock";
+        let unlocking = method == Method::POST && (rest == "unlock" || resource.is_some_and(|op| op.id == "unlock"));
         let mut state = server.admin.state();
         state.first_seen(&caller.user_id, now);
         if state.idle_locked(&caller.user_id, now) && !unlocking {
             drop(state);
             // The lock ends the box's reviews too (§18.2): a fresh review follows the password.
             server.admin.ask().forget_user(&caller.user_id);
-            server.admin.write(&caller, Record { node: "-", action: &path, inputs: json!({}), risk: "read", step_up: false, result: "refused: idle lock".to_string(), job: None });
+            server.admin.write(&caller, Record { node: "-", action: audit_action, inputs: json!({}), risk: "read", step_up: false, result: "refused: idle lock".to_string(), job: None });
             return failure(StatusCode::LOCKED, text::LOCKED_IDLE, json!({ "locked": "idle" }));
         }
         let passive_read = matches!(rest.as_str(), "nodes" | "jobs" | "job" | "pick");
         if !unlocking && !passive_read && (method != Method::GET || rest == "catalogue") {
             state.active(&caller.user_id, now);
         }
+    }
+    if let Some((op, node)) = command {
+        return rest::command(&server, &caller, &headers, &head.uri, op, node, body).await;
+    }
+    if v1_path.is_some() {
+        let Some(op) = resource else { return not_found() };
+        if caller.key.is_some() {
+            return not_found();
+        }
+        return match op.id.as_str() {
+            "askReview" | "askCancel" | "stepUp" | "unlock" => {
+                if head.uri.query().is_some() {
+                    return refuse(StatusCode::BAD_REQUEST, text::BAD_REQUEST, "invalid_request");
+                }
+                if !is_json(&headers) {
+                    return refuse(StatusCode::UNSUPPORTED_MEDIA_TYPE, text::WRONG_TYPE, "content type");
+                }
+                let Ok(bytes) = axum::body::to_bytes(body, BODY_CAP).await else {
+                    return refuse(StatusCode::PAYLOAD_TOO_LARGE, text::BAD_REQUEST, "body too large");
+                };
+                if op.id == "askReview" {
+                    let Ok(_) = wire_json::object(&bytes) else {
+                        let unscreened = Caller { ask: Some(String::new()), ..caller.clone() };
+                        server.admin.write(&unscreened, Record { node: "-", action: "admin/askReview", inputs: json!({}), risk: "read", step_up: false, result: "refused: invalid_json".to_string(), job: None });
+                        return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
+                    };
+                    ask_actions::review(&server, &caller, &headers, &bytes)
+                } else if op.id == "askCancel" {
+                    if wire_json::object(&bytes).is_err() {
+                        return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
+                    }
+                    ask_actions::cancel(&server, &caller, &headers, &bytes)
+                } else {
+                    let Ok(mut fields) = wire_json::object(&bytes) else {
+                        return refuse(StatusCode::BAD_REQUEST, text::BAD_REQUEST, "invalid_json");
+                    };
+                    if op.id == "unlock" {
+                        if fields.len() != 1 || !fields.get("password").is_some_and(Value::is_string) {
+                            return refuse(StatusCode::BAD_REQUEST, text::BAD_REQUEST, "invalid_message");
+                        }
+                    } else {
+                        if fields.contains_key("type") {
+                            return refuse(StatusCode::BAD_REQUEST, text::BAD_REQUEST, "invalid_message");
+                        }
+                        fields.insert("type".into(), json!("admin/stepUp"));
+                        if server.policy.admin_actions.vet_message(&Value::Object(fields), &AdminLists::new()).is_err() {
+                            return refuse(StatusCode::BAD_REQUEST, text::BAD_REQUEST, "invalid_message");
+                        }
+                    }
+                    step_up_route(&server, &caller, &headers, op.id == "unlock", &bytes).await
+                }
+            }
+            _ => not_found(),
+        };
     }
     // An admin API key reaches `run` and nothing else.
     if caller.key.is_some() && !(method == Method::POST && rest == "run") {
@@ -699,20 +813,7 @@ async fn dispatch(State(server): State<Arc<Server>>, request: Request) -> Respon
             let Ok(bytes) = axum::body::to_bytes(body, BODY_CAP).await else {
                 return refuse(StatusCode::PAYLOAD_TOO_LARGE, text::BAD_REQUEST, "body too large");
             };
-            run(&server, &caller, &headers, &bytes).await
-        }
-        (&Method::POST, "askReview" | "v1/assistant/reviews" | "askCancel" | "v1/assistant/reviews:cancel") => {
-            if !is_json(&headers) {
-                return refuse(StatusCode::UNSUPPORTED_MEDIA_TYPE, text::WRONG_TYPE, "content type");
-            }
-            let Ok(bytes) = axum::body::to_bytes(body, BODY_CAP).await else {
-                return refuse(StatusCode::PAYLOAD_TOO_LARGE, text::BAD_REQUEST, "body too large");
-            };
-            if matches!(rest.as_str(), "askReview" | "v1/assistant/reviews") {
-                ask_actions::review(&server, &caller, &headers, &bytes)
-            } else {
-                ask_actions::cancel(&server, &caller, &headers, &bytes)
-            }
+            run(&server, &caller, &headers, &bytes, None).await
         }
         (&Method::GET, "jobs") => jobs::list(&server, &head.uri).await,
         (&Method::GET, "job") => jobs::one(&server, &caller, &head.uri).await,
@@ -1661,22 +1762,38 @@ fn project_forge_status(
     );
 }
 
-/// `admin/run`.
-async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: &[u8]) -> Response {
+/// `admin/run` and v1 named catalogue operations.
+async fn run(
+    server: &Arc<Server>,
+    caller: &Caller,
+    headers: &HeaderMap,
+    bytes: &[u8],
+    submission: Option<&rest::Submission>,
+) -> Response {
     let admin = &server.admin;
     let catalogue = &server.policy.admin_actions;
     let parts = admin.parts();
     let Ok(Value::Object(body)) = serde_json::from_slice::<Value>(bytes) else {
-        admin.write(caller, Record { node: "-", action: "admin/run", inputs: json!({}), risk: "read", step_up: false, result: "refused: bad request".to_string(), job: None });
+        admin.write(caller, Record { node: "-", action: "admin/run", inputs: json!({}), risk: "read", step_up: false, result: "refused: invalid_json".to_string(), job: None });
         return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
     };
+    // Ask box reviews execute only on the official named v1 operations, never on unversioned `admin/run`.
+    if submission.is_none()
+        && (body.contains_key("ask")
+            || body.contains_key("confirm")
+            || body.contains_key("confirmTarget"))
+    {
+        admin.write(caller, Record { node: "-", action: "admin/run", inputs: json!({}), risk: "read", step_up: false, result: "refused: invalid_message".to_string(), job: None });
+        return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({ "detail": "Ask reviews execute only on named v1 routes" }));
+    }
     // A request the Ask Ragon box prepared (§18.2): every audit line of it says so, with the
     // words its review recorded (none when the review is unknown).
     let ask_id = body.get("ask").and_then(Value::as_str).map(str::to_string);
+    let session = ask_actions::session_of(headers);
     let asked;
     let caller = match ask_id.as_deref() {
         Some(id) => {
-            let words = match admin.ask().lookup(&caller.user_id, &ask_actions::session_of(headers), id) {
+            let words = match admin.ask().lookup(&caller.user_id, &session, id) {
                 ask_actions::Lookup::Found(ticket) => ticket.words,
                 ask_actions::Lookup::Unknown => String::new(),
             };
@@ -1685,141 +1802,221 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
         }
         None => caller,
     };
-    // Until catalogue and fleet inventory validate the identifiers, refusals record fixed values only.
-    let bad = |audit_action: &str, why: &str| {
-        admin.write(caller, Record { node: "-", action: audit_action, inputs: json!({}), risk: "read", step_up: false, result: format!("refused: {why}"), job: None });
-        failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({ "detail": why }))
+    // Until catalogue and fleet inventory validate the identifiers, refusals record fixed values and fixed reason codes only.
+    let bad = |audit_action: &str, code: &'static str, detail: &str| {
+        admin.write(caller, Record { node: "-", action: audit_action, inputs: json!({}), risk: "read", step_up: false, result: format!("refused: {code}"), job: None });
+        failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({ "detail": detail }))
     };
     let mut message = body.clone();
     message.insert("type".to_string(), json!("admin/run"));
     let lists = AdminLists::new();
     if let Err(why) = catalogue.vet_message(&Value::Object(message), &lists) {
-        return bad("admin/run", &why);
+        return bad("admin/run", "invalid_message", &why);
     }
     let raw_action = body.get("action").and_then(Value::as_str).unwrap_or_default();
     let Some((action, _)) = catalogue.actions().get_key_value(raw_action) else {
-        return bad("admin/run", "not an action of the catalogue");
+        return bad("admin/run", "unknown_action", "not an action of the catalogue");
     };
     let action = action.clone();
     let inputs = body.get("inputs").cloned().unwrap_or_else(|| json!({}));
     if let Err(why) = catalogue.vet_inputs(&action, &inputs, &lists) {
-        return bad(&action, &why);
+        return bad(&action, "invalid_inputs", &why);
     }
     if ask_id.is_none() && body.contains_key("confirm") {
-        return bad(&action, "confirm without ask");
+        return bad(&action, "invalid_message", "confirm without ask");
     }
     if ask_id.is_some() {
         // The box speaks for a person at the page: never for an admin API key.
         if caller.key.is_some() {
-            return bad(&action, "ask with a key");
+            return bad(&action, "key_refused", "ask with a key");
         }
         if let Err(wait) = admin.ask().submission_allowed(&caller.user_id, admin.clock.now()) {
-            admin.write(caller, Record { node: "-", action: &action, inputs: audit::redact(catalogue, &action, &inputs), risk: "read", step_up: false, result: "refused: ask rate".to_string(), job: None });
+            admin.write(caller, Record { node: "-", action: &action, inputs: audit::redact(catalogue, &action, &inputs), risk: "read", step_up: false, result: "refused: ask_rate".to_string(), job: None });
             return failure(StatusCode::TOO_MANY_REQUESTS, text::ASK_RATE, json!({ "refused": "ask_rate", "retryAfter": wait }));
         }
     }
     let nonce = body.get("nonce").and_then(Value::as_str).unwrap_or("-").to_string();
+    let receipt_id = ask_id.as_ref().map(|_| nonce.as_str());
     let shown = audit::redact(catalogue, &action, &inputs);
     let raw_node = body.get("node").and_then(Value::as_str).unwrap_or_default();
     let Some(node) = parts.fleet.nodes().into_iter().find(|known| known.id == raw_node).map(|known| known.id) else {
-        admin.write(caller, Record { node: "-", action: &action, inputs: shown, risk: "read", step_up: false, result: "refused: unknown node".to_string(), job: None });
+        admin.write(caller, Record { node: "-", action: &action, inputs: shown, risk: "read", step_up: false, result: "refused: unknown_node".to_string(), job: None });
         return failure(StatusCode::NOT_FOUND, text::UNKNOWN_NODE, json!({}));
     };
     let effective = resolve(server, caller, &action, &inputs);
     let risk = effective.risk.clone();
     let target_node = if is_accounts_action(&action) {
         if caller.owner {
-            admin.write(caller, Record { node: &node, action: &action, inputs: shown, risk: &risk, step_up: false, result: "refused: accounts off".to_string(), job: None });
+            admin.write(caller, Record { node: &node, action: &action, inputs: shown, risk: &risk, step_up: false, result: "refused: accounts_off".to_string(), job: None });
             return failure(StatusCode::SERVICE_UNAVAILABLE, text::NOT_READY, json!({}));
         }
         let Some(primary_id) = authoritative_primary(parts.fleet.as_ref()) else {
-            admin.write(caller, Record { node: &node, action: &action, inputs: shown, risk: &risk, step_up: false, result: "refused: primary unavailable".to_string(), job: None });
+            admin.write(caller, Record { node: &node, action: &action, inputs: shown, risk: &risk, step_up: false, result: "refused: primary_unavailable".to_string(), job: None });
             return failure(StatusCode::SERVICE_UNAVAILABLE, text::NOT_READY, json!({}));
         };
         primary_id
     } else {
         node.clone()
     };
-    let selected_audit = (node != target_node).then_some(node.as_str());
-    let refuse = |status: StatusCode, key: &str, why: &str, extra: Value| {
-        admin.write_targeted(caller, selected_audit, Record { node: &target_node, action: &action, inputs: shown.clone(), risk: &risk, step_up: false, result: format!("refused: {why}"), job: None });
+    let mut selected_owned = (node != target_node).then(|| node.clone());
+    let refuse_with_selected = |selected_opt: Option<&str>, status: StatusCode, key: &str, why: &'static str, extra: Value| {
+        admin.write_targeted_receipt(caller, selected_opt, receipt_id, Record { node: &target_node, action: &action, inputs: shown.clone(), risk: &risk, step_up: false, result: format!("refused: {why}"), job: None });
         failure(status, key, extra)
     };
     if action == "diag.bundle" && inputs.get("node").and_then(Value::as_str) != Some(node.as_str()) {
-        return refuse(StatusCode::BAD_REQUEST, text::BAD_REQUEST, "wrong node", json!({ "refused": "wrong_node" }));
+        return refuse_with_selected(selected_owned.as_deref(), StatusCode::BAD_REQUEST, text::BAD_REQUEST, "wrong node", json!({ "refused": "wrong_node" }));
     }
     if action.starts_with("chat.group.") {
         let home_owner = caller.owner || server.served_account().as_deref() == Some(&caller.user_id);
         if !home_owner || authoritative_primary(parts.fleet.as_ref()).as_deref() != Some(&node) {
-            return refuse(StatusCode::FORBIDDEN, text::KEY_REFUSED, "group policy belongs to the primary owner", json!({}));
+            return refuse_with_selected(selected_owned.as_deref(), StatusCode::FORBIDDEN, text::KEY_REFUSED, "group policy belongs to the primary owner", json!({}));
         }
     }
-    let needs_step_up = risk == "danger" || (risk == "risky" && caller.reach == Reach::Overlay);
+    let destructive = risk == "danger" || submission.is_some_and(|s| s.operation.destructive);
+    let needs_step_up = destructive || (risk == "risky" && caller.reach == Reach::Overlay);
     // An admin API key has no password to type again: it never runs what needs one, nor what grants access.
     if let Some(key) = caller.key.as_deref() {
         let no_key = catalogue.actions().get(&action).and_then(|entry| entry.get("noKey")).and_then(Value::as_bool).unwrap_or(false);
         if no_key || needs_step_up || !parts.keys.allows(key, &caller.user_id, &caller.key_hash, &action) {
-            return refuse(StatusCode::FORBIDDEN, text::KEY_REFUSED, "key", json!({}));
+            return refuse_with_selected(selected_owned.as_deref(), StatusCode::FORBIDDEN, text::KEY_REFUSED, "key", json!({}));
         }
+    }
+    if submission.is_some() && is_accounts_action(&action) && authoritative_primary(parts.fleet.as_ref()).as_deref() != Some(&node) {
+        let moved_ticket = match ask_id.as_deref() {
+            Some(id) => match admin.ask().lookup(&caller.user_id, &session, id) {
+                ask_actions::Lookup::Found(ticket) if ticket.target != target_node => Some(id),
+                _ => None,
+            },
+            None => None,
+        };
+        if let Some(id) = moved_ticket {
+            admin.ask().burn(&caller.user_id, id);
+            return refuse_with_selected(selected_owned.as_deref(), StatusCode::CONFLICT, text::ASK_STALE, "ask: stale review", json!({ "refused": "ask_stale" }));
+        }
+        return refuse_with_selected(selected_owned.as_deref(), StatusCode::FORBIDDEN, text::KEY_REFUSED, "wrong_authority", json!({ "code": "wrong_authority" }));
     }
     // A move of the primary holds every node's lock until its job ends (§4.5, §5.2). Only a board
     // that reads member jobs to their end can see that end, so without one the move is not started
     // at all: nothing is sent and no lock is taken (row A30-F2 wires its caller and that board).
     if risk != "read" && lock::group_wide(&action, &inputs) && !admin.jobs.board().recovers_group_locks() {
-        return refuse(StatusCode::NOT_IMPLEMENTED, text::NOT_READY, "group lock needs a job board", json!({}));
+        return refuse_with_selected(selected_owned.as_deref(), StatusCode::NOT_IMPLEMENTED, text::NOT_READY, "group lock needs a job board", json!({}));
     }
-    // The box's review (§18.2): the ticket must be this admin's, unused, fresh, for exactly this
+    // The box's review (§18.2): the ticket must be this admin's, in this session, for exactly this
     // node, action, box-carried inputs, target and resolved risk, and the page's typed confirmation
     // must match. A mismatch or a stale review is burnt; nothing is taken from the model.
     let ask = match ask_id.as_deref() {
         None => None,
         Some(id) => {
-            let ticket = match admin.ask().lookup(&caller.user_id, &ask_actions::session_of(headers), id) {
+            let ticket = match admin.ask().lookup(&caller.user_id, &session, id) {
                 ask_actions::Lookup::Found(ticket) => ticket,
-                ask_actions::Lookup::Unknown => return refuse(StatusCode::CONFLICT, text::ASK_STALE, "ask: unknown review", json!({ "refused": "ask_unknown" })),
+                ask_actions::Lookup::Unknown => {
+                    return refuse_with_selected(selected_owned.as_deref(), StatusCode::CONFLICT, text::ASK_STALE, "ask: unknown review", json!({ "refused": "ask_unknown" }));
+                }
             };
             let target_name = parts.fleet.nodes().into_iter().find(|known| known.id == target_node).map(|known| known.name).unwrap_or_default();
             let node_ok = ticket.node == node || (is_accounts_action(&action) && ticket.target == node);
+            if node_ok && ticket.action == action && ticket.target == target_node && ticket.node != target_node {
+                selected_owned = Some(ticket.node.clone());
+            }
             if !node_ok || ticket.action != action || ticket.hash != ask_actions::inputs_hash(catalogue, &action, &inputs) {
                 admin.ask().burn(&caller.user_id, id);
-                return refuse(StatusCode::CONFLICT, text::ASK_MISMATCH, "ask: wrong target", json!({ "refused": "ask_mismatch" }));
+                return refuse_with_selected(selected_owned.as_deref(), StatusCode::CONFLICT, text::ASK_MISMATCH, "ask: wrong target", json!({ "refused": "ask_mismatch" }));
             }
-            if action == "fleet.run" {
-                if ask_actions::fleet_selector(&inputs) != ticket.selector {
-                    admin.ask().burn(&caller.user_id, id);
-                    return refuse(StatusCode::CONFLICT, text::ASK_MISMATCH, "ask: wrong fleet selector", json!({ "refused": "ask_mismatch" }));
-                }
-                let Ok(live_members) = ask_actions::resolve_fleet_members(server, parts.fleet.as_ref(), &inputs) else {
-                    admin.ask().burn(&caller.user_id, id);
-                    return refuse(StatusCode::CONFLICT, text::ASK_STALE, "ask: stale fleet targets", json!({ "refused": "ask_stale" }));
-                };
-                if live_members != ticket.members {
-                    admin.ask().burn(&caller.user_id, id);
-                    return refuse(StatusCode::CONFLICT, text::ASK_STALE, "ask: stale fleet targets", json!({ "refused": "ask_stale" }));
-                }
-            }
-            let expired = admin.clock.now().saturating_sub(ticket.created) >= ask_actions::TICKET_LIFETIME;
-            if expired || ticket.risk != risk || ticket.target != target_node || ticket.target_name != target_name {
-                admin.ask().burn(&caller.user_id, id);
-                return refuse(StatusCode::CONFLICT, text::ASK_STALE, "ask: stale review", json!({ "refused": "ask_stale" }));
-            }
-            // The same nonce again is a retry and gets the first answer below; another is a replay.
+            // If this ticket was already spent by another nonce, refuse replay immediately.
             if ticket.used.as_deref().is_some_and(|used| used != nonce) {
-                return refuse(StatusCode::CONFLICT, text::ASK_USED, "ask: replay", json!({ "refused": "ask_replay" }));
+                return refuse_with_selected(selected_owned.as_deref(), StatusCode::CONFLICT, text::ASK_USED, "ask: replay", json!({ "refused": "ask_replay" }));
+            }
+            if ticket.used.is_none() {
+                if action == "fleet.run" {
+                    if ask_actions::fleet_selector(&inputs) != ticket.selector {
+                        admin.ask().burn(&caller.user_id, id);
+                        return refuse_with_selected(selected_owned.as_deref(), StatusCode::CONFLICT, text::ASK_MISMATCH, "ask: wrong fleet selector", json!({ "refused": "ask_mismatch" }));
+                    }
+                    let Ok(live_members) = ask_actions::resolve_fleet_members(server, parts.fleet.as_ref(), &inputs) else {
+                        admin.ask().burn(&caller.user_id, id);
+                        return refuse_with_selected(selected_owned.as_deref(), StatusCode::CONFLICT, text::ASK_STALE, "ask: stale fleet targets", json!({ "refused": "ask_stale" }));
+                    };
+                    if live_members != ticket.members {
+                        admin.ask().burn(&caller.user_id, id);
+                        return refuse_with_selected(selected_owned.as_deref(), StatusCode::CONFLICT, text::ASK_STALE, "ask: stale fleet targets", json!({ "refused": "ask_stale" }));
+                    }
+                }
+                let expired = admin.clock.now().saturating_sub(ticket.created) >= ask_actions::TICKET_LIFETIME;
+                if expired || ticket.risk != risk || ticket.target != target_node || ticket.target_name != target_name {
+                    admin.ask().burn(&caller.user_id, id);
+                    return refuse_with_selected(selected_owned.as_deref(), StatusCode::CONFLICT, text::ASK_STALE, "ask: stale review", json!({ "refused": "ask_stale" }));
+                }
             }
             if let Some(phrase) = ticket.confirm.as_deref() {
                 let typed = body.get("confirm").and_then(Value::as_str).unwrap_or_default();
                 if !crate::auth::same_secret(typed.trim(), phrase) {
                     admin.ask().wrong_confirm(id);
-                    return refuse(StatusCode::PRECONDITION_REQUIRED, text::ASK_CONFIRM, "ask: confirmation", json!({ "refused": "ask_confirm", "confirm": "required" }));
+                    return refuse_with_selected(selected_owned.as_deref(), StatusCode::PRECONDITION_REQUIRED, text::ASK_CONFIRM, "ask: confirmation", json!({ "refused": "ask_confirm", "confirm": "required" }));
                 }
             }
             Some((id.to_string(), ticket))
         }
     };
-    // A repeated nonce does not run the action again. Its cached answer omits once-only output,
-    // and a cached job answer is reconciled against durable receipt and index state first.
-    let request_key = caller.request_key(&nonce);
+    let selected_audit = selected_owned.as_deref();
+    let refuse = |status: StatusCode, key: &str, why: &'static str, extra: Value| {
+        admin.write_targeted_receipt(caller, selected_audit, receipt_id, Record { node: &target_node, action: &action, inputs: shown.clone(), risk: &risk, step_up: false, result: format!("refused: {why}"), job: None });
+        failure(status, key, extra)
+    };
+    if let Some(s) = submission {
+        if destructive && !s.confirmation_supplied() {
+            return refuse(StatusCode::PRECONDITION_REQUIRED, text::BAD_REQUEST, "confirmation_required", json!({ "code": "confirmation_required" }));
+        }
+        let fleet_snapshot = ask.as_ref().and_then(|(_, ticket)| ticket.snapshot.as_deref());
+        if s.confirmation_supplied() && !s.confirmed(&node, &inputs, fleet_snapshot) {
+            return refuse(StatusCode::BAD_REQUEST, text::BAD_REQUEST, "invalid_confirmation", json!({ "code": "invalid_confirmation" }));
+        }
+    }
+    // Bind replay to the authenticated principal + credential identity, spent review, canonical intent and durable receipt.
+    let canonical = rest::canonical_inputs(catalogue, &action, &inputs);
+    let remember = submission.is_none_or(|s| s.operation.method != "GET") || ask.is_some();
+    let credential_id = if caller.owner {
+        format!("owner:{session}")
+    } else if caller.key.is_some() {
+        format!("key:{}", caller.key_hash)
+    } else {
+        format!("session:{session}")
+    };
+    let receipt_actor = crate::auth::sha256_hex(&json!(["admin-actor-v1", caller.user_id, credential_id]).to_string());
+    let confirm_meta = submission.and_then(|s| s.confirmation_tuple());
+    let members_meta = ask.as_ref().map(|(_, ticket)| {
+        ticket
+            .members
+            .iter()
+            .map(|member| (&member.id, &member.revision))
+            .collect::<Vec<_>>()
+    });
+    let route_kind = if submission.is_some() { "v1" } else { "legacy" };
+    let intent = rest::intent_digest(&json!([
+        route_kind,
+        action,
+        node,
+        target_node,
+        canonical,
+        ask_id,
+        body.get("confirm").and_then(Value::as_str).map(str::trim),
+        confirm_meta,
+        members_meta,
+    ]));
+    let request_key = if submission.is_some() {
+        crate::auth::sha256_hex(&json!([
+            "admin-durable-v1",
+            receipt_actor,
+            target_node,
+            action,
+            ask_id,
+            ask_actions::box_inputs(catalogue, &action, &inputs),
+            confirm_meta,
+            members_meta,
+            nonce,
+        ]).to_string())
+    } else {
+        caller.request_key(&nonce)
+    };
     let runs_as_job =
         (effective.long || effective.cuts) && !matches!(action.as_str(), "cert.renew" | "cert.revoke");
     let exec_inputs = match &ask {
@@ -1828,13 +2025,17 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
     };
     let mut request = RunRequest { node: target_node.clone(), action: action.clone(), inputs: exec_inputs, risk: risk.clone(), job: runs_as_job, step_up: false, request_key, admin_id: caller.user_id.clone(), admin_name: caller.username.clone() };
     let now = admin.clock.now();
-    let claimed = admin.state().peek(&caller.user_id, &nonce, &node, &action, request.job, now);
+    let claimed = if remember {
+        admin.state().peek(&receipt_actor, &nonce, &node, &intent, request.job, now)
+    } else {
+        lock::Claim::Fresh
+    };
     match claimed {
         lock::Claim::Answered(mut first) => {
             if let Some(job) = first.get("job").and_then(Value::as_str)
                 && parts.runner.reconcile_cached_job(&request, job).await.is_err()
             {
-                admin.write_targeted(caller, selected_audit, Record { node: &target_node, action: &action, inputs: shown, risk: &risk, step_up: false, result: "failed".to_string(), job: None });
+                admin.write_targeted_receipt(caller, selected_audit, receipt_id, Record { node: &target_node, action: &action, inputs: shown, risk: &risk, step_up: false, result: "failed".to_string(), job: None });
                 return answer(StatusCode::BAD_GATEWAY, json!({ "ok": false, "error": "Could not reconcile the job receipt on the primary." }));
             }
             if action == "forge.status" {
@@ -1844,11 +2045,22 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
                 project_developer_capability(&mut first);
             }
             crate::sidecars::sanitize_admin_sidecar_response(&action, &mut first);
+            if submission.is_some() {
+                admin.write_targeted_receipt(caller, selected_audit, receipt_id, Record { node: &target_node, action: &action, inputs: shown, risk: &risk, step_up: false, result: "replayed".to_string(), job: first["job"].as_str() });
+            }
             return answer(StatusCode::OK, first);
         }
         lock::Claim::Conflict => return refuse(StatusCode::CONFLICT, text::NONCE_USED, "nonce used", json!({})),
         lock::Claim::Running => return refuse(StatusCode::CONFLICT, text::SAME_NONCE_RUNNING, "nonce running", json!({})),
         lock::Claim::Fresh => {}
+    }
+    if (effective.root == "none" || action == "host.setup") && request.job
+        && let Some(job) = parts.runner.local_receipt(&request).await
+    {
+        if submission.is_some() {
+            admin.write_targeted_receipt(caller, selected_audit, receipt_id, Record { node: &target_node, action: &action, inputs: shown, risk: &risk, step_up: false, result: "replayed".to_string(), job: Some(&job) });
+        }
+        return answer(StatusCode::OK, json!({ "ok": true, "job": job, "risk": risk }));
     }
     if ask.as_ref().is_some_and(|(_, ticket)| ticket.used.is_some()) {
         return refuse(StatusCode::CONFLICT, text::ASK_USED, "ask: replay", json!({ "refused": "ask_replay" }));
@@ -1863,11 +2075,6 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
             Some(AskRunning { admin, user_id: caller.user_id.clone() })
         }
     };
-    if (effective.root == "none" || action == "host.setup") && request.job
-        && let Some(job) = parts.runner.local_receipt(&request).await
-    {
-        return answer(StatusCode::OK, json!({ "ok": true, "job": job, "risk": risk }));
-    }
     let mut stepped = false;
     if needs_step_up {
         let given = body.get("stepUp").and_then(Value::as_str).filter(|given| !given.is_empty());
@@ -1886,7 +2093,8 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
             let Some(token) = given else {
                 return refuse(StatusCode::PRECONDITION_REQUIRED, text::STEP_UP_REFUSED, "step-up required", json!({ "stepUp": "required", "risk": risk }));
             };
-            let hash = crate::auth::sha256_hex(&inputs.to_string());
+            let hash_source = if submission.is_some() { &canonical } else { &inputs };
+            let hash = crate::auth::sha256_hex(&hash_source.to_string());
             match parts.step_up.consume(&caller.user_id, &action, &hash, &node, token) {
                 Ok(()) => {}
                 Err(StepUpFail::Locked) => return refuse(StatusCode::TOO_MANY_REQUESTS, text::STEP_UP_LOCKED, "step-up locked", json!({})),
@@ -1895,12 +2103,11 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
         }
         stepped = true;
     }
-    if let Some((id, _)) = &ask
-        && !admin.ask().spend(&caller.user_id, id, &nonce)
-    {
-        return refuse(StatusCode::CONFLICT, text::ASK_USED, "ask: replay", json!({ "refused": "ask_replay" }));
-    }
-    let claimed = admin.state().claim(&caller.user_id, &nonce, &node, &action, request.job, now);
+    let claimed = if remember {
+        admin.state().claim(&receipt_actor, &nonce, &node, &intent, request.job, now)
+    } else {
+        lock::Claim::Fresh
+    };
     match claimed {
         lock::Claim::Fresh => {}
         lock::Claim::Conflict => return refuse(StatusCode::CONFLICT, text::NONCE_USED, "nonce used", json!({})),
@@ -1939,11 +2146,30 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
         let holder = lock::Holder { user_id: caller.user_id.clone(), username: caller.username.clone(), action: action.clone(), since: now, job: None };
         let taken = admin.state().take_all(&locked, holder);
         if let Err((busy, held)) = taken {
-            admin.state().forget(&caller.user_id, &nonce);
+            if remember {
+                admin.state().forget(&receipt_actor, &nonce);
+            }
             let message = text::say(text::BUSY, &[("admin", &held.username), ("action", &held.action), ("node", &busy), ("since", &audit::stamp(held.since))]);
-            admin.write_targeted(caller, selected_audit, Record { node: &target_node, action: &action, inputs: shown.clone(), risk: &risk, step_up: stepped, result: "refused: busy".to_string(), job: None });
+            admin.write_targeted_receipt(caller, selected_audit, receipt_id, Record { node: &target_node, action: &action, inputs: shown.clone(), risk: &risk, step_up: stepped, result: "refused: busy".to_string(), job: None });
             return answer(StatusCode::CONFLICT, json!({ "error": message, "busy": true, "holder": { "admin": held.username, "action": held.action, "since": audit::stamp(held.since) } }));
         }
+    }
+    let release = || {
+        let mut state = admin.state();
+        for each in &locked {
+            state.release(each, None);
+        }
+    };
+    let spent = match &ask {
+        Some((id, _)) => admin.ask().spend(&caller.user_id, id, &nonce),
+        None => true,
+    };
+    if !spent {
+        release();
+        if remember {
+            admin.state().forget(&receipt_actor, &nonce);
+        }
+        return refuse(StatusCode::CONFLICT, text::ASK_USED, "ask: replay", json!({ "refused": "ask_replay" }));
     }
     request.step_up = stepped;
     let outcome = if action.starts_with("admin.key.") {
@@ -1969,12 +2195,13 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
     } else {
         parts.runner.run(request).await
     };
-    let write = |result: &str, job: Option<&str>| admin.write_targeted(caller, selected_audit, Record { node: &target_node, action: &action, inputs: shown.clone(), risk: &risk, step_up: stepped, result: result.to_string(), job });
-    let release = || {
-        let mut state = admin.state();
-        for each in &locked {
-            state.release(each, None);
-        }
+    let write = |result: &str, job: Option<&str>| {
+        admin.write_targeted_receipt(
+            caller,
+            selected_audit,
+            receipt_id,
+            Record { node: &target_node, action: &action, inputs: shown.clone(), risk: &risk, step_up: stepped, result: result.to_string(), job },
+        )
     };
     match outcome {
         RunAnswer::Started { job, member } => {
@@ -1987,9 +2214,14 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
             } else {
                 admin.state().bind_group(&locked, &job);
             }
+            if let Some((id, _)) = &ask {
+                admin.ask().finish(&caller.user_id, id, &nonce, ask_actions::TicketOutcome::Job { job: job.clone() });
+            }
             write("ok", Some(&job));
             let first = json!({ "ok": true, "job": job, "risk": risk });
-            admin.state().answer(&caller.user_id, &nonce, first.clone());
+            if remember {
+                admin.state().answer(&receipt_actor, &nonce, first.clone());
+            }
             answer(StatusCode::ACCEPTED, first)
         }
         RunAnswer::Done { result } => {
@@ -2000,17 +2232,31 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
                 Some(_) => false,
             };
             if !ok && result.get("refused").and_then(Value::as_str) == Some("no_source") {
-                admin.state().forget(&caller.user_id, &nonce);
-                write("refused: no source", None);
+                if remember {
+                    admin.state().forget(&receipt_actor, &nonce);
+                }
                 let reason = result
                     .get("summary")
                     .and_then(Value::as_str)
                     .filter(|summary| !summary.trim().is_empty())
                     .unwrap_or(NO_SOURCE_REASON);
+                if let Some((id, _)) = &ask {
+                    admin.ask().finish(&caller.user_id, id, &nonce, ask_actions::TicketOutcome::Failed { summary: reason.to_string() });
+                }
+                write("refused: no source", None);
                 return answer(
                     StatusCode::FORBIDDEN,
                     json!({ "ok": false, "refused": "no_source", "error": reason }),
                 );
+            }
+            let summary_text = result.get("summary").and_then(Value::as_str).unwrap_or_default().to_string();
+            if let Some((id, _)) = &ask {
+                let ticket_outcome = if ok {
+                    ask_actions::TicketOutcome::Succeeded { summary: summary_text }
+                } else {
+                    ask_actions::TicketOutcome::Failed { summary: summary_text }
+                };
+                admin.ask().finish(&caller.user_id, id, &nonce, ticket_outcome);
             }
             write(if ok { "ok" } else { "failed" }, None);
             let mut result = scrub(&action, &inputs, &result);
@@ -2028,7 +2274,9 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
             if ok {
                 crate::sidecars::sanitize_admin_sidecar_response(&action, &mut first);
             }
-            admin.state().answer(&caller.user_id, &nonce, first.clone());
+            if remember {
+                admin.state().answer(&receipt_actor, &nonce, first.clone());
+            }
             if ok && action == "forge.status" {
                 project_forge_status(server, caller, headers, &node, &mut first);
             }
@@ -2039,13 +2287,23 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
         }
         RunAnswer::Failed { reason } => {
             release();
-            admin.state().forget(&caller.user_id, &nonce);
+            if remember {
+                admin.state().forget(&receipt_actor, &nonce);
+            }
+            if let Some((id, _)) = &ask {
+                admin.ask().finish(&caller.user_id, id, &nonce, ask_actions::TicketOutcome::Failed { summary: reason.clone() });
+            }
             write("failed", None);
             answer(StatusCode::BAD_GATEWAY, json!({ "ok": false, "error": reason }))
         }
         RunAnswer::Unavailable => {
             release();
-            admin.state().forget(&caller.user_id, &nonce);
+            if remember {
+                admin.state().forget(&receipt_actor, &nonce);
+            }
+            if let Some((id, _)) = &ask {
+                admin.ask().finish(&caller.user_id, id, &nonce, ask_actions::TicketOutcome::Failed { summary: String::new() });
+            }
             write("failed", None);
             failure(StatusCode::SERVICE_UNAVAILABLE, text::NOT_READY, json!({}))
         }
