@@ -2256,3 +2256,28 @@ async fn the_node_certificate_serves_https_beside_plain_http_on_one_port() {
     let _ = stop.send(());
     serving.await.unwrap().unwrap();
 }
+
+#[tokio::test]
+async fn pair_page_labels_optional_device_name_serves_pair_script_and_titles_results() {
+    let scratch = scratch("pair-x3");
+    let server = Server::new(config(&scratch.dir, 3100, Vec::new())).unwrap();
+
+    let (status, _, form_html) = call(&server, request("GET", "/pair").body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(form_html.contains("Name for this device (optional)"), "{form_html}");
+    assert!(form_html.contains("<script src=\"/pair.js\"></script>"), "{form_html}");
+
+    let (status, headers, script) = call(&server, request("GET", "/pair.js").body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(headers[header::CONTENT_TYPE].to_str().unwrap().starts_with("text/javascript"));
+    assert!(script.contains("fetch(\"/pair\""), "{script}");
+
+    let (status, _, rejected_html) = call(&server, pair_form("00000000", "phone")).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(rejected_html.contains("<title>Pairing code not accepted - Ragon</title>"), "{rejected_html}");
+    assert!(rejected_html.contains("<h1>Pairing code not accepted</h1>"), "{rejected_html}");
+
+    let expired_html = ragon_web_server::assets::pair_html(Some("That pairing code has expired. Run `ragon web pair` for a new one."));
+    assert!(expired_html.contains("<title>Pairing code expired - Ragon</title>"), "{expired_html}");
+    assert!(expired_html.contains("<h1>Pairing code expired</h1>"), "{expired_html}");
+}
