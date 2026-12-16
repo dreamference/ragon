@@ -1569,8 +1569,40 @@
   },
   {
     "page": "settings",
+    "id": "settings.cancel",
+    "kind": "control",
+    "perNode": false
+  },
+  {
+    "page": "settings",
     "id": "settings.developer",
     "kind": "control",
+    "perNode": false
+  },
+  {
+    "page": "settings",
+    "id": "settings.get",
+    "kind": "action",
+    "action": "settings.get",
+    "perNode": false
+  },
+  {
+    "page": "settings",
+    "id": "settings.group",
+    "kind": "control",
+    "perNode": false
+  },
+  {
+    "page": "settings",
+    "id": "settings.search",
+    "kind": "control",
+    "perNode": false
+  },
+  {
+    "page": "settings",
+    "id": "settings.set",
+    "kind": "action",
+    "action": "settings.set",
     "perNode": false
   },
   {
