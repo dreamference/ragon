@@ -74,24 +74,26 @@ pub async fn script() -> Response {
     secured_html(assets::ACCOUNT_JS, "text/javascript; charset=utf-8")
 }
 
-fn failure(status: StatusCode, message: &str) -> Response {
-    let body = serde_json::json!({ "error": { "code": "accounts_unavailable", "message": message } });
+/// The relay's own refusal. The code is the one every client knows; `reason` says which refusal it is,
+/// so a page can say it in the reader's language (the message stays English).
+fn failure(status: StatusCode, reason: &str, message: &str) -> Response {
+    let body = serde_json::json!({ "error": { "code": "accounts_unavailable", "reason": reason, "message": message } });
     (status, [(header::CONTENT_TYPE, "application/json")], body.to_string()).into_response()
 }
 
 /// Passes `/oauth/token`, `/oauth/revoke` and `/ragon/v1/*` to the accounts service.
 pub async fn proxy(State(server): State<Arc<Server>>, request: Request) -> Response {
     if server.config.accounts_url.as_deref() == Some(crate::web_login::ACCOUNTS_OFF) {
-        return failure(StatusCode::SERVICE_UNAVAILABLE, "authentication server unreachable");
+        return failure(StatusCode::SERVICE_UNAVAILABLE, "unreachable", "authentication server unreachable");
     }
     let Some(authority) = upstream(server.config.accounts_url.as_deref()) else {
-        return failure(StatusCode::SERVICE_UNAVAILABLE, "The accounts service address is not a plain http URL.");
+        return failure(StatusCode::SERVICE_UNAVAILABLE, "bad_address", "The accounts service address is not a plain http URL.");
     };
     let (parts, body) = request.into_parts();
     let uncached = is_uncached_path(parts.uri.path());
     let disposition = is_export_path(parts.uri.path());
     let Ok(bytes) = axum::body::to_bytes(body, MAX_REQUEST).await else {
-        return failure(StatusCode::PAYLOAD_TOO_LARGE, "The request is too large.");
+        return failure(StatusCode::PAYLOAD_TOO_LARGE, "too_large", "The request is too large.");
     };
     let target = parts.uri.path_and_query().map(|value| value.as_str().to_string()).unwrap_or_else(|| parts.uri.path().to_string());
     let mut outgoing = axum::http::Request::builder().method(parts.method.clone()).uri(target).header(header::HOST, authority.as_str());
@@ -104,18 +106,18 @@ pub async fn proxy(State(server): State<Arc<Server>>, request: Request) -> Respo
     let peer = parts.extensions.get::<ConnectInfo<SocketAddr>>().map_or_else(|| "unknown".to_string(), |info| info.0.ip().to_string());
     outgoing = outgoing.header(RELAY_HEADER, peer);
     let Ok(outgoing) = outgoing.header(header::CONTENT_LENGTH, bytes.len()).body(Body::from(bytes)) else {
-        return failure(StatusCode::BAD_REQUEST, "The request could not be passed on.");
+        return failure(StatusCode::BAD_REQUEST, "not_passed_on", "The request could not be passed on.");
     };
     let sent = tokio::time::timeout(ANSWER_TIMEOUT, send(&authority, outgoing)).await;
     match sent {
-        Err(_) => failure(StatusCode::GATEWAY_TIMEOUT, "The accounts service did not answer in time."),
-        Ok(Err(reason)) => failure(StatusCode::BAD_GATEWAY, &reason),
+        Err(_) => failure(StatusCode::GATEWAY_TIMEOUT, "timeout", "The accounts service did not answer in time."),
+        Ok(Err(reason)) => failure(StatusCode::BAD_GATEWAY, "unreachable", &reason),
         Ok(Ok(response)) => {
             let status = response.status();
             let content_type = response.headers().get(header::CONTENT_TYPE).cloned();
             let attachment = response.headers().get(header::CONTENT_DISPOSITION).cloned().filter(|_| disposition);
             let Ok(collected) = axum::body::to_bytes(Body::new(response.into_body()), MAX_ANSWER).await else {
-                return failure(StatusCode::BAD_GATEWAY, "The accounts service's answer could not be read.");
+                return failure(StatusCode::BAD_GATEWAY, "unreadable", "The accounts service's answer could not be read.");
             };
             let mut answer = (status, collected).into_response();
             if let Some(value) = content_type {

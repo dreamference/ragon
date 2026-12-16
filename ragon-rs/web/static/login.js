@@ -21,10 +21,20 @@
     var words = nested ? error.message : body && body.error_description;
     return { code: typeof code === "string" ? code : "", words: typeof words === "string" ? words : "" };
   }
+  // Why the server's relay to the accounts service refused (error.reason), in the page's language.
+  function relayText(reason) {
+    return reason === "unreachable" ? t("access.js.relayUnreachable", "authentication server unreachable")
+      : reason === "bad_address" ? t("access.js.relayBadAddress", "The accounts service address is not a plain http URL.")
+      : reason === "too_large" ? t("access.js.relayTooLarge", "The request is too large.")
+      : reason === "not_passed_on" ? t("access.js.relayNotPassedOn", "The request could not be passed on.")
+      : reason === "timeout" ? t("access.js.relayTimeout", "The accounts service did not answer in time.")
+      : reason === "unreadable" ? t("access.js.relayUnreadable", "The accounts service's answer could not be read.")
+      : "";
+  }
   function refusal(body, text) {
     var why = refused(body);
     if (why.code || why.words) console.warn("refused:", why.code, why.words);
-    return text;
+    return (why.code === "accounts_unavailable" && relayText(body.error.reason)) || text;
   }
   var KEY = "ragon.session";
   var path = location.pathname;

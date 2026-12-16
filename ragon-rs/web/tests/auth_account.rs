@@ -194,6 +194,7 @@ async fn the_proxy_refuses_without_the_sign_in_and_reports_an_unreachable_servic
     let (status, _, body) = call(&server, get("/ragon/v1/users/me", &cookie)).await;
     assert_eq!(status, StatusCode::BAD_GATEWAY);
     assert!(body.contains("accounts_unavailable"), "{body}");
+    assert!(body.contains(r#""reason":"unreachable""#), "{body}");
     let https = Arc::new(Server::new(config(&scratch.0, Some("https://node:8000".to_string()))).unwrap());
     let cookie = self::cookie(&https).await;
     let (status, _, _) = call(&https, get("/oauth/token", &cookie)).await;
