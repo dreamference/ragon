@@ -20,3 +20,9 @@ path = "src/lib.rs"
 
 [dependencies]
 ragon-supervisor = { path = "../supervisor" }
+
+[features]
+# tests/confined_descriptor.rs runs the descriptor through the supervisor's `confined` class and
+# firewall rules, which are on rel11/w-shared (PR #522) and not yet on next/0.9.11: with that
+# supervisor beside this crate, `cargo test --features shared-confined`. The gate goes when #522 lands.
+shared-confined = []

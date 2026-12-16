@@ -40,7 +40,7 @@ A change to a module someone else owns goes through that owner (an inbox line). 
   - `prove(program)`, which picks the check for this system;
   - `by_namespace(net_dev)`: only loopback (Linux, and the bwrap integration test).
 - On Windows `prove` refuses for now. The descriptor `sidecars/netbird-server.json` is `confined` (I1), so the shared install gives the program an unnarrowed inbound and outbound block on every profile (`ragon_supervisor::sidecar_run::firewall_rules`, `firewall::Block::BOTH`; tested from the real descriptor and policy by `tests/confined_descriptor.rs`). Reading those two rules back is firewall code, so it is rel11-w-shared's (HOOK sent); `prove` will call it.
-- This branch includes rel11/w-shared (PR #522) for the `confined` class: PR #538 lands after #522.
+- The `confined` class and its rules are on rel11/w-shared (PR #522). Until #522 is in next/0.9.11 the descriptor test is behind the `shared-confined` feature: `cargo test --features shared-confined` with rel11/w-shared's supervisor in ../supervisor.
 
 ### `management` (NetBird's REST API over a caller-supplied HTTPS)
 - `trait Transport { fn request(&mut self, method, path, body: Option<&str>, token: Option<&str>) -> (u16, String) }`. It sends `Authorization: Token <token>` and returns status 0 when nothing answered. The launcher's implementation (reqwest and rustls, CA pinned) belongs to rel11-w-remote-client.

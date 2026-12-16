@@ -3,6 +3,10 @@
 //! and the firewall rules the elevated install makes from it (interfaces I1: `confined` = its
 //! program blocked inbound and outbound on every profile, reached on loopback only). The Windows
 //! read-back of the two rules is the shared owner's; see `confine.rs`.
+//!
+//! Needs rel11/w-shared's supervisor (PR #522): `cargo test --features shared-confined` with it
+//! in ../supervisor. Without the feature this file is empty.
+#![cfg(feature = "shared-confined")]
 
 use std::path::PathBuf;
 
