@@ -248,6 +248,21 @@ async fn a_login_link_works_once() {
     assert!(headers.get(header::SET_COOKIE).is_none());
 }
 
+#[tokio::test]
+async fn device_refusal_keeps_its_status_and_styles_only_the_browser_document() {
+    let scratch = scratch("refusal-page");
+    let server = Server::new(config(&scratch.dir, 3100, Vec::new())).unwrap();
+    for (accept, content_type) in [("text/html", "text/html"), ("*/*", "text/plain")] {
+        let req = request("GET", "/devices").header(header::ACCEPT, accept).body(Body::empty()).unwrap();
+        let (status, headers, body) = call(&server, req).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert!(headers[header::CONTENT_TYPE].to_str().unwrap().starts_with(content_type));
+        assert_eq!(headers[header::VARY], "Accept");
+        assert!(body.contains("Sign in first"));
+        assert_eq!(body.contains("/pair.css"), accept == "text/html");
+    }
+}
+
 /// A build with the UI embedded (`RAGON_WEB_UI_DIST`, as every `ragon` build sets it) serves the
 /// UI's page with the bridge first, and every asset the page names. Without it there is nothing
 /// to check but the placeholder.

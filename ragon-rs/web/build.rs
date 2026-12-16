@@ -22,6 +22,8 @@ fn walk(root: &Path, dir: &Path, files: &mut Vec<(String, PathBuf)>) {
 
 fn main() {
     println!("cargo:rerun-if-env-changed=RAGON_WEB_UI_DIST");
+    println!("cargo:rerun-if-changed=static/design.css");
+    println!("cargo:rerun-if-changed=static/pair.css");
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets OUT_DIR")).join("ui_assets.rs");
     let output_dir = out.parent().expect("output directory");
     let mut access_css = String::new();
