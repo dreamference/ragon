@@ -1,0 +1,84 @@
+// The Ask Ragon box's anchors (spec §18.2): every page control the box may name carries a stable id.
+// A page registers a control by spreading `askAnchor(page, id)` on it; `scripts/gen_admin_ask_reference.py`
+// reads these calls (string literals only) into ragon-rs/web/admin-reference.json, and the reference test
+// fails when a page control has no anchor or an anchor is missing from the reference.
+import type { Area } from "../english";
+
+/** The DOM attributes of a registered control. */
+export interface AskAnchor { "data-ask-id": string; "data-ask-page": Area; "data-ask-node"?: string }
+
+/**
+ * Registers one control of a page. `page` is the `areas` key the control lives on; `id` is the action id for an
+ * action's button or form, `<action>.<field>` for one of its inputs, `fact.<page>.<name>` for a read-only status
+ * card or notice and `<page>.<name>` for any other page control. `node` names the node of a per-node row.
+ */
+export const askAnchor = (page: Area, id: string, node?: string): AskAnchor =>
+  node === undefined ? { "data-ask-id": id, "data-ask-page": page } : { "data-ask-id": id, "data-ask-page": page, "data-ask-node": node };
+
+/** Where "take me there" goes: a node, a page and one registered control (none: the page itself). */
+export interface AskDestination { node: string; page: Area; control?: string }
+
+/** How long the highlight stays on the reached control, in milliseconds. */
+export const HIGHLIGHT_MS = 4000;
+
+/** The class the shared style source gives the temporary highlight (HOOK adm-style-parity). */
+export const HIGHLIGHT_CLASS = "ask-highlight";
+
+const escape = (value: string): string => value.replace(/["\\]/g, "\\$&");
+
+/** The selector of a destination's control: per-node rows match their node, page-wide controls match alone. */
+export function anchorSelector({ page, control }: { page: Area; control: string }, node?: string): string {
+  const base = `[data-ask-page="${escape(page)}"][data-ask-id="${escape(control)}"]`;
+  return node === undefined ? base : `${base}[data-ask-node="${escape(node)}"]`;
+}
+
+/**
+ * The one element a destination names in `root`, or null when it is absent, hidden or ambiguous: a per-node
+ * element for the destination's node wins, else exactly one page-wide element; two matches fail closed.
+ */
+export function findAnchor(root: ParentNode, destination: AskDestination & { control: string }): HTMLElement | null {
+  const named = { page: destination.page, control: destination.control };
+  const perNode = Array.from(root.querySelectorAll<HTMLElement>(anchorSelector(named, destination.node)));
+  const candidates = perNode.length ? perNode : Array.from(root.querySelectorAll<HTMLElement>(anchorSelector(named)))
+    .filter(element => !element.hasAttribute("data-ask-node"));
+  if (candidates.length !== 1) return null;
+  const [element] = candidates;
+  return element.closest("[hidden],[aria-hidden='true'],[inert]") ? null : element;
+}
+
+/** What "take me there" needs from the shell: select the node and open the page, resolving once rendered. */
+export interface AskNavigator {
+  open(page: Area, node: string): Promise<void>;
+  root(): ParentNode;
+  announce(label: string): void;
+}
+
+/** The label a screen reader hears for the reached control: its own label, else its aria-label, else the id. */
+export function anchorLabel(element: HTMLElement): string {
+  const own = element.getAttribute("aria-label") ?? element.closest("label")?.textContent ?? element.textContent;
+  return (own ?? "").trim() || element.getAttribute("data-ask-id") || "";
+}
+
+/**
+ * "Take me there": select the node, open the page, scroll the control into view, focus it and highlight it for
+ * a moment. It never submits anything. Returns false (and touches nothing) when the control is not there.
+ */
+export async function takeMeThere(navigator: AskNavigator, destination: AskDestination,
+  later: (run: () => void, ms: number) => void = (run, ms) => { setTimeout(run, ms); }): Promise<boolean> {
+  await navigator.open(destination.page, destination.node);
+  if (destination.control === undefined) return true;
+  const element = findAnchor(navigator.root(), { ...destination, control: destination.control });
+  if (!element) return false;
+  for (let fold = element.closest("details"); fold; fold = fold.parentElement?.closest("details") ?? null) {
+    (fold as HTMLDetailsElement).open = true;
+  }
+  const target = element.matches("input,select,textarea,button,a,[tabindex]") ? element
+    : element.querySelector<HTMLElement>("input,select,textarea,button,a,[tabindex]") ?? element;
+  element.scrollIntoView?.({ block: "center" });
+  if (target === element && !element.matches("input,select,textarea,button,a,[tabindex]")) element.setAttribute("tabindex", "-1");
+  target.focus({ preventScroll: true });
+  element.classList.add(HIGHLIGHT_CLASS);
+  later(() => element.classList.remove(HIGHLIGHT_CLASS), HIGHLIGHT_MS);
+  navigator.announce(anchorLabel(element));
+  return true;
+}

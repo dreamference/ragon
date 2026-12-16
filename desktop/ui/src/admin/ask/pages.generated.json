@@ -1,0 +1,1931 @@
+[
+  {
+    "page": "accounts",
+    "id": "accounts.keys",
+    "kind": "control",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "accounts.removed",
+    "kind": "control",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "accounts.stop-kind",
+    "kind": "control",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "accounts.stop-target",
+    "kind": "control",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.group.list",
+    "kind": "action",
+    "action": "node.group.list",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.group.remove",
+    "kind": "action",
+    "action": "node.group.remove",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.group.remove.group",
+    "kind": "field",
+    "action": "node.group.remove",
+    "field": "group",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.group.set",
+    "kind": "action",
+    "action": "node.group.set",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.group.set.group",
+    "kind": "field",
+    "action": "node.group.set",
+    "field": "group",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.group.set.members",
+    "kind": "field",
+    "action": "node.group.set",
+    "field": "members",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.group.set.sessions",
+    "kind": "field",
+    "action": "node.group.set",
+    "field": "sessions",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.group.set.tokensPerDay",
+    "kind": "field",
+    "action": "node.group.set",
+    "field": "tokensPerDay",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.user.channels",
+    "kind": "action",
+    "action": "node.user.channels",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.user.channels.name",
+    "kind": "field",
+    "action": "node.user.channels",
+    "field": "name",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.user.demote",
+    "kind": "action",
+    "action": "node.user.demote",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.user.demote.name",
+    "kind": "field",
+    "action": "node.user.demote",
+    "field": "name",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.user.invite",
+    "kind": "action",
+    "action": "node.user.invite",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.user.invite-revoke",
+    "kind": "action",
+    "action": "node.user.invite-revoke",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.user.invite-revoke.invite",
+    "kind": "field",
+    "action": "node.user.invite-revoke",
+    "field": "invite",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.user.invite.expires",
+    "kind": "field",
+    "action": "node.user.invite",
+    "field": "expires",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.user.invite.group",
+    "kind": "field",
+    "action": "node.user.invite",
+    "field": "group",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.user.invite.note",
+    "kind": "field",
+    "action": "node.user.invite",
+    "field": "note",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.user.invite.role",
+    "kind": "field",
+    "action": "node.user.invite",
+    "field": "role",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.user.invites",
+    "kind": "action",
+    "action": "node.user.invites",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.user.limits",
+    "kind": "action",
+    "action": "node.user.limits",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.user.limits.name",
+    "kind": "field",
+    "action": "node.user.limits",
+    "field": "name",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.user.limits.sessions",
+    "kind": "field",
+    "action": "node.user.limits",
+    "field": "sessions",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.user.limits.tokensPerDay",
+    "kind": "field",
+    "action": "node.user.limits",
+    "field": "tokensPerDay",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.user.list",
+    "kind": "action",
+    "action": "node.user.list",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.user.list.sessions",
+    "kind": "field",
+    "action": "node.user.list",
+    "field": "sessions",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.user.promote",
+    "kind": "action",
+    "action": "node.user.promote",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.user.promote.name",
+    "kind": "field",
+    "action": "node.user.promote",
+    "field": "name",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.user.purge",
+    "kind": "action",
+    "action": "node.user.purge",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.user.purge.name",
+    "kind": "field",
+    "action": "node.user.purge",
+    "field": "name",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.user.remove",
+    "kind": "action",
+    "action": "node.user.remove",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.user.remove.name",
+    "kind": "field",
+    "action": "node.user.remove",
+    "field": "name",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.user.reset",
+    "kind": "action",
+    "action": "node.user.reset",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.user.reset.channel",
+    "kind": "field",
+    "action": "node.user.reset",
+    "field": "channel",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.user.reset.handOver",
+    "kind": "field",
+    "action": "node.user.reset",
+    "field": "handOver",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.user.reset.name",
+    "kind": "field",
+    "action": "node.user.reset",
+    "field": "name",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.user.restore",
+    "kind": "action",
+    "action": "node.user.restore",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.user.restore.name",
+    "kind": "field",
+    "action": "node.user.restore",
+    "field": "name",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.user.stop",
+    "kind": "action",
+    "action": "node.user.stop",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.user.stop.device",
+    "kind": "field",
+    "action": "node.user.stop",
+    "field": "device",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.user.stop.key",
+    "kind": "field",
+    "action": "node.user.stop",
+    "field": "key",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.user.stop.name",
+    "kind": "field",
+    "action": "node.user.stop",
+    "field": "name",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.user.stop.session",
+    "kind": "field",
+    "action": "node.user.stop",
+    "field": "session",
+    "perNode": false
+  },
+  {
+    "page": "audit",
+    "id": "audit.search.action",
+    "kind": "field",
+    "action": "audit.search",
+    "field": "action",
+    "perNode": false
+  },
+  {
+    "page": "audit",
+    "id": "audit.search.from",
+    "kind": "field",
+    "action": "audit.search",
+    "field": "from",
+    "perNode": false
+  },
+  {
+    "page": "audit",
+    "id": "audit.search.node",
+    "kind": "field",
+    "action": "audit.search",
+    "field": "node",
+    "perNode": false
+  },
+  {
+    "page": "audit",
+    "id": "audit.search.result",
+    "kind": "field",
+    "action": "audit.search",
+    "field": "result",
+    "perNode": false
+  },
+  {
+    "page": "audit",
+    "id": "audit.search.to",
+    "kind": "field",
+    "action": "audit.search",
+    "field": "to",
+    "perNode": false
+  },
+  {
+    "page": "audit",
+    "id": "audit.search.who",
+    "kind": "field",
+    "action": "audit.search",
+    "field": "who",
+    "perNode": false
+  },
+  {
+    "page": "audit",
+    "id": "fact.audit.retention",
+    "kind": "fact",
+    "perNode": false
+  },
+  {
+    "page": "backups",
+    "id": "backup.destination",
+    "kind": "action",
+    "action": "backup.destination",
+    "perNode": false
+  },
+  {
+    "page": "backups",
+    "id": "backup.destination.destination",
+    "kind": "field",
+    "action": "backup.destination",
+    "field": "destination",
+    "perNode": false
+  },
+  {
+    "page": "backups",
+    "id": "backup.destination.passphrase",
+    "kind": "field",
+    "action": "backup.destination",
+    "field": "passphrase",
+    "perNode": false
+  },
+  {
+    "page": "backups",
+    "id": "backup.destinations",
+    "kind": "action",
+    "action": "backup.destinations",
+    "perNode": false
+  },
+  {
+    "page": "backups",
+    "id": "backup.destinations.node",
+    "kind": "field",
+    "action": "backup.destinations",
+    "field": "node",
+    "perNode": false
+  },
+  {
+    "page": "backups",
+    "id": "backup.now",
+    "kind": "action",
+    "action": "backup.now",
+    "perNode": false
+  },
+  {
+    "page": "backups",
+    "id": "backup.now.nodes",
+    "kind": "field",
+    "action": "backup.now",
+    "field": "nodes",
+    "perNode": false
+  },
+  {
+    "page": "backups",
+    "id": "backup.restore",
+    "kind": "action",
+    "action": "backup.restore",
+    "perNode": false
+  },
+  {
+    "page": "backups",
+    "id": "backup.restore.backup",
+    "kind": "field",
+    "action": "backup.restore",
+    "field": "backup",
+    "perNode": false
+  },
+  {
+    "page": "backups",
+    "id": "backup.restore.passphrase",
+    "kind": "field",
+    "action": "backup.restore",
+    "field": "passphrase",
+    "perNode": false
+  },
+  {
+    "page": "backups",
+    "id": "backup.set",
+    "kind": "action",
+    "action": "backup.set",
+    "perNode": false
+  },
+  {
+    "page": "backups",
+    "id": "backup.set.at",
+    "kind": "field",
+    "action": "backup.set",
+    "field": "at",
+    "perNode": false
+  },
+  {
+    "page": "backups",
+    "id": "backup.set.every",
+    "kind": "field",
+    "action": "backup.set",
+    "field": "every",
+    "perNode": false
+  },
+  {
+    "page": "backups",
+    "id": "backup.status",
+    "kind": "action",
+    "action": "backup.status",
+    "perNode": false
+  },
+  {
+    "page": "backups",
+    "id": "fact.backups.destination",
+    "kind": "fact",
+    "perNode": false
+  },
+  {
+    "page": "backups",
+    "id": "fact.backups.key",
+    "kind": "fact",
+    "perNode": false
+  },
+  {
+    "page": "backups",
+    "id": "fact.backups.last-result",
+    "kind": "fact",
+    "perNode": false
+  },
+  {
+    "page": "backups",
+    "id": "fact.backups.next-run",
+    "kind": "fact",
+    "perNode": false
+  },
+  {
+    "page": "dashboard",
+    "id": "dashboard.filter-state",
+    "kind": "control",
+    "perNode": false
+  },
+  {
+    "page": "dashboard",
+    "id": "dashboard.filter-tag",
+    "kind": "control",
+    "perNode": false
+  },
+  {
+    "page": "dashboard",
+    "id": "dashboard.metric",
+    "kind": "control",
+    "perNode": false
+  },
+  {
+    "page": "dashboard",
+    "id": "dashboard.period",
+    "kind": "control",
+    "perNode": false
+  },
+  {
+    "page": "dashboard",
+    "id": "dashboard.search",
+    "kind": "control",
+    "perNode": false
+  },
+  {
+    "page": "dashboard",
+    "id": "dashboard.select-node",
+    "kind": "control",
+    "perNode": true
+  },
+  {
+    "page": "dashboard",
+    "id": "dashboard.summary",
+    "kind": "action",
+    "action": "dashboard.summary",
+    "perNode": false
+  },
+  {
+    "page": "dashboard",
+    "id": "fact.dashboard.bridges",
+    "kind": "fact",
+    "perNode": true
+  },
+  {
+    "page": "dashboard",
+    "id": "fact.dashboard.gpu",
+    "kind": "fact",
+    "perNode": true
+  },
+  {
+    "page": "dashboard",
+    "id": "fact.dashboard.last-backup",
+    "kind": "fact",
+    "perNode": true
+  },
+  {
+    "page": "dashboard",
+    "id": "fact.dashboard.memory",
+    "kind": "fact",
+    "perNode": true
+  },
+  {
+    "page": "dashboard",
+    "id": "fact.dashboard.problems",
+    "kind": "fact",
+    "perNode": false
+  },
+  {
+    "page": "dashboard",
+    "id": "fact.dashboard.served-model",
+    "kind": "fact",
+    "perNode": true
+  },
+  {
+    "page": "dashboard",
+    "id": "fact.dashboard.sessions",
+    "kind": "fact",
+    "perNode": true
+  },
+  {
+    "page": "dashboard",
+    "id": "fact.dashboard.state",
+    "kind": "fact",
+    "perNode": true
+  },
+  {
+    "page": "dashboard",
+    "id": "fact.dashboard.temperature",
+    "kind": "fact",
+    "perNode": true
+  },
+  {
+    "page": "dashboard",
+    "id": "fact.dashboard.version",
+    "kind": "fact",
+    "perNode": true
+  },
+  {
+    "page": "dashboard",
+    "id": "fleet.run.action",
+    "kind": "field",
+    "action": "fleet.run",
+    "field": "action",
+    "perNode": false
+  },
+  {
+    "page": "dashboard",
+    "id": "fleet.tag.set.tag",
+    "kind": "field",
+    "action": "fleet.tag.set",
+    "field": "tag",
+    "perNode": true
+  },
+  {
+    "page": "dashboard",
+    "id": "status",
+    "kind": "action",
+    "action": "status",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "audit.egress",
+    "kind": "action",
+    "action": "audit.egress",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "audit.egress.prompt",
+    "kind": "field",
+    "action": "audit.egress",
+    "field": "prompt",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "audit.egress.surface",
+    "kind": "field",
+    "action": "audit.egress",
+    "field": "surface",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "codex.build",
+    "kind": "action",
+    "action": "codex.build",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "codex.build.force",
+    "kind": "field",
+    "action": "codex.build",
+    "field": "force",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "codex.build.noAudit",
+    "kind": "field",
+    "action": "codex.build",
+    "field": "noAudit",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "codex.test",
+    "kind": "action",
+    "action": "codex.test",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "codex.test.acceptSnapshots",
+    "kind": "field",
+    "action": "codex.test",
+    "field": "acceptSnapshots",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "codex.test.filter",
+    "kind": "field",
+    "action": "codex.test",
+    "field": "filter",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "codex.test.jobs",
+    "kind": "field",
+    "action": "codex.test",
+    "field": "jobs",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "codex.test.memoryMax",
+    "kind": "field",
+    "action": "codex.test",
+    "field": "memoryMax",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "codex.test.testThreads",
+    "kind": "field",
+    "action": "codex.test",
+    "field": "testThreads",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "desktop.build",
+    "kind": "action",
+    "action": "desktop.build",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.build-images",
+    "kind": "action",
+    "action": "swe-bench.build-images",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.build-images.dataset",
+    "kind": "field",
+    "action": "swe-bench.build-images",
+    "field": "dataset",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.build-images.force",
+    "kind": "field",
+    "action": "swe-bench.build-images",
+    "field": "force",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.build-images.instances",
+    "kind": "field",
+    "action": "swe-bench.build-images",
+    "field": "instances",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.build-images.languages",
+    "kind": "field",
+    "action": "swe-bench.build-images",
+    "field": "languages",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.build-images.limit",
+    "kind": "field",
+    "action": "swe-bench.build-images",
+    "field": "limit",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.build-images.subset",
+    "kind": "field",
+    "action": "swe-bench.build-images",
+    "field": "subset",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.build-images.validate",
+    "kind": "field",
+    "action": "swe-bench.build-images",
+    "field": "validate",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.clean",
+    "kind": "action",
+    "action": "swe-bench.clean",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.clean.images",
+    "kind": "field",
+    "action": "swe-bench.clean",
+    "field": "images",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.clean.run",
+    "kind": "field",
+    "action": "swe-bench.clean",
+    "field": "run",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.eval",
+    "kind": "action",
+    "action": "swe-bench.eval",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.eval.dropTestHunks",
+    "kind": "field",
+    "action": "swe-bench.eval",
+    "field": "dropTestHunks",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.eval.imageChunk",
+    "kind": "field",
+    "action": "swe-bench.eval",
+    "field": "imageChunk",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.eval.removeImages",
+    "kind": "field",
+    "action": "swe-bench.eval",
+    "field": "removeImages",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.eval.run",
+    "kind": "field",
+    "action": "swe-bench.eval",
+    "field": "run",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.merge",
+    "kind": "action",
+    "action": "swe-bench.merge",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.merge.name",
+    "kind": "field",
+    "action": "swe-bench.merge",
+    "field": "name",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.merge.runs",
+    "kind": "field",
+    "action": "swe-bench.merge",
+    "field": "runs",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.pin-images",
+    "kind": "action",
+    "action": "swe-bench.pin-images",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.pin-images.accept",
+    "kind": "field",
+    "action": "swe-bench.pin-images",
+    "field": "accept",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.pin-images.new",
+    "kind": "field",
+    "action": "swe-bench.pin-images",
+    "field": "new",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.report",
+    "kind": "action",
+    "action": "swe-bench.report",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.report.against",
+    "kind": "field",
+    "action": "swe-bench.report",
+    "field": "against",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.report.dropTestHunks",
+    "kind": "field",
+    "action": "swe-bench.report",
+    "field": "dropTestHunks",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.report.run",
+    "kind": "field",
+    "action": "swe-bench.report",
+    "field": "run",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.run",
+    "kind": "action",
+    "action": "swe-bench.run",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.run.applyPatch",
+    "kind": "field",
+    "action": "swe-bench.run",
+    "field": "applyPatch",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.run.codeIndex",
+    "kind": "field",
+    "action": "swe-bench.run",
+    "field": "codeIndex",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.run.compat",
+    "kind": "field",
+    "action": "swe-bench.run",
+    "field": "compat",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.run.dataset",
+    "kind": "field",
+    "action": "swe-bench.run",
+    "field": "dataset",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.run.digestInside",
+    "kind": "field",
+    "action": "swe-bench.run",
+    "field": "digestInside",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.run.dropOldOutputs",
+    "kind": "field",
+    "action": "swe-bench.run",
+    "field": "dropOldOutputs",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.run.eval",
+    "kind": "field",
+    "action": "swe-bench.run",
+    "field": "eval",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.run.execTool",
+    "kind": "field",
+    "action": "swe-bench.run",
+    "field": "execTool",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.run.finishCheck",
+    "kind": "field",
+    "action": "swe-bench.run",
+    "field": "finishCheck",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.run.hideOld",
+    "kind": "field",
+    "action": "swe-bench.run",
+    "field": "hideOld",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.run.hooks",
+    "kind": "field",
+    "action": "swe-bench.run",
+    "field": "hooks",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.run.idleMinutes",
+    "kind": "field",
+    "action": "swe-bench.run",
+    "field": "idleMinutes",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.run.ignoreOpenSessions",
+    "kind": "field",
+    "action": "swe-bench.run",
+    "field": "ignoreOpenSessions",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.run.imageChunk",
+    "kind": "field",
+    "action": "swe-bench.run",
+    "field": "imageChunk",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.run.instances",
+    "kind": "field",
+    "action": "swe-bench.run",
+    "field": "instances",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.run.label",
+    "kind": "field",
+    "action": "swe-bench.run",
+    "field": "label",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.run.limit",
+    "kind": "field",
+    "action": "swe-bench.run",
+    "field": "limit",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.run.loopGuard",
+    "kind": "field",
+    "action": "swe-bench.run",
+    "field": "loopGuard",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.run.mask",
+    "kind": "field",
+    "action": "swe-bench.run",
+    "field": "mask",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.run.name",
+    "kind": "field",
+    "action": "swe-bench.run",
+    "field": "name",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.run.outputBudget",
+    "kind": "field",
+    "action": "swe-bench.run",
+    "field": "outputBudget",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.run.prompt",
+    "kind": "field",
+    "action": "swe-bench.run",
+    "field": "prompt",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.run.refine",
+    "kind": "field",
+    "action": "swe-bench.run",
+    "field": "refine",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.run.refineVersion",
+    "kind": "field",
+    "action": "swe-bench.run",
+    "field": "refineVersion",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.run.removeImages",
+    "kind": "field",
+    "action": "swe-bench.run",
+    "field": "removeImages",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.run.restartAfterCompactions",
+    "kind": "field",
+    "action": "swe-bench.run",
+    "field": "restartAfterCompactions",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.run.reviewTurn",
+    "kind": "field",
+    "action": "swe-bench.run",
+    "field": "reviewTurn",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.run.sampling",
+    "kind": "field",
+    "action": "swe-bench.run",
+    "field": "sampling",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.run.shard",
+    "kind": "field",
+    "action": "swe-bench.run",
+    "field": "shard",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.run.strategyHint",
+    "kind": "field",
+    "action": "swe-bench.run",
+    "field": "strategyHint",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.run.stripNames",
+    "kind": "field",
+    "action": "swe-bench.run",
+    "field": "stripNames",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.run.subset",
+    "kind": "field",
+    "action": "swe-bench.run",
+    "field": "subset",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.run.taskRules",
+    "kind": "field",
+    "action": "swe-bench.run",
+    "field": "taskRules",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.run.testGuard",
+    "kind": "field",
+    "action": "swe-bench.run",
+    "field": "testGuard",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.run.turnEndCompaction",
+    "kind": "field",
+    "action": "swe-bench.run",
+    "field": "turnEndCompaction",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.run.until",
+    "kind": "field",
+    "action": "swe-bench.run",
+    "field": "until",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.setup",
+    "kind": "action",
+    "action": "swe-bench.setup",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.setup.dataset",
+    "kind": "field",
+    "action": "swe-bench.setup",
+    "field": "dataset",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.setup.force",
+    "kind": "field",
+    "action": "swe-bench.setup",
+    "field": "force",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.setup.instances",
+    "kind": "field",
+    "action": "swe-bench.setup",
+    "field": "instances",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.setup.limit",
+    "kind": "field",
+    "action": "swe-bench.setup",
+    "field": "limit",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.setup.validate",
+    "kind": "field",
+    "action": "swe-bench.setup",
+    "field": "validate",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.shard",
+    "kind": "action",
+    "action": "swe-bench.shard",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.shard.balanceBy",
+    "kind": "field",
+    "action": "swe-bench.shard",
+    "field": "balanceBy",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.shard.dataset",
+    "kind": "field",
+    "action": "swe-bench.shard",
+    "field": "dataset",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.shard.list",
+    "kind": "field",
+    "action": "swe-bench.shard",
+    "field": "list",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.shard.shards",
+    "kind": "field",
+    "action": "swe-bench.shard",
+    "field": "shards",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.smoke",
+    "kind": "action",
+    "action": "swe-bench.smoke",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.smoke.idleMinutes",
+    "kind": "field",
+    "action": "swe-bench.smoke",
+    "field": "idleMinutes",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.smoke.ignoreOpenSessions",
+    "kind": "field",
+    "action": "swe-bench.smoke",
+    "field": "ignoreOpenSessions",
+    "perNode": false
+  },
+  {
+    "page": "developer",
+    "id": "swe-bench.status",
+    "kind": "action",
+    "action": "swe-bench.status",
+    "perNode": false
+  },
+  {
+    "page": "energy",
+    "id": "energy.show",
+    "kind": "action",
+    "action": "energy.show",
+    "perNode": false
+  },
+  {
+    "page": "energy",
+    "id": "energy.show.node",
+    "kind": "field",
+    "action": "energy.show",
+    "field": "node",
+    "perNode": false
+  },
+  {
+    "page": "energy",
+    "id": "energy.show.period",
+    "kind": "field",
+    "action": "energy.show",
+    "field": "period",
+    "perNode": false
+  },
+  {
+    "page": "energy",
+    "id": "quiet-hours.set",
+    "kind": "action",
+    "action": "quiet-hours.set",
+    "perNode": false
+  },
+  {
+    "page": "energy",
+    "id": "quiet-hours.set.from",
+    "kind": "field",
+    "action": "quiet-hours.set",
+    "field": "from",
+    "perNode": false
+  },
+  {
+    "page": "energy",
+    "id": "quiet-hours.set.node",
+    "kind": "field",
+    "action": "quiet-hours.set",
+    "field": "node",
+    "perNode": false
+  },
+  {
+    "page": "energy",
+    "id": "quiet-hours.set.to",
+    "kind": "field",
+    "action": "quiet-hours.set",
+    "field": "to",
+    "perNode": false
+  },
+  {
+    "page": "forge",
+    "id": "fact.forge.role",
+    "kind": "fact",
+    "perNode": false
+  },
+  {
+    "page": "forge",
+    "id": "fact.forge.service-state",
+    "kind": "fact",
+    "perNode": false
+  },
+  {
+    "page": "forge",
+    "id": "forge.off",
+    "kind": "action",
+    "action": "forge.off",
+    "perNode": false
+  },
+  {
+    "page": "forge",
+    "id": "forge.on",
+    "kind": "action",
+    "action": "forge.on",
+    "perNode": false
+  },
+  {
+    "page": "forge",
+    "id": "forge.status",
+    "kind": "action",
+    "action": "forge.status",
+    "perNode": false
+  },
+  {
+    "page": "forge",
+    "id": "forge.storage",
+    "kind": "action",
+    "action": "forge.storage",
+    "perNode": false
+  },
+  {
+    "page": "host",
+    "id": "diag.bundle",
+    "kind": "action",
+    "action": "diag.bundle",
+    "perNode": false
+  },
+  {
+    "page": "host",
+    "id": "diag.bundle.node",
+    "kind": "field",
+    "action": "diag.bundle",
+    "field": "node",
+    "perNode": false
+  },
+  {
+    "page": "host",
+    "id": "host.check",
+    "kind": "action",
+    "action": "host.check",
+    "perNode": false
+  },
+  {
+    "page": "host",
+    "id": "host.root-helper.install",
+    "kind": "action",
+    "action": "host.root-helper.install",
+    "perNode": false
+  },
+  {
+    "page": "host",
+    "id": "host.root-helper.remove",
+    "kind": "action",
+    "action": "host.root-helper.remove",
+    "perNode": false
+  },
+  {
+    "page": "host",
+    "id": "host.root-helper.status",
+    "kind": "action",
+    "action": "host.root-helper.status",
+    "perNode": false
+  },
+  {
+    "page": "host",
+    "id": "host.setup",
+    "kind": "action",
+    "action": "host.setup",
+    "perNode": false
+  },
+  {
+    "page": "keys",
+    "id": "admin.key.list",
+    "kind": "action",
+    "action": "admin.key.list",
+    "perNode": false
+  },
+  {
+    "page": "keys",
+    "id": "admin.key.revoke",
+    "kind": "action",
+    "action": "admin.key.revoke",
+    "perNode": false
+  },
+  {
+    "page": "keys",
+    "id": "admin.key.revoke.key",
+    "kind": "field",
+    "action": "admin.key.revoke",
+    "field": "key",
+    "perNode": false
+  },
+  {
+    "page": "keys",
+    "id": "cert.list",
+    "kind": "action",
+    "action": "cert.list",
+    "perNode": false
+  },
+  {
+    "page": "keys",
+    "id": "node.user.stop",
+    "kind": "action",
+    "action": "node.user.stop",
+    "perNode": false
+  },
+  {
+    "page": "keys",
+    "id": "node.user.stop.device",
+    "kind": "field",
+    "action": "node.user.stop",
+    "field": "device",
+    "perNode": false
+  },
+  {
+    "page": "keys",
+    "id": "node.user.stop.key",
+    "kind": "field",
+    "action": "node.user.stop",
+    "field": "key",
+    "perNode": false
+  },
+  {
+    "page": "keys",
+    "id": "node.user.stop.name",
+    "kind": "field",
+    "action": "node.user.stop",
+    "field": "name",
+    "perNode": false
+  },
+  {
+    "page": "keys",
+    "id": "node.user.stop.session",
+    "kind": "field",
+    "action": "node.user.stop",
+    "field": "session",
+    "perNode": false
+  },
+  {
+    "page": "labs",
+    "id": "labs.set",
+    "kind": "action",
+    "action": "labs.set",
+    "perNode": false
+  },
+  {
+    "page": "messengers",
+    "id": "chat.group.allow",
+    "kind": "action",
+    "action": "chat.group.allow",
+    "perNode": false
+  },
+  {
+    "page": "messengers",
+    "id": "chat.group.allow.group",
+    "kind": "field",
+    "action": "chat.group.allow",
+    "field": "group",
+    "perNode": false
+  },
+  {
+    "page": "messengers",
+    "id": "chat.group.allow.messenger",
+    "kind": "field",
+    "action": "chat.group.allow",
+    "field": "messenger",
+    "perNode": false
+  },
+  {
+    "page": "messengers",
+    "id": "chat.group.disallow",
+    "kind": "action",
+    "action": "chat.group.disallow",
+    "perNode": false
+  },
+  {
+    "page": "messengers",
+    "id": "chat.group.disallow.group",
+    "kind": "field",
+    "action": "chat.group.disallow",
+    "field": "group",
+    "perNode": false
+  },
+  {
+    "page": "messengers",
+    "id": "chat.group.disallow.messenger",
+    "kind": "field",
+    "action": "chat.group.disallow",
+    "field": "messenger",
+    "perNode": false
+  },
+  {
+    "page": "messengers",
+    "id": "chat.group.list",
+    "kind": "action",
+    "action": "chat.group.list",
+    "perNode": false
+  },
+  {
+    "page": "messengers",
+    "id": "chat.group.list.messenger",
+    "kind": "field",
+    "action": "chat.group.list",
+    "field": "messenger",
+    "perNode": false
+  },
+  {
+    "page": "messengers",
+    "id": "chat.group.member-add",
+    "kind": "action",
+    "action": "chat.group.member-add",
+    "perNode": false
+  },
+  {
+    "page": "messengers",
+    "id": "chat.group.member-add.group",
+    "kind": "field",
+    "action": "chat.group.member-add",
+    "field": "group",
+    "perNode": false
+  },
+  {
+    "page": "messengers",
+    "id": "chat.group.member-add.messenger",
+    "kind": "field",
+    "action": "chat.group.member-add",
+    "field": "messenger",
+    "perNode": false
+  },
+  {
+    "page": "messengers",
+    "id": "chat.group.member-add.user",
+    "kind": "field",
+    "action": "chat.group.member-add",
+    "field": "user",
+    "perNode": false
+  },
+  {
+    "page": "messengers",
+    "id": "chat.group.member-list",
+    "kind": "action",
+    "action": "chat.group.member-list",
+    "perNode": false
+  },
+  {
+    "page": "messengers",
+    "id": "chat.group.member-list.group",
+    "kind": "field",
+    "action": "chat.group.member-list",
+    "field": "group",
+    "perNode": false
+  },
+  {
+    "page": "messengers",
+    "id": "chat.group.member-list.messenger",
+    "kind": "field",
+    "action": "chat.group.member-list",
+    "field": "messenger",
+    "perNode": false
+  },
+  {
+    "page": "messengers",
+    "id": "chat.group.member-remove",
+    "kind": "action",
+    "action": "chat.group.member-remove",
+    "perNode": false
+  },
+  {
+    "page": "messengers",
+    "id": "chat.group.member-remove.group",
+    "kind": "field",
+    "action": "chat.group.member-remove",
+    "field": "group",
+    "perNode": false
+  },
+  {
+    "page": "messengers",
+    "id": "chat.group.member-remove.messenger",
+    "kind": "field",
+    "action": "chat.group.member-remove",
+    "field": "messenger",
+    "perNode": false
+  },
+  {
+    "page": "messengers",
+    "id": "chat.group.member-remove.user",
+    "kind": "field",
+    "action": "chat.group.member-remove",
+    "field": "user",
+    "perNode": false
+  },
+  {
+    "page": "server",
+    "id": "server.start",
+    "kind": "action",
+    "action": "server.start",
+    "perNode": false
+  },
+  {
+    "page": "server",
+    "id": "server.stop",
+    "kind": "action",
+    "action": "server.stop",
+    "perNode": false
+  },
+  {
+    "page": "server",
+    "id": "server.stop.port",
+    "kind": "field",
+    "action": "server.stop",
+    "field": "port",
+    "perNode": false
+  },
+  {
+    "page": "settings",
+    "id": "settings.developer",
+    "kind": "control",
+    "perNode": false
+  },
+  {
+    "page": "sidecars",
+    "id": "airgap.set",
+    "kind": "action",
+    "action": "airgap.set",
+    "perNode": false
+  },
+  {
+    "page": "sidecars",
+    "id": "airgap.set.level",
+    "kind": "field",
+    "action": "airgap.set",
+    "field": "level",
+    "perNode": false
+  },
+  {
+    "page": "sidecars",
+    "id": "airgap.status",
+    "kind": "action",
+    "action": "airgap.status",
+    "perNode": false
+  },
+  {
+    "page": "sidecars",
+    "id": "code.setup",
+    "kind": "action",
+    "action": "code.setup",
+    "perNode": false
+  },
+  {
+    "page": "sidecars",
+    "id": "codex.start",
+    "kind": "action",
+    "action": "codex.start",
+    "perNode": false
+  },
+  {
+    "page": "sidecars",
+    "id": "codex.stop",
+    "kind": "action",
+    "action": "codex.stop",
+    "perNode": false
+  },
+  {
+    "page": "sidecars",
+    "id": "desktop.install",
+    "kind": "action",
+    "action": "desktop.install",
+    "perNode": false
+  },
+  {
+    "page": "sidecars",
+    "id": "desktop.status",
+    "kind": "action",
+    "action": "desktop.status",
+    "perNode": false
+  },
+  {
+    "page": "sidecars",
+    "id": "docs.setup",
+    "kind": "action",
+    "action": "docs.setup",
+    "perNode": false
+  },
+  {
+    "page": "sidecars",
+    "id": "fact.sidecars.configured-mode",
+    "kind": "fact",
+    "perNode": false
+  },
+  {
+    "page": "sidecars",
+    "id": "fact.sidecars.mode",
+    "kind": "fact",
+    "perNode": false
+  },
+  {
+    "page": "sidecars",
+    "id": "google.start",
+    "kind": "action",
+    "action": "google.start",
+    "perNode": false
+  },
+  {
+    "page": "sidecars",
+    "id": "google.status",
+    "kind": "action",
+    "action": "google.status",
+    "perNode": false
+  },
+  {
+    "page": "sidecars",
+    "id": "google.stop",
+    "kind": "action",
+    "action": "google.stop",
+    "perNode": false
+  },
+  {
+    "page": "sidecars",
+    "id": "images.start",
+    "kind": "action",
+    "action": "images.start",
+    "perNode": false
+  },
+  {
+    "page": "sidecars",
+    "id": "images.start.noSiglip",
+    "kind": "field",
+    "action": "images.start",
+    "field": "noSiglip",
+    "perNode": false
+  },
+  {
+    "page": "sidecars",
+    "id": "images.status",
+    "kind": "action",
+    "action": "images.status",
+    "perNode": false
+  },
+  {
+    "page": "sidecars",
+    "id": "images.stop",
+    "kind": "action",
+    "action": "images.stop",
+    "perNode": false
+  },
+  {
+    "page": "sidecars",
+    "id": "searxng.start",
+    "kind": "action",
+    "action": "searxng.start",
+    "perNode": false
+  },
+  {
+    "page": "sidecars",
+    "id": "searxng.status",
+    "kind": "action",
+    "action": "searxng.status",
+    "perNode": false
+  },
+  {
+    "page": "sidecars",
+    "id": "voice.start",
+    "kind": "action",
+    "action": "voice.start",
+    "perNode": false
+  },
+  {
+    "page": "sidecars",
+    "id": "voice.status",
+    "kind": "action",
+    "action": "voice.status",
+    "perNode": false
+  },
+  {
+    "page": "sidecars",
+    "id": "voice.stop",
+    "kind": "action",
+    "action": "voice.stop",
+    "perNode": false
+  }
+]
