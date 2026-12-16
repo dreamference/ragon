@@ -101,3 +101,15 @@ def test_air_gap_mode_refuses_a_public_address_before_connecting(monkeypatch):
     with pytest.raises(EnterpriseError) as refused:
         get("https://idp.test/", "", EnterpriseHttp(lambda: True))
     assert refused.value.code == "airgapped"
+
+
+def test_every_resolved_address_is_tried(server, monkeypatch):
+    base, ca_pem = server
+    port = int(base.rsplit(":", 1)[1])
+    found = [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, port))
+        for address in ("127.0.0.2", "127.0.0.1")
+    ]
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: found)
+
+    assert get(base + "/", ca_pem)[0] == 200

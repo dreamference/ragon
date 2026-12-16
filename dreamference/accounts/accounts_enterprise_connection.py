@@ -1,4 +1,4 @@
-"""An HTTPS connection to the address that was checked (spec §2's destination rule)."""
+"""An HTTPS connection to the addresses that were checked (spec §2's destination rule)."""
 
 import http.client
 import socket
@@ -9,14 +9,22 @@ class EnterpriseConnection(http.client.HTTPSConnection):
     """Connects to the address that was checked, verifying the certificate for the host name."""
 
     def __init__(
-        self, host: str, port: int, address: str, context: ssl.SSLContext, timeout: float
+        self, host: str, port: int, addresses: list[str], context: ssl.SSLContext, timeout: float
     ) -> None:
-        """The name is verified; `address` is where the socket goes."""
+        """The name is verified; `addresses` are the only places the socket goes."""
         super().__init__(host, port, context=context, timeout=timeout)
-        self.address = address
+        self.addresses = addresses
         self.tls = context
 
     def connect(self) -> None:
-        """Connects to the checked address, with TLS for the host name."""
-        raw = socket.create_connection((self.address, self.port), self.timeout)
+        """Connects to the first checked address that answers, with TLS for the host name."""
+        failed: OSError | None = None
+        for address in self.addresses:
+            try:
+                raw = socket.create_connection((address, self.port), self.timeout)
+                break
+            except OSError as error:
+                failed = error
+        else:
+            raise failed or OSError("no address")
         self.sock = self.tls.wrap_socket(raw, server_hostname=self.host)
