@@ -104,6 +104,7 @@
 /.github/CODEOWNERS                             @dreamference/quality
 /.github/pull_request_template.md               @dreamference/docs
 /.github/ISSUE_TEMPLATE/                        @dreamference/docs
+/.github/release-clients-macos.json              @dreamference/release
 /.github/release-engine-macos.json               @dreamference/release
 /install.sh                                     @dreamference/release
 /install.ps1                                    @dreamference/release
@@ -125,6 +126,7 @@
 /docs/releases/test-release/notes.json          @dreamference/release
 /scripts/release_asset_check.py                 @dreamference/release
 /scripts/package_windows_engine.ps1             @dreamference/release
+/scripts/mac_clients_stage.py                   @dreamference/release
 /scripts/mac_engine_stage.py                    @dreamference/release
 /scripts/release_benchmark.py                   @dreamference/release
 /scripts/release_matrix.py                    @dreamference/release

@@ -160,14 +160,33 @@ def test_the_hook_waits_for_a_hand_build_and_takes_over_a_stale_ci_lock(tmp_path
     assert "deadline=$(( $(date +%s) + 3 * 3600 ))" in text
 
 
+def _stage_module():
+    """scripts/mac_clients_stage.py, imported by path."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "mac_clients_stage", ROOT / "scripts" / "mac_clients_stage.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def test_only_the_apple_silicon_client_is_routed_to_the_mac() -> None:
     build = workflow("build-clients.yml")
     job = build["jobs"]["build"]
     assert job["runs-on"] == "${{ fromJSON(matrix.runner) }}"
-    runners = {entry["target"]: entry["runner"] for entry in job["strategy"]["matrix"]["include"]}
+    # The matrix comes from the pin job (scripts/mac_clients_stage.py), which gets the routed
+    # runner for the Apple silicon row and leaves every other row on GitHub's runners.
+    assert job["strategy"]["matrix"] == "${{ fromJSON(needs.pin.outputs.matrix) }}"
+    decide = next(s for s in build["jobs"]["pin"]["steps"] if s.get("id") == "decide")
+    assert decide["env"]["MAC_RUNNER"] == ROUTED
+    assert '--mac-runner "$MAC_RUNNER"' in decide["run"]
+    stage = _stage_module()
+    runners = {e["target"]: e["runner"] for e in stage.matrix(False, '["self-hosted"]')["include"]}
     assert runners == {
         "x86_64-unknown-linux-gnu": '"ubuntu-24.04"',
-        "aarch64-apple-darwin": ROUTED,
+        "aarch64-apple-darwin": '["self-hosted"]',
         "x86_64-apple-darwin": '"macos-15-intel"',
     }
     for name in ("workflow_dispatch", "workflow_call"):
