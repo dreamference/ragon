@@ -5,7 +5,7 @@ import { AdminLayout } from "../../AdminShell";
 import { mockPrimary } from "../../transport";
 import { FirstRunWizard } from "./FirstRunWizard";
 import {
-  accountStep, advance, dismiss, finish, FIRST_RUN_STEPS, freshState, goBack, leftForLater, loadState, reopen,
+  accountStep, advance, continueMark, dismiss, finish, FIRST_RUN_STEPS, freshState, goBack, leftForLater, loadState, reopen,
   saveState, shouldOffer, stepActions, storageKey, wizardShown, type FirstRunState, type Store,
 } from "./firstRun";
 
@@ -45,6 +45,11 @@ describe("C12a first-run wizard: steps (RQ-33.1)", () => {
     expect(page(at("account"), ownerAtNode)).toContain("ragon-admin node user add &lt;name&gt;");
     expect(accountStep(ownerFromLan)).toEqual({ kind: "refused" });
     expect(accountStep({ ...admin, signedIn: false, user: null })).toEqual({ kind: "refused" });
+    const account = FIRST_RUN_STEPS[0];
+    const transport = mockPrimary();
+    expect(continueMark(transport, transport.primary, account, ownerAtNode)).toBe("skipped");
+    expect(continueMark(transport, transport.primary, account, ownerFromLan)).toBe("skipped");
+    expect(continueMark(transport, transport.primary, account, admin)).toBe("done");
     const refused = page(at("account"), ownerFromLan);
     expect(refused).toContain("role=\"alert\"");
     expect(refused).toContain("made only at the node itself");
@@ -67,6 +72,13 @@ describe("C12a first-run wizard: steps (RQ-33.1)", () => {
       expect(stepActions(transport, transport.primary, step).missing).toBe(true);
     }
     expect(page(at("model"))).toContain("This node does not offer this step yet. Do this later in Models.");
+    for (const id of ["model", "remote", "bridge"] as const) {
+      const step = FIRST_RUN_STEPS.find(item => item.id === id)!;
+      expect(continueMark(transport, transport.primary, step, admin)).toBe("skipped");
+    }
+    const continued = ["account", "host", "model", "role", "remote", "bridge"].reduce(
+      state => advance(state, continueMark(transport, transport.primary, FIRST_RUN_STEPS[state.step], admin)), freshState());
+    expect(leftForLater(continued).map(step => step.id)).toEqual(["model", "remote", "bridge"]);
     expect(page(at("remote"))).toContain("Remote access (Optional)");
     expect(page(at("bridge"))).toContain("Do this later in Messengers.");
   });
@@ -161,10 +173,14 @@ describe("C12a first-run wizard: in the shell", () => {
   });
 
   it("shows the wizard only in the area it was opened from, so choosing another area closes it", () => {
-    expect(wizardShown(null, "dashboard")).toBe(false);
-    expect(wizardShown("dashboard", "dashboard")).toBe(true);
-    expect(wizardShown("dashboard", "host")).toBe(false);
-    expect(wizardShown("settings", "settings")).toBe(true);
+    expect(wizardShown(null, "dashboard", "p", "p")).toBe(false);
+    expect(wizardShown("dashboard", "dashboard", "p", "p")).toBe(true);
+    expect(wizardShown("dashboard", "host", "p", "p")).toBe(false);
+    expect(wizardShown("settings", "settings", "p", "p")).toBe(true);
+  });
+
+  it("closes when another node is picked, so its jobs and the node picker stay on the primary", () => {
+    expect(wizardShown("dashboard", "dashboard", "member", "p")).toBe(false);
   });
 
   it("offers to run it again from Settings", () => {

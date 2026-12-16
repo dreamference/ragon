@@ -10,7 +10,7 @@ export type StepId = "account" | "host" | "model" | "role" | "remote" | "bridge"
 export interface StepDef { id: StepId; area: Area; actions: readonly string[]; optional?: true }
 
 export const FIRST_RUN_STEPS: readonly StepDef[] = [
-  { id: "account", area: "accounts", actions: ["second-step.enrol"] },
+  { id: "account", area: "accounts", actions: ["second-step.enrol", "second-step.confirm"] },
   { id: "host", area: "host", actions: ["host.check", "host.setup"] },
   { id: "model", area: "models", actions: ["model.download"] },
   { id: "role", area: "nodes", actions: [] },
@@ -81,7 +81,12 @@ export function shouldOffer(store: Store | null, primary: string, preview: boole
 }
 
 /** The wizard shows in the area it was opened from; choosing another area in the menu closes it (progress stays). */
-export const wizardShown = (openedAt: string | null, area: string): boolean => openedAt !== null && openedAt === area;
+/**
+ * The wizard shows only in the area it was opened from and only while the primary is the selected
+ * node: its actions run on the primary, and the job drawer and the node picker follow the selection.
+ */
+export const wizardShown = (openedAt: string | null, area: string, selected: string, primary: string): boolean =>
+  openedAt !== null && openedAt === area && selected === primary;
 
 /** Marks the current step and moves to the next; the last step stays where it is. */
 export function advance(state: FirstRunState, mark: StepMark): FirstRunState {
@@ -116,6 +121,17 @@ export function stepActions(transport: AdminTransport, node: string, step: StepD
     .map(id => offered.find(action => action.id === id))
     .filter((action): action is Action => action !== undefined);
   return { actions, missing: step.actions.length > 0 && actions.length === 0 };
+}
+
+/**
+ * How "Continue" marks a step: a step this node does not offer, or a first account that is not
+ * there yet, is left for later ("skipped") so the final check lists it; anything else is done
+ * (an existing account is done even where the second-step actions are not offered).
+ */
+export function continueMark(transport: AdminTransport, node: string, step: StepDef, session: Session): StepMark {
+  // The account step is about the account; its second-step forms are extra.
+  if (step.id === "account") return accountStep(session).kind === "exists" ? "done" : "skipped";
+  return stepActions(transport, node, step).missing ? "skipped" : "done";
 }
 
 /**
