@@ -83,6 +83,7 @@ export function HostView({
 }) {
   const checks = snapshot?.checks ?? [];
   const problems = checks.filter(item => item.state !== "ok");
+  const passed = checks.filter(item => item.state === "ok");
   const hasAutomatedFix = canSetup && problems.some(item => item.fix?.action === "host.setup");
 
   return (
@@ -121,60 +122,40 @@ export function HostView({
           <section className="admin-host-problems" aria-label={text.problemsHeading}>
             <h3>{text.problemsHeading}</h3>
             <ul>
-              {problems.map(item => (
-                <li key={`problem-${item.id}`} data-check-state={item.state}>
-                  <strong>{item.title}</strong> ({stateLabel(item.state)}): {item.explanation}{" "}
-                  {item.fix && (
-                    <button
-                      type="button"
-                      disabled={busy || Boolean(greyedReason)}
-                      onClick={() => onFixCheck(item)}
-                    >
-                      {item.fix.action === "host.setup" && canSetup ? text.fixButton : text.showManualFix}
-                    </button>
-                  )}
-                </li>
-              ))}
+              {problems.map(item => {
+                const repair = item.fix?.action === "host.setup" && canSetup ? text.fixButton : text.showManualFix;
+                return (
+                  <li key={`problem-${item.id}`} data-check-id={item.id} data-check-state={item.state}>
+                    <strong>{item.title}</strong> ({stateLabel(item.state)}): {item.explanation}{" "}
+                    {item.fix && (
+                      <button
+                        type="button"
+                        data-admin-control={`host-repair-${item.id}`}
+                        disabled={busy || Boolean(greyedReason)}
+                        aria-label={`${repair} ${item.title}`}
+                        onClick={() => onFixCheck(item)}
+                      >
+                        {repair}
+                      </button>
+                    )}
+                  </li>
+                );
+              })}
             </ul>
           </section>
         )}
 
-        {checks.length > 0 && (
-          <table>
-            <thead>
-              <tr>
-                <th>Check</th>
-                <th>Status</th>
-                <th>Details</th>
-                <th>Action</th>
-              </tr>
-            </thead>
-            <tbody>
-              {checks.map(item => (
-                <tr key={item.id} data-check-id={item.id} data-check-state={item.state}>
-                  <td>{item.title}</td>
-                  <td>{stateLabel(item.state)}</td>
-                  <td>{item.explanation}</td>
-                  <td>
-                    {item.fix ? (
-                      <button
-                        type="button"
-                        disabled={busy || Boolean(greyedReason)}
-                        aria-label={`${
-                          item.fix.action === "host.setup" && canSetup ? text.fixButton : text.showManualFix
-                        } ${item.title}`}
-                        onClick={() => onFixCheck(item)}
-                      >
-                        {item.fix.action === "host.setup" && canSetup ? text.fixButton : text.showManualFix}
-                      </button>
-                    ) : (
-                      "—"
-                    )}
-                  </td>
-                </tr>
+        {passed.length > 0 && (
+          <details className="admin-host-passed">
+            <summary>{text.passedChecks(passed.length)}</summary>
+            <ul>
+              {passed.map(item => (
+                <li key={item.id} data-check-id={item.id} data-check-state={item.state}>
+                  <strong>{item.title}</strong> ({stateLabel(item.state)}): {item.explanation}
+                </li>
               ))}
-            </tbody>
-          </table>
+            </ul>
+          </details>
         )}
       </section>
 
