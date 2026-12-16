@@ -10,6 +10,7 @@ import sys
 from typing import Any, Final
 
 from dreamference.node.node_api_command import NodeApiCommand
+from dreamference.node.node_api_fallback import NodeApiFallback
 from dreamference.node.node_api_route import NodeApiRoute
 from dreamference.node.node_browser import NodeBrowser
 from dreamference.node.node_identity import NodeIdentity
@@ -158,9 +159,13 @@ class NodeRemote:
         else:
             held = NodeApiRoute.credential(record["node"])
             reason = NodeApiRoute.NO_KEY if held is None else NodeApiCommand.NOT_SENT
-        if reason != NodeApiRoute.NO_KEY:
+        keyed = reason != NodeApiRoute.NO_KEY
+        if keyed:
             sys.stderr.write(NodeApiRoute.fallback_line(name, reason) + "\n")
-        return NodePairing.run(record, request, capture=False).returncode
+        code = NodePairing.run(record, request, capture=False).returncode
+        if keyed:
+            NodeApiFallback.record(record["node"], word, reason, code)
+        return code
 
     @classmethod
     def status(cls, name: str) -> int:
