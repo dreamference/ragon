@@ -1460,6 +1460,14 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
             ;;
     esac
 
+    # The folders the model server's containers mount, made by this user first: Docker makes a
+    # missing mount folder as root, and the start after it then failed (0.9.10 on a new account).
+    # `server start` does the same (HostMountSources); a folder left root-owned is named, never
+    # chowned here.
+    mkdir -p "$HOME/.cache/dreamference/vllm" 2> /dev/null || true
+    if [ ! -w "$HOME/.cache/dreamference" ] || [ ! -w "$HOME/.cache/dreamference/vllm" ]; then
+        step failed "cache folder: $HOME/.cache/dreamference is not this user's (Docker made it as root); run \`sudo chown -R $(id -un):$(id -gn) $HOME/.cache/dreamference\` and then \`ragon-admin server start\`"
+    fi
     if [ "$MODEL" = 1 ]; then
         say ""
         say "⬇️  Downloading the default model (tens of GB; this is the long part) ... log: $LOG"
