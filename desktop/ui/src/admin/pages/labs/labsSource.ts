@@ -15,6 +15,9 @@ export const labsEn = {
   on: "On",
   off: "Off",
   failed: "The switch could not be changed.",
+  saving: "Saving…",
+  saved: (state: string) => `Saved: ${state}.`,
+  rowFailed: (state: string) => `Not saved: the switch is still ${state}.`,
   listFailed: "The switches could not be loaded.",
   none: "This node has no experimental switches.",
 };

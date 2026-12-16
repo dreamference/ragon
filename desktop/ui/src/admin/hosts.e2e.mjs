@@ -351,7 +351,7 @@ for (const host of ["web", "electron"]) {
       await toggle.waitFor();
       assert.equal(await toggle.isChecked(), false);
       await toggle.click();
-      await page.getByRole("status").filter({ hasText: /^On$/ }).waitFor();
+      await page.getByRole("status").filter({ hasText: /^Saved: On\.$/ }).waitFor();
       await target.selectOption(PRIMARY);
       await page.getByRole("heading", { name: "Labs on Primary" }).waitFor();
       await toggle.waitFor();

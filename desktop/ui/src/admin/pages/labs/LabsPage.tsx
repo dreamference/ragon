@@ -1,18 +1,60 @@
 import { useEffect, useRef, useState } from "react";
 import { labsEn as t, type LabsSource, type LabsSwitch } from "./labsSource";
 
+/** What one row shows while its change is sent and after it returns; rows without a change have no entry. */
+export interface LabsRowState { phase: "saving" | "saved" | "failed"; on: boolean; message: string }
+export type LabsRows = Record<string, LabsRowState>;
+
+/** A switch flips at once and says "Saving…" on its own row; the other switches stay usable. */
+export function labsSaving(rows: LabsRows, name: string, on: boolean): LabsRows {
+  return { ...rows, [name]: { phase: "saving", on, message: t.saving } };
+}
+
+/** The answer lands on the changed row: saved keeps the new state, a failure puts the old one back and says so. */
+export function labsSettled(switches: LabsSwitch[], rows: LabsRows, name: string, on: boolean,
+  outcome: { summary: string } | { failed: true }): { switches: LabsSwitch[]; rows: LabsRows } {
+  if ("failed" in outcome) {
+    const before = switches.find(entry => entry.name === name)?.on ?? !on;
+    return { switches, rows: { ...rows, [name]: { phase: "failed", on: before, message: t.rowFailed(before ? t.on : t.off) } } };
+  }
+  return {
+    switches: switches.map(entry => entry.name === name ? { ...entry, on } : entry),
+    rows: { ...rows, [name]: { phase: "saved", on, message: outcome.summary ? t.saved(outcome.summary) : t.saved(on ? t.on : t.off) } },
+  };
+}
+
+/** Presentation only: the switches with each row's own pending, saved or failed line. */
+export function LabsView({ switches, rows, toggle }: {
+  switches: LabsSwitch[]; rows: LabsRows; toggle(item: LabsSwitch, on: boolean): void;
+}) {
+  return <>{switches.map(item => {
+    const row = rows[item.name];
+    const on = row?.phase === "saving" ? row.on : item.on;
+    return <div key={item.name} className="admin-field" data-labs-row={item.name} aria-busy={row?.phase === "saving" || undefined}>
+      <label><input className="switch" type="checkbox" checked={on} disabled={row?.phase === "saving"}
+        data-admin-control={`labs-switch-${item.name}`}
+        onChange={event => toggle(item, event.target.checked)} /> {item.name} · {on ? t.on : t.off}</label>
+      <p role={row?.phase === "failed" ? "alert" : "status"} data-labs-phase={row?.phase}>{row?.message}</p>
+      <p className="admin-help"><strong>{t.effect}:</strong> {item.effect}</p>
+      <p className="admin-help"><strong>{t.rollback}:</strong> {item.rollback}</p>
+    </div>;
+  })}</>;
+}
+
 /** The Labs section: each experimental switch with its state, what it does and how to go back. */
 export function LabsPage({ source, initial }: { source: LabsSource; initial?: LabsSwitch[] }) {
   const [switches, setSwitches] = useState<LabsSwitch[] | undefined>(initial);
+  const [rows, setRows] = useState<LabsRows>({});
   const [note, setNote] = useState("");
-  const [pending, setPending] = useState(false);
   const scope = useRef<AbortController>(null);
+  const current = useRef<{ switches: LabsSwitch[]; rows: LabsRows }>({ switches: initial ?? [], rows: {} });
+  current.current = { switches: switches ?? [], rows };
   useEffect(() => {
     const controller = new AbortController();
     scope.current = controller;
     setSwitches(initial);
+    setRows({});
     setNote("");
-    setPending(false);
     if (!initial) {
       void source.list().then(items => {
         if (!controller.signal.aborted) setSwitches(items);
@@ -25,29 +67,21 @@ export function LabsPage({ source, initial }: { source: LabsSource; initial?: La
 
   async function toggle(item: LabsSwitch, on: boolean) {
     const signal = scope.current?.signal;
-    if (!signal || signal.aborted || pending) return;
-    setPending(true);
-    setNote("");
-    try {
-      const summary = await source.set(item.name, on);
-      if (signal.aborted) return;
-      setSwitches(items => items?.map(entry => entry.name === item.name ? { ...entry, on } : entry));
-      setNote(summary);
-    } catch {
-      if (!signal.aborted) setNote(t.failed);
-    } finally {
-      if (!signal.aborted) setPending(false);
-    }
+    if (!signal || signal.aborted || current.current.rows[item.name]?.phase === "saving") return;
+    setRows(previous => labsSaving(previous, item.name, on));
+    let outcome: { summary: string } | { failed: true };
+    try { outcome = { summary: await source.set(item.name, on) }; }
+    catch { outcome = { failed: true }; }
+    if (signal.aborted) return;
+    const next = labsSettled(current.current.switches, current.current.rows, item.name, on, outcome);
+    setSwitches(next.switches);
+    setRows(next.rows);
   }
   return <section className="admin-labs">
     <h2>{t.title}</h2>
     <p className="admin-help">{t.intro}</p>
     {switches?.length === 0 && <p>{t.none}</p>}
-    {switches?.map(item => <div key={item.name} className="admin-field">
-      <label><input className="switch" type="checkbox" checked={item.on} disabled={pending} onChange={event => void toggle(item, event.target.checked)} /> {item.name} · {item.on ? t.on : t.off}</label>
-      <p className="admin-help"><strong>{t.effect}:</strong> {item.effect}</p>
-      <p className="admin-help"><strong>{t.rollback}:</strong> {item.rollback}</p>
-    </div>)}
-    {note && <p role="status">{note}</p>}
+    {switches && <LabsView switches={switches} rows={rows} toggle={(item, on) => void toggle(item, on)} />}
+    {note && <p role="alert">{note}</p>}
   </section>;
 }
