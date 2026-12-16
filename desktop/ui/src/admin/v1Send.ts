@@ -34,7 +34,7 @@ export function withBools<T>(action: string, inputs: Record<string, T>): Record<
   return { ...Object.fromEntries(bools.map(name => [name, false])), ...inputs };
 }
 
-function destructive(found: AdminRoute, inputs: Fields): boolean {
+export function destructive(found: AdminRoute, inputs: Fields): boolean {
   return !!found.destructive || !!found.danger || !!found.dangerWhen?.some(rule =>
     rule.present ? inputs[rule.field] !== undefined : inputs[rule.field] === rule.equals);
 }
