@@ -95,6 +95,32 @@ class AccountsEnterpriseLinks:
             raise
         self.db.commit()
 
+    def check_key(self) -> None:
+        """Refuses to work with another key than the one the deny records were made with.
+
+        A lost key file is silently made anew by the secret box; a removed person's deny record
+        would then match nobody. With no deny record the links are digested again instead.
+
+        Raises:
+            EnterpriseError: `secret-key`, when deny records were made with a lost key.
+        """
+        current = hmac.new(self.state.box.key(), b"deny-key", hashlib.sha256).hexdigest()
+        stored = self.state.state("deny_key")
+        if stored == current:
+            return
+        with self.writing() as db:
+            if stored and db.execute("SELECT 1 FROM enterprise_deny").fetchone():
+                raise EnterpriseError(
+                    "secret-key",
+                    "The enterprise secret key changed: restore it, or clear the deny records.",
+                )
+            for iss, sub in db.execute("SELECT iss, sub FROM enterprise_links").fetchall():
+                db.execute(
+                    "UPDATE enterprise_links SET deny_digest = ? WHERE iss = ? AND sub = ?",
+                    (self.deny_digest(iss, sub), iss, sub),
+                )
+            db.execute("INSERT OR REPLACE INTO enterprise_state VALUES ('deny_key', ?)", (current,))
+
     def deny_digest(self, iss: str, sub: str) -> str:
         """The keyed digest a deny record holds; the pair itself is not kept there."""
         return hmac.new(
@@ -126,14 +152,21 @@ class AccountsEnterpriseLinks:
         ).fetchall()
         return [dict(row) for row in rows]
 
-    def denied(self, iss: str, sub: str) -> bool:
-        """Whether a deny record refuses the identity."""
-        return (
-            self.db.execute(
-                "SELECT 1 FROM enterprise_deny WHERE digest = ?", (self.deny_digest(iss, sub),)
-            ).fetchone()
-            is not None
-        )
+    def denied(self, iss: str, sub: str, user_id: str = "") -> bool:
+        """Whether a deny record refuses the identity.
+
+        Args:
+            iss: The issuer.
+            sub: The subject.
+            user_id: An account that may still link it: the one whose removal made the record.
+
+        Returns:
+            bool: True when refused.
+        """
+        row = self.db.execute(
+            "SELECT user_id FROM enterprise_deny WHERE digest = ?", (self.deny_digest(iss, sub),)
+        ).fetchone()
+        return row is not None and row["user_id"] != user_id
 
     def deny_records(self) -> list[dict[str, Any]]:
         """Who is denied, by the name their account had."""
@@ -279,13 +312,12 @@ class AccountsEnterpriseLinks:
         return FALLBACK_NAME
 
     def keep_pending(
-        self, handle: str, claims: Mapping[str, Any], refresh: str, label: str
+        self, handle: str, claims: Mapping[str, Any], refresh: str, label: str, return_to: str
     ) -> None:
         """Holds a proven, unlinked identity for its browser while it chooses a name."""
         iss, sub = claims["iss"], claims["sub"]
-        identity = json.dumps(
-            {"iss": iss, "sub": sub, "refresh": self.seal_refresh(iss, sub, refresh) if refresh else ""}
-        )  # fmt: skip
+        sealed = self.seal_refresh(iss, sub, refresh) if refresh else ""
+        identity = json.dumps({"iss": iss, "sub": sub, "refresh": sealed, "return_to": return_to})
         with self.db:
             self.db.execute(
                 "DELETE FROM enterprise_pending WHERE expires <= ?", (self.state.clock(),)
@@ -331,6 +363,7 @@ class AccountsEnterpriseLinks:
         Raises:
             EnterpriseError: `expired`, `denied`, `no-admin`, `bad-name` or `name-taken`.
         """
+        self.check_key()
         pending = self.pending(handle)
         iss, sub = pending["iss"], pending["sub"]
         config = self.state.config(SLOT_ACTIVE)
@@ -464,11 +497,12 @@ class AccountsEnterpriseLinks:
             raise EnterpriseError("changed", "The company sign-in settings changed; start again.")
         sealed = self.seal_refresh(iss, sub, refresh) if refresh else ""
         self.mark_review()
+        self.check_key()
         with self.writing() as db:
             if not self.accounts.session_alive(request["session_id"], request["user_id"]):
                 raise EnterpriseError("session-ended", "Your session ended; sign in and try again.")
             user = self.linkable(request["user_id"])
-            if self.denied(iss, sub):
+            if self.denied(iss, sub, user["user_id"]):
                 raise EnterpriseError(
                     "denied", "This company account is not allowed; ask your admin."
                 )
@@ -479,6 +513,10 @@ class AccountsEnterpriseLinks:
                 )
             db.execute("DELETE FROM enterprise_links WHERE user_id = ?", (user["user_id"],))
             self.insert(db, (iss, sub), user["user_id"], config, sealed)
+            # A restored account that proved both sides takes its own identity back.
+            db.execute(
+                "DELETE FROM enterprise_deny WHERE digest = ?", (self.deny_digest(iss, sub),)
+            )
         return user
 
     # ----- company sessions and unlinking ------------------------------------------------

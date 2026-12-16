@@ -19,6 +19,7 @@ from typing import Any, Final
 from dreamference.accounts.accounts_enterprise_error import EnterpriseError
 from dreamference.accounts.accounts_enterprise_flow import (
     PEER_HEADER,
+    RATE_LIMITED,
     AccountsEnterpriseFlow,
     OpenSession,
 )
@@ -143,9 +144,10 @@ class AccountsEnterpriseMemberFlow(AccountsEnterpriseFlow):
         answer = super().finish_signin(transaction, claims, refresh, handle)
         if answer["ok"] or answer["reason"] != UNLINKED:
             return answer
+        self.links.check_key()
         self.links.refuse_new(claims["iss"], claims["sub"])
         config = self.usable(SLOT_ACTIVE, transaction["revision"])
-        self.links.keep_pending(handle, claims, refresh, config["label"])
+        self.links.keep_pending(handle, claims, refresh, config["label"], transaction["return_to"])
         return {
             "ok": True,
             "reason": "first-sign-in",
@@ -199,21 +201,23 @@ class AccountsEnterpriseMemberFlow(AccountsEnterpriseFlow):
 
     def first_route(self, headers: dict[str, str], fields: dict[str, Any]) -> tuple[int, dict]:
         """`POST /internal/enterprise/first`: what to show, or, with a username, the account."""
-        del headers
         handle = self.text(fields, "handle")
         username = self.text(fields, "username")
         try:
+            # A taken name answers so, which would otherwise let names be guessed freely.
+            self.limited(LIMIT_START, headers.get(PEER_HEADER, ""))
             self.require_on()
             if not username:
                 pending = self.links.pending(handle)
-                return 200, {"label": pending["label"], "suggested": pending["suggested"]}
+                return 200, {name: pending[name] for name in ("label", "suggested", "return_to")}
             user, made = self.links.create_linked(handle, username)
         except EnterpriseError as error:
             if error.code == NAME_TAKEN:
                 self.event("oidc-collision", username, error.code)
                 return 409, {"error": error.code, "error_description": str(error)}
             self.event("oidc-jit", "-", error.code)
-            return 400, {"error": error.code, "error_description": str(error)}
+            status = 429 if error.code == RATE_LIMITED else 400
+            return status, {"error": error.code, "error_description": str(error)}
         if made:
             self.event("oidc-jit", user["username"])
         self.event("oidc-signin", user["username"])

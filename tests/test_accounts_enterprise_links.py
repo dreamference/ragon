@@ -14,8 +14,11 @@ from enterprise_fake_provider import ISSUER
 from test_accounts_enterprise import Node
 
 from dreamference.accounts.accounts_enterprise_admin import AccountsEnterpriseAdmin
+from dreamference.accounts.accounts_enterprise_error import EnterpriseError
+from dreamference.accounts.accounts_enterprise_limiter import EnterpriseLimiter
 from dreamference.accounts.accounts_enterprise_link_identity import EnterpriseLinkIdentity
 from dreamference.accounts.accounts_enterprise_links import AccountsEnterpriseLinks
+from dreamference.accounts.accounts_enterprise_secret_box import SECRET_KEY_FILE
 from dreamference.accounts.accounts_enterprise_store import AccountsEnterpriseStore
 from dreamference.accounts.accounts_error import AccountsError
 from dreamference.accounts.accounts_store import AccountsStore
@@ -373,6 +376,68 @@ def test_a_removed_person_is_denied_until_an_admin_clears_it(primary, monkeypatc
     monkeypatch.setattr("sys.stdin", io.StringIO(PASSWORD + "\n"))
     assert run(primary, "clear-deny", "dana", "--admin", "root") == 0
     assert primary.sign_in()[1]["reason"] == "first-sign-in"
+
+
+def test_a_restored_account_links_back_under_its_id_with_both_proofs(primary):
+    user_id = primary.user_id(primary.first())
+    AccountLifecycle(primary.store).remove("dana", "root")
+    AccountLifecycle(primary.store).restore("dana", "root")
+    primary.store.reset_password("dana", first=True)
+    primary.store.set_password("dana", PASSWORD)
+
+    primary.store.create_user("mallory", PASSWORD)
+    _, other = primary.start_link(primary.session("mallory"))
+    assert primary.linking(other)["reason"] == "denied"
+    _, started = primary.start_link(primary.session("dana"))
+    assert primary.linking(started)["ok"]
+
+    assert primary.flow.links.link_of(ISSUER, SUBJECT)["user_id"] == user_id
+    assert primary.flow.links.deny_records() == []
+
+
+@pytest.mark.parametrize("with_key", [True, False])
+def test_a_restored_account_directory_keeps_ids_and_a_lost_key_fails_closed(tmp_path, with_key):
+    primary = Primary(tmp_path / "old" / "accounts.db")
+    user_id = primary.user_id(primary.first())
+    primary.flow.links.check_key()
+    primary.store.db.execute(
+        "INSERT INTO enterprise_deny VALUES (?, 'u', 'gone', 0)",
+        (primary.flow.links.deny_digest(ISSUER, "a-removed-subject"),),
+    )
+    primary.store.db.commit()
+    link = primary.flow.links.link_of(ISSUER, SUBJECT)
+    new = tmp_path / "new"
+    new.mkdir()
+    for file in (tmp_path / "old").iterdir():
+        if with_key or file.name != SECRET_KEY_FILE:
+            (new / file.name).write_bytes(file.read_bytes())
+    store = AccountsStore(new / "accounts.db", "primary", audit_sink=lambda _line: None)
+    links = AccountsEnterpriseLinks(AccountsEnterpriseStore(store, primary.clock))
+
+    assert links.signed_in(ISSUER, SUBJECT)["user_id"] == user_id
+    if with_key:
+        assert links.open_refresh(link).startswith("provider-refresh-")
+        links.check_key()
+        assert links.denied(ISSUER, "a-removed-subject")
+    else:
+        with pytest.raises(EnterpriseError, match="secret key changed"):
+            links.check_key()
+
+
+def test_a_first_sign_in_keeps_where_the_browser_was_going_and_is_limited(primary):
+    started = primary.post("start", purpose="signin", return_to="/device?company=1")[1]
+    primary.finish(started)
+    assert primary.choose(started)[1]["return_to"] == "/device?company=1"
+
+    primary.flow.limiter = Refusing()
+
+    assert primary.choose(started, "dana")[0] == 429
+    assert primary.people() == ["root"]
+
+
+class Refusing(EnterpriseLimiter):
+    def admit(self, point: str, source: str) -> int:
+        return 30
 
 
 def test_a_service_account_is_never_signed_in_to(primary):

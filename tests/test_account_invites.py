@@ -7,6 +7,7 @@ import pytest
 
 from dreamference.accounts import AccountsStore
 from dreamference.accounts.accounts_error import AccountsError
+from dreamference.accounts.accounts_store import NO_PASSWORD_HASH
 from dreamference.accounts.invites import AccountsInvites
 
 
@@ -114,6 +115,21 @@ def test_reset_goes_only_to_the_bound_chat_and_the_answer_holds_no_link(tmp_path
         inv.redeem_reset(link.split("=", 1)[1], "again")
     assert any("reset-issue" in x for x in lines) and any("reset-use" in x for x in lines)
     assert len(inv.take_notices(store.user_by_name("ann")["user_id"])) == 1
+
+
+def test_reset_of_an_account_with_no_password_is_refused_before_anything_changes(tmp_path):
+    store, inv, _l, sent, _c = _setup(tmp_path)
+    chat = _bound_person(store, inv)
+    token = store.issue_refresh_token("ann", "c", "m")
+    store.db.execute(
+        "UPDATE users SET password_hash = ? WHERE username = 'ann'", (NO_PASSWORD_HASH,)
+    )
+    store.db.commit()
+
+    with pytest.raises(AccountsError, match="temp-password"):
+        inv.reset("root", "ann", channel=chat, step_up=True)
+
+    assert not sent and store.refresh_token_valid(token)
 
 
 def test_reset_refuses_a_chat_that_is_not_the_persons_and_failed_sends(tmp_path):

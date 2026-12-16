@@ -18,7 +18,13 @@ from typing import Any, Final
 
 from dreamference.accounts.accounts_bindings import AccountsBindings
 from dreamference.accounts.accounts_error import AccountsError
-from dreamference.accounts.accounts_store import ROLE_ADMIN, ROLE_USER, AccountsStore
+from dreamference.accounts.accounts_store import (
+    NO_CREDENTIAL,
+    PASSWORD_NONE,
+    ROLE_ADMIN,
+    ROLE_USER,
+    AccountsStore,
+)
 
 MAX_EXPIRY_SECONDS: Final[int] = 30 * 24 * 3600
 DEFAULT_EXPIRY_SECONDS: Final[int] = 24 * 3600
@@ -306,6 +312,9 @@ class AccountsInvites:
         if not channel and not hand_over:
             raise AccountsError(TEXT["reset.no_target"])
         user = self.store.user_by_name(name)
+        if self.store.password_state(user["username"], "\0") == PASSWORD_NONE:
+            # Refused before anything is sent or signed out: the link could never be redeemed.
+            raise AccountsError(NO_CREDENTIAL.format(name=user["username"]))
         bound = self.bindings.list(user["user_id"])
         if hand_over and bound:
             raise AccountsError(TEXT["reset.has_chat"])
