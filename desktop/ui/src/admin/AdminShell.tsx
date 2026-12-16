@@ -7,7 +7,7 @@ import type { AdminTransport, NodeInfo, Session } from "./transport";
 import { AuditPage } from "./pages/audit/AuditPage";
 import { downloadFile, transportAudit } from "./pages/audit/auditTransport";
 import { DashboardPage } from "./pages/dashboard/DashboardPage";
-import { DeveloperPage, DeveloperSettings } from "./pages/developer/DeveloperPage";
+import { DeveloperPage, DeveloperSettings, TypedActionCard } from "./pages/developer/DeveloperPage";
 import { nodeSourceCapability } from "./pages/developer/developer";
 import { AccountsPage } from "./pages/accounts/AccountsPage";
 import { BackupsPage } from "./pages/backups/BackupsPage";
@@ -62,8 +62,8 @@ function CatalogueForms({ actions, node, session, transport, openJob }: {
   transport: AdminTransport; openJob(id: string): void;
 }) {
   const sources = [...new Set(actions.flatMap(action => Object.values(action.inputs)
-    .flatMap(input => typeof input.kind === "string" && input.kind.startsWith("pick:")
-      ? [input.kind.slice(5).replace(/\?$/, "")] : [])))].sort().join(",");
+    .flatMap(input => typeof input.kind === "string" && /^(?:list:)?pick:/.test(input.kind)
+      ? [input.kind.replace(/^(?:list:)?pick:|\?$/g, "")] : [])))].sort().join(",");
   const [, refresh] = useState(0);
   useEffect(() => {
     if (!sources || !transport.fetchPicks) return;
@@ -72,8 +72,10 @@ function CatalogueForms({ actions, node, session, transport, openJob }: {
       .then(() => { if (active) refresh(count => count + 1); });
     return () => { active = false; };
   }, [node.id, sources, transport]);
-  return <>{actions.map(action =>
-    <ActionForm key={JSON.stringify([node.id, action.id])} {...{ action, node, session, transport, openJob }} />)}</>;
+  return <>{actions.map(action => action.catalogueForm
+    ? <TypedActionCard key={JSON.stringify([node.id, action.id])} {...{ action, node, session, transport, openJob }}
+        picksOf={list => transport.picks(node.id, list)} />
+    : <ActionForm key={JSON.stringify([node.id, action.id])} {...{ action, node, session, transport, openJob }} />)}</>;
 }
 
 export function AdminPage({
@@ -84,7 +86,12 @@ export function AdminPage({
   openArea?(area: Area, nodeId?: string): void; phone?: boolean; save?(name: string, text: string): void;
   saveBundle?(name: string, bytes: Uint8Array): void; developerEnabled?: boolean; onDeveloperChange?(next: boolean): void;
 }) {
-  const actions = transport.catalogue(node.id).filter(action => action.area === area);
+  const offered = transport.catalogue(node.id).filter(action => action.area === area);
+  // Nodes and Services can mount dedicated pages alongside catalogue operations.
+  // Keep the generic operations in their typed renderer on either page.
+  const mixedArea = area === "nodes" || area === "services";
+  const additional = mixedArea ? offered.filter(action => action.catalogueForm) : [];
+  const actions = mixedArea ? offered.filter(action => !action.catalogueForm) : offered;
   const jobs = transport.jobs(node.id);
   const labs = useMemo(() => transportLabs(transport, node.id), [transport, node.id]);
   const sourceCap = nodeSourceCapability(transport, node);
@@ -135,7 +142,9 @@ export function AdminPage({
           </section>;
         })}
       </>
-    : actions.length ? <CatalogueForms {...{ actions, node, session, transport, openJob }} /> : <p>{en.unavailable}</p>}
+    : actions.length ? <CatalogueForms {...{ actions, node, session, transport, openJob }} /> : additional.length ? null : <p>{en.unavailable}</p>}
+    {additional.length > 0 && node.state !== "offline" &&
+      <CatalogueForms actions={additional} {...{ node, session, transport, openJob }} />}
   </>;
 }
 
