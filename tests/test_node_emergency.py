@@ -1,0 +1,197 @@
+"""The secondary's emergency page backend (ADMIN_UI RQ-25.1-25.3, row A31, T36; ledger row C12c)."""
+
+import argparse
+import hashlib
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from dreamference.cli.emergency_cmds import EmergencyCommand
+from dreamference.node.emergency import CODE_TTL_S, MESSAGES, Emergency, parse_primary_url
+
+NOW = 1_800_000_000
+
+
+class FakeHelper:
+    """`sudo -n ragon-node-root probe|emergency-check`: the code `right` matches once."""
+
+    def __init__(self, installed: bool = True, right: str = "12345678") -> None:
+        self.installed = installed
+        self.right: str | None = right
+        self.checks: list[str] = []
+
+    def __call__(self, argv, input="", **_kwargs):
+        assert argv[:2] == ["sudo", "-n"]
+        verb = argv[3]
+        if not self.installed:
+            return subprocess.CompletedProcess(argv, 1, "", "sudo: a password is required\n")
+        if verb == "probe":
+            return subprocess.CompletedProcess(argv, 0, "ok\n", "")
+        assert verb == "emergency-check"
+        assert argv[4:] == [], "the code goes on standard input, never in the arguments"
+        self.checks.append(input)
+        if self.right is not None and input == self.right:
+            self.right = None
+            return subprocess.CompletedProcess(argv, 0, "match\n", "")
+        return subprocess.CompletedProcess(argv, 1, "no match\n", "")
+
+
+def make(tmp_path: Path, *, helper: FakeHelper | None = None, system: str = "Linux", primary: str = "primary-id",
+         primary_up: bool = False, backups: tuple[str, ...] = ("backup-2.enc",)) -> tuple[Emergency, dict]:
+    seen: dict = {"spawned": [], "restored": [], "promoted": 0}
+
+    def restore(passphrase: str) -> str:
+        seen["restored"].append(passphrase)
+        return backups[0] if backups else ""
+
+    def become() -> None:
+        seen["promoted"] += 1
+
+    advert = {"primary": primary, "primary_url": "https://primary.local:8000"} if primary else {"auth": "primary"}
+    emergency = Emergency(
+        code_file=str(tmp_path / "state" / "emergency-code"),
+        fails_file=str(tmp_path / "state" / "emergency-fails"),
+        run=helper or FakeHelper(),
+        clock=lambda: NOW,
+        system=lambda: system,
+        advertisement=lambda: advert,
+        own_id=lambda: "member-id",
+        reachable=lambda host, _port: primary_up if host == "primary.local" else True,
+        spawn=seen["spawned"].append,
+        restore_newest=restore,
+        become_primary=become,
+    )
+    return emergency, seen
+
+
+def test_mint_needs_root_and_writes_what_the_helper_reads(tmp_path):
+    emergency, _ = make(tmp_path)
+    with pytest.raises(PermissionError):
+        emergency.mint(euid=1000)
+    assert not Path(emergency.code_file).exists()
+    Path(emergency.fails_file).parent.mkdir(parents=True)
+    Path(emergency.fails_file).write_text("4\n")
+    code = emergency.mint(euid=0)
+    assert code.isdigit() and len(code) == 8
+    digest, expires = Path(emergency.code_file).read_text().split()
+    assert digest == hashlib.sha256(code.encode()).hexdigest()
+    assert int(expires) == NOW + CODE_TTL_S
+    assert oct(Path(emergency.code_file).stat().st_mode & 0o777) == "0o600"
+    assert not Path(emergency.fails_file).exists(), "a new code starts a new count of wrong tries"
+
+
+def test_status_needs_no_code_and_offers_the_two_actions(tmp_path):
+    helper = FakeHelper()
+    emergency, _ = make(tmp_path, helper=helper)
+    status = emergency.status()
+    assert status["secondary"] is True
+    assert status["primary"] == {"id": "primary-id", "address": "primary.local:8000", "reachable": False}
+    assert status["modelServer"]["running"] is True
+    assert status["actions"]["restart"] == {"available": True, "reason": None, "command": None}
+    assert status["actions"]["promote"]["available"] is True
+    assert helper.checks == [], "status never touches the code"
+
+
+@pytest.mark.parametrize("system", ["Windows", "Darwin"])
+def test_windows_and_mac_grey_the_changing_actions_with_the_reason(tmp_path, system):
+    emergency, seen = make(tmp_path, system=system)
+    action = emergency.status()["actions"]["restart"]
+    assert action["available"] is False and action["reason"] == MESSAGES["unsupported"]
+    assert emergency.restart("12345678") == {"ok": False, "error": MESSAGES["unsupported"]}
+    assert seen["spawned"] == []
+
+
+def test_no_helper_greys_them_with_the_install_command(tmp_path):
+    emergency, seen = make(tmp_path, helper=FakeHelper(installed=False))
+    action = emergency.status()["actions"]["promote"]
+    assert action == {"available": False, "reason": MESSAGES["no_helper"], "command": "sudo ragon-admin host root-helper install"}
+    assert emergency.promote("12345678", "pass")["ok"] is False
+    assert seen["promoted"] == 0
+
+
+def test_not_a_secondary_offers_nothing(tmp_path):
+    emergency, seen = make(tmp_path, primary="")
+    status = emergency.status()
+    assert status["secondary"] is False and status["actions"]["restart"]["available"] is False
+    assert emergency.restart("12345678") == {"ok": False, "error": MESSAGES["not_secondary"]}
+    assert seen["spawned"] == []
+
+
+def test_restart_without_a_code_or_with_a_wrong_or_used_code_is_refused(tmp_path):
+    helper = FakeHelper()
+    emergency, seen = make(tmp_path, helper=helper)
+    assert emergency.restart("") == {"ok": False, "error": MESSAGES["no_code"]}
+    assert emergency.restart("00000000") == {"ok": False, "error": MESSAGES["bad_code"]}
+    assert seen["spawned"] == []
+    assert emergency.restart("12345678") == {"ok": True, "summary": MESSAGES["restarting"]}
+    assert seen["spawned"] == [[seen["spawned"][0][0], "server", "start"]]
+    assert seen["spawned"][0][0].endswith("ragon-admin")
+    assert emergency.restart("12345678") == {"ok": False, "error": MESSAGES["bad_code"]}, "a code works once"
+    assert len(seen["spawned"]) == 1
+
+
+def test_promote_needs_the_passphrase_before_the_code_is_used(tmp_path):
+    helper = FakeHelper()
+    emergency, seen = make(tmp_path, helper=helper)
+    assert emergency.promote("12345678", "") == {"ok": False, "error": MESSAGES["no_passphrase"]}
+    assert helper.checks == [], "a missing passphrase does not use the code up"
+    assert emergency.promote("bad", "pass") == {"ok": False, "error": MESSAGES["bad_code"]}
+    assert seen["restored"] == [] and seen["promoted"] == 0
+    answer = emergency.promote("12345678", "pass")
+    assert answer == {"ok": True, "summary": MESSAGES["promoted"], "restored": "backup-2.enc"}
+    assert seen["restored"] == ["pass"] and seen["promoted"] == 1
+
+
+def test_promote_is_refused_while_the_primary_answers(tmp_path):
+    helper = FakeHelper()
+    emergency, seen = make(tmp_path, helper=helper, primary_up=True)
+    assert emergency.status()["primary"]["reachable"] is True
+    assert emergency.promote("12345678", "pass") == {"ok": False, "error": MESSAGES["primary_up"]}
+    assert helper.checks == [] and seen["promoted"] == 0
+
+
+def test_promote_without_a_backup_does_not_take_over(tmp_path):
+    emergency, seen = make(tmp_path, backups=())
+    assert emergency.promote("12345678", "pass") == {"ok": False, "error": MESSAGES["no_backup"]}
+    assert seen["promoted"] == 0
+
+
+def test_a_failed_restore_says_why_and_does_not_take_over(tmp_path):
+    emergency, seen = make(tmp_path)
+
+    def broken(_passphrase: str) -> str:
+        raise ValueError("wrong passphrase")
+
+    emergency.restore_newest = broken
+    answer = emergency.promote("12345678", "pass")
+    assert answer["ok"] is False and "wrong passphrase" in answer["error"]
+    assert seen["promoted"] == 0
+
+
+def test_the_page_body_is_json_on_standard_input(tmp_path):
+    emergency, seen = make(tmp_path)
+    assert emergency.answer("restart", "not json")["error"] == MESSAGES["bad_input"]
+    assert emergency.answer("restart", "[]")["error"] == MESSAGES["bad_input"]
+    assert emergency.answer("promote", json.dumps({"code": " 12345678 "}))["error"] == MESSAGES["no_passphrase"]
+    assert emergency.answer("restart", json.dumps({"code": " 12345678 \n"}))["ok"] is True
+    assert emergency.answer("status", "")["ok"] is True
+
+
+def test_primary_url_reader_matches_the_web_server():
+    assert parse_primary_url("https://Primary.local") == ("primary.local", 8000)
+    assert parse_primary_url("https://primary.local:8443/") == ("primary.local", 8443)
+    for bad in ("http://primary.local", "https://", "https://a b", "https://x:0", "https://x:99999", None):
+        assert parse_primary_url(bad) is None
+
+
+def test_cli_emergency_code_refuses_without_root_and_status_answers_json(tmp_path, capsys, monkeypatch):
+    emergency, _ = make(tmp_path)
+    monkeypatch.setattr("os.geteuid", lambda: 1000)
+    assert EmergencyCommand.run(argparse.Namespace(node_command="emergency-code"), emergency) == 1
+    assert "sudo ragon-admin node emergency-code" in capsys.readouterr().out
+    assert EmergencyCommand.run(argparse.Namespace(node_command="emergency", emergency_verb="status", json=True), emergency) == 0
+    assert json.loads(capsys.readouterr().out)["secondary"] is True
+    assert EmergencyCommand.handles("emergency") and EmergencyCommand.handles("emergency-code")
+    assert not EmergencyCommand.handles("primary")
