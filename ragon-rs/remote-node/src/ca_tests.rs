@@ -411,16 +411,29 @@ fn concurrent_issues_leave_one_consistent_pair() {
 #[test]
 fn without_parents_the_state_folder_must_be_provisioned() {
     let scratch = Scratch::new();
-    let state = scratch.root.join("ProgramData-Ragon").join("netbird");
-    // The Windows rule: the installer's private state folder missing -> refused, nothing created.
-    let error = prepare_folder(&state.join("ca"), false).unwrap_err();
+    let node = scratch.root.join("ProgramData-Ragon");
+    let state = node.join("netbird");
+    // The Windows rule: the installer's private state folder missing -> refused, nothing created,
+    // whether the folder asked for is inside it or the state folder itself (the node folder
+    // existing does not count: it is not private).
+    let error = prepare_folder(&state, &state.join("ca"), false).unwrap_err();
     assert!(error.to_string().contains("install"), "{error}");
-    assert!(!scratch.root.join("ProgramData-Ragon").exists());
-    // Provisioned: only the child folder is made, inside it.
+    assert!(!node.exists());
+    fs::create_dir_all(&node).unwrap();
+    assert!(prepare_folder(&state, &state, false).is_err());
+    assert!(!state.exists());
+    // Provisioned: folders are made inside it, never outside.
     fs::create_dir_all(&state).unwrap();
-    prepare_folder(&state.join("ca"), false).unwrap();
-    assert!(state.join("ca").is_dir());
-    prepare_folder(&state.join("ca"), false).unwrap();
+    prepare_folder(&state, &state.join("ca"), false).unwrap();
+    prepare_folder(&state, &state.join("lego").join("bin"), false).unwrap();
+    assert!(state.join("ca").is_dir() && state.join("lego").join("bin").is_dir());
+    prepare_folder(&state, &state.join("ca"), false).unwrap();
+    assert!(prepare_folder(&state, &node.join("elsewhere"), false).is_err());
+    assert!(!node.join("elsewhere").exists());
+    // The Unix rule keeps the Linux behaviour: parents made.
+    let unix_state = scratch.root.join("home").join(".config").join("remote");
+    prepare_folder(&unix_state, &unix_state.join("ca"), true).unwrap();
+    assert!(unix_state.join("ca").is_dir());
     assert_eq!(RENEW_BEFORE_DAYS, 60, "the Linux ensure_certificate default");
 }
 

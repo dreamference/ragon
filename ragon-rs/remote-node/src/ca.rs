@@ -141,7 +141,7 @@ pub fn ensure_at(dirs: &RemoteDirs, scope: &str, now: SystemTime) -> Result<(), 
     if certificate.is_file() && key.is_file() {
         return Ok(());
     }
-    private_folder(&ca_dir(dirs))?;
+    private_folder(&dirs.state, &ca_dir(dirs))?;
     let _lock = issue_lock(dirs)?;
     if certificate.is_file() && key.is_file() {
         return Ok(());
@@ -219,7 +219,7 @@ fn issue_locked(dirs: &RemoteDirs, label: &str, names: &[&str], now: SystemTime)
         return Err(CaError::Certificate(format!("the {label} certificate needs a name")));
     };
     let issuer = load_issuer(dirs)?;
-    private_folder(&certs_dir(dirs))?;
+    private_folder(&dirs.state, &certs_dir(dirs))?;
     let (certificate, key) = leaf_files(dirs, label);
     let (new_certificate, new_key) = new_files(dirs, label);
     let leaf_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)
@@ -429,26 +429,26 @@ fn io_error(verb: &str, path: &Path, error: std::io::Error) -> CaError {
     CaError::Io(format!("could not {verb} {}: {error}", path.display()))
 }
 
-/// Creates a folder and, on Unix, closes it to everyone but its owner (0700). On Unix its parents
-/// are created as the Linux code does; on Windows the parent (the remote state folder) must already
-/// exist, made private by the installer, so that the keys inherit its protection.
-fn private_folder(folder: &Path) -> Result<(), CaError> {
-    prepare_folder(folder, cfg!(unix))
+/// Creates `folder` inside `root`, the provisioned folder it belongs to (the remote state folder or
+/// the control plane's), and on Unix closes it to everyone but its owner (0700). On Unix missing
+/// parents are created as the Linux code does. On Windows `root` must already exist, made private
+/// by the installer (interface I2): this code never creates it, so nothing it writes can inherit
+/// the node root's wider access; folders inside it inherit its protection.
+pub(crate) fn private_folder(root: &Path, folder: &Path) -> Result<(), CaError> {
+    prepare_folder(root, folder, cfg!(unix))
 }
 
-fn prepare_folder(folder: &Path, create_parents: bool) -> Result<(), CaError> {
-    if create_parents {
-        fs::create_dir_all(folder).map_err(|e| io_error("create", folder, e))?;
-    } else if !folder.is_dir() {
-        let parent = folder.parent().unwrap_or(folder);
-        if !parent.is_dir() {
-            return Err(CaError::Io(format!(
-                "{} does not exist: the node installer makes the remote state folder private; install (or repair) the node before remote setup",
-                parent.display()
-            )));
-        }
-        fs::create_dir(folder).map_err(|e| io_error("create", folder, e))?;
+fn prepare_folder(root: &Path, folder: &Path, create_root: bool) -> Result<(), CaError> {
+    if !folder.starts_with(root) {
+        return Err(CaError::Io(format!("{} is not inside {}", folder.display(), root.display())));
     }
+    if !create_root && !root.is_dir() {
+        return Err(CaError::Io(format!(
+            "{} does not exist: the node installer makes it private; install (or repair) the node before remote setup",
+            root.display()
+        )));
+    }
+    fs::create_dir_all(folder).map_err(|e| io_error("create", folder, e))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
