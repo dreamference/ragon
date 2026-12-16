@@ -3,34 +3,44 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sign in</title>
+<title>Sign in - Ragon</title>
 <link rel="stylesheet" href="/pair.css">
 <link rel="icon" href="/ragon-app-icon.png" type="image/png">
 </head>
 <body>
 <main>
-<h1>Ragon</h1>
+<h1 id="page-title">Sign in</h1>
 <p id="message" role="status"></p>
 <section id="signin" hidden>
-<p>Sign in with your account on this node, or create one.</p>
-<label>Name <input id="username" autocomplete="username"></label>
-<label>Password <input id="password" type="password" autocomplete="current-password"></label>
-<button class="primary" id="do-signin" type="button">Sign in</button>
-<button id="do-create" type="button">Create an account</button>
+<form id="signin-form" method="post">
+<p id="signin-lead">Sign in with your account on this node, or create one.</p>
+<label for="username">Name</label>
+<input id="username" name="username" autocomplete="username">
+<label for="password">Password</label>
+<input id="password" name="password" type="password" autocomplete="current-password">
+<button class="primary" id="do-signin" type="submit" data-admin-control="access-signin">Sign in</button>
+<button class="secondary" id="do-create" type="button" data-admin-control="access-create-account">Create an account</button>
+</form>
+<p><a href="/">Back to Ragon</a></p>
 </section>
 <section id="device" hidden>
-<p>Enter the code shown on the other device.</p>
-<label>Code <input id="user-code" autocomplete="off" maxlength="9"></label>
-<button class="primary" id="do-approve" type="button">Approve</button>
+<form id="device-form" method="post">
+<p id="device-lead">Enter the eight-character code shown on the device you want to sign in. A code works once, for 15 minutes.</p>
+<label for="user-code">Code</label>
+<input id="user-code" name="user_code" autocomplete="off" maxlength="9">
+<button class="primary" id="do-approve" type="submit" data-admin-control="access-approve-device">Approve device</button>
+</form>
+<p><a href="/">Back to Ragon</a> · <button class="link-button" id="do-device-logout" type="button" data-admin-control="access-device-signout">Sign out</button></p>
 </section>
 <section id="authorize" hidden>
-<p>An application asks to use your account.</p>
-<button class="primary" id="do-allow" type="button">Allow</button>
+<p id="authorize-detail">An application asks to sign in with your Ragon account. Continue only if you started this sign-in yourself.</p>
+<p><button class="primary" id="do-allow" type="button" data-admin-control="access-allow-application">Allow application</button> <a href="/">Cancel</a></p>
+<p><button class="link-button" id="do-authorize-logout" type="button" data-admin-control="access-authorize-signout">Sign out</button></p>
 </section>
 <section id="done" hidden>
 <p>You are signed in.</p>
-<p><a href="/">Open Ragon</a></p>
-<button id="do-logout" type="button">Sign out</button>
+<p><a href="/">Open Ragon</a> · <a href="/account">Account</a></p>
+<button id="do-logout" type="button" data-admin-control="access-signout">Sign out</button>
 </section>
 </main>
 <script src="/signin.js"></script>

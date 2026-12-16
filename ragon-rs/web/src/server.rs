@@ -1656,8 +1656,22 @@ fn same_owner_token(server: &Server, token: &str) -> bool {
 
 /// The sign-in page: one page for the sign-in, the device code and Forgejo's authorization step
 /// (the page reads its own path and query, `signin.js`).
-async fn signin_page() -> Response {
-    html(StatusCode::OK, assets::LOGIN_HTML)
+async fn signin_page(
+    State(server): State<Arc<Server>>,
+    headers: HeaderMap,
+    uri: axum::http::Uri,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let path = uri.path();
+    let app_session = server.authenticated(path, &headers) || server.served_account().is_some();
+    let (title, heading) = match path {
+        "/device" => ("Approve a device", "Approve a device"),
+        "/oauth/authorize" => ("Allow an application", "Allow an application"),
+        _ => ("Sign in", "Sign in"),
+    };
+    let verified = if path == "/oauth/authorize" { verified_authorize_client(&server, &query).await } else { None };
+    let verified_ref = verified.as_ref().map(|(app, host)| (app.as_str(), host.as_str()));
+    html(StatusCode::OK, &assets::login_html(title, heading, app_session, verified_ref))
 }
 
 async fn signin_js() -> Response {
@@ -1759,6 +1773,29 @@ async fn auth_authorize(State(server): State<Arc<Server>>, headers: HeaderMap, r
         return json_response(StatusCode::UNAUTHORIZED, json!({ "error": "invalid_token" }));
     };
     forwarded(server.login.as_user("POST", "/oauth/authorize/approve", token, Some(&body)).await)
+}
+
+/// Verified metadata for `/oauth/authorize`: identifies the requesting application and host only
+/// when the accounts service confirms a registered client and matching callback URI.
+async fn verified_authorize_client(server: &Server, query: &HashMap<String, String>) -> Option<(String, String)> {
+    if server.config.accounts_addr == crate::web_login::ACCOUNTS_OFF {
+        return None;
+    }
+    let client_id = query.get("client_id").map(String::as_str).unwrap_or_default();
+    let redirect_uri = query.get("redirect_uri").map(String::as_str).unwrap_or_default();
+    if client_id.is_empty() || redirect_uri.is_empty() {
+        return None;
+    }
+    let encoded = crate::web_login::form_encode(&[("client_id", client_id), ("redirect_uri", redirect_uri)]);
+    let path = format!("/oauth/authorize/info?{encoded}");
+    if let Ok((200, body)) = crate::web_login::call(&server.config.accounts_addr, "GET", &path, &[], None).await
+        && body.get("verified").and_then(serde_json::Value::as_bool) == Some(true)
+        && let Some(app) = body.get("application").and_then(serde_json::Value::as_str).filter(|s| !s.is_empty())
+    {
+        let host = body.get("host").and_then(serde_json::Value::as_str).unwrap_or_default();
+        return Some((app.to_string(), host.to_string()));
+    }
+    None
 }
 
 fn redirect_with_cookie(cookie: String) -> Response {

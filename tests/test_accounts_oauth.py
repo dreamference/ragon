@@ -908,6 +908,43 @@ def test_the_authorize_url_sends_the_browser_to_the_sign_in_page(oauth):
     assert headers["Location"] == f"https://box.local:3100/oauth/authorize?{query}"
 
 
+def test_authorize_info_identifies_only_verified_registered_clients(oauth, admin_token):
+    callback = "https://node-alpha.local:3100/forge/user/oauth2/ragon/callback"
+    status, _, reg = post_json(
+        oauth,
+        "/ragon/v1/nodes/forgejo",
+        {
+            "node_id": NODE,
+            "secret_hash": "a" * 64,
+            "redirect_uris": [callback],
+        },
+        admin_token,
+    )
+    assert status == 200
+    client_id = reg["client_id"]
+
+    query = urllib.parse.urlencode({"client_id": client_id, "redirect_uri": callback})
+    status, _, info = oauth.handle("GET", f"/oauth/authorize/info?{query}", {}, b"")
+    assert status == 200
+    assert info == {
+        "verified": True,
+        "application": "Forgejo",
+        "host": "node-alpha.local",
+    }
+
+    bad_uri = urllib.parse.urlencode(
+        {"client_id": client_id, "redirect_uri": "https://evil.invalid/cb"}
+    )
+    assert oauth.handle("GET", f"/oauth/authorize/info?{bad_uri}", {}, b"")[2] == {
+        "verified": False
+    }
+
+    bad_client = urllib.parse.urlencode({"client_id": "Spoofed App", "redirect_uri": callback})
+    assert oauth.handle("GET", f"/oauth/authorize/info?{bad_client}", {}, b"")[2] == {
+        "verified": False
+    }
+
+
 @pytest.fixture
 def forge_client(oauth, admin_token):
     assert post_json(oauth, "/ragon/v1/nodes/forgejo", forge_record(), admin_token)[0] == 200
