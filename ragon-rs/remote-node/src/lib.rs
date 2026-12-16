@@ -24,6 +24,9 @@
 //!   (`netbird-tunnel`), on Windows' own OpenSSH client.
 //! - [`management`]: NetBird's management API as the node uses it (first setup, the node's token,
 //!   setup keys, peers, revocation), over the caller's HTTPS.
+//! - [`public_cert`]: the control plane's public certificate: lego (pinned), DNS-01 in Cloudflare,
+//!   the CAA record, serving and renewing it; [`public_cert_task`], its daily renewal as a Windows
+//!   scheduled task instead of a systemd timer.
 //! - [`peer`] and [`watch`]: the node's own peer as the `netbird` sidecar reports it, with the
 //!   overlay address in its status detail (the Matrix bridge needs it).
 //!
@@ -40,5 +43,7 @@ pub mod control_plane;
 pub mod management;
 pub mod paths;
 pub mod peer;
+pub mod public_cert;
+pub mod public_cert_task;
 pub mod tunnel;
 pub mod watch;

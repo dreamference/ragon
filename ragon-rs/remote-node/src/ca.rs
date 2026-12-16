@@ -309,7 +309,7 @@ fn issue_lock(dirs: &RemoteDirs) -> Result<fs::File, CaError> {
 
 /// Renames `from` over `to`. On Windows a file another process holds open without delete sharing
 /// cannot be replaced for a moment: that is retried for about two seconds.
-fn replace(from: &Path, to: &Path) -> Result<(), CaError> {
+pub(crate) fn replace(from: &Path, to: &Path) -> Result<(), CaError> {
     let mut tries = 0;
     loop {
         match fs::rename(from, to) {
@@ -459,7 +459,7 @@ fn prepare_folder(root: &Path, folder: &Path, create_root: bool) -> Result<(), C
 }
 
 /// Writes a key: created 0600 on Unix (never readable by others, not even for a moment).
-fn write_private(path: &Path, bytes: &[u8]) -> Result<(), CaError> {
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<(), CaError> {
     let _ = fs::remove_file(path);
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
