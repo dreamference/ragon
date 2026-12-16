@@ -67,8 +67,15 @@ def seed(home: Path) -> dict[str, str]:
     return values
 
 
+def use_home(home: Path) -> Path:
+    """Point this process at ``home``: what the account actions write beside the store goes there."""
+    home = home.resolve()
+    os.environ["HOME"] = str(home)
+    if os.name == "nt":
+        os.environ["USERPROFILE"] = str(home)  # what Path.home() reads there
+    return home
+
+
 if __name__ == "__main__":
-    # What the account actions write beside the store must land in the same home.
-    os.environ["HOME"] = str(Path(sys.argv[1]).resolve())
-    json.dump(seed(Path(os.environ["HOME"])), sys.stdout, indent=1)
+    json.dump(seed(use_home(Path(sys.argv[1]))), sys.stdout, indent=1)
     sys.stdout.write("\n")
