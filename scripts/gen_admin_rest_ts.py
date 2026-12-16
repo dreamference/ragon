@@ -12,6 +12,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 REGISTRY = ROOT / "ragon-rs/web/admin-rest.json"
 OUTPUT = ROOT / "desktop/ui/src/admin/generated/routes.ts"
+POLICY = ROOT / "ragon-rs/web/policy.json"
+DANGER = "danger"
+BOOL = "bool"
 CHECK = "--check"
 CONFIRM_HEADER = "Admin-Confirm-Target"
 IN_HEADER = "header"
@@ -29,11 +32,34 @@ export interface AdminRoute {
   destructive?: boolean;
   /** The confirmation is the named target in the Admin-Confirm-Target header. */
   confirmHeader?: boolean;
+  /** Inputs the node reads as false when absent: sent as false, so a step-up proof matches. */
+  bools?: readonly string[];
+  /** The policy calls this action dangerous, always or for some inputs. */
+  danger?: boolean;
+  dangerWhen?: readonly { field: string; equals?: string | boolean; present?: boolean }[];
 }
 """
 
 
-def render(operations: list[dict]) -> str:
+def policy_facts(action: dict) -> dict:
+    """What a client must know of one catalogue action's policy entry."""
+    facts: dict = {}
+    bools = [name for name, spec in action.get("inputs", {}).items() if spec == BOOL]
+    if bools:
+        facts["bools"] = bools
+    if action.get("risk") == DANGER:
+        facts["danger"] = True
+    when = [
+        {key: rule[key] for key in ("field", "equals", "present") if key in rule}
+        for rule in action.get("when", [])
+        if rule.get("risk") == DANGER
+    ]
+    if when:
+        facts["dangerWhen"] = when
+    return facts
+
+
+def render(operations: list[dict], actions: dict) -> str:
     """The TypeScript module for the registry's operations."""
     rows = []
     for operation in operations:
@@ -43,6 +69,8 @@ def render(operations: list[dict]) -> str:
             for parameter in operation.get("parameters", [])
         ):
             entry["confirmHeader"] = True
+        if operation["id"] in actions:
+            entry.update(policy_facts(actions[operation["id"]]))
         rows.append(f"  {json.dumps(operation['id'])}: {json.dumps(entry)},")
     return "\n".join(
         [
@@ -59,7 +87,10 @@ def render(operations: list[dict]) -> str:
 
 def main(argv: list[str]) -> int:
     """Writes the module, or with --check says whether it is stale."""
-    text = render(json.loads(REGISTRY.read_text(encoding="utf-8")))
+    policy = json.loads(POLICY.read_text(encoding="utf-8"))
+    text = render(
+        json.loads(REGISTRY.read_text(encoding="utf-8")), policy["adminActions"]["actions"]
+    )
     if CHECK in argv:
         current = OUTPUT.read_text(encoding="utf-8") if OUTPUT.is_file() else ""
         if current != text:

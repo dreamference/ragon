@@ -5,19 +5,19 @@
    "message": "admin/run",
    "v1": "the action's own route (catalogue)",
    "state": "live",
-   "note": "needs: v1 step-up hash, 428 and error mapping in the page transport"
+   "note": "The web page uses v1; the desktop app still uses the old route. admin.key.mint, fleet.run and Ask reviews stay on it."
   },
   {
    "message": "admin/pick",
    "v1": "choices",
    "state": "live",
-   "note": ""
+   "note": "The web page uses v1; the desktop app still uses the old route."
   },
   {
    "message": "admin/stepUp",
    "v1": "stepUp",
    "state": "live",
-   "note": "v1 hashes canonical inputs; the page sorts top-level keys only today"
+   "note": "The web page uses v1; the desktop app still uses the old route."
   },
   {
    "message": "admin/nodes",
