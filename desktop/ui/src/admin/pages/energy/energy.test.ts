@@ -91,4 +91,24 @@ describe("A56 energy", () => {
     expect(shell).toContain("<h1>Energy on Member</h1>");
     expect(shell).toContain("Background quiet hours");
   });
+
+  it("F14: adopts the shared table toolbar on energy history readings with sort, count and paging", () => {
+    const readings = Array.from({ length: 30 }, (_, index) => ({
+      at: 1_700_000_000 + index * 60,
+      watts: 40 + index,
+      celsius: 50 + (index % 5),
+    }));
+    const html = render(h(EnergyTables, {
+      view: {
+        current: { at: 1_700_001_800, watts: 68, celsius: 53 },
+        readings,
+        perDay: [{ day: 1_700_000_000, wh: 1200 }],
+      },
+    }));
+    expect(html).toContain('data-admin-control="energy-readings.filter"');
+    expect(html).toContain('data-admin-control="energy-readings.sort.time"');
+    expect(html).toContain("Showing 1–25 of 30 readings");
+    expect(html).toContain("Page 1 of 2");
+    expect(html).not.toContain('type="checkbox"');
+  });
 });
