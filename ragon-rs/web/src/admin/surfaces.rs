@@ -518,9 +518,10 @@ pub(super) async fn pre_admit(
                     "refresh_token is required.",
                 );
             };
+            let sent = server.login.current_refresh(refresh);
             let encoded = web_login::form_encode(&[
                 ("grant_type", "refresh_token"),
-                ("refresh_token", refresh),
+                ("refresh_token", sent.as_str()),
                 ("client_id", web_login::CLIENT_ID),
             ]);
             let ct = HeaderValue::from_static("application/x-www-form-urlencoded");
@@ -535,7 +536,10 @@ pub(super) async fn pre_admit(
             )
             .await
             {
-                Ok((_, upstream)) => no_store(answer(StatusCode::OK, credential_set(&upstream))),
+                Ok((_, upstream)) => {
+                    server.login.browser_answered(refresh, &upstream);
+                    no_store(answer(StatusCode::OK, credential_set(&upstream)))
+                }
                 Err(r) => r,
             }
         }
@@ -1213,6 +1217,7 @@ async fn account_surface(
                     "grant_type is required.",
                 );
             };
+            let mut presented: Option<String> = None;
             let encoded = match grant_type {
                 "password" => {
                     let (Some(u), Some(p)) = (
@@ -1244,9 +1249,10 @@ async fn account_surface(
                             "refresh_token is required.",
                         );
                     };
+                    presented = Some(rt.to_string());
                     web_login::form_encode(&[
                         ("grant_type", "refresh_token"),
-                        ("refresh_token", rt),
+                        ("refresh_token", server.login.current_refresh(rt).as_str()),
                         ("client_id", web_login::CLIENT_ID),
                     ])
                 }
@@ -1270,7 +1276,12 @@ async fn account_surface(
             )
             .await
             {
-                Ok((_, upstream)) => no_store(answer(StatusCode::OK, credential_set(&upstream))),
+                Ok((_, upstream)) => {
+                    if let Some(presented) = &presented {
+                        server.login.browser_answered(presented, &upstream);
+                    }
+                    no_store(answer(StatusCode::OK, credential_set(&upstream)))
+                }
                 Err(r) => r,
             }
         }
