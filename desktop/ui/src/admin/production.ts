@@ -1,3 +1,4 @@
+import { settingsEn } from "./pages/settings/strings";
 import { en } from "./english";
 import { helpEn } from "./help/helpText";
 import { accountsText } from "./pages/accounts/english";
@@ -127,7 +128,7 @@ function nonce(): string {
 async function encodeInputs(inputs: Inputs): Promise<ObjectValue> {
   return Object.fromEntries(await Promise.all(Object.keys(inputs).sort().map(async key => {
     const value = inputs[key];
-    if (Array.isArray(value) || typeof value !== "object") return [key, value];
+    if (!(value instanceof File)) return [key, value];
     const bytes = new Uint8Array(await value.arrayBuffer());
     let binary = "";
     for (const byte of bytes) binary += String.fromCharCode(byte);
@@ -153,6 +154,10 @@ function nodesFrom(answer: ObjectValue): NodeInfo[] {
 
 // The shared shell renders forms only for actions with their own presentation. The
 // catalogue remains authoritative for which action ids are available on this primary.
+const settingsActions: Action[] = [
+  { id: "settings.get", area: "settings", label: settingsEn.title, risk: "read", inputs: {}, effect: () => settingsEn.title, command: () => "" },
+  { id: "settings.set", area: "settings", label: settingsEn.save, risk: "change", inputs: {}, effect: () => settingsEn.save, command: () => "" },
+];
 const summary: Action = {
   id: "dashboard.summary", area: "dashboard", label: en.summary, risk: "read", inputs: {},
   effect: node => en.page(en.summary, node), command: () => "ragon-admin status",
@@ -294,7 +299,7 @@ function allowsOnce(request: Request): boolean {
 
 /** Every action the shell presents on a page (the Ask reference's page side reads this list). */
 export const presentedActions = (): Action[] =>
-  [summary, ...groupActions, ...backupActions, ...accountsActions, ...forgeActions, ...developerActions, ...hostActions, ...sidecarsActions, ...keysActions];
+  [summary, ...groupActions, ...backupActions, ...accountsActions, ...forgeActions, ...developerActions, ...hostActions, ...sidecarsActions, ...keysActions, ...settingsActions];
 
 export async function connectAdmin(send: Send, accounts: boolean): Promise<AdminTransport> {
   const [inventory, catalogue] = await Promise.all([
