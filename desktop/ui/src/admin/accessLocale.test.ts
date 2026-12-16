@@ -220,11 +220,33 @@ describe("public Account page in French (findings 1 and 3)", () => {
     }
   });
 
-  it("puts the French sentence first for an API failure and keeps the service's words after it", async () => {
+  it("says an API failure in French and keeps the service's words in the console only", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const { byId } = page(accountJs, "/account", url => url === "/ragon/v1/users/me"
-      ? [500, { error: { code: "store_unavailable", message: "Store down." } }] : [404, {}], { "ragon.account.token": "sample-token" });
+      ? [500, { error: { code: "store_unavailable", message: "fixture backend diagnostic" } }] : [404, {}], { "ragon.account.token": "sample-token" });
     await settle();
-    expect(byId("status").textContent).toBe(`${fr("access.js.requestFailed").replace("{status}", "500")} (Store down.)`);
+    expect(byId("status").textContent).toBe(fr("access.js.requestFailed").replace("{status}", "500"));
+    expect(byId("status").textContent).not.toContain("fixture backend diagnostic");
+    expect(warn.mock.calls.flat().join(" ")).toContain("fixture backend diagnostic");
+    warn.mockRestore();
+  });
+
+  it.each([
+    ["the current password is wrong", "/ragon/v1/users/me/password", "password-form", [403, { error: { code: "invalid_password", message: "The current password is wrong." } }], "access.js.currentPasswordWrong"],
+    ["a new password breaks the rule", "/ragon/v1/users/me/password", "password-form", [400, { error: { code: "invalid_request", message: "Password is longer than 256 characters." } }], "access.js.passwordRule"],
+    ["the last admin cannot be deleted", "/ragon/v1/users/me", "delete-form", [409, { error: { code: "last_admin", message: "Cannot delete the last admin." } }], "access.js.lastAdmin"],
+  ] as const)("says in French what to change when %s", async (_case, path, form, answer, key) => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    let submitted = false;
+    const { byId } = page(accountJs, "/account", url => submitted && url === path ? [answer[0], answer[1]]
+      : url === "/ragon/v1/users/me" ? [200, { username: "sample-user", role: "admin" }] : [200, []],
+      { "ragon.account.token": "sample-token" });
+    await settle();
+    byId("delete-confirm").value = "sample-user";
+    submitted = true;
+    byId(form).on.submit({ preventDefault() {} });
+    await settle();
+    expect(byId("status").textContent).toBe(fr(key));
   });
 
   it("writes session dates in the page's language", async () => {

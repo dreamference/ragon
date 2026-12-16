@@ -38,14 +38,22 @@ export function isAdminLocale(code: unknown): code is AdminLocale {
   return adminLocales.some((locale) => locale === code);
 }
 
-/** The language the person chose in Admin Settings, or null for the browser's. */
+/**
+ * The language the person chose in Admin Settings, or null for the browser's. The choice lives in local
+ * storage and in the cookie the server reads for the sign-in and account pages; either one alone still
+ * counts (local storage first), so Admin and those pages never split when one store is cleared.
+ */
 export function storedAdminLanguage(): AdminLocale | null {
+  let stored: string | null | undefined;
   try {
-    const stored = globalThis.localStorage?.getItem(LANGUAGE_KEY);
-    return isAdminLocale(stored) ? stored : null;
+    stored = globalThis.localStorage?.getItem(LANGUAGE_KEY);
   } catch {
-    return null;
+    stored = null;
   }
+  if (isAdminLocale(stored)) return stored;
+  const cookie = typeof document === "undefined" ? undefined
+    : document.cookie.split(/;\s*/).find((pair) => pair.startsWith(`${LANGUAGE_COOKIE}=`))?.slice(LANGUAGE_COOKIE.length + 1);
+  return isAdminLocale(cookie) ? cookie : null;
 }
 
 /** Keep an explicit choice (null returns to the browser's languages). */
