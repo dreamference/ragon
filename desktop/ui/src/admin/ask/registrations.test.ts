@@ -24,6 +24,8 @@ const SHELL_CONTROLS: [string, string][] = [
   ["../AdminShell.tsx", "value={node.id}"],
   ["../ActionForm.tsx", "value={proof}"],
   ["../ActionForm.tsx", "value={typed}"],
+  // The idle lock's unlock password is a proof field, like the confirmation's.
+  ["../AdminShell.tsx", 'data-admin-control="idle-unlock-password"'],
 ];
 
 describe("the Ask reference's page side", () => {
