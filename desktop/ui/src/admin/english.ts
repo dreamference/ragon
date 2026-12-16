@@ -6,6 +6,17 @@ export const areas = {
   adapters: "Adapters", mail: "Mail and index", storage: "Storage", backups: "Backups",
   sidecars: "Sidecars", keys: "Keys and certificates", settings: "Settings", energy: "Energy", labs: "Labs", audit: "Audit", developer: "Developer",
 };
+// Catalogue identifiers also appear in the documented API. Keep the labels shared by both hosts.
+export const catalogueText = {
+  mailSections: [
+    { prefix: "gmail.", heading: "Mail", empty: "No mail actions are available on this node." },
+    { prefix: "index.", heading: "Indexing", empty: "No indexing actions are available on this node." },
+  ],
+  action: (id: string) => id.replace(/[.-]/g, " ").replace(/^./, c => c.toUpperCase()),
+  field: (name: string) => name.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/^./, c => c.toUpperCase()),
+  effect: (label: string, target: string) => `${label} on ${target}.`,
+  operation: (id: string) => `Catalogue action: ${id}`,
+};
 export type Area = keyof typeof areas;
 export const en = {
   ask: "Ask", work: "Work", admin: "Admin", views: "View", menu: "Areas", node: "Target node",

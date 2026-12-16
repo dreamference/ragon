@@ -482,3 +482,30 @@ it("shows messenger group controls on the primary and refuses a stale member sel
 it("gives a primary connection failure its own page heading", () => {
   expect(render(h(AdminConnection, { failed: true }))).toContain("<h1>Primary unreachable</h1>");
 });
+
+it("renders each offered catalogue family and retains conditional risk and target", async () => {
+  const cases = { models: "model.list", nodes: "node.id", remote: "remote.status", messengers: "chat.status",
+    updates: "update.check", monitor: "monitor.status", services: "services.restart", adapters: "adapter.install", mail: "index.status" } as const;
+  const { POLICY } = await import("../../../shared/policy");
+  const actions = Object.fromEntries(Object.values(cases).map(id => [id, POLICY.adminActions.actions[id]]));
+  const transport = await connectAdmin(async msg => msg.type === "admin/nodes" ?
+    { status: 200, body: { primary: "n", nodes: [{ id: "n", name: "Primary" }] } } : { status: 200, body: { actions } }, true);
+  for (const [area, id] of Object.entries(cases)) {
+    const action = transport.catalogue("n").find(a => a.id === id);
+    expect(action?.area).toBe(area);
+    expect(render(h(AdminPage, { area: area as Area, node: transport.nodes[0], transport, session: admin, openJob: noop }))).toContain(action!.label);
+  }
+  expect(transport.catalogue("n").find(a => a.id === "adapter.install")?.when?.({ thirdParty: true })).toBe("risky");
+  expect(transport.catalogue("n").find(a => a.id === "adapter.install")?.effect("Primary", { name: "adapter" })).toContain("on Primary");
+  expect(transport.catalogue("n").some(a => a.id === "node.remove")).toBe(false);
+});
+
+it("labels mail and indexing separately when only one service is offered", async () => {
+  const { POLICY } = await import("../../../shared/policy");
+  const transport = await connectAdmin(async msg => msg.type === "admin/nodes" ?
+    { status: 200, body: { primary: "n", nodes: [{ id: "n", name: "Primary" }] } } :
+    { status: 200, body: { actions: { "index.status": POLICY.adminActions.actions["index.status"] } } }, true);
+  const html = render(h(AdminPage, { area: "mail", node: transport.nodes[0], transport, session: admin, openJob: noop }));
+  expect(html).toMatch(/<h2>Mail<\/h2><p>No mail actions are available on this node\.<\/p>/);
+  expect(html).toMatch(/<h2>Indexing<\/h2>.*Index status/);
+});
