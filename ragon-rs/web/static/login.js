@@ -107,6 +107,10 @@
         say("Choose a new password to sign in.", true);
         return;
       }
+      // The node's own sentence when the first account must be made on the node itself: it names the node
+      // and the command to run there, which no table can say for it.
+      var own = r.body.error_description || (r.body.error && r.body.error.message);
+      if (!r.ok && code === "first_account_on_node" && own) { say(own, true); return; }
       if (!r.ok) { say(refusal(r.body, ["invalid_grant", "invalid_request"], t("access.js.signInFailed", "Sign in failed.")), true); return; }
       store(r.body).then(function () { say("", false); afterSignIn(); });
     });
