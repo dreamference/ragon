@@ -115,19 +115,17 @@ describe("v1 success bodies", () => {
     sendOnV1("admin/run", run(action), exchange({ status, body }).send);
 
   it("gives the page the old route's shape", async () => {
-    const result = { summary: "done", once: { key: "sample" } };
+    const once = { key: "sample" };
     expect(await answered("node.enable", { id: "j1", state: "queued" }, 202))
       .toEqual({ status: 200, body: { ok: true, job: "j1" } });
-    expect(await answered("node.user.invite", { summary: "done", changed: true, result }))
-      .toEqual({ status: 200, body: { ok: true, result } });
+    expect(await answered("node.user.invite", { summary: "done", changed: true, once }))
+      .toEqual({ status: 200, body: { ok: true, result: { summary: "done", once } } });
     expect(await answered("server.start", { summary: "done", items: [] }))
       .toEqual({ status: 200, body: { ok: true, result: { summary: "done" } } });
   });
 
-  it("reads an outcome that carries only its own fields", async () => {
-    const once = { key: "sample" };
-    expect(await answered("node.user.invite", { summary: "done", changed: true, once }))
-      .toEqual({ status: 200, body: { ok: true, result: { summary: "done", once } } });
+  it("fails a started job that names no id", async () => {
+    expect(await answered("node.enable", { state: "queued" }, 202)).toEqual({ status: 502, body: null });
   });
 
   it("keeps the reason of a greyed answer", async () => {
