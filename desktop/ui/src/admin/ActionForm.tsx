@@ -6,15 +6,38 @@ import { fieldKey } from "./help/helpText";
 import { Help } from "./help/Help";
 import { inputRisk, needsStepUp, type Action, type AdminTransport, type Inputs, type NodeInfo, type Request, type Result, type Session, type StepUpRequired } from "./transport";
 
-export function Dialog({ title, close, children, drawer }: { drawer?: boolean; title: string; close(): void; children: ReactNode }) {
+// The last control focused outside a dialog: a dialog that appears after a wait opens with nothing focused.
+let lastOutside: HTMLElement | null = null;
+if (typeof document !== "undefined") {
+  document.addEventListener("focusin", event => {
+    if (event.target instanceof HTMLElement && !event.target.closest("dialog")) lastOutside = event.target;
+  });
+}
+
+function currentOpener(): HTMLElement | null {
+  if (typeof document === "undefined") return null;
+  const active = document.activeElement;
+  return active instanceof HTMLElement && active !== document.body && !active.closest("dialog") ? active : lastOutside;
+}
+
+export function Dialog({ title, close, children, drawer, className = "", id, onKeyDown, describedBy }: {
+  drawer?: boolean; title: string; close(): void; children: ReactNode; className?: string; id?: string;
+  onKeyDown?: React.KeyboardEventHandler<HTMLDialogElement>; describedBy?: string;
+}) {
   const dialog = useRef<HTMLDialogElement>(null);
+  // Read while rendering: an autofocused field inside the dialog takes focus before any effect runs.
+  const [opener] = useState(currentOpener);
   useEffect(() => {
     const element = dialog.current;
     element?.showModal();
-    return () => element?.close();
-  }, []);
-  return <dialog className="admin-dialog" ref={dialog} data-drawer={drawer || undefined} aria-label={title}
-    onCancel={event => { event.preventDefault(); close(); }}>
+    return () => {
+      element?.close();
+      // The node has already left the page here, so the browser cannot return focus by itself.
+      if (opener?.isConnected) opener.focus();
+    };
+  }, [opener]);
+  return <dialog id={id} className={`admin-dialog ${className}`.trimEnd()} ref={dialog} data-drawer={drawer || undefined} aria-modal="true" aria-label={title}
+    aria-describedby={describedBy} onKeyDown={onKeyDown} onCancel={event => { event.preventDefault(); close(); }}>
     <h2>{title}</h2>{children}
   </dialog>;
 }
