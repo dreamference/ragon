@@ -85,7 +85,7 @@ function NodeEnergy({ transport, node }: Props) {
 
   const span = draft ?? savedSpan ?? empty;
   const valid = validQuietHours(span.from, span.to);
-  return <section aria-label={t.title}><h2>{t.title}</h2>
+  return <section aria-label={t.title}>
     <label>{t.period} <select value={period} onChange={e => setPeriod(e.target.value as Period)}>
       {periods.map(p => <option key={p} value={p}>{label[p]}</option>)}</select></label>
     <button onClick={() => setRefresh(count => count + 1)}>{t.refresh}</button>

@@ -70,7 +70,7 @@ describe("A55 Developer area, Settings switch, and source-capability gate", () =
         }),
       );
       expect(shell).not.toContain(">Developer</button>");
-      expect(shell).toContain(`Dashboard on ${target === "primary" ? "Primary" : "Member"}`);
+      expect(shell).toContain("Fleet overview");
 
       const settingsHtml = render(
         h(AdminPage, {

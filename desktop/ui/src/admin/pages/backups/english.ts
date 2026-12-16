@@ -1,5 +1,6 @@
 // English source for the Backups page; keys are ready to move into the translation table in one step.
 export const backupsText = {
+  scheduleHeading: "Destination and schedule",
   title: "Backups", loading: "Reading the backup state.", unreadable: "The backup state could not be read.",
   unavailable: "This node offers no backups.",
   destination: "Destination", noDestination: "No destination is set yet.", choose: "Choose a destination",

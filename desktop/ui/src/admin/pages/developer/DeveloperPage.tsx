@@ -426,7 +426,6 @@ export function DeveloperPage({ node, session, transport, openJob, openArea }: {
   return (
     <div className="admin-developer">
       <section className="admin-developer-header" aria-label={text.title}>
-        <h2>{text.title} · {node.name}</h2>
         <p>{text.jobsNote}</p>
         {openArea && (
           <button type="button" onClick={() => openArea("jobs")}>{text.openJobs}</button>
