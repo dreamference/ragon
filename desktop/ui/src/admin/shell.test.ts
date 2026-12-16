@@ -257,16 +257,19 @@ describe("A56 energy area wiring", () => {
     });
     expect(await loadEnergy(transport, "primary", "24h")).toEqual({
       telemetry: null, quietHours: { from: "22:00", to: "06:00" },
+      unavailableReason: "Power and temperature readings are unavailable on this node.", quietHoursUnavailable: false,
     });
     expect(await saveQuietHours(transport, "primary", { from: "21:30", to: "05:30" }))
       .toBe("Background quiet hours set to 21:30-05:30 UTC. To undo, set 22:00-06:00 UTC.");
     expect(await loadEnergy(transport, "primary", "24h")).toEqual({
       telemetry: null, quietHours: { from: "21:30", to: "05:30" },
+      unavailableReason: "Power and temperature readings are unavailable on this node.", quietHoursUnavailable: false,
     });
     expect(await saveQuietHours(transport, "primary", null))
       .toBe("Background quiet hours are off. To undo, set 21:30-05:30 UTC.");
     expect(await loadEnergy(transport, "primary", "24h")).toEqual({
       telemetry: null, quietHours: null,
+      unavailableReason: "Power and temperature readings are unavailable on this node.", quietHoursUnavailable: false,
     });
   });
 });
