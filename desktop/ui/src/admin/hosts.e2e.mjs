@@ -2821,6 +2821,7 @@ for (const host of ["web", "electron"]) {
       await page.getByText(fixture.memberFpLeaf).waitFor();
 
       // Revoke bo's regular API key while viewing Member (`node.user.stop` with 428 step-up flow).
+      await page.locator('summary[aria-label="Actions for ci-runner (bo)"]').click();
       await page.getByRole("button", { name: "Revoke API key ci-runner (bo)", exact: true }).click();
       await dialog.getByRole("button", { name: "Revoke key on Member" }).click();
       await dialog.getByLabel("Your account password").fill("sample-stepup-proof");
@@ -2829,6 +2830,7 @@ for (const host of ["web", "electron"]) {
       assert.equal(await page.getByRole("button", { name: "Revoke API key ci-runner (bo)" }).count(), 0);
 
       // Revoke scoped Admin API key `ops-audit` (`admin.key.revoke`).
+      await page.locator('summary[aria-label="Actions for ops-audit (ana)"]').click();
       await page.getByRole("button", { name: "Revoke admin key ops-audit (ana)", exact: true }).click();
       await dialog.getByRole("button", { name: "Revoke admin key on Member" }).click();
       await page.getByText("Admin API key ops-audit revoked.").waitFor();

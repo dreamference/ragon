@@ -1,7 +1,18 @@
 import { askRow } from "../../ask/anchors";
 import { useEffect, useRef, useState } from "react";
-import { Confirmation, submit } from "../../ActionForm";
+import { ActionForm, Confirmation, submit } from "../../ActionForm";
 import { Help } from "../../help/Help";
+import {
+  compareNullableNumber,
+  compareText,
+  nextSort,
+  paginateRows,
+  SortHeader,
+  sortRows,
+  TableToolbar,
+  type SortDirection,
+  type SortState,
+} from "../../TableToolbar";
 import { needsStepUp, type Action, type AdminTransport, type NodeInfo, type Request, type Session } from "../../transport";
 import { keysText as text } from "./english";
 import {
@@ -23,6 +34,27 @@ interface PendingRevoke {
   stepUp: boolean;
 }
 
+export type KeySortColumn = "name" | "owner" | "scope" | "lastUse" | "status";
+export const KEYS_PAGE_SIZE = 25;
+
+interface UnifiedKeyRow {
+  id: string;
+  name: string;
+  owner: string;
+  kind: "user" | "admin";
+  scopeLabel: string;
+  lastUse: number | null;
+  lastUseLabel: string;
+  statusKind: "active" | "revoked" | "expired";
+  expiryStatusLabel: string;
+  statusTimestamp: number | null;
+  created: number | null;
+  canRevoke: boolean;
+  revokeAria: string;
+  revokeButtonLabel: string;
+  onRevoke?: () => void;
+}
+
 function unavailableBannerText(reason: string | null): string {
   if (reason === "node_identity_mismatch") return text.certsUnavailableMismatch;
   if (reason === "node_identity_unavailable") return text.certsUnavailableIdentity;
@@ -36,20 +68,249 @@ function stateLabel(cert: CertificateEntry): string {
   return text.stateUnavailable;
 }
 
+export function KeysInventoryTable({
+  snapshot,
+  primaryDisplayName,
+  evalNow,
+  canRevokeRegular,
+  canRevokeAdmin,
+  busy,
+  onRevokeRegular,
+  onRevokeAdmin,
+  pageSize = KEYS_PAGE_SIZE,
+  initialSearch = "",
+  initialScope = "all",
+  initialStatus = "all",
+  initialSort,
+  initialPage = 1,
+}: {
+  snapshot: KeysInventorySnapshot;
+  primaryDisplayName: string;
+  evalNow: number;
+  canRevokeRegular: boolean;
+  canRevokeAdmin: boolean;
+  busy: boolean;
+  onRevokeRegular(entry: KeysRegularEntry): void;
+  onRevokeAdmin(entry: AdminKeyEntry): void;
+  pageSize?: number;
+  initialSearch?: string;
+  initialScope?: "all" | "user" | "admin";
+  initialStatus?: "all" | "active" | "revoked" | "expired";
+  initialSort?: SortState<KeySortColumn>;
+  initialPage?: number;
+}) {
+  const [search, setSearch] = useState(initialSearch);
+  const [scopeFilter, setScopeFilter] = useState<"all" | "user" | "admin">(initialScope);
+  const [statusFilter, setStatusFilter] = useState<"all" | "active" | "revoked" | "expired">(initialStatus);
+  const [sort, setSort] = useState<SortState<KeySortColumn> | undefined>(initialSort);
+  const [page, setPage] = useState(initialPage);
+
+  const rows: UnifiedKeyRow[] = [];
+
+  if (!snapshot.regularKeysUnavailable) {
+    for (const entry of snapshot.regularKeys) {
+      const rowKey = entry.selector ?? `${entry.accountId}:${entry.keyId}:${entry.status}`;
+      const isActive = entry.status === "active" && entry.revocable && entry.selector !== null;
+      const expiryStatusLabel = isActive
+        ? text.statusActive
+        : entry.revokedAt !== null
+          ? text.statusRevokedAt(formatEpochUtc(entry.revokedAt, text.neverUsed))
+          : text.statusRevoked;
+      rows.push({
+        id: `regular:${rowKey}`,
+        name: entry.name,
+        owner: entry.username,
+        kind: "user",
+        scopeLabel: text.scopeUserApi,
+        lastUse: entry.lastUse,
+        lastUseLabel: formatEpochUtc(entry.lastUse, text.neverUsed),
+        statusKind: isActive ? "active" : "revoked",
+        expiryStatusLabel,
+        statusTimestamp: entry.revokedAt,
+        created: entry.created,
+        canRevoke: Boolean(isActive && canRevokeRegular),
+        revokeAria: text.revokeRegularAria(entry.name, entry.username),
+        revokeButtonLabel: text.revokeRegularButton,
+        onRevoke: () => onRevokeRegular(entry),
+      });
+    }
+  }
+
+  if (!snapshot.adminKeysUnavailable) {
+    for (const entry of snapshot.adminKeys) {
+      const owner = entry.username || primaryDisplayName;
+      const isExpired = entry.expires !== null && entry.expires * 1000 <= evalNow;
+      const expiryStatusLabel = isExpired
+        ? text.statusExpiredAt(formatEpochUtc(entry.expires, text.neverUsed))
+        : entry.expires !== null
+          ? text.statusActiveExpires(formatEpochUtc(entry.expires, text.neverUsed))
+          : text.statusActive;
+      rows.push({
+        id: `admin:${entry.id}`,
+        name: entry.name,
+        owner,
+        kind: "admin",
+        scopeLabel: entry.actions.length > 0
+          ? text.scopeAdminActions(entry.actions.join(", "))
+          : text.scopeAdminApi,
+        lastUse: entry.lastUse,
+        lastUseLabel: formatEpochUtc(entry.lastUse, text.neverUsed),
+        statusKind: isExpired ? "expired" : "active",
+        expiryStatusLabel,
+        statusTimestamp: entry.expires,
+        created: entry.created,
+        canRevoke: Boolean(entry.revocable && canRevokeAdmin),
+        revokeAria: text.revokeAdminAria(entry.name, owner),
+        revokeButtonLabel: text.revokeAdminButton,
+        onRevoke: () => onRevokeAdmin(entry),
+      });
+    }
+  }
+
+  const needle = search.trim().toLowerCase();
+  const filtered = rows.filter(row => {
+    if (scopeFilter !== "all" && row.kind !== scopeFilter) return false;
+    if (statusFilter !== "all" && row.statusKind !== statusFilter) return false;
+    if (!needle) return true;
+    return (
+      row.name.toLowerCase().includes(needle)
+      || row.owner.toLowerCase().includes(needle)
+      || row.scopeLabel.toLowerCase().includes(needle)
+      || row.expiryStatusLabel.toLowerCase().includes(needle)
+    );
+  });
+
+  const comparators: Record<KeySortColumn, (a: UnifiedKeyRow, b: UnifiedKeyRow, dir: SortDirection) => number> = {
+    name: (a, b, dir) => compareText(a.name, b.name, dir),
+    owner: (a, b, dir) => compareText(a.owner, b.owner, dir),
+    scope: (a, b, dir) => compareText(a.scopeLabel, b.scopeLabel, dir),
+    lastUse: (a, b, dir) => compareNullableNumber(a.lastUse, b.lastUse, dir),
+    status: (a, b, dir) => {
+      const byKind = compareText(a.expiryStatusLabel, b.expiryStatusLabel, dir);
+      return byKind !== 0 ? byKind : compareNullableNumber(a.statusTimestamp, b.statusTimestamp, dir);
+    },
+  };
+
+  const sorted = sortRows(filtered, sort, comparators);
+  const { pageRows, currentPage, totalPages, startIndex, endIndex } = paginateRows(sorted, page, pageSize);
+  const isFiltered = needle !== "" || scopeFilter !== "all" || statusFilter !== "all";
+  const clearFilters = () => {
+    setSearch("");
+    setScopeFilter("all");
+    setStatusFilter("all");
+    setPage(1);
+  };
+
+  return <>
+    {snapshot.regularKeysUnavailable && <p role="alert">{text.regularKeysUnavailable}</p>}
+    {!snapshot.regularKeysUnavailable && snapshot.regularKeys.length === 0 && <p>{text.noRegularKeys}</p>}
+    {snapshot.adminKeysUnavailable && <p>{text.adminKeysUnavailable}</p>}
+    {!snapshot.adminKeysUnavailable && snapshot.adminKeys.length === 0 && <p>{text.noAdminKeys}</p>}
+
+    {rows.length > 0 && <>
+      <TableToolbar
+        controlPrefix="keys"
+        ariaLabel={text.keysToolbar}
+        filterLabel={text.filterKeys}
+        filterPlaceholder={text.filterKeysPlaceholder}
+        search={search}
+        onSearch={value => { setSearch(value); setPage(1); }}
+        filters={<>
+          <label>{text.filterScope}
+            <select aria-label={text.filterScope} data-admin-control="keys.filter-scope" value={scopeFilter}
+              onChange={event => { setScopeFilter(event.target.value as "all" | "user" | "admin"); setPage(1); }}>
+              <option value="all">{text.allScopes}</option>
+              <option value="user">{text.scopeUserApi}</option>
+              <option value="admin">{text.scopeAdminApi}</option>
+            </select></label>
+          <label>{text.filterStatus}
+            <select aria-label={text.filterStatus} data-admin-control="keys.filter-status" value={statusFilter}
+              onChange={event => { setStatusFilter(event.target.value as "all" | "active" | "revoked" | "expired"); setPage(1); }}>
+              <option value="all">{text.allStatuses}</option>
+              <option value="active">{text.statusActive}</option>
+              <option value="revoked">{text.statusRevoked}</option>
+              <option value="expired">{text.statusExpired}</option>
+            </select></label>
+        </>}
+        isFiltered={isFiltered}
+        onClearFilters={clearFilters}
+        clearFiltersLabel={text.clearFilters}
+        countText={text.showingKeys(startIndex, endIndex, filtered.length, rows.length)}
+        currentPage={currentPage}
+        totalPages={totalPages}
+        onPage={setPage}
+      />
+
+      {filtered.length === 0 ? <div role="status">
+        <p>{text.noMatchingKeys}</p>
+        <button type="button" data-admin-control="keys.empty-clear-filters" onClick={clearFilters}>
+          {text.clearFilters}
+        </button>
+      </div> : <table className="admin-keys-table">
+        <thead><tr>
+          <SortHeader column="name" label={text.colName} sort={sort}
+            onSort={col => { setSort(prev => nextSort(prev, col)); setPage(1); }} controlPrefix="keys" />
+          <SortHeader column="owner" label={text.colOwner} sort={sort}
+            onSort={col => { setSort(prev => nextSort(prev, col)); setPage(1); }} controlPrefix="keys" />
+          <SortHeader column="scope" label={text.colScope} sort={sort}
+            onSort={col => { setSort(prev => nextSort(prev, col)); setPage(1); }} controlPrefix="keys" />
+          <SortHeader column="lastUse" label={text.colLastUse} sort={sort}
+            onSort={col => { setSort(prev => nextSort(prev, col)); setPage(1); }} controlPrefix="keys" />
+          <SortHeader column="status" label={text.colExpiryStatus} sort={sort}
+            onSort={col => { setSort(prev => nextSort(prev, col)); setPage(1); }} controlPrefix="keys" />
+          <th scope="col">{text.colActions}</th>
+        </tr></thead>
+        <tbody>
+          {pageRows.map(row => <tr key={row.id} data-key-scope={row.kind} data-key-status={row.statusKind}>
+            <th scope="row">{row.name}</th>
+            <td>{row.owner}</td>
+            <td>{row.scopeLabel}</td>
+            <td>{row.lastUseLabel}</td>
+            <td>{row.expiryStatusLabel}</td>
+            <td>
+              <details className="admin-row-menu" data-admin-control={`keys.row-menu.${row.id}`}>
+                <summary aria-label={text.rowMenuAria(row.name, row.owner)}>{text.rowMenuLabel}</summary>
+                <div>
+                  {row.created !== null && <p>{text.createdDetail(formatEpochUtc(row.created, text.neverUsed))}</p>}
+                  {row.canRevoke ? (
+                    <button
+                      className="danger-button"
+                      type="button"
+                      disabled={busy}
+                      aria-label={row.revokeAria}
+                      onClick={row.onRevoke}
+                    >
+                      {row.revokeButtonLabel}
+                    </button>
+                  ) : (
+                    <span>{text.noRowActions}</span>
+                  )}
+                </div>
+              </details>
+            </td>
+          </tr>)}
+        </tbody>
+      </table>}
+    </>}
+  </>;
+}
+
 export function KeysPage({
   node,
   session,
   transport,
   openJob,
   nowMs,
+  initialSnapshot = null,
 }: {
   node: NodeInfo;
   session: Session;
   transport: AdminTransport;
   openJob(id: string): void;
   nowMs?: number;
+  initialSnapshot?: KeysInventorySnapshot | null;
 }) {
-  const [snapshot, setSnapshot] = useState<KeysInventorySnapshot | null>(null);
+  const [snapshot, setSnapshot] = useState<KeysInventorySnapshot | null>(initialSnapshot);
   const [pending, setPending] = useState<PendingRevoke | null>(null);
   const [message, setMessage] = useState("");
   const [problem, setProblem] = useState("");
@@ -101,6 +362,9 @@ export function KeysPage({
   const primaryActions =
     node.id === transport.primary ? localActions : transport.catalogue(transport.primary);
   const certListAction = localActions.find(entry => entry.id === "cert.list");
+  const mintAction =
+    localActions.find(entry => entry.id === "admin.key.mint")
+    ?? primaryActions.find(entry => entry.id === "admin.key.mint");
   const stopAction =
     localActions.find(entry => entry.id === "node.user.stop")
     ?? primaryActions.find(entry => entry.id === "node.user.stop");
@@ -122,18 +386,20 @@ export function KeysPage({
         return;
       }
       if (answer.greyed || answer.ok === false) {
-        setProblem(answer.summary || text.failed);
         await refresh();
+        if (!mounted.current) return;
+        setProblem(answer.summary || text.failed);
         return;
       }
       const fallbackSummary =
         item.request.action === "admin.key.revoke"
           ? text.adminKeyRevokedSummary(String(item.request.inputs.key ?? ""))
           : "";
-      setMessage(answer.summary || fallbackSummary);
-      setProblem("");
       if (answer.job) openJob(answer.job);
       await refresh();
+      if (!mounted.current) return;
+      setMessage(answer.summary || fallbackSummary);
+      setProblem("");
     } catch {
       if (mounted.current) setProblem(text.failed);
     } finally {
@@ -312,82 +578,25 @@ export function KeysPage({
           <p>{text.certsLoading}</p>
         ) : (
           <>
-            <h3>{text.regularKeysSubheading}</h3>
-            {snapshot.regularKeysUnavailable ? (
-              <p role="alert">{text.regularKeysUnavailable}</p>
-            ) : snapshot.regularKeys.length === 0 ? (
-              <p>{text.noRegularKeys}</p>
-            ) : (
-              <ul>
-                {snapshot.regularKeys.map(entry => {
-                  const rowKey = entry.selector ?? `${entry.accountId}:${entry.keyId}:${entry.status}`;
-                  const isActive = entry.status === "active" && entry.revocable && entry.selector !== null;
-                  return (
-                    <li key={rowKey}>
-                      <strong>{entry.username}</strong>
-                      {" · "}
-                      <span>{entry.name}</span>
-                      {" · "}
-                      <span>{isActive ? text.statusActive : text.statusRevoked}</span>
-                      {entry.created !== null
-                        ? ` · ${text.createdLabel} ${formatEpochUtc(entry.created, text.neverUsed)}`
-                        : ""}
-                      {` · ${text.lastUseLabel} ${formatEpochUtc(entry.lastUse, text.neverUsed)}`}
-                      {!isActive && entry.revokedAt !== null
-                        ? ` · ${text.revokedAtLabel} ${formatEpochUtc(entry.revokedAt, text.neverUsed)}`
-                        : ""}
-                      {isActive && stopAction && (
-                        <button className="danger-button"
-                          type="button"
-                          disabled={busy}
-                          aria-label={text.revokeRegularAria(entry.name, entry.username)}
-                          {...askRow("keys", "node.user.stop", entry.selector ?? rowKey)}
-                          onClick={() => promptRegularKeyRevoke(entry)}
-                        >
-                          {text.revokeRegularButton}
-                        </button>
-                      )}
-                    </li>
-                  );
-                })}
-              </ul>
+            {mintAction && (
+              <ActionForm
+                action={mintAction}
+                node={primaryNode ?? node}
+                session={session}
+                transport={transport}
+                openJob={openJob}
+              />
             )}
-
-            <h3>{text.adminKeysSubheading}</h3>
-            {snapshot.adminKeysUnavailable ? (
-              <p>{text.adminKeysUnavailable}</p>
-            ) : snapshot.adminKeys.length === 0 ? (
-              <p>{text.noAdminKeys}</p>
-            ) : (
-              <ul>
-                {snapshot.adminKeys.map(entry => (
-                  <li key={entry.id}>
-                    <strong>{entry.username || primaryDisplayName}</strong>
-                    {" · "}
-                    <span>{entry.name}</span>
-                    {entry.actions.length > 0 ? ` · (${entry.actions.join(", ")})` : ""}
-                    {entry.created !== null
-                      ? ` · ${text.createdLabel} ${formatEpochUtc(entry.created, text.neverUsed)}`
-                      : ""}
-                    {entry.expires !== null
-                      ? ` · ${text.expiresKeyLabel} ${formatEpochUtc(entry.expires, text.neverUsed)}`
-                      : ""}
-                    {` · ${text.lastUseLabel} ${formatEpochUtc(entry.lastUse, text.neverUsed)}`}
-                    {entry.revocable && adminRevokeAction && (
-                      <button className="danger-button"
-                        type="button"
-                        disabled={busy}
-                        aria-label={text.revokeAdminAria(entry.name, entry.username || primaryDisplayName)}
-                        {...askRow("keys", "admin.key.revoke", entry.id)}
-                        onClick={() => promptAdminKeyRevoke(entry)}
-                      >
-                        {text.revokeAdminButton}
-                      </button>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            )}
+            <KeysInventoryTable
+              snapshot={snapshot}
+              primaryDisplayName={primaryDisplayName}
+              evalNow={evalNow}
+              canRevokeRegular={Boolean(stopAction)}
+              canRevokeAdmin={Boolean(adminRevokeAction)}
+              busy={busy}
+              onRevokeRegular={promptRegularKeyRevoke}
+              onRevokeAdmin={promptAdminKeyRevoke}
+            />
           </>
         )}
       </section>
