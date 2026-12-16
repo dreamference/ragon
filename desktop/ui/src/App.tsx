@@ -4080,6 +4080,7 @@ function StartupScreen(props: { modes: ReactNode; state: string; stderr: string[
   return (
     <div className="startup">
       {props.modes}
+      <RagonMark size={24} />
       <h1>{props.state === "exited" ? "The agent's server stopped" : "Starting Ragon…"}</h1>
       <p>{props.state === "exited"
         ? "ragon app-server exited. Its last messages are below."
