@@ -27,6 +27,10 @@ COMPONENTS = [
 ]
 RUST_UNIT_FILES = {
     "ragon-rs/monitor/src/units.rs": "monitor",
+    # ragon-relay.service for the remote access box (a Linux host the node deploys to over ssh),
+    # rendered by a Windows node without Python; the Rust port of RemoteBox.relay_unit, so the same
+    # directives are checked here as on the Python unit above.
+    "ragon-rs/remote-node/src/box_deploy.rs": "relay",
     "ragon-rs/signal/src/unit.rs": "signal",
     "ragon-rs/sync/src/cli.rs": "sync",
     "ragon-rs/web/src/cli.rs": "web",
@@ -146,6 +150,19 @@ def test_inject_replaces_an_old_identifier_and_leaves_other_units_alone():
         UnitLogDirectives.inject("[Timer]\nOnCalendar=daily\n", "forge")
         == "[Timer]\nOnCalendar=daily\n"
     )
+
+
+def test_the_box_relay_unit_is_the_only_remote_node_unit_writer():
+    """box_deploy.rs is listed for the box's relay unit alone; no other remote-node source writes one."""
+    writers = sorted(
+        f.relative_to(ROOT).as_posix()
+        for f in (ROOT / "ragon-rs/remote-node/src").rglob("*.rs")
+        if "ExecStart=" in f.read_text(errors="ignore")
+    )
+    assert writers == ["ragon-rs/remote-node/src/box_deploy.rs"], writers
+    assert RUST_UNIT_FILES[writers[0]] == "relay"
+    source = (ROOT / writers[0]).read_text()
+    assert source.count("[Service]") == 1, "one unit: the relay's"
 
 
 @pytest.mark.parametrize("path,component", sorted(RUST_UNIT_FILES.items()))
