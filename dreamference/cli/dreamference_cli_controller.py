@@ -20,6 +20,7 @@ from dreamference.accounts.accounts_enterprise_admin import AccountsEnterpriseAd
 from dreamference.accounts.accounts_key_admin import COMMAND as SIGNING_KEY_COMMAND
 from dreamference.accounts.accounts_key_admin import AccountsKeyAdmin
 from dreamference.cli.adapter_command import ADAPTER_COMMAND, AdapterCommand
+from dreamference.cli.emergency_cmds import EmergencyCommand
 from dreamference.cli.host_root_helper_cmds import ROOT_HELPER_COMMAND, HostRootHelperCommand
 from dreamference.cli.monitor_command import MONITOR_COMMAND, MonitorCommand
 from dreamference.cli.peer_command import PEER_COMMAND, PeerCommand
@@ -2571,6 +2572,7 @@ class DreamferenceCLIController:
         AccountsKeyAdmin.add_parser(node_subparsers)
         AccountsEnterpriseAdmin.add_parser(node_subparsers)
         AccountsMigrate.add_parser(node_subparsers)
+        EmergencyCommand.add_parser(node_subparsers)
         node_enable_parser = node_subparsers.add_parser(
             "enable",
             help="Advertise the node and publish the web UI and web search to the local network",
@@ -5227,6 +5229,8 @@ class DreamferenceCLIController:
         elif args.command == _ARG_NODE:
             from dreamference.node import NodeAdvertiser
 
+            if EmergencyCommand.handles(args.node_command):
+                sys.exit(EmergencyCommand.run(args))
             if args.node_command == AccountsMigrate.PRIMARY_COMMAND:
                 sys.exit(AccountsMigrate.run_primary(args))
             if args.node_command == AccountsMigrate.MIGRATE_COMMAND:
