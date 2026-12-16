@@ -2241,6 +2241,9 @@ for (const host of ["web", "electron"]) {
       await page.getByText("This node is air-gapped.").first().waitFor();
 
       // Local non-Net sidecar (`voice.start`) still starts a job while air-gapped.
+      // F20: a running service shows Stop up front; Start and Restart sit in its folded "Settings and restart".
+      const voiceMore = page.locator("details.admin-sidecar-more", { has: page.locator(":scope > summary", { hasText: "Voice" }) }).first();
+      if (!(await voiceMore.evaluate(element => element.open))) await voiceMore.locator(":scope > summary").click();
       await button("Start voice sidecar").click();
       await dialog.getByRole("heading", { name: "voice.start on Primary" }).waitFor();
       await dialog.getByRole("button", { name: "Close", exact: true }).click();

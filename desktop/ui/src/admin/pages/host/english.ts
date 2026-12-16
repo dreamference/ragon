@@ -10,6 +10,7 @@ export const hostText = {
   stateOk: "OK",
   stateWarn: "Warning",
   stateFail: "Needs attention",
+  passedChecks: (count: number) => `Passed checks (${count})`,
   allChecksOk: (node: string) => `Every health check passed on ${node}.`,
   attentionCount: (count: number, node: string) => `${count} check(s) need attention on ${node}.`,
   setupEffect: (node: string) =>

@@ -3,7 +3,7 @@ import { renderToStaticMarkup as render } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { connectAdmin } from "../../production";
 import { mockPrimary, type Session } from "../../transport";
-import { SidecarsPage } from "./SidecarsPage";
+import { SidecarsPage, renderSidecarCard, sidecarPrimarySlot } from "./SidecarsPage";
 import {
   describeSettings,
   formatAuditSummary,
@@ -169,5 +169,47 @@ describe("A51 Sidecars & Air-Gap model and page", () => {
       refused: "stricter_tier",
       summary: "Air-gap stays on: DREAMFERENCE_RAGON_AIRGAPPED holds this node air-gapped.",
     });
+  });
+});
+
+describe("F20 Sidecars service rows", () => {
+  it("picks one relevant action per service state", () => {
+    expect(sidecarPrimarySlot(["start", "stop", "restart"], true)).toBe("stop");
+    expect(sidecarPrimarySlot(["start", "stop", "restart"], false)).toBe("start");
+    expect(sidecarPrimarySlot(["start", "restart"], true)).toBe("restart");
+    expect(sidecarPrimarySlot(["setup", "restart"], false)).toBe("setup");
+    expect(sidecarPrimarySlot([], false)).toBeUndefined();
+  });
+
+  it("shows name, state, memory and one action up front; settings and restart fold under the row", () => {
+    const transport = mockPrimary();
+    const node = transport.nodes[0];
+    const actionsById = new Map(transport.catalogue(node.id).map(action => [action.id, action]));
+    expect(actionsById.has("google.start") && actionsById.has("google.stop")).toBe(true);
+    const row = (running: boolean) => render(renderSidecarCard({
+      id: "google", node, airgapped: false, noSiglip: false, setNoSiglip: () => {}, busyKey: null, greyedActions: {},
+      actionsById, message: "", triggerAction: () => {},
+      card: { id: "google", running, enabled: true, state: running ? "running" : "stopped", memoryBytes: 512 * 1024 * 1024, settings: { port: 8090 } } as never,
+    }));
+    const on = row(true);
+    const [front, folded] = on.split('<details class="admin-sidecar-more">');
+    expect(front).toContain("<dt>Running</dt>");
+    expect(front).toContain("<dt>Memory</dt>");
+    expect(front.match(/<button/g)?.length).toBe(1);
+    expect(front).toContain('data-admin-control="sidecar-google-stop"');
+    expect(folded).toContain("<summary>Settings and restart: ");
+    expect(folded).toContain('data-admin-control="sidecar-google-restart"');
+    expect(folded).toContain("<dt>Settings</dt>");
+    const off = row(false).split('<details class="admin-sidecar-more">')[0];
+    expect(off).toContain('data-admin-control="sidecar-google-start"');
+    expect(off.match(/<button/g)?.length).toBe(1);
+  });
+
+  it("keeps the air-gap policy as its own section above the services", async () => {
+    const transport = mockPrimary();
+    const html = render(h(SidecarsPage, { node: transport.nodes[0], session: admin, transport, openJob: () => {} }));
+    expect(html.indexOf('class="admin-airgap"')).toBeGreaterThanOrEqual(0);
+    expect(html.indexOf('class="admin-airgap"')).toBeLessThan(html.indexOf("<h2>Services</h2>"));
+    expect(html.indexOf("<h2>Services</h2>")).toBeLessThan(html.indexOf('class="admin-sidecar-card"'));
   });
 });
