@@ -1,6 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { ActionForm, Confirmation, Once } from "../../ActionForm";
-import { askAnchor } from "../../ask/anchors";
+import { askAnchor, askRow } from "../../ask/anchors";
 import type { Area } from "../../english";
 import type { Action, AdminTransport, NodeInfo, Session } from "../../transport";
 import { dashboardFor, type DashboardSnapshot } from "./dashboardController";
@@ -30,6 +30,15 @@ export interface DashboardHandlers {
   openArea(area: Area, nodeId?: string): void;
 }
 
+/** The anchor of a problem's one-click fix: the fix's action on the problem's node (fixForProblem's four). */
+function fixAnchor(actionId: string, nodeId: string) {
+  return actionId === "storage.clean" ? askAnchor("dashboard", "storage.clean", nodeId)
+    : actionId === "server.stop" ? askAnchor("dashboard", "server.stop", nodeId)
+    : actionId === "backup.now" ? askAnchor("dashboard", "backup.now", nodeId)
+    : actionId === "update.run" ? askAnchor("dashboard", "update.run", nodeId)
+    : {};
+}
+
 function TagControls({ card, canTag, busy, onTagSet, onTagRemove }: {
   card: NodeCardData; canTag: boolean; busy: boolean;
   onTagSet(nodeId: string, tag: string): void; onTagRemove(nodeId: string, tag: string): void;
@@ -39,6 +48,7 @@ function TagControls({ card, canTag, busy, onTagSet, onTagRemove }: {
     {card.tags.length === 0 ? <span>{t.noTags}</span> : card.tags.map(tag => <span key={tag} className="admin-tag">
       <span>{tag}</span>
       {canTag && <button type="button" disabled={busy} aria-label={`${t.removeTag(tag)} on ${card.name}`}
+        {...askRow("dashboard", "fleet.tag.remove", tag, card.id)}
         onClick={() => onTagRemove(card.id, tag)}>×</button>}
     </span>)}
     {canTag && <form onSubmit={event => {
@@ -150,7 +160,7 @@ export function DashboardView({ state, node, session, phone, primaryCatalogue, j
       {state.problems.length === 0 ? <p>{t.noProblems(state.cards.length)}</p> : <ul>
         {state.problems.map(problem => <li key={problem.id} data-ask-part="fact.dashboard.problems" data-ask-node={problem.nodeId} data-problem-kind={problem.kind}>
           <span><strong>{problem.message}</strong>{problem.detail ? ` ${problem.detail}` : ""}</span>{" "}
-          {problem.fix && <button type="button" disabled={state.busy}
+          {problem.fix && <button type="button" disabled={state.busy} {...fixAnchor(problem.fix.actionId, problem.nodeId)}
             onClick={() => handlers.onFix(problem.id)}>{problem.fix.label}</button>}{" "}
           <button type="button" onClick={() => handlers.openArea(problem.area, problem.nodeId)}>{problem.openLabel}</button>
         </li>)}

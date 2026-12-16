@@ -35,15 +35,8 @@
     "id": "node.group.remove",
     "kind": "action",
     "action": "node.group.remove",
-    "perNode": false
-  },
-  {
-    "page": "accounts",
-    "id": "node.group.remove.group",
-    "kind": "field",
-    "action": "node.group.remove",
-    "field": "group",
-    "perNode": false
+    "perNode": false,
+    "perRow": true
   },
   {
     "page": "accounts",
@@ -86,33 +79,11 @@
   },
   {
     "page": "accounts",
-    "id": "node.user.channels",
-    "kind": "action",
-    "action": "node.user.channels",
-    "perNode": false
-  },
-  {
-    "page": "accounts",
-    "id": "node.user.channels.name",
-    "kind": "field",
-    "action": "node.user.channels",
-    "field": "name",
-    "perNode": false
-  },
-  {
-    "page": "accounts",
     "id": "node.user.demote",
     "kind": "action",
     "action": "node.user.demote",
-    "perNode": false
-  },
-  {
-    "page": "accounts",
-    "id": "node.user.demote.name",
-    "kind": "field",
-    "action": "node.user.demote",
-    "field": "name",
-    "perNode": false
+    "perNode": false,
+    "perRow": true
   },
   {
     "page": "accounts",
@@ -126,15 +97,8 @@
     "id": "node.user.invite-revoke",
     "kind": "action",
     "action": "node.user.invite-revoke",
-    "perNode": false
-  },
-  {
-    "page": "accounts",
-    "id": "node.user.invite-revoke.invite",
-    "kind": "field",
-    "action": "node.user.invite-revoke",
-    "field": "invite",
-    "perNode": false
+    "perNode": false,
+    "perRow": true
   },
   {
     "page": "accounts",
@@ -215,56 +179,27 @@
   },
   {
     "page": "accounts",
-    "id": "node.user.list.sessions",
-    "kind": "field",
-    "action": "node.user.list",
-    "field": "sessions",
-    "perNode": false
-  },
-  {
-    "page": "accounts",
     "id": "node.user.promote",
     "kind": "action",
     "action": "node.user.promote",
-    "perNode": false
-  },
-  {
-    "page": "accounts",
-    "id": "node.user.promote.name",
-    "kind": "field",
-    "action": "node.user.promote",
-    "field": "name",
-    "perNode": false
+    "perNode": false,
+    "perRow": true
   },
   {
     "page": "accounts",
     "id": "node.user.purge",
     "kind": "action",
     "action": "node.user.purge",
-    "perNode": false
-  },
-  {
-    "page": "accounts",
-    "id": "node.user.purge.name",
-    "kind": "field",
-    "action": "node.user.purge",
-    "field": "name",
-    "perNode": false
+    "perNode": false,
+    "perRow": true
   },
   {
     "page": "accounts",
     "id": "node.user.remove",
     "kind": "action",
     "action": "node.user.remove",
-    "perNode": false
-  },
-  {
-    "page": "accounts",
-    "id": "node.user.remove.name",
-    "kind": "field",
-    "action": "node.user.remove",
-    "field": "name",
-    "perNode": false
+    "perNode": false,
+    "perRow": true
   },
   {
     "page": "accounts",
@@ -283,14 +218,6 @@
   },
   {
     "page": "accounts",
-    "id": "node.user.reset.handOver",
-    "kind": "field",
-    "action": "node.user.reset",
-    "field": "handOver",
-    "perNode": false
-  },
-  {
-    "page": "accounts",
     "id": "node.user.reset.name",
     "kind": "field",
     "action": "node.user.reset",
@@ -302,15 +229,8 @@
     "id": "node.user.restore",
     "kind": "action",
     "action": "node.user.restore",
-    "perNode": false
-  },
-  {
-    "page": "accounts",
-    "id": "node.user.restore.name",
-    "kind": "field",
-    "action": "node.user.restore",
-    "field": "name",
-    "perNode": false
+    "perNode": false,
+    "perRow": true
   },
   {
     "page": "accounts",
@@ -321,34 +241,10 @@
   },
   {
     "page": "accounts",
-    "id": "node.user.stop.device",
-    "kind": "field",
-    "action": "node.user.stop",
-    "field": "device",
-    "perNode": false
-  },
-  {
-    "page": "accounts",
-    "id": "node.user.stop.key",
-    "kind": "field",
-    "action": "node.user.stop",
-    "field": "key",
-    "perNode": false
-  },
-  {
-    "page": "accounts",
     "id": "node.user.stop.name",
     "kind": "field",
     "action": "node.user.stop",
     "field": "name",
-    "perNode": false
-  },
-  {
-    "page": "accounts",
-    "id": "node.user.stop.session",
-    "kind": "field",
-    "action": "node.user.stop",
-    "field": "session",
     "perNode": false
   },
   {
@@ -430,21 +326,6 @@
   },
   {
     "page": "backups",
-    "id": "backup.destinations",
-    "kind": "action",
-    "action": "backup.destinations",
-    "perNode": false
-  },
-  {
-    "page": "backups",
-    "id": "backup.destinations.node",
-    "kind": "field",
-    "action": "backup.destinations",
-    "field": "node",
-    "perNode": false
-  },
-  {
-    "page": "backups",
     "id": "backup.now",
     "kind": "action",
     "action": "backup.now",
@@ -506,13 +387,6 @@
   },
   {
     "page": "backups",
-    "id": "backup.status",
-    "kind": "action",
-    "action": "backup.status",
-    "perNode": false
-  },
-  {
-    "page": "backups",
     "id": "fact.backups.destination",
     "kind": "fact",
     "perNode": false
@@ -534,6 +408,13 @@
     "id": "fact.backups.next-run",
     "kind": "fact",
     "perNode": false
+  },
+  {
+    "page": "dashboard",
+    "id": "backup.now",
+    "kind": "action",
+    "action": "backup.now",
+    "perNode": true
   },
   {
     "page": "dashboard",
@@ -648,6 +529,14 @@
   },
   {
     "page": "dashboard",
+    "id": "fleet.tag.remove",
+    "kind": "action",
+    "action": "fleet.tag.remove",
+    "perNode": true,
+    "perRow": true
+  },
+  {
+    "page": "dashboard",
     "id": "fleet.tag.set.tag",
     "kind": "field",
     "action": "fleet.tag.set",
@@ -656,10 +545,31 @@
   },
   {
     "page": "dashboard",
+    "id": "server.stop",
+    "kind": "action",
+    "action": "server.stop",
+    "perNode": true
+  },
+  {
+    "page": "dashboard",
     "id": "status",
     "kind": "action",
     "action": "status",
     "perNode": false
+  },
+  {
+    "page": "dashboard",
+    "id": "storage.clean",
+    "kind": "action",
+    "action": "storage.clean",
+    "perNode": true
+  },
+  {
+    "page": "dashboard",
+    "id": "update.run",
+    "kind": "action",
+    "action": "update.run",
+    "perNode": true
   },
   {
     "page": "developer",
@@ -1376,21 +1286,6 @@
   },
   {
     "page": "energy",
-    "id": "energy.show",
-    "kind": "action",
-    "action": "energy.show",
-    "perNode": false
-  },
-  {
-    "page": "energy",
-    "id": "energy.show.node",
-    "kind": "field",
-    "action": "energy.show",
-    "field": "node",
-    "perNode": false
-  },
-  {
-    "page": "energy",
     "id": "energy.show.period",
     "kind": "field",
     "action": "energy.show",
@@ -1410,14 +1305,6 @@
     "kind": "field",
     "action": "quiet-hours.set",
     "field": "from",
-    "perNode": false
-  },
-  {
-    "page": "energy",
-    "id": "quiet-hours.set.node",
-    "kind": "field",
-    "action": "quiet-hours.set",
-    "field": "node",
     "perNode": false
   },
   {
@@ -1455,32 +1342,10 @@
     "perNode": false
   },
   {
-    "page": "forge",
-    "id": "forge.status",
-    "kind": "action",
-    "action": "forge.status",
-    "perNode": false
-  },
-  {
-    "page": "forge",
-    "id": "forge.storage",
-    "kind": "action",
-    "action": "forge.storage",
-    "perNode": false
-  },
-  {
     "page": "host",
     "id": "diag.bundle",
     "kind": "action",
     "action": "diag.bundle",
-    "perNode": false
-  },
-  {
-    "page": "host",
-    "id": "diag.bundle.node",
-    "kind": "field",
-    "action": "diag.bundle",
-    "field": "node",
     "perNode": false
   },
   {
@@ -1506,13 +1371,6 @@
   },
   {
     "page": "host",
-    "id": "host.root-helper.status",
-    "kind": "action",
-    "action": "host.root-helper.status",
-    "perNode": false
-  },
-  {
-    "page": "host",
     "id": "host.setup",
     "kind": "action",
     "action": "host.setup",
@@ -1520,71 +1378,19 @@
   },
   {
     "page": "keys",
-    "id": "admin.key.list",
-    "kind": "action",
-    "action": "admin.key.list",
-    "perNode": false
-  },
-  {
-    "page": "keys",
     "id": "admin.key.revoke",
     "kind": "action",
     "action": "admin.key.revoke",
-    "perNode": false
-  },
-  {
-    "page": "keys",
-    "id": "admin.key.revoke.key",
-    "kind": "field",
-    "action": "admin.key.revoke",
-    "field": "key",
-    "perNode": false
-  },
-  {
-    "page": "keys",
-    "id": "cert.list",
-    "kind": "action",
-    "action": "cert.list",
-    "perNode": false
+    "perNode": false,
+    "perRow": true
   },
   {
     "page": "keys",
     "id": "node.user.stop",
     "kind": "action",
     "action": "node.user.stop",
-    "perNode": false
-  },
-  {
-    "page": "keys",
-    "id": "node.user.stop.device",
-    "kind": "field",
-    "action": "node.user.stop",
-    "field": "device",
-    "perNode": false
-  },
-  {
-    "page": "keys",
-    "id": "node.user.stop.key",
-    "kind": "field",
-    "action": "node.user.stop",
-    "field": "key",
-    "perNode": false
-  },
-  {
-    "page": "keys",
-    "id": "node.user.stop.name",
-    "kind": "field",
-    "action": "node.user.stop",
-    "field": "name",
-    "perNode": false
-  },
-  {
-    "page": "keys",
-    "id": "node.user.stop.session",
-    "kind": "field",
-    "action": "node.user.stop",
-    "field": "session",
-    "perNode": false
+    "perNode": false,
+    "perRow": true
   },
   {
     "page": "labs",
@@ -1776,21 +1582,6 @@
   },
   {
     "page": "sidecars",
-    "id": "airgap.set.level",
-    "kind": "field",
-    "action": "airgap.set",
-    "field": "level",
-    "perNode": false
-  },
-  {
-    "page": "sidecars",
-    "id": "airgap.status",
-    "kind": "action",
-    "action": "airgap.status",
-    "perNode": false
-  },
-  {
-    "page": "sidecars",
     "id": "code.setup",
     "kind": "action",
     "action": "code.setup",
@@ -1815,13 +1606,6 @@
     "id": "desktop.install",
     "kind": "action",
     "action": "desktop.install",
-    "perNode": false
-  },
-  {
-    "page": "sidecars",
-    "id": "desktop.status",
-    "kind": "action",
-    "action": "desktop.status",
     "perNode": false
   },
   {
@@ -1852,13 +1636,6 @@
   },
   {
     "page": "sidecars",
-    "id": "google.status",
-    "kind": "action",
-    "action": "google.status",
-    "perNode": false
-  },
-  {
-    "page": "sidecars",
     "id": "google.stop",
     "kind": "action",
     "action": "google.stop",
@@ -1881,13 +1658,6 @@
   },
   {
     "page": "sidecars",
-    "id": "images.status",
-    "kind": "action",
-    "action": "images.status",
-    "perNode": false
-  },
-  {
-    "page": "sidecars",
     "id": "images.stop",
     "kind": "action",
     "action": "images.stop",
@@ -1902,23 +1672,9 @@
   },
   {
     "page": "sidecars",
-    "id": "searxng.status",
-    "kind": "action",
-    "action": "searxng.status",
-    "perNode": false
-  },
-  {
-    "page": "sidecars",
     "id": "voice.start",
     "kind": "action",
     "action": "voice.start",
-    "perNode": false
-  },
-  {
-    "page": "sidecars",
-    "id": "voice.status",
-    "kind": "action",
-    "action": "voice.status",
     "perNode": false
   },
   {

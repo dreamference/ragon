@@ -1,0 +1,172 @@
+// @vitest-environment happy-dom
+// Every control the Ask reference emits resolves on a mounted page (spec §18.3, §18.5: "Resolve every emitted
+// target in a mounted page"): each page of the preview fleet is mounted with its data loaded, and "take me
+// there" is followed to exactly one labelled control for every registration, rows and per-node rows included.
+import { act, createElement as h } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterAll, describe, expect, it } from "vitest";
+import { AdminPage } from "../AdminShell";
+import { areas, type Area } from "../english";
+import { presentedActions } from "../production";
+import { mockFleet } from "../pages/dashboard/mockFleet";
+import { mockPrimary, previewActions, type AdminTransport, type NodeInfo, type Result, type Session } from "../transport";
+import { anchorLabel, findAnchor, HIGHLIGHT_CLASS, takeMeThere, type AskDestination } from "./anchors";
+import { pageRegistrations, type Registration } from "./registrations";
+import { mountedSources } from "./mountedSources";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const admin: Session = { reachable: true, accounts: true, local: false, signedIn: true, user: "sample-account", role: "admin", apiKey: false };
+const KEY = `${"a".repeat(32)}:${"b".repeat(32)}`;
+const BACKUP = "ragon-backup-20261201T023000Z.bak";
+
+/** The preview fleet with every presented action in its catalogue and the reads the custom pages load. */
+function loadedFleet(): AdminTransport {
+  const developer = mockPrimary({
+    developer: Object.fromEntries(mockPrimary().nodes.map(node => [node.id, { hasSource: true, codex: true, desktop: true }])),
+  });
+  const accounts: Record<string, unknown> = {
+    "node.user.list": {
+      users: [
+        { username: "sample-account", role: "admin", created: 1, devices: [], sessions: [], channels: [] },
+        { username: "ana", role: "user", created: 1, group: "eng", devices: [], sessions: [], channels: [{ id: "0123456789abcdef", kind: "signal" }] },
+      ],
+      removed: [{ selector: "gone", name: "gone", removed: 10, keptUntil: 1_702_592_000, hasChat: false }],
+      keys: [{ selector: KEY, username: "ana", name: "laptop", lastUse: null }],
+      keysUnavailable: false,
+    },
+    "node.user.invites": { invites: [{ id: "inv-1", role: "user", group: "eng", issuedBy: "sample-account", expires: 1_700_090_000 }] },
+    "node.group.list": { groups: [{ name: "eng", members: ["ana"], sessions: 4, tokensPerDay: 50000 }], fleet: { sessions: 8, tokensPerDay: 100000 } },
+  };
+  const backups: Record<string, Result> = {
+    "backup.status": { ok: true, summary: "", fields: {
+      destination: "this-node", fingerprint: "abcd1234abcd1234", timezone: "UTC", next: "", schedule: { every: "day", at: "02:30" },
+      last: null, backups: [{ file: BACKUP, createdAt: "2026-12-01T02:30:00+00:00" }],
+    } } as Result,
+    "backup.destinations": { ok: true, summary: "", fields: { items: ["this-node", "nas"] } } as Result,
+  };
+  return {
+    ...developer,
+    catalogue: node => {
+      const own = developer.catalogue(node);
+      return [...own, ...[...presentedActions(), ...previewActions()].filter(action => !own.some(entry => entry.id === action.id))];
+    },
+    picks: (node, list) => list === "backup.list" ? [BACKUP] : developer.picks(node, list),
+    read: (node, action, args) => action in accounts ? Promise.resolve(accounts[action]) : developer.read(node, action, args),
+    run: (request, token) => request.action in backups ? Promise.resolve(backups[request.action]) : developer.run(request, token),
+  };
+}
+
+/** The dashboard's fleet: tags on every node and one problem of each kind that has a one-click fix. */
+function problemFleet(): AdminTransport {
+  const { transport } = mockFleet(4, { overrides: {
+    0: { problems: [{ kind: "disk-full", freeGb: 3 }] },
+    1: { problems: [{ kind: "memory-pressure" }] },
+    2: { problems: [{ kind: "backup-failed" }] },
+    3: { problems: [{ kind: "update-failed" }] },
+  } });
+  return {
+    ...transport,
+    catalogue: node => {
+      const own = transport.catalogue(node);
+      return [...own, ...[...presentedActions(), ...previewActions()].filter(action => !own.some(entry => entry.id === action.id))];
+    },
+  };
+}
+
+/** What an administrator does on a page before a control appears: pick an account with chats, switch to the table. */
+async function reveal(area: Area, container: HTMLElement) {
+  if (area === "accounts") {
+    const select = container.querySelector<HTMLSelectElement>('[data-ask-id="node.user.reset.name"]');
+    if (!select) return;
+    await act(async () => {
+      select.value = "ana";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+  }
+  if (area === "dashboard") {
+    const table = Array.from(container.querySelectorAll("button")).find(button => button.textContent === "Table");
+    if (table) await act(async () => { table.click(); });
+  }
+  await settle();
+}
+
+const settle = async () => {
+  for (let round = 0; round < 6; round += 1) await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+};
+
+const registrations: Registration[] = pageRegistrations(mountedSources(), [...presentedActions(), ...previewActions()]);
+const mounts: Root[] = [];
+afterAll(() => { for (const root of mounts) act(() => root.unmount()); });
+
+describe("the Ask reference on mounted pages", () => {
+  it("follows every registered control to one labelled element on a page of the loaded preview fleet", async () => {
+    const fleets = [loadedFleet(), problemFleet()];
+    const unresolved = new Set(registrations.map(item => `${item.page}/${item.id}`));
+    const rowsFollowed = new Set<string>();
+    for (const transport of fleets) for (const node of transport.nodes as NodeInfo[]) {
+      for (const area of Object.keys(areas) as Area[]) {
+        const container = document.createElement("div");
+        document.body.append(container);
+        const root = createRoot(container);
+        mounts.push(root);
+        await act(async () => {
+          root.render(h(AdminPage, { area, node, session: admin, transport, openJob: () => {}, developerEnabled: true }));
+        });
+        await settle();
+        await reveal(area, container);
+        for (const item of registrations.filter(entry => entry.page === area)) {
+          const destination: AskDestination & { control: string } = { node: node.id, page: area, control: item.id };
+          const element = findAnchor(container, destination) as HTMLElement | null;
+          if (!element) continue;
+          expect(anchorLabel(element), `${area}/${item.id}`).not.toBe("");
+          if (item.perRow) {
+            const own = item.perNode ? `[data-ask-node="${node.id}"]` : "";
+            const row = container.querySelector(`[data-ask-id="${item.id}"][data-ask-row]${own}`)!.getAttribute("data-ask-row")!;
+            const reached = findAnchor(container, { ...destination, row }) as HTMLElement | null;
+            expect(reached?.getAttribute("data-ask-row"), `${area}/${item.id} row ${row}`).toBe(row);
+            rowsFollowed.add(`${area}/${item.id}`);
+          }
+          unresolved.delete(`${area}/${item.id}`);
+        }
+        act(() => root.unmount());
+        container.remove();
+      }
+    }
+    expect(registrations.length).toBeGreaterThan(150);
+    expect([...unresolved].sort(), "registered controls no mounted page renders").toEqual([]);
+    expect(rowsFollowed.size).toBeGreaterThanOrEqual(8);
+  }, 120_000);
+
+  it("takes the administrator to a row's control and highlights it without submitting", async () => {
+    const transport = loadedFleet();
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    mounts.push(root);
+    const primary = transport.nodes.find(node => node.id === transport.primary) ?? transport.nodes[0];
+    let submitted = 0;
+    const counting: AdminTransport = { ...transport, run: (request, token) => { submitted += 1; return transport.run(request, token); } };
+    await act(async () => {
+      root.render(h(AdminPage, { area: "accounts", node: primary, session: admin, transport: counting, openJob: () => {} }));
+    });
+    await settle();
+    const before = submitted;
+    const announced: string[] = [];
+    const navigator = { open: async () => {}, root: () => container, announce: (label: string) => { announced.push(label); } };
+    const reached = await takeMeThere(navigator, { node: primary.id, page: "accounts", control: "node.group.remove", row: "eng" }, () => {});
+    expect(reached).toBe(true);
+    const button = container.querySelector('[data-ask-id="node.group.remove"][data-ask-row="eng"]')!;
+    expect(button.classList.contains(HIGHLIGHT_CLASS)).toBe(true);
+    expect(document.activeElement).toBe(button);
+    expect(announced).toHaveLength(1);
+    // A row the page does not show, and a control nobody registered, fail closed.
+    expect(await takeMeThere(navigator, { node: primary.id, page: "accounts", control: "node.group.remove", row: "beta" }, () => {})).toBe(false);
+    expect(await takeMeThere(navigator, { node: primary.id, page: "accounts", control: "master.override" }, () => {})).toBe(false);
+    // Without a row the list holding every row's control is reached, never one row picked for the administrator.
+    const list = findAnchor(container, { node: primary.id, page: "accounts", control: "node.user.purge" }) as HTMLElement | null;
+    expect(list?.tagName).toBe("UL");
+    expect(submitted).toBe(before);
+    act(() => root.unmount());
+  });
+});

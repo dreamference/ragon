@@ -9,12 +9,10 @@ import { AdminPage } from "../AdminShell";
 import { areas, type Area } from "../english";
 import { presentedActions } from "../production";
 import { mockPrimary, previewActions, type Session } from "../transport";
-import { classify, literalAnchors, pageRegistrations } from "./registrations";
+import { mounted, mountedSources, sources } from "./mountedSources";
+import { classify, CUSTOM_FORMS, literalAnchors, pageRegistrations } from "./registrations";
 
-const sources = import.meta.glob(["../**/*.ts", "../**/*.tsx", "!../**/*.test.ts", "!../**/*.test.tsx"],
-  { query: "?raw", import: "default", eager: true }) as Record<string, string>;
-
-const registrations = pageRegistrations(sources, [...presentedActions(), ...previewActions()]);
+const registrations = pageRegistrations(mountedSources(), [...presentedActions(), ...previewActions()]);
 const registered = new Set(registrations.map(item => `${item.page}/${item.id}`));
 const admin: Session = { reachable: true, accounts: true, local: false, signedIn: true, user: "sample-account", role: "admin", apiKey: false };
 
@@ -26,29 +24,6 @@ const SHELL_CONTROLS: [string, string][] = [
   ["../AdminShell.tsx", "value={node.id}"],
   ["../ActionForm.tsx", "value={proof}"],
 ];
-
-/** The Admin modules the shell mounts: AdminShell.tsx and every module it imports, transitively. */
-function mounted(): string[] {
-  const seen = new Set<string>();
-  const walk = (path: string) => {
-    if (seen.has(path) || !(path in sources)) return;
-    seen.add(path);
-    const folder = path.slice(0, path.lastIndexOf("/"));
-    for (const [, spec] of sources[path].matchAll(/from "(\.{1,2}\/[^"]+)"/g)) {
-      const parts = `${folder}/${spec}`.split("/");
-      const resolved: string[] = [];
-      for (const part of parts) {
-        if (part === ".." && resolved.length && resolved[resolved.length - 1] !== "..") resolved.pop();
-        else if (part === "..") resolved.push(part);
-        else if (part !== ".") resolved.push(part);
-      }
-      const base = resolved.join("/");
-      for (const candidate of [base, `${base}.ts`, `${base}.tsx`, `${base}/index.ts`]) walk(candidate);
-    }
-  };
-  walk("../AdminShell.tsx");
-  return Array.from(seen).sort();
-}
 
 describe("the Ask reference's page side", () => {
   it("is the committed pages.generated.json", async () => {
@@ -114,6 +89,33 @@ describe("the Ask reference's page side", () => {
     expect(classify("fact.forge.role")).toEqual({ kind: "fact" });
     expect(classify("accounts.stop-kind")).toEqual({ kind: "control" });
     expect(classify("node.user.invite.password")).toEqual({ kind: "control" });
+  });
+
+  it("registers a row's control per row, and per node when the row call names one", () => {
+    expect(literalAnchors('askRow("accounts", "node.user.purge", entry.selector)')).toEqual([
+      { page: "accounts", id: "node.user.purge", kind: "action", action: "node.user.purge", perNode: false, perRow: true },
+    ]);
+    expect(literalAnchors('askRow("dashboard", "fleet.tag.remove", tag, card.id)')[0]).toMatchObject({ perNode: true, perRow: true });
+    expect(() => pageRegistrations({ a: 'askRow("accounts", "node.user.purge", x)', b: 'askAnchor("accounts", "node.user.purge")' }, []))
+      .toThrow(/both per row and once/);
+  });
+
+  it("registers computed form anchors only where a form presents the action", () => {
+    const keys = registrations.filter(item => item.page === "keys").map(item => item.id);
+    expect(keys).toContain("admin.key.revoke");
+    expect(keys).not.toContain("admin.key.revoke.key");
+    expect(registrations.some(item => item.page === "server" && item.id === "server.start")).toBe(true);
+    expect(registrations.some(item => item.page === "sidecars" && item.id === "airgap.set.level")).toBe(false);
+    for (const [page, ids] of Object.entries(CUSTOM_FORMS)) {
+      const pageSource = Object.entries(sources).filter(([path]) => path.startsWith(`../pages/${page}/`)).map(([, text]) => text).join("\n");
+      for (const id of ids!) expect(pageSource, `${page} shows ${id} as a form`).toContain(`"${id}"`);
+    }
+  });
+
+  it("anchors the dashboard's one-click fix of every problem kind that has one", () => {
+    const fixes = Array.from(sources["../pages/dashboard/dashboardModel.ts"].matchAll(/actionId: "([^"]+)"/g), match => match[1]);
+    expect(fixes.length).toBeGreaterThanOrEqual(4);
+    for (const id of fixes) expect(registered.has(`dashboard/${id}`), id).toBe(true);
   });
 
   it("refuses an unknown page and a control both per node and page-wide", () => {
