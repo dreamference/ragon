@@ -2302,6 +2302,13 @@ async fn rest_offline_description_matches_registry_and_policy_inputs() {
             assert!(doc["components"]["schemas"].get(&response.schema).is_some(), "{}", response.schema);
         }
         if op.binding == Binding::Catalogue {
+            assert!(wire["parameters"].as_array().unwrap().iter().any(|p| p["name"] == "Admin-Review" && p["in"] == "header"));
+            if op.method != "GET" {
+                let note = wire["requestBody"]["content"]["application/json"]["schema"]["properties"]["confirm"]["description"].as_str().unwrap();
+                if op.id == "fleet.run" { assert!(note.contains("snapshot")); }
+                else if let Some(field) = &op.target_field { assert!(note.contains(&format!("`{field}`"))); }
+                else { assert!(note.contains("path node ID")); }
+            }
             let inputs = env.server.policy.admin_actions.actions()[&op.id]["inputs"].as_object().unwrap();
             for name in inputs.keys() {
                 if op.method == "GET" {

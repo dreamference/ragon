@@ -86,7 +86,9 @@ fn operation(op: &Operation, catalogue: &AdminCatalogue) -> Value {
                 }
             }
         }
-        if op.method != "GET" {
+        if op.method == "GET" {
+            parameters.push(parameter("Admin-Review", "header", false, json!({"type":"string","writeOnly":true})));
+        } else {
             parameters.push(parameter(
                 "Idempotency-Key",
                 "header",
@@ -101,7 +103,13 @@ fn operation(op: &Operation, catalogue: &AdminCatalogue) -> Value {
                     json!({"type":"string","writeOnly":true}),
                 ));
             }
-            properties.insert("confirm".into(), schema_ref("Confirmation"));
+            let mut confirmation = schema_ref("Confirmation");
+            confirmation["description"] = json!(match (&*op.id, op.target_field.as_deref()) {
+                ("fleet.run", _) => "Destructive fleet execution requires a target snapshot and is currently unavailable.".to_owned(),
+                (_, Some(field)) => format!("Set action to the operation ID, nodeId to the path node ID, and target to the non-empty string input `{field}`. When that input is absent, use the path node ID. A collection cannot be confirmed as a single target."),
+                _ => "Set action to the operation ID and both nodeId and target to the path node ID.".to_owned(),
+            });
+            properties.insert("confirm".into(), confirmation);
             properties.insert("confirmPhrase".into(), json!({"type":"string","writeOnly":true,"description":"Typed phrase for a server-issued review."}));
             if entry["risk"] == "danger" || op.destructive {
                 required.push("confirm");
