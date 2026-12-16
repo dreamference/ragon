@@ -1,0 +1,550 @@
+{
+ "comment": "Every operation one node asks of another, and where it goes on the official Admin API. Explained in docs/dev/admin-api-remote.md; checked by tests/test_admin_remote_map.py. Class: hop (the signed Admin envelope), action (a catalogue action the target runs), peer (needs a named node-to-node operation that does not exist yet), stream (bytes in or out). served_by: python is `ragon-admin node serve-job` (Linux), native is `ragon node serve-job` (Windows and Mac).",
+ "senders": [
+  "dreamference/admin/backups.py",
+  "dreamference/forge/forge_backup.py",
+  "dreamference/forge/forge_mirrors.py",
+  "dreamference/forge/forge_move.py",
+  "dreamference/night_shift/night_shift_remote.py",
+  "dreamference/node/move_primary.py",
+  "dreamference/node/node_adapter_sync.py",
+  "dreamference/node/node_admin_runtime.py",
+  "dreamference/node/node_job_sender.py",
+  "dreamference/node/node_lanes.py",
+  "dreamference/node/node_model_sync.py",
+  "dreamference/node/node_pairing.py",
+  "dreamference/node/node_power_cycle.py",
+  "dreamference/node/node_provisioner.py",
+  "dreamference/node/node_remote.py",
+  "dreamference/node/node_remove.py",
+  "ragon-rs/src/node_model_transfer.rs",
+  "ragon-rs/src/node_pairing.rs"
+ ],
+ "bootstrap": {
+  "comment": "The target has no Admin API or no node key yet: these stay on SSH.",
+  "commands": [
+   "node add",
+   "node provision",
+   "node prepare",
+   "node authorize",
+   "node askpass"
+  ]
+ },
+ "operations": [
+  {
+   "verb": "adapter-receive",
+   "class": "stream",
+   "scope": "operate",
+   "cli": [
+    "node sync-model"
+   ],
+   "actions": [],
+   "note": "",
+   "served_by": [
+    "python"
+   ]
+  },
+  {
+   "verb": "admin-action",
+   "class": "hop",
+   "scope": "per-action",
+   "cli": [
+    "Admin page on a member",
+    "node primary",
+    "node migrate",
+    "backup"
+   ],
+   "actions": [],
+   "note": "Primary-signed envelope; the action's own risk decides the scope.",
+   "served_by": [
+    "python"
+   ]
+  },
+  {
+   "verb": "admin-job",
+   "class": "hop",
+   "scope": "per-action",
+   "cli": [
+    "Admin job status, log and cancel on a member"
+   ],
+   "actions": [],
+   "note": "Maps to the operation resources (get, log, cancel).",
+   "served_by": [
+    "python"
+   ]
+  },
+  {
+   "verb": "forge-backup-receive",
+   "class": "stream",
+   "scope": "operate",
+   "cli": [
+    "forge backup",
+    "forge move"
+   ],
+   "actions": [],
+   "note": "",
+   "served_by": [
+    "python"
+   ]
+  },
+  {
+   "verb": "forge-become-mirror",
+   "class": "peer",
+   "scope": "admin",
+   "cli": [
+    "forge move"
+   ],
+   "actions": [],
+   "note": "",
+   "served_by": [
+    "python"
+   ]
+  },
+  {
+   "verb": "forge-hand-over",
+   "class": "peer",
+   "scope": "admin",
+   "cli": [
+    "forge move --back"
+   ],
+   "actions": [],
+   "note": "",
+   "served_by": [
+    "python"
+   ]
+  },
+  {
+   "verb": "forge-mirror-apply",
+   "class": "peer",
+   "scope": "operate",
+   "cli": [
+    "forge sync",
+    "forge move",
+    "forge promote"
+   ],
+   "actions": [],
+   "note": "Plan on standard input.",
+   "served_by": [
+    "python"
+   ]
+  },
+  {
+   "verb": "forge-mirror-plan",
+   "class": "peer",
+   "scope": "read",
+   "cli": [
+    "forge sync",
+    "forge move",
+    "forge promote"
+   ],
+   "actions": [],
+   "note": "",
+   "served_by": [
+    "python"
+   ]
+  },
+  {
+   "verb": "forge-promote",
+   "class": "peer",
+   "scope": "admin",
+   "cli": [
+    "forge promote"
+   ],
+   "actions": [],
+   "note": "",
+   "served_by": [
+    "python"
+   ]
+  },
+  {
+   "verb": "forge-restore",
+   "class": "peer",
+   "scope": "admin",
+   "cli": [
+    "forge move"
+   ],
+   "actions": [],
+   "note": "",
+   "served_by": [
+    "python"
+   ]
+  },
+  {
+   "verb": "forge-unfreeze",
+   "class": "peer",
+   "scope": "admin",
+   "cli": [
+    "forge move"
+   ],
+   "actions": [],
+   "note": "Recovery after a failed move.",
+   "served_by": [
+    "python"
+   ]
+  },
+  {
+   "verb": "git-receive-pack",
+   "class": "stream",
+   "scope": "operate",
+   "cli": [
+    "node run",
+    "night-shift"
+   ],
+   "actions": [],
+   "note": "Git over the pairing key (GIT_SSH_COMMAND).",
+   "served_by": [
+    "python",
+    "native"
+   ]
+  },
+  {
+   "verb": "git-upload-pack",
+   "class": "stream",
+   "scope": "read",
+   "cli": [
+    "node fetch",
+    "night-shift"
+   ],
+   "actions": [],
+   "note": "Git over the pairing key (GIT_SSH_COMMAND).",
+   "served_by": [
+    "python",
+    "native"
+   ]
+  },
+  {
+   "verb": "info",
+   "class": "peer",
+   "scope": "read",
+   "cli": [
+    "node add",
+    "node status",
+    "node list",
+    "node provision",
+    "node power-cycle",
+    "night-shift",
+    "swe-bench"
+   ],
+   "actions": [],
+   "note": "Id, version, memory, model port, certificate, runner.",
+   "served_by": [
+    "python",
+    "native"
+   ]
+  },
+  {
+   "verb": "job-cancel",
+   "class": "peer",
+   "scope": "operate",
+   "cli": [
+    "node cancel"
+   ],
+   "actions": [],
+   "note": "Target-side of node.cancel.",
+   "served_by": [
+    "python",
+    "native"
+   ]
+  },
+  {
+   "verb": "job-fetched",
+   "class": "peer",
+   "scope": "operate",
+   "cli": [
+    "node fetch",
+    "node run"
+   ],
+   "actions": [],
+   "note": "Lets the target drop fetched results.",
+   "served_by": [
+    "python",
+    "native"
+   ]
+  },
+  {
+   "verb": "job-list",
+   "class": "peer",
+   "scope": "read",
+   "cli": [
+    "node jobs"
+   ],
+   "actions": [],
+   "note": "Target-side of node.jobs.",
+   "served_by": [
+    "python",
+    "native"
+   ]
+  },
+  {
+   "verb": "job-logs",
+   "class": "peer",
+   "scope": "read",
+   "cli": [
+    "node logs"
+   ],
+   "actions": [],
+   "note": "Target-side of node.logs.",
+   "served_by": [
+    "python",
+    "native"
+   ]
+  },
+  {
+   "verb": "job-out",
+   "class": "stream",
+   "scope": "read",
+   "cli": [
+    "node fetch",
+    "node run"
+   ],
+   "actions": [],
+   "note": "Result files of a finished job.",
+   "served_by": [
+    "python",
+    "native"
+   ]
+  },
+  {
+   "verb": "job-submit",
+   "class": "peer",
+   "scope": "operate",
+   "cli": [
+    "node run"
+   ],
+   "actions": [],
+   "note": "",
+   "served_by": [
+    "python",
+    "native"
+   ]
+  },
+  {
+   "verb": "model-have",
+   "class": "peer",
+   "scope": "read",
+   "cli": [
+    "node sync-model",
+    "node provision"
+   ],
+   "actions": [],
+   "note": "Which model files the target already holds.",
+   "served_by": [
+    "native"
+   ]
+  },
+  {
+   "verb": "model-receive",
+   "class": "stream",
+   "scope": "operate",
+   "cli": [
+    "node sync-model",
+    "node provision"
+   ],
+   "actions": [],
+   "note": "",
+   "served_by": [
+    "python",
+    "native"
+   ]
+  },
+  {
+   "verb": "model-sync-v2",
+   "class": "stream",
+   "scope": "operate",
+   "cli": [
+    "node sync-model",
+    "node provision"
+   ],
+   "actions": [],
+   "note": "",
+   "served_by": [
+    "python",
+    "native"
+   ]
+  },
+  {
+   "verb": "model-sync-version",
+   "class": "peer",
+   "scope": "read",
+   "cli": [
+    "node sync-model",
+    "node provision"
+   ],
+   "actions": [],
+   "note": "",
+   "served_by": [
+    "python",
+    "native"
+   ]
+  },
+  {
+   "verb": "monitor-status",
+   "class": "action",
+   "scope": "read",
+   "cli": [],
+   "actions": [
+    "monitor.status"
+   ],
+   "note": "Fleet round; specified, no sender in the tree today.",
+   "served_by": [
+    "python"
+   ]
+  },
+  {
+   "verb": "night-cancel",
+   "class": "peer",
+   "scope": "operate",
+   "cli": [
+    "night-shift (a task queued for another node)"
+   ],
+   "actions": [],
+   "note": "",
+   "served_by": [
+    "python",
+    "native"
+   ]
+  },
+  {
+   "verb": "night-fetched",
+   "class": "peer",
+   "scope": "operate",
+   "cli": [
+    "night-shift (a task queued for another node)"
+   ],
+   "actions": [],
+   "note": "",
+   "served_by": [
+    "python",
+    "native"
+   ]
+  },
+  {
+   "verb": "night-status",
+   "class": "peer",
+   "scope": "read",
+   "cli": [
+    "night-shift (a task queued for another node)"
+   ],
+   "actions": [],
+   "note": "",
+   "served_by": [
+    "python",
+    "native"
+   ]
+  },
+  {
+   "verb": "night-submit",
+   "class": "peer",
+   "scope": "operate",
+   "cli": [
+    "night-shift (a task queued for another node)"
+   ],
+   "actions": [],
+   "note": "",
+   "served_by": [
+    "python",
+    "native"
+   ]
+  },
+  {
+   "verb": "power-plug",
+   "class": "peer",
+   "scope": "operate",
+   "cli": [
+    "node power-cycle"
+   ],
+   "actions": [],
+   "note": "Sent to the node that controls the plug.",
+   "served_by": [
+    "python"
+   ]
+  },
+  {
+   "verb": "set-model",
+   "class": "peer",
+   "scope": "operate",
+   "cli": [
+    "node set NAME --model"
+   ],
+   "actions": [],
+   "note": "Target-side step of node.set.",
+   "served_by": [
+    "python"
+   ]
+  },
+  {
+   "verb": "start",
+   "class": "action",
+   "scope": "operate",
+   "cli": [
+    "node start",
+    "node provision"
+   ],
+   "actions": [
+    "server.start"
+   ],
+   "note": "",
+   "served_by": [
+    "python",
+    "native"
+   ]
+  },
+  {
+   "verb": "status",
+   "class": "peer",
+   "scope": "read",
+   "cli": [
+    "node status NAME"
+   ],
+   "actions": [],
+   "note": "Text of `ragon-admin status`; no catalogue action.",
+   "served_by": [
+    "python",
+    "native"
+   ]
+  },
+  {
+   "verb": "stop",
+   "class": "action",
+   "scope": "operate",
+   "cli": [
+    "node stop"
+   ],
+   "actions": [
+    "server.stop"
+   ],
+   "note": "",
+   "served_by": [
+    "python",
+    "native"
+   ]
+  },
+  {
+   "verb": "unpair",
+   "class": "peer",
+   "scope": "admin",
+   "cli": [
+    "node remove"
+   ],
+   "actions": [],
+   "note": "Revokes the sender's own access; with the API also revokes the node key.",
+   "served_by": [
+    "python",
+    "native"
+   ]
+  },
+  {
+   "verb": "wipe",
+   "class": "peer",
+   "scope": "admin",
+   "cli": [
+    "node remove NAME --wipe"
+   ],
+   "actions": [],
+   "note": "One-time token on standard input; target-side step of node.remove.",
+   "served_by": [
+    "python"
+   ]
+  }
+ ]
+}
