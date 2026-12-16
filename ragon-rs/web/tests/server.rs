@@ -191,6 +191,11 @@ async fn every_route_but_the_sign_in_pages_needs_a_credential_on_loopback_too() 
         let (status, _, _) = call(&server, request("GET", uri).body(Body::empty()).unwrap()).await;
         assert_eq!(status, StatusCode::OK, "{uri}");
     }
+    let icon = server::router(server.clone()).oneshot(request("GET", "/ragon-app-icon.png").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(icon.status(), StatusCode::OK);
+    assert_eq!(icon.headers()[header::CONTENT_TYPE], "image/png");
+    let bytes = axum::body::to_bytes(icon.into_body(), 64 * 1024).await.unwrap();
+    assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
     // Signed in, the same routes answer.
     let cookie = sign_in(&server).await;
     let (status, _, body) = call(&server, request("GET", "/healthz").header(header::COOKIE, &cookie).body(Body::empty()).unwrap()).await;
@@ -260,6 +265,7 @@ async fn device_refusal_keeps_its_status_and_styles_only_the_browser_document() 
         assert_eq!(headers[header::VARY], "Accept");
         assert!(body.contains("Sign in first"));
         assert_eq!(body.contains("/pair.css"), accept == "text/html");
+        assert_eq!(body.contains("/ragon-app-icon.png"), accept == "text/html");
     }
 }
 
