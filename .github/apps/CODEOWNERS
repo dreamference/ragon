@@ -388,6 +388,9 @@
 /tests/test_amd_linux_node_gate.py              @dreamference/nodes @dreamference/quality
 /dreamference/cli/fleet_config.py                 @dreamference/nodes
 /dreamference/cli/peer_command.py                 @dreamference/nodes
+/dreamference/cli/emergency_cmds.py               @dreamference/nodes @dreamference/security
+/dreamference/node/emergency.py                   @dreamference/nodes @dreamference/security
+/tests/test_node_emergency.py                     @dreamference/nodes @dreamference/security
 /tests/test_monitor_fleet_config.py          @dreamference/nodes
 /tests/test_node_monitor_status.py           @dreamference/nodes @dreamference/security
 /tests/test_admin_peer_info.py               @dreamference/nodes
