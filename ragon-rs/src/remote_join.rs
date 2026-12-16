@@ -747,21 +747,21 @@ fn sudo_prefix() -> Vec<String> {
 /// last: the client is what a later join finds ([`choose_client`]), so a step that fails leaves
 /// nothing a retry would take for an installation, and the retry runs every step again (the
 /// folder may already be there).
-pub fn install_commands(os: &str, staged: &Path) -> Vec<Vec<String>> {
+pub fn install_commands(os: &str, staged: &Path) -> Result<Vec<Vec<String>>, String> {
     let wintun = staged.with_file_name("wintun.dll");
     let staged = staged.display().to_string();
     let run = |argv: &[&str]| argv.iter().map(|arg| arg.to_string()).collect::<Vec<String>>();
     if os == "windows" {
-        let target = windows_client_path();
+        let target = windows_client_path()?;
         // By the last separator, not `Path::parent`, so the plan is the same on every platform.
         let folder = target.rfind(['\\', '/']).map(|end| target[..end].to_string()).unwrap_or_default();
-        return vec![
+        return Ok(vec![
             run(&["cmd", "/C", "if", "not", "exist", &folder, "mkdir", &folder]),
             wintun_command(&wintun, &target),
             run(&["cmd", "/C", "copy", "/Y", &staged, &target]),
-        ];
+        ]);
     }
-    vec![run(&["sudo", "install", "-m", "0755", &staged, "/usr/local/bin/netbird"])]
+    Ok(vec![run(&["sudo", "install", "-m", "0755", &staged, "/usr/local/bin/netbird"])])
 }
 
 /// What the system's service manager says of NetBird's service.
@@ -873,6 +873,32 @@ pub fn reconfirm_client(os: &str, chosen: &Client, now: &ClientFacts) -> Result<
     }
 }
 
+/// Whether the registration and the service manager's state, read one after the other, describe
+/// the same service, so a service step acts on a service whose program was identified. Where the
+/// service manager is asked (Windows, Linux): no record goes with no service (an install), a record
+/// with a program goes with a running or stopped service; no record with a service (one registered
+/// meanwhile, or one whose record was not seen) and a record without a service (one being removed)
+/// are refused, and so is a record that changed between the first read and `after`, the one read
+/// after the state. Elsewhere (macOS) there is no record to compare.
+pub fn service_pair(before: &ClientFacts, state: ServiceState, after: &Registered) -> Result<(), String> {
+    if !before.resolves_services {
+        return Ok(());
+    }
+    if *after != before.registered {
+        return Err("NetBird's service registration changed while its state was read: Ragon starts nothing it did not identify; join again".to_string());
+    }
+    match (&before.registered, state) {
+        (Registered::Absent, ServiceState::Missing) | (Registered::Program(_), ServiceState::Running | ServiceState::Stopped) => Ok(()),
+        (Registered::Absent, _) => Err(
+            "the service manager has a NetBird service, but no registration names its program: Ragon starts nothing it did not identify; join again".to_string(),
+        ),
+        (Registered::Program(program), _) => Err(format!(
+            "the service manager has no NetBird service, yet one is registered for {program}: it may be being removed; join again in a moment"
+        )),
+        (Registered::Unresolved(why), _) => Err(format!("NetBird's service registration is not clear: {why}")),
+    }
+}
+
 /// The architecture whose wintun a join must put beside `client`, only for the client ragon
 /// installs; another install's DLL is its own, and a service may have it loaded.
 pub fn wintun_repair(os: &str, client: &Client) -> Result<Option<&'static str>, String> {
@@ -905,7 +931,8 @@ pub fn service_steps(os: &str, client: &Client, state: ServiceState) -> Result<V
 
 /// Whether `netbird` is the path a join installs the client to (`install_commands`).
 pub fn installs_here(os: &str, netbird: &str) -> bool {
-    if os == "windows" { netbird.eq_ignore_ascii_case(&windows_client_path()) } else { netbird == "/usr/local/bin/netbird" }
+    // A machine folder that cannot be read makes nothing ragon's.
+    if os == "windows" { windows_client_path().is_ok_and(|ours| netbird.eq_ignore_ascii_case(&ours)) } else { netbird == "/usr/local/bin/netbird" }
 }
 
 /// NetBird's service name: `Netbird` on Windows, `netbird` elsewhere (client/cmd/service.go of
@@ -1166,16 +1193,16 @@ fn scm_state(_name: &str) -> Result<ServiceState, String> {
 impl ClientFacts {
     /// This system's facts: the service manager's record (the registry, the unit files), never a
     /// NetBird client.
-    pub fn here(os: &str) -> ClientFacts {
+    pub fn here(os: &str) -> Result<ClientFacts, String> {
         let name = if os == "windows" { "netbird.exe" } else { "netbird" };
         let on_path = std::env::var_os("PATH").and_then(|path| std::env::split_paths(&path).map(|dir| dir.join(name)).find(|candidate| candidate.is_file()));
-        let fixed = if os == "windows" { windows_client_path() } else { "/usr/local/bin/netbird".to_string() };
+        let fixed = if os == "windows" { windows_client_path()? } else { "/usr/local/bin/netbird".to_string() };
         let registered = match os {
             "windows" => registered_in_registry(),
             "linux" => registered_in_units(&LINUX_UNIT_DIRS.map(Path::new)),
             _ => Registered::Absent,
         };
-        ClientFacts::gather(os, registered, fixed, on_path.map(|path| path.display().to_string()), elevated())
+        Ok(ClientFacts::gather(os, registered, fixed, on_path.map(|path| path.display().to_string()), elevated()))
     }
 
     /// The facts from what was read: a registered program that is not there is unresolved, never
@@ -1318,9 +1345,41 @@ async fn stage_wintun(client: &reqwest::Client, folder: &Path, arch: &str) -> Re
     Ok(staged)
 }
 
-fn windows_client_path() -> String {
-    let base = std::env::var("ProgramFiles").unwrap_or_else(|_| "C:\\Program Files".to_string());
-    format!("{base}\\Ragon\\NetBird\\netbird.exe")
+/// Where a join installs ragon's client on Windows, and so what counts as ragon's own: under the
+/// machine's Program Files folder as the registry records it (`ProgramFilesDir`, the 64-bit view,
+/// as destination.rs finds NetBird), never the joining process's `ProgramFiles` variable, which a
+/// user can point anywhere. A folder that cannot be read is an error: nothing is taken for ragon's.
+fn windows_client_path() -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        Ok(client_path_under(&machine_program_files()?))
+    }
+    #[cfg(not(windows))]
+    {
+        // Plans made on another system (the tests) use Windows' default folder.
+        Ok(client_path_under("C:\\Program Files"))
+    }
+}
+
+/// Ragon's client under a Program Files folder.
+pub fn client_path_under(program_files: &str) -> String {
+    format!("{}\\Ragon\\NetBird\\netbird.exe", program_files.trim_end_matches('\\'))
+}
+
+/// The machine's Program Files folder: HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion
+/// `ProgramFilesDir` in the 64-bit view.
+#[cfg(windows)]
+fn machine_program_files() -> Result<String, String> {
+    use winreg::RegKey;
+    use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY};
+    let path = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion";
+    let key = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(path, KEY_READ | KEY_WOW64_64KEY).map_err(|error| format!("HKLM\\{path}: {error}"))?;
+    let folder: String = key.get_value("ProgramFilesDir").map_err(|error| format!("HKLM\\{path}\\ProgramFilesDir: {error}"))?;
+    if is_absolute_windows_path(&folder) {
+        Ok(folder)
+    } else {
+        Err(format!("HKLM\\{path}\\ProgramFilesDir is {folder:?}, not an absolute folder"))
+    }
 }
 
 /// The `netbird up` that joins the overlay. No sudo: the daemon's socket is open to local users.
@@ -1604,7 +1663,7 @@ async fn join_network(home: &Path, bundle: &Bundle, client: &reqwest::Client) ->
             &trust_commands(os, &ca_path, &bundle.node, linux_tool())?,
         )?;
     }
-    let client_now = choose_client(os, &ClientFacts::here(os))?;
+    let client_now = choose_client(os, &ClientFacts::here(os)?)?;
     let client_now = match client_now {
         Some(found) => found,
         None => {
@@ -1621,13 +1680,13 @@ async fn join_network(home: &Path, bundle: &Bundle, client: &reqwest::Client) ->
             };
             let staged = folder.join(name);
             std::fs::write(&staged, binary).map_err(|error| error.to_string())?;
-            let installed = run_steps("📦 NetBird's client is installed", &install_commands(os, &staged));
+            let installed = run_steps("📦 NetBird's client is installed", &install_commands(os, &staged)?);
             let _ = std::fs::remove_file(&staged);
             if let Some(wintun) = wintun {
                 let _ = std::fs::remove_file(wintun);
             }
             installed?;
-            choose_client(os, &ClientFacts::here(os))?.ok_or("NetBird's client is not where it was installed")?
+            choose_client(os, &ClientFacts::here(os)?)?.ok_or("NetBird's client is not where it was installed")?
         }
     };
     if let Some(arch) = wintun_repair(os, &client_now)? {
@@ -1637,15 +1696,11 @@ async fn join_network(home: &Path, bundle: &Bundle, client: &reqwest::Client) ->
         placed?;
     }
     // Read the registration again: the service step acts only on the client chosen above.
-    let facts = ClientFacts::here(os);
+    let facts = ClientFacts::here(os)?;
     reconfirm_client(os, &client_now, &facts)?;
     let state = service_state(os, &client_now, &facts)?;
-    if state == ServiceState::Missing && matches!(facts.registered, Registered::Program(_)) {
-        return Err(format!(
-            "the service manager has no NetBird service, yet one is registered for {}: it may be being removed; join again in a moment",
-            client_now.path()
-        ));
-    }
+    // And once more after the state: the record and the state must describe one service.
+    service_pair(&facts, state, &ClientFacts::here(os)?.registered)?;
     let service = service_steps(os, &client_now, state)?;
     if !service.is_empty() {
         run_steps("⚙️  NetBird's service is installed and started", &service)?;
@@ -2204,9 +2259,9 @@ mod tests {
 
     #[test]
     fn unix_installs_root_owned_and_windows_into_program_files() {
-        let linux = install_commands("linux", Path::new("/tmp/x/netbird"));
+        let linux = install_commands("linux", Path::new("/tmp/x/netbird")).unwrap();
         assert_eq!(linux, vec![vec!["sudo", "install", "-m", "0755", "/tmp/x/netbird", "/usr/local/bin/netbird"]]);
-        let windows = install_commands("windows", Path::new("C:\\t\\netbird.exe"));
+        let windows = install_commands("windows", Path::new("C:\\t\\netbird.exe")).unwrap();
         assert_eq!(windows.len(), 3);
         // The folder may be there from a join that stopped part way.
         assert_eq!(windows[0][..5], ["cmd", "/C", "if", "not", "exist"]);
@@ -2377,6 +2432,54 @@ mod tests {
         assert_eq!(reconfirm_client("windows", &theirs, &facts(Registered::Program(other.to_string()), true)), Ok(()));
         assert!(reconfirm_client("windows", &theirs, &facts(Registered::Absent, true)).is_err(), "their service gone, ours placed: not the chosen client");
         assert!(reconfirm_client("linux", &Client::Ours("/usr/bin/netbird".into()), &facts(Registered::Program("/opt/x/netbird".into()), false)).is_err());
+    }
+
+    /// The registration and the service manager's state must describe one identified service
+    /// before any service step: a placed client with no record but a stopped (or running) service
+    /// is refused, as is a record that appeared, changed or went between the reads, and a record
+    /// whose service is gone. macOS, with no record to compare, is left to the client's own status.
+    #[test]
+    fn a_service_step_needs_the_record_and_the_state_to_agree() {
+        let fixed = "C:\\Program Files\\Ragon\\NetBird\\netbird.exe";
+        let facts = |registered: Registered, resolves_services: bool| ClientFacts {
+            fixed: Some(fixed.to_string()),
+            registered,
+            resolves_services,
+            on_path: None,
+            elevated: true,
+        };
+        let ours = Registered::Program(fixed.to_string());
+        let absent = facts(Registered::Absent, true);
+        assert_eq!(service_pair(&absent, ServiceState::Missing, &Registered::Absent), Ok(()), "nothing registered, no service: install");
+        let stopped = service_pair(&absent, ServiceState::Stopped, &Registered::Absent).unwrap_err();
+        assert!(stopped.contains("no registration names its program"), "{stopped}");
+        assert!(service_pair(&absent, ServiceState::Running, &Registered::Absent).is_err());
+        let appeared = service_pair(&absent, ServiceState::Stopped, &ours).unwrap_err();
+        assert!(appeared.contains("changed while its state was read"), "{appeared}");
+        assert!(service_pair(&absent, ServiceState::Missing, &ours).is_err(), "registered right after: not the pair that was read");
+        let registered = facts(ours.clone(), true);
+        assert_eq!(service_pair(&registered, ServiceState::Stopped, &ours), Ok(()));
+        assert_eq!(service_pair(&registered, ServiceState::Running, &ours), Ok(()));
+        assert!(service_pair(&registered, ServiceState::Missing, &ours).unwrap_err().contains("being removed"));
+        assert!(service_pair(&registered, ServiceState::Stopped, &Registered::Program("D:\\Other\\netbird.exe".into())).is_err());
+        assert!(service_pair(&registered, ServiceState::Stopped, &Registered::Absent).is_err(), "gone between the reads");
+        assert_eq!(service_pair(&facts(Registered::Absent, false), ServiceState::Stopped, &Registered::Absent), Ok(()), "macOS");
+    }
+
+    /// Ragon's own client is under the machine's Program Files folder as the registry records it,
+    /// whatever the joining process's ProgramFiles says.
+    #[test]
+    fn ragons_client_is_under_the_machines_program_files_not_the_joins_variable() {
+        assert_eq!(client_path_under("D:\\Apps"), "D:\\Apps\\Ragon\\NetBird\\netbird.exe");
+        assert_eq!(client_path_under("D:\\Apps\\"), "D:\\Apps\\Ragon\\NetBird\\netbird.exe");
+        // Each test runs in a child process of its own, so the variable is this test's alone.
+        unsafe { std::env::set_var("ProgramFiles", "Z:\\Elsewhere") };
+        let ours = windows_client_path().unwrap();
+        assert!(!ours.starts_with("Z:"), "{ours}");
+        assert!(!installs_here("windows", "Z:\\Elsewhere\\Ragon\\NetBird\\netbird.exe"));
+        assert!(installs_here("windows", &ours));
+        #[cfg(windows)]
+        assert_eq!(ours, client_path_under(&machine_program_files().unwrap()));
     }
 
     /// The ImagePath's variables come from the system's own records, never from the joining

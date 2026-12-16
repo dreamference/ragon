@@ -36,7 +36,7 @@ fn pinned_wintun() -> Vec<u8> {
 }
 
 fn here() -> ClientFacts {
-    let facts = ClientFacts::here("windows");
+    let facts = ClientFacts::here("windows").unwrap();
     println!("facts: {facts:?}");
     facts
 }
@@ -48,7 +48,7 @@ fn state(client: &Client, facts: &ClientFacts) -> Result<ServiceState, String> {
 }
 
 fn ours() -> String {
-    windows_client_path()
+    windows_client_path().unwrap()
 }
 
 fn same_file(a: &str, b: &str) -> bool {
@@ -88,13 +88,15 @@ fn w7b_1_a_fresh_install_places_ragons_client_with_the_pinned_wintun() {
     let folder = tempfile::tempdir().unwrap();
     std::fs::write(folder.path().join("netbird.exe"), pinned_client()).unwrap();
     std::fs::write(folder.path().join("wintun.dll"), pinned_wintun()).unwrap();
-    run_steps("W7-2b: the client is installed", &install_commands("windows", &folder.path().join("netbird.exe"))).unwrap();
+    run_steps("W7-2b: the client is installed", &install_commands("windows", &folder.path().join("netbird.exe")).unwrap()).unwrap();
     let facts = here();
     assert_eq!(facts.fixed.as_deref(), Some(ours().as_str()));
     let client = choose_client("windows", &facts).unwrap().unwrap();
     assert_eq!(client, Client::Ours(ours()));
     assert_eq!(wintun_repair("windows", &client), Ok(None), "the pinned wintun is beside the client");
-    let steps = service_steps("windows", &client, state(&client, &facts).unwrap()).unwrap();
+    let read = state(&client, &facts).unwrap();
+    assert_eq!(service_pair(&facts, read, &here().registered), Ok(()), "no record and no service: one install");
+    let steps = service_steps("windows", &client, read).unwrap();
     assert_eq!(steps, vec![vec![ours(), "service".into(), "install".into()], vec![ours(), "service".into(), "start".into()]]);
 }
 
@@ -126,6 +128,7 @@ fn w7b_3_a_stopped_service_of_ragons_client_is_only_started() {
     let client = choose_client("windows", &facts).unwrap().unwrap();
     assert_eq!(client, Client::Ours(ours()));
     assert_eq!(state(&client, &facts), Ok(ServiceState::Stopped), "SERVICE_STOPPED (1) from the service manager");
+    assert_eq!(service_pair(&facts, ServiceState::Stopped, &here().registered), Ok(()), "its record and its state agree");
     assert_eq!(service_steps("windows", &client, ServiceState::Stopped), Ok(vec![vec![ours(), "service".into(), "start".into()]]));
 }
 
