@@ -713,7 +713,7 @@ fn sudo_prefix() -> Vec<String> {
 
 /// The commands that put NetBird's checked client in place; its service is [`service_steps`]'s.
 /// On Windows the checked `wintun.dll`, staged beside the binary, goes in first and the client
-/// last: the client is what a later join finds ([`installed_client`]), so a step that fails leaves
+/// last: the client is what a later join finds ([`choose_client`]), so a step that fails leaves
 /// nothing a retry would take for an installation, and the retry runs every step again (the
 /// folder may already be there).
 pub fn install_commands(os: &str, staged: &Path) -> Vec<Vec<String>> {
@@ -733,25 +733,100 @@ pub fn install_commands(os: &str, staged: &Path) -> Vec<Vec<String>> {
     vec![run(&["sudo", "install", "-m", "0755", &staged, "/usr/local/bin/netbird"])]
 }
 
-/// The steps that leave NetBird's service installed and running, from what
-/// `netbird service status` printed (`None` when it failed: no service is installed). Every join
-/// runs them, so a join that stopped after placing the client finishes the service on its retry.
-/// They run with privileges, so only for the client a join installs (`trusted`, [`installs_here`]);
-/// a client found elsewhere on PATH must already have its service running.
-pub fn service_steps(os: &str, netbird: &str, trusted: bool, status: Option<&str>) -> Result<Vec<Vec<String>>, String> {
-    if status.is_some_and(|answer| answer.contains("Running")) {
+/// What the system's service manager says of NetBird's service.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServiceState {
+    Running,
+    Stopped,
+    Missing,
+}
+
+/// The NetBird client a join uses, and why it may be used.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Client {
+    /// The client ragon installs, at its fixed path ([`installs_here`]): ragon repairs its wintun
+    /// and installs and starts its service.
+    Ours(String),
+    /// The program NetBird's registered service runs, installed by someone else: used as it is.
+    Registered(String),
+    /// A client found on PATH where the service manager cannot be asked (macOS): used unprivileged
+    /// only, its service must already run.
+    OnPath(String),
+}
+
+impl Client {
+    pub fn path(&self) -> &str {
+        match self {
+            Client::Ours(path) | Client::Registered(path) | Client::OnPath(path) => path,
+        }
+    }
+}
+
+/// What a join finds on this system, gathered by [`ClientFacts::here`] and decided by
+/// [`choose_client`]. Each path is set only when the file is there.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ClientFacts {
+    /// The fixed path a join installs to.
+    pub fixed: Option<String>,
+    /// The program NetBird's registered service runs (the Windows service's ImagePath, the
+    /// systemd unit's ExecStart).
+    pub registered: Option<String>,
+    /// Whether this system's service manager was asked (Windows, Linux).
+    pub resolves_services: bool,
+    pub on_path: Option<String>,
+    pub elevated: bool,
+}
+
+/// The client a join uses, or `None` when it must install its own. The daemon is what matters (its
+/// wintun, its service), so a registered service's program wins over anything on PATH; a PATH
+/// client is never chosen where the service manager can be asked, and never run with privileges.
+pub fn choose_client(os: &str, facts: &ClientFacts) -> Result<Option<Client>, String> {
+    let same = |a: &str, b: &str| if os == "windows" { a.eq_ignore_ascii_case(b) } else { a == b };
+    if let Some(registered) = &facts.registered {
+        return Ok(Some(match &facts.fixed {
+            Some(fixed) if same(registered, fixed) => Client::Ours(fixed.clone()),
+            _ => Client::Registered(registered.clone()),
+        }));
+    }
+    if let Some(fixed) = &facts.fixed {
+        return Ok(Some(Client::Ours(fixed.clone())));
+    }
+    match &facts.on_path {
+        Some(path) if !facts.resolves_services && facts.elevated => Err(format!(
+            "{path} was found on PATH, and ragon does not run a client it did not install with privileges: join again without sudo"
+        )),
+        Some(path) if !facts.resolves_services => Ok(Some(Client::OnPath(path.clone()))),
+        _ => Ok(None),
+    }
+}
+
+/// The architecture whose wintun a join must put beside `client`, only for the client ragon
+/// installs; another install's DLL is its own, and a service may have it loaded.
+pub fn wintun_repair(os: &str, client: &Client) -> Result<Option<&'static str>, String> {
+    match client {
+        Client::Ours(path) if os == "windows" => wintun_needed(Path::new(path)),
+        _ => Ok(None),
+    }
+}
+
+/// The steps that leave NetBird's service installed and running. Every join runs them, so a join
+/// that stopped after placing the client finishes the service on its retry. They run with
+/// privileges, so only for [`Client::Ours`]; any other client's service must already run.
+pub fn service_steps(os: &str, client: &Client, state: ServiceState) -> Result<Vec<Vec<String>>, String> {
+    if state == ServiceState::Running {
         return Ok(Vec::new());
     }
-    if !trusted {
+    let Client::Ours(netbird) = client else {
         return Err(format!(
-            "NetBird's service is not running. {netbird} is not the client ragon installs, so ragon does not start it with privileges: start NetBird's service, then join again."
+            "NetBird's service is not running. {} is not the client ragon installs, so ragon does not start it with privileges: start NetBird's service, then join again.",
+            client.path()
         ));
-    }
+    };
     let prefix = if os == "windows" { Vec::new() } else { sudo_prefix() };
     let step = |verb: &str| prefix.iter().cloned().chain([netbird.to_string(), "service".to_string(), verb.to_string()]).collect::<Vec<String>>();
-    Ok(match status {
-        Some(_) => vec![step("start")],
-        None => vec![step("install"), step("start")],
+    Ok(match state {
+        ServiceState::Stopped => vec![step("start")],
+        _ => vec![step("install"), step("start")],
     })
 }
 
@@ -760,11 +835,126 @@ pub fn installs_here(os: &str, netbird: &str) -> bool {
     if os == "windows" { netbird.eq_ignore_ascii_case(&windows_client_path()) } else { netbird == "/usr/local/bin/netbird" }
 }
 
-/// `netbird service status`'s output, or `None` when it fails (NetBird's service is not installed).
-/// It needs no privilege on either system.
-fn service_status(netbird: &str) -> Option<String> {
-    let output = Command::new(netbird).args(["service", "status"]).output().ok()?;
-    output.status.success().then(|| format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr)))
+/// NetBird's service name: `Netbird` on Windows, `netbird` elsewhere (client/cmd/service.go of
+/// the pinned 0.80.0).
+pub fn service_name(os: &str) -> &'static str {
+    if os == "windows" { "Netbird" } else { "netbird" }
+}
+
+/// The program of a command line as Windows stores it (an ImagePath, a systemd ExecStart): the
+/// first argument, quoted or not. Go's service installer quotes a path with spaces.
+pub fn program_of(command_line: &str) -> Option<String> {
+    let line = command_line.trim_start().trim_start_matches(['-', '@', '+', '!', ':']);
+    let program = match line.strip_prefix('"') {
+        Some(rest) => rest.split('"').next()?,
+        None => line.split_whitespace().next()?,
+    };
+    (!program.is_empty()).then(|| program.to_string())
+}
+
+/// The ImagePath from `reg query <service key> /v ImagePath`.
+pub fn image_path_from_reg(answer: &str) -> Option<String> {
+    answer.lines().find_map(|line| {
+        let line = line.trim_start();
+        let rest = line.strip_prefix("ImagePath")?.trim_start();
+        let (_kind, value) = rest.split_once(char::is_whitespace)?;
+        program_of(value.trim_start())
+    })
+}
+
+/// The program of a systemd unit's first `ExecStart=`.
+pub fn exec_start_from_unit(unit: &str) -> Option<String> {
+    unit.lines().find_map(|line| line.trim().strip_prefix("ExecStart=").and_then(program_of))
+}
+
+/// The state `sc query <service>` reports; anything without a STATE line is no service.
+pub fn state_from_sc(answer: &str) -> ServiceState {
+    match answer.lines().find(|line| line.trim_start().starts_with("STATE")) {
+        Some(line) if line.contains("RUNNING") => ServiceState::Running,
+        Some(_) => ServiceState::Stopped,
+        None => ServiceState::Missing,
+    }
+}
+
+/// The systemd unit files NetBird's installer may have written, most specific first.
+const LINUX_UNIT_DIRS: [&str; 3] = ["/etc/systemd/system", "/lib/systemd/system", "/usr/lib/systemd/system"];
+
+/// The program NetBird's registered service runs, from units in `unit_dirs` (Linux).
+pub fn registered_in_units(unit_dirs: &[&Path]) -> Option<String> {
+    unit_dirs.iter().find_map(|dir| std::fs::read_to_string(dir.join("netbird.service")).ok()).and_then(|unit| exec_start_from_unit(&unit))
+}
+
+/// A Windows system tool by its full path, never by PATH.
+fn system32(tool: &str) -> String {
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
+    format!("{root}\\System32\\{tool}")
+}
+
+impl ClientFacts {
+    /// This system's facts. Only system tools run here (reg, sc), never a NetBird client.
+    pub fn here(os: &str) -> ClientFacts {
+        let name = if os == "windows" { "netbird.exe" } else { "netbird" };
+        let on_path = std::env::var_os("PATH").and_then(|path| std::env::split_paths(&path).map(|dir| dir.join(name)).find(|candidate| candidate.is_file()));
+        let fixed = if os == "windows" { windows_client_path() } else { "/usr/local/bin/netbird".to_string() };
+        let registered = match os {
+            "windows" => Command::new(system32("reg.exe"))
+                .args(["query", &format!("HKLM\\SYSTEM\\CurrentControlSet\\Services\\{}", service_name(os)), "/v", "ImagePath"])
+                .output()
+                .ok()
+                .filter(|out| out.status.success())
+                .and_then(|out| image_path_from_reg(&String::from_utf8_lossy(&out.stdout))),
+            "linux" => registered_in_units(&LINUX_UNIT_DIRS.map(Path::new)),
+            _ => None,
+        };
+        ClientFacts {
+            fixed: Path::new(&fixed).is_file().then_some(fixed),
+            registered: registered.filter(|program| Path::new(program).is_file()),
+            resolves_services: os == "windows" || os == "linux",
+            on_path: on_path.map(|path| path.display().to_string()),
+            elevated: elevated(),
+        }
+    }
+}
+
+fn elevated() -> bool {
+    #[cfg(unix)]
+    {
+        unsafe { libc::geteuid() == 0 }
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
+/// NetBird's service state, from the service manager where there is one; elsewhere (macOS) from the
+/// client's own `service status`, which [`choose_client`] allows only unprivileged.
+fn service_state(os: &str, client: &Client, facts: &ClientFacts) -> ServiceState {
+    match os {
+        "windows" => Command::new(system32("sc.exe"))
+            .args(["query", service_name(os)])
+            .output()
+            .map(|out| state_from_sc(&String::from_utf8_lossy(&out.stdout)))
+            .unwrap_or(ServiceState::Missing),
+        "linux" if facts.registered.is_none() => ServiceState::Missing,
+        "linux" => {
+            let systemctl = ["/usr/bin/systemctl", "/bin/systemctl"].into_iter().find(|path| Path::new(path).is_file()).unwrap_or("/usr/bin/systemctl");
+            let active = Command::new(systemctl).args(["is-active", service_name(os)]).output().is_ok_and(|out| String::from_utf8_lossy(&out.stdout).trim() == "active");
+            if active { ServiceState::Running } else { ServiceState::Stopped }
+        }
+        _ => client_service_state(client.path()),
+    }
+}
+
+/// `netbird service status` of the client itself (macOS, unprivileged): a failure is no service.
+fn client_service_state(netbird: &str) -> ServiceState {
+    match Command::new(netbird).args(["service", "status"]).output() {
+        Ok(out) if out.status.success() => {
+            let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            if text.contains("Running") { ServiceState::Running } else { ServiceState::Stopped }
+        }
+        _ => ServiceState::Missing,
+    }
 }
 
 /// The architecture a Windows executable was built for, from its PE header, as NetBird's archives
@@ -872,16 +1062,6 @@ pub fn write_key_file(folder: &Path, key: &str) -> Result<PathBuf, String> {
     let mut file = options.open(&path).map_err(|error| error.to_string())?;
     std::io::Write::write_all(&mut file, format!("{key}\n").as_bytes()).map_err(|error| error.to_string())?;
     Ok(path)
-}
-
-/// The installed client, if any: on PATH, or where this command installs it.
-fn installed_client() -> Option<String> {
-    let name = if cfg!(windows) { "netbird.exe" } else { "netbird" };
-    let on_path = std::env::var_os("PATH").and_then(|path| {
-        std::env::split_paths(&path).map(|dir| dir.join(name)).find(|candidate| candidate.is_file())
-    });
-    let fixed = if cfg!(windows) { PathBuf::from(windows_client_path()) } else { PathBuf::from("/usr/local/bin/netbird") };
-    on_path.or_else(|| fixed.is_file().then_some(fixed)).map(|path| path.display().to_string())
 }
 
 fn linux_tool() -> Option<&'static str> {
@@ -1135,8 +1315,9 @@ async fn join_network(home: &Path, bundle: &Bundle, client: &reqwest::Client) ->
             &trust_commands(os, &ca_path, &bundle.node, linux_tool())?,
         )?;
     }
-    let netbird = match installed_client() {
-        Some(path) => path,
+    let client_now = choose_client(os, &ClientFacts::here(os))?;
+    let client_now = match client_now {
+        Some(found) => found,
         None => {
             let (url, sha) = client_archive(os, arch_name()).ok_or(format!("NetBird's client is not pinned for {os}/{}", arch_name()))?;
             println!("⬇️  NetBird {NETBIRD_VERSION} from {url}");
@@ -1157,21 +1338,21 @@ async fn join_network(home: &Path, bundle: &Bundle, client: &reqwest::Client) ->
                 let _ = std::fs::remove_file(wintun);
             }
             installed?;
-            installed_client().ok_or("NetBird's client is not where it was installed")?
+            choose_client(os, &ClientFacts::here(os))?.ok_or("NetBird's client is not where it was installed")?
         }
     };
-    if os == "windows"
-        && let Some(arch) = wintun_needed(Path::new(&netbird))?
-    {
+    if let Some(arch) = wintun_repair(os, &client_now)? {
         let staged = stage_wintun(client, &folder, arch).await?;
-        let placed = run_steps("🧩 wintun, NetBird's tunnel driver, goes beside its client", &[wintun_command(&staged, &netbird)]);
+        let placed = run_steps("🧩 wintun, NetBird's tunnel driver, goes beside its client", &[wintun_command(&staged, client_now.path())]);
         let _ = std::fs::remove_file(&staged);
         placed?;
     }
-    let service = service_steps(os, &netbird, installs_here(os, &netbird), service_status(&netbird).as_deref())?;
+    let facts = ClientFacts::here(os);
+    let service = service_steps(os, &client_now, service_state(os, &client_now, &facts))?;
     if !service.is_empty() {
         run_steps("⚙️  NetBird's service is installed and started", &service)?;
     }
+    let netbird = client_now.path().to_string();
     let key_file = write_key_file(home, &bundle.setup_key)?;
     let joined = run_steps("🌐 This machine joins the overlay with the one-time key", &[up_command(&netbird, bundle, &key_file)])
         .map_err(|error| error.replace(&bundle.setup_key, "<setup key>"));
@@ -1743,64 +1924,114 @@ mod tests {
     #[test]
     fn the_service_is_installed_and_started_only_as_far_as_it_is_missing() {
         let client = "C:\\Program Files\\Ragon\\NetBird\\netbird.exe";
+        let ours = Client::Ours(client.to_string());
         let step = |verb: &str| vec![client.to_string(), "service".to_string(), verb.to_string()];
-        assert_eq!(service_steps("windows", client, true, None).unwrap(), vec![step("install"), step("start")]);
-        assert_eq!(service_steps("windows", client, true, Some("NetBird service status: Stopped\n")).unwrap(), vec![step("start")]);
-        assert_eq!(service_steps("windows", client, true, Some("NetBird service status: Unknown\n")).unwrap(), vec![step("start")]);
-        assert!(service_steps("windows", client, true, Some("NetBird service status: Running\n")).unwrap().is_empty());
-        let linux = service_steps("linux", "/usr/local/bin/netbird", true, None).unwrap();
+        assert_eq!(service_steps("windows", &ours, ServiceState::Missing).unwrap(), vec![step("install"), step("start")]);
+        assert_eq!(service_steps("windows", &ours, ServiceState::Stopped).unwrap(), vec![step("start")]);
+        assert!(service_steps("windows", &ours, ServiceState::Running).unwrap().is_empty());
+        let linux = service_steps("linux", &Client::Ours("/usr/local/bin/netbird".into()), ServiceState::Missing).unwrap();
         assert_eq!(linux.len(), 2);
         assert_eq!(linux[0][linux[0].len() - 3..], ["/usr/local/bin/netbird", "service", "install"]);
         assert_eq!(linux[1][linux[1].len() - 3..], ["/usr/local/bin/netbird", "service", "start"]);
+        for other in [Client::Registered("D:\\tools\\netbird.exe".into()), Client::OnPath("/opt/nb/netbird".into())] {
+            assert!(service_steps("windows", &other, ServiceState::Stopped).unwrap_err().contains("does not start it with privileges"));
+            assert!(service_steps("linux", &other, ServiceState::Missing).is_err());
+            assert!(service_steps("linux", &other, ServiceState::Running).unwrap().is_empty());
+        }
     }
 
-    #[test]
-    fn a_client_found_on_path_is_never_run_with_privileges() {
-        assert!(installs_here("linux", "/usr/local/bin/netbird"));
-        assert!(!installs_here("linux", "/usr/bin/netbird"));
-        assert!(installs_here("windows", &windows_client_path().to_uppercase()));
-        assert!(!installs_here("windows", "D:\\tools\\netbird.exe"));
-        let stopped = service_steps("linux", "/usr/bin/netbird", false, None).unwrap_err();
-        assert!(stopped.contains("not running") && stopped.contains("/usr/bin/netbird"), "{stopped}");
-        assert!(service_steps("linux", "/usr/bin/netbird", false, Some("NetBird service status: Stopped")).is_err());
-        assert!(service_steps("linux", "/usr/bin/netbird", false, Some("NetBird service status: Running")).unwrap().is_empty());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_retry_after_a_join_that_stopped_part_way_reaches_a_running_service() {
-        // The client is in place but its wintun copy failed and its service was never installed:
-        // the retry finds the client, repairs wintun, then installs and starts the service.
-        let dir = std::env::temp_dir().join(format!("ragon-retry-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let client = dir.join("netbird.exe");
+    /// A PE header for `machine` (0x8664 amd64, 0xaa64 arm64), as `pe_arch` reads it.
+    fn pe(machine: u16) -> Vec<u8> {
         let mut pe = vec![0u8; 0x200];
         pe[..2].copy_from_slice(b"MZ");
         pe[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
         pe[0x80..0x84].copy_from_slice(b"PE\0\0");
-        pe[0x84..0x86].copy_from_slice(&0xaa64u16.to_le_bytes());
-        std::fs::write(&client, &pe).unwrap();
-        assert_eq!(wintun_needed(&client), Ok(Some("arm64")), "the DLL follows the client, not this program");
-        // A copy cut short, and another architecture's: both are replaced, on every retry.
-        std::fs::write(client.with_file_name("wintun.dll"), b"MZ").unwrap();
-        assert_eq!(wintun_needed(&client), Ok(Some("arm64")));
-        let mut amd64 = pe.clone();
-        amd64[0x84..0x86].copy_from_slice(&0x8664u16.to_le_bytes());
-        std::fs::write(client.with_file_name("wintun.dll"), &amd64).unwrap();
-        assert_eq!(wintun_needed(&client), Ok(Some("arm64")));
-        // Its `service status` fails: no service.
-        let status = service_status(&client.display().to_string());
-        assert_eq!(status, None);
-        let steps = service_steps("windows", &client.display().to_string(), true, status.as_deref()).unwrap();
-        assert_eq!(steps.iter().map(|s| s[2].as_str()).collect::<Vec<_>>(), ["install", "start"]);
+        pe[0x84..0x86].copy_from_slice(&machine.to_le_bytes());
+        pe
+    }
+
+    /// The selection path on real files: a CLI on PATH, a daemon somewhere else, the fixed folder.
+    /// The registered daemon decides; only ragon's own folder is ever repaired; PATH never wins
+    /// where the service manager answers.
+    #[test]
+    fn the_registered_daemon_decides_which_client_and_which_wintun() {
+        let dir = std::env::temp_dir().join(format!("ragon-choose-{}", std::process::id()));
+        let (cli_dir, daemon_dir, fixed_dir) = (dir.join("cli"), dir.join("daemon"), dir.join("Ragon").join("NetBird"));
+        for folder in [&cli_dir, &daemon_dir, &fixed_dir] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let file = |folder: &Path, machine: u16| {
+            let path = folder.join("netbird.exe");
+            std::fs::write(&path, pe(machine)).unwrap();
+            std::fs::write(folder.join("wintun.dll"), b"MZ").unwrap();
+            path.display().to_string()
+        };
+        let (cli, daemon, fixed) = (file(&cli_dir, 0x8664), file(&daemon_dir, 0xaa64), file(&fixed_dir, 0xaa64));
+        let facts = |registered: Option<&str>, fixed: Option<&str>| ClientFacts {
+            fixed: fixed.map(str::to_string),
+            registered: registered.map(str::to_string),
+            resolves_services: true,
+            on_path: Some(cli.clone()),
+            elevated: false,
+        };
+        // Another install's service: it is the client, and its folder is not ragon's to repair.
+        let other = choose_client("windows", &facts(Some(&daemon), Some(&fixed))).unwrap().unwrap();
+        assert_eq!(other, Client::Registered(daemon.clone()));
+        assert_eq!(wintun_repair("windows", &other), Ok(None));
+        assert!(service_steps("windows", &other, ServiceState::Stopped).is_err());
+        // Ragon's service (the same path in another case): the repair goes to the daemon's folder.
+        let ours = choose_client("windows", &facts(Some(&fixed.to_uppercase()), Some(&fixed))).unwrap().unwrap();
+        assert_eq!(ours, Client::Ours(fixed.clone()));
+        assert_eq!(wintun_repair("windows", &ours), Ok(Some("arm64")), "the daemon's architecture, not the PATH CLI's");
+        assert_eq!(wintun_command(Path::new("staged.dll"), ours.path())[5], fixed_dir.join("wintun.dll").display().to_string());
+        // Another architecture's DLL there is replaced too; the pinned one for the daemon's is kept.
+        std::fs::write(fixed_dir.join("wintun.dll"), pe(0x8664)).unwrap();
+        assert_eq!(wintun_repair("windows", &ours), Ok(Some("arm64")));
+        // No service yet: ragon's own client, else a fresh install; never the PATH one.
+        assert_eq!(choose_client("windows", &facts(None, Some(&fixed))).unwrap(), Some(Client::Ours(fixed.clone())));
+        assert_eq!(choose_client("windows", &facts(None, None)).unwrap(), None);
+        assert_eq!(choose_client("linux", &facts(None, None)).unwrap(), None);
+        // Where the service manager cannot be asked, a PATH client is used, but never elevated.
+        let unresolved = ClientFacts { resolves_services: false, ..facts(None, None) };
+        assert_eq!(choose_client("darwin", &unresolved).unwrap(), Some(Client::OnPath(cli.clone())));
+        assert!(choose_client("darwin", &ClientFacts { elevated: true, ..unresolved }).unwrap_err().contains("without sudo"));
+        // The PATH CLI's folder was never a target.
+        assert_eq!(std::fs::read(cli_dir.join("wintun.dll")).unwrap(), b"MZ");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The real status path: `netbird service status` is run as a program and its answer decides the
-    /// steps, for a running, a stopped and a missing service. The scripts stand in for the client.
+    /// The service manager's own answers, as Windows and systemd print them, read without running
+    /// any NetBird client.
+    #[test]
+    fn the_registered_program_and_its_state_come_from_the_service_manager() {
+        let reg = "\r\nHKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Services\\Netbird\r\n    ImagePath    REG_EXPAND_SZ    \"C:\\Program Files\\Netbird\\netbird.exe\" service run --config \"C:\\ProgramData\\Netbird\\config.json\" --log-level info\r\n\r\n";
+        assert_eq!(image_path_from_reg(reg).as_deref(), Some("C:\\Program Files\\Netbird\\netbird.exe"));
+        assert_eq!(image_path_from_reg("    ImagePath    REG_SZ    D:\\nb\\netbird.exe service run\r\n").as_deref(), Some("D:\\nb\\netbird.exe"));
+        assert_eq!(image_path_from_reg("ERROR: The system was unable to find the specified registry key or value."), None);
+        let sc_running = "SERVICE_NAME: Netbird \r\n        TYPE               : 10  WIN32_OWN_PROCESS  \r\n        STATE              : 4  RUNNING \r\n";
+        assert_eq!(state_from_sc(sc_running), ServiceState::Running);
+        assert_eq!(state_from_sc(&sc_running.replace("4  RUNNING", "1  STOPPED")), ServiceState::Stopped);
+        assert_eq!(state_from_sc("[SC] EnumQueryServicesStatus:OpenService FAILED 1060:\r\n\r\nThe specified service does not exist as an installed service.\r\n"), ServiceState::Missing);
+        assert_eq!(service_name("windows"), "Netbird");
+        assert_eq!(service_name("linux"), "netbird");
+        // A unit as NetBird's installer writes it, read from a unit folder on disk.
+        let dir = std::env::temp_dir().join(format!("ragon-units-{}", std::process::id()));
+        let (etc, lib) = (dir.join("etc"), dir.join("lib"));
+        std::fs::create_dir_all(&etc).unwrap();
+        std::fs::create_dir_all(&lib).unwrap();
+        std::fs::write(lib.join("netbird.service"), "[Unit]\nDescription=Netbird\n[Service]\nExecStart=/usr/bin/netbird \"service\" \"run\" \"--config\" \"/etc/netbird/config.json\"\nRestart=always\n").unwrap();
+        assert_eq!(registered_in_units(&[etc.as_path(), lib.as_path()]).as_deref(), Some("/usr/bin/netbird"));
+        std::fs::write(etc.join("netbird.service"), "[Service]\nExecStart=-/usr/local/bin/netbird service run\n").unwrap();
+        assert_eq!(registered_in_units(&[etc.as_path(), lib.as_path()]).as_deref(), Some("/usr/local/bin/netbird"), "the more specific folder first");
+        assert_eq!(registered_in_units(&[dir.join("none").as_path()]), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// macOS's path: the client's own `service status`, run as a program for a running, a stopped
+    /// and a missing service (only ever unprivileged, see `choose_client`).
     #[cfg(unix)]
     #[test]
-    fn the_service_steps_follow_what_the_clients_own_status_command_says() {
+    fn without_a_service_manager_the_state_comes_from_the_clients_own_status_command() {
         use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("ragon-status-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1811,27 +2042,18 @@ mod tests {
             path.display().to_string()
         };
         // A forked child of another test may still hold a script open for writing (ETXTBSY).
-        let status = |path: &str| {
+        let state = |path: &str| {
             for _ in 0..100 {
                 match Command::new(path).arg("--version").output() {
                     Err(error) if error.raw_os_error() == Some(26) => std::thread::sleep(std::time::Duration::from_millis(20)),
                     _ => break,
                 }
             }
-            service_status(path)
+            service_state("darwin", &Client::OnPath(path.to_string()), &ClientFacts::default())
         };
-        let running = client("running", "echo 'NetBird service status: Running'");
-        let stopped = client("stopped", "echo 'NetBird service status: Stopped'");
-        let missing = client("missing", "echo 'service not installed' >&2; exit 1");
-        let step = |netbird: &str, verb: &str| vec![netbird.to_string(), "service".to_string(), verb.to_string()];
-        assert!(service_steps("windows", &running, true, status(&running).as_deref()).unwrap().is_empty());
-        assert_eq!(service_steps("windows", &stopped, true, status(&stopped).as_deref()).unwrap(), vec![step(&stopped, "start")]);
-        assert_eq!(status(&missing), None);
-        assert_eq!(service_steps("windows", &missing, true, status(&missing).as_deref()).unwrap(), vec![step(&missing, "install"), step(&missing, "start")]);
-        // Not this system's installed client: never a privileged step, whatever it answers.
-        assert!(!installs_here("linux", &stopped));
-        assert!(service_steps("linux", &stopped, installs_here("linux", &stopped), status(&stopped).as_deref()).is_err());
-        assert!(service_steps("linux", &running, installs_here("linux", &running), status(&running).as_deref()).unwrap().is_empty());
+        assert_eq!(state(&client("running", "echo 'NetBird service status: Running'")), ServiceState::Running);
+        assert_eq!(state(&client("stopped", "echo 'NetBird service status: Stopped'")), ServiceState::Stopped);
+        assert_eq!(state(&client("missing", "echo 'service not installed' >&2; exit 1")), ServiceState::Missing);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
