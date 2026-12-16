@@ -66,7 +66,7 @@ export async function webSession(): Promise<Session | null> {
     role: profile.role, user: profile.username };
 }
 
-export type Inputs = Record<string, string | boolean | number | File | string[]>;
+export type Inputs = Record<string, string | boolean | number | File | string[] | Record<string, number | boolean>>;
 export interface NodeInfo {
   id: string;
   name: string;

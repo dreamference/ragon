@@ -1,3 +1,4 @@
+import { settingsEn } from "./pages/settings/strings";
 import { en } from "./english";
 import { helpEn } from "./help/helpText";
 import { accountsText } from "./pages/accounts/english";
@@ -120,7 +121,7 @@ function nonce(): string {
 async function encodeInputs(inputs: Inputs): Promise<ObjectValue> {
   return Object.fromEntries(await Promise.all(Object.keys(inputs).sort().map(async key => {
     const value = inputs[key];
-    if (Array.isArray(value) || typeof value !== "object") return [key, value];
+    if (!(value instanceof File)) return [key, value];
     const bytes = new Uint8Array(await value.arrayBuffer());
     let binary = "";
     for (const byte of bytes) binary += String.fromCharCode(byte);
@@ -146,6 +147,10 @@ function nodesFrom(answer: ObjectValue): NodeInfo[] {
 
 // The shared shell renders forms only for actions with their own presentation. The
 // catalogue remains authoritative for which action ids are available on this primary.
+const settingsActions: Action[] = [
+  { id: "settings.get", area: "settings", label: settingsEn.title, risk: "read", inputs: {}, effect: () => settingsEn.title, command: () => "" },
+  { id: "settings.set", area: "settings", label: settingsEn.save, risk: "change", inputs: {}, effect: () => settingsEn.save, command: () => "" },
+];
 const summary: Action = {
   id: "dashboard.summary", area: "dashboard", label: en.summary, risk: "read", inputs: {},
   effect: node => en.page(en.summary, node), command: () => "ragon-admin status",
@@ -294,7 +299,7 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
   if (nodes.length === 0) throw new Error(en.failed);
   const primary = nodes.some(node => node.id === inventory.primary) ? String(inventory.primary) : nodes[0].id;
   const actions = object(catalogue.actions);
-  const available = [summary, ...groupActions, ...backupActions, ...accountsActions, ...forgeActions, ...developerActions, ...hostActions, ...sidecarsActions, ...keysActions].filter(action =>
+  const available = [summary, ...settingsActions, ...groupActions, ...backupActions, ...accountsActions, ...forgeActions, ...developerActions, ...hostActions, ...sidecarsActions, ...keysActions].filter(action =>
     Object.hasOwn(actions, action.id) && object(actions[action.id]).risk === action.risk);
   const picks = new Map<string, string[]>();
   const jobs = new Map<string, Job>();
