@@ -64,7 +64,7 @@ export function ServerPage({ node, session, transport, openJob }: {
   const pagePool = freePages === en.serverUnavailable || totalPages === en.serverUnavailable
     ? en.serverUnavailable : en.serverPoolFree(freePages, totalPages);
   const actions = transport.catalogue(node.id);
-  const port = summary.phase === "complete" ? status?.port : undefined;
+  const port = summary.phase === "failed" ? undefined : status?.port;
   const hasPort = typeof port === "number" && Number.isInteger(port) && port >= 1024 && port <= 65535;
   const withPort = (inputs: Inputs): Inputs => hasPort && inputs.port === undefined ? { ...inputs, port } : inputs;
   const withConfiguredPort = (request: Request): Request => ({ ...request, inputs: withPort(request.inputs) });
