@@ -1108,5 +1108,7 @@
   "admin.shell.en.languageLabel": "Admin language",
   "admin.shell.en.languageAutomatic": "Automatic: browser language ({name})",
   "admin.shell.en.languageHelp": "Admin pages, numbers and dates use this language on this device. Automatic follows the browser's languages, else English.",
-  "admin.dashboard.dashboardText.fleetCards": "Fleet cards"
+  "admin.dashboard.dashboardText.fleetCards": "Fleet cards",
+  "admin.shell.en.connecting": "Connecting to Admin…",
+  "admin.shell.en.connectFailed": "Admin could not connect to the primary."
 }

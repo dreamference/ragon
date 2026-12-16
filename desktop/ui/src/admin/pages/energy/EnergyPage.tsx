@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState } from "react";
+import { formatAdminNumber, formatDateTime } from "../../../i18n";
 import type { AdminTransport } from "../../transport";
 import { energyText as t } from "./text";
 import { loadEnergy, periods, saveQuietHours, validQuietHours, type EnergyReadings, type Period, type QuietHours } from "./energy";
 
 const label = (period: Period): string => ({ "24h": t.day, "7d": t.week, "30d": t.month })[period];
-const utc = (seconds: number) => new Date(seconds * 1000).toISOString();
-const sensor = (value: number | null) => value === null ? t.unavailable : value.toLocaleString(undefined, { maximumFractionDigits: 2 });
+// Shown in Admin's language, still in UTC (the long time style names the zone); the CSV/export formats are elsewhere.
+const utc = (seconds: number) => formatDateTime(seconds * 1000, { timeStyle: "long" });
+const utcDay = (seconds: number) => formatDateTime(seconds * 1000, { timeStyle: undefined });
+const sensor = (value: number | null) => value === null ? t.unavailable : formatAdminNumber(value, { maximumFractionDigits: 2 });
 const empty = { from: "", to: "" };
 
 export function EnergyTables({ view }: { view: EnergyReadings }) {
@@ -20,7 +23,7 @@ export function EnergyTables({ view }: { view: EnergyReadings }) {
       <tbody>{view.readings.map(r => <tr key={r.at}><th scope="row">{utc(r.at)}</th><td>{sensor(r.watts)}</td><td>{sensor(r.celsius)}</td></tr>)}</tbody></table>}
     {!!view.perDay.length && <><p>{t.estimate}</p>
       <table><thead><tr><th>{t.day_col}</th><th>{t.perDay}</th></tr></thead>
-        <tbody>{view.perDay.map(r => <tr key={r.day}><th scope="row">{utc(r.day).slice(0, 10)}</th><td>{sensor(r.wh)}</td></tr>)}</tbody></table></>}
+        <tbody>{view.perDay.map(r => <tr key={r.day}><th scope="row">{utcDay(r.day)}</th><td>{sensor(r.wh)}</td></tr>)}</tbody></table></>}
   </div>;
 }
 

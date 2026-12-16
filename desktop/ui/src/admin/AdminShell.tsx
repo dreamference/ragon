@@ -167,6 +167,15 @@ export function AdminLayout({ session, transport, modes, phone, initialArea = "d
     </Dialog>}
   </div>;
 }
+/** Admin before its transport is in: already in Admin's language and direction, as the shell will be. */
+export function AdminConnecting({ failed, modes }: { failed: boolean; modes: ReactNode }) {
+  useLayoutEffect(() => applyAdminDocument(adminLocale()), []);
+  const { lang, dir } = adminLocaleAttributes(adminLocale());
+  return <main className="admin-shell" lang={lang} dir={dir === "rtl" ? "rtl" : undefined}><aside>{modes}</aside><section>
+    <h1>{en.admin}</h1><p role="status">{failed ? en.connectFailed : en.connecting}</p>
+  </section></main>;
+}
+
 export function AdminShell(props: Omit<Parameters<typeof AdminLayout>[0], "phone">) {
   const phone = useSyncExternalStore(watchPhone, () => window.matchMedia(phoneQuery).matches, () => false);
   return <AdminLayout {...props} phone={phone} />;

@@ -264,7 +264,7 @@ export function AccountsPage({ node, session, transport, openJob }: {
       <h3>{text.openInvites}</h3>
       {snapshot.invites.length === 0 ? <p>{text.noInvites}</p> : <ul>
         {snapshot.invites.map(inv => <li key={inv.id}>
-          {inv.id} · {inv.role}{inv.group ? ` · ${inv.group}` : ""} · expires {formatEpochUtc(inv.expires)}
+          {inv.id} · {inv.role}{inv.group ? ` · ${inv.group}` : ""} · {text.labelValue(text.expiresLabel, formatEpochUtc(inv.expires))}
           {find("node.user.invite-revoke") && <button className="danger-button" type="button" disabled={busy}
             onClick={() => dispatch(find("node.user.invite-revoke"), inviteRevokeRequest(node.id, inv.id, openInviteIds))}>
             {text.revokeInvite}
@@ -407,7 +407,7 @@ export function AccountsPage({ node, session, transport, openJob }: {
         : snapshot.keys.length === 0 ? <p>{text.noKeys}</p>
         : <ul>
           {snapshot.keys.map(entry => <li key={entry.selector}>
-            <strong>{entry.username}</strong> · <span>{entry.name}</span> · last use {formatEpochUtc(entry.lastUse, text.never)}
+            <strong>{entry.username}</strong> · <span>{entry.name}</span> · {text.labelValue(text.lastUseLabel, formatEpochUtc(entry.lastUse, text.never))}
             {find("node.user.stop") && <button className="danger-button" type="button" disabled={busy}
               aria-label={`${text.revokeKey} ${entry.name} (${entry.username})`}
               onClick={() => revokeKey(entry)}>
