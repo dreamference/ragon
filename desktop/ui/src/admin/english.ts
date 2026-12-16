@@ -218,6 +218,7 @@ export const areaMenu = {
 };
 export const en = localized({
   ask: "Ask", work: "Work", admin: "Admin", views: "View", menu: "Areas", node: "Target node",
+  connecting: "Connecting to Admin…", connectFailed: "Admin could not connect to the primary.",
   primary: "Primary", member: "Member", online: "Online", offline: "Offline", unknown: "Unknown",
   preview: "Preview with sample nodes. Actions only change sample data.",
   unavailable: "This node offers no actions in this area.", away: "This node is offline.",

@@ -1109,6 +1109,8 @@
   "admin.shell.en.languageAutomatic": "Automatic: browser language ({name})",
   "admin.shell.en.languageHelp": "Admin pages, numbers and dates use this language on this device. Automatic follows the browser's languages, else English.",
   "admin.dashboard.dashboardText.fleetCards": "Fleet cards",
+  "admin.shell.en.connecting": "Connecting to Admin…",
+  "admin.shell.en.connectFailed": "Admin could not connect to the primary.",
   "admin.ask.title": "Ask Ragon",
   "admin.ask.shortcut": "Shortcut: {keys}",
   "admin.ask.close": "Close Ask Ragon",
