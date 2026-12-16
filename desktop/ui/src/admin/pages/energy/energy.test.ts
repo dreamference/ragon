@@ -60,7 +60,7 @@ describe("A56 energy", () => {
       ok: true, summary: "Energy readings unavailable",
       fields: { quiet_hours: span, telemetry_unavailable: true },
     }, seen);
-    expect(await loadEnergy(transport, "n1", "24h")).toEqual({ telemetry: null, quietHours: span });
+    expect(await loadEnergy(transport, "n1", "24h")).toEqual({ telemetry: null, telemetryUnavailable: true, quietHours: span });
     await saveQuietHours(transport, "n1", null);
     expect(seen).toEqual([
       { node: "n1", action: "energy.show", inputs: { node: "n1", period: "24h" } },

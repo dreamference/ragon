@@ -3,15 +3,18 @@ import { copyText } from "../clipboard";
 import { en } from "./english";
 import { inputRisk, needsStepUp, type Action, type AdminTransport, type Inputs, type NodeInfo, type Request, type Result, type Session, type StepUpRequired } from "./transport";
 
-export function Dialog({ title, close, children, drawer }: { drawer?: boolean; title: string; close(): void; children: ReactNode }) {
+export function Dialog({ title, close, children, drawer, className = "", id, onKeyDown }: {
+  drawer?: boolean; title: string; close(): void; children: ReactNode; className?: string; id?: string;
+  onKeyDown?: React.KeyboardEventHandler<HTMLDialogElement>;
+}) {
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const element = dialog.current;
     element?.showModal();
     return () => element?.close();
   }, []);
-  return <dialog className="admin-dialog" ref={dialog} data-drawer={drawer || undefined} aria-label={title}
-    onCancel={event => { event.preventDefault(); close(); }}>
+  return <dialog id={id} className={`admin-dialog ${className}`.trimEnd()} ref={dialog} data-drawer={drawer || undefined} aria-modal="true" aria-label={title}
+    onKeyDown={onKeyDown} onCancel={event => { event.preventDefault(); close(); }}>
     <h2>{title}</h2>{children}
   </dialog>;
 }
@@ -120,7 +123,7 @@ export function ActionForm({ action, node, session, transport, openJob }: {
     } catch { if (active.current) setSummary(en.failed); }
     finally { if (active.current) setBusy(false); }
   }
-  return <section className="admin-action">
+  return <section className="admin-action" data-admin-action={action.id}>
     <form onSubmit={event => {
       event.preventDefault();
       if (busy || greyed) return;

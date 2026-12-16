@@ -1,4 +1,6 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { CheckStatus, useCheck } from "../../CheckStatus";
+import { validRange } from "./auditSource";
 import { auditText as t } from "./auditText";
 import { auditController, type AuditLine, type AuditQuery, type AuditSource } from "./auditController";
 
@@ -7,16 +9,26 @@ export function AuditPage({ source, save, initial }: {
   source: AuditSource; save(name: string, text: string): void; initial?: Partial<AuditQuery> & { lines?: AuditLine[] };
 }) {
   const [query, setQuery] = useState<AuditQuery>({ from: "", to: "", result: "any", ...initial });
-  const [lines, setLines] = useState<AuditLine[] | undefined>(initial?.lines);
+  const { check, run: runCheck } = useCheck<AuditLine[]>();
+  const lines = check.value ?? initial?.lines;
+  const attempted = useRef<AuditQuery>(query);
   const [note, setNote] = useState("");
   const set = (patch: Partial<AuditQuery>) => setQuery(previous => ({ ...previous, ...patch }));
   const nodeName = (id: string) => source.nodes.find(node => node.id === id)?.name ?? id;
   const run = auditController(source, save);
-  async function search() { const r = await run.search(query); if (r.lines) setLines(r.lines); setNote(r.note); }
+  function search(next: AuditQuery) {
+    attempted.current = next;
+    setNote("");
+    return runCheck(async () => {
+      const result = await run.search(next);
+      if (!result.lines) throw new Error(result.note);
+      return result.lines;
+    });
+  }
   async function exportPeriod() { setNote((await run.exportPeriod(query)).note); }
   return <section className="admin-audit">
     <h2>{t.title}</h2>
-    <form onSubmit={event => { event.preventDefault(); void search(); }}>
+    <form onSubmit={event => { event.preventDefault(); if (validRange(query.from, query.to)) void search(query); else setNote(t.badRange); }}>
       <label>{t.who}<input value={query.who ?? ""} autoComplete="off" onChange={e => set({ who: e.target.value || undefined })} /></label>
       <label>{t.what}<input value={query.action ?? ""} autoComplete="off" onChange={e => set({ action: e.target.value || undefined })} /></label>
       <label>{t.node}<select aria-label={t.node} value={query.node ?? ""} onChange={e => set({ node: e.target.value || undefined })}>
@@ -29,10 +41,11 @@ export function AuditPage({ source, save, initial }: {
       <button type="button" onClick={() => void exportPeriod()}>{t.exportPeriod}</button>
     </form>
     <p>{t.retention}</p>
+    <CheckStatus id="audit-search" check={check} failure={t.failed} retry={() => void search(attempted.current)} stale />
     {note && <p role="status">{note}</p>}
     {lines && (lines.length ? <><p>{t.count(lines.length)}</p><table><thead><tr>
       {Object.values(t.columns).map(c => <th key={c}>{c}</th>)}</tr></thead><tbody>
       {lines.map((l, i) => <tr key={i}><td>{l.when}</td><td>{l.who}</td><td>{l.what}</td>
-        <td>{nodeName(l.node)}</td><td>{t.results[l.result]}</td><td>{t.via[l.via]}</td></tr>)}</tbody></table></> : <p>{t.none}</p>)}
+        <td>{nodeName(l.node)}</td><td>{t.results[l.result]}</td><td>{t.via[l.via]}</td></tr>)}</tbody></table></> : <p data-admin-state="empty">{t.none}</p>)}
   </section>;
 }

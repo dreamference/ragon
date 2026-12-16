@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { adminLocaleAttributes, resolveAdminLocale } from "../i18n";
 import { Icon, type IconName } from "../icons";
 import { ActionForm, Dialog } from "./ActionForm";
-import { areas, en, type Area } from "./english";
+import { areaMenu, areas, en, unavailableArea, type Area } from "./english";
 import type { AdminTransport, NodeInfo, Session } from "./transport";
 import { AuditPage } from "./pages/audit/AuditPage";
 import { downloadFile, transportAudit } from "./pages/audit/auditTransport";
@@ -20,6 +20,8 @@ import { transportLabs } from "./pages/labs/labsSource";
 import { ServerPage } from "./pages/server/ServerPage";
 import { SidecarsPage } from "./pages/sidecars/SidecarsPage";
 import { KeysPage } from "./pages/keys/KeysPage";
+import { adminHref, adminLocation, areaGroups, matchesArea, navigateAdmin, readAdminRoute, watchAdminRoute } from "./navigation";
+import { CommandPalette } from "./palette/Palette";
 import "./admin.css";
 
 const areaIcons: Record<Area, IconName> = {
@@ -67,30 +69,40 @@ export function AdminPage({
   const labs = useMemo(() => transportLabs(transport, node.id), [transport, node.id]);
   const sourceCap = nodeSourceCapability(transport, node);
   const nodeHasSource = sourceCap?.hasSource === true;
+  const [reason, next] = node.state === "offline"
+    ? [unavailableArea.offline, unavailableArea.reconnect]
+    : unavailableArea[area];
+  const unavailable = <section className="admin-area-unavailable" data-admin-state="unavailable">
+    <h2>{unavailableArea.title}</h2><p>{reason}</p><p>{next}</p>
+    {openArea && <button type="button" data-admin-control="area-back"
+      onClick={() => openArea(area === "developer" ? "settings" : "dashboard")}>
+      {areas[area === "developer" ? "settings" : "dashboard"]}
+    </button>}
+  </section>;
   return <><h1>{en.page(areas[area], node.name)}</h1>
     {area === "dashboard" ? <DashboardPage {...{ node, session, transport, openJob, phone }} openArea={openArea ?? (() => {})} />
     : area === "jobs" ? jobs.length ? jobs.map(job => <button key={job.id} onClick={() => openJob(job.id)}>
-      {job.label} · {en[job.state]}</button>) : <p>{en.noJobs}</p>
+      {job.label} · {en[job.state]}</button>) : <p data-admin-state="empty">{en.noJobs}</p>
     : area === "accounts" && actions.some(action => action.id === "node.user.list")
-      ? (session.accounts ? <AccountsPage key={node.id} {...{ node, session, transport, openJob }} /> : <p>{en.unavailable}</p>)
+      ? (session.accounts ? <AccountsPage key={node.id} {...{ node, session, transport, openJob }} /> : unavailable)
     : area === "keys" ? (actions.some(action => action.id === "cert.list")
-      ? <KeysPage key={node.id} {...{ node, session, transport, openJob }} /> : <p>{en.unavailable}</p>)
-    : node.state === "offline" ? <p>{en.away}</p>
+      ? <KeysPage key={node.id} {...{ node, session, transport, openJob }} /> : unavailable)
+    : node.state === "offline" ? unavailable
     : area === "audit" ? <AuditPage key={node.id} source={transportAudit(transport, node.id)} save={save} />
     : area === "backups" ? actions.some(action => action.id === "backup.status")
       && actions.some(action => action.id === "backup.destinations")
-      ? <BackupsPage key={node.id} {...{ node, session, transport }} /> : <p>{en.unavailable}</p>
+      ? <BackupsPage key={node.id} {...{ node, session, transport }} /> : unavailable
     : area === "energy" ? <EnergyPage key={node.id} transport={transport} node={node.id} />
     : area === "forge" ? actions.some(action => action.id === "forge.status")
       && actions.some(action => action.id === "forge.storage")
-      ? <ForgePage key={node.id} {...{ node, session, transport, openJob }} /> : <p>{en.unavailable}</p>
+      ? <ForgePage key={node.id} {...{ node, session, transport, openJob }} /> : unavailable
     : area === "host" ? actions.some(action => action.id === "host.check" || action.id === "diag.bundle")
       ? <HostPage key={node.id} {...{ node, session, transport, openJob, openArea }} saveBundle={saveBundle} />
-      : <p>{en.unavailable}</p>
+      : unavailable
     : area === "sidecars" ? actions.some(action =>
         action.id === "airgap.status" || action.id === "searxng.status" || action.id === "images.status" || action.id === "voice.status")
       ? <SidecarsPage key={node.id} {...{ node, session, transport, openJob, openArea }} />
-      : <p>{en.unavailable}</p>
+      : unavailable
     : area === "server" ? <ServerPage key={node.id} {...{ node, session, transport, openJob }} />
     : area === "labs" ? <LabsPage key={node.id} source={labs} />
     : area === "settings" ? (nodeHasSource
@@ -100,12 +112,12 @@ export function AdminPage({
             <ActionForm key={JSON.stringify([node.id, action.id])} {...{ action, node, session, transport, openJob }} />)}
         </>
       : actions.length ? actions.map(action =>
-          <ActionForm key={JSON.stringify([node.id, action.id])} {...{ action, node, session, transport, openJob }} />) : <p>{en.unavailable}</p>)
+          <ActionForm key={JSON.stringify([node.id, action.id])} {...{ action, node, session, transport, openJob }} />) : unavailable)
     : area === "developer" ? (developerEnabled && nodeHasSource && actions.length > 0
       ? <DeveloperPage key={node.id} {...{ node, session, transport, openJob, openArea }} />
-      : <p>{en.unavailable}</p>)
+      : unavailable)
     : actions.length ? actions.map(action =>
-      <ActionForm key={JSON.stringify([node.id, action.id])} {...{ action, node, session, transport, openJob }} />) : <p>{en.unavailable}</p>}
+      <ActionForm key={JSON.stringify([node.id, action.id])} {...{ action, node, session, transport, openJob }} />) : unavailable}
   </>;
 }
 
@@ -113,12 +125,60 @@ export function AdminLayout({ session, transport, modes, phone, initialArea = "d
   session: Session; transport: AdminTransport; modes: ReactNode; phone: boolean;
   initialArea?: Area; initialNode?: string; initialDeveloper?: boolean;
 }) {
-  const [area, setArea] = useState<Area>(initialArea);
-  const [target, setTarget] = useState(initialNode ?? transport.primary);
+  const route = readAdminRoute(useSyncExternalStore(watchAdminRoute, adminLocation, () => ""));
+  const area = route?.area ?? initialArea;
+  const target = route?.target ?? initialNode ?? transport.primary;
   const [expanded, setExpanded] = useState(false);
+  const [query, setQuery] = useState("");
+  const [focusAction, setFocusAction] = useState<{ id: string }>();
+  const menuButton = useRef<HTMLButtonElement>(null);
+  const main = useRef<HTMLElement>(null);
+  const drawerId = useId();
+  const closeAreas = () => {
+    setExpanded(false);
+    setQuery("");
+  };
+  useEffect(() => {
+    if (!expanded) return;
+    const trigger = menuButton.current;
+    return () => { if (trigger?.isConnected) trigger.focus(); };
+  }, [expanded]);
+  useEffect(() => {
+    if (!focusAction) return;
+    const selector = `[data-admin-action="${CSS.escape(focusAction.id)}"]`;
+    const control = main.current?.querySelector(selector)?.querySelector<HTMLElement>("input, select, textarea, button:not([disabled])");
+    if (control) control.focus();
+    else {
+      const heading = main.current?.querySelector("h1");
+      heading?.setAttribute("tabindex", "-1");
+      heading?.focus();
+    }
+  }, [focusAction]);
   const [jobId, setJobId] = useState<string>();
-  const [developerOn, setDeveloperOn] = useState(initialDeveloper);
-  const node = transport.nodes.find(item => item.id === target) ?? transport.nodes[0];
+  const developerKey = `ragon.admin.developer:${JSON.stringify([session.accounts, session.user])}`;
+  const [developerOn, setDeveloperOn] = useState(() => {
+    try { return typeof window === "undefined" ? initialDeveloper : sessionStorage.getItem(developerKey) === "on" || initialDeveloper; }
+    catch { return initialDeveloper; }
+  });
+  const changeDeveloper = (enabled: boolean) => {
+    setDeveloperOn(enabled);
+    try {
+      if (enabled) sessionStorage.setItem(developerKey, "on");
+      else sessionStorage.removeItem(developerKey);
+    } catch { /* The preference still applies while this view is mounted. */ }
+  };
+  const node = transport.nodes.find(item => item.id === target)
+    ?? transport.nodes.find(item => item.id === transport.primary) ?? transport.nodes[0];
+  useEffect(() => {
+    const closeOnBack = () => {
+      setExpanded(false);
+      setQuery("");
+      setJobId(undefined);
+    };
+    window.addEventListener("popstate", closeOnBack);
+    return () => window.removeEventListener("popstate", closeOnBack);
+  }, []);
+  useEffect(() => { if (!phone) setExpanded(false); }, [phone]);
   const subscribeSources = useMemo(
     () => transport.watchSourceCapability ?? (() => () => {}),
     [transport],
@@ -136,25 +196,58 @@ export function AdminLayout({ session, transport, modes, phone, initialArea = "d
   const nodeHasSource = nodeSourceCapability(transport, node)?.hasSource === true;
   const developerVisible = developerOn && nodeHasSource;
   const visibleAreas = (Object.keys(areas) as Area[]).filter(id => id !== "developer" || developerVisible);
+  const shown = new Set(visibleAreas.filter(id => matchesArea(id, areas[id], query)));
   const activeArea: Area = area === "developer" && !developerVisible ? "dashboard" : area;
   const job = transport.jobs(node.id).find(item => item.id === jobId);
+  const openArea = (next: Area, nodeId = node.id) => {
+    if (next === "developer" && !developerVisible && nodeId === node.id) return;
+    const nextTarget = transport.nodes.some(item => item.id === nodeId) ? nodeId : node.id;
+    navigateAdmin({ area: next, target: nextTarget });
+    setJobId(undefined);
+    closeAreas();
+  };
+  const nav = <nav className="settings-nav" aria-label={en.menu}>
+    <label className="admin-areas-search">{areaMenu.filter}
+      <input type="search" value={query} data-admin-control="areas-filter" onChange={event => setQuery(event.target.value)} />
+    </label>
+    {Object.entries(areaGroups).map(([group, ids]) => {
+      const matches = ids.filter(id => shown.has(id));
+      return matches.length > 0 && <div key={group} className="admin-areas-group" role="group" aria-label={areaMenu[group as keyof typeof areaGroups]}>
+        <span className="admin-areas-group-label">{areaMenu[group as keyof typeof areaGroups]}</span>
+        {matches.map(id => <a key={id} data-admin-control={`area-${id}`} aria-current={activeArea === id ? "page" : undefined}
+          href={typeof window === "undefined" ? `?admin=${id}&target=${encodeURIComponent(node.id)}`
+            : adminHref(new URL(window.location.href), { area: id, target: node.id })}
+          onClick={event => {
+            if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button !== 0) return;
+            event.preventDefault();
+            openArea(id);
+          }}><Icon name={areaIcons[id]} />{areas[id]}</a>)}
+      </div>;
+    })}
+    {shown.size === 0 && <p role="status">{areaMenu.none}</p>}
+  </nav>;
+  const drawerOpen = phone && expanded;
   return <div className="admin-shell" dir={adminLocaleAttributes(resolveAdminLocale()).dir === "rtl" ? "rtl" : undefined}>
     <aside>{modes}
-      {phone && <button className="admin-menu" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{en.menu}</button>}
-      {(!phone || expanded) && <nav className="settings-nav" aria-label={en.menu}>{visibleAreas.map(id =>
-        <button key={id} aria-current={activeArea === id ? "page" : undefined}
-          onClick={() => { setArea(id); setExpanded(false); }}><Icon name={areaIcons[id]} />{areas[id]}</button>)}</nav>}
+      <CommandPalette catalogue={transport.catalogue(node.id)} visibleAreas={visibleAreas} choose={command => {
+        openArea(command.area);
+        if (command.action) setFocusAction({ id: command.action });
+      }} />
+      {phone && <button className="admin-menu" ref={menuButton} aria-expanded={drawerOpen} aria-haspopup="dialog"
+        aria-controls={drawerOpen ? drawerId : undefined} data-admin-control="areas-open" onClick={() => setExpanded(true)}>{en.menu}</button>}
+      {!phone && nav}
+      {drawerOpen && <Dialog id={drawerId} drawer className="admin-areas-drawer" title={en.menu} close={closeAreas}>
+        <button type="button" data-admin-control="areas-close" onClick={closeAreas}>{en.close}</button>
+        <p className="admin-areas-current">{areaMenu.current(areas[activeArea])}</p>
+        {nav}
+      </Dialog>}
     </aside>
-    <main><label>{en.node} <select value={node.id} onChange={event => { setTarget(event.target.value); setJobId(undefined); }}>
+    <main ref={main}><label>{en.node} <select value={node.id} data-admin-control="target-node" onChange={event => openArea(activeArea, event.target.value)}>
       {transport.nodes.map(item => <option key={item.id} value={item.id}>● {item.name} · {en[item.state]}</option>)}</select></label>
       {transport.preview && <p className="admin-preview">{en.preview}</p>}
       <AdminPage key={JSON.stringify([activeArea, node.id])} {...{ node, session, transport, phone }}
-        area={activeArea} developerEnabled={developerOn} onDeveloperChange={setDeveloperOn}
-        openJob={setJobId} openArea={(next, nodeId) => {
-          if (nodeId && transport.nodes.some(item => item.id === nodeId)) setTarget(nodeId);
-          setArea(next);
-          setExpanded(false);
-        }} />
+        area={activeArea} developerEnabled={developerOn} onDeveloperChange={changeDeveloper}
+        openJob={setJobId} openArea={openArea} />
     </main>
     {job && <Dialog drawer title={en.job} close={() => setJobId(undefined)}>
       <h3>{en.page(job.label, node.name)}</h3><p>{en[job.state]}</p><pre>{job.log.join("\n")}</pre>

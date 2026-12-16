@@ -7,6 +7,12 @@ export const areas = {
   sidecars: "Sidecars", keys: "Keys and certificates", settings: "Settings", energy: "Energy", labs: "Labs", audit: "Audit", developer: "Developer",
 };
 export type Area = keyof typeof areas;
+export const areaMenu = {
+  overview: "Overview", infrastructure: "Infrastructure", access: "Access",
+  integrations: "Integrations", operations: "Operations",
+  filter: "Search areas", none: "No matching areas.",
+  current: (area: string) => `Current area: ${area}`,
+};
 export const en = {
   ask: "Ask", work: "Work", admin: "Admin", views: "View", menu: "Areas", node: "Target node",
   primary: "Primary", member: "Member", online: "Online", offline: "Offline", unknown: "Unknown",
@@ -78,4 +84,43 @@ export const en = {
   hostCheck: "Check this node",
   supportBundle: "Make a support bundle",
   startServerHelp: "Starts the model server on the node with its configured options after checking host memory safety.",
+};
+
+export const unavailableArea = {
+  title: "Area unavailable",
+  offline: "The selected node is offline.",
+  reconnect: "Bring the node back online or select another target to continue.",
+  dashboard: ["Fleet checks are unavailable.", "Reconnect to the primary and reopen Dashboard."],
+  jobs: ["Job history is unavailable.", "Check the primary connection and reopen Jobs."],
+  server: ["Server controls are unavailable on this node.", "Choose the node that runs the model server."],
+  models: ["This node does not expose model management.", "Select a model-serving node that offers model controls."],
+  nodes: ["Node management is unavailable from this target.", "Select the primary to manage fleet membership."],
+  accounts: ["Account management requires an account-enabled primary.", "Select the primary and check that accounts are enabled."],
+  remote: ["The selected node does not expose remote-access controls.", "Select the primary to check remote access setup."],
+  messengers: ["The selected node does not expose messenger controls.", "Select the node that hosts the messenger bridges."],
+  updates: ["The selected node does not expose update actions.", "Check for updates from that node's local administration tools."],
+  host: ["Host checks and support bundles are unavailable on this node.", "Select a node that offers host diagnostics."],
+  night: ["Night Shift controls are unavailable on this node.", "Choose a node configured to run Night Shift."],
+  forge: ["The selected node does not expose Forge management.", "Select the node that hosts Forge."],
+  monitor: ["Monitoring controls are unavailable on this node.", "Open Dashboard for the fleet's available health checks."],
+  services: ["Service controls are unavailable on this node.", "Select the service's host or use its local administration tools."],
+  adapters: ["Adapter controls are unavailable on this node.", "Choose the model-serving node where the adapter is installed."],
+  mail: ["Mail and index controls are unavailable on this node.", "Select the node configured for mail or indexing."],
+  storage: ["The selected node does not expose storage controls.", "Open Host for available disk checks, or select a node with storage controls."],
+  backups: ["The selected node does not expose backup status and destinations.", "Select the node configured to manage backups."],
+  sidecars: ["The selected node does not expose sidecar controls.", "Select the node where the sidecars are installed."],
+  keys: ["Certificate management is unavailable on this node.", "Select the node that holds the certificates."],
+  settings: ["This node offers no editable settings in Admin.", "Use local settings on the selected node or choose another target."],
+  energy: ["Energy telemetry is unavailable for this node.", "Select a node that reports power and temperature."],
+  labs: ["Labs controls are unavailable on this node.", "Select a node that exposes experimental features."],
+  audit: ["Audit search is unavailable on this node.", "Select the primary to query the fleet audit log."],
+  developer: ["Developer requires an enabled source checkout.", "On a source-capable node, enable Developer in Settings."],
+} as const satisfies Record<Area, readonly [string, string]> & Record<string, string | readonly [string, string]>;
+
+export const checkText = {
+  pending: "Checking…", failed: "The check failed.", complete: "Check complete.",
+  lastSuccess: "Last successful check:", never: "None yet",
+  retry: "Retry", stale: "Showing results from the last successful check.",
+  primaryFailed: "Admin could not connect to the primary.",
+  fleetFailed: "Some fleet checks could not be completed.",
 };

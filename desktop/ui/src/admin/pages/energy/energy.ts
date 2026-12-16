@@ -12,6 +12,7 @@ export interface EnergyReadings {
 }
 export interface EnergyView {
   telemetry: EnergyReadings | null;
+  telemetryUnavailable?: true;
   quietHours: QuietHours | null;
 }
 
@@ -44,12 +45,12 @@ export function parseEnergy(fields: Record<string, unknown> | undefined): Energy
         !validQuietHours(span.from, span.to)) throw new Error("quiet hours");
     quietHours = { from: span.from, to: span.to };
   }
+  if (fields.telemetry_unavailable === true) return { telemetry: null, telemetryUnavailable: true, quietHours };
   return { telemetry: parseTelemetry(fields), quietHours };
 }
 
 function parseTelemetry(fields: Record<string, unknown>): EnergyReadings | null {
-  if (fields.telemetry_unavailable === true ||
-      !Array.isArray(fields.series) || !Array.isArray(fields.energy_per_day)) return null;
+  if (!Array.isArray(fields.series) || !Array.isArray(fields.energy_per_day)) return null;
   try {
     return {
       readings: fields.series.map(reading),
