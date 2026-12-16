@@ -2441,3 +2441,257 @@ async fn rest_account_review_refuses_an_unknown_selected_node_before_resolving_t
     assert_eq!(last_audit(&env)["result"], "refused: unknown review node");
     assert_eq!(runs(&env), 0);
 }
+
+#[tokio::test]
+async fn rest_typed_projections_split_node_resources_and_ndjson_audit_export() {
+    let env = env("rest-projections", true, &[]).await;
+
+    // 1. Typed Server projection on GET /v1/nodes/{node}/server.
+    *env.answer.lock().unwrap() = RunAnswer::Done {
+        result: json!({
+            "ok": true,
+            "summary": "Server online",
+            "fields": {
+                "health": "ok",
+                "port": 8000,
+                "sessions": 2,
+                "tokensPerSecond": 42.5,
+                "memoryAvailableBytes": 8589934592_i64,
+                "freePages": 120,
+                "totalPages": 256,
+                "queueDepth": 0,
+                "recentErrors": [],
+                "holders": ["chat"]
+            }
+        }),
+    };
+    let (st_srv, body_srv) = send(&env, &Spec::get(&format!("v1/nodes/{N1}/server"))).await;
+    assert_eq!(st_srv, StatusCode::OK, "{body_srv}");
+    let srv = json_of(&body_srv);
+    assert_eq!(srv["online"], json!(true));
+    assert_eq!(srv["port"], json!(8000));
+    assert_eq!(srv["health"], json!("ok"));
+    assert_eq!(srv["holders"], json!(["chat"]));
+
+    // 2. NDJSON audit export stream on GET /v1/nodes/{node}/audit-export.
+    *env.answer.lock().unwrap() = RunAnswer::Done {
+        result: json!({
+            "ok": true,
+            "summary": "1 line",
+            "fields": {
+                "ndjson": "{\"id\":\"a1\",\"action\":\"status\"}\n"
+            }
+        }),
+    };
+    let req_nd = Request::builder()
+        .method("GET")
+        .uri(format!("/api/admin/v1/nodes/{N1}/audit-export?from=2026-12-01&to=2026-12-31"))
+        .header(header::HOST, HOST)
+        .header(header::ORIGIN, "http://127.0.0.1:3100")
+        .header(header::AUTHORIZATION, format!("Bearer {ANA}"))
+        .extension(ConnectInfo(SocketAddr::new("127.0.0.1".parse::<IpAddr>().unwrap(), 50000)))
+        .body(Body::empty())
+        .unwrap();
+    let resp_nd = server::router(env.server.clone()).oneshot(req_nd).await.unwrap();
+    assert_eq!(resp_nd.status(), StatusCode::OK);
+    assert_eq!(resp_nd.headers()[header::CONTENT_TYPE], "application/x-ndjson");
+    let nd_bytes = axum::body::to_bytes(resp_nd.into_body(), 4096).await.unwrap();
+    assert_eq!(std::str::from_utf8(&nd_bytes).unwrap(), "{\"id\":\"a1\",\"action\":\"status\"}\n");
+
+    // 3. Parked/greyed action maps to 503 Service Unavailable Error envelope.
+    *env.answer.lock().unwrap() = RunAnswer::Done {
+        result: json!({ "ok": true, "summary": "done" }),
+    };
+    let (st_park, body_park) = send(
+        &env,
+        &rest_post(N1, "certificates:renew", json!({ "cert": "model_gate" }), 911),
+    )
+    .await;
+    assert_eq!(st_park, StatusCode::SERVICE_UNAVAILABLE, "{body_park}");
+    assert_eq!(json_of(&body_park)["error"]["code"], json!("cert_lifecycle_unavailable"));
+
+    // 4. Background job start projects 202 Accepted Operation schema.
+    *env.answer.lock().unwrap() = RunAnswer::Started {
+        job: "job-stop-1".into(),
+        member: false,
+    };
+    let (st_op, body_op) = send(&env, &rest_post(N1, "server:stop", json!({}), 910)).await;
+    assert_eq!(st_op, StatusCode::ACCEPTED, "{body_op}");
+    let op_json = json_of(&body_op);
+    assert_eq!(op_json["id"], json!("job-stop-1"));
+    assert_eq!(op_json["node"], json!(N1));
+    assert_eq!(op_json["action"], json!("server.stop"));
+    assert_eq!(op_json["state"], json!("queued"));
+
+    // 5. Split node resources: backups, removed-accounts, fleet-limits, forge/admin-link.
+    *env.answer.lock().unwrap() = RunAnswer::Done {
+        result: json!({
+            "ok": true,
+            "summary": "backups",
+            "fields": {
+                "archives": [
+                    { "id": "b1", "createdAt": "2026-12-15T00:00:00Z", "state": "ok", "verified": true, "needsPassphrase": true },
+                    { "id": "b2", "createdAt": "2026-12-16T00:00:00Z", "state": "ok", "verified": true, "needsPassphrase": true }
+                ]
+            }
+        }),
+    };
+    let (st_bk, body_bk) = send(&env, &Spec::get(&format!("v1/nodes/{N1}/backups?pageSize=1"))).await;
+    assert_eq!(st_bk, StatusCode::OK, "{body_bk}");
+    let bk_json = json_of(&body_bk);
+    assert_eq!(bk_json["items"].as_array().unwrap().len(), 1);
+    assert!(bk_json["nextPageToken"].is_string());
+
+    *env.answer.lock().unwrap() = RunAnswer::Done {
+        result: json!({
+            "ok": true,
+            "summary": "users",
+            "fields": {
+                "removed": [{ "id": "u9", "username": "old", "removedAt": "2026-12-01T00:00:00Z", "keptUntil": "2026-12-31T00:00:00Z", "hasChat": false }],
+                "fleetLimits": { "sessions": 5, "tokensPerDay": 100000 }
+            }
+        }),
+    };
+    // Member node N2 refuses primary-only removed-accounts.
+    assert_eq!(
+        send(&env, &Spec::get(&format!("v1/nodes/{N2}/removed-accounts"))).await.0,
+        StatusCode::FORBIDDEN
+    );
+    let (st_rem, body_rem) = send(&env, &Spec::get(&format!("v1/nodes/{N1}/removed-accounts"))).await;
+    assert_eq!(st_rem, StatusCode::OK, "{body_rem}");
+    assert_eq!(json_of(&body_rem)["items"][0]["name"], json!("old"));
+
+    let (st_lim, body_lim) = send(&env, &Spec::get(&format!("v1/nodes/{N1}/fleet-limits"))).await;
+    assert_eq!(st_lim, StatusCode::OK, "{body_lim}");
+    assert_eq!(json_of(&body_lim), json!({ "sessions": 5, "tokensPerDay": 100000 }));
+}
+
+#[tokio::test]
+async fn rest_access_open_link_and_owner_device_surfaces_enforce_single_use_and_owner_gate() {
+    let env = env("rest-access-devices", false, &["node.local"]).await;
+    let state_dir = &env.server.config.state_dir;
+
+    // 1. Single-use open-link redemption issues ragon_session cookie once and refuses replay.
+    let open_code = auth::issue_login_code(state_dir).unwrap();
+    let redeem_req = |code: &str| {
+        Request::builder()
+            .method("POST")
+            .uri("/api/admin/v1/access/open-links:redeem")
+            .header(header::HOST, HOST)
+            .header(header::ORIGIN, "http://127.0.0.1:3100")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({ "code": code }).to_string()))
+            .unwrap()
+    };
+    let resp1 = server::router(env.server.clone()).oneshot(redeem_req(&open_code)).await.unwrap();
+    assert_eq!(resp1.status(), StatusCode::OK);
+    let set_cookie = resp1.headers()[header::SET_COOKIE].to_str().unwrap().to_string();
+    assert!(set_cookie.starts_with("ragon_session="), "{set_cookie}");
+    let owner_cookie = set_cookie.split(';').next().unwrap().to_string();
+    let resp_replay = server::router(env.server.clone()).oneshot(redeem_req(&open_code)).await.unwrap();
+    assert_eq!(resp_replay.status(), StatusCode::UNAUTHORIZED);
+
+    // 2. Owner issues pairing code via form-urlencoded POST /v1/access/pairings.
+    let pair_issue = Request::builder()
+        .method("POST")
+        .uri("/api/admin/v1/access/pairings")
+        .header(header::HOST, HOST)
+        .header(header::ORIGIN, "http://127.0.0.1:3100")
+        .header(header::COOKIE, &owner_cookie)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::empty())
+        .unwrap();
+    let pair_resp = server::router(env.server.clone()).oneshot(pair_issue).await.unwrap();
+    assert_eq!(pair_resp.status(), StatusCode::OK);
+    let pair_bytes = axum::body::to_bytes(pair_resp.into_body(), 4096).await.unwrap();
+    let pair_json: Value = serde_json::from_slice(&pair_bytes).unwrap();
+    let pair_code = pair_json["once"]["code"].as_str().unwrap().to_string();
+
+    // 3. New device redeems pairing code via script-free form POST /v1/access/pairings:redeem.
+    let redeem_pair = Request::builder()
+        .method("POST")
+        .uri("/api/admin/v1/access/pairings:redeem")
+        .header(header::HOST, HOST)
+        .header(header::ORIGIN, "http://127.0.0.1:3100")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(format!("code={pair_code}&name=tablet")))
+        .unwrap();
+    let paired_resp = server::router(env.server.clone()).oneshot(redeem_pair).await.unwrap();
+    assert_eq!(paired_resp.status(), StatusCode::OK);
+    let dev_cookie_hdr = paired_resp.headers()[header::SET_COOKIE].to_str().unwrap().to_string();
+    let dev_cookie = dev_cookie_hdr.split(';').next().unwrap().to_string();
+    let paired_body: Value = serde_json::from_slice(
+        &axum::body::to_bytes(paired_resp.into_body(), 4096).await.unwrap(),
+    )
+    .unwrap();
+    let dev_id = paired_body["deviceId"].as_str().unwrap().to_string();
+
+    // 4. Non-owner paired device is refused GET /v1/access/devices with 403 owner_required.
+    let non_owner_get = Request::builder()
+        .method("GET")
+        .uri("/api/admin/v1/access/devices")
+        .header(header::HOST, HOST)
+        .header(header::COOKIE, &dev_cookie)
+        .body(Body::empty())
+        .unwrap();
+    let non_owner_resp = server::router(env.server.clone()).oneshot(non_owner_get).await.unwrap();
+    assert_eq!(non_owner_resp.status(), StatusCode::FORBIDDEN);
+
+    // 5. Owner lists devices (no token hash leaked), changes scope, and revokes with target confirmation.
+    let owner_get = Request::builder()
+        .method("GET")
+        .uri("/api/admin/v1/access/devices")
+        .header(header::HOST, HOST)
+        .header(header::COOKIE, &owner_cookie)
+        .body(Body::empty())
+        .unwrap();
+    let owner_list_resp = server::router(env.server.clone()).oneshot(owner_get).await.unwrap();
+    assert_eq!(owner_list_resp.status(), StatusCode::OK);
+    let list_text = String::from_utf8(
+        axum::body::to_bytes(owner_list_resp.into_body(), 8192).await.unwrap().to_vec(),
+    )
+    .unwrap();
+    assert!(list_text.contains(&dev_id) && !list_text.contains("token_sha256"), "{list_text}");
+
+    let scope_form = Request::builder()
+        .method("POST")
+        .uri(format!("/api/admin/v1/access/devices/{dev_id}:change-scope"))
+        .header(header::HOST, HOST)
+        .header(header::ORIGIN, "http://127.0.0.1:3100")
+        .header(header::COOKIE, &owner_cookie)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from("scope=watch"))
+        .unwrap();
+    assert_eq!(
+        server::router(env.server.clone()).oneshot(scope_form).await.unwrap().status(),
+        StatusCode::OK
+    );
+
+    let revoke_missing = Request::builder()
+        .method("DELETE")
+        .uri(format!("/api/admin/v1/access/devices/{dev_id}"))
+        .header(header::HOST, HOST)
+        .header(header::ORIGIN, "http://127.0.0.1:3100")
+        .header(header::COOKIE, &owner_cookie)
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        server::router(env.server.clone()).oneshot(revoke_missing).await.unwrap().status(),
+        StatusCode::PRECONDITION_REQUIRED
+    );
+
+    let revoke_ok = Request::builder()
+        .method("DELETE")
+        .uri(format!("/api/admin/v1/access/devices/{dev_id}"))
+        .header(header::HOST, HOST)
+        .header(header::ORIGIN, "http://127.0.0.1:3100")
+        .header(header::COOKIE, &owner_cookie)
+        .header("admin-confirm-target", &dev_id)
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        server::router(env.server.clone()).oneshot(revoke_ok).await.unwrap().status(),
+        StatusCode::OK
+    );
+    assert!(auth::load_devices(state_dir).is_empty());
+}
