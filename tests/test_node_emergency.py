@@ -327,6 +327,42 @@ def test_promote_restores_the_primary_backup_from_a_share_onto_a_secondary_with_
         assert conn.execute("select name from users").fetchall() == [("first-admin",)]
 
 
+def test_a_skipped_member_backup_on_another_share_leaves_no_destination_behind(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(AdminBackups, "run_systemctl", classmethod(lambda _cls, _args: 0))
+    roots = tmp_path / "shares"
+    for share in ("a-share", "b-share"):
+        (roots / share).mkdir(parents=True)
+    mounted = {str((roots / share).resolve()) for share in ("a-share", "b-share")}
+
+    def node(home: Path, hour: int) -> AdminBackups:
+        return AdminBackups(
+            home,
+            is_mount=lambda p: str(p.resolve()) in mounted,
+            mount_source=lambda p: (
+                f"cifs://nas/{p.name}:/" if str(p.resolve()) in mounted else None
+            ),
+            clock=lambda: datetime(2026, 12, 4, hour, 0, tzinfo=UTC),
+        )
+
+    _backup_home(tmp_path / "primary", roots, accounts=True)
+    primary = node(tmp_path / "primary", 9)
+    primary.set_destination("b-share", "correct horse battery")
+    primary.run()
+    (primary_file,) = primary.backups()
+    _backup_home(tmp_path / "other-member", roots, accounts=False)
+    other = node(tmp_path / "other-member", 11)
+    other.set_destination("a-share", "correct horse battery")
+    other.run()
+    _backup_home(tmp_path / "member", roots, accounts=False)
+    member = node(tmp_path / "member", 12)
+    assert [place for place, _ in backup_candidates(member)] == ["a-share", "b-share"]
+
+    assert _restore_newest("correct horse battery", member) == primary_file
+    assert member.backups() == [primary_file], "the stored destination is the restored backup's"
+
+
 def test_become_primary_is_node_primary_self_with_its_lines_kept_off_the_json(monkeypatch, capsys):
     calls: list[argparse.Namespace] = []
 
