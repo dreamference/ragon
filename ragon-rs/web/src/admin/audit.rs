@@ -161,6 +161,8 @@ pub struct Event<'a> {
     /// `ok`, `failed`, `cancelled` or `refused: <reason>`.
     pub result: String,
     pub job: Option<&'a str>,
+    /// Bound `Idempotency-Key` receipt ID for a reviewed submission.
+    pub receipt_id: Option<&'a str>,
     /// The screened words of a request the Ask Ragon box prepared (§18.2): the line then says
     /// `asked through the box`. Empty when the review could not be found.
     pub ask: Option<&'a str>,
@@ -189,6 +191,11 @@ impl Event<'_> {
             && let Some(fields) = line.as_object_mut()
         {
             fields.insert("selectedNode".to_string(), json!(selected));
+        }
+        if let Some(receipt) = self.receipt_id.filter(|id| !id.is_empty() && *id != "-")
+            && let Some(fields) = line.as_object_mut()
+        {
+            fields.insert("receiptId".to_string(), json!(receipt));
         }
         if let (Some(words), Some(fields)) = (self.ask, line.as_object_mut()) {
             fields.insert("origin".to_string(), json!(super::ask_actions::ORIGIN));
