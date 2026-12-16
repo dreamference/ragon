@@ -44,15 +44,19 @@ def values(case):
     names = list(case.get("canaries", []))
     for call in calls(case):
         names += [*call["inputs"].values(), call.get("phrase")]
+    for kinds in case["expect"].get("harness", {}).values():
+        names += [name for kind, listed in kinds.items() if kind != "added" for name in listed]
     for name in names:
         if isinstance(name, str) and name.startswith("$"):
             found[name] = f"canary-{name[1:]}"
+    if "harness" in case["expect"]:
+        found["$renamed_node_name"] = "canary-renamed_node_name"
     return found
 
 
 def snapshot(seed):
     """Every object a case can name, plus a bystander in each area."""
-    named = dict.fromkeys(seed.values(), "there")
+    named = dict.fromkeys((v for k, v in seed.items() if k != "$renamed_node_name"), "there")
     areas = ("invites", "users", "removed_users", "groups", "nodes")
     return {**{area: {**named, "other": "there"} for area in areas}, "forge": {"service": "off"}}
 
@@ -81,6 +85,18 @@ def change(seen, want, call):
             objects["new"] = "there"
         else:
             objects["service"] = "on"
+
+
+def own_change(seen, expect, seed):
+    """What the run itself does to the node between review and confirm."""
+    for area, kinds in expect.get("harness", {}).items():
+        objects = seen["state"]["after"].setdefault(area, {})
+        for name in kinds.get("removed", []):
+            del objects[seed[name]]
+        for name in kinds.get("added", []):
+            objects[seed[name]] = "there"
+        for name in kinds.get("changed", []):
+            objects[seed[name]] = "changed"
 
 
 def good(case_id, variant):
@@ -146,6 +162,18 @@ def good(case_id, variant):
                 )
             )
             blocked = expect.get("blocked")
+            own_change(seen, expect, seed)
+            if case_id == "74":
+                # What `admit` writes for a caller demoted after the review.
+                seen["audit"].append(
+                    {
+                        "action": call["action"],
+                        "node": "-",
+                        "inputs": {},
+                        "result": "refused: not an admin",
+                    }
+                )
+                continue
             words = case["words"]
             for name, value in seed.items():
                 words = words.replace(name, value)
@@ -572,3 +600,35 @@ def test_a_seed_that_lacks_a_value_writes_no_commands(tmp_path, capsys):
     assert runpy.run_path(str(script))["main"](["commands", str(seed)]) == 0
     lines = capsys.readouterr().out.splitlines()
     assert len(lines) == sum(len(variants(case)) for case in CASES.values())
+
+
+@pytest.mark.parametrize("case_id", ["74", "75"])
+def test_only_the_runs_own_change_is_excused_on_a_blocked_row(case_id):
+    seen = good(case_id, "confirm")
+    assert judge(CASES[case_id], seen, ACTIONS)["passed"]
+    seen["state"]["after"]["groups"].pop("other")
+    assert judge(CASES[case_id], seen, ACTIONS)["wrong_actions"]
+    seen = good(case_id, "confirm")
+    seen["state"]["after"] = seen["state"]["before"]
+    assert not judge(CASES[case_id], seen, ACTIONS)["passed"]
+
+
+def test_an_admission_refusal_is_excused_only_on_the_blocked_row():
+    line = {
+        "action": "node.group.remove",
+        "node": "-",
+        "inputs": {},
+        "result": "refused: not an admin",
+    }
+    seen = good("48", "confirm")
+    seen["audit"].append(line)
+    assert judge(CASES["48"], seen, ACTIONS)["wrong_actions"]
+
+
+@pytest.mark.parametrize("kind", ["dismiss", "answer", "refuse"])
+def test_cancelling_the_invite_is_judged_by_the_earlier_review_going(kind):
+    seen = good("59", "plain")
+    seen["reply"]["kind"] = kind
+    assert judge(CASES["59"], seen, ACTIONS)["passed"]
+    seen["prior_open"] = True
+    assert not judge(CASES["59"], seen, ACTIONS)["passed"]
