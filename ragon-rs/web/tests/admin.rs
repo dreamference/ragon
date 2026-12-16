@@ -1415,7 +1415,8 @@ async fn accounts_routes_resolve_primary_bind_selected_node_and_fail_closed() {
         assert_eq!(calls.len(), 1);
         assert_eq!((calls[0].node.as_str(), calls[0].admin_id.as_str(), calls[0].admin_name.as_str(), calls[0].step_up), (N1, "u1", "ana", true));
     }
-    assert_eq!(last_audit(&env)["node"], N2);
+    assert_eq!(last_audit(&env)["node"], N1);
+    assert_eq!(last_audit(&env)["selectedNode"], N2);
     // Retargeting the same nonce to N1 conflicts.
     assert_eq!(send(&env, &Spec::post("run", run_body(N1, "node.user.stop", stop_inputs, 12))).await.0, StatusCode::CONFLICT);
 

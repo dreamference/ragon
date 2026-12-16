@@ -16,6 +16,7 @@ use crate::policy::AdminCatalogue;
 
 /// What every secret input is written as.
 pub const SECRET: &str = "<secret>";
+pub const UPLOAD: &str = "<upload>";
 
 /// Where the audit lines go.
 pub trait AuditSink: Send + Sync {
@@ -80,6 +81,19 @@ impl AuditSink for AuditFile {
 
 /// `secret` inputs written as `<secret>`; fields the action does not name are dropped. The
 /// action's inputs only: an action the catalogue does not name gets `{}`.
+fn scrub_uploads(value: &Value) -> Value {
+    match value {
+        Value::Object(fields) => {
+            if fields.len() == 4 && ["name", "type", "size", "data"].iter().all(|key| fields.contains_key(*key)) {
+                return json!(UPLOAD);
+            }
+            Value::Object(fields.iter().map(|(key, item)| (key.clone(), scrub_uploads(item))).collect())
+        }
+        Value::Array(items) => Value::Array(items.iter().map(scrub_uploads).collect()),
+        other => other.clone(),
+    }
+}
+
 pub fn redact(catalogue: &AdminCatalogue, action: &str, inputs: &Value) -> Value {
     let Some(spec) = catalogue.actions().get(action).and_then(|entry| entry.get("inputs")).and_then(Value::as_object) else {
         return json!({});
@@ -91,12 +105,23 @@ pub fn redact(catalogue: &AdminCatalogue, action: &str, inputs: &Value) -> Value
         let kind = kind.as_str().map(|kind| kind.strip_suffix('?').unwrap_or(kind));
         let shown = match kind {
             Some("secret" | "settings" | "text") => json!(SECRET),
-            Some(kind) if kind.starts_with("upload:") || kind.starts_with("text:") => json!(SECRET),
+            Some(kind) if kind.starts_with("upload:") => json!(UPLOAD),
+            Some(kind) if kind.starts_with("text:") => json!(SECRET),
+            Some(kind) if kind.starts_with("list:") => {
+                let inner = &kind[5..];
+                match value.as_array() {
+                    Some(items) if inner == "secret" || inner == "text" || inner.starts_with("text:") => {
+                        Value::Array(vec![json!(SECRET); items.len()])
+                    }
+                    Some(items) if inner.starts_with("upload:") => Value::Array(vec![json!(UPLOAD); items.len()]),
+                    _ => scrub_uploads(value),
+                }
+            }
             Some("inputs") => {
                 let inner = given.get("action").and_then(Value::as_str).unwrap_or_default();
                 redact(catalogue, inner, value)
             }
-            _ => value.clone(),
+            _ => scrub_uploads(value),
         };
         out.insert(name.clone(), shown);
     }
@@ -130,6 +155,8 @@ pub struct Event<'a> {
     pub via: &'a str,
     pub key: Option<&'a str>,
     pub node: &'a str,
+    /// When the UI had a member node selected and execution resolved to the primary, the UI selection.
+    pub selected_node: Option<&'a str>,
     pub action: &'a str,
     pub inputs: Value,
     pub risk: &'a str,
@@ -137,12 +164,17 @@ pub struct Event<'a> {
     /// `ok`, `failed`, `cancelled` or `refused: <reason>`.
     pub result: String,
     pub job: Option<&'a str>,
+    /// Bound `Idempotency-Key` receipt ID for a reviewed submission.
+    pub receipt_id: Option<&'a str>,
+    /// The screened words of a request the Ask Ragon box prepared (§18.2): the line then says
+    /// `asked through the box`. Empty when the review could not be found.
+    pub ask: Option<&'a str>,
 }
 
 impl Event<'_> {
     /// The line as `AdminAudit.record` writes it.
     pub fn line(&self) -> Value {
-        json!({
+        let mut line = json!({
             "time": stamp(self.time),
             "user": self.user,
             "userId": self.user_id,
@@ -157,7 +189,22 @@ impl Event<'_> {
             "stepUp": self.step_up,
             "result": self.result,
             "job": self.job,
-        })
+        });
+        if let Some(selected) = self.selected_node.filter(|selected| *selected != self.node && *selected != "-")
+            && let Some(fields) = line.as_object_mut()
+        {
+            fields.insert("selectedNode".to_string(), json!(selected));
+        }
+        if let Some(receipt) = self.receipt_id.filter(|id| !id.is_empty() && *id != "-")
+            && let Some(fields) = line.as_object_mut()
+        {
+            fields.insert("receiptId".to_string(), json!(receipt));
+        }
+        if let (Some(words), Some(fields)) = (self.ask, line.as_object_mut()) {
+            fields.insert("origin".to_string(), json!(super::ask_actions::ORIGIN));
+            fields.insert("asked".to_string(), json!(words));
+        }
+        line
     }
 }
 
@@ -174,6 +221,21 @@ mod tests {
         assert_eq!(
             redact(catalogue, "second-step.confirm", &inputs),
             json!({"code": SECRET})
+        );
+    }
+
+    #[test]
+    fn uploaded_files_and_secrets_are_redacted_recursively() {
+        let catalogue = &Policy::embedded().admin_actions;
+        let file = json!({
+            "name": "CanaryFile.json",
+            "type": "json",
+            "size": 17,
+            "data": "eyJrZXkiOiJjYW5hcnkifQ=="
+        });
+        assert_eq!(
+            redact(catalogue, "fleet.import", &json!({ "file": file, "passphrase": "pw" })),
+            json!({ "file": UPLOAD, "passphrase": SECRET })
         );
     }
 

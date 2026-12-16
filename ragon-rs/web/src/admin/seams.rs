@@ -46,12 +46,34 @@ pub enum RunAnswer {
     Unavailable,
 }
 
+/// Result of checking the primary's durable job receipt store for a request key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DurableReceipt {
+    /// No durable receipt or reservation exists for this request key.
+    None,
+    /// A durable receipt matches this exact `(node, action, inputs)` and names `job`.
+    Replay(String),
+    /// The request key is already bound or reserved for different inputs, action, or node.
+    Conflict,
+}
+
 /// Carries an action to its node and runs it (the primary's runner and the member hop).
 pub trait Runner: Send + Sync {
     /// Finds the job a durable receipt on the primary binds this request to (its node and its
     /// action) after a lost reply or a Web restart, and restores a member binding the index lost.
     fn local_receipt(&self, _request: &RunRequest) -> Boxed<Option<String>> {
         Box::pin(async { None })
+    }
+
+    /// Checks durable job receipts while distinguishing a clean miss from an intent/target conflict.
+    fn durable_receipt(&self, request: &RunRequest) -> Boxed<DurableReceipt> {
+        let fut = self.local_receipt(request);
+        Box::pin(async move {
+            match fut.await {
+                Some(job) => DurableReceipt::Replay(job),
+                None => DurableReceipt::None,
+            }
+        })
     }
 
     /// Reconciles an in-memory cached job answer against durable receipt and index state.
@@ -116,6 +138,17 @@ pub trait Fleet: Send + Sync {
 
     fn primary(&self) -> Option<String> {
         None
+    }
+
+    /// Sorted distinct node IDs currently carrying `tag` in the primary's fleet tag store;
+    /// `None` when the store is not backed by this seam or could not be read.
+    fn tagged_nodes(&self, _tag: &str) -> Option<Vec<String>> {
+        None
+    }
+
+    /// Opaque revision digest of a member's inventory identity and metadata, bound into fleet reviews.
+    fn node_revision(&self, node: &NodeInfo) -> String {
+        crate::auth::sha256_hex(&serde_json::json!([node.id, node.name]).to_string())
     }
 }
 

@@ -16,7 +16,8 @@ use super::hop::{self, Hop};
 use super::jobs::{BUNDLE_CAP, BundleDownload, BundleError};
 
 use super::{
-    Boxed, Fleet, JobBoard, JobError, LogChunk, NodeInfo, RunAnswer, RunRequest, Runner,
+    Boxed, DurableReceipt, Fleet, JobBoard, JobError, LogChunk, NodeInfo, RunAnswer, RunRequest,
+    Runner,
 };
 use crate::policy::AdminCatalogue;
 use crate::server::Server;
@@ -244,6 +245,25 @@ impl Fleet for LocalRuntime {
             .is_none_or(|auth| auth.is_null() || auth == "primary")
             .then_some(local.id)
     }
+
+    fn tagged_nodes(&self, tag: &str) -> Option<Vec<String>> {
+        super::ask_actions::read_tagged_nodes(
+            &self.home.join(".local/state/dreamference/admin-fleet-tags.json"),
+            tag,
+        )
+    }
+
+    fn node_revision(&self, node: &NodeInfo) -> String {
+        let member_raw = std::fs::read_to_string(
+            self.config().join("nodes").join(format!("{}.json", node.id)),
+        )
+        .unwrap_or_default();
+        let tags = super::ask_actions::node_tags_in(
+            &self.home.join(".local/state/dreamference/admin-fleet-tags.json"),
+            &node.id,
+        );
+        crate::auth::sha256_hex(&json!([node.id, node.name, member_raw, tags]).to_string())
+    }
 }
 
 impl Runner for LocalRuntime {
@@ -269,6 +289,12 @@ impl Runner for LocalRuntime {
         let runtime = self.clone();
         let request = request.clone();
         Box::pin(async move { runtime.recover_receipt(&request, None).await })
+    }
+
+    fn durable_receipt(&self, request: &RunRequest) -> Boxed<DurableReceipt> {
+        let runtime = self.clone();
+        let request = request.clone();
+        Box::pin(async move { runtime.recover_durable_receipt(&request).await })
     }
 
     fn reconcile_cached_job(&self, request: &RunRequest, job: &str) -> Boxed<Result<(), ()>> {
@@ -818,6 +844,37 @@ impl LocalRuntime {
         let payload = json!({ "op": op, "node": request.node, "action": request.action, "inputs": request.inputs, "requestKey": request.request_key });
         let answer = self.exec_json(payload, CONTROL_CAP).await?;
         receipt_job(&answer, &request.node, &request.action)
+    }
+
+    /// Finds the caller's durable job while surfacing `intent_changed` / `ownership` conflicts.
+    async fn recover_durable_receipt(&self, request: &RunRequest) -> DurableReceipt {
+        let Ok(local) = self.ready() else {
+            return DurableReceipt::None;
+        };
+        let own = local.id == request.node;
+        if !own && !(self.is_primary() && self.member(&request.node).is_some()) {
+            return DurableReceipt::None;
+        }
+        let payload = json!({
+            "op": "job.receipt",
+            "node": request.node,
+            "action": request.action,
+            "inputs": request.inputs,
+            "requestKey": request.request_key,
+        });
+        let Ok(answer) = self.exec_json(payload, CONTROL_CAP).await else {
+            return DurableReceipt::None;
+        };
+        match classify_receipt_answer(&answer, &request.node, &request.action) {
+            Ok(DurableReceipt::Replay(job)) => {
+                if !own && self.record_member_start(request, &job, "job.repair").await.is_err() {
+                    return DurableReceipt::None;
+                }
+                DurableReceipt::Replay(job)
+            }
+            Ok(other) => other,
+            Err(()) => DurableReceipt::None,
+        }
     }
 
     /// Finds the caller's durable job and restores its member index entry. A cached answer
@@ -1390,6 +1447,37 @@ fn read_verified_bundle_file(
         return Err(BundleError::Failed);
     }
     Ok(bytes)
+}
+
+fn classify_receipt_answer(answer: &Value, node: &str, action: &str) -> Result<DurableReceipt, ()> {
+    if action.is_empty() || answer.get("record").is_some() {
+        return Err(());
+    }
+    if answer["ok"] == false
+        && matches!(answer["refused"].as_str(), Some("intent_changed" | "ownership"))
+    {
+        return Ok(DurableReceipt::Conflict);
+    }
+    if answer["ok"] != true {
+        return Err(());
+    }
+    if answer["node"] != node {
+        return Ok(DurableReceipt::Conflict);
+    }
+    match answer.get("job") {
+        Some(Value::Null) if answer.get("action").map_or(true, |given| given == action) => {
+            Ok(DurableReceipt::None)
+        }
+        Some(Value::String(job)) if super::jobs::is_job_id(job) => {
+            if answer["action"] == action {
+                Ok(DurableReceipt::Replay(job.clone()))
+            } else {
+                Ok(DurableReceipt::Conflict)
+            }
+        }
+        Some(Value::Null) => Ok(DurableReceipt::Conflict),
+        _ => Err(()),
+    }
 }
 
 /// The job a `job.receipt` or `job.reserve` answer names for `node` and `action`: None for the
@@ -2207,5 +2295,56 @@ sys.exit(2)
         .await;
         let _ = std::fs::remove_dir_all(&home);
         result.unwrap();
+    }
+
+    #[test]
+    fn durable_receipt_maps_intent_changed_and_ownership_refusals_to_conflict() {
+        let node = "11111111-1111-4111-8111-111111111111";
+        let other_node = "22222222-2222-4222-8222-222222222222";
+        let job = "feedface00000001";
+        assert_eq!(
+            classify_receipt_answer(&json!({ "ok": true, "node": node, "job": null }), node, "fleet.run"),
+            Ok(DurableReceipt::None)
+        );
+        assert_eq!(
+            classify_receipt_answer(
+                &json!({ "ok": true, "node": node, "action": "fleet.run", "job": job }),
+                node,
+                "fleet.run"
+            ),
+            Ok(DurableReceipt::Replay(job.into()))
+        );
+        assert_eq!(
+            classify_receipt_answer(
+                &json!({ "ok": false, "refused": "intent_changed", "summary": "different inputs" }),
+                node,
+                "fleet.run"
+            ),
+            Ok(DurableReceipt::Conflict)
+        );
+        assert_eq!(
+            classify_receipt_answer(
+                &json!({ "ok": false, "refused": "ownership", "summary": "another node or action" }),
+                node,
+                "fleet.run"
+            ),
+            Ok(DurableReceipt::Conflict)
+        );
+        assert_eq!(
+            classify_receipt_answer(
+                &json!({ "ok": true, "node": node, "action": "update.run", "job": job }),
+                node,
+                "fleet.run"
+            ),
+            Ok(DurableReceipt::Conflict)
+        );
+        assert_eq!(
+            classify_receipt_answer(
+                &json!({ "ok": true, "node": other_node, "action": "fleet.run", "job": job }),
+                node,
+                "fleet.run"
+            ),
+            Ok(DurableReceipt::Conflict)
+        );
     }
 }
