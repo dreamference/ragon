@@ -40,6 +40,15 @@ def test_only_a_release_build_on_the_self_hosted_runner_packs_the_engine():
     assert "vars.WINDOWS_X64_RUNNER" in job()["runs-on"]
 
 
+def test_the_engine_can_be_packed_on_another_self_hosted_box_while_x64_builds_on_github():
+    condition = job()["if"]
+    assert "inputs.windows_engine_runner != ''" in condition
+    assert job()["runs-on"].startswith("${{ fromJSON(inputs.windows_engine_runner || ")
+    for name in ("release.yml", "release-build.yml"):
+        text = (Path(__file__).resolve().parents[1] / ".github" / "workflows" / name).read_text()
+        assert "windows_engine_runner: ${{ inputs.windows_engine_runner }}" in text, name
+
+
 def test_the_zip_is_named_as_install_ps1_and_node_update_expect():
     assert "ragon-engine-$($env:RAGON_VERSION)-windows-gfx1151.zip" in script()
     upload = step("actions/upload-artifact@")
