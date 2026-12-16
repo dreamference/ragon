@@ -2,6 +2,8 @@
 export const settingsEn = {
   title: "Settings",
   search: "Search settings", group: "Settings group", cancel: "Cancel", loading: "Reading settings…",
+  savedRefreshFailed: "Settings saved. The displayed configuration could not be refreshed.",
+  reload: "Reload settings",
   failed: "The settings could not be loaded or saved.", none: "No settings match your search.",
   groups: { server: "Server", web: "Web", nightShift: "Night Shift", indexes: "Indexes", sidecars: "Sidecars" },
   save: "Save",
