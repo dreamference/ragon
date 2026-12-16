@@ -9,7 +9,11 @@ import type { Inputs, Request, Result, StepUpRequired } from "../transport";
 export interface AskTarget { area: Area; node?: string; control?: string; observedAt?: string }
 
 /** A structured change the model suggests. It names ids only; the page supplies every label and effect. */
-export interface AskProposal { action: string; node: string; inputs: Inputs }
+export interface AskProposal {
+  action: string; node: string; inputs: Inputs;
+  /** The answering path's review of this proposal (askAdmin `review.id`), passed to the action port as is. */
+  review?: { id: string; expiresAt: string };
+}
 
 /** One question and its reply, as the session keeps them (plain text only, secret-screened). */
 export interface AskPair { words: string; reply: string }
@@ -25,7 +29,7 @@ export interface AskContext {
 }
 
 export type AskReply =
-  | { kind: "answer"; text: string; evidence?: AskTarget[] }
+  | { kind: "answer"; text: string; evidence?: AskTarget[]; withheld?: boolean }
   | { kind: "destination"; text?: string; target: AskTarget }
   | { kind: "proposal"; text?: string; proposal: AskProposal }
   | { kind: "question"; text: string; nodes?: string[] }
@@ -53,7 +57,7 @@ export interface AskAnswerPort {
 }
 
 /**
- * The primary's review of one proposal (rel11-ask-actions `admin/askReview`): it resolves the target,
+ * The primary's review of one proposal (rel11-ask-actions, operation `askReview`): it resolves the target,
  * the risk, the step-up rule and the phrase the administrator must type. Single use, short-lived.
  */
 export interface AskTicket {
@@ -72,7 +76,7 @@ export interface AskTicket {
 
 /**
  * HOOK rel11-ask-actions: the confirmed-action path. `review` asks the primary to vet a proposal;
- * `execute` runs it through the ordinary `admin/run` with the ticket and the typed phrase, with the
+ * `execute` runs it through the ordinary Admin operation with the ticket and the typed phrase, with the
  * same checks as a click, recording the origin "asked through the box" and the administrator's words.
  * Step-up as in ActionForm's `submit`: a proof is traded for a step-up token first.
  */

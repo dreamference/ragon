@@ -9,7 +9,7 @@ import type { AdminTransport, NodeInfo, Session } from "../transport";
 import { AskReview } from "./AskReview";
 import { knownControl, ReferenceSearch } from "./ReferenceSearch";
 import type { AskPorts, AskReferenceEntry, AskReply, AskTarget, ModelState } from "./port";
-import { resolveTarget, type ResolvedTarget } from "./resolve";
+import { resolveProposal, resolveTarget, type ResolvedTarget } from "./resolve";
 import { AskSession, byteLength, limits, type Notice, type Turn } from "./session";
 import { askText, isolate, mark, shortcutKeys, type AskT } from "./text";
 import "./ask.css";
@@ -94,14 +94,21 @@ export function reveal(element: HTMLElement): void {
   if (!control) target.tabIndex = -1;
   target.scrollIntoView?.({ block: "center" });
   target.focus({ preventScroll: true });
+  // The attribute is styled in ask.css; the class is the shared Admin stylesheet's hook (adm-style-parity).
   element.setAttribute("data-ask-highlight", "");
-  setTimeout(() => element.removeAttribute("data-ask-highlight"), 4000);
+  element.classList.add("ask-highlight");
+  setTimeout(() => {
+    element.removeAttribute("data-ask-highlight");
+    element.classList.remove("ask-highlight");
+  }, 4000);
 }
 
 export function useAskBox(options: AskBoxOptions): AskBox {
   const { ports, transport, area, node, phone } = options;
   const store = useMemo(() => ports ? new AskSession(ports.answer) : null, [ports]);
-  useEffect(() => () => store?.dispose(), [store]);
+  useEffect(() => () => {
+    store?.dispose();
+  }, [store, ports]);
   const text = useMemo(() => askText(options.locale), [options.locale]);
   const [open, setOpen] = useState(false);
   const [field, setField] = useState<string>();
@@ -174,6 +181,8 @@ export function useAskBox(options: AskBoxOptions): AskBox {
   // The installed reference, read once per box session for local search and trusted destinations.
   const [entries, setEntries] = useState<AskReferenceEntry[]>();
   useEffect(() => { setEntries(undefined); }, [ports]);
+  // A reference that could not be read is read again the next time the box opens.
+  useEffect(() => { if (!open) setEntries(found => found?.length ? found : undefined); }, [open]);
   useEffect(() => {
     if (!open || entries || !ports?.answer.reference) return;
     let live = true;
@@ -264,9 +273,13 @@ function AskPanelBody({ store, text, phone, area, node, model, field, close, go,
   const used = byteLength(draft);
   const over = used > limits.questionBytes;
   const modelState = model;
+  // A selected field is a control id; it is shown by its catalogue label and sent only when it resolves.
+  const fieldPlace = field ? resolveTarget(transport, { area, control: field }, node) : null;
+  const fieldLabel = fieldPlace?.control && fieldPlace.place.includes(" → ") ? fieldPlace.place.split(" → ").slice(1).join(" → ") : undefined;
+  const selected = fieldLabel ? fieldPlace!.control : undefined;
 
   function send(words: string) {
-    const outcome = store.send(words, { area, node: node.id, nodeName: node.name, field, locale: text.locale });
+    const outcome = store.send(words, { area, node: node.id, nodeName: node.name, field: selected, locale: text.locale });
     // A sent question leaves the box; a draft that looked like a secret is cleared without echo.
     if (outcome === "sent" || outcome === "secret") setDraft("");
     input.current?.focus();
@@ -292,14 +305,15 @@ function AskPanelBody({ store, text, phone, area, node, model, field, close, go,
             title={t("admin.ask.close")} onClick={close}>×</button>
         </header>}
     <p className="ask-context">{isolate(t("admin.ask.context", { area: areas[area], node: mark }), node.name)}</p>
-    {field && <p className="ask-context">{isolate(t("admin.ask.field", { field: mark }), field)}</p>}
+    {fieldLabel && <p className="ask-context">{isolate(t("admin.ask.field", { field: mark }), fieldLabel)}</p>}
     {modelState !== "ready" && <p role="status" className="ask-state" data-testid={modelState === "busy" ? "ask-busy" : "ask-down"}>
       {t(modelState === "busy" ? "admin.ask.busy" : "admin.ask.down")}</p>}
     <ol className="ask-log" role="log" aria-live="polite" aria-label={t("admin.ask.log")}>
       {snap.turns.length === 0 && <li className="ask-intro"><p>{t("admin.ask.intro")}</p><p>{t("admin.ask.sessionOnly")}</p></li>}
       {snap.turns.map(turn => <li key={turn.id} className="ask-turn" data-testid="ask-turn" data-turn={turn.id}>
         <p className="ask-q"><span className="ask-who">{t("admin.ask.you")}</span> <span dir="auto">{turn.words}</span></p>
-        {turn.reply && <div className="ask-a" data-testid="ask-reply" data-kind={turn.reply.kind}>
+        {turn.reply && <div className="ask-a" data-testid="ask-reply"
+          data-kind={replyCase(turn, resolve, transport)} data-reply={turn.reply.kind}>
           <span className="ask-who">{t("admin.ask.answer")}</span>
           <Reply {...{ turn, t, resolve, go, send, transport, session, actions, openJob, openArea, store, node }} />
         </div>}
@@ -327,6 +341,25 @@ function AskPanelBody({ store, text, phone, area, node, model, field, close, go,
       </div>
     </form>
   </div>;
+}
+
+/**
+ * The reply's outcome in the conformance vocabulary (rel11-ask-conf): answer, navigate, propose, clarify,
+ * refuse, unavailable (a place or action that does not resolve), busy, down (the model) or dismiss (a proposal a later question superseded). `data-reply` keeps the raw kind.
+ */
+function replyCase(turn: Turn, resolve: (target: AskTarget) => unknown, transport: AdminTransport): string {
+  const reply = turn.reply as AskReply | { kind: "failed" } | undefined;
+  switch (reply?.kind) {
+    case "answer": return "answer";
+    case "destination": return resolve(reply.target) ? "navigate" : "unavailable";
+    case "proposal":
+      if (turn.proposal === "discarded") return "dismiss";
+      return resolveProposal(transport, reply.proposal).ok ? "propose" : "unavailable";
+    case "question": return "clarify";
+    case "busy": case "throttled": return "busy";
+    case "down": return "down";
+    default: return "refuse";
+  }
 }
 
 function Reply({ turn, t, resolve, go, send, transport, session, actions, openJob, openArea, store, node }: {
