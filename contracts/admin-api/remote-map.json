@@ -259,6 +259,7 @@
    "node.user.unbind": "local",
    "node.user.usage": "local",
    "peer.info": "local",
+   "peer.job-list": "local",
    "peer.night-status": "local",
    "placement.set": "no-cli",
    "quiet-hours.set": "no-cli",
@@ -560,12 +561,14 @@
   },
   {
    "verb": "job-list",
-   "class": "peer",
+   "class": "action",
    "scope": "read",
    "cli": [
     "node jobs"
    ],
-   "actions": [],
+   "actions": [
+    "peer.job-list"
+   ],
    "note": "Target-side of node.jobs.",
    "served_by": [
     "python",
