@@ -5573,12 +5573,13 @@ mod tests {
     #[test]
     fn screenshot_writes_private_png_returns_image_plus_path_and_refuses_stale_ref() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        let home = dir.path().join("home");
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let home = root.join("home");
         std::fs::create_dir_all(&home).unwrap();
         std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
         let reqs = home.join("requirements.toml");
-        let channel = channel_in(dir.path());
+        let channel = channel_in(&root);
         let _turn = FakeTurnOwner::start(&channel, "turn-shot");
 
         let (runtime, _, _, _, last_shot, _) = MockChromium::spawn(sample_pages(), false);
@@ -5699,7 +5700,7 @@ mod tests {
         assert_eq!(full_params["captureBeyondViewport"], true);
 
         // 4. Symlinked screenshot directory is refused (`OFlags::NOFOLLOW`).
-        let symlink_target = dir.path().join("outside");
+        let symlink_target = root.join("outside");
         std::fs::create_dir_all(&symlink_target).unwrap();
         std::os::unix::fs::symlink(&symlink_target, home.join("browser/shots/thr-evil")).unwrap();
         let sym_res = call_mcp_sync(

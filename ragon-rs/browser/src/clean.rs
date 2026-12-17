@@ -185,7 +185,11 @@ impl CleanBrowser {
         // SAFETY: The unreaped child reserves this positive, private process group ID.
         if unsafe { libc::killpg(group, libc::SIGKILL) } == -1 {
             let error = io::Error::last_os_error();
-            if error.raw_os_error() != Some(libc::ESRCH) {
+            // XNU answers EPERM, not ESRCH, when the unreaped leader is a zombie and every other
+            // member is gone: nothing is left to signal. The group probe below decides.
+            let gone = matches!(error.raw_os_error(), Some(libc::ESRCH))
+                || (cfg!(target_os = "macos") && error.raw_os_error() == Some(libc::EPERM));
+            if !gone {
                 return Err(error);
             }
         }
@@ -416,6 +420,10 @@ impl Profile {
         let error = io::Error::last_os_error();
         match error.raw_os_error() {
             Some(libc::ESRCH) => self.lock.set_len(0),
+            // XNU answers EPERM for a group whose only members are zombies; the process listing
+            // tells that apart from a live group the probe may not signal.
+            #[cfg(target_os = "macos")]
+            Some(libc::EPERM) if !group_has_live_processes(group)? => self.lock.set_len(0),
             Some(libc::EPERM) => Err(profile_in_use()),
             _ => Err(error),
         }
