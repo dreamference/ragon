@@ -5,6 +5,7 @@ import io
 import json
 import shlex
 import sqlite3
+import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -3535,7 +3536,12 @@ def test_read_worker_serves_multiple_reads_and_refuses_changes_and_jobs():
     )
     assert lines[3]["ok"] is False and lines[3]["refused"] == "read_only_worker"
     assert lines[4]["ok"] is False and lines[4]["refused"] == "read_only_worker"
-    assert lines[5]["ok"] is True and "command" in lines[5]["fields"] and lines[5]["_rid"] == 15
+    assert lines[5]["_rid"] == 15
+    if sys.platform == "linux":
+        assert lines[5]["ok"] is True and "command" in lines[5]["fields"]
+    else:  # the root helper is Linux only: the worker answers with the greyed reason
+        assert lines[5]["ok"] is False and lines[5]["greyed"] is True
+        assert lines[5].get("refused") != "read_only_worker"
     assert (
         AdminRunner.main(
             io.StringIO(""), io.StringIO(), job_id="0123456789abcdef", read_worker=True
