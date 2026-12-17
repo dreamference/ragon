@@ -313,18 +313,18 @@ async def never(user):
 def test_cloud_is_off_without_its_file_so_the_old_answers_stay(tmp_path):
     tasks, state = make_tasks(tmp_path)
     assert not tasks.enabled() and not tasks.handles("wham/tasks/list")
-    (state / "cloud.json").write_text('{"enabled": "yes"}')
+    (state / "cloud.json").write_text('{"enabled": "yes"}', encoding="utf-8")
     assert not tasks.enabled()
-    (state / "cloud.json").write_text("not json")
+    (state / "cloud.json").write_text("not json", encoding="utf-8")
     assert not tasks.enabled()
-    (state / "cloud.json").write_text('{"enabled": true}')
+    (state / "cloud.json").write_text('{"enabled": true}', encoding="utf-8")
     assert tasks.enabled() and tasks.handles("wham/tasks/list") and tasks.handles("api/codex/tasks")
     assert not tasks.handles("wham/usage")
 
 
 def test_a_task_runs_as_a_node_job_and_list_status_and_diff_read_it(tmp_path):
     tasks, state = make_tasks(tmp_path)
-    (state / "cloud.json").write_text('{"enabled": true}')
+    (state / "cloud.json").write_text('{"enabled": true}', encoding="utf-8")
     env = tasks.add_environment("acme", REPO, "make deps")
     status, created = tasks.answer("alice", "POST", "wham/tasks", {}, create_body(env))
     assert status == 200 and created["task"]["id"].startswith("task_")
@@ -566,7 +566,7 @@ def test_a_create_saved_while_dispatch_waits_is_not_lost(tmp_path):
 
 def test_the_secret_is_never_served_and_dropped_after_hand_over(tmp_path):
     tasks, task_id, secret, state = started(tmp_path)
-    saved = (state / "cloud-state.json").read_text()
+    saved = (state / "cloud-state.json").read_text(encoding="utf-8")
     assert secret not in saved
     assert (
         stat.S_IMODE((state / "cloud-state.json").stat().st_mode) == 0o600
@@ -578,7 +578,7 @@ def test_the_secret_is_never_served_and_dropped_after_hand_over(tmp_path):
 
 def test_unusable_state_answers_503_and_never_empty_success(tmp_path):
     tasks, state = make_tasks(tmp_path)
-    (state / "cloud-state.json").write_text("garbage")
+    (state / "cloud-state.json").write_text("garbage", encoding="utf-8")
     assert tasks.answer("alice", "GET", "wham/tasks/list", {}, b"")[0] == 503
     assert tasks.report("node-2", "task_a", "s", GOOD)[0] == 503
 
@@ -614,14 +614,14 @@ def test_collision_and_stale_release_preserve_another_workspace(tmp_path):
     second, _, _ = node(tmp_path, namespaces=shared)
     original = first.isolation.create("shared")
     marker = original.work / "active"
-    marker.write_text("first")
+    marker.write_text("first", encoding="utf-8")
     assert second.isolation.create("shared") is None
-    assert marker.read_text() == "first"
+    assert marker.read_text(encoding="utf-8") == "first"
     first.isolation.release(original)
     replacement = second.isolation.create("shared")
-    marker.write_text("second")
+    marker.write_text("second", encoding="utf-8")
     first.isolation.release(original)
-    assert marker.read_text() == "second" and replacement.netns in shared.live
+    assert marker.read_text(encoding="utf-8") == "second" and replacement.netns in shared.live
     second.isolation.release(replacement)
 
 
@@ -674,15 +674,15 @@ def test_diff_includes_committed_and_pending_changes(tmp_path):
 
         if "clone" in argv:
             git("init", "--quiet")
-            (Path(cwd) / "base").write_text("unchanged")
+            (Path(cwd) / "base").write_text("unchanged", encoding="utf-8")
             git("add", "base")
             return git("commit", "-qm", "base")
         if "sh" in argv:
-            (Path(cwd) / "committed").write_text("from setup")
+            (Path(cwd) / "committed").write_text("from setup", encoding="utf-8")
             git("add", "committed")
             return git("commit", "-qm", "setup")
         if "exec" in argv:
-            (Path(cwd) / "pending").write_text("from job")
+            (Path(cwd) / "pending").write_text("from job", encoding="utf-8")
             return Result(0)
         return git(*argv[argv.index("git") + 1 :])
 
@@ -710,7 +710,7 @@ def test_symlinked_cloud_files_are_refused(tmp_path):
     assert tasks.answer("owner", "GET", "wham/tasks/list", {}, b"")[0] == 503
     assert target.read_bytes() == original and path.is_symlink()
     switch = tmp_path / "switch"
-    switch.write_text('{"enabled":true}')
+    switch.write_text('{"enabled":true}', encoding="utf-8")
     (state / "cloud.json").symlink_to(switch)
     assert not tasks.enabled()
 

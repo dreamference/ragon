@@ -19,7 +19,7 @@ from dreamference.runner.codex_branded_builder import CodexBrandedBuilder
 
 REPO = Path(__file__).resolve().parent.parent
 LEAF_RS = REPO / "ragon-rs" / "airgapped" / "src" / "lib.rs"
-CASES = json.loads((REPO / "ragon-rs" / "airgapped" / "cases.json").read_text())
+CASES = json.loads((REPO / "ragon-rs" / "airgapped" / "cases.json").read_text(encoding="utf-8"))
 LAUNCHER_RS = REPO / "ragon-rs" / "src" / "airgapped.rs"
 # The crates outside the Codex workspace that act on the level: each links the one reader.
 LINKING_CRATES = ("ragon-web-rs", "ragon-docs-rs")
@@ -28,10 +28,10 @@ LINKING_CRATES = ("ragon-web-rs", "ragon-docs-rs")
 def test_the_level_resolves_through_the_tiers(tmp_path, monkeypatch):
     monkeypatch.delenv("DREAMFERENCE_RAGON_AIRGAPPED", raising=False)
     cfg_file = tmp_path / "tiers.yaml"
-    cfg_file.write_text("vllm_host: http://localhost:8000\n")
+    cfg_file.write_text("vllm_host: http://localhost:8000\n", encoding="utf-8")
     assert DreamferenceConfig(config_file=str(cfg_file)).ragon_airgapped == "off"
 
-    cfg_file.write_text('ragon_airgapped: "on"\n')
+    cfg_file.write_text('ragon_airgapped: "on"\n', encoding="utf-8")
     assert DreamferenceConfig(config_file=str(cfg_file)).ragon_airgapped == "on"
     monkeypatch.setenv("DREAMFERENCE_RAGON_AIRGAPPED", "OFF")
     assert DreamferenceConfig(config_file=str(cfg_file)).ragon_airgapped == "off"
@@ -42,7 +42,7 @@ def test_the_level_resolves_through_the_tiers(tmp_path, monkeypatch):
 
 def test_an_invalid_value_is_skipped_not_adopted(tmp_path, monkeypatch):
     cfg_file = tmp_path / "bad.yaml"
-    cfg_file.write_text('ragon_airgapped: "on"\n')
+    cfg_file.write_text('ragon_airgapped: "on"\n', encoding="utf-8")
     monkeypatch.setenv("DREAMFERENCE_RAGON_AIRGAPPED", "sealed")
     assert DreamferenceConfig(config_file=str(cfg_file)).ragon_airgapped == "on"
     assert (
@@ -60,16 +60,16 @@ def test_a_yaml_boolean_is_the_level_it_spells(tmp_path, monkeypatch):
     # YAML reads a bare `on` as true; taking that for "invalid" would silently leave the network on.
     monkeypatch.delenv("DREAMFERENCE_RAGON_AIRGAPPED", raising=False)
     cfg_file = tmp_path / "bool.yaml"
-    cfg_file.write_text("ragon_airgapped: on\n")
+    cfg_file.write_text("ragon_airgapped: on\n", encoding="utf-8")
     assert DreamferenceConfig(config_file=str(cfg_file)).ragon_airgapped == "on"
 
 
 def test_save_config_writes_only_a_non_default_level(tmp_path, monkeypatch):
     monkeypatch.delenv("DREAMFERENCE_RAGON_AIRGAPPED", raising=False)
     cfg_file = tmp_path / "save.yaml"
-    cfg_file.write_text("vllm_host: http://localhost:8000\n")
+    cfg_file.write_text("vllm_host: http://localhost:8000\n", encoding="utf-8")
     DreamferenceConfig(config_file=str(cfg_file)).save_config()
-    assert "ragon_airgapped" not in cfg_file.read_text()
+    assert "ragon_airgapped" not in cfg_file.read_text(encoding="utf-8")
 
     config = DreamferenceConfig(config_file=str(cfg_file))
     config.ragon_airgapped = "on"
@@ -78,7 +78,7 @@ def test_save_config_writes_only_a_non_default_level(tmp_path, monkeypatch):
 
 
 def test_the_default_and_the_level_names_match_the_rust_side():
-    text = LEAF_RS.read_text()
+    text = LEAF_RS.read_text(encoding="utf-8")
     match = re.search(r'pub const DEFAULT_RAGON_AIRGAPPED: &str = "(\w+)";', text)
     assert match, "DEFAULT_RAGON_AIRGAPPED not found in ragon-rs/airgapped/src/lib.rs"
     assert match.group(1) == cfg_mod.DEFAULT_RAGON_AIRGAPPED
@@ -92,14 +92,16 @@ def test_the_web_and_docs_commands_link_the_one_reader():
     # sandbox and a command resolved differently would be a restriction with a hole, so each now
     # links the crate itself and keeps no reader of its own.
     for crate in LINKING_CRATES:
-        manifest = (REPO / crate / "Cargo.toml").read_text()
+        manifest = (REPO / crate / "Cargo.toml").read_text(encoding="utf-8")
         assert re.search(
             r'^ragon-airgapped = \{ path = "\.\./ragon-rs/airgapped" \}', manifest, re.M
         ), crate
         assert not (REPO / crate / "src" / "airgapped.rs").exists(), crate
-        assert "ragon-airgapped" in (REPO / crate / "Cargo.lock").read_text(), crate
+        assert "ragon-airgapped" in (REPO / crate / "Cargo.lock").read_text(encoding="utf-8"), crate
     for crate in LINKING_CRATES:
-        sources = "\n".join(path.read_text() for path in (REPO / crate / "src").rglob("*.rs"))
+        sources = "\n".join(
+            path.read_text(encoding="utf-8") for path in (REPO / crate / "src").rglob("*.rs")
+        )
         for reader in (
             "fn toml_value",
             "fn configured_on",
@@ -112,7 +114,7 @@ def test_the_web_and_docs_commands_link_the_one_reader():
 
 def test_only_on_is_described_as_having_no_network():
     # RAGON_EGRESS: nothing may call `off` air-gapped.
-    text = LAUNCHER_RS.read_text()
+    text = LAUNCHER_RS.read_text(encoding="utf-8")
     off = re.search(r'pub const OFF_TEXT: &str = "([^"]+)";', text).group(1)
     assert "no network" not in off and "air-gapped" not in off
     assert "no network" in re.search(r'pub const ON_TEXT: &str = "([^"]+)";', text).group(1)
@@ -128,10 +130,10 @@ def _answering(tmp_path, case) -> str:
     elif case["stdout"] is None:
         return str(tmp_path / "missing" / "ragon")
     else:
-        (tmp_path / "stdout").write_text(case["stdout"])
+        (tmp_path / "stdout").write_text(case["stdout"], encoding="utf-8")
         text = f"#!/bin/sh\ncat '{tmp_path / 'stdout'}'\nexit {case['status']}\n"
     binary = tmp_path / "ragon"
-    binary.write_text(text)
+    binary.write_text(text, encoding="utf-8")
     binary.chmod(0o755)
     return str(binary)
 
@@ -183,7 +185,7 @@ def test_the_configured_level_is_the_one_reader_s_for_the_folder(tmp_path, monke
     assert DreamferenceConfig.resolve_airgapped_level(tmp_path) == "off"
     monkeypatch.setenv("DREAMFERENCE_RAGON_AIRGAPPED", "sealed")
     assert DreamferenceConfig.resolve_airgapped_level() == "on"
-    assert log.read_text().splitlines() == [
+    assert log.read_text(encoding="utf-8").splitlines() == [
         f"airgapped --json --cwd {tmp_path}",
         "airgapped --json",
     ]
@@ -200,7 +202,7 @@ def test_without_an_answer_the_configured_level_is_on(monkeypatch, tmp_path):
 def test_python_reads_no_air_gap_file_itself():
     # The tiers are read in one place; a Python copy of them drifted from the crate twice.
     for path in (REPO / "dreamference").rglob("*.py"):
-        text = path.read_text()
+        text = path.read_text(encoding="utf-8")
         assert "toml_airgapped_value" not in text and "_toml_top_level" not in text, path
         assert "SEAL_DIR" not in text and '"ragon-airgapped"' not in text, path
 
@@ -214,16 +216,16 @@ def _two_files(tmp_path, monkeypatch, repo_text, user_text):
     cwd.mkdir()
     monkeypatch.setenv("HOME", str(home))
     if repo_text is not None:
-        (cwd / "dreamference.toml").write_text(repo_text)
+        (cwd / "dreamference.toml").write_text(repo_text, encoding="utf-8")
     if user_text is not None:
-        (home / ".config" / "dreamference" / "config.toml").write_text(user_text)
+        (home / ".config" / "dreamference" / "config.toml").write_text(user_text, encoding="utf-8")
     return cwd
 
 
 def test_a_named_config_file_replaces_the_working_directorys(tmp_path, monkeypatch):
     cwd = _two_files(tmp_path, monkeypatch, 'ragon_airgapped = "on"\n', None)
     named = tmp_path / "named.toml"
-    named.write_text('ragon_airgapped = "off"\n')
+    named.write_text('ragon_airgapped = "off"\n', encoding="utf-8")
     monkeypatch.setenv("DREAMFERENCE_CONFIG_PATH", str(named))
     assert DreamferenceConfig.resolve_airgapped_level(cwd) == "off"
 
@@ -320,7 +322,7 @@ def test_the_mcp_web_tools_resolve_the_level_on_every_call(monkeypatch):
 
 def test_the_slash_command_sits_after_permissions_with_its_description():
     # §6.4: both set what the agent may reach, so the popup lists them together.
-    patch = (REPO / "codex-patches" / "0019-airgapped.patch").read_text()
+    patch = (REPO / "codex-patches" / "0019-airgapped.patch").read_text(encoding="utf-8")
     slash = patch.split("+++ b/codex-rs/tui/src/slash_command.rs\n", 1)[1].split(
         "\ndiff --git ", 1
     )[0]

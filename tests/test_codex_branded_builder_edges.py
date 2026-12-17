@@ -39,7 +39,7 @@ def test_source_commit_is_the_checked_out_hash_only_with_a_codex_tree(tmp_path):
 def test_the_ui_build_says_which_step_failed(tmp_path, capsys, failing, words):
     ui = tmp_path / "ui"
     ui.mkdir()
-    (ui / "package.json").write_text("{}")
+    (ui / "package.json").write_text("{}", encoding="utf-8")
 
     def fake_call(command, cwd=None, env=None):
         return 1 if command[1:] == failing else 0
@@ -74,7 +74,7 @@ def test_the_windows_lock_waits_once_and_then_takes_the_lock(tmp_path, capsys, m
     monkeypatch.setattr("time.sleep", sleeps.append)
     with (
         patch.object(builder_module, "IS_WINDOWS", True),
-        Path(tmp_path / "lock").open("w") as handle,
+        Path(tmp_path / "lock").open("w", encoding="utf-8") as handle,
     ):
         CodexBrandedBuilder._lock_exclusive(handle)
     assert len(attempts) == 3 and sleeps == [2, 2]

@@ -77,7 +77,7 @@ def test_secret_is_created_once_private_and_reused(creds):
     first = GoogleService.secret()
     assert first and GoogleService.secret() == first
     path = creds / module.SECRET_FILE_NAME
-    assert path.read_text() == first
+    assert path.read_text(encoding="utf-8") == first
     assert path.stat().st_mode & 0o777 == 0o600
     assert not list(creds.glob("*.tmp"))
 
@@ -95,17 +95,17 @@ def test_secret_reports_a_folder_it_cannot_create(creds):
 
 def test_store_once_keeps_the_earlier_secret_when_another_start_won(tmp_path):
     path = tmp_path / "s"
-    path.write_text("earlier\n")
+    path.write_text("earlier\n", encoding="utf-8")
     assert GoogleService._store_once(path, "later") == "earlier"
-    assert path.read_text() == "earlier\n"
+    assert path.read_text(encoding="utf-8") == "earlier\n"
     assert not list(tmp_path.glob("*.tmp"))
 
 
 def test_store_once_replaces_an_empty_file(tmp_path):
     path = tmp_path / "s"
-    path.write_text("")
+    path.write_text("", encoding="utf-8")
     assert GoogleService._store_once(path, "mine") == "mine"
-    assert path.read_text() == "mine"
+    assert path.read_text(encoding="utf-8") == "mine"
 
 
 def test_stage_copies_both_files_then_leaves_them_alone(tmp_path):
@@ -115,14 +115,14 @@ def test_stage_copies_both_files_then_leaves_them_alone(tmp_path):
     assert (folder / module.STAGED_SERVICE).is_file() and (folder / module.STAGED_READER).is_file()
     assert GoogleService.stage(str(folder)) is True
     assert GoogleService.restaged is False
-    (folder / module.STAGED_READER).write_text("stale")
+    (folder / module.STAGED_READER).write_text("stale", encoding="utf-8")
     GoogleService.stage(str(folder))
     assert GoogleService.restaged is True
 
 
 def test_stage_reports_an_unwritable_folder(tmp_path):
     blocker = tmp_path / "file"
-    blocker.write_text("x")
+    blocker.write_text("x", encoding="utf-8")
     assert GoogleService.stage(str(blocker / "sub")) is False
     assert "Could not stage" in GoogleService.problem
 
@@ -153,7 +153,7 @@ def test_create_needs_a_secret_and_a_network(creds, docker, monkeypatch):
 
 def test_create_passes_the_secret_by_environment_and_trims_errors(creds, docker, monkeypatch):
     assert GoogleService._create(str(creds)) is True
-    secret = (creds / module.SECRET_FILE_NAME).read_text()
+    secret = (creds / module.SECRET_FILE_NAME).read_text(encoding="utf-8")
     assert docker.envs[-1][module.SECRET_ENV] == secret
     assert secret not in docker.calls[-1]
     docker.fail.add("run")
@@ -184,7 +184,7 @@ def test_start_restarts_a_running_container_when_a_file_changed(creds, docker):
     GoogleService.start()
     docker.state = "running"
     docker.env = f"{module.SECRET_ENV}={GoogleService.secret()}"
-    (creds / module.STAGED_SERVICE).write_text("stale")
+    (creds / module.STAGED_SERVICE).write_text("stale", encoding="utf-8")
     docker.calls.clear()
     assert GoogleService.start() is True
     assert docker.calls[-1][1:] == ["restart", module.GOOGLE_CONTAINER_NAME]
@@ -265,7 +265,7 @@ def test_gmail_credentials_directory_and_front(tmp_path, monkeypatch, capsys):
     assert GmailCredentials.load() == []
     assert GmailCredentials.forget() is True
     blocker = tmp_path / "f"
-    blocker.write_text("x")
+    blocker.write_text("x", encoding="utf-8")
     monkeypatch.setattr(gc, "CREDENTIALS_DIR", str(blocker / "sub"))
     assert GmailCredentials.ensure_directory() is False
     assert "Could not create" in capsys.readouterr().out

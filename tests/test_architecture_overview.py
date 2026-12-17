@@ -38,7 +38,7 @@ def _options(parser: argparse.ArgumentParser, *path: str) -> set[str]:
 
 def test_setup_py_and_the_package_carry_the_same_version():
     # The header names both as where the version lives; a release bumps them together.
-    setup = (REPO / "setup.py").read_text()
+    setup = (REPO / "setup.py").read_text(encoding="utf-8")
     assert (
         re.search(r'^\s*version="([^"]+)"', setup, re.MULTILINE).group(1)
         == dreamference.__version__
@@ -190,13 +190,13 @@ def test_the_context_engine_writes_under_the_workspaces_dreamference_folder(tmp_
 def test_the_two_leaf_crates_need_nothing_beyond_the_standard_library(crate):
     # §3.15: the sandbox helper and ragon-web-rs carry byte-identical copies of these sources, which
     # only works while they compile on their own.
-    manifest = tomllib.loads((REPO / "ragon-rs" / crate / "Cargo.toml").read_text())
+    manifest = tomllib.loads((REPO / "ragon-rs" / crate / "Cargo.toml").read_text(encoding="utf-8"))
     assert not manifest.get("dependencies") and not manifest.get("build-dependencies")
 
 
 def test_the_launchers_member_crates_are_the_ones_the_overview_lists():
     # Some are linked on Unix or Linux only (`ragon web`, `ragon signal`), so every target table counts.
-    manifest = tomllib.loads((REPO / "ragon-rs" / "Cargo.toml").read_text())
+    manifest = tomllib.loads((REPO / "ragon-rs" / "Cargo.toml").read_text(encoding="utf-8"))
     tables = [
         manifest["dependencies"],
         *(target["dependencies"] for target in manifest["target"].values()),
@@ -242,5 +242,7 @@ def test_cavemode_is_gone_from_the_patches_and_the_launcher():
     ]
     assert sources
     assert [
-        path for path in sources if "cavemode" in path.read_text(errors="replace").lower()
+        path
+        for path in sources
+        if "cavemode" in path.read_text(errors="replace", encoding="utf-8").lower()
     ] == []

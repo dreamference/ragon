@@ -185,44 +185,46 @@ def _write_fake_strix_fs(root: Path, spec: _FakeStrixSpec | None = None) -> Path
     """Builds a fake Strix Halo Linux sysfs/procfs/etc tree under `root`."""
     spec = spec or _FakeStrixSpec()
     (root / "dev" / "dri").mkdir(parents=True, exist_ok=True)
-    (root / "dev" / "kfd").write_text("")
+    (root / "dev" / "kfd").write_text("", encoding="utf-8")
     pci = root / "sys" / "bus" / "pci" / "devices" / "0000:c5:00.0"
     pci.mkdir(parents=True, exist_ok=True)
-    (pci / "vendor").write_text(f"{STRIX_HALO_PCI_VENDOR}\n")
-    (pci / "device").write_text(f"{spec.pci_device}\n")
+    (pci / "vendor").write_text(f"{STRIX_HALO_PCI_VENDOR}\n", encoding="utf-8")
+    (pci / "device").write_text(f"{spec.pci_device}\n", encoding="utf-8")
 
     kfd = root / "sys" / "class" / "kfd" / "kfd" / "topology" / "nodes" / "1"
     kfd.mkdir(parents=True, exist_ok=True)
     (kfd / "properties").write_text(
         f"cpu_cores_count 0\nsimd_count 80\ngfx_target_version {spec.gfx_target}\n"
-        f"capability {spec.svm_cap}\n"
+        f"capability {spec.svm_cap}\n",
+        encoding="utf-8",
     )
 
     drm = root / "sys" / "class" / "drm" / "card1" / "device"
     drm.mkdir(parents=True, exist_ok=True)
-    (drm / "vendor").write_text(f"{STRIX_HALO_PCI_VENDOR}\n")
-    (drm / "mem_info_vram_total").write_text(f"{spec.vram_total}\n")
-    (drm / "mem_info_gtt_total").write_text(f"{spec.gtt_total}\n")
-    (drm / "mem_info_vram_used").write_text(f"{spec.vram_used}\n")
-    (drm / "mem_info_gtt_used").write_text(f"{spec.gtt_used}\n")
+    (drm / "vendor").write_text(f"{STRIX_HALO_PCI_VENDOR}\n", encoding="utf-8")
+    (drm / "mem_info_vram_total").write_text(f"{spec.vram_total}\n", encoding="utf-8")
+    (drm / "mem_info_gtt_total").write_text(f"{spec.gtt_total}\n", encoding="utf-8")
+    (drm / "mem_info_vram_used").write_text(f"{spec.vram_used}\n", encoding="utf-8")
+    (drm / "mem_info_gtt_used").write_text(f"{spec.gtt_used}\n", encoding="utf-8")
 
     proc = root / "proc"
     proc.mkdir(parents=True, exist_ok=True)
     mem_kb = spec.mem_total_gib * 1024 * 1024
     (proc / "meminfo").write_text(
-        f"MemTotal:       {mem_kb} kB\nMemAvailable:   {mem_kb - 1024} kB\n"
+        f"MemTotal:       {mem_kb} kB\nMemAvailable:   {mem_kb - 1024} kB\n", encoding="utf-8"
     )
 
     if spec.linger_user:
         linger = root / "var" / "lib" / "systemd" / "linger"
         linger.mkdir(parents=True, exist_ok=True)
-        (linger / spec.linger_user).write_text("")
+        (linger / spec.linger_user).write_text("", encoding="utf-8")
 
     avahi = root / "etc" / "avahi" / "services"
     avahi.mkdir(parents=True, exist_ok=True)
     (avahi / "ragon-node.service").write_text(
         "<service-group><service><type>_ragon-node._tcp</type>"
-        f"<txt-record>{spec.avahi_txt}</txt-record></service></service-group>\n"
+        f"<txt-record>{spec.avahi_txt}</txt-record></service></service-group>\n",
+        encoding="utf-8",
     )
     return root
 
@@ -279,7 +281,7 @@ def _write_full_evidence(evidence: Path, candidate: str = CANDIDATE) -> Path:
         ),
     }
     for name, content in files.items():
-        (evidence / name).write_text(content)
+        (evidence / name).write_text(content, encoding="utf-8")
     return evidence
 
 
@@ -300,7 +302,8 @@ def _base_env(tmp_path: Path, spec: _StubSpec | None = None) -> dict[str, str]:
         f'  *-m*) echo "{spec.arch}" ;;\n'
         f'  *-r*) echo "{spec.kernel}" ;;\n'
         f'  *) echo "{spec.os_name}" ;;\n'
-        "esac\n"
+        "esac\n",
+        encoding="utf-8",
     )
     uname.chmod(0o755)
 
@@ -309,7 +312,8 @@ def _base_env(tmp_path: Path, spec: _StubSpec | None = None) -> dict[str, str]:
         "#!/bin/sh\n"
         f'echo "ID $*" >> "{ran_log}"\n'
         'if [ "$1" = "-un" ]; then echo "tester"; else '
-        f'echo "{spec.groups}"; fi\n'
+        f'echo "{spec.groups}"; fi\n',
+        encoding="utf-8",
     )
     id_cmd.chmod(0o755)
 
@@ -323,18 +327,20 @@ def _base_env(tmp_path: Path, spec: _StubSpec | None = None) -> dict[str, str]:
         f'  inspect) echo "{running_str}" ;;\n'
         f'  logs) echo "{log_line}" ;;\n'
         "  *) exit 0 ;;\n"
-        "esac\n"
+        "esac\n",
+        encoding="utf-8",
     )
     docker.chmod(0o755)
 
     ragon_admin = stubs / "ragon-admin"
     ragon_admin.write_text(
-        f'#!/bin/sh\necho "RAGON_ADMIN $*" >> "{ran_log}"\nexit {spec.egress_rc}\n'
+        f'#!/bin/sh\necho "RAGON_ADMIN $*" >> "{ran_log}"\nexit {spec.egress_rc}\n',
+        encoding="utf-8",
     )
     ragon_admin.chmod(0o755)
 
     avahi = stubs / "avahi-browse"
-    avahi.write_text(f'#!/bin/sh\necho "AVAHI $*" >> "{ran_log}"\nexit 1\n')
+    avahi.write_text(f'#!/bin/sh\necho "AVAHI $*" >> "{ran_log}"\nexit 1\n', encoding="utf-8")
     avahi.chmod(0o755)
 
     return {
@@ -369,7 +375,7 @@ def _run_gate(
         timeout=60,
         check=False,
     )
-    text = report.read_text() if report.is_file() else ""
+    text = report.read_text(encoding="utf-8") if report.is_file() else ""
     rows = {g: (status, detail) for g, status, detail in ROW.findall(text)}
     return done.returncode, rows, text, done.stderr + done.stdout
 
@@ -379,7 +385,9 @@ def test_script_parses_is_executable_and_stays_portable() -> None:
     subprocess.run(["bash", "-n", str(GATE)], check=True)
     assert os.access(GATE, os.X_OK)
     non_comment = "\n".join(
-        line for line in GATE.read_text().splitlines() if not line.lstrip().startswith("#")
+        line
+        for line in GATE.read_text(encoding="utf-8").splitlines()
+        if not line.lstrip().startswith("#")
     )
     for forbidden in ("declare -A", "mapfile", "readarray", "strtonum", "python", "jq "):
         assert forbidden not in non_comment, forbidden
@@ -387,7 +395,7 @@ def test_script_parses_is_executable_and_stays_portable() -> None:
 
 def test_threshold_constants_match_spec_and_gpu_platform() -> None:
     """Every threshold constant is named at top of script and matches the spec and gpu_platform.py."""
-    text = GATE.read_text()
+    text = GATE.read_text(encoding="utf-8")
     found = dict(re.findall(r"^([A-Z][A-Z0-9_]+)=(\S+)", text, re.MULTILINE))
     for name, expected in THRESHOLDS.items():
         assert found.get(name) == expected, (
@@ -403,7 +411,7 @@ def test_dry_run_default_full_and_preview_staging(tmp_path: Path, stand_in: str)
     assert all(status == "dry" for status, _ in rows.values())
     assert "DRY RUN" in text
 
-    ran_log = (tmp_path / "ran").read_text()
+    ran_log = (tmp_path / "ran").read_text(encoding="utf-8")
     assert "RAGON_ADMIN" not in ran_log
     assert "DOCKER" not in ran_log
 
@@ -423,7 +431,7 @@ def test_full_live_gate_passes_on_valid_strix_halo_node(tmp_path: Path, stand_in
     """All 20 checks pass and exit 0 when Strix Halo hardware, node services and C1-C5 pass."""
     _StandIn.expected_token = "test-gate-token"
     token_file = tmp_path / "token"
-    token_file.write_text("test-gate-token\n")
+    token_file.write_text("test-gate-token\n", encoding="utf-8")
     fs_root = _write_fake_strix_fs(tmp_path / "fs")
     evidence = _write_full_evidence(tmp_path / "evidence")
 
@@ -449,7 +457,7 @@ def test_full_live_gate_passes_on_valid_strix_halo_node(tmp_path: Path, stand_in
     assert "live_auth_chat=ok" in rows["G3"][1]
     assert "test-gate-token" not in text
     # G2 browses the type node_service_file.py advertises (_ragon-node._tcp), not a bare _ragon._tcp.
-    assert "AVAHI -rtkp _ragon-node._tcp" in (tmp_path / "ran").read_text()
+    assert "AVAHI -rtkp _ragon-node._tcp" in (tmp_path / "ran").read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(
@@ -589,14 +597,16 @@ def test_c1_c2_c3_c4_c5_quality_bounds(tmp_path: Path, stand_in: str) -> None:
     # C2 out of bounds (1.012) and C4 missing a reference depth (2 != 3)
     (evidence / "G6.env").write_text(
         f"candidate={CANDIDATE}\nc2_ppl_ratio=1.012\nc4_needle_tokens=120000\n"
-        "c4_depths_total=3\nc4_ref_depths=3\nc4_depths_matched=2\n"
+        "c4_depths_total=3\nc4_ref_depths=3\nc4_depths_matched=2\n",
+        encoding="utf-8",
     )
     # C3 speed 45 tok/s without DECISION and tau < 75% without diagnostic
     (evidence / "G4.env").write_text(
         f"candidate={CANDIDATE}\ndeterminism_pass=1\ngraph_check_pass=1\nspec_check_pass=1\n"
         "prefix_check_pass=1\nchunk_check_pass=1\nbatch_check_pass=1\n"
         "ctest_passed=25\nctest_failed=0\nc3_reps=3\nsparse_head_verified=1\n"
-        "drafter_off_lines=0\ndecode_tok_s=45.0\nc3_tau=4.80\ngb10_tau_mean=6.74\n"
+        "drafter_off_lines=0\ndecode_tok_s=45.0\nc3_tau=4.80\ngb10_tau_mean=6.74\n",
+        encoding="utf-8",
     )
     # C1 median 25 < 26 with significant loss (p=0.01 < 0.05) and C5 below band min (p=0.01 <= 0.05)
     (evidence / "G20.env").write_text(
@@ -605,7 +615,8 @@ def test_c1_c2_c3_c4_c5_quality_bounds(tmp_path: Path, stand_in: str) -> None:
         "c1_run1_resolved=24\nc1_run2_resolved=25\nc1_run3_resolved=26\n"
         "c1_band_min=26\nc1_mcnemar_p=0.01\n"
         "c5_total_calls=9000\nc5_parse_rate=0.9910\nc5_ref_band_min=0.997102\n"
-        "c5_two_prop_p=0.01\nc5_structured_server_pass=1\n"
+        "c5_two_prop_p=0.01\nc5_structured_server_pass=1\n",
+        encoding="utf-8",
     )
     code, rows, _, _ = _run_gate(
         tmp_path,
@@ -630,14 +641,16 @@ def test_c1_c2_c3_c4_c5_quality_bounds(tmp_path: Path, stand_in: str) -> None:
     # Stage-2 McNemar (p=0.25 >= 0.05) and two-proportion (p=0.18 > 0.05) pass when non-significant
     (evidence / "G6.env").write_text(
         f"candidate={CANDIDATE}\nc2_ppl_ratio=0.995\nc4_needle_tokens=120000\n"
-        "c4_depths_total=3\nc4_ref_depths=3\nc4_depths_matched=3\n"
+        "c4_depths_total=3\nc4_ref_depths=3\nc4_depths_matched=3\n",
+        encoding="utf-8",
     )
     (evidence / "G4.env").write_text(
         f"candidate={CANDIDATE}\ndeterminism_pass=1\ngraph_check_pass=1\nspec_check_pass=1\n"
         "prefix_check_pass=1\nchunk_check_pass=1\nbatch_check_pass=1\n"
         "ctest_passed=25\nctest_failed=0\nc3_reps=3\nsparse_head_verified=1\n"
         "drafter_off_lines=0\ndecode_tok_s=45.0\nspeed_decision_recorded=1\n"
-        "c3_tau=4.80\ngb10_tau_mean=6.74\ndrafter_diagnostic_done=1\n"
+        "c3_tau=4.80\ngb10_tau_mean=6.74\ndrafter_diagnostic_done=1\n",
+        encoding="utf-8",
     )
     (evidence / "G20.env").write_text(
         f"candidate={CANDIDATE}\nc1_ref_runs=5\nc1_runs=3\nc1_slice_tasks=39\n"
@@ -645,7 +658,8 @@ def test_c1_c2_c3_c4_c5_quality_bounds(tmp_path: Path, stand_in: str) -> None:
         "c1_run1_resolved=24\nc1_run2_resolved=25\nc1_run3_resolved=26\n"
         "c1_band_min=26\nc1_mcnemar_p=0.25\n"
         "c5_total_calls=9000\nc5_parse_rate=0.9965\nc5_ref_band_min=0.997102\n"
-        "c5_two_prop_p=0.18\nc5_structured_server_pass=1\n"
+        "c5_two_prop_p=0.18\nc5_structured_server_pass=1\n",
+        encoding="utf-8",
     )
     code2, rows2, _, _ = _run_gate(
         tmp_path,

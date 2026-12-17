@@ -60,7 +60,7 @@ def engine():
 
 def fake_codex(tmp_path, code):
     path = tmp_path / "codex"
-    path.write_text(f"#!/bin/sh\n{code}\n")
+    path.write_text(f"#!/bin/sh\n{code}\n", encoding="utf-8")
     path.chmod(0o755)
     return str(path)
 

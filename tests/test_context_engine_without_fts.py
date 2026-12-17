@@ -43,8 +43,8 @@ def test_without_fts5_the_workspace_is_still_indexed_and_searched(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(sqlite3, "connect", NoFts5)
-    (tmp_path / "a.py").write_text("def alpha():\n    pass\n")
-    (tmp_path / "b.py").write_text("def beta():\n    pass\n")
+    (tmp_path / "a.py").write_text("def alpha():\n    pass\n", encoding="utf-8")
+    (tmp_path / "b.py").write_text("def beta():\n    pass\n", encoding="utf-8")
     engine = ContextEngine(workspace_root=str(tmp_path))
     engine.index_workspace(force_reindex=True)
     # A rebuild clears a full-text table it does not have.
@@ -79,7 +79,7 @@ def test_full_text_search_before_any_index_finds_nothing_and_creates_no_database
 def test_a_full_text_hit_for_a_file_no_longer_indexed_is_not_listed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    (tmp_path / "a.py").write_text("def alpha():\n    pass\n")
+    (tmp_path / "a.py").write_text("def alpha():\n    pass\n", encoding="utf-8")
     engine = ContextEngine(workspace_root=str(tmp_path))
     engine.index_workspace(force_reindex=True)
     monkeypatch.setattr(

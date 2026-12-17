@@ -46,9 +46,9 @@ def test_all_checks_pass_and_one_report_is_written(tmp_path: Path) -> None:
     assert report["E1"]["difference"] == 2 and report["E1"]["gain"]
     assert report["E2"]["status"] == "skipped" and report["E2"]["note"]
     assert report["E3"]["tokens_per_second"]["adapter_base_drafter"] == 90.0
-    written = json.loads((tmp_path / "eval" / "report.json").read_text())
+    written = json.loads((tmp_path / "eval" / "report.json").read_text(encoding="utf-8"))
     assert written["E5"]["passed"]
-    assert "Adapter eval" in (tmp_path / "eval" / "report.md").read_text()
+    assert "Adapter eval" in (tmp_path / "eval" / "report.md").read_text(encoding="utf-8")
 
 
 def test_speed_warns_above_five_percent_and_refuses_nothing(tmp_path: Path) -> None:

@@ -13,11 +13,11 @@ def make_task(night: Path, task_id: str, **fields) -> None:
     folder = night / "tasks"
     folder.mkdir(parents=True, exist_ok=True)
     record = {"id": task_id, "status": "queued", "repo": "/nonexistent", **fields}
-    (folder / f"{task_id}.json").write_text(json.dumps(record))
+    (folder / f"{task_id}.json").write_text(json.dumps(record), encoding="utf-8")
 
 
 def read(night: Path, task_id: str) -> dict:
-    return json.loads((night / "tasks" / f"{task_id}.json").read_text())
+    return json.loads((night / "tasks" / f"{task_id}.json").read_text(encoding="utf-8"))
 
 
 def test_reorder_sets_the_run_order_the_runner_uses(tmp_path):
@@ -43,8 +43,8 @@ def test_reports_list_newest_first_and_read_only_listed_names(tmp_path):
     reports = tmp_path / "reports"
     reports.mkdir()
     for name in ("2026-12-01.md", "2026-12-02.md", "2026-12-02-2.md", "notes.md"):
-        (reports / name).write_text(f"# {name}")
-    (tmp_path / "secret.md").write_text("no")
+        (reports / name).write_text(f"# {name}", encoding="utf-8")
+    (tmp_path / "secret.md").write_text("no", encoding="utf-8")
     assert NightShiftAdmin.reports(tmp_path) == [
         "2026-12-02.md",
         "2026-12-02-2.md",

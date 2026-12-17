@@ -45,7 +45,7 @@ def test_the_shared_server_is_a_user_unit_of_the_gates_user(systemd, folders):
     assert ModelGate.start_app_server(8000)
     # A user unit (no User=, under ~/.config/systemd/user) runs as the user who ran the gate's start,
     # and the gate's container runs as that same uid:gid (A4).
-    text = unit_file().read_text()
+    text = unit_file().read_text(encoding="utf-8")
     assert "User=" not in text and "Group=" not in text
     gate = ModelGate.run_command(8000, "image")
     assert gate[gate.index("--user") + 1] == f"{os.getuid()}:{os.getgid()}"
@@ -61,7 +61,9 @@ def test_the_shared_server_listens_where_ragon_web_looks_with_feedback_and_realt
     ModelGate.start_app_server(8000)
     runtime, _ = folders
     exec_start = next(
-        line for line in unit_file().read_text().splitlines() if line.startswith("ExecStart=")
+        line
+        for line in unit_file().read_text(encoding="utf-8").splitlines()
+        if line.startswith("ExecStart=")
     )
     assert "-c feedback.enabled=false" in exec_start
     assert "-c features.realtime_conversation=false" in exec_start
@@ -110,7 +112,7 @@ def test_without_ragon_or_systemd_nothing_is_written(systemd, monkeypatch):
 
 @pytest.mark.skipif(not APP_SERVER_RS.is_file(), reason="release install: no ragon-rs source")
 def test_the_gate_and_ragon_web_pass_the_same_settings():
-    source = APP_SERVER_RS.read_text()
+    source = APP_SERVER_RS.read_text(encoding="utf-8")
     block = re.search(r"pub const SHARED_SETTINGS[^=]*=\s*\[(.*?)\];", source, re.S)
     assert block is not None
     assert tuple(re.findall(r'"([^"]+)"', block.group(1))) == model_gate.APP_SERVER_SETTINGS

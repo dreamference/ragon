@@ -272,7 +272,7 @@ def test_refresh_accepts_a_gate_that_exits_1_below_target(tmp_path: Path, monkey
     monkeypatch.syspath_prepend(str(ROOT / "scripts"))
     spec.loader.exec_module(refresh)
     gate = tmp_path / "rbrb-gate"
-    gate.write_text('#!/bin/sh\necho "{}" > "$2"\nexit 1\n')
+    gate.write_text('#!/bin/sh\necho "{}" > "$2"\nexit 1\n', encoding="utf-8")
     gate.chmod(0o755)
     monkeypatch.setattr(refresh.shutil, "which", lambda _name: str(gate))
     ingested: list[list[str]] = []
@@ -293,7 +293,7 @@ def test_refresh_rebuilds_and_stages_the_site_pages(tmp_path: Path, monkeypatch)
     monkeypatch.syspath_prepend(str(ROOT / "scripts"))
     spec.loader.exec_module(refresh)
     gate = tmp_path / "rbrb-gate"
-    gate.write_text('#!/bin/sh\necho "{}" > "$2"\n')
+    gate.write_text('#!/bin/sh\necho "{}" > "$2"\n', encoding="utf-8")
     gate.chmod(0o755)
     monkeypatch.setattr(refresh.shutil, "which", lambda _name: str(gate))
     monkeypatch.setattr(refresh.rbrb, "main", lambda argv: 0)

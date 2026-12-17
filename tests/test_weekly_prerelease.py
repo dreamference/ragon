@@ -161,7 +161,10 @@ def test_the_verdict_records_only_a_full_commit(tmp_path):
     with pytest.raises(AssertionError):
         _verdict(tmp_path, True, HEAD[:12])
     assert (
-        json.loads(_verdict(tmp_path, True, HEAD.upper()).read_text())["candidate_commit"] == HEAD
+        json.loads(_verdict(tmp_path, True, HEAD.upper()).read_text(encoding="utf-8"))[
+            "candidate_commit"
+        ]
+        == HEAD
     )
 
 
@@ -327,11 +330,11 @@ def _release_job(tmp_path, extra=()):
     )
     (job / "source" / "ragon-rs").mkdir(parents=True)
     (job / "source" / "ragon-rs" / "release-signing.pub").write_text(
-        (keys / "release.pub").read_text()
+        (keys / "release.pub").read_text(encoding="utf-8"), encoding="utf-8"
     )
     (job / "source" / "scripts").mkdir()
     (job / "source" / "scripts" / "release_asset_check.py").write_text(
-        (ROOT / "scripts" / "release_asset_check.py").read_text(encoding="utf-8")
+        (ROOT / "scripts" / "release_asset_check.py").read_text(encoding="utf-8"), encoding="utf-8"
     )
     files = {
         "python-dist": (
@@ -350,7 +353,7 @@ def _release_job(tmp_path, extra=()):
     for folder, names in files.items():
         (job / "artifacts" / folder).mkdir(parents=True)
         for name in names:
-            (job / "artifacts" / folder / name).write_text(name)
+            (job / "artifacts" / folder / name).write_text(name, encoding="utf-8")
     sums = subprocess.run(
         ["sha256sum", "ragon-aarch64-unknown-linux-gnu.gz"],
         cwd=job / "artifacts" / "ragon",
@@ -359,14 +362,15 @@ def _release_job(tmp_path, extra=()):
         check=True,
     )
     (job / "artifacts" / "ragon" / "ragon-aarch64-unknown-linux-gnu.sha256sums").write_text(
-        sums.stdout
+        sums.stdout, encoding="utf-8"
     )
     gh = tmp_path / "bin" / "gh"
     gh.parent.mkdir()
     gh.write_text(
         '#!/bin/sh\nif [ "$2" = list ]; then echo v0.9.10.1; else printf "%s\\n" '
         + " ".join(PREVIOUS)
-        + "; fi\n"
+        + "; fi\n",
+        encoding="utf-8",
     )
     gh.chmod(0o755)
     (tmp_path / "tmp").mkdir()
@@ -377,7 +381,7 @@ def _release_job(tmp_path, extra=()):
         "GITHUB_REPOSITORY": "test/repo",
         "VERSION": "0.9.11-beta.1",
         "SKIP_RELEASE_NOTES": "true",
-        "RELEASE_SIGNING_KEY": (keys / "release").read_text(),
+        "RELEASE_SIGNING_KEY": (keys / "release").read_text(encoding="utf-8"),
     }
     return job, env
 
@@ -403,7 +407,7 @@ def test_a_linux_and_mac_pre_release_is_signed_without_any_windows_file(tmp_path
     job, env = _release_job(tmp_path)
     failed, result = _run_release(job, env, PRERELEASE="true", BUILD_WINDOWS="false")
     assert failed is None, f"{failed}: {result.stdout}{result.stderr}"
-    sums = (job / "SHA256SUMS").read_text()
+    sums = (job / "SHA256SUMS").read_text(encoding="utf-8")
     assert ".ps1" not in sums and "install.sh" in sums and "fit.sh" in sums
     assert not [n for n in _published(job) if n.endswith(".ps1")]
     assert "ragon_0.9.11.beta.1_arm64.deb" in _published(job)
@@ -439,7 +443,7 @@ def test_a_release_with_windows_keeps_and_signs_its_powershell_scripts(
         job, env, steps, PRERELEASE=prerelease, BUILD_WINDOWS=build_windows
     )
     assert failed is None, f"{failed}: {result.stdout}{result.stderr}"
-    sums = (job / "SHA256SUMS").read_text()
+    sums = (job / "SHA256SUMS").read_text(encoding="utf-8")
     assert "install.ps1" in sums and "fit.ps1" in sums
 
 

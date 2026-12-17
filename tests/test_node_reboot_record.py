@@ -35,7 +35,7 @@ def test_only_twenty_records_are_kept(tmp_path):
 def test_an_unreadable_record_has_no_entries(tmp_path, text):
     path = NodeRebootRecord.path(tmp_path)
     path.parent.mkdir(parents=True)
-    path.write_text(text)
+    path.write_text(text, encoding="utf-8")
     assert NodeRebootRecord.expected(tmp_path, now=1_800_000_000) == []
 
 
@@ -51,7 +51,7 @@ def test_the_remote_line_writes_the_document_the_probe_reads(tmp_path):
     subprocess.run(
         ["/bin/sh", "-c", line], env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}, check=True
     )
-    document = json.loads(NodeRebootRecord.path(tmp_path).read_text())
+    document = json.loads(NodeRebootRecord.path(tmp_path).read_text(encoding="utf-8"))
     assert document["expected"][0]["reason"] == "update"
     assert isinstance(document["expected"][0]["at"], int)
     assert NodeRebootRecord.expected(tmp_path)  # read by the same reader

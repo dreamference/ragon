@@ -156,7 +156,7 @@ def prepare(home, **env):
     bin_dir = Path(home) / "fakebin"
     bin_dir.mkdir(exist_ok=True)
     for name, script in MAC_TOOLS.items():
-        (bin_dir / name).write_text(f"#!/bin/bash\n{script.strip()}\n")
+        (bin_dir / name).write_text(f"#!/bin/bash\n{script.strip()}\n", encoding="utf-8")
         (bin_dir / name).chmod(0o755)
     return {
         "RAGON_MAC_NODE_PREVIEW": "1",
@@ -184,7 +184,7 @@ def serve_model(home, drafter=b"drafter-weights", head=b"sparse-head-bytes", tar
         },
         {"type": "file", "path": ".gitattributes", "size": 5},
     ]
-    (Path(home) / "hub-tree.json").write_text(json.dumps(tree))
+    (Path(home) / "hub-tree.json").write_text(json.dumps(tree), encoding="utf-8")
     assets = (
         f"drafter/model.safetensors http://fake-assets/drafter.safetensors {sha(drafter)}\n"
         f"drafter/sparse-head/model.safetensors http://fake-assets/head.safetensors {sha(head)}"
@@ -284,7 +284,9 @@ def test_a_real_install_refuses_the_same_way_before_downloading(tmp_path, releas
 
 
 def recipes_file():
-    return json.loads((REPO_ROOT / "ragon-rs/vectors/metal-recipes.json").read_text())
+    return json.loads(
+        (REPO_ROOT / "ragon-rs/vectors/metal-recipes.json").read_text(encoding="utf-8")
+    )
 
 
 @pytest.mark.parametrize("gb", [8, 16, 32, 35])
@@ -309,7 +311,11 @@ def test_a_mac_of_36_gb_and_more_is_not_warned(tmp_path, release_server, gb):
 def test_the_installers_threshold_is_the_recipes_and_the_launchers_warning_cases_agree():
     recipes = recipes_file()
     assert (
-        int(re.search(r"^MAC_SMALL_BELOW_GB=(\d+)", INSTALL_SH.read_text(), re.MULTILINE).group(1))
+        int(
+            re.search(
+                r"^MAC_SMALL_BELOW_GB=(\d+)", INSTALL_SH.read_text(encoding="utf-8"), re.MULTILINE
+            ).group(1)
+        )
         == recipes["small_memory_below_gb"]
     )
     # The launcher's own cases (ragon-rs/src/metal_recipe.rs): 32 warns, 36 does not.
@@ -365,7 +371,8 @@ def run_with_dscl(tmp_path, release_server, answers):
     cases = "".join(f'    {name}) echo "{name}: {value}";;\n' for name, value in answers.items())
     (tmp_path / "fakebin/dscl").write_text(
         '#!/bin/bash\necho "dscl $*" >> "$HOME/dscl.log"\n'
-        f'if [ "$2" = -read ]; then case "$4" in\n{cases}    esac; fi\nexit 0\n'
+        f'if [ "$2" = -read ]; then case "$4" in\n{cases}    esac; fi\nexit 0\n',
+        encoding="utf-8",
     )
     (tmp_path / "fakebin/dscl").chmod(0o755)
     return run_install(
@@ -479,18 +486,20 @@ def test_too_little_free_disk_stops_before_any_change(tmp_path, release_server):
 
 
 def test_the_constants_equal_the_recipes_the_fit_table_and_the_registry():
-    text = INSTALL_SH.read_text()
+    text = INSTALL_SH.read_text(encoding="utf-8")
 
     def value(name):
         return re.search(rf'^{name}="?([^"\s#]+)"?', text, re.MULTILINE).group(1)
 
-    recipes = json.loads((REPO_ROOT / "ragon-rs/vectors/metal-recipes.json").read_text())
+    recipes = json.loads(
+        (REPO_ROOT / "ragon-rs/vectors/metal-recipes.json").read_text(encoding="utf-8")
+    )
     assert int(value("MAC_SMALL_BELOW_GB")) == recipes["small_memory_below_gb"]
     assert (
         re.search(r'^MAC_SMALL_WARNING="(.*)"$', text, re.MULTILINE).group(1)
         == recipes["small_memory_warning"]
     )
-    fit = (REPO_ROOT / "scripts/fit/fit.sh").read_text()
+    fit = (REPO_ROOT / "scripts/fit/fit.sh").read_text(encoding="utf-8")
     min_os = re.search(r'"id": "apple-m5".*?"min_os": "(\d+\.\d+)"', fit).group(1)
     assert value("MAC_MIN_MACOS") == min_os
 
@@ -515,13 +524,13 @@ def test_the_model_goes_where_the_daemon_looks():
     looks for `model` and `drafter` there (ragon-rs/src/mac_engine.rs), so a model downloaded
     anywhere else leaves `server install` refusing "no weights" after a good download.
     """
-    launchd = (REPO_ROOT / "ragon-rs/supervisor/src/macos_launchd.rs").read_text()
+    launchd = (REPO_ROOT / "ragon-rs/supervisor/src/macos_launchd.rs").read_text(encoding="utf-8")
     state_dir = re.search(r'pub const STATE_DIR: &str = "([^"]+)";', launchd).group(1)
-    installer = INSTALL_SH.read_text()
+    installer = INSTALL_SH.read_text(encoding="utf-8")
     root = re.search(r'^MAC_STATE="\$\{RAGON_MAC_STATE:-([^}]+)\}"$', installer, re.M).group(1)
     assert f"{root}/node" == state_dir
     assert '"$MAC_STATE/node"' in installer and "$MAC_STATE/state" not in installer
-    engine = (REPO_ROOT / "ragon-rs/src/mac_engine.rs").read_text()
+    engine = (REPO_ROOT / "ragon-rs/src/mac_engine.rs").read_text(encoding="utf-8")
     assert 'pub const MODEL_DIR: &str = "model";' in engine
     assert 'pub const DRAFTER_DIR: &str = "drafter";' in engine
 
@@ -534,7 +543,7 @@ def test_the_node_id_is_written_once_where_the_daemon_reads_it(tmp_path, release
     result = installed(tmp_path, release_server, "--no-model")
     assert result.returncode == 0, result.stdout + result.stderr
     node_id = tmp_path / "mac/state-root/.config/dreamference/node-id"
-    first = node_id.read_text().strip()
+    first = node_id.read_text(encoding="utf-8").strip()
     assert UUID.match(first), first
     assert f"advertised on the local network as node {first}" in result.stdout
     assert re.search(
@@ -542,15 +551,17 @@ def test_the_node_id_is_written_once_where_the_daemon_reads_it(tmp_path, release
     )
     again = installed(tmp_path, release_server, "--no-model")
     assert again.returncode == 0, again.stdout + again.stderr
-    assert node_id.read_text().strip() == first
+    assert node_id.read_text(encoding="utf-8").strip() == first
     # Where the daemon looks: NODE_HOME is its HOME, and the supervisor reads .config/dreamference/node-id.
-    launchd = (REPO_ROOT / "ragon-rs/supervisor/src/macos_launchd.rs").read_text()
+    launchd = (REPO_ROOT / "ragon-rs/supervisor/src/macos_launchd.rs").read_text(encoding="utf-8")
     home = re.search(r'pub const NODE_HOME: &str = "([^"]+)";', launchd).group(1)
     root = re.search(
-        r'^MAC_STATE="\$\{RAGON_MAC_STATE:-([^}]+)\}"$', INSTALL_SH.read_text(), re.M
+        r'^MAC_STATE="\$\{RAGON_MAC_STATE:-([^}]+)\}"$',
+        INSTALL_SH.read_text(encoding="utf-8"),
+        re.M,
     ).group(1)
     assert home == root
-    supervisor = (REPO_ROOT / "ragon-rs/src/supervisor_macos.rs").read_text()
+    supervisor = (REPO_ROOT / "ragon-rs/src/supervisor_macos.rs").read_text(encoding="utf-8")
     assert 'self.home.join(".config/dreamference/node-id")' in supervisor
 
 
@@ -564,10 +575,11 @@ def test_no_advertise_writes_no_node_id(tmp_path, release_server):
 def test_an_enabled_firewall_is_named_and_left_alone(tmp_path, release_server):
     tool = tmp_path / "socketfilterfw"
     tool.write_text(
-        '#!/bin/bash\necho "$*" >> "$HOME/firewall.log"\necho "Firewall is enabled. (State = 1)"\n'
+        '#!/bin/bash\necho "$*" >> "$HOME/firewall.log"\necho "Firewall is enabled. (State = 1)"\n',
+        encoding="utf-8",
     )
     tool.chmod(0o755)
     result = installed(tmp_path, release_server, "--no-model", RAGON_MAC_FIREWALL=str(tool))
     assert result.returncode == 0, result.stdout + result.stderr
     assert "macOS's firewall is on; allow incoming connections for ragon-serve" in result.stdout
-    assert (tmp_path / "firewall.log").read_text().split() == ["--getglobalstate"]
+    assert (tmp_path / "firewall.log").read_text(encoding="utf-8").split() == ["--getglobalstate"]

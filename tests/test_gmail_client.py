@@ -31,7 +31,7 @@ def _serve(payload, seen):
 
 def test_search_sends_the_secret_encodes_the_query_and_clamps_the_limit(tmp_path):
     secret = tmp_path / "service-secret"
-    secret.write_text("s3cret\n")
+    secret.write_text("s3cret\n", encoding="utf-8")
     seen = []
     with (
         patch.object(client_module, "SERVICE_SECRET_PATH", str(secret)),
@@ -46,7 +46,7 @@ def test_search_sends_the_secret_encodes_the_query_and_clamps_the_limit(tmp_path
 
 def test_read_keeps_the_account_separator_literal(tmp_path):
     secret = tmp_path / "service-secret"
-    secret.write_text("s")
+    secret.write_text("s", encoding="utf-8")
     seen = []
     with (
         patch.object(client_module, "SERVICE_SECRET_PATH", str(secret)),
@@ -60,7 +60,7 @@ def test_a_missing_secret_and_a_stopped_service_name_their_fixes(tmp_path):
     with patch.object(client_module, "SERVICE_SECRET_PATH", str(tmp_path / "absent")):
         assert GmailClient.search("x") == NOT_SET_UP_ERROR
     secret = tmp_path / "service-secret"
-    secret.write_text("s")
+    secret.write_text("s", encoding="utf-8")
 
     def refused(request, timeout=None):
         raise urllib.error.URLError(ConnectionRefusedError())
@@ -228,15 +228,16 @@ def test_raw_and_credentials_migrate_legacy_and_refresh_expired_tokens(tmp_path,
 
     directory = str(tmp_path)
     cred_file = tmp_path / CREDENTIALS_NAME
-    cred_file.write_text("[1, 2]")
+    cred_file.write_text("[1, 2]", encoding="utf-8")
     assert GmailSearchService._raw(directory) == {"accounts": {}}
 
-    cred_file.write_text(json.dumps({"other": 1}))
+    cred_file.write_text(json.dumps({"other": 1}), encoding="utf-8")
     assert GmailSearchService._raw(directory) == {"accounts": {}}
 
     sealed_tok = GmailSearchService._seal("tok-legacy", directory)
     cred_file.write_text(
-        json.dumps({"email": "leg@x.com", "access_token": sealed_tok, "expires_at": 9999999999})
+        json.dumps({"email": "leg@x.com", "access_token": sealed_tok, "expires_at": 9999999999}),
+        encoding="utf-8",
     )
     assert "leg@x.com" in GmailSearchService._raw(directory)["accounts"]
 
@@ -257,7 +258,7 @@ def test_raw_and_credentials_migrate_legacy_and_refresh_expired_tokens(tmp_path,
             "refresh_token": sealed_ref,
         },
     }
-    cred_file.write_text(json.dumps({"accounts": accounts}))
+    cred_file.write_text(json.dumps({"accounts": accounts}), encoding="utf-8")
 
     monkeypatch.setattr(
         svc_mod.urllib.request,
@@ -271,7 +272,9 @@ def test_raw_and_credentials_migrate_legacy_and_refresh_expired_tokens(tmp_path,
     assert creds[0]["access_token"] == "refreshed-tok"
 
     # When refresh urlopen raises, the expired account is skipped cleanly.
-    cred_file.write_text(json.dumps({"accounts": {"refresh@x.com": accounts["refresh@x.com"]}}))
+    cred_file.write_text(
+        json.dumps({"accounts": {"refresh@x.com": accounts["refresh@x.com"]}}), encoding="utf-8"
+    )
 
     def boom(req, timeout=10):
         raise OSError("network down")
@@ -855,7 +858,9 @@ def test_a_refresh_that_rotates_the_refresh_token_stores_the_new_one(tmp_path, m
         "expires_at": 0,
         "refresh_token": GmailSearchService._seal("ref-old", directory),
     }
-    (tmp_path / CREDENTIALS_NAME).write_text(json.dumps({"accounts": {"a@x.com": account}}))
+    (tmp_path / CREDENTIALS_NAME).write_text(
+        json.dumps({"accounts": {"a@x.com": account}}), encoding="utf-8"
+    )
     reply = {"access_token": "new", "expires_in": 3600, "refresh_token": "ref-new"}
     monkeypatch.setattr(
         svc_mod.urllib.request,
@@ -888,7 +893,7 @@ def test_a_sealing_key_another_request_created_first_is_the_one_kept(tmp_path, m
 def test_a_service_that_answers_too_slowly_is_not_reported_as_stopped(tmp_path):
     # Several accounts are searched one after another; a slow answer is not a stopped service.
     secret = tmp_path / "service-secret"
-    secret.write_text("s")
+    secret.write_text("s", encoding="utf-8")
     for failure in (TimeoutError("timed out"), urllib.error.URLError(TimeoutError("timed out"))):
 
         def slow(request, timeout=None, failure=failure):
@@ -904,7 +909,7 @@ def test_a_service_that_answers_too_slowly_is_not_reported_as_stopped(tmp_path):
 
 def test_an_error_reply_that_is_not_an_object_still_reads_as_an_error(tmp_path):
     secret = tmp_path / "service-secret"
-    secret.write_text("s")
+    secret.write_text("s", encoding="utf-8")
 
     def answered(request, timeout=None):
         raise urllib.error.HTTPError(request.full_url, 502, "Bad Gateway", {}, io.BytesIO(b'["x"]'))
@@ -990,7 +995,7 @@ def test_status_is_asked_without_the_secret_even_when_none_is_set_up(tmp_path):
 
 def test_replies_that_are_not_json_read_as_errors(tmp_path):
     secret = tmp_path / "service-secret"
-    secret.write_text("s")
+    secret.write_text("s", encoding="utf-8")
 
     def error_page(request, timeout=None):
         raise urllib.error.HTTPError(request.full_url, 500, "x", {}, io.BytesIO(b"<html>"))

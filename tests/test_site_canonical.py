@@ -52,7 +52,9 @@ def built_docs(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 def test_mkdocs_site_url_carries_the_docs_path() -> None:
-    match = re.search(r"^site_url:\s*(\S+)\s*$", (ROOT / "mkdocs.yml").read_text(), re.M)
+    match = re.search(
+        r"^site_url:\s*(\S+)\s*$", (ROOT / "mkdocs.yml").read_text(encoding="utf-8"), re.M
+    )
     assert match is not None
     assert match.group(1) == DOCS
 
@@ -61,7 +63,11 @@ def test_built_docs_canonical_links_start_with_the_docs_path(built_docs: Path) -
     pages = sorted(built_docs.rglob("*.html"))
     pages = [page for page in pages if page.name != "404.html"]  # the error page has no canonical
     # An old address is a redirect stub whose canonical is its new page, relative to it.
-    pages = [page for page in pages if "<title>Redirecting...</title>" not in page.read_text()]
+    pages = [
+        page
+        for page in pages
+        if "<title>Redirecting...</title>" not in page.read_text(encoding="utf-8")
+    ]
     assert len(pages) > 5
     for page in pages:
         found = re.findall(
@@ -111,8 +117,10 @@ def test_docs_ship_the_product_stylesheet_tokens(built_docs: Path) -> None:
     """The browser loads the exact same token declarations as the product page."""
     tokens = WEBSITE / "src/next/css/tokens.css"
     assert (built_docs / "stylesheets/tokens.css").read_bytes() == tokens.read_bytes()
-    assert 'href="stylesheets/tokens.css"' in (built_docs / "index.html").read_text()
-    assert tokens.read_text().strip() in BUILDER.concat_files(tokens.parent, ".css")
+    assert 'href="stylesheets/tokens.css"' in (built_docs / "index.html").read_text(
+        encoding="utf-8"
+    )
+    assert tokens.read_text(encoding="utf-8").strip() in BUILDER.concat_files(tokens.parent, ".css")
 
 
 def test_architecture_diagrams_render_without_a_remote_script(built_docs: Path) -> None:

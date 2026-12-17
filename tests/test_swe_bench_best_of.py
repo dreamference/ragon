@@ -63,7 +63,7 @@ def test_a_summary_over_other_runs_is_refused(best_of, tmp_path, monkeypatch):
     chooser = best_of.chooser_module()
     monkeypatch.setattr(chooser, "load_run", lambda runs_dir, name: run(name, {"t1": True}))
     summary = tmp_path / "summary.json"
-    summary.write_text(json.dumps({"runs": ["a", "b"], "per_task": {}}))
+    summary.write_text(json.dumps({"runs": ["a", "b"], "per_task": {}}), encoding="utf-8")
     with pytest.raises(SystemExit, match="was made over"):
         best_of.main(["--runs", "x,y", "--chooser", str(summary)])
     assert (
@@ -72,4 +72,4 @@ def test_a_summary_over_other_runs_is_refused(best_of, tmp_path, monkeypatch):
         )
         == 0
     )
-    assert json.loads((tmp_path / "out.json").read_text())["single"] == 1.0
+    assert json.loads((tmp_path / "out.json").read_text(encoding="utf-8"))["single"] == 1.0

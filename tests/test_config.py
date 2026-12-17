@@ -12,7 +12,8 @@ def test_tool_call_parser_follows_the_model():
 def test_load_custom_config_file(tmp_path):
     cfg_file = tmp_path / "custom_config.yaml"
     cfg_file.write_text(
-        "model: llama-3.3-70b\ndraft_model: qwen2.5-coder-1.5b\nnum_speculative_tokens: 8\n"
+        "model: llama-3.3-70b\ndraft_model: qwen2.5-coder-1.5b\nnum_speculative_tokens: 8\n",
+        encoding="utf-8",
     )
 
     # Load from file
@@ -29,7 +30,7 @@ def test_load_custom_config_file(tmp_path):
 
 def test_hf_token_config(tmp_path):
     cfg_file = tmp_path / "hf_config.yaml"
-    cfg_file.write_text("hf_token: hf_test_token_12345\n")
+    cfg_file.write_text("hf_token: hf_test_token_12345\n", encoding="utf-8")
     config = DreamferenceConfig(config_file=str(cfg_file))
     assert config.hf_token == "hf_test_token_12345"
 
@@ -45,13 +46,13 @@ def test_pinning_the_current_default_model_survives_a_default_change(tmp_path):
     import dreamference.config.dreamference_config as cfg_mod
 
     cfg_file = tmp_path / "pin.yaml"
-    cfg_file.write_text("vllm_host: http://localhost:8000\n")
+    cfg_file.write_text("vllm_host: http://localhost:8000\n", encoding="utf-8")
 
     config = DreamferenceConfig(config_file=str(cfg_file))
     config.model = cfg_mod.DEFAULT_MODEL  # exactly what `main-model set` does
     config.save_config()
 
-    assert "model" in cfg_file.read_text()
+    assert "model" in cfg_file.read_text(encoding="utf-8")
 
     original_default = cfg_mod.DEFAULT_MODEL
     try:
@@ -68,10 +69,10 @@ def test_unpinned_model_is_not_fossilised_into_the_config(tmp_path):
     import dreamference.config.dreamference_config as cfg_mod
 
     cfg_file = tmp_path / "unpinned.yaml"
-    cfg_file.write_text("vllm_host: http://localhost:8000\n")
+    cfg_file.write_text("vllm_host: http://localhost:8000\n", encoding="utf-8")
 
     DreamferenceConfig(config_file=str(cfg_file)).save_config()
-    assert "model" not in cfg_file.read_text()
+    assert "model" not in cfg_file.read_text(encoding="utf-8")
 
     original_default = cfg_mod.DEFAULT_MODEL
     try:
@@ -85,12 +86,12 @@ def test_model_from_config_file_is_preserved_on_resave(tmp_path):
     # A model read from the file is a pin too, even if it later coincides with the default: the
     # user wrote it down. Re-saving for an unrelated reason must not drop it.
     cfg_file = tmp_path / "fromfile.yaml"
-    cfg_file.write_text("model: starcoder2-15b\n")
+    cfg_file.write_text("model: starcoder2-15b\n", encoding="utf-8")
 
     config = DreamferenceConfig(config_file=str(cfg_file))
     config.agent_runner = "cline"
     config.save_config()
-    assert "starcoder2-15b" in cfg_file.read_text()
+    assert "starcoder2-15b" in cfg_file.read_text(encoding="utf-8")
 
 
 def test_every_config_names_a_diffusion_model():
@@ -106,7 +107,7 @@ def test_every_config_names_a_diffusion_model():
 
 def test_diffusion_model_resolves_through_the_same_four_tiers(tmp_path, monkeypatch):
     cfg_file = tmp_path / "tiers.yaml"
-    cfg_file.write_text("diffusion_model: from-file\n")
+    cfg_file.write_text("diffusion_model: from-file\n", encoding="utf-8")
 
     assert DreamferenceConfig(config_file=str(cfg_file)).diffusion_model == "from-file"
     monkeypatch.setenv("DREAMFERENCE_DIFFUSION_MODEL", "from-env")
@@ -123,12 +124,12 @@ def test_pinning_the_default_diffusion_model_survives_a_default_change(tmp_path)
     import dreamference.config.dreamference_config as cfg_mod
 
     cfg_file = tmp_path / "dpin.yaml"
-    cfg_file.write_text("vllm_host: http://localhost:8000\n")
+    cfg_file.write_text("vllm_host: http://localhost:8000\n", encoding="utf-8")
 
     config = DreamferenceConfig(config_file=str(cfg_file))
     config.diffusion_model = cfg_mod.DEFAULT_DIFFUSION_MODEL  # what `diffusion-model set` does
     config.save_config()
-    assert "diffusion_model" in cfg_file.read_text()
+    assert "diffusion_model" in cfg_file.read_text(encoding="utf-8")
 
     original_default = cfg_mod.DEFAULT_DIFFUSION_MODEL
     try:
@@ -142,10 +143,10 @@ def test_unpinned_diffusion_model_is_not_fossilised_into_the_config(tmp_path):
     import dreamference.config.dreamference_config as cfg_mod
 
     cfg_file = tmp_path / "dunpinned.yaml"
-    cfg_file.write_text("vllm_host: http://localhost:8000\n")
+    cfg_file.write_text("vllm_host: http://localhost:8000\n", encoding="utf-8")
 
     DreamferenceConfig(config_file=str(cfg_file)).save_config()
-    assert "diffusion_model" not in cfg_file.read_text()
+    assert "diffusion_model" not in cfg_file.read_text(encoding="utf-8")
 
     original_default = cfg_mod.DEFAULT_DIFFUSION_MODEL
     try:
@@ -165,7 +166,8 @@ def test_saving_keeps_tables_other_readers_own(tmp_path):
 
     path = tmp_path / "dreamference.toml"
     path.write_text(
-        'agent_runner = "codex"\n\n[night]\nwindow = "02:00-05:00"\n\n[swe_bench]\nmax_parallel = 2\n'
+        'agent_runner = "codex"\n\n[night]\nwindow = "02:00-05:00"\n\n[swe_bench]\nmax_parallel = 2\n',
+        encoding="utf-8",
     )
     ConfigFileStorageManager.save_config_dict(path, {"agent_runner": "cline"})
     saved = ConfigFileStorageManager.load_config_dict(path)
@@ -232,7 +234,7 @@ def test_a_config_file_that_is_not_a_table_of_settings_is_ignored(tmp_path):
         "list.json": "[1, 2]",
     }.items():
         path = tmp_path / name
-        path.write_text(text)
+        path.write_text(text, encoding="utf-8")
         assert ConfigFileStorageManager.load_config_dict(path) == {}, name
         assert DreamferenceConfig(config_file=str(path)).model
 
@@ -242,7 +244,7 @@ def test_toml_strings_with_escaped_quotes_are_read_as_written(tmp_path):
     from dreamference.config.config_file_storage_manager import ConfigFileStorageManager
 
     path = tmp_path / "quotes.toml"
-    path.write_text('a = "\\"\\"no::,off1,"\nb = "\\""\n')
+    path.write_text('a = "\\"\\"no::,off1,"\nb = "\\""\n', encoding="utf-8")
     assert ConfigFileStorageManager.load_config_dict(path) == {"a": '""no::,off1,', "b": '"'}
     DreamferenceConfig(config_file=str(path), hf_token='""token').save_config()
     assert DreamferenceConfig(config_file=str(path)).hf_token == '""token'
@@ -399,7 +401,7 @@ def test_saving_replaces_the_file_whole_through_a_link_and_keeps_its_mode(tmp_pa
 def test_refine_from_the_environment_is_on_only_if_it_says_so(tmp_path, monkeypatch):
     # An argument outranks the variable, the variable the file; a blank variable counts as unset.
     path = tmp_path / "dreamference.toml"
-    path.write_text("ragon_refine = true\n")
+    path.write_text("ragon_refine = true\n", encoding="utf-8")
     for value, expected in (
         ("yes", True),
         ("ON", True),
@@ -426,7 +428,7 @@ def test_without_the_older_toml_package_a_file_tomllib_refuses_reads_as_empty(
     with pytest.raises(tomllib.TOMLDecodeError):
         storage.ConfigFileStorageManager._load_toml("model = \n")
     path = tmp_path / "config.toml"
-    path.write_text("model = \n")
+    path.write_text("model = \n", encoding="utf-8")
     assert storage.ConfigFileStorageManager.load_config_dict(path) == {}
     assert "Error reading" in capsys.readouterr().out
 

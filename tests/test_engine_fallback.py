@@ -139,7 +139,7 @@ def test_the_unattended_callers_name_the_engine_so_the_fallback_never_applies():
 
     script = Path(__file__).resolve().parents[1] / "scripts" / "night_local_arm.sh"
     if script.is_file():  # a release install has no scripts/
-        text = script.read_text()
+        text = script.read_text(encoding="utf-8")
         assert "server start --engine" in text
         assert "server start\n" not in text and 'server start"' not in text
     # The rule itself: an explicit choice is never replaced.

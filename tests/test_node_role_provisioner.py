@@ -124,8 +124,8 @@ class RoleSession(FakeSession):
 def role_fleet(request, monkeypatch, tmp_path):
     harness = request.getfixturevalue("fleet")
     key = tmp_path / "id_ed25519"
-    key.write_text("private\n")
-    (tmp_path / "id_ed25519.pub").write_text(PUBLIC_KEY + "\n")
+    key.write_text("private\n", encoding="utf-8")
+    (tmp_path / "id_ed25519.pub").write_text(PUBLIC_KEY + "\n", encoding="utf-8")
     monkeypatch.setattr(node_provisioner, "FleetSession", RoleSession)
     monkeypatch.setattr(NodePairing, "ssh_config", classmethod(lambda cls, host: (None, key)))
     monkeypatch.setattr(
@@ -317,7 +317,7 @@ def test_the_root_and_key_commands_of_a_real_session(tmp_path, monkeypatch):
     session.sudo("true", SECRET)
     argv, given = calls[-1]
     assert SECRET not in " ".join(argv) and given == SECRET + "\n"
-    assert SECRET not in (tmp_path / "log").read_text()
+    assert SECRET not in (tmp_path / "log").read_text(encoding="utf-8")
     assert session.key_login_works()
     argv = calls[-1][0]
     for option in (
@@ -355,7 +355,7 @@ def test_a_main_node_with_no_default_key_makes_one_instead_of_failing(
 
     def keygen(command, **kwargs):
         made.append(command)
-        (tmp_path / "id_ed25519.pub").write_text(PUBLIC_KEY + "\n")
+        (tmp_path / "id_ed25519.pub").write_text(PUBLIC_KEY + "\n", encoding="utf-8")
         return subprocess.CompletedProcess(command, 0, "", "")
 
     monkeypatch.setattr(subprocess, "run", keygen)
@@ -382,7 +382,7 @@ def test_the_key_is_appended_on_a_line_of_its_own_when_the_file_has_no_final_new
     append = next(c for c in machine.commands if "cat >> ~/.ssh/authorized_keys" in c)
     (tmp_path / ".ssh").mkdir(exist_ok=True)
     keys = tmp_path / ".ssh" / "authorized_keys"
-    keys.write_text("ssh-ed25519 AAAAmine owner@laptop")
+    keys.write_text("ssh-ed25519 AAAAmine owner@laptop", encoding="utf-8")
     subprocess.run(
         ["/bin/sh", "-c", append],
         input=PUBLIC_KEY + "\n",
@@ -390,7 +390,10 @@ def test_the_key_is_appended_on_a_line_of_its_own_when_the_file_has_no_final_new
         text=True,
         check=True,
     )
-    assert keys.read_text().splitlines() == ["ssh-ed25519 AAAAmine owner@laptop", PUBLIC_KEY]
+    assert keys.read_text(encoding="utf-8").splitlines() == [
+        "ssh-ed25519 AAAAmine owner@laptop",
+        PUBLIC_KEY,
+    ]
 
 
 @pytest.mark.parametrize(

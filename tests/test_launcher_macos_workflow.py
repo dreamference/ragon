@@ -15,7 +15,7 @@ FILE = ROOT / ".github" / "workflows" / "launcher-macos.yml"
 
 
 def workflow() -> dict:
-    data = yaml.safe_load(FILE.read_text())
+    data = yaml.safe_load(FILE.read_text(encoding="utf-8"))
     assert isinstance(data, dict)
     return data
 
@@ -33,7 +33,7 @@ def test_it_uses_a_hosted_mac_runner_and_the_variable_gate():
     job = workflow()["jobs"]["launcher"]
     assert job["runs-on"] == "macos-15"
     assert "vars.LAUNCHER_MACOS_CI == 'true'" in job["if"]
-    assert "self-hosted" not in FILE.read_text().split("jobs:")[1]
+    assert "self-hosted" not in FILE.read_text(encoding="utf-8").split("jobs:")[1]
 
 
 def test_it_tests_the_launcher_and_the_supervisor_in_the_export_never_in_codex():

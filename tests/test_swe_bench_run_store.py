@@ -19,6 +19,6 @@ def test_the_latest_run_is_the_last_started_not_the_last_written_to():
     os.utime(newer.directory, (2_000_000, 2_000_000))
     # `swe-bench report` on the older run writes its report.md there, which moves the directory's
     # modification time to now.
-    (older.directory / "report.md").write_text("# report\n")
+    (older.directory / "report.md").write_text("# report\n", encoding="utf-8")
     assert SweBenchRunStore.runs() == [older.name, newer.name]
     assert SweBenchRunStore.latest() == newer.name

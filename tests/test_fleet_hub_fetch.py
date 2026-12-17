@@ -28,10 +28,10 @@ def hub(tmp_path):
     (root / "blobs").mkdir(parents=True)
     (root / "snapshots" / REVISION).mkdir(parents=True)
     (root / "refs").mkdir()
-    (root / "refs" / "main").write_text(REVISION)
+    (root / "refs" / "main").write_text(REVISION, encoding="utf-8")
     (root / "blobs" / BIG_SHA).write_bytes(BIG)
     (root / "snapshots" / REVISION / "model.safetensors").symlink_to(f"../../blobs/{BIG_SHA}")
-    (root / "snapshots" / REVISION / "config.json").write_text('{"a": 1}')
+    (root / "snapshots" / REVISION / "config.json").write_text('{"a": 1}', encoding="utf-8")
     return tmp_path / "hub"
 
 
@@ -354,7 +354,7 @@ def lan_sessions(hub, route=LAN_ROUTE, rrsync="/usr/bin/rrsync\n", home=None):
             return completed(0)
         env = {"PATH": "/usr/bin:/bin", "HOME": str(home)}
         done = subprocess.run(["/bin/sh", "-c", script], env=env, capture_output=True, text=True)
-        donor.keys.append((home / ".ssh" / "authorized_keys").read_text())
+        donor.keys.append((home / ".ssh" / "authorized_keys").read_text(encoding="utf-8"))
         return done
 
     recipient.run, donor.run = recipient_run, donor_run
@@ -531,7 +531,7 @@ def test_rsync_with_a_file_list_sends_only_those_and_keeps_links(tmp_path):
                     command[[c.startswith("--files-from=") for c in command].index(True)].split(
                         "=", 1
                     )[1]
-                ).read_text(),
+                ).read_text(encoding="utf-8"),
             )
         )
         return completed(0)
@@ -547,7 +547,7 @@ def test_the_lan_copy_leaves_the_donors_own_key_when_its_file_has_no_final_newli
     # The donor's commands run in a shell whose home is a temporary folder.
     (tmp_path / ".ssh").mkdir()
     keys = tmp_path / ".ssh" / "authorized_keys"
-    keys.write_text("ssh-ed25519 AAAAmine owner@laptop")
+    keys.write_text("ssh-ed25519 AAAAmine owner@laptop", encoding="utf-8")
     recipient, donor = RemoteSession(), RemoteSession()
     donor.host = "house-2"
 
@@ -570,7 +570,7 @@ def test_the_lan_copy_leaves_the_donors_own_key_when_its_file_has_no_final_newli
     recipient.run, donor.run = recipient_run, donor_run
     fetch, _ = fetcher(hub, recipient)
     assert fetch.lan_copy(FOLDER, donor, "spark-1a2b.local", "owner", "/donor/hub")
-    assert keys.read_text().splitlines() == ["ssh-ed25519 AAAAmine owner@laptop"]
+    assert keys.read_text(encoding="utf-8").splitlines() == ["ssh-ed25519 AAAAmine owner@laptop"]
 
 
 def test_fleet_hub_fetch_ensure_reports_an_uncached_folder_and_a_failed_copy(hub, monkeypatch):

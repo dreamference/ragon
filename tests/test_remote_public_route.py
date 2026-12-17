@@ -42,8 +42,8 @@ def _secret_file(tmp_path, monkeypatch):
 def _golden(name: str, text: str) -> None:
     path = GOLDEN / name
     if os.environ.get("RAGON_UPDATE_GOLDEN"):
-        path.write_text(text)
-    assert text == path.read_text(), f"{name} differs from its golden file"
+        path.write_text(text, encoding="utf-8")
+    assert text == path.read_text(encoding="utf-8"), f"{name} differs from its golden file"
 
 
 def _done(argv, out="", code=0, err=""):
@@ -219,7 +219,7 @@ def test_the_box_scripts_are_valid_bash(script, tmp_path):
         else RemotePublicRoute.remove_script()
     )
     path = tmp_path / f"{script}.sh"
-    path.write_text(text)
+    path.write_text(text, encoding="utf-8")
     result = subprocess.run(["bash", "-n", str(path)], capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stderr
 
@@ -423,9 +423,9 @@ def test_failed_setup_and_removal_resume_without_claiming_existing_resources(tmp
     keys = root / "var/lib/ragon-tunnel/.ssh/authorized_keys"
     for path in (config, drop, keys):
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("original")
+        path.write_text("original", encoding="utf-8")
     rules = root / "rules"
-    rules.write_text("80/tcp\n")
+    rules.write_text("80/tcp\n", encoding="utf-8")
     scripts = {
         "sshd": "exit 0",
         "id": "exit 0",
@@ -451,7 +451,7 @@ done""",
     }
     for name, script in scripts.items():
         binary = commands / name
-        binary.write_text("#!/bin/sh\n" + script + "\n")
+        binary.write_text("#!/bin/sh\n" + script + "\n", encoding="utf-8")
         binary.chmod(0o700)
     env = {
         **os.environ,
@@ -485,12 +485,12 @@ done""",
 
     (root / "invalid").touch()
     assert setup().returncode != 0
-    assert config.read_text() == "original"
+    assert config.read_text(encoding="utf-8") == "original"
     (root / "invalid").unlink()
     result = setup()
     assert result.returncode == 0, result.stderr
     assert PUBLIC_READY_MARK in result.stdout
-    assert sorted(rules.read_text().splitlines()) == ["443/tcp", "80/tcp"]
+    assert sorted(rules.read_text(encoding="utf-8").splitlines()) == ["443/tcp", "80/tcp"]
     assert setup().returncode == 0
     (root / "restart-fails").touch()
     failed = run(RemotePublicRoute.remove_script())
@@ -499,9 +499,9 @@ done""",
     result = run(RemotePublicRoute.remove_script())
     assert result.returncode == 0, result.stderr
     assert PUBLIC_REMOVED_MARK in result.stdout
-    assert rules.read_text().splitlines() == ["80/tcp"]
+    assert rules.read_text(encoding="utf-8").splitlines() == ["80/tcp"]
     assert not (root / "deleted").exists()
-    assert all(path.read_text() == "original" for path in (config, drop, keys))
+    assert all(path.read_text(encoding="utf-8") == "original" for path in (config, drop, keys))
 
 
 @pytest.mark.parametrize("destination", ["-invalid", "", "two words"])
@@ -596,12 +596,12 @@ def test_a_malformed_secret_makes_no_config(bad):
 
 def test_the_node_file_is_owner_only_and_replaced_atomically(_secret_file):
     assert RemotePublicRoute.write_route_secret(SECRET)
-    assert _secret_file.read_text() == SECRET + "\n"
+    assert _secret_file.read_text(encoding="utf-8") == SECRET + "\n"
     assert _secret_file.stat().st_mode & 0o777 == 0o600
     assert _secret_file.parent.stat().st_mode & 0o777 == 0o700
     other = "f" * 64
     assert RemotePublicRoute.write_route_secret(other)
-    assert _secret_file.read_text() == other + "\n"
+    assert _secret_file.read_text(encoding="utf-8") == other + "\n"
     assert [p.name for p in _secret_file.parent.iterdir()] == ["route-secret"], (
         "no temporary file is left"
     )
@@ -615,7 +615,7 @@ def test_setup_puts_the_same_secret_on_the_box_and_in_the_node_file(monkeypatch,
     assert RemotePublicRoute.setup(BOX, PUBLIC, KEY)
     with tarfile.open(fileobj=io.BytesIO(calls[0][1]), mode="r:gz") as tar:
         cfg = tar.extractfile("haproxy.cfg").read().decode()
-    on_node = _secret_file.read_text().strip()
+    on_node = _secret_file.read_text(encoding="utf-8").strip()
     assert len(on_node) == 64 and cfg.count(on_node) == 2
     assert _secret_file.stat().st_mode & 0o777 == 0o600
 
@@ -640,9 +640,9 @@ def test_setup_is_false_when_the_secret_cannot_be_saved_on_the_node(monkeypatch)
 def test_each_setup_makes_a_new_secret(monkeypatch, _secret_file):
     _seam(monkeypatch)
     assert RemotePublicRoute.setup(BOX, PUBLIC, KEY)
-    first = _secret_file.read_text()
+    first = _secret_file.read_text(encoding="utf-8")
     assert RemotePublicRoute.setup(BOX, PUBLIC, KEY)
-    assert _secret_file.read_text() != first
+    assert _secret_file.read_text(encoding="utf-8") != first
 
 
 def test_the_box_installs_the_configuration_for_root_only():

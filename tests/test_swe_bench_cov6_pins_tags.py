@@ -27,12 +27,12 @@ def test_load_without_a_file_is_empty(pin_dir):
 
 @pytest.mark.parametrize("text", ["{not json", "[1, 2]", '{"images": [1]}', '{"images": null}'])
 def test_load_of_a_damaged_file_is_empty(pin_dir, text):
-    SweBenchImagePins.path().write_text(text)
+    SweBenchImagePins.path().write_text(text, encoding="utf-8")
     assert SweBenchImagePins.load() == {}
 
 
 def test_load_stringifies_values(pin_dir):
-    SweBenchImagePins.path().write_text(json.dumps({"images": {"a": 1}}))
+    SweBenchImagePins.path().write_text(json.dumps({"images": {"a": 1}}), encoding="utf-8")
     assert SweBenchImagePins.load() == {"a": "1"}
 
 

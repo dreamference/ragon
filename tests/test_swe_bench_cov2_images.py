@@ -15,7 +15,9 @@ COMMUNITY = f"{swe_bench_settings.COMMUNITY_IMAGE_REPO}:b-2"
 def write_cache(tags, age):
     path = SweBenchImages.tags_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"fetched_at": time.time() - age, "tags": tags}) + "\n")
+    path.write_text(
+        json.dumps({"fetched_at": time.time() - age, "tags": tags}) + "\n", encoding="utf-8"
+    )
     return path
 
 
@@ -46,12 +48,12 @@ def fake_docker(monkeypatch, stdout="", returncodes=None):
 
 def test_a_stale_list_is_returned_silently_when_the_registry_cannot_be_reached(monkeypatch, capsys):
     path = write_cache(["old-1"], TAG_LIST_MAX_AGE_S + 60)
-    before = path.read_text()
+    before = path.read_text(encoding="utf-8")
     calls = fetching(monkeypatch, OSError("offline"))
     assert SweBenchImages.tags() == ["old-1"]
     assert calls == [1]
     assert capsys.readouterr().out == ""
-    assert path.read_text() == before
+    assert path.read_text(encoding="utf-8") == before
 
 
 def test_without_a_cached_list_a_failed_fetch_warns_and_returns_nothing(monkeypatch, capsys):
@@ -73,14 +75,17 @@ def test_a_fresh_list_is_fetched_again_and_rewritten_when_a_refresh_is_asked_for
     calls = fetching(monkeypatch, ["z-1", "new-1"])
     assert SweBenchImages.tags(refresh=True) == ["z-1", "new-1"]
     assert calls == [1]
-    assert json.loads(SweBenchImages.tags_path().read_text())["tags"] == ["new-1", "z-1"]
+    assert json.loads(SweBenchImages.tags_path().read_text(encoding="utf-8"))["tags"] == [
+        "new-1",
+        "z-1",
+    ]
 
 
 def test_a_stale_list_is_replaced_by_the_fetched_one(monkeypatch):
     write_cache(["old-1"], TAG_LIST_MAX_AGE_S + 60)
     fetching(monkeypatch, ["new-1"])
     assert SweBenchImages.tags() == ["new-1"]
-    assert json.loads(SweBenchImages.tags_path().read_text())["tags"] == ["new-1"]
+    assert json.loads(SweBenchImages.tags_path().read_text(encoding="utf-8"))["tags"] == ["new-1"]
 
 
 def test_a_blank_line_in_the_listed_images_is_skipped(monkeypatch):

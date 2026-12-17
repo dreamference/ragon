@@ -19,7 +19,7 @@ from dreamference.night_shift import night_shift_remote
 from dreamference.node import node_admin_hop, node_serve
 
 ROOT = Path(__file__).resolve().parents[1]
-MAP = json.loads((ROOT / "contracts/admin-api/remote-map.json").read_text())
+MAP = json.loads((ROOT / "contracts/admin-api/remote-map.json").read_text(encoding="utf-8"))
 ROWS = {row["verb"]: row for row in MAP["operations"]}
 SERVE_MODULES = (node_serve, forge_serve, night_shift_remote, node_admin_hop)
 # Verbs dispatched by prefix to a module whose own dispatch compares no `operation` name.
@@ -101,7 +101,7 @@ def test_a_new_dispatch_arm_is_seen_whatever_its_name():
 
 
 def test_every_native_verb_has_a_row():
-    source = (ROOT / "ragon-rs/src/node_pairing.rs").read_text()
+    source = (ROOT / "ragon-rs/src/node_pairing.rs").read_text(encoding="utf-8")
     table = source[source.index("pub fn route(") : source.index("/// The job operations")]
     jobs = source[source.index("pub const JOB_OPERATIONS") :].split("];", 1)[0]
     arms = "\n".join(
@@ -114,9 +114,9 @@ def test_every_native_verb_has_a_row():
 
 
 def test_every_native_node_word_is_mapped():
-    node = (ROOT / "ragon-rs/src/node.rs").read_text()
+    node = (ROOT / "ragon-rs/src/node.rs").read_text(encoding="utf-8")
     pairing = node[node.index("pub fn is_pairing_words") :].split("\n}", 1)[0]
-    transfer = (ROOT / "ragon-rs/src/node_model_transfer.rs").read_text()
+    transfer = (ROOT / "ragon-rs/src/node_model_transfer.rs").read_text(encoding="utf-8")
     command = transfer[transfer.index("fn command(") :].split("\nfn ", 1)[0]
     words = set(re.findall(r'\["([a-z0-9-]+)"', pairing))
     words |= set(re.findall(r'cmd == "([a-z0-9-]+)"', command))
@@ -170,7 +170,9 @@ def test_every_ssh_user_is_a_sender_or_out_of_scope():
 
 
 def test_every_remote_capable_command_says_how_it_gets_there():
-    catalogue = json.loads((ROOT / "dreamference/admin/admin_actions.json").read_text())["actions"]
+    catalogue = json.loads(
+        (ROOT / "dreamference/admin/admin_actions.json").read_text(encoding="utf-8")
+    )["actions"]
     leaves = _leaves(DreamferenceCLIController.build_parser())
     wanted = {name for name in leaves if name.split(".")[0] in COMMAND_TREES}
     wanted |= {
@@ -201,7 +203,9 @@ def test_member_jobs_and_provisioning_are_mapped_as_they_run():
 
 
 def test_rows_name_real_catalogue_actions():
-    catalogue = json.loads((ROOT / "dreamference/admin/admin_actions.json").read_text())["actions"]
+    catalogue = json.loads(
+        (ROOT / "dreamference/admin/admin_actions.json").read_text(encoding="utf-8")
+    )["actions"]
 
     assert len(ROWS) == len(MAP["operations"])
     for row in ROWS.values():

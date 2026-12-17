@@ -81,7 +81,11 @@ def test_a_conforming_node_passes_and_only_reads_are_sent(tmp_path):
     send, sent = _node()
     report = tmp_path / "report.json"
     assert runner.main(["--node", "n1", "--report", str(report)], send) == 0
-    assert json.loads(report.read_text())["counts"] == {"pass": 1, "fail": 0, "unavailable": 1}
+    assert json.loads(report.read_text(encoding="utf-8"))["counts"] == {
+        "pass": 1,
+        "fail": 0,
+        "unavailable": 1,
+    }
     assert not [path for path in sent if ":stop" in path or "{" in path]
 
 

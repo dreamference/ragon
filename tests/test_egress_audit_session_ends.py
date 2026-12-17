@@ -21,7 +21,7 @@ POPEN = subprocess.Popen
 def _stand_in(tmp_path, monkeypatch, body: str) -> None:
     strace = tmp_path / "bin" / "strace"
     strace.parent.mkdir(exist_ok=True)
-    strace.write_text(body)
+    strace.write_text(body, encoding="utf-8")
     strace.chmod(0o755)
     monkeypatch.setenv("PATH", f"{strace.parent}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setattr(EgressAudit, "declared_exceptions", classmethod(lambda cls: []))
@@ -32,7 +32,9 @@ def _gone(pid: int) -> bool:
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
         try:
-            state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+            state = (
+                Path(f"/proc/{pid}/stat").read_text(encoding="utf-8").rsplit(")", 1)[1].split()[0]
+            )
         except FileNotFoundError:
             return True
         if state == "Z":
@@ -60,7 +62,7 @@ sleep 300
     assert time.monotonic() - started < 30
     assert replied is False and not trace.processes
     # The whole process group is stopped, not strace alone: nothing it started waits on.
-    assert _gone(int(child_pid.read_text()))
+    assert _gone(int(child_pid.read_text(encoding="utf-8")))
 
 
 def test_an_exec_session_that_never_answers_fails_the_audit(tmp_path, monkeypatch, capsys):
@@ -103,7 +105,7 @@ sleep 300
     work_dir.mkdir()
     _, replied, _ = EgressAudit.trace_session("/opt/ragon", HOST, "hi", str(work_dir), "exec")
     assert replied is False
-    assert _gone(int(leader_pid.read_text()))
+    assert _gone(int(leader_pid.read_text(encoding="utf-8")))
 
 
 @pytest.fixture

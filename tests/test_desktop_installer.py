@@ -70,7 +70,7 @@ def test_a_build_needs_dpkg_and_dpkg_deb_but_a_dev_run_does_not():
 
 def test_cargo_is_found_in_the_rustup_folder_before_the_path(tmp_path):
     cargo = tmp_path / "cargo"
-    cargo.write_text("#!/bin/sh\n")
+    cargo.write_text("#!/bin/sh\n", encoding="utf-8")
     cargo.chmod(0o755)
     with (
         patch.object(desktop_installer, "CARGO_BIN", str(tmp_path)),
@@ -80,7 +80,7 @@ def test_cargo_is_found_in_the_rustup_folder_before_the_path(tmp_path):
 
 
 def test_a_non_executable_cargo_file_is_skipped_for_the_path_one(tmp_path):
-    (tmp_path / "cargo").write_text("data")
+    (tmp_path / "cargo").write_text("data", encoding="utf-8")
     (tmp_path / "cargo").chmod(0o644)
     with (
         patch.object(desktop_installer, "CARGO_BIN", str(tmp_path)),
@@ -174,9 +174,9 @@ def test_the_restriction_flag_is_read_from_the_sysctl_file(tmp_path):
     flag = tmp_path / "flag"
     with patch.object(desktop_installer, "USERNS_SYSCTL", str(flag)):
         assert DesktopInstaller.userns_restricted() is False  # no such file
-        flag.write_text("1\n")
+        flag.write_text("1\n", encoding="utf-8")
         assert DesktopInstaller.userns_restricted() is True
-        flag.write_text("0\n")
+        flag.write_text("0\n", encoding="utf-8")
         assert DesktopInstaller.userns_restricted() is False
 
 
@@ -186,14 +186,16 @@ def test_a_missing_profile_folder_covers_nothing(tmp_path):
 
 
 def test_a_profile_without_a_userns_rule_does_not_cover_the_binary(tmp_path):
-    (tmp_path / "p").write_text('profile p "/opt/x/Ragon" flags=(unconfined) {\n}\n')
+    (tmp_path / "p").write_text(
+        'profile p "/opt/x/Ragon" flags=(unconfined) {\n}\n', encoding="utf-8"
+    )
     (tmp_path / "subdir").mkdir()  # directories in the folder are skipped
     with patch.object(desktop_installer, "APPARMOR_DIR", str(tmp_path)):
         assert DesktopInstaller.covering_profile("/opt/x/Ragon") is None
 
 
 def test_an_unreadable_profile_file_is_skipped(tmp_path):
-    (tmp_path / "p").write_text('profile p "/opt/x/Ragon" {\n  userns,\n}\n')
+    (tmp_path / "p").write_text('profile p "/opt/x/Ragon" {\n  userns,\n}\n', encoding="utf-8")
     with (
         patch.object(desktop_installer, "APPARMOR_DIR", str(tmp_path)),
         patch("pathlib.Path.open", side_effect=PermissionError("denied")),

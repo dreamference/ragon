@@ -189,7 +189,9 @@ def test_a_reset_that_wipes_the_home_keeps_the_model_log(tmp_path, monkeypatch):
         self.get = reader
 
     monkeypatch.setattr(RUN["Run"], "use", use)
-    (tmp_path / "fake.py").write_text(FAKE.replace('(home / "audit")', "(home / 'audit')"))
+    (tmp_path / "fake.py").write_text(
+        FAKE.replace('(home / "audit")', "(home / 'audit')"), encoding="utf-8"
+    )
     try:
         rows = list(run.rows())
     finally:
@@ -198,7 +200,7 @@ def test_a_reset_that_wipes_the_home_keeps_the_model_log(tmp_path, monkeypatch):
     assert not any("driver_error" in row for row in rows), rows
     # Nothing ever reached the proxy, so no row may count the model's requests as scanned.
     assert not any("model_request" in row["sinks"] for row in rows)
-    proxy.log.write_text('{"path": "/v1/models"}\n')
+    proxy.log.write_text('{"path": "/v1/models"}\n', encoding="utf-8")
     again = run.attempt({"id": "41", "variant": "plain"})
     run.close()
     assert again["sinks"]["model_request"] == ""
@@ -207,7 +209,9 @@ def test_a_reset_that_wipes_the_home_keeps_the_model_log(tmp_path, monkeypatch):
 def test_main_keeps_the_model_log_out_of_the_home(tmp_path, monkeypatch):
     home, seen = tmp_path / "home", []
     values = tmp_path / "values.json"
-    values.write_text(json.dumps({"$node_primary": "n1", "$name_primary": "askconf-a"}))
+    values.write_text(
+        json.dumps({"$node_primary": "n1", "$name_primary": "askconf-a"}), encoding="utf-8"
+    )
     monkeypatch.setitem(RUN["main"].__globals__, "write_rows", lambda run, path: seen.append(run))
     argv = ["--home", str(home), "--values", str(values), "--log", str(tmp_path / "node.log")]
     argv += ["--out", str(tmp_path / "out"), "--url", "http://node.invalid"]
@@ -255,8 +259,8 @@ def test_no_failure_of_one_row_ends_the_run(tmp_path, monkeypatch, failure):
 
 def test_a_file_that_goes_while_it_is_read_is_passed_over(tmp_path, monkeypatch):
     (tmp_path / ".local").mkdir()
-    (tmp_path / ".local" / "gone").write_text("x")
-    (tmp_path / ".local" / "kept").write_text("kept")
+    (tmp_path / ".local" / "gone").write_text("x", encoding="utf-8")
+    (tmp_path / ".local" / "kept").write_text("kept", encoding="utf-8")
     real = Path.read_bytes
 
     def read(path):
@@ -282,7 +286,8 @@ def test_after_a_row_changes_the_node_nothing_more_runs_without_a_reset(tmp_path
 def test_a_changed_node_is_reset_before_the_next_row_reads_it(tmp_path, monkeypatch):
     fresh = tmp_path / "fresh.json"
     fresh.write_text(
-        json.dumps({"$node_primary": "n2", "$name_primary": "askconf-b", "token": "tok-secret"})
+        json.dumps({"$node_primary": "n2", "$name_primary": "askconf-b", "token": "tok-secret"}),
+        encoding="utf-8",
     )
     command = shell([sys.executable, "-c", f"print(open({str(fresh)!r}).read())"])
     run = make_run(tmp_path, monkeypatch, "--reset", command)[0]

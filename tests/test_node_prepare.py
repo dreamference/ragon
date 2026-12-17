@@ -120,7 +120,7 @@ def test_a_machine_without_avahi_gets_a_manual_step(avahi):
 
 def test_a_service_file_the_user_owns_needs_nothing(monkeypatch, avahi):
     avahi.mkdir()
-    NodeServiceFile.service_path.write_text("")
+    NodeServiceFile.service_path.write_text("", encoding="utf-8")
     monkeypatch.setattr(node_prepare.pwd, "getpwnam", account(os.getuid()))
     assert NodePrepare._avahi_step("owner") is None
 
@@ -129,7 +129,7 @@ def test_a_service_file_the_user_owns_needs_nothing(monkeypatch, avahi):
 def test_a_service_file_missing_or_someone_elses_is_made_the_users(monkeypatch, avahi, present):
     avahi.mkdir()
     if present:
-        NodeServiceFile.service_path.write_text("")
+        NodeServiceFile.service_path.write_text("", encoding="utf-8")
     monkeypatch.setattr(node_prepare.pwd, "getpwnam", account(os.getuid() + 1))
     step = NodePrepare._avahi_step("owner")
     assert step["commands"] == [
@@ -161,7 +161,7 @@ def test_a_loaded_profile_needs_nothing_and_no_fix_means_no_step(monkeypatch, pr
     def never(cls):
         pytest.fail("asked for a fix")
 
-    profile.write_text("profile")
+    profile.write_text("profile", encoding="utf-8")
     monkeypatch.setattr(NodePrepare, "_profile_loaded", classmethod(lambda cls: True))
     monkeypatch.setattr(SandboxPrerequisite, "fix_commands", classmethod(never))
     assert NodePrepare._sandbox_step() is None

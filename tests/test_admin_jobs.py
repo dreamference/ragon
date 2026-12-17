@@ -93,7 +93,7 @@ def test_start_writes_the_record_and_starts_the_template_unit(manager):
     unit = f"ragon-admin-job@{record['id']}.service"
     assert ["start", "--no-block", unit] in manager.calls
     assert ["daemon-reload"] in manager.calls
-    template = (AdminJobs.unit_dir() / "ragon-admin-job@.service").read_text()
+    template = (AdminJobs.unit_dir() / "ragon-admin-job@.service").read_text(encoding="utf-8")
     assert f"ExecStart={ADMIN_BIN} admin-exec --job %i" in template
     assert "StandardOutput=journal" in template
     assert "StandardError=journal" in template
@@ -234,7 +234,7 @@ def test_secrets_never_reach_the_record_but_reach_the_function(manager):
     record = start(inputs={"model": "m1", "token": "s3cret"}, secret_fields=("token",))
     directory = AdminJobs.job_dir(record["id"])
     assert record["inputs"] == {"model": "m1", "token": "<secret>"}
-    assert "s3cret" not in (directory / "record.json").read_text()
+    assert "s3cret" not in (directory / "record.json").read_text(encoding="utf-8")
     assert oct((directory / ".secrets.json").stat().st_mode & 0o777) == "0o600"
     seen = {}
 
@@ -248,7 +248,7 @@ def test_secrets_never_reach_the_record_but_reach_the_function(manager):
     stored = AdminJobs.read(record["id"])
     assert stored["state"] == "done"
     assert stored["result"] == {"ok": True, "summary": "done"}
-    every_file = "".join(path.read_text() for path in directory.iterdir())
+    every_file = "".join(path.read_text(encoding="utf-8") for path in directory.iterdir())
     assert "s3cret" not in every_file and "a-token-shown-once" not in every_file
 
 
@@ -363,7 +363,7 @@ def test_secrets_are_written_under_the_job_lock(monkeypatch):
 
     def check_locked_dump(obj, handle, *args, **kwargs):
         lock_path = secrets_fds[handle.fileno()].with_name(".lock")
-        with lock_path.open("a") as probe:
+        with lock_path.open("a", encoding="utf-8") as probe:
             try:
                 jobs_module.FileLock.lock(probe, wait=False)
             except BlockingIOError:
@@ -375,7 +375,7 @@ def test_secrets_are_written_under_the_job_lock(monkeypatch):
     monkeypatch.setattr(jobs_module.json, "dump", check_locked_dump)
     record = AdminJobs.create("node-a", "models.download", {"hfToken": SECRET}, ADMIN)
     assert blocked == [True]
-    with (AdminJobs.job_dir(record["id"]) / ".lock").open("a") as probe:
+    with (AdminJobs.job_dir(record["id"]) / ".lock").open("a", encoding="utf-8") as probe:
         jobs_module.FileLock.lock(probe, wait=False)
         jobs_module.FileLock.unlock(probe)
 
@@ -535,14 +535,17 @@ def test_execute_discards_secrets_under_lock_for_an_unreadable_record(monkeypatc
     assert secrets_path.is_file()
     other_id = f"{int(record['id'], 16) ^ 1:016x}"
     record_contents = "{" if damage == "corrupt" else json.dumps({**record, "id": other_id})
-    record_path.write_text(record_contents)
+    record_path.write_text(record_contents, encoding="utf-8")
     assert AdminJobs.read(record["id"]) is None
 
     unlink = os.unlink
 
     def check_locked_unlink(path, *, dir_fd=None):
         if Path(path).name == secrets_path.name:
-            with (directory / ".lock").open("a") as probe, pytest.raises(BlockingIOError):
+            with (
+                (directory / ".lock").open("a", encoding="utf-8") as probe,
+                pytest.raises(BlockingIOError),
+            ):
                 jobs_module.FileLock.lock(probe, wait=False)
         unlink(path, dir_fd=dir_fd)
 
@@ -552,7 +555,7 @@ def test_execute_discards_secrets_under_lock_for_an_unreadable_record(monkeypatc
     monkeypatch.setattr(os, "unlink", check_locked_unlink)
     assert AdminJobs.execute(record["id"], unexpected_action) == 1
     assert not secrets_path.exists()
-    assert record_path.read_text() == record_contents
+    assert record_path.read_text(encoding="utf-8") == record_contents
 
 
 def test_cancel_stops_the_unit_and_the_function_cannot_overwrite_it(manager):
@@ -1117,7 +1120,7 @@ def test_pruning_does_not_follow_a_job_directory_substituted_during_removal(
     outside = tmp_path / "outside"
     outside.mkdir()
     target = tmp_path / "target"
-    target.write_text("untouched")
+    target.write_text("untouched", encoding="utf-8")
     target.chmod(0o644)
     staging = outside / f".record.json.{os.getpid()}.tmp"
     staging.symlink_to(target)
@@ -1134,7 +1137,7 @@ def test_pruning_does_not_follow_a_job_directory_substituted_during_removal(
         patch.setattr(os, "rmdir", rmdir)
         assert AdminJobs.prune() == []
 
-    assert target.read_text() == "untouched"
+    assert target.read_text(encoding="utf-8") == "untouched"
     assert target.stat().st_mode & 0o777 == 0o644
     assert list(outside.iterdir()) == [staging]
     assert staging.is_symlink()
@@ -1158,9 +1161,9 @@ def test_pruning_does_not_follow_a_job_directory_substituted_during_removal(
 def test_the_log_keeps_its_end_under_the_cap(manager):
     record = start()
     path = AdminJobs.job_dir(record["id"]) / "log.txt"
-    path.write_text("".join(f"line {n:06d}\n" for n in range(1000)))
+    path.write_text("".join(f"line {n:06d}\n" for n in range(1000)), encoding="utf-8")
     assert AdminJobs.cap_log(record["id"], cap=1000)
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     assert len(text) <= 1000 and text.endswith("line 000999\n") and text.startswith("line ")
     assert not AdminJobs.cap_log(record["id"], cap=1000)
     assert jobs_module.LOG_CAP_BYTES == 5 * 1024 * 1024
@@ -1169,7 +1172,7 @@ def test_the_log_keeps_its_end_under_the_cap(manager):
 def test_capping_preserves_a_concurrent_log_hook_append(manager, monkeypatch):
     job_id = start()["id"]
     path = AdminJobs.job_dir(job_id) / jobs_module.LOG_FILE
-    path.write_text("old line\n" * 200 + "recent line\n")
+    path.write_text("old line\n" * 200 + "recent line\n", encoding="utf-8")
     writer_ready = Event()
     lock = jobs_module.FileLock.lock
     open_path = Path.open
@@ -1209,14 +1212,14 @@ def test_capping_preserves_a_concurrent_log_hook_append(manager, monkeypatch):
         assert AdminJobs.cap_log(job_id, cap=1000)
         pending[0].result(timeout=5)
 
-    assert path.read_text().endswith("recent line\nconcurrent line\n")
+    assert path.read_text(encoding="utf-8").endswith("recent line\nconcurrent line\n")
 
 
 def test_capping_preserves_a_concurrent_unit_output_append(manager, monkeypatch):
     monkeypatch.setattr(jobs_module, "LOG_CAP_BYTES", 1000)
     job_id = start(inputs={"model": "m1", "token": SECRET}, secret_fields=("token",))["id"]
     path = AdminJobs.job_dir(job_id) / jobs_module.LOG_FILE
-    path.write_text("old line\n" * 200 + "recent line\n")
+    path.write_text("old line\n" * 200 + "recent line\n", encoding="utf-8")
     writer_blocked = Event()
     lock = jobs_module.FileLock.lock
     open_path = Path.open
@@ -1257,7 +1260,7 @@ def test_capping_preserves_a_concurrent_unit_output_append(manager, monkeypatch)
         return {"ok": True}
 
     assert AdminJobs.execute(job_id, function) == 0
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     assert len(text.encode()) <= 1000
     assert SECRET not in text
     lines = text.splitlines()
@@ -1430,7 +1433,7 @@ def test_the_index_refuses_entries_that_are_not_well_formed(manager):
     with pytest.raises(ValueError):
         AdminJobs.index_record({"id": "0123456789abcdef", "node": "bad node\n"})
     AdminJobs.index_path().parent.mkdir(parents=True, exist_ok=True)
-    AdminJobs.index_path().write_text("not json")
+    AdminJobs.index_path().write_text("not json", encoding="utf-8")
     assert AdminJobs.index_list() == []
     assert json.loads(json.dumps(AdminJobs.index_entries())) == []
 
@@ -1458,7 +1461,7 @@ def test_failed_running_replace_preserves_secrets_for_one_retry(manager, monkeyp
 
     def fail_claim(path, target):
         if target == destination:
-            assert json.loads(path.read_text())["state"] == "running"
+            assert json.loads(path.read_text(encoding="utf-8"))["state"] == "running"
             raise OSError("record replace failed")
         return replace(path, target)
 
@@ -1470,7 +1473,9 @@ def test_failed_running_replace_preserves_secrets_for_one_retry(manager, monkeyp
         patch.setattr(Path, "replace", fail_claim)
         assert AdminJobs.execute(job_id, handler) == 1
     assert not calls and AdminJobs.read(job_id)["state"] == "queued"
-    assert json.loads((directory / ".secrets.json").read_text()) == {"token": SECRET}
+    assert json.loads((directory / ".secrets.json").read_text(encoding="utf-8")) == {
+        "token": SECRET
+    }
     assert AdminJobs.execute(job_id, handler) == 0
     assert AdminJobs.execute(job_id, handler) == 1
     assert calls == [inputs]

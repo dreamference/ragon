@@ -31,7 +31,7 @@ def test_a_template_is_written_whole_and_checked(tmp_path: Path) -> None:
         and daily["weekday"] is None
     )
     assert weekly["weekday"] == "fri" and weekly["test"] is None
-    on_disk = json.loads((night / "recurring" / f"{daily['id']}.json").read_text())
+    on_disk = json.loads((night / "recurring" / f"{daily['id']}.json").read_text(encoding="utf-8"))
     assert on_disk == daily
     assert [entry["id"] for entry in NightShiftRecurring.templates(night)] == [
         daily["id"],

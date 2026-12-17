@@ -35,7 +35,7 @@ def gate(tmp_path, monkeypatch):
     state.mkdir()
     assert ModelGateTls.stage(folder, state)
     (state / "node.json").write_text(
-        json.dumps({"node_id": "id-1", "name": "box", "primary_id": None})
+        json.dumps({"node_id": "id-1", "name": "box", "primary_id": None}), encoding="utf-8"
     )
     store = AccountsStore(tmp_path / "a" / "accounts.db", primary_name="box", audit_sink=[].append)
     store.create_user("t-alice", "correct horse battery staple")
@@ -55,7 +55,7 @@ def gate(tmp_path, monkeypatch):
     thread.start()
 
     def enforce(value: bool) -> None:
-        (state / "auth.json").write_text(json.dumps({"enforce": value}))
+        (state / "auth.json").write_text(json.dumps({"enforce": value}), encoding="utf-8")
         service.auth.cache.clear()
 
     def client(api_key: str | None) -> "openai.OpenAI":

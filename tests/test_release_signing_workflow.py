@@ -21,7 +21,7 @@ TARGET = "aarch64-unknown-linux-gnu"
 
 
 def workflow(name="release.yml"):
-    return yaml.safe_load((WORKFLOWS / name).read_text())
+    return yaml.safe_load((WORKFLOWS / name).read_text(encoding="utf-8"))
 
 
 def release_steps():
@@ -61,25 +61,26 @@ def run_sign_step(tmp_path, keys, secret, transition=None):
     job = tmp_path / "job"
     (job / "source" / "ragon-rs").mkdir(parents=True)
     (job / "source" / "ragon-rs" / "release-signing.pub").write_text(
-        "# the trusted keys\n" + (keys / "release.pub").read_text()
+        "# the trusted keys\n" + (keys / "release.pub").read_text(encoding="utf-8"),
+        encoding="utf-8",
     )
     if transition:
         signer, new_key = transition
         public = job / "source" / "ragon-rs" / "release-key-transition.pub"
-        public.write_text((keys / f"{new_key}.pub").read_text())
+        public.write_text((keys / f"{new_key}.pub").read_text(encoding="utf-8"), encoding="utf-8")
         endorse(keys, public, signer)
     (job / "artifacts" / "ragon").mkdir(parents=True)
     (job / "artifacts" / "ragon" / f"ragon-{TARGET}.gz").write_bytes(b"ragon")
     (job / "artifacts" / "deb").mkdir()
     (job / "artifacts" / "deb" / "ragon_9.9.9_arm64.deb").write_bytes(b"deb")
-    (job / "artifacts" / "install.sh").write_text("#!/bin/sh\n")
+    (job / "artifacts" / "install.sh").write_text("#!/bin/sh\n", encoding="utf-8")
     temp = tmp_path / "tmp"
     temp.mkdir()
     env = {
         "PATH": os.environ["PATH"],
         "HOME": str(tmp_path),
         "TMPDIR": str(temp),
-        "RELEASE_SIGNING_KEY": (keys / secret).read_text() if secret else "",
+        "RELEASE_SIGNING_KEY": (keys / secret).read_text(encoding="utf-8") if secret else "",
     }
     result = subprocess.run(
         ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step(SIGN_STEP)["run"]],
@@ -96,7 +97,10 @@ def run_sign_step(tmp_path, keys, secret, transition=None):
 def verifies(job, keys, key):
     signers = job / "signers"
     signers.write_text(
-        "ragon-release " + " ".join((keys / f"{key}.pub").read_text().split()[:2]) + "\n"
+        "ragon-release "
+        + " ".join((keys / f"{key}.pub").read_text(encoding="utf-8").split()[:2])
+        + "\n",
+        encoding="utf-8",
     )
     with (job / "SHA256SUMS").open("rb") as message:
         return (
@@ -135,7 +139,7 @@ def test_the_release_job_alone_holds_the_key_and_the_attestation_rights():
     for name, job in jobs.items():
         if name != "release":
             assert not {"id-token", "attestations"} & set(job.get("permissions") or {}), name
-    build = (WORKFLOWS / "release-build.yml").read_text()
+    build = (WORKFLOWS / "release-build.yml").read_text(encoding="utf-8")
     assert "id-token" not in build and "attestations:" not in build
     holders = [s.get("name") for s in release_steps() if "RELEASE_SIGNING_KEY" in json.dumps(s)]
     assert holders == [SIGN_STEP]
@@ -167,9 +171,14 @@ def test_the_step_signs_every_file_and_attests_them_with_the_signature(tmp_path,
     assert result.returncode == 0, result.stdout + result.stderr
     assert verifies(job, keys, "release")
     assert not verifies(job, keys, "attacker")
-    listed = {line.split()[1] for line in (job / "SHA256SUMS").read_text().splitlines()}
+    listed = {
+        line.split()[1] for line in (job / "SHA256SUMS").read_text(encoding="utf-8").splitlines()
+    }
     assert listed == {f"ragon-{TARGET}.gz", "ragon_9.9.9_arm64.deb", "install.sh"}
-    attested = {line.split()[1] for line in (job / "attested.sha256").read_text().splitlines()}
+    attested = {
+        line.split()[1]
+        for line in (job / "attested.sha256").read_text(encoding="utf-8").splitlines()
+    }
     assert attested == listed | {"SHA256SUMS", "SHA256SUMS.sig"}
     # The key was on disk only for the signing call.
     for file in temp.rglob("*"):
@@ -195,7 +204,9 @@ def test_after_a_rotation_the_new_key_signs_and_the_transition_ships(tmp_path, k
     job, _, result = run_sign_step(tmp_path, keys, "next", transition=("release", "next"))
     assert result.returncode == 0, result.stdout + result.stderr
     assert verifies(job, keys, "next")
-    listed = {line.split()[1] for line in (job / "SHA256SUMS").read_text().splitlines()}
+    listed = {
+        line.split()[1] for line in (job / "SHA256SUMS").read_text(encoding="utf-8").splitlines()
+    }
     assert {"release-key-transition.pub", "release-key-transition.pub.sig"} <= listed
 
 

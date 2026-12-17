@@ -375,7 +375,7 @@ def test_set_aside_data_is_removed_only_after_the_back_window():
     recent = parent / f"data.before-{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}"
     for folder in (old, recent):
         (folder / "git").mkdir(parents=True)
-    (parent / "data.notes").write_text("a file, not a data folder")
+    (parent / "data.notes").write_text("a file, not a data folder", encoding="utf-8")
     month_ago = time.time() - 31 * 86400
     os.utime(old, (month_ago, month_ago))
     assert ForgeMove.prune_old_data() == [old.name]

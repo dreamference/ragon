@@ -206,7 +206,7 @@ def test_behind_the_gate_ragon_serve_listens_on_loopback_and_the_gate_runs_in_it
     # The gate runs `python3` in the engine's image, which is why the image carries python3.
     gate = ModelGate.run_command(8000, QWEN38_RAGON_IMAGE)
     assert gate[gate.index(QWEN38_RAGON_IMAGE) - 1] == "python3"
-    assert re.search(r"^\s+python3 \\$", DOCKERFILE.read_text(), re.M)
+    assert re.search(r"^\s+python3 \\$", DOCKERFILE.read_text(encoding="utf-8"), re.M)
 
     open_cmd = VLLMServerManager().build_launch_command(
         model=DEFAULT_MODEL_ALIAS, gate=False, engine=ENGINE_RAGON
@@ -274,7 +274,7 @@ def test_the_engine_is_a_config_key_through_the_usual_tiers(tmp_path, monkeypatc
     assert DreamferenceConfig(config_file=str(path)).server_engine is None
     monkeypatch.delenv("DREAMFERENCE_SERVER_ENGINE")
 
-    path.write_text('server_engine = "sglang"\n')
+    path.write_text('server_engine = "sglang"\n', encoding="utf-8")
     assert DreamferenceConfig(config_file=str(path)).server_engine == "sglang"
     assert DreamferenceConfig(config_file=str(path), server_engine="ragon").server_engine == "ragon"
 
@@ -283,9 +283,9 @@ def test_a_default_engine_is_not_written_back_to_the_config(tmp_path, monkeypatc
     monkeypatch.delenv("DREAMFERENCE_SERVER_ENGINE", raising=False)
     path = tmp_path / "config.toml"
     DreamferenceConfig(config_file=str(path)).save_config(path)
-    assert "server_engine" not in (path.read_text() if path.exists() else "")
+    assert "server_engine" not in (path.read_text(encoding="utf-8") if path.exists() else "")
     DreamferenceConfig(config_file=str(path), server_engine="sglang").save_config(path)
-    assert 'server_engine = "sglang"' in path.read_text()
+    assert 'server_engine = "sglang"' in path.read_text(encoding="utf-8")
 
 
 def test_server_start_names_the_engine_and_refuses_one_the_model_lacks(capsys):
@@ -607,7 +607,7 @@ def test_start_server_on_sglang_prepares_its_patches(monkeypatch):
 
 
 def test_the_image_records_the_engine_commit_in_its_labels():
-    text = DOCKERFILE.read_text()
+    text = DOCKERFILE.read_text(encoding="utf-8")
     assert 'org.opencontainers.image.revision="${ENGINE_COMMIT}"' in text
     assert 'ai.dreamference.ragon-engine.commit="${ENGINE_COMMIT}"' in text
     # The base is pinned by digest, as every image Ragon runs.
@@ -616,9 +616,9 @@ def test_the_image_records_the_engine_commit_in_its_labels():
 
 def test_the_image_recipe_builds_the_grammar_library_from_a_neutral_xgrammar():
     """Structured output needs RAGON_GRAMMAR; the CMake default is OFF and its XGrammar under $HOME."""
-    script = (
-        DOCKERFILE.parent.parent.parent / "scripts" / "build_ragon_serve_image.sh"
-    ).read_text()
+    script = (DOCKERFILE.parent.parent.parent / "scripts" / "build_ragon_serve_image.sh").read_text(
+        encoding="utf-8"
+    )
     configure = re.search(r'^\s+cmake -S "\$WORK/src".*?(?<!\\)\n', script, re.M | re.S)
     assert configure, "the engine's configure line is gone"
     assert "-DRAGON_GRAMMAR=ON" in configure.group(0)
@@ -632,7 +632,7 @@ def test_the_image_recipe_builds_the_grammar_library_from_a_neutral_xgrammar():
 
 def test_the_hip_image_keeps_the_gb10_images_contract():
     """ragon-serve-hip: same labels, launch and gate contract as the GB10 image, base pinned by digest."""
-    hip = (DOCKERFILE.parent.parent / "ragon-serve-hip" / "Dockerfile").read_text()
+    hip = (DOCKERFILE.parent.parent / "ragon-serve-hip" / "Dockerfile").read_text(encoding="utf-8")
     assert re.search(r"^ARG UBUNTU_BASE=ubuntu@sha256:[0-9a-f]{64}$", hip, re.M)
     for line in (
         'org.opencontainers.image.revision="${ENGINE_COMMIT}"',
@@ -640,7 +640,7 @@ def test_the_hip_image_keeps_the_gb10_images_contract():
         'ai.dreamference.ragon-serve.sha256="${BINARY_SHA256}"',
         'CMD ["ragon-serve"]',
     ):
-        assert line in hip and line in DOCKERFILE.read_text()
+        assert line in hip and line in DOCKERFILE.read_text(encoding="utf-8")
     assert "ENTRYPOINT" not in hip
     assert re.search(
         r"^\s+python3 \\$", hip, re.M
@@ -649,9 +649,9 @@ def test_the_hip_image_keeps_the_gb10_images_contract():
 
 
 def test_the_hip_recipe_maps_the_build_paths_away_and_sets_no_runpath():
-    script = (
-        DOCKERFILE.parent.parent.parent / "scripts" / "build_ragon_serve_image.sh"
-    ).read_text()
+    script = (DOCKERFILE.parent.parent.parent / "scripts" / "build_ragon_serve_image.sh").read_text(
+        encoding="utf-8"
+    )
     configure = re.search(
         r'^\s+PATH=\$ROCM/bin:\$PATH cmake -S "\$WORK/src".*?(?<!\\)\n', script, re.M | re.S
     )
@@ -1084,7 +1084,7 @@ def test_the_pin_script_moves_the_three_constants_and_refuses_bad_input():
     spec = importlib.util.spec_from_file_location("pin_ragon_serve_image", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    text = module.REGISTRY.read_text()
+    text = module.REGISTRY.read_text(encoding="utf-8")
     commit, digest = "a" * 40, "sha256:" + "b" * 64
     new = module.repin(text, commit, digest, ["kv-pages"])
     assert f'QWEN38_RAGON_ENGINE_COMMIT: Final[str] = "{commit}"' in new

@@ -22,7 +22,7 @@ def test_a_master_that_times_out_is_not_open_and_its_error_is_kept(session, monk
     monkeypatch.setattr(subprocess, "run", hang)
     assert session.open() is False
     assert "timed out" in session.last_error
-    assert "-> exit 255" in session.artefact_path().read_text()
+    assert "-> exit 255" in session.artefact_path().read_text(encoding="utf-8")
 
 
 def test_a_master_that_cannot_be_started_is_not_open(session, monkeypatch):
@@ -104,7 +104,7 @@ def test_no_host_key_fingerprint_without_a_known_hosts_file(session, monkeypatch
 
 def test_the_host_key_fingerprint_is_read_from_ssh_keygen(session, monkeypatch):
     session.run_dir.mkdir()
-    session.known_hosts.write_text("node-b ssh-ed25519 AAAA\n")
+    session.known_hosts.write_text("node-b ssh-ed25519 AAAA\n", encoding="utf-8")
     answer = "# Host node-b found: line 1\nnode-b ED25519 SHA256:abcDEF123 no comment\n"
     monkeypatch.setattr(
         subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=0, stdout=answer, stderr="")
@@ -156,7 +156,7 @@ def test_a_pipeline_is_streamed_into_the_remote_command(session, popen):
     assert zstd.stdin is save.stdout and ssh.stdin is zstd.stdout
     assert save.stdout.closed and zstd.stdout.closed
     assert ssh.command[-3:] == ["-T", "owner@node-b", "zstd -d | docker load"]
-    assert "(input: docker save img | zstd)" in session.artefact_path().read_text()
+    assert "(input: docker save img | zstd)" in session.artefact_path().read_text(encoding="utf-8")
 
 
 def test_a_failing_local_command_fails_a_pipeline_the_remote_end_accepted(session, popen):

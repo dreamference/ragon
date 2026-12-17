@@ -251,7 +251,9 @@ def test_the_os_update_line_fails_when_apt_fails_and_only_then(provisioner, tmp_
     stubs.mkdir()
     (stubs / "sh").symlink_to("/bin/sh")
     for tool, code in (("apt-get", 100), ("fwupdmgr", 2)):
-        (stubs / tool).write_text(f"#!/bin/sh\nexit {code if tool == failing else 0}\n")
+        (stubs / tool).write_text(
+            f"#!/bin/sh\nexit {code if tool == failing else 0}\n", encoding="utf-8"
+        )
         (stubs / tool).chmod(0o755)
 
     class Shell(Session):

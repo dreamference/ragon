@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "amd_linux_release_check.sh"
-EXPECTED = (SCRIPT.parent / "amd_linux_release_check.ids").read_text().strip()
+EXPECTED = (SCRIPT.parent / "amd_linux_release_check.ids").read_text(encoding="utf-8").strip()
 DIGEST = "sha256:" + "ab" * 32
 
 FAKE_SSH = '#!/bin/bash\nshift\nexec bash -c "$1"\n'
@@ -37,7 +37,7 @@ exit 3
 
 
 def _exe(path: Path, text: str) -> None:
-    path.write_text(text)
+    path.write_text(text, encoding="utf-8")
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
 
 
@@ -49,16 +49,16 @@ def box(tmp_path):
     _exe(bin_dir / "docker", FAKE_DOCKER)
     fs = tmp_path / "fs"
     (fs / "dev" / "dri").mkdir(parents=True)
-    (fs / "dev" / "kfd").write_text("")
+    (fs / "dev" / "kfd").write_text("", encoding="utf-8")
     node = fs / "sys" / "class" / "kfd" / "kfd" / "topology" / "nodes" / "1"
     node.mkdir(parents=True)
-    (node / "properties").write_text("gfx_target_version 110501\n")
+    (node / "properties").write_text("gfx_target_version 110501\n", encoding="utf-8")
     card = fs / "sys" / "class" / "drm" / "card0" / "device"
     card.mkdir(parents=True)
-    (card / "mem_info_vram_total").write_text("68719476736\n")
-    (card / "mem_info_gtt_total").write_text("33519071232\n")
+    (card / "mem_info_vram_total").write_text("68719476736\n", encoding="utf-8")
+    (card / "mem_info_gtt_total").write_text("33519071232\n", encoding="utf-8")
     ids = tmp_path / "ids"
-    ids.write_text(EXPECTED + "\n")
+    ids.write_text(EXPECTED + "\n", encoding="utf-8")
     env = {
         **os.environ,
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
@@ -101,7 +101,7 @@ def test_host_device_gid_is_passed_once_to_docker(box):
     env, ids, tmp = box
     (tmp / "fs/dev/dri/renderD128").touch()
     assert _run(env, tmp).returncode == 0
-    args = Path(f"{ids}.args").read_text().splitlines()
+    args = Path(f"{ids}.args").read_text(encoding="utf-8").splitlines()
     assert [args[i + 1] for i, arg in enumerate(args) if arg == "--group-add"] == [
         str(ids.stat().st_gid)
     ]
@@ -111,7 +111,7 @@ def test_wrong_id_fails_non_zero(box):
     env, ids, tmp = box
     parts = EXPECTED.split(",")
     parts[17] = str(int(parts[17]) + 1)
-    ids.write_text(",".join(parts) + "\n")
+    ids.write_text(",".join(parts) + "\n", encoding="utf-8")
     out = _run(env, tmp)
     assert out.returncode != 0
     assert (
@@ -175,7 +175,7 @@ def test_local_image_requires_no_pull_and_must_exist(box):
     env["FAKE_PULL_RC"] = "1"
     out = _run(env, tmp, "--no-pull")
     assert out.returncode == 0 and "pull=local" in out.stdout
-    assert "--pull=never" in Path(f"{ids}.args").read_text().splitlines()
+    assert "--pull=never" in Path(f"{ids}.args").read_text(encoding="utf-8").splitlines()
     env["FAKE_INSPECT_RC"] = "1"
     out = _run(env, tmp, "--no-pull")
     assert out.returncode != 0 and "pull=FAIL ctest=skip smoke=skip" in out.stdout

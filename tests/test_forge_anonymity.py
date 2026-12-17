@@ -40,7 +40,7 @@ def work(tmp_path):
 def commit(work: Path, name: str, text: str, message: str | bytes = "m") -> str:
     path = work / name
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text)
+    path.write_text(text, encoding="utf-8")
     subprocess.run(["git", "-C", str(work), "add", "-A"], check=True)
     if isinstance(message, bytes):
         subprocess.run(
@@ -56,7 +56,7 @@ def commit(work: Path, name: str, text: str, message: str | bytes = "m") -> str:
 def write_denylist(text: str) -> None:
     path = Path(forge_anonymity.DENYLIST).expanduser()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text)
+    path.write_text(text, encoding="utf-8")
 
 
 # -- the pattern files and the hooks ---------------------------------------------------------------
@@ -82,10 +82,10 @@ def test_the_pattern_files_are_private_and_an_empty_scope_never_matches(tmp_path
     denylist = ForgeAnonymity.pattern_file(tmp_path, "denylist")
     for path in (full, denylist):
         assert stat.S_IMODE(path.stat().st_mode) == 0o600, path
-    assert denylist.read_text() == "(?!)\n", (
+    assert denylist.read_text(encoding="utf-8") == "(?!)\n", (
         "no denylist: grep still gets a pattern, never matching"
     )
-    assert full.read_text().splitlines() == ForgeAnonymity.generic_patterns()
+    assert full.read_text(encoding="utf-8").splitlines() == ForgeAnonymity.generic_patterns()
     assert not list(full.parent.glob(".*.tmp")), "the staging files are renamed into place"
 
 
@@ -93,25 +93,29 @@ def test_the_pattern_files_carry_the_nodes_denylist_into_both_scopes(tmp_path):
     write_denylist("node-q\n")
     ForgeAnonymity.write_patterns(tmp_path)
     for scope in ("full", "denylist"):
-        patterns = ForgeAnonymity.pattern_file(tmp_path, scope).read_text().splitlines()
+        patterns = (
+            ForgeAnonymity.pattern_file(tmp_path, scope).read_text(encoding="utf-8").splitlines()
+        )
         assert ForgeAnonymity.findings("ssh node-q", patterns), scope
     assert ForgeAnonymity.findings(
         f"reach {LAN}.7.105",
-        ForgeAnonymity.pattern_file(tmp_path, "full").read_text().splitlines(),
+        ForgeAnonymity.pattern_file(tmp_path, "full").read_text(encoding="utf-8").splitlines(),
     )
     assert not ForgeAnonymity.findings(
         f"reach {LAN}.7.105",
-        ForgeAnonymity.pattern_file(tmp_path, "denylist").read_text().splitlines(),
+        ForgeAnonymity.pattern_file(tmp_path, "denylist").read_text(encoding="utf-8").splitlines(),
     ), "a fork checked by the denylist only keeps its upstream's addresses"
 
 
 def test_rewriting_the_pattern_files_replaces_a_wider_mode_left_behind(tmp_path):
     full = ForgeAnonymity.pattern_file(tmp_path, "full")
     full.parent.mkdir(parents=True)
-    full.write_text("old\n")
+    full.write_text("old\n", encoding="utf-8")
     full.chmod(0o644)
     ForgeAnonymity.write_patterns(tmp_path)
-    assert stat.S_IMODE(full.stat().st_mode) == 0o600 and "old" not in full.read_text()
+    assert stat.S_IMODE(full.stat().st_mode) == 0o600 and "old" not in full.read_text(
+        encoding="utf-8"
+    )
 
 
 def test_install_writes_executable_hooks_and_removes_a_trigger_no_longer_wanted(tmp_path):
@@ -119,23 +123,31 @@ def test_install_writes_executable_hooks_and_removes_a_trigger_no_longer_wanted(
     ForgeAnonymity.install(repository, "full", ["tests/test_anonymity.py"], True, trigger=True)
     hook = repository / "hooks" / "pre-receive.d" / forge_anonymity.HOOK_NAME
     trigger = repository / "hooks" / "post-receive.d" / forge_anonymity.TRIGGER_HOOK_NAME
-    assert stat.S_IMODE(hook.stat().st_mode) == 0o755 and "anonymity-full.pcre" in hook.read_text()
-    assert stat.S_IMODE(trigger.stat().st_mode) == 0o755 and "pushed" in trigger.read_text()
+    assert stat.S_IMODE(hook.stat().st_mode) == 0o755 and "anonymity-full.pcre" in hook.read_text(
+        encoding="utf-8"
+    )
+    assert stat.S_IMODE(trigger.stat().st_mode) == 0o755 and "pushed" in trigger.read_text(
+        encoding="utf-8"
+    )
     ForgeAnonymity.install(repository, "off", [], False, trigger=False)
     assert not trigger.exists(), "a repository no longer mirrored stops waking the mirror"
-    assert hook.read_text().endswith("exit 0\n") and "pcre" not in hook.read_text()
-    assert "frozen" in hook.read_text(), "an unchecked repository still refuses pushes while frozen"
+    assert hook.read_text(encoding="utf-8").endswith("exit 0\n") and "pcre" not in hook.read_text(
+        encoding="utf-8"
+    )
+    assert "frozen" in hook.read_text(encoding="utf-8"), (
+        "an unchecked repository still refuses pushes while frozen"
+    )
 
 
 def test_a_hook_rewrite_that_fails_leaves_the_old_hook_whole(tmp_path, monkeypatch):
     repository = tmp_path / "o" / "r.git"
     ForgeAnonymity.install(repository, "full", [], True, trigger=False)
     hook = repository / "hooks" / "pre-receive.d" / forge_anonymity.HOOK_NAME
-    before = hook.read_text()
+    before = hook.read_text(encoding="utf-8")
     monkeypatch.setattr(ForgeAnonymity, "hook_script", classmethod(lambda cls, *a: "\udc80"))
     with pytest.raises(UnicodeEncodeError):
         ForgeAnonymity.install(repository, "full", [], True, trigger=False)
-    assert hook.read_text() == before, "a push meanwhile still runs the whole check"
+    assert hook.read_text(encoding="utf-8") == before, "a push meanwhile still runs the whole check"
     assert stat.S_IMODE(hook.stat().st_mode) == 0o755
     assert [path.name for path in hook.parent.iterdir()] == [hook.name]
 

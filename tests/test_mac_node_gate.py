@@ -92,14 +92,15 @@ def _fit_fixture(
     """Write a self-contained `RAGON_FIT_FIXTURES` folder so `fit.sh` never probes the host."""
     folder = tmp_path / name
     folder.mkdir(exist_ok=True)
-    (folder / "uname_s").write_text("Darwin\n")
-    (folder / "sw_vers").write_text(f"{os_version}\n")
-    (folder / "cpu_brand").write_text(f"{cpu_brand}\n")
-    (folder / "ioreg_agx").write_text('"gpu-core-count" = 40\n')
-    (folder / "memsize").write_text(f"{memsize}\n")
+    (folder / "uname_s").write_text("Darwin\n", encoding="utf-8")
+    (folder / "sw_vers").write_text(f"{os_version}\n", encoding="utf-8")
+    (folder / "cpu_brand").write_text(f"{cpu_brand}\n", encoding="utf-8")
+    (folder / "ioreg_agx").write_text('"gpu-core-count" = 40\n', encoding="utf-8")
+    (folder / "memsize").write_text(f"{memsize}\n", encoding="utf-8")
     (folder / "df").write_text(
         "Filesystem 1024-blocks Used Available Capacity Mounted on\n"
-        "/dev/disk3s1 976490576 544477264 432013312 54% /\n"
+        "/dev/disk3s1 976490576 544477264 432013312 54% /\n",
+        encoding="utf-8",
     )
     return folder
 
@@ -111,12 +112,14 @@ def _env(tmp_path: Path) -> dict[str, str]:
     env = dict(os.environ, PATH="/usr/bin:/bin", TMPDIR=str(tmp_path))
     for name in ("RAGON", "RAGON_ADMIN", "RAGON_SEARCH", "SSH", "SSH_KEYGEN", "ENGINE_PID_CMD"):
         stub = stubs / name.lower()
-        stub.write_text(f'#!/bin/sh\necho "{name} $*" >> "{tmp_path / "ran"}"\nexit 1\n')
+        stub.write_text(
+            f'#!/bin/sh\necho "{name} $*" >> "{tmp_path / "ran"}"\nexit 1\n', encoding="utf-8"
+        )
         stub.chmod(0o755)
         env[name] = str(stub)
     # Linux on every box, so a Mac checkout never starts a real gate run.
     uname = stubs / "uname"
-    uname.write_text("#!/bin/sh\necho Linux\n")
+    uname.write_text("#!/bin/sh\necho Linux\n", encoding="utf-8")
     uname.chmod(0o755)
     env["UNAME"] = str(uname)
     env["RAGON_FIT_FIXTURES"] = str(_fit_fixture(tmp_path, "fit_node"))
@@ -126,7 +129,7 @@ def _env(tmp_path: Path) -> dict[str, str]:
 def _ran(tmp_path: Path) -> str:
     """The stubbed commands a run called, empty when it ran none."""
     marker = tmp_path / "ran"
-    return marker.read_text() if marker.exists() else ""
+    return marker.read_text(encoding="utf-8") if marker.exists() else ""
 
 
 def _gate(
@@ -141,7 +144,7 @@ def _gate(
         text=True,
         timeout=60,
     )
-    text = report.read_text()
+    text = report.read_text(encoding="utf-8")
     rows = {g: (status, detail) for g, status, detail in ROW.findall(text)}
     return done.returncode, rows, text
 
@@ -162,7 +165,9 @@ def test_scripts_parse_and_avoid_bash4() -> None:
     for script in (GATE, TWIN):
         subprocess.run(["bash", "-n", str(script)], check=True)
         text = "\n".join(
-            row for row in script.read_text().splitlines() if not row.lstrip().startswith("#")
+            row
+            for row in script.read_text(encoding="utf-8").splitlines()
+            if not row.lstrip().startswith("#")
         )
         for construct in (
             "declare -A",
@@ -180,7 +185,7 @@ def test_scripts_parse_and_avoid_bash4() -> None:
 
 def test_thresholds_are_the_specs() -> None:
     """Each threshold constant equals the spec's value, so a loosening shows in this file."""
-    text = GATE.read_text()
+    text = GATE.read_text(encoding="utf-8")
     found = dict(re.findall(r"^([A-Z][A-Z0-9_]+)=(\S+)", text, re.MULTILINE))
     for name, value in THRESHOLDS.items():
         assert found.get(name) == value, name
@@ -208,7 +213,7 @@ def test_preview_dry_run_skips_the_engine_checks_with_a_reason(
 
 def test_the_scope_is_g8_and_g17_and_names_the_release_that_brings_them() -> None:
     """The scoped set is a visible constant; widening it is a loosening this test shows."""
-    text = GATE.read_text()
+    text = GATE.read_text(encoding="utf-8")
     found = dict(re.findall(r"^([A-Z][A-Z0-9_]+)=(\S+)", text, re.MULTILINE))
     assert found["SCOPE_RELEASE"] == '"0.9.10"'
     assert re.search(r'^SCOPE_CHECKS="G8 G17"$', text, re.MULTILINE)
@@ -329,7 +334,7 @@ def _mac_stand_ins(
     env = {}
     for name, body in bodies.items():
         stub = stubs / f"mac_{name.lower()}"
-        stub.write_text(f"#!/bin/sh\n{body}\n")
+        stub.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
         stub.chmod(0o755)
         env[name] = str(stub)
     return env
@@ -405,12 +410,13 @@ def test_real_run_g16_needs_a_new_engine_pid_after_the_kill(tmp_path: Path, stan
         pid_cmd = tmp_path / "engine_pid"
         pid_cmd.write_text(
             f'#!/bin/sh\necho x >> "{calls}"\n'
-            f'if [ "$(wc -l < "{calls}")" -le 1 ]; then echo {old}; else echo {new}; fi\n'
+            f'if [ "$(wc -l < "{calls}")" -le 1 ]; then echo {old}; else echo {new}; fi\n',
+            encoding="utf-8",
         )
         pid_cmd.chmod(0o755)
         evidence = tmp_path / "evidence"
         evidence.mkdir()
-        (evidence / "G16.env").write_text("power_cut_back=1\nfilevault=Off\n")
+        (evidence / "G16.env").write_text("power_cut_back=1\nfilevault=Off\n", encoding="utf-8")
         env = _mac_stand_ins(tmp_path, "137438953472", "root", boottime=_boottime(46))
         env["ENGINE_PID_CMD"] = str(pid_cmd)
         _, rows, _ = _gate(
@@ -435,7 +441,9 @@ def test_real_run_g16_needs_a_new_engine_pid_after_the_kill(tmp_path: Path, stan
 def test_a_failing_client_fails_the_run(tmp_path: Path, stand_in: str) -> None:
     """A client twin's failed line fails its check; a missing client row fails too."""
     results = tmp_path / "client.tsv"
-    results.write_text("G3\tfail\ta wrong key was accepted\tlinux\nG9\tpass\tok\tlinux\n")
+    results.write_text(
+        "G3\tfail\ta wrong key was accepted\tlinux\nG9\tpass\tok\tlinux\n", encoding="utf-8"
+    )
     code, rows, _ = _gate(
         tmp_path, "--dry-run", "--engine-url", stand_in, "--client-results", str(results)
     )
@@ -451,11 +459,14 @@ def test_full_stage_runs_the_engine_checks_against_their_evidence(
     """At --stage full nothing is skipped; evidence inside the bounds passes, outside fails."""
     evidence = tmp_path / "evidence"
     evidence.mkdir()
-    (evidence / "G6.env").write_text(GOOD_G6)
+    (evidence / "G6.env").write_text(GOOD_G6, encoding="utf-8")
     (evidence / "G4.env").write_text(
-        "host_gap_ms=1.4\ndecode_byte_model_fraction=0.93\nspec_equals_plain=1\nrepeat_identical=1\n"
+        "host_gap_ms=1.4\ndecode_byte_model_fraction=0.93\nspec_equals_plain=1\nrepeat_identical=1\n",
+        encoding="utf-8",
     )
-    (evidence / "G20.env").write_text("mcnemar_p=0.01\nmac_resolved=10\ngb10_resolved=20\n")
+    (evidence / "G20.env").write_text(
+        "mcnemar_p=0.01\nmac_resolved=10\ngb10_resolved=20\n", encoding="utf-8"
+    )
     code, rows, _ = _gate(
         tmp_path,
         "--dry-run",
@@ -482,7 +493,7 @@ def test_l3_evidence_for_another_candidate_fails(tmp_path: Path, stand_in: str) 
     """G6 checks the L3 gate ran on this release candidate, not just that one passed."""
     evidence = tmp_path / "evidence"
     evidence.mkdir()
-    (evidence / "G6.env").write_text(GOOD_G6)
+    (evidence / "G6.env").write_text(GOOD_G6, encoding="utf-8")
     _, rows, _ = _gate(
         tmp_path,
         "--dry-run",
@@ -533,7 +544,7 @@ def test_twin_fails_on_evidence_out_of_line(tmp_path: Path) -> None:
     evidence = tmp_path / "evidence"
     evidence.mkdir()
     (evidence / "G11.env").write_text(
-        "commit_in_worktree=1\nattempts=3\nreport=1\nmerged=0\npushed=1\n"
+        "commit_in_worktree=1\nattempts=3\nreport=1\nmerged=0\npushed=1\n", encoding="utf-8"
     )
     done = _twin(tmp_path, "--evidence", str(evidence), "--checks", "G11 G13")
     assert done.returncode == 1
@@ -545,13 +556,13 @@ def test_twin_fails_on_evidence_out_of_line(tmp_path: Path) -> None:
 def test_twin_holds_the_g7_turn_limit_the_gate_holds(tmp_path: Path) -> None:
     """The twin's G7 limit is the node script's, and a turn over it fails while one under passes."""
     pattern = r"^G7_TURN_LIMIT_S=(\S+)"
-    assert re.findall(pattern, TWIN.read_text(), re.MULTILINE) == ["600"]
-    assert re.findall(pattern, GATE.read_text(), re.MULTILINE) == ["600"]
+    assert re.findall(pattern, TWIN.read_text(encoding="utf-8"), re.MULTILINE) == ["600"]
+    assert re.findall(pattern, GATE.read_text(encoding="utf-8"), re.MULTILINE) == ["600"]
     evidence = tmp_path / "evidence"
     evidence.mkdir()
     rows = {}
     for seconds in ("120", "601"):
-        (evidence / "G7.env").write_text(f"completed=1\nturn_seconds={seconds}\n")
+        (evidence / "G7.env").write_text(f"completed=1\nturn_seconds={seconds}\n", encoding="utf-8")
         done = _twin(tmp_path, "--evidence", str(evidence), "--checks", "G7")
         rows[seconds] = (done.returncode, done.stdout.split("\t")[:3])
     assert rows["120"] == (0, ["G7", "pass", "completed in 120s"])
@@ -570,7 +581,7 @@ def test_twin_g2_needs_the_node_found_and_its_model_reached(tmp_path: Path) -> N
     for case, listing in lists.items():
         env = _env(tmp_path)
         ragon = tmp_path / "stubs" / "ragon"
-        ragon.write_text(f"#!/bin/sh\necho '{listing}'\n")
+        ragon.write_text(f"#!/bin/sh\necho '{listing}'\n", encoding="utf-8")
         env["RAGON"] = str(ragon)
         done = subprocess.run(
             ["bash", str(TWIN), "--node", "gate-box", "--checks", "G2"],

@@ -55,7 +55,9 @@ def tools(monkeypatch, ldd, patchelf_returncode=0):
 def test_a_runtime_made_from_the_installed_binaries_is_not_rebuilt(host, monkeypatch):
     target = SweBenchRuntime.directory()
     target.mkdir()
-    (target / STAMP_NAME).write_text(SweBenchRuntime.source_hash(host["ragon"]) + "\n")
+    (target / STAMP_NAME).write_text(
+        SweBenchRuntime.source_hash(host["ragon"]) + "\n", encoding="utf-8"
+    )
     monkeypatch.setattr(swe_bench_runtime.subprocess, "run", lambda *a, **k: pytest.fail("rebuilt"))
     assert SweBenchRuntime.ensure(host["ragon"], "patchelf") == SweBenchRuntime.source_hash(
         host["ragon"]
@@ -66,7 +68,7 @@ def test_a_build_points_the_copies_at_the_mounted_loader_and_libraries(host, mon
     calls = tools(monkeypatch, host["ldd"])
     wanted = SweBenchRuntime.ensure(host["ragon"], "patchelf")
     target = SweBenchRuntime.directory()
-    assert wanted and (target / STAMP_NAME).read_text().strip() == wanted
+    assert wanted and (target / STAMP_NAME).read_text(encoding="utf-8").strip() == wanted
     assert sorted(p.name for p in (target / "lib").iterdir()) == [
         "ld-linux-aarch64.so.1",
         "libc.so.6",
@@ -87,10 +89,10 @@ def test_a_build_points_the_copies_at_the_mounted_loader_and_libraries(host, mon
 def test_a_build_that_fails_keeps_the_runtime_there_was(host, monkeypatch, capsys):
     target = SweBenchRuntime.directory()
     (target / "bin").mkdir(parents=True)
-    (target / "bin" / "ragon").write_text("the old runtime")
+    (target / "bin" / "ragon").write_text("the old runtime", encoding="utf-8")
     tools(monkeypatch, host["ldd"], patchelf_returncode=1)
     assert SweBenchRuntime.ensure(host["ragon"], "patchelf") is None
-    assert (target / "bin" / "ragon").read_text() == "the old runtime"
+    assert (target / "bin" / "ragon").read_text(encoding="utf-8") == "the old runtime"
     assert not list(host["root"].joinpath("cache").glob(".runtime.*"))
     assert "Could not build the ragon runtime" in capsys.readouterr().out
 
@@ -129,7 +131,7 @@ def test_the_code_mode_host_is_copied_only_when_it_is_installed(host):
 def test_an_unreadable_stamp_reads_as_no_runtime(host):
     assert SweBenchRuntime.current_hash() is None
     SweBenchRuntime.directory().mkdir()
-    (SweBenchRuntime.directory() / STAMP_NAME).write_text("\n")
+    (SweBenchRuntime.directory() / STAMP_NAME).write_text("\n", encoding="utf-8")
     assert SweBenchRuntime.current_hash() is None
 
 

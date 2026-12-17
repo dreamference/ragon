@@ -87,7 +87,7 @@ def test_a_set_whose_manifest_lists_no_refs_does_not_restore(
 ):
     folder = tmp_path / "sets" / NAME
     make_set(folder, repositories)
-    (folder / "manifest.json").write_text(manifest)
+    (folder / "manifest.json").write_text(manifest, encoding="utf-8")
     assert ForgeBackup.check(folder) == 1
     assert "does not restore" in capsys.readouterr().out
     assert ForgeBackup.install_data(folder) == (None, None)
@@ -101,8 +101,8 @@ def test_a_dump_without_a_database_does_not_restore(tmp_path, capsys):
         info = tarfile.TarInfo("app.ini")
         archive.addfile(info, io.BytesIO(b""))
     (folder / "dump.tar.gz").write_bytes(dump.getvalue())
-    (folder / "manifest.json").write_text('{"refs": {}}')
-    (folder / "secrets.json").write_text("{}")
+    (folder / "manifest.json").write_text('{"refs": {}}', encoding="utf-8")
+    (folder / "secrets.json").write_text("{}", encoding="utf-8")
     assert ForgeBackup.check(folder) == 1
     assert "holds no database" in capsys.readouterr().out
 
@@ -110,13 +110,13 @@ def test_a_dump_without_a_database_does_not_restore(tmp_path, capsys):
 def test_a_set_that_does_not_restore_leaves_the_current_data_in_place(tmp_path, capsys):
     data = ForgeSettings.data_dir()
     (data / "git").mkdir(parents=True)
-    (data / "git" / "keep").write_text("current")
+    (data / "git" / "keep").write_text("current", encoding="utf-8")
     folder = tmp_path / "sets" / NAME
     folder.mkdir(parents=True)
-    (folder / "manifest.json").write_text('{"refs": {}}')
+    (folder / "manifest.json").write_text('{"refs": {}}', encoding="utf-8")
     (folder / "dump.tar.gz").write_bytes(b"not gzip")
     assert ForgeBackup.install_data(folder) == (None, None)
-    assert (data / "git" / "keep").read_text() == "current"
+    assert (data / "git" / "keep").read_text(encoding="utf-8") == "current"
     assert [p.name for p in data.parent.iterdir() if p.name.startswith("data.")] == []
 
 
@@ -124,14 +124,16 @@ def test_installing_a_set_moves_the_current_data_aside(tmp_path, repositories, m
     monkeypatch.setattr(ForgeBackup, "host_name", classmethod(lambda cls: "node-b"))
     data = ForgeSettings.data_dir()
     data.mkdir(parents=True)
-    (data / "old").write_text("before")
+    (data / "old").write_text("before", encoding="utf-8")
     folder = tmp_path / "sets" / NAME
     manifest = make_set(folder, repositories)
     installed, aside = ForgeBackup.install_data(folder)
     assert installed == manifest and aside == _aside(data)
-    assert (aside / "old").read_text() == "before"
+    assert (aside / "old").read_text(encoding="utf-8") == "before"
     assert (data / "git" / "repositories" / "owner" / "demo.git").is_dir()
-    assert ForgeSettings.secret_path("owner-password").read_text().strip() == "p" * 24
+    assert (
+        ForgeSettings.secret_path("owner-password").read_text(encoding="utf-8").strip() == "p" * 24
+    )
 
 
 def _aside(data: Path) -> Path:
@@ -272,16 +274,16 @@ def test_the_nightly_backup_stops_after_enough_nodes_and_fails_below_that(tmp_pa
 def test_a_set_without_its_secrets_does_not_restore(secrets, tmp_path, repositories, capsys):  # noqa: F811
     data = ForgeSettings.data_dir()
     data.mkdir(parents=True)
-    (data / "old").write_text("before")
+    (data / "old").write_text("before", encoding="utf-8")
     folder = tmp_path / "sets" / NAME
     make_set(folder, repositories)
     if secrets is None:
         (folder / "secrets.json").unlink()
     else:
-        (folder / "secrets.json").write_text(secrets)
+        (folder / "secrets.json").write_text(secrets, encoding="utf-8")
     # Else the push hook's denylist stays behind, and this node's old tokens face the set's forge.
     assert ForgeBackup.install_data(folder) == (None, None)
-    assert (data / "old").read_text() == "before"
+    assert (data / "old").read_text(encoding="utf-8") == "before"
     assert "secrets" in capsys.readouterr().out
 
 
@@ -289,7 +291,7 @@ def test_a_set_without_its_secrets_does_not_restore(secrets, tmp_path, repositor
 
 
 def test_a_set_without_readable_secrets_writes_nothing(tmp_path):
-    (tmp_path / "secrets.json").write_text("not json")
+    (tmp_path / "secrets.json").write_text("not json", encoding="utf-8")
     ForgeBackup.restore_secrets(tmp_path)
     assert not ForgeSettings.secrets_dir().exists() or not any(
         ForgeSettings.secrets_dir().iterdir()
@@ -299,11 +301,12 @@ def test_a_set_without_readable_secrets_writes_nothing(tmp_path):
 
 def test_restored_secrets_are_written_and_empty_ones_skipped(tmp_path):
     (tmp_path / "secrets.json").write_text(
-        json.dumps({"admin-token": "tok-1", "mirror-token": "", "unknown-file": "x"})
+        json.dumps({"admin-token": "tok-1", "mirror-token": "", "unknown-file": "x"}),
+        encoding="utf-8",
     )
     ForgeBackup.restore_secrets(tmp_path)
     folder = ForgeSettings.secrets_dir()
-    assert (folder / "admin-token").read_text().strip() == "tok-1"
+    assert (folder / "admin-token").read_text(encoding="utf-8").strip() == "tok-1"
     assert not (folder / "mirror-token").exists() and not (folder / "unknown-file").exists()
 
 
@@ -314,12 +317,18 @@ def test_a_restored_denylist_is_written_private_and_never_replaces_an_existing_o
 
     target = tmp_path / "conf" / "denylist"
     monkeypatch.setattr(forge_backup, "DENYLIST", str(target))
-    (tmp_path / "secrets.json").write_text(json.dumps({"anonymity-denylist": "alpha\n"}))
+    (tmp_path / "secrets.json").write_text(
+        json.dumps({"anonymity-denylist": "alpha\n"}), encoding="utf-8"
+    )
     ForgeBackup.restore_secrets(tmp_path)
-    assert target.read_text() == "alpha\n" and (target.stat().st_mode & 0o777) == 0o600
-    (tmp_path / "secrets.json").write_text(json.dumps({"anonymity-denylist": "beta\n"}))
+    assert (
+        target.read_text(encoding="utf-8") == "alpha\n" and (target.stat().st_mode & 0o777) == 0o600
+    )
+    (tmp_path / "secrets.json").write_text(
+        json.dumps({"anonymity-denylist": "beta\n"}), encoding="utf-8"
+    )
     ForgeBackup.restore_secrets(tmp_path)
-    assert target.read_text() == "alpha\n", "this node's own list wins"
+    assert target.read_text(encoding="utf-8") == "alpha\n", "this node's own list wins"
 
 
 def test_forge_backup_take_reports_a_failed_dump_and_returns_none(monkeypatch, capsys):

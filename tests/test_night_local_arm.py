@@ -99,7 +99,7 @@ WHO=installed
 
 def executable(path: Path, body: str) -> Path:
     """Writes an executable script."""
-    path.write_text(body)
+    path.write_text(body, encoding="utf-8")
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
     return path
 
@@ -141,15 +141,15 @@ def machine(tmp_path):
 
 def production_sglang(state: Path) -> None:
     """The machine by day: Ragon's SGLang behind the gate."""
-    (state / "image").write_text(SGLANG_IMAGE + "\n")
-    (state / "server").write_text("yes\n")
-    (state / "gate").write_text("yes\n")
+    (state / "image").write_text(SGLANG_IMAGE + "\n", encoding="utf-8")
+    (state / "server").write_text("yes\n", encoding="utf-8")
+    (state / "gate").write_text("yes\n", encoding="utf-8")
 
 
 def calls(state: Path) -> list[str]:
     """What the stand-ins were asked, in order."""
     path = state / "calls"
-    return path.read_text().splitlines() if path.exists() else []
+    return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
 
 
 def test_the_engine_arm_restarts_the_server_with_ragon_serve_from_the_worktree(machine):
@@ -173,7 +173,7 @@ def test_an_arm_already_served_is_not_restarted(machine):
 def test_serve_waits_while_a_run_holds_the_runner_lock(machine):
     run, state = machine
     production_sglang(state)
-    (state / "busy").write_text("2\n")
+    (state / "busy").write_text("2\n", encoding="utf-8")
     result = run("serve", "engine")
     assert result.returncode == 0, result.stderr
     assert calls(state).count("worktree server start --engine ragon") == 3
@@ -194,13 +194,13 @@ def test_restore_brings_back_sglang_by_the_installed_ragon_admin_and_notes_the_n
     run, state = machine
     production_sglang(state)
     assert run("serve", "engine").returncode == 0
-    before = (tmp_path / "local-arm" / "before").read_text()
+    before = (tmp_path / "local-arm" / "before").read_text(encoding="utf-8")
     assert f"image {SGLANG_IMAGE}" in before and "gate yes" in before
     result = run("restore")
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "restored"
     assert calls(state)[-2:] == ["installed server stop", "installed server start --engine sglang"]
-    assert (state / "image").read_text().strip() == SGLANG_IMAGE
+    assert (state / "image").read_text(encoding="utf-8").strip() == SGLANG_IMAGE
     # The record goes once production is back: the next night records its own.
     assert not (tmp_path / "local-arm" / "before").exists()
 
@@ -211,7 +211,7 @@ def test_restore_keep_leaves_the_arm_up(machine):
     assert run("serve", "engine").returncode == 0
     result = run("restore", "keep")
     assert result.returncode == 0 and result.stdout.strip() == "kept"
-    assert (state / "image").read_text().strip() == RAGON_IMAGE
+    assert (state / "image").read_text(encoding="utf-8").strip() == RAGON_IMAGE
     assert calls(state)[-1] == "worktree server start --engine ragon"
 
 
@@ -225,7 +225,7 @@ def test_restore_when_production_already_serves_touches_nothing(machine):
 
 def test_a_machine_whose_production_is_another_container_gets_that_back_and_no_sglang(machine):
     run, state = machine
-    (state / "prod-m0-prod8000").write_text("yes\n")
+    (state / "prod-m0-prod8000").write_text("yes\n", encoding="utf-8")
     settings = {"PROD_STOP": "m0-prod8000", "RESTORE_ENGINE": "none"}
     result = run("serve", "sglang", **settings)
     assert result.returncode == 0, result.stderr
@@ -236,7 +236,7 @@ def test_a_machine_whose_production_is_another_container_gets_that_back_and_no_s
     asked = calls(state)
     assert asked[-2:] == ["worktree server stop", "docker start m0-prod8000"]
     assert not any("installed" in line for line in asked)
-    assert (state / "prod-m0-prod8000").read_text().strip() == "yes"
+    assert (state / "prod-m0-prod8000").read_text(encoding="utf-8").strip() == "yes"
 
 
 def test_production_containers_and_an_sglang_restore_are_refused_together(machine):
@@ -260,11 +260,11 @@ def test_an_arms_engine_flags_and_environment_reach_its_container_and_nothing_el
     result = run("serve", "engine", **arm)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == f"ready engine {RAGON_IMAGE} --fair-pairing 1"
-    given = (state / "run").read_text().splitlines()
+    given = (state / "run").read_text(encoding="utf-8").splitlines()
     assert given[:3] == ["-e", "RAGON_STEP_TRACE=/root/t/n22-x.jsonl", "-d"]
     assert given[-3:] == ["serve", "--fair-pairing", "1"]
     # The gate's run names the server too, but not as its `--name`: nothing is added to it.
-    gate = (state / "gate-run").read_text().splitlines()
+    gate = (state / "gate-run").read_text(encoding="utf-8").splitlines()
     assert gate == [
         "-d",
         "--name",
@@ -280,12 +280,12 @@ def test_an_arms_engine_flags_and_environment_reach_its_container_and_nothing_el
     result = run("serve", "engine", ENGINE_ARGS="--fair-pairing 0")
     assert result.returncode == 0, result.stderr
     assert calls(state).count("worktree server start --engine ragon") == 2
-    given = (state / "run").read_text().splitlines()
+    given = (state / "run").read_text(encoding="utf-8").splitlines()
     assert given[-2:] == ["--fair-pairing", "0"] and "-e" not in given
     # And without any: restarted plain, the flags gone.
     assert run("serve", "engine").returncode == 0
     assert calls(state).count("worktree server start --engine ragon") == 3
-    assert (state / "run").read_text().splitlines()[-1] == "serve"
+    assert (state / "run").read_text(encoding="utf-8").splitlines()[-1] == "serve"
 
 
 def test_an_arm_whose_flags_never_reach_the_container_is_not_ready(machine):
@@ -304,7 +304,7 @@ def test_an_arm_with_only_a_step_trace_is_ready_once_its_environment_carries_it(
     result = run("serve", "engine", **arm)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == f"ready engine {RAGON_IMAGE}"
-    given = (state / "run").read_text().splitlines()
+    given = (state / "run").read_text(encoding="utf-8").splitlines()
     assert given[:3] == ["-e", "RAGON_STEP_TRACE=/root/t/n22-x.jsonl", "-d"]
     assert given[-1] == "serve"
     assert calls(state).count("worktree server start --engine ragon") == 1

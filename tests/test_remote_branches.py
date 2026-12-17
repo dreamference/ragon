@@ -462,7 +462,7 @@ def test_a_config_is_written_again_from_the_secret_and_the_store_key_on_disk():
     RemoteSettings.write_private("relay-secret", "the-secret")
     RemoteSettings.write_private("store-key", "the-store-key")
     assert RemoteControlPlane.rewrite_config(BOX) is True
-    config = RemoteSettings.path("server", "config.yaml").read_text()
+    config = RemoteSettings.path("server", "config.yaml").read_text(encoding="utf-8")
     assert "the-secret" in config and "the-store-key" in config
 
 
@@ -557,8 +557,8 @@ def test_an_address_record_cloudflare_refuses_fails_the_relay_name(cloudflare, c
 def _node_ca_relay(monkeypatch, tmp_path, update=True):
     """The node CA's relay certificate and the box's update, recorded."""
     crt, key = tmp_path / "relay.crt", tmp_path / "relay.key"
-    crt.write_text("node-ca-crt")
-    key.write_text("node-ca-key")
+    crt.write_text("node-ca-crt", encoding="utf-8")
+    key.write_text("node-ca-key", encoding="utf-8")
     sent = []
     monkeypatch.setattr(
         RemoteCertificateAuthority, "issue", classmethod(lambda cls, label, names: (crt, key))

@@ -21,7 +21,7 @@ def test_a_failed_write_raises_and_leaves_neither_a_staging_file_nor_the_target(
 
 
 def test_a_failed_write_keeps_the_previous_file(tmp_path, monkeypatch):
-    (tmp_path / "out.txt").write_text("old\n")
+    (tmp_path / "out.txt").write_text("old\n", encoding="utf-8")
 
     def refuse(*args, **kwargs):
         raise OSError("disk full")
@@ -30,14 +30,14 @@ def test_a_failed_write_keeps_the_previous_file(tmp_path, monkeypatch):
     with pytest.raises(OSError):
         SweBenchScratch.write_text(tmp_path, "out.txt", "new\n")
     assert [p.name for p in tmp_path.iterdir()] == ["out.txt"]
-    assert (tmp_path / "out.txt").read_text() == "old\n"
+    assert (tmp_path / "out.txt").read_text(encoding="utf-8") == "old\n"
 
 
 def test_a_listing_that_fails_midway_returns_what_it_has_and_closes_the_directory(
     tmp_path, monkeypatch
 ):
     (tmp_path / "sub").mkdir()
-    (tmp_path / "sub" / "a.log").write_text("x")
+    (tmp_path / "sub" / "a.log").write_text("x", encoding="utf-8")
     before = len(list(Path("/proc/self/fd").iterdir()))
 
     def broken(*args, **kwargs):

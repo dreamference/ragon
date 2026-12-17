@@ -21,7 +21,7 @@ def _workspace_packages() -> dict:
     """Maps each Codex workspace package name to its directory, read from the submodule's manifests."""
     packages = {}
     for manifest in map(str, pathlib.Path(CODEX_SUBMODULE_DIR, "codex-rs").rglob("Cargo.toml")):
-        with pathlib.Path(manifest).open() as handle:
+        with pathlib.Path(manifest).open(encoding="utf-8") as handle:
             match = re.search(r'^\[package\]\s*\nname = "([^"]+)"', handle.read(), re.M)
         if match:
             packages[match.group(1)] = str(pathlib.Path(manifest).parent)
@@ -50,7 +50,7 @@ def test_every_skipped_package_and_target_exists_in_the_pinned_codex():
 
 def test_a_skip_without_a_reason_is_refused(tmp_path):
     path = tmp_path / "skips.toml"
-    path.write_text('[[test]]\nfilter = "test(=x)"\n')
+    path.write_text('[[test]]\nfilter = "test(=x)"\n', encoding="utf-8")
     with pytest.raises(ValueError, match="reason"):
         CodexTestRunner.load_skips(str(path))
 
@@ -124,10 +124,11 @@ def test_the_export_is_put_back_at_the_version_upstreams_tests_expect(tmp_path):
     manifest = tmp_path / "codex-rs" / "Cargo.toml"
     manifest.parent.mkdir()
     manifest.write_text(
-        '[workspace.package]\nversion = "0.158.0"\n\n[dependencies]\nx = { version = "1.2.3" }\n'
+        '[workspace.package]\nversion = "0.158.0"\n\n[dependencies]\nx = { version = "1.2.3" }\n',
+        encoding="utf-8",
     )
     CodexTestRunner.reset_workspace_version(str(tmp_path))
-    text = manifest.read_text()
+    text = manifest.read_text(encoding="utf-8")
     assert '[workspace.package]\nversion = "0.0.0"' in text and 'version = "1.2.3"' in text
 
 
@@ -137,7 +138,7 @@ def test_the_run_tests_the_export_and_never_the_submodule(tmp_path, monkeypatch)
     monkeypatch.setattr(runner_module, "BUILD_CACHE_DIR", str(tmp_path))
     (tmp_path / "test-src" / "codex-rs").mkdir(parents=True)
     (tmp_path / "test-src" / "codex-rs" / "Cargo.toml").write_text(
-        '[workspace.package]\nversion = "1"\n'
+        '[workspace.package]\nversion = "1"\n', encoding="utf-8"
     )
     calls = []
 
@@ -256,26 +257,29 @@ def test_the_overlay_replaces_upstream_snapshots_and_applies_the_test_patches(
     export = tmp_path / "export"
     snap = export / "codex-rs" / "tui" / "src" / "snapshots" / "header.snap"
     snap.parent.mkdir(parents=True)
-    snap.write_text(BOXED_UPSTREAM)
+    snap.write_text(BOXED_UPSTREAM, encoding="utf-8")
     test_file = export / "codex-rs" / "tui" / "tests" / "suite.rs"
     test_file.parent.mkdir(parents=True)
-    test_file.write_text('wait_for_screen("Ask Codex to do anything");\n')
+    test_file.write_text('wait_for_screen("Ask Codex to do anything");\n', encoding="utf-8")
     subprocess.run(["git", "init", "-q"], cwd=export, check=True)
 
     overlay = tmp_path / "snapshots"
     (overlay / "tui" / "src" / "snapshots").mkdir(parents=True)
-    (overlay / "tui" / "src" / "snapshots" / "header.snap").write_text("ragon's\n")
+    (overlay / "tui" / "src" / "snapshots" / "header.snap").write_text(
+        "ragon's\n", encoding="utf-8"
+    )
     patches = tmp_path / "patches"
     patches.mkdir()
     (patches / "0001-tests.patch").write_text(
         "--- a/codex-rs/tui/tests/suite.rs\n+++ b/codex-rs/tui/tests/suite.rs\n@@ -1 +1 @@\n"
-        '-wait_for_screen("Ask Codex to do anything");\n+wait_for_screen("Ask Ragon to do anything");\n'
+        '-wait_for_screen("Ask Codex to do anything");\n+wait_for_screen("Ask Ragon to do anything");\n',
+        encoding="utf-8",
     )
     monkeypatch.setattr(runner_module, "SNAPSHOT_OVERLAY_DIR", str(overlay))
     monkeypatch.setattr(runner_module, "TEST_PATCHES_DIR", str(patches))
     assert CodexTestRunner.apply_test_overlay(str(export))
-    assert snap.read_text() == "ragon's\n"
-    assert "Ask Ragon" in test_file.read_text()
+    assert snap.read_text(encoding="utf-8") == "ragon's\n"
+    assert "Ask Ragon" in test_file.read_text(encoding="utf-8")
 
 
 def _cells(text: str) -> int:
@@ -336,7 +340,7 @@ def test_an_overlay_snapshot_with_no_upstream_original_stops_the_run(tmp_path, m
     (tmp_path / "export" / "codex-rs").mkdir(parents=True)
     overlay = tmp_path / "snapshots"
     (overlay / "tui").mkdir(parents=True)
-    (overlay / "tui" / "removed_upstream.snap").write_text("stale\n")
+    (overlay / "tui" / "removed_upstream.snap").write_text("stale\n", encoding="utf-8")
     monkeypatch.setattr(runner_module, "SNAPSHOT_OVERLAY_DIR", str(overlay))
     monkeypatch.setattr(runner_module, "TEST_PATCHES_DIR", str(tmp_path / "none"))
     assert not CodexTestRunner.apply_test_overlay(str(tmp_path / "export"))
@@ -354,7 +358,7 @@ def test_insta_never_rewrites_snapshots_in_an_ordinary_run(monkeypatch):
 
 def test_the_shipped_test_patches_touch_only_test_files():
     for name in (entry.name for entry in pathlib.Path(runner_module.TEST_PATCHES_DIR).iterdir()):
-        with (pathlib.Path(runner_module.TEST_PATCHES_DIR) / name).open() as handle:
+        with (pathlib.Path(runner_module.TEST_PATCHES_DIR) / name).open(encoding="utf-8") as handle:
             paths = re.findall(r"^\+\+\+ b/(\S+)", handle.read(), flags=re.M)
         assert paths, name
         for path in paths:
@@ -490,7 +494,9 @@ def test_ensure_nextest_handles_stamp_unsupported_target_network_error_and_valid
     )
     assert CodexTestRunner.ensure_nextest() == str(tools)
     assert (tools / "cargo-nextest").read_bytes() == b"#!/bin/sh\necho nextest\n"
-    assert (tools / "cargo-nextest.version").read_text().strip() == runner_module.NEXTEST_VERSION
+    assert (tools / "cargo-nextest.version").read_text(
+        encoding="utf-8"
+    ).strip() == runner_module.NEXTEST_VERSION
 
     # Stamp hit skips download.
     monkeypatch.setattr(
@@ -545,7 +551,7 @@ def test_apply_test_overlay_refuses_broken_patch(tmp_path, monkeypatch):
     (export / "codex-rs").mkdir(parents=True)
     patches = tmp_path / "patches"
     patches.mkdir()
-    (patches / "0001-bad.patch").write_text("not a valid git patch\n")
+    (patches / "0001-bad.patch").write_text("not a valid git patch\n", encoding="utf-8")
     monkeypatch.setattr(runner_module, "SNAPSHOT_OVERLAY_DIR", str(tmp_path / "no-snaps"))
     monkeypatch.setattr(runner_module, "TEST_PATCHES_DIR", str(patches))
     assert not CodexTestRunner.apply_test_overlay(str(export))
@@ -558,18 +564,19 @@ def test_patches_apply_to_the_export_when_the_home_is_a_git_work_tree(tmp_path, 
     home = tmp_path / "home"
     export = home / ".cache" / "export"
     (export / "codex-rs").mkdir(parents=True)
-    (export / "codex-rs" / "f.rs").write_text("upstream\n")
+    (export / "codex-rs" / "f.rs").write_text("upstream\n", encoding="utf-8")
     subprocess.run(["git", "init", "-q", str(home)], check=True)
     patches = tmp_path / "patches"
     patches.mkdir()
     (patches / "0001-tests.patch").write_text(
         "diff --git a/codex-rs/f.rs b/codex-rs/f.rs\n--- a/codex-rs/f.rs\n+++ b/codex-rs/f.rs\n"
-        "@@ -1 +1 @@\n-upstream\n+patched\n"
+        "@@ -1 +1 @@\n-upstream\n+patched\n",
+        encoding="utf-8",
     )
     monkeypatch.setattr(runner_module, "SNAPSHOT_OVERLAY_DIR", str(tmp_path / "no-snaps"))
     monkeypatch.setattr(runner_module, "TEST_PATCHES_DIR", str(patches))
     assert CodexTestRunner.apply_test_overlay(str(export))
-    assert (export / "codex-rs" / "f.rs").read_text() == "patched\n"
+    assert (export / "codex-rs" / "f.rs").read_text(encoding="utf-8") == "patched\n"
 
 
 def test_snapshot_hashes_and_accept_snapshots_classify_name_only_refused_and_pending(
@@ -579,19 +586,19 @@ def test_snapshot_hashes_and_accept_snapshots_classify_name_only_refused_and_pen
     ws = export / "codex-rs"
     (ws / "tui" / "snapshots").mkdir(parents=True)
     (ws / "target" / "debug").mkdir(parents=True)
-    (ws / "target" / "debug" / "ignored.snap").write_text("ignored\n")
+    (ws / "target" / "debug" / "ignored.snap").write_text("ignored\n", encoding="utf-8")
     good_snap = ws / "tui" / "snapshots" / "ok.snap"
     bad_snap = ws / "tui" / "snapshots" / "bad.snap"
-    good_snap.write_text("---\nsource: tui\n---\nOpenAI Codex\n")
-    bad_snap.write_text("---\nsource: tui\n---\nOpenAI Codex\n")
+    good_snap.write_text("---\nsource: tui\n---\nOpenAI Codex\n", encoding="utf-8")
+    bad_snap.write_text("---\nsource: tui\n---\nOpenAI Codex\n", encoding="utf-8")
 
     before = CodexTestRunner.snapshot_hashes(str(ws))
     assert set(before) == {"tui/snapshots/ok.snap", "tui/snapshots/bad.snap"}
 
     # Rewrite both snapshots: ok.snap changes only the name, bad.snap changes content.
-    good_snap.write_text("---\nsource: tui\n---\nRagon\n")
-    bad_snap.write_text("---\nsource: tui\n---\nRagon something else\n")
-    (ws / "tui" / "snapshots" / "inline.pending-snap").write_text("pending\n")
+    good_snap.write_text("---\nsource: tui\n---\nRagon\n", encoding="utf-8")
+    bad_snap.write_text("---\nsource: tui\n---\nRagon something else\n", encoding="utf-8")
+    (ws / "tui" / "snapshots" / "inline.pending-snap").write_text("pending\n", encoding="utf-8")
 
     overlay = tmp_path / "overlay"
     monkeypatch.setattr(runner_module, "TEST_SOURCE_DIR", str(export))
@@ -607,7 +614,9 @@ def test_snapshot_hashes_and_accept_snapshots_classify_name_only_refused_and_pen
         ),
     )
     assert CodexTestRunner.accept_snapshots(before) == 1
-    assert (overlay / "tui" / "snapshots" / "ok.snap").read_text().endswith("Ragon\n")
+    assert (
+        (overlay / "tui" / "snapshots" / "ok.snap").read_text(encoding="utf-8").endswith("Ragon\n")
+    )
     assert not (overlay / "tui" / "snapshots" / "bad.snap").exists()
 
     # Without refused or pending snapshots, accept_snapshots returns 0.
@@ -639,7 +648,7 @@ def test_lld_dir_test_targets_scoped_and_temp_dir_collision(tmp_path, monkeypatc
         rustup / "toolchains" / f"1.95.0-{target}" / "lib" / "rustlib" / target / "bin" / "gcc-ld"
     )
     gcc_ld.mkdir(parents=True)
-    (gcc_ld / "ld.lld").write_text("")
+    (gcc_ld / "ld.lld").write_text("", encoding="utf-8")
     assert CodexTestRunner.lld_dir() == str(gcc_ld)
     env = CodexTestRunner.environment({}, "/tools", 2, "/tmp/pct12345678901")
     assert f"-B{gcc_ld}" in env["RUSTFLAGS"]
@@ -745,7 +754,7 @@ def test_run_guard_failures_and_build_abort(tmp_path, monkeypatch):
     # 5. apply_test_overlay failure returns 1.
     (tmp_path / "src" / "codex-rs").mkdir(parents=True)
     (tmp_path / "src" / "codex-rs" / "Cargo.toml").write_text(
-        '[workspace.package]\nversion = "0.158.0"\n'
+        '[workspace.package]\nversion = "0.158.0"\n', encoding="utf-8"
     )
     monkeypatch.setattr(
         runner_module.CodexBrandedBuilder,
@@ -818,7 +827,7 @@ def test_codex_test_runner_run_warns_when_the_temporary_root_is_not_tmp(tmp_path
     )
     (tmp_path / "src" / "codex-rs").mkdir(parents=True)
     (tmp_path / "src" / "codex-rs" / "Cargo.toml").write_text(
-        '[workspace.package]\nversion = "0.158.0"\n'
+        '[workspace.package]\nversion = "0.158.0"\n', encoding="utf-8"
     )
     monkeypatch.setattr(CodexTestRunner, "apply_test_overlay", classmethod(lambda cls, d: True))
     monkeypatch.setattr(

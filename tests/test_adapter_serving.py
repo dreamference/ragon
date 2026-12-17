@@ -371,7 +371,7 @@ def test_the_runtime_patch_is_applied_to_the_images_own_file_and_mounted_read_on
     patch = patch_for(ORIGINAL)
     assert SGLangRuntimePatcher.prepare("image@sha256:x", [patch]) is None
     written = SGLangRuntimePatcher.host_dir() / SGLangRuntimePatcher.file_name(patch)
-    assert "lora_path=None" in written.read_text()
+    assert "lora_path=None" in written.read_text(encoding="utf-8")
     assert image_file == [["docker", "create"], ["docker", "cp"], ["docker", "rm"]]
     assert SGLangRuntimePatcher.mount_args([patch]) == [
         "-v",
@@ -417,7 +417,7 @@ def test_prepare_writes_the_gates_list_or_removes_it(verified, monkeypatch):
     install()
     assert AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=True, engine=SGLANG) is True
     assert (AdapterServing.gate_dir() / LIST_FILE).stat().st_mode & 0o777 == 0o600
-    listing = json.loads((AdapterServing.gate_dir() / LIST_FILE).read_text())
+    listing = json.loads((AdapterServing.gate_dir() / LIST_FILE).read_text(encoding="utf-8"))
     assert listing["base"] == BASE and listing["max_loaded"] == 8
     assert listing["adapters"]["rust"]["path"].startswith(
         "/root/.cache/huggingface/hub/models--dreamference"
@@ -426,7 +426,10 @@ def test_prepare_writes_the_gates_list_or_removes_it(verified, monkeypatch):
         ModelGate.run_command(8000, "image").index("--entrypoint") - 1
     ].endswith(":/root/.cache/huggingface/hub:ro")
     AdapterServing.withdraw("rust")
-    assert json.loads((AdapterServing.gate_dir() / LIST_FILE).read_text())["adapters"] == {}
+    assert (
+        json.loads((AdapterServing.gate_dir() / LIST_FILE).read_text(encoding="utf-8"))["adapters"]
+        == {}
+    )
     # Behind no gate the list a former start wrote is removed, and the gate mounts nothing.
     assert AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=False, engine=SGLANG) is True
     assert not (AdapterServing.gate_dir() / LIST_FILE).exists()
@@ -603,8 +606,10 @@ def gate(tmp_path, monkeypatch):
                 "adapter_model.safetensors": "sha256:" + hashlib.sha256(name.encode()).hexdigest()
             },
         }
-    (state / LIST_FILE).write_text(json.dumps({"base": BASE, "max_loaded": 2, "adapters": folders}))
-    (state / KEY_FILE).write_text("engine-secret\n")
+    (state / LIST_FILE).write_text(
+        json.dumps({"base": BASE, "max_loaded": 2, "adapters": folders}), encoding="utf-8"
+    )
+    (state / KEY_FILE).write_text("engine-secret\n", encoding="utf-8")
     loop = asyncio.new_event_loop()
     service = ModelGateService(
         ("127.0.0.1", 0), ("127.0.0.1", engine.server_address[1]), str(state)
@@ -645,10 +650,10 @@ def test_an_adapter_is_loaded_once_from_the_list_and_its_id_rewritten_both_ways(
 
 def test_ragon_serve_is_asked_for_an_adapter_by_its_name_in_the_library(gate):
     # The engine refuses a path; the gate's own hash check still reads the absolute one.
-    listing = json.loads((gate["state"] / LIST_FILE).read_text())
+    listing = json.loads((gate["state"] / LIST_FILE).read_text(encoding="utf-8"))
     listing["engine"] = "ragon"
     listing["adapters"]["rust"]["library_name"] = "lora.rust"
-    (gate["state"] / LIST_FILE).write_text(json.dumps(listing))
+    (gate["state"] / LIST_FILE).write_text(json.dumps(listing), encoding="utf-8")
     call(gate["port"], "/v1/responses", {"model": f"{BASE}+rust", "input": "hi"})
     loads = [entry for entry in Engine.seen if entry[1] == "/load_lora_adapter"]
     assert [entry[3] for entry in loads] == [{"lora_name": "rust", "lora_path": "lora.rust"}]
@@ -733,7 +738,7 @@ def test_only_a_posts_body_is_read_for_an_adapter(gate):
     ],
 )
 def test_a_list_that_names_no_adapters_serves_none(tmp_path, record):
-    (tmp_path / LIST_FILE).write_text(json.dumps(record))
+    (tmp_path / LIST_FILE).write_text(json.dumps(record), encoding="utf-8")
     assert ModelGateAdapters(str(tmp_path), ("127.0.0.1", 1)).listing() is None
 
 
@@ -879,7 +884,9 @@ def test_prepare_for_ragon_serve_links_the_adapters_into_the_library(verified):
     assert (hub / "lora.rust").readlink() == pathlib.Path(entry["snapshot"])
     assert (hub / "lora.rust" / "adapter_model.safetensors").is_file()
     assert not (hub / "lora.removed").is_symlink()
-    listed = json.loads((AdapterServing.gate_dir() / LIST_FILE).read_text())["adapters"]["rust"]
+    listed = json.loads((AdapterServing.gate_dir() / LIST_FILE).read_text(encoding="utf-8"))[
+        "adapters"
+    ]["rust"]
     assert listed["library_name"] == "lora.rust"
     assert listed["path"] == AdapterServing.container_path(entry)
 
@@ -901,14 +908,16 @@ def test_prepare_for_ragon_serve_names_the_engine_and_patches_nothing(verified, 
     )
     install()
     assert AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=True, engine="ragon") is True
-    listing = json.loads((AdapterServing.gate_dir() / LIST_FILE).read_text())
+    listing = json.loads((AdapterServing.gate_dir() / LIST_FILE).read_text(encoding="utf-8"))
     assert listing["engine"] == "ragon" and "rust" in listing["adapters"]
     # The same adapters on SGLang carry no engine name: the gate rewrites the id as before.
     monkeypatch.setattr(
         SGLangRuntimePatcher, "prepare", classmethod(lambda cls, image, patches: None)
     )
     AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=True, engine=SGLANG)
-    assert "engine" not in json.loads((AdapterServing.gate_dir() / LIST_FILE).read_text())
+    assert "engine" not in json.loads(
+        (AdapterServing.gate_dir() / LIST_FILE).read_text(encoding="utf-8")
+    )
 
 
 def test_adapter_serving_withdraw_removes_only_the_named_adapter(monkeypatch, tmp_path):
@@ -919,16 +928,16 @@ def test_adapter_serving_withdraw_removes_only_the_named_adapter(monkeypatch, tm
     monkeypatch.setattr(AdapterServing, "gate_dir", classmethod(lambda cls: state))
     AdapterServing.withdraw("rust")
     assert not (state / LIST_FILE).exists()
-    (state / LIST_FILE).write_text("not json")
+    (state / LIST_FILE).write_text("not json", encoding="utf-8")
     AdapterServing.withdraw("rust")
-    assert (state / LIST_FILE).read_text() == "not json"
-    (state / LIST_FILE).write_text(json.dumps({"base": BASE, "adapters": []}))
+    assert (state / LIST_FILE).read_text(encoding="utf-8") == "not json"
+    (state / LIST_FILE).write_text(json.dumps({"base": BASE, "adapters": []}), encoding="utf-8")
     AdapterServing.withdraw("rust")
-    assert json.loads((state / LIST_FILE).read_text())["adapters"] == []
+    assert json.loads((state / LIST_FILE).read_text(encoding="utf-8"))["adapters"] == []
     listing = {"base": BASE, "adapters": {"rust": {"path": "/x"}, "cpp": {"path": "/y"}}}
-    (state / LIST_FILE).write_text(json.dumps(listing))
+    (state / LIST_FILE).write_text(json.dumps(listing), encoding="utf-8")
     AdapterServing.withdraw("rust")
-    assert json.loads((state / LIST_FILE).read_text()) == {
+    assert json.loads((state / LIST_FILE).read_text(encoding="utf-8")) == {
         "base": BASE,
         "adapters": {"cpp": {"path": "/y"}},
     }

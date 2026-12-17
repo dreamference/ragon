@@ -596,7 +596,9 @@ def test_t9_production_resolver_uses_paired_node_id_and_strict_ssh(monkeypatch):
     NodeSettings.set_self_primary()
     path = NodePairing.record_path(NODE)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"node": NODE, "user": "sample", "address": "stale.example"}))
+    path.write_text(
+        json.dumps({"node": NODE, "user": "sample", "address": "stale.example"}), encoding="utf-8"
+    )
     calls = []
 
     def resolve(cls, record):
@@ -785,12 +787,12 @@ def test_the_member_lock_and_executable_work_without_fcntl(monkeypatch, tmp_path
     )
     monkeypatch.setitem(sys.modules, "msvcrt", fake)
     monkeypatch.setattr("sys.platform", "win32")
-    with Path(tmp_path / "lock").open("w+") as handle:
+    with Path(tmp_path / "lock").open("w+", encoding="utf-8") as handle:
         Serve.lock_exclusive(handle)
     assert locked == [(1, 1)]
     scripts = tmp_path / "Scripts"
     scripts.mkdir()
-    (scripts / "ragon-admin.exe").write_text("")
+    (scripts / "ragon-admin.exe").write_text("", encoding="utf-8")
     monkeypatch.setattr("sys.executable", str(tmp_path / "python.exe"))
     assert Serve.admin_executable() == str(scripts / "ragon-admin.exe")
 
@@ -1096,7 +1098,7 @@ def test_a_job_folder_without_a_readable_record_holds_the_node_while_its_unit_ma
 
     nonces = _Nonces()
     job = _started(units, nonces)
-    (AdminJobs.job_dir(job) / "record.json").write_text("{not json")
+    (AdminJobs.job_dir(job) / "record.json").write_text("{not json", encoding="utf-8")
     assert _answer(nonces("chat.start"))["refused"] == "busy_unreadable"
     units.active.clear()
     assert _answer(nonces("chat.start")) == {"ok": True, "summary": "done"}
@@ -1155,7 +1157,8 @@ def test_signed_linux_inline_action_locks_in_real_child(member, units, monkeypat
         "        assert not competing\n"
         "    return AdminRunner.labs_set(inputs)\n"
         "AdminRunner.HANDLERS['labs.set'] = change\n"
-        "sys.exit(AdminRunner.main())\n"
+        "sys.exit(AdminRunner.main())\n",
+        encoding="utf-8",
     )
     child.chmod(0o700)
     repo = str(Path(__file__).resolve().parents[1])

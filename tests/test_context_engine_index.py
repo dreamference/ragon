@@ -54,8 +54,8 @@ def names(paths: list[Path]) -> list[str]:
 def test_the_walk_skips_every_build_cache_and_version_control_directory(tmp_path: Path) -> None:
     for directory in IGNORED_DIRECTORIES:
         (tmp_path / "pkg" / directory).mkdir(parents=True)
-        (tmp_path / "pkg" / directory / "inside.py").write_text("x = 1\n")
-    (tmp_path / "lib.py").write_text("x = 1\n")
+        (tmp_path / "pkg" / directory / "inside.py").write_text("x = 1\n", encoding="utf-8")
+    (tmp_path / "lib.py").write_text("x = 1\n", encoding="utf-8")
     assert names(ContextEngine(workspace_root=str(tmp_path)).collect_files()) == ["lib.py"]
 
 
@@ -64,15 +64,15 @@ def test_binary_and_archive_extensions_are_skipped_even_when_their_bytes_look_li
     tmp_path: Path,
 ) -> None:
     for name in ("logo.png", "photo.jpg", "native.so", "bundle.zip", "cached.pyc"):
-        (tmp_path / name).write_text("not really binary\n")
-    (tmp_path / "lib.py").write_text("x = 1\n")
+        (tmp_path / name).write_text("not really binary\n", encoding="utf-8")
+    (tmp_path / "lib.py").write_text("x = 1\n", encoding="utf-8")
     assert names(ContextEngine(workspace_root=str(tmp_path)).collect_files()) == ["lib.py"]
 
 
 @pytest.mark.usefixtures("keyword_only")
 def test_a_file_of_exactly_one_mib_is_indexed_and_one_byte_more_is_skipped(tmp_path: Path) -> None:
-    (tmp_path / "edge.txt").write_text("a\n" * (ONE_MIB // 2))
-    (tmp_path / "over.txt").write_text("a\n" * (ONE_MIB // 2) + "a")
+    (tmp_path / "edge.txt").write_text("a\n" * (ONE_MIB // 2), encoding="utf-8")
+    (tmp_path / "over.txt").write_text("a\n" * (ONE_MIB // 2) + "a", encoding="utf-8")
     engine = ContextEngine(workspace_root=str(tmp_path))
     engine.index_workspace(force_reindex=True)
     assert set(engine.indexed_files) == {"edge.txt"}
@@ -101,11 +101,11 @@ def test_a_file_that_is_not_utf8_is_indexed_without_its_undecodable_bytes(tmp_pa
 @pytest.mark.usefixtures("keyword_only")
 def test_a_symlink_is_not_followed_out_of_the_workspace(tmp_path: Path) -> None:
     (tmp_path / "outside").mkdir()
-    (tmp_path / "outside" / "secret.txt").write_text("not this workspace's\n")
+    (tmp_path / "outside" / "secret.txt").write_text("not this workspace's\n", encoding="utf-8")
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     (workspace / "link.txt").symlink_to(tmp_path / "outside" / "secret.txt")
-    (workspace / "lib.py").write_text("x = 1\n")
+    (workspace / "lib.py").write_text("x = 1\n", encoding="utf-8")
     assert names(ContextEngine(workspace_root=str(workspace)).collect_files()) == ["lib.py"]
 
 
@@ -115,8 +115,8 @@ def test_in_a_git_workspace_build_output_git_does_not_ignore_is_still_skipped(
 ) -> None:
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
     (tmp_path / "target").mkdir()
-    (tmp_path / "target" / "build.rs").write_text("fn main() {}\n")
-    (tmp_path / "app.py").write_text("x = 1\n")
+    (tmp_path / "target" / "build.rs").write_text("fn main() {}\n", encoding="utf-8")
+    (tmp_path / "app.py").write_text("x = 1\n", encoding="utf-8")
     engine = ContextEngine(workspace_root=str(tmp_path))
     assert names(engine.collect_files()) == ["app.py"]
     # The parser checks again, so a caller that lists files itself cannot index build output.
@@ -164,9 +164,9 @@ def test_the_parse_pool_is_sized_to_the_work_and_capped_at_eight(
 def test_a_cached_index_is_loaded_unless_a_rebuild_is_forced(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    (tmp_path / "a.py").write_text("def alpha():\n    pass\n")
+    (tmp_path / "a.py").write_text("def alpha():\n    pass\n", encoding="utf-8")
     ContextEngine(workspace_root=str(tmp_path)).index_workspace(force_reindex=True)
-    (tmp_path / "b.py").write_text("def beta():\n    pass\n")
+    (tmp_path / "b.py").write_text("def beta():\n    pass\n", encoding="utf-8")
 
     cached = ContextEngine(workspace_root=str(tmp_path))
 
@@ -184,8 +184,8 @@ def test_a_forced_rebuild_forgets_a_deleted_file_in_memory_and_on_disk(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(embedding_calculator.EmbeddingCalculator, "_model", OnesModel())
-    (tmp_path / "a.py").write_text("def alpha():\n    pass\n")
-    (tmp_path / "gone.py").write_text("def vanished():\n    pass\n")
+    (tmp_path / "a.py").write_text("def alpha():\n    pass\n", encoding="utf-8")
+    (tmp_path / "gone.py").write_text("def vanished():\n    pass\n", encoding="utf-8")
     engine = ContextEngine(workspace_root=str(tmp_path))
     engine.index_workspace(force_reindex=True)
     (tmp_path / "gone.py").unlink()
@@ -208,9 +208,9 @@ def test_a_forced_rebuild_forgets_a_deleted_file_in_memory_and_on_disk(
 @pytest.mark.usefixtures("keyword_only")
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads a file whatever its mode")
 def test_a_file_that_cannot_be_read_is_skipped_and_the_rest_is_indexed(tmp_path: Path) -> None:
-    (tmp_path / "app.py").write_text("def main():\n    pass\n")
+    (tmp_path / "app.py").write_text("def main():\n    pass\n", encoding="utf-8")
     locked = tmp_path / "locked.py"
-    locked.write_text("def hidden():\n    pass\n")
+    locked.write_text("def hidden():\n    pass\n", encoding="utf-8")
     locked.chmod(0)
     engine = ContextEngine(workspace_root=str(tmp_path))
     # The parser runs in worker processes; asked directly, it answers None instead of raising.
@@ -237,7 +237,7 @@ def test_a_missing_or_unreadable_index_file_means_rebuild_not_a_crash(tmp_path: 
 def test_keyword_search_answers_nothing_for_punctuation_or_a_broken_database(
     tmp_path: Path,
 ) -> None:
-    (tmp_path / "a.py").write_text("def alpha():\n    pass\n")
+    (tmp_path / "a.py").write_text("def alpha():\n    pass\n", encoding="utf-8")
     engine = ContextEngine(workspace_root=str(tmp_path))
     engine.index_workspace(force_reindex=True)
     storage = engine.sqlite_storage

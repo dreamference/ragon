@@ -951,7 +951,7 @@ def test_t15_labs_set_persists_and_labs_list_reads_it_back(monkeypatch, tmp_path
     )
 
     path = tmp_path / "config.toml"
-    path.write_text("[night]\nbest_of = 2\n")
+    path.write_text("[night]\nbest_of = 2\n", encoding="utf-8")
     monkeypatch.setattr(ConfigPathResolver, "user_path", classmethod(lambda cls: path))
     assert not ModelMatrixRegistry.is_offered(DEFAULT_DIFFUSION_MODEL_ALIAS)
     for on in (True, False):
@@ -960,7 +960,7 @@ def test_t15_labs_set_persists_and_labs_list_reads_it_back(monkeypatch, tmp_path
         listed = labs_request("labs.list", {})["fields"]["switches"]
         assert [s["on"] for s in listed if s["name"] == "diffusion_sidecar"] == [on]
         assert ModelMatrixRegistry.is_offered(DEFAULT_DIFFUSION_MODEL_ALIAS) is on
-    assert "[night]\nbest_of = 2" in path.read_text()
+    assert "[night]\nbest_of = 2" in path.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(
@@ -982,12 +982,12 @@ def test_t15_invalid_labs_config_fails_closed_and_is_not_overwritten(monkeypatch
 
     path = tmp_path / "config.toml"
     broken = "[labs\ndiffusion_sidecar = true\n"
-    path.write_text(broken)
+    path.write_text(broken, encoding="utf-8")
     monkeypatch.setattr(ConfigPathResolver, "user_path", classmethod(lambda cls: path))
     assert ModelMatrixRegistry.diffusion_enabled() is False
     assert labs_request("labs.list", {})["ok"] is False
     assert labs_request("labs.set", {"switch": "diffusion_sidecar", "on": True})["ok"] is False
-    assert path.read_text() == broken
+    assert path.read_text(encoding="utf-8") == broken
 
 
 def _exec_json(payload: dict) -> dict:
@@ -1009,11 +1009,11 @@ def _fake_job_units(monkeypatch, home):
     node_id = "11111111-1111-4111-8111-111111111111"
     cfg = home / ".config" / "dreamference"
     cfg.mkdir(parents=True, exist_ok=True)
-    (cfg / "node-id").write_text(node_id)
+    (cfg / "node-id").write_text(node_id, encoding="utf-8")
     bin_dir = home / ".local" / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
     admin_bin = bin_dir / "ragon-admin"
-    admin_bin.write_text("#!/bin/sh\nexit 0\n")
+    admin_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     admin_bin.chmod(0o700)
     assert NodeIdentity.read() == node_id
 
@@ -1123,8 +1123,8 @@ def test_local_job_dispatch_runs_cli_worker_scrubs_secrets_and_releases_lock(mon
     for secret in (planted_in, planted_once):
         assert secret not in json.dumps(record)
         assert secret not in "\n".join(log["lines"])
-        assert secret not in (AdminJobs.job_dir(job_id) / "record.json").read_text()
-        assert secret not in (AdminJobs.job_dir(job_id) / "log.txt").read_text()
+        assert secret not in (AdminJobs.job_dir(job_id) / "record.json").read_text(encoding="utf-8")
+        assert secret not in (AdminJobs.job_dir(job_id) / "log.txt").read_text(encoding="utf-8")
 
     listed = _exec_json({"op": "job.list", "node": node_id})
     assert listed["ok"] is True and listed["jobs"][0]["id"] == job_id
@@ -1319,9 +1319,9 @@ def test_ambiguous_job_bindings_refuse_reads_and_mutations(monkeypatch):
     with pytest.raises(ValueError, match="ambiguous"):
         AdminJobs.index_record({**record, "node": "another-node"})
     path = AdminJobs.index_path()
-    original = json.loads(path.read_text())
+    original = json.loads(path.read_text(encoding="utf-8"))
     original["jobs"].append({**original["jobs"][0], "node": "another-node"})
-    path.write_text(json.dumps(original))
+    path.write_text(json.dumps(original), encoding="utf-8")
     before = path.read_bytes()
     for op in ("job.status", "job.log", "job.cancel", "job.list"):
         answer = _exec_json({"op": op, "job": job, "admin": admin})
@@ -1339,7 +1339,7 @@ def test_two_member_routes_with_the_same_id_fail_closed_after_restart(monkeypatc
     path = AdminJobs.index_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     entries = [{"id": job, "node": owner, "state": "running"} for owner in ("member-a", "member-b")]
-    path.write_text(json.dumps({"jobs": entries}))
+    path.write_text(json.dumps({"jobs": entries}), encoding="utf-8")
     before = path.read_bytes()
     admin = {"id": "u1", "username": "admin"}
     for op in ("job.status", "job.cancel", "job.log"):
@@ -1421,7 +1421,7 @@ def test_queued_result_scrubs_every_once_value_in_typed_fields(monkeypatch, tmp_
         "none": None,
     }
     assert record["result"]["summary"] == f"code {hidden}, first {hidden}"
-    text = (AdminJobs.job_dir(job_id) / "record.json").read_text()
+    text = (AdminJobs.job_dir(job_id) / "record.json").read_text(encoding="utf-8")
     for secret in (
         str(code),
         str(ratio),
@@ -1507,7 +1507,7 @@ def test_member_start_binding_is_idempotent_and_answers_its_receipt(monkeypatch)
     assert _exec_json({**bind, "refresh": True})["refused"] == "request"
     assert _exec_json({**bind, "requestKey": "not-a-key"})["refused"] == "request"
     # A binding whose index entry was pruned is restored by the retried start.
-    AdminJobs.index_path().write_text(json.dumps({"jobs": []}))
+    AdminJobs.index_path().write_text(json.dumps({"jobs": []}), encoding="utf-8")
     assert _exec_json(bind)["entry"]["state"] == "queued"
     assert [item["id"] for item in AdminJobs.index_entries()] == [job]
 
@@ -1539,7 +1539,7 @@ def test_the_real_helper_answers_every_receipt_step_web_reads(monkeypatch):
     from dreamference.admin.jobs import AdminJobs
 
     node, _, calls = _fake_job_units(monkeypatch, Path.home())
-    vector = json.loads(RECEIPTS_VECTOR.read_text())
+    vector = json.loads(RECEIPTS_VECTOR.read_text(encoding="utf-8"))
     assert vector["primary"] == node
     for step in vector["steps"]:
         assert _exec_json(step["request"]) == step["reply"], step["name"]
@@ -1620,7 +1620,7 @@ def test_an_action_conflict_over_a_pruned_entry_leaves_the_index_file_untouched(
     assert _exec_json(bind)["ok"] is True
     path = AdminJobs.index_path()
     # Pruned, in a form a rewrite would change (no indent, no newline).
-    path.write_text('{"jobs":[]}')
+    path.write_text('{"jobs":[]}', encoding="utf-8")
     before, inode = path.read_bytes(), path.stat().st_ino
     other_action = {**bind, "record": {**entry, "action": "adapter.install"}}
     assert _exec_json(other_action)["refused"] == "request"
@@ -1635,7 +1635,7 @@ def test_an_action_conflict_over_a_pruned_entry_leaves_the_index_file_untouched(
         assert _exec_json(refresh)["ok"] is False
         assert (path.read_bytes(), path.stat().st_ino) == (before, inode)
     # The same tuple restores the pruned entry.
-    path.write_text('{"jobs":[]}')
+    path.write_text('{"jobs":[]}', encoding="utf-8")
     assert _exec_json(bind)["entry"]["action"] == "server.stop"
     assert [item["id"] for item in AdminJobs.index_entries()] == [job]
 
@@ -1664,13 +1664,13 @@ def test_offline_member_bindings_are_checked_before_the_index_is_replaced(monkey
         [record, {**other, "state": "done", "admin": {"username": "sample"}}],
         [record, {**other, "admin": {"id": "u2", "username": " "}}],
     ):
-        path.write_text(json.dumps({"jobs": rows}))
+        path.write_text(json.dumps({"jobs": rows}), encoding="utf-8")
         before = path.read_bytes(), path.stat().st_ino
         for request in (unknown, listing, {"op": "job.status", "job": rows[-1]["id"]}):
             assert _exec_json(request)["ok"] is False
             assert (path.read_bytes(), path.stat().st_ino) == before
 
-    path.write_text(json.dumps({"jobs": [record, {**other, "state": "done"}]}))
+    path.write_text(json.dumps({"jobs": [record, {**other, "state": "done"}]}), encoding="utf-8")
     assert _exec_json(unknown) == {
         "ok": True,
         "node": member,
@@ -1730,7 +1730,7 @@ def test_job_list_checks_every_row_and_settles_local_jobs_in_one_replacement(mon
         [member, local | {"admin": {"id": "u2", "username": "other"}}],
         [member, member | {"node": node}],
     ):
-        path.write_text(json.dumps({"jobs": rows}))
+        path.write_text(json.dumps({"jobs": rows}), encoding="utf-8")
         before = path.read_bytes(), path.stat().st_ino
         answer = _exec_json({"op": "job.list"})
         assert (answer["ok"], answer["refused"]) == (False, "ownership")
@@ -1738,7 +1738,7 @@ def test_job_list_checks_every_row_and_settles_local_jobs_in_one_replacement(mon
         # Nothing settled: a refused list writes neither the index nor a local record.
         assert [AdminJobs.read(job)["state"] for job in (first, second)] == ["running"] * 2
 
-    path.write_text(json.dumps({"jobs": [member]}))
+    path.write_text(json.dumps({"jobs": [member]}), encoding="utf-8")
     jobs = {job["id"]: job for job in _exec_json({"op": "job.list"})["jobs"]}
     assert {job: jobs[job]["state"] for job in jobs} == {
         first: "interrupted",
@@ -1766,7 +1766,7 @@ def test_member_index_repair_requires_the_callers_settled_receipt(monkeypatch):
     repair = {"op": "job.repair", "requestKey": key, "record": record}
     path = AdminJobs.index_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text('{"jobs":[]}')
+    path.write_text('{"jobs":[]}', encoding="utf-8")
     before = path.read_bytes(), path.stat().st_ino
 
     def unchanged(request):
@@ -1816,17 +1816,17 @@ def test_member_index_repair_requires_the_callers_settled_receipt(monkeypatch):
         {"admin": {"id": "u1"}},
         *({"admin": {"id": value, "username": "sample"}} for value in ("", " ", 1, None, "u2")),
     ):
-        path.write_text(json.dumps({"jobs": [{**partial, **fields}]}))
+        path.write_text(json.dumps({"jobs": [{**partial, **fields}]}), encoding="utf-8")
         before = path.read_bytes(), path.stat().st_ino
         unchanged(repair)
         unchanged({**repair, "op": "job.index"})
         unchanged({**refresh, "record": record})
 
-    path.write_text(json.dumps({"jobs": [record, {**partial, "admin": None}]}))
+    path.write_text(json.dumps({"jobs": [record, {**partial, "admin": None}]}), encoding="utf-8")
     before = path.read_bytes(), path.stat().st_ino
     unchanged(repair)
 
-    path.write_text('{"jobs":[]}')
+    path.write_text('{"jobs":[]}', encoding="utf-8")
     before = path.read_bytes(), path.stat().st_ino
     unchanged({**repair, "record": partial})
     assert _exec_json(repair)["entry"]["admin"] == record["admin"]
@@ -1883,7 +1883,7 @@ def test_once_values_used_as_mapping_keys_never_reach_the_record(monkeypatch, tm
         "nested": [{hidden: 1, "null": 2}],
         "odd": {"('t', 1)": "f"},
     }
-    text = (AdminJobs.job_dir(job_id) / "record.json").read_text()
+    text = (AdminJobs.job_dir(job_id) / "record.json").read_text(encoding="utf-8")
     for secret in (str(code), str(ratio), "keyed_once_secret_41"):
         assert secret not in text
 
@@ -1961,7 +1961,7 @@ def test_a_key_json_cannot_write_never_stops_a_result_with_nothing_hidden(monkey
         DreamferenceCLIController.run_cli(["admin-exec", "--job", job_id])
     assert stop.value.code == 0
     states[AdminJobs.unit_name(job_id)] = "inactive"
-    disk = json.loads((AdminJobs.job_dir(job_id) / "record.json").read_text())
+    disk = json.loads((AdminJobs.job_dir(job_id) / "record.json").read_text(encoding="utf-8"))
     assert disk["state"] == "done"
     assert disk["result"]["fields"] == {
         "nested": [{"('tuple', 1)": "ok", "true": "flag", "null": "empty", "9": "nine"}],

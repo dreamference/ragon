@@ -37,7 +37,7 @@ MICROPHONE = "com.apple.security.device.audio-input"
 
 
 def workflow(name: str) -> dict[str, object]:
-    data = yaml.safe_load((WORKFLOWS / name).read_text())
+    data = yaml.safe_load((WORKFLOWS / name).read_text(encoding="utf-8"))
     assert isinstance(data, dict)
     return data
 
@@ -87,7 +87,7 @@ def test_every_run_block_parses_with_bash_n(tmp_path: Path, name: str) -> None:
     assert blocks
     for number, block in enumerate(blocks):
         script = tmp_path / f"run-{number}.sh"
-        script.write_text(re.sub(r"\$\{\{[^}]*\}\}", "placeholder", block))
+        script.write_text(re.sub(r"\$\{\{[^}]*\}\}", "placeholder", block), encoding="utf-8")
         result = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True)
         assert result.returncode == 0, f"{name} block {number}: {result.stderr}"
 
@@ -95,10 +95,12 @@ def test_every_run_block_parses_with_bash_n(tmp_path: Path, name: str) -> None:
 @pytest.mark.parametrize("script", sorted(MACOS.glob("*.sh")), ids=lambda p: p.name)
 def test_the_scripts_are_executable_and_parse(script: Path) -> None:
     assert os.access(script, os.X_OK)
-    assert script.read_text().startswith("#!/usr/bin/env bash\n")
+    assert script.read_text(encoding="utf-8").startswith("#!/usr/bin/env bash\n")
     assert subprocess.run(["bash", "-n", str(script)], capture_output=True).returncode == 0
     # macOS's own bash is 3.2: nothing of bash 4 that would break there.
-    assert not re.search(r"\b(mapfile|readarray)\b|declare -A|\$\{[^}]*,,\}", script.read_text())
+    assert not re.search(
+        r"\b(mapfile|readarray)\b|declare -A|\$\{[^}]*,,\}", script.read_text(encoding="utf-8")
+    )
 
 
 @pytest.mark.parametrize("name", ["mac-preview.yml", "build-clients.yml"])
@@ -133,7 +135,7 @@ def test_every_step_that_reads_an_apple_secret_is_the_gate_or_runs_only_when_sig
             if key.startswith("APPLE_"):
                 assert value == f"${{{{ secrets.{key} }}}}"
     # The secret names, and nothing else Apple, in the job.
-    used = set(re.findall(r"secrets\.(APPLE_\w+)", (WORKFLOWS / name).read_text()))
+    used = set(re.findall(r"secrets\.(APPLE_\w+)", (WORKFLOWS / name).read_text(encoding="utf-8")))
     assert used == set(SECRETS)
     # The keychain goes whatever happened.
     assert step(name, "Remove the Developer ID")["if"] == CLEANUP
@@ -147,7 +149,7 @@ def test_no_other_workflow_reads_the_apple_secrets() -> None:
             "mac-engine.yml",
             "forge-mac.yml",
         }:
-            assert "APPLE_" not in path.read_text(), path.name
+            assert "APPLE_" not in path.read_text(encoding="utf-8"), path.name
 
 
 def test_the_clients_are_signed_before_they_are_tested_and_notarised_before_they_are_packaged() -> (
@@ -227,13 +229,13 @@ def test_the_release_asks_for_signing_and_says_which_mac_app_it_carries() -> Non
 
 def run_gate(tmp_path: Path, sign: str, secrets: tuple[str, ...]) -> tuple[int, str, str]:
     output = tmp_path / "output"
-    output.write_text("")
+    output.write_text("", encoding="utf-8")
     env = {"PATH": os.environ["PATH"], "GITHUB_OUTPUT": str(output), "SIGN": sign}
     env.update(dict.fromkeys(secrets, "x"))
     result = subprocess.run(
         ["bash", str(MACOS / "signing_gate.sh")], env=env, capture_output=True, text=True
     )
-    return result.returncode, output.read_text(), result.stdout
+    return result.returncode, output.read_text(encoding="utf-8"), result.stdout
 
 
 def test_the_gate_signs_only_when_asked_and_every_secret_is_set(tmp_path: Path) -> None:
@@ -263,19 +265,23 @@ def test_the_entitlements_are_only_what_the_hardened_runtime_needs() -> None:
         "electron-app.plist",
         "electron-helper.plist",
     ]
-    signer = (MACOS / "sign_binaries.sh").read_text()
+    signer = (MACOS / "sign_binaries.sh").read_text(encoding="utf-8")
     assert "--options runtime" in signer and "--timestamp" in signer
     assert 'if [[ "$name" == codex-code-mode-host ]]; then' in signer
 
 
 def test_the_app_asks_for_the_microphone_in_its_info_plist() -> None:
-    forge = (ROOT / "desktop" / "electron" / "forge.config.js").read_text()
+    forge = (ROOT / "desktop" / "electron" / "forge.config.js").read_text(encoding="utf-8")
     assert "NSMicrophoneUsageDescription:" in forge
 
 
 def test_osx_sign_is_a_pinned_dependency_of_the_app() -> None:
-    package = json.loads((ROOT / "desktop" / "electron" / "package.json").read_text())
-    lock = json.loads((ROOT / "desktop" / "electron" / "package-lock.json").read_text())
+    package = json.loads(
+        (ROOT / "desktop" / "electron" / "package.json").read_text(encoding="utf-8")
+    )
+    lock = json.loads(
+        (ROOT / "desktop" / "electron" / "package-lock.json").read_text(encoding="utf-8")
+    )
     pinned = package["devDependencies"]["@electron/osx-sign"]
     assert re.fullmatch(r"\d+\.\d+\.\d+", pinned)
     assert lock["packages"]["node_modules/@electron/osx-sign"]["version"] == pinned

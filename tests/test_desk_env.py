@@ -207,9 +207,13 @@ def test_installer_refuses_other_operations(desk, args):
 def test_installer_does_not_read_working_directory_user_site_or_pythonpath(desk):
     outside = desk.root.parent
     _distribution(outside, "Untrusted", "1")
-    (outside / "sitecustomize.py").write_text("raise RuntimeError('loaded work file')\n")
-    (outside / "packaging.py").write_text("raise RuntimeError('loaded work file')\n")
-    (outside / "arbitrary.pth").write_text("import sys; sys.exit(99)\n")
+    (outside / "sitecustomize.py").write_text(
+        "raise RuntimeError('loaded work file')\n", encoding="utf-8"
+    )
+    (outside / "packaging.py").write_text(
+        "raise RuntimeError('loaded work file')\n", encoding="utf-8"
+    )
+    (outside / "arbitrary.pth").write_text("import sys; sys.exit(99)\n", encoding="utf-8")
     desk.env.update(
         PYTHONPATH=str(outside),
         PYTHONUSERBASE=str(outside),
@@ -234,7 +238,8 @@ def test_node_pack_runs_node_and_bundled_npx_but_never_npm(desk):
                 "bin": {"tool": "program.js"},
                 "scripts": {"postinstall": "touch executed"},
             }
-        )
+        ),
+        encoding="utf-8",
     )
     script = package / "program.js"
     script.touch()
@@ -283,7 +288,7 @@ MEMORY_PROBE = "import resource; print(resource.getrlimit(resource.RLIMIT_AS)[0]
 def test_python_aliases_client_default_configured_and_invocation_caps(desk):
     no_cap = desk.run("python", "-c", MEMORY_PROBE)
     assert no_cap.returncode == 0, no_cap.stderr
-    (desk.root / "memory-cap").write_text("512MiB\n")
+    (desk.root / "memory-cap").write_text("512MiB\n", encoding="utf-8")
     assert int(desk.run("python3", "-c", MEMORY_PROBE).stdout) == 512 * 1024**2
     assert int(desk.run("python", "--memory-cap", "128M", "-c", MEMORY_PROBE).stdout) == (
         128 * 1024**2

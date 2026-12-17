@@ -48,7 +48,7 @@ def test_accounts_admin_reset_key_export_import_usage(tmp_path, capsys):
     capsys.readouterr()
     assert AccountsAdmin.run(_parse("export"), store) == 0
     dump = tmp_path / "dump.json"
-    dump.write_text(capsys.readouterr().out)
+    dump.write_text(capsys.readouterr().out, encoding="utf-8")
     other = AccountsStore(tmp_path / "b.db", audit_sink=lambda _l: None)
     assert AccountsAdmin.run(_parse("import", str(dump)), other) == 0
     store.record_usage("u", "ragon", 3, 4)

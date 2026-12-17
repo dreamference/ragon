@@ -25,7 +25,7 @@ def _queue():
     tasks.mkdir(parents=True, exist_ok=True)
     for task_id, remote in ((TASK, {"sender": "node-b"}), (OWN_TASK, None)):
         record = {"id": task_id, "remote": remote, "task": "private words", **ANSWER}
-        (tasks / f"{task_id}.json").write_text(json.dumps(record))
+        (tasks / f"{task_id}.json").write_text(json.dumps(record), encoding="utf-8")
 
 
 def ask(task_id):

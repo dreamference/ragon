@@ -20,7 +20,9 @@ SUBMODULE_PRESENT = pathlib.Path(CODEX_SUBMODULE_DIR, "codex-rs").is_dir()
 @pytest.mark.skipif(not SUBMODULE_PRESENT, reason="codex submodule not checked out")
 def test_the_analytics_client_is_never_enabled(tmp_path):
     assert CodexBrandedBuilder.prepare_source(str(tmp_path / "src"))
-    client = (tmp_path / "src" / "codex-rs" / "analytics" / "src" / "client.rs").read_text()
+    client = (tmp_path / "src" / "codex-rs" / "analytics" / "src" / "client.rs").read_text(
+        encoding="utf-8"
+    )
     # The single place AnalyticsEventsClient builds its sending queue; both the TUI/exec session
     # and the app-server construct the client through it.
     assert "queue: (false && analytics_enabled != Some(false))" in client
@@ -33,7 +35,7 @@ def test_ragon_uses_its_own_home_before_codex_reads_one(tmp_path):
     # arg0 loads `.env` from the home folder, so upstream's ~/.codex -- and its ChatGPT login --
     # is never read. ragon-rs/src/home.rs carries session history over without auth.json.
     assert CodexBrandedBuilder.prepare_source(str(tmp_path / "src"))
-    main = (tmp_path / "src" / "codex-rs" / "cli" / "src" / "main.rs").read_text()
+    main = (tmp_path / "src" / "codex-rs" / "cli" / "src" / "main.rs").read_text(encoding="utf-8")
     signature = "fn main() -> anyhow::Result<()> {"
     start = main.index(signature) + len(signature)
     # The unindented closing brace ends main(), while nested blocks are indented.
@@ -60,17 +62,17 @@ def test_no_statsig_metrics_or_openai_plugin_sync(tmp_path):
     # Patch 0015 closes all three at the call sites.
     assert CodexBrandedBuilder.prepare_source(str(tmp_path / "src"))
     rs = tmp_path / "src" / "codex-rs"
-    otel = (rs / "otel" / "src" / "config.rs").read_text()
+    otel = (rs / "otel" / "src" / "config.rs").read_text(encoding="utf-8")
     assert (
         "never export metrics to OpenAI's Statsig" in otel
         and "if cfg!(debug_assertions) {" not in otel
     )
-    manager = (rs / "core-plugins" / "src" / "manager.rs").read_text()
+    manager = (rs / "core-plugins" / "src" / "manager.rs").read_text(encoding="utf-8")
     assert "no startup sync of OpenAI's curated plugins" in manager
-    featured = (rs / "core-plugins" / "src" / "remote_legacy.rs").read_text()
+    featured = (rs / "core-plugins" / "src" / "remote_legacy.rs").read_text(encoding="utf-8")
     assert 'no "featured plugins" request to chatgpt.com' in featured
     # The TUI fetched OpenAI's announcement tip from raw.githubusercontent.com on every start.
-    tips = (rs / "tui" / "src" / "tooltips.rs").read_text()
+    tips = (rs / "tui" / "src" / "tooltips.rs").read_text(encoding="utf-8")
     assert "no announcement fetch from raw.githubusercontent.com" in tips
 
 
@@ -81,7 +83,7 @@ def test_doctor_checks_that_reach_openai_or_github_are_switched_off(tmp_path):
     # Patch 0016 disables those four checks behind one constant; their code is kept.
     assert CodexBrandedBuilder.prepare_source(str(tmp_path / "src"))
     cli = tmp_path / "src" / "codex-rs" / "cli" / "src"
-    doctor = (cli / "doctor.rs").read_text()
+    doctor = (cli / "doctor.rs").read_text(encoding="utf-8")
     assert "const RAGON_DOCTOR_OFFLINE: bool = !cfg!(test);" in doctor
     for function in (
         "fn auth_check(",
@@ -90,7 +92,7 @@ def test_doctor_checks_that_reach_openai_or_github_are_switched_off(tmp_path):
     ):
         body = doctor[doctor.index(function) :]
         assert body.index("if RAGON_DOCTOR_OFFLINE {") < body.index("\n}\n"), function
-    updates = (cli / "doctor" / "updates.rs").read_text()
+    updates = (cli / "doctor" / "updates.rs").read_text(encoding="utf-8")
     body = updates[updates.index("async fn updates_check(") :]
     assert body.index("if super::RAGON_DOCTOR_OFFLINE {") < body.index("\n}\n")
 
@@ -100,11 +102,16 @@ def test_pets_are_hidden_because_their_art_comes_from_openai(tmp_path):
     # /pets and a configured pet download art from persistent.oaistatic.com (OpenAI's CDN). Patch
     # 0010 hides the command; the launcher drops a `tui.pet` left in the config.
     assert CodexBrandedBuilder.prepare_source(str(tmp_path / "src"))
-    slash = (tmp_path / "src" / "codex-rs" / "tui" / "src" / "slash_command.rs").read_text()
+    slash = (tmp_path / "src" / "codex-rs" / "tui" / "src" / "slash_command.rs").read_text(
+        encoding="utf-8"
+    )
     visible = slash[slash.index("fn is_visible(self)") :]
     assert "SlashCommand::Pets => false," in visible[: visible.index("_ => true")]
     launcher = (
-        pathlib.Path(__file__).parent.joinpath(os.pardir, "ragon-rs", "src", "lib.rs").open().read()
+        pathlib.Path(__file__)
+        .parent.joinpath(os.pardir, "ragon-rs", "src", "lib.rs")
+        .open(encoding="utf-8")
+        .read()
     )
     assert 'tui.remove("pet");' in launcher
     assert 'doc["check_for_update_on_startup"] = value(false);' in launcher
@@ -116,7 +123,9 @@ def test_tips_naming_codex_chatgpt_or_openai_are_never_shown(tmp_path):
     # Codex.", "run `codex resume`", the Codex forum, the ChatGPT desktop app). Patch 0015 drops
     # the plan-based promotions and filters every tip through render_tooltip.
     assert CodexBrandedBuilder.prepare_source(str(tmp_path / "src"))
-    tips = (tmp_path / "src" / "codex-rs" / "tui" / "src" / "tooltips.rs").read_text()
+    tips = (tmp_path / "src" / "codex-rs" / "tui" / "src" / "tooltips.rs").read_text(
+        encoding="utf-8"
+    )
     get_tooltip = tips[tips.index("pub(crate) fn get_tooltip(") :]
     get_tooltip = get_tooltip[: get_tooltip.index("\n}\n")]
     assert "preferred_tooltip(" not in get_tooltip

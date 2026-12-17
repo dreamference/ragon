@@ -118,11 +118,11 @@ def test_a_fix_that_does_not_take_still_refuses_what_needs_the_sandbox(
 def test_turning_it_off_removes_the_night_timer_and_is_not_asked_again(machine, capsys):
     timer = NightShiftScheduler.unit_dir() / f"{UNIT}.timer"
     timer.parent.mkdir(parents=True)
-    timer.write_text("[Timer]\n")
+    timer.write_text("[Timer]\n", encoding="utf-8")
     machine["answers"] = ["2"]
     assert SandboxPrerequisite.gate("status", None) is True
     assert ["disable", "--now", f"{UNIT}.timer"] in machine["systemctl"] and not timer.exists()
-    decision = json.loads(SandboxPrerequisite.decision_path().read_text())
+    decision = json.loads(SandboxPrerequisite.decision_path().read_text(encoding="utf-8"))
     assert decision["sandbox"] == "off" and decision["night_timer_was_on"] is True
     # Next runs: no question (the answers list is empty, so asking would fail the test).
     assert SandboxPrerequisite.gate("server", "start") is True
@@ -189,7 +189,7 @@ def test_every_run_of_ragon_admin_passes_through_the_check(monkeypatch):
 def test_the_profile_compiles(tmp_path):
     # -Q compiles without loading anything into the kernel; -K skips the binary cache.
     profile = tmp_path / "ragon-bwrap"
-    profile.write_text(SandboxPrerequisite.profile_text("/usr/bin/bwrap"))
+    profile.write_text(SandboxPrerequisite.profile_text("/usr/bin/bwrap"), encoding="utf-8")
     result = subprocess.run(
         ["apparmor_parser", "-Q", "-K", "-I", "/etc/apparmor.d", str(profile)],
         capture_output=True,
@@ -204,12 +204,13 @@ def test_a_profile_ubuntu_ships_for_bwrap_is_loaded_not_doubled(machine):
     ubuntu = machine["profiles"] / "bwrap-userns-restrict"
     ubuntu.write_text(
         "abi <abi/5.0>,\nprofile bwrap /usr/bin/bwrap flags=(attach_disconnected) {\n  allow userns,\n}\n"
-        "profile unpriv_bwrap flags=(attach_disconnected) {\n}\n"
+        "profile unpriv_bwrap flags=(attach_disconnected) {\n}\n",
+        encoding="utf-8",
     )
     assert SandboxPrerequisite.fix_commands() == [["apparmor_parser", "-r", str(ubuntu)]]
     # Upgraded from 24.04 with ours in place: ours goes, Ubuntu's stays.
     ours = machine["profiles"] / "ragon-bwrap"
-    ours.write_text(SandboxPrerequisite.profile_text("/usr/bin/bwrap"))
+    ours.write_text(SandboxPrerequisite.profile_text("/usr/bin/bwrap"), encoding="utf-8")
     assert SandboxPrerequisite.fix_commands() == [
         ["apparmor_parser", "-R", str(ours)],
         ["rm", "-f", str(ours)],
@@ -218,9 +219,11 @@ def test_a_profile_ubuntu_ships_for_bwrap_is_loaded_not_doubled(machine):
 
 
 def test_profiles_are_found_by_their_attachment_not_a_mention(machine):
-    (machine["profiles"] / "notes").write_text("# /usr/bin/bwrap is mentioned here only\n")
+    (machine["profiles"] / "notes").write_text(
+        "# /usr/bin/bwrap is mentioned here only\n", encoding="utf-8"
+    )
     (machine["profiles"] / "chrome").write_text(
-        "profile chrome /opt/google/chrome/chrome flags=(unconfined) {\n}\n"
+        "profile chrome /opt/google/chrome/chrome flags=(unconfined) {\n}\n", encoding="utf-8"
     )
     assert SandboxPrerequisite.profiles_attaching("/usr/bin/bwrap") == []
 
@@ -234,9 +237,11 @@ def test_profiles_are_found_by_their_attachment_not_a_mention(machine):
     ],
 )
 def test_profiles_are_found_in_every_form_that_attaches(machine, line):
-    (machine["profiles"] / "local-bwrap").write_text(f"{line}\n  /usr/bin/bwrap ix,\n}}\n")
+    (machine["profiles"] / "local-bwrap").write_text(
+        f"{line}\n  /usr/bin/bwrap ix,\n}}\n", encoding="utf-8"
+    )
     (machine["profiles"] / "launcher").write_text(
-        "profile launcher /usr/bin/launcher {\n  /usr/bin/bwrap ix,\n}\n"
+        "profile launcher /usr/bin/launcher {\n  /usr/bin/bwrap ix,\n}\n", encoding="utf-8"
     )
     assert SandboxPrerequisite.profiles_attaching("/usr/bin/bwrap") == [
         str(machine["profiles"] / "local-bwrap")

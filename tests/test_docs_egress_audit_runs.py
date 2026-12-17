@@ -13,7 +13,7 @@ GITHUB = "140.82.112.3:443"
 def _strace(tmp_path, monkeypatch, body: str, alone: bool = False) -> None:
     strace = tmp_path / "bin" / "strace"
     strace.parent.mkdir(exist_ok=True)
-    strace.write_text(body)
+    strace.write_text(body, encoding="utf-8")
     strace.chmod(0o755)
     path = str(strace.parent)
     if not alone:
@@ -30,7 +30,7 @@ def test_a_ragon_docs_whose_trace_cannot_start_fails_the_trace_and_says_why(
     _strace(tmp_path, monkeypatch, "#!/nonexistent/interpreter\n", alone=True)
     # Executable but unreadable: the result still gets written, without a hash.
     ragon_docs = tmp_path / "ragon-docs"
-    ragon_docs.write_text("#!/bin/sh\n")
+    ragon_docs.write_text("#!/bin/sh\n", encoding="utf-8")
     ragon_docs.chmod(0o111)
     assert DocsEgressAudit.run(ragon_docs=str(ragon_docs), write_json=True) == 2
     out = capsys.readouterr().out
@@ -40,7 +40,7 @@ def test_a_ragon_docs_whose_trace_cannot_start_fails_the_trace_and_says_why(
     for step in ("index", "search"):
         assert f"   {step}: [Errno 2] No such file or directory: 'strace'" in out
     [written] = (tmp_path / "codex-home" / "audit").glob("*-docs.json")
-    result = json.loads(written.read_text())
+    result = json.loads(written.read_text(encoding="utf-8"))
     assert result["verdict"] == "trace failed"
     assert result["ragon_docs_sha256"] is None and result["destinations"] == {}
 
@@ -63,7 +63,7 @@ def test_a_ragon_docs_run_that_connects_out_fails_and_names_where_it_went(
         "echo 'documents: ok'\necho 'Petrels nest in burrows.'\n",
     )
     ragon_docs = tmp_path / "ragon-docs"
-    ragon_docs.write_text("#!/bin/sh\n")
+    ragon_docs.write_text("#!/bin/sh\n", encoding="utf-8")
     ragon_docs.chmod(0o755)
     assert DocsEgressAudit.run(ragon_docs=str(ragon_docs)) == 1
     out = capsys.readouterr().out

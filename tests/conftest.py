@@ -276,7 +276,7 @@ REAL_AIRGAPPED_BINARY = AirgappedResolver.binary
 @pytest.fixture(scope="session")
 def fake_ragon_airgapped(tmp_path_factory) -> str:
     script = tmp_path_factory.mktemp("fake-ragon") / "ragon"
-    script.write_text(FAKE_RAGON_AIRGAPPED)
+    script.write_text(FAKE_RAGON_AIRGAPPED, encoding="utf-8")
     script.chmod(0o755)
     return str(script)
 
@@ -1200,6 +1200,43 @@ def _bind_without_reverse_lookup(self):
     """`HTTPServer.server_bind` without `socket.getfqdn`, which takes 35 s on a Mac for 127.0.0.1."""
     socketserver.TCPServer.server_bind(self)
     self.server_name, self.server_port = self.server_address[:2]
+
+
+def _names_under(path: str) -> list[str]:
+    """Names directly under a folder, empty when it cannot be listed."""
+    try:
+        return [entry.name for entry in os.scandir(path)]
+    except OSError:
+        return []
+
+
+def _profile_listing() -> set[str]:
+    """Entries two levels under the real profile (Windows), the places a test would create state."""
+    found: set[str] = set()
+    for top in _names_under(os.fspath(REAL_HOME)):
+        found.add(top)
+        found.update(f"{top}/{sub}" for sub in _names_under(os.fspath(Path(REAL_HOME) / top)))
+    return found
+
+
+_PROFILE_AT_START: set[str] | None = None
+
+
+def pytest_sessionstart(session):
+    """Windows: remember the real profile's entries so the end of the run can compare."""
+    global _PROFILE_AT_START
+    if sys.platform == "win32" and not hasattr(session.config, "workerinput"):
+        _PROFILE_AT_START = _profile_listing()
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """Windows: fail the run if a test created anything in the real profile."""
+    if _PROFILE_AT_START is None or hasattr(session.config, "workerinput"):
+        return
+    gained = sorted(_profile_listing() - _PROFILE_AT_START)
+    if gained:
+        sys.stderr.write(f"\nthe run created entries in the real profile: {gained[:40]}\n")
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
 
 
 def pytest_configure(config):

@@ -67,12 +67,12 @@ def _keygen(path: Path, comment: str) -> str:
         check=True,
         stdin=subprocess.DEVNULL,
     )
-    return Path(f"{path}.pub").read_text().strip()
+    return Path(f"{path}.pub").read_text(encoding="utf-8").strip()
 
 
 def _sign(text: str, key: Path, namespace: str, where: Path) -> str:
     target = where / "to-sign"
-    target.write_text(text)
+    target.write_text(text, encoding="utf-8")
     Path(f"{target}.sig").unlink(missing_ok=True)
     subprocess.run(
         ["ssh-keygen", "-q", "-Y", "sign", "-f", str(key), "-n", namespace, str(target)],
@@ -80,7 +80,7 @@ def _sign(text: str, key: Path, namespace: str, where: Path) -> str:
         stdin=subprocess.DEVNULL,
         capture_output=True,
     )
-    return Path(f"{target}.sig").read_text()
+    return Path(f"{target}.sig").read_text(encoding="utf-8")
 
 
 class Box:
@@ -89,7 +89,7 @@ class Box:
     def __init__(self, root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         self.root = root
         self.log = root / "log"
-        self.log.write_text("")
+        self.log.write_text("", encoding="utf-8")
         self.home = root / "home" / "ragon"
         keys = root / "keys"
         keys.mkdir()
@@ -122,7 +122,7 @@ class Box:
 
     def _fake(self, name: str, text: str) -> None:
         path = self.fakes / name
-        path.write_text(text)
+        path.write_text(text, encoding="utf-8")
         path.chmod(0o755)
 
     def render(self, ticket_key: str | None) -> None:
@@ -133,7 +133,9 @@ class Box:
             text = text.replace(prefix, f"{self.root}{prefix}")
         old = "PATH=/usr/sbin:/usr/bin:/sbin:/bin"
         assert old in text
-        self.script_path.write_text(text.replace(old, f"PATH={self.fakes}:/usr/bin:/bin"))
+        self.script_path.write_text(
+            text.replace(old, f"PATH={self.fakes}:/usr/bin:/bin"), encoding="utf-8"
+        )
 
     def path(self, *parts: str) -> Path:
         return self.root.joinpath(*parts)
@@ -171,7 +173,11 @@ class Box:
         return self.run(verb, *args, stdin=ticket + payload)
 
     def logged(self) -> list[str]:
-        return [line for line in self.log.read_text().splitlines() if not line.startswith("id ")]
+        return [
+            line
+            for line in self.log.read_text(encoding="utf-8").splitlines()
+            if not line.startswith("id ")
+        ]
 
     def system_calls(self) -> list[str]:
         return [
@@ -179,7 +185,7 @@ class Box:
         ]
 
     def pinned(self, name: str) -> str:
-        return HostRootHelper.installed_pins(self.script_path.read_text())[name]
+        return HostRootHelper.installed_pins(self.script_path.read_text(encoding="utf-8"))[name]
 
 
 @pytest.fixture
@@ -255,15 +261,17 @@ def test_a_job_id_works_once_and_the_used_file_is_root_s_and_pruned(box):
     assert again.returncode == 1 and "job id was used" in again.stderr
     assert box.system_calls() == ["systemctl reboot"]
     used = box.path("var/lib/ragon-node-root/used-jobs")
-    assert used.read_text().split()[0] == "job-once"
+    assert used.read_text(encoding="utf-8").split()[0] == "job-once"
     assert used.stat().st_mode & 0o777 == 0o600
     # An entry whose ticket expired long ago is dropped the next time a ticket is checked.
-    used.write_text("old-job 1000\n")
+    used.write_text("old-job 1000\n", encoding="utf-8")
     assert (
         box.run("power", "reboot", stdin=box.ticket("power", ["reboot"], job="job-2")).returncode
         == 0
     )
-    assert "old-job" not in used.read_text() and "job-2" in used.read_text()
+    assert "old-job" not in used.read_text(encoding="utf-8") and "job-2" in used.read_text(
+        encoding="utf-8"
+    )
 
 
 def test_with_no_ticket_key_or_node_id_pinned_every_ticket_verb_is_refused(box, monkeypatch):
@@ -272,8 +280,10 @@ def test_with_no_ticket_key_or_node_id_pinned_every_ticket_verb_is_refused(box, 
     result = box.run("power", "reboot", stdin=ticket)
     assert result.returncode == 1 and "no ticket key is pinned" in result.stderr
     box.render(box.ticket_pub)
-    text = box.script_path.read_text().replace(NODE + "\nRAGON_PIN_END", "RAGON_PIN_END")
-    box.script_path.write_text(text)
+    text = box.script_path.read_text(encoding="utf-8").replace(
+        NODE + "\nRAGON_PIN_END", "RAGON_PIN_END"
+    )
+    box.script_path.write_text(text, encoding="utf-8")
     result = box.run("power", "reboot", stdin=ticket)
     assert result.returncode == 1 and "no node id is pinned" in result.stderr
 
@@ -285,8 +295,8 @@ def test_mdns_service_writes_only_the_pinned_text_then_removes_it(box):
     on = box.verb("mdns-service", ["on"])
     assert on.returncode == 0, on.stderr
     service = box.path("etc/avahi/services/ragon-node.service")
-    assert service.read_text() == box.pinned("mdns_service")
-    assert f"node={NODE}" in service.read_text()
+    assert service.read_text(encoding="utf-8") == box.pinned("mdns_service")
+    assert f"node={NODE}" in service.read_text(encoding="utf-8")
     off = box.verb("mdns-service", ["off"], job="job-2")
     assert off.returncode == 0 and not service.exists()
     assert box.system_calls() == ["systemctl reload avahi-daemon"] * 2
@@ -303,7 +313,7 @@ def test_desktop_profile_takes_no_path_and_loads_only_its_own_text(box):
     result = box.verb("desktop-profile")
     assert result.returncode == 0, result.stderr
     profile = box.path("etc/apparmor.d/ragon-desktop-dev")
-    assert profile.read_text() == PROFILE
+    assert profile.read_text(encoding="utf-8") == PROFILE
     assert box.system_calls() == [f"apparmor_parser -r {profile}"]
 
 
@@ -320,7 +330,7 @@ def test_package_installs_only_a_package_on_the_pinned_list(box):
 def test_power_is_refused_while_a_job_runs_unless_the_ticket_names_force(box):
     marker = box.path("run/ragon-node-root/job")
     marker.parent.mkdir()
-    marker.write_text("1\n")
+    marker.write_text("1\n", encoding="utf-8")
     blocked = box.verb("power", ["poweroff"])
     assert blocked.returncode == 1 and "a job is running" in blocked.stderr
     assert box.system_calls() == []
@@ -347,7 +357,7 @@ def test_overlay_client_refuses_a_ca_other_than_the_one_the_ticket_names(box):
     assert box.system_calls() == [] and not box.path("etc/netbird").exists()
     ok = box.verb("overlay-client", payload=CA, job="job-2")
     assert ok.returncode == 0, ok.stderr
-    assert box.path("etc/netbird/ragon-ca.pem").read_text() == CA
+    assert box.path("etc/netbird/ragon-ca.pem").read_text(encoding="utf-8") == CA
     assert box.system_calls() == ["apt-get install -y netbird"]
     # The system trust store is never touched.
     assert not any("ca-certificates" in line for line in box.logged())
@@ -373,11 +383,11 @@ def _release(box: Box, *, binary=b"bridge-binary", sums_key=None, sign=True, tam
     signature = _sign(sums, sums_key or box.release_key, "ragon-release", box.root)
     if tamper_sums:
         sums = f"{hashlib.sha256(binary).hexdigest()}  ragon-signal\n"
-    (rel_dir / "SHA256SUMS").write_text(sums)
+    (rel_dir / "SHA256SUMS").write_text(sums, encoding="utf-8")
     sig = rel_dir / "SHA256SUMS.sig"
     sig.unlink(missing_ok=True)
     if sign:
-        sig.write_text(signature)
+        sig.write_text(signature, encoding="utf-8")
 
 
 def test_bridge_unit_installs_a_binary_the_signed_sums_list(box):
@@ -385,7 +395,7 @@ def test_bridge_unit_installs_a_binary_the_signed_sums_list(box):
     result = box.verb("bridge-unit", ["install", "work"])
     assert result.returncode == 0, result.stderr
     assert box.path("usr/local/lib/ragon/ragon-signal").read_bytes() == b"bridge-binary"
-    unit = box.path("etc/systemd/system/ragon-signal@.service").read_text()
+    unit = box.path("etc/systemd/system/ragon-signal@.service").read_text(encoding="utf-8")
     assert unit == box.pinned("bridge_unit")
     assert box.system_calls() == [
         "systemctl daemon-reload",
@@ -431,7 +441,7 @@ def _code_file(box: Box, code: str, *, expires=None) -> Path:
     path = box.path("var/lib/ragon-node-root/emergency-code")
     path.parent.mkdir(parents=True, exist_ok=True)
     when = int(time.time()) + 600 if expires is None else expires
-    path.write_text(f"{hashlib.sha256(code.encode()).hexdigest()} {when}\n")
+    path.write_text(f"{hashlib.sha256(code.encode()).hexdigest()} {when}\n", encoding="utf-8")
     return path
 
 
@@ -517,7 +527,7 @@ def test_primary_key_set_replaces_the_pin_and_the_old_key_stops_working(box):
     new_pub = _keygen(new_key, "next")
     result = box.verb("primary-key", ["set", new_pub])
     assert result.returncode == 0, result.stderr
-    text = box.script_path.read_text()
+    text = box.script_path.read_text(encoding="utf-8")
     assert box.pinned("ticket_key") == new_pub + "\n"
     # The rewritten copy is exactly what a fresh render with the new key gives, and is mode 0755.
     rendered = HostRootHelper.render(new_pub, PROFILE, NODE, HostRootHelper.mdns_service_text(NODE))
@@ -542,10 +552,10 @@ def _relocate(rendered: str, root: Path, text: str) -> str:
 
 def test_primary_key_set_refuses_a_ticket_the_key_it_replaces_did_not_sign(box):
     new_pub = box.other_pub
-    before = box.script_path.read_text()
+    before = box.script_path.read_text(encoding="utf-8")
     result = box.verb("primary-key", ["set", new_pub], key=box.other_key)
     assert result.returncode == 1 and "not signed by the pinned key" in result.stderr
-    assert box.script_path.read_text() == before
+    assert box.script_path.read_text(encoding="utf-8") == before
 
 
 def test_primary_key_set_takes_one_key_line_only(box):
@@ -558,7 +568,10 @@ def test_the_verbs_without_a_ticket_are_still_the_ones_of_the_first_section(box)
     # Host setup calls these without a ticket; the ticket check never sits in front of them.
     for verb in ("probe", "sysstat", "bubblewrap"):
         assert (
-            "need_ticket" not in box.script_path.read_text().split(f"    {verb})")[1].split(";;")[0]
+            "need_ticket"
+            not in box.script_path.read_text(encoding="utf-8")
+            .split(f"    {verb})")[1]
+            .split(";;")[0]
         )
     assert box.run("probe").stdout == "ok\n"
     assert os.access(box.script_path, os.R_OK)
@@ -574,7 +587,7 @@ def _power(box, *args, job="job-1"):
 def _job_marker(box, text):
     marker = box.path("run/ragon-node-root/job")
     marker.parent.mkdir(parents=True, exist_ok=True)
-    marker.write_text(text)
+    marker.write_text(text, encoding="utf-8")
     return marker
 
 
@@ -597,7 +610,7 @@ def test_power_is_not_refused_by_the_tickets_own_job_or_an_empty_marker(box):
 def test_power_passes_with_no_marker_and_refuses_a_marker_that_is_a_link(box):
     assert _power(box, "reboot", job="job-1").returncode == 0
     target = box.path("elsewhere")
-    target.write_text("")
+    target.write_text("", encoding="utf-8")
     folder = box.path("run/ragon-node-root")
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "job").symlink_to(target)
@@ -606,7 +619,7 @@ def test_power_passes_with_no_marker_and_refuses_a_marker_that_is_a_link(box):
 
 
 def _user_units(box, text):
-    (box.root / "user-units").write_text(text)
+    (box.root / "user-units").write_text(text, encoding="utf-8")
 
 
 UNIT = "ragon-admin-job@{}.service loaded active running Admin job\n"
@@ -619,7 +632,11 @@ def test_power_refuses_while_a_user_side_admin_job_unit_runs_unless_forced(box):
     assert not box.system_calls()
     assert _power(box, "reboot", "--force", job="job-2").returncode == 0
     assert box.system_calls() == ["systemctl reboot"]
-    asked = (box.root / "log.units").read_text() if (box.root / "log.units").exists() else ""
+    asked = (
+        (box.root / "log.units").read_text(encoding="utf-8")
+        if (box.root / "log.units").exists()
+        else ""
+    )
     assert "--user -M ragon@" in asked and "ragon-admin-job@*.service" in asked
 
 
@@ -672,7 +689,7 @@ def test_the_marker_is_written_by_the_helper_before_the_verb_and_removed_on_succ
     seen, marker = _watch_marker(box, "apt-get")
     assert not marker.exists()
     assert box.verb("package", ["install", "socat"], job="job-9").returncode == 0
-    fields = seen.read_text().split()
+    fields = seen.read_text(encoding="utf-8").split()
     assert fields[0] == "job-9" and fields[1].isdigit() and fields[2].isdigit()
     assert not marker.exists()
 
@@ -680,7 +697,7 @@ def test_the_marker_is_written_by_the_helper_before_the_verb_and_removed_on_succ
 def test_the_marker_is_removed_when_the_verb_fails_or_the_ticket_is_refused_late(box):
     seen, marker = _watch_marker(box, "apt-get", fail=True)
     failed = box.verb("package", ["install", "socat"], job="job-8")
-    assert failed.returncode != 0 and seen.read_text().split()[0] == "job-8"
+    assert failed.returncode != 0 and seen.read_text(encoding="utf-8").split()[0] == "job-8"
     assert not marker.exists()
     refused = box.verb("package", ["install", "openssh-server"], job="job-7")
     assert refused.returncode == 1 and not marker.exists()
@@ -696,10 +713,15 @@ def test_a_marker_line_of_another_live_job_stays_when_this_one_ends(box):
     _watch_marker(box, "apt-get")
     other = subprocess.Popen(["sleep", "30"])
     try:
-        start = Path(f"/proc/{other.pid}/stat").read_text().rsplit(") ", 1)[1].split()[19]
+        start = (
+            Path(f"/proc/{other.pid}/stat")
+            .read_text(encoding="utf-8")
+            .rsplit(") ", 1)[1]
+            .split()[19]
+        )
         marker = _job_marker(box, f"job-live {other.pid} {start}\n")
         assert box.verb("package", ["install", "socat"], job="job-6").returncode == 0
-        assert marker.read_text() == f"job-live {other.pid} {start}\n"
+        assert marker.read_text(encoding="utf-8") == f"job-live {other.pid} {start}\n"
         assert _power(box, "reboot", job="job-5").returncode == 1
     finally:
         other.kill()
@@ -724,4 +746,4 @@ def test_a_stale_marker_of_a_dead_process_is_ignored(box):
 def test_no_user_side_code_writes_the_marker():
     import dreamference.admin.jobs as jobs
 
-    assert "ragon-node-root/job" not in Path(jobs.__file__).read_text()
+    assert "ragon-node-root/job" not in Path(jobs.__file__).read_text(encoding="utf-8")

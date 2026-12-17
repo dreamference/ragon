@@ -16,7 +16,7 @@ def fresh(monkeypatch, tmp_path):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     sample = tmp_path / "sample-100.txt"
-    sample.write_text("# the sample\nacme__s-1\nacme__s-2\n")
+    sample.write_text("# the sample\nacme__s-1\nacme__s-2\n", encoding="utf-8")
     monkeypatch.setattr(module, "SAMPLE_100", sample)
     validated = {f"acme__t-{n}": {} for n in range(1, 9)} | {"acme__s-1": {}, "acme__s-2": {}}
     monkeypatch.setattr(
@@ -24,7 +24,7 @@ def fresh(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(module, "strong_rates", lambda experiments: None)
     mismatch = tmp_path / "verified-mismatch-exclude.txt"
-    mismatch.write_text("# PR-issue mismatches\nacme__t-8\nacme__m-1\n")
+    mismatch.write_text("# PR-issue mismatches\nacme__t-8\nacme__m-1\n", encoding="utf-8")
     monkeypatch.setattr(module, "MISMATCH_LIST", mismatch)
     return module
 
@@ -43,12 +43,14 @@ def test_the_mismatch_list_is_out_by_default_and_named_in_the_header(fresh, tmp_
     assert set(fresh.read_ids(out)) == {f"acme__t-{n}" for n in range(1, 8)}  # t-8 is a mismatch
     assert any(
         "outside sample-100.txt and verified-mismatch-exclude.txt (2)" in line
-        for line in out.read_text().splitlines()
+        for line in out.read_text(encoding="utf-8").splitlines()
     )
     code, out = _draw(fresh, tmp_path, 8, keep_mismatch=True, out="all.txt")
     assert code == 0 and "acme__t-8" in fresh.read_ids(out)
     assert not any(
-        "mismatch" in line for line in out.read_text().splitlines() if line.startswith("#")
+        "mismatch" in line
+        for line in out.read_text(encoding="utf-8").splitlines()
+        if line.startswith("#")
     )
 
 
@@ -73,7 +75,7 @@ def test_a_later_list_leaves_out_the_earlier_fresh_lists_and_names_them(fresh, t
         and not second_ids & first_ids
         and not second_ids & {"acme__s-1", "acme__s-2", "acme__t-8"}
     )
-    header = second.read_text().splitlines()[1]
+    header = second.read_text(encoding="utf-8").splitlines()[1]
     assert (
         "outside sample-100.txt and verified-mismatch-exclude.txt (2), fresh-4.txt (4)" in header
         and "seed 7" in header
@@ -95,7 +97,7 @@ def test_an_empty_or_missing_exclude_list_is_an_error_not_a_silent_repeat(fresh,
     code, out = _draw(fresh, tmp_path, 4, exclude=[tmp_path / "missing.txt"])
     assert code == 1 and not out.exists()
     assert "--exclude" in capsys.readouterr().out
-    (tmp_path / "empty.txt").write_text("# nothing but a comment\n")
+    (tmp_path / "empty.txt").write_text("# nothing but a comment\n", encoding="utf-8")
     code, out = _draw(fresh, tmp_path, 4, exclude=[tmp_path / "empty.txt"])
     assert code == 1 and not out.exists()
 
@@ -112,17 +114,17 @@ def test_the_stratification_target_is_the_sample_alone_not_the_excluded_lists(
     )
     rates |= {"acme__t-5": 1.0, "acme__t-6": 1.0}
     monkeypatch.setattr(fresh, "strong_rates", lambda experiments: rates)
-    (tmp_path / "earlier.txt").write_text("acme__t-1\nacme__t-2\n")
+    (tmp_path / "earlier.txt").write_text("acme__t-1\nacme__t-2\n", encoding="utf-8")
     code, out = _draw(fresh, tmp_path, 2, exclude=[tmp_path / "earlier.txt"])
     assert code == 0
     assert set(fresh.read_ids(out)) == {"acme__t-5", "acme__t-6"}
-    header = out.read_text()
+    header = out.read_text(encoding="utf-8")
     assert "easy/medium/hard 2/0/0 of 2" in header and "wanted 2/0/0, drawn 2/0/0." in header
 
 
 def test_the_command_line_accepts_exclude_repeatedly(fresh, tmp_path):
-    (tmp_path / "a.txt").write_text("acme__t-1\nacme__t-2\n")
-    (tmp_path / "b.txt").write_text("acme__t-3\n")
+    (tmp_path / "a.txt").write_text("acme__t-1\nacme__t-2\n", encoding="utf-8")
+    (tmp_path / "b.txt").write_text("acme__t-3\n", encoding="utf-8")
     out = tmp_path / "c.txt"
     code = fresh.main(
         [
@@ -146,7 +148,7 @@ def test_the_command_line_accepts_exclude_repeatedly(fresh, tmp_path):
     assert set(fresh.read_ids(out)) == {f"acme__t-{n}" for n in range(4, 9)}
     assert any(
         "outside sample-100.txt and a.txt (2), b.txt (1)" in line
-        for line in out.read_text().splitlines()
+        for line in out.read_text(encoding="utf-8").splitlines()
     )
 
 
@@ -158,12 +160,12 @@ def test_a_reused_list_stays_in_the_pool_and_the_header_counts_what_came_from_it
 ):
     old = tmp_path / "fresh-50.txt"
     old.write_text(
-        "# run 1\nacme__t-1\nacme__t-2\nacme__t-8\n"
+        "# run 1\nacme__t-1\nacme__t-2\nacme__t-8\n", encoding="utf-8"
     )  # t-8 is also a mismatch: still out
     older = tmp_path / "fresh-50b.txt"
-    older.write_text("# runs 3-5\nacme__t-3\n")
+    older.write_text("# runs 3-5\nacme__t-3\n", encoding="utf-8")
     last = tmp_path / "fresh-50e.txt"
-    last.write_text("# run 9\nacme__t-4\n")
+    last.write_text("# run 9\nacme__t-4\n", encoding="utf-8")
     code, path = _draw(fresh, tmp_path, 5, exclude=[last], reuse=[old, older])
     assert code == 0
     chosen = set(fresh.read_ids(path))
@@ -176,7 +178,7 @@ def test_a_reused_list_stays_in_the_pool_and_the_header_counts_what_came_from_it
         "acme__t-7",
     }
     assert "acme__t-4" not in chosen and "acme__t-8" not in chosen
-    header = path.read_text().splitlines()
+    header = path.read_text(encoding="utf-8").splitlines()
     assert (
         header[0].startswith("# 5 SWE-bench Verified tasks for a test") and "fresh" not in header[0]
     )
@@ -206,14 +208,14 @@ def test_a_reused_list_stays_in_the_pool_and_the_header_counts_what_came_from_it
 def test_without_reuse_the_draw_and_its_header_are_as_before(fresh, tmp_path):
     code, path = _draw(fresh, tmp_path, 3)
     assert code == 0
-    header = path.read_text().splitlines()
+    header = path.read_text(encoding="utf-8").splitlines()
     assert header[0].startswith("# 3 fresh SWE-bench Verified tasks for a test")
     assert not any("Reuse" in line or line.startswith("# Drawn:") for line in header)
 
 
 def test_a_list_both_excluded_and_reused_is_refused(fresh, tmp_path, capsys):
     old = tmp_path / "fresh-50.txt"
-    old.write_text("acme__t-1\n")
+    old.write_text("acme__t-1\n", encoding="utf-8")
     code, path = _draw(fresh, tmp_path, 3, exclude=[old], reuse=[old])
     assert code == 1 and not path.exists()
     assert "the same list is excluded" in capsys.readouterr().out
@@ -221,7 +223,7 @@ def test_a_list_both_excluded_and_reused_is_refused(fresh, tmp_path, capsys):
 
 def test_a_missing_or_empty_reuse_list_is_an_error(fresh, tmp_path, capsys):
     empty = tmp_path / "empty.txt"
-    empty.write_text("# nothing\n")
+    empty.write_text("# nothing\n", encoding="utf-8")
     for path in (tmp_path / "missing.txt", empty):
         code, out = _draw(fresh, tmp_path, 3, reuse=[path])
         assert code == 1 and not out.exists()
@@ -229,9 +231,9 @@ def test_a_missing_or_empty_reuse_list_is_an_error(fresh, tmp_path, capsys):
 
 
 def test_the_command_line_accepts_reuse_from_repeatedly(fresh, tmp_path):
-    (tmp_path / "a.txt").write_text("acme__t-1\n")
-    (tmp_path / "b.txt").write_text("acme__t-2\n")
-    (tmp_path / "last.txt").write_text("acme__t-3\n")
+    (tmp_path / "a.txt").write_text("acme__t-1\n", encoding="utf-8")
+    (tmp_path / "b.txt").write_text("acme__t-2\n", encoding="utf-8")
+    (tmp_path / "last.txt").write_text("acme__t-3\n", encoding="utf-8")
     out = tmp_path / "c.txt"
     code = fresh.main(
         [
@@ -257,5 +259,5 @@ def test_the_command_line_accepts_reuse_from_repeatedly(fresh, tmp_path):
     assert "acme__t-3" not in fresh.read_ids(out)
     assert any(
         "the tasks of a.txt (1), b.txt (1) stay in the pool" in line
-        for line in out.read_text().splitlines()
+        for line in out.read_text(encoding="utf-8").splitlines()
     )

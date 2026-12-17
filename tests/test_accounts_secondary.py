@@ -384,7 +384,7 @@ def test_the_gate_reads_its_role_from_its_own_state_folder_only(tmp_path, monkey
         ({"secondary": "yes"}, False),
         ({"secondary": True}, True),
     ):
-        (tmp_path / "node.json").write_text(json.dumps(content))
+        (tmp_path / "node.json").write_text(json.dumps(content), encoding="utf-8")
         assert gate.forwarding() is expected
-    (tmp_path / "node.json").write_text("{")
+    (tmp_path / "node.json").write_text("{", encoding="utf-8")
     assert gate.forwarding() is False

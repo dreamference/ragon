@@ -25,11 +25,12 @@ def night(tmp_path, arms, ragon=None, **extra):
     # for the installed ragon, it names `ragon`.
     fake.write_text(
         f'#!/bin/bash\ncase "$2" in *executable_path*) echo "{ragon}"; exit 0;; esac\n'
-        f'shift 2\necho "$*" >> "{calls}"\n'
+        f'shift 2\necho "$*" >> "{calls}"\n',
+        encoding="utf-8",
     )
     fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
     task_list = tmp_path / "list.txt"
-    task_list.write_text("# two tasks\nacme__widget-1\nacme__widget-2\n")
+    task_list.write_text("# two tasks\nacme__widget-1\nacme__widget-2\n", encoding="utf-8")
     folder = tmp_path / "run4"
     folder.mkdir()
     # systemctl never reaches this machine's units: it lists INDEX_SCOPES as active index runs and records stops.
@@ -39,11 +40,12 @@ def night(tmp_path, arms, ragon=None, **extra):
         "#!/bin/bash\n"
         'case "$*" in *list-units*ragon-index*)\n'
         '    for u in $INDEX_SCOPES; do echo "$u loaded active running x"; done ;;\n'
-        f'  *" stop "*) echo "$*" >> "{tmp_path / "systemctl.txt"}" ;; esac\nexit 0\n'
+        f'  *" stop "*) echo "$*" >> "{tmp_path / "systemctl.txt"}" ;; esac\nexit 0\n',
+        encoding="utf-8",
     )
     (stand_ins / "systemctl").chmod(0o755)
     # The night's tests never ask the host's resolver.
-    (stand_ins / "getent").write_text("#!/bin/bash\nexit 2\n")
+    (stand_ins / "getent").write_text("#!/bin/bash\nexit 2\n", encoding="utf-8")
     (stand_ins / "getent").chmod(0o755)
     env = {
         **os.environ,
@@ -61,7 +63,7 @@ def night(tmp_path, arms, ragon=None, **extra):
     result = subprocess.run(
         ["bash", SCRIPT, "run"], env=env, capture_output=True, text=True, timeout=60
     )
-    recorded = calls.read_text().splitlines() if calls.exists() else []
+    recorded = calls.read_text(encoding="utf-8").splitlines() if calls.exists() else []
     return result.returncode, recorded, folder
 
 
@@ -244,11 +246,12 @@ def test_start_refuses_an_installed_ragon_that_does_not_read_the_exec_tool_switc
     )
     for name, body in (("systemctl", "exit 1"), ("git", "exit 0")):
         tool = bin_dir / name
-        tool.write_text(f"#!/bin/bash\n{body}\n")
+        tool.write_text(f"#!/bin/bash\n{body}\n", encoding="utf-8")
         tool.chmod(tool.stat().st_mode | stat.S_IXUSR)
     fake = tmp_path / "python"
     fake.write_text(
-        f'#!/bin/bash\ncase "$2" in *executable_path*) echo "{ragon}";; *) echo "{tmp_path / "install"}";; esac\n'
+        f'#!/bin/bash\ncase "$2" in *executable_path*) echo "{ragon}";; *) echo "{tmp_path / "install"}";; esac\n',
+        encoding="utf-8",
     )
     fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
     env = {
@@ -305,7 +308,7 @@ def start(
     install = tmp_path / "install"
     (install / "bin").mkdir(parents=True)
     for tool in ("ragon-code", "codebase-memory-mcp"):
-        (install / "bin" / tool).write_text("#!/bin/bash\n")
+        (install / "bin" / tool).write_text("#!/bin/bash\n", encoding="utf-8")
         (install / "bin" / tool).chmod(0o755)
     units = tmp_path / "systemd-run.txt"
     git_log = tmp_path / "git.txt"
@@ -328,11 +331,12 @@ def start(
         tools.append(("df", f'echo "Avail"; echo " {free_gb}G"'))
     for name, body in tools:
         tool = bin_dir / name
-        tool.write_text(f"#!/bin/bash\n{body}\n")
+        tool.write_text(f"#!/bin/bash\n{body}\n", encoding="utf-8")
         tool.chmod(tool.stat().st_mode | stat.S_IXUSR)
     calls, verdicts = tmp_path / "calls.txt", tmp_path / "verdicts.txt"
     fake = tmp_path / "python"
-    fake.write_text(f"""#!/bin/bash
+    fake.write_text(
+        f"""#!/bin/bash
 case "$2" in
     *executable_path*) echo "{ragon}";;
     *INSTALL_DIR*) echo "{install}";;
@@ -342,10 +346,12 @@ case "$2" in
         echo "✅ Smoke check of arm $4"; exit 0;;
     *) shift 2; echo "$*" >> "{calls}";;
 esac
-""")
+""",
+        encoding="utf-8",
+    )
     fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
     task_list = tmp_path / "list.txt"
-    task_list.write_text("".join(f"{task}\n" for task in tasks))
+    task_list.write_text("".join(f"{task}\n" for task in tasks), encoding="utf-8")
     folder = tmp_path / "run7"
     env = {
         **os.environ,
@@ -366,7 +372,7 @@ esac
     result = subprocess.run(
         ["bash", SCRIPT, "start"], env=env, capture_output=True, text=True, timeout=60
     )
-    read = lambda path: path.read_text().splitlines() if path.exists() else []  # noqa: E731
+    read = lambda path: path.read_text(encoding="utf-8").splitlines() if path.exists() else []  # noqa: E731
     return result, read(calls), read(verdicts), read(units), folder
 
 
@@ -390,7 +396,9 @@ def test_start_smokes_every_arm_with_its_own_options_before_the_unit(tmp_path):
     # From the worktree, with the smoke's own config: a short limit and no nudges.
     run_name, _, _, _, pythonpath = verdicts[0].split()
     assert run_name in record and pythonpath == ROOT
-    smoke_config = next((tmp_path / "smoke").glob("n7-*/dreamference.toml")).read_text()
+    smoke_config = next((tmp_path / "smoke").glob("n7-*/dreamference.toml")).read_text(
+        encoding="utf-8"
+    )
     assert (
         'task_timeout = "6m"' in smoke_config
         and "nudges = 0" in smoke_config
@@ -402,7 +410,7 @@ def test_start_smokes_every_arm_with_its_own_options_before_the_unit(tmp_path):
         and "--unit=ragon-swe-run7-test" in units[0]
         and "TASK_TIMEOUT=60m" in units[0]
     )
-    assert 'task_timeout = "60m"' in (folder / "dreamference.toml").read_text()
+    assert 'task_timeout = "60m"' in (folder / "dreamference.toml").read_text(encoding="utf-8")
     assert "✅ Started ragon-swe-run7-test" in result.stdout
 
 
@@ -429,17 +437,21 @@ def test_start_stops_at_the_first_arm_that_fails_its_smoke(tmp_path):
     # Without TASK_TIMEOUT a night keeps the runner's default limit.
     (tmp_path / "again").mkdir()
     result, _, _, _, folder = start(tmp_path / "again", "default tests-v2")
-    assert (
-        result.returncode == 0 and "task_timeout" not in (folder / "dreamference.toml").read_text()
-    )
+    assert result.returncode == 0 and "task_timeout" not in (
+        folder / "dreamference.toml"
+    ).read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(("extra", "expected"), [({}, 2), ({"MAX_PARALLEL": "1"}, 1)])
 def test_max_parallel_reaches_the_nights_config_and_not_the_smoke(tmp_path, extra, expected):
     result, _, _, _, folder = start(tmp_path, "default", **extra)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert f"max_parallel = {expected}\n" in (folder / "dreamference.toml").read_text()
-    smoke_config = next((tmp_path / "smoke").glob("n7-*/dreamference.toml")).read_text()
+    assert f"max_parallel = {expected}\n" in (folder / "dreamference.toml").read_text(
+        encoding="utf-8"
+    )
+    smoke_config = next((tmp_path / "smoke").glob("n7-*/dreamference.toml")).read_text(
+        encoding="utf-8"
+    )
     assert "max_parallel = 1\n" in smoke_config
 
 
@@ -447,7 +459,7 @@ def test_the_verified357_shards_partition_the_whole_list():
     folder = pathlib.Path(ROOT, "docs", "dev", "swe-bench")
     tasks = lambda name: [  # noqa: E731
         line.strip()
-        for line in (folder / name).read_text().splitlines()
+        for line in (folder / name).read_text(encoding="utf-8").splitlines()
         if line.strip() and not line.startswith("#")
     ]
     shards = [tasks(f"verified357-{slice_number}.txt") for slice_number in range(1, 6)]
@@ -526,11 +538,12 @@ def test_start_refuses_an_installed_ragon_that_does_not_read_the_drop_switch(tmp
     )
     for name, body in (("systemctl", "exit 1"), ("git", "exit 0")):
         tool = bin_dir / name
-        tool.write_text(f"#!/bin/bash\n{body}\n")
+        tool.write_text(f"#!/bin/bash\n{body}\n", encoding="utf-8")
         tool.chmod(tool.stat().st_mode | stat.S_IXUSR)
     fake = tmp_path / "python"
     fake.write_text(
-        f'#!/bin/bash\ncase "$2" in *executable_path*) echo "{ragon}";; *) echo "{tmp_path / "install"}";; esac\n'
+        f'#!/bin/bash\ncase "$2" in *executable_path*) echo "{ragon}";; *) echo "{tmp_path / "install"}";; esac\n',
+        encoding="utf-8",
     )
     fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
     env = {
@@ -589,12 +602,13 @@ def test_start_refuses_an_installed_ragon_without_the_guards(tmp_path, arm, vari
     ragon.write_bytes(b"\x7fELF ... " + marker + b" ..." if reads_it else b"\x7fELF ... 0.8.0 ...")
     for name, body in (("systemctl", "exit 1"), ("git", "exit 0")):
         tool = bin_dir / name
-        tool.write_text(f"#!/bin/bash\n{body}\n")
+        tool.write_text(f"#!/bin/bash\n{body}\n", encoding="utf-8")
         tool.chmod(tool.stat().st_mode | stat.S_IXUSR)
     fake = tmp_path / "python"
     install = tmp_path / "install"
     fake.write_text(
-        f'#!/bin/bash\ncase "$2" in *executable_path*) echo "{ragon}";; *) echo "{install}";; esac\n'
+        f'#!/bin/bash\ncase "$2" in *executable_path*) echo "{ragon}";; *) echo "{install}";; esac\n',
+        encoding="utf-8",
     )
     fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
     env = {
@@ -624,10 +638,10 @@ def best_of_night(tmp_path, arms="default", best_of="3"):
     """The night's `run` step with BEST_OF set; returns (exit status, recorded calls, D)."""
     calls = tmp_path / "calls.txt"
     fake = tmp_path / "python"
-    fake.write_text(f'#!/bin/bash\nshift 2\necho "$*" >> "{calls}"\n')
+    fake.write_text(f'#!/bin/bash\nshift 2\necho "$*" >> "{calls}"\n', encoding="utf-8")
     fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
     task_list = tmp_path / "list.txt"
-    task_list.write_text("# two tasks\nacme__widget-1\nacme__widget-2\n")
+    task_list.write_text("# two tasks\nacme__widget-1\nacme__widget-2\n", encoding="utf-8")
     folder = tmp_path / "run11"
     folder.mkdir()
     env = {
@@ -647,7 +661,7 @@ def best_of_night(tmp_path, arms="default", best_of="3"):
     result = subprocess.run(
         ["bash", SCRIPT, "run"], env=env, capture_output=True, text=True, timeout=60
     )
-    recorded = calls.read_text().splitlines() if calls.exists() else []
+    recorded = calls.read_text(encoding="utf-8").splitlines() if calls.exists() else []
     return result.returncode, recorded, folder
 
 
@@ -708,7 +722,8 @@ def test_the_engine_ab_serves_each_arm_on_the_remote_machine_and_restores_produc
     calls, remote = tmp_path / "calls.txt", tmp_path / "remote.txt"
     fake = tmp_path / "python"
     fake.write_text(
-        f'#!/bin/bash\nshift 2\necho "${{DREAMFERENCE_VLLM_HOST:-local}} $*" >> "{calls}"\n'
+        f'#!/bin/bash\nshift 2\necho "${{DREAMFERENCE_VLLM_HOST:-local}} $*" >> "{calls}"\n',
+        encoding="utf-8",
     )
     bindir = tmp_path / "bin"
     bindir.mkdir()
@@ -716,15 +731,16 @@ def test_the_engine_ab_serves_each_arm_on_the_remote_machine_and_restores_produc
     ssh.write_text(
         f'#!/bin/bash\ncat > /dev/null\nargs="$*"\necho "$args" >> "{remote}"\n'
         'case "$args" in *"serve sglang"*) echo "ready sglang" ;; *"serve engine"*) echo "ready ragon-engine" ;;'
-        " *restore*) echo restored ;; esac\n"
+        " *restore*) echo restored ;; esac\n",
+        encoding="utf-8",
     )
     getent = bindir / "getent"
     # The overlay's DNS knows the machine (a machine at another site) or it does not (this LAN, mDNS).
-    getent.write_text(f"#!/bin/bash\n{'exit 0' if overlay else 'exit 2'}\n")
+    getent.write_text(f"#!/bin/bash\n{'exit 0' if overlay else 'exit 2'}\n", encoding="utf-8")
     for path in (fake, ssh, getent):
         path.chmod(path.stat().st_mode | stat.S_IXUSR)
     task_list = tmp_path / "list.txt"
-    task_list.write_text("acme__widget-1\n")
+    task_list.write_text("acme__widget-1\n", encoding="utf-8")
     folder = tmp_path / "run12"
     folder.mkdir()
     arms = (
@@ -747,7 +763,7 @@ def test_the_engine_ab_serves_each_arm_on_the_remote_machine_and_restores_produc
         ["bash", SCRIPT, "run"], env=env, capture_output=True, text=True, timeout=60
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    recorded = calls.read_text().splitlines()
+    recorded = calls.read_text(encoding="utf-8").splitlines()
     rounds = [line for line in recorded if " swe-bench run " in line]
     host = "node-b.netbird.selfhosted" if overlay else "node-b.local"
     assert rounds[0].startswith(f"http://{host}:30000 swe-bench run ")
@@ -759,7 +775,7 @@ def test_the_engine_ab_serves_each_arm_on_the_remote_machine_and_restores_produc
         and "on-" not in r.split("--name")[0]
         for r in rounds
     )
-    asked = remote.read_text().splitlines()
+    asked = remote.read_text(encoding="utf-8").splitlines()
     # One restore once both rounds have run: the EXIT trap's is cleared then.
     assert [line.split("serve ")[-1] if "serve" in line else "restore" for line in asked] == [
         "sglang",
@@ -804,9 +820,9 @@ def remote(tmp_path):
         "ss": "#!/bin/bash\nexit 0\n",
     }
     for name, body in stubs.items():
-        (bindir / name).write_text(body)
+        (bindir / name).write_text(body, encoding="utf-8")
         (bindir / name).chmod(0o755)
-    (ab_dir / "serve.py").write_text("print('docker run ...')\n")
+    (ab_dir / "serve.py").write_text("print('docker run ...')\n", encoding="utf-8")
     draft, model = tmp_path / "drafter", tmp_path / "snapshot"
     draft.mkdir()
     model.mkdir()
@@ -829,7 +845,7 @@ def remote(tmp_path):
     }
 
     def run(*args, **extra):
-        with pathlib.Path(HELPER).open() as script:
+        with pathlib.Path(HELPER).open(encoding="utf-8") as script:
             return subprocess.run(
                 ["bash", "-s", "--", *args],
                 stdin=script,
@@ -841,7 +857,7 @@ def remote(tmp_path):
 
     yield run, calls, lock, ab_dir
     for pid_file in tmp_path.glob("ab-*/gpu-lease.pid"):
-        subprocess.run(["kill", pid_file.read_text().strip()], capture_output=True)
+        subprocess.run(["kill", pid_file.read_text(encoding="utf-8").strip()], capture_output=True)
 
 
 def lock_free(lock):
@@ -865,7 +881,7 @@ def test_the_night_holds_the_engines_gpu_lock_from_its_first_serve_until_product
     assert first.returncode == 0 and "ready sglang" in first.stdout, first.stderr
     # The lock outlives the ssh session that took it: day-time engine work waits for the whole arm.
     assert not lock_free(lock)
-    assert "stop m0-prod8000" in calls.read_text()
+    assert "stop m0-prod8000" in calls.read_text(encoding="utf-8")
     # The next round's serve reuses the night's lease instead of waiting on itself (GPU_LOCK_WAIT is 3 s).
     second = run("serve", "sglang")
     assert second.returncode == 0 and "already the night's" in second.stderr, second.stderr
@@ -874,7 +890,7 @@ def test_the_night_holds_the_engines_gpu_lock_from_its_first_serve_until_product
     assert restored.returncode == 0 and "restored" in restored.stdout
     # Production is started first, then the lock is let go.
     assert wait_until(lambda: lock_free(lock))
-    assert "start m0-prod8000" in calls.read_text()
+    assert "start m0-prod8000" in calls.read_text(encoding="utf-8")
     assert not (ab_dir / "gpu-lease.pid").exists()
 
 
@@ -882,13 +898,13 @@ def test_serve_waits_for_engine_work_holding_the_gpu_lock_and_touches_nothing_wi
     import fcntl
 
     run, calls, lock, ab_dir = remote
-    with pathlib.Path(lock).open("w") as held:
+    with pathlib.Path(lock).open("w", encoding="utf-8") as held:
         fcntl.flock(held, fcntl.LOCK_EX)
         result = run("serve", "sglang")
     assert result.returncode == 1 and "was not free within 3 s" in result.stderr
-    assert "m0-prod8000" not in (calls.read_text() if calls.exists() else "").replace(
-        "ps -q -f name=^m0-prod8000$", ""
-    )
+    assert "m0-prod8000" not in (
+        calls.read_text(encoding="utf-8") if calls.exists() else ""
+    ).replace("ps -q -f name=^m0-prod8000$", "")
     assert not (ab_dir / "gpu-lease.pid").exists()
 
 
@@ -901,22 +917,23 @@ def test_a_lease_no_restore_ends_lets_the_gpu_lock_go_by_itself(remote):
 def test_the_night_folder_reaches_the_helper_and_the_unit(tmp_path):
     calls, remote = tmp_path / "calls.txt", tmp_path / "remote.txt"
     fake = tmp_path / "python"
-    fake.write_text(f'#!/bin/bash\nshift 2\necho "$*" >> "{calls}"\n')
+    fake.write_text(f'#!/bin/bash\nshift 2\necho "$*" >> "{calls}"\n', encoding="utf-8")
     bindir = tmp_path / "bin"
     bindir.mkdir()
     ssh = bindir / "ssh"
     ssh.write_text(
         f'#!/bin/bash\ncat > /dev/null\necho "$*" >> "{remote}"\n'
         'case "$*" in *"serve sglang"*) echo "ready sglang" ;; *"serve engine"*) echo "ready ragon-engine" ;;'
-        " *) echo restored ;; esac\n"
+        " *) echo restored ;; esac\n",
+        encoding="utf-8",
     )
     getent = bindir / "getent"
     # No overlay name: the test must not depend on the host's resolver.
-    getent.write_text("#!/bin/bash\nexit 2\n")
+    getent.write_text("#!/bin/bash\nexit 2\n", encoding="utf-8")
     for path in (fake, ssh, getent):
         path.chmod(path.stat().st_mode | stat.S_IXUSR)
     task_list = tmp_path / "list.txt"
-    task_list.write_text("acme__widget-1\n")
+    task_list.write_text("acme__widget-1\n", encoding="utf-8")
     folder = tmp_path / "run15"
     folder.mkdir()
     env = {
@@ -939,13 +956,13 @@ def test_the_night_folder_reaches_the_helper_and_the_unit(tmp_path):
         ["bash", SCRIPT, "run"], env=env, capture_output=True, text=True, timeout=60
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    asked = remote.read_text().splitlines()
+    asked = remote.read_text(encoding="utf-8").splitlines()
     assert asked and all(
         line.startswith("-o BatchMode=yes node-b AB_DIR=/home/user/ab-n15 bash -s -- ")
         for line in asked
     )
     # The unit gets the remote's names with the rest of the night's settings.
-    with pathlib.Path(SCRIPT).open() as script:
+    with pathlib.Path(SCRIPT).open(encoding="utf-8") as script:
         body = script.read()
     assert '--setenv=REMOTE_AB_DIR="$REMOTE_AB_DIR"' in body and '--setenv=REMOTE="$REMOTE"' in body
 
@@ -956,9 +973,9 @@ def test_restore_keep_stops_the_arms_and_keeps_the_gpu_lock_for_the_night(remote
     kept = run("restore", "keep")
     assert kept.returncode == 0 and "kept" in kept.stdout, kept.stderr
     assert not lock_free(lock)
-    assert (
-        "start m0-prod8000" not in calls.read_text() and "rm -f ab-n12-sglang" in calls.read_text()
-    )
+    assert "start m0-prod8000" not in calls.read_text(
+        encoding="utf-8"
+    ) and "rm -f ab-n12-sglang" in calls.read_text(encoding="utf-8")
     assert run("serve", "engine", GPU_LOCK_WAIT="1").stderr.count("already the night's") == 1
     assert run("restore").returncode == 0
     assert wait_until(lambda: lock_free(lock))
@@ -968,26 +985,27 @@ def test_restore_keep_with_no_lease_is_a_plain_restore(remote):
     run, calls, _lock, _ab_dir = remote
     restored = run("restore", "keep")
     assert restored.returncode == 0 and "restored" in restored.stdout
-    assert wait_until(lambda: "start m0-prod8000" in calls.read_text())
+    assert wait_until(lambda: "start m0-prod8000" in calls.read_text(encoding="utf-8"))
 
 
 def test_the_next_night_adopts_the_lease_so_the_gpu_lock_is_never_let_go(remote, tmp_path):
     run, calls, lock, earlier = remote
     later = tmp_path / "ab-n15"
     later.mkdir()
-    (later / "serve.py").write_text("print('docker run ...')\n")
+    (later / "serve.py").write_text("print('docker run ...')\n", encoding="utf-8")
     assert run("serve", "sglang").returncode == 0
-    lease = (earlier / "gpu-lease.pid").read_text().strip()
+    lease = (earlier / "gpu-lease.pid").read_text(encoding="utf-8").strip()
     adopted = run("adopt", str(earlier), AB_DIR=str(later))
     assert adopted.returncode == 0 and f"adopted {lease}" in adopted.stdout, adopted.stderr
-    assert (later / "gpu-lease.pid").read_text().strip() == lease
-    decoy = (earlier / "gpu-lease.pid").read_text().strip()
+    assert (later / "gpu-lease.pid").read_text(encoding="utf-8").strip() == lease
+    decoy = (earlier / "gpu-lease.pid").read_text(encoding="utf-8").strip()
     assert decoy != lease
     # The earlier night's restore ends its decoy and brings production back; the lock stays taken.
     assert run("restore").returncode == 0
     assert wait_until(
         lambda: (
-            "start m0-prod8000" in calls.read_text() and not (earlier / "gpu-lease.pid").exists()
+            "start m0-prod8000" in calls.read_text(encoding="utf-8")
+            and not (earlier / "gpu-lease.pid").exists()
         )
     )
     assert subprocess.run(["kill", "-0", decoy], capture_output=True).returncode != 0
@@ -995,7 +1013,7 @@ def test_the_next_night_adopts_the_lease_so_the_gpu_lock_is_never_let_go(remote,
     # The later night serves under the adopted lease, with its own SGLang container's name, then lets the lock go.
     served = run("serve", "sglang", AB_DIR=str(later), GPU_LOCK_WAIT="1")
     assert served.returncode == 0 and "already the night's" in served.stderr, served.stderr
-    assert "rm -f ab-n15-sglang" in calls.read_text()
+    assert "rm -f ab-n15-sglang" in calls.read_text(encoding="utf-8")
     assert run("restore", AB_DIR=str(later)).returncode == 0
     assert wait_until(lambda: lock_free(lock))
 
@@ -1017,23 +1035,26 @@ def disk_night(tmp_path, free_after_stop, **extra):
     """
     calls, state = tmp_path / "calls.txt", tmp_path / "state"
     state.mkdir()
-    (state / "free").write_text(f"{free_after_stop}\n")
+    (state / "free").write_text(f"{free_after_stop}\n", encoding="utf-8")
     fake = tmp_path / "python"
     fake.write_text(
         f'#!/bin/bash\nshift 2\necho "$*" >> "{calls}"\n'
         f'case "$*" in "swe-bench report n4-default") '
         f'[ -e "{state}/resumed" ] || {{ [ -e "{state}/stopped" ] && echo "INCOMPLETE          3 not run yet"; }} ;;\n'
         f'  "swe-bench run "*n4-default\\ *) [ -e "{state}/stopped" ] && touch "{state}/resumed";'
-        f' touch "{state}/stopped" ;; esac\n'
+        f' touch "{state}/stopped" ;; esac\n',
+        encoding="utf-8",
     )
     bindir = tmp_path / "bin"
     bindir.mkdir()
-    (bindir / "df").write_text(f'#!/bin/bash\necho Avail\necho "$(cat "{state}/free")G"\n')
-    (bindir / "sleep").write_text(f'#!/bin/bash\necho 500 > "{state}/free"\n')
+    (bindir / "df").write_text(
+        f'#!/bin/bash\necho Avail\necho "$(cat "{state}/free")G"\n', encoding="utf-8"
+    )
+    (bindir / "sleep").write_text(f'#!/bin/bash\necho 500 > "{state}/free"\n', encoding="utf-8")
     for path in (fake, bindir / "df", bindir / "sleep"):
         path.chmod(0o755)
     task_list = tmp_path / "list.txt"
-    task_list.write_text("acme__widget-1\n")
+    task_list.write_text("acme__widget-1\n", encoding="utf-8")
     folder = tmp_path / "run4"
     folder.mkdir()
     env = {
@@ -1053,7 +1074,7 @@ def disk_night(tmp_path, free_after_stop, **extra):
     result = subprocess.run(
         ["bash", SCRIPT, "run"], env=env, capture_output=True, text=True, timeout=60
     )
-    return result, calls.read_text().splitlines(), folder
+    return result, calls.read_text(encoding="utf-8").splitlines(), folder
 
 
 def test_a_round_stopped_for_disk_pauses_the_night_and_resumes_the_same_round(tmp_path):
@@ -1074,7 +1095,10 @@ def test_a_round_stopped_for_disk_pauses_the_night_and_resumes_the_same_round(tm
 def test_a_round_that_stops_short_with_the_disk_fine_still_fails_the_night(tmp_path):
     result, recorded, folder = disk_night(tmp_path, 300)
     assert result.returncode == 1 and (folder / "failed").exists()
-    assert "instances not run" in (folder / "failed").read_text() and len(runs(recorded)) == 1
+    assert (
+        "instances not run" in (folder / "failed").read_text(encoding="utf-8")
+        and len(runs(recorded)) == 1
+    )
 
 
 def test_a_disk_that_stays_short_fails_the_night_after_the_pause_bound(tmp_path):
@@ -1158,12 +1182,14 @@ def test_a_pinned_series_builds_ragon_once_records_it_and_never_rebuilds(tmp_pat
     assert result.returncode == 0, result.stdout + result.stderr
     built = hashlib.sha256((first / "ragon").read_bytes()).hexdigest()
     record = tmp_path / "pins" / f"ragon-{PINNED_REF}.sha256"
-    assert record.read_text().split()[0] == built and PINNED_REF in record.read_text()
+    assert record.read_text(encoding="utf-8").split()[
+        0
+    ] == built and PINNED_REF in record.read_text(encoding="utf-8")
     assert recorded.count("codex build") == 1 and f"RAGON_PIN_SHA256={built}" in units[0]
     # The pinned commit is here (git cat-file succeeds), so nothing is fetched.
     assert not any(
         line.startswith("-C") and " fetch " in f" {line} "
-        for line in (first / "git.txt").read_text().splitlines()
+        for line in (first / "git.txt").read_text(encoding="utf-8").splitlines()
     )
     # The next night of the series: the same build, found, not rebuilt.
     second = tmp_path / "second"
@@ -1180,7 +1206,7 @@ def test_a_pinned_series_refuses_a_ragon_that_is_not_its_build(tmp_path):
     pins = tmp_path / "pins"
     pins.mkdir()
     (pins / f"ragon-{PINNED_REF}.sha256").write_text(
-        f"{'0' * 64}  /somewhere/ragon  {PINNED_REF}  2020-10-20\n"
+        f"{'0' * 64}  /somewhere/ragon  {PINNED_REF}  2020-10-20\n", encoding="utf-8"
     )
     result, recorded, _, units, folder = start(
         tmp_path, "default tests-v2", free_gb=500, REF=PINNED_REF, PINS=str(pins)
@@ -1201,7 +1227,10 @@ def test_an_unpinned_ref_neither_builds_nor_records(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
     assert "codex build" not in recorded and not (tmp_path / "pins").exists()
     assert "--setenv=RAGON_PIN_SHA256= " in units[0]
-    assert any(" fetch " in f" {line} " for line in (tmp_path / "git.txt").read_text().splitlines())
+    assert any(
+        " fetch " in f" {line} "
+        for line in (tmp_path / "git.txt").read_text(encoding="utf-8").splitlines()
+    )
 
 
 def test_each_round_of_a_pinned_night_checks_the_build(tmp_path):
@@ -1222,7 +1251,7 @@ def test_each_round_of_a_pinned_night_checks_the_build(tmp_path):
     assert (
         status == 1
         and runs(recorded) == []
-        and "pinned ragon check" in (folder / "failed").read_text()
+        and "pinned ragon check" in (folder / "failed").read_text(encoding="utf-8")
     )
 
 
@@ -1241,19 +1270,24 @@ def patched_sglang(tmp_path, ab_dir, volume=True):
     """
     patches = ab_dir / "sglang-patches"
     patches.mkdir()
-    (patches / "serving_responses.py-ed490a69c960-f747c48de5d4").write_text("# patched\n")
-    (patches / "mounts").write_text(f"serving_responses.py-ed490a69c960-f747c48de5d4 {TARGET}\n")
+    (patches / "serving_responses.py-ed490a69c960-f747c48de5d4").write_text(
+        "# patched\n", encoding="utf-8"
+    )
+    (patches / "mounts").write_text(
+        f"serving_responses.py-ed490a69c960-f747c48de5d4 {TARGET}\n", encoding="utf-8"
+    )
     record = tmp_path / "serve-args.txt"
     flag = '"--volume"' if volume else '"--nvtx-patch"'
     (ab_dir / "serve.py").write_text(
-        f"import sys\n# argparse: {flag}\nopen({str(record)!r}, 'w').write(' '.join(sys.argv[1:]))\n"
+        f"import sys\n# argparse: {flag}\nopen({str(record)!r}, 'w').write(' '.join(sys.argv[1:]))\n",
+        encoding="utf-8",
     )
     return record
 
 
 def probe(tmp_path, answer):
     script = tmp_path / "probe.sh"
-    script.write_text(f"#!/bin/bash\necho '{answer}'\n")
+    script.write_text(f"#!/bin/bash\necho '{answer}'\n", encoding="utf-8")
     script.chmod(0o755)
     return str(script)
 
@@ -1263,12 +1297,12 @@ def test_the_sglang_arm_mounts_the_runtime_patch_and_proves_the_phase_merge_befo
 ):
     run, _calls, _lock, ab_dir = remote
     record = patched_sglang(tmp_path, ab_dir)
-    (tmp_path / "state" / "mounts").write_text(f"/models {TARGET} ")
+    (tmp_path / "state" / "mounts").write_text(f"/models {TARGET} ", encoding="utf-8")
     served = run("serve", "sglang", PHASE_PROBE_CMD=probe(tmp_path, "same 342"))
     assert served.returncode == 0 and "ready sglang" in served.stdout, served.stderr
     assert (
         f"--volume {ab_dir}/sglang-patches/serving_responses.py-ed490a69c960-f747c48de5d4:{TARGET}:ro"
-        in (record.read_text())
+        in (record.read_text(encoding="utf-8"))
     )
     assert "phase merge in force: 342 prompt tokens" in served.stderr
 
@@ -1276,10 +1310,10 @@ def test_the_sglang_arm_mounts_the_runtime_patch_and_proves_the_phase_merge_befo
 def test_a_phase_merge_not_in_force_stops_the_sglang_arm(remote, tmp_path):
     run, calls, _lock, ab_dir = remote
     patched_sglang(tmp_path, ab_dir)
-    (tmp_path / "state" / "mounts").write_text(f"{TARGET} ")
+    (tmp_path / "state" / "mounts").write_text(f"{TARGET} ", encoding="utf-8")
     served = run("serve", "sglang", PHASE_PROBE_CMD=probe(tmp_path, "differ 350 342"))
     assert served.returncode == 1 and "phase merge NOT in force (differ 350 342)" in served.stderr
-    assert "rm -f ab-n12-sglang" in calls.read_text()
+    assert "rm -f ab-n12-sglang" in calls.read_text(encoding="utf-8")
 
 
 def test_a_patch_that_is_not_mounted_stops_the_sglang_arm_before_any_probe(remote, tmp_path):
@@ -1305,7 +1339,7 @@ def test_without_runtime_patches_the_sglang_arm_starts_as_before(remote, tmp_pat
 def test_the_disk_reserve_reaches_the_unit_so_its_disk_pause_matches_the_runner(tmp_path):
     # A night started with RESERVE_GB=150 writes that reserve for the runner; the unit's disk pause must
     # wait for the same reserve, not the default 100.
-    with pathlib.Path(SCRIPT).open() as script:
+    with pathlib.Path(SCRIPT).open(encoding="utf-8") as script:
         body = script.read()
     assert '--setenv=RESERVE_GB="$RESERVE_GB"' in body
     result, _recorded, _folder = disk_night(tmp_path, 140, RESERVE_GB="150")
@@ -1361,7 +1395,7 @@ def test_a_night_that_wins_waits_out_an_index_run_then_stops_it(tmp_path):
         tmp_path, "default tests-v2", NIGHT_WINS="1", INDEX_SCOPES=scope, INDEX_WAIT_S="0"
     )
     assert status == 0 and len(runs(recorded)) == 2
-    assert f"--user stop {scope}" in (tmp_path / "systemctl.txt").read_text()
+    assert f"--user stop {scope}" in (tmp_path / "systemctl.txt").read_text(encoding="utf-8")
 
 
 def test_a_night_by_hand_leaves_index_runs_to_the_runner(tmp_path):
@@ -1371,7 +1405,7 @@ def test_a_night_by_hand_leaves_index_runs_to_the_runner(tmp_path):
 
 
 def test_the_image_cache_reaches_the_nights_and_the_smokes_settings(tmp_path):
-    with pathlib.Path(SCRIPT).open() as script:
+    with pathlib.Path(SCRIPT).open(encoding="utf-8") as script:
         body = script.read()
     assert body.count("cache_toml; }") == 2
     result = subprocess.run(
@@ -1451,13 +1485,14 @@ def test_local_arms_serve_each_arm_on_this_machine_and_bring_production_back(tmp
     helper.write_text(
         "#!/bin/bash\n"
         f'echo "helper $* [$PROD_STOP|$RESTORE_ENGINE|$DREAMFERENCE_VLLM_HOST]" >> "{calls}"\n'
-        'case "$1" in serve) echo "ready $2 image-of-$2" ;; restore) echo restored ;; esac\n'
+        'case "$1" in serve) echo "ready $2 image-of-$2" ;; restore) echo restored ;; esac\n',
+        encoding="utf-8",
     )
     helper.chmod(helper.stat().st_mode | stat.S_IXUSR)
     stand_ins = tmp_path / "stand-ins"
     stand_ins.mkdir()
     ssh = stand_ins / "ssh"
-    ssh.write_text(f'#!/bin/bash\necho "ssh $*" >> "{calls}"\nexit 1\n')
+    ssh.write_text(f'#!/bin/bash\necho "ssh $*" >> "{calls}"\nexit 1\n', encoding="utf-8")
     ssh.chmod(ssh.stat().st_mode | stat.S_IXUSR)
     status, recorded, folder = night(
         tmp_path,
@@ -1486,7 +1521,7 @@ def test_local_arms_serve_each_arm_on_this_machine_and_bring_production_back(tmp
     ]
     settings = f"[{production.get('LOCAL_PROD_STOP', '')}|{production.get('LOCAL_RESTORE_ENGINE', 'sglang')}|]"
     assert all(line.endswith(settings) for line in recorded if line.startswith("helper "))
-    with pathlib.Path(SCRIPT).open() as script:
+    with pathlib.Path(SCRIPT).open(encoding="utf-8") as script:
         body = script.read()
     assert '--setenv=LOCAL_ARMS="$LOCAL_ARMS"' in body
     assert '--setenv=LOCAL_PROD_STOP="$LOCAL_PROD_STOP"' in body
@@ -1512,7 +1547,8 @@ def test_local_arms_pass_each_arms_engine_flags_and_keep_its_step_trace(tmp_path
         'case "$1" in serve) echo "ready $2 image"\n'
         '    t="${ENGINE_ENV#RAGON_STEP_TRACE=/root/.cache/dreamference/night-traces/}"\n'
         f'    [ -n "$ENGINE_ENV" ] && echo "{{}}" > "{traces}/$t" ;;\n'
-        "restore) echo restored ;; esac\n"
+        "restore) echo restored ;; esac\n",
+        encoding="utf-8",
     )
     helper.chmod(helper.stat().st_mode | stat.S_IXUSR)
     status, recorded, folder = night(
@@ -1570,12 +1606,15 @@ def test_start_refuses_a_worktree_without_the_drop_flag(tmp_path):
         pathlib.Path(ROOT) / "dreamference" / "swe_bench", worktree / "dreamference" / "swe_bench"
     )
     command = worktree / "dreamference" / "swe_bench" / "swe_bench_command.py"
-    command.write_text(command.read_text().replace('"--drop-old-outputs"', '"--other-flag"'))
+    command.write_text(
+        command.read_text(encoding="utf-8").replace('"--drop-old-outputs"', '"--other-flag"'),
+        encoding="utf-8",
+    )
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     for name, body in (("systemctl", "exit 1"), ("git", "exit 0")):
         tool = bin_dir / name
-        tool.write_text(f"#!/bin/bash\n{body}\n")
+        tool.write_text(f"#!/bin/bash\n{body}\n", encoding="utf-8")
         tool.chmod(tool.stat().st_mode | stat.S_IXUSR)
     env = {
         **os.environ,
@@ -1637,7 +1676,9 @@ def test_start_refuses_a_run_dir_left_by_another_ragon_code_build(tmp_path):
     runs = tmp_path / "runs"
     stale = runs / "n7-default"
     stale.mkdir(parents=True)
-    (stale / "ragon-code.sha256").write_text(f"{'a' * 64}  2026-11-15T00:36:00+0000\n")
+    (stale / "ragon-code.sha256").write_text(
+        f"{'a' * 64}  2026-11-15T00:36:00+0000\n", encoding="utf-8"
+    )
     result, _recorded, verdicts, units, _folder = start(
         tmp_path, "default", RUNS=str(runs), FAKE_CODE_SHA="b" * 64
     )
@@ -1650,6 +1691,8 @@ def test_start_refuses_a_run_dir_left_by_another_ragon_code_build(tmp_path):
 def test_start_accepts_a_run_dir_with_the_installed_ragon_code_sha(tmp_path):
     runs = tmp_path / "runs"
     (runs / "n7-default").mkdir(parents=True)
-    (runs / "n7-default" / "ragon-code.sha256").write_text(f"{'a' * 64}  x\n{'b' * 64}  y\n")
+    (runs / "n7-default" / "ragon-code.sha256").write_text(
+        f"{'a' * 64}  x\n{'b' * 64}  y\n", encoding="utf-8"
+    )
     result, *_ = start(tmp_path, "default", RUNS=str(runs), FAKE_CODE_SHA="b" * 64)
     assert "was made by another build" not in result.stdout

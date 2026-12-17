@@ -54,7 +54,7 @@ def assert_certificate(row, path, issuer_path, evidence):
 @pytest.fixture
 def local_node(monkeypatch, tmp_path):
     identity = tmp_path / "node-id"
-    identity.write_text(NODE_ID)
+    identity.write_text(NODE_ID, encoding="utf-8")
     monkeypatch.setattr(NodeIdentity, "path", lambda: identity)
     monkeypatch.setattr(RemoteSettings, "folder", lambda: tmp_path / "remote")
     monkeypatch.setattr(ModelGateTls, "directory", lambda: tmp_path / "model-gate")
@@ -75,7 +75,7 @@ def overlay(local_node):
     assert control is not None
     relay = RemoteCertificateAuthority.issue("relay", [BOX])
     assert relay is not None
-    RemoteSettings.write_private("server/tls.crt", control[0].read_text())
+    RemoteSettings.write_private("server/tls.crt", control[0].read_text(encoding="utf-8"))
     RemoteSettings.write_private("server/tls.key", SECRET)
     return record
 
@@ -192,7 +192,7 @@ def test_inventory_distinguishes_absent_remote_setup_from_unreadable_state(local
 
 
 def test_inventory_requires_existing_node_identity_and_remote_binding(local_node, overlay):
-    local_node.write_text(OTHER_NODE_ID)
+    local_node.write_text(OTHER_NODE_ID, encoding="utf-8")
     rows = inventory()
     assert rows[OVERLAY_CA]["reason"] == "remote_node_binding_unverified"
     assert "fingerprint" not in rows[CONTROL_PLANE]

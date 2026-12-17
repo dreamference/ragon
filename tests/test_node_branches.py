@@ -91,7 +91,7 @@ def test_askpass_peer_check_wants_this_uid_and_fails_closed():
 
 def test_askpass_stop_before_start_removes_what_is_there(tmp_path):
     askpass = FleetAskpass(tmp_path, {})
-    askpass.script_path.write_text("#!/bin/sh\n")
+    askpass.script_path.write_text("#!/bin/sh\n", encoding="utf-8")
     askpass.stop()
     askpass.stop()
     assert not askpass.script_path.exists() and not askpass.socket_path.exists()
@@ -117,24 +117,24 @@ def job_record(job_id="20151002-1400-aaa", **fields):
 def test_a_folder_at_the_marker_is_removed_and_a_link_to_one_is_not_followed(tmp_path):
     marker = tmp_path / "env" / ".complete"
     marker.mkdir(parents=True)
-    (marker / "left-by-setup").write_text("x")
+    (marker / "left-by-setup").write_text("x", encoding="utf-8")
     NodeJob._mark_complete(marker, "pip install -e .")
-    assert marker.is_file() and marker.read_text() == "pip install -e .\n"
+    assert marker.is_file() and marker.read_text(encoding="utf-8") == "pip install -e .\n"
 
     victim = tmp_path / "victim"
     victim.mkdir()
-    (victim / "keep.txt").write_text("mine")
+    (victim / "keep.txt").write_text("mine", encoding="utf-8")
     marker.unlink()
     marker.symlink_to(victim, target_is_directory=True)
     NodeJob._mark_complete(marker, "true")
-    assert not marker.is_symlink() and marker.read_text() == "true\n"
-    assert (victim / "keep.txt").read_text() == "mine"
+    assert not marker.is_symlink() and marker.read_text(encoding="utf-8") == "true\n"
+    assert (victim / "keep.txt").read_text(encoding="utf-8") == "mine"
 
 
 def test_an_out_folder_that_is_a_link_or_missing_keeps_nothing(tmp_path):
     tree, directory = tmp_path / "tree", tmp_path / "job"
     (tree / "real").mkdir(parents=True)
-    (tree / "real" / "result.txt").write_text("r")
+    (tree / "real" / "result.txt").write_text("r", encoding="utf-8")
     directory.mkdir()
     (tree / "out").symlink_to(tree / "real", target_is_directory=True)
     # Even a link that stays inside the tree is refused: only a real folder is moved out.
@@ -154,10 +154,10 @@ def test_the_store_lists_only_job_folders_with_a_readable_record():
     NodeJob.write(job_record())
     stray = NodeJob.jobs_dir() / "not-a-job"
     stray.mkdir()
-    (stray / "record.json").write_text("{}")
+    (stray / "record.json").write_text("{}", encoding="utf-8")
     broken = NodeJob.jobs_dir() / "20151002-1401-bbb"
     broken.mkdir()
-    (broken / "record.json").write_text("not json")
+    (broken / "record.json").write_text("not json", encoding="utf-8")
     assert [record["id"] for record in NodeJob.records()] == ["20151002-1400-aaa"]
 
 
@@ -196,9 +196,9 @@ def test_a_tree_whose_git_file_names_no_gitdir_has_no_admin_folder(tmp_path, tex
     tree, repo = tmp_path / "tree", tmp_path / "repo.git"
     tree.mkdir()
     (repo / "worktrees" / "tree").mkdir(parents=True)
-    (tree / ".git").write_text(text + "\n")
+    (tree / ".git").write_text(text + "\n", encoding="utf-8")
     assert NodeJob._admin_dir(tree, repo) is None
-    (tree / ".git").write_text(f"gitdir: {repo / 'worktrees' / 'tree'}\n")
+    (tree / ".git").write_text(f"gitdir: {repo / 'worktrees' / 'tree'}\n", encoding="utf-8")
     assert NodeJob._admin_dir(tree, repo) == (repo / "worktrees" / "tree").resolve()
 
 
@@ -479,9 +479,11 @@ def test_a_model_sync_to_a_given_address_pins_that_address(monkeypatch, tmp_path
 def test_only_content_addressed_blobs_are_checked_against_their_name(tmp_path):
     blobs = tmp_path / "models--org--m" / "blobs"
     blobs.mkdir(parents=True)
-    (blobs / ("ab" * 20)).write_text("a git blob is named by sha1 and not hashed here")
+    (blobs / ("ab" * 20)).write_text(
+        "a git blob is named by sha1 and not hashed here", encoding="utf-8"
+    )
     assert NodeModelSync._verify(tmp_path) is None
-    (blobs / ("cd" * 32)).write_text("not what the name says")
+    (blobs / ("cd" * 32)).write_text("not what the name says", encoding="utf-8")
     assert "does not match its checksum" in NodeModelSync._verify(tmp_path)
 
 
@@ -611,7 +613,7 @@ def test_a_node_settings_file_that_is_not_an_object_keeps_every_bind_on_loopback
     from dreamference.node.node_settings import NodeSettings
 
     NodeSettings.path().parent.mkdir(parents=True, exist_ok=True)
-    NodeSettings.path().write_text(text)
+    NodeSettings.path().write_text(text, encoding="utf-8")
     assert NodeSettings.load() == {"advertise": False, "web": False}
 
 

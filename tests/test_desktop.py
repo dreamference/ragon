@@ -18,7 +18,7 @@ ELECTRON = Path(ELECTRON_DIR)
 
 
 def app_config() -> dict:
-    with Path(ELECTRON / "app.json").open() as handle:
+    with Path(ELECTRON / "app.json").open(encoding="utf-8") as handle:
         return json.load(handle)
 
 
@@ -54,7 +54,7 @@ def test_the_windows_icon_holds_every_size_windows_draws_and_the_installer_is_dp
     # forge.config.js writes resources/icon.ico from ICO_IMAGES: each entry must be a PNG of the size
     # its directory entry declares, and together they cover 16 to 48 (small icons at 100-300 %
     # scaling), 64 and 256, so Windows never scales a 32- or 128-pixel image to fit.
-    forge = (ELECTRON / "forge.config.js").read_text()
+    forge = (ELECTRON / "forge.config.js").read_text(encoding="utf-8")
     listed = re.search(r"const ICO_IMAGES = \[(.*?)\n\];", forge, re.S).group(1)
     entries = [(name, int(size)) for name, size in re.findall(r'\["([^"]+)", (\d+)\]', listed)]
     assert {size for _name, size in entries} >= {16, 20, 24, 32, 40, 48, 64, 256}
@@ -65,17 +65,19 @@ def test_the_windows_icon_holds_every_size_windows_draws_and_the_installer_is_dp
             name
         )
     # The installer's own window is drawn at the display's scaling, not stretched from 96 DPI.
-    assert "\nManifestDPIAware true\n" in (ELECTRON / "windows" / "installer.nsi").read_text()
+    assert "\nManifestDPIAware true\n" in (ELECTRON / "windows" / "installer.nsi").read_text(
+        encoding="utf-8"
+    )
 
 
 def test_electron_is_pinned_exactly_and_stock():
     # The Codex app runs on the upstream vendor's own Electron build; Ragon runs the published
     # one, pinned to a patch release and bumped deliberately (§3, decision 2).
-    with Path(ELECTRON / "package.json").open() as handle:
+    with Path(ELECTRON / "package.json").open(encoding="utf-8") as handle:
         package = json.load(handle)
     assert package["devDependencies"]["electron"] == "42.11.11"
     assert package["main"] == ".vite/build/early-bootstrap.cjs"
-    with Path(UI_DIR / "package.json").open() as handle:
+    with Path(UI_DIR / "package.json").open(encoding="utf-8") as handle:
         assert not any(
             name.startswith("@tauri-apps") for name in json.load(handle)["devDependencies"]
         )
@@ -266,11 +268,12 @@ def test_a_profile_is_found_by_the_binary_it_names(tmp_path):
     profiles = tmp_path / "apparmor.d"
     (profiles / "abstractions").mkdir(parents=True)
     (profiles / "ragon").write_text(
-        'profile ragon "/usr/lib/ragon/Ragon" flags=(unconfined) {\n  userns,\n}\n'
+        'profile ragon "/usr/lib/ragon/Ragon" flags=(unconfined) {\n  userns,\n}\n',
+        encoding="utf-8",
     )
-    (profiles / "other").write_text('profile other "/opt/Other/Ragon" {\n}\n')
+    (profiles / "other").write_text('profile other "/opt/Other/Ragon" {\n}\n', encoding="utf-8")
     sysctl = tmp_path / "restrict"
-    sysctl.write_text("1\n")
+    sysctl.write_text("1\n", encoding="utf-8")
     with (
         patch("dreamference.chat.desktop_installer.APPARMOR_DIR", str(profiles)),
         patch("dreamference.chat.desktop_installer.USERNS_SYSCTL", str(sysctl)),
@@ -282,7 +285,7 @@ def test_a_profile_is_found_by_the_binary_it_names(tmp_path):
         assert DesktopInstaller.uncovered(["/usr/lib/ragon/Ragon", "/opt/x/Ragon"]) == [
             "/opt/x/Ragon"
         ]
-        sysctl.write_text("0\n")
+        sysctl.write_text("0\n", encoding="utf-8")
         # Where the kernel does not restrict user namespaces, nothing needs a profile.
         assert DesktopInstaller.userns_restricted() is False
         assert DesktopInstaller.uncovered(["/opt/x/Ragon"]) == []
@@ -521,7 +524,7 @@ def test_registration_writes_the_entry_and_the_icon(tmp_path):
     # The app's own mark is the icon.
     assert [p.name for p in icons.iterdir()] == ["ragon-app.png"]
     assert (icons / "ragon-app.png").read_bytes() == desktop_runner.APP_ICON_SOURCE.read_bytes()
-    entry = (entries / "ragon-app.desktop").read_text()
+    entry = (entries / "ragon-app.desktop").read_text(encoding="utf-8")
     assert "Exec=/opt/Ragon %U\n" in entry and "MimeType=x-scheme-handler/ragon;" in entry
 
 
@@ -537,7 +540,7 @@ def test_a_checkout_path_with_spaces_is_quoted_in_the_launcher_entry(tmp_path):
         patch("subprocess.run"),
     ):
         assert DesktopRunner.install_desktop_entry() is True
-    entry = (entries / "ragon-app.desktop").read_text()
+    entry = (entries / "ragon-app.desktop").read_text(encoding="utf-8")
     assert 'Exec="/home/u/My Projects/100%%/Ragon" %U\n' in entry
     # Quotes, dollars, backticks and backslashes are escaped inside the quotes, then the
     # backslashes once more as the key is a string (Desktop Entry Specification, "Exec key").
@@ -681,7 +684,7 @@ def test_packages_are_installed_again_when_the_lock_file_changes(tmp_path):
     ui, electron = tmp_path / "ui", tmp_path / "electron"
     for project in (ui, electron):
         project.mkdir()
-        (project / "package-lock.json").write_text('{"packages": {}}')
+        (project / "package-lock.json").write_text('{"packages": {}}', encoding="utf-8")
     calls = []
 
     def fake_npm(args, cwd):
@@ -701,14 +704,16 @@ def test_packages_are_installed_again_when_the_lock_file_changes(tmp_path):
         assert DesktopRunner.install_packages() is True
         assert calls == ["ui", "electron"]
         # A dependency added to the app's lock file: that project alone is installed again.
-        (electron / "package-lock.json").write_text('{"packages": {"node_modules/smol-toml": {}}}')
+        (electron / "package-lock.json").write_text(
+            '{"packages": {"node_modules/smol-toml": {}}}', encoding="utf-8"
+        )
         assert not DesktopRunner.packages_current(electron)
         assert DesktopRunner.install_packages() is True
         assert calls == ["ui", "electron", "electron"]
     # A node_modules from before the stamp counts as stale once.
     old = tmp_path / "old"
     (old / "node_modules").mkdir(parents=True)
-    (old / "package-lock.json").write_text("{}")
+    (old / "package-lock.json").write_text("{}", encoding="utf-8")
     assert not DesktopRunner.packages_current(old)
 
 
@@ -732,15 +737,16 @@ def _script_env(tmp_path: Path, restricted: bool) -> dict:
     profiles = tmp_path / "apparmor.d"
     profiles.mkdir(exist_ok=True)
     sysctl = tmp_path / "restrict"
-    sysctl.write_text("1\n" if restricted else "0\n")
+    sysctl.write_text("1\n" if restricted else "0\n", encoding="utf-8")
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
     log = tmp_path / "root.log"
     # The stand-in sudo runs nothing as root: it records its arguments and what it was fed.
     (bin_dir / "sudo").write_text(
-        f'#!/bin/sh\necho "$@" >> "{log}"\n[ "$1" = tee ] && cat > "{tmp_path}/written" || true\n'
+        f'#!/bin/sh\necho "$@" >> "{log}"\n[ "$1" = tee ] && cat > "{tmp_path}/written" || true\n',
+        encoding="utf-8",
     )
-    (bin_dir / "apparmor_parser").write_text("#!/bin/sh\nexit 0\n")
+    (bin_dir / "apparmor_parser").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     for name in ("sudo", "apparmor_parser"):
         (bin_dir / name).chmod(0o755)
     return {
@@ -795,7 +801,7 @@ def test_the_script_prints_the_commands_before_sudo_runs(tmp_path):
     env = _script_env(tmp_path, restricted=True)
     # A file that names the binary but grants no `userns,` does not count.
     (tmp_path / "apparmor.d" / "stale").write_text(
-        f'profile stale "{folder.resolve()}/Ragon" {{\n}}\n'
+        f'profile stale "{folder.resolve()}/Ragon" {{\n}}\n', encoding="utf-8"
     )
     result = subprocess.run(
         [str(folder / "install-sandbox-profile.sh")],
@@ -809,11 +815,11 @@ def test_the_script_prints_the_commands_before_sudo_runs(tmp_path):
     assert "sudo tee /etc/apparmor.d/ragon-unpacked" in result.stdout
     assert "sudo apparmor_parser -r -T -W /etc/apparmor.d/ragon-unpacked" in result.stdout
     assert "Without an administrator" not in result.stdout
-    assert (tmp_path / "root.log").read_text().splitlines() == [
+    assert (tmp_path / "root.log").read_text(encoding="utf-8").splitlines() == [
         "tee /etc/apparmor.d/ragon-unpacked",
         "apparmor_parser -r -T -W /etc/apparmor.d/ragon-unpacked",
     ]
-    written = (tmp_path / "written").read_text()
+    written = (tmp_path / "written").read_text(encoding="utf-8")
     assert (
         f'profile ragon-unpacked "{binary}" flags=(unconfined) {{' in written
         and "userns," in written
@@ -833,7 +839,8 @@ def test_the_script_changes_nothing_when_nothing_is_needed(tmp_path):
     assert printed.returncode == 0 and "profile ragon-unpacked" in printed.stdout
     # Already covered (the .deb's profile, say): a second attachment would conflict.
     (tmp_path / "apparmor.d" / "ragon").write_text(
-        f'profile ragon "{folder.resolve()}/Ragon" flags=(unconfined) {{\n  userns,\n}}\n'
+        f'profile ragon "{folder.resolve()}/Ragon" flags=(unconfined) {{\n  userns,\n}}\n',
+        encoding="utf-8",
     )
     covered = subprocess.run([script], env=env, capture_output=True, text=True, timeout=30)
     assert covered.returncode == 0 and "Nothing to do" in covered.stdout
@@ -981,7 +988,7 @@ def test_status_is_ready_only_with_ragon_built_the_toolchain_complete_and_the_sa
     from dreamference.runner.codex_branded_builder import CodexBrandedBuilder
 
     ragon = tmp_path / "ragon"
-    ragon.write_text("")
+    ragon.write_text("", encoding="utf-8")
     cases = [
         (str(ragon), True, True, True, 0),
         (str(tmp_path / "missing"), True, True, True, 1),
@@ -1014,11 +1021,11 @@ def test_the_binary_is_an_executable_file_in_the_package_output_or_none(tmp_path
         assert DesktopRunner.binary_path() is None  # nothing packaged yet
         (electron / "out" / "Ragon-linux-arm64").mkdir(parents=True)
         plain = electron / "out" / "Ragon-linux-arm64" / "Ragon"
-        plain.write_text("")
+        plain.write_text("", encoding="utf-8")
         assert DesktopRunner.binary_path() is None  # a file that cannot run is not the app
         runnable = electron / "out" / "Ragon-linux-x64" / "Ragon"
         runnable.parent.mkdir()
-        runnable.write_text("")
+        runnable.write_text("", encoding="utf-8")
         runnable.chmod(0o755)
         assert DesktopRunner.binary_path() == str(runnable)
 
@@ -1027,7 +1034,7 @@ def test_a_broken_app_config_reads_as_empty_and_the_defaults_apply(tmp_path):
     from dreamference.chat import desktop_runner
 
     config = tmp_path / "app.json"
-    config.write_text("{not json")
+    config.write_text("{not json", encoding="utf-8")
     with patch.object(desktop_runner, "APP_CONFIG", config):
         assert DesktopRunner._app_config() == {}
     with patch.object(desktop_runner, "APP_CONFIG", tmp_path / "missing.json"):
@@ -1038,7 +1045,7 @@ def test_registration_that_cannot_write_its_folders_or_entry_reports_false(tmp_p
     from dreamference.chat import desktop_runner
 
     blocker = tmp_path / "blocker"
-    blocker.write_text("")
+    blocker.write_text("", encoding="utf-8")
     with (
         patch.object(desktop_runner, "DESKTOP_ENTRY_DIR", str(blocker / "applications")),
         patch.object(desktop_runner, "ICON_DIR", str(tmp_path / "icons")),
@@ -1084,7 +1091,7 @@ def test_desktop_runner_install_desktop_entry_survives_icon_copy_failure(tmp_pat
 def fake_app(folder: Path, answer: str = "Ragon 9.9.9", code: int = 0) -> Path:
     app = folder / "app" / "Ragon"
     app.parent.mkdir(parents=True)
-    app.write_text(f"#!/bin/sh\necho '{answer}'\nexit {code}\n")
+    app.write_text(f"#!/bin/sh\necho '{answer}'\nexit {code}\n", encoding="utf-8")
     app.chmod(0o755)
     return app
 
@@ -1096,7 +1103,9 @@ def test_the_installed_app_is_found_on_path_or_by_the_installers_record(tmp_path
     monkeypatch.setenv("RAGON_INSTALL_DIR", str(install))
     with patch("shutil.which", return_value=None):
         assert DesktopRunner.installed_app() is None  # no record, nothing on PATH
-        (install / "desktop-app").write_text(f"path={app.parent}\nversion=v9.9.9\n")
+        (install / "desktop-app").write_text(
+            f"path={app.parent}\nversion=v9.9.9\n", encoding="utf-8"
+        )
         assert DesktopRunner.installed_app() == str(app)
         app.chmod(0o644)
         assert DesktopRunner.installed_app() is None  # a record naming something that cannot run
@@ -1122,7 +1131,7 @@ def test_status_on_a_release_install_reports_the_installed_app_as_it_is(tmp_path
     from dreamference.runner.codex_branded_builder import CodexBrandedBuilder
 
     ragon = tmp_path / "ragon"
-    ragon.write_text("")
+    ragon.write_text("", encoding="utf-8")
     working = fake_app(tmp_path / "ok", "Ragon 9.9.9")
     broken = fake_app(tmp_path / "bad", "", code=1)
     cases = [

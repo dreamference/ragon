@@ -270,7 +270,8 @@ def keycloak(tmp_path):
     password = secrets.token_urlsafe(24)
     env_file = tmp_path / "keycloak.env"
     env_file.write_text(
-        f"KC_BOOTSTRAP_ADMIN_USERNAME=setup\nKC_BOOTSTRAP_ADMIN_PASSWORD={password}\n"
+        f"KC_BOOTSTRAP_ADMIN_USERNAME=setup\nKC_BOOTSTRAP_ADMIN_PASSWORD={password}\n",
+        encoding="utf-8",
     )
     env_file.chmod(0o600)
     name = f"ragon-keycloak-test-{secrets.token_hex(4)}"

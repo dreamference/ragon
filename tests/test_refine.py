@@ -29,7 +29,7 @@ def test_refine_mode_is_off_by_default_on_both_sides():
     assert cfg_mod.DEFAULT_RAGON_REFINE_VERSION == "v1"
     assert tuple(VERSIONS) == cfg_mod.RAGON_REFINE_VERSIONS
     if LAUNCHER.exists():
-        text = LAUNCHER.read_text()
+        text = LAUNCHER.read_text(encoding="utf-8")
         match = re.search(r"pub const DEFAULT: bool = (true|false);", text)
         assert match and (match.group(1) == "true") == cfg_mod.DEFAULT_RAGON_REFINE
         match = re.search(r'pub const DEFAULT_VERSION: &str = "([a-z0-9]+)";', text)
@@ -40,22 +40,22 @@ def test_refine_mode_is_off_by_default_on_both_sides():
 
 def test_the_setting_resolves_through_the_same_tiers_as_the_launchers(tmp_path, monkeypatch):
     config = tmp_path / "dreamference.toml"
-    config.write_text("ragon_refine = true\n")
+    config.write_text("ragon_refine = true\n", encoding="utf-8")
     monkeypatch.delenv("DREAMFERENCE_RAGON_REFINE", raising=False)
     assert DreamferenceConfig(config_file=str(config)).ragon_refine is True
     monkeypatch.setenv("DREAMFERENCE_RAGON_REFINE", "off")
     assert DreamferenceConfig(config_file=str(config)).ragon_refine is False
     monkeypatch.setenv("DREAMFERENCE_RAGON_REFINE", "on")
-    config.write_text("ragon_refine = false\n")
+    config.write_text("ragon_refine = false\n", encoding="utf-8")
     assert DreamferenceConfig(config_file=str(config)).ragon_refine is True
     assert DreamferenceConfig(config_file=str(config), ragon_refine=False).ragon_refine is False
     # An empty variable is unset, as in the launcher; a non-boolean in the file is ignored.
     monkeypatch.setenv("DREAMFERENCE_RAGON_REFINE", "")
-    config.write_text('ragon_refine = "yes"\n')
+    config.write_text('ragon_refine = "yes"\n', encoding="utf-8")
     assert DreamferenceConfig(config_file=str(config)).ragon_refine is False
     # A blank one too: the launcher trims the value before it looks at it.
     monkeypatch.setenv("DREAMFERENCE_RAGON_REFINE", "  ")
-    config.write_text("ragon_refine = true\n")
+    config.write_text("ragon_refine = true\n", encoding="utf-8")
     assert DreamferenceConfig(config_file=str(config)).ragon_refine is True
 
 
@@ -63,7 +63,7 @@ def test_the_version_resolves_through_the_same_tiers_and_skips_what_is_not_one(
     tmp_path, monkeypatch
 ):
     config = tmp_path / "dreamference.toml"
-    config.write_text('ragon_refine_version = "v2"\n')
+    config.write_text('ragon_refine_version = "v2"\n', encoding="utf-8")
     monkeypatch.delenv("DREAMFERENCE_RAGON_REFINE_VERSION", raising=False)
     assert DreamferenceConfig(config_file=str(config)).ragon_refine_version == "v2"
     monkeypatch.setenv("DREAMFERENCE_RAGON_REFINE_VERSION", "v1")
@@ -76,7 +76,7 @@ def test_the_version_resolves_through_the_same_tiers_and_skips_what_is_not_one(
     monkeypatch.setenv("DREAMFERENCE_RAGON_REFINE_VERSION", "v3")
     assert DreamferenceConfig(config_file=str(config)).ragon_refine_version == "v2"
     monkeypatch.setenv("DREAMFERENCE_RAGON_REFINE_VERSION", " V2 ")
-    config.write_text("ragon_refine_version = 2\n")
+    config.write_text("ragon_refine_version = 2\n", encoding="utf-8")
     assert DreamferenceConfig(config_file=str(config)).ragon_refine_version == "v2"
     monkeypatch.delenv("DREAMFERENCE_RAGON_REFINE_VERSION")
     assert DreamferenceConfig(config_file=str(config)).ragon_refine_version == "v1"
@@ -87,20 +87,20 @@ def test_only_a_non_default_setting_is_saved(tmp_path, monkeypatch):
     monkeypatch.delenv("DREAMFERENCE_RAGON_REFINE_VERSION", raising=False)
     path = tmp_path / "out.toml"
     DreamferenceConfig(config_file=str(tmp_path / "none.toml")).save_config(path)
-    assert "ragon_refine" not in (path.read_text() if path.exists() else "")
+    assert "ragon_refine" not in (path.read_text(encoding="utf-8") if path.exists() else "")
     DreamferenceConfig(
         config_file=str(tmp_path / "none.toml"),
         ragon_refine=True,
         ragon_refine_version="v2",
     ).save_config(path)
-    assert "ragon_refine = true" in path.read_text()
-    assert 'ragon_refine_version = "v2"' in path.read_text()
+    assert "ragon_refine = true" in path.read_text(encoding="utf-8")
+    assert 'ragon_refine_version = "v2"' in path.read_text(encoding="utf-8")
 
 
 def test_the_launchers_texts_are_the_pythons_byte_for_byte():
     if not TEXTS.exists():
         pytest.skip("a release install has no ragon-rs/ beside the package")
-    pieces = RefinePrompt.parse_pieces(TEXTS.read_text())
+    pieces = RefinePrompt.parse_pieces(TEXTS.read_text(encoding="utf-8"))
     assert pieces == PIECES
     # refine-v2's own pieces are there, on both sides, and differ from v1's.
     assert pieces["study-sections-v2"] == VERSIONS["v2"]["sections"] != VERSIONS["v1"]["sections"]
@@ -210,7 +210,7 @@ def test_the_products_v2_prompts_differ_from_v1_in_the_sections_and_the_rules_al
 def test_the_spec_records_the_default_and_the_patch_bytes():
     if not SPEC.exists():
         pytest.skip("specs are not shipped")
-    text = SPEC.read_text()
+    text = SPEC.read_text(encoding="utf-8")
     assert "off by default" in text and "No Codex patch" in text and "Patch bytes: 0" in text
 
 
@@ -219,7 +219,7 @@ def test_the_spec_quotes_the_v2_sections_and_rule_as_shipped():
     # of the fix session's four.
     if not SPEC.exists():
         pytest.skip("specs are not shipped")
-    text = SPEC.read_text()
+    text = SPEC.read_text(encoding="utf-8")
 
     def quoted(after: str) -> str:
         return re.search(re.escape(after) + r"\s*```text\n(.*?)\n```", text, re.S).group(1)

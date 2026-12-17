@@ -110,7 +110,7 @@ def test_every_join_script_value_reaches_bash_as_the_text_it_was_given(seed, tmp
             'printf "%s\\0" "$MGMT" "$KEY" "$VERSION" "$PEER" "$NODE_NAME" "$SSH_USER"\n)\n'
         )
     program = tmp_path / "join.sh"
-    program.write_text("".join(blocks))
+    program.write_text("".join(blocks), encoding="utf-8")
     run_dir = tmp_path / "run"
     run_dir.mkdir()
     done = subprocess.run(
@@ -214,7 +214,7 @@ def test_only_an_ascii_host_name_gets_past_setup_to_the_known_hosts_line(seed, m
         cleaned = name.strip().lower().rstrip(".")
         assert ascii_host_name(cleaned) and "." in cleaned, name
         RemoteTunnel.write_known_host(cleaned, "ssh-ed25519 AAAAC3 comment")
-        written = RemoteSettings.path("known_hosts").read_text()
+        written = RemoteSettings.path("known_hosts").read_text(encoding="utf-8")
         assert written == f"{cleaned} ssh-ed25519 AAAAC3\n"
     assert passed > 0
 

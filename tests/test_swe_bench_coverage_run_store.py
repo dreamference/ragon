@@ -24,7 +24,7 @@ def test_a_log_line_that_is_not_an_event_object_is_not_counted():
     path = store.log_path("django__django-2")
     path.parent.mkdir(parents=True, exist_ok=True)
     event = {"type": "item.completed", "item": {"type": "command_execution", "command": "ls"}}
-    path.write_text("header line\n[1, 2]\n42\n" + json.dumps(event) + "\n")
+    path.write_text("header line\n[1, 2]\n42\n" + json.dumps(event) + "\n", encoding="utf-8")
     assert store.log_stats("django__django-2")["commands"] == 1
 
 
@@ -41,7 +41,8 @@ def test_predictions_skip_torn_lines_and_records_without_an_instance():
         + json.dumps({"model_patch": "x"})
         + "\n"
         + json.dumps({"instance_id": ""})
-        + "\n"
+        + "\n",
+        encoding="utf-8",
     )
     assert store.predictions() == [good]
 
@@ -49,7 +50,9 @@ def test_predictions_skip_torn_lines_and_records_without_an_instance():
 def test_a_prediction_appended_after_a_torn_line_starts_on_its_own_line():
     store = SweBenchRunStore("2020-10-03-d")
     store.write_manifest({"name": store.name})
-    store.predictions_path.write_text('{"instance_id": "x__x-1", "mod')  # killed mid-write
+    store.predictions_path.write_text(
+        '{"instance_id": "x__x-1", "mod', encoding="utf-8"
+    )  # killed mid-write
     store.append_prediction("y__y-2", "m", "diff")
     assert [p["instance_id"] for p in store.predictions()] == ["y__y-2"]
 
@@ -67,5 +70,5 @@ def test_compactions_count_an_untimed_record_and_skip_junk_lines():
         json.dumps({"type": "compacted", "timestamp": "2020-10-03T10:00:30Z"}),
         json.dumps({"type": "compacted"}),  # no timestamp: counted, not timed
     ]
-    (sessions / "rollout-1.jsonl").write_text("\n".join(records) + "\n")
+    (sessions / "rollout-1.jsonl").write_text("\n".join(records) + "\n", encoding="utf-8")
     assert store.compactions("i-1") == {"count": 2, "seconds": [30.0, None]}

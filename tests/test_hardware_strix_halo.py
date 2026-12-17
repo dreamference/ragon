@@ -63,30 +63,31 @@ def fake_machine(root: Path, monkeypatch: pytest.MonkeyPatch, **changes: Any) ->
     if pci:
         slot = root / "pci" / "0000:c5:00.0"
         slot.mkdir()
-        (slot / "vendor").write_text(pci[0] + "\n")
-        (slot / "device").write_text(pci[1] + "\n")
+        (slot / "vendor").write_text(pci[0] + "\n", encoding="utf-8")
+        (slot / "device").write_text(pci[1] + "\n", encoding="utf-8")
     for number, target in enumerate(("0", gfx) if gfx else ("0",)):
         node = root / "kfd" / str(number)
         node.mkdir(parents=True)
         (node / "properties").write_text(
-            f"simd_count 80\ngfx_target_version {target}\ncapability {facts['capability']}\n"
+            f"simd_count 80\ngfx_target_version {target}\ncapability {facts['capability']}\n",
+            encoding="utf-8",
         )
     card = root / "drm" / "card0" / "device"
     card.mkdir(parents=True)
     other = root / "drm" / "card1" / "device"
     other.mkdir(parents=True)
-    (other / "vendor").write_text("0x8086\n")
-    (other / "mem_info_vram_total").write_text(f"{999 * GIB}\n")
-    (card / "vendor").write_text("0x1002\n")
+    (other / "vendor").write_text("0x8086\n", encoding="utf-8")
+    (other / "mem_info_vram_total").write_text(f"{999 * GIB}\n", encoding="utf-8")
+    (card / "vendor").write_text("0x1002\n", encoding="utf-8")
     for name, value in (
         ("vram_total", vram),
         ("gtt_total", gtt),
         ("vram_used", facts["vram_used"]),
         ("gtt_used", facts["gtt_used"]),
     ):
-        (card / f"mem_info_{name}").write_text(f"{value}\n")
+        (card / f"mem_info_{name}").write_text(f"{value}\n", encoding="utf-8")
     (root / "meminfo").write_text(
-        f"MemTotal:       {mem_kb} kB\nMemAvailable:   {mem_kb - 3000000} kB\n"
+        f"MemTotal:       {mem_kb} kB\nMemAvailable:   {mem_kb - 3000000} kB\n", encoding="utf-8"
     )
     monkeypatch.setattr(gpu_platform, "PCI_DEVICES_DIR", root / "pci")
     monkeypatch.setattr(gpu_platform, "KFD_NODES_DIR", root / "kfd")

@@ -21,7 +21,7 @@ def test_packages_import_without_posix_modules():
 def test_lock_without_any_locking_module_says_so(monkeypatch, tmp_path):
     monkeypatch.setattr(file_lock, "fcntl", None)
     monkeypatch.setattr(file_lock, "msvcrt", None)
-    with (tmp_path / "x.lock").open("a") as handle:
+    with (tmp_path / "x.lock").open("a", encoding="utf-8") as handle:
         for call in (lambda: FileLock.lock(handle), lambda: FileLock.unlock(handle)):
             try:
                 call()
@@ -43,7 +43,7 @@ def test_lock_uses_msvcrt_when_fcntl_is_absent(monkeypatch, tmp_path):
 
     monkeypatch.setattr(file_lock, "fcntl", None)
     monkeypatch.setattr(file_lock, "msvcrt", Fake)
-    with (tmp_path / "x.lock").open("a") as handle:
+    with (tmp_path / "x.lock").open("a", encoding="utf-8") as handle:
         FileLock.lock(handle)
         FileLock.lock(handle, wait=False)
         FileLock.unlock(handle)
@@ -52,7 +52,7 @@ def test_lock_uses_msvcrt_when_fcntl_is_absent(monkeypatch, tmp_path):
 
 def test_lock_on_linux_is_exclusive(tmp_path):
     path = tmp_path / "x.lock"
-    with path.open("a") as first, path.open("a") as second:
+    with path.open("a", encoding="utf-8") as first, path.open("a", encoding="utf-8") as second:
         FileLock.lock(first)
         try:
             FileLock.lock(second, wait=False)

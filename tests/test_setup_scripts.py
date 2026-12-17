@@ -34,7 +34,9 @@ def run_script(tmp_path, name, *args, host_setup_fails=False):
             if tool == "ragon-admin" and host_setup_fails
             else ""
         )
-        (fake_bin / tool).write_text(f'#!/bin/sh\necho "{tool} $*" >> "{log}"\n{failing}')
+        (fake_bin / tool).write_text(
+            f'#!/bin/sh\necho "{tool} $*" >> "{log}"\n{failing}', encoding="utf-8"
+        )
         (fake_bin / tool).chmod(0o755)
     result = subprocess.run(
         ["bash", str(tmp_path / "scripts" / name), *args],
@@ -45,7 +47,7 @@ def run_script(tmp_path, name, *args, host_setup_fails=False):
         timeout=30,
         check=False,
     )
-    return result, log.read_text().splitlines() if log.exists() else []
+    return result, log.read_text(encoding="utf-8").splitlines() if log.exists() else []
 
 
 @pytest.mark.parametrize(
@@ -105,7 +107,7 @@ def test_run_vllm_gb10_passes_each_argument_given_to_server_start(tmp_path, args
 
 def spec_commands():
     """Every `ragon-admin …` the guide names, inline or in a shell block, `a|b` spelled out."""
-    text = SPEC.read_text()
+    text = SPEC.read_text(encoding="utf-8")
     found = re.findall(r"`ragon-admin ([^`]+)`", text)
     found += re.findall(r"^ragon-admin ([^#\n]+)", text, flags=re.MULTILINE)
     commands = set()

@@ -669,7 +669,7 @@ def test_the_secret_is_never_an_argument():
 
 def test_a_ca_file_must_be_a_certificate(node, tmp_path):
     bad = tmp_path / "ca.pem"
-    bad.write_text("not a certificate")
+    bad.write_text("not a certificate", encoding="utf-8")
 
     assert AccountsEnterpriseAdmin.run(parse("ca", str(bad)), node.store) == 1
     assert AccountsEnterpriseAdmin.run(parse("ca"), node.store) == 1

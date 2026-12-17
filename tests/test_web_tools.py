@@ -22,7 +22,7 @@ def bindir(tmp_path, monkeypatch):
 
     def install(name: str, body: str) -> Path:
         path = tmp_path / name
-        path.write_text("#!/bin/sh\n" + body)
+        path.write_text("#!/bin/sh\n" + body, encoding="utf-8")
         path.chmod(path.stat().st_mode | stat.S_IXUSR)
         return path
 
@@ -45,11 +45,13 @@ def test_search_sends_its_options_as_the_program_takes_them(bindir):
     out = bindir.dir / "argv"
     bindir("ragon-search", argv_echo("s", out) + 'echo "{}"\n')
     WebTools.search("-rf docs", 3, "social", "pt", "week")
-    assert out.read_text().split("\n")[:-1] == [
+    assert out.read_text(encoding="utf-8").split("\n")[:-1] == [
         "--json", "-n", "3", "-c", "social", "-l", "pt", "-t", "week", "--", "-rf docs",
     ]  # fmt: skip
     WebTools.search("x")
-    assert "-l" not in out.read_text() and "-t" not in out.read_text()
+    assert "-l" not in out.read_text(encoding="utf-8") and "-t" not in out.read_text(
+        encoding="utf-8"
+    )
 
 
 def test_fetch_clamps_the_limit_and_adds_the_source_to_cite(bindir):
@@ -58,7 +60,13 @@ def test_fetch_clamps_the_limit_and_adds_the_source_to_cite(bindir):
     bindir("ragon-fetch", argv_echo("f", out) + f"echo '{json.dumps(page)}'\n")
     outcome = WebTools.fetch("u", 10**9)
     assert outcome == {**page, "source": "https://example.org/final"}
-    assert out.read_text().split("\n")[:5] == ["--json", "--max-chars", "100000", "--", "u"]
+    assert out.read_text(encoding="utf-8").split("\n")[:5] == [
+        "--json",
+        "--max-chars",
+        "100000",
+        "--",
+        "u",
+    ]
 
 
 def test_a_program_that_reports_an_error_has_its_wording_returned_as_it_is(bindir):
@@ -108,7 +116,7 @@ def test_the_fields_the_tools_hand_back_are_the_ones_the_programs_document():
     source = REPO / "ragon-web-rs" / "src" / "bin" / "ragon-fetch.rs"
     if not source.is_file():
         pytest.skip("a release install has no ragon-web-rs sources")
-    documented = re.search(r"Emit JSON \(([^)]*)\)", source.read_text())
+    documented = re.search(r"Emit JSON \(([^)]*)\)", source.read_text(encoding="utf-8"))
     assert documented, "ragon-fetch's --json help no longer lists its fields"
     fields = {name.strip() for name in documented.group(1).split(",")}
     assert fields == {"url", "final_url", "status", "content_type", "title", "text", "truncated"}

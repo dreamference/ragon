@@ -123,7 +123,9 @@ def test_the_stubs_answer_with_the_signed_in_user_and_the_rest_is_unknown_url():
 
 
 def test_cors_is_only_for_the_listed_origins_and_never_a_wildcard(tmp_path):
-    (tmp_path / "web-origins.json").write_text(json.dumps(["https://node.local:3100", "*"]))
+    (tmp_path / "web-origins.json").write_text(
+        json.dumps(["https://node.local:3100", "*"]), encoding="utf-8"
+    )
     allowed = Compat.origins(str(tmp_path))
     assert allowed == ["app://-", "https://node.local:3100"]
     assert Compat.cors_headers("https://evil.example", allowed) == []
@@ -162,7 +164,9 @@ class Engine(BaseHTTPRequestHandler):
 def gate(tmp_path):
     upstream = ThreadingHTTPServer(("127.0.0.1", 0), Engine)
     threading.Thread(target=upstream.serve_forever, daemon=True).start()
-    (tmp_path / "web-origins.json").write_text(json.dumps(["https://node.local:3100"]))
+    (tmp_path / "web-origins.json").write_text(
+        json.dumps(["https://node.local:3100"]), encoding="utf-8"
+    )
     loop = asyncio.new_event_loop()
     service = ModelGateService(
         ("127.0.0.1", 0), ("127.0.0.1", upstream.server_address[1]), str(tmp_path)

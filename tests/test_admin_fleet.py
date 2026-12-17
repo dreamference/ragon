@@ -150,7 +150,7 @@ def test_an_unknown_node_cannot_be_tagged() -> None:
 
 def test_a_damaged_tags_file_reads_as_no_tags() -> None:
     Fleet.tag_set(NODES[0], "web")
-    Fleet.tags_path().write_text("{not json")
+    Fleet.tags_path().write_text("{not json", encoding="utf-8")
     assert Fleet.tags() == {}
 
 

@@ -83,7 +83,7 @@ def test_the_file_is_valid_yaml_with_the_engines_it_promises(tmp_path):
 
 
 def test_the_hand_made_file_is_upgraded_and_keeps_its_secret(tmp_path):
-    (tmp_path / "settings.yml").write_text(LEGACY)
+    (tmp_path / "settings.yml").write_text(LEGACY, encoding="utf-8")
     assert SearxngSettings.ensure(str(tmp_path)) == "written"
     text = read(tmp_path / "settings.yml")
     assert SearxngSettings.version_of(text) == SETTINGS_VERSION
@@ -104,7 +104,8 @@ def test_google_cse_is_off_by_default_and_a_switch_turns_it_on(tmp_path, monkeyp
 
 def test_a_version_3_file_is_rewritten_with_google_cse_off(tmp_path):
     (tmp_path / "settings.yml").write_text(
-        '# ragon-admin searxng settings, version 3\nserver:\n  secret_key: "keepme"\n'
+        '# ragon-admin searxng settings, version 3\nserver:\n  secret_key: "keepme"\n',
+        encoding="utf-8",
     )
     assert SearxngSettings.ensure(str(tmp_path)) == "written"
     text = read(tmp_path / "settings.yml")
@@ -113,12 +114,12 @@ def test_a_version_3_file_is_rewritten_with_google_cse_off(tmp_path):
 
 def test_a_file_of_ones_own_is_left_alone(tmp_path):
     own = 'use_default_settings: true\nserver:\n  secret_key: "mine"\n'
-    (tmp_path / "settings.yml").write_text(own)
+    (tmp_path / "settings.yml").write_text(own, encoding="utf-8")
     assert SearxngSettings.ensure(str(tmp_path)) == "own"
     assert read(tmp_path / "settings.yml") == own
     # A file a newer ragon-admin wrote is not downgraded.
     newer = f"# ragon-admin searxng settings, version {SETTINGS_VERSION + 1}\n"
-    (tmp_path / "settings.yml").write_text(newer)
+    (tmp_path / "settings.yml").write_text(newer, encoding="utf-8")
     assert SearxngSettings.ensure(str(tmp_path)) == "current"
     assert read(tmp_path / "settings.yml") == newer
 
@@ -256,7 +257,7 @@ def test_the_report_lists_every_general_engine_and_says_when_none_answers(monkey
 def test_a_folder_searxng_took_over_is_written_through_its_owner(tmp_path):
     # SearXNG's image gives /etc/searxng to its own user at every start: after the first start
     # this user can read the settings but not write them (seen on this machine).
-    (tmp_path / "settings.yml").write_text(LEGACY)
+    (tmp_path / "settings.yml").write_text(LEGACY, encoding="utf-8")
     tmp_path.chmod(0o555)
     (tmp_path / "settings.yml").chmod(0o444)
     written = []

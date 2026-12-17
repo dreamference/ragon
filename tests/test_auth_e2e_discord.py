@@ -35,7 +35,7 @@ def _setup(
 ) -> Path:
     folder.mkdir(mode=0o700, exist_ok=True)
     for name, text in (("discord-test-bot-token", token), ("discord-test.json", ids)):
-        (folder / name).write_text(text + "\n")
+        (folder / name).write_text(text + "\n", encoding="utf-8")
         (folder / name).chmod(0o600)
     return folder
 

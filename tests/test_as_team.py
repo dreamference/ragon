@@ -91,16 +91,18 @@ def keys(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """A key folder with credentials for every team and a denylist naming FORBIDDEN."""
     folder = tmp_path / "team-bots"
     folder.mkdir(mode=0o700)
-    for number, team in enumerate(json.loads((APPS / "teams.json").read_text())["teams"], 1):
+    for number, team in enumerate(
+        json.loads((APPS / "teams.json").read_text(encoding="utf-8"))["teams"], 1
+    ):
         (folder / f"{team}.json").write_text(
-            json.dumps({"app_id": number, "slug": f"dreamference-{team}"})
+            json.dumps({"app_id": number, "slug": f"dreamference-{team}"}), encoding="utf-8"
         )
         key = folder / f"{team}.pem"
-        key.write_text("not a real key")
+        key.write_text("not a real key", encoding="utf-8")
         key.chmod(0o600)
-    (folder / "denylist.txt").write_text(f"# one entry per line\n{FORBIDDEN}\n")
+    (folder / "denylist.txt").write_text(f"# one entry per line\n{FORBIDDEN}\n", encoding="utf-8")
     (tmp_path / "anonymity-denylist.txt").write_text(
-        f"# personal names\n{PERSONAL}\nnode-[0-9]{{4}}\n"
+        f"# personal names\n{PERSONAL}\nnode-[0-9]{{4}}\n", encoding="utf-8"
     )
     monkeypatch.setenv("DREAMFERENCE_TEAM_BOTS_DIR", str(folder))
     return folder
@@ -141,7 +143,7 @@ def repo(tmp_path: Path) -> Path:
     git(path, "init", "-q", "-b", "main")
     git(path, "config", "user.name", "someone")
     git(path, "config", "user.email", "someone@example.com")
-    (path / "a.txt").write_text("one\n")
+    (path / "a.txt").write_text("one\n", encoding="utf-8")
     git(path, "add", "a.txt")
     git(path, "commit", "-q", "-m", "base")
     return path
@@ -287,7 +289,7 @@ def test_the_anonymity_list_is_read_too_and_its_entries_are_never_echoed(keys: P
 
 
 def test_an_entry_that_is_not_a_regular_expression_is_matched_literally(keys: Path):
-    (keys.parent / "anonymity-denylist.txt").write_text("c++(\n")
+    (keys.parent / "anonymity-denylist.txt").write_text("c++(\n", encoding="utf-8")
     with pytest.raises(as_team.Refusal):
         as_team.MessageGuard().clean("written in c++( today")
 
@@ -322,7 +324,7 @@ def test_registration_stores_the_key_private_and_never_overwrites(tmp_path: Path
     assert stored.app_id == 42
     assert (folder / "engine.pem").stat().st_mode & 0o777 == 0o600
     assert folder.stat().st_mode & 0o777 == 0o700
-    assert json.loads((folder / "engine.json").read_text()) == {
+    assert json.loads((folder / "engine.json").read_text(encoding="utf-8")) == {
         "app_id": 42,
         "slug": "dreamference-engine",
     }
@@ -415,8 +417,8 @@ def test_the_json_web_token_is_signed_with_the_apps_key(tmp_path: Path):
 
 def test_publishing_replays_the_series_as_signed_bot_commits(keys: Path, repo: Path):
     base = git(repo, "rev-parse", "HEAD")
-    (repo / "a.txt").write_text("two\n")
-    (repo / "b.txt").write_text("new\n")
+    (repo / "a.txt").write_text("two\n", encoding="utf-8")
+    (repo / "b.txt").write_text("new\n", encoding="utf-8")
     git(repo, "add", "a.txt", "b.txt")
     git(
         repo,
@@ -461,7 +463,7 @@ def test_publishing_replays_the_series_as_signed_bot_commits(keys: Path, repo: P
 
 def test_an_executable_is_refused_before_anything_is_sent(keys: Path, repo: Path):
     base = git(repo, "rev-parse", "HEAD")
-    (repo / "run.sh").write_text("#!/bin/sh\n")
+    (repo / "run.sh").write_text("#!/bin/sh\n", encoding="utf-8")
     (repo / "run.sh").chmod(0o755)
     git(repo, "add", "run.sh")
     git(repo, "commit", "-q", "-m", "Add a script")
@@ -474,7 +476,7 @@ def test_an_executable_is_refused_before_anything_is_sent(keys: Path, repo: Path
 
 def test_a_denylisted_message_is_refused_before_anything_is_sent(keys: Path, repo: Path):
     base = git(repo, "rev-parse", "HEAD")
-    (repo / "a.txt").write_text("two\n")
+    (repo / "a.txt").write_text("two\n", encoding="utf-8")
     git(repo, "commit", "-q", "-am", f"Thanks to {FORBIDDEN}")
     client, session = github({})
     publisher = as_team.Publisher(client, as_team.Git(repo), as_team.MessageGuard())
@@ -485,7 +487,7 @@ def test_a_denylisted_message_is_refused_before_anything_is_sent(keys: Path, rep
 
 def test_a_branch_whose_tree_differs_from_the_base_is_not_extended(keys: Path, repo: Path):
     base = git(repo, "rev-parse", "HEAD")
-    (repo / "a.txt").write_text("two\n")
+    (repo / "a.txt").write_text("two\n", encoding="utf-8")
     git(repo, "commit", "-q", "-am", "Change a")
     routes = {
         **token_routes(),
@@ -500,7 +502,7 @@ def test_a_branch_whose_tree_differs_from_the_base_is_not_extended(keys: Path, r
 
 
 def test_a_bot_commit_carries_the_bots_identity_in_utc(keys: Path, repo: Path):
-    (repo / "a.txt").write_text("two\n")
+    (repo / "a.txt").write_text("two\n", encoding="utf-8")
     git(repo, "add", "a.txt")
     client, _session = github({("GET", "/users/dreamference-engine%5Bbot%5D"): (200, {"id": 9})})
     publisher = as_team.Publisher(client, as_team.Git(repo), as_team.MessageGuard())
@@ -516,7 +518,7 @@ def test_a_bot_commit_carries_the_bots_identity_in_utc(keys: Path, repo: Path):
 
 
 def trailer_publisher(repo: Path) -> as_team.Publisher:
-    (repo / "a.txt").write_text("trailer\n")
+    (repo / "a.txt").write_text("trailer\n", encoding="utf-8")
     git(repo, "add", "a.txt")
     client, _session = github({("GET", "/users/dreamference-engine%5Bbot%5D"): (200, {"id": 9})})
     return as_team.Publisher(client, as_team.Git(repo), as_team.MessageGuard())
@@ -565,7 +567,7 @@ def test_ragon_tokens_refuses_negative_and_is_absent_by_default(keys: Path, repo
 def test_the_reader_yields_tokens_and_made_with_per_commit(keys: Path, repo: Path):
     base = git(repo, "rev-parse", "HEAD").strip()
     trailer_publisher(repo).commit("engine", "One", ragon_tokens=7, made_with="ragon")
-    (repo / "a.txt").write_text("again\n")
+    (repo / "a.txt").write_text("again\n", encoding="utf-8")
     git(repo, "add", "a.txt")
     trailer_publisher_commit = as_team.Publisher(
         github({("GET", "/users/dreamference-engine%5Bbot%5D"): (200, {"id": 9})})[0],
@@ -624,7 +626,7 @@ def reauthoring(
 
 
 def person_commit(repo: Path, text: str, message: str, date: str) -> str:
-    (repo / "a.txt").write_text(text)
+    (repo / "a.txt").write_text(text, encoding="utf-8")
     env = {**os.environ, "GIT_AUTHOR_DATE": date, "GIT_COMMITTER_DATE": date}
     subprocess.run(
         ["git", "commit", "-q", "-am", message], cwd=repo, check=True, env=env, capture_output=True
@@ -685,7 +687,7 @@ def merged_series(repo: Path) -> tuple[str, str, str, str]:
     """Return (base, side, merge, head): a side branch merged into main, then one more commit."""
     base = git(repo, "rev-parse", "HEAD")
     git(repo, "checkout", "-q", "-b", "side")
-    (repo / "b.txt").write_text("side\n")
+    (repo / "b.txt").write_text("side\n", encoding="utf-8")
     env = {**os.environ, "GIT_AUTHOR_DATE": "2020-01-02T03:04:05+00:00"}
     env["GIT_COMMITTER_DATE"] = env["GIT_AUTHOR_DATE"]
     git(repo, "add", "b.txt")
@@ -733,11 +735,11 @@ def outside_parent_series(repo: Path) -> tuple[str, str, str, str]:
     """Return (base, old_side, start, merge): merge's second parent is behind `start`, outside start..merge."""
     base = git(repo, "rev-parse", "HEAD")
     git(repo, "checkout", "-q", "-b", "side")
-    (repo / "b.txt").write_text("1\n")
+    (repo / "b.txt").write_text("1\n", encoding="utf-8")
     git(repo, "add", "b.txt")
     subprocess.run(["git", "commit", "-q", "-m", "Side one"], cwd=repo, check=True)
     old_side = git(repo, "rev-parse", "HEAD")
-    (repo / "b.txt").write_text("2\n")
+    (repo / "b.txt").write_text("2\n", encoding="utf-8")
     subprocess.run(["git", "commit", "-q", "-am", "Side two"], cwd=repo, check=True)
     start = git(repo, "rev-parse", "HEAD")
     git(repo, "checkout", "-q", "main")
@@ -815,7 +817,7 @@ def test_a_push_passes_the_token_in_the_environment_only(
     keys: Path, repo: Path, monkeypatch: pytest.MonkeyPatch
 ):
     base = git(repo, "rev-parse", "HEAD")
-    (repo / "a.txt").write_text("two\n")
+    (repo / "a.txt").write_text("two\n", encoding="utf-8")
     git(repo, "add", "a.txt")
     routes = {
         ("GET", "/users/dreamference-engine%5Bbot%5D"): (200, {"id": 9}),
@@ -1061,7 +1063,7 @@ def test_the_flows_code_is_exchanged_and_the_key_stored(tmp_path: Path):
     )
     assert stored.app_id == 99
     assert session.calls[0]["auth"] is None
-    assert (tmp_path / "k" / "engine.pem").read_text() == "PEM"
+    assert (tmp_path / "k" / "engine.pem").read_text(encoding="utf-8") == "PEM"
 
 
 def test_the_command_line_prints_owners_and_refuses_with_status_one(
@@ -1071,7 +1073,7 @@ def test_the_command_line_prints_owners_and_refuses_with_status_one(
     assert as_team.main(["owners", "ragon-rs/src/night.rs"], github=client) == 0
     assert capsys.readouterr().out == "ragon-rs/src/night.rs: night-shift\n"
     message = tmp_path / "message.txt"
-    message.write_text(f"About {FORBIDDEN}\n")
+    message.write_text(f"About {FORBIDDEN}\n", encoding="utf-8")
     assert as_team.main(["check-message", str(message)], github=client) == 1
     assert "reword" in capsys.readouterr().err
     assert as_team.main(["whoami", "marketing"], github=client) == 1
@@ -1115,11 +1117,11 @@ def test_a_held_publish_is_pinned_to_commits_and_runs_at_the_hour(
     keys: Path, repo: Path, monkeypatch: pytest.MonkeyPatch
 ):
     base = git(repo, "rev-parse", "HEAD")
-    (repo / "a.txt").write_text("two\n")
+    (repo / "a.txt").write_text("two\n", encoding="utf-8")
     git(repo, "commit", "-q", "-am", "Change a")
     head = git(repo, "rev-parse", "HEAD")
     body = repo / "body.md"
-    body.write_text("Why.")
+    body.write_text("Why.", encoding="utf-8")
     client, _session = github(
         {
             **token_routes(),
@@ -1131,8 +1133,8 @@ def test_a_held_publish_is_pinned_to_commits_and_runs_at_the_hour(
     assert as_team.main(["queue", *held], github=client, cwd=repo, clock=lambda: AT_NOON) == 0
     pr = ["pr", "agent", "--branch", "work", "--title", "Change a", "--body-file", str(body)]
     assert as_team.main(["queue", *pr], github=client, cwd=repo, clock=lambda: AT_NOON) == 0
-    body.write_text("changed after queueing")
-    (repo / "a.txt").write_text("three\n")
+    body.write_text("changed after queueing", encoding="utf-8")
+    (repo / "a.txt").write_text("three\n", encoding="utf-8")
     git(repo, "commit", "-q", "-am", "Later work")
     ran: list[tuple[str, Any]] = []
     monkeypatch.setitem(as_team.COMMANDS, "publish", lambda run: ran.append(("publish", run.args)))
@@ -1147,7 +1149,7 @@ def test_a_held_publish_is_pinned_to_commits_and_runs_at_the_hour(
 
 def test_holding_a_new_branch_refuses_a_base_github_lacks(keys: Path, repo: Path):
     base = git(repo, "rev-parse", "HEAD")
-    (repo / "a.txt").write_text("two\n")
+    (repo / "a.txt").write_text("two\n", encoding="utf-8")
     git(repo, "commit", "-q", "-am", "Change a")
     client, _session = github(
         {
@@ -1166,7 +1168,7 @@ def test_holding_a_new_branch_refuses_a_base_github_lacks(keys: Path, repo: Path
 
 def test_a_held_publish_of_an_executable_file_takes_the_git_route(keys: Path, repo: Path):
     script = repo / "run.sh"
-    script.write_text("echo hi\n")
+    script.write_text("echo hi\n", encoding="utf-8")
     script.chmod(0o755)
     git(repo, "add", "run.sh")
     git(repo, "commit", "-q", "-m", "Add a script")
@@ -1184,7 +1186,7 @@ def test_a_held_publish_of_an_executable_file_takes_the_git_route(keys: Path, re
     held = ["queue", "publish", "agent", "--branch", "work", "--base", "HEAD~1"]
     assert as_team.main(held, github=client, cwd=repo, clock=lambda: AT_NOON) == 0
     (entry,) = as_team.PublishQueue().entries()
-    assert json.loads(entry.read_text())["argv"][-2:] == ["--via", "git"]
+    assert json.loads(entry.read_text(encoding="utf-8"))["argv"][-2:] == ["--via", "git"]
 
 
 def test_a_held_command_records_the_clone_not_a_linked_worktree(keys: Path, repo: Path):
@@ -1194,7 +1196,7 @@ def test_a_held_command_records_the_clone_not_a_linked_worktree(keys: Path, repo
     argv = ["queue", "gate", "5"]
     assert as_team.main(argv, github=client, cwd=worktree, clock=lambda: AT_NOON) == 0
     (entry,) = as_team.PublishQueue().entries()
-    assert json.loads(entry.read_text())["cwd"] == str(repo.resolve())
+    assert json.loads(entry.read_text(encoding="utf-8"))["cwd"] == str(repo.resolve())
 
 
 def test_a_failing_held_command_stops_the_flush_and_stays_held(
@@ -1277,7 +1279,7 @@ def _rbrb_origin(tmp_path: Path, repo: Path, script: str) -> Path:
     origin = tmp_path / "origin.git"
     git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
     (repo / "scripts").mkdir()
-    (repo / "scripts" / "rbrb_refresh.py").write_text(script)
+    (repo / "scripts" / "rbrb_refresh.py").write_text(script, encoding="utf-8")
     git(repo, "add", "scripts")
     git(repo, "commit", "-q", "-m", "script")
     git(repo, "remote", "add", "origin", str(origin))
@@ -1312,7 +1314,7 @@ def test_refresh_rbrb_prints_one_line_when_the_push_is_refused(
     tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     origin = _rbrb_origin(tmp_path, repo, COMMITTING_SCRIPT)
-    (origin / "hooks" / "pre-receive").write_text("#!/bin/sh\nexit 1\n")
+    (origin / "hooks" / "pre-receive").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
     (origin / "hooks" / "pre-receive").chmod(0o755)
     head = git(repo, "rev-parse", "HEAD")
     as_team.refresh_rbrb(repo)

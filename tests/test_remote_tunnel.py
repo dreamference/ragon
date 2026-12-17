@@ -45,9 +45,9 @@ def test_the_tunnels_key_is_made_once_with_no_passphrase_and_its_public_half_ret
 
     def keygen(cls, argv):
         calls.append(argv)
-        RemoteTunnel.key().write_text("private")
+        RemoteTunnel.key().write_text("private", encoding="utf-8")
         (RemoteTunnel.key().parent / (RemoteTunnel.key().name + ".pub")).write_text(
-            "ssh-ed25519 AAAA ragon-remote-tunnel\n"
+            "ssh-ed25519 AAAA ragon-remote-tunnel\n", encoding="utf-8"
         )
         return _done(argv)
 
@@ -67,7 +67,7 @@ def test_a_failed_ssh_keygen_gives_no_public_key(monkeypatch):
 
 def test_a_key_without_its_public_half_gives_none_not_a_raise(monkeypatch):
     RemoteTunnel.key().parent.mkdir(parents=True, exist_ok=True)
-    RemoteTunnel.key().write_text("private")
+    RemoteTunnel.key().write_text("private", encoding="utf-8")
     calls = _commands(monkeypatch)
     assert RemoteTunnel.public_key() is None
     assert calls == []
@@ -92,7 +92,7 @@ def test_removing_the_tunnel_stops_it_and_deletes_its_unit_but_keeps_the_key(mon
     _commands(monkeypatch)
     RemoteTunnel.install("box.example.org")
     RemoteTunnel.key().parent.mkdir(parents=True, exist_ok=True)
-    RemoteTunnel.key().write_text("private")
+    RemoteTunnel.key().write_text("private", encoding="utf-8")
     calls = _commands(monkeypatch)
     RemoteTunnel.remove()
     assert not RemoteTunnel.unit_path().exists()
@@ -110,7 +110,7 @@ def test_the_tunnels_state_is_absent_without_a_unit_and_never_asks_systemd(monke
 
 def test_the_tunnels_state_is_what_systemd_says_or_unknown(monkeypatch):
     RemoteTunnel.unit_path().parent.mkdir(parents=True, exist_ok=True)
-    RemoteTunnel.unit_path().write_text("[Unit]\n")
+    RemoteTunnel.unit_path().write_text("[Unit]\n", encoding="utf-8")
     _commands(monkeypatch, out="failed\n", code=3)
     assert RemoteTunnel.state() == "failed"
     _commands(monkeypatch, out="", code=127)

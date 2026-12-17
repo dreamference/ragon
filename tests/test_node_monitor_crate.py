@@ -13,28 +13,30 @@ CRATE = REPO / "ragon-rs" / "node-monitor"
 
 
 def test_the_crate_is_named_as_decision_o1_says():
-    manifest = tomllib.loads((CRATE / "Cargo.toml").read_text())
+    manifest = tomllib.loads((CRATE / "Cargo.toml").read_text(encoding="utf-8"))
     assert manifest["package"]["name"] == "ragon-node-monitor"
     assert manifest["bin"][0]["name"] == "ragon-node-monitor"
 
 
 def test_the_crate_is_not_a_launcher_member_and_not_in_the_branded_build_list():
     # Phase 1 ships nothing: the binary joins the release installer in a later phase.
-    launcher = tomllib.loads((REPO / "ragon-rs" / "Cargo.toml").read_text())
+    launcher = tomllib.loads((REPO / "ragon-rs" / "Cargo.toml").read_text(encoding="utf-8"))
     assert "ragon-node-monitor" not in launcher["dependencies"]
-    builder = (REPO / "dreamference" / "runner" / "codex_branded_builder.py").read_text()
+    builder = (REPO / "dreamference" / "runner" / "codex_branded_builder.py").read_text(
+        encoding="utf-8"
+    )
     assert "node-monitor" not in builder
 
 
 def test_the_crate_has_no_http_client_or_async_runtime():
-    manifest = (CRATE / "Cargo.toml").read_text()
+    manifest = (CRATE / "Cargo.toml").read_text(encoding="utf-8")
     for name in ("reqwest", "tokio", "hyper", "ureq"):
         assert f"\n{name} =" not in manifest, name
 
 
 def test_the_binary_names_no_host_but_loopback():
     # §8.5: HTTP goes through `Host::http_get(port, ...)`, which has no way to name another host.
-    source = "\n".join(p.read_text() for p in (CRATE / "src").glob("*.rs"))
+    source = "\n".join(p.read_text(encoding="utf-8") for p in (CRATE / "src").glob("*.rs"))
     assert "Ipv4Addr::LOCALHOST" in source
     assert not re.search(r"\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b", source.replace("127.0.0.1", ""))
     assert "http://" not in source and "https://" not in source
@@ -42,12 +44,12 @@ def test_the_binary_names_no_host_but_loopback():
 
 
 def test_the_crates_versions_are_the_codex_workspaces():
-    deps = tomllib.loads((CRATE / "Cargo.toml").read_text())["dependencies"]
+    deps = tomllib.loads((CRATE / "Cargo.toml").read_text(encoding="utf-8"))["dependencies"]
     assert deps.pop("ragon-monitor") == {"path": "../monitor"}
     workspace = REPO / "codex" / "codex-rs" / "Cargo.toml"
     if not workspace.exists():  # the submodule is not checked out
         return
-    pinned = workspace.read_text()
+    pinned = workspace.read_text(encoding="utf-8")
     for name, spec in deps.items():
         if name == "rusqlite":  # not a Codex crate; the next test ties it to Codex's libsqlite3-sys
             continue
@@ -61,12 +63,16 @@ def test_rusqlite_links_the_one_sqlite_the_codex_lock_holds():
     # libsqlite3-sys links `sqlite3`, so a graph may hold one version of it. codex-state locks
     # 0.37 (through sqlx-sqlite), so the store's rusqlite must be a release built on that same one:
     # a second libsqlite3-sys in the lock broke the 0.9.3 build at resolution.
-    lock = tomllib.loads((REPO / "codex-patches" / "Cargo.lock").read_text())["package"]
+    lock = tomllib.loads((REPO / "codex-patches" / "Cargo.lock").read_text(encoding="utf-8"))[
+        "package"
+    ]
     sqlite = [p["version"] for p in lock if p["name"] == "libsqlite3-sys"]
     rusqlite = [p for p in lock if p["name"] == "rusqlite"]
     assert len(sqlite) == 1 and len(rusqlite) == 1, (sqlite, [p["version"] for p in rusqlite])
     assert "libsqlite3-sys" in rusqlite[0]["dependencies"]
-    wanted = tomllib.loads((CRATE / "Cargo.toml").read_text())["dependencies"]["rusqlite"]
+    wanted = tomllib.loads((CRATE / "Cargo.toml").read_text(encoding="utf-8"))["dependencies"][
+        "rusqlite"
+    ]
     assert rusqlite[0]["version"].startswith(wanted["version"] + ".")
 
 
@@ -74,11 +80,12 @@ def test_every_unit_the_monitor_watches_is_a_unit_the_product_writes():
     # §3.8 asks for the reverse test too (every product unit is listed); that one waits for the
     # unit table to be complete (Phase 2 adds the system units and ragon-signal@).
     watched = re.findall(
-        r'"(ragon-[\w@-]+\.(?:service|timer))"', (CRATE / "src" / "units.rs").read_text()
+        r'"(ragon-[\w@-]+\.(?:service|timer))"',
+        (CRATE / "src" / "units.rs").read_text(encoding="utf-8"),
     )
     assert watched
     written = "\n".join(
-        p.read_text(errors="replace")
+        p.read_text(errors="replace", encoding="utf-8")
         for root in ("dreamference", "ragon-rs", "ragon-web-rs", "scripts")
         for p in (REPO / root).rglob("*")
         if p.suffix in (".py", ".rs", ".sh") and "node-monitor" not in p.parts and p.is_file()

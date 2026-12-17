@@ -234,7 +234,7 @@ class Cluster:
             state = self.tmp / f"state-{name}"
             state.mkdir()
             if name == "S":
-                (state / "node.json").write_text(json.dumps({"secondary": True}))
+                (state / "node.json").write_text(json.dumps({"secondary": True}), encoding="utf-8")
             accounts, accounts_port = await serve_accounts(
                 lambda m, p, h, handle=handle: handle(m, p, h)
             )
@@ -265,7 +265,8 @@ class Cluster:
             **peer_more,
         }
         (p["state"] / mgp.PLACEMENT_FILE).write_text(
-            json.dumps({"node_id": "P", "role": "primary", "capacity": capacity, "peers": [peer]})
+            json.dumps({"node_id": "P", "role": "primary", "capacity": capacity, "peers": [peer]}),
+            encoding="utf-8",
         )
         (s["state"] / mgp.PLACEMENT_FILE).write_text(
             json.dumps(
@@ -281,7 +282,8 @@ class Cluster:
                         "server_name": "localhost",
                     },
                 }
-            )
+            ),
+            encoding="utf-8",
         )
 
     def frames(self, name):
@@ -372,7 +374,7 @@ def test_a_full_primary_forwards_to_the_secondary_which_gets_no_bearer(tmp_path)
             await say(first[0], first[1], b"first")
             reader, writer, head = await attach_at(c.nodes["P"], BOB)
             echoed = await say(reader, writer, b"second")
-            last = json.loads((c.nodes["P"]["state"] / mgp.LAST_FILE).read_text())
+            last = json.loads((c.nodes["P"]["state"] / mgp.LAST_FILE).read_text(encoding="utf-8"))
             result = (head, echoed, c.frames("P"), c.frames("S"), c.nodes["S"]["app"].heads, last)
             writer.close()
             first[1].close()
@@ -496,7 +498,9 @@ def test_an_attach_at_the_secondary_whose_last_node_is_the_primary_goes_to_the_p
             first = await attach_at(c.nodes["P"], ALICE)
             await say(first[0], first[1], b"hold")
             # The asker is S, but bob's last node is P: the primary places him on itself.
-            (c.nodes["P"]["state"] / mgp.LAST_FILE).write_text(json.dumps({"bob": "P"}))
+            (c.nodes["P"]["state"] / mgp.LAST_FILE).write_text(
+                json.dumps({"bob": "P"}), encoding="utf-8"
+            )
             c.nodes["P"]["gate"].placement.last = None
             reader, writer, head = await attach_at(c.nodes["S"], BOB)
             echoed = await say(reader, writer, b"relay")
@@ -799,9 +803,9 @@ def test_a_primary_whose_certificate_does_not_verify_is_a_refusal_not_a_node_tha
     async def go():
         async with cluster(tmp_path) as c:
             path = c.nodes["S"]["state"] / mgp.PLACEMENT_FILE
-            record = json.loads(path.read_text())
+            record = json.loads(path.read_text(encoding="utf-8"))
             record["primary"]["ca_file"] = c.cas["S"]  # not the CA that signed the primary
-            path.write_text(json.dumps(record))
+            path.write_text(json.dumps(record), encoding="utf-8")
             answer = await refused_at(c.nodes["S"], ALICE)
             return answer, c.frames("S"), c.frames("P")
 
@@ -889,7 +893,7 @@ def test_a_secondary_cannot_rebind_a_nonce_the_primary_issued_to_another_account
 def test_a_placement_file_that_is_there_but_unusable_refuses_every_attach(tmp_path, content):
     async def go():
         async with cluster(tmp_path) as c:
-            (c.nodes["S"]["state"] / mgp.PLACEMENT_FILE).write_text(content)
+            (c.nodes["S"]["state"] / mgp.PLACEMENT_FILE).write_text(content, encoding="utf-8")
             bearer = await refused_at(c.nodes["S"], ALICE)
             ticketed = await refused_at(c.nodes["S"], None, ticket_header(mint(aud="S")))
             return bearer, ticketed, c.frames("S")
@@ -911,7 +915,7 @@ def test_cached_attach_refuses_unusable_primary_answer(tmp_path, monkeypatch, fa
                 config = c.nodes["S"]["state"] / mgp.PLACEMENT_FILE
                 data = json.loads(config.read_bytes())
                 data["primary"]["ca_file"] = str(tmp_path / "absent")
-                config.write_text(json.dumps(data))
+                config.write_text(json.dumps(data), encoding="utf-8")
             else:
 
                 async def answer(writer, *args):
@@ -941,8 +945,10 @@ def test_account_model_skips_incompatible_secondary(tmp_path, entry):
             data = json.loads(path.read_bytes())
             # Both peers have the same measured load. The first by ID is incompatible.
             data["peers"].append({**data["peers"][0], "node_id": "A", "models": ["other"]})
-            (path.parent / mgp.MODELS_FILE).write_text(json.dumps({"bob": "compatible"}))
-            path.write_text(json.dumps(data))
+            (path.parent / mgp.MODELS_FILE).write_text(
+                json.dumps({"bob": "compatible"}), encoding="utf-8"
+            )
+            path.write_text(json.dumps(data), encoding="utf-8")
             held = await attach_at(c.nodes["P"], ALICE)
             await say(held[0], held[1], b"hold")
             reader, writer, head = await attach_at(c.nodes[entry], BOB)
@@ -1036,7 +1042,7 @@ def test_unusable_response_framing_is_refused(header):
 def test_invalid_account_model_refuses_before_upgrade(tmp_path):
     async def go():
         async with cluster(tmp_path) as c:
-            (c.nodes["P"]["state"] / mgp.MODELS_FILE).write_text('{"bob":[]}')
+            (c.nodes["P"]["state"] / mgp.MODELS_FILE).write_text('{"bob":[]}', encoding="utf-8")
             _, writer, head = await attach_at(c.nodes["P"], BOB)
             writer.close()
             assert status(head) == 503

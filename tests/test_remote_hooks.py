@@ -121,13 +121,13 @@ class World:
                 )
                 path.mkdir(parents=True, exist_ok=True)
                 (path / "account.json").write_text(
-                    json.dumps({"registration": {"accountURL": url}})
+                    json.dumps({"registration": {"accountURL": url}}), encoding="utf-8"
                 )
             if argv[1] == "run":
                 crt, key = RemotePublicCertificate.files(argv[argv.index("--domains") + 1], staging)
                 crt.parent.mkdir(parents=True, exist_ok=True)
-                crt.write_text(world.cert)
-                key.write_text(KEY_TEXT)
+                crt.write_text(world.cert, encoding="utf-8")
+                key.write_text(KEY_TEXT, encoding="utf-8")
             return _done(argv)
 
         patch(RemotePublicCertificate, "_run", classmethod(lego_run))
@@ -136,7 +136,7 @@ class World:
             if value is None:
                 return None
             if isinstance(value, Path):
-                return value.read_text() if value.is_file() else None
+                return value.read_text(encoding="utf-8") if value.is_file() else None
             return value.decode() if isinstance(value, bytes) else value
 
         patch(RemotePublicCertificate, "fingerprint", classmethod(fingerprint))
@@ -277,15 +277,15 @@ def test_the_listener_files_are_private_and_the_secret_is_made_once(world):
     folder = RemoteSettings.folder()
     for name in ("hooks_key.pem", "hooks_secret", "hooks_cert.pem", "hooks.json"):
         assert (folder / name).stat().st_mode & 0o077 == 0, name
-    secret = (folder / "hooks_secret").read_text().strip()
+    secret = (folder / "hooks_secret").read_text(encoding="utf-8").strip()
     assert len(secret) == 43 and all(c.isalnum() or c in "-_" for c in secret)
-    assert json.loads((folder / "hooks.json").read_text()) == {
+    assert json.loads((folder / "hooks.json").read_text(encoding="utf-8")) == {
         "enabled": True,
         "name": HOOKS,
         "port": 3110,
     }
     assert RemoteHooks.on() == 0
-    assert (folder / "hooks_secret").read_text().strip() == secret, (
+    assert (folder / "hooks_secret").read_text(encoding="utf-8").strip() == secret, (
         "a second `on` keeps the skill URL"
     )
 
@@ -329,7 +329,7 @@ def test_a_failed_step_leaves_nothing_open_and_exits_non_zero(world, step):
         assert world.events.count("box:script") == 2 and world.unit_hooks[-1] is False
         assert "use_backend hooks" not in world.uploads[-1]["haproxy.cfg"].decode()
     if step != "lego":
-        assert json.loads((folder / "hooks.json").read_text()) == {"enabled": False}
+        assert json.loads((folder / "hooks.json").read_text(encoding="utf-8")) == {"enabled": False}
         assert not (folder / "hooks_secret").exists() and not (folder / "hooks_key.pem").exists()
 
 
@@ -399,7 +399,7 @@ def test_off_closes_the_exposure_before_the_records_and_certificate(world):
     assert not [r for r in world.records if r["name"] == HOOKS], "A, AAAA and CAA are all gone"
     assert [r for r in world.records if r["name"] == BOX], "the box's own records are untouched"
     folder = RemoteSettings.folder()
-    assert json.loads((folder / "hooks.json").read_text()) == {"enabled": False}
+    assert json.loads((folder / "hooks.json").read_text(encoding="utf-8")) == {"enabled": False}
     assert not (folder / "hooks_secret").exists() and not (folder / "hooks_key.pem").exists()
     assert not list(RemotePublicCertificate.folder().glob(f"certificates/{HOOKS}.*"))
     assert "hooks_name" not in _record()
@@ -451,7 +451,7 @@ def test_status_is_zero_only_when_the_public_handshake_shows_the_current_leaf(
     assert RemoteHooks.status() == 0 and "hooks: off" in capsys.readouterr().out
     assert RemoteHooks.on() == 0
     unit = Path.home() / "tunnel.service"
-    unit.write_text("ExecStart=ssh -R 127.0.0.1:8444:127.0.0.1:3110 box")
+    unit.write_text("ExecStart=ssh -R 127.0.0.1:8444:127.0.0.1:3110 box", encoding="utf-8")
     assert RemoteHooks.status() == 0
     out = capsys.readouterr().out
     assert (
@@ -473,11 +473,11 @@ def test_status_fails_for_a_secret_others_can_read_or_a_tunnel_without_the_secon
 ):
     assert RemoteHooks.on() == 0
     unit = Path.home() / "tunnel.service"
-    unit.write_text("ExecStart=ssh -R 127.0.0.1:8444:127.0.0.1:3110 box")
+    unit.write_text("ExecStart=ssh -R 127.0.0.1:8444:127.0.0.1:3110 box", encoding="utf-8")
     assert RemoteHooks.status() == 0
-    unit.write_text("ExecStart=ssh -R 127.0.0.1:8443:127.0.0.1:33443 box")
+    unit.write_text("ExecStart=ssh -R 127.0.0.1:8443:127.0.0.1:33443 box", encoding="utf-8")
     assert RemoteHooks.status() == 1
-    unit.write_text("ExecStart=ssh -R 127.0.0.1:8444:127.0.0.1:3110 box")
+    unit.write_text("ExecStart=ssh -R 127.0.0.1:8444:127.0.0.1:3110 box", encoding="utf-8")
     (RemoteSettings.folder() / "hooks_secret").chmod(0o644)
     assert RemoteHooks.status() == 1 and "readable by others" in capsys.readouterr().out
 
@@ -490,10 +490,10 @@ def test_renewal_copies_a_new_leaf_for_the_listener_and_sends_nothing_to_the_box
     world.uploads.clear()
     world.events.clear()
     assert RemoteHooks.renew(_record()) is True
-    assert (RemoteSettings.folder() / "hooks_cert.pem").read_text() == CERT_TEXT
+    assert (RemoteSettings.folder() / "hooks_cert.pem").read_text(encoding="utf-8") == CERT_TEXT
     world.cert = CERT_TEXT.replace("leaf-1", "leaf-2")
     assert RemoteHooks.renew(_record()) is True
-    assert "leaf-2" in (RemoteSettings.folder() / "hooks_cert.pem").read_text()
+    assert "leaf-2" in (RemoteSettings.folder() / "hooks_cert.pem").read_text(encoding="utf-8")
     assert (
         world.uploads == []
         and "box:upload" not in world.events
@@ -608,11 +608,11 @@ def test_pending_cleanup_cannot_reenable_the_listener(world):
 
 def test_linked_path_secret_is_replaced_without_changing_the_target(world, tmp_path):
     target = tmp_path / "original"
-    target.write_text("x" * 43)
+    target.write_text("x" * 43, encoding="utf-8")
     target.chmod(0o644)
     RemoteSettings.path("hooks_secret").symlink_to(target)
     assert RemoteHooks.on() == 0
-    assert RemoteSettings.read_private("hooks_secret") != target.read_text()
+    assert RemoteSettings.read_private("hooks_secret") != target.read_text(encoding="utf-8")
     assert target.stat().st_mode & 0o777 == 0o644
 
 

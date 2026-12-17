@@ -112,7 +112,7 @@ def test_ttl_is_capped_at_one_hour() -> None:
 
 def test_only_a_hash_is_stored() -> None:
     code = JoinCode.mint()["code"]
-    text = JoinCode.path().read_text()
+    text = JoinCode.path().read_text(encoding="utf-8")
     assert code not in text and code.replace("-", "") not in text
     assert oct(JoinCode.path().stat().st_mode & 0o777) == "0o600"
 
@@ -166,9 +166,9 @@ def test_concurrent_redeem_has_exactly_one_winner() -> None:
 def test_concurrent_wrong_tries_are_all_counted() -> None:
     JoinCode.mint()
     _race(lambda: JoinCode.redeem("WRONG-WRONG-WRONG-WRONG", "b", KEY, PRIMARY), count=4)
-    assert json.loads(JoinCode.path().read_text())["failures"] == 4
+    assert json.loads(JoinCode.path().read_text(encoding="utf-8"))["failures"] == 4
     _race(lambda: JoinCode.redeem("WRONG-WRONG-WRONG-WRONG", "b", KEY, PRIMARY), count=8)
-    data = json.loads(JoinCode.path().read_text())
+    data = json.loads(JoinCode.path().read_text(encoding="utf-8"))
     assert data["failures"] >= MAX_FAILURES and data["codes"] == []
 
 
@@ -223,7 +223,7 @@ def test_grant_with_another_node_id_than_the_qr_is_refused() -> None:
 )
 def test_a_malformed_store_fails_closed(content: str) -> None:
     JoinCode.mint()
-    JoinCode.path().write_text(content)
+    JoinCode.path().write_text(content, encoding="utf-8")
     assert JoinCode.redeem("AAAA-BBBB-CCCC-DDDD", "b", KEY, PRIMARY) is None
     assert JoinCode.redeem("AAAA-BBBB-CCCC-DDDD", "b", KEY, PRIMARY) is None
 

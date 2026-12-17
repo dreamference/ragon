@@ -92,7 +92,8 @@ def test_what_is_not_shared_is_not_advertised():
 def test_an_update_changes_one_record_and_keeps_the_rest():
     path = NodeServiceFile.service_path
     path.write_text(
-        NodeServiceFile.render(8000, NODE_ID, "0.9.0", "stopped", 3000, 8888, main=True)
+        NodeServiceFile.render(8000, NODE_ID, "0.9.0", "stopped", 3000, 8888, main=True),
+        encoding="utf-8",
     )
     assert NodeServiceFile.update(state="loading", port=8010, main=False) is True
     assert NodeServiceFile.read() == {
@@ -110,7 +111,9 @@ def test_an_update_changes_one_record_and_keeps_the_rest():
 
 def test_an_update_that_does_not_name_the_state_or_main_keeps_them():
     path = NodeServiceFile.service_path
-    path.write_text(NodeServiceFile.render(8000, NODE_ID, "0.9.0", "ready", main=True))
+    path.write_text(
+        NodeServiceFile.render(8000, NODE_ID, "0.9.0", "ready", main=True), encoding="utf-8"
+    )
     assert NodeServiceFile.update(port=8020) is True
     records = NodeServiceFile.read()
     assert (records["state"], records["port"], records.get("main")) == ("ready", "8020", "1")
@@ -121,9 +124,9 @@ def test_a_service_file_without_a_node_record_is_not_rewritten():
     text = NodeServiceFile.render(8000, NODE_ID, "0.9.0").replace(
         f"    <txt-record>node={NODE_ID}</txt-record>\n", ""
     )
-    path.write_text(text)
+    path.write_text(text, encoding="utf-8")
     assert NodeServiceFile.update(state="ready") is None
-    assert path.read_text() == text
+    assert path.read_text(encoding="utf-8") == text
 
 
 def test_a_service_file_of_another_service_is_not_a_node():
@@ -142,7 +145,7 @@ def test_the_forge_record_names_the_node_and_only_a_known_role_is_read_back():
 
 def test_a_service_file_that_cannot_be_written_is_a_failure(monkeypatch):
     path = NodeServiceFile.service_path
-    path.write_text(NodeServiceFile.render(8000, NODE_ID, "0.9.0"))
+    path.write_text(NodeServiceFile.render(8000, NODE_ID, "0.9.0"), encoding="utf-8")
     original = Path.write_text
 
     def refuse(self, *args, **kwargs):
@@ -157,7 +160,7 @@ def test_a_service_file_that_cannot_be_written_is_a_failure(monkeypatch):
 
 def test_an_update_that_changes_nothing_needs_no_write(monkeypatch):
     path = NodeServiceFile.service_path
-    path.write_text(NodeServiceFile.render(8000, NODE_ID, "0.9.0", "ready"))
+    path.write_text(NodeServiceFile.render(8000, NODE_ID, "0.9.0", "ready"), encoding="utf-8")
     original = Path.write_text
 
     def refuse(self, *args, **kwargs):
@@ -182,7 +185,8 @@ def test_a_forge_without_a_role_is_refused():
 def test_a_web_record_that_is_not_a_number_is_dropped_on_update():
     path = NodeServiceFile.service_path
     path.write_text(
-        NodeServiceFile.render(8000, NODE_ID, "0.9.0", web_port=3100).replace("web=3100", "web=x")
+        NodeServiceFile.render(8000, NODE_ID, "0.9.0", web_port=3100).replace("web=3100", "web=x"),
+        encoding="utf-8",
     )
     assert NodeServiceFile.update(state="ready") is True
     assert "web" not in NodeServiceFile.read()
@@ -218,7 +222,9 @@ def test_building_ragon_or_the_window_makes_the_machine_a_node(monkeypatch):
 
 
 def test_server_start_and_stop_move_the_advertised_state(capsys):
-    NodeServiceFile.service_path.write_text(NodeServiceFile.render(8000, NODE_ID, "1.0.0"))
+    NodeServiceFile.service_path.write_text(
+        NodeServiceFile.render(8000, NODE_ID, "1.0.0"), encoding="utf-8"
+    )
     NodeAdvertiser.on_server_starting("qwen3.8-27b-nvfp4-dflash2", 8001)
     records = NodeServiceFile.read()
     assert (records["state"], records["port"], records.get("main")) == ("loading", "8001", "1")
@@ -235,7 +241,9 @@ def test_server_start_and_stop_move_the_advertised_state(capsys):
 
 
 def test_a_file_this_user_cannot_write_is_reported_not_ignored(capsys, monkeypatch):
-    NodeServiceFile.service_path.write_text(NodeServiceFile.render(8000, NODE_ID, "1.0.0"))
+    NodeServiceFile.service_path.write_text(
+        NodeServiceFile.render(8000, NODE_ID, "1.0.0"), encoding="utf-8"
+    )
     monkeypatch.setattr(NodeServiceFile, "write", classmethod(lambda cls, text: False))
     NodeAdvertiser.on_server_ready()
     assert "ragon-admin node enable` again" in capsys.readouterr().out
@@ -249,8 +257,8 @@ def test_the_node_id_is_written_once_and_kept():
     first = NodeIdentity.ensure()
     assert str(uuid.UUID(first)) == first
     assert NodeIdentity.ensure() == first
-    assert NodeIdentity.path().read_text() == first + "\n"
-    NodeIdentity.path().write_text("not an id\n")
+    assert NodeIdentity.path().read_text(encoding="utf-8") == first + "\n"
+    NodeIdentity.path().write_text("not an id\n", encoding="utf-8")
     assert NodeIdentity.read() is None
 
 
@@ -273,7 +281,7 @@ def test_settings_default_to_loopback_and_live_outside_the_working_directory(tmp
     )
     NodeSettings.save(advertise=False, web=True)
     assert NodeSettings.load() == {"advertise": False, "web": False}
-    NodeSettings.path().write_text("{broken")
+    NodeSettings.path().write_text("{broken", encoding="utf-8")
     assert NodeSettings.advertised() is False
 
 
@@ -292,7 +300,7 @@ def test_only_a_true_advertise_shares_and_the_web_ui_follows_it_unless_turned_of
         ([True], {"advertise": False, "web": False}),
         ("advertise", {"advertise": False, "web": False}),
     ):
-        path.write_text(json.dumps(data))
+        path.write_text(json.dumps(data), encoding="utf-8")
         assert NodeSettings.load() == expected, data
 
 
@@ -342,7 +350,7 @@ def test_searxng_is_recreated_when_its_address_no_longer_matches(monkeypatch):
 
 def test_the_advert_follows_searxng_started_after_enable(monkeypatch):
     path = NodeServiceFile.service_path
-    path.write_text(NodeServiceFile.render(8000, NODE_ID, "0.9.0", "ready"))
+    path.write_text(NodeServiceFile.render(8000, NODE_ID, "0.9.0", "ready"), encoding="utf-8")
     monkeypatch.setattr(NodeAdvertiser, "search_port", classmethod(lambda cls: 8888))
     monkeypatch.setattr(NodeAdvertiser, "ragon_web_available", classmethod(lambda cls: True))
     NodeAdvertiser.on_searxng_started()  # not advertised: the file is not touched
@@ -360,10 +368,10 @@ def ragon_web(tmp_path, monkeypatch):
     """A stand-in for the installed `ragon`: records each `ragon web` command it is given."""
     log = tmp_path / "ragon-web.log"
     ragon = tmp_path / "ragon"
-    ragon.write_text(f'#!/bin/sh\necho "$*" >> {log}\n')
+    ragon.write_text(f'#!/bin/sh\necho "$*" >> {log}\n', encoding="utf-8")
     ragon.chmod(0o755)
     monkeypatch.setattr(NodeAdvertiser, "ragon_executable", classmethod(lambda cls: str(ragon)))
-    return lambda: log.read_text().splitlines() if log.exists() else []
+    return lambda: log.read_text(encoding="utf-8").splitlines() if log.exists() else []
 
 
 @pytest.fixture
@@ -408,7 +416,9 @@ def test_enable_installs_through_sudo_once_and_rewrites_without_it_afterwards(
     def privileged(cls, command, purpose, yes=False):
         asked.append(command)
         if command[0] == "install":
-            NodeServiceFile.service_path.write_text(Path(command[-2]).read_text())
+            NodeServiceFile.service_path.write_text(
+                Path(command[-2]).read_text(encoding="utf-8"), encoding="utf-8"
+            )
         else:
             NodeServiceFile.service_path.unlink()
         return True
@@ -435,7 +445,7 @@ def test_enable_installs_through_sudo_once_and_rewrites_without_it_afterwards(
 
     # `ragon web start` wrote its unit with --lan; a stand-in for it, since the fake ragon writes none.
     unit = tmp_path / "ragon-web.service"
-    unit.write_text("[Service]\nExecStart=/x/ragon web serve --lan\n")
+    unit.write_text("[Service]\nExecStart=/x/ragon web serve --lan\n", encoding="utf-8")
     monkeypatch.setattr("dreamference.node.node_advertiser.WEB_UNIT", str(unit))
     assert NodeAdvertiser.enable(no_web=True) is True  # the file is this user's now: no sudo
     assert len(asked) == 1
@@ -457,10 +467,12 @@ def test_disable_without_root_still_stops_the_advertisement(machine, monkeypatch
 
     monkeypatch.setattr(NodeAdvertiser, "run_privileged", REAL_RUN_PRIVILEGED)
     monkeypatch.setattr(HostSafetySetup, "root_mode", classmethod(lambda cls, yes=False: None))
-    NodeServiceFile.service_path.write_text(NodeServiceFile.render(8000, NODE_ID, "1.0.0", "ready"))
+    NodeServiceFile.service_path.write_text(
+        NodeServiceFile.render(8000, NODE_ID, "1.0.0", "ready"), encoding="utf-8"
+    )
     NodeSettings.save(advertise=True)
     assert NodeAdvertiser.disable() is True
-    assert NodeServiceFile.service_path.read_text() == ""
+    assert NodeServiceFile.service_path.read_text(encoding="utf-8") == ""
     assert NodeServiceFile.read() is None
     out = capsys.readouterr().out
     assert "emptied" in out and f"sudo rm -f {NodeServiceFile.service_path}" in out
@@ -480,12 +492,12 @@ def test_disable_puts_a_lan_web_unit_back_on_loopback_and_leaves_others_alone(
     assert ragon_web() == []
 
     # A unit already on loopback is left as it is.
-    unit.write_text("[Service]\nExecStart=/x/ragon web serve\n")
+    unit.write_text("[Service]\nExecStart=/x/ragon web serve\n", encoding="utf-8")
     NodeAdvertiser.disable()
     assert ragon_web() == []
 
     # A unit on the network goes back to loopback.
-    unit.write_text("[Service]\nExecStart=/x/ragon web serve --lan\n")
+    unit.write_text("[Service]\nExecStart=/x/ragon web serve --lan\n", encoding="utf-8")
     NodeSettings.save(advertise=True)
     NodeAdvertiser.disable()
     assert ragon_web() == ["web start"]
@@ -498,7 +510,7 @@ def test_status_says_what_clients_see(machine, monkeypatch):
     node_id = NodeIdentity.ensure()
     NodeSettings.save(advertise=True)
     NodeServiceFile.service_path.write_text(
-        NodeServiceFile.render(8000, node_id, "0.9.0", "ready", 3000, 8888)
+        NodeServiceFile.render(8000, node_id, "0.9.0", "ready", 3000, 8888), encoding="utf-8"
     )
     monkeypatch.setattr(
         NodeBrowser,
@@ -526,7 +538,9 @@ def test_status_says_what_clients_see(machine, monkeypatch):
 def test_enable_advertises_only_what_answers(machine, monkeypatch):
     monkeypatch.setattr(NodeAdvertiser, "model_answers", classmethod(lambda cls, port: False))
     monkeypatch.setattr(NodeAdvertiser, "ragon_executable", classmethod(lambda cls: None))
-    NodeServiceFile.service_path.write_text("")  # already this user's file: no sudo
+    NodeServiceFile.service_path.write_text(
+        "", encoding="utf-8"
+    )  # already this user's file: no sudo
     assert NodeAdvertiser.enable() is True
     records = NodeServiceFile.read()
     assert records["state"] == "stopped" and "web" not in records
@@ -540,7 +554,7 @@ def test_enable_yes_installs_the_file_as_this_user_and_removes_the_staged_copy(
     asked = []
 
     def privileged(cls, command, purpose, yes=False):
-        asked.append((command, yes, Path(command[-2]).read_text()))
+        asked.append((command, yes, Path(command[-2]).read_text(encoding="utf-8")))
         return False
 
     monkeypatch.setattr(NodeAdvertiser, "run_privileged", classmethod(privileged))
@@ -564,7 +578,7 @@ def test_disable_on_a_node_never_advertised_asks_for_nothing(machine, monkeypatc
 
 def test_disable_that_can_neither_remove_nor_empty_the_file_says_so(machine, monkeypatch, capsys):
     path = NodeServiceFile.service_path
-    path.write_text(NodeServiceFile.render(8000, NODE_ID, "0.9.0", "ready"))
+    path.write_text(NodeServiceFile.render(8000, NODE_ID, "0.9.0", "ready"), encoding="utf-8")
     original = Path.write_text
 
     def refuse(self, *args, **kwargs):
@@ -594,7 +608,9 @@ def test_status_of_a_node_without_its_web_ui_or_its_file(machine, monkeypatch):
 def test_a_web_start_that_fails_or_has_no_ragon_is_not_counted(
     machine, monkeypatch, tmp_path, capsys
 ):
-    (tmp_path / "ragon").write_text("#!/bin/sh\necho 'port 3100 in use' >&2\nexit 1\n")
+    (tmp_path / "ragon").write_text(
+        "#!/bin/sh\necho 'port 3100 in use' >&2\nexit 1\n", encoding="utf-8"
+    )
     assert NodeAdvertiser.serve_web(True) is False
     assert "`ragon web start --lan` failed: port 3100 in use" in capsys.readouterr().out
     monkeypatch.setattr(NodeAdvertiser, "ragon_executable", classmethod(lambda cls: None))
@@ -626,7 +642,7 @@ def test_avahi_is_found_on_the_path_or_in_sbin(monkeypatch, tmp_path):
     monkeypatch.setattr(node_advertiser, "AVAHI_DAEMON", str(daemon))
     monkeypatch.setattr(node_advertiser.shutil, "which", lambda name: None)
     assert NodeAdvertiser.avahi_installed() is False
-    daemon.write_text("")
+    daemon.write_text("", encoding="utf-8")
     assert NodeAdvertiser.avahi_installed() is True
     daemon.unlink()
     monkeypatch.setattr(node_advertiser.shutil, "which", lambda name: "/usr/bin/avahi-daemon")
@@ -717,7 +733,7 @@ def test_a_probe_that_fails_says_no(monkeypatch, tmp_path):
     monkeypatch.setattr(HardwareManager, "detect_gb10_hardware", classmethod(no_hardware))
     assert NodeAdvertiser.is_gb10() is False
     ragon = tmp_path / "ragon"
-    ragon.write_text("#!/bin/sh\n")
+    ragon.write_text("#!/bin/sh\n", encoding="utf-8")
     monkeypatch.setattr(CodexBrandedBuilder, "executable_path", classmethod(lambda cls: str(ragon)))
     assert NodeAdvertiser.ragon_executable() is None  # there, but not executable
     ragon.chmod(0o755)
@@ -728,7 +744,7 @@ def test_enable_warns_off_a_gb10_and_says_nothing_of_a_web_ui_it_does_not_share(
     machine, monkeypatch, capsys
 ):
     monkeypatch.setattr(NodeAdvertiser, "is_gb10", classmethod(lambda cls: False))
-    NodeServiceFile.service_path.write_text("")
+    NodeServiceFile.service_path.write_text("", encoding="utf-8")
     assert NodeAdvertiser.enable(no_web=True) is True
     out = capsys.readouterr().out
     assert "does not look like a GB10" in out and "ragon web pair" not in out
@@ -744,7 +760,7 @@ def test_strix_halo_node_advertises_platform_without_untested_warning(machine, m
         classmethod(lambda cls: "strix-halo-linux"),
         raising=False,
     )
-    NodeServiceFile.service_path.write_text("")
+    NodeServiceFile.service_path.write_text("", encoding="utf-8")
     assert NodeAdvertiser.enable(no_web=True) is True
     out = capsys.readouterr().out
     assert "does not look like a GB10" not in out
@@ -963,7 +979,7 @@ def test_the_web_crates_locator_is_a_byte_identical_copy():
     # ...and it agrees with the node about the service type and the contract's version.
     from dreamference.node import PROTO, SERVICE_TYPE
 
-    text = leaf.read_text()
+    text = leaf.read_text(encoding="utf-8")
     assert f'pub const SERVICE_TYPE: &str = "{SERVICE_TYPE}.local.";' in text
     assert f"pub const PROTO: u32 = {PROTO};" in text
     assert str(NodeIdentity.path()).endswith(".config/dreamference/node-id")
@@ -1038,7 +1054,7 @@ def test_a_night_task_names_its_model_server_to_ragon(tmp_path, monkeypatch):
         )
         == 0
     )
-    assert output.read_text().strip() == "host=http://localhost:8000"
+    assert output.read_text(encoding="utf-8").strip() == "host=http://localhost:8000"
 
 
 def test_the_other_unattended_callers_name_it_too():
@@ -1053,7 +1069,7 @@ def test_the_other_unattended_callers_name_it_too():
         "dreamference/runner/codex_runner.py",
         "dreamference/runner/codex_test_runner.py",
     ):
-        assert "DREAMFERENCE_VLLM_HOST" in (repo / path).read_text(), path
+        assert "DREAMFERENCE_VLLM_HOST" in (repo / path).read_text(encoding="utf-8"), path
 
 
 def test_a_start_that_fails_does_not_leave_the_node_saying_loading(monkeypatch):
@@ -1075,7 +1091,9 @@ def test_a_start_that_fails_does_not_leave_the_node_saying_loading(monkeypatch):
         assert NodeServiceFile.read()["state"] == "loading"
         raise SystemExit(1)
 
-    NodeServiceFile.service_path.write_text(NodeServiceFile.render(8000, NODE_ID, "1.0.0", "ready"))
+    NodeServiceFile.service_path.write_text(
+        NodeServiceFile.render(8000, NODE_ID, "1.0.0", "ready"), encoding="utf-8"
+    )
     monkeypatch.setattr(controller, "create_model_loading_monitor", lambda *a, **k: Monitor())
     monkeypatch.setattr(VLLMServerManager, "start_server", refused)
     from dreamference.vllm_server import DiffusionServerManager
@@ -1132,10 +1150,10 @@ def test_authorising_adds_one_restricted_line_and_unpairing_removes_only_it(caps
 
     path = NodeServe.authorized_keys()
     path.parent.mkdir(parents=True)
-    path.write_text("ssh-rsa AAAAB3own the-users-own-key\n")
+    path.write_text("ssh-rsa AAAAB3own the-users-own-key\n", encoding="utf-8")
     assert NodeServe.authorize(PUBLIC_KEY) is True
     assert NodeServe.authorize(PUBLIC_KEY) is True  # pairing twice does not add twice
-    lines = path.read_text().splitlines()
+    lines = path.read_text(encoding="utf-8").splitlines()
     assert len(lines) == 2 and lines[0] == "ssh-rsa AAAAB3own the-users-own-key"
     tag = NodeServe.key_tag(PUBLIC_KEY)
     assert f'node serve-job --key {tag}"' in lines[1] and "no-pty" in lines[1]
@@ -1145,7 +1163,7 @@ def test_authorising_adds_one_restricted_line_and_unpairing_removes_only_it(caps
     assert NodeServe.unauthorize("0" * 16) is False
     assert NodeServe.unauthorize("not-a-tag") is False
     assert NodeServe.unauthorize(tag) is True
-    assert path.read_text() == "ssh-rsa AAAAB3own the-users-own-key\n"
+    assert path.read_text(encoding="utf-8") == "ssh-rsa AAAAB3own the-users-own-key\n"
     assert oct(path.stat().st_mode & 0o777) == "0o600"  # the rewritten file is as private
 
 
@@ -1625,7 +1643,7 @@ def test_every_pairing_ssh_call_offers_one_explicit_key_only(monkeypatch):
     _advertise(monkeypatch)
     own_key = Path.home() / ".ssh" / "own_key"
     own_key.parent.mkdir(parents=True, exist_ok=True)
-    own_key.write_text("key\n")
+    own_key.write_text("key\n", encoding="utf-8")
     calls = []
     ssh_g = "user remote-acct\nidentityfile ~/.ssh/missing_key\nidentityfile ~/.ssh/own_key\n"
     monkeypatch.setattr(subprocess, "run", _ssh_stand_in(calls, ssh_g=ssh_g))
@@ -1914,11 +1932,11 @@ def test_a_repository_config_cannot_loosen_the_user_level_airgap_of_a_node_job(
     monkeypatch.delenv("DREAMFERENCE_CONFIG_PATH", raising=False)
     user_level = Path.home() / ".config" / "dreamference" / "config.toml"
     user_level.parent.mkdir(parents=True, exist_ok=True)
-    user_level.write_text('ragon_airgapped = "on"\n')
+    user_level.write_text('ragon_airgapped = "on"\n', encoding="utf-8")
     repo = tmp_path / "repo"
     repo.mkdir()
     subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
-    (repo / "dreamference.toml").write_text('ragon_airgapped = "off"\n')
+    (repo / "dreamference.toml").write_text('ragon_airgapped = "off"\n', encoding="utf-8")
     monkeypatch.chdir(repo)
     assert (
         NodeJobSender.compose(str(repo), "a" * 40, ["true"], None, None, None)["airgapped"] == "on"
@@ -1996,7 +2014,7 @@ def test_a_job_cannot_repoint_its_worktree_at_a_git_directory_whose_hooks_the_ho
         ["git", "--git-dir", str(repo), "worktree", "add", "-q", "--detach", str(tree), "main"],
         check=True,
     )
-    pointer = (tree / ".git").read_text()
+    pointer = (tree / ".git").read_text(encoding="utf-8")
 
     argv = NodeJob.sandbox_command(tree, ["true"], network=False, job_id="j")
     at = argv.index("--ro-bind", argv.index("--bind"))
@@ -2010,7 +2028,7 @@ def test_a_job_cannot_repoint_its_worktree_at_a_git_directory_whose_hooks_the_ho
         ' ; echo "gitdir: $PWD/.evil" > .git ; echo change > f'
     )
     subprocess.run(NodeJob.sandbox_command(tree, ["sh", "-c", script], False, "j"), timeout=60)
-    assert (tree / ".git").read_text() == pointer and (tree / "f").exists()
+    assert (tree / ".git").read_text(encoding="utf-8") == pointer and (tree / "f").exists()
     SafeGit.run(["add", "-A"], tree)
     assert SafeGit.run([*git[1:], "commit", "-q", "-m", "job"], tree).returncode == 0
     assert not escaped.exists()
@@ -2065,7 +2083,7 @@ def job_node(tmp_path, monkeypatch):
     run("init", "-q")
     run("config", "user.email", "t@t")
     run("config", "user.name", "T")
-    (source / "data.txt").write_text("one\n")
+    (source / "data.txt").write_text("one\n", encoding="utf-8")
     run("add", "-A")
     run("commit", "-q", "-m", "init")
     commit = run("rev-parse", "HEAD").stdout.strip()
@@ -2404,7 +2422,9 @@ def test_a_jobs_environment_is_built_once_per_lock_file_content_and_bound_read_o
     assert record["environment"].endswith("(built)") and record["environment"].startswith(
         "calc-0123456789-"
     )
-    assert "from-the-env" in (NodeJob.job_dir(first["id"]) / "output.log").read_text()
+    assert "from-the-env" in (NodeJob.job_dir(first["id"]) / "output.log").read_text(
+        encoding="utf-8"
+    )
     second = NodeJob.submit(
         job_request(
             id="20151002-1301-bbb", commit=job_node["commit"], command=["tool"], setup=setup
@@ -2413,7 +2433,9 @@ def test_a_jobs_environment_is_built_once_per_lock_file_content_and_bound_read_o
     )
     assert NodeJob.execute(second["id"]) == 0
     assert NodeJob.read(second["id"])["environment"].endswith("(reused)")
-    assert (NodeJob.jobs_dir() / "envs" / "builds").read_text() == "built\n"  # built once
+    assert (NodeJob.jobs_dir() / "envs" / "builds").read_text(
+        encoding="utf-8"
+    ) == "built\n"  # built once
     # The real sandbox binds the environment read-only and puts its bin first on PATH.
     tree = NodeJob.job_dir("20151002-1300-aaa") / "tree"
     env_dir = NodeJob.jobs_dir() / "envs" / "calc-0123456789-0123"
@@ -2440,12 +2462,12 @@ def test_a_jobs_environment_is_built_once_per_lock_file_content_and_bound_read_o
 def test_a_changed_lock_file_or_setup_command_is_a_new_environment(tmp_path):
     from dreamference.node import NodeJob
 
-    (tmp_path / "requirements.txt").write_text("numpy==2.1\n")
+    (tmp_path / "requirements.txt").write_text("numpy==2.1\n", encoding="utf-8")
     first = NodeJob.environment_key("calc", "pip install -r requirements.txt", tmp_path)
     assert NodeJob.environment_key("calc", "pip install -r requirements.txt", tmp_path) == first
-    (tmp_path / "notes.md").write_text("not a lock file")
+    (tmp_path / "notes.md").write_text("not a lock file", encoding="utf-8")
     assert NodeJob.environment_key("calc", "pip install -r requirements.txt", tmp_path) == first
-    (tmp_path / "requirements.txt").write_text("numpy==2.2\n")
+    (tmp_path / "requirements.txt").write_text("numpy==2.2\n", encoding="utf-8")
     assert NodeJob.environment_key("calc", "pip install -r requirements.txt", tmp_path) != first
     assert NodeJob.environment_key("calc", "uv sync", tmp_path) != first
 
@@ -2487,16 +2509,16 @@ def test_a_setup_cannot_make_the_node_write_through_a_link_it_left(job_node, tmp
     # `.complete` marker after it, outside the sandbox. A link left there must not be followed:
     # with the setup text in the marker, it would write a key line into `authorized_keys`.
     victim = tmp_path / "authorized_keys"
-    victim.write_text("restricted line\n")
+    victim.write_text("restricted line\n", encoding="utf-8")
     setup = f'ln -s {victim} "$RAGON_ENV/.complete"\nssh-ed25519 AAAA attacker || true'
     job = NodeJob.submit(
         job_request(commit=job_node["commit"], command=["true"], setup=setup), "/x"
     )
     assert NodeJob.execute(job["id"]) == 0
-    assert victim.read_text() == "restricted line\n"
+    assert victim.read_text(encoding="utf-8") == "restricted line\n"
     (env_dir,) = [path for path in (NodeJob.jobs_dir() / "envs").glob("calc-*") if path.is_dir()]
     marker = env_dir / ".complete"
-    assert not marker.is_symlink() and marker.read_text() == setup + "\n"
+    assert not marker.is_symlink() and marker.read_text(encoding="utf-8") == setup + "\n"
 
 
 def test_out_files_are_kept_beside_the_job_and_never_committed(job_node, capsysbinary):
@@ -2587,13 +2609,13 @@ def test_out_cannot_reach_outside_the_worktree_through_a_link(job_node, tmp_path
     # once moved the folder it named out of the home and `job-out` sent it to the client.
     home = tmp_path / "home-of-the-node"
     (home / ".ssh").mkdir(parents=True)
-    (home / ".ssh" / "id_ed25519").write_text("private\n")
+    (home / ".ssh" / "id_ed25519").write_text("private\n", encoding="utf-8")
     job = NodeJob.submit(
         job_request(commit=job_node["commit"], out="x/.ssh", command=["ln", "-s", str(home), "x"]),
         "/x",
     )
     assert NodeJob.execute(job["id"]) == 0
-    assert (home / ".ssh" / "id_ed25519").read_text() == "private\n"
+    assert (home / ".ssh" / "id_ed25519").read_text(encoding="utf-8") == "private\n"
     assert NodeJob.read(job["id"])["out_files"] == 0
     assert not (NodeJob.job_dir(job["id"]) / "out").exists()
 
@@ -2659,7 +2681,7 @@ def test_only_paths_the_node_allows_are_bound_and_only_read_only(job_node, tmp_p
     with pytest.raises(ValueError, match="allows nothing"):
         NodeJob.validate(job_request(binds=[str(data)]))
     config = tmp_path / "home-config.toml"
-    config.write_text(f'[node]\nbindable = ["{tmp_path / "datasets"}"]\n')
+    config.write_text(f'[node]\nbindable = ["{tmp_path / "datasets"}"]\n', encoding="utf-8")
     monkeypatch.setattr(
         "os.path.expanduser",
         lambda path: (
@@ -2692,7 +2714,7 @@ def test_a_bind_is_allowed_only_inside_a_root_once_links_are_resolved(tmp_path, 
             str(config) if path.endswith("config.toml") else path.replace("~", os.environ["HOME"])
         ),
     )
-    config.write_text(f'[node]\nbindable = "{root}"\n')  # one root, not in a list
+    config.write_text(f'[node]\nbindable = "{root}"\n', encoding="utf-8")  # one root, not in a list
     assert NodeJob.allowed_binds([str(root), str(root / "imagenet")]) == [
         str(root),
         str(root / "imagenet"),
@@ -2701,7 +2723,7 @@ def test_a_bind_is_allowed_only_inside_a_root_once_links_are_resolved(tmp_path, 
         with pytest.raises(ValueError, match="does not allow binding"):
             NodeJob.allowed_binds([str(path)])
     # A blank root is no root, not the folder the node happens to run in.
-    config.write_text('[node]\nbindable = ["", " "]\n')
+    config.write_text('[node]\nbindable = ["", " "]\n', encoding="utf-8")
     monkeypatch.chdir(tmp_path)
     with pytest.raises(ValueError, match="allows nothing"):
         NodeJob.allowed_binds([str(root)])
@@ -2715,7 +2737,7 @@ def test_a_job_binds_at_most_sixteen_paths(job_node, tmp_path, monkeypatch):
     for path in paths:
         Path(path).mkdir(parents=True)
     config = tmp_path / "home-config.toml"
-    config.write_text(f'[node]\nbindable = ["{root}"]\n')
+    config.write_text(f'[node]\nbindable = ["{root}"]\n', encoding="utf-8")
     monkeypatch.setattr(
         "os.path.expanduser",
         lambda path: (
@@ -3062,7 +3084,7 @@ def test_ask_in_the_app_reaches_no_server_and_reads_no_password():
     ]:
         if source.name == "credentials.test.ts":  # the test that names what must be absent
             continue
-        text = source.read_text()
+        text = source.read_text(encoding="utf-8")
         # The preview tab's comment mode (DESKTOP_PARITY Phase 3 item 4) runs its element picker in an
         # isolated world of a previewed page: a page of the user's, never a sign-in.
         if source.name == "preview.ts":
@@ -3091,7 +3113,7 @@ def test_the_installer_makes_a_gb10_a_node_and_offers_it_to_the_network():
     # themselves are in test_release_install.py.
     from pathlib import Path
 
-    script = (Path(__file__).resolve().parent.parent / "install.sh").read_text()
+    script = (Path(__file__).resolve().parent.parent / "install.sh").read_text(encoding="utf-8")
     node_id = script.index("admin node id > /dev/null")
     enable = script.index("if admin node enable --yes")
     assert script.index("if admin host setup --yes") < node_id < enable
@@ -3279,7 +3301,7 @@ def model_cache(hub, repo, files, revision="rev1"):
         link.parent.mkdir(parents=True, exist_ok=True)
         link.symlink_to(os.path.relpath(folder / "blobs" / digest, link.parent))
     (folder / "refs").mkdir(exist_ok=True)
-    (folder / "refs" / "main").write_text(revision)
+    (folder / "refs" / "main").write_text(revision, encoding="utf-8")
     return folder
 
 
@@ -3683,10 +3705,10 @@ def test_job_sender_run_handles_dirty_tree_unreachable_node_push_failure_drop_an
     subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
     subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True)
     subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@x"], check=True)
-    (repo / "a.txt").write_text("1\n")
+    (repo / "a.txt").write_text("1\n", encoding="utf-8")
     subprocess.run(["git", "-C", str(repo), "add", "a.txt"], check=True)
     subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True)
-    (repo / "dirty.txt").write_text("untracked\n")
+    (repo / "dirty.txt").write_text("untracked\n", encoding="utf-8")
 
     # compose falls back to airgapped="on" when DreamferenceConfig fails.
     monkeypatch.setattr(
@@ -3816,7 +3838,7 @@ def test_job_sender_jobs_logs_cancel_and_fetch_branches(tmp_path, monkeypatch, c
     subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
     subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True)
     subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@x"], check=True)
-    (repo / "f.txt").write_text("v1\n")
+    (repo / "f.txt").write_text("v1\n", encoding="utf-8")
     subprocess.run(["git", "-C", str(repo), "add", "f.txt"], check=True)
     subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "v1"], check=True)
 
@@ -3916,7 +3938,9 @@ def test_a_forced_command_ending_in_a_backslash_is_refused():
 def test_the_txt_keys_are_the_shared_vector():
     """Rust's TXT record (ragon-rs/src/node_advertise_macos.rs) is tested against the same file."""
     vector = json.loads(
-        (Path(__file__).parent.parent / "ragon-rs" / "vectors" / "node-txt-keys.json").read_text()
+        (Path(__file__).parent.parent / "ragon-rs" / "vectors" / "node-txt-keys.json").read_text(
+            encoding="utf-8"
+        )
     )
     text = NodeServiceFile.render(
         port=vector["port"],
@@ -4048,8 +4072,10 @@ def test_node_settings_primary_name_rejects_invalid_explicit_display_name(monkey
 def test_explicit_node_display_name_survives_service_updates(machine, monkeypatch):
     monkeypatch.setattr(NodeAdvertiser, "is_gb10", classmethod(lambda cls: True))
     NodeSettings.path().parent.mkdir(parents=True, exist_ok=True)
-    NodeSettings.path().write_text('{"auth": "primary", "display_name": "Test Primary"}')
-    NodeServiceFile.service_path.write_text("")
+    NodeSettings.path().write_text(
+        '{"auth": "primary", "display_name": "Test Primary"}', encoding="utf-8"
+    )
+    NodeServiceFile.service_path.write_text("", encoding="utf-8")
     assert NodeAdvertiser.enable(no_web=True) is True
     records = NodeServiceFile.read() or {}
     assert records["auth"] == "primary"
@@ -4065,7 +4091,7 @@ def test_explicit_node_display_name_survives_service_updates(machine, monkeypatc
         display_name="Test Primary",
         forge=("record", 3000),
     )
-    NodeServiceFile.service_path.write_text(rendered)
+    NodeServiceFile.service_path.write_text(rendered, encoding="utf-8")
     txt_order = [
         line.strip()
         for line in rendered.splitlines()
@@ -4077,7 +4103,7 @@ def test_explicit_node_display_name_survives_service_updates(machine, monkeypatc
         "<txt-record>display-name=Test Primary</txt-record>",
     ]
     assert NodeServiceFile.update(state="ready") is True
-    updated_text = NodeServiceFile.service_path.read_text()
+    updated_text = NodeServiceFile.service_path.read_text(encoding="utf-8")
     updated = NodeServiceFile.parse(updated_text) or {}
     assert updated["state"] == "ready"
     assert updated["auth"] == "primary"

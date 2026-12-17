@@ -185,7 +185,7 @@ def test_no_planted_identifier_reaches_the_output(case, args, tmp_path):
 
 def test_the_fixtures_really_plant_the_identifiers():
     for case in CASES:
-        text = "".join(p.read_text() for p in (FIXTURES / case).iterdir())
+        text = "".join(p.read_text(encoding="utf-8") for p in (FIXTURES / case).iterdir())
         for planted in PLANTED:
             assert planted in text, (case, planted)
 
@@ -213,14 +213,14 @@ def test_an_unknown_argument_is_refused():
 
 
 def test_the_script_has_no_network_command():
-    text = SCRIPT.read_text()
+    text = SCRIPT.read_text(encoding="utf-8")
     for word in ("curl", "wget", "/dev/tcp", "/dev/udp", "ssh ", "ping "):
         assert word not in text, word
     assert not re.search(r"(^|[\s;|&(])(nc|ncat|netcat|telnet|ftp)(\s|$)", text, re.M)
 
 
 def test_the_script_reads_no_identity_source():
-    text = SCRIPT.read_text()
+    text = SCRIPT.read_text(encoding="utf-8")
     for word in (
         "hostname",
         "whoami",
@@ -261,7 +261,7 @@ def _variant(base: str, tmp_path: Path, **files: str) -> dict:
     shutil.copytree(FIXTURES / base, work)
     shutil.copy(TABLE, work / "fit-table.json")
     for name, text in files.items():
-        (work / name).write_text(text)
+        (work / name).write_text(text, encoding="utf-8")
     env = {"PATH": "/usr/bin:/bin", "RAGON_FIT_FIXTURES": str(work), "HOME": str(tmp_path)}
     done = subprocess.run(["sh", str(SCRIPT)], capture_output=True, text=True, env=env, check=False)
     as_json = subprocess.run(

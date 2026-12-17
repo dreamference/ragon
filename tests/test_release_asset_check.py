@@ -21,11 +21,11 @@ def check():
 
 
 def _setup(tmp_path: Path, previous: list[str], present: list[str]) -> list[str]:
-    (tmp_path / "prev.txt").write_text("\n".join(previous) + "\n")
+    (tmp_path / "prev.txt").write_text("\n".join(previous) + "\n", encoding="utf-8")
     art = tmp_path / "art"
     (art / "deb").mkdir(parents=True)
     for name in present:
-        (art / name).write_text("x")
+        (art / name).write_text("x", encoding="utf-8")
     return [
         "--version",
         "0.9.3",
@@ -163,9 +163,9 @@ def test_the_rename_step_names_a_tilde_deb_as_the_host_publishes_it(tmp_path):
     # Runs the release job's "Name the files as the host publishes them" step as GitHub runs it.
     step = next(
         s
-        for s in yaml.safe_load((ROOT / ".github" / "workflows" / "release.yml").read_text())[
-            "jobs"
-        ]["release"]["steps"]
+        for s in yaml.safe_load(
+            (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+        )["jobs"]["release"]["steps"]
         if s.get("name") == "Name the files as the host publishes them"
     )
     bash = _bash_with_mapfile()
@@ -192,12 +192,12 @@ def test_a_required_name_the_previous_release_lacked_fails_until_present(check, 
     args = [*_setup(tmp_path, ["a-0.9.2.whl"], ["a-0.9.3.whl"]), "--require", zip_name]
     assert check.main(args) == 1
     assert zip_name in capsys.readouterr().out
-    (tmp_path / "art" / zip_name).write_text("x")
+    (tmp_path / "art" / zip_name).write_text("x", encoding="utf-8")
     assert check.main(args) == 0
 
 
 def test_the_release_requires_both_node_engines():
-    text = (ROOT / ".github" / "workflows" / "release.yml").read_text()
+    text = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
     assert '--require "ragon-engine-${VERSION}-windows-gfx1151.zip"' in text
     assert '--require "ragon-engine-macos-arm64-${VERSION}.tar.gz"' in text
 
@@ -222,7 +222,7 @@ def test_without_windows_skips_only_the_windows_assets(check, tmp_path, capsys):
     assert check.main(args) == 1
     out = capsys.readouterr().out
     assert "install.sh" in out and "4 Windows assets" in out and "ps1" not in out
-    (tmp_path / "art" / "install.sh").write_text("x")
+    (tmp_path / "art" / "install.sh").write_text("x", encoding="utf-8")
     assert check.main(args) == 0
     # Without the flag the Windows assets are expected again.
     assert check.main(args[:-1]) == 1

@@ -6,7 +6,7 @@ SPEC = Path(__file__).resolve().parents[1] / "specs" / "DREAMFERENCE_RAGON_ADMIN
 
 
 def _section_18() -> str:
-    text = SPEC.read_text()
+    text = SPEC.read_text(encoding="utf-8")
     return text[text.index("## 18. Ask Ragon in Admin") :]
 
 

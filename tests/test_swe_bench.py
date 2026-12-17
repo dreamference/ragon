@@ -193,7 +193,7 @@ class FakeDocker:
             git(repo, "init", "-q")
             git(repo, "config", "user.email", "t@t")
             git(repo, "config", "user.name", "t")
-            (repo / "widget.py").write_text("def widget():\n    return 1\n")
+            (repo / "widget.py").write_text("def widget():\n    return 1\n", encoding="utf-8")
             git(repo, "add", "-A")
             git(repo, "commit", "-q", "-m", "SWE-bench")
             git(repo, "tag", "v9.9-with-the-fix")
@@ -225,7 +225,9 @@ class FakeDocker:
             return done(0, f"copy-of-{args[1].split(':')[-1]}\n")
         if verb == "cp":
             Path(args[-1]).mkdir(parents=True)
-            (Path(args[-1]) / "widget.py").write_text("def widget():\n    return 1\n")
+            (Path(args[-1]) / "widget.py").write_text(
+                "def widget():\n    return 1\n", encoding="utf-8"
+            )
             return done()
         if verb == "stop":
             for process in self.processes:
@@ -263,7 +265,7 @@ class FakeDocker:
             / "rollout-2020-10-02T00-00-00-fake.jsonl"
         )
         rollout.parent.mkdir(parents=True, exist_ok=True)
-        with Path(rollout).open("a") as handle:
+        with Path(rollout).open("a", encoding="utf-8") as handle:
             for _ in range(count):
                 handle.write(
                     json.dumps({"type": "compacted", "payload": {"message": "summary"}}) + "\n"
@@ -314,7 +316,8 @@ class FakeDocker:
                         "weakened_files": 0,
                     },
                 }
-            )
+            ),
+            encoding="utf-8",
         )
         (folder / "older.json").write_text(
             json.dumps(
@@ -325,9 +328,10 @@ class FakeDocker:
                     "holds": [],
                     "last_stop": {"edited": False},
                 }
-            )
+            ),
+            encoding="utf-8",
         )
-        (folder / "torn.json").write_text("{not json")
+        (folder / "torn.json").write_text("{not json", encoding="utf-8")
 
     # -- SweBenchDocker.popen ----------------------------------------------------------------
     def popen(self, args, stdout):
@@ -345,7 +349,7 @@ class FakeDocker:
         stdout.flush()
 
         def say(text):
-            return (box["scratch"] / "last.txt").write_text(text)
+            return (box["scratch"] / "last.txt").write_text(text, encoding="utf-8")
 
         if REVIEW_RULES in prompt:
             # The review turn: leaves the fix alone, edits it, or runs past the time limit.
@@ -371,17 +375,18 @@ class FakeDocker:
             stdout.flush()
             if review == "hang":
                 (box["repo"] / "widget.py").write_text(
-                    "def widget():\n    return 2  # FIX HALF-REVIEWED\n"
+                    "def widget():\n    return 2  # FIX HALF-REVIEWED\n", encoding="utf-8"
                 )
                 process = FakeProcess(0, hang=True)
                 self.processes.append(process)
                 return process
             if review == "edit":
                 (box["repo"] / "widget.py").write_text(
-                    "def widget():\n    return 2  # FIX REVIEWED\n"
+                    "def widget():\n    return 2  # FIX REVIEWED\n", encoding="utf-8"
                 )
                 (box["repo"] / "api.py").write_text(
-                    "from widget import widget\n\n\ndef api():\n    return widget()\n"
+                    "from widget import widget\n\n\ndef api():\n    return widget()\n",
+                    encoding="utf-8",
                 )
                 say("Reviewed: the caller in api.py needed the fix too; the widget tests pass.")
             else:
@@ -397,14 +402,14 @@ class FakeDocker:
             # `refine_edits` also changes the tree it was told to leave alone.
             if mode != "refine_silent":
                 (box["scratch"] / "refined.md").write_text(
-                    f"1. Intent: widget() returns 2 ({instance}).\n"
+                    f"1. Intent: widget() returns 2 ({instance}).\n", encoding="utf-8"
                 )
             self.compact(box, self.study_compactions)
             if mode == "refine_edits":
                 (box["repo"] / "widget.py").write_text(
-                    "def widget():\n    return 99  # EXPLORING\n"
+                    "def widget():\n    return 99  # EXPLORING\n", encoding="utf-8"
                 )
-                (box["repo"] / "stray.py").write_text("print('scratch')\n")
+                (box["repo"] / "stray.py").write_text("print('scratch')\n", encoding="utf-8")
             stdout.write(
                 (
                     json.dumps(
@@ -427,26 +432,28 @@ class FakeDocker:
             # The fresh session after a restart: the hand-over file holds the stopped session's
             # diff, the tree is back at the base, and the task prompt follows the preamble.
             self.restart_seen[instance] = {
-                "diff": (box["scratch"] / RESTART_DIFF).read_text(),
-                "tree": (box["repo"] / "widget.py").read_text(),
+                "diff": (box["scratch"] / RESTART_DIFF).read_text(encoding="utf-8"),
+                "tree": (box["repo"] / "widget.py").read_text(encoding="utf-8"),
                 "prompt": prompt,
             }
             if self.compactions_again:
                 (box["repo"] / "widget.py").write_text(
-                    "def widget():\n    return 2  # PARTIAL AGAIN\n"
+                    "def widget():\n    return 2  # PARTIAL AGAIN\n", encoding="utf-8"
                 )
                 self.compact(box, self.compactions_again)
                 process = FakeProcess(0, hang=True)
                 self.processes.append(process)
                 return process
             (box["repo"] / "widget.py").write_text(
-                "def widget():\n    return 2  # FIX AFTER RESTART\n"
+                "def widget():\n    return 2  # FIX AFTER RESTART\n", encoding="utf-8"
             )
             say("Fixed widget() after reading the earlier patch.")
             return FakeProcess(0)
         if mode == "compacting":
             # Edits, compacts `compactions` times (3 unless the test says) and never finishes.
-            (box["repo"] / "widget.py").write_text("def widget():\n    return 2  # PARTIAL\n")
+            (box["repo"] / "widget.py").write_text(
+                "def widget():\n    return 2  # PARTIAL\n", encoding="utf-8"
+            )
             self.compact(box, self.compactions)
             process = FakeProcess(0, hang=True)
             self.processes.append(process)
@@ -461,7 +468,8 @@ class FakeDocker:
                 json.dumps({"accepted": True, "outputs": 42})
                 + "\n"
                 + json.dumps({"accepted": False, "outputs": 3})
-                + "\nnot json\n"
+                + "\nnot json\n",
+                encoding="utf-8",
             )
             rollout = (
                 box["scratch"]
@@ -493,7 +501,8 @@ class FakeDocker:
                             "payload": {"message": "summary"},
                         },
                     )
-                )
+                ),
+                encoding="utf-8",
             )
         if box["env"].get(LOOP_GUARD_ENV) == "on":
             # What the launcher logs when its guard stops a response: one loop nudged, one cap.
@@ -505,7 +514,8 @@ class FakeDocker:
                 + json.dumps(
                     {"surface": "exec", "check": "incomplete:max_output_tokens", "action": "ended"}
                 )
-                + "\nnot json\n"
+                + "\nnot json\n",
+                encoding="utf-8",
             )
         if (
             box["env"].get(TEST_GUARD_ENV) == "1" or box["env"].get(FINISH_CHECK_ENV) == "1"
@@ -546,7 +556,7 @@ class FakeDocker:
                     "call_id": "c1",
                 }
             )
-            with Path(rollout).open("a") as handle:
+            with Path(rollout).open("a", encoding="utf-8") as handle:
                 handle.write(json.dumps({"type": "response_item", "payload": call}) + "\n")
                 handle.write(
                     json.dumps(
@@ -576,7 +586,9 @@ class FakeDocker:
                     )
                     + "\n"
                 )
-            (box["repo"] / "widget.py").write_text("def widget():\n    return 2  # FIX\n")
+            (box["repo"] / "widget.py").write_text(
+                "def widget():\n    return 2  # FIX\n", encoding="utf-8"
+            )
             stdout.write(
                 (
                     json.dumps(
@@ -610,7 +622,7 @@ class FakeDocker:
             )
             rollout.parent.mkdir(parents=True, exist_ok=True)
             code = "const a = await tools.exec_command({cmd: 'sed -i s/1/2/ widget.py'});\ntext(a.output);"
-            with Path(rollout).open("a") as handle:
+            with Path(rollout).open("a", encoding="utf-8") as handle:
                 handle.write(
                     json.dumps(
                         {
@@ -653,7 +665,9 @@ class FakeDocker:
                     )
                     + "\n"
                 )
-            (box["repo"] / "widget.py").write_text("def widget():\n    return 2  # FIX\n")
+            (box["repo"] / "widget.py").write_text(
+                "def widget():\n    return 2  # FIX\n", encoding="utf-8"
+            )
             stdout.write(
                 (
                     json.dumps(
@@ -673,7 +687,7 @@ class FakeDocker:
             say("Fixed widget() in one exec cell.")
             return FakeProcess(0)
         if mode == "hang":
-            (box["repo"] / "partial.py").write_text("# half done\n")
+            (box["repo"] / "partial.py").write_text("# half done\n", encoding="utf-8")
             process = FakeProcess(0, hang=True)
             self.processes.append(process)
             return process
@@ -730,17 +744,23 @@ class FakeDocker:
         if mode == "midwork":
             # Edits, then ends its turn mid-reasoning; finishes when told to.
             if prompt == COMPLETION_NUDGE:
-                (box["repo"] / "widget.py").write_text("def widget():\n    return 2  # FIX\n")
+                (box["repo"] / "widget.py").write_text(
+                    "def widget():\n    return 2  # FIX\n", encoding="utf-8"
+                )
                 say("Finished: widget() returns 2, and the widget tests pass.")
             else:
-                (box["repo"] / "widget.py").write_text("def widget():\n    return 2  # HALF\n")
+                (box["repo"] / "widget.py").write_text(
+                    "def widget():\n    return 2  # HALF\n", encoding="utf-8"
+                )
                 say(
                     "Changed widget.py.\n\nThe caller in api.py needs the same. Let me check what calls widget():"
                 )
             return FakeProcess(0)
         if mode == "summary_with_plan":
             # A finished summary that mentions a plan early on and ends with "Let me know".
-            (box["repo"] / "widget.py").write_text("def widget():\n    return 2  # FIX\n")
+            (box["repo"] / "widget.py").write_text(
+                "def widget():\n    return 2  # FIX\n", encoding="utf-8"
+            )
             say(
                 "I'll describe the fix. "
                 + "widget() now returns 2 as the issue asks. " * 12
@@ -749,10 +769,12 @@ class FakeDocker:
             return FakeProcess(0)
         if mode in ("with_tests", "tests_only"):
             if mode == "with_tests":
-                (box["repo"] / "widget.py").write_text("def widget():\n    return 2  # FIX\n")
+                (box["repo"] / "widget.py").write_text(
+                    "def widget():\n    return 2  # FIX\n", encoding="utf-8"
+                )
             (box["repo"] / "tests").mkdir(exist_ok=True)
             (box["repo"] / "tests" / "test_widget.py").write_text(
-                "def test_widget():\n    assert True  # FIX\n"
+                "def test_widget():\n    assert True  # FIX\n", encoding="utf-8"
             )
             say("Fixed widget() and added a test.")
             return FakeProcess(0)
@@ -760,7 +782,9 @@ class FakeDocker:
             mode == "stall_then_act" and prompt == NUDGE
         )
         if acts:
-            (box["repo"] / "widget.py").write_text("def widget():\n    return 2  # FIX\n")
+            (box["repo"] / "widget.py").write_text(
+                "def widget():\n    return 2  # FIX\n", encoding="utf-8"
+            )
             if mode == "binary":
                 (box["repo"] / "__pycache__").mkdir(exist_ok=True)
                 (box["repo"] / "__pycache__" / "widget.cpython-39.pyc").write_bytes(
@@ -821,13 +845,18 @@ class FakeDocker:
 
         def fix():
             return (repo / "widget.py").write_text(
-                "def widget():\n    return 2  # FIX\n"
+                "def widget():\n    return 2  # FIX\n", encoding="utf-8"
             ) and "Success."
 
         held = cls.tool(box, "apply_patch", patch, fix)
         box["edit_held"] = held
         if mode == "gated":
-            cls.tool(box, "Bash", "cat widget.py", lambda: (repo / "widget.py").read_text())
+            cls.tool(
+                box,
+                "Bash",
+                "cat widget.py",
+                lambda: (repo / "widget.py").read_text(encoding="utf-8"),
+            )
         assert cls.tool(box, "apply_patch", patch, fix) is None, "a second edit is never held"
         code, reason = cls.hook(
             box, "stop", {"stop_hook_active": False, "last_assistant_message": "Done."}
@@ -868,14 +897,18 @@ class FakeHarness:
         work = Path(kwargs["cwd"])
         run_id = command[command.index("--run-id") + 1]
         ids = [command[i + 1] for i, word in enumerate(command) if word == "-i"]
-        dataset = [json.loads(line) for line in Path(command[2]).read_text().splitlines()]
+        dataset = [
+            json.loads(line) for line in Path(command[2]).read_text(encoding="utf-8").splitlines()
+        ]
         assert all(entry["image"].startswith(REPOSITORY) for entry in dataset)
         if "--gold" in command:
             verdicts = {i: ("gold", i not in self.bad_gold, True) for i in ids}
         else:
             predictions = [
                 json.loads(line)
-                for line in Path(command[command.index("-p") + 1]).read_text().splitlines()
+                for line in Path(command[command.index("-p") + 1])
+                .read_text(encoding="utf-8")
+                .splitlines()
             ]
             verdicts = {}
             for prediction in predictions:
@@ -910,7 +943,9 @@ class FakeHarness:
                     "FAIL_TO_FAIL": {"success": [], "failure": []},
                     "PASS_TO_FAIL": {"success": [], "failure": []},
                 }
-            (directory / "report.json").write_text(json.dumps({instance_id: verdict}))
+            (directory / "report.json").write_text(
+                json.dumps({instance_id: verdict}), encoding="utf-8"
+            )
         return done()
 
 
@@ -979,13 +1014,12 @@ def bench(tmp_path, monkeypatch):
             environment = kwargs["env"]
             assert Path(kwargs["cwd"], "widget.py").is_file(), "indexed in the copy of /testbed"
             assert "RAGON_CODE_INDEXERS_DIR" not in environment, "the real SCIP indexers run"
-            assert (
-                'ragon_code_layers = "exact"'
-                in Path(environment["DREAMFERENCE_CONFIG_PATH"]).read_text()
-            )
+            assert 'ragon_code_layers = "exact"' in Path(
+                environment["DREAMFERENCE_CONFIG_PATH"]
+            ).read_text(encoding="utf-8")
             scip = Path(environment["RAGON_CODE_STATE_DIR"]) / "scip"
             scip.mkdir(parents=True, exist_ok=True)
-            (scip / "scip-python-acme.db").write_text("store")
+            (scip / "scip-python-acme.db").write_text("store", encoding="utf-8")
             runs = {
                 "scip-python:acme": {
                     "indexer": "scip-python",
@@ -1004,7 +1038,7 @@ def bench(tmp_path, monkeypatch):
                     "peak_rss_mb": 0,
                 },
             }
-            (scip / "manifest.json").write_text(json.dumps({"runs": runs}))
+            (scip / "manifest.json").write_text(json.dumps({"runs": runs}), encoding="utf-8")
             return subprocess.CompletedProcess(command, 0, "scip-python: ok\n", "")
         if "index" in command:
             environment = kwargs["env"]
@@ -1012,13 +1046,15 @@ def bench(tmp_path, monkeypatch):
             assert list(Path(environment["RAGON_CODE_INDEXERS_DIR"]).iterdir()) == [], (
                 "universal layer only"
             )
-            (Path(environment["CBM_CACHE_DIR"]) / "_config.db").write_text("")
-            (Path(environment["CBM_CACHE_DIR"]) / "host-path-testbed.db").write_text("graph")
+            (Path(environment["CBM_CACHE_DIR"]) / "_config.db").write_text("", encoding="utf-8")
+            (Path(environment["CBM_CACHE_DIR"]) / "host-path-testbed.db").write_text(
+                "graph", encoding="utf-8"
+            )
         return subprocess.CompletedProcess(command, 0, "ragon-index-x-codebase-memory: ok\n", "")
 
     installed = tmp_path / "installed" / "ragon-code"
     installed.parent.mkdir()
-    installed.write_text("binary")
+    installed.write_text("binary", encoding="utf-8")
     monkeypatch.setattr(SweBenchCodeIndex, "execute", staticmethod(fake_ragon_code))
     monkeypatch.setattr(SweBenchCodeIndex, "host_binary", classmethod(lambda cls: str(installed)))
     monkeypatch.setattr(
@@ -1042,17 +1078,19 @@ def bench(tmp_path, monkeypatch):
         SweBenchHarness.tool("python")
     )  # "installed": the version query is the stand-in's
     python.parent.mkdir(parents=True)
-    python.write_text("")
+    python.write_text("", encoding="utf-8")
     snapshot = SweBenchHarness.snapshot_path("verified")
     snapshot.parent.mkdir(parents=True)
-    snapshot.write_text("".join(json.dumps(row(i)) + "\n" for i in IDS))
+    snapshot.write_text("".join(json.dumps(row(i)) + "\n" for i in IDS), encoding="utf-8")
     snapshot.with_suffix(".meta.json").write_text(
         json.dumps(
             {"revision": "rev-1", "rows": len(IDS), "dataset": "SWE-bench/SWE-bench_Verified"}
-        )
+        ),
+        encoding="utf-8",
     )
     SweBenchRunner.smoke_path().write_text(
-        json.dumps({"passed": True, "harness": swe_bench_settings.HARNESS_VERSION})
+        json.dumps({"passed": True, "harness": swe_bench_settings.HARNESS_VERSION}),
+        encoding="utf-8",
     )
     return {
         "docker": docker,
@@ -1071,7 +1109,7 @@ def run(bench, **arguments):
 def test_benchmark_rechecks_quiet_hours_after_idle_admission(bench, monkeypatch, capsys):
     path = ConfigPathResolver.user_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text('[background]\nquiet_hours = "22:00-06:00"')
+    path.write_text('[background]\nquiet_hours = "22:00-06:00"', encoding="utf-8")
     now = datetime(2026, 12, 4, 21, 59, tzinfo=UTC)
 
     def admit(*args):
@@ -1118,7 +1156,7 @@ def test_the_prompt_holds_the_issue_and_nothing_else_from_the_row(bench):
     assert "SECRET" not in everything_the_container_gets
     scratch = SweBenchRunStore("r1").directory / "scratch" / "acme__widget-1"
     assert "SECRET" not in "".join(
-        p.read_text(errors="replace") for p in scratch.rglob("*") if p.is_file()
+        p.read_text(errors="replace", encoding="utf-8") for p in scratch.rglob("*") if p.is_file()
     )
 
 
@@ -1137,7 +1175,9 @@ def ragon_prompts(docker):
 
 def prediction(name, instance_id):
     store = SweBenchRunStore(name)
-    entries = [json.loads(line) for line in store.predictions_path.read_text().splitlines()]
+    entries = [
+        json.loads(line) for line in store.predictions_path.read_text(encoding="utf-8").splitlines()
+    ]
     return next(entry["model_patch"] for entry in entries if entry["instance_id"] == instance_id)
 
 
@@ -1249,7 +1289,7 @@ def test_refine_v2_is_chosen_recorded_and_compared(bench):
     store = SweBenchRunStore("r1")
     manifest = store.manifest()
     del manifest["refine_version"]
-    store.manifest_path.write_text(json.dumps(manifest))
+    store.manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
     assert "differs: refine_version: v2 | v1" in SweBenchReport.against(
         SweBenchRunStore("r2"), store
     )
@@ -1423,7 +1463,11 @@ def test_a_change_becomes_a_prediction_in_the_harness_format(bench):
     assert "+    return 2  # FIX" in prediction["model_patch"]
     state = store.state("acme__widget-1")
     assert state["status"] == "done" and state["session"] and state["base_tree_equal"]
-    assert store.log_path("acme__widget-1").read_text().startswith('{"type": "thread.started"')
+    assert (
+        store.log_path("acme__widget-1")
+        .read_text(encoding="utf-8")
+        .startswith('{"type": "thread.started"')
+    )
 
 
 @pytest.mark.parametrize(
@@ -1476,12 +1520,16 @@ def test_the_collected_patch_applies_to_a_fresh_checkout(tmp_path):
     git(repo, "init", "-q")
     git(repo, "config", "user.email", "t@t")
     git(repo, "config", "user.name", "t")
-    (repo / "a.py").write_text("x = 1\n")
-    (repo / "untracked-from-the-image.txt").write_text("left by the image build\n")
+    (repo / "a.py").write_text("x = 1\n", encoding="utf-8")
+    (repo / "untracked-from-the-image.txt").write_text(
+        "left by the image build\n", encoding="utf-8"
+    )
     git(repo, "add", "a.py")
     git(repo, "commit", "-q", "-m", "base")
     subprocess.run(["git", "clone", "-q", str(repo), str(fresh)], check=True)
-    (fresh / "untracked-from-the-image.txt").write_text("left by the image build\n")
+    (fresh / "untracked-from-the-image.txt").write_text(
+        "left by the image build\n", encoding="utf-8"
+    )
     environment = dict(
         os.environ,
         TESTBED=str(repo),
@@ -1501,21 +1549,21 @@ def test_the_collected_patch_applies_to_a_fresh_checkout(tmp_path):
     )
     assert prepared.returncode == 0 and "tree: equal" in prepared.stdout, prepared.stderr
     assert git(repo, "status", "--porcelain").stdout.strip() == "?? untracked-from-the-image.txt"
-    (repo / "a.py").write_text("x = 2\n")
-    (repo / "new file.py").write_text("y = 3\n")
+    (repo / "a.py").write_text("x = 2\n", encoding="utf-8")
+    (repo / "new file.py").write_text("y = 3\n", encoding="utf-8")
     (repo / "blob.bin").write_bytes(bytes(range(256)))
     assert subprocess.run(["bash", "-c", COLLECT_SCRIPT], env=environment).returncode == 0
-    patch = (scratch / "patch.diff").read_text()
-    assert (scratch / "binary-files").read_text() == "blob.bin\n"
+    patch = (scratch / "patch.diff").read_text(encoding="utf-8")
+    assert (scratch / "binary-files").read_text(encoding="utf-8") == "blob.bin\n"
     # What the image already had untracked is not part of the agent's patch.
     assert "untracked-from-the-image" not in patch and "blob.bin" not in patch
     applied = subprocess.run(
         ["git", "-C", str(fresh), "apply", "-v", "-"], input=patch, capture_output=True, text=True
     )
     assert applied.returncode == 0, applied.stderr
-    assert (fresh / "a.py").read_text() == "x = 2\n" and (
+    assert (fresh / "a.py").read_text(encoding="utf-8") == "x = 2\n" and (
         fresh / "new file.py"
-    ).read_text() == "y = 3\n"
+    ).read_text(encoding="utf-8") == "y = 3\n"
 
 
 # -- resuming -------------------------------------------------------------------------------------
@@ -1529,7 +1577,7 @@ def test_a_resumed_run_skips_finished_instances_and_appends(bench):
     manifest = store.manifest()
     manifest["instances"].append("acme__widget-2")
     manifest["images"]["acme__widget-2"] = {"image": f"{REPOSITORY}:acme-widget-2", "digest": "d"}
-    store.manifest_path.write_text(json.dumps(manifest))
+    store.manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
     before = len([call for call in bench["docker"].calls if call[0] == "run"])
     assert run(bench) == 0
     started = [call for call in bench["docker"].calls if call[0] == "run"][before:]
@@ -1563,7 +1611,8 @@ def test_a_torn_last_line_in_predictions_is_ignored_and_the_file_stays_readable(
     store = SweBenchRunStore("torn")
     store.directory.mkdir(parents=True)
     store.predictions_path.write_text(
-        '{"instance_id": "a", "model_name_or_path": "m", "model_patch": ""}\n{"instance_id": "b", "mod'
+        '{"instance_id": "a", "model_name_or_path": "m", "model_patch": ""}\n{"instance_id": "b", "mod',
+        encoding="utf-8",
     )
     assert store.finished() == ["a"]
     store.append_prediction("c", "m", "diff")
@@ -1648,7 +1697,7 @@ def test_an_instance_a_noop_patch_resolves_is_not_validated(bench):
         "acme__widget-1": "a patch that fixes nothing resolves it here"
     }
     # The no-op stands in for the empty patch, which the harness never runs.
-    noop = (SweBenchEvaluator.validation_dir() / "noop.jsonl").read_text()
+    noop = (SweBenchEvaluator.validation_dir() / "noop.jsonl").read_text(encoding="utf-8")
     assert json.loads(noop.splitlines()[0])["model_patch"] == NOOP_PATCH
 
 
@@ -1850,7 +1899,9 @@ def test_run_refuses_without_a_passed_smoke(bench, capsys):
     SweBenchRunner.smoke_path().unlink()
     assert run(bench, instances=["acme__widget-1"]) == 1
     assert "swe-bench smoke" in capsys.readouterr().out
-    SweBenchRunner.smoke_path().write_text(json.dumps({"passed": True, "harness": "4.0.0"}))
+    SweBenchRunner.smoke_path().write_text(
+        json.dumps({"passed": True, "harness": "4.0.0"}), encoding="utf-8"
+    )
     assert run(bench, instances=["acme__widget-1"]) == 1  # a harness upgrade invalidates the pass
 
 
@@ -1998,7 +2049,7 @@ def test_the_report_counts_add_up_and_says_what_the_number_is_not(bench):
         and "beta/gadget                  0 / 1" in text
     )
     assert "Not comparable with published SWE-bench scores" in text
-    assert (store.directory / "report.md").read_text() == text
+    assert (store.directory / "report.md").read_text(encoding="utf-8") == text
 
 
 def test_against_compares_instance_by_instance_and_refuses_mismatched_sets(bench):
@@ -2032,7 +2083,8 @@ def _graded_with_test_results(bench):
             json.dumps({"instance_id": i, "model_name_or_path": "m/x", "model_patch": patches[i]})
             + "\n"
             for i in ids
-        )
+        ),
+        encoding="utf-8",
     )
     bench["harness"].test_failures = {
         "acme__widget-1": (0, 0),
@@ -2113,7 +2165,9 @@ def _rollout(store, instance_id, records):
         / "rollout-x.jsonl"
     )
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("".join(json.dumps(record) + "\n" for record in records) + '{"torn')
+    path.write_text(
+        "".join(json.dumps(record) + "\n" for record in records) + '{"torn', encoding="utf-8"
+    )
 
 
 def test_the_report_counts_compactions_their_time_and_resolved_by_count(bench):
@@ -2263,7 +2317,7 @@ def test_an_index_is_cached_by_repository_and_commit_and_its_time_is_not_the_age
     record = SweBenchCodeIndex.record(row("acme__widget-1"))
     record["seconds"] = 5000.0
     (SweBenchCodeIndex.index_dir(row("acme__widget-1")) / "index.json").write_text(
-        json.dumps(record)
+        json.dumps(record), encoding="utf-8"
     )
     run(bench, name="c", instances=["acme__widget-1"], code_index="universal")
     state = SweBenchRunStore("c").state("acme__widget-1")
@@ -2341,7 +2395,7 @@ def test_the_exact_arm_retries_a_run_the_busy_model_deferred(bench, monkeypatch)
             attempts.append(command)
             scip = Path(kwargs["env"]["RAGON_CODE_STATE_DIR"]) / "scip"
             scip.mkdir(parents=True, exist_ok=True)
-            (scip / "s.db").write_text("store")
+            (scip / "s.db").write_text("store", encoding="utf-8")
             status = "deferred: busy" if len(attempts) == 1 else "ok"
             (scip / "manifest.json").write_text(
                 json.dumps(
@@ -2353,7 +2407,8 @@ def test_the_exact_arm_retries_a_run_the_busy_model_deferred(bench, monkeypatch)
                             }
                         }
                     }
-                )
+                ),
+                encoding="utf-8",
             )
         return subprocess.CompletedProcess(command, 0, "", "")
 
@@ -2376,7 +2431,7 @@ def test_a_resumed_run_keeps_its_arm(bench):
     manifest = store.manifest()
     manifest["instances"].append("acme__widget-2")
     manifest["images"]["acme__widget-2"] = {"image": f"{REPOSITORY}:acme-widget-2", "digest": "d"}
-    store.manifest_path.write_text(json.dumps(manifest))
+    store.manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
     assert run(bench) == 0  # no --code-index on the resume
     assert store.state("acme__widget-2")["index"]["layers"] == ["universal"]
 
@@ -2391,7 +2446,7 @@ def test_a_run_resumed_from_before_named_prompts_runs_the_default(bench, monkeyp
     del manifest["prompt"], manifest["prompt_sha256"]
     manifest["instances"].append("acme__widget-2")
     manifest["images"]["acme__widget-2"] = {"image": f"{REPOSITORY}:acme-widget-2", "digest": "d"}
-    store.manifest_path.write_text(json.dumps(manifest))
+    store.manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
     monkeypatch.setenv("DREAMFERENCE_RAGON_PROMPT", "offline")
     assert run(bench) == 0
     runs = [call for call in bench["docker"].calls if call[0] == "run"]
@@ -2459,7 +2514,8 @@ def test_naming_ragon_code_is_not_calling_it(bench):
                 command("/bin/bash -lc 'ragon-code   callers a.b | head'"),
             ]
         )
-        + "\n"
+        + "\n",
+        encoding="utf-8",
     )
     assert store.log_stats("x")["commands"] == 4 and store.log_stats("x")["ragon_code_calls"] == 2
 
@@ -2493,7 +2549,8 @@ def test_an_index_question_asked_as_a_tool_counts_as_one(bench):
                 ),
             ]
         )
-        + "\n"
+        + "\n",
+        encoding="utf-8",
     )
     assert store.log_stats("x")["commands"] == 5 and store.log_stats("x")["ragon_code_calls"] == 2
 
@@ -2529,7 +2586,7 @@ def test_smoke_validates_the_fixed_set_runs_the_agent_and_records_the_pass(bench
     monkeypatch.setattr(swe_bench_settings, "SMOKE_INSTANCES", smoke_ids)
     SweBenchRunner.smoke_path().unlink()
     assert SweBenchCommand.smoke() == 0
-    record = json.loads(SweBenchRunner.smoke_path().read_text())
+    record = json.loads(SweBenchRunner.smoke_path().read_text(encoding="utf-8"))
     assert (
         record["passed"]
         and record["harness"] == swe_bench_settings.HARNESS_VERSION
@@ -2581,14 +2638,14 @@ def test_the_dataset_file_for_the_harness_names_this_machines_images(tmp_path):
         {"acme__widget-1": "repo:acme-widget-1"},
     )
     assert written == ["acme__widget-1"]
-    [entry] = [json.loads(line) for line in path.read_text().splitlines()]
+    [entry] = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
     assert entry["image"] == "repo:acme-widget-1" and entry["problem_statement"]
 
 
 def test_selection_keeps_subset_order_limits_and_rejects_unknown_ids(bench, tmp_path):
     assert SweBenchRunner.select("verified", None, 2, None) == ["acme__widget-1", "acme__widget-2"]
     subset = tmp_path / "ids.txt"
-    subset.write_text("beta__gadget-7\n# a comment\nacme__widget-2\n")
+    subset.write_text("beta__gadget-7\n# a comment\nacme__widget-2\n", encoding="utf-8")
     assert SweBenchRunner.select("verified", None, None, str(subset)) == [
         "beta__gadget-7",
         "acme__widget-2",
@@ -2599,7 +2656,9 @@ def test_selection_keeps_subset_order_limits_and_rejects_unknown_ids(bench, tmp_
 
 def test_selection_dedups_and_keeps_first_occurrence_order(bench, tmp_path):
     subset = tmp_path / "ids.txt"
-    subset.write_text("beta__gadget-7\nacme__widget-2\nbeta__gadget-7\nacme__widget-1\n")
+    subset.write_text(
+        "beta__gadget-7\nacme__widget-2\nbeta__gadget-7\nacme__widget-1\n", encoding="utf-8"
+    )
     assert SweBenchRunner.select("verified", None, None, str(subset)) == [
         "beta__gadget-7",
         "acme__widget-2",
@@ -2686,7 +2745,7 @@ def test_swe_bench_command_status_keeps_and_counts_the_image_cache(bench, monkey
     task_list = swe_bench_settings.CACHE_DIR / "list.txt"
     task_list.parent.mkdir(parents=True, exist_ok=True)
     # The task list names the instances, not the images: `cached_images` turns them into images.
-    task_list.write_text("acme__widget-1\n")
+    task_list.write_text("acme__widget-1\n", encoding="utf-8")
 
     monkeypatch.setattr(
         "dreamference.swe_bench.swe_bench_image_cache.SweBenchImageCache.floor_bytes",
@@ -2838,9 +2897,9 @@ def test_a_built_in_prompt_needs_no_file_and_two_prompts_are_told_apart(bench, m
     assert "differs: prompt: default | high-swe" in text
     # A manifest from before named prompts ran the default, and is compared as such.
     manifest_path = SweBenchRunStore("a").manifest_path
-    old = json.loads(manifest_path.read_text())
+    old = json.loads(manifest_path.read_text(encoding="utf-8"))
     del old["prompt"], old["prompt_sha256"]
-    manifest_path.write_text(json.dumps(old))
+    manifest_path.write_text(json.dumps(old), encoding="utf-8")
     assert "differs: prompt: default | high-swe" in SweBenchReport.against(
         SweBenchRunStore("a"), SweBenchRunStore("b")
     )
@@ -2849,7 +2908,9 @@ def test_a_built_in_prompt_needs_no_file_and_two_prompts_are_told_apart(bench, m
 def test_the_built_in_prompts_are_the_launchers_and_offline_runs_without_a_file(bench, monkeypatch):
     # The launcher's built-ins (ragon-rs/src/prompt.rs, `name: "<x>".to_string()` in the constructors)
     # and the harness's list must agree, or an arm's prompt is looked for as a file and refused.
-    source = (Path(__file__).resolve().parent.parent / "ragon-rs" / "src" / "prompt.rs").read_text()
+    source = (Path(__file__).resolve().parent.parent / "ragon-rs" / "src" / "prompt.rs").read_text(
+        encoding="utf-8"
+    )
     built_in = re.findall(r'name: (?:"([a-z0-9-]+)"|DEFAULT_PROMPT)\.to_string\(\)', source)
     assert sorted(name or "default" for name in built_in) == sorted(BUILT_IN_PROMPTS)
     monkeypatch.delenv("DREAMFERENCE_RAGON_PROMPT", raising=False)
@@ -2874,7 +2935,7 @@ def test_a_custom_prompt_is_mounted_read_only_and_its_text_is_recorded(
     assert run(bench, instances=["acme__widget-1"], prompt="Mine") == 1, "not a prompt's name"
     (home / "system-prompts").mkdir(parents=True)
     text = "<!-- ragon: blocks=code -->\nFix it.\n"
-    (home / "system-prompts" / "mine.md").write_text(text)
+    (home / "system-prompts" / "mine.md").write_text(text, encoding="utf-8")
     assert run(bench, instances=["acme__widget-1"], prompt="mine") == 0
     env, mounts = container_env(bench)
     assert env["DREAMFERENCE_RAGON_PROMPT"] == "mine"
@@ -3001,7 +3062,7 @@ def test_a_named_ragon_code_build_replaces_the_installed_one(tmp_path, monkeypat
     from dreamference.swe_bench.swe_bench_code_index import RAGON_CODE_OVERRIDE_ENV
 
     build = tmp_path / "ragon-code"
-    build.write_text("")
+    build.write_text("", encoding="utf-8")
     monkeypatch.setenv(RAGON_CODE_OVERRIDE_ENV, str(build))
     assert SweBenchCodeIndex.host_binary() == str(build)
     # A name that does not exist is not silently replaced by the installed binary.
@@ -3114,7 +3175,7 @@ def test_a_stripped_run_gives_the_agent_the_stripped_issue_and_records_it(bench,
         problem_statement="SQLUpdateCompiler.pre_sql_setup() breaks in acme/db/sql/compiler.py",
         patch=GOLD,
     )
-    snapshot.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    snapshot.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
     assert run(bench, name="plain", instances=["acme__widget-1"]) == 0
     assert run(bench, name="stripped", instances=["acme__widget-1"], strip_names=True) == 0
     prompts = [
@@ -3131,7 +3192,9 @@ def test_a_stripped_run_gives_the_agent_the_stripped_issue_and_records_it(bench,
     assert manifest["stripped_issues"]["acme__widget-1"]["text"] == expected
     assert SweBenchRunStore("plain").manifest()["issue_text"] == "verbatim"
     state = json.loads(
-        (SweBenchRunStore("stripped").directory / "instances" / "acme__widget-1.json").read_text()
+        (SweBenchRunStore("stripped").directory / "instances" / "acme__widget-1.json").read_text(
+            encoding="utf-8"
+        )
     )
     assert (
         state["issue"]["text"] == expected
@@ -3225,7 +3288,7 @@ def test_every_git_apply_refusal_of_the_test_patch_counts_and_nothing_else_does(
             tmp_path / "logs/run_evaluation" / "r1-1" / model.replace("/", "__") / instance_id
         )
         directory.mkdir(parents=True)
-        (directory / "test_output.txt").write_text(text)
+        (directory / "test_output.txt").write_text(text, encoding="utf-8")
     assert (
         SweBenchHarness.test_patch_failed(tmp_path, "r1-1", model, "django__django-16877") is True
     )
@@ -3262,7 +3325,7 @@ def test_the_dataset_file_resets_each_test_file_on_its_own(tmp_path):
     )
     path = tmp_path / "dataset.jsonl"
     SweBenchHarness.write_dataset_file(path, [source], {"acme__widget-1": "repo:acme-widget-1"})
-    [entry] = [json.loads(line) for line in path.read_text().splitlines()]
+    [entry] = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
     lines, original = entry["eval_script"].split("\n"), source["eval_script"].split("\n")
     assert len(lines) == len(original)
     changed = [
@@ -3286,28 +3349,32 @@ def test_the_per_file_reset_restores_edited_tests_and_removes_added_ones_where_t
     git(repo, "config", "user.email", "t@t")
     git(repo, "config", "user.name", "t")
     (repo / "tests").mkdir()
-    (repo / "tests" / "a.py").write_text("def test_a():\n    assert 1 == 1\n")
+    (repo / "tests" / "a.py").write_text("def test_a():\n    assert 1 == 1\n", encoding="utf-8")
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "base")
     base = git(repo, "rev-parse", "HEAD").stdout.strip()
 
     def agent_edits():
         # The agent rewrote an existing assertion and created the file the test patch adds.
-        (repo / "tests" / "a.py").write_text("def test_a():\n    assert 2 == 2  # AGENT\n")
-        (repo / "tests" / "new.py").write_text("# AGENT\n")
+        (repo / "tests" / "a.py").write_text(
+            "def test_a():\n    assert 2 == 2  # AGENT\n", encoding="utf-8"
+        )
+        (repo / "tests" / "new.py").write_text("# AGENT\n", encoding="utf-8")
 
     files = ["tests/a.py", "tests/new.py"]
     upstream = f"git checkout {base} {' '.join(files)}"
     agent_edits()
     subprocess.run(["bash", "-c", upstream], cwd=repo, capture_output=True)
-    assert "AGENT" in (repo / "tests" / "a.py").read_text(), (
+    assert "AGENT" in (repo / "tests" / "a.py").read_text(encoding="utf-8"), (
         "the upstream reset aborts and resets nothing"
     )
 
     fixed = SweBenchHarness.per_file_reset(upstream, base)
     result = subprocess.run(["bash", "-c", fixed], cwd=repo, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
-    assert (repo / "tests" / "a.py").read_text() == "def test_a():\n    assert 1 == 1\n"
+    assert (repo / "tests" / "a.py").read_text(
+        encoding="utf-8"
+    ) == "def test_a():\n    assert 1 == 1\n"
     assert not (repo / "tests" / "new.py").exists()
     # The benchmark's test patch now applies: it adds tests/new.py and changes tests/a.py.
     test_patch = (
@@ -3320,7 +3387,7 @@ def test_the_per_file_reset_restores_edited_tests_and_removes_added_ones_where_t
         ["git", "apply", "-v", "-"], cwd=repo, input=test_patch, capture_output=True, text=True
     )
     assert applied.returncode == 0, applied.stderr
-    assert "BENCHMARK" in (repo / "tests" / "new.py").read_text()
+    assert "BENCHMARK" in (repo / "tests" / "new.py").read_text(encoding="utf-8")
 
 
 def test_the_grader_names_the_reset_so_a_run_graded_before_it_is_graded_again(bench):
@@ -3701,7 +3768,7 @@ def test_the_regrade_drops_test_files_in_a_series_of_its_own_and_leaves_the_plai
     bench["docker"].modes = {"acme__widget-1": "with_tests", "acme__widget-2": "tests_only"}
     run(bench, instances=["acme__widget-1", "acme__widget-2", "beta__gadget-7"], evaluate=True)
     store = SweBenchRunStore("r1")
-    plain = json.loads((store.grading_dir(1) / "grading.json").read_text())
+    plain = json.loads((store.grading_dir(1) / "grading.json").read_text(encoding="utf-8"))
     calls = len(bench["harness"].calls)
 
     assert SweBenchCommand.evaluate("r1", DROP_TEST_HUNKS) == 0
@@ -3709,7 +3776,8 @@ def test_the_regrade_drops_test_files_in_a_series_of_its_own_and_leaves_the_plai
     assert call[call.index("--run-id") + 1] == "r1-drop-test-hunks-1"
     assert [call[i + 1] for i, word in enumerate(call) if word == "-i"] == ["acme__widget-1"]
     graded = [
-        json.loads(line) for line in Path(call[call.index("-p") + 1]).read_text().splitlines()
+        json.loads(line)
+        for line in Path(call[call.index("-p") + 1]).read_text(encoding="utf-8").splitlines()
     ]
     assert "widget.py" in graded[0]["model_patch"] and "tests/" not in graded[0]["model_patch"]
     results = store.grading(1, DROP_TEST_HUNKS)["results"]
@@ -3729,7 +3797,7 @@ def test_the_regrade_drops_test_files_in_a_series_of_its_own_and_leaves_the_plai
     assert results["beta__gadget-7"]["dropped"] == []
     # The run's predictions and its plain grading are untouched.
     assert "tests/test_widget.py" in prediction("r1", "acme__widget-1")
-    assert json.loads((store.grading_dir(1) / "grading.json").read_text()) == plain
+    assert json.loads((store.grading_dir(1) / "grading.json").read_text(encoding="utf-8")) == plain
     assert store.gradings() == [1] and store.gradings(DROP_TEST_HUNKS) == [1]
     assert store.grading(1, DROP_TEST_HUNKS)["grader"]["patch"] == "test files dropped"
     # Grading the plain series again neither regrades it nor the other.
@@ -3920,7 +3988,9 @@ def test_a_run_closes_the_gate_to_everyone_but_its_network_and_opens_it_after(ga
     assert set(SweBenchRunStore("r1").finished()) == {"acme__widget-1", "acme__widget-2"}
     # Open again once the run is over, and the run's record says the gate was in force.
     assert gated["gate"].run_record() is None and gated["gate"].state()["state"] == "open"
-    sessions = json.loads((SweBenchRunStore("r1").directory / "gate.json").read_text())["sessions"]
+    sessions = json.loads(
+        (SweBenchRunStore("r1").directory / "gate.json").read_text(encoding="utf-8")
+    )["sessions"]
     assert [s["gate"] for s in sessions] == ["in force"] and sessions[0]["ended"]
     report = SweBenchReport.render(SweBenchRunStore("r1"))
     assert "Model gate          in force: requests from anything but the run were refused" in report
@@ -3955,7 +4025,9 @@ def test_while_paused_the_run_waits_for_others_and_its_report_names_the_pause(ga
     started = time.time()
     assert run(gated, instances=["acme__widget-1"]) == 0
     assert time.time() - started >= 0.5, "no instance started while the pause let others through"
-    pauses = json.loads((SweBenchRunStore("r1").directory / "gate.json").read_text())["pauses"]
+    pauses = json.loads(
+        (SweBenchRunStore("r1").directory / "gate.json").read_text(encoding="utf-8")
+    )["pauses"]
     assert len(pauses) == 1 and 0.3 < pauses[0]["end"] - pauses[0]["start"] <= 0.7
     assert "Gate paused         1 time(s)" in SweBenchReport.render(SweBenchRunStore("r1"))
 
@@ -3970,7 +4042,9 @@ def test_without_the_networks_subnet_the_gate_stays_open_and_the_run_waits_as_be
     )
     assert run(bench, instances=["acme__widget-1"]) == 0
     assert ModelGate.run_record() is None
-    sessions = json.loads((SweBenchRunStore("r1").directory / "gate.json").read_text())["sessions"]
+    sessions = json.loads(
+        (SweBenchRunStore("r1").directory / "gate.json").read_text(encoding="utf-8")
+    )["sessions"]
     assert sessions[0]["gate"].startswith("open: ")
 
 
@@ -4002,7 +4076,8 @@ def test_the_report_names_the_instances_that_ran_during_a_pause(bench):
                 "sessions": [{"start": 9_000, "end": 20_000, "gate": "in force", "ended": True}],
                 "pauses": [{"start": 10_050, "end": 10_500}],
             }
-        )
+        ),
+        encoding="utf-8",
     )
     lines = SweBenchReport.gate_lines(store, store.states(), ["acme__widget-1", "acme__widget-2"])
     assert lines[1].startswith("Gate paused         1 time(s), 7 min 30 s in all")
@@ -4047,7 +4122,9 @@ def hold(bench, monkeypatch):
 
 
 def gate_record(store_name="r1"):
-    return json.loads((SweBenchRunStore(store_name).directory / "gate.json").read_text())
+    return json.loads(
+        (SweBenchRunStore(store_name).directory / "gate.json").read_text(encoding="utf-8")
+    )
 
 
 def test_the_gate_is_the_runs_only_when_it_holds_the_runs_own_record(hold):
@@ -4099,7 +4176,9 @@ def test_a_hold_keeps_the_sessions_and_pauses_of_the_runs_earlier_starts(hold):
         "sessions": [{"start": 1_000, "end": 2_000, "gate": "in force", "ended": True}],
         "pauses": [{"start": 1_100, "end": 1_200}],
     }
-    (SweBenchRunStore("r1").directory / "gate.json").write_text(json.dumps(earlier))
+    (SweBenchRunStore("r1").directory / "gate.json").write_text(
+        json.dumps(earlier), encoding="utf-8"
+    )
     with hold:
         pass
     record = gate_record()
@@ -4126,12 +4205,12 @@ def test_swe_bench_gate_hold_read_parses_the_run_record_and_falls_back_to_empty_
         "sessions": [{"start": 1_000, "end": 2_000, "gate": "in force", "ended": True}],
         "pauses": [{"start": 1_100, "end": 1_200}],
     }
-    (store.directory / "gate.json").write_text(json.dumps(earlier))
+    (store.directory / "gate.json").write_text(json.dumps(earlier), encoding="utf-8")
     assert SweBenchGateHold.read(store) == earlier
     # Malformed records, or a list where the dictionary stands, fall back to no sessions or pauses.
-    (store.directory / "gate.json").write_text("[1, 2]")
+    (store.directory / "gate.json").write_text("[1, 2]", encoding="utf-8")
     assert SweBenchGateHold.read(store) == {"sessions": [], "pauses": []}
-    (store.directory / "gate.json").write_text("{not json")
+    (store.directory / "gate.json").write_text("{not json", encoding="utf-8")
     assert SweBenchGateHold.read(store) == {"sessions": [], "pauses": []}
 
 
@@ -4251,9 +4330,9 @@ def test_the_review_turn_resumes_the_same_session_in_the_same_container_before_c
         (REVIEW_PROMPT, True),
     ]
     # The same session, in the same container: the model gate passes it by the container's address.
-    first_session = json.loads(store.log_path("acme__widget-1").read_text().splitlines()[0])[
-        "thread_id"
-    ]
+    first_session = json.loads(
+        store.log_path("acme__widget-1").read_text(encoding="utf-8").splitlines()[0]
+    )["thread_id"]
     assert calls[1][calls[1].index("resume") + 1] == first_session and calls[1][1] == calls[0][1]
     state = store.state("acme__widget-1")
     assert state["status"] == "done" and state["nudges"] == 0
@@ -4263,7 +4342,7 @@ def test_the_review_turn_resumes_the_same_session_in_the_same_container_before_c
     assert review["tokens"] == {"input_tokens": 70, "cached_input_tokens": 60, "output_tokens": 7}
     before = (
         store.directory / "scratch" / "acme__widget-1" / "patch-before-review.diff"
-    ).read_text()
+    ).read_text(encoding="utf-8")
     assert before == prediction("r1", "acme__widget-1") and review["patch_bytes_before"] == len(
         before.encode()
     )
@@ -4283,12 +4362,9 @@ def test_a_review_that_changes_the_diff_is_what_is_collected_and_its_lines_are_c
     store = SweBenchRunStore("r1")
     patch = prediction("r1", "acme__widget-1")
     assert "REVIEWED" in patch and "api.py" in patch
-    assert (
-        "REVIEWED"
-        not in (
-            store.directory / "scratch" / "acme__widget-1" / "patch-before-review.diff"
-        ).read_text()
-    )
+    assert "REVIEWED" not in (
+        store.directory / "scratch" / "acme__widget-1" / "patch-before-review.diff"
+    ).read_text(encoding="utf-8")
     review = store.state("acme__widget-1")["review"]
     assert review["changed"] is True and sorted(review["files"]) == ["api.py", "widget.py"]
     assert (review["added"], review["removed"]) == (1 + 5, 1)
@@ -4384,10 +4460,10 @@ def test_the_review_turn_is_an_arm_kept_on_resume_and_told_apart_by_against(benc
     store = SweBenchRunStore("reviewed")
     kept = [
         line
-        for line in store.predictions_path.read_text().splitlines()
+        for line in store.predictions_path.read_text(encoding="utf-8").splitlines()
         if "acme__widget-2" not in line
     ]
-    store.predictions_path.write_text("".join(line + "\n" for line in kept))
+    store.predictions_path.write_text("".join(line + "\n" for line in kept), encoding="utf-8")
     reviews = sum(1 for prompt, _ in ragon_prompts(bench["docker"]) if prompt == REVIEW_PROMPT)
     run(bench, name="reviewed")
     assert store.manifest()["review_turn"] is True
@@ -4403,9 +4479,9 @@ def test_the_review_turn_is_an_arm_kept_on_resume_and_told_apart_by_against(benc
     assert review_row.split()[-2:] == ["on", "off"]
     # A manifest written before the option existed ran without it.
     manifest_path = SweBenchRunStore("plain").manifest_path
-    manifest = json.loads(manifest_path.read_text())
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     del manifest["review_turn"]
-    manifest_path.write_text(json.dumps(manifest))
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
     assert "review_turn" not in SweBenchReport.against(
         SweBenchRunStore("plain"), SweBenchRunStore("plain")
     )
@@ -4445,7 +4521,7 @@ def gated_dataset(text=GATED_ISSUE):
     """The dataset with an issue that names a file and a function and shows an example."""
     snapshot = SweBenchHarness.snapshot_path("verified")
     rows = [dict(row(i), problem_statement=text) for i in IDS]
-    snapshot.write_text("".join(json.dumps(entry) + "\n" for entry in rows))
+    snapshot.write_text("".join(json.dumps(entry) + "\n" for entry in rows), encoding="utf-8")
 
 
 def test_the_trust_hash_is_the_one_codex_computes_and_each_hook_carries_its_own():
@@ -4488,10 +4564,10 @@ def test_the_trust_hash_is_the_one_codex_computes_and_each_hook_carries_its_own(
 def test_the_gate_runs_on_the_oldest_python_the_images_carry():
     import ast
 
-    ast.parse(SweBenchHooks.gate_source().read_text(), feature_version=(3, 6))
+    ast.parse(SweBenchHooks.gate_source().read_text(encoding="utf-8"), feature_version=(3, 6))
     assert "dreamference" not in "".join(
         line
-        for line in SweBenchHooks.gate_source().read_text().splitlines()
+        for line in SweBenchHooks.gate_source().read_text(encoding="utf-8").splitlines()
         if line.startswith(("import", "from"))
     )
 
@@ -4505,7 +4581,7 @@ def test_the_gate_annotates_nothing_a_python_before_3_9_cannot_evaluate():
     import ast
 
     builtins = {"list", "dict", "tuple", "set", "frozenset", "type"}
-    tree = ast.parse(SweBenchHooks.gate_source().read_text())
+    tree = ast.parse(SweBenchHooks.gate_source().read_text(encoding="utf-8"))
     annotations = [
         annotation
         for node in ast.walk(tree)
@@ -4691,9 +4767,11 @@ def test_swe_bench_issue_targets_examples_skip_a_block_in_another_language():
 def test_the_light_index_runs_against_the_repository(tmp_path):
     git(tmp_path, "init", "-q")
     (tmp_path / "pkg").mkdir()
-    (tmp_path / "pkg" / "core.py").write_text("class Thing:\n    def frob(self):\n        pass\n")
+    (tmp_path / "pkg" / "core.py").write_text(
+        "class Thing:\n    def frob(self):\n        pass\n", encoding="utf-8"
+    )
     (tmp_path / "tests").mkdir()
-    (tmp_path / "tests" / "test_core.py").write_text("def frob():\n    pass\n")
+    (tmp_path / "tests" / "test_core.py").write_text("def frob():\n    pass\n", encoding="utf-8")
     git(tmp_path, "add", "-A")
     script = SweBenchIssueTargets.resolve_script(["frob", "Thing", "bad name; rm -rf /"])
     assert "rm -rf" not in script
@@ -4713,9 +4791,9 @@ def test_the_light_index_runs_against_the_repository(tmp_path):
 def gate_world(tmp_path, targets=None, examples=None):
     repo = tmp_path / "testbed"
     repo.mkdir()
-    (repo / "widget.py").write_text("def widget():\n    return 1\n")
+    (repo / "widget.py").write_text("def widget():\n    return 1\n", encoding="utf-8")
     (repo / "pkg").mkdir()
-    (repo / "pkg" / "core.py").write_text("x = 1\n")
+    (repo / "pkg" / "core.py").write_text("x = 1\n", encoding="utf-8")
     conditions = {
         "root": str(repo),
         "targets": targets
@@ -4824,14 +4902,16 @@ def test_what_counts_as_running_the_example(tmp_path):
         "cd /testbed && python3 - <<'EOF'\nfrom widget import widget\nprint( widget() )\nEOF"
     )
     (tmp_path / "repro.py").write_text(
-        "from widget import widget\nresult = widget()\nprint(result)\n"
+        "from widget import widget\nresult = widget()\nprint(result)\n", encoding="utf-8"
     )
     assert runs(f"python {tmp_path}/repro.py"), "it calls what the example calls"
-    (tmp_path / "other.py").write_text("print('something else')\n")
+    (tmp_path / "other.py").write_text("print('something else')\n", encoding="utf-8")
     assert not runs(f"python {tmp_path}/other.py")
     assert runs("python /tmp/gone-already.py"), "a script that cannot be read may be the example"
     (repo / "tests").mkdir()
-    (repo / "tests" / "test_widget.py").write_text("def test_widget():\n    assert True\n")
+    (repo / "tests" / "test_widget.py").write_text(
+        "def test_widget():\n    assert True\n", encoding="utf-8"
+    )
     assert not runs("python -m pytest tests/test_widget.py -q") and not runs(
         "grep -n widget widget.py"
     )
@@ -4971,14 +5051,14 @@ def test_the_gate_process_blocks_with_exit_2_waits_for_its_conditions_and_never_
     }
     first = gate("pre-tool-use", edit)
     assert first.returncode == 0, "no conditions yet (the refine arm's study step): never held"
-    (directory / "conditions.json").write_text(json.dumps(conditions))
+    (directory / "conditions.json").write_text(json.dumps(conditions), encoding="utf-8")
     held = gate("pre-tool-use", edit)
     assert held.returncode == 2 and held.stderr.startswith("Not yet: read what the issue names")
     (directory / "conditions.json").write_text(
-        json.dumps(dict(conditions, targets=[{"id": "x", "kind": "broken"}]))
+        json.dumps(dict(conditions, targets=[{"id": "x", "kind": "broken"}])), encoding="utf-8"
     )
     assert gate("pre-tool-use", dict(edit, tool_input={"command": "cat widget.py"})).returncode == 0
-    state = json.loads((directory / "state.json").read_text())
+    state = json.loads((directory / "state.json").read_text(encoding="utf-8"))
     assert state["invocations"] == {"before_conditions": 1, "pre-tool-use": 2}
     assert state["errors"] and "KeyError" in state["errors"][0]
     assert gate("stop", "not json").returncode == 0
@@ -5015,7 +5095,7 @@ def test_issue_gate_parsing_edge_cases_and_in_process_main(tmp_path, monkeypatch
     monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(edit_payload)))
     assert SweBenchIssueGate.main(["pre-tool-use", str(directory)]) == 0
 
-    (directory / "conditions.json").write_text(json.dumps(conditions))
+    (directory / "conditions.json").write_text(json.dumps(conditions), encoding="utf-8")
     monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(edit_payload)))
     assert SweBenchIssueGate.main(["pre-tool-use", str(directory)]) == 2
     assert "Not yet: read what the issue names" in capsys.readouterr().err
@@ -5040,7 +5120,7 @@ def test_issue_gate_parsing_edge_cases_and_in_process_main(tmp_path, monkeypatch
 
     # Fault in handler is caught and recorded in state["errors"] without blocking.
     (directory / "conditions.json").write_text(
-        json.dumps(dict(conditions, targets=[{"id": "x", "kind": "invalid"}]))
+        json.dumps(dict(conditions, targets=[{"id": "x", "kind": "invalid"}])), encoding="utf-8"
     )
     monkeypatch.setattr(
         sys,
@@ -5092,7 +5172,7 @@ def test_the_issue_v1_hooks_hold_the_first_edit_and_the_first_stop_and_record_co
     store = SweBenchRunStore("r1")
     box = bench["docker"].removed[SweBenchInstanceRun.container_name("r1", "acme__widget-1")]
     # Registered in the instance's CODEX_HOME before the first session, the gate mounted read-only.
-    config = (box["scratch"] / "codex-home" / "config.toml").read_text()
+    config = (box["scratch"] / "codex-home" / "config.toml").read_text(encoding="utf-8")
     assert config == SweBenchHooks.config_text(
         "/ragon-scratch/codex-home/config.toml", "/ragon-scratch/issue-gate"
     )
@@ -5174,9 +5254,9 @@ def test_a_manifest_from_before_hooks_counts_as_none(bench):
     run(bench, name="a", instances=["acme__widget-1"])
     run(bench, name="b", instances=["acme__widget-1"], hooks=["issue-v1"])
     path = SweBenchRunStore("a").manifest_path
-    manifest = json.loads(path.read_text())
+    manifest = json.loads(path.read_text(encoding="utf-8"))
     del manifest["hooks"]
-    path.write_text(json.dumps(manifest))
+    path.write_text(json.dumps(manifest), encoding="utf-8")
     for name in "ab":
         SweBenchEvaluator.grade(SweBenchRunStore(name), bench["settings"])
     assert "differs: hooks: [] | ['issue-v1']" in SweBenchReport.against(
@@ -5203,7 +5283,7 @@ def test_a_resumed_run_keeps_its_hooks_and_an_unknown_set_is_refused(bench, caps
     manifest = store.manifest()
     manifest["instances"].append("acme__widget-2")
     manifest["images"]["acme__widget-2"] = {"image": f"{REPOSITORY}:acme-widget-2", "digest": "d"}
-    store.manifest_path.write_text(json.dumps(manifest))
+    store.manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
     assert run(bench) == 0  # no --hooks on the resume
     assert store.state("acme__widget-2")["hooks"]["sets"] == ["issue-v1"]
     assert (store.directory / "scratch" / "acme__widget-2" / "codex-home" / "config.toml").exists()
@@ -5439,10 +5519,10 @@ def test_the_restart_arm_is_kept_on_resume_told_apart_by_against_and_parsed(benc
     store = SweBenchRunStore("restarted")
     kept = [
         line
-        for line in store.predictions_path.read_text().splitlines()
+        for line in store.predictions_path.read_text(encoding="utf-8").splitlines()
         if "acme__widget-2" not in line
     ]
-    store.predictions_path.write_text("".join(line + "\n" for line in kept))
+    store.predictions_path.write_text("".join(line + "\n" for line in kept), encoding="utf-8")
     assert run(bench, name="restarted") == 0
     assert store.manifest()["restart_after_compactions"] == 3
     assert store.state("acme__widget-2")["restart"]["compactions"] == 3
@@ -5451,9 +5531,9 @@ def test_the_restart_arm_is_kept_on_resume_told_apart_by_against_and_parsed(benc
     text = SweBenchReport.against(SweBenchRunStore("restarted"), SweBenchRunStore("plain"))
     assert "differs: restart_after_compactions: 3 | 0" in text
     manifest_path = SweBenchRunStore("plain").manifest_path
-    manifest = json.loads(manifest_path.read_text())
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     del manifest["restart_after_compactions"]
-    manifest_path.write_text(json.dumps(manifest))
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
     assert "restart_after_compactions" not in SweBenchReport.against(
         SweBenchRunStore("plain"), SweBenchRunStore("plain")
     )
@@ -5540,10 +5620,10 @@ def test_the_apply_patch_arm_is_kept_on_resume_told_apart_by_against_and_parsed(
     store = SweBenchRunStore("fn")
     kept = [
         line
-        for line in store.predictions_path.read_text().splitlines()
+        for line in store.predictions_path.read_text(encoding="utf-8").splitlines()
         if "acme__widget-2" not in line
     ]
-    store.predictions_path.write_text("".join(line + "\n" for line in kept))
+    store.predictions_path.write_text("".join(line + "\n" for line in kept), encoding="utf-8")
     bench["docker"].calls.clear()
     assert run(bench, name="fn") == 0
     env, _ = container_env(bench)
@@ -5554,9 +5634,9 @@ def test_the_apply_patch_arm_is_kept_on_resume_told_apart_by_against_and_parsed(
     text = SweBenchReport.against(SweBenchRunStore("fn"), SweBenchRunStore("plain"))
     assert "differs: apply_patch: freeform | auto" in text
     manifest_path = SweBenchRunStore("plain").manifest_path
-    manifest = json.loads(manifest_path.read_text())
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     del manifest["apply_patch"]
-    manifest_path.write_text(json.dumps(manifest))
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
     assert "apply_patch" not in SweBenchReport.against(
         SweBenchRunStore("plain"), SweBenchRunStore("plain")
     )
@@ -5651,9 +5731,9 @@ def test_the_turn_end_compaction_arm_pins_codexs_key_on_every_exec_command_line(
         SweBenchRunStore("te-on"), SweBenchRunStore("te-off")
     )
     manifest_path = SweBenchRunStore("plain").manifest_path
-    manifest = json.loads(manifest_path.read_text())
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     del manifest["turn_end_compaction"]
-    manifest_path.write_text(json.dumps(manifest))
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
     assert "turn_end_compaction" not in SweBenchReport.against(
         SweBenchRunStore("plain"), SweBenchRunStore("plain")
     )
@@ -5792,10 +5872,10 @@ def test_the_exec_tool_arm_is_kept_on_resume_told_apart_by_against_and_parsed(be
     store = SweBenchRunStore("fn")
     kept = [
         line
-        for line in store.predictions_path.read_text().splitlines()
+        for line in store.predictions_path.read_text(encoding="utf-8").splitlines()
         if "acme__widget-2" not in line
     ]
-    store.predictions_path.write_text("".join(line + "\n" for line in kept))
+    store.predictions_path.write_text("".join(line + "\n" for line in kept), encoding="utf-8")
     bench["docker"].calls.clear()
     assert run(bench, name="fn") == 0
     env, _ = container_env(bench)
@@ -5811,9 +5891,9 @@ def test_the_exec_tool_arm_is_kept_on_resume_told_apart_by_against_and_parsed(be
         store, SweBenchRunStore("plain")
     )
     manifest_path = SweBenchRunStore("plain").manifest_path
-    manifest = json.loads(manifest_path.read_text())
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     del manifest["exec_tool"]
-    manifest_path.write_text(json.dumps(manifest))
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
     assert "exec_tool" not in SweBenchReport.against(
         SweBenchRunStore("plain"), SweBenchRunStore("plain")
     )
@@ -6032,10 +6112,10 @@ def test_the_loop_guard_arms_set_the_launchers_variables_and_the_report_counts_t
         assert f"differs: {difference}" in against or difference in against, against
     # A manifest written before the options existed ran without them.
     manifest_path = SweBenchRunStore("plain").manifest_path
-    old = json.loads(manifest_path.read_text())
+    old = json.loads(manifest_path.read_text(encoding="utf-8"))
     for key in ("loop_guard", "output_budget", "sampling"):
         del old[key]
-    manifest_path.write_text(json.dumps(old))
+    manifest_path.write_text(json.dumps(old), encoding="utf-8")
     assert "loop_guard" not in SweBenchReport.against(
         SweBenchRunStore("plain"), SweBenchRunStore("plain")
     )
@@ -6129,9 +6209,9 @@ def test_the_drop_arm_is_told_apart_by_against_and_parsed(bench, monkeypatch):
         SweBenchRunStore("drop"), SweBenchRunStore("plain")
     )
     manifest_path = SweBenchRunStore("plain").manifest_path
-    manifest = json.loads(manifest_path.read_text())
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     del manifest["drop_old_outputs"]
-    manifest_path.write_text(json.dumps(manifest))
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
     # A run made before the option existed ran without it.
     assert "drop_old_outputs" not in SweBenchReport.against(
         SweBenchRunStore("plain"), SweBenchRunStore("plain")
@@ -6226,7 +6306,9 @@ def test_a_remote_server_leaves_this_gate_open_even_when_the_network_has_a_subne
     monkeypatch.setattr(SweBenchRunner, "open_relays", classmethod(lambda cls, gateway, lanes: []))
     assert run(gated, instances=["acme__widget-1"]) == 0
     assert gated["written"] == [] and gated["gate"].run_record() is None
-    sessions = json.loads((SweBenchRunStore("r1").directory / "gate.json").read_text())["sessions"]
+    sessions = json.loads(
+        (SweBenchRunStore("r1").directory / "gate.json").read_text(encoding="utf-8")
+    )["sessions"]
     assert sessions[0]["gate"].startswith("open: ")
 
 
@@ -6489,29 +6571,33 @@ def test_a_merge_of_some_shards_says_which_are_missing(bench, capsys):
 
 def test_the_shard_command_writes_the_lists_run_would_cover(bench, tmp_path, capsys):
     source = tmp_path / "list.txt"
-    source.write_text("# four\n" + "".join(f"{i}\n" for i in IDS))
+    source.write_text("# four\n" + "".join(f"{i}\n" for i in IDS), encoding="utf-8")
     assert SweBenchCommand.shard(source, 2) == 0
     written = [tmp_path / "list-1of2.txt", tmp_path / "list-2of2.txt"]
     repos = {i: row(i)["repo"] for i in IDS}
     for index, path in enumerate(written, start=1):
-        ids = [line for line in path.read_text().splitlines() if not line.startswith("#")]
+        ids = [
+            line
+            for line in path.read_text(encoding="utf-8").splitlines()
+            if not line.startswith("#")
+        ]
         assert ids == SweBenchShards.pick(IDS, repos, index, 2)
     # --balance-by spreads another list's tasks; a list sharing none with it is refused.
     other = tmp_path / "other.txt"
-    other.write_text("acme__widget-1\nacme__widget-2\n")
+    other.write_text("acme__widget-1\nacme__widget-2\n", encoding="utf-8")
     assert SweBenchCommand.shard(source, 2, balance_by=[other]) == 0
     halves = [
-        [line for line in path.read_text().splitlines() if not line.startswith("#")]
+        [line for line in path.read_text(encoding="utf-8").splitlines() if not line.startswith("#")]
         for path in written
     ]
     assert sorted(len({"acme__widget-1", "acme__widget-2"} & set(half)) for half in halves) == [
         1,
         1,
     ]
-    assert "NOT the tasks of" in written[0].read_text()
-    other.write_text("sympy__sympy-1\n")
+    assert "NOT the tasks of" in written[0].read_text(encoding="utf-8")
+    other.write_text("sympy__sympy-1\n", encoding="utf-8")
     assert SweBenchCommand.shard(source, 2, balance_by=[other]) == 1
-    source.write_text("not__a-task\n")
+    source.write_text("not__a-task\n", encoding="utf-8")
     assert SweBenchCommand.shard(source, 2) == 1
     assert SweBenchCommand.shard(source, 0) == 1
 
@@ -6637,9 +6723,9 @@ def test_the_guard_arms_are_told_apart_by_against_and_parsed(bench, monkeypatch)
     assert re.search(r"guards\s+test-guard\s+none", against)
     # A run made before the options existed ran without them.
     manifest_path = SweBenchRunStore("plain").manifest_path
-    manifest = json.loads(manifest_path.read_text())
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     del manifest["test_guard"], manifest["finish_check"]
-    manifest_path.write_text(json.dumps(manifest))
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
     assert "test_guard" not in SweBenchReport.against(
         SweBenchRunStore("plain"), SweBenchRunStore("plain")
     )
@@ -6717,10 +6803,12 @@ def test_the_report_counts_patches_that_weaken_an_existing_test_in_every_run(ben
     assert "Weakened tests      0 of 2 patch(es) weaken an existing test" in SweBenchReport.render(
         store
     )
-    lines = store.predictions_path.read_text().splitlines()
+    lines = store.predictions_path.read_text(encoding="utf-8").splitlines()
     first = json.loads(lines[0])
     first["model_patch"] = WEAKENING_PATCH
-    store.predictions_path.write_text("\n".join([json.dumps(first), *lines[1:]]) + "\n")
+    store.predictions_path.write_text(
+        "\n".join([json.dumps(first), *lines[1:]]) + "\n", encoding="utf-8"
+    )
     assert (
         f"Weakened tests      1 of 2 patch(es) weaken an existing test (an assertion removed or "
         f"rewritten, a test deleted or skipped): {first['instance_id']}"
@@ -6876,7 +6964,7 @@ def test_swe_bench_instance_run_run_collects_the_patch_and_writes_state_and_a_pr
     instance_id = "acme__widget-1"
     patch = "diff --git a/widget.py b/widget.py\n+    return 2  # FIX\n"
     log = tmp_path / "log.jsonl"
-    log.write_text('{"type": "thread.started", "thread_id": "s-1"}\n')
+    log.write_text('{"type": "thread.started", "thread_id": "s-1"}\n', encoding="utf-8")
     monkeypatch.setattr(swe_bench_settings, "RESULTS_DIR", tmp_path / "results")
     store = SweBenchRunStore("run-direct")
     settings = SweBenchSettings({"task_timeout": "45m"})
@@ -6896,9 +6984,11 @@ def test_swe_bench_instance_run_run_collects_the_patch_and_writes_state_and_a_pr
         # The agent's outputs in the scratch: written after `_start_container` cleared it,
         # as the container writes them during the run.
         scratch = run_id.scratch
-        (scratch / "last.txt").write_text("The widget is fixed and its tests pass.")
-        (scratch / "patch.diff").write_text(patch)
-        (scratch / "binary-files").write_text("bin/blob\n")
+        (scratch / "last.txt").write_text(
+            "The widget is fixed and its tests pass.", encoding="utf-8"
+        )
+        (scratch / "patch.diff").write_text(patch, encoding="utf-8")
+        (scratch / "binary-files").write_text("bin/blob\n", encoding="utf-8")
 
     calls = []
 

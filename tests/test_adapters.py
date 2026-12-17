@@ -70,7 +70,9 @@ def keys(tmp_path_factory):
 @pytest.fixture(autouse=True)
 def session_keys(keys, monkeypatch):
     monkeypatch.setattr(
-        AdapterSignature, "keys", ((keys["release"].with_suffix(".pub")).read_text().strip(),)
+        AdapterSignature,
+        "keys",
+        ((keys["release"].with_suffix(".pub")).read_text(encoding="utf-8").strip(),),
     )
 
 
@@ -111,7 +113,7 @@ def base_snapshot():
     link = snapshot / "model.safetensors"
     if not link.is_symlink():
         link.symlink_to(os.path.relpath(blob, snapshot))
-    (snapshot / "config.json").write_text('{"model_type": "qwen3_5"}')
+    (snapshot / "config.json").write_text('{"model_type": "qwen3_5"}', encoding="utf-8")
     return snapshot
 
 
@@ -158,7 +160,7 @@ def make_adapter(folder, keys, **changes):
     ]
     (folder / "adapter_model.safetensors").write_bytes(safetensors(tensors))
     (folder / "adapter_config.json").write_text(
-        json.dumps({"r": rank, "lora_alpha": 32, "target_modules": list(modules)})
+        json.dumps({"r": rank, "lora_alpha": 32, "target_modules": list(modules)}), encoding="utf-8"
     )
     files = {
         path: "sha256:" + hashlib.sha256((folder / path).read_bytes()).hexdigest()
@@ -371,7 +373,9 @@ def test_a_branch_in_place_of_a_commit_is_refused():
 def test_the_package_carries_the_release_keys():
     lines = [
         line
-        for line in (REPO_ROOT / "ragon-rs" / "release-signing.pub").read_text().splitlines()
+        for line in (REPO_ROOT / "ragon-rs" / "release-signing.pub")
+        .read_text(encoding="utf-8")
+        .splitlines()
         if line.strip() and not line.startswith("#")
     ]
     assert list(RELEASE_KEYS) == lines
@@ -414,7 +418,9 @@ def test_a_file_that_differs_from_its_hash_stops_the_install_and_records_nothing
 ):
     source, _ = remote
     catalogued(make_adapter(source, keys))
-    (source / "adapter_config.json").write_text('{"r": 16, "target_modules": ["q_proj"], "x": 1}')
+    (source / "adapter_config.json").write_text(
+        '{"r": 16, "target_modules": ["q_proj"], "x": 1}', encoding="utf-8"
+    )
     with pytest.raises(ValueError, match="does not match"):
         AdapterInstaller.install("rust", None, served(base_snapshot()))
     assert AdapterStore.entries() == {}
@@ -586,7 +592,7 @@ def test_an_adapter_config_that_disagrees_with_its_manifest_is_refused(tmp_path,
         ({"r": 8, "target_modules": ["q_proj"]}, "says rank 8"),
         ({"r": 16, "target_modules": []}, "names no target_modules"),
     ):
-        config.write_text(json.dumps(record))
+        config.write_text(json.dumps(record), encoding="utf-8")
         with pytest.raises(ValueError, match=reason):
             AdapterVerifier.check_config(manifest, tmp_path)
 
@@ -665,7 +671,7 @@ def test_the_base_digest_reads_weight_hashes_from_their_blobs_and_changes_with_a
         f"{hashlib.sha256(b'weights').hexdigest()}  model.safetensors",
     ]
     before = AdapterBaseDigest.compute(snapshot)
-    (snapshot / "config.json").write_text("{}")
+    (snapshot / "config.json").write_text("{}", encoding="utf-8")
     assert AdapterBaseDigest.compute(snapshot) != before
 
 
@@ -693,7 +699,7 @@ def test_the_base_digest_covers_the_tokenizer_and_chat_templates_by_their_paths(
         "chat_templates/tool_use.jinja",
         "README.md",
     ):
-        (snapshot / name).write_text(name)
+        (snapshot / name).write_text(name, encoding="utf-8")
     listing = AdapterBaseDigest.listing(snapshot, hashed=False)
     assert listing == [
         "-  chat_template.json",
@@ -748,12 +754,12 @@ def test_a_cached_base_digest_is_kept_per_revision(tmp_path):
     first, second = tmp_path / "first", tmp_path / "second"
     for snapshot, text in ((first, "one"), (second, "two")):
         snapshot.mkdir()
-        (snapshot / "config.json").write_text(text)
+        (snapshot / "config.json").write_text(text, encoding="utf-8")
     digest = AdapterBaseDigest.of(BASE_REPO, "a" * 40, first)
     assert digest == AdapterBaseDigest.compute(first)
     assert AdapterBaseDigest.of(BASE_REPO, "b" * 40, second) == AdapterBaseDigest.compute(second)
     # A revision's files do not change, so its digest is read from the cache, not computed again.
-    (first / "config.json").write_text("changed")
+    (first / "config.json").write_text("changed", encoding="utf-8")
     assert AdapterBaseDigest.of(BASE_REPO, "a" * 40, first) == digest
 
 
@@ -894,7 +900,7 @@ def test_install_takes_the_hub_token_in_the_model_downloads_order(
     from dreamference.node.node_identity import NodeIdentity
 
     config_file = tmp_path / "dreamference.toml"
-    config_file.write_text('hf_token = "from-config-file"\n')
+    config_file.write_text('hf_token = "from-config-file"\n', encoding="utf-8")
     monkeypatch.setenv("DREAMFERENCE_CONFIG_PATH", str(config_file))
     for name in ("HF_TOKEN", "DREAMFERENCE_HF_TOKEN"):
         monkeypatch.delenv(name, raising=False)

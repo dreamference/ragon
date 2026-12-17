@@ -364,17 +364,20 @@ def test_a_task_runs_the_job_with_the_callers_home(tmp_path):
     """
     stub = tmp_path / "stub" / "dreamference"
     stub.mkdir(parents=True)
-    (stub / "__init__.py").write_text("")
+    (stub / "__init__.py").write_text("", encoding="utf-8")
     (stub / "cli.py").write_text(
         "import json, os, sys\nfrom pathlib import Path\n"
         "def main():\n"
         "    print(json.dumps([os.environ['HOME'], os.environ['USERPROFILE'], str(Path.home()),"
-        " sys.argv, sys.flags.utf8_mode, os.environ['PYTHONUTF8']]))\n"
+        " sys.argv, sys.flags.utf8_mode, os.environ['PYTHONUTF8']]))\n",
+        encoding="utf-8",
     )
     home = tmp_path / "node home"
     decoy = home / "dreamference"
     decoy.mkdir(parents=True)
-    (decoy / "__init__.py").write_text("raise SystemExit('the node home is on sys.path')\n")
+    (decoy / "__init__.py").write_text(
+        "raise SystemExit('the node home is on sys.path')\n", encoding="utf-8"
+    )
     command = [sys.executable, *job_units.TASK_FLAGS, "-c", job_units.TASK_BOOT, str(home), JOB]
     env = {**os.environ, "PYTHONPATH": str(stub.parent), "HOME": "/profile", "USERPROFILE": "x"}
     env.pop("PYTHONUTF8", None)
@@ -457,7 +460,7 @@ def test_a_member_job_is_a_detached_process(member):
     assert AdminJobs.systemctl(["start", "--no-block", UNIT]).returncode == 0
     assert process["spawned"] == [["/opt/ragon/bin/ragon-admin", "admin-exec", "--job", JOB]]
     definition = AdminJobs.job_dir(JOB) / "process.json"
-    assert json.loads(definition.read_text()) == {"pid": 4242, "created": 777}
+    assert json.loads(definition.read_text(encoding="utf-8")) == {"pid": 4242, "created": 777}
     assert not (AdminJobs.job_dir(JOB) / "task.xml").exists()
     assert _verbs(calls) == []  # no task: it would run only while the member is signed in
     assert _state("active", "win32") == "active"
@@ -484,7 +487,7 @@ def test_a_member_job_that_cannot_start_leaves_no_definition(member):
 
 
 def test_an_unreadable_process_definition_keeps_the_hold(member):
-    (AdminJobs.job_dir(JOB) / "process.json").write_text("{")
+    (AdminJobs.job_dir(JOB) / "process.json").write_text("{", encoding="utf-8")
     assert _state("", "win32") == "unknown"
     assert AdminJobs.systemctl(["stop", UNIT]).returncode == 1
 

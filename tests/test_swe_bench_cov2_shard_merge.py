@@ -143,17 +143,17 @@ def test_gate_sessions_and_pauses_are_joined_each_named_after_its_shard():
     b = shard("b", ["i2"])
     session = {"start": 1, "end": 2, "gate": "in force"}
     pause = {"start": 3, "end": 4}
-    (a.directory / GATE_RECORD).write_text(json.dumps({"sessions": [session]}))
-    (b.directory / GATE_RECORD).write_text(json.dumps({"pauses": [pause]}))
+    (a.directory / GATE_RECORD).write_text(json.dumps({"sessions": [session]}), encoding="utf-8")
+    (b.directory / GATE_RECORD).write_text(json.dumps({"pauses": [pause]}), encoding="utf-8")
     assert SweBenchShardMerge.merge("m", ["a", "b"]) == 0
-    gate = json.loads((SweBenchRunStore("m").directory / GATE_RECORD).read_text())
+    gate = json.loads((SweBenchRunStore("m").directory / GATE_RECORD).read_text(encoding="utf-8"))
     assert gate == {"sessions": [{**session, "run": "a"}], "pauses": [{**pause, "run": "b"}]}
 
 
 def test_a_scratch_that_is_a_file_is_not_linked_and_a_scratch_directory_is():
     a = shard("a", ["i1"])
     (a.directory / "scratch" / "i1").mkdir(parents=True)
-    (a.directory / "scratch" / "note.txt").write_text("x")
+    (a.directory / "scratch" / "note.txt").write_text("x", encoding="utf-8")
     shard("b", ["i2"])
     assert SweBenchShardMerge.merge("m", ["a", "b"]) == 0
     scratch = SweBenchRunStore("m").directory / "scratch"

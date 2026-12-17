@@ -241,7 +241,7 @@ def test_main_dry_prints_and_never_runs_the_dispatch(
 
 
 def test_the_workflow_only_dispatches_and_is_wired_to_the_script() -> None:
-    text = (ROOT / ".github/workflows/release-on-green.yml").read_text()
+    text = (ROOT / ".github/workflows/release-on-green.yml").read_text(encoding="utf-8")
     data = yaml.safe_load(text)
     on = data.get("on", data.get(True))
     assert set(on) == {"workflow_run", "workflow_dispatch"}
@@ -263,6 +263,6 @@ def test_the_workflow_only_dispatches_and_is_wired_to_the_script() -> None:
 
 
 def test_the_release_workflow_takes_the_generated_notes_input() -> None:
-    data = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text())
+    data = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8"))
     inputs = data.get("on", data.get(True))["workflow_dispatch"]["inputs"]
     assert inputs["generated_notes"]["default"] is False

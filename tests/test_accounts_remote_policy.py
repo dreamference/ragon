@@ -63,7 +63,7 @@ def test_rs4_feedback_file_is_private_and_input_is_bounded(tmp_path):
 
 
 def test_rs4_the_feedback_module_has_no_network_code():
-    tree = ast.parse(Path(feedback_module.__file__).read_text())
+    tree = ast.parse(Path(feedback_module.__file__).read_text(encoding="utf-8"))
     names = {n.names[0].name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import)}
     names |= {
         n.module.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module
@@ -86,14 +86,14 @@ def test_rs5_updates_are_off_until_an_admin_switches_them_on(tmp_path):
 
 
 def test_rs5_a_damaged_policy_file_means_off(tmp_path):
-    (tmp_path / update_module.UPDATE_FILE).write_text('{"auto_update": "yes"')
+    (tmp_path / update_module.UPDATE_FILE).write_text('{"auto_update": "yes"', encoding="utf-8")
     assert not UpdateSwitch(tmp_path).enabled()
-    (tmp_path / update_module.UPDATE_FILE).write_text('{"auto_update": "true"}')
+    (tmp_path / update_module.UPDATE_FILE).write_text('{"auto_update": "true"}', encoding="utf-8")
     assert not UpdateSwitch(tmp_path).enabled()
 
 
 def test_rs8_nothing_encrypts_at_rest_and_the_files_are_plain_json(tmp_path):
-    source = Path(feedback_module.__file__).read_text()
+    source = Path(feedback_module.__file__).read_text(encoding="utf-8")
     for word in ("cryptography", "Fernet", "AES", "nacl", "ChaCha"):
         assert word not in source
     FeedbackStore(tmp_path).submit("u", "bob", "visible text")
@@ -202,7 +202,7 @@ def test_rs10_simultaneous_joins_are_all_kept(tmp_path, monkeypatch):
 @pytest.mark.parametrize("content", ["{not json", "[]", "null", ""])
 def test_rs10_damaged_registry_refuses_every_write_and_keeps_the_file(tmp_path, content):
     path = tmp_path / "sites.json"
-    path.write_text(content)
+    path.write_text(content, encoding="utf-8")
     sites = SiteRegistry(tmp_path)
     with pytest.raises(AccountsError):
         sites.set_primary("acct", "intruder")
@@ -210,7 +210,7 @@ def test_rs10_damaged_registry_refuses_every_write_and_keeps_the_file(tmp_path, 
         sites.join("acct", "n", "s", True)
     with pytest.raises(AccountsError):
         sites.primary_of("acct")
-    assert path.read_text() == content
+    assert path.read_text(encoding="utf-8") == content
 
 
 def test_rs10_unreadable_registry_is_not_first_use(tmp_path):
@@ -248,7 +248,7 @@ def test_rs4_a_purge_does_not_drop_a_concurrent_upload(tmp_path, monkeypatch):
 @pytest.mark.parametrize("content", ["{broken", '{"a": 1}'])
 def test_rs4_damaged_feedback_is_never_overwritten(tmp_path, content):
     path = tmp_path / "feedback.json"
-    path.write_text(content)
+    path.write_text(content, encoding="utf-8")
     store = FeedbackStore(tmp_path)
     with pytest.raises(AccountsError):
         store.submit("u", "bob", "hello")
@@ -256,7 +256,7 @@ def test_rs4_damaged_feedback_is_never_overwritten(tmp_path, content):
         store.purge()
     with pytest.raises(AccountsError):
         store.list({"role": "admin"})
-    assert path.read_text() == content
+    assert path.read_text(encoding="utf-8") == content
 
 
 @pytest.mark.parametrize(

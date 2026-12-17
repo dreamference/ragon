@@ -125,7 +125,7 @@ class FakeGroup:
         if node == MEMBER:
             MovePrimary.write(paths["accounts"], b"SQLite format 3\x00member", 0o600)
         if node != OTHER:
-            (home / "helper").write_text("")
+            (home / "helper").write_text("", encoding="utf-8")
 
     def public(self, node: str) -> str:
         """The node's JWT public key, PEM."""
@@ -139,7 +139,7 @@ class FakeGroup:
     def ticket_public(self, node: str) -> str:
         """The node's `admin-ticket` public key, or empty."""
         path = self.homes[node] / ".local/share/dreamference/accounts/admin-ticket.pub"
-        return path.read_text().strip() if path.exists() else ""
+        return path.read_text(encoding="utf-8").strip() if path.exists() else ""
 
     def accepts(self, signer: str, node: str) -> bool:
         """Whether `node`'s real hop check takes an envelope signed by `signer`."""
@@ -847,7 +847,7 @@ def test_the_relay_signs_only_a_node_step_while_its_move_is_open(group, monkeypa
         from dreamference.node.node_identity import NodeIdentity
 
         NodeIdentity.path().parent.mkdir(parents=True, exist_ok=True)
-        NodeIdentity.path().write_text("00000000-0000-4000-8000-000000000001\n")
+        NodeIdentity.path().write_text("00000000-0000-4000-8000-000000000001\n", encoding="utf-8")
         assert MovePrimary.node_step(mp.RELAY, good)["summary"] == mp.TEXT["relay_closed"]
         (Path.home() / mp.STATE_DIR / move).mkdir(parents=True)
         assert MovePrimary.node_step(mp.RELAY, good)["summary"] == mp.TEXT["relay_closed"]
@@ -916,7 +916,7 @@ def set_up_bridges(*names: str) -> None:
     for name in names:
         unit = MovePrimary.unit_path(mp.BRIDGE_UNITS[name])
         unit.parent.mkdir(parents=True, exist_ok=True)
-        unit.write_text("[Unit]\n")
+        unit.write_text("[Unit]\n", encoding="utf-8")
 
 
 @pytest.fixture

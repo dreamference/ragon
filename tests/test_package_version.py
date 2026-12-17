@@ -54,7 +54,9 @@ def test_the_stamped_wheel_reads_back_as_the_release(release: str, tmp_path: Pat
         check=True,
         capture_output=True,
     )
-    stamped = re.search(r'^\s*version="([^"]+)"', (tmp_path / "setup.py").read_text(), re.MULTILINE)
+    stamped = re.search(
+        r'^\s*version="([^"]+)"', (tmp_path / "setup.py").read_text(encoding="utf-8"), re.MULTILINE
+    )
     assert stamped and stamped.group(1) == release
     installed = str(Version(stamped.group(1)))  # what importlib.metadata reports after pip install
     assert release_spelling(installed) == release

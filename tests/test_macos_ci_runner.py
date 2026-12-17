@@ -35,7 +35,7 @@ def workflow(name: str) -> dict:
     Returns:
         dict: The parsed workflow (PyYAML reads the `on` key as True).
     """
-    return yaml.safe_load((WORKFLOWS / name).read_text())
+    return yaml.safe_load((WORKFLOWS / name).read_text(encoding="utf-8"))
 
 
 def hook(tmp_path: Path, name: str) -> Path:
@@ -49,7 +49,10 @@ def hook(tmp_path: Path, name: str) -> Path:
         Path: The copy to run.
     """
     copy = tmp_path / name
-    copy.write_text((RUNNER_DIR / name).read_text().replace(LOCK, str(tmp_path / "mac.lock")))
+    copy.write_text(
+        (RUNNER_DIR / name).read_text(encoding="utf-8").replace(LOCK, str(tmp_path / "mac.lock")),
+        encoding="utf-8",
+    )
     return copy
 
 
@@ -75,7 +78,7 @@ def start(
         subprocess.CompletedProcess: The job-started hook's result.
     """
     event_path = tmp_path / "event.json"
-    event_path.write_text(json.dumps(payload or {"ref": ref}))
+    event_path.write_text(json.dumps(payload or {"ref": ref}), encoding="utf-8")
     environment = {
         "PATH": os.environ["PATH"],
         "GITHUB_REPOSITORY": repo,
@@ -153,9 +156,9 @@ def test_the_hook_refuses_a_pull_request_payload(tmp_path: Path) -> None:
 
 
 def test_the_hook_waits_for_a_hand_build_and_takes_over_a_stale_ci_lock(tmp_path: Path) -> None:
-    (tmp_path / "mac.lock").write_text("ci run 0 job build since earlier")
+    (tmp_path / "mac.lock").write_text("ci run 0 job build since earlier", encoding="utf-8")
     assert start(tmp_path, "push", "refs/heads/main", "release.yml").returncode == 0
-    text = (RUNNER_DIR / "job-started.sh").read_text()
+    text = (RUNNER_DIR / "job-started.sh").read_text(encoding="utf-8")
     assert "waiting for the Mac's lock" in text
     assert "deadline=$(( $(date +%s) + 3 * 3600 ))" in text
 
@@ -206,7 +209,7 @@ def test_no_workflow_that_reaches_the_mac_runs_on_a_pull_request(name: str) -> N
 
 
 def test_the_setup_keeps_the_runner_unprivileged() -> None:
-    text = (RUNNER_DIR / "setup.sh").read_text()
+    text = (RUNNER_DIR / "setup.sh").read_text(encoding="utf-8")
     assert "is an administrator; refusing" in text
     assert "<key>UserName</key><string>$USER_NAME</string>" in text
     assert 'install -o root -g wheel -m 755 "$here/job-started.sh"' in text

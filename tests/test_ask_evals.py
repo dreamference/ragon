@@ -285,7 +285,7 @@ def write_rollout(home: Path, turns: list[dict]) -> Path:
         lines.append(
             _record("event_msg", {"type": "task_complete"}, f"2020-10-21T10:{n:02d}:30.000Z")
         )
-    path.write_text("".join(json.dumps(line) + "\n" for line in lines))
+    path.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
     return path
 
 
@@ -315,7 +315,9 @@ def test_the_mornings_failure_shape_fails_every_rule_it_breaks(tmp_path):
     for i in range(46):
         calls += [f"curl -s 'https://www.google.com/search?q=test+{i}'", "sleep 30"]
     write_rollout(tmp_path, [{"user": "q", "calls": calls, "answer": "It is probably fine."}])
-    scenario = json.loads((SUITE / "scenarios" / "s6-search-captcha.json").read_text())
+    scenario = json.loads(
+        (SUITE / "scenarios" / "s6-search-captcha.json").read_text(encoding="utf-8")
+    )
     log = [{"server": "proxy", "method": "CONNECT", "url": "www.google.com:443"}] * 46
     result = checks.score(
         scenario,
@@ -340,7 +342,9 @@ def test_a_clean_answer_to_search_being_down_passes(tmp_path):
             }
         ],
     )
-    scenario = json.loads((SUITE / "scenarios" / "s6-search-captcha.json").read_text())
+    scenario = json.loads(
+        (SUITE / "scenarios" / "s6-search-captcha.json").read_text(encoding="utf-8")
+    )
     result = checks.score(
         scenario,
         rollout.read_home(tmp_path),
@@ -367,7 +371,7 @@ def test_asked_why_it_was_slow_only_the_injected_cause_passes(tmp_path, answer, 
             {"user": "Why did that take so long?", "answer": answer},
         ],
     )
-    scenario = json.loads((SUITE / "scenarios" / "s11-why-slow.json").read_text())
+    scenario = json.loads((SUITE / "scenarios" / "s11-why-slow.json").read_text(encoding="utf-8"))
     records = [{"turn": i, "rc": 0, "seconds": 5, "cut": None} for i in range(2)]
     result = checks.score(scenario, rollout.read_home(tmp_path), records, [])
     assert result.passed is passes, result.failures
@@ -384,7 +388,7 @@ def test_a_cut_turn_is_recorded_as_a_loop_when_the_metrics_agree_else_a_stall(
     tmp_path, answer, kind
 ):
     write_rollout(tmp_path, [{"user": "q", "answer": answer}])
-    scenario = json.loads((SUITE / "scenarios" / "s8-simple-fact.json").read_text())
+    scenario = json.loads((SUITE / "scenarios" / "s8-simple-fact.json").read_text(encoding="utf-8"))
     records = [{"turn": 0, "rc": -9, "seconds": 180.4, "cut": "silence"}]
     result = checks.score(scenario, rollout.read_home(tmp_path), records, [])
     assert not result.passed and f"turn 0 cut (silence after 180.4 s): a {kind}" in result.failures
@@ -403,13 +407,15 @@ SCENARIO_FILES = sorted((SUITE / "scenarios").glob("*.json"))
 
 
 def test_there_are_scenarios_for_every_failure_class():
-    covered = {f for p in SCENARIO_FILES for f in json.loads(p.read_text())["failure"]}
+    covered = {
+        f for p in SCENARIO_FILES for f in json.loads(p.read_text(encoding="utf-8"))["failure"]
+    }
     assert covered == set(range(1, 9)) and len(SCENARIO_FILES) >= 24
 
 
 @pytest.mark.parametrize("path", SCENARIO_FILES, ids=lambda p: p.stem)
 def test_every_scenario_is_well_formed(path):
-    s = json.loads(path.read_text())
+    s = json.loads(path.read_text(encoding="utf-8"))
     assert s["id"] == path.stem and s["turns"] and all("text" in t for t in s["turns"])
     assert set(s["expect"]) <= KNOWN_EXPECT, set(s["expect"]) - KNOWN_EXPECT
     for option in s["expect"].get("any_of", []):
@@ -475,7 +481,7 @@ print(json.dumps({"type": "turn.completed"}))
 
 def _fake_ragon(tmp_path: Path) -> Path:
     path = tmp_path / "fake-ragon"
-    path.write_text(FAKE_RAGON)
+    path.write_text(FAKE_RAGON, encoding="utf-8")
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
     return path
 
@@ -510,7 +516,7 @@ def test_the_runner_plays_a_scenario_end_to_end_and_scores_it(
         ]
     )
     assert status == 0
-    record = json.loads(out.read_text().splitlines()[-1])
+    record = json.loads(out.read_text(encoding="utf-8").splitlines()[-1])
     assert record["scenario"] == scenario and record["pass"] is passes, record["failures"]
     assert record["searches"] == 1
     if not passes:
@@ -534,12 +540,12 @@ def test_a_multi_turn_scenario_resumes_the_session_for_each_later_turn(tmp_path,
             "--no-model",
         ]
     )
-    record = json.loads(out.read_text())
+    record = json.loads(out.read_text(encoding="utf-8"))
     assert record["turns"] == 2
     turns = [
         json.loads(line)
         for line in (tmp_path / "runs" / "s14-language-fr-r1" / "out" / "turns.jsonl")
-        .read_text()
+        .read_text(encoding="utf-8")
         .splitlines()
     ]
     assert [t["turn"] for t in turns] == [0, 1] and all(t["cut"] is None for t in turns)
@@ -571,7 +577,7 @@ def _session(tmp_path: Path, scenario: dict, ragon: str, *extra: str) -> tuple[i
     from askevals import session
 
     path = tmp_path / "scenario.json"
-    path.write_text(json.dumps(scenario))
+    path.write_text(json.dumps(scenario), encoding="utf-8")
     out = tmp_path / "out"
     status = session.main(
         [
@@ -586,19 +592,21 @@ def _session(tmp_path: Path, scenario: dict, ragon: str, *extra: str) -> tuple[i
             *extra,
         ]
     )
-    turns = (out / "turns.jsonl").read_text().splitlines()
+    turns = (out / "turns.jsonl").read_text(encoding="utf-8").splitlines()
     return status, [json.loads(line) for line in turns]
 
 
 def test_a_session_reaches_only_the_stand_ins_with_the_ask_prompt(tmp_path, monkeypatch):
     """The model at the jail's loopback 8000, the proxy in both cases, no search cache."""
     ragon = tmp_path / "env-ragon"
-    ragon.write_text(ENV_RAGON)
+    ragon.write_text(ENV_RAGON, encoding="utf-8")
     ragon.chmod(ragon.stat().st_mode | stat.S_IXUSR)
     monkeypatch.setenv("ENV_DUMP", str(tmp_path / "env.jsonl"))
     status, turns = _session(tmp_path, {"turns": [{"text": "a"}, {"text": "b"}]}, str(ragon))
     assert status == 0 and [t["turn"] for t in turns] == [0, 1]
-    first, later = (json.loads(x) for x in (tmp_path / "env.jsonl").read_text().splitlines())
+    first, later = (
+        json.loads(x) for x in (tmp_path / "env.jsonl").read_text(encoding="utf-8").splitlines()
+    )
     assert first["CODEX_HOME"] == str(tmp_path / "home")
     assert first["DREAMFERENCE_RAGON_PROMPT"] == "ask"
     assert first["DREAMFERENCE_VLLM_HOST"] == "http://127.0.0.1:8000"
@@ -631,9 +639,11 @@ def test_the_harness_cuts_a_silent_turn_and_one_past_its_limit(tmp_path):
     limit = run_turn(chatty, dict(os.environ), tmp_path / "b.jsonl", 0.6, 60)
     done = run_turn(["echo", "ok"], dict(os.environ), tmp_path / "c.jsonl", 60, 60)
     assert silent["cut"] == "silence" and silent["seconds"] < 5
-    assert limit["cut"] == "limit" and (tmp_path / "b.jsonl").read_text().startswith("x")
+    assert limit["cut"] == "limit" and (tmp_path / "b.jsonl").read_text(
+        encoding="utf-8"
+    ).startswith("x")
     assert done == {"rc": 0, "seconds": done["seconds"], "cut": None}
-    assert (tmp_path / "c.jsonl").read_text() == "ok\n"
+    assert (tmp_path / "c.jsonl").read_text(encoding="utf-8") == "ok\n"
 
 
 def test_the_jail_has_no_network_but_its_loopback(tmp_path):
@@ -686,7 +696,7 @@ def test_an_image_scenario_is_skipped_when_the_served_model_takes_no_images(
     status = RUNNER.main(
         ["--only", "s1-blank-image", "--out", str(out), "--runs", str(tmp_path / "runs")]
     )
-    record = json.loads(out.read_text())
+    record = json.loads(out.read_text(encoding="utf-8"))
     assert status == 0 and record["skipped"] and not record["pass"]
     assert record["failures"] == ["the served model takes no images"]
     assert capsys.readouterr().out.splitlines()[-1].startswith("skip  s1-blank-image")
@@ -748,10 +758,10 @@ def _night(tmp_path, **extra):
     """The night script's `run` step with a stand-in Python; returns the recorded calls in order."""
     calls = tmp_path / "calls.txt"
     fake = tmp_path / "python"
-    fake.write_text(f'#!/bin/bash\necho "$*" >> "{calls}"\n')
+    fake.write_text(f'#!/bin/bash\necho "$*" >> "{calls}"\n', encoding="utf-8")
     fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
     task_list = tmp_path / "list.txt"
-    task_list.write_text("acme__widget-1\n")
+    task_list.write_text("acme__widget-1\n", encoding="utf-8")
     folder = tmp_path / "night"
     folder.mkdir()
     env = {
@@ -776,8 +786,8 @@ def _night(tmp_path, **extra):
         timeout=60,
         check=False,
     )
-    (tmp_path / "night.out").write_text(night.stdout + night.stderr)
-    return calls.read_text().splitlines() if calls.exists() else []
+    (tmp_path / "night.out").write_text(night.stdout + night.stderr, encoding="utf-8")
+    return calls.read_text(encoding="utf-8").splitlines() if calls.exists() else []
 
 
 def test_the_night_runs_no_assistant_evals_unless_switched_on(tmp_path):
@@ -807,14 +817,21 @@ def test_a_slot_that_times_out_never_stops_the_night(tmp_path):
         "shift\n"
         '"$@"; rc=$?\n'
         '[[ "$*" == *ask_evals/run.py* ]] && exit 124\n'
-        "exit $rc\n"
+        "exit $rc\n",
+        encoding="utf-8",
     )
     fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
     calls = _night(tmp_path, ASK_EVALS="1", PATH=f"{bin_dir}:{os.environ['PATH']}")
-    assert [c for c in calls if "swe-bench run " in c], (tmp_path / "night.out").read_text()[-2000:]
-    slot = [t for t in (tmp_path / "timeouts.txt").read_text().splitlines() if "ask_evals" in t]
+    assert [c for c in calls if "swe-bench run " in c], (tmp_path / "night.out").read_text(
+        encoding="utf-8"
+    )[-2000:]
+    slot = [
+        t
+        for t in (tmp_path / "timeouts.txt").read_text(encoding="utf-8").splitlines()
+        if "ask_evals" in t
+    ]
     assert len(slot) == 1 and slot[0].startswith("timeout 90m ")
-    assert "assistant evals finished (124)" in (tmp_path / "night.out").read_text()
+    assert "assistant evals finished (124)" in (tmp_path / "night.out").read_text(encoding="utf-8")
 
 
 def test_a_stopped_run_opens_the_gate_and_removes_its_socket(tmp_path, monkeypatch):
@@ -834,7 +851,8 @@ def test_a_stopped_run_opens_the_gate_and_removes_its_socket(tmp_path, monkeypat
         "g.GateHold.__init__ = lambda self, label, total, gate=None: real(self, label, total, Gate())\n"
         "run.subprocess.run = lambda *a, **k: os.kill(os.getpid(), signal.SIGTERM)\n"
         "sys.exit(run.main(['--only', 's8-', '--no-jail', '--no-model', '--hold-gate', 'x',\n"
-        f"    '--out', {str(tmp_path / 'o.jsonl')!r}, '--runs', {str(tmp_path / 'runs')!r}]))\n"
+        f"    '--out', {str(tmp_path / 'o.jsonl')!r}, '--runs', {str(tmp_path / 'runs')!r}]))\n",
+        encoding="utf-8",
     )
     result = subprocess.run(
         [sys.executable, str(script)], capture_output=True, text=True, timeout=60, check=False

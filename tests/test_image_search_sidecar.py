@@ -109,7 +109,7 @@ def test_image_search_starts_on_the_sidecar_network_with_its_store_and_secret(mo
     assert "RAGON_SEARXNG_URL=http://dreamference-searxng:8080" in env
     assert "RAGON_VISION_MODEL=served/model" in env
     assert "RAGON_SIGLIP_URL=http://dreamference-siglip:9100" in env
-    secret = (store / "secret").read_text()
+    secret = (store / "secret").read_text(encoding="utf-8")
     # The secret reaches the container through docker's environment, never its argv: any local
     # user can read a process's argv in /proc.
     assert "RAGON_IMAGE_SECRET" in env
@@ -347,15 +347,17 @@ def test_a_call_is_refused_at_airgapped_on_and_errors_are_read_by_the_model():
 def test_the_session_seal_of_the_parent_process_counts(monkeypatch, tmp_path):
     runtime = tmp_path / "run"
     (runtime / "ragon-airgapped").mkdir(parents=True)
-    (runtime / "ragon-airgapped" / "thread-1").write_text(f"{os.getppid()}\n")
+    (runtime / "ragon-airgapped" / "thread-1").write_text(f"{os.getppid()}\n", encoding="utf-8")
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime))
     monkeypatch.delenv("DREAMFERENCE_RAGON_AIRGAPPED", raising=False)
     # The one reader is asked for this server's parent; how it reads a seal is the crate's case.
     log = tmp_path / "asked"
     monkeypatch.setenv("FAKE_RAGON_AIRGAPPED_LOG", str(log))
     assert ImageSearchMcp.live_air_gapped() is True
-    assert log.read_text() == f"airgapped --json --sealed-by {os.getppid()}\n"
-    (runtime / "ragon-airgapped" / "thread-1").write_text(f"{os.getppid() + 100000}\n")
+    assert log.read_text(encoding="utf-8") == f"airgapped --json --sealed-by {os.getppid()}\n"
+    (runtime / "ragon-airgapped" / "thread-1").write_text(
+        f"{os.getppid() + 100000}\n", encoding="utf-8"
+    )
     assert ImageSearchMcp.live_air_gapped() is False
 
 
@@ -531,11 +533,12 @@ def test_images_status_names_a_session_ragon_admin_that_cannot_serve_the_tool(
     link = tmp_path / "bin" / "ragon-admin"
     monkeypatch.setattr(image_search_sidecar, "SESSION_ADMIN_LINK", str(link))
     assert "not set up" in ImageSearchSidecar.tool_line()
-    secret.write_text("s3cret")
+    secret.write_text("s3cret", encoding="utf-8")
     assert "is missing" in ImageSearchSidecar.tool_line()
     link.parent.mkdir()
     link.write_text(
-        "#!/bin/sh\necho \"ragon-admin: error: argument command: invalid choice: 'images'\" >&2\nexit 2\n"
+        "#!/bin/sh\necho \"ragon-admin: error: argument command: invalid choice: 'images'\" >&2\nexit 2\n",
+        encoding="utf-8",
     )
     link.chmod(0o755)
     line = ImageSearchSidecar.tool_line()
@@ -554,7 +557,8 @@ def test_images_status_names_a_session_ragon_admin_that_cannot_serve_the_tool(
 def test_the_probe_reads_only_a_tool_list_naming_image_search(tmp_path):
     other = tmp_path / "other"
     other.write_text(
-        '#!/bin/sh\nread line\necho \'{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"gmail_search"}]}}\'\n'
+        '#!/bin/sh\nread line\necho \'{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"gmail_search"}]}}\'\n',
+        encoding="utf-8",
     )
     other.chmod(0o755)
     assert "does not serve the image_search tool (exit 0)" in ImageSearchMcp.probe(str(other))
@@ -566,13 +570,15 @@ def test_the_probe_drops_pythonpath_as_codex_does(tmp_path, monkeypatch):
     # while every session (whose environment Codex filters) got main's: status said "offered".
     seen = tmp_path / "seen"
     admin = tmp_path / "ragon-admin"
-    admin.write_text(f'#!/bin/sh\necho "${{PYTHONPATH:-unset}}" > {seen}\nexit 2\n')
+    admin.write_text(
+        f'#!/bin/sh\necho "${{PYTHONPATH:-unset}}" > {seen}\nexit 2\n', encoding="utf-8"
+    )
     admin.chmod(0o755)
     monkeypatch.setenv("PYTHONPATH", "/some/checkout")
     assert ImageSearchMcp.probe(str(admin))
-    assert seen.read_text().strip() == "unset"
+    assert seen.read_text(encoding="utf-8").strip() == "unset"
     assert ImageSearchMcp.probe(str(admin), {"PATH": os.environ["PATH"], "PYTHONPATH": "/x"})
-    assert seen.read_text().strip() == "unset"
+    assert seen.read_text(encoding="utf-8").strip() == "unset"
 
 
 def test_a_secret_another_start_created_first_is_the_one_kept(monkeypatch, store):
@@ -581,12 +587,12 @@ def test_a_secret_another_start_created_first_is_the_one_kept(monkeypatch, store
 
     def racing(size):
         store.mkdir(parents=True, exist_ok=True)
-        (store / "secret").write_text("theirs")
+        (store / "secret").write_text("theirs", encoding="utf-8")
         return real(size)
 
     monkeypatch.setattr(image_search_sidecar.secrets_module, "token_urlsafe", racing)
     assert ImageSearchSidecar.secret() == "theirs"
-    assert (store / "secret").read_text() == "theirs"
+    assert (store / "secret").read_text(encoding="utf-8") == "theirs"
 
 
 def test_a_request_whose_params_are_a_list_does_not_stop_the_server():
@@ -611,7 +617,7 @@ def _env(run):
 
 def test_an_existing_secret_is_read_and_no_new_one_made(monkeypatch, store):
     store.mkdir()
-    (store / "secret").write_text("s3cret\n")
+    (store / "secret").write_text("s3cret\n", encoding="utf-8")
 
     def no_new_secret(size):
         pytest.fail("made a new secret although one was stored")
@@ -798,7 +804,7 @@ def test_image_search_sidecar_status_lines_says_zero_when_the_store_cannot_be_re
     monkeypatch.setattr(subprocess, "run", fake)
     images = store / "data" / "images"
     images.parent.mkdir(parents=True)
-    images.write_text("")  # where the store's folder should be
+    images.write_text("", encoding="utf-8")  # where the store's folder should be
     monkeypatch.setattr(image_search_sidecar, "IMAGE_STORE_DIR", str(images))
     lines = ImageSearchSidecar.status_lines()
     assert lines[0] == f"Image search ({IMAGE_SEARCH_CONTAINER_NAME}): absent"
@@ -813,13 +819,13 @@ def test_image_search_sidecar_status_lines_says_zero_when_the_store_cannot_be_re
 @pytest.mark.parametrize("stored, secret", [("s3cret\n", "s3cret"), (" \n", None)])
 def test_the_tools_secret_is_read_without_its_line_end(store, stored, secret):
     store.mkdir()
-    (store / "secret").write_text(stored)
+    (store / "secret").write_text(stored, encoding="utf-8")
     assert ImageSearchMcp.secret() == secret
 
 
 def test_a_search_goes_to_loopback_with_the_secret(monkeypatch, store):
     store.mkdir()
-    (store / "secret").write_text("s3cret\n")
+    (store / "secret").write_text("s3cret\n", encoding="utf-8")
     sent = []
 
     def urlopen(request, timeout):
@@ -838,7 +844,7 @@ def test_a_search_goes_to_loopback_with_the_secret(monkeypatch, store):
 
 def test_a_refused_search_keeps_its_status(monkeypatch, store):
     store.mkdir()
-    (store / "secret").write_text("s3cret")
+    (store / "secret").write_text("s3cret", encoding="utf-8")
 
     def refused(request, timeout):
         body = io.BytesIO(b'{"error": "bad token"}')
@@ -870,7 +876,7 @@ def test_image_search_mcp_live_search_falls_back_when_the_body_is_not_json_or_th
     monkeypatch, store, exception_factory, expected_status, expected_answer
 ):
     store.mkdir()
-    (store / "secret").write_text("s3cret")
+    (store / "secret").write_text("s3cret", encoding="utf-8")
 
     def failing(request, timeout):
         raise exception_factory(request.full_url)
@@ -996,7 +1002,7 @@ def test_a_probe_answered_without_a_tool_list_says_so(monkeypatch, stdout):
 
 def test_a_secret_that_cannot_be_stored_is_none_with_the_reason(monkeypatch, tmp_path):
     blocked = tmp_path / "a-file"
-    blocked.write_text("")
+    blocked.write_text("", encoding="utf-8")
     monkeypatch.setattr(
         image_search_sidecar, "IMAGE_SEARCH_DATA_DIR", str(blocked / "image-search")
     )
@@ -1014,19 +1020,19 @@ def test_an_empty_secret_another_start_left_is_replaced_not_kept(monkeypatch, st
 
     def racing(size):
         store.mkdir(parents=True, exist_ok=True)
-        (store / "secret").write_text("\n")
+        (store / "secret").write_text("\n", encoding="utf-8")
         made.append(real(size))
         return made[0]
 
     monkeypatch.setattr(image_search_sidecar.secrets_module, "token_urlsafe", racing)
     assert ImageSearchSidecar.secret() == made[0]
-    assert (store / "secret").read_text() == made[0]
+    assert (store / "secret").read_text(encoding="utf-8") == made[0]
     assert sorted(path.name for path in store.iterdir()) == ["secret"]
 
 
 def test_a_service_that_cannot_be_staged_is_not_started(monkeypatch, store):
     store.mkdir()
-    (store / "data").write_text("")  # where the image store should be made
+    (store / "data").write_text("", encoding="utf-8")  # where the image store should be made
     monkeypatch.setattr(ImageSearchSidecar, "problem", "")
     fake = FakeDocker()
     monkeypatch.setattr(subprocess, "run", fake)

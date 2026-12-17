@@ -114,7 +114,9 @@ def test_updating_the_service_file_changes_only_what_was_asked(seed, tmp_path, m
     for _ in range(max(10, CASES // 20)):
         node = printable(rng.text()).replace("\r", "")
         version = printable(rng.text()).replace("\r", "")
-        path.write_text(NodeServiceFile.render(8000, node, version, web_port=8080))
+        path.write_text(
+            NodeServiceFile.render(8000, node, version, web_port=8080), encoding="utf-8"
+        )
         state = rng.pick(("stopped", "loading", "ready"))
         assert NodeServiceFile.update(state=state) is True
         read = NodeServiceFile.read()
@@ -237,7 +239,7 @@ def test_the_probe_script_runs_a_folder_or_image_name_as_data(seed, tmp_path):
         f"{definition}\nhub={hub}\ndocker() {{ return 1; }}\nsg() {{ return 1; }}\n"
         + "\n".join(line for line in generated.splitlines() if line.startswith(("[ -d", "( docker")))
     )  # fmt: skip
-    (tmp_path / "probe.sh").write_text(script)
+    (tmp_path / "probe.sh").write_text(script, encoding="utf-8")
     run_dir = tmp_path / "run"
     run_dir.mkdir()
     result = subprocess.run(
@@ -321,21 +323,21 @@ def test_authorize_and_unauthorize_touch_only_that_keys_line(seed):
         authorized.parent.mkdir(parents=True, exist_ok=True)
         foreign = [rng.text(12, FLAT) for _ in range(rng.below(4))]
         foreign = [line for line in foreign if not line.startswith("#") and "--key" not in line]
-        authorized.write_text("".join(f"{line}\n" for line in foreign))
+        authorized.write_text("".join(f"{line}\n" for line in foreign), encoding="utf-8")
         first, second = public_key(rng), public_key(rng)
         if first.split()[1] == second.split()[1]:
             continue
         assert NodeServe.authorize(first) is True
         assert NodeServe.authorize(first) is True
         assert NodeServe.authorize(second) is True
-        lines = authorized.read_text().splitlines()
+        lines = authorized.read_text(encoding="utf-8").splitlines()
         assert lines[: len(foreign)] == foreign
         assert len(lines) == len(foreign) + 2
         tag = NodeServe.key_tag(first)
         assert NodeServe.unauthorize(tag) is True
-        left = authorized.read_text().splitlines()
+        left = authorized.read_text(encoding="utf-8").splitlines()
         assert len(left) == len(foreign) + 1
-        assert f"--key {tag}" not in authorized.read_text()
+        assert f"--key {tag}" not in authorized.read_text(encoding="utf-8")
         assert f"--key {NodeServe.key_tag(second)}" in left[-1]
         assert NodeServe.unauthorize(tag) is False
 
@@ -396,5 +398,5 @@ def test_node_serve_admin_executable_prefers_the_linked_program(tmp_path, monkey
     monkeypatch.setenv("HOME", str(tmp_path))
     linked = tmp_path / ".local" / "bin" / "ragon-admin"
     linked.parent.mkdir(parents=True)
-    linked.write_text("")
+    linked.write_text("", encoding="utf-8")
     assert NodeServe.admin_executable() == str(linked)

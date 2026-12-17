@@ -22,7 +22,8 @@ def test_a_suite_outside_tests_runs_in_a_scratch_home(tmp_path):
                 def test_home():
                     Path({str(out)!r}).write_text(str(Path.home()))
                 """
-            )
+            ),
+            encoding="utf-8",
         )
         env = dict(os.environ, HOME=str(tmp_path / "real"))
         done = subprocess.run(
@@ -42,5 +43,5 @@ def test_a_suite_outside_tests_runs_in_a_scratch_home(tmp_path):
                 shutil.rmtree(item, ignore_errors=True)
         probe_dir.rmdir()
     assert done.returncode == 0, done.stdout[-800:]
-    seen = out.read_text()
+    seen = out.read_text(encoding="utf-8")
     assert seen != str(tmp_path / "real") and "root-home" in seen

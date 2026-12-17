@@ -83,7 +83,7 @@ def test_report_of_a_run_that_does_not_exist_is_refused(capsys):
 
 def test_shard_refuses_a_count_outside_the_allowed_range_and_an_unreadable_list(tmp_path, capsys):
     source = tmp_path / "tasks.txt"
-    source.write_text("a__a-1\n")
+    source.write_text("a__a-1\n", encoding="utf-8")
     assert SweBenchCommand.shard(source, 0) == 1
     assert "--shards 0" in capsys.readouterr().out
     assert SweBenchCommand.shard(tmp_path / "absent.txt", 2) == 1

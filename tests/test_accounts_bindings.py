@@ -881,7 +881,7 @@ def _run_on_creation_base_or_reconstructed(
             cwd=str(tmp_path),
             env=env,
         )
-    return json.loads(out_json.read_text())
+    return json.loads(out_json.read_text(encoding="utf-8"))
 
 
 def _verify_refusal_and_resolution(

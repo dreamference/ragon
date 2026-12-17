@@ -62,7 +62,7 @@ def _gone(pid, sig):
     ],
 )
 def test_only_a_full_line_with_both_averages_is_a_reading(pressure_file, content, expected):
-    pressure_file.write_text(content)
+    pressure_file.write_text(content, encoding="utf-8")
     assert psi_watchdog.read_memory_pressure_full() == expected
 
 
@@ -77,7 +77,7 @@ def test_avg10_at_the_default_limit_starts_the_spike_clock(
     pressure_file, monkeypatch, no_docker_cli
 ):
     # The limit is where danger begins, so a reading at it counts as over.
-    pressure_file.write_text("full avg10=60.00 avg60=0.00 avg300=0.00 total=1\n")
+    pressure_file.write_text("full avg10=60.00 avg60=0.00 avg300=0.00 total=1\n", encoding="utf-8")
     monkeypatch.setattr(psi_watchdog, "time", SimpleNamespace(monotonic=lambda: 100.0))
     wd = MemoryPressureWatchdog("test-container")
     assert wd._sample(None) == 100.0
@@ -85,7 +85,7 @@ def test_avg10_at_the_default_limit_starts_the_spike_clock(
 
 
 def test_avg60_at_the_default_floor_trips_at_once(pressure_file, monkeypatch, no_docker_cli):
-    pressure_file.write_text("full avg10=0.00 avg60=25.00 avg300=0.00 total=1\n")
+    pressure_file.write_text("full avg10=0.00 avg60=25.00 avg300=0.00 total=1\n", encoding="utf-8")
     monkeypatch.setattr(MemoryPressureWatchdog, "_kill", lambda self: True)
     wd = MemoryPressureWatchdog("test-container")
     assert wd._sample(None) is None
@@ -93,7 +93,7 @@ def test_avg60_at_the_default_floor_trips_at_once(pressure_file, monkeypatch, no
 
 
 def test_the_spike_rule_trips_once_the_hold_reaches_its_duration(pressure_file, monkeypatch):
-    pressure_file.write_text("full avg10=75.00 avg60=0.00 avg300=0.00 total=1\n")
+    pressure_file.write_text("full avg10=75.00 avg60=0.00 avg300=0.00 total=1\n", encoding="utf-8")
     monkeypatch.setattr(psi_watchdog, "time", SimpleNamespace(monotonic=lambda: 105.0))
     monkeypatch.setattr(MemoryPressureWatchdog, "_kill", lambda self: True)
     wd = MemoryPressureWatchdog("test-container", trip_duration_s=5.0)
@@ -102,7 +102,7 @@ def test_the_spike_rule_trips_once_the_hold_reaches_its_duration(pressure_file, 
 
 
 def test_the_sustained_rule_reports_avg60_over_its_minute(pressure_file, monkeypatch):
-    pressure_file.write_text("full avg10=10.00 avg60=30.00 avg300=0.00 total=1\n")
+    pressure_file.write_text("full avg10=10.00 avg60=30.00 avg300=0.00 total=1\n", encoding="utf-8")
     monkeypatch.setattr(MemoryPressureWatchdog, "_kill", lambda self: True)
     seen = []
     wd = MemoryPressureWatchdog("test-container", on_trip=lambda *report: seen.append(report))
@@ -113,7 +113,7 @@ def test_the_sustained_rule_reports_avg60_over_its_minute(pressure_file, monkeyp
 def test_the_cgroup_is_found_from_the_container_id_and_probed(tmp_path, monkeypatch):
     procs = tmp_path / "docker" / "abc123" / "cgroup.procs"
     procs.parent.mkdir(parents=True)
-    procs.write_text("4242\n")
+    procs.write_text("4242\n", encoding="utf-8")
     monkeypatch.setattr(
         psi_watchdog,
         "CGROUP_PROCS_CANDIDATES",
@@ -241,7 +241,7 @@ def test_an_unknown_or_unreadable_cgroup_lists_no_pids(tmp_path):
     wd._cgroup_procs = str(tmp_path / "gone" / "cgroup.procs")
     assert wd._read_cgroup_pids() == []
     procs = tmp_path / "cgroup.procs"
-    procs.write_text("4242\nnot-a-pid\n4243\n")
+    procs.write_text("4242\nnot-a-pid\n4243\n", encoding="utf-8")
     wd._cgroup_procs = str(procs)
     assert wd._read_cgroup_pids() == [4242, 4243]
 
@@ -259,7 +259,7 @@ def test_a_cgroup_file_that_does_not_decode_lists_no_pids(monkeypatch):
 
 def test_permission_lost_mid_kill_falls_through_to_the_socket(tmp_path, monkeypatch, no_docker_cli):
     procs = tmp_path / "cgroup.procs"
-    procs.write_text("4242\n4243\n")
+    procs.write_text("4242\n4243\n", encoding="utf-8")
     signalled = []
 
     def kill(pid, sig):
@@ -281,7 +281,7 @@ def test_permission_lost_mid_kill_falls_through_to_the_socket(tmp_path, monkeypa
 
 def test_pids_that_are_all_gone_are_not_a_kill(tmp_path, monkeypatch, no_docker_cli):
     procs = tmp_path / "cgroup.procs"
-    procs.write_text("4242\n")
+    procs.write_text("4242\n", encoding="utf-8")
     monkeypatch.setattr(psi_watchdog.os, "kill", _gone)
     monkeypatch.setattr(MemoryPressureWatchdog, "_kill_via_docker_socket", lambda self: False)
     wd = MemoryPressureWatchdog("test-container")
@@ -293,7 +293,7 @@ def test_pids_that_are_all_gone_are_not_a_kill(tmp_path, monkeypatch, no_docker_
 
 def test_a_pid_gone_mid_kill_does_not_spare_the_rest(tmp_path, monkeypatch, no_docker_cli):
     procs = tmp_path / "cgroup.procs"
-    procs.write_text("4242\n4243\n")
+    procs.write_text("4242\n4243\n", encoding="utf-8")
     signalled = []
 
     def kill(pid, sig):
@@ -314,7 +314,7 @@ def test_a_pid_gone_mid_kill_does_not_spare_the_rest(tmp_path, monkeypatch, no_d
 def test_no_pid_is_signalled_without_a_probe_that_allowed_it(tmp_path, monkeypatch, probed):
     # The probe said no, or never got an answer: the socket kills the container, not kill(2).
     procs = tmp_path / "cgroup.procs"
-    procs.write_text("4242\n")
+    procs.write_text("4242\n", encoding="utf-8")
     signalled = []
     monkeypatch.setattr(psi_watchdog.os, "kill", lambda pid, sig: signalled.append(pid))
     monkeypatch.setattr(MemoryPressureWatchdog, "_docker_api", lambda self, action, body=b"": True)
@@ -467,7 +467,7 @@ def test_without_docker_host_the_kill_goes_to_dockerds_socket_with_a_timeout(
 def _killed_directly(tmp_path, monkeypatch):
     """A root watchdog whose direct SIGKILL reaches every PID of the container."""
     procs = tmp_path / "cgroup.procs"
-    procs.write_text("4242\n")
+    procs.write_text("4242\n", encoding="utf-8")
     monkeypatch.setattr(psi_watchdog.os, "kill", lambda pid, sig: None)
     wd = MemoryPressureWatchdog("test-container")
     wd._cgroup_procs = str(procs)

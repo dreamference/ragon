@@ -29,7 +29,9 @@ def _basic(user: str, password: str) -> str:
 
 def test_a_login_the_caller_sets_is_sent_and_not_replaced_by_the_url_or_netrc():
     netrc = Path(os.environ["HOME"]) / ".netrc"
-    netrc.write_text("machine example.com login netrc-user password netrc-secret\n")
+    netrc.write_text(
+        "machine example.com login netrc-user password netrc-secret\n", encoding="utf-8"
+    )
     netrc.chmod(0o600)
     session = WebSession()
 

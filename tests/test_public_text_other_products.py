@@ -84,7 +84,9 @@ def test_every_claim_row_of_a_comparison_page_has_a_source_beside_it():
 def test_the_front_page_comparison_strings_carry_their_sources():
     import json
 
-    strings = json.loads((ROOT / "website/i18n/next/comparison/en.json").read_text())
+    strings = json.loads(
+        (ROOT / "website/i18n/next/comparison/en.json").read_text(encoding="utf-8")
+    )
     named = {k.split(".")[1] for k in strings if k.startswith("comparison.") and k.count(".") == 2}
     named -= {"row", "sources", "headline", "ragon"}
     for product in named:

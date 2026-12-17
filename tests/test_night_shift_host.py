@@ -146,7 +146,7 @@ def test_a_held_build_lock_is_heavy_work_and_a_free_one_is_not(quiet_units, tmp_
     lock = tmp_path / ".build.lock"
     lock.touch()
     assert "a ragon build holds the build lock" not in NightShiftHost.heavy_jobs()
-    with lock.open("a") as holder:
+    with lock.open("a", encoding="utf-8") as holder:
         fcntl.flock(holder, fcntl.LOCK_EX)
         assert "a ragon build holds the build lock" in NightShiftHost.heavy_jobs()
 

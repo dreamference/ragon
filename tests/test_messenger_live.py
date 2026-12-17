@@ -515,7 +515,7 @@ def _rollout(path: Path, first: str, calls: list[str], aborted: bool) -> None:
     if aborted:
         records.append({"type": "event_msg", "payload": {"type": "turn_aborted"}})
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("\n".join(json.dumps(r) for r in records) + "\n")
+    path.write_text("\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
 
 
 def test_only_the_tests_own_threads_are_read(tmp_path):
@@ -536,7 +536,7 @@ def test_only_the_tests_own_threads_are_read(tmp_path):
     assert found[0].commands == ["ragon-search --read 'linux'"] and found[0].aborted == 1
     assert (
         sessions.read_session(
-            (tmp_path / "2015/10/27/rollout-b.jsonl").read_text().splitlines(),
+            (tmp_path / "2015/10/27/rollout-b.jsonl").read_text(encoding="utf-8").splitlines(),
             "[ragon test]",
             Path(),
         )
@@ -558,13 +558,13 @@ def test_a_model_finding_never_alerts_but_a_bridge_failure_does(tmp_path):
     )
     assert run.exit_code() == 1
     json_path, md_path = report.write(run, tmp_path)
-    markdown = md_path.read_text()
+    markdown = md_path.read_text(encoding="utf-8")
     assert (
         "FAIL" in markdown
         and "owner re-link needed" in markdown
         and "no Heard: \\| line" in markdown
     )
-    assert json.loads(json_path.read_text())["exit_code"] == 1
+    assert json.loads(json_path.read_text(encoding="utf-8"))["exit_code"] == 1
     assert (tmp_path / "latest.md").resolve() == md_path.resolve()
     with pytest.raises(ValueError):
         report.Result("telegram", "x", "loud", "pass")
@@ -628,7 +628,7 @@ def test_the_release_marker_is_set_by_a_bridge_failure_and_cleared_by_a_green_ru
     md = tmp_path / "r.md"
     assert gate.update_marker(3, md, [], {}) == "kept" and not gate.marker_path().exists()
     assert gate.update_marker(1, md, ["signal: /new"], {"build-key": "k"}) == "set"
-    text = gate.marker_path().read_text()
+    text = gate.marker_path().read_text(encoding="utf-8")
     assert f"report: {md}" in text and "signal: /new" in text and "build-key: k" in text
     assert gate.update_marker(3, md, [], {}) == "cleared" and not gate.marker_path().exists()
     assert gate.update_marker(1, md, ["signal: /new"], {}) == "set"
@@ -747,7 +747,7 @@ def test_the_run_tests_the_release_in_its_own_prefix_and_names_it(tmp_path, monk
 
     # after a merge the installed build is judged, once
     (tmp_path / "state").mkdir()
-    (tmp_path / "state" / release.USE_INSTALLED).write_text("x")
+    (tmp_path / "state" / release.USE_INSTALLED).write_text("x", encoding="utf-8")
     monkeypatch.setattr(bridge, "RAGON", tmp_path / "none")
     assert live_run.tested_build(tmp_path)["source"].startswith("installed")
     assert not (tmp_path / "state" / release.USE_INSTALLED).exists()
@@ -779,7 +779,7 @@ def test_a_given_build_is_tested_and_leaves_the_release_marker_alone(tmp_path, m
 
 def fake_ragon(tmp_path, body):
     script = tmp_path / "ragon"
-    script.write_text("#!/bin/sh\n" + body)
+    script.write_text("#!/bin/sh\n" + body, encoding="utf-8")
     script.chmod(0o755)
     return script
 
@@ -788,7 +788,8 @@ def test_a_bound_identity_is_found_in_bindings_json(tmp_path):
     (tmp_path / "chat").mkdir()
     assert not pairing.is_bound(tmp_path, "telegram", 7)
     (tmp_path / "chat" / "bindings.json").write_text(
-        json.dumps({"bindings": {"telegram:7": {"username": "u", "key": "k", "chat": 1}}})
+        json.dumps({"bindings": {"telegram:7": {"username": "u", "key": "k", "chat": 1}}}),
+        encoding="utf-8",
     )
     assert pairing.is_bound(tmp_path, "telegram", 7)
     assert not pairing.is_bound(tmp_path, "telegram", 8)
@@ -796,12 +797,12 @@ def test_a_bound_identity_is_found_in_bindings_json(tmp_path):
 
 def test_the_login_file_must_be_private_and_hold_two_lines(tmp_path):
     path = tmp_path / "login"
-    path.write_text("user\npass\n")
+    path.write_text("user\npass\n", encoding="utf-8")
     path.chmod(0o644)
     assert pairing.credentials(path) is None
     path.chmod(0o600)
     assert pairing.credentials(path) == ("user", "pass")
-    path.write_text("user\n")
+    path.write_text("user\n", encoding="utf-8")
     assert pairing.credentials(path) is None
 
 
@@ -812,7 +813,7 @@ def test_an_unpaired_sender_signs_in_asks_for_a_code_sends_it_and_waits(tmp_path
         ' exit 0;; pair) echo "Pairing code for $2: AB12CD"; exit 0;; esac\n',
     )
     login = tmp_path / "login"
-    login.write_text("tester\nsecret\n")
+    login.write_text("tester\nsecret\n", encoding="utf-8")
     login.chmod(0o600)
     sent: list[str] = []
     monkeypatch.setattr(pairing, "login_file", lambda: login)
@@ -853,7 +854,7 @@ def test_scratch_env_strips_api_keys_and_bridge_env_isolates_service_key(tmp_pat
     monkeypatch.setattr(bridge, "cache_dir", lambda: tmp_path / "cache")
     cfg = tmp_path / "cfg"
     cfg.mkdir()
-    (cfg / "telegram-test-bot-token").write_text("123:testtoken\n")
+    (cfg / "telegram-test-bot-token").write_text("123:testtoken\n", encoding="utf-8")
     monkeypatch.setattr(bridge, "config_dir", lambda: cfg)
     monkeypatch.setattr(pairing, "service_key", lambda: "sk-ragon-node-service")
 
@@ -872,7 +873,9 @@ def test_scratch_env_strips_api_keys_and_bridge_env_isolates_service_key(tmp_pat
 
     def record_spawn(args, tag, env=None):
         spawned.append((tag, env))
-        scratch.log.write_text("18:00:00 bridge: ragon chat: Telegram: answering as @test_bot\n")
+        scratch.log.write_text(
+            "18:00:00 bridge: ragon chat: Telegram: answering as @test_bot\n", encoding="utf-8"
+        )
         return DummyProc()
 
     monkeypatch.setattr(bridge, "bridges_with_token", lambda token, own_home: [])
@@ -915,7 +918,7 @@ def test_service_key_never_fools_login_status_or_skips_writing_auth_json(tmp_pat
         "esac\n",
     )
     login = tmp_path / "login"
-    login.write_text("tester\nsecret\n")
+    login.write_text("tester\nsecret\n", encoding="utf-8")
     login.chmod(0o600)
     monkeypatch.setattr(pairing, "login_file", lambda: login)
 
@@ -934,7 +937,8 @@ def test_service_key_never_fools_login_status_or_skips_writing_auth_json(tmp_pat
                     }
                 }
             }
-        )
+        ),
+        encoding="utf-8",
     )
     assert pairing.is_bound(codex_home, "telegram", 42)
     assert not pairing.is_bound(codex_home, "telegram", 42, "tester")
@@ -962,7 +966,8 @@ def test_service_key_never_fools_login_status_or_skips_writing_auth_json(tmp_pat
                     }
                 }
             }
-        )
+        ),
+        encoding="utf-8",
     )
     assert (
         pairing.prepare_home(ragon, codex_home, env, "telegram", 42, has_service_key=True)

@@ -43,7 +43,7 @@ def machine(request):
 @pytest.fixture
 def helper(tmp_path):
     path = tmp_path / "ragon-node-root"
-    path.write_text(HostRootHelper.render())
+    path.write_text(HostRootHelper.render(), encoding="utf-8")
 
     def run(*argv):
         return subprocess.run(
@@ -58,7 +58,7 @@ def test_the_helper_is_a_plain_shell_script_with_its_own_path(tmp_path):
     assert text.startswith("#!/bin/sh\n")
     assert "\nset -eu\n" in text and "\nPATH=/usr/sbin:/usr/bin:/sbin:/bin\n" in text
     path = tmp_path / "helper"
-    path.write_text(text)
+    path.write_text(text, encoding="utf-8")
     assert subprocess.run(["sh", "-n", str(path)], check=False).returncode == 0
     assert HELPER_PATH == "/usr/local/sbin/ragon-node-root"
 
@@ -238,9 +238,9 @@ def test_install_writes_the_helper_then_the_drop_in_each_checked_before_it_is_in
     assert _cli(["install"], monkeypatch) == 0
     helper = install_root["sbin"] / "ragon-node-root"
     drop_in = install_root["sudoers.d"] / "ragon-agents"
-    assert helper.read_text() == HostRootHelper.render(None, PROFILE)
+    assert helper.read_text(encoding="utf-8") == HostRootHelper.render(None, PROFILE)
     assert helper.stat().st_mode & 0o7777 == 0o755
-    assert drop_in.read_text() == NodeRoleProvisioner.render_sudoers("agent")
+    assert drop_in.read_text(encoding="utf-8") == NodeRoleProvisioner.render_sudoers("agent")
     assert drop_in.stat().st_mode & 0o7777 == 0o440
     # The checks ran on the staged copies, the helper's first; nothing staged is left behind.
     assert [call[:-1] for call in install_root["calls"]] == [
@@ -266,9 +266,9 @@ def test_a_drop_in_visudo_refuses_is_never_put_in_place(install_root, monkeypatc
 
 def test_install_replaces_an_older_drop_in_at_the_same_path(install_root, monkeypatch):
     drop_in = install_root["sudoers.d"] / "ragon-agents"
-    drop_in.write_text("agent ALL=(root) NOPASSWD: /usr/bin/systemctl\n")
+    drop_in.write_text("agent ALL=(root) NOPASSWD: /usr/bin/systemctl\n", encoding="utf-8")
     assert _cli(["install"], monkeypatch) == 0
-    assert "systemctl" not in drop_in.read_text()
+    assert "systemctl" not in drop_in.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(
@@ -371,7 +371,9 @@ def test_status_says_when_the_installed_helper_is_from_another_release(
     install_root, monkeypatch, capsys
 ):
     helper = install_root["sbin"] / "ragon-node-root"
-    helper.write_text('#!/bin/sh\necho "usage: ragon-node-root probe|sysctl NAME" >&2\n')
+    helper.write_text(
+        '#!/bin/sh\necho "usage: ragon-node-root probe|sysctl NAME" >&2\n', encoding="utf-8"
+    )
     helper.chmod(0o755)
     assert _cli(["status"], monkeypatch, euid=1000) == 0
     out = capsys.readouterr().out
@@ -417,7 +419,7 @@ def test_a_matching_helper_others_may_write_is_rewritten_before_the_drop_in_is_w
 ):
     helper = install_root["sbin"] / "ragon-node-root"
     drop_in = install_root["sudoers.d"] / "ragon-agents"
-    helper.write_text(HostRootHelper.render(None, PROFILE))
+    helper.write_text(HostRootHelper.render(None, PROFILE), encoding="utf-8")
     helper.chmod(0o666)
     state = HostRootHelper.status()
     assert state["installed"] is True and state["safe"] is False and state["current"] is False
@@ -435,7 +437,7 @@ def test_a_matching_drop_in_with_a_wrong_mode_is_rewritten(install_root, monkeyp
     from dreamference.node.node_role_provisioner import NodeRoleProvisioner
 
     drop_in = install_root["sudoers.d"] / "ragon-agents"
-    drop_in.write_text(NodeRoleProvisioner.render_sudoers("agent"))
+    drop_in.write_text(NodeRoleProvisioner.render_sudoers("agent"), encoding="utf-8")
     drop_in.chmod(0o644)
     assert _cli(["install"], monkeypatch) == 0
     assert drop_in.stat().st_mode & 0o7777 == 0o440
@@ -447,7 +449,7 @@ def test_a_matching_helper_in_a_folder_chain_others_may_write_gets_no_drop_in(
 ):
     # The reviewer's case: the rendered text, mode 0666, in a folder others may write.
     helper = install_root["sbin"] / "ragon-node-root"
-    helper.write_text(HostRootHelper.render(None, PROFILE))
+    helper.write_text(HostRootHelper.render(None, PROFILE), encoding="utf-8")
     helper.chmod(0o666)
     if folder == "sbin":
         install_root["sbin"].chmod(0o777)
@@ -495,7 +497,7 @@ def test_install_pins_the_system_package_desktop_profile(
     desktop_release_binary.chmod(0o755)
 
     assert _cli(["install"], monkeypatch) == 0
-    text = (helper_root["sbin"] / "ragon-node-root").read_text()
+    text = (helper_root["sbin"] / "ragon-node-root").read_text(encoding="utf-8")
     profile = HostRootHelper.installed_pins(text)["desktop_profile"]
     assert 'profile ragon "/usr/lib/ragon/Ragon" flags=(unconfined)' in profile
     assert "  userns," in profile
@@ -519,11 +521,14 @@ def test_install_reports_no_desktop_profile_without_a_system_package(
 
     # Replace a previously pinned checkout profile, then report its absence on a no-op reinstall.
     helper = helper_root["sbin"] / "ragon-node-root"
-    helper.write_text(HostRootHelper.render(desktop_profile=PROFILE))
+    helper.write_text(HostRootHelper.render(desktop_profile=PROFILE), encoding="utf-8")
     helper.chmod(0o755)
     for _ in range(2):
         assert _cli(["install"], monkeypatch) == 0
-        assert HostRootHelper.installed_pins(helper.read_text())["desktop_profile"] == ""
+        assert (
+            HostRootHelper.installed_pins(helper.read_text(encoding="utf-8"))["desktop_profile"]
+            == ""
+        )
         assert "No desktop profile was pinned" in capsys.readouterr().out
 
 
@@ -573,9 +578,9 @@ def test_install_pins_the_release_keys_the_package_list_the_profile_and_the_tick
     from dreamference.hardware.adapter_signature import RELEASE_KEYS
 
     key_file = tmp_path / "admin-ticket.pub"
-    key_file.write_text(TICKET_KEY + "\n")
+    key_file.write_text(TICKET_KEY + "\n", encoding="utf-8")
     assert _cli(["install", "--ticket-key", str(key_file)], monkeypatch) == 0
-    text = (install_root["sbin"] / "ragon-node-root").read_text()
+    text = (install_root["sbin"] / "ragon-node-root").read_text(encoding="utf-8")
     pinned = HostRootHelper.installed_pins(text)
     assert pinned == {
         "release_keys": "".join(f"{key}\n" for key in RELEASE_KEYS),
@@ -628,7 +633,7 @@ def test_a_ticket_key_that_is_not_one_public_key_line_is_refused(
     install_root, monkeypatch, tmp_path, capsys, bad
 ):
     key_file = tmp_path / "bad.pub"
-    key_file.write_text(bad)
+    key_file.write_text(bad, encoding="utf-8")
     assert _cli(["install", "--ticket-key", str(key_file)], monkeypatch) == 1
     assert "not one OpenSSH public key line" in capsys.readouterr().out
     assert list(install_root["sbin"].iterdir()) == []
@@ -647,7 +652,9 @@ def test_install_warns_of_a_nopasswd_all_grant_elsewhere_and_leaves_it(
     install_root, monkeypatch, capsys
 ):
     other = install_root["sudoers.d"] / "90-cloud-init-users"
-    other.write_text("agent ALL=(ALL) NOPASSWD:ALL\n# x ALL=(ALL) NOPASSWD: ALL\n")
+    other.write_text(
+        "agent ALL=(ALL) NOPASSWD:ALL\n# x ALL=(ALL) NOPASSWD: ALL\n", encoding="utf-8"
+    )
     assert _cli(["install"], monkeypatch) == 0
     out = capsys.readouterr().out
     assert f"Warning: {other} grants NOPASSWD: ALL" in out
@@ -673,7 +680,9 @@ def test_install_pins_the_node_id_and_the_service_file_and_keeps_them_on_the_nex
     install_root,
 ):
     HostRootHelper.install("agent", ticket_key=TICKET_KEY, node_id="node-a")
-    pinned = HostRootHelper.installed_pins((install_root["sbin"] / "ragon-node-root").read_text())
+    pinned = HostRootHelper.installed_pins(
+        (install_root["sbin"] / "ragon-node-root").read_text(encoding="utf-8")
+    )
     assert pinned["node_id"] == "node-a\n"
     assert "node=node-a" in pinned["mdns_service"] and "state=stopped" in pinned["mdns_service"]
     assert HostRootHelper.install("agent") == []
@@ -707,7 +716,7 @@ def test_status_reports_unsafe_when_an_ancestor_folder_cannot_be_read(
     install_root, monkeypatch, capsys
 ):
     helper = install_root["sbin"] / "ragon-node-root"
-    helper.write_text(HostRootHelper.render(None, PROFILE))
+    helper.write_text(HostRootHelper.render(None, PROFILE), encoding="utf-8")
     helper.chmod(0o755)
 
     def refuse(cls, directory):
@@ -730,7 +739,7 @@ def test_status_json_survives_a_pinned_key_of_invalid_length(install_root, monke
         "installed_pins",
         classmethod(lambda cls, text: {"ticket_key": bad, "release_keys": bad}),
     )
-    helper.write_text(HostRootHelper.render(None, PROFILE))
+    helper.write_text(HostRootHelper.render(None, PROFILE), encoding="utf-8")
     helper.chmod(0o755)
     state = HostRootHelper.status()
     assert state["pins"]["ticket_key"] == "unreadable"

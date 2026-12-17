@@ -40,11 +40,11 @@ def run(
 def pin(path: Path, **override: str) -> dict[str, str]:
     values = dict(
         line.split("=", 1)
-        for line in (FORGE / "forge.pin").read_text().splitlines()
+        for line in (FORGE / "forge.pin").read_text(encoding="utf-8").splitlines()
         if line and not line.startswith("#")
     )
     values.update(override)
-    path.write_text("".join(f"{k}={v}\n" for k, v in values.items()))
+    path.write_text("".join(f"{k}={v}\n" for k, v in values.items()), encoding="utf-8")
     return {"RAGON_FORGE_PIN": str(path)}
 
 
@@ -57,7 +57,7 @@ def test_every_script_parses(script: Path) -> None:
 
 def test_the_pin_is_complete() -> None:
     run(["bash", "-c", f". {FORGE}/common.sh; refuse_unpinned"])
-    text = (FORGE / "forge.pin").read_text()
+    text = (FORGE / "forge.pin").read_text(encoding="utf-8")
     assert re.search(r"^FORGE_COMMIT=[0-9a-f]{40}$", text, re.M)
     assert re.search(r"^GO_DARWIN_ARM64_SHA256=[0-9a-f]{64}$", text, re.M)
 
@@ -95,7 +95,7 @@ def stand_ins(tmp_path: Path, make_body: str = "") -> tuple[dict[str, str], Path
     repo.mkdir()
     git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
     run([*git, "init", "-q", str(repo)])
-    (repo / "README").write_text("forge\n")
+    (repo / "README").write_text("forge\n", encoding="utf-8")
     run([*git, "-C", str(repo), "add", "."])
     run(
         [*git, "-C", str(repo), "commit", "-q", "-m", "release"],
@@ -126,12 +126,14 @@ def stand_ins(tmp_path: Path, make_body: str = "") -> tuple[dict[str, str], Path
     bin_dir.mkdir()
     curl = bin_dir / "curl"
     curl.write_text(
-        f'#!/bin/sh\nwhile [ $# -gt 1 ]; do case "$1" in -o) out="$2";; esac; shift; done\ncp {go} "$out"\n'
+        f'#!/bin/sh\nwhile [ $# -gt 1 ]; do case "$1" in -o) out="$2";; esac; shift; done\ncp {go} "$out"\n',
+        encoding="utf-8",
     )
     make = bin_dir / "make"
     make.write_text(
         '#!/bin/sh\n[ "$1" = -C ] && cd "$2" && shift 2\n'
-        + (make_body or 'printf "forge:%s\\n" "$SOURCE_DATE_EPOCH" > forgejo\n')
+        + (make_body or 'printf "forge:%s\\n" "$SOURCE_DATE_EPOCH" > forgejo\n'),
+        encoding="utf-8",
     )
     for tool in (curl, make):
         tool.chmod(0o755)
@@ -157,7 +159,7 @@ def test_reproduce_fails_on_a_difference_and_on_no_sum(tmp_path: Path) -> None:
     for name, body in (("a", "x"), ("b", "y")):
         (tmp_path / name).mkdir()
         digest = hashlib.sha256(body.encode()).hexdigest()
-        (tmp_path / name / "forgejo.sha256").write_text(f"{digest}  forgejo\n")
+        (tmp_path / name / "forgejo.sha256").write_text(f"{digest}  forgejo\n", encoding="utf-8")
     assert (
         run(
             [str(FORGE / "reproduce.sh"), str(tmp_path / "a"), str(tmp_path / "b")], check=False
@@ -196,7 +198,7 @@ def test_a_wrong_go_sum_fails_the_build(tmp_path: Path) -> None:
 def _read(env: dict[str, str]) -> dict[str, str]:
     return dict(
         line.split("=", 1)
-        for line in Path(env["RAGON_FORGE_PIN"]).read_text().splitlines()
+        for line in Path(env["RAGON_FORGE_PIN"]).read_text(encoding="utf-8").splitlines()
         if "=" in line
     )
 
@@ -213,7 +215,7 @@ def test_upstream_tests_run_the_sqlite_target_and_a_failure_fails(tmp_path: Path
     log = tmp_path / "log"
     ok = run([str(FORGE / "test_upstream.sh"), str(work)], env={**env, "LOG": str(log)})
     assert ok.returncode == 0
-    assert "test-sqlite" in log.read_text().splitlines()[-1]
+    assert "test-sqlite" in log.read_text(encoding="utf-8").splitlines()[-1]
     bad = run(
         [str(FORGE / "test_upstream.sh"), str(work)],
         env={**env, "LOG": str(log), "MAKE_EXIT": "2"},
@@ -260,7 +262,7 @@ def test_the_daemons_render_to_valid_plists_with_every_placeholder_filled(tmp_pa
     folder = tmp_path / "Library" / "LaunchDaemons"
     forge = plistlib.loads((folder / "ai.dreamference.ragon-forge.plist").read_bytes())
     backup = plistlib.loads((folder / "ai.dreamference.ragon-forge-backup.plist").read_bytes())
-    for text in (p.read_text() for p in folder.glob("*.plist")):
+    for text in (p.read_text(encoding="utf-8") for p in folder.glob("*.plist")):
         assert "@" not in text
     assert forge["UserName"] == backup["UserName"] == "_ragon"  # M1: the role account
     assert forge["KeepAlive"] is True and forge["RunAtLoad"] is True  # C6, the restart rule
@@ -316,7 +318,8 @@ def backup_stand_in(tmp_path: Path, dump_exit: int = 0) -> tuple[Path, Path, Pat
     binary = tmp_path / "forgejo"
     binary.write_text(
         '#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = --file ] && f="$2"; shift; done\n'
-        f'[ {dump_exit} -eq 0 ] && echo dump > "$f"\nexit {dump_exit}\n'
+        f'[ {dump_exit} -eq 0 ] && echo dump > "$f"\nexit {dump_exit}\n',
+        encoding="utf-8",
     )
     binary.chmod(0o755)
     data = tmp_path / "data"
@@ -341,7 +344,7 @@ def test_the_backup_writes_a_set_with_a_consistent_snapshot_and_keeps_three(tmp_
     sets_left = [n for n in kept if n.startswith("forge-")]
     assert len(sets_left) == 3 and "forge-20260101T000000Z" not in sets_left
     newest = dest / sets_left[-1]
-    assert (newest / "dump.zip").read_text() == "dump\n"
+    assert (newest / "dump.zip").read_text(encoding="utf-8") == "dump\n"
     with sqlite3.connect(newest / "forgejo.db") as snapshot:
         assert snapshot.execute("select name from repo").fetchall() == [("one",)]
     assert oct(newest.stat().st_mode & 0o777) == "0o700"
@@ -367,7 +370,7 @@ def test_the_backup_dry_run_changes_nothing(tmp_path: Path) -> None:
 
 
 def workflow() -> dict[str, object]:
-    data = yaml.safe_load(WORKFLOW.read_text())
+    data = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
     assert isinstance(data, dict)
     return data
 
@@ -412,7 +415,9 @@ def test_the_workflow_run_blocks_parse_and_its_scripts_exist() -> None:
     for step in job["steps"]:
         if "run" in step:
             run(["bash", "-n", "-c", step["run"]])
-    for path in set(re.findall(r"scripts/macos/[\w/.]+\.(?:sh|pin)", WORKFLOW.read_text())):
+    for path in set(
+        re.findall(r"scripts/macos/[\w/.]+\.(?:sh|pin)", WORKFLOW.read_text(encoding="utf-8"))
+    ):
         assert (ROOT / path).exists(), path
 
 
@@ -426,7 +431,9 @@ def test_published_digest_matches_signed_bytes(tmp_path: Path) -> None:
     artifact = out / "forgejo"
     artifact.write_bytes(b"unsigned")
     digest = out / "forgejo.sha256"
-    digest.write_text(hashlib.sha256(artifact.read_bytes()).hexdigest() + "  forgejo\n")
+    digest.write_text(
+        hashlib.sha256(artifact.read_bytes()).hexdigest() + "  forgejo\n", encoding="utf-8"
+    )
     for path, body in (
         (
             tmp_path / "codesign",
@@ -435,7 +442,7 @@ def test_published_digest_matches_signed_bytes(tmp_path: Path) -> None:
         (tmp_path / "ditto", 'for path do :; done; printf zip > "$path"'),
         (scripts.parent / "notarize.sh", "exit 0"),
     ):
-        path.write_text("#!/bin/sh\n" + body + "\n")
+        path.write_text("#!/bin/sh\n" + body + "\n", encoding="utf-8")
         path.chmod(0o755)
     run(
         [str(scripts / "sign.sh"), str(out)],
@@ -447,7 +454,7 @@ def test_published_digest_matches_signed_bytes(tmp_path: Path) -> None:
         },
     )
     assert artifact.read_bytes() == b"unsignedsigned"
-    assert digest.read_text().split() == [
+    assert digest.read_text(encoding="utf-8").split() == [
         hashlib.sha256(artifact.read_bytes()).hexdigest(),
         "forgejo",
     ]
@@ -465,11 +472,11 @@ def test_retention_ignores_unrelated_prefixed_entries(tmp_path: Path) -> None:
     for name in names:
         (dest / name).mkdir()
     (dest / names[-1] / "dump.zip").touch()
-    (dest / "forge-20260103T000000Z").write_text("ordinary file")
+    (dest / "forge-20260103T000000Z").write_text("ordinary file", encoding="utf-8")
     (dest / "forge-20260102T000000Z").symlink_to(dest / names[0], target_is_directory=True)
     run([str(FORGE / "backup.sh"), str(binary), str(data), str(dest)], env={"KEEP": "1"})
     assert all((dest / name).is_dir() for name in names)
-    assert (dest / "forge-20260103T000000Z").read_text() == "ordinary file"
+    assert (dest / "forge-20260103T000000Z").read_text(encoding="utf-8") == "ordinary file"
     assert (dest / "forge-20260102T000000Z").is_symlink()
     assert len(list(dest.glob("forge-*/dump.zip"))) == 2
 
@@ -477,7 +484,7 @@ def test_retention_ignores_unrelated_prefixed_entries(tmp_path: Path) -> None:
 def test_repeated_timestamp_preserves_the_published_set(tmp_path: Path) -> None:
     binary, data, dest = backup_stand_in(tmp_path)
     clock = tmp_path / "date"
-    clock.write_text("#!/bin/sh\necho 20260203T040506Z\n")
+    clock.write_text("#!/bin/sh\necho 20260203T040506Z\n", encoding="utf-8")
     clock.chmod(0o755)
     env = {"PATH": str(tmp_path) + os.pathsep + os.environ["PATH"]}
     args = [str(FORGE / "backup.sh"), str(binary), str(data), str(dest)]
@@ -492,12 +499,13 @@ def test_repeated_timestamp_preserves_the_published_set(tmp_path: Path) -> None:
 def test_simultaneous_publication_never_nests_or_replaces(tmp_path: Path) -> None:
     binary, data, dest = backup_stand_in(tmp_path)
     clock = tmp_path / "date"
-    clock.write_text("#!/bin/sh\necho 20260203T040506Z\n")
+    clock.write_text("#!/bin/sh\necho 20260203T040506Z\n", encoding="utf-8")
     clock.chmod(0o755)
     published = dest / "forge-20260203T040506Z"
     move = tmp_path / "mv"
     move.write_text(
-        '#!/bin/sh\nmkdir "$PUBLISHED" && echo first > "$PUBLISHED/first"\nexec "$REAL_MV" "$@"\n'
+        '#!/bin/sh\nmkdir "$PUBLISHED" && echo first > "$PUBLISHED/first"\nexec "$REAL_MV" "$@"\n',
+        encoding="utf-8",
     )
     move.chmod(0o755)
     env = {
@@ -522,21 +530,26 @@ def forge_signing(tmp_path: Path) -> tuple[list[str], Path, dict[str, str]]:
     """Run the signing script twice with tools that give each signature distinct bytes."""
     tree = tmp_path / "tree"
     shutil.copytree(FORGE, tree / "forge")
-    (tree / "notarize.sh").write_text('#!/usr/bin/env bash\nexit "${NOTARY_EXIT:-0}"\n')
+    (tree / "notarize.sh").write_text(
+        '#!/usr/bin/env bash\nexit "${NOTARY_EXIT:-0}"\n', encoding="utf-8"
+    )
     (tree / "notarize.sh").chmod(0o755)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (bin_dir / "codesign").write_text(
-        '#!/usr/bin/env bash\nfor last; do :; done\n[[ "$1" == "--verify" ]] || printf SIGNATURE >> "$last"\n'
+        '#!/usr/bin/env bash\nfor last; do :; done\n[[ "$1" == "--verify" ]] || printf SIGNATURE >> "$last"\n',
+        encoding="utf-8",
     )
-    (bin_dir / "ditto").write_text('#!/usr/bin/env bash\ncp "${@: -2:1}" "${@: -1}"\n')
+    (bin_dir / "ditto").write_text(
+        '#!/usr/bin/env bash\ncp "${@: -2:1}" "${@: -1}"\n', encoding="utf-8"
+    )
     for tool in bin_dir.iterdir():
         tool.chmod(0o755)
     out = tmp_path / "out"
     out.mkdir()
     (out / "forgejo").write_bytes(b"unsigned-binary")
     unsigned = _sha(out / "forgejo")
-    (out / "forgejo.sha256").write_text(f"{unsigned}  forgejo\n")
+    (out / "forgejo.sha256").write_text(f"{unsigned}  forgejo\n", encoding="utf-8")
     env = {
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "MAC_SIGN_IDENTITY": "id",
@@ -637,7 +650,8 @@ def test_failed_signed_sum_verification_keeps_previous_manifest(
 
     checksum_tool = out.parent / "bin" / "shasum"
     checksum_tool.write_text(
-        '#!/usr/bin/env bash\n[[ "$3" != "-c" ]] || exit 12\nexec "$REAL_SHASUM" "$@"\n'
+        '#!/usr/bin/env bash\n[[ "$3" != "-c" ]] || exit 12\nexec "$REAL_SHASUM" "$@"\n',
+        encoding="utf-8",
     )
     checksum_tool.chmod(0o755)
     real_shasum = shutil.which("shasum")

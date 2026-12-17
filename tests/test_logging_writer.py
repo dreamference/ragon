@@ -31,7 +31,7 @@ RUST_TEST = REPO / "ragon-rs" / "log" / "tests" / "vectors.rs"
 
 def _vector_lines() -> list[list[str]]:
     rows = []
-    for line in VECTORS.read_text().splitlines():
+    for line in VECTORS.read_text(encoding="utf-8").splitlines():
         if line.startswith("#") or not line.strip():
             continue
         rows.append([field.strip() for field in line.split("|")])
@@ -50,17 +50,19 @@ def test_every_shared_vector_parses_to_the_expected_levels(fields):
 
 def test_the_rust_crate_reads_the_same_vectors():
     # The Rust test includes the same file; a rename of either side must fail here.
-    assert "log_level_cases.txt" in RUST_TEST.read_text()
+    assert "log_level_cases.txt" in RUST_TEST.read_text(encoding="utf-8")
     assert len(_vector_lines()) >= 10
 
 
 def test_the_level_resolves_through_the_tiers(tmp_path, monkeypatch):
     monkeypatch.delenv("RAGON_LOG", raising=False)
     cfg_file = tmp_path / "tiers.yaml"
-    cfg_file.write_text("vllm_host: http://localhost:8000\n")
+    cfg_file.write_text("vllm_host: http://localhost:8000\n", encoding="utf-8")
     assert DreamferenceConfig(config_file=str(cfg_file)).log_level == DEFAULT_LOG_LEVEL
 
-    cfg_file.write_text('vllm_host: http://localhost:8000\nlog_level: "warn,engine=debug"\n')
+    cfg_file.write_text(
+        'vllm_host: http://localhost:8000\nlog_level: "warn,engine=debug"\n', encoding="utf-8"
+    )
     assert DreamferenceConfig(config_file=str(cfg_file)).log_level == "warn,engine=debug"
 
     monkeypatch.setenv("RAGON_LOG", "debug")
@@ -75,19 +77,19 @@ def test_the_level_resolves_through_the_tiers(tmp_path, monkeypatch):
 def test_a_default_log_level_is_not_written_back(tmp_path, monkeypatch):
     monkeypatch.delenv("RAGON_LOG", raising=False)
     cfg_file = tmp_path / "save.yaml"
-    cfg_file.write_text("vllm_host: http://localhost:8000\n")
+    cfg_file.write_text("vllm_host: http://localhost:8000\n", encoding="utf-8")
     config = DreamferenceConfig(config_file=str(cfg_file))
-    saved = config.save_config(tmp_path / "out.yaml").read_text()
+    saved = config.save_config(tmp_path / "out.yaml").read_text(encoding="utf-8")
     assert "log_level" not in saved
     config = DreamferenceConfig(config_file=str(cfg_file), log_level="info,engine=debug")
-    saved = config.save_config(tmp_path / "out2.yaml").read_text()
+    saved = config.save_config(tmp_path / "out2.yaml").read_text(encoding="utf-8")
     assert "info,engine=debug" in saved
 
 
 # --- the writer: format, redaction vectors, sampler, rotation, never blocking (LOGGING §5-§7, §11) ---
 
 LOGGING_VECTORS = REPO / "ragon-rs" / "vectors" / "logging"
-LINE_RE = re.compile(LOGGING_VECTORS.joinpath("line.re").read_text().strip())
+LINE_RE = re.compile(LOGGING_VECTORS.joinpath("line.re").read_text(encoding="utf-8").strip())
 EPOCH = 1794408000.123  # fixed: the fixtures strip the timestamp
 
 
@@ -138,7 +140,7 @@ def test_the_shared_redaction_fixtures_pass_byte_for_byte():
     cases = [
         c
         for f in sorted((LOGGING_VECTORS / "redact").glob("*.json"))
-        for c in json.loads(f.read_text())
+        for c in json.loads(f.read_text(encoding="utf-8"))
     ]
     assert cases
     for case in cases:
@@ -166,7 +168,7 @@ def test_a_pseudonym_is_stable_for_one_salt_and_differs_for_another():
 def test_the_token_shapes_file_equals_the_python_shapes():
     rows = [
         ln
-        for ln in LOGGING_VECTORS.joinpath("secrets.txt").read_text().splitlines()
+        for ln in LOGGING_VECTORS.joinpath("secrets.txt").read_text(encoding="utf-8").splitlines()
         if ln and ln[0] != "#"
     ]
     assert tuple(tuple(r.split("|", 2)) for r in rows) == TOKEN_SHAPES
@@ -432,7 +434,7 @@ def test_setup_logging_writes_a_start_line_under_the_temporary_home(tmp_path, mo
     monkeypatch.delenv("RAGON_LOG_SINK", raising=False)
     writer = setup_logging("admin", "info", environ=dict(__import__("os").environ))
     writer.finish()
-    text = (tmp_path / "state" / "dreamference" / "logs" / "admin.log").read_text()
+    text = (tmp_path / "state" / "dreamference" / "logs" / "admin.log").read_text(encoding="utf-8")
     assert (
         LINE_RE.match(text.splitlines()[0])
         and " admin INFO start version=" in text
@@ -447,7 +449,7 @@ def test_no_product_code_builds_its_own_log_handler():
     for path in (REPO / "dreamference").rglob("*.py"):
         if path.name.startswith("log_") or path.name == "setup_logging.py":
             continue
-        text = path.read_text()
+        text = path.read_text(encoding="utf-8")
         offenders += [f"{path.name}: {b}" for b in banned if b in text]
     assert offenders == [], "move these to the writer (LOGGING §11.2): " + ", ".join(offenders)
 
@@ -517,7 +519,7 @@ def test_log_file_sink_shift_deletes_only_files_older_than_the_cutoff(tmp_path, 
         os.utime(path, (now[0] - sink_module.MAX_AGE_S - 60, now[0] - sink_module.MAX_AGE_S - 60))
     os.utime(recent, (now[0] - 60, now[0] - 60))
 
-    sink.path.write_text("x")
+    sink.path.write_text("x", encoding="utf-8")
     real_unlink = Path.unlink
 
     def fake_unlink(self, *args, **kwargs):

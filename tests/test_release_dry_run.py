@@ -37,7 +37,7 @@ PUBLISHING: Final = (
 
 
 def workflow(name: str) -> dict[Any, Any]:
-    data = yaml.safe_load((WORKFLOWS / name).read_text())
+    data = yaml.safe_load((WORKFLOWS / name).read_text(encoding="utf-8"))
     assert isinstance(data, dict)
     return data
 
@@ -92,7 +92,7 @@ def test_the_shared_build_holds_every_build_and_publishes_nothing() -> None:
     assert set(build["jobs"]) == BUILD_JOBS
     for block in granted(build):
         assert set(block.values()) <= {"read"}, block
-    text = (WORKFLOWS / "release-build.yml").read_text()
+    text = (WORKFLOWS / "release-build.yml").read_text(encoding="utf-8")
     for word in PUBLISHING:
         assert word not in text, word
     # The release's defaults are the shared workflow's, so a dry run that passes none builds them.
@@ -125,7 +125,7 @@ def test_the_dry_run_runs_by_hand_and_the_timer_and_calls_the_same_build_and_cal
 
 def test_the_dry_run_cannot_tag_sign_or_publish() -> None:
     dry = workflow("release-dry-run.yml")
-    text = (WORKFLOWS / "release-dry-run.yml").read_text()
+    text = (WORKFLOWS / "release-dry-run.yml").read_text(encoding="utf-8")
     for word in PUBLISHING:
         assert word not in text, word
     assert "environment:" not in text

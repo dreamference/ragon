@@ -111,7 +111,7 @@ def no_driver(tmp_path, monkeypatch):
 
 def _write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text)
+    path.write_text(text, encoding="utf-8")
 
 
 def test_a_gb10_on_the_bus_without_a_driver_is_named_as_the_spec_says(no_driver):

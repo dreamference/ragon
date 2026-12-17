@@ -29,7 +29,7 @@ ALLOWED = EgressAudit.allowed_ports("http://localhost:8000")
 
 
 def fixture(name: str) -> EgressTrace:
-    with Path(FIXTURES, name).open() as handle:
+    with Path(FIXTURES, name).open(encoding="utf-8") as handle:
         return StraceParser.parse(handle.read())
 
 
@@ -202,7 +202,8 @@ def test_the_audit_runs_the_session_in_a_throwaway_repository_and_home(
     calls = tmp_path / "calls.json"
     strace = tmp_path / "bin" / "strace"
     strace.parent.mkdir()
-    strace.write_text(f"""#!{os.sys.executable}
+    strace.write_text(
+        f"""#!{os.sys.executable}
 import json, os, shutil, sys
 args = sys.argv[1:]
 json.dump({{"args": args, "cwd": os.getcwd(), "CODEX_HOME": os.environ.get("CODEX_HOME"),
@@ -213,7 +214,9 @@ json.dump({{"args": args, "cwd": os.getcwd(), "CODEX_HOME": os.environ.get("CODE
            "worktree": os.environ.get("DREAMFERENCE_RAGON_WORKTREE")}}, open({str(calls)!r}, "w"))
 shutil.copy({os.fspath(Path(FIXTURES, "exec_pass.strace"))!r}, args[args.index("-o") + 1])
 open(args[len(args) - 2], "w").write("pong")
-""")
+""",
+        encoding="utf-8",
+    )
     strace.chmod(strace.stat().st_mode | stat.S_IEXEC)
     monkeypatch.setenv("PATH", f"{strace.parent}{os.pathsep}{os.environ['PATH']}")
     home = tmp_path / "codex-home"
@@ -228,7 +231,7 @@ open(args[len(args) - 2], "w").write("pong")
     )
     out = capsys.readouterr().out
     assert code == 0 and "✅ Egress audit: pass" in out
-    call = json.loads(calls.read_text())
+    call = json.loads(calls.read_text(encoding="utf-8"))
     assert call["args"][:8] == [
         "-f",
         "-qq",
@@ -255,7 +258,7 @@ open(args[len(args) - 2], "w").write("pong")
     assert call["worktree"] == "off"
     # The JSON result is written to the real CODEX_HOME, and says which build it was.
     (result_file,) = list((home / "audit").glob("*.json"))
-    result = json.loads(result_file.read_text())
+    result = json.loads(result_file.read_text(encoding="utf-8"))
     assert result["verdict"] == "pass" and result["destinations"] == {
         "127.0.0.1:8000": 2,
         "127.0.0.1:8767": 1,
@@ -279,7 +282,7 @@ def test_the_identity_names_the_traced_binary_and_credits_patches_only_to_a_matc
     scratch.write_bytes(b"without 0015")
     monkeypatch.setattr(builder, "INSTALL_DIR", str(install))
     monkeypatch.setattr(builder.CodexBrandedBuilder, "build_key", classmethod(lambda cls: "key-1"))
-    (install / builder.BUILD_STAMP_NAME).write_text("key-1\n")
+    (install / builder.BUILD_STAMP_NAME).write_text("key-1\n", encoding="utf-8")
     monkeypatch.setattr(
         subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, "ragon 0.158.0", "")
     )
@@ -295,7 +298,7 @@ def test_the_identity_names_the_traced_binary_and_credits_patches_only_to_a_matc
     assert theirs["ragon_sha256"] == hashlib.sha256(b"without 0015").hexdigest()
 
     # The installed binary built from another checkout: its key is kept, the patch list is not.
-    (install / builder.BUILD_STAMP_NAME).write_text("key-0\n")
+    (install / builder.BUILD_STAMP_NAME).write_text("key-0\n", encoding="utf-8")
     stale = EgressAudit.build_identity(str(installed))
     assert (
         stale["build_key"] == "key-0"
@@ -307,7 +310,7 @@ def test_the_identity_names_the_traced_binary_and_credits_patches_only_to_a_matc
 def test_without_a_reply_the_audit_says_the_trace_failed(tmp_path, monkeypatch, capsys):
     strace = tmp_path / "bin" / "strace"
     strace.parent.mkdir()
-    strace.write_text("#!/bin/sh\nexit 1\n")
+    strace.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
     strace.chmod(0o755)
     monkeypatch.setenv("PATH", f"{strace.parent}{os.pathsep}{os.environ['PATH']}")
     assert EgressAudit.run(ragon_bin="/opt/ragon", vllm_host="http://localhost:8000") == 2
@@ -323,7 +326,8 @@ def test_the_web_audit_traces_the_server_while_an_untraced_client_asks_it(
     calls = tmp_path / "calls.json"
     strace = tmp_path / "bin" / "strace"
     strace.parent.mkdir()
-    strace.write_text(f"""#!{os.sys.executable}
+    strace.write_text(
+        f"""#!{os.sys.executable}
 import json, os, shutil, signal, sys, time
 args = sys.argv[1:]
 json.dump({{"args": args, "HOME": os.environ["HOME"], "XDG_RUNTIME_DIR": os.environ["XDG_RUNTIME_DIR"],
@@ -335,25 +339,30 @@ os.makedirs(web, exist_ok=True)
 signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
 open(os.path.join(web, "server.json"), "w").write("{{}}")
 time.sleep(60)
-""")
+""",
+        encoding="utf-8",
+    )
     strace.chmod(strace.stat().st_mode | stat.S_IEXEC)
     # The client, `ragon web ask`, is the stand-in `ragon` itself.
     asked = tmp_path / "asked.json"
     ragon = tmp_path / "ragon"
-    ragon.write_text(f"""#!{os.sys.executable}
+    ragon.write_text(
+        f"""#!{os.sys.executable}
 import json, sys
 json.dump(sys.argv[1:], open({str(asked)!r}, "w"))
 print("pong")
-""")
+""",
+        encoding="utf-8",
+    )
     ragon.chmod(0o755)
     monkeypatch.setenv("PATH", f"{strace.parent}{os.pathsep}{os.environ['PATH']}")
     code = EgressAudit.run(ragon_bin=str(ragon), vllm_host="http://localhost:8000", web=True)
     out = capsys.readouterr().out
     assert code == 0 and "✅ Egress audit: pass" in out and "`ragon web` server" in out
-    call = json.loads(calls.read_text())
+    call = json.loads(calls.read_text(encoding="utf-8"))
     port = call["args"][-1]
     assert call["args"][9:] == [str(ragon), "web", "serve", "--port", port]
-    assert json.loads(asked.read_text()) == [
+    assert json.loads(asked.read_text(encoding="utf-8")) == [
         "web",
         "ask",
         "--port",
@@ -372,7 +381,7 @@ print("pong")
 def test_a_web_server_that_never_listens_is_not_a_pass(tmp_path, monkeypatch, capsys):
     strace = tmp_path / "bin" / "strace"
     strace.parent.mkdir()
-    strace.write_text("#!/bin/sh\nexit 1\n")
+    strace.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
     strace.chmod(0o755)
     monkeypatch.setenv("PATH", f"{strace.parent}{os.pathsep}{os.environ['PATH']}")
     assert EgressAudit.run(ragon_bin="/opt/ragon", vllm_host="http://localhost:8000", web=True) == 2
@@ -417,10 +426,11 @@ def test_the_reply_is_read_from_the_session_file(tmp_path):
     rollout.write_text(
         json.dumps({"type": "response_item", "payload": {"type": "message", "role": "user"}})
         + "\n"
-        + "not json\n"
+        + "not json\n",
+        encoding="utf-8",
     )
     assert TuiSession.reply_in(str(tmp_path)) is None  # the prompt alone is not a reply
-    with Path(rollout).open("a") as handle:
+    with Path(rollout).open("a", encoding="utf-8") as handle:
         handle.write(
             json.dumps(
                 {
@@ -440,7 +450,8 @@ def interface_stand_in(tmp_path, monkeypatch, answers: bool):
     calls = tmp_path / "calls.json"
     strace = tmp_path / "bin" / "strace"
     strace.parent.mkdir()
-    strace.write_text(f"""#!{os.sys.executable}
+    strace.write_text(
+        f"""#!{os.sys.executable}
 import json, os, shutil, sys, time
 args = sys.argv[1:]
 home = os.environ["CODEX_HOME"]
@@ -464,7 +475,9 @@ with open(os.path.join(sessions, "rollout-test.jsonl"), "w") as handle:
     handle.write(json.dumps({{"type": "event_msg", "payload": {{"type": "task_complete", "last_agent_message": "pong"}}}}) + "\\n")
 shutil.copy({os.fspath(Path(FIXTURES, "tui_pass.strace"))!r}, args[args.index("-o") + 1])
 record["typed"].append(sys.stdin.readline().strip()); save()
-""")  # noqa: RUF001, E501
+""",  # noqa: RUF001, E501
+        encoding="utf-8",
+    )
     strace.chmod(strace.stat().st_mode | stat.S_IEXEC)
     monkeypatch.setenv("PATH", f"{strace.parent}{os.pathsep}{os.environ['PATH']}")
     for name in ("SETTLE_AFTER_READY_S", "SETTLE_AFTER_REPLY_S", "TYPE_PAUSE_S"):
@@ -483,7 +496,7 @@ def test_the_interface_is_opened_prompted_and_quit_on_a_pseudo_terminal(
     )
     out = capsys.readouterr().out
     assert code == 0 and "✅ Egress audit: pass" in out and "full-screen `ragon` session" in out
-    call = json.loads(calls.read_text())
+    call = json.loads(calls.read_text(encoding="utf-8"))
     # The interface itself: `ragon` with no subcommand, on a terminal.
     assert call["args"][:8] == [
         "-f",
@@ -511,7 +524,7 @@ def test_the_interface_is_opened_prompted_and_quit_on_a_pseudo_terminal(
         and not Path(call["cwd"]).exists()
     )
     (result_file,) = list((home / "audit").glob("*-tui.json"))
-    result = json.loads(result_file.read_text())
+    result = json.loads(result_file.read_text(encoding="utf-8"))
     assert result["session"] == "tui" and result["verdict"] == "pass"
     assert result["destinations"] == {"127.0.0.1:8000": 3, "127.0.0.1:8767": 1}
 
@@ -526,7 +539,7 @@ def test_an_interface_that_never_answers_is_stopped_and_is_not_a_pass(
     assert "Egress audit: trace failed" in out and "The interface opened and took the prompt" in out
     assert EgressAudit.tui_stage == "composer"
     # Nothing is left running.
-    pid = json.loads(calls.read_text())["pid"]
+    pid = json.loads(calls.read_text(encoding="utf-8"))["pid"]
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)
 
@@ -645,7 +658,8 @@ def test_the_desktop_app_is_traced_hidden_as_ragon_app_opens_it(tmp_path, monkey
     calls = tmp_path / "calls.json"
     strace = tmp_path / "bin" / "strace"
     strace.parent.mkdir()
-    strace.write_text(f"""#!{os.sys.executable}
+    strace.write_text(
+        f"""#!{os.sys.executable}
 import json, os, shutil, sys
 args = sys.argv[1:]
 json.dump({{"args": args, "HOME": os.environ.get("HOME"), "audit": os.environ.get("RAGON_APP_AUDIT"),
@@ -656,7 +670,9 @@ shutil.copy({os.fspath(Path(FIXTURES, "exec_pass.strace"))!r}, args[args.index("
 if not os.environ.get("NO_PREVIEW"):
     import urllib.request
     urllib.request.urlopen(os.environ["RAGON_APP_AUDIT_PREVIEW"] + "seen", timeout=5).read()
-""")
+""",
+        encoding="utf-8",
+    )
     strace.chmod(strace.stat().st_mode | stat.S_IEXEC)
     monkeypatch.setenv("PATH", f"{strace.parent}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("DISPLAY", ":99")
@@ -669,7 +685,7 @@ if not os.environ.get("NO_PREVIEW"):
     )
     out = capsys.readouterr().out
     assert code == 0 and "✅ Egress audit: pass" in out and "desktop app session" in out
-    call = json.loads(calls.read_text())
+    call = json.loads(calls.read_text(encoding="utf-8"))
     # No argument, as `ragon app` starts it: the one window, on Ask.
     assert call["args"][-1] == "/opt/Ragon"
     assert call["audit"] == "40" and call["bin"] == "/opt/ragon"
@@ -826,7 +842,7 @@ def _chat_files(monkeypatch, tmp_path, files):
     home = tmp_path / "ragon"
     (home / "chat").mkdir(parents=True)
     for name, value in files.items():
-        (home / "chat" / name).write_text(json.dumps(value))
+        (home / "chat" / name).write_text(json.dumps(value), encoding="utf-8")
     monkeypatch.setenv("CODEX_HOME", str(home))
 
 
@@ -986,8 +1002,8 @@ def test_each_further_signal_bridge_that_is_enabled_is_named(monkeypatch, tmp_pa
     wants = tmp_path / "systemd" / "multi-user.target.wants"
     wants.mkdir(parents=True)
     for name in ("work", "home", "old"):
-        (wants / f"ragon-signal@{name}.service").write_text("")
-    (wants / "ragon-chat.service").write_text("")
+        (wants / f"ragon-signal@{name}.service").write_text("", encoding="utf-8")
+    (wants / "ragon-chat.service").write_text("", encoding="utf-8")
     monkeypatch.setattr(EgressAudit, "SYSTEMD_SYSTEM_DIR", str(tmp_path / "systemd"))
     lines = EgressAudit.declared_exceptions()
     signal_lines = [line for line in lines if line.startswith("Signal")]
@@ -1004,7 +1020,7 @@ def test_egress_audit_signal_instances_skips_a_wants_dir_it_cannot_read(monkeypa
     systemd = tmp_path / "systemd"
     readable = systemd / "user.target.wants"
     readable.mkdir(parents=True)
-    (readable / "ragon-signal@work.service").write_text("")
+    (readable / "ragon-signal@work.service").write_text("", encoding="utf-8")
     unreadable = systemd / "multi-user.target.wants"
     unreadable.mkdir()
 
@@ -1051,7 +1067,7 @@ def _image_search_set_up(tmp_path, monkeypatch):
 
     secret = tmp_path / "image-search" / "secret"
     secret.parent.mkdir()
-    secret.write_text("s3cret")
+    secret.write_text("s3cret", encoding="utf-8")
     monkeypatch.setattr(image_search_sidecar, "IMAGE_SEARCH_SECRET_FILE", str(secret))
     store = tmp_path / "store"
     store.mkdir()
@@ -1059,7 +1075,7 @@ def _image_search_set_up(tmp_path, monkeypatch):
     # The link `codex build` made, to an installation that cannot serve the tool: never used.
     link = tmp_path / "installed" / "ragon-admin"
     link.parent.mkdir()
-    link.write_text(STALE_ADMIN)
+    link.write_text(STALE_ADMIN, encoding="utf-8")
     link.chmod(0o755)
     real_link = os.fspath(Path("~/.local/bin/ragon-admin").expanduser())
     Path(Path(real_link).parent).mkdir(exist_ok=True, parents=True)
@@ -1075,7 +1091,8 @@ def _web_stand_ins(tmp_path, monkeypatch, answer: str):
     """
     strace = tmp_path / "bin" / "strace"
     strace.parent.mkdir()
-    strace.write_text(f"""#!{os.sys.executable}
+    strace.write_text(
+        f"""#!{os.sys.executable}
 import os, shutil, signal, sys, time
 args = sys.argv[1:]
 shutil.copy({os.fspath(Path(FIXTURES, "exec_pass.strace"))!r}, args[args.index("-o") + 1])
@@ -1084,11 +1101,14 @@ os.makedirs(web, exist_ok=True)
 signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
 open(os.path.join(web, "server.json"), "w").write("{{}}")
 time.sleep(60)
-""")
+""",
+        encoding="utf-8",
+    )
     strace.chmod(strace.stat().st_mode | stat.S_IEXEC)
     asked = tmp_path / "asked.jsonl"
     ragon = tmp_path / "ragon"
-    ragon.write_text(f"""#!{os.sys.executable}
+    ragon.write_text(
+        f"""#!{os.sys.executable}
 import json, os, sys
 home = os.environ["HOME"]
 config = os.path.join(home, ".config", "dreamference")
@@ -1098,7 +1118,9 @@ with open({str(asked)!r}, "a") as out:
                           "secret": open(os.path.join(config, "image-search", "secret")).read(),
                           "admin_is_link": os.path.islink(admin)}}) + "\\n")
 print({answer!r} if "image_search" in sys.argv[-1] else "pong")
-""")
+""",
+        encoding="utf-8",
+    )
     ragon.chmod(0o755)
     monkeypatch.setenv("PATH", f"{strace.parent}{os.pathsep}{os.environ['PATH']}")
     return ragon, asked
@@ -1119,7 +1141,7 @@ def test_the_web_audit_asks_an_image_search_question_where_image_search_is_set_u
         and "Image search turn: answered with an image from the image search service (0123456789abcdef.jpg)"
         in out
     )
-    rows = [json.loads(line) for line in asked.read_text().splitlines()]
+    rows = [json.loads(line) for line in asked.read_text(encoding="utf-8").splitlines()]
     assert [row["prompt"] for row in rows] == ["Reply with exactly: pong", IMAGE_PROMPT]
     assert all(
         row["node"] and row["secret"] == "s3cret" and not row["admin_is_link"] for row in rows
@@ -1159,7 +1181,7 @@ def test_a_tool_server_that_cannot_start_is_named_and_the_question_not_asked(
     _image_search_set_up(tmp_path, monkeypatch)
 
     def stale(cls, path):
-        with Path(path).open("w") as handle:
+        with Path(path).open("w", encoding="utf-8") as handle:
             handle.write(STALE_ADMIN)
         Path(path).chmod(0o755)
 
@@ -1170,9 +1192,9 @@ def test_a_tool_server_that_cannot_start_is_named_and_the_question_not_asked(
     assert code == 0, "the egress verdict does not depend on the image turn"
     assert "Image search turn: not asked: the image_search tool's server would not start" in out
     assert "invalid choice: 'images'" in out and "exit 2" in out
-    assert [json.loads(line)["prompt"] for line in asked.read_text().splitlines()] == [
-        "Reply with exactly: pong"
-    ]
+    assert [
+        json.loads(line)["prompt"] for line in asked.read_text(encoding="utf-8").splitlines()
+    ] == ["Reply with exactly: pong"]
 
 
 @pytest.mark.parametrize(
@@ -1246,15 +1268,17 @@ def test_egress_audit_prepare_image_search_says_no_when_the_home_cannot_be_laid_
 
     secret = tmp_path / "image-search" / "secret"
     secret.parent.mkdir()
-    secret.write_text("s3cret")
+    secret.write_text("s3cret", encoding="utf-8")
     monkeypatch.setattr(image_search_sidecar, "IMAGE_SEARCH_SECRET_FILE", str(secret))
     monkeypatch.setattr(EgressAudit, "write_admin", classmethod(lambda cls, path: None))
     assert EgressAudit.prepare_image_search(str(tmp_path / "home")) is True
     assert (tmp_path / "home" / ".local" / "bin").is_dir()
-    assert (tmp_path / "home" / ".config" / "dreamference" / "node-id").read_text().strip() != ""
-    assert (
-        tmp_path / "home" / ".config" / "dreamference" / "image-search" / "secret"
-    ).read_text() == "s3cret"
+    assert (tmp_path / "home" / ".config" / "dreamference" / "node-id").read_text(
+        encoding="utf-8"
+    ).strip() != ""
+    assert (tmp_path / "home" / ".config" / "dreamference" / "image-search" / "secret").read_text(
+        encoding="utf-8"
+    ) == "s3cret"
 
     def failing(*_args, **_kwargs):
         raise OSError("no write access")
@@ -1380,14 +1404,17 @@ def test_the_compatibility_audit_runs_print_mode_in_a_repository_with_claude_cod
     strace = tmp_path / "bin" / "strace"
     strace.parent.mkdir()
     recorded = Path(FIXTURES) / "exec_pass.strace"
-    strace.write_text(f"""#!{os.sys.executable}
+    strace.write_text(
+        f"""#!{os.sys.executable}
 import json, os, pathlib, shutil, sys
 args = sys.argv[1:]
 files = sorted(str(p) for p in pathlib.Path(".").rglob("*") if p.is_file() and ".git" not in p.parts)
 json.dump({{"args": args, "files": files}}, open({str(calls)!r}, "w"))
 shutil.copy({str(recorded)!r}, args[args.index("-o") + 1])
 print(json.dumps({{"type": "result", "subtype": "success", "is_error": False, "result": "pong"}}))
-""")
+""",
+        encoding="utf-8",
+    )
     strace.chmod(strace.stat().st_mode | stat.S_IEXEC)
     monkeypatch.setenv("PATH", f"{strace.parent}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home"))
@@ -1396,7 +1423,7 @@ print(json.dumps({{"type": "result", "subtype": "success", "is_error": False, "r
     assert (
         code == 0 and "✅ Egress audit: pass" in out and "compatibility-mode print session" in out
     )
-    call = json.loads(calls.read_text())
+    call = json.loads(calls.read_text(encoding="utf-8"))
     prompt = "Reply with exactly: pong"
     assert call["args"][9:] == [
         "/opt/ragon",
@@ -1738,10 +1765,12 @@ def test_a_search_backend_is_allowed_and_named_only_when_it_is_turned_on(tmp_pat
     assert EgressAudit.search_backends() == ["searxng"]
     config = tmp_path / ".config" / "dreamference"
     config.mkdir(parents=True)
-    (config / "config.toml").write_text('[search]\nbackends = ["Nothing", "SearXNG"]\n')
+    (config / "config.toml").write_text(
+        '[search]\nbackends = ["Nothing", "SearXNG"]\n', encoding="utf-8"
+    )
     assert EgressAudit.search_backends() == ["searxng"]
     assert "search backend" in EgressAudit.allowed_ports("http://localhost:8000")[SEARXNG_PORT]
-    (config / "config.toml").write_text("[search\nbroken")
+    (config / "config.toml").write_text("[search\nbroken", encoding="utf-8")
     assert EgressAudit.search_backends() == ["searxng"]
 
 
@@ -1751,7 +1780,7 @@ def test_egress_audit_search_backends_treats_a_non_list_setting_as_absent(tmp_pa
     monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
     config = tmp_path / ".config" / "dreamference"
     config.mkdir(parents=True)
-    (config / "config.toml").write_text('[search]\nbackends = "SearXNG"\n')
+    (config / "config.toml").write_text('[search]\nbackends = "SearXNG"\n', encoding="utf-8")
     assert EgressAudit.search_backends() == ["searxng"]
 
 
@@ -1915,8 +1944,10 @@ def _fake_ide_run(text: str, replied: bool = True, reported: str | None = "300")
         assert "abbrev=!execve" in strace
         assert env["DREAMFERENCE_VLLM_HOST"] == "http://localhost:8000"
         assert env["HOME"].endswith("home-dir") and env["CODEX_HOME"] != env["HOME"]
-        Path(strace[strace.index("-o") + 1]).write_text(text)
-        Path(rest[0], "ide-result.json").write_text(json.dumps({"editor_executable": EDITOR}))
+        Path(strace[strace.index("-o") + 1]).write_text(text, encoding="utf-8")
+        Path(rest[0], "ide-result.json").write_text(
+            json.dumps({"editor_executable": EDITOR}), encoding="utf-8"
+        )
         return replied, reported
 
     return classmethod(run)
@@ -1978,7 +2009,7 @@ def _ide_stand_in(tmp_path, monkeypatch, result: str, code: int = 0):
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
-    (tmp_path / "result.txt").write_text(result)
+    (tmp_path / "result.txt").write_text(result, encoding="utf-8")
     node = bin_dir / "node"
     node.write_text(
         "#!/bin/sh\n"
@@ -1986,10 +2017,11 @@ def _ide_stand_in(tmp_path, monkeypatch, result: str, code: int = 0):
         f'RAGON_IDE_AUDIT_EXTENSIONS_DIR RAGON_IDE_AUDIT_PROMPT; do eval "echo $name=\\$$name"; done '
         f'> "{tmp_path / "seen.txt"}"\n'
         f'cp "{tmp_path / "result.txt"}" "$RAGON_IDE_AUDIT_RESULT"\n'
-        f"exit {code}\n"
+        f"exit {code}\n",
+        encoding="utf-8",
     )
     node.chmod(0o755)
-    (tmp_path / "egress-run.mjs").write_text("")
+    (tmp_path / "egress-run.mjs").write_text("", encoding="utf-8")
     monkeypatch.setattr(
         IdeEditorSession, "runner", classmethod(lambda cls: str(tmp_path / "egress-run.mjs"))
     )
@@ -2012,13 +2044,18 @@ def test_the_ide_runner_gets_its_settings_and_environment_and_its_result_is_read
 
     result = _ide_stand_in(tmp_path, monkeypatch, '{"replied": true, "extension_host_pid": 300}')
     assert result == (True, "300")
-    seen = dict(line.split("=", 1) for line in (tmp_path / "seen.txt").read_text().splitlines())
+    seen = dict(
+        line.split("=", 1)
+        for line in (tmp_path / "seen.txt").read_text(encoding="utf-8").splitlines()
+    )
     assert seen["RAGON_IDE_AUDIT_RAGON"] == "/opt/ragon"
     assert seen["RAGON_IDE_AUDIT_WORKSPACE"] == str(tmp_path / "repo")
     assert seen["RAGON_IDE_AUDIT_PROMPT"] == "hi"
     assert seen["RAGON_IDE_AUDIT_EXTENSIONS_DIR"].startswith(str(tmp_path / "work"))
     settings = json.loads(
-        Path(seen["RAGON_IDE_AUDIT_USER_DATA_DIR"], "User", "settings.json").read_text()
+        Path(seen["RAGON_IDE_AUDIT_USER_DATA_DIR"], "User", "settings.json").read_text(
+            encoding="utf-8"
+        )
     )
     assert settings == EDITOR_SETTINGS
     assert settings["telemetry.telemetryLevel"] == "off"
@@ -2156,13 +2193,13 @@ def test_the_node_is_admitted_only_on_the_gates_port_and_recorded_in_the_result(
     assert IdeEditorSession.reached_model(trace, "http://10.1.2.3:8000", node)
     assert not IdeEditorSession.reached_model(EgressTrace(), "http://10.1.2.3:8000", node)
     result = tmp_path / "result.json"
-    result.write_text('{"verdict": "pass"}')
+    result.write_text('{"verdict": "pass"}', encoding="utf-8")
     IdeEditorSession.annotate(
         str(result),
         node,
         EgressTrace(destinations={"13.107.5.93:443": 1}, dns_names={"x.invalid": 1}),
     )
-    written = json.loads(result.read_text())
+    written = json.loads(result.read_text(encoding="utf-8"))
     assert written["node_gate_destinations"] == ["10.1.2.3:8000"]
     assert written["outside_scope"] == {
         "destinations": {"13.107.5.93:443": 1},
@@ -2462,7 +2499,7 @@ def test_secondary_node_counts_any_bridge_as_a_failure_and_allows_no_bridge_host
     _chat_files(monkeypatch, tmp_path, files)
     wants = tmp_path / "systemd" / "multi-user.target.wants"
     wants.mkdir(parents=True)
-    (wants / "ragon-signal@work.service").write_text("")
+    (wants / "ragon-signal@work.service").write_text("", encoding="utf-8")
     all_units = {
         "ragon-signal.service",
         "ragon-signal@work.service",
@@ -2549,7 +2586,7 @@ def test_secondary_audit_detects_runtime_requires_and_systemd_listed_signal_inst
     monkeypatch.setattr(NodeBrowser, "browse", classmethod(lambda cls, timeout=6: []))
     req_dir = tmp_path / "run-systemd" / "multi-user.target.requires"
     req_dir.mkdir(parents=True)
-    (req_dir / "ragon-signal@runtime.service").write_text("")
+    (req_dir / "ragon-signal@runtime.service").write_text("", encoding="utf-8")
     monkeypatch.setattr(EgressAudit, "SYSTEMD_SYSTEM_DIR", "/nonexistent/etc-systemd")
     monkeypatch.setattr(EgressAudit, "SYSTEMD_RUNTIME_DIR", str(tmp_path / "run-systemd"))
     monkeypatch.setattr(

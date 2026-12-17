@@ -104,7 +104,9 @@ def test_swe_bench_image_pins_review_rejects_an_image_that_is_not_local(pins, mo
 def test_the_committed_pins_are_well_formed():
     from dreamference.swe_bench.swe_bench_settings import COMMUNITY_IMAGE_REPO
 
-    data = json.loads((swe_bench_image_pins.PINS_DIR / "arm64.json").read_text())["images"]
+    data = json.loads((swe_bench_image_pins.PINS_DIR / "arm64.json").read_text(encoding="utf-8"))[
+        "images"
+    ]
     assert data and all(
         k.startswith(COMMUNITY_IMAGE_REPO + ":") and v.startswith("sha256:") and len(v) == 71
         for k, v in data.items()
@@ -112,4 +114,4 @@ def test_the_committed_pins_are_well_formed():
 
 
 def test_the_pins_ship_in_the_package():
-    assert "image_digests/*" in pathlib.Path("setup.py").read_text()
+    assert "image_digests/*" in pathlib.Path("setup.py").read_text(encoding="utf-8")

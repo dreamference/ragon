@@ -191,7 +191,7 @@ def test_the_callback_without_an_account_address_shows_an_error_and_stores_nothi
 
 
 def _store(directory, accounts: dict) -> None:
-    (directory / CREDENTIALS_NAME).write_text(json.dumps({"accounts": accounts}))
+    (directory / CREDENTIALS_NAME).write_text(json.dumps({"accounts": accounts}), encoding="utf-8")
 
 
 def test_a_refresh_that_returns_no_access_token_drops_the_account(tmp_path, monkeypatch):
@@ -203,7 +203,7 @@ def test_a_refresh_that_returns_no_access_token_drops_the_account(tmp_path, monk
         "refresh_token": GmailSearchService._seal("ref", directory),
     }
     _store(tmp_path, {"a@x.com": expired})
-    before = (tmp_path / CREDENTIALS_NAME).read_text()
+    before = (tmp_path / CREDENTIALS_NAME).read_text(encoding="utf-8")
     monkeypatch.setattr(
         svc_mod.urllib.request,
         "urlopen",
@@ -211,7 +211,7 @@ def test_a_refresh_that_returns_no_access_token_drops_the_account(tmp_path, monk
     )
     assert GmailSearchService.credentials(directory) == []
     # The expired token is neither handed out nor overwritten.
-    assert (tmp_path / CREDENTIALS_NAME).read_text() == before
+    assert (tmp_path / CREDENTIALS_NAME).read_text(encoding="utf-8") == before
 
 
 def test_a_current_token_that_does_not_unseal_is_not_handed_out(tmp_path, monkeypatch):

@@ -36,8 +36,8 @@ def _table(tmp_path: Path, release: str = "9.9.9") -> Path:
 def test_both_assets_are_written_with_the_release_table(tmp_path: Path) -> None:
     sh_path, ps1_path = fit_embed.build_assets(_table(tmp_path), "9.9.9", tmp_path / "dist")
     assert sh_path.name == "fit.sh" and ps1_path.name == "fit.ps1"
-    assert 'release": "9.9.9"' in sh_path.read_text()
-    ps1_match = fit_embed.PS1_BLOCK.search(ps1_path.read_text())
+    assert 'release": "9.9.9"' in sh_path.read_text(encoding="utf-8")
+    ps1_match = fit_embed.PS1_BLOCK.search(ps1_path.read_text(encoding="utf-8"))
     assert ps1_match is not None
     body = ps1_match.group(0).split("@'\n", 1)[1].rsplit("\n'@", 1)[0]
     assert json.loads(body)["release"] == "9.9.9"
@@ -46,7 +46,7 @@ def test_both_assets_are_written_with_the_release_table(tmp_path: Path) -> None:
 
 def test_the_sh_table_is_one_record_per_line(tmp_path: Path) -> None:
     sh_path, _ = fit_embed.build_assets(_table(tmp_path), "9.9.9", tmp_path / "dist")
-    text = sh_path.read_text()
+    text = sh_path.read_text(encoding="utf-8")
     block = fit_embed.SH_BLOCK.search(text)
     assert block is not None
     lines = block.group(0).splitlines()
@@ -65,12 +65,14 @@ def test_the_text_outside_the_markers_is_unchanged(tmp_path: Path) -> None:
         (sh_path, fit_embed.SH_SOURCE, fit_embed.SH_BLOCK),
         (ps1_path, fit_embed.PS1_SOURCE, fit_embed.PS1_BLOCK),
     ):
-        assert _stripped(block, out.read_text()) == _stripped(block, source.read_text())
+        assert _stripped(block, out.read_text(encoding="utf-8")) == _stripped(
+            block, source.read_text(encoding="utf-8")
+        )
 
 
 def test_the_release_is_stamped_into_the_table(tmp_path: Path) -> None:
     sh_path, _ = fit_embed.build_assets(_table(tmp_path, "0.9.1"), "9.9.9", tmp_path / "dist")
-    assert 'release": "9.9.9"' in sh_path.read_text()
+    assert 'release": "9.9.9"' in sh_path.read_text(encoding="utf-8")
 
 
 def test_a_bad_release_or_missing_table_is_refused(tmp_path: Path) -> None:
@@ -110,7 +112,7 @@ def test_the_embedded_sh_answers_with_its_own_table(tmp_path: Path) -> None:
 
 
 def _python_dist_run_text() -> str:
-    build = (ROOT / ".github" / "workflows" / "release-build.yml").read_text()
+    build = (ROOT / ".github" / "workflows" / "release-build.yml").read_text(encoding="utf-8")
     return build.split("\n  python-dist:", 1)[1].split("\n  desktop:", 1)[0]
 
 
@@ -140,7 +142,7 @@ def test_the_release_workflow_runs_only_scripts_that_exist_and_embeds_end_to_end
     )
     assert done.returncode == 0, done.stderr
     for name in ("fit.sh", "fit.ps1"):
-        assert f'"release": "{version}"' in (tmp_path / "dist" / name).read_text()
+        assert f'"release": "{version}"' in (tmp_path / "dist" / name).read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("os_name", ["linux", "windows"])
@@ -157,7 +159,7 @@ def test_embedded_release_table_matches_the_64_gb_amd_entry_row(
         fixture = tmp_path / "machine"
         shutil.copytree(FIXTURES / "amd-gfx1151-linux-carveout", fixture)
         # 32 GiB of VRAM and just under 32 GiB of usable RAM.
-        (fixture / "vram").write_text(f"{32 << 30}\n")
+        (fixture / "vram").write_text(f"{32 << 30}\n", encoding="utf-8")
         command = [interpreter, str(sh_path), "--json"]
     else:
         fixture = ROOT / "tests" / "fixtures" / "fit-win" / "amd395-64"
@@ -176,7 +178,7 @@ def test_embedded_release_table_matches_the_64_gb_amd_entry_row(
     assert answer["facts"]["os"] == os_name
     assert answer["facts"]["memory_gb"] == 64
 
-    table = json.loads(fit_embed.TABLE_PATH.read_text())
+    table = json.loads(fit_embed.TABLE_PATH.read_text(encoding="utf-8"))
     row = next(
         r
         for r in table["rows"]

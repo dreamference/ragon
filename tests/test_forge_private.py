@@ -119,8 +119,12 @@ def test_the_mirror_stops_when_it_cannot_read_visibility(monkeypatch):
 def test_no_node_allows_forgejos_own_push_mirrors(tmp_path):
     for role in ("record", "mirror"):
         ForgeAppIni.write(tmp_path / role, "gx10-1a2b", role)
-        assert "DISABLE_NEW_PUSH = true" in ForgeAppIni.path(tmp_path / role).read_text()
-    assert "[mirror]\nENABLED = false" in ForgeAppIni.path(tmp_path / "record").read_text()
+        assert "DISABLE_NEW_PUSH = true" in ForgeAppIni.path(tmp_path / role).read_text(
+            encoding="utf-8"
+        )
+    assert "[mirror]\nENABLED = false" in ForgeAppIni.path(tmp_path / "record").read_text(
+        encoding="utf-8"
+    )
 
 
 def test_the_tick_removes_any_push_mirror_and_names_a_private_one(monkeypatch):

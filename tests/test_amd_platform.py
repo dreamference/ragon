@@ -114,11 +114,11 @@ def test_the_gpu_memory_is_the_reserved_carve_out_never_the_gtt(tmp_path, monkey
     dev = tmp_path / "card1" / "device"
     dev.mkdir(parents=True)
     monkeypatch.setattr(gpu_platform, "DRM_ROOT", tmp_path)
-    (dev / "vendor").write_text("0x1002\n")
-    (dev / "mem_info_gtt_total").write_text(str(40 * 10**9))
-    (dev / "mem_info_vram_total").write_text(str(int(68.7e9)))
+    (dev / "vendor").write_text("0x1002\n", encoding="utf-8")
+    (dev / "mem_info_gtt_total").write_text(str(40 * 10**9), encoding="utf-8")
+    (dev / "mem_info_vram_total").write_text(str(int(68.7e9)), encoding="utf-8")
     assert gpu_platform.strix_usable_gpu_gb() == pytest.approx(68.7)
-    (dev / "mem_info_vram_total").write_text(str(2 * 10**9))
+    (dev / "mem_info_vram_total").write_text(str(2 * 10**9), encoding="utf-8")
     assert gpu_platform.strix_usable_gpu_gb() == pytest.approx(2.0)
     monkeypatch.setattr(gpu_platform, "DRM_ROOT", tmp_path / "none")
     assert gpu_platform.strix_usable_gpu_gb() == 0.0
@@ -290,7 +290,7 @@ def test_the_strix_compatibility_check_uses_the_measured_gpu_memory(monkeypatch,
 def test_pin_script_moves_only_the_hip_digest_with_platform(tmp_path):
     registry = tmp_path / "registry.py"
     source = Path(gpu_platform.__file__).parent / "model_matrix_registry.py"
-    registry.write_text(source.read_text())
+    registry.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
     digest = "sha256:" + "ab" * 32
     run = subprocess.run(
         [
@@ -307,6 +307,6 @@ def test_pin_script_moves_only_the_hip_digest_with_platform(tmp_path):
         text=True,
     )
     assert run.returncode == 0, run.stderr
-    new = registry.read_text()
+    new = registry.read_text(encoding="utf-8")
     assert f"ragon-serve-hip@{digest}" in new
     assert QWEN38_RAGON_IMAGE in new and "c" * 40 not in new

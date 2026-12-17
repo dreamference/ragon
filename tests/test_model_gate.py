@@ -41,7 +41,9 @@ SERVICE = Path(model_gate.__file__).with_name("model_gate_service.py")
 
 def write(directory: Path, name: str, record) -> None:
     directory.mkdir(parents=True, exist_ok=True)
-    (directory / name).write_text(record if isinstance(record, str) else json.dumps(record))
+    (directory / name).write_text(
+        record if isinstance(record, str) else json.dumps(record), encoding="utf-8"
+    )
 
 
 def run_record(**overrides):
@@ -653,7 +655,7 @@ def test_the_probe_answers_from_the_gate_itself(live, monkeypatch):
 def test_the_service_runs_on_its_own_as_the_container_runs_it(tmp_path):
     """The file is copied into the engine's image and run there, without the package."""
     copy = tmp_path / "model_gate_service.py"
-    copy.write_text(SERVICE.read_text())
+    copy.write_text(SERVICE.read_text(encoding="utf-8"), encoding="utf-8")
     # The adapter rules, the guard, the TLS port, the credential check and the compat answers travel beside it.
     for helper in (
         "model_gate_adapters.py",
@@ -664,7 +666,9 @@ def test_the_service_runs_on_its_own_as_the_container_runs_it(tmp_path):
         "model_gate_compat.py",
         "model_gate_placement.py",
     ):
-        (tmp_path / helper).write_text(SERVICE.with_name(helper).read_text())
+        (tmp_path / helper).write_text(
+            SERVICE.with_name(helper).read_text(encoding="utf-8"), encoding="utf-8"
+        )
     probe = socket.socket()
     probe.bind(("127.0.0.1", 0))
     port = probe.getsockname()[1]
@@ -746,9 +750,13 @@ def test_starting_the_gate_copies_the_service_beside_its_state(monkeypatch):
         ),
     )
     assert ModelGate.start(8000, "image")
-    assert (model_gate.GATE_DIR / "model_gate_service.py").read_text() == SERVICE.read_text()
+    assert (model_gate.GATE_DIR / "model_gate_service.py").read_text(
+        encoding="utf-8"
+    ) == SERVICE.read_text(encoding="utf-8")
     for rules in ("model_gate_adapters.py", "model_gate_guard.py", "model_gate_auth.py"):
-        assert (model_gate.GATE_DIR / rules).read_text() == SERVICE.with_name(rules).read_text()
+        assert (model_gate.GATE_DIR / rules).read_text(encoding="utf-8") == SERVICE.with_name(
+            rules
+        ).read_text(encoding="utf-8")
     assert calls[0] == ["docker", "rm", "-f", "dreamference-gate-8000"]
     assert calls[1][:3] == ["docker", "run", "-d"]
     assert asked == ["http://127.0.0.1:8000"]  # started is not enough: it must answer
@@ -1208,7 +1216,7 @@ def test_server_start_installs_the_accounts_unit_and_restarts_it_every_time(monk
     service, calls = accounts_unit(monkeypatch, tmp_path)
     assert service.ensure_running()
     unit = tmp_path / "units" / "ragon-accounts.service"
-    text = unit.read_text()
+    text = unit.read_text(encoding="utf-8")
     assert f"ExecStart={sys.executable} -m dreamference.accounts.accounts_service\n" in text
     assert "--secondary" not in text
     assert calls == [
@@ -1228,7 +1236,7 @@ def test_a_secondary_runs_the_accounts_unit_as_a_secondary(monkeypatch, tmp_path
     monkeypatch.setattr(NodeSettings, "pinned_primary", classmethod(lambda cls: "node-p"))
     service, _ = accounts_unit(monkeypatch, tmp_path)
     assert service.ensure_running()
-    text = (tmp_path / "units" / "ragon-accounts.service").read_text()
+    text = (tmp_path / "units" / "ragon-accounts.service").read_text(encoding="utf-8")
     assert "-m dreamference.accounts.accounts_service --secondary\n" in text
 
 
@@ -1338,12 +1346,12 @@ def test_the_install_script_runs_ragon_update_and_nothing_else(live, tmp_path):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     fake = bin_dir / "ragon"
-    fake.write_text('#!/bin/sh\nprintf "%s|" "$@" > "$HOME/ran"\n')
+    fake.write_text('#!/bin/sh\nprintf "%s|" "$@" > "$HOME/ran"\n', encoding="utf-8")
     fake.chmod(0o755)
     env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp_path)}
     done = subprocess.run(["/bin/sh", "-s"], input=script, env=env, timeout=10, check=False)
     assert done.returncode == 0
-    assert (tmp_path / "ran").read_text() == "update|"
+    assert (tmp_path / "ran").read_text(encoding="utf-8") == "update|"
     head = urllib.request.Request(url, method="HEAD")
     with urllib.request.urlopen(head, timeout=10) as response:
         assert response.status == 200 and response.read() == b""
@@ -1378,7 +1386,9 @@ def test_cloud_task_routes_get_the_404_shape_and_the_token_stays_here(live, path
 
 
 def test_placed_gate_refuses_install_until_accounts_enable_updates(live):
-    (live["state"] / "placement.json").write_text('{"role":"primary","node_id":"P"}')
+    (live["state"] / "placement.json").write_text(
+        '{"role":"primary","node_id":"P"}', encoding="utf-8"
+    )
     url = f"http://127.0.0.1:{live['port']}/ragon/v1/install.sh"
     with pytest.raises(urllib.error.HTTPError) as refused:
         urllib.request.urlopen(url, timeout=5)
@@ -1404,7 +1414,7 @@ def test_install_reply_obeys_primary_boolean_switch(live, monkeypatch, role, ena
         record.update(
             key="ab" * 24, primary={"node_id": "other", "host": "peer", "port": 1, "ca_file": "ca"}
         )
-    (live["state"] / "placement.json").write_text(json.dumps(record))
+    (live["state"] / "placement.json").write_text(json.dumps(record), encoding="utf-8")
 
     async def lookup(self, path, bearer=None):
         assert path == "/ragon/v1/update-policy"

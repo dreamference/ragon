@@ -30,7 +30,7 @@ def test_reply_in_skips_unreadable_blank_and_foreign_events(tmp_path, monkeypatc
     sessions.mkdir(parents=True)
     done = {"payload": {"type": "task_complete", "last_agent_message": "  "}}
     lines = ["not json", json.dumps([1]), json.dumps({"payload": "x"}), json.dumps(done)]
-    (sessions / "a.jsonl").write_text("\n".join(lines))
+    (sessions / "a.jsonl").write_text("\n".join(lines), encoding="utf-8")
     assert TuiSession.reply_in(str(tmp_path)) is None
 
     real_open = tui_session.pathlib.Path.open

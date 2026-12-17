@@ -972,7 +972,7 @@ def test_cutover_and_undo_hold_the_runner_and_user_unit_locks(
             checked.append(args[0])
             assert NightShiftQueue.runner_active(night_dir)
             with (
-                (unit_dir / ".ragon-night.lock").open("a") as unit_lock,
+                (unit_dir / ".ragon-night.lock").open("a", encoding="utf-8") as unit_lock,
                 pytest.raises(BlockingIOError),
             ):
                 FileLock.lock(unit_lock, wait=False)

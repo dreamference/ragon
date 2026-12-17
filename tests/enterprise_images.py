@@ -15,7 +15,7 @@ PINS_FILE = Path(__file__).parent / "fixtures" / "enterprise_auth" / "images.jso
 
 def pins() -> dict[str, dict[str, str]]:
     """The pinned images by short name (`keycloak`, `openldap`)."""
-    return json.loads(PINS_FILE.read_text())
+    return json.loads(PINS_FILE.read_text(encoding="utf-8"))
 
 
 def docker(*words: str) -> subprocess.CompletedProcess:

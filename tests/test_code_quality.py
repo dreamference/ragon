@@ -288,7 +288,9 @@ def test_the_ratchet_counts_a_new_file_from_zero():
 
 def test_a_fall_warns_with_the_update_command_and_a_rise_fails(tmp_path):
     baseline_path = tmp_path / "baseline.json"
-    baseline_path.write_text(json.dumps({"counts": {"dreamference/old.py": {"E501": 3}}}))
+    baseline_path.write_text(
+        json.dumps({"counts": {"dreamference/old.py": {"E501": 3}}}), encoding="utf-8"
+    )
     with pytest.warns(UserWarning, match="--update-baseline"):
         check_ratchet(
             Counter({("dreamference/old.py", "E501"): 2}), baseline_path, "x", "fix", UPDATE_HINT

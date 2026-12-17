@@ -42,7 +42,9 @@ REFUSED = [
 
 def helper(script: Path) -> str:
     # The scripts are piped to the test machine on standard input, so the function is cut out.
-    return re.search(r"^shows_version\(\) \{.*?^\}", script.read_text(), re.S | re.M).group(0)
+    return re.search(
+        r"^shows_version\(\) \{.*?^\}", script.read_text(encoding="utf-8"), re.S | re.M
+    ).group(0)
 
 
 def shows(script: Path, line: str, want: str) -> bool:
@@ -69,7 +71,7 @@ def test_another_version_fails(script, line, want):
 
 @pytest.mark.parametrize("script", SCRIPTS, ids=lambda p: p.name)
 def test_every_version_check_goes_through_the_helper(script):
-    text = script.read_text()
+    text = script.read_text(encoding="utf-8")
     # No check compares the line with the bare release number any more.
     assert not re.search(r'\$(version|after)" [!=]= \*" \$(latest|previous)"', text)
     assert len(re.findall(r'shows_version "\$(version|after)" "\$(latest|previous)"', text)) >= 2
@@ -80,13 +82,13 @@ def test_both_scripts_carry_the_same_rule():
 
 
 def windows_function() -> str:
-    text = WINDOWS.read_text()
+    text = WINDOWS.read_text(encoding="utf-8")
     block = re.search(r"^( *)function Test-Version\(.*?^\1\}", text, re.S | re.M).group(0)
     return "\n".join(line.strip() for line in block.splitlines())
 
 
 def test_the_windows_checks_go_through_the_same_rule():
-    text = WINDOWS.read_text()
+    text = WINDOWS.read_text(encoding="utf-8")
     assert "-notmatch [regex]::Escape($env:" not in text
     assert "if (-not (Test-Version $version $env:PREVIOUS))" in text
     assert "if (-not (Test-Version $version $env:LATEST))" in text
@@ -103,7 +105,8 @@ def test_the_windows_rule_in_powershell(line, want, expected, tmp_path):
     script = tmp_path / "check.ps1"
     script.write_text(
         windows_function()
-        + "\nif (Test-Version $env:QA_LINE $env:QA_WANT) { 'yes' } else { 'no' }\n"
+        + "\nif (Test-Version $env:QA_LINE $env:QA_WANT) { 'yes' } else { 'no' }\n",
+        encoding="utf-8",
     )
     env = {**os.environ, "QA_LINE": line, "QA_WANT": want}
     run = subprocess.run(
@@ -130,7 +133,7 @@ PREVIOUS = [
 def test_the_previous_release_skips_the_candidates_above_the_latest_one():
     script = SCRIPTS[0]
     pattern = r"^previous_release\(\) \{.*?^\}"
-    function = re.search(pattern, script.read_text(), re.S | re.M).group(0)
+    function = re.search(pattern, script.read_text(encoding="utf-8"), re.S | re.M).group(0)
     for latest, want in PREVIOUS:
         run = subprocess.run(
             ["bash", "-c", function + '\nprevious_release "$1"', "_", latest],

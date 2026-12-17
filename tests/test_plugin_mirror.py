@@ -112,7 +112,7 @@ def test_drops_are_logged_and_notes_stay_outside_the_uploaded_directory(tmp_path
     assert "dropped beta: licence Proprietary" in err
     assert "dropped nodigest: the catalogue gives no source checksum" in err
     assert sorted(p.name for p in (tmp_path / "dist").iterdir()) == [mirror.ARCHIVE_NAME]
-    notes = (tmp_path / "notes" / mirror.EGRESS_NOTES_NAME).read_text()
+    notes = (tmp_path / "notes" / mirror.EGRESS_NOTES_NAME).read_text(encoding="utf-8")
     assert CATALOGUE_URL in notes and PIN in notes
     assert b"vendor.invalid" not in b"".join(mirror.read_archive(archive).values())
 
@@ -220,7 +220,7 @@ def test_verify_requires_a_manifest_and_checked_catalogue(tmp_path, manifest):
 def workflows():
     directory = Path(__file__).resolve().parents[1] / ".github/workflows"
     return [
-        yaml.safe_load((directory / name).read_text())["jobs"]
+        yaml.safe_load((directory / name).read_text(encoding="utf-8"))["jobs"]
         for name in ("release-build.yml", "release.yml")
     ]
 

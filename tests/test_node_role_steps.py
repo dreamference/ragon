@@ -131,7 +131,7 @@ def keygen(monkeypatch):
 
 def test_a_missing_public_half_is_derived_from_the_private_key(keygen, tmp_path):
     private = tmp_path / "id_ed25519"
-    private.write_text("private")
+    private.write_text("private", encoding="utf-8")
     keygen["reply"] = subprocess.CompletedProcess([], 0, "ssh-ed25519 AAAAmainkey main\n", "")
     steps, _ = role()
     session = Session({"grep -qF": (0, "", "")}, identity=private)
@@ -139,7 +139,9 @@ def test_a_missing_public_half_is_derived_from_the_private_key(keygen, tmp_path)
     assert steps.authorize_key(HOST, session) is True
 
     assert keygen["argv"] == [["ssh-keygen", DERIVE_FLAG, "-f", str(private)]]
-    assert (tmp_path / "id_ed25519.pub").read_text() == "ssh-ed25519 AAAAmainkey main\n"
+    assert (tmp_path / "id_ed25519.pub").read_text(
+        encoding="utf-8"
+    ) == "ssh-ed25519 AAAAmainkey main\n"
     assert sent(session, "grep -qF 'ssh-ed25519 AAAAmainkey'")
 
 

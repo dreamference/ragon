@@ -19,7 +19,9 @@ SIGNED_OFF_EXE = "9d0c9e5434b96bfae67c0de71e659a8ad06001d0103ead449f0bb260a0ae4a
 
 
 def job() -> dict:
-    data = yaml.safe_load((ROOT / ".github" / "workflows" / "windows.yml").read_text())
+    data = yaml.safe_load(
+        (ROOT / ".github" / "workflows" / "windows.yml").read_text(encoding="utf-8")
+    )
     return data["jobs"]["engine"]
 
 
@@ -65,7 +67,7 @@ def test_the_staged_files_and_the_zip_are_checked_against_the_pin():
 
 
 def test_the_pin_names_the_signed_off_exe_and_its_dll_closure():
-    pin = json.loads(PIN.read_text())
+    pin = json.loads(PIN.read_text(encoding="utf-8"))
     assert set(pin) == {"version", "engine_commit", "input_dir", "proven_zip_sha256", "files"}
     assert re.fullmatch(r"[0-9a-f]{40}", pin["engine_commit"])
     assert HEX64.match(pin["proven_zip_sha256"])
@@ -79,7 +81,7 @@ def test_the_pin_names_the_signed_off_exe_and_its_dll_closure():
 
 
 def test_the_packager_fails_on_a_missing_dll_and_a_loader_error():
-    text = PACKAGER.read_text()
+    text = PACKAGER.read_text(encoding="utf-8")
     assert "DLLs found neither in the build" in text
     assert "with PATH reduced to System32" in text
     assert "ENGINE-MANIFEST.txt" in text
@@ -92,7 +94,7 @@ def test_a_release_must_match_the_pinned_version_and_a_dry_run_is_let_through():
     mismatch = text.index("pins the engine of $($pin.version), not $base")
     assert dev < mismatch
     assert "} elseif ($pin.version -ne $base) {" in text
-    dry_run = (ROOT / ".github" / "workflows" / "release-dry-run.yml").read_text()
+    dry_run = (ROOT / ".github" / "workflows" / "release-dry-run.yml").read_text(encoding="utf-8")
     assert 'echo "version=$base-dev.$GITHUB_RUN_NUMBER"' in dry_run
 
 
@@ -107,7 +109,7 @@ def test_every_job_on_the_reused_box_work_tree_clears_a_sparse_checkout_before_i
     # actions/checkout leaves core.sparseCheckout set after a non-cone sparse checkout, and the
     # self-hosted runner reuses one work tree for every job: the next job saw .github and scripts only.
     for name, jobs in BOX_JOBS.items():
-        data = yaml.safe_load((ROOT / ".github" / "workflows" / name).read_text())
+        data = yaml.safe_load((ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8"))
         for key in jobs:
             steps = data["jobs"][key]["steps"]
             names = [s.get("name") for s in steps]

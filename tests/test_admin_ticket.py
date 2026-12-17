@@ -80,10 +80,12 @@ def test_an_issued_ticket_verifies_with_the_public_key_in_its_namespace_only(key
     ticket = RootTicket.issue(str(key), "job-1", "node-a", "power", ["reboot"])
     body, _, signature = ticket.partition("-----BEGIN SSH SIGNATURE-----")
     sig = tmp_path / "sig"
-    sig.write_text("-----BEGIN SSH SIGNATURE-----" + signature)
-    public = Path(f"{key}.pub").read_text().split()[:2]
+    sig.write_text("-----BEGIN SSH SIGNATURE-----" + signature, encoding="utf-8")
+    public = Path(f"{key}.pub").read_text(encoding="utf-8").split()[:2]
     signers = tmp_path / "signers"
-    signers.write_text('t namespaces="ragon-admin-ticket" ' + " ".join(public) + "\n")
+    signers.write_text(
+        't namespaces="ragon-admin-ticket" ' + " ".join(public) + "\n", encoding="utf-8"
+    )
 
     def verify(namespace):
         return subprocess.run(

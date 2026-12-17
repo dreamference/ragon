@@ -39,7 +39,7 @@ REDIRECTS = (301, 302, 303)
 
 def fixture(name: str, **values: str) -> str:
     """A fixture file with every `@NAME@` replaced by its value."""
-    text = (FIXTURES / name).read_text()
+    text = (FIXTURES / name).read_text(encoding="utf-8")
     for key, value in values.items():
         text = text.replace(f"@{key}@", value)
     return text
@@ -296,13 +296,15 @@ class Stack:
         folder.mkdir()
         self.ldap_name = PREFIX + "ldap-" + secrets.token_hex(4)
         self.ldap_ca, certificate, key = make_certificates(folder, self.ldap_name)
-        (folder / "ca.pem").write_text(self.ldap_ca)
+        (folder / "ca.pem").write_text(self.ldap_ca, encoding="utf-8")
         self.ldap_passwords = {name: secrets.token_urlsafe(18) for name in names}
         people = "".join(
             fixture("directory-person.ldif", BASE_DN=BASE_DN, NAME=name, HASH=ssha(password))
             for name, password in self.ldap_passwords.items()
         )
-        (folder / "directory.ldif").write_text(fixture("directory.ldif", BASE_DN=BASE_DN) + people)
+        (folder / "directory.ldif").write_text(
+            fixture("directory.ldif", BASE_DN=BASE_DN) + people, encoding="utf-8"
+        )
         for path in (certificate, key, folder / "ca.pem", folder / "directory.ldif"):
             path.chmod(0o644)  # the container's user reads them; all die with the run
         certs = "/container/service/slapd/assets/certs"
@@ -312,7 +314,8 @@ class Stack:
             f"LDAP_ORGANISATION=Ragon Test\nLDAP_DOMAIN=ragon.test\nLDAP_ADMIN_PASSWORD={self.ldap_admin}\n"
             "LDAP_TLS=true\nLDAP_TLS_CRT_FILENAME=server.pem\nLDAP_TLS_KEY_FILENAME=server.key\n"
             "LDAP_TLS_CA_CRT_FILENAME=ca.pem\nLDAP_TLS_VERIFY_CLIENT=never\nLDAP_TLS_ENFORCE=false\n"
-            "LDAP_LOG_LEVEL=256\n"
+            "LDAP_LOG_LEVEL=256\n",
+            encoding="utf-8",
         )
         env_file.chmod(0o600)
         started = docker(
@@ -362,10 +365,10 @@ class Stack:
         folder.mkdir()
         ca_pem, certificate, key = make_certificates(folder, "localhost")
         trust = [folder / "kc-ca.pem"]
-        trust[0].write_text(ca_pem)
+        trust[0].write_text(ca_pem, encoding="utf-8")
         if self.ldap_ca:
             trust.append(folder / "ldap-ca.pem")
-            trust[1].write_text(self.ldap_ca)
+            trust[1].write_text(self.ldap_ca, encoding="utf-8")
         for path in (certificate, key, *trust):
             path.chmod(0o644)
         with socket.socket() as probe:
@@ -375,7 +378,8 @@ class Stack:
         password = secrets.token_urlsafe(24)
         env_file = folder / "keycloak.env"
         env_file.write_text(
-            f"KC_BOOTSTRAP_ADMIN_USERNAME=setup\nKC_BOOTSTRAP_ADMIN_PASSWORD={password}\n"
+            f"KC_BOOTSTRAP_ADMIN_USERNAME=setup\nKC_BOOTSTRAP_ADMIN_PASSWORD={password}\n",
+            encoding="utf-8",
         )
         env_file.chmod(0o600)
         self.keycloak_name = PREFIX + secrets.token_hex(4)
@@ -438,7 +442,7 @@ def make_stack(tmp_path: Path) -> Stack:
     bundle = os.environ.get("RAGON_KEYCLOAK_BUNDLE")
     ids: dict[str, str] = {}
     if bundle and (Path(bundle) / "bundle.json").exists():
-        ids = json.loads((Path(bundle) / "bundle.json").read_text())["ids"]
+        ids = json.loads((Path(bundle) / "bundle.json").read_text(encoding="utf-8"))["ids"]
     stack = Stack(tmp_path, dict(ids))
     if stack.missing():
         pytest.skip(

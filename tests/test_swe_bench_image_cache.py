@@ -33,7 +33,7 @@ def disk(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(SweBenchImageCache, "free_bytes", classmethod(lambda cls: state["free"]))
     lists = tmp_path / "list.txt"
-    lists.write_text("# a list\nacme__widget-1\nacme__widget-2\n\n")
+    lists.write_text("# a list\nacme__widget-1\nacme__widget-2\n\n", encoding="utf-8")
     return state, lists
 
 
@@ -67,7 +67,9 @@ def test_below_the_floor_the_least_recently_used_cached_images_go_first(disk):
     old, new, unknown = f"{REPO}:acme-widget-1", f"{REPO}:acme-widget-2", f"{REPO}:acme-widget-3"
     state["present"] = {old: 3 * GIB, new: 3 * GIB, unknown: 3 * GIB}
     swe_bench_settings.IMAGE_CACHE_RECORD.parent.mkdir(parents=True, exist_ok=True)
-    swe_bench_settings.IMAGE_CACHE_RECORD.write_text(f'{{"{old}": 100, "{new}": 200}}\n')
+    swe_bench_settings.IMAGE_CACHE_RECORD.write_text(
+        f'{{"{old}": 100, "{new}": 200}}\n', encoding="utf-8"
+    )
     state["free"] = 119 * GIB
     # The floor (the 100G reserve plus 20G headroom) needs 1 GiB: the image with no record goes first.
     removed = SweBenchImageCache.evict(settings(lists))

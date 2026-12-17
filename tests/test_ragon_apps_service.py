@@ -113,15 +113,15 @@ def test_a_grant_without_the_apps_scope_is_refused_with_the_box_to_tick():
 def test_scopes_are_recorded_as_a_union_and_a_new_account_is_not_assumed_gmail(tmp_path):
     directory = str(tmp_path)
     GmailSearchService.save_token("d@x.com", "t1", 3600, directory, scopes=[DRIVE_SCOPE])
-    stored = json.loads((tmp_path / "credentials.json").read_text())
+    stored = json.loads((tmp_path / "credentials.json").read_text(encoding="utf-8"))
     assert stored["accounts"]["d@x.com"]["scopes"] == [DRIVE_SCOPE]
     GmailSearchService.save_token("d@x.com", "t2", 3600, directory, scopes=[CALENDAR_SCOPE])
-    stored = json.loads((tmp_path / "credentials.json").read_text())
+    stored = json.loads((tmp_path / "credentials.json").read_text(encoding="utf-8"))
     assert stored["accounts"]["d@x.com"]["scopes"] == sorted([DRIVE_SCOPE, CALENDAR_SCOPE])
     # An account stored before scopes were recorded held Gmail, and keeps it.
     GmailSearchService.save_token("g@x.com", "t", 3600, directory)
     GmailSearchService.save_token("g@x.com", "t", 3600, directory, scopes=[DRIVE_SCOPE])
-    stored = json.loads((tmp_path / "credentials.json").read_text())
+    stored = json.loads((tmp_path / "credentials.json").read_text(encoding="utf-8"))
     assert stored["accounts"]["g@x.com"]["scopes"] == sorted([GMAIL_SCOPE, DRIVE_SCOPE])
 
 
@@ -490,7 +490,9 @@ def test_the_paths_the_mcp_server_asks_for_are_the_ones_served():
     # ragon-rs/apps/src/mcp.rs builds these; a rename on either side breaks the tools silently.
     import pathlib
 
-    rust = (pathlib.Path(__file__).parent.parent / "ragon-rs/apps/src/mcp.rs").read_text()
+    rust = (pathlib.Path(__file__).parent.parent / "ragon-rs/apps/src/mcp.rs").read_text(
+        encoding="utf-8"
+    )
     for path in (
         "/search?",
         "/message/",
@@ -696,7 +698,7 @@ def test_the_shared_secret_is_created_once_and_kept_private(monkeypatch, tmp_pat
     first = GoogleService.secret()
     assert first and GoogleService.secret() == first
     path = folder / "service-secret"
-    assert path.read_text() == first
+    assert path.read_text(encoding="utf-8") == first
     assert path.stat().st_mode & 0o777 == 0o600
 
 
@@ -707,10 +709,10 @@ def test_an_empty_shared_secret_file_is_replaced_with_a_real_secret(monkeypatch,
 
     folder = tmp_path / "gmail"
     folder.mkdir()
-    (folder / "service-secret").write_text("")
+    (folder / "service-secret").write_text("", encoding="utf-8")
     monkeypatch.setattr(credentials, "CREDENTIALS_DIR", str(folder))
     value = GoogleService.secret()
-    assert value and (folder / "service-secret").read_text() == value
+    assert value and (folder / "service-secret").read_text(encoding="utf-8") == value
 
 
 def test_a_shared_secret_another_start_created_first_is_the_one_kept(monkeypatch, tmp_path):
@@ -724,12 +726,12 @@ def test_a_shared_secret_another_start_created_first_is_the_one_kept(monkeypatch
     real = secrets.token_urlsafe
 
     def racing(size):
-        (folder / "service-secret").write_text("theirs")
+        (folder / "service-secret").write_text("theirs", encoding="utf-8")
         return real(size)
 
     monkeypatch.setattr(secrets, "token_urlsafe", racing)
     assert GoogleService.secret() == "theirs"
-    assert (folder / "service-secret").read_text() == "theirs"
+    assert (folder / "service-secret").read_text(encoding="utf-8") == "theirs"
 
 
 def test_the_shared_secret_is_kept_where_only_its_owner_can_read_it(monkeypatch, tmp_path):
@@ -761,7 +763,7 @@ def test_server_start_goes_on_when_docker_does_not_answer(monkeypatch):
 def test_a_changed_staged_file_is_replaced_and_the_service_restarted(monkeypatch, staging):
     from dreamference.chat import gmail_search_service
 
-    (staging / "service.py").write_text("# an older service\n")
+    (staging / "service.py").write_text("# an older service\n", encoding="utf-8")
     fake = _docker(monkeypatch, "running")
     assert GoogleService.start() is True
     assert (staging / "service.py").read_bytes() == pathlib.Path(
@@ -823,7 +825,7 @@ def test_an_existing_shared_secret_is_read_as_its_owner_wrote_it(monkeypatch, tm
 
     import dreamference.chat.gmail_credentials as credentials
 
-    (tmp_path / "service-secret").write_text("kept-secret\n")
+    (tmp_path / "service-secret").write_text("kept-secret\n", encoding="utf-8")
     monkeypatch.setattr(credentials, "CREDENTIALS_DIR", str(tmp_path))
     monkeypatch.setattr(
         secrets, "token_urlsafe", lambda size: pytest.fail("a new secret was minted")
@@ -843,7 +845,7 @@ def test_a_new_shared_secret_is_long_and_leaves_no_temporary_file(monkeypatch, t
 def test_a_shared_secret_that_cannot_be_stored_is_reported(monkeypatch, tmp_path):
     import dreamference.chat.gmail_credentials as credentials
 
-    (tmp_path / "file").write_text("")
+    (tmp_path / "file").write_text("", encoding="utf-8")
     monkeypatch.setattr(credentials, "CREDENTIALS_DIR", str(tmp_path / "file" / "gmail"))
     monkeypatch.setattr(GoogleService, "problem", "")
     assert GoogleService.secret() is None
@@ -865,7 +867,7 @@ def test_the_credentials_folder_is_made_private_or_reported(monkeypatch, tmp_pat
     assert credentials.GmailCredentials.ensure_directory() is True
     assert folder.stat().st_mode & 0o777 == 0o700
     blocked = tmp_path / "a-file"
-    blocked.write_text("")
+    blocked.write_text("", encoding="utf-8")
     monkeypatch.setattr(credentials, "CREDENTIALS_DIR", str(blocked / "gmail"))
     assert credentials.GmailCredentials.ensure_directory() is False
     assert "Could not create" in capsys.readouterr().out
@@ -888,7 +890,7 @@ def test_a_service_that_cannot_be_staged_starts_nothing_and_says_why(monkeypatch
     import dreamference.chat.gmail_credentials as credentials
 
     blocker = staging / "not-a-folder"
-    blocker.write_text("")
+    blocker.write_text("", encoding="utf-8")
     monkeypatch.setattr(credentials, "CREDENTIALS_DIR", str(blocker))
     monkeypatch.setattr(GoogleService, "problem", "")
     fake = _docker(monkeypatch, "")

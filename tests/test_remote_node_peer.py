@@ -164,10 +164,10 @@ def test_the_setup_key_is_in_a_private_file_never_the_script_and_both_go_after_t
     seen = {}
 
     def run_root(cls, script, purpose, yes):
-        seen["script_text"] = script.read_text()
+        seen["script_text"] = script.read_text(encoding="utf-8")
         seen["script_mode"] = stat.S_IMODE(script.stat().st_mode)
         seen["key_mode"] = stat.S_IMODE(RemoteSettings.path("node-setup-key").stat().st_mode)
-        seen["key"] = RemoteSettings.path("node-setup-key").read_text()
+        seen["key"] = RemoteSettings.path("node-setup-key").read_text(encoding="utf-8")
         return True
 
     monkeypatch.setattr(RemoteNodePeer, "installed", classmethod(lambda cls: "/usr/bin/netbird"))
@@ -215,7 +215,7 @@ def test_leaving_runs_the_script_as_root_and_deletes_it(monkeypatch):
     seen = {}
 
     def run_root(cls, script, purpose, yes):
-        seen["text"] = script.read_text()
+        seen["text"] = script.read_text(encoding="utf-8")
         seen["path"] = script
         return True
 
