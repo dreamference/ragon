@@ -106,6 +106,12 @@
  "controls": [
   {
    "page": "accounts",
+   "id": "accounts.enterprise",
+   "kind": "control",
+   "perNode": false
+  },
+  {
+   "page": "accounts",
    "id": "accounts.keys",
    "kind": "control",
    "perNode": false
@@ -126,6 +132,30 @@
    "page": "accounts",
    "id": "accounts.stop-target",
    "kind": "control",
+   "perNode": false
+  },
+  {
+   "page": "accounts",
+   "id": "fact.accounts.enterprise-password-policy",
+   "kind": "fact",
+   "perNode": false
+  },
+  {
+   "page": "accounts",
+   "id": "fact.accounts.enterprise-recheck",
+   "kind": "fact",
+   "perNode": false
+  },
+  {
+   "page": "accounts",
+   "id": "fact.accounts.enterprise-signing-key",
+   "kind": "fact",
+   "perNode": false
+  },
+  {
+   "page": "accounts",
+   "id": "fact.accounts.enterprise-status",
+   "kind": "fact",
    "perNode": false
   },
   {
@@ -180,6 +210,128 @@
    "kind": "field",
    "action": "node.group.set",
    "field": "tokensPerDay",
+   "perNode": false
+  },
+  {
+   "page": "accounts",
+   "id": "node.sso.approve",
+   "kind": "action",
+   "action": "node.sso.approve",
+   "perNode": false
+  },
+  {
+   "page": "accounts",
+   "id": "node.sso.approve-link",
+   "kind": "action",
+   "action": "node.sso.approve-link",
+   "perNode": false,
+   "perRow": true
+  },
+  {
+   "page": "accounts",
+   "id": "node.sso.clear-deny",
+   "kind": "action",
+   "action": "node.sso.clear-deny",
+   "perNode": false,
+   "perRow": true
+  },
+  {
+   "page": "accounts",
+   "id": "node.sso.endpoints",
+   "kind": "action",
+   "action": "node.sso.endpoints",
+   "perNode": false
+  },
+  {
+   "page": "accounts",
+   "id": "node.sso.mode",
+   "kind": "action",
+   "action": "node.sso.mode",
+   "perNode": false
+  },
+  {
+   "page": "accounts",
+   "id": "node.sso.mode.acknowledge",
+   "kind": "field",
+   "action": "node.sso.mode",
+   "field": "acknowledge",
+   "perNode": false
+  },
+  {
+   "page": "accounts",
+   "id": "node.sso.mode.mode",
+   "kind": "field",
+   "action": "node.sso.mode",
+   "field": "mode",
+   "perNode": false
+  },
+  {
+   "page": "accounts",
+   "id": "node.sso.secret",
+   "kind": "action",
+   "action": "node.sso.secret",
+   "perNode": false
+  },
+  {
+   "page": "accounts",
+   "id": "node.sso.secret.secret",
+   "kind": "field",
+   "action": "node.sso.secret",
+   "field": "secret",
+   "perNode": false
+  },
+  {
+   "page": "accounts",
+   "id": "node.sso.set",
+   "kind": "action",
+   "action": "node.sso.set",
+   "perNode": false
+  },
+  {
+   "page": "accounts",
+   "id": "node.sso.set.clientId",
+   "kind": "field",
+   "action": "node.sso.set",
+   "field": "clientId",
+   "perNode": false
+  },
+  {
+   "page": "accounts",
+   "id": "node.sso.set.issuer",
+   "kind": "field",
+   "action": "node.sso.set",
+   "field": "issuer",
+   "perNode": false
+  },
+  {
+   "page": "accounts",
+   "id": "node.sso.set.label",
+   "kind": "field",
+   "action": "node.sso.set",
+   "field": "label",
+   "perNode": false
+  },
+  {
+   "page": "accounts",
+   "id": "node.sso.set.webOrigin",
+   "kind": "field",
+   "action": "node.sso.set",
+   "field": "webOrigin",
+   "perNode": false
+  },
+  {
+   "page": "accounts",
+   "id": "node.sso.temp-password",
+   "kind": "action",
+   "action": "node.sso.temp-password",
+   "perNode": false,
+   "perRow": true
+  },
+  {
+   "page": "accounts",
+   "id": "node.sso.test",
+   "kind": "action",
+   "action": "node.sso.test",
    "perNode": false
   },
   {
@@ -351,6 +503,14 @@
    "action": "node.user.stop",
    "field": "name",
    "perNode": false
+  },
+  {
+   "page": "accounts",
+   "id": "node.user.unlock",
+   "kind": "action",
+   "action": "node.user.unlock",
+   "perNode": false,
+   "perRow": true
   },
   {
    "page": "audit",
@@ -5815,8 +5975,14 @@
     "network": false,
     "root": "none"
    },
-   "pages": [],
-   "controls": [],
+   "pages": [
+    "accounts"
+   ],
+   "controls": [
+    "accounts/node.sso.mode",
+    "accounts/node.sso.mode.acknowledge",
+    "accounts/node.sso.mode.mode"
+   ],
    "confirm": {
     "kind": "typed",
     "effect": "page",
@@ -5829,9 +5995,8 @@
     }
    },
    "undo": null,
-   "proposable": false,
-   "helpKey": "node.sso.mode",
-   "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
+   "proposable": true,
+   "helpKey": "node.sso.mode"
   },
   {
    "id": "node.sso.set",
@@ -5883,8 +6048,16 @@
     "network": false,
     "root": "none"
    },
-   "pages": [],
-   "controls": [],
+   "pages": [
+    "accounts"
+   ],
+   "controls": [
+    "accounts/node.sso.set",
+    "accounts/node.sso.set.clientId",
+    "accounts/node.sso.set.issuer",
+    "accounts/node.sso.set.label",
+    "accounts/node.sso.set.webOrigin"
+   ],
    "confirm": {
     "kind": "typed",
     "effect": "page",
@@ -5897,9 +6070,8 @@
     }
    },
    "undo": null,
-   "proposable": false,
-   "helpKey": "node.sso.set",
-   "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
+   "proposable": true,
+   "helpKey": "node.sso.set"
   },
   {
    "id": "node.sso.secret",
@@ -5930,8 +6102,13 @@
     "network": false,
     "root": "none"
    },
-   "pages": [],
-   "controls": [],
+   "pages": [
+    "accounts"
+   ],
+   "controls": [
+    "accounts/node.sso.secret",
+    "accounts/node.sso.secret.secret"
+   ],
    "confirm": {
     "kind": "typed",
     "effect": "page",
@@ -5944,9 +6121,8 @@
     }
    },
    "undo": null,
-   "proposable": false,
-   "helpKey": "node.sso.secret",
-   "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
+   "proposable": true,
+   "helpKey": "node.sso.secret"
   },
   {
    "id": "node.sso.endpoints",
@@ -5969,8 +6145,12 @@
     "network": true,
     "root": "none"
    },
-   "pages": [],
-   "controls": [],
+   "pages": [
+    "accounts"
+   ],
+   "controls": [
+    "accounts/node.sso.endpoints"
+   ],
    "confirm": {
     "kind": "typed",
     "effect": "page",
@@ -5983,9 +6163,8 @@
     }
    },
    "undo": null,
-   "proposable": false,
-   "helpKey": "node.sso.endpoints",
-   "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
+   "proposable": true,
+   "helpKey": "node.sso.endpoints"
   },
   {
    "id": "node.sso.approve",
@@ -6008,8 +6187,12 @@
     "network": false,
     "root": "none"
    },
-   "pages": [],
-   "controls": [],
+   "pages": [
+    "accounts"
+   ],
+   "controls": [
+    "accounts/node.sso.approve"
+   ],
    "confirm": {
     "kind": "typed",
     "effect": "page",
@@ -6022,9 +6205,8 @@
     }
    },
    "undo": null,
-   "proposable": false,
-   "helpKey": "node.sso.approve",
-   "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
+   "proposable": true,
+   "helpKey": "node.sso.approve"
   },
   {
    "id": "node.sso.test",
@@ -6047,8 +6229,12 @@
     "network": false,
     "root": "none"
    },
-   "pages": [],
-   "controls": [],
+   "pages": [
+    "accounts"
+   ],
+   "controls": [
+    "accounts/node.sso.test"
+   ],
    "confirm": {
     "kind": "typed",
     "effect": "page",
@@ -6061,9 +6247,8 @@
     }
    },
    "undo": null,
-   "proposable": false,
-   "helpKey": "node.sso.test",
-   "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
+   "proposable": true,
+   "helpKey": "node.sso.test"
   },
   {
    "id": "node.sso.links",
@@ -6156,8 +6341,12 @@
     "network": false,
     "root": "none"
    },
-   "pages": [],
-   "controls": [],
+   "pages": [
+    "accounts"
+   ],
+   "controls": [
+    "accounts/node.sso.temp-password"
+   ],
    "confirm": {
     "kind": "typed",
     "effect": "page",
@@ -6170,9 +6359,8 @@
     }
    },
    "undo": null,
-   "proposable": false,
-   "helpKey": "node.sso.temp-password",
-   "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
+   "proposable": true,
+   "helpKey": "node.sso.temp-password"
   },
   {
    "id": "node.sso.approve-link",
@@ -6203,8 +6391,12 @@
     "network": false,
     "root": "none"
    },
-   "pages": [],
-   "controls": [],
+   "pages": [
+    "accounts"
+   ],
+   "controls": [
+    "accounts/node.sso.approve-link"
+   ],
    "confirm": {
     "kind": "typed",
     "effect": "page",
@@ -6217,9 +6409,8 @@
     }
    },
    "undo": null,
-   "proposable": false,
-   "helpKey": "node.sso.approve-link",
-   "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
+   "proposable": true,
+   "helpKey": "node.sso.approve-link"
   },
   {
    "id": "node.sso.clear-deny",
@@ -6250,8 +6441,12 @@
     "network": false,
     "root": "none"
    },
-   "pages": [],
-   "controls": [],
+   "pages": [
+    "accounts"
+   ],
+   "controls": [
+    "accounts/node.sso.clear-deny"
+   ],
    "confirm": {
     "kind": "typed",
     "effect": "page",
@@ -6264,9 +6459,8 @@
     }
    },
    "undo": null,
-   "proposable": false,
-   "helpKey": "node.sso.clear-deny",
-   "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
+   "proposable": true,
+   "helpKey": "node.sso.clear-deny"
   },
   {
    "id": "node.user.unlock",
@@ -6297,8 +6491,12 @@
     "network": false,
     "root": "none"
    },
-   "pages": [],
-   "controls": [],
+   "pages": [
+    "accounts"
+   ],
+   "controls": [
+    "accounts/node.user.unlock"
+   ],
    "confirm": {
     "kind": "typed",
     "effect": "page",
@@ -6311,9 +6509,8 @@
     }
    },
    "undo": null,
-   "proposable": false,
-   "helpKey": "node.user.unlock",
-   "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
+   "proposable": true,
+   "helpKey": "node.user.unlock"
   },
   {
    "id": "remote.setup",
