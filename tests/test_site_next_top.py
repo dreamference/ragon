@@ -270,7 +270,7 @@ def test_theme_is_light_by_default_and_dark_only_when_stored_as_dark() -> None:
 def test_theme_switch_sits_in_the_top_bar_after_docs_before_the_star() -> None:
     html = SECTION.read_text(encoding="utf-8")
     switch = re.search(
-        r'<button type="button" class="top-btn top-theme" aria-pressed="false" '
+        r'<button type="button" class="top-btn top-theme" aria-pressed="true" '
         r'aria-label="\{\{top\.theme_light\}\}">',
         html,
     )
@@ -408,7 +408,7 @@ def test_lang_switch_arrow_keys_move_between_the_links() -> None:
 def test_a_stored_dark_choice_is_kept_and_the_dark_logo_mark_follows_it() -> None:
     script = THEME_JS.read_text(encoding="utf-8")
     assert 'stored() === "dark"' in script
-    assert 'remember(next)' in script
+    assert "remember(next)" in script
     css = (REPO / "website" / "src" / "next" / "css" / "editor.css").read_text(encoding="utf-8")
     assert "[data-theme=dark] #editor .integration-mark .mark-dark { display: block; }" in css
 
@@ -416,3 +416,10 @@ def test_a_stored_dark_choice_is_kept_and_the_dark_logo_mark_follows_it() -> Non
 def test_docs_palette_lists_the_light_scheme_first() -> None:
     text = (REPO / "mkdocs.yml").read_text(encoding="utf-8")
     assert text.index("scheme: default") < text.index("scheme: slate")
+
+
+def test_light_default_keeps_the_skip_link_and_terminal_prompt_readable() -> None:
+    css = REPO / "website" / "src" / "next" / "css"
+    assert "color: #0a0a0a;" in (css / "base.css").read_text(encoding="utf-8")
+    surfaces = (css / "surfaces.css").read_text(encoding="utf-8")
+    assert ".terminal-prompt {\n  color: var(--color-accent-ink);" in surfaces
