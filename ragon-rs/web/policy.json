@@ -414,6 +414,13 @@
       "admin/v1/operation": {
         "node": "nodeId",
         "job": "jobId"
+      },
+      "admin/v1/operations": {
+        "node": "nodeId",
+        "state": [
+          "running"
+        ],
+        "pageToken": "text:512?"
       }
     },
     "pickLists": {

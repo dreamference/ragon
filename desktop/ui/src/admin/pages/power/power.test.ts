@@ -1,6 +1,6 @@
 import { createElement as h } from "react";
 import { renderToStaticMarkup as render } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { PowerBody } from "./PowerPage";
 import { mockPower, powerRefusal, requestPower, restartService } from "./powerFlow";
 
@@ -56,4 +56,22 @@ it("checks for running work before opening the power confirmation", async () => 
   expect(await powerRefusal(transport.jobs, "n1", false)).toMatchObject({ phase: "refused", running: ["j1"] });
   expect(transport.calls).toEqual([]);
   expect(await powerRefusal(transport.jobs, "n1", true)).toBeNull();
+});
+
+describe("the running-jobs read of the power page", () => {
+  it("lists the node's running operations over v1, with the session's token", async () => {
+    const seen: { url: string; headers: Record<string, string> }[] = [];
+    vi.stubGlobal("localStorage", { getItem: () => "tok" });
+    vi.stubGlobal("fetch", async (url: string, init: { headers: Record<string, string> }) => {
+      seen.push({ url, headers: init.headers });
+      return { status: 200, headers: { get: () => "application/json" }, json: async () => ({ items: [] }) };
+    });
+    const { webAdminMessage } = await import("../../production");
+    const node = "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e";
+    const reply = await webAdminMessage({ type: "admin/v1/operations", node, state: "running" });
+    vi.unstubAllGlobals();
+    expect(reply).toEqual({ status: 200, body: { items: [] } });
+    expect(seen[0].url).toBe(`/api/admin/v1/nodes/${node}/operations?pageSize=200&state=running`);
+    expect(seen[0].headers.Authorization).toBe("Bearer tok");
+  });
 });
