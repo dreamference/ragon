@@ -15037,6 +15037,86 @@
    "action": "node.user.import"
   },
   {
+   "path": "node signing-key",
+   "help": "The primary's token signing-key rollover",
+   "options": [
+    {
+     "name": "--json",
+     "dest": "json",
+     "help": "Print one JSON document"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "node signing-key status",
+   "help": "Current, next and retiring key ids and times",
+   "options": [
+    {
+     "name": "--json",
+     "dest": "json",
+     "help": "Print one JSON document"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "node signing-key rotate",
+   "help": "Rotate now: list a new key; it signs an hour later (no waiting is skipped)",
+   "options": [
+    {
+     "name": "--acknowledge-old-members",
+     "dest": "acknowledge_old_members",
+     "help": "Go on although a paired member may not re-read the key set"
+    },
+    {
+     "name": "--json",
+     "dest": "json",
+     "help": "Print one JSON document"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "node signing-key rotate-and-retire",
+   "help": "Suspected compromise: a new key signs at once and every old key leaves the JWKS",
+   "options": [
+    {
+     "name": "--acknowledge-old-members",
+     "dest": "acknowledge_old_members",
+     "help": "Go on although a paired member may not re-read the key set"
+    },
+    {
+     "name": "--json",
+     "dest": "json",
+     "help": "Print one JSON document"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "node signing-key auto",
+   "help": "The automatic rollover interval, 30 to 365 days, or off",
+   "options": [
+    {
+     "name": "days",
+     "dest": "days",
+     "help": "30..365, or `off`"
+    },
+    {
+     "name": "--reason",
+     "dest": "reason",
+     "help": "Why, when it is switched off (audited)"
+    },
+    {
+     "name": "--json",
+     "dest": "json",
+     "help": "Print one JSON document"
+    }
+   ],
+   "action": null
+  },
+  {
    "path": "node sso",
    "help": "Company sign-in (one OpenID Connect provider) on this primary",
    "options": [],

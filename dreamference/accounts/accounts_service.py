@@ -20,6 +20,7 @@ from typing import Any, Final
 
 from dreamference.accounts.accounts_error import AccountsError
 from dreamference.accounts.accounts_jwt import KEY_FILE, AccountsJwt
+from dreamference.accounts.accounts_key_set import AccountsKeySet
 from dreamference.accounts.accounts_oauth import AccountsOauth
 from dreamference.accounts.accounts_secondary import AccountsSecondary
 from dreamference.accounts.accounts_store import AccountsStore
@@ -62,6 +63,11 @@ class AccountsService:
             NodeIdentity.read() or "",
             store.primary_name,
         )
+        from dreamference.accounts.accounts_key_admin import AccountsKeyAdmin
+
+        AccountsKeySet.ensure_envelope(signer.key_path)  # before any rollover can change the key
+        signer.keyset.journal = store.audit_sink
+        signer.keyset.members = AccountsKeyAdmin.paired_members
         return AccountsOauth(store, signer, log=cls.log, on_first=lambda: cls.first_account(store))
 
     @classmethod

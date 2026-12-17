@@ -614,3 +614,5 @@
 /tests/data/sidecar_conformance/w3/w3_corpus.py @dreamference/quality
 /tests/test_w3_corpus.py @dreamference/quality
 /conformance/admin-api/                          @dreamference/quality
+/tests/test_accounts_key_set.py                  @dreamference/nodes @dreamference/security
+/tests/test_accounts_envelope_jwt.py             @dreamference/nodes @dreamference/security

@@ -12,7 +12,8 @@ It runs beside the model gate, not in it: the user unit `ragon-accounts.service`
 | `accounts_service.py`, `accounts_oauth.py`, `accounts_jwt.py`, `accounts_auth_code.py` | `/oauth/token` grants, the vendor-shaped tokens and claims, authorization codes |
 | `accounts_device.py`, `accounts_device_entry.py` | the device authorization flow and its entry page |
 | `accounts_admin.py`, `accounts_migrate.py` | `ragon-admin node user …`, `node primary`, `node migrate` |
-| `accounts_secondary.py` | a secondary's pinned primary, public key and 60 s answer cache; it keeps no accounts |
+| `accounts_secondary.py` | a secondary's pinned primary, its key set (re-read hourly and on an unknown key id, at most once a minute) and 60 s answer cache; it keeps no accounts |
+| `accounts_key_set.py`, `accounts_key_admin.py` | the signing-key rollover: current, next and retiring key files, the timetable, `ragon-admin node signing-key {status,rotate,rotate-and-retire,auto}` |
 | `accounts_bindings.py` | phone and chat pairings |
 | `accounts_usage.py` | usage per user, day and client kind, and the unauthenticated counts |
 | `accounts_forgejo_client.py`, `forge_oauth_client.py`, `forge_accounts.py` | Forgejo sign-in through the primary |
@@ -43,3 +44,7 @@ It runs beside the model gate, not in it: the user unit `ragon-accounts.service`
 - A password never goes on a command line, into a log or an audit line.
 - A secondary stores no accounts; do not add a table to it.
 - The gate check of AUTH §10 (served and counted in 0.9.9, refused at 1.0) has its own tests; a change to the gate runs them.
+
+## Signing-key rollover (ENTERPRISE_AUTH §6.2)
+
+`signing-key.pem` stays the current key (an upgraded node's single key is simply current: nothing else is written until a step happens). A rollover adds `signing-key-next.pem` (listed in the JWKS at once, signs an hour later), then moves the old key to `signing-key-retiring.pem` (listed 3,900 s more, then its private part is deleted); `signing-keys.json` holds only times and key ids. Every file is 0600 and every change takes `signing-keys.lock`. The service and `ragon-admin` are different processes: the service re-reads when the state file changes and runs the timed steps (promote, delete, the 90-day automatic start) lazily on its next sign, verify or JWKS call. `rotate-and-retire` makes a new key current at once and removes every older key (and a staged one); outstanding access tokens stop verifying and clients use their refresh tokens. `rotate` and `rotate-and-retire` are refused while a paired member advertises a release before 0.9.11 or none (an unknown member counts as old); `--acknowledge-old-members` overrides it by hand, the automatic start never does. A secondary re-reads on `GET /.well-known/jwks.json?kid=<unknown>` (the gate names the kid of the token it could not verify) and every hour; a failed re-read keeps the held set. The Admin envelope signer has its own key, `admin-envelope-key.pem` (`AccountsEnvelopeJwt`), never rolled with this set: members pin its public key at pairing. It is a copy of the signing key made before the first rollover (an upgrade's pins keep verifying); its rotation stays with node certificates and fleet PKI (3.0). A primary move snapshots and restores the whole set (`signing-key*.pem`, `signing-keys.json`) and the envelope key, and relays the envelope public key to followers.

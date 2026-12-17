@@ -205,6 +205,10 @@
     "adapter-receive"
    ],
    "node.undrain": "no-cli",
+   "node.signing-key.auto": "local",
+   "node.signing-key.rotate": "local",
+   "node.signing-key.rotate-and-retire": "local",
+   "node.signing-key.status": "local",
    "node.sso.approve": "local",
    "node.sso.approve-link": "local",
    "node.sso.ca": "local",
