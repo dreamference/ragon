@@ -257,6 +257,28 @@ describe("Trusted resolution (18.2: the click owns the change)", () => {
     expect(render(h(Confirmation, { action: risky, inputs: {}, node: primary, accounts: false, box: true,
       typed: { label: "Type it", phrase: "Alpha" }, confirm: () => {}, close: () => {} }))).toContain('data-phrase="Alpha"');
   });
+  it("states, for the conformance driver, what the confirmation asks before anything is typed", () => {
+    const form = (markup: string) => markup.match(/<form[^>]*>/)?.[0] ?? "";
+    const risky: Action = { id: "sample.restart", area: "server", label: "Restart", risk: "risky", inputs: {},
+      effect: () => "", command: () => "" };
+    const danger: Action = { ...risky, id: "sample.wipe", risk: "danger" };
+    const base = { inputs: {}, node: primary, box: true, confirm: () => {}, close: () => {} };
+    expect(form(render(h(Confirmation, { ...base, action: risky, accounts: true }))))
+      .toMatch(/data-testid="ask-confirm-form" data-typed="none" data-step-up="none" data-step-needed="no" data-ready="yes"/);
+    const typed = render(h(Confirmation, { ...base, action: risky, accounts: true, typed: { label: "Type it", phrase: "Alpha" } }));
+    expect(form(typed)).toContain('data-phrase="Alpha" data-typed="empty" data-step-up="none" data-step-needed="no" data-ready="no"');
+    const stepped = render(h(Confirmation, { ...base, action: danger, accounts: true, stepUp: true, typed: { label: "Type it", phrase: "Alpha" } }));
+    expect(form(stepped)).toContain('data-step-up="shown" data-step-needed="yes" data-ready="no"');
+    expect(stepped).toContain('data-testid="ask-step-up"');
+    expect(stepped).toContain('data-testid="ask-step-needed"');
+    // Without accounts the node's name check is its own typed field, never labelled step-up.
+    const named = render(h(Confirmation, { ...base, action: danger, accounts: false, typed: { label: "Type it", phrase: "Alpha" } }));
+    expect(named).toContain(`data-testid="ask-confirm-name" data-phrase="${primary.name}"`);
+    expect(named).not.toContain('data-testid="ask-step-up"');
+    expect(form(named)).toContain('data-phrase="Alpha" data-typed="empty" data-step-up="none"');
+    // The page's own dialog carries none of it.
+    expect(render(h(Confirmation, { ...base, action: risky, accounts: true, box: false }))).not.toContain("data-typed");
+  });
 
   it("labels a destination from the catalogue, never from the model", () => {
     expect(resolveTarget(transport, { area: "accounts", control: "node.user.invite.role" }, primary))
