@@ -62,12 +62,19 @@ def test_launchd_starts_stops_and_reads_a_job(monkeypatch, manager):
         "--job",
         JOB,
     ]
+    assert plistlib.loads(definition.read_bytes())["EnvironmentVariables"] == {"HOME": str(Path.home())}
     assert calls == [["launchctl", "bootstrap", "user/501", str(definition)]]
     for printed, answer in (
         ("\tstate = running\n\tlast exit code = (never exited)\n", "active"),
         ("\tstate = spawn scheduled\n\tlast exit code = (never exited)\n", "active"),
         ("\tstate = not running\n\tlast exit code = 0\n", "inactive"),
         ("\tstate = not running\n\tlast exit code = 1\n", "failed"),
+        # Killed by a signal: never exited, yet not running.
+        (
+            "\tstate = not running\n\tlast exit code = (never exited)\n"
+            "\tlast terminating signal = Killed: 9\n",
+            "failed",
+        ),
     ):
         answers["print"] = (0, printed)
         _state(answer, "darwin")
@@ -159,6 +166,9 @@ def test_task_scheduler_starts_stops_and_reads_a_job(monkeypatch, manager):
     assert "<Command>/opt/ragon/bin/ragon-admin</Command>" in text
     assert f"<Arguments>admin-exec --job {JOB}</Arguments>" in text
     assert "<ExecutionTimeLimit>PT28800S</ExecutionTimeLimit>" in text
+    assert "<LogonType>S4U</LogonType>" in text
+    assert "InteractiveToken" not in text
+    assert "<UserId>NT SERVICE\\ragon-node</UserId>" in text
     assert [call[1] for call in calls] == ["/Create", "/Run"]
     for printed, answer in (
         ("Running 267009", "active"),
@@ -173,8 +183,28 @@ def test_task_scheduler_starts_stops_and_reads_a_job(monkeypatch, manager):
         answers["powershell"] = (0, printed)
         _state(answer, "win32")
     calls.clear()
+    answers["powershell"] = (0, "Ready 267014")
     AdminJobs.systemctl(["stop", "--no-block", UNIT])
-    assert [call[1] for call in calls] == ["/End", "/Delete"]
+    assert [call[1] for call in calls] == ["/End", "-NoProfile", "/Delete"]
+
+
+def test_a_stop_keeps_the_task_while_its_process_runs(monkeypatch, manager):
+    calls, answers = manager
+    _on(monkeypatch, "win32")
+    answers["/End"] = (1, "")
+    for state in ("Running 267009", "", "Queued 0"):
+        calls.clear()
+        answers["powershell"] = (0, state)
+        assert AdminJobs.systemctl(["stop", UNIT]).returncode == 1
+        assert "/Delete" not in [call[1] for call in calls]
+
+
+def test_a_task_that_cannot_be_run_is_deleted(monkeypatch, manager):
+    calls, answers = manager
+    _on(monkeypatch, "win32")
+    answers["/Run"] = (1, "")
+    assert AdminJobs.systemctl(["start", UNIT]).returncode == 1
+    assert [call[1] for call in calls] == ["/Create", "/Run", "/Delete"]
 
 
 def test_a_definition_the_manager_refuses_is_not_run(monkeypatch, manager):

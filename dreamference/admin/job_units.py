@@ -39,12 +39,17 @@ LAUNCHD_ABSENT: Final[int] = 113
 # Task Scheduler's last results: running, not yet run, ended by a stop.
 TASK_PENDING: Final[tuple[str, ...]] = ("267009", "267011")
 TASK_STOPPED: Final[str] = "267014"
+# The node service's own virtual account: a task of its own runs logged off (S4U), with nobody signed in.
+TASK_USER: Final[str] = "NT SERVICE\\ragon-node"
+TASK_LIVE: Final[tuple[str, ...]] = ("Running", "Queued")
+SIGNAL_FIELD: Final[str] = "last terminating signal"
 
 TASK_XML: Final[str] = """<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <Principals>
     <Principal id="Author">
-      <LogonType>InteractiveToken</LogonType>
+      <UserId>{user}</UserId>
+      <LogonType>S4U</LogonType>
       <RunLevel>LeastPrivilege</RunLevel>
     </Principal>
   </Principals>
@@ -163,6 +168,8 @@ class NativeJobUnits:
                         "RunAtLoad": True,
                         "KeepAlive": False,
                         "Nice": 5,
+                        # A daemon's job has no login environment of its own.
+                        "EnvironmentVariables": {"HOME": str(Path.home())},
                     }
                 )
             )
@@ -180,7 +187,8 @@ class NativeJobUnits:
             if separator:
                 fields.setdefault(name, value)
         ended = fields.get("last exit code", "(never exited)")
-        if fields.get("state") == RUNNING or ended.startswith("("):
+        killed = SIGNAL_FIELD in fields
+        if fields.get("state") == RUNNING or (ended.startswith("(") and not killed):
             return cls._answer(0, "active")
         # An ended service stays loaded until it is removed.
         cls.run(["launchctl", "bootout", service])
@@ -192,24 +200,40 @@ class NativeJobUnits:
         if verb == START:
             definition.write_text(
                 TASK_XML.format(
-                    seconds=RUNTIME_MAX_SECONDS, command=escape(cls.admin_bin), job=job
+                    seconds=RUNTIME_MAX_SECONDS,
+                    command=escape(cls.admin_bin),
+                    job=job,
+                    user=escape(TASK_USER),
                 ),
                 encoding="utf-16",
             )
             made = cls.run(["schtasks", "/Create", "/TN", name, "/XML", str(definition), "/F"])
             if made.returncode != 0:
                 return made
-            return cls.run(["schtasks", "/Run", "/TN", name])
+            started = cls.run(["schtasks", "/Run", "/TN", name])
+            if started.returncode != 0:
+                # A Ready task nobody ran would be reported active for ever.
+                cls.run(["schtasks", "/Delete", "/TN", name, "/F"])
+            return started
         if verb == STOP:
             ended = cls.run(["schtasks", "/End", "/TN", name])
+            # Remove the task, and so release the job's node, only once the process is gone.
+            if cls._task_state_name(name) in TASK_LIVE:
+                return cls._answer(1, error=ended.stderr or "the task is still running")
             cls.run(["schtasks", "/Delete", "/TN", name, "/F"])
-            return ended
+            return cls._answer(0)
         return cls._task_state(name)
 
     @classmethod
-    def _task_state(cls, name: str) -> subprocess.CompletedProcess:
-        # The cmdlets answer with enum names; `schtasks /Query` answers in the system's language.
-        asked = cls.run(
+    def _task_state_name(cls, name: str) -> str:
+        """Returns: str: The task's state, or `Running` when it cannot be read (keep the hold)."""
+        answered = cls._task_query(name)
+        state = answered.stdout.strip().partition(" ")[0]
+        return state if answered.returncode == 0 and state in TASK_STATES else "Running"
+
+    @classmethod
+    def _task_query(cls, name: str) -> subprocess.CompletedProcess:
+        return cls.run(
             [
                 "powershell",
                 "-NoProfile",
@@ -220,6 +244,11 @@ class NativeJobUnits:
                 "'{0} {1}' -f $t.State, ($t | Get-ScheduledTaskInfo).LastTaskResult }",
             ]
         )
+
+    @classmethod
+    def _task_state(cls, name: str) -> subprocess.CompletedProcess:
+        # The cmdlets answer with enum names; `schtasks /Query` answers in the system's language.
+        asked = cls._task_query(name)
         state, _, result = asked.stdout.strip().partition(" ")
         if asked.returncode != 0 or state not in TASK_STATES:
             return cls._answer(1, error=asked.stderr)
