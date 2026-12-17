@@ -117,3 +117,83 @@ describe("the idle lock's unlock over v1", () => {
     expect(seen[0].headers.Authorization).toBe("Bearer tok");
   });
 });
+
+const NODES = { primary: "primary", nodes: [{ id: "primary", name: "Primary", state: "online" }, { id: "member", name: "Member", state: "online" }] };
+const CATALOGUE = { messages: { "admin/v1/operations": {} }, actions: { "dashboard.summary": { risk: "read" }, "diag.bundle": { risk: "read" }, "backup.now": { risk: "change" } } };
+const operation = (id: string, node: string, action: string, state: string) =>
+  ({ id, node, action, state, cancellable: true, submittedAt: "2026-12-16T09:00:00Z", startedAt: "2026-12-16T09:00:01Z", endedAt: null });
+
+describe("the jobs list and cancel over v1's operations", () => {
+  it("lists each node's operations (succeeded is done) and pages them", async () => {
+    const asked: string[] = [];
+        const transport = await connectAdmin(async message => {
+      if (message.type === "admin/nodes") return { status: 200, body: NODES };
+      if (message.type === "admin/catalogue") return { status: 200, body: CATALOGUE };
+      if (message.type === "admin/v1/operations") {
+        asked.push(`${String(message.node)}:${String(message.pageToken ?? "")}`);
+        if (message.node === "member") {
+          return { status: 200, body: { items: [operation("fedcba9876543210", "member", "backup.now", "succeeded")] } };
+        }
+        return message.pageToken
+          ? { status: 200, body: { items: [operation("0123456789abcdef", "primary", "diag.bundle", "running")] } }
+          : { status: 200, body: { items: [], nextPageToken: "more" } };
+      }
+      return { status: 404, body: {} };
+    }, true);
+    expect(transport.idleLock!().locked).toBe(false);
+    await transport.refreshJobs!();
+    expect(asked.slice(1)).toEqual(["primary:", "primary:more", "member:"]);
+    expect(transport.jobs("primary")[0].state).toBe("running");
+    expect(transport.jobs("member")[0].state).toBe("done");
+    expect(transport.jobs("member")[0].label).toBe("Back up now");
+  });
+
+  it("opens locked when the load's operations read answers 423", async () => {
+    const transport = await connectAdmin(async message => {
+      if (message.type === "admin/nodes") return { status: 200, body: NODES };
+      if (message.type === "admin/catalogue") return { status: 200, body: CATALOGUE };
+      return message.type === "admin/v1/operations" ? { status: 423, body: { locked: "idle" } } : { status: 404, body: {} };
+    }, true);
+    expect(transport.idleLock!().locked).toBe(true);
+  });
+
+  it("cancels over v1: cancelling on a 202, and the job goes back with the reason on a refusal", async () => {
+    let answer: { status: number; body: unknown } = { status: 404, body: { error: { code: "not_found", message: "No such operation." } } };
+    const seen: Record<string, unknown>[] = [];
+    const transport = await connectAdmin(async message => {
+      if (message.type === "admin/nodes") return { status: 200, body: NODES };
+      if (message.type === "admin/catalogue") return { status: 200, body: CATALOGUE };
+      if (message.type === "admin/v1/operations") {
+        return { status: 200, body: { items: message.node === "primary" ? [operation("0123456789abcdef", "primary", "diag.bundle", "running")] : [] } };
+      }
+      if (message.type === "admin/v1/cancel") {
+        seen.push(message);
+        return answer;
+      }
+      return { status: 404, body: {} };
+    }, true);
+    await transport.refreshJobs!();
+    await expect(transport.cancelJob!("0123456789abcdef")).rejects.toThrow();
+    expect(transport.jobs("primary")[0].state).toBe("running");
+    answer = { status: 202, body: { ...operation("0123456789abcdef", "primary", "diag.bundle", "cancelling") } };
+    await transport.cancelJob!("0123456789abcdef");
+    expect(transport.jobs("primary")[0].state).toBe("cancelling");
+    expect(seen.map(message => [message.node, message.job, typeof message.nonce])).toEqual([["primary", "0123456789abcdef", "string"], ["primary", "0123456789abcdef", "string"]]);
+  });
+
+  it("posts a cancel to the operation's :cancel route with the request's key", async () => {
+    const seen: { url: string; method: string; headers: Record<string, string> }[] = [];
+    vi.stubGlobal("localStorage", { getItem: () => null });
+    vi.stubGlobal("fetch", async (url: string, init: { method: string; headers: Record<string, string> }) => {
+      seen.push({ url, ...init });
+      return { status: 202, headers: { get: () => "application/json" }, json: async () => ({}) };
+    });
+    const node = "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e";
+    await webAdminMessage({ type: "admin/v1/cancel", node, job: "0123456789abcdef", nonce: "8d0f7780-8536-41ef-a2e5-6d8f0c2c1a40" });
+    await webAdminMessage({ type: "admin/v1/operations", node });
+    vi.unstubAllGlobals();
+    expect(seen[0]).toMatchObject({ url: `/api/admin/v1/nodes/${node}/operations/0123456789abcdef:cancel`, method: "POST" });
+    expect(seen[0].headers["Idempotency-Key"]).toBe("8d0f7780-8536-41ef-a2e5-6d8f0c2c1a40");
+    expect(seen[1]).toMatchObject({ url: `/api/admin/v1/nodes/${node}/operations?pageSize=200`, method: "GET" });
+  });
+});

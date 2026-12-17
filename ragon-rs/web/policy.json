@@ -417,6 +417,16 @@
       "admin/v1/operation": {
         "node": "nodeId",
         "job": "jobId"
+      },
+      "admin/v1/operations": {
+        "node": "nodeId",
+        "state": "name?",
+        "pageToken": "text:512?"
+      },
+      "admin/v1/cancel": {
+        "node": "nodeId",
+        "job": "jobId",
+        "nonce": "uuid"
       }
     },
     "pickLists": {

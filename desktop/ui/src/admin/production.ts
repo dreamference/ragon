@@ -31,12 +31,13 @@ import {
   keysActions,
   registerKeysHelp,
 } from "./pages/keys/keys";
+import { jobsText } from "./pages/jobs/english";
 import {
   humanActionLabel,
   NO_CANCEL_ACTIONS,
   parseJobRecord,
 } from "./pages/jobs/jobs";
-import type { Action, AdminOperationState, AdminOperationStatus, AdminTransport, AskCancelReceipt, AskCancelResult, AskCancelState, AskFleetMember, AskPageInput, AskRefusal, AskReview, AskReviewRequest, IdleLockState, Inputs, Job, NodeInfo, Request, Result, StepUpRequired } from "./transport";
+import type { Action, AdminOperationState, AdminOperationStatus, AdminTransport, AskCancelReceipt, AskCancelResult, AskCancelState, AskFleetMember, AskPageInput, AskRefusal, AskReview, AskReviewRequest, IdleLockState, Inputs, Job, JobState, NodeInfo, Request, Result, StepUpRequired } from "./transport";
 import { sendOnV1, withBools } from "./v1Send";
 
 registerSidecarsHelp(helpEn);
@@ -104,6 +105,21 @@ function isDestructiveCatalogueCall(action: string, inputs: ObjectValue): boolea
   return false;
 }
 
+async function v1Fetch(built: ReturnType<typeof restRequest>, token: string | null): Promise<Answer> {
+  const headers: Record<string, string> = { ...built.headers, Accept: "application/json" };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const reply = await fetch(built.url, {
+    method: built.method,
+    headers,
+    ...(built.body !== undefined ? { body: built.body } : {}),
+    credentials: "same-origin",
+    cache: "no-store",
+    redirect: "error",
+  });
+  const body: unknown = reply.headers.get("content-type")?.includes("application/json") ? await reply.json() : null;
+  return { status: reply.status, body };
+}
+
 // A same-origin POST carries the browser's own Origin. Reviewed Ask operations and assistant
 // review/step-up endpoints call only the generated v1 routes.
 export async function webAdminMessage({ type, ...fields }: AdminMessage): Promise<Answer> {
@@ -143,6 +159,19 @@ export async function webAdminMessage({ type, ...fields }: AdminMessage): Promis
     });
     const body: unknown = reply.headers.get("content-type")?.includes("application/json") ? await reply.json() : null;
     return { status: reply.status, body };
+  }
+
+  if (type === "admin/v1/operations" && typeof fields.node === "string") {
+    const built = restRequest({
+      operation: "operations",
+      node: fields.node,
+      inputs: { pageSize: 200, ...(typeof fields.state === "string" && { state: fields.state }), ...(typeof fields.pageToken === "string" && { pageToken: fields.pageToken }) },
+    });
+    return v1Fetch(built, token);
+  }
+
+  if (type === "admin/v1/cancel" && typeof fields.node === "string" && typeof fields.job === "string" && typeof fields.nonce === "string") {
+    return v1Fetch(restRequest({ operation: "cancelOperation", node: fields.node, params: { id: fields.job }, nonce: fields.nonce }), token);
   }
 
   if (type === "admin/v1/unlock") {
@@ -566,6 +595,40 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
   const resolveActionLabel = (actionId: string): string =>
     humanActionLabel(actionId, available.find(item => item.id === actionId)?.label);
 
+  // One node's operations, a page of 200 at a time; a list past the cap fails rather than passing as complete.
+  const listOperations = async (node: string): Promise<ObjectValue[]> => {
+    const items: ObjectValue[] = [];
+    let pageToken: string | undefined;
+    for (let page = 0; page < 5; page += 1) {
+      const body = successful(await call({ type: "admin/v1/operations", node, ...(pageToken && { pageToken }) }));
+      if (!Array.isArray(body.items)) throw new Error(en.failed);
+      items.push(...body.items.map(item => {
+        const operation = object(item);
+        return { ...operation, state: operation.state === "succeeded" ? "done" : operation.state };
+      }));
+      if (typeof body.nextPageToken !== "string") return items;
+      pageToken = body.nextPageToken;
+    }
+    throw new Error(en.failed);
+  };
+  const ingestJobs = (rawList: unknown, scopedNode?: string) => {
+    if (!Array.isArray(rawList)) return;
+    const seen = new Set<string>();
+    for (const item of rawList) {
+      const parsed = parseJobRecord(item, resolveActionLabel, (item && typeof item === "object" && typeof (item as ObjectValue).id === "string") ? jobs.get(String((item as ObjectValue).id)) : undefined);
+      if (!parsed) continue;
+      seen.add(parsed.id);
+      jobs.set(parsed.id, parsed);
+    }
+    for (const [id, existing] of jobs) {
+      if (scopedNode && existing.node !== scopedNode) continue;
+      if (!seen.has(id) && existing.state !== "cancelling") {
+        jobs.delete(id);
+      }
+    }
+    notifyJobs();
+  };
+
   let idleLock: IdleLockState = { locked: false, busy: false, error: "" };
   const idleListeners = new Set<() => void>();
   interface LockedWaiter {
@@ -610,6 +673,26 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
       const seeded = capabilityFromNode(node);
       if (seeded) nodeSources.set(node.id, seeded);
     }
+    // A locked box answers 423 to any Admin read: one list of the primary's operations tells at load.
+    const hasOperations =
+      nextCatalogue.messages !== null &&
+      typeof nextCatalogue.messages === "object" &&
+      !Array.isArray(nextCatalogue.messages) &&
+      Object.hasOwn(nextCatalogue.messages, "admin/v1/operations");
+    if (hasOperations) await send({ type: "admin/v1/operations", node: primary })
+      .then(reply => {
+        if (reply.status === 423) {
+          setIdle({ locked: true, busy: false, error: "" });
+          return;
+        }
+        if (reply.status >= 200 && reply.status < 300 && reply.body !== null && typeof reply.body === "object" && Array.isArray((reply.body as ObjectValue).items)) {
+          ingestJobs(((reply.body as ObjectValue).items as unknown[]).map(item => {
+            const operation = object(item);
+            return { ...operation, state: operation.state === "succeeded" ? "done" : operation.state };
+          }), primary);
+        }
+      })
+      .catch(() => {});
     return "ok";
   };
 
@@ -725,6 +808,51 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
       }
       throw error;
     }
+  };
+
+  const cancelJob = async (id: string): Promise<void> => {
+    const current = jobs.get(id);
+    if (!current) throw new Error(en.failed);
+    const priorState: JobState = current.state === "cancelling" ? "running" : current.state;
+    jobs.set(id, { ...current, state: "cancelling", cancelError: undefined });
+    notifyJobs();
+    let reply: Answer;
+    try {
+      reply = await call({ type: "admin/v1/cancel", node: current.node, job: id, nonce: nonce() });
+    } catch (err) {
+      const reason = err instanceof Error && err.message ? err.message : jobsText.cancelFailed;
+      const latest = jobs.get(id) ?? current;
+      jobs.set(id, { ...latest, state: priorState, cancelError: reason });
+      notifyJobs();
+      throw new Error(reason);
+    }
+    const isOk =
+      reply.status >= 200 &&
+      reply.status < 300 &&
+      reply.body !== null &&
+      typeof reply.body === "object" &&
+      !Array.isArray(reply.body) &&
+      typeof (reply.body as ObjectValue).state === "string";
+    if (!isOk) {
+      const reason = errorMessage(reply.body, jobsText.cancelFailed);
+      const latest = jobs.get(id) ?? current;
+      jobs.set(id, { ...latest, state: priorState, cancelError: reason });
+      notifyJobs();
+      throw new Error(reason);
+    }
+    const latest = jobs.get(id) ?? current;
+    const nextStateRaw = (reply.body as ObjectValue).state;
+    const nextState: JobState =
+      nextStateRaw === "queued" || nextStateRaw === "running" || nextStateRaw === "cancelling"
+        ? "cancelling"
+        : nextStateRaw === "succeeded" ? "done"
+        : nextStateRaw === "failed" ||
+            nextStateRaw === "interrupted" ||
+            nextStateRaw === "cancelled"
+          ? nextStateRaw
+          : "cancelled";
+    jobs.set(id, { ...latest, state: nextState, cancelError: undefined });
+    notifyJobs();
   };
 
   return {
@@ -892,6 +1020,15 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
       jobListeners.add(listener);
       return () => { jobListeners.delete(listener); };
     },
+    async refreshJobs(targetNode) {
+      if (targetNode !== undefined) known(targetNode);
+      for (const node of targetNode !== undefined ? [targetNode] : nodes.map(item => item.id)) {
+        ingestJobs(await listOperations(node), node);
+      }
+      return targetNode !== undefined
+        ? [...jobs.values()].filter(job => job.node === targetNode)
+        : [...jobs.values()];
+    },
     async readJob(id) {
       if (!JOB_ID_RE.test(id)) return jobs.get(id) ?? null;
       // v1 reads an operation under its node: the job's own when this page knows it, else the primary's.
@@ -902,11 +1039,10 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
       notifyJobs();
       return parsed;
     },
+    cancelJob,
     cancel(id) {
-      const job = jobs.get(id);
-      if (!job) return;
-      void call({ type: "admin/cancel", job: id, nonce: nonce() }).then(successful)
-        .then(body => { if (body.ok === true) job.state = "cancelled"; }).catch(() => {});
+      if (!jobs.has(id)) return;
+      void cancelJob(id).catch(() => {});
     },
     idleLock: () => idleLock,
     watchIdleLock(listener) {
