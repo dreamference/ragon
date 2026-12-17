@@ -73,6 +73,12 @@ def _mock_systemctl(
     return calls
 
 
+@pytest.fixture(autouse=True)
+def _linux_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Runs every case as on the Linux host the systemd units belong to."""
+    monkeypatch.setattr("sys.platform", "linux")
+
+
 @contextmanager
 def _live_scheduler_standin(codex_home: Path, *, fresh: bool = True) -> Iterator[Path]:
     """Holds `.scheduler.lock` with a real OS flock and writes `scheduler.json`."""
@@ -247,6 +253,8 @@ def test_windows_platform_keeps_legacy_scheduler_path_until_phase_12(
     codex_home = tmp_path / "win-home"
     monkeypatch.setenv("CODEX_HOME", str(codex_home))
     monkeypatch.setattr("sys.platform", "win32")
+    # CPython 3.12.7 and later: `shutil.which` on a spoofed win32 reaches `_winapi`.
+    monkeypatch.setattr("shutil.which", lambda *_args, **_kwargs: None)
     commands = _mock_systemctl(monkeypatch)
     monkeypatch.setattr(NightShiftScheduler, "lingering", classmethod(lambda cls: True))
 
