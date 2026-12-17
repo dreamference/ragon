@@ -238,7 +238,9 @@ class RefreshRotation:
 
     @staticmethod
     def _successor(chain: sqlite3.Row, token: str, used: float) -> str:
-        mac = hmac.new(bytes.fromhex(chain["salt"]), f"{token}|{used!r}".encode(), "sha256")
+        # float(): the time read back from the store is a REAL, whatever the clock returned.
+        message = f"{token}|{float(used)!r}".encode()
+        mac = hmac.new(bytes.fromhex(chain["salt"]), message, "sha256")
         return base64.urlsafe_b64encode(mac.digest()).decode().rstrip("=")
 
     def _touch(self, row: sqlite3.Row, now: float) -> None:
