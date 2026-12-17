@@ -17,6 +17,9 @@ from pathlib import Path
 from typing import Final
 
 from dreamference.accounts.accounts_bindings import AccountsBindings
+from dreamference.accounts.accounts_enterprise_enforcement import (
+    AccountsEnterpriseEnforcement as Enforcement,
+)
 from dreamference.accounts.accounts_store import (
     AUDIT_TAG,
     ROLE_ADMIN,
@@ -31,6 +34,10 @@ from dreamference.accounts.refresh_rotation import RefreshRotation
 from dreamference.config.ports import DEFAULT_MODEL_PORT
 
 CMD_LOG: Final[str] = "log"
+CREATION_REFUSED_CLI: Final[str] = (
+    "Company sign-in is required: the person signs in with the company account, which makes"
+    " their account (`ragon-admin node sso mode` shows the policy)."
+)
 STAMP: Final[str] = "%Y-%m-%d %H:%M"
 COMMANDS: Final[tuple[str, ...]] = (
     "list",
@@ -263,6 +270,8 @@ class AccountsAdmin:
         ):
             cls._say(f"✅ {args.name} exists already")
             return
+        if Enforcement.creation_refused(store, args.name, "cli"):
+            raise AccountsError(CREATION_REFUSED_CLI)
         if getattr(args, "no_password", False):
             # A random password nobody sees; the user cannot sign in until `reset` gives a one-time
             # password, and that sign-in must set their own.

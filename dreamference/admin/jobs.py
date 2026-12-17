@@ -41,6 +41,7 @@ from pathlib import Path
 from threading import Thread
 from typing import Any, ClassVar, Final, TypeGuard, TypeVar, cast
 
+from dreamference.admin import catalogue
 from dreamference.config.file_lock import FileLock
 
 JOB_ID: Final[re.Pattern] = re.compile(r"[0-9a-f]{16}")
@@ -56,6 +57,8 @@ ONCE_FIELD: Final[str] = "once"
 # A submitted command answers its retry with the same job for a day (Admin REST API contract).
 RECEIPT_LIFE: Final = timedelta(hours=24)
 INTENT_KEY_BYTES: Final = 32
+# The catalogue's type of an input whose absence means false.
+BOOL_KIND: Final = "bool"
 INTENT_COLUMN: Final = "intent"
 # A destination reserved before a member start outlives the member's own receipt, which the
 # member writes up to an envelope's life (two minutes) and a hop's timeout after the reservation.
@@ -916,6 +919,10 @@ class AdminJobs:
                 "CREATE TABLE IF NOT EXISTS start_reservations "
                 "(request TEXT PRIMARY KEY, node TEXT, action TEXT, expires INTEGER)"
             )
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS inline_receipts "
+                "(request TEXT PRIMARY KEY, intent TEXT, answer TEXT, expires INTEGER)"
+            )
             db.execute("BEGIN IMMEDIATE")
             columns = [row[1] for row in db.execute("PRAGMA table_info(start_receipts)")]
             if INTENT_COLUMN not in columns:
@@ -926,6 +933,7 @@ class AdminJobs:
             now = int(cls.now().timestamp())
             db.execute("DELETE FROM start_receipts WHERE expires <= ?", (now,))
             db.execute("DELETE FROM start_reservations WHERE expires <= ?", (now,))
+            db.execute("DELETE FROM inline_receipts WHERE expires <= ?", (now,))
             yield db
             db.commit()
 
@@ -957,8 +965,24 @@ class AdminJobs:
         store guess the short ones.
         """
         key = cls._intent_key()
-        text = json.dumps([action, inputs], sort_keys=True, separators=(",", ":"))
+        section = catalogue.load_catalogue()["actions"]
+        asked = [action, cls._canonical(section, action, inputs)]
+        text = json.dumps(asked, sort_keys=True, separators=(",", ":"))
         return hmac.new(key, text.encode(), hashlib.sha256).hexdigest()
+
+    @classmethod
+    def _canonical(
+        cls, actions: Mapping[str, Any], action: str, inputs: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        """The inputs with every omitted boolean as false, as Web compares them in memory."""
+        result = dict(inputs)
+        for name, kind in actions.get(action, {}).get("inputs", {}).items():
+            if kind == BOOL_KIND:
+                result.setdefault(name, False)
+        inner, nested = result.get("action"), result.get("inputs")
+        if isinstance(inner, str) and inner in actions and isinstance(nested, Mapping):
+            result["inputs"] = cls._canonical(actions, inner, nested)
+        return result
 
     @staticmethod
     def same_intent(db: sqlite3.Connection, key: str, intent: str) -> bool:
@@ -971,6 +995,7 @@ class AdminJobs:
             or db.execute(
                 "SELECT intent FROM start_reservations WHERE request = ?", (key,)
             ).fetchone()
+            or db.execute("SELECT intent FROM inline_receipts WHERE request = ?", (key,)).fetchone()
         )
         return row is None or row[0] is None or hmac.compare_digest(row[0], intent)
 
@@ -989,6 +1014,46 @@ class AdminJobs:
             "SELECT node, action FROM start_reservations WHERE request = ?", (key,)
         ).fetchone()
         return None if row is None else {"node": row[0], "action": row[1]}
+
+    @classmethod
+    def claim_inline(
+        cls, db: sqlite3.Connection, key: str, intent: str
+    ) -> tuple[bool, dict[str, Any] | None]:
+        """Claims a request key for one inline run.
+
+        Returns:
+            Whether this caller is the first, and for a later one the answer kept, if any.
+        """
+        row = db.execute("SELECT answer FROM inline_receipts WHERE request = ?", (key,)).fetchone()
+        if row is not None:
+            return False, None if row[0] is None else json.loads(row[0])
+        expires = int((cls.now() + RECEIPT_LIFE).timestamp())
+        db.execute("INSERT INTO inline_receipts VALUES (?, ?, NULL, ?)", (key, intent, expires))
+        return True, None
+
+    @staticmethod
+    def has_inline_claim(db: sqlite3.Connection, key: str) -> bool:
+        """Whether an inline change has used this request key."""
+        row = db.execute("SELECT 1 FROM inline_receipts WHERE request = ?", (key,)).fetchone()
+        return row is not None
+
+    @staticmethod
+    def kept_inline(db: sqlite3.Connection, key: str) -> dict[str, Any] | None:
+        """The answer kept for an inline run's key, or None."""
+        row = db.execute("SELECT answer FROM inline_receipts WHERE request = ?", (key,)).fetchone()
+        return None if row is None or row[0] is None else json.loads(row[0])
+
+    @staticmethod
+    def settle_inline(db: sqlite3.Connection, key: str, answer: Mapping[str, Any] | None) -> None:
+        """Keeps an inline run's answer, or drops the claim of one that did not run (None).
+
+        Once-only values and the log are never stored.
+        """
+        if answer is None:
+            db.execute("DELETE FROM inline_receipts WHERE request = ?", (key,))
+            return
+        kept = json.dumps({**answer, "once": {}, "log": []})
+        db.execute("UPDATE inline_receipts SET answer = ? WHERE request = ?", (kept, key))
 
     @classmethod
     def has_job_claim(cls, db: sqlite3.Connection, key: str) -> bool:

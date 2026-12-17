@@ -28,7 +28,8 @@ SLOT_STAGED: Final[str] = "staged"
 SLOT_ACTIVE: Final[str] = "active"
 MODE_OFF: Final[str] = "off"
 MODE_OPTIONAL: Final[str] = "optional"
-MODES: Final[tuple[str, ...]] = (MODE_OFF, MODE_OPTIONAL)
+MODE_REQUIRED: Final[str] = "required"
+MODES: Final[tuple[str, ...]] = (MODE_OFF, MODE_OPTIONAL, MODE_REQUIRED)
 CLIENT_SECRET: Final[str] = "client-secret"
 
 SCHEMA: Final[str] = """
@@ -82,8 +83,13 @@ class AccountsEnterpriseStore:
             self.db.execute("INSERT OR REPLACE INTO enterprise_state VALUES (?, ?)", (name, value))
 
     def mode(self) -> str:
-        """Off (the default) or Optional."""
-        return self.state("mode", MODE_OFF)
+        """Off (the default), Optional or Required (spec §5).
+
+        A value this release does not know (written by a later one) reads as Required: the
+        strictest mode, so an unknown policy never opens password sign-in.
+        """
+        mode = self.state("mode", MODE_OFF)
+        return mode if mode in MODES else MODE_REQUIRED
 
     # ----- configuration revisions -------------------------------------------------------
 

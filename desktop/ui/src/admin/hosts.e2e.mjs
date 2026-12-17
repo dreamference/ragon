@@ -437,7 +437,7 @@ for (const host of ["web", "electron"]) {
       await toggle.waitFor();
       assert.equal(await toggle.isChecked(), false);
       await toggle.click();
-      await page.getByRole("status").filter({ hasText: /^On$/ }).waitFor();
+      await page.getByRole("status").filter({ hasText: /^Saved: On\.$/ }).waitFor();
       await target.selectOption(PRIMARY);
       await page.getByRole("heading", { name: "Labs on Primary" }).waitFor();
       await toggle.waitFor();
@@ -547,9 +547,8 @@ const ANA_KEY_SELECTOR = `${"a".repeat(32)}:${"b".repeat(32)}`;
 const PLANTED_RAW_KEY = `sk-ragon-${"z".repeat(43)}`;
 const PLANTED_KEY_HASH = "e".repeat(64);
 
-// Account messages name the selected node, which the old route redirects; over v1 the web page
-// names the primary itself.
-function syntheticAccountsAdmin(authority) {
+// Account messages name the primary, the only node v1 takes them on.
+function syntheticAccountsAdmin() {
   let keys = [{ selector: ANA_KEY_SELECTOR, username: "ana", name: `workstation-${PLANTED_RAW_KEY}`, lastUse: 1_764_583_200 }];
   let keysUnavailable = false;
   let removed = [{ selector: "kept-person", name: "kept-person", removed: 1_764_500_000, keptUntil: 1_767_092_000, hasChat: false }];
@@ -596,7 +595,7 @@ function syntheticAccountsAdmin(authority) {
         throw new Error(`Unexpected picker ${message.list}`);
       }
       case "admin/stepUp":
-        assert.equal(message.node, authority);
+        assert.equal(message.node, PRIMARY);
         assert.equal(message.password, "sample-accounts-proof");
         assert.ok(["node.user.invite", "node.user.reset", "node.user.stop", "node.user.purge"].includes(message.action));
         return ok({ token: `accounts-step-up:${message.node}:${message.action}:${message.inputsHash}` });
@@ -639,7 +638,7 @@ function syntheticAccountsAdmin(authority) {
         const hash = createHash("sha256").update(JSON.stringify(message.inputs)).digest("hex");
         const expectedStep = `accounts-step-up:${message.node}:${message.action}:${hash}`;
         if (message.action === "node.user.invite") {
-          assert.equal(message.node, authority);
+          assert.equal(message.node, PRIMARY);
           assert.equal(message.stepUp, expectedStep);
           return ok({ ok: true, risk: "danger", result: {
             ok: true, summary: "Invite created (admin). Copy it before closing.",
@@ -651,7 +650,7 @@ function syntheticAccountsAdmin(authority) {
           } });
         }
         if (message.action === "node.user.reset") {
-          assert.equal(message.node, authority);
+          assert.equal(message.node, PRIMARY);
           assert.equal(message.stepUp, expectedStep);
           if (message.inputs.channel) {
             return ok({ ok: true, risk: "danger", result: {
@@ -665,7 +664,7 @@ function syntheticAccountsAdmin(authority) {
           } });
         }
         if (message.action === "node.group.set") {
-          assert.equal(message.node, authority);
+          assert.equal(message.node, PRIMARY);
           groups.set(message.inputs.group, {
             name: message.inputs.group,
             members: message.inputs.members ?? [],
@@ -675,11 +674,11 @@ function syntheticAccountsAdmin(authority) {
           return ok({ ok: true, risk: "change", result: { ok: true, summary: `Group ${message.inputs.group} saved.` } });
         }
         if (message.action === "node.user.limits") {
-          assert.equal(message.node, authority);
+          assert.equal(message.node, PRIMARY);
           return ok({ ok: true, risk: "change", result: { ok: true, summary: "Limits updated for ana." } });
         }
         if (message.action === "node.user.stop") {
-          assert.equal(message.node, authority);
+          assert.equal(message.node, PRIMARY);
           assert.deepEqual(message.inputs, { key: ANA_KEY_SELECTOR, name: "ana" });
           if (message.stepUp !== expectedStep) {
             return { status: 428, body: { stepUp: "required", risk: "risky" } };
@@ -692,7 +691,7 @@ function syntheticAccountsAdmin(authority) {
           } });
         }
         if (message.action === "node.user.purge") {
-          assert.equal(message.node, authority);
+          assert.equal(message.node, PRIMARY);
           assert.equal(message.stepUp, expectedStep);
           assert.deepEqual(message.inputs, { name: "kept-person" });
           removed = [];
@@ -711,7 +710,7 @@ for (const host of ["web", "electron"]) {
   test(`T15 primary-authoritative Accounts and A53 keys in the ${host} renderer`, async () => {
     const page = await browser.newPage({ bypassCSP: true });
     const origin = new URL(server.resolvedUrls.local[0]).origin;
-    const fixture = syntheticAccountsAdmin(host === "web" ? PRIMARY : MEMBER);
+    const fixture = syntheticAccountsAdmin();
     page.setDefaultTimeout(25000);
     try {
       await page.exposeFunction("answerAccountsAdmin", fixture.answer);
@@ -1084,7 +1083,7 @@ for (const host of ["web", "electron"]) {
       await page.getByText("1.73 GB (10 GB budget)").waitFor();
       await page.getByText("Repositories use 1.3 GB, above the 1 GB alarm.").waitFor();
       await page.getByText(/Succeeded · forge-20261205-063000/).waitFor();
-      const primaryLink = page.getByRole("link", { name: "Open Forge on Primary" });
+      const primaryLink = page.getByRole("link", { name: "Open forge administration on Primary" });
       assert.equal(await primaryLink.getAttribute("href"), "http://127.0.0.1:3100/forge/");
       await primaryLink.click();
       assert.deepEqual(openedUrls, ["http://127.0.0.1:3100/forge/"]);
@@ -1096,7 +1095,7 @@ for (const host of ["web", "electron"]) {
       await page.getByText("owner/ragon-mirror (private, mirror)").waitFor();
       await page.getByText("450.0 MB (10 GB budget)").waitFor();
       await page.getByText("Newest backup held here: forge-20261204-063000").waitFor();
-      const memberLink = page.getByRole("link", { name: "Open Forge on Member" });
+      const memberLink = page.getByRole("link", { name: "Open forge administration on Member" });
       assert.equal(await memberLink.getAttribute("href"), "http://member.local:3100/forge/");
       await memberLink.click();
       assert.deepEqual(openedUrls, ["http://127.0.0.1:3100/forge/", "http://member.local:3100/forge/"]);
@@ -1112,7 +1111,7 @@ for (const host of ["web", "electron"]) {
       await button("Close").click();
       await page.getByText("Off · Stopped").waitFor();
       await page.getByText("Forge admin pages are unavailable on this node.").waitFor();
-      assert.equal(await page.getByRole("link", { name: "Open Forge on Member" }).count(), 0);
+      assert.equal(await page.getByRole("link", { name: "Open forge administration on Member" }).count(), 0);
 
       // `forge.on` starts job and brings Member Forge back online.
       await button("Turn on Forge").click();
@@ -1124,12 +1123,12 @@ for (const host of ["web", "electron"]) {
       fixture.setLinkMode("unauthorized");
       await target.selectOption(PRIMARY);
       await page.getByText("This session is not authorized to open Forge admin pages.").waitFor();
-      assert.equal(await page.getByRole("link", { name: "Open Forge on Primary" }).count(), 0);
+      assert.equal(await page.getByRole("link", { name: "Open forge administration on Primary" }).count(), 0);
 
       fixture.setLinkMode("spoofed");
       await target.selectOption(MEMBER);
       await page.getByText("Forge admin pages are unavailable on this node.").waitFor();
-      assert.equal(await page.getByRole("link", { name: "Open Forge on Member" }).count(), 0);
+      assert.equal(await page.getByRole("link", { name: "Open forge administration on Member" }).count(), 0);
 
       // Non-Linux member shows platform refusal and disables lifecycle buttons.
       await target.selectOption(MAC_MEMBER);
@@ -1346,6 +1345,12 @@ for (const host of ["web", "electron"]) {
       const nav = page.getByRole("navigation", { name: "Areas" });
       const dialog = page.getByRole("dialog");
       const target = page.getByLabel("Target node");
+      // F21: tool families and long-family steps are folded; open one only when it is closed.
+      const unfold = async (kind, title) => {
+        const fold = page.locator(`details.${kind}`, { has: page.locator(":scope > summary", { hasText: title }) }).first();
+        if (!(await fold.evaluate(element => element.open))) await fold.locator(":scope > summary").click();
+      };
+      const families = async () => { for (const title of ["Egress audit", "Builds from source", "Codex tests", "SWE-bench"]) await unfold("admin-developer-group", title); };
 
       await button("Admin").click();
       await page.getByRole("heading", { name: "Fleet overview" }).waitFor();
@@ -1368,6 +1373,7 @@ for (const host of ["web", "electron"]) {
       await page.getByRole("heading", { name: "Builds from source", exact: true }).waitFor();
       await page.getByRole("heading", { name: "Codex tests", exact: true }).waitFor();
       await page.getByRole("heading", { name: "SWE-bench", exact: true }).waitFor();
+      await families();
       await page.getByText("swebench 5.0.2").waitFor();
       await page.getByText("39 validated · 2 rejected").waitFor();
 
@@ -1382,6 +1388,8 @@ for (const host of ["web", "electron"]) {
 
       // Return to Developer: swe-bench.clean with images raises risk to danger and requires password step-up.
       await nav.getByRole("button", { name: "Developer", exact: true }).click();
+      await families();
+      await unfold("admin-action", "Clean SWE-bench artefacts");
       await page.getByLabel("Also remove instance images").check();
       await button("Clean SWE-bench artefacts").click();
       await dialog.getByLabel("Enter a sample password").fill("sample-dev-proof");
@@ -1400,6 +1408,7 @@ for (const host of ["web", "electron"]) {
       // Non-Linux source node greys Linux-only actions while preserving desktop.build.
       await target.selectOption(MAC_MEMBER);
       await page.getByRole("heading", { name: "Developer on MacMember" }).waitFor();
+      await families();
       await page.getByText("This node runs macOS; this action needs Linux for now.").waitFor();
       await button("Run Codex test suite").click();
       assert.equal(await button("Run Codex test suite").isDisabled(), true);

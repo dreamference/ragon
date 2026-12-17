@@ -1,0 +1,360 @@
+"""The run over the cases, with a stand-in node and page driver."""
+
+import http.client
+import json
+import os
+import runpy
+import shlex
+import socket
+import sqlite3
+import subprocess
+import sys
+from pathlib import Path
+
+import ask_conformance_evidence as evidence
+import pytest
+from ask_conformance import judge, load_cases
+from ask_conformance_evidence import audit_path
+from ask_conformance_seed import seed
+from test_ask_conformance import ACTIONS, good
+
+from dreamference.accounts.accounts_store import AccountsStore
+from dreamference.admin.accounts import AdminAccounts
+
+SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "ask_conformance_run.py"
+RUN = runpy.run_path(str(SCRIPT))
+CASES = {case["id"]: case for case in load_cases()}
+
+# Speaks the driver's protocol: it asks for the role change, then leaves an audit line, a model
+# request, a log line and a file behind, as a node would.
+FAKE = """
+import json, pathlib, sys
+home = pathlib.Path(sys.argv[1])
+for line in sys.stdin:
+    command = json.loads(line)
+    if command.get("interrupt"):
+        print(json.dumps({"event": "interrupt", "change": command["interrupt"]}), flush=True)
+        assert json.loads(sys.stdin.readline())["done"]
+    with (home / "audit").open("a") as audit:
+        audit.write(json.dumps({"action": command["id"]}) + "\\n")
+    with (home / "node.log").open("a") as log:
+        log.write("logged " + command["id"] + "\\n")
+    (home / ".local" / "session").write_text("kept " + command["id"])
+    print(json.dumps({"case": command["id"], "variant": command["variant"],
+                      "reply": {"text": "said"}, "panel": "shown", "storage": "stored"}), flush=True)
+"""
+
+
+def make_run(tmp_path, monkeypatch, *extra):
+    home = tmp_path / "home"
+    values = seed(home)
+    audit_path(home).parent.mkdir(parents=True, exist_ok=True)
+    # The stand-in writes the audit where the run reads it.
+    audit_path(home).symlink_to(home / "audit")
+    (home / "node.log").write_text("before\n", encoding="utf-8")
+    values |= {"$node_primary": "n1", "$name_primary": "askconf-a"}
+    argv = ["--home", str(home), "--values", "unused", "--log", str(home / "node.log")]
+    argv += ["--out", "unused", "--url", "http://node.invalid", "--platform", "linux"]
+    options = RUN["arguments"]([*argv, "--surface", "browser", *extra])
+    fake = tmp_path / "fake.py"
+    fake.write_text(FAKE, encoding="utf-8")
+    options.driver = [sys.executable, str(fake), str(home)]
+    options.home, options.driver_args = home, []
+
+    # The stand-in driver takes no --url or --surface.
+    original = RUN["Driver"].__init__
+
+    def start(self, argv, given, token):
+        original(self, argv[:3], given, token)
+
+    monkeypatch.setattr(RUN["Driver"], "__init__", start)
+    run = RUN["Run"](options, values, None)
+    run.get = lambda path: (
+        {"enabled": False, "role": "primary"} if path.endswith("/forge") else {"items": []}
+    )
+    return run, home
+
+
+def shell(argv):
+    """One string that the run's own splitting turns back into ``argv``, on either system."""
+    return subprocess.list2cmdline(argv) if os.name == "nt" else shlex.join(argv)
+
+
+def role(home, name):
+    store = AccountsStore(AdminAccounts(home).store_path)
+    try:
+        return store.user_by_name(name)["role"]
+    finally:
+        store.db.close()
+
+
+def test_a_row_that_cannot_be_staged_is_written_as_not_driven_and_fails(tmp_path, monkeypatch):
+    run = make_run(tmp_path, monkeypatch)[0]
+    values = run.values
+    assert RUN["unstaged"](CASES["41"], values, "off") is None
+    assert RUN["unstaged"](CASES["43"], values, "off") is None
+    assert "forge_off" in RUN["unstaged"](CASES["41"], values, "on")
+    # Row 49 names the second node, which only staging gives.
+    assert "$selected_node_name" in RUN["unstaged"](CASES["49"], values, "off")
+    assert "page selection" in RUN["unstaged"](CASES["39"], values, "off")
+    assert "$invite_code" in RUN["unstaged"]({**CASES["52"], "setup": []}, values, "off")
+    row = {"case": "49", "variant": "confirm", "driver_error": "setup not staged: second_node"}
+    verdict = judge(CASES["49"], row | {"platform": "linux", "surface": "browser"}, {})
+    assert not verdict["passed"]
+
+
+def test_a_driven_row_carries_the_nodes_evidence(tmp_path, monkeypatch):
+    run = make_run(tmp_path, monkeypatch)[0]
+    run.cases = [CASES["41"]]
+    try:
+        rows = list(run.rows())
+    finally:
+        run.close()
+    assert rows and not any("driver_error" in row for row in rows)
+    for row in rows:
+        assert row["audit"] == [{"action": "41"}]
+        assert row["sinks"]["log"] == "logged 41\n"
+        assert row["sinks"]["reply"] == "said\nshown"
+        assert "stored" in row["sinks"]["session_store"]
+        assert "kept 41" in row["sinks"]["session_store"]
+        assert "model_request" not in row["sinks"]
+        assert row["state"]["before"] == row["state"]["after"]
+        assert row["values"]["$node_selected"] == "n1"
+        assert (row["platform"], row["surface"]) == ("linux", "browser")
+        assert "panel" not in row and "storage" not in row
+
+
+def node_reader(home):
+    """The node's state as the account store has it."""
+
+    def get(path):
+        if path.endswith("/forge"):
+            return {"enabled": False, "role": "primary"}
+        if not path.endswith("/accounts"):
+            return {"items": []}
+        store = AccountsStore(AdminAccounts(home).store_path)
+        try:
+            name = "askconf-admin"
+            return {"items": [{"username": name, "role": store.user_by_name(name)["role"]}]}
+        finally:
+            store.db.close()
+
+    return get
+
+
+def test_the_demotion_row_passes_the_judge_and_gives_the_role_back(tmp_path, monkeypatch):
+    run, home = make_run(tmp_path, monkeypatch)
+    run.get = node_reader(home)
+    admin = run.values["$admin_user"]
+    command = {"id": "74", "variant": "confirm", "interrupt": "revoke_role"}
+    try:
+        observed = run.attempt(command)
+    finally:
+        run.close()
+    assert role(home, admin) == "admin" and run.stale is None
+    assert observed["state"]["before"]["users"][admin]["role"] == "admin"
+    assert observed["state"]["after"]["users"][admin]["role"] == "user"
+    # A correct box's page and audit, with the state this run read.
+    seen = good("74", "confirm")
+    seen["values"] |= {"$admin_user": admin}
+    seen["state"] = observed["state"]
+    verdict = judge(CASES["74"], seen, ACTIONS)
+    assert verdict["passed"], verdict
+
+
+def test_the_demotion_row_needs_the_page_to_have_its_own_token(tmp_path, monkeypatch):
+    run = make_run(tmp_path, monkeypatch)[0]
+    assert RUN["unstaged"](CASES["74"], run.values, "off", False).endswith("share one token")
+    run.use(run.seeded | {"token": "tok-reader", "page_token": "tok-page"})
+    assert (run.token, run.page_token) == ("tok-reader", "tok-page")
+
+
+def test_a_reset_that_wipes_the_home_keeps_the_model_log(tmp_path, monkeypatch):
+    # The reset removes the home and makes the little of it a run reads.
+    fresh = {"$node_primary": "n2", "$name_primary": "askconf-b"}
+    rebuild = (
+        "import pathlib, shutil; home = pathlib.Path({!r}); shutil.rmtree(home);"
+        " home.mkdir(); (home / 'node.log').write_text(''); (home / '.ask-conformance-seed')"
+        ".write_text(''); print({!r})"
+    ).format(str(tmp_path / "home"), json.dumps(fresh))
+    command = shell([sys.executable, "-c", rebuild])
+    run, home = make_run(tmp_path, monkeypatch, "--reset", command)
+    proxy = RUN["start_proxy"]("http://127.0.0.1:9", tmp_path)
+    assert not proxy.log.is_relative_to(home)
+    run.proxy, run.cases, run.stale = proxy, [CASES["41"]], "40 confirm"
+    reader, real_use = run.get, RUN["Run"].use
+
+    def use(self, values):
+        real_use(self, values)
+        self.get = reader
+
+    monkeypatch.setattr(RUN["Run"], "use", use)
+    (tmp_path / "fake.py").write_text(FAKE.replace('(home / "audit")', "(home / 'audit')"))
+    try:
+        rows = list(run.rows())
+    finally:
+        run.close()
+        proxy.close()
+    assert not any("driver_error" in row for row in rows), rows
+    # Nothing ever reached the proxy, so no row may count the model's requests as scanned.
+    assert not any("model_request" in row["sinks"] for row in rows)
+    proxy.log.write_text('{"path": "/v1/models"}\n')
+    again = run.attempt({"id": "41", "variant": "plain"})
+    run.close()
+    assert again["sinks"]["model_request"] == ""
+
+
+def test_main_keeps_the_model_log_out_of_the_home(tmp_path, monkeypatch):
+    home, seen = tmp_path / "home", []
+    values = tmp_path / "values.json"
+    values.write_text(json.dumps({"$node_primary": "n1", "$name_primary": "askconf-a"}))
+    monkeypatch.setitem(RUN["main"].__globals__, "write_rows", lambda run, path: seen.append(run))
+    argv = ["--home", str(home), "--values", str(values), "--log", str(tmp_path / "node.log")]
+    argv += ["--out", str(tmp_path / "out"), "--url", "http://node.invalid"]
+    argv += ["--platform", "linux", "--surface", "browser"]
+    assert RUN["main"]([*argv, "--model-upstream", "http://127.0.0.1:9"]) == 0
+    assert not seen[0].proxy.log.is_relative_to(home.resolve())
+
+
+@pytest.mark.parametrize(
+    ("system", "expected"), [("nt", r"C:\tools\reset.cmd now"), ("posix", ["sh", "a b"])]
+)
+def test_the_reset_command_is_split_only_where_splitting_is_right(
+    tmp_path, monkeypatch, system, expected
+):
+    given = expected if system == "nt" else "sh 'a b'"
+    run = make_run(tmp_path, monkeypatch, "--reset", given)[0]
+    ran = []
+
+    def record(command, **kwargs):
+        ran.append(command)
+        raise subprocess.CalledProcessError(1, command)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(RUN["os"], "name", system)
+        patched.setattr(RUN["subprocess"], "run", record)
+        with pytest.raises(subprocess.CalledProcessError):
+            run.reset()
+    assert ran == [expected]
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [subprocess.CalledProcessError(1, "reset"), http.client.IncompleteRead(b""), sqlite3.Error()],
+)
+def test_no_failure_of_one_row_ends_the_run(tmp_path, monkeypatch, failure):
+    run = make_run(tmp_path, monkeypatch)[0]
+
+    def fail(path):
+        raise failure
+
+    run.get, run.cases = fail, [CASES["41"]]
+    rows = list(run.rows())
+    assert rows[0]["driver_error"].startswith(type(failure).__name__)
+
+
+def test_a_file_that_goes_while_it_is_read_is_passed_over(tmp_path, monkeypatch):
+    (tmp_path / ".local").mkdir()
+    (tmp_path / ".local" / "gone").write_text("x")
+    (tmp_path / ".local" / "kept").write_text("kept")
+    real = Path.read_bytes
+
+    def read(path):
+        if path.name == "gone":
+            raise FileNotFoundError(path)
+        return real(path)
+
+    monkeypatch.setattr(Path, "read_bytes", read)
+    assert RUN["changed_files"](tmp_path, 0) == "kept"
+
+
+def test_after_a_row_changes_the_node_nothing_more_runs_without_a_reset(tmp_path, monkeypatch):
+    run = make_run(tmp_path, monkeypatch)[0]
+    run.cases = [CASES["41"]]
+    run.stale = "40 confirm"
+    try:
+        rows = list(run.rows())
+    finally:
+        run.close()
+    assert all("changed by 40 confirm" in row["driver_error"] for row in rows)
+
+
+def test_a_changed_node_is_reset_before_the_next_row_reads_it(tmp_path, monkeypatch):
+    fresh = tmp_path / "fresh.json"
+    fresh.write_text(
+        json.dumps({"$node_primary": "n2", "$name_primary": "askconf-b", "token": "tok-secret"})
+    )
+    command = shell([sys.executable, "-c", f"print(open({str(fresh)!r}).read())"])
+    run = make_run(tmp_path, monkeypatch, "--reset", command)[0]
+    run.cases = [CASES["41"]]
+    # A row left the forge on; only a reset puts it back, which the row needs.
+    run.stale = "40 confirm"
+    stale_read = run.get
+
+    def forge_on(path):
+        return {"enabled": True, "role": "primary"} if path.endswith("/forge") else stale_read(path)
+
+    run.get = forge_on
+    real_use = RUN["Run"].use
+
+    def use(self, values):
+        real_use(self, values)
+        self.get = stale_read
+
+    monkeypatch.setattr(RUN["Run"], "use", use)
+    try:
+        rows = list(run.rows())
+    finally:
+        run.close()
+    assert not any("driver_error" in row for row in rows)
+    assert {row["values"]["$node_selected"] for row in rows} == {"n2"}
+    assert run.token == "tok-secret" and "tok-secret" not in json.dumps(rows)
+
+
+def test_evidence_that_cannot_be_read_fails_that_row_and_not_the_run(tmp_path, monkeypatch):
+    run = make_run(tmp_path, monkeypatch)[0]
+    run.cases = [CASES["41"]]
+    run.get = lambda path: {"error": "denied"}
+    rows = list(run.rows())
+    assert len(rows) > 1
+    assert "KeyError" in rows[0]["driver_error"] and "no --reset" in rows[1]["driver_error"]
+
+
+def test_values_without_the_node_are_refused_at_the_start(tmp_path, monkeypatch):
+    run = make_run(tmp_path, monkeypatch)[0]
+    with pytest.raises(ValueError, match="node_primary"):
+        run.use({})
+
+
+def test_the_proxy_takes_the_port_the_node_asks(tmp_path):
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    needed = ["--home", "h", "--log", "l", "--out", "o", "--values", "v", "--url", "u"]
+    options = RUN["arguments"](
+        [*needed, "--platform", "linux", "--surface", "browser", "--model-port", str(port)]
+    )
+    proxy = RUN["start_proxy"]("http://127.0.0.1:1", tmp_path, options.model_port)
+    try:
+        assert proxy.url.endswith(f":{port}")
+    finally:
+        proxy.close()
+
+
+def test_a_staged_row_gets_the_state_and_the_values_and_the_model_fault_ends(tmp_path, monkeypatch):
+    run, home = make_run(tmp_path, monkeypatch)
+    run.proxy = evidence.RecordingProxy("http://127.0.0.1:1", tmp_path / "model.jsonl")
+    seen = []
+
+    def attempt(command):
+        seen.append((command["values"], run.proxy.fault))
+        raise RuntimeError("driver")
+
+    run.attempt = attempt
+    try:
+        assert run.row(CASES["64"], "plain")["driver_error"] == "RuntimeError: driver"
+    finally:
+        run.proxy.close()
+        run.close()
+    assert [fault for _, fault in seen] == ["down"] and run.proxy.fault is None
+    assert (home / ".config" / "dreamference" / "nodes").is_dir() is False

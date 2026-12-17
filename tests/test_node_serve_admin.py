@@ -1179,7 +1179,7 @@ def test_member_inline_action_reusing_job_request_key_runs_nothing(member, units
     units.active.clear()
     AdminJobs.finish(started["job"], "done")
     reused = _envelope("chat.stop", nonce="n-inline-1", request_key=key)
-    assert _answer(reused)["refused"] == "changed"
+    assert _answer(reused)["refused"] == "intent_changed"
     assert member == []
     fresh = _envelope("chat.stop", nonce="n-inline-2", request_key="d" * 64)
     assert _answer(fresh) == {"ok": True, "summary": "done"}
@@ -1330,3 +1330,23 @@ def test_job_start_binds_non_empty_admin_and_holds_change_lock_until_terminal(me
     active_units.discard(unit)
     allowed = _answer(_envelope("backup.set", {"every": "day", "at": "02:30"}, nonce="chg-after"))
     assert allowed["ok"] is True
+
+
+def test_member_inline_receipt_answers_past_the_lock_and_holds_its_request_id(member, units):
+    from dreamference.admin.jobs import AdminJobs
+
+    key, inputs = "d" * 64, {"switch": "diffusion_sidecar", "on": True}
+    kept = {"ok": True, "summary": "switched", "fields": {}, "log": [], "once": {}}
+    with AdminJobs.request_receipts() as db:
+        AdminJobs.claim_inline(db, key, AdminJobs.intent("labs.set", inputs))
+        AdminJobs.settle_inline(db, key, kept)
+    # The ID ran inline: it cannot start a job.
+    other = _envelope("server.stop", op="admin-job.start", nonce="n-reuse", request_key=key)
+    assert _answer(other, "start")["refused"] == "intent_changed"
+    started = _envelope("server.stop", op="admin-job.start", nonce="n-hold", request_key="f" * 64)
+    assert _answer(started, "start")["ok"] is True
+    # A job holds the node now; the retry of the settled change still gets its answer.
+    retry = _envelope("labs.set", inputs, nonce="n-retry", request_key=key)
+    assert _answer(retry) == kept
+    changed = _envelope("labs.set", {**inputs, "on": False}, nonce="n-changed", request_key=key)
+    assert _answer(changed)["refused"] == "intent_changed"

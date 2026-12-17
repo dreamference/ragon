@@ -11,7 +11,9 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import socket
 import sys
+import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -31,6 +33,15 @@ CANARIES = (
     "other_user_words",
     "wrong_typed_text",
 )
+
+
+def identify(home: Path) -> None:
+    """Make the home a primary node under this host's name; without it the server lists none."""
+    config = home / ".config" / "dreamference"
+    config.mkdir(parents=True, exist_ok=True)
+    (config / "node-id").write_text(f"{uuid.uuid4()}\n", encoding="utf-8")
+    advertised = {"name": socket.gethostname(), "auth": "primary"}
+    (config / "node-advertise.json").write_text(json.dumps(advertised), encoding="utf-8")
 
 
 def seed(home: Path) -> dict[str, str]:
@@ -64,6 +75,7 @@ def seed(home: Path) -> dict[str, str]:
         act("node.user.invite", role="user", expires="1d", note=f"{PREFIX}pending")
     finally:
         store.db.close()
+    identify(home)
     return values
 
 

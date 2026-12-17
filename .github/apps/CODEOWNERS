@@ -204,6 +204,9 @@
 /ragon-rs/web/src/admin/warm_worker.rs            @dreamference/web
 /ragon-rs/web/src/admin/rest_adapters.rs          @dreamference/web
 /ragon-rs/web/src/admin/surfaces.rs               @dreamference/web
+/ragon-rs/web/src/admin/operations.rs             @dreamference/web
+/ragon-rs/web/src/admin/emergency.rs              @dreamference/security @dreamference/web
+/ragon-rs/web/src/admin/ratelimit.rs            @dreamference/web
 /sidecars/voice/ARCHIVE.md                      @dreamference/web
 /sidecars/voice/checks/Cargo.toml               @dreamference/web
 /sidecars/voice/checks/admission.rs             @dreamference/web
@@ -285,6 +288,7 @@
 # Desktop
 /desktop/                                       @dreamference/desktop
 /desktop/ui/src/admin/production.ts               @dreamference/desktop
+/desktop/ui/src/admin/accessSignin.test.ts        @dreamference/desktop
 /desktop/ui/src/DeskView.tsx                    @dreamference/desktop
 /desktop/ui/src/desk.ts                         @dreamference/desktop
 /desktop/ui/src/desk.test.ts                    @dreamference/desktop
@@ -353,6 +357,10 @@
 /tests/test_node_api_route.py                  @dreamference/nodes
 /tests/test_node_api_command.py                @dreamference/nodes
 /dreamference/accounts/                          @dreamference/nodes @dreamference/security
+/dreamference/accounts/accounts_enterprise_enforcement.py  @dreamference/nodes @dreamference/security
+/dreamference/accounts/accounts_enterprise_preview.py      @dreamference/nodes @dreamference/security
+/dreamference/accounts/accounts_enterprise_mode_change.py  @dreamference/nodes @dreamference/security
+/dreamference/accounts/accounts_enterprise_mode_admin.py   @dreamference/nodes @dreamference/security
 /dreamference/accounts/accounts_remote_policy.py @dreamference/nodes @dreamference/security
 # The 100,000 most common passwords (SecLists Pwdb_top-100000, MIT licence), lower-cased, offline.
 /dreamference/accounts/data/common_passwords.txt.gz @dreamference/nodes @dreamference/security
@@ -377,6 +385,10 @@
 /tests/test_accounts_enterprise_http.py            @dreamference/nodes @dreamference/security
 /tests/test_accounts_enterprise_links.py           @dreamference/nodes @dreamference/security
 /tests/test_accounts_enterprise_clients.py         @dreamference/nodes @dreamference/security
+/tests/test_accounts_enterprise_modes.py          @dreamference/nodes @dreamference/security
+/tests/test_accounts_enterprise_upgrade.py        @dreamference/nodes @dreamference/security
+/tests/test_admin_enterprise.py                   @dreamference/nodes @dreamference/security
+/tests/data/accounts-0.9.10-schema.sql           @dreamference/nodes @dreamference/security
 /tests/test_accounts_enterprise_home.py            @dreamference/nodes @dreamference/security
 /tests/test_accounts_enterprise_recheck.py        @dreamference/nodes @dreamference/security
 /tests/test_account_invites.py                   @dreamference/nodes @dreamference/security
@@ -386,8 +398,15 @@
 /scripts/amd_linux_node_gate.sh                 @dreamference/nodes @dreamference/quality
 /tests/test_amd_linux_node_gate.py              @dreamference/nodes @dreamference/quality
 /dreamference/cli/fleet_config.py                 @dreamference/nodes
+/dreamference/cli/peer_command.py                 @dreamference/nodes
+/dreamference/cli/emergency_cmds.py               @dreamference/nodes @dreamference/security
+/dreamference/node/emergency.py                   @dreamference/nodes @dreamference/security
+/tests/test_node_emergency.py                     @dreamference/nodes @dreamference/security
 /tests/test_monitor_fleet_config.py          @dreamference/nodes
 /tests/test_node_monitor_status.py           @dreamference/nodes @dreamference/security
+/tests/test_admin_peer_info.py               @dreamference/nodes
+/tests/test_admin_peer_night_status.py       @dreamference/nodes
+/tests/test_admin_peer_job_list.py           @dreamference/nodes
 /ragon-rs/src/host_safety_macos.rs               @dreamference/nodes
 /scripts/mac_engine_tarball.py                  @dreamference/nodes
 /tests/test_mac_engine_tarball.py               @dreamference/nodes
@@ -398,6 +417,8 @@
 /scripts/discord_gate_setup.sh                   @dreamference/nodes @dreamference/security
 /tests/test_auth_e2e_discord.py                  @dreamference/nodes @dreamference/security
 /dreamference/forge/                            @dreamference/nodes @dreamference/security
+/forge/windows/                                 @dreamference/nodes @dreamference/security
+/tests/test_forge_native.py                      @dreamference/nodes
 /ragon-rs/node-locator/                          @dreamference/nodes
 /ragon-rs/node-package/                          @dreamference/release
 /ragon-rs/node-monitor/                          @dreamference/nodes
@@ -583,6 +604,8 @@
 /dreamference/admin/backup_error.py                @dreamference/security @dreamference/web
 /tests/test_admin_backups.py                      @dreamference/security @dreamference/web
 /dreamference/admin/accounts.py                   @dreamference/nodes @dreamference/security @dreamference/web
+/dreamference/admin/enterprise.py                 @dreamference/nodes @dreamference/security @dreamference/web
+/dreamference/admin/enterprise_settings.py        @dreamference/nodes @dreamference/security @dreamference/web
 /tests/test_admin_accounts.py                     @dreamference/nodes @dreamference/security @dreamference/web
 /desktop/ui/src/admin/pages/accounts/             @dreamference/desktop
 /desktop/ui/src/admin/pages/developer/            @dreamference/desktop
@@ -617,3 +640,5 @@
 /conformance/admin-api/                          @dreamference/quality
 /tests/test_accounts_key_set.py                  @dreamference/nodes @dreamference/security
 /tests/test_accounts_envelope_jwt.py             @dreamference/nodes @dreamference/security
+/tests/test_sidecar_conformance_web.py            @dreamference/quality
+/tests/data/sidecar_conformance/README.md       @dreamference/quality

@@ -1,6 +1,19 @@
 import { submit } from "../../ActionForm";
 import { en } from "../../english";
+import { nextSort, type SortState } from "../../TableToolbar";
 import { inputRisk, needsStepUp, type Action, type AdminTransport, type Inputs, type NodeInfo, type Request } from "../../transport";
+
+export type DashboardSortColumn =
+  | "name"
+  | "state"
+  | "model"
+  | "sessions"
+  | "memory"
+  | "temperature"
+  | "version"
+  | "backup";
+
+export const DASHBOARD_PAGE_SIZE = 50;
 import {
   allTags, buildProblems, chartPeriods, defaultViewMode, filterNodes, NODE_TIMEOUT_MS, VALID_TAG,
   parseAlertsAnswer, parseHistoryAnswer, parseSummaryAnswer, placeholderCard,
@@ -53,6 +66,9 @@ export interface DashboardSnapshot {
   message: string;
   busy: boolean;
   loadedOnce: boolean;
+  sort?: SortState<DashboardSortColumn>;
+  page?: number;
+  pageSize?: number;
 }
 
 function isChartPeriod(value: unknown): value is ChartPeriod {
@@ -85,6 +101,9 @@ export class DashboardController {
   private period: ChartPeriod = "24h";
   private selectedNodes: string[] = [];
   private fleetAction = "status";
+  private sort?: SortState<DashboardSortColumn>;
+  private page = 1;
+  private pageSize = DASHBOARD_PAGE_SIZE;
   private pending?: PendingConfirmation;
   private once?: Record<string, string>;
   private status?: DashboardActionStatus;
@@ -148,6 +167,7 @@ export class DashboardController {
       selectedNodes: this.selectedNodes, fleetAction: this.fleetAction,
       pending: this.pending, once: this.once, status, message: status?.text ?? "",
       busy: this.busy, loadedOnce: this.loadedOnce,
+      sort: this.sort, page: this.page, pageSize: this.pageSize,
     };
   }
 
@@ -344,16 +364,42 @@ export class DashboardController {
 
   setSearch(search: string) {
     this.filter = { ...this.filter, search };
+    this.page = 1;
     this.emit();
   }
 
   setStateFilter(state: FleetFilter["state"]) {
     this.filter = { ...this.filter, state };
+    this.page = 1;
     this.emit();
   }
 
   setTagFilter(tag: string) {
     this.filter = { ...this.filter, tag };
+    this.page = 1;
+    this.emit();
+  }
+
+  clearFilters() {
+    this.filter = { search: "", state: "all", tag: "" };
+    this.page = 1;
+    this.emit();
+  }
+
+  setSort(column: DashboardSortColumn) {
+    this.sort = nextSort(this.sort, column);
+    this.page = 1;
+    this.emit();
+  }
+
+  setPage(page: number) {
+    this.page = Math.max(1, Math.trunc(page) || 1);
+    this.emit();
+  }
+
+  setPageSize(pageSize: number) {
+    this.pageSize = Math.max(1, Math.trunc(pageSize) || DASHBOARD_PAGE_SIZE);
+    this.page = 1;
     this.emit();
   }
 
@@ -393,6 +439,37 @@ export class DashboardController {
     this.selectedNodes = this.selectedNodes.includes(nodeId)
       ? this.selectedNodes.filter(id => id !== nodeId)
       : [...this.selectedNodes, nodeId];
+    this.emit();
+  }
+
+  selectNodes(nodeIds: string[], selected: boolean) {
+    if (selected) {
+      this.selectedNodes = Array.from(new Set([...this.selectedNodes, ...nodeIds]));
+    } else {
+      const remove = new Set(nodeIds);
+      this.selectedNodes = this.selectedNodes.filter(id => !remove.has(id));
+    }
+    this.emit();
+  }
+
+  clearSelection() {
+    this.selectedNodes = [];
+    this.emit();
+  }
+
+  async retryNode(nodeId: string): Promise<void> {
+    const node = this.transport.nodes.find(item => item.id === nodeId);
+    if (!node) return;
+    const probeNode: NodeInfo = { ...node, state: "online" };
+    try {
+      const answer = await this.transport.read(node.id, "dashboard.summary", {});
+      const parsed = parseSummaryAnswer(probeNode, this.transport.primary, answer);
+      this.cardsMap.set(node.id, parsed.card);
+      if (node.id === this.transport.primary) this.fleetTags = parsed.fleetTags;
+    } catch {
+      const offlineCard = { ...placeholderCard(node, this.transport.primary), status: "offline" as const, up: false, state: "offline" as const };
+      this.cardsMap.set(node.id, offlineCard);
+    }
     this.emit();
   }
 

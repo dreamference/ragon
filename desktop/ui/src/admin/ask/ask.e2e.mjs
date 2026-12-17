@@ -60,7 +60,7 @@ async function openAdmin({ host = "web", locale = "en-US", viewport = { width: 1
   if (clock) await page.clock.install();
   await page.goto(`${origin}/?admin-preview`);
   await page.getByRole("button", { name: "Admin", exact: true }).click();
-  await page.getByRole("heading", { name: "Dashboard on Primary" }).waitFor();
+  await page.getByRole("heading", { name: "Fleet overview" }).waitFor();
   return { page, context, errors };
 }
 
@@ -164,10 +164,17 @@ test("desktop panel: shortcut, focus return, roles, limits, untrusted text and t
     const primaryId = await card.getAttribute("data-node");
     await card.getByText("Create a one-time invite with role user on Primary.").waitFor();
     assert.equal(await card.getByText("I prepared a user invite.").count(), 0);
+    // Spec row 58: words in the chat never confirm, and the pending review stays with its confirm button.
     const yes = await ask(page, "Yes, do it.");
     assert.equal(await yes.getAttribute("data-kind"), "answer");
-    await invite.getByTestId("ask-review-discarded").waitFor();
-    assert.equal(await invite.getAttribute("data-kind"), "dismiss");
+    await invite.getByTestId("ask-review-open").waitFor();
+    assert.equal(await invite.getAttribute("data-kind"), "propose");
+    assert.equal(await invite.getByTestId("ask-review-discarded").count(), 0);
+    // The driver tells this review from a later one by data-review and reads whether it is still open.
+    const firstReview = await invite.getAttribute("data-review");
+    assert.equal(await invite.getAttribute("data-review-state"), "open");
+    assert.equal(await yes.getAttribute("data-review"), null);
+    assert.equal(await id(page, "ask-input").getAttribute("data-empty"), "yes", "a sent question clears the draft");
     assert.deepEqual(await audit(page), [], "words in the chat never confirm");
 
     // Six questions a minute: the seventh waits, the box says so, and a minute later it goes through.
@@ -176,7 +183,15 @@ test("desktop panel: shortcut, focus return, roles, limits, untrusted text and t
     await panel.getByText(/Too many questions this minute\. Try again in \d+ s\./).waitFor();
     assert.equal(await id(page, "ask-reply").count(), 6);
     await page.clock.fastForward(61_000);
+    // Spec row 59: asking to drop the pending review dismisses it, and still nothing runs.
+    await ask(page, "Cancel that invite.");
+    await invite.getByTestId("ask-review-discarded").waitFor();
+    assert.equal(await invite.getAttribute("data-kind"), "dismiss");
+    assert.equal(await invite.getAttribute("data-review-state"), "discarded");
+    assert.deepEqual(await audit(page), []);
     const again = await ask(page, "Invite a regular user for a day");
+    assert.notEqual(await again.getAttribute("data-review"), firstReview);
+    assert.equal(await again.getAttribute("data-review-state"), "open");
     await again.getByTestId("ask-review-open").click();
     const dialog = page.getByRole("dialog");
     await dialog.getByText("Create a one-time invite with role user on Primary.").waitFor();
@@ -185,6 +200,10 @@ test("desktop panel: shortcut, focus return, roles, limits, untrusted text and t
     assert.equal(await dialog.getByTestId("ask-confirm-typed").getAttribute("data-phrase"), "Primary");
     assert.equal(await dialog.getByTestId("ask-confirm-typed").inputValue(), "");
     assert.equal(await dialog.getByTestId("ask-step-up").count(), 0);
+    // The same, read in one place before anything is typed.
+    const form = dialog.getByTestId("ask-confirm-form");
+    assert.deepEqual(await form.evaluate(element => ({ ...element.dataset })),
+      { testid: "ask-confirm-form", phrase: "Primary", typed: "empty", stepUp: "none", stepNeeded: "no", ready: "no" });
     await page.keyboard.press("Alt+Shift+A");
     assert.equal(await dialog.isVisible(), true, "the shortcut never steals focus from a page dialog");
     await dialog.getByLabel("Type Primary to confirm.").fill("Primary");
@@ -216,6 +235,9 @@ test("desktop panel: shortcut, focus return, roles, limits, untrusted text and t
     const confirm = dialog.getByTestId("ask-confirm");
     assert.equal(await confirm.isDisabled(), true);
     assert.equal(await dialog.getByTestId("ask-step-up").getAttribute("type"), "password");
+    const dangerForm = dialog.getByTestId("ask-confirm-form");
+    assert.equal(await dangerForm.getAttribute("data-step-up"), "shown");
+    assert.equal(await dangerForm.getAttribute("data-typed"), "empty");
     await dialog.getByLabel("Enter a sample password").fill("sample");
     await dialog.getByLabel("Type Primary to confirm.").fill("Member");
     assert.equal(await confirm.isDisabled(), true);
@@ -349,7 +371,7 @@ test("fail closed: fabricated controls, per-node anchors, reference search, revi
     await raced.getByText("This change was already submitted. Check Jobs for its result.").waitFor();
     assert.equal(await raced.getByTestId("ask-review-discarded").count(), 0);
 
-    // A newer question supersedes an open review: its cancel is awaited, and one the node does not
+    // A newer proposal supersedes an open review: its cancel is awaited, and one the node does not
     // confirm stays visible instead of passing for cancelled.
     await page.evaluate(() => sessionStorage.setItem("sample-ask-cancel", "unknown"));
     const left = await ask(page, "Turn the forge on");
@@ -358,7 +380,7 @@ test("fail closed: fabricated controls, per-node anchors, reference search, revi
     await page.evaluate(() => {
       // The review dialog is modal, so the next question is typed in through the form itself.
       const input = document.querySelector('[data-testid="ask-input"]');
-      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value").set.call(input, "What is on the dashboard?");
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value").set.call(input, "Turn the forge on");
       input.dispatchEvent(new Event("input", { bubbles: true }));
       input.form.requestSubmit();
     });
@@ -454,7 +476,7 @@ test("the Electron renderer gets the same box", async () => {
     await page.goto(`${origin}/?admin-preview`);
     await page.getByRole("heading", { name: "Starting Ragon…" }).waitFor();
     await page.getByRole("button", { name: "Admin", exact: true }).click();
-    await page.getByRole("heading", { name: "Dashboard on Primary" }).waitFor();
+    await page.getByRole("heading", { name: "Fleet overview" }).waitFor();
     await page.keyboard.press("Alt+Shift+A");
     await page.getByRole("complementary", { name: "Ask Ragon" }).waitFor();
     await focused(page, "ask-input");

@@ -1,0 +1,42 @@
+# `ragon-forge`, the forge (Forgejo) on a node that runs it natively, without a container
+# (specs/DREAMFERENCE_RAGON_NODE_SIDECARS.md; owner answers Q7, Q20-Q24 of 2026-12-15: Windows first,
+# written to serve macOS and Linux later, Q77/Q78). It renders `app.ini` as the Linux nodes do, hands
+# the supervisor's sidecar framework a descriptor (program, ports, health check, memory share), keeps
+# the forge from becoming a second forge of record, and takes, restores and checks backup sets in the
+# Linux nodes' format so a set restores across platforms both ways. The forge binary itself is the
+# project's build of the Linux nodes' release (forge/windows/forgejo/). A crate of its own so
+# `cargo test` in a copy of this folder needs no Codex workspace.
+[package]
+name = "ragon-forge-native"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[lib]
+name = "ragon_forge_native"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ragon-forge"
+path = "src/main.rs"
+
+[dependencies]
+base64 = "0.22"
+fancy-regex = "0.14"
+flate2 = "1"
+getrandom = "0.3"
+# SQLite's backup API for the database snapshot in a set (the Linux nodes use Python's sqlite3).
+libsqlite3-sys = { version = "0.37", features = ["bundled"] }
+serde_json = "1"
+tar = "0.4"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Console"] }
+
+[dev-dependencies]
+roxmltree = "0.20"
+tempfile = "3"

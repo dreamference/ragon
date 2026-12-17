@@ -349,7 +349,11 @@ class NodeAdminHop:
 
     @classmethod
     def hop_inline_key_checked(cls, envelope: dict) -> dict | None:
-        """Refuses an inline action whose request key already belongs to a job start here."""
+        """What an inline action's request key settles before the node's change lock is asked.
+
+        A key of a job start, or of other inputs, is refused; a key whose answer is kept gets that
+        answer, also while a job holds the node. None: carry the action on.
+        """
         from dreamference.admin.jobs import AdminJobs
 
         key = envelope.get("requestKey")
@@ -362,10 +366,13 @@ class NodeAdminHop:
         try:
             with AdminJobs.request_receipts() as db:
                 if AdminJobs.has_job_claim(db, key):
-                    return cls.hop_refused("changed")
+                    return cls.hop_refused("intent_changed")
+                intent = AdminJobs.intent(envelope["action"], envelope.get("inputs", {}))
+                if not AdminJobs.same_intent(db, key, intent):
+                    return cls.hop_refused("intent_changed")
+                return AdminJobs.kept_inline(db, key)
         except (OSError, ValueError, sqlite3.Error):
             return cls.hop_refused("receipt_unavailable")
-        return None
 
     @staticmethod
     def hop_request_key_bound(envelope: dict, claims: dict) -> bool:
@@ -405,9 +412,9 @@ class NodeAdminHop:
             with AdminJobs.request_receipts() as db:
                 intent = AdminJobs.intent(action, envelope.get("inputs", {}))
                 receipt = AdminJobs.receipt(db, key)
-                if receipt is not None and (
-                    receipt["action"] != action or not AdminJobs.same_intent(db, key, intent)
-                ):
+                # Also for a key with no job here: an inline change may have used it.
+                other_action = receipt is not None and receipt["action"] != action
+                if other_action or not AdminJobs.same_intent(db, key, intent):
                     return cls.hop_refused("intent_changed")
                 found = cls.hop_receipt_hit(receipt)
                 if found is not None:

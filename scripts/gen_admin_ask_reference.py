@@ -13,6 +13,10 @@ The web crate includes the file (the node's answer path) and the UI imports it (
 Rerun after a CLI, catalogue or page change and commit the result; tests/test_admin_ask_reference.py fails when
 the committed file is stale or a command path, action or page control is missing from it.
 
+It also publishes the reference's ids, tests/data/ask_conformance/reference_ids.json: every page, control and
+action id in reference order, nothing else. The Ask conformance cases name controls symbolically and its
+bindings.json maps each name to one of these ids; the same test fails when the published ids are stale.
+
     (cd desktop/ui && npx vitest run src/admin/ask -u)   # only after a page change
     .venv/bin/python scripts/gen_admin_ask_reference.py
 """
@@ -36,6 +40,7 @@ PAGES: Final[pathlib.Path] = (
 )
 AREAS: Final[pathlib.Path] = ROOT / "desktop" / "ui" / "src" / "admin" / "english.ts"
 REGISTRY: Final[pathlib.Path] = ROOT / "ragon-rs" / "web" / "admin-rest.json"
+IDS: Final[pathlib.Path] = ROOT / "tests" / "data" / "ask_conformance" / "reference_ids.json"
 
 VERSION: Final[int] = 2
 API_PREFIX: Final[str] = "/api/admin/v1"
@@ -365,10 +370,24 @@ def generate() -> str:
     return json.dumps(reference, indent=1, ensure_ascii=False) + "\n"
 
 
+def reference_ids(reference: str) -> str:
+    """Returns the published ids of a generated reference's text: pages, controls and actions, in its order."""
+    found = json.loads(reference)
+    ids = {
+        "source": f"ragon-rs/web/admin-reference.json version {found['version']}: ids only, "
+        "written by scripts/gen_admin_ask_reference.py",
+        **{kind: [item["id"] for item in found[kind]] for kind in ("pages", "controls", "actions")},
+    }
+    return json.dumps(ids, indent=1, ensure_ascii=False) + "\n"
+
+
 def main() -> None:
-    """Writes the generated reference to ragon-rs/web/admin-reference.json."""
-    OUTPUT.write_text(generate(), encoding="utf-8")
-    sys.stdout.write(f"✅ wrote {OUTPUT.relative_to(ROOT)}\n")
+    """Writes the generated reference and its published ids."""
+    reference = generate()
+    OUTPUT.write_text(reference, encoding="utf-8")
+    IDS.write_text(reference_ids(reference), encoding="utf-8")
+    for path in (OUTPUT, IDS):
+        sys.stdout.write(f"✅ wrote {path.relative_to(ROOT)}\n")
 
 
 if __name__ == "__main__":

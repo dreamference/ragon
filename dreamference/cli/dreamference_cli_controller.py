@@ -20,8 +20,10 @@ from dreamference.accounts.accounts_enterprise_admin import AccountsEnterpriseAd
 from dreamference.accounts.accounts_key_admin import COMMAND as SIGNING_KEY_COMMAND
 from dreamference.accounts.accounts_key_admin import AccountsKeyAdmin
 from dreamference.cli.adapter_command import ADAPTER_COMMAND, AdapterCommand
+from dreamference.cli.emergency_cmds import EmergencyCommand
 from dreamference.cli.host_root_helper_cmds import ROOT_HELPER_COMMAND, HostRootHelperCommand
 from dreamference.cli.monitor_command import MONITOR_COMMAND, MonitorCommand
+from dreamference.cli.peer_command import PEER_COMMAND, PeerCommand
 from dreamference.config import DreamferenceConfig, ProxyBypass
 from dreamference.config.dreamference_config import DEFAULT_DIFFUSION_MODEL, DEFAULT_MODEL
 from dreamference.config.ports import DEFAULT_MODEL_PORT
@@ -2570,6 +2572,7 @@ class DreamferenceCLIController:
         AccountsKeyAdmin.add_parser(node_subparsers)
         AccountsEnterpriseAdmin.add_parser(node_subparsers)
         AccountsMigrate.add_parser(node_subparsers)
+        EmergencyCommand.add_parser(node_subparsers)
         node_enable_parser = node_subparsers.add_parser(
             "enable",
             help="Advertise the node and publish the web UI and web search to the local network",
@@ -3014,6 +3017,9 @@ class DreamferenceCLIController:
         # Command: ragon-admin monitor (the node's health; MONITORING §8.1)
         monitor_parser = MonitorCommand.add_parser(subparsers)
 
+        # Command: ragon-admin peer (what a paired node reads from this one)
+        peer_parser = PeerCommand.add_parser(subparsers)
+
         # Command: ragon-admin images (the image search sidecar and its MCP tool;
         # specs/DREAMFERENCE_RAGON_ASK.md §6)
         images_parser = subparsers.add_parser(
@@ -3265,6 +3271,7 @@ class DreamferenceCLIController:
             "images": (images_parser, "images_command"),
             ADAPTER_COMMAND: (adapter_parser, "adapter_command"),
             MONITOR_COMMAND: (monitor_parser, "monitor_command"),
+            PEER_COMMAND: (peer_parser, "peer_command"),
             "voice": (voice_parser, "voice_command"),
             "matrix": (matrix_parser, "matrix_command"),
             "remote": (remote_parser, "remote_command"),
@@ -5222,6 +5229,8 @@ class DreamferenceCLIController:
         elif args.command == _ARG_NODE:
             from dreamference.node import NodeAdvertiser
 
+            if EmergencyCommand.handles(args.node_command):
+                sys.exit(EmergencyCommand.run(args))
             if args.node_command == AccountsMigrate.PRIMARY_COMMAND:
                 sys.exit(AccountsMigrate.run_primary(args))
             if args.node_command == AccountsMigrate.MIGRATE_COMMAND:
@@ -5563,6 +5572,9 @@ class DreamferenceCLIController:
 
         elif args.command == MONITOR_COMMAND:
             sys.exit(MonitorCommand.run(args))
+
+        elif args.command == PEER_COMMAND:
+            sys.exit(PeerCommand.run(args))
 
         elif args.command == _ARG_BROWSER:
             sys.exit(cls._run_browser(args))

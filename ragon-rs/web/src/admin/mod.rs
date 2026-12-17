@@ -21,13 +21,16 @@ pub mod ask;
 mod arrival;
 pub mod ask_actions;
 mod audit;
+pub mod emergency;
 pub mod hop;
 pub mod jobs;
 pub mod key_actions;
 pub mod keys;
 mod lock;
 pub mod openapi;
+mod operations;
 pub mod placement;
+pub mod ratelimit;
 pub mod registry;
 mod rest_adapters;
 mod surfaces;
@@ -81,6 +84,7 @@ pub use lock::Clock;
 pub use seams::Boxed;
 pub use seams::Directory;
 pub use seams::DurableReceipt;
+pub use seams::Receipt;
 pub use seams::Fleet;
 pub use seams::Keys;
 pub use seams::NodeInfo;
@@ -114,6 +118,8 @@ pub struct Parts {
     pub audit: Arc<dyn AuditSink>,
     /// Where the Ask Ragon box reaches the node's own model: its gate on loopback (`ask::MODEL_ADDR`).
     pub ask_model: String,
+    /// The emergency page's actions on a secondary (row A31).
+    pub emergency: Arc<dyn emergency::Emergency>,
 }
 
 /// The node list of a primary that knows only itself: its id from the node-id file, read at each
@@ -437,6 +443,8 @@ pub struct Admin {
     /// 24-hour v1 `(request_key -> DurableV1Claim)` claims and dispatched tickets persisted in
     /// `state_dir/admin-v1-intents.json`.
     v1_intents: Mutex<(StoreLoad, V1Store)>,
+    /// The per-credential rate limit (row X13).
+    limiter: Mutex<ratelimit::Limiter>,
 }
 
 impl Admin {
@@ -457,14 +465,21 @@ impl Admin {
                 directory: Arc::new(seams::NoDirectory),
                 audit,
                 ask_model: ask::MODEL_ADDR.to_string(),
+                emergency: Arc::new(emergency::NoEmergency),
             }),
             state: Arc::new(Mutex::new(lock::State::default())),
             conversations: ask::Conversations::default(),
             ask: Mutex::new(ask_actions::Desk::default()),
             v1_key: std::sync::OnceLock::new(),
             v1_intents: Mutex::new((StoreLoad::NotYet, V1Store::default())),
+            limiter: Mutex::new(ratelimit::Limiter::new(ratelimit::Limits::from_env())),
             clock,
         }
+    }
+
+    /// Sets the rate limits (tests, and a later settings row).
+    pub fn set_rate_limits(&self, limits: ratelimit::Limits) {
+        self.limiter.lock().unwrap_or_else(|e| e.into_inner()).set_limits(limits);
     }
 
     fn v1_intent_key(&self, state_dir: &Path) -> [u8; 32] {
@@ -954,6 +969,27 @@ fn is_json(headers: &HeaderMap) -> bool {
         .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/json"))
 }
 
+/// The one credential a request came with.
+fn credential_id(caller: &Caller, session: &str) -> String {
+    if caller.owner {
+        format!("owner:{session}")
+    } else if caller.key.is_some() {
+        format!("key:{}", caller.key_hash)
+    } else {
+        format!("session:{session}")
+    }
+}
+
+/// Whose request IDs these are on the v1 routes: one administrator's one credential, on one node.
+fn v1_actor(caller: &Caller, session: &str, node: &str) -> String {
+    crate::auth::sha256_hex(&json!(["admin-actor-v1", caller.user_id, credential_id(caller, session), node]).to_string())
+}
+
+/// The durable key of one request ID of `actor`, on the board's receipts and the intent store.
+fn v1_request_key(actor: &str, nonce: &str) -> String {
+    crate::auth::sha256_hex(&json!(["admin-durable-v1", actor, nonce]).to_string())
+}
+
 fn client_kind(headers: &HeaderMap, key: bool) -> &'static str {
     if key {
         return "api";
@@ -988,6 +1024,17 @@ impl Drop for UnansweredNonce<'_> {
     fn drop(&mut self) {
         self.admin.state().forget_unanswered(&self.actor, &self.nonce);
     }
+}
+
+const INTENT_CHANGED_REASON: &str = "This request id was already used for different inputs.";
+
+/// The 409 for a request ID that already names something else; the page reads `error`.
+fn intent_changed(reason: Value, page: bool) -> Response {
+    let mut body = json!({ "ok": false, "refused": "intent_changed", "error_description": reason });
+    if page {
+        body["error"] = reason;
+    }
+    answer(StatusCode::CONFLICT, body)
 }
 
 /// One audit line.
@@ -1105,6 +1152,53 @@ async fn admit(server: &Arc<Server>, headers: &HeaderMap, reach: Reach, path: &s
     Ok(Caller { user_id: profile.user_id, username: profile.username, key: profile.key_name, key_hash, client: client_kind(headers, key), reach, owner: false, ask: None })
 }
 
+/// The credential a rate-limit bucket belongs to: a key's hash, or the hash of the session's bearer token
+/// (one browser session, not the whole account); the accounts-off owner has only the account.
+fn rate_credential(server: &Server, caller: &Caller, headers: &HeaderMap) -> String {
+    if caller.key.is_some() {
+        return caller.key_hash.clone();
+    }
+    if caller.owner {
+        // Accounts off: the verified session cookie, never a header the node did not check.
+        return server.session_token(headers).map_or_else(|| "owner".to_string(), crate::auth::sha256_hex);
+    }
+    match web_login::bearer(header_str(headers, header::AUTHORIZATION)) {
+        Some(token) => crate::auth::sha256_hex(token),
+        None => caller.user_id.clone(),
+    }
+}
+
+/// Moves a request already charged a read to the writes bucket: the write token is taken first, and
+/// only when it is granted is the read token given back (a refused write stays charged as a read).
+fn rate_upgrade(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, action: &str) -> Option<Response> {
+    let credential = rate_credential(server, caller, headers);
+    let now = server.admin.clock.now();
+    {
+        let mut limiter = server.admin.limiter.lock().unwrap_or_else(|e| e.into_inner());
+        match limiter.take(&credential, true, now) {
+            Ok(()) => {
+                limiter.refund(&credential, false, now);
+                return None;
+            }
+            Err(wait) => return Some(rate_refusal(server, caller, action, wait)),
+        }
+    }
+}
+
+fn rate_refusal(server: &Arc<Server>, caller: &Caller, action: &str, wait: u64) -> Response {
+    server.admin.write(caller, Record { node: "-", action, inputs: json!({}), risk: "read", step_up: false, result: "refused: rate_limited".to_string(), job: None });
+    let mut reply = failure(StatusCode::TOO_MANY_REQUESTS, text::RATE_LIMITED, json!({ "refused": "rate_limited", "retryAfter": wait }));
+    reply.headers_mut().insert(header::RETRY_AFTER, wait.into());
+    reply
+}
+
+/// Takes a token from the caller's read or write bucket; `Some` is the 429 to send (audited).
+fn rate_limited(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, write: bool, action: &str) -> Option<Response> {
+    let credential = rate_credential(server, caller, headers);
+    let taken = server.admin.limiter.lock().unwrap_or_else(|e| e.into_inner()).take(&credential, write, server.admin.clock.now());
+    taken.err().map(|wait| rate_refusal(server, caller, action, wait))
+}
+
 /// Whether the JWT `token` is addressed to `ragon web` alone: its `aud` claim is `ragon-web` (a
 /// string, or an array holding only that). Anything that is not a readable JWT, or names another
 /// audience, is no.
@@ -1212,6 +1306,15 @@ async fn dispatch_request(State(server): State<Arc<Server>>, request: Request) -
     if !origin_ok {
         return refuse(StatusCode::FORBIDDEN, text::WRONG_ORIGIN, "origin");
     }
+    // The rate limit (row X13). A catalogue action (legacy `run`, every v1 command) takes a read token
+    // here, so every refusal after this point is bounded; `run` moves it to the writes bucket when the
+    // resolved action changes something and is no replay. Other routes are charged where they are
+    // known (below), so an unknown or hidden route still answers 404.
+    if command.is_some() || (method == Method::POST && rest == "run") {
+        if let Some(refused) = rate_limited(&server, &caller, &headers, false, audit_action) {
+            return refused;
+        }
+    }
     let now = server.admin.clock.now();
     server.admin.state().touch(&caller.user_id, &caller.username, now);
     // The idle lock (RQ-37.1): a person's Admin mode locks after 30 minutes without admin activity,
@@ -1243,10 +1346,26 @@ async fn dispatch_request(State(server): State<Arc<Server>>, request: Request) -
         }
         return rest::command(&server, &caller, &headers, &head.uri, op, node, body).await;
     }
+    if let Some((op, _)) = &fixed {
+        let discovery_read = matches!(op.id.as_str(), "nodes" | "session" | "capabilities" | "choices");
+        let key_reaches = discovery_read || surfaces::is_node_resource(&op.id) || op.id == "getOperation";
+        if caller.key.is_none() || key_reaches {
+            let write = !matches!(method, Method::GET | Method::HEAD) && !discovery_read;
+            if let Some(refused) = rate_limited(&server, &caller, &headers, write, audit_action) {
+                return refused;
+            }
+        }
+    }
     if let Some((op, params)) = &fixed
         && matches!(op.id.as_str(), "nodes" | "session" | "capabilities" | "choices")
     {
         return discovery::read(&server, &caller, &headers, &head.uri, op, params, key_record.as_ref()).await;
+    }
+    if let Some((op, params)) = &fixed
+        && operations::handles(&op.id)
+    {
+        let node = params.node.unwrap_or_default();
+        return operations::serve(&server, &caller, key_record.as_ref(), &headers, &head.uri, &op.id, node, params.id, body).await;
     }
     if let Some((op, params)) = &fixed
         && surfaces::is_node_resource(&op.id)
@@ -1271,6 +1390,10 @@ async fn dispatch_request(State(server): State<Arc<Server>>, request: Request) -
         if !server.admin.parts().fleet.nodes().iter().any(|known| known.id == node_id) || !jobs::is_job_id(op_id) {
             return not_found();
         }
+        // A key made before scopes reached only `run`; it is never widened.
+        if key_record.as_ref().is_some_and(|key| key.scope.is_none()) {
+            return not_found();
+        }
         if head.uri.query().is_some() {
             return rest::refusal(&server, &caller, "getOperation", node_id, StatusCode::BAD_REQUEST, "invalid_request");
         }
@@ -1282,24 +1405,9 @@ async fn dispatch_request(State(server): State<Arc<Server>>, request: Request) -
                 if record.get("node").and_then(Value::as_str) != Some(node_id) {
                     return not_found();
                 }
-                if let Some(kr) = key_record.as_ref() {
-                    let action_ok = record
-                        .get("action")
-                        .and_then(Value::as_str)
-                        .and_then(|act| {
-                            registry::OPERATIONS
-                                .iter()
-                                .find(|o| o.binding == registry::Binding::Catalogue && o.id == act)
-                        })
-                        .is_some_and(|orig| kr.permits(&server.policy.admin_actions, orig));
-                    let owner_ok = record
-                        .get("admin")
-                        .and_then(|a| a.get("id"))
-                        .and_then(Value::as_str)
-                        .is_none_or(|owner_id| owner_id == caller.user_id);
-                    if !action_ok || !owner_ok {
-                        return rest::refusal(&server, &caller, "getOperation", node_id, StatusCode::FORBIDDEN, "scope_refused");
-                    }
+                // A job this key may not know of answers like one that does not exist.
+                if key_record.as_ref().is_some_and(|key| !operations::sees(&server, &caller, Some(key), node_id, &record)) {
+                    return not_found();
                 }
                 jobs::release_ended(&server, std::slice::from_ref(&record));
                 let act = record.get("action").and_then(Value::as_str).unwrap_or("getOperation");
@@ -1367,6 +1475,15 @@ async fn dispatch_request(State(server): State<Arc<Server>>, request: Request) -
     // An admin API key reaches `run` and nothing else.
     if caller.key.is_some() && !(method == Method::POST && rest == "run") {
         return not_found();
+    }
+    // Legacy routes that exist are charged (a `run` already is); the reads a page makes by POST are reads.
+    let legacy_read = matches!(rest.as_str(), "catalogue" | "nodes" | "pick" | "jobs" | "job") || jobs::download_job(&rest).is_some();
+    let legacy_known = legacy_read || matches!(rest.as_str(), "logTicket" | "cancel" | "stepUp" | "unlock" | "audit");
+    if legacy_known && !(method == Method::POST && rest == "run") {
+        let write = !matches!(method, Method::GET | Method::HEAD) && !legacy_read;
+        if let Some(refused) = rate_limited(&server, &caller, &headers, write, audit_action) {
+            return refused;
+        }
     }
     match (&method, rest.as_str()) {
         (&Method::GET, "catalogue") => catalogue(&server),
@@ -2498,6 +2615,16 @@ fn project_forge_status(
     );
 }
 
+/// Whether this request destroys something: its resolved risk is `danger`, or the Admin REST
+/// register marks the action destructive (which also covers actions classified below danger).
+/// `/api/admin/run` and the v1 routes both decide by this.
+fn is_destructive(action: &str, risk: &str) -> bool {
+    risk == "danger"
+        || registry::OPERATIONS
+            .iter()
+            .any(|op| op.binding == registry::Binding::Catalogue && op.destructive && op.id == action)
+}
+
 /// `admin/run` and v1 named catalogue operations.
 async fn run(
     server: &Arc<Server>,
@@ -2648,7 +2775,7 @@ async fn run(
             return refuse_with_selected(selected_owned.as_deref(), StatusCode::FORBIDDEN, text::KEY_REFUSED, "group policy belongs to the primary owner", json!({}));
         }
     }
-    let destructive = risk == "danger" || submission.is_some_and(|s| s.operation.destructive);
+    let destructive = is_destructive(&action, &risk);
     let needs_step_up = destructive || (risk == "risky" && caller.reach == Reach::Overlay);
     let mut confirmed_key = false;
     if let Some(key) = caller.key.as_deref() {
@@ -2702,17 +2829,10 @@ async fn run(
     // comparing the stored canonical intent before any durable receipt replay or runner dispatch.
     let canonical = rest::canonical_inputs(catalogue, &action, &inputs);
     let remember = submission.is_none_or(|s| s.operation.method != "GET") || ask_id.is_some();
-    let credential_id = if caller.owner {
-        format!("owner:{session}")
-    } else if caller.key.is_some() {
-        format!("key:{}", caller.key_hash)
-    } else {
-        format!("session:{session}")
-    };
     let receipt_actor = if submission.is_some() {
-        crate::auth::sha256_hex(&json!(["admin-actor-v1", caller.user_id, credential_id, target_node]).to_string())
+        v1_actor(caller, &session, &target_node)
     } else {
-        crate::auth::sha256_hex(&json!(["admin-actor-legacy", caller.user_id, credential_id]).to_string())
+        crate::auth::sha256_hex(&json!(["admin-actor-legacy", caller.user_id, credential_id(caller, &session)]).to_string())
     };
     let confirm_meta = submission.and_then(|s| s.confirmation_tuple());
     let route_kind = if submission.is_some() { "v1" } else { "legacy" };
@@ -2732,7 +2852,7 @@ async fn run(
         rest::intent_digest(&action, &intent_payload)
     };
     let request_key = if submission.is_some() {
-        crate::auth::sha256_hex(&json!(["admin-durable-v1", receipt_actor, nonce]).to_string())
+        v1_request_key(&receipt_actor, &nonce)
     } else {
         caller.request_key(&nonce)
     };
@@ -2980,12 +3100,28 @@ async fn run(
                 }
                 seams::DurableReceipt::None => {}
             }
-        } else if let Some(job) = parts.runner.local_receipt(&request).await {
-            return answer(StatusCode::OK, json!({ "ok": true, "job": job, "risk": risk }));
+        } else {
+            match parts.runner.checked_receipt(&request).await {
+                seams::Receipt::IntentChanged => {
+                    admin.write(caller, Record { node: &node, action: &action, inputs: shown, risk: &risk, step_up: false, result: "refused: intent changed".into(), job: None });
+                    return intent_changed(json!(INTENT_CHANGED_REASON), true);
+                }
+                seams::Receipt::Job(job) => {
+                    return answer(StatusCode::OK, json!({ "ok": true, "job": job, "risk": risk }));
+                }
+                seams::Receipt::Miss => {}
+            }
         }
     }
     if ask.as_ref().is_some_and(|(_, ticket)| ticket.used.is_some()) {
         return refuse(StatusCode::CONFLICT, text::ASK_USED, "ask: replay", json!({ "refused": "ask_replay" }));
+    }
+    // The rate limit (row X13): the request holds a read token since admission; a changing action that
+    // reaches the runner (no replay: those returned above) moves to the writes bucket.
+    if risk != "read"
+        && let Some(refused) = rate_upgrade(server, caller, headers, &action)
+    {
+        return refused;
     }
     // One box action at a time per admin, held until its answer (a long one: until its job starts).
     let _running = match &ask {
@@ -2999,12 +3135,15 @@ async fn run(
     };
     let mut stepped = false;
     if needs_step_up && !confirmed_key {
+        // The page's password prompt knows `risky` and `danger`; on `/api/admin/run` a destructive
+        // action classified `change` must not answer with a class the page drops.
+        let asked_risk = if destructive && submission.is_none() { "danger" } else { risk.as_str() };
         let given = body.get("stepUp").and_then(Value::as_str).filter(|given| !given.is_empty());
         if caller.owner {
             // Accounts off, at the node itself: the node's own name stands for the password.
             let name = parts.fleet.nodes().into_iter().find(|known| known.id == node).map(|known| known.name).unwrap_or_default();
             match given {
-                None => return refuse(StatusCode::PRECONDITION_REQUIRED, text::NODE_NAME_WRONG, "step-up required", json!({ "stepUp": "required", "risk": risk, "confirm": "nodeName" })),
+                None => return refuse(StatusCode::PRECONDITION_REQUIRED, text::NODE_NAME_WRONG, "step-up required", json!({ "stepUp": "required", "risk": asked_risk, "confirm": "nodeName" })),
                 Some(typed) if !crate::auth::same_secret(typed.trim(), &name) => return refuse(StatusCode::FORBIDDEN, text::NODE_NAME_WRONG, "node name", json!({})),
                 Some(_) => {}
             }
@@ -3013,7 +3152,7 @@ async fn run(
                 return refuse(StatusCode::FORBIDDEN, text::NEEDS_PASSWORD, "no password", json!({ "needsPassword": true }));
             }
             let Some(token) = given else {
-                return refuse(StatusCode::PRECONDITION_REQUIRED, text::STEP_UP_REFUSED, "step-up required", json!({ "stepUp": "required", "risk": risk }));
+                return refuse(StatusCode::PRECONDITION_REQUIRED, text::STEP_UP_REFUSED, "step-up required", json!({ "stepUp": "required", "risk": asked_risk }));
             };
             let hash_source = if submission.is_some() { &canonical } else { &inputs };
             let hash = crate::auth::sha256_hex(&hash_source.to_string());
@@ -3251,6 +3390,22 @@ async fn run(
                     json!({ "ok": false, "refused": "no_source", "error": reason }),
                 );
             }
+            // Nothing ran. Kept out of the retry memory: the first inputs must still find their receipt.
+            if !ok && result.get("refused").and_then(Value::as_str) == Some("intent_changed") {
+                if remember {
+                    admin.state().forget(&receipt_actor, &nonce);
+                }
+                settle(ClaimPhase::Retryable, None, None);
+                if let Some((id, _)) = &ask {
+                    let summary = result.get("summary").and_then(Value::as_str).unwrap_or(INTENT_CHANGED_REASON);
+                    admin.ask().finish(&caller.user_id, id, &nonce, ask_actions::TicketOutcome::Failed { summary: summary.to_string() });
+                }
+                write("refused: intent changed", None);
+                return intent_changed(result["summary"].clone(), submission.is_none());
+            }
+            // "Not now" and "no answer yet" are not the request's answer: the retry must reach the
+            // node, whose own receipt says whether it ran.
+            let unanswered = !ok && matches!(result.get("refused").and_then(Value::as_str), Some("conflict" | "busy" | "busy_now"));
             let summary_text = result.get("summary").and_then(Value::as_str).unwrap_or_default().to_string();
             if let Some((id, _)) = &ask {
                 let ticket_outcome = if ok {
@@ -3277,9 +3432,19 @@ async fn run(
                 crate::sidecars::sanitize_admin_sidecar_response(&action, &mut first);
             }
             if remember {
-                admin.state().answer(&receipt_actor, &nonce, first.clone());
+                if unanswered {
+                    admin.state().forget(&receipt_actor, &nonce);
+                } else {
+                    admin.state().answer(&receipt_actor, &nonce, first.clone());
+                }
             }
-            settle(ClaimPhase::Answered, Some(first.clone()), None);
+            // An unanswered one stays bound to its intent and may be sent again: the node holds its
+            // request ID, so sending it again cannot run it twice.
+            if unanswered {
+                settle(ClaimPhase::Retryable, None, None);
+            } else {
+                settle(ClaimPhase::Answered, Some(first.clone()), None);
+            }
             if ok && action == "forge.status" {
                 project_forge_status(server, caller, headers, &node, &mut first);
             }

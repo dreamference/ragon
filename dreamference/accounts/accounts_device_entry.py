@@ -27,3 +27,5 @@ class DeviceEntry:
     created_at: float = 0.0
     home_hash: str = ""
     origin: str = ""
+    # Whether the approver's session came from company sign-in: only then is a home's session one.
+    company: bool = False

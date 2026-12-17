@@ -28,6 +28,8 @@
 //!   here byte for byte as on Linux and the relay binary read from its pinned image without Docker.
 //! - [`management`]: NetBird's management API as the node uses it (first setup, the node's token,
 //!   setup keys, peers, revocation), over the caller's HTTPS.
+//! - [`setup`]: the control plane's stage of `remote setup`: its secrets and configuration, the
+//!   owner made on the confined first start alone, and the node's token renewed on every rerun.
 //! - [`public_cert`]: the control plane's public certificate: lego (pinned), DNS-01 in Cloudflare,
 //!   the CAA record, serving and renewing it; [`public_cert_task`], its daily renewal as a Windows
 //!   scheduled task instead of a systemd timer.
@@ -53,6 +55,7 @@ pub mod paths;
 pub mod peer;
 pub mod public_cert;
 pub mod public_cert_task;
+pub mod setup;
 pub mod tunnel;
 pub mod tunnel_key;
 pub mod tunnel_run;

@@ -3,7 +3,7 @@ import { renderToStaticMarkup as render } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { connectAdmin } from "../../production";
 import { mockPrimary } from "../../transport";
-import { ForgeCardView } from "./ForgePage";
+import { ForgeAddress, ForgeCardView } from "./ForgePage";
 import {
   loadForge,
   parseForgeStatus,
@@ -192,5 +192,33 @@ describe("A52 Forge link and structured result validation", () => {
       storage: null,
       greyedReason: "This action is only supported on Linux (this node runs macOS).",
     });
+  });
+});
+
+describe("F21 Forge hand-off", () => {
+  it("labels the link as forge administration in a new tab and folds the address into copyable details", async () => {
+    const url = "http://127.0.0.1:3100/forge/";
+    const status = { role: "record", running: true, repositories: [], frozen: false, backup: null, githubMirror: null,
+      link: trustedForgeAdminUrl(url, undefined) } as unknown as Parameters<typeof ForgeCardView>[0]["status"];
+    const html = render(h(ForgeCardView, { node: "Primary", status, storage: null }));
+    expect(html).toMatch(/<a [^>]*target="_blank"[^>]*>Open forge administration on Primary <span class="admin-help">\(opens in a new tab\)<\/span><\/a>/);
+    expect(html).toContain('<details class="admin-forge-address"><summary>Forge address</summary><code>http://127.0.0.1:3100/forge/</code>');
+    expect(html.split("<details")[0]).not.toContain(`<code>${url}</code>`);
+    expect(render(h(ForgeAddress, { url, copy: async () => true }))).toContain('data-admin-control="forge-copy-address">Copy address</button>');
+  });
+
+  it("gives the address details a fresh copy state when the forge address changes", () => {
+    const url = "http://127.0.0.1:3100/forge/";
+    const status = { role: "record", running: true, repositories: [], frozen: false, backup: null, githubMirror: null,
+      link: trustedForgeAdminUrl(url, undefined) } as unknown as Parameters<typeof ForgeCardView>[0]["status"];
+    type Node = { type?: unknown; key?: string | null; props?: { children?: unknown } };
+    const find = (node: unknown): Node | undefined => {
+      if (Array.isArray(node)) return node.map(find).find(Boolean);
+      if (!node || typeof node !== "object") return undefined;
+      const element = node as Node;
+      return element.type === ForgeAddress ? element : find(element.props?.children);
+    };
+    const address = find(ForgeCardView({ node: "Primary", status, storage: null }));
+    expect(address?.key).toBe(url);
   });
 });

@@ -1,0 +1,147 @@
+"""The reset command, with a stand-in web server on the seeded home's own account store."""
+
+import json
+import os
+import runpy
+import shlex
+import socket
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+NODE = runpy.run_path(str(ROOT / "scripts" / "ask_conformance_node.py"))
+RUN = runpy.run_path(str(ROOT / "scripts" / "ask_conformance_run.py"))
+
+# Signs in only the accounts that are in the home it was started with.
+SERVER = """
+import json, os, pathlib, sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+sys.path.insert(0, sys.argv[3])
+from dreamference.accounts.accounts_store import AccountsStore
+from dreamference.admin.accounts import AdminAccounts
+
+class Node(BaseHTTPRequestHandler):
+    def reply(self, status, body):
+        self.send_response(status)
+        self.end_headers()
+        self.wfile.write(json.dumps(body).encode())
+
+    def do_POST(self):
+        if self.headers["origin"] != "http://" + self.headers["host"]:
+            return self.reply(403, {})
+        asked = json.loads(self.rfile.read(int(self.headers["content-length"])))
+        store = AccountsStore(AdminAccounts(pathlib.Path(os.environ["HOME"])).store_path)
+        try:
+            good = store.verify_password(asked["username"], asked["password"])
+        finally:
+            store.db.close()
+        self.reply(200 if good else 401, {"access_token": "token-" + asked["username"]})
+
+    def do_GET(self):
+        if not self.headers["authorization"]:
+            return self.reply(401, {})
+        self.reply(200, {"items": [{"id": "n1", "name": sys.argv[2], "role": "primary"}]})
+
+print(os.environ.get("DREAMFERENCE_VLLM_HOST", "no model"), flush=True)
+ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), Node).serve_forever()
+"""
+
+
+def arguments(tmp_path, name="askconf-a"):
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    script = tmp_path / "server.py"
+    script.write_text(SERVER, encoding="utf-8")
+    serve = [sys.executable, str(script), str(port), name, str(ROOT)]
+    joined = subprocess.list2cmdline(serve) if os.name == "nt" else shlex.join(serve)
+    argv = ["--home", str(tmp_path / "home"), "--url", f"http://127.0.0.1:{port}"]
+    return [*argv, "--log", str(tmp_path / "node.log"), "--serve", joined, "--wait", "30"]
+
+
+def server_of(home):
+    return json.loads(NODE["pid_file"](home).read_text(encoding="utf-8"))[0]
+
+
+def test_a_rebuild_replaces_the_server_and_the_home(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("RAGON_ASK_MODEL_URL", "http://127.0.0.1:9")
+    argv, home = arguments(tmp_path), tmp_path / "home"
+    try:
+        assert NODE["main"](argv) == 0
+        first, old = json.loads(capsys.readouterr().out), server_of(home)
+        (home / "left-over").write_text("x")
+        assert NODE["main"](argv) == 0
+        second = json.loads(capsys.readouterr().out)
+        assert not (home / "left-over").exists()
+        assert not NODE["started"](old)
+        assert first["$step_up_password"] != second["$step_up_password"]
+        assert (second["$node_primary"], second["$name_primary"]) == ("n1", "askconf-a")
+        assert second["token"] == "token-askconf-owner"
+        assert second["page_token"] == f"token-{second['$admin_user']}"
+        assert "http://127.0.0.1:9" in (tmp_path / "node.log").read_text()
+    finally:
+        NODE["main"](["--home", str(home), "--stop"])
+    assert not NODE["pid_file"](home).exists()
+
+
+def test_a_node_that_is_not_a_seeded_one_is_stopped_and_refused(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    argv, home = arguments(tmp_path, "attic"), tmp_path / "home"
+    with pytest.raises(RuntimeError, match="not a seeded test node"):
+        NODE["main"](argv)
+    assert not NODE["pid_file"](home).exists()
+
+
+def test_a_used_home_is_never_removed_and_a_reused_pid_is_left_alone(tmp_path):
+    used = tmp_path / "home"
+    (used / ".local" / "share" / "dreamference").mkdir(parents=True)
+    with pytest.raises(PermissionError):
+        NODE["main"](arguments(tmp_path))
+    assert (used / ".local").exists()
+    # A record naming a live process that started at another time: not the one we started.
+    bystander = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        NODE["pid_file"](used).write_text(json.dumps([bystander.pid, "another time"]))
+        NODE["stop"](used)
+        assert bystander.poll() is None
+    finally:
+        bystander.kill()
+        bystander.wait()
+
+
+@pytest.mark.parametrize("entry", ["node", "run"])
+def test_a_directory_with_anything_in_it_is_refused_and_left_as_it_was(tmp_path, entry):
+    work = tmp_path / "home"
+    work.mkdir()
+    (work / "notes.txt").write_text("keep")
+    with pytest.raises(PermissionError, match="not empty"):
+        if entry == "node":
+            NODE["main"](arguments(tmp_path))
+        else:
+            argv = ["--home", str(work), "--log", str(tmp_path / "log"), "--values", "unused"]
+            argv += ["--out", str(tmp_path / "out"), "--url", "http://node.invalid"]
+            RUN["main"]([*argv, "--platform", "linux", "--surface", "browser"])
+    assert [(path.name, path.read_text()) for path in work.iterdir()] == [("notes.txt", "keep")]
+
+
+def test_the_run_starts_the_node_itself_and_tells_it_where_the_model_is(tmp_path, monkeypatch):
+    seen = []
+
+    def record(command, **kwargs):
+        seen.append(kwargs["env"]["RAGON_ASK_MODEL_URL"])
+        values = json.dumps({"$node_primary": "n1", "$name_primary": "askconf-a"})
+        return subprocess.CompletedProcess(command, 0, stdout=values)
+
+    monkeypatch.setattr(RUN["subprocess"], "run", record)
+    monkeypatch.setitem(RUN["main"].__globals__, "write_rows", lambda run, path: None)
+    argv = ["--home", str(tmp_path / "home"), "--log", str(tmp_path / "log"), "--reset", "node"]
+    argv += ["--out", str(tmp_path / "out"), "--url", "http://node.invalid", "--platform", "linux"]
+    argv += ["--surface", "browser", "--model-upstream", "http://127.0.0.1:9"]
+    assert RUN["main"](argv) == 0
+    assert seen and seen[0].startswith("http://127.0.0.1:")
+    with pytest.raises(SystemExit):
+        RUN["arguments"](argv[: argv.index("--reset")] + argv[argv.index("--reset") + 2 :])

@@ -24,6 +24,7 @@ except ImportError:  # Windows: the account's home is the user profile
 
 MARKER = ".ask-conformance-seed"
 PREFIX = "askconf-"
+DOWN = "down"
 
 
 def account_homes() -> set[Path]:
@@ -47,9 +48,9 @@ def guard(home: Path) -> None:
         raise PermissionError("the run needs a throwaway home, not the account's own")
     if (home / MARKER).is_file():
         return
-    for used in (".local/share/dreamference", ".local/state/dreamference"):
-        if (home / used).exists():
-            raise PermissionError(f"{used} already exists and no seed made it")
+    # A marked home is one the run may remove, so only an empty directory is ever marked.
+    if home.exists() and any(home.iterdir()):
+        raise PermissionError("the home is not empty and no seed made it")
     home.mkdir(parents=True, exist_ok=True)
     (home / MARKER).write_text("made for the Ask conformance run\n", encoding="utf-8")
 
@@ -128,11 +129,14 @@ def snapshot(get: Callable[[str], Any], node_id: str) -> dict[str, dict[str, Any
 class RecordingProxy:
     """Stands between the node and its model server and keeps every request the model got."""
 
-    def __init__(self, upstream: str, log: Path) -> None:
-        """Listens on a free local port and forwards to ``upstream`` (``http://host:port``)."""
+    def __init__(self, upstream: str, log: Path, port: int = 0) -> None:
+        """Listens on loopback (a free port unless ``port``) and forwards to ``upstream``."""
         target = urllib.parse.urlsplit(upstream)
         self.log = Path(log)
         self.log.touch()
+        # "down": the request is recorded and the connection closed, as a dead model server.
+        self.fault: str | None = None
+        proxy = self
         lock = threading.Lock()
         record = self.log
 
@@ -150,11 +154,16 @@ class RecordingProxy:
                 line["body"] = sent.decode("utf-8", "replace")
                 with lock, record.open("a", encoding="utf-8") as handle:
                     handle.write(json.dumps(line) + "\n")
+                if proxy.fault == DOWN:
+                    self.close_connection = True
+                    return
                 connection = http.client.HTTPConnection(target.hostname, target.port, timeout=600)
                 headers = {
                     name: value
                     for name, value in self.headers.items()
-                    if name.lower() not in ("host", "content-length", "connection")
+                    # The test node's session means nothing to the real model server and
+                    # stays here; a gate refuses one it does not know.
+                    if name.lower() not in ("host", "content-length", "connection", "authorization")
                 }
                 connection.request(self.command, self.path, body=sent or None, headers=headers)
                 answer = connection.getresponse()
@@ -172,7 +181,7 @@ class RecordingProxy:
 
             do_GET = do_POST = forward  # noqa: N815 (the names http.server calls)
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 

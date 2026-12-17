@@ -143,6 +143,8 @@ export function askReply(response: AskResponse, context: AskContext, entries: re
   // The node's answering route adds checked fields beside Proposal (rel11-ask-ref): a withheld reply, a question
   // back, a destination with its node and page, and fact citations. Each is read as ids and re-checked here.
   if (fields.withheld !== undefined) return { kind: "answer", text: "", withheld: true };
+  // The administrator asked to drop the pending review (row 59); it never proposes anything itself.
+  if (fields.dismiss === true) return { kind: "answer", text: summary, dismiss: true };
   const clarify = text(fields.clarify);
   if (clarify) return { kind: "question", text: summary || clarify };
   if (fields.destination !== undefined) {

@@ -17,11 +17,18 @@ from typing import Any, Final
 
 from dreamference.accounts.accounts_bindings import AccountsBindings
 from dreamference.accounts.accounts_device import GRANT_AUTH_CODE, GRANT_DEVICE, AccountsDevice
-from dreamference.accounts.accounts_device_guard import DeviceCodeGuard
+from dreamference.accounts.accounts_enterprise_enforcement import (
+    APPROVAL_REFUSED_CODE,
+    CREATION_REFUSED_CODE,
+    USE_COMPANY,
+    USE_COMPANY_TO_APPROVE,
+)
+from dreamference.accounts.accounts_enterprise_enforcement import (
+    AccountsEnterpriseEnforcement as Enforcement,
+)
 from dreamference.accounts.accounts_enterprise_flow import (
     CALLBACK_PATH,
     HANDOFF_PATH,
-    PEER_HEADER,
     START_PATH,
 )
 from dreamference.accounts.accounts_enterprise_home import (
@@ -199,6 +206,7 @@ class AccountsOauth:
             ),
             "/oauth/token": ((POST,), self.token),
             AUTHORIZE_PATH: ((GET,), lambda headers, _b: self.authorize_redirect(headers)),
+            AUTHORIZE_PATH + "/info": ((GET,), lambda headers, _b: self.authorize_info(headers)),
             AUTHORIZE_PATH + "/approve": ((POST,), self.authorize_approve),
             "/oauth/device/approve": ((POST,), self.device_approve),
             "/oauth/revoke": ((POST,), self.revoke),
@@ -230,7 +238,6 @@ class AccountsOauth:
         self.enterprise.limiter = EnterpriseRate(self.limiter)
         self.routes[FIRST_PATH] = ((POST,), self.enterprise_route(self.enterprise.first_route))
         self.home = AccountsEnterpriseHome(self.enterprise, self.device)
-        self.code_guard = DeviceCodeGuard()
         self.routes[HOME_START_PATH] = ((POST,), self.enterprise_route(self.home.start_route))
         self.routes[HOME_TAKE_PATH] = ((POST,), self.enterprise_route(self.home.take_route))
         self.routes["/oauth/device/lookup"] = ((POST,), self.device_lookup)
@@ -480,8 +487,9 @@ class AccountsOauth:
             if refused is not None:
                 return refused
         user, wait = self.limits.sign_in(source, username, password)
-        if user is None:
-            refusal = self.oauth_error(400, "invalid_grant", SIGNIN_FAILED)
+        if user is None or Enforcement.password_refused(self.store, user, client_id):
+            said = SIGNIN_FAILED if user is None else USE_COMPANY
+            refusal = self.oauth_error(400, "invalid_grant", said)
             return self.limits.after(refusal, wait) if wait else refusal
         if user["must_change"]:
             new_password = fields.get("new_password")
@@ -503,7 +511,11 @@ class AccountsOauth:
 
     def create_for_grant(self, source: str, username: str, password: str) -> Answer | None:
         """The account a password grant with `create` makes first; None once it exists."""
-        limited = self.limits.signup(source)
+        limited = self.limits.signup(source) or (
+            self.oauth_error(400, "invalid_grant", USE_COMPANY)
+            if Enforcement.creation_refused(self.store, username, "ragon")
+            else None
+        )
         if limited:
             return limited
         first = self.store.first_account_open()
@@ -725,12 +737,28 @@ class AccountsOauth:
         target = f"{self.web_root}{AUTHORIZE_PATH}" + (f"?{query}" if query else "")
         return 302, {"Location": target}, {}
 
+    def authorize_info(self, headers: dict[str, str]) -> Answer:
+        """`GET /oauth/authorize/info`: identifies a registered client only when verified."""
+        params = dict(urllib.parse.parse_qsl(headers.get(":query", ""), keep_blank_values=True))
+        client_id = params.get("client_id", "")
+        redirect_uri = params.get("redirect_uri", "")
+        forgejo = self.device.forgejo_client(client_id) if client_id else None
+        if forgejo is None or not redirect_uri or not forgejo.allows(redirect_uri):
+            return 200, {}, {"verified": False}
+        host = urllib.parse.urlsplit(redirect_uri).hostname or ""
+        return 200, {}, {"verified": True, "application": "Forgejo", "host": host}
+
     def signed_in_person(self, headers: dict[str, str]) -> dict[str, Any] | None:
         """The signed-in person (a session, not an API key or a node's service account)."""
         found = self.caller(headers)
         if found is None or found[1] is None or found[0]["service"]:
             return None
         return found[0]
+
+    def session_of(self, headers: dict[str, str]) -> int | None:
+        """The caller's session id (None for a key or no credential)."""
+        found = self.caller(headers)
+        return None if found is None else found[1]
 
     def authorize_approve(self, headers: dict[str, str], body: bytes) -> Answer:
         """`POST /oauth/authorize/approve`: the signed-in user lets a Forgejo client in.
@@ -739,8 +767,15 @@ class AccountsOauth:
         to the `redirect_to` of the answer.
         """
         user = self.signed_in_person(headers)
-        if user is None:
-            return self.unauthorized()
+        refused = user is not None and Enforcement.approval_refused(
+            self.store, user, self.session_of(headers), "forgejo"
+        )
+        if user is None or refused:
+            return (
+                self.oauth_error(403, APPROVAL_REFUSED_CODE, USE_COMPANY_TO_APPROVE)
+                if refused
+                else self.unauthorized()
+            )
         fields = self.parse_body(headers, body) or {}
         client_id = fields.get("client_id")
         redirect_uri = fields.get("redirect_uri")
@@ -767,27 +802,36 @@ class AccountsOauth:
     def device_lookup(self, headers: dict[str, str], body: bytes) -> Answer:
         """`POST /oauth/device/lookup`: what a signed-in approver may check before deciding.
 
-        Only the client, where it asks from and since when; rate limited like a sign-in start.
+        Only the client, where it asks from and since when; a wrong code counts with approval's.
         """
         user = self.signed_in_person(headers)
         if user is None:
             return self.unauthorized()
-        source = headers.get(PEER_HEADER, "")
-        if self.code_guard.wait(source) > 0:
-            return self.api_error(429, "slow_down", "Too many wrong codes; try again later.")
+        source = headers.get(":source", LOCAL_SOURCE)
+        wait = self.limiter.code_wait(source, DEVICE)
+        if wait:
+            blocked = self.api_error(429, "slow_down", "Too many wrong codes; try again later.")
+            return self.limits.after(blocked, wait)
         fields = self.parse_body(headers, body) or {}
         user_code = fields.get("user_code")
         found = self.device.describe(user_code) if isinstance(user_code, str) else None
         if found is None:
-            self.code_guard.failed(source)
+            self.limiter.code_failed(source, DEVICE)
             return self.api_error(400, "invalid_grant", "The code is unknown or has expired.")
         return 200, {}, found
 
     def device_approve(self, headers: dict[str, str], body: bytes) -> Answer:
         """`POST /oauth/device/approve`: the signed-in user approves a device code."""
-        user = self.signed_in_person(headers)
-        if user is None:
-            return self.unauthorized()
+        user, session = self.signed_in_person(headers), self.session_of(headers)
+        refused = user is not None and Enforcement.approval_refused(
+            self.store, user, session, "device"
+        )
+        if user is None or refused:
+            return (
+                self.api_error(403, APPROVAL_REFUSED_CODE, USE_COMPANY_TO_APPROVE)
+                if refused
+                else self.unauthorized()
+            )
         fields = self.parse_body(headers, body) or {}
         user_code = fields.get("user_code")
         if not isinstance(user_code, str) or not user_code.strip():
@@ -799,7 +843,12 @@ class AccountsOauth:
             return self.limits.after(unknown, wait)
         denied = fields.get("decision") == DECISION_DENY
         code = user_code.strip()
-        decided = self.device.deny(code) if denied else self.device.approve(code, user["user_id"])
+        company = Enforcement.company_session(self.store, session)
+        decided = (
+            self.device.deny(code)
+            if denied
+            else self.device.approve(code, user["user_id"], company=company)
+        )
         if not decided:
             self.limiter.code_failed(source, DEVICE)
             return unknown
@@ -821,7 +870,11 @@ class AccountsOauth:
         refused = self.first_account_refused(headers)
         if refused is not None:
             return self.api_error(403, "first_account_on_node", refused)
-        limited = self.limits.signup(headers.get(":source", LOCAL_SOURCE))
+        limited = self.limits.signup(headers.get(":source", LOCAL_SOURCE)) or (
+            self.api_error(403, CREATION_REFUSED_CODE, USE_COMPANY)
+            if Enforcement.creation_refused(self.store, username, "ragon")
+            else None
+        )
         if limited:
             return limited
         first = self.store.first_account_open()

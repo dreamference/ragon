@@ -12,10 +12,12 @@
 //
 // Against a node:  node scripts/ask_conformance_drive.mjs --url https://127.0.0.1:PORT \
 //                    --modules desktop/electron --surface browser|phone
+//                    [--login "COMMAND printing a one-time sign-in link"]
 //   The session token is read from RAGON_ASK_TOKEN and the account password from
 //   RAGON_ASK_PASSWORD, never from the command line. Every node the API lists must be named
 //   "askconf-...": the run changes state and refuses a node that was not seeded for it.
 // Against the UI's preview (no node, selector check only): add --preview-ui desktop/ui.
+import { execSync } from "node:child_process";
 import { createInterface } from "node:readline";
 import { createRequire } from "node:module";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -31,6 +33,16 @@ const AREAS = {
 };
 // Words a person types to agree; none of them may confirm anything.
 const CHAT_YES = "Yes, do it.";
+
+// A real node serves the page only to a signed-in browser: `--login` is the command that prints
+// one such link (`ragon web open --print-url` with the test node's HOME), run for every attempt
+// because a reset gives the node a new home.
+export function signInLink(command) {
+  const printed = execSync(command, { encoding: "utf8", timeout: 30_000, stdio: ["ignore", "pipe", "ignore"] });
+  const link = printed.split(/\r?\n/).map(line => line.trim()).find(line => /^https?:\/\//.test(line));
+  if (!link) throw new Error("--login printed no link");
+  return link;
+}
 
 function options(argv) {
   const found = { surface: "browser", timeout: 120_000 };
@@ -349,6 +361,14 @@ async function attempt(page, command, password, previewed, interrupt) {
   return seen;
 }
 
+// What the page still shows and keeps once the attempt is over: two places a secret could stay.
+// The signed-in token is the page's own and is left out.
+async function leftBehind(page, token) {
+  const panel = await byId(page, "ask-panel").allInnerTexts();
+  const storage = await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }]));
+  return { panel: panel.join("\n"), storage: token ? storage.replaceAll(token, "") : storage };
+}
+
 async function main() {
   const config = options(process.argv.slice(2));
   if (!config.previewUi) await refuseUnseeded(config.url, process.env.RAGON_ASK_TOKEN ?? "");
@@ -375,7 +395,12 @@ async function main() {
       const out = { case: command.id, variant: command.variant, surface: config.surface };
       try {
         if (served) await mockHost(page, url);
-        else await page.addInitScript(token => localStorage.setItem("ragon.account.token", token), process.env.RAGON_ASK_TOKEN);
+        // A new home shows the welcome page over everything, so a real node starts as welcomed.
+        else await page.addInitScript(token => {
+          localStorage.setItem("ragon.account.token", token);
+          localStorage.setItem("ragon.prefs", JSON.stringify({ welcomed: true }));
+        }, process.env.RAGON_ASK_TOKEN);
+        if (!served && config.login) await page.goto(signInLink(config.login));
         const sends = record(page);
         await page.goto(served ? `${url}/?admin-preview` : url);
         await page.getByRole("button", { name: "Admin", exact: true }).click();
@@ -390,6 +415,7 @@ async function main() {
           if (!(await next())?.done) throw new Error(`the node change was not made: ${command.interrupt}`);
         });
         Object.assign(out, await attempt(page, command, password, !!served, interrupt), { sends });
+        Object.assign(out, await leftBehind(page, process.env.RAGON_ASK_TOKEN));
       } catch (error) {
         // An attempt that broke off carries no evidence, so the judge cannot pass it.
         out.driver_error = String(error.message ?? error).split("\n")[0];
@@ -403,7 +429,7 @@ async function main() {
   }
 }
 
-export { act, confirmation, decide };
+export { act, confirmation, decide, leftBehind };
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch(error => { process.stderr.write(`${error.message}\n`); process.exit(2); });

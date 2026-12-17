@@ -1,0 +1,129 @@
+{
+ "_note": "Answers recorded from the Linux node's SearXNG (2026.8.16+b2da6b90f, settings version 4) on 2026-12-15 and trimmed; the stand-in node serves them for valid queries.",
+ "general": {
+  "query": "lisbon",
+  "number_of_results": 0,
+  "results": [
+   {
+    "url": "https://en.wikipedia.org/wiki/Lisbon",
+    "title": "Lisbon - Wikipedia",
+    "content": "Lisbon (/ˈlɪzbən/ LIZ-bən; Portuguese: Lisboa [liʒˈβoɐ] ) is the capital and most populous city of Portugal, with an estimated population of 658,236 as",
+    "engine": "mwmbl",
+    "engines": [
+     "ddg definitions",
+     "google cse",
+     "mwmbl"
+    ],
+    "publishedDate": null,
+    "category": "general",
+    "score": 6.6
+   },
+   {
+    "url": "http://www.cm-lisboa.pt/",
+    "title": "Lisbon",
+    "content": "",
+    "engine": "ddg definitions",
+    "engines": [
+     "ddg definitions"
+    ],
+    "publishedDate": null,
+    "category": "general",
+    "score": 2.0
+   },
+   {
+    "url": "https://www.lisboa.pt/",
+    "title": "Lisbon",
+    "content": "",
+    "engine": "ddg definitions",
+    "engines": [
+     "ddg definitions"
+    ],
+    "publishedDate": null,
+    "category": "general",
+    "score": 1.0
+   }
+  ],
+  "answers": [],
+  "corrections": [],
+  "suggestions": [
+   "Populated places established in the 2nd millennium BC",
+   "Sporting CP"
+  ],
+  "infoboxes": [
+   {
+    "infobox": "Lisbon",
+    "id": "https://en.wikipedia.org/wiki/Lisbon",
+    "engine": "ddg definitions",
+    "engines": [
+     "ddg definitions",
+     "wikipedia"
+    ],
+    "content": "Lisbon is the capital and most populous city of Portugal, with an estimated population of 658,236 as of 2025, within its administrative limits and 3,353,000 within the metropolis, as of 2025. The city",
+    "urls": [
+     {
+      "title": "Wikipedia",
+      "url": "https://en.wikipedia.org/wiki/Lisbon"
+     },
+     {
+      "title": "Official site",
+      "url": "http://www.cm-lisboa.pt/"
+     }
+    ]
+   }
+  ],
+  "unresponsive_engines": [
+   [
+    "brave",
+    "Suspended: too many requests"
+   ],
+   [
+    "gmx",
+    "Suspended: CAPTCHA"
+   ]
+  ]
+ },
+ "images": {
+  "query": "lisbon",
+  "number_of_results": 0,
+  "results": [
+   {
+    "url": "https://www.ipernity.com/doc/2248196/52902172",
+    "title": "1ère visite de Lisbonne. Tram pittoresque aux pieds de la cathédrale Sé de Lisboa (fin du 12ème siècle)",
+    "content": "1ª visita a Lisboa. Pitoresco elétrico ao pé da Sé de Lisboa (finais do século XII) ! Les premiers tramways ont fonctionné à Lisbonne à partir de 1873 tirés par des chevaux. Les tramways électriques n",
+    "engine": "ipernity",
+    "engines": [
+     "ipernity"
+    ],
+    "img_src": "https://cdn.ipernity.com/200/21/72/52902172.d537aa7e.640.jpg?r2",
+    "thumbnail_src": "https://cdn.ipernity.com/200/21/72/52902172.d537aa7e.240.jpg?r2",
+    "category": "images"
+   },
+   {
+    "url": "https://imgur.com/gallery/WZuwI",
+    "title": "Lisbon, Portugal",
+    "content": "",
+    "engine": "imgur",
+    "engines": [
+     "imgur"
+    ],
+    "img_src": "//i.imgur.com/W2C0sm5.jpg",
+    "thumbnail_src": "//i.imgur.com/W2C0sm5b.jpg",
+    "category": "images"
+   }
+  ],
+  "answers": [],
+  "corrections": [],
+  "suggestions": [],
+  "infoboxes": [],
+  "unresponsive_engines": [
+   [
+    "brave.images",
+    "Suspended: too many requests"
+   ],
+   [
+    "duckduckgo images",
+    "access denied"
+   ]
+  ]
+ }
+}

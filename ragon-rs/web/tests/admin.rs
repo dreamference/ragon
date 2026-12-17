@@ -302,6 +302,7 @@ async fn env_with_model(tag: &str, accounts_on: bool, lan_names: &[&str], model:
     let tokens = Arc::new(Tokens { asked: Mutex::default(), password: true });
     {
         let (runs, answer, reads, audit, tokens) = (runs.clone(), answer.clone(), reads.clone(), audit.clone(), tokens.clone());
+        server.admin.set_rate_limits(ragon_web_server::admin::ratelimit::Limits { reads: ragon_web_server::admin::ratelimit::Bucket { per_minute: 600_000, burst: 100_000 }, writes: ragon_web_server::admin::ratelimit::Bucket { per_minute: 600_000, burst: 100_000 } });
         server.admin.set_parts(move |parts| {
             parts.runner = Arc::new(Recorder { runs, answer, reads });
             parts.audit = audit;
@@ -1245,6 +1246,62 @@ async fn a_step_up_token_runs_exactly_the_request_it_was_minted_for_and_once() {
     assert_eq!(last_audit(&env)["stepUp"], true);
     assert_eq!(send(&env, &run_with("node.disable", N1, inputs.clone(), 2, &token)).await.0, StatusCode::FORBIDDEN);
     assert_eq!(runs(&env), 1);
+}
+
+/// Every action the Admin REST register marks destructive asks for step-up on `/api/admin/run`
+/// too, also where the catalogue classifies it below danger (v1 already did).
+#[tokio::test]
+async fn the_unversioned_route_asks_for_step_up_for_every_destructive_action() {
+    use ragon_web_server::admin::registry;
+
+    let env = env("t7-destructive", true, &[]).await;
+    real_step_up(&env);
+    // Messenger groups are the primary home owner's.
+    std::fs::write(env.server.config.state_dir.join("served-account.json"), r#"{"user_id":"u1"}"#).unwrap();
+    let below_danger = [
+        ("server.remove", json!({})),
+        ("clear.tensorize-cache", json!({})),
+        ("node.balancer.remove", json!({ "name": "attic" })),
+        ("node.user.invite-revoke", json!({ "invite": "abc123" })),
+        ("node.group.remove", json!({ "group": "Beta" })),
+        ("chat.group.member-remove", json!({ "messenger": "signal", "group": "Beta", "user": "u2" })),
+        ("adapter.remove", json!({ "name": "mine" })),
+        ("admin.key.revoke", json!({ "key": "ci" })),
+        ("storage.clean", json!({ "node": N1, "kind": "caches" })),
+        ("cert.revoke", json!({ "cert": "model_gate" })),
+    ];
+    // The register holds no other destructive action below danger than the ones tested here.
+    let catalogue = env.server.policy.admin_actions.actions();
+    let registered: std::collections::BTreeSet<&str> = registry::OPERATIONS
+        .iter()
+        .filter(|op| op.binding == registry::Binding::Catalogue && op.destructive && catalogue[&op.id]["risk"] != "danger")
+        .map(|op| op.id.as_str())
+        .collect();
+    assert_eq!(registered, below_danger.iter().map(|(action, _)| *action).collect());
+    let mut nonce = 100;
+    for (action, inputs) in below_danger {
+        let before = runs(&env);
+        nonce += 1;
+        let spec = Spec::post("run", run_body(N1, action, inputs.clone(), nonce)).from("192.168.1.9");
+        let (status, body) = send(&env, &spec).await;
+        assert_eq!(status, StatusCode::PRECONDITION_REQUIRED, "{action}: {body}");
+        let body = json_of(&body);
+        assert_eq!((body["stepUp"].as_str(), body["risk"].as_str()), (Some("required"), Some("danger")), "{action}");
+        assert_eq!(runs(&env), before, "{action} ran without step-up");
+        let token = token_for(&env, action, N1, &inputs).await;
+        nonce += 1;
+        let (status, body) = send(&env, &run_with(action, N1, inputs, nonce, &token).from("192.168.1.9")).await;
+        assert!(
+            !matches!(status, StatusCode::PRECONDITION_REQUIRED | StatusCode::FORBIDDEN),
+            "{action}: {status} {body}"
+        );
+        assert_eq!(last_audit(&env)["stepUp"], true, "{action}: {status} {body}");
+    }
+    // A change the register does not mark destructive still runs on the dialog alone.
+    let spec = Spec::post("run", run_body(N1, "fleet.tag.remove", json!({ "node": N1, "tag": "lab" }), 200)).from("192.168.1.9");
+    let (status, body) = send(&env, &spec).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(last_audit(&env)["stepUp"], false, "{body}");
 }
 
 #[tokio::test]
@@ -2215,6 +2272,171 @@ fn rest_post(node: &str, path: &str, body: Value, id: u32) -> Spec {
     request
 }
 
+struct TwoStarters;
+
+impl ragon_web_server::admin::jobs::JobBoard for TwoStarters {
+    fn list(&self, _node: Option<&str>) -> ragon_web_server::admin::Boxed<Result<Vec<Value>, ragon_web_server::admin::jobs::JobError>> {
+        let job = |id: &str, action: &str, user: &str| {
+            json!({ "id": id, "node": N1, "action": action, "admin": { "id": user, "username": user }, "started": "2026-12-01T09:00:00Z", "state": "running" })
+        };
+        let jobs = vec![
+            job("aaaaaaaaaaaaaaaa", "chat.stop", "u1"),
+            job("bbbbbbbbbbbbbbbb", "chat.stop", "u2"),
+            job("cccccccccccccccc", "chat.start", "u1"),
+            job("dddddddddddddddd", "status", "u1"),
+        ];
+        Box::pin(async move { Ok(jobs) })
+    }
+    fn job(&self, id: &str) -> ragon_web_server::admin::Boxed<Result<Value, ragon_web_server::admin::jobs::JobError>> {
+        let all = self.list(None);
+        let id = id.to_owned();
+        Box::pin(async move {
+            all.await?.into_iter().find(|job| job["id"] == id.as_str()).ok_or(ragon_web_server::admin::jobs::JobError::Missing)
+        })
+    }
+    fn cancel(&self, _node: &str, _id: &str, _by_id: &str, _by_name: &str) -> ragon_web_server::admin::Boxed<Result<Value, ragon_web_server::admin::jobs::JobError>> {
+        panic!("a hidden job is never cancelled")
+    }
+    fn log(&self, _node: &str, _id: &str, _from: usize) -> ragon_web_server::admin::Boxed<Result<ragon_web_server::admin::jobs::LogChunk, ragon_web_server::admin::jobs::JobError>> {
+        panic!("a hidden job's log is never read")
+    }
+}
+
+#[tokio::test]
+async fn a_scoped_key_sees_only_its_own_accounts_operations_of_granted_actions() {
+    let env = env("rest-operations", true, &[]).await;
+    let store = Arc::new(KeyStore::new(env.server.admin.clock.clone(), None));
+    env.server.admin.set_parts(move |parts| parts.keys = store);
+    env.server.admin.jobs.set_board(Arc::new(TwoStarters));
+    let operate = rest_key(&env, "operate", &["chat.stop"], 2).await;
+    let mut list = Spec::get(&format!("v1/nodes/{N1}/operations")).as_token(operate);
+    list.origin = None;
+    let (status, body) = send(&env, &list).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let ids: Vec<Value> = json_of(&body)["items"].as_array().unwrap().iter().map(|i| i["id"].clone()).collect();
+    assert_eq!(ids, [json!("aaaaaaaaaaaaaaaa")]);
+    for hidden in ["bbbbbbbbbbbbbbbb", "cccccccccccccccc"] {
+        for path in [format!("operations/{hidden}"), format!("operations/{hidden}/log"), format!("operations/{hidden}/artifact")] {
+            let mut request = Spec::get(&format!("v1/nodes/{N1}/{path}")).as_token(operate);
+            request.origin = None;
+            assert_eq!(send(&env, &request).await.0, StatusCode::NOT_FOUND, "{path}");
+        }
+        let mut cancel = rest_post(N1, &format!("operations/{hidden}:cancel"), json!({}), 9);
+        cancel.origin = None;
+        assert_eq!(send(&env, &cancel.as_token(operate)).await.0, StatusCode::NOT_FOUND);
+    }
+}
+
+#[tokio::test]
+async fn a_read_key_cancels_nothing_and_a_key_without_a_scope_reaches_no_operation() {
+    let env = env("rest-operation-scopes", true, &[]).await;
+    let store = Arc::new(KeyStore::new(env.server.admin.clock.clone(), None));
+    env.server.admin.set_parts({
+        let store = store.clone();
+        move |parts| parts.keys = store
+    });
+    env.server.admin.jobs.set_board(Arc::new(TwoStarters));
+    let read = rest_key(&env, "read", &["status"], 2).await;
+    let mut cancel = rest_post(N1, "operations/dddddddddddddddd:cancel", json!({}), 9);
+    cancel.origin = None;
+    assert_eq!(send(&env, &cancel.as_token(read)).await.0, StatusCode::FORBIDDEN);
+
+    let set = ["chat.stop".to_string()];
+    env.users.lock().unwrap().insert("tok-key".into(), json!({ "user_id": "u1", "username": "ana", "role": "admin", "key_name": "ci", "admin_key": true }));
+    store.mint(&env.server.policy.admin_actions, "u1", "ana", "ci", &ragon_web_server::auth::sha256_hex("tok-key"), &set, "1h").unwrap();
+    // With the page's own Origin, so the request is admitted as far as the routes themselves.
+    for path in ["operations", "operations/aaaaaaaaaaaaaaaa", "operations/aaaaaaaaaaaaaaaa/log", "operations/aaaaaaaaaaaaaaaa/artifact"] {
+        let request = Spec::get(&format!("v1/nodes/{N1}/{path}")).as_token("tok-key");
+        assert_eq!(send(&env, &request).await.0, StatusCode::NOT_FOUND, "{path}");
+    }
+    let mut cancel = rest_post(N1, "operations/aaaaaaaaaaaaaaaa:cancel", json!({}), 10);
+    assert_eq!(send(&env, &cancel.as_token("tok-key")).await.0, StatusCode::NOT_FOUND);
+}
+
+/// One running job of `u1`, and every cancel ticket the board was asked for.
+struct OneRunning(Arc<Mutex<Vec<String>>>);
+
+impl OneRunning {
+    fn jobs() -> Vec<Value> {
+        let job = |id: &str, state: &str| {
+            json!({ "id": id, "node": N1, "action": "chat.stop", "admin": { "id": "u1", "username": "ana" }, "started": "2026-12-01T09:00:00Z", "state": state })
+        };
+        vec![job("aaaaaaaaaaaaaaaa", "running"), job("eeeeeeeeeeeeeeee", "done")]
+    }
+}
+
+impl ragon_web_server::admin::jobs::JobBoard for OneRunning {
+    fn list(&self, _node: Option<&str>) -> ragon_web_server::admin::Boxed<Result<Vec<Value>, ragon_web_server::admin::jobs::JobError>> {
+        Box::pin(async { Ok(OneRunning::jobs()) })
+    }
+    fn job(&self, id: &str) -> ragon_web_server::admin::Boxed<Result<Value, ragon_web_server::admin::jobs::JobError>> {
+        let found = OneRunning::jobs().into_iter().find(|job| job["id"] == id);
+        Box::pin(async move { found.ok_or(ragon_web_server::admin::jobs::JobError::Missing) })
+    }
+    fn allow_cancel(&self, request_key: &str) -> ragon_web_server::admin::Boxed<Result<(), ragon_web_server::admin::jobs::JobError>> {
+        self.0.lock().unwrap().push(request_key.to_owned());
+        Box::pin(async { Ok(()) })
+    }
+    fn cancel(&self, _node: &str, id: &str, _by_id: &str, _by_name: &str) -> ragon_web_server::admin::Boxed<Result<Value, ragon_web_server::admin::jobs::JobError>> {
+        let found = OneRunning::jobs().into_iter().find(|job| job["id"] == id);
+        Box::pin(async move { found.ok_or(ragon_web_server::admin::jobs::JobError::Missing) })
+    }
+    fn log(&self, _node: &str, _id: &str, _from: usize) -> ragon_web_server::admin::Boxed<Result<ragon_web_server::admin::jobs::LogChunk, ragon_web_server::admin::jobs::JobError>> {
+        panic!("no log is read here")
+    }
+}
+
+#[tokio::test]
+async fn a_cancel_request_id_belongs_to_one_credential_and_one_command() {
+    let env = env("rest-cancel-ids", true, &[]).await;
+    let store = Arc::new(KeyStore::new(env.server.admin.clock.clone(), None));
+    env.server.admin.set_parts(move |parts| parts.keys = store);
+    let tickets: Arc<Mutex<Vec<String>>> = Arc::default();
+    env.server.admin.jobs.set_board(Arc::new(OneRunning(tickets.clone())));
+    let operate = rest_key(&env, "operate", &["chat.stop"], 2).await;
+    let cancel = |job: &str, id| rest_post(N1, &format!("operations/{job}:cancel"), json!({}), id);
+    // Minted before anything holds the node: a change waits for its lock.
+    let mut mint = Spec::post("run", run_body(N1, "admin.key.mint", json!({ "name": "old", "actions": ["dashboard.summary"], "expires": "1d" }), 933));
+    mint.body.as_mut().unwrap()["stepUp"] = json!("good");
+    let (status, body) = send(&env, &mint).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let old: &'static str = Box::leak(json_of(&body)["result"]["once"]["key"].as_str().expect("minted").to_owned().into_boxed_str());
+
+    // The same ID from the session and from a key of that account: two requests, two tickets.
+    let (status, body) = send(&env, &cancel("aaaaaaaaaaaaaaaa", 930)).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let mut keyed = cancel("aaaaaaaaaaaaaaaa", 930).as_token(operate);
+    keyed.origin = None;
+    let (status, body) = send(&env, &keyed).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let seen = tickets.lock().unwrap().clone();
+    assert_eq!(seen.len(), 2);
+    assert_ne!(seen[0], seen[1]);
+    // Both are bound in the intent store the commands use, which a restart keeps.
+    let stored = std::fs::read_to_string(env.server.config.state_dir.join("admin-v1-intents.json")).unwrap();
+    assert_eq!(stored.matches("cancel:aaaaaaaaaaaaaaaa").count(), 2, "{stored}");
+
+    // An ID that already started a command cannot also cancel.
+    *env.answer.lock().unwrap() = RunAnswer::Started { job: "job-stop-1".into(), member: false };
+    assert_eq!(send(&env, &rest_post(N1, "server:stop", json!({}), 931)).await.0, StatusCode::ACCEPTED);
+    assert_eq!(send(&env, &cancel("aaaaaaaaaaaaaaaa", 931)).await.0, StatusCode::CONFLICT);
+    assert_eq!(tickets.lock().unwrap().len(), 2);
+
+    // An ended job is not told to stop, and the request is still on record.
+    assert_eq!(send(&env, &cancel("eeeeeeeeeeeeeeee", 932)).await.0, StatusCode::ACCEPTED);
+    let audit = last_audit(&env);
+    assert_eq!((audit["action"].as_str(), audit["result"].as_str()), (Some("admin/cancel"), Some("ended")));
+    // Its ID was still checked against the node's receipts.
+    assert_eq!(tickets.lock().unwrap().len(), 3);
+
+    // An unknown node and a key from before scopes look like a path that is not there.
+    let hidden = (StatusCode::NOT_FOUND, "Not found.\n".to_owned());
+    let unknown = "99999999-9999-4999-8999-999999999999";
+    assert_eq!(send(&env, &Spec::get(&format!("v1/nodes/{unknown}/operations"))).await, hidden);
+    let inventory = Spec::get(&format!("v1/nodes/{N1}/operations")).as_token(old);
+    assert_eq!(send(&env, &inventory).await, hidden);
+}
+
 /// Mint through the HTTP route and the stand-in accounts service; return its one-time value.
 async fn rest_key(env: &Env, scope: &str, actions: &[&str], id: u32) -> &'static str {
     let mut request = rest_post(N1, "admin-keys:mint", json!({
@@ -2227,6 +2449,80 @@ async fn rest_key(env: &Env, scope: &str, actions: &[&str], id: u32) -> &'static
     let secret = json_of(&body)["result"]["once"]["key"].as_str().expect("minted").to_owned();
     assert!(!last_audit(env).to_string().contains(&secret));
     Box::leak(secret.into_boxed_str())
+}
+
+#[tokio::test]
+async fn rest_a_request_id_the_receipt_holds_for_other_input_is_a_conflict() {
+    let env = env("rest-intent-changed", true, &[]).await;
+    // What the node's command says once the web's own memory of the first send is gone.
+    *env.answer.lock().unwrap() = RunAnswer::Done {
+        result: json!({ "ok": false, "refused": "intent_changed", "summary": "This request id was already used for different inputs." }),
+    };
+    let (status, body) = send(&env, &rest_post(N1, "server:stop", json!({}), 912)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(json_of(&body)["error"]["code"], json!("intent_changed"));
+
+    // The refusal is not remembered under the ID: the first inputs still get through.
+    *env.answer.lock().unwrap() = RunAnswer::Started { job: "job-stop-1".into(), member: false };
+    let (status, body) = send(&env, &rest_post(N1, "server:stop", json!({}), 912)).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+}
+
+/// A primary whose receipts hold the request ID for something else.
+struct ReusedId;
+
+impl Runner for ReusedId {
+    fn checked_receipt(&self, _request: &RunRequest) -> ragon_web_server::admin::Boxed<ragon_web_server::admin::Receipt> {
+        Box::pin(async { ragon_web_server::admin::Receipt::IntentChanged })
+    }
+    fn durable_receipt(&self, _request: &RunRequest) -> ragon_web_server::admin::Boxed<ragon_web_server::admin::DurableReceipt> {
+        Box::pin(async { ragon_web_server::admin::DurableReceipt::Conflict })
+    }
+    fn run(&self, _request: RunRequest) -> ragon_web_server::admin::Boxed<RunAnswer> {
+        panic!("a reused request ID runs nothing")
+    }
+}
+
+#[tokio::test]
+async fn rest_a_reused_job_request_id_is_refused_before_the_step_up_is_spent() {
+    let env = env("rest-reused-id", true, &[]).await;
+    env.server.admin.set_parts(|parts| parts.runner = Arc::new(ReusedId));
+    let body = json!({ "node": N1, "kind": "caches", "confirm": { "action": "storage.clean", "nodeId": N1, "target": N1 } });
+    let mut request = rest_post(N1, "storage:clean", body, 940);
+    request.headers.push(("admin-step-up", "good"));
+    let (status, body) = send(&env, &request).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(json_of(&body)["error"]["code"], json!("conflict"));
+    assert!(env.tokens.asked.lock().unwrap().is_empty(), "the proof is still good for the next request");
+
+    // The page's own route says which it is, and spends no proof either.
+    let mut page = Spec::post("run", run_body(N1, "storage.clean", json!({ "node": N1, "kind": "caches" }), 941));
+    page.body.as_mut().unwrap()["stepUp"] = json!("good");
+    let (status, body) = send(&env, &page).await;
+    assert_eq!((status, json_of(&body)["refused"].as_str()), (StatusCode::CONFLICT, Some("intent_changed")), "{body}");
+    assert!(env.tokens.asked.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn rest_a_refusal_before_an_answer_is_not_remembered_under_the_request_id() {
+    let env = env("rest-unanswered", true, &[]).await;
+    let request = rest_post(N1, "server:stop", json!({}), 950);
+    for (refused, send_again) in [("conflict", true), ("busy_now", true), ("busy", false)] {
+        *env.answer.lock().unwrap() = RunAnswer::Done {
+            result: json!({ "ok": false, "refused": refused, "summary": "not yet" }),
+        };
+        let (status, body) = send(&env, &request).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{refused}: {body}");
+        let before = runs(&env);
+        *env.answer.lock().unwrap() = RunAnswer::Done { result: json!({ "ok": false, "refused": refused, "summary": "not yet" }) };
+        if send_again {
+            assert_eq!(send(&env, &request).await.0, StatusCode::CONFLICT);
+            assert_eq!(runs(&env), before + 1, "{refused}: the retry reaches the node again");
+        }
+    }
+    *env.answer.lock().unwrap() = RunAnswer::Done { result: json!({ "ok": true, "summary": "set" }) };
+    let (status, body) = send(&env, &request).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
 }
 
 #[tokio::test]
@@ -2409,6 +2705,76 @@ async fn rest_reads_bind_typed_query_and_review_proof_fails_closed() {
     destructive.headers.push(("admin-step-up","good"));
     assert_eq!(send(&env, &destructive).await.0, StatusCode::OK);
     assert_eq!(env.tokens.asked.lock().unwrap().last().unwrap().1, "node.disable");
+}
+
+#[tokio::test]
+async fn rest_peer_info_answers_its_declared_fields_and_keeps_nulls() {
+    let env = env("rest-peer-info", true, &[]).await;
+    let fields = json!({
+        "node": N1, "name": "node-a", "user": "someone", "version": "0.0.0", "linger": null,
+        "model_port": 8000, "model_probe_leaf": "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",
+        "mem_available": null, "mem_total": 1024, "runner": null
+    });
+    *env.answer.lock().unwrap() = RunAnswer::Done {
+        result: json!({ "ok": true, "summary": "described", "fields": fields.clone() }),
+    };
+    let (status, body) = send(&env, &Spec::get(&format!("v1/nodes/{N1}/peer/info"))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let reply = json_of(&body);
+    assert_eq!(reply, fields);
+    let doc = json_of(ragon_web_server::admin::openapi::description());
+    declared(&reply, &doc["components"]["schemas"]["PeerInfo"]).unwrap_or_else(|why| panic!("{why}: {reply}"));
+}
+
+#[tokio::test]
+async fn rest_peer_night_status_binds_the_id_and_keeps_the_result_whole() {
+    let env = env("rest-peer-night", true, &[]).await;
+    let path = format!("v1/nodes/{N1}/peer/night-status");
+    for result in [Value::Null, json!({"branch": "night/20151001-0100-a01", "last_message": "done"})] {
+        let fields = json!({ "status": "done", "result": result, "attempts": 1 });
+        *env.answer.lock().unwrap() = RunAnswer::Done {
+            result: json!({ "ok": true, "summary": "told", "fields": fields.clone() }),
+        };
+        let (status, body) = send(&env, &Spec::get(&format!("{path}?id=20151001-0100-a01"))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(env.runs.lock().unwrap().last().unwrap().inputs, json!({"id": "20151001-0100-a01"}));
+        let reply = json_of(&body);
+        assert_eq!(reply, fields);
+        let doc = json_of(ragon_web_server::admin::openapi::description());
+        declared(&reply, &doc["components"]["schemas"]["PeerNightStatus"]).unwrap_or_else(|why| panic!("{why}: {reply}"));
+    }
+    let asked = runs(&env);
+    for query in ["", "?id=..%2Fx", "?id=a%20b", "?id=a&id=b", "?task=a"] {
+        let (status, body) = send(&env, &Spec::get(&format!("{path}{query}"))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{query}: {body}");
+    }
+    assert_eq!(runs(&env), asked);
+}
+
+#[tokio::test]
+async fn rest_peer_job_list_is_a_typed_collection_and_takes_no_input() {
+    let env = env("rest-peer-jobs", true, &[]).await;
+    let path = format!("v1/nodes/{N1}/peer/job-list");
+    let job = json!({
+        "id": "20151001-0100-a01", "status": "failed", "command": ["python3", "train.py"], "branch": null,
+        "submitted": "2015-10-01T01:00:00+00:00", "finished": "2015-10-01T02:00:00+00:00", "exit_code": null,
+        "note": "stopped", "fetched": null, "out_files": 2, "prune_after": "2015-10-15T02:00:00+00:00"
+    });
+    for items in [json!([]), json!([job])] {
+        *env.answer.lock().unwrap() = RunAnswer::Done {
+            result: json!({ "ok": true, "summary": "listed", "fields": { "items": items.clone() } }),
+        };
+        let (status, body) = send(&env, &Spec::get(&path)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let reply = json_of(&body);
+        assert_eq!(reply, json!({ "items": items, "nextPageToken": null }));
+        let doc = json_of(ragon_web_server::admin::openapi::description());
+        declared(&reply, &doc["components"]["schemas"]["PeerJobs"]).unwrap_or_else(|why| panic!("{why}: {reply}"));
+    }
+    let asked = runs(&env);
+    let (status, body) = send(&env, &Spec::get(&format!("{path}?id=a"))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(runs(&env), asked);
 }
 
 #[tokio::test]
@@ -3308,4 +3674,108 @@ async fn rest_a_started_command_and_its_retry_name_the_operation_in_location() {
             "{send}"
         );
     }
+}
+
+#[tokio::test]
+async fn x13_a_key_and_a_session_each_get_their_own_rate_limit_and_a_429_with_retry_after() {
+    use ragon_web_server::admin::ratelimit::{Bucket, Limits};
+    let env = env("x13-rate", true, &[]).await;
+    let store = Arc::new(KeyStore::new(env.server.admin.clock.clone(), None));
+    env.server.admin.set_parts(move |parts| parts.keys = store);
+    let read = rest_key(&env, "read", &["status"], 1).await;
+    env.server.admin.set_rate_limits(Limits { reads: Bucket { per_minute: 60, burst: 2 }, writes: Bucket { per_minute: 6, burst: 1 } });
+    let mut inventory = Spec::get(&format!("v1/nodes/{N1}/server")).as_token(read);
+    inventory.origin = None;
+    // The key: two reads pass, the third is refused in the documented error schema.
+    assert_eq!(send(&env, &inventory).await.0, StatusCode::OK);
+    assert_eq!(send(&env, &inventory).await.0, StatusCode::OK);
+    let (status, headers, body) = send_head(&env, &inventory).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(headers[header::RETRY_AFTER], "1");
+    assert_eq!(json_of(&body)["error"]["code"], "rate_limited");
+    assert!(last_audit(&env)["result"].as_str().unwrap().contains("rate_limited"));
+    // The session of the page is another credential. Its reads by POST (the page's polling and the
+    // read actions of `run`) are reads, however many writes it may make: ten of them pass the burst of 1.
+    assert_eq!(send(&env, &Spec::get("v1/nodes")).await.0, StatusCode::OK);
+    env.server.admin.set_rate_limits(Limits { reads: Bucket { per_minute: 60, burst: 100 }, writes: Bucket { per_minute: 6, burst: 1 } });
+    for n in 0..10u32 {
+        assert_eq!(send(&env, &Spec::post("catalogue", json!({}))).await.0, StatusCode::OK);
+        assert_eq!(send(&env, &Spec::post("nodes", json!({}))).await.0, StatusCode::OK);
+        assert_ne!(send(&env, &Spec::post("run", run_body(N1, "status", json!({}), 100 + n))).await.0, StatusCode::TOO_MANY_REQUESTS);
+    }
+    // Writes have their own bucket: the second changing action in the minute is refused.
+    let write = |n: u32| Spec::post("run", run_body(N1, "chat.stop", json!({}), 200 + n));
+    assert_ne!(send(&env, &write(0)).await.0, StatusCode::TOO_MANY_REQUESTS);
+    let (status, headers, _) = send_head(&env, &write(1)).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(headers[header::RETRY_AFTER], "10");
+    // Another session of the same account has its own bucket.
+    env.users.lock().unwrap().insert(ANA_PHONE.into(), profile("u1", "ana", "admin"));
+    assert_ne!(send(&env, &write(2).as_token(ANA_PHONE)).await.0, StatusCode::TOO_MANY_REQUESTS);
+    // A token comes back with time.
+    env.server.admin.clock.advance(10);
+    assert_ne!(send(&env, &write(3)).await.0, StatusCode::TOO_MANY_REQUESTS);
+    env.server.admin.clock.advance(1);
+    assert_eq!(send(&env, &inventory).await.0, StatusCode::OK);
+}
+
+fn x13_small() -> ragon_web_server::admin::ratelimit::Limits {
+    use ragon_web_server::admin::ratelimit::{Bucket, Limits};
+    Limits { reads: Bucket { per_minute: 60, burst: 3 }, writes: Bucket { per_minute: 6, burst: 1 } }
+}
+
+#[tokio::test]
+async fn x13_refusals_unknown_routes_downloads_and_replays_are_charged_as_they_should_be() {
+    let env = env("x13-charge", true, &[]).await;
+    let store = Arc::new(KeyStore::new(env.server.admin.clock.clone(), None));
+    env.server.admin.set_parts(move |parts| parts.keys = store);
+    let read = rest_key(&env, "read", &["status"], 1).await;
+    env.server.admin.set_rate_limits(x13_small());
+    // An out-of-scope command (403) holds a read token: a flood of refusals ends in 429.
+    let mut codes = Vec::new();
+    for n in 0..6u32 {
+        let mut change = rest_post(N1, "messengers/chat:stop", json!({}), 40 + n).as_token(read);
+        change.origin = None;
+        codes.push(send(&env, &change).await.0);
+    }
+    assert_eq!(&codes[..3], &[StatusCode::FORBIDDEN; 3]);
+    assert_eq!(codes[5], StatusCode::TOO_MANY_REQUESTS);
+    env.server.admin.set_rate_limits(x13_small());
+    // Unknown and human-only routes keep answering the key's hidden 404, however often.
+    for n in 0..8u32 {
+        let mut hidden = Spec::post("v1/session/unlock", json!({"password": "x"})).as_token(read);
+        hidden.origin = None;
+        assert_eq!(send(&env, &hidden).await.0, StatusCode::NOT_FOUND, "{n}");
+        assert_eq!(send(&env, &Spec::post("no-such-route", json!({}))).await.0, StatusCode::NOT_FOUND, "{n}");
+    }
+    // The page's POST download of a job is a read: it never meets the one-token write bucket.
+    env.server.admin.set_rate_limits(ragon_web_server::admin::ratelimit::Limits { reads: ragon_web_server::admin::ratelimit::Bucket { per_minute: 60, burst: 50 }, writes: x13_small().writes });
+    for _ in 0..8 {
+        assert_ne!(send(&env, &Spec::post("jobs/j1/download", json!({}))).await.0, StatusCode::TOO_MANY_REQUESTS);
+    }
+    // A replay of an answered write reads the stored answer: it never takes a write token.
+    let first = Spec::post("run", run_body(N1, "chat.stop", json!({}), 300));
+    assert_ne!(send(&env, &first).await.0, StatusCode::TOO_MANY_REQUESTS);
+    for _ in 0..6 {
+        assert_ne!(send(&env, &first).await.0, StatusCode::TOO_MANY_REQUESTS);
+    }
+}
+
+#[tokio::test]
+async fn x13_the_accounts_off_owner_is_one_credential_whatever_header_it_adds() {
+    let env = env("x13-owner", false, &[]).await;
+    env.server.admin.set_rate_limits(x13_small());
+    let code = auth::issue_login_code(&env.server.config.state_dir).unwrap();
+    let login = Request::builder().uri(format!("/login?code={code}")).header(header::HOST, HOST).body(Body::empty()).unwrap();
+    let response = server::router(env.server.clone()).oneshot(login).await.unwrap();
+    let cookie: &'static str = Box::leak(response.headers().get(header::SET_COOKIE).unwrap().to_str().unwrap().split(';').next().unwrap().to_string().into_boxed_str());
+    let mut last = StatusCode::OK;
+    for n in 0..8u32 {
+        let fresh: &'static str = Box::leak(format!("e30.eyJhdWQiOiJyYWdvbi13ZWIifQ.fresh{n}").into_boxed_str());
+        let mut spec = Spec::get("nodes");
+        spec.token = Some(fresh);
+        spec.headers.push(("cookie", cookie));
+        last = send(&env, &spec).await.0;
+    }
+    assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
 }

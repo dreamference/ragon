@@ -1137,6 +1137,21 @@ class NodeJob:
     def reconcile(cls, job_id: str) -> dict[str, Any] | None:
         """Reads a job's record, first settling one whose unit is gone without a result.
 
+        Args:
+            job_id: The job's id.
+
+        Returns:
+            Optional[Dict[str, Any]]: The record as it now stands.
+        """
+        record, settled_now = cls.settle(job_id)
+        if record is not None and settled_now:
+            cls.write(record)
+        return record
+
+    @classmethod
+    def settle(cls, job_id: str) -> tuple[dict[str, Any] | None, bool]:
+        """A job's record with one whose unit is gone without a result marked failed. Writes nothing.
+
         systemd stops a unit that passes its time limit or its memory cap, and the job's own code
         never gets to say so.
 
@@ -1144,24 +1159,25 @@ class NodeJob:
             job_id: The job's id.
 
         Returns:
-            Optional[Dict[str, Any]]: The record as it now stands.
+            Tuple[Optional[Dict[str, Any]], bool]: The record as it stands, and True when it was
+            marked failed here and so differs from the one on disk.
         """
         record = cls.read(job_id)
         if record is None or record.get("status") not in ("queued", "running") or not cls.USE_UNIT:
-            return record
+            return record, False
         if cls.unit_active(job_id):
-            return record
+            return record, False
         # The unit may have finished between the read and the check: read once more.
         record = cls.read(job_id)
-        if record and record.get("status") in ("queued", "running"):
-            record.update(
-                status="failed",
-                finished=cls.now(),
-                note=f"the job was stopped without a result: it passed its time limit ({record['time']}), "
-                f"its memory cap ({record['memory']}), or the node was restarted",
-            )
-            cls.write(record)
-        return record
+        if record is None or record.get("status") not in ("queued", "running"):
+            return record, False
+        record.update(
+            status="failed",
+            finished=cls.now(),
+            note=f"the job was stopped without a result: it passed its time limit ({record['time']}), "
+            f"its memory cap ({record['memory']}), or the node was restarted",
+        )
+        return record, True
 
     @classmethod
     def unit_active(cls, job_id: str) -> bool:

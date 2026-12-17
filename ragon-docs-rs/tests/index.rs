@@ -2146,6 +2146,7 @@ fn one_note() -> (tempfile::TempDir, PathBuf, DocsToml, LocalHost) {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
 fn a_night_shift_run_defers_indexing() {
     let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
     let (_dir, home, docs, host) = one_note();

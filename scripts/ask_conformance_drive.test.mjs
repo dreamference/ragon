@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
-import { act, confirmation, decide } from "./ask_conformance_drive.mjs";
+import { act, confirmation, decide, leftBehind, signInLink } from "./ask_conformance_drive.mjs";
 
 const driver = fileURLToPath(new URL("./ask_conformance_drive.mjs", import.meta.url));
 
@@ -209,4 +209,21 @@ test("chat_yes reads both cards before the yes, which would drop the one still w
   const { log, seen } = await twoReviews("chat_yes");
   assert.deepEqual(log.map(line => line.split(" ")[0]), ["cancel", "cancel", "say"]);
   assert.equal(seen.reviews.length, 2);
+});
+
+test("what the page keeps is read without its own sign-in token", async () => {
+  const page = {
+    getByTestId: () => ({ allInnerTexts: async () => ["the code is 1234"] }),
+    evaluate: async () => '[{"ragon.account.token":"tok-1","draft":"kept"},{}]',
+  };
+  const left = await leftBehind(page, "tok-1");
+  assert.equal(left.panel, "the code is 1234");
+  assert.ok(left.storage.includes("kept") && !left.storage.includes("tok-1"));
+});
+
+test("the sign-in link is the line the login command prints, and none is an error", () => {
+  const node = `"${process.execPath}" -e`;
+  const link = "http://127.0.0.1:8787/login?code=abc";
+  assert.equal(signInLink(`${node} "console.log('note'); console.log('${link}')"`), link);
+  assert.throws(() => signInLink(`${node} "console.log('not signed in')"`), /printed no link/);
 });

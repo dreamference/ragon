@@ -238,6 +238,31 @@ pub(super) fn project_success_body(
                 "holders": fields.get("holders").and_then(Value::as_array).cloned().unwrap_or_default(),
             })
         }
+        "PeerInfo" => json!({
+            "node": str_or_null(fields.get("node")),
+            "name": fields.get("name").and_then(Value::as_str).unwrap_or(""),
+            "user": fields.get("user").and_then(Value::as_str).unwrap_or(""),
+            "version": fields.get("version").and_then(Value::as_str).unwrap_or(""),
+            "linger": fields.get("linger").and_then(Value::as_bool),
+            "model_port": fields.get("model_port").and_then(Value::as_u64).unwrap_or(0),
+            "model_probe_leaf": str_or_null(fields.get("model_probe_leaf")),
+            "mem_available": int_or_null(fields.get("mem_available")),
+            "mem_total": int_or_null(fields.get("mem_total")),
+            "runner": str_or_null(fields.get("runner")),
+        }),
+        "PeerNightStatus" => json!({
+            "status": fields.get("status").and_then(Value::as_str).unwrap_or(""),
+            "result": fields.get("result").filter(|result| result.is_object()).cloned().unwrap_or(Value::Null),
+            "attempts": int_or_null(fields.get("attempts")),
+        }),
+        "PeerJobs" => {
+            let items: Vec<Value> = fields
+                .get("items")
+                .and_then(Value::as_array)
+                .map(|arr| arr.iter().filter_map(Value::as_object).map(project_peer_job).collect())
+                .unwrap_or_default();
+            json!({ "items": items, "nextPageToken": Value::Null })
+        }
         "Log" => {
             let raw = fields
                 .get("items")
@@ -700,6 +725,27 @@ pub(super) fn project_success_body(
         }
         _ => project_report(action, summary, fields, envelope),
     }
+}
+
+fn project_peer_job(row: &Map<String, Value>) -> Value {
+    let command: Vec<Value> = row
+        .get("command")
+        .and_then(Value::as_array)
+        .map(|words| words.iter().filter(|word| word.is_string()).cloned().collect())
+        .unwrap_or_default();
+    json!({
+        "id": row.get("id").and_then(Value::as_str).unwrap_or(""),
+        "status": row.get("status").and_then(Value::as_str).unwrap_or(""),
+        "command": command,
+        "branch": str_or_null(row.get("branch")),
+        "submitted": str_or_null(row.get("submitted")),
+        "finished": str_or_null(row.get("finished")),
+        "exit_code": int_or_null(row.get("exit_code")),
+        "note": str_or_null(row.get("note")),
+        "fetched": str_or_null(row.get("fetched")),
+        "out_files": int_or_null(row.get("out_files")),
+        "prune_after": str_or_null(row.get("prune_after")),
+    })
 }
 
 pub(super) fn project_report(

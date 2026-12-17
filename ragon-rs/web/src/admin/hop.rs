@@ -109,6 +109,8 @@ pub fn reply(line: &str) -> Option<Reply> {
     let summary = value["summary"].as_str().unwrap_or("").to_string();
     match value["refused"].as_str() {
         Some("update_node") => Some(Reply::Update { summary }),
+        // A conflict with the member's receipt: the caller's to hear as such, not a failed node.
+        Some("intent_changed" | "conflict") => Some(Reply::Result(value)),
         Some(_) => Some(Reply::Refused { summary }),
         None => Some(Reply::Result(value)),
     }
@@ -202,6 +204,9 @@ impl Hop {
                 if value["ok"] == false && value["greyed"] == true
                     && value["reason"].as_str().is_some_and(|reason| !reason.trim().is_empty()) =>
             {
+                RunAnswer::Done { result: value }
+            }
+            Some(Reply::Result(value)) if matches!(value["refused"].as_str(), Some("intent_changed" | "conflict")) => {
                 RunAnswer::Done { result: value }
             }
             Some(Reply::Result(value)) if request.job => {

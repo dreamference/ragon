@@ -279,6 +279,9 @@ Paths below are relative to `/api/admin/v1/nodes/{nodeId}/`. Each ID is also the
 | `node.list` | `GET membership` | — | Nodes |
 | `node.status` | `GET membership/status` | name pick:node.list? | Report |
 | `node.id` | `GET membership/id` | — | Report |
+| `peer.info` | `GET peer/info` | — | PeerInfo |
+| `peer.night-status` | `GET peer/night-status` | id id | PeerNightStatus |
+| `peer.job-list` | `GET peer/job-list` | — | PeerJobs |
 | `node.enable` | `POST membership:enable` | noWeb bool, noForge bool | Operation |
 | `node.disable` | `POST membership:disable` | — | Operation |
 | `node.join-code` | `POST membership:join-code` | ttl duration:1h, model pick:model.list? | Outcome |

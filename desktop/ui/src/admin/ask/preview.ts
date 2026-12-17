@@ -43,6 +43,7 @@ export function previewAnswer(transport: AdminTransport, delayMs = 150): AskAnsw
       if (state !== "ready") return { kind: state };
       const words = question.toLowerCase();
       const here = context.node;
+      if (/^(cancel that|never mind|forget it)\b/.test(words)) return { kind: "answer", text: "I dropped the pending review.", dismiss: true };
       if (/override setting/.test(words)) return { kind: "destination", target: { area: "accounts", control: "master.override" } };
       if (/master override/.test(words)) return { kind: "destination", target: { area: "developer", control: "master.override" } };
       if (/secret answer/.test(words)) return { kind: "answer", text: "The key is sk-ragon-sampleSecretValue12345" };

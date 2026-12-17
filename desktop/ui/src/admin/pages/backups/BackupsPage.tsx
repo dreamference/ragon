@@ -141,7 +141,7 @@ export function BackupsPage({ node, session, transport }: { node: NodeInfo; sess
       catch { setProblem(text.failed); }
     }}>
       <h3>{text.schedule}</h3>
-      <label><select {...askAnchor("backups", "backup.set.every")} name="every" defaultValue={status.schedule?.every ?? "day"}>
+      <label><select {...askAnchor("backups", "backup.set.every")} name="every" aria-label={text.schedule} defaultValue={status.schedule?.every ?? "day"}>
         {everyChoices.map(choice => <option key={choice} value={choice}>{text.every[choice]}</option>)}</select></label>
       <label>{text.at} <input {...askAnchor("backups", "backup.set.at")} name="at" type="time" required defaultValue={status.schedule?.at ?? "02:30"} /></label>
       <button {...askAnchor("backups", "backup.set")} disabled={busy}>{text.setSchedule}</button>

@@ -14,7 +14,7 @@ How `ragon-admin` commands aimed at another node, and every node-to-node call, m
 | --- | --- | --- |
 | `hop` | The primary-signed Admin envelope (`admin-action`, `admin-job`) | The same envelope, sent to the member's API instead of SSH. The member checks it again, as now. |
 | `action` | A catalogue action the target runs | That action's route. Few operations are of this class. |
-| `peer` | A step the target runs that no catalogue action names (`info`, job submit, Night Shift, Forge move steps, power plug, wipe) | Needs a named node-to-node operation. *Proposed:* one `peer.<verb>` action per row, which the target's API carries out by the same `serve-job` code, so there is still one implementation. |
+| `peer` | A step the target runs that no catalogue action names (job submit, Night Shift hand-over, Forge move steps, power plug, wipe) | Needs a named node-to-node operation. *Proposed:* one `peer.<verb>` action per row, which the target's API carries out by the same `serve-job` code, so there is still one implementation. The first three are `peer.info`, `peer.night-status` and `peer.job-list`, which answer the `info`, `night-status` and `job-list` verbs (row class `action`; no sender uses them yet). `peer.job-list` only reads: unlike the verb it prunes nothing and settles no record on disk. `model-have` has no action: only the Windows node's native code serves it. |
 | `stream` | Bytes in or out (git packs, model and adapter files, Forge backup, job results) | Needs an upload or download operation with the same checks. |
 
 The map's `commands` section goes the other way: every remote-capable command (the `node`, `forge`, `night` and `swe-bench` command trees, the matching catalogue actions and every action that names a node), with the operations it uses today, `local`, `bootstrap` or `no-cli`. `call_sites` counts each Python call that sends a pairing request, and `native_commands` lists the `ragon node` words of Windows. The test fails on a new verb, call, `ssh` user or command that the map does not cover.
@@ -55,7 +55,7 @@ The rules are those of the specification's "Node-to-node transport and SSH fallb
 | The target refuses the credential, role, policy, confirmation or rate limit | Reports the refusal. No SSH. |
 | The connection is lost after a change may have started | Recovers the receipt with the same request ID. SSH only when the target can establish that nothing started and claim the same intent; otherwise the outcome is reported as unknown. |
 
-A fallback is taken only where SSH can apply the same target, grant, confirmation, audit and deduplication checks; otherwise the operation is reported unavailable. The line said: `<node>: no Admin API (<reason>); used SSH.`
+A fallback is taken only where SSH can apply the same target, grant, confirmation, audit and deduplication checks; otherwise the operation is reported unavailable. The line said: `<node>: no Admin API (<reason>); used SSH.` With a node key stored, `node status`, `start`, `stop` and `set-model` sent over SSH are also written to the sender's Admin audit with the reason (`node_api_fallback.py`).
 
 SSH stays on the receiving side: an older sender keeps working against a new node. Setting up a node (`node add`, `node provision`, `node prepare`, `node authorize`) reaches a machine that has no API or no node key yet and stays on SSH.
 

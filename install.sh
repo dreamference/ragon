@@ -1642,6 +1642,9 @@ if [ "$ROLE" = "node" ]; then
         say "  🔁 Reboot now to finish the updates: sudo reboot. The model server comes back by itself"
         say "     (Docker restarts it); the firmware is written during that reboot."
     fi
+    if [ "$PLATFORM" = "strix-halo" ]; then
+        say "  🔌 Power: for the node to return after a power loss, set \"Restore on AC power loss\" / \"Power on after power failure\" in the PC's firmware; Ragon cannot set it."
+    fi
     say ""
     if [ "$FAILED" = 1 ]; then
         say "⚠️  Not everything succeeded: the lines with ❌ say what to run. Log: $LOG"

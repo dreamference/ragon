@@ -93,7 +93,9 @@ class NightShiftMigrate:
         """Checks `/proc/locks` for an active flock on `lock_path` without taking the lock.
 
         One read can miss a held lock while other processes lock and unlock (see
-        `PROC_LOCKS_READS`), so a miss is read again before it counts.
+        `PROC_LOCKS_READS`), so a miss is read again before it counts. Hosts without
+        `/proc/locks` (macOS) probe with a shared non-blocking flock on a fresh descriptor,
+        released at once; only an exclusive holder makes it fail.
         """
         try:
             st = lock_path.stat()
@@ -104,12 +106,30 @@ class NightShiftMigrate:
             try:
                 locks_text = Path("/proc/locks").read_text(encoding="utf-8")
             except OSError:
-                return False
+                return cls._probe_flock(lock_path)
             if any(
                 any(field.lower() == key for field in line.split())
                 for line in locks_text.splitlines()
             ):
                 return True
+        return False
+
+    @classmethod
+    def _probe_flock(cls, lock_path: Path) -> bool:
+        """Returns whether another open file description holds an exclusive flock."""
+        try:
+            import fcntl
+        except ImportError:
+            return False
+        try:
+            with lock_path.open("rb") as handle:
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return True
+                fcntl.flock(handle, fcntl.LOCK_UN)
+        except OSError:
+            return False
         return False
 
     @classmethod

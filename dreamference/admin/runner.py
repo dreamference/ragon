@@ -36,6 +36,7 @@ from dreamference.admin import catalogue
 from dreamference.admin.accounts import ACT_DEMOTE, AdminAccounts
 from dreamference.admin.backups import AdminBackups
 from dreamference.admin.catalogue import AdminRefusalError
+from dreamference.admin.enterprise import AdminEnterprise
 from dreamference.admin.jobs import (
     FINAL_STATES,
     JOB_ID,
@@ -60,6 +61,10 @@ from dreamference.config.labs_registry import SWITCHES, LabsRegistry
 TEXT: Final[dict[str, str]] = {
     "bad_request": "The request is not one JSON object with an action.",
     "intent_changed": "This request id was already used for different inputs.",
+    "outcome_unknown": (
+        "This request was already sent and has no answer yet. Retry with the same request id; if "
+        "it keeps saying this, check the current state before sending it under a new one."
+    ),
     "too_large": "The request is too large.",
     "airgapped": "This node is air-gapped.",
     "planned": "Comes with the {spec} work; not in this build yet.",
@@ -120,6 +125,9 @@ BACKUP_NOW: Final[str] = "backup.now"
 ENERGY: Final[str] = "energy.show"
 QUIET_HOURS: Final[str] = "quiet-hours.set"
 HOST_CHECK: Final[str] = "host.check"
+PEER_INFO: Final[str] = "peer.info"
+PEER_NIGHT_STATUS: Final[str] = "peer.night-status"
+PEER_JOB_LIST: Final[str] = "peer.job-list"
 HOST_SETUP: Final[str] = "host.setup"
 HOST_HELPER_STATUS: Final[str] = "host.root-helper.status"
 HOST_HELPER_INSTALL: Final[str] = "host.root-helper.install"
@@ -129,6 +137,8 @@ OUTCOME_DONE: Final[str] = "done"
 REFUSED_NO_JOB: Final[str] = "no_job"
 _ENERGY_DAYS: Final[dict[str, str]] = {"24h": "1", "7d": "7", "30d": "30"}
 LINUX: Final[str] = "linux"
+# Refusals given before an action starts: its request key stays free for the retry.
+BEFORE_THE_ACTION: Final = ("busy", "busy_now", "busy_unreadable")
 WINDOWS: Final[str] = "win32"
 NO_ROOT: Final[str] = "none"
 READ_RISK: Final[str] = "read"
@@ -469,6 +479,9 @@ class AdminRunner:
                 FLEET_TAG_REMOVE: cls.fleet_tag_remove,
                 SWE_BENCH_STATUS: cls.swe_bench_status,
                 HOST_CHECK: cls.host_check,
+                PEER_INFO: cls.peer_info,
+                PEER_NIGHT_STATUS: cls.peer_night_status,
+                PEER_JOB_LIST: cls.peer_job_list,
                 HOST_SETUP: cls.host_setup,
                 HOST_HELPER_STATUS: cls.host_root_helper_status,
                 HOST_HELPER_INSTALL: cls.host_root_helper_install,
@@ -485,6 +498,7 @@ class AdminRunner:
             }.get(action)
             or AdminBackups.runner_handlers().get(action)
             or AdminAccounts.runner_handlers().get(action)
+            or AdminEnterprise.runner_handlers().get(action)
             or AdminLocalReads.runner_handlers().get(action)
         )
 
@@ -1048,7 +1062,8 @@ class AdminRunner:
                 or cls._unsafe_inputs(action, inputs, picker_lists, section)
                 or cls._inline_request_checked(request.get("requestKey"))
             )
-            return blocked or cls._execute_checked(action, inputs, section, effective_platform)
+            key = request.get("requestKey")
+            return blocked or cls._execute_once(action, inputs, section, effective_platform, key)
         finally:
             cls._platform.reset(platform_token)
             cls._step_up.reset(step_token)
@@ -1136,19 +1151,64 @@ class AdminRunner:
         if not answer["ok"]:
             return answer
         if answer["claimed"]:
-            return cls._refused(cls._text("busy_unreadable"), refused="ownership")
+            return cls._refused(cls._text("intent_changed"), refused="intent_changed")
         return None
 
     @classmethod
-    def _job_claimed(cls, request_key: object) -> dict[str, Any]:
-        """Checks both durable start tables for a caller's key before another action runs."""
+    def _job_claimed(cls, request_key: object, *, inline: bool = False) -> dict[str, Any]:
+        """Checks both durable start tables for a caller's key before another action runs.
+
+        With `inline` (a cancel asking), an ID an inline change used counts too.
+        """
         if not cls._valid_request_key(request_key):
             return cls._refused(cls._text("bad_request"), refused="request")
         try:
             with AdminJobs.request_receipts() as db:
-                return {"ok": True, "claimed": AdminJobs.has_job_claim(db, request_key)}
+                claimed = AdminJobs.has_job_claim(db, request_key)
+                if inline:
+                    claimed = claimed or AdminJobs.has_inline_claim(db, request_key)
+                return {"ok": True, "claimed": claimed}
         except (OSError, ValueError, sqlite3.Error):
             return cls._refused(cls._text("busy_unreadable"), refused="ownership")
+
+    @classmethod
+    def _execute_once(
+        cls,
+        action: str,
+        inputs: Mapping[str, Any],
+        section: Mapping[str, Any],
+        platform: str | None,
+        request_key: object,
+    ) -> dict[str, Any]:
+        """Runs a changing inline action once per request key, for as long as receipts last.
+
+        A retry gets the first answer without its once-only values, also after a restart. A
+        retry of a request whose answer was never kept is not run again: what it did is unknown.
+        """
+        changing = catalogue.effective(action, inputs, section)["risk"] != READ_RISK
+        if request_key is None or not changing:
+            return cls._execute_checked(action, inputs, section, platform)
+        key = str(request_key)
+        try:
+            intent = AdminJobs.intent(action, inputs)
+            with AdminJobs.request_receipts() as db:
+                if not AdminJobs.same_intent(db, key, intent):
+                    return cls._refused(cls._text("intent_changed"), refused="intent_changed")
+                first, kept = AdminJobs.claim_inline(db, key, intent)
+        except (OSError, ValueError, sqlite3.Error):
+            return cls._refused(cls._text("busy_unreadable"), refused="ownership")
+        if not first:
+            return kept or cls._refused(cls._text("outcome_unknown"), refused="conflict")
+        # An action that raises leaves the claim without an answer: it may have changed something.
+        answer = cls._execute_checked(action, inputs, section, platform)
+        nothing_ran = answer.get("refused") in BEFORE_THE_ACTION
+        # The receipt is a promise about a retry, not a condition of this answer.
+        with (
+            contextlib.suppress(OSError, ValueError, sqlite3.Error),
+            AdminJobs.request_receipts() as db,
+        ):
+            AdminJobs.settle_inline(db, key, None if nothing_ran else answer)
+        return answer
 
     @classmethod
     def _execute_checked(
@@ -1175,7 +1235,7 @@ class AdminRunner:
             {**AdminBackups().lists(), **dict(lists or {})}
             if action.startswith(BACKUP_PREFIX)
             else {**AdminAccounts().lists(), **dict(lists or {})}
-            if AdminAccounts.handles(action)
+            if AdminAccounts.handles(action) or AdminEnterprise.handles(action)
             else dict(lists or {})
         )
         if lists is None and action in (
@@ -1274,7 +1334,7 @@ class AdminRunner:
                 repair=op == OP_JOB_REPAIR,
             )
         handlers: dict[str, Callable[[], dict[str, Any]]] = {
-            OP_JOB_CLAIMED: lambda: cls._job_claimed(request.get("requestKey")),
+            OP_JOB_CLAIMED: lambda: cls._job_claimed(request.get("requestKey"), inline=True),
             OP_JOB_LIST: lambda: cls._job_list(request.get("node")),
             OP_JOB_STATUS: lambda: cls._job_status(request.get("job")),
             OP_JOB_CANCEL: lambda: cls._job_cancel(request.get("job"), request.get("admin")),
@@ -1460,12 +1520,13 @@ class AdminRunner:
             return cls._refused(cls._text("bad_request"), refused="request")
         with AdminJobs.request_receipts() as db:
             # A request reserved for (or bound to) a member, or to another action, starts nothing.
-            previous = cls._read_receipt(db, request_key, node, job_request["action"])
             intent = AdminJobs.intent(job_request["action"], job_request["inputs"])
+            # Before the destination is compared: the same ID for something else is a conflict.
+            if not AdminJobs.same_intent(db, request_key, intent):
+                why = cls._text("intent_changed")
+                return cls._refused(why, refused="intent_changed")
+            previous = cls._read_receipt(db, request_key, node, job_request["action"])
             if previous is not None:
-                if not AdminJobs.same_intent(db, request_key, intent):
-                    why = cls._text("intent_changed")
-                    return cls._refused(why, refused="intent_changed")
                 return previous
 
             guard = cls._node_exclusive() if changing else contextlib.nullcontext(None)
@@ -1538,6 +1599,7 @@ class AdminRunner:
         """
         key, node, action = request.get("requestKey"), request.get("node"), request.get("action")
         inline, inputs = request.get("inline"), request.get("inputs")
+        claim = request.get("claim") is True and inline is True
         if (
             not cls._valid_request_key(key)
             or not isinstance(node, str)
@@ -1552,11 +1614,13 @@ class AdminRunner:
         try:
             with AdminJobs.request_receipts() as db:
                 if inline is True and AdminJobs.has_job_claim(db, key):
-                    raise ValueError("request belongs to a job")
+                    return cls._refused(cls._text("intent_changed"), refused="intent_changed")
                 intent = None if inputs is None else AdminJobs.intent(action, inputs)
                 if intent is not None and not AdminJobs.same_intent(db, key, intent):
                     why = cls._text("intent_changed")
                     return cls._refused(why, refused="intent_changed")
+                if claim and intent is not None:
+                    AdminJobs.claim_inline(db, key, intent)
                 found = (
                     None
                     if inline is True
@@ -3228,6 +3292,39 @@ class AdminRunner:
         }
 
     @classmethod
+    def peer_info(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`peer.info`: what a paired node is told by the `info` verb, from the same function."""
+        del inputs
+        from dreamference.node.node_serve import NodeServe
+
+        return {"summary": "This node's description.", "fields": NodeServe.info()}
+
+    @classmethod
+    def peer_night_status(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`peer.night-status`: the `night-status` verb's answer, from the same function."""
+        from dreamference.night_shift.night_shift_remote import NO_SUCH_TASK, NightShiftRemote
+
+        status = NightShiftRemote.status(str(inputs["id"]))
+        if status is None:
+            return cls._refused(NO_SUCH_TASK, refused=REFUSED_NO_JOB)
+        return {"summary": "A task from another node.", "fields": status}
+
+    COMMAND_SHOWN = 60
+
+    @classmethod
+    def peer_job_list(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`peer.job-list`: the `job-list` verb's rows, read without pruning or writing."""
+        del inputs
+        from dreamference.node.node_serve import NodeServe
+
+        rows = NodeServe.job_rows()
+        for row in rows:
+            # A command line may hold a secret typed by its sender, and a read key sees this answer:
+            # it gets what `node jobs` prints, not the whole line.
+            row["command"] = [" ".join(row["command"] or [])[: cls.COMMAND_SHOWN]]
+        return {"summary": "Jobs sent to this node.", "fields": {"items": rows}}
+
+    @classmethod
     def host_setup(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
         """`host.setup`: applies automated fixes strictly through the node's root helper (§7.8)."""
         del inputs
@@ -4488,7 +4585,8 @@ class AdminRunner:
         """Whether `request` is permitted on the persistent read-only worker."""
         op = request.get("op")
         if op in (OP_JOB_RECEIPT, OP_AVAILABILITY):
-            return op == OP_AVAILABILITY or request.get("inline") is True
+            inline_read = request.get("inline") is True and request.get("claim") is not True
+            return op == OP_AVAILABILITY or inline_read
         if op is not None and op != OP_SHOW:
             return False
         action = request.get("action")

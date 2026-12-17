@@ -220,14 +220,15 @@
    "node.sso.endpoints": "local",
    "node.sso.links": "local",
    "node.sso.mode": "local",
-  "node.sso.password-policy": "local",
-  "node.sso.recheck.confirm": "local",
-  "node.sso.recheck.interval": "local",
-  "node.sso.recheck.now": "local",
-  "node.sso.recheck.off": "local",
-  "node.sso.recheck.on": "local",
-  "node.sso.recheck.release": "local",
-  "node.sso.recheck.status": "local",
+   "node.sso.password-policy": "local",
+   "node.sso.preview": "local",
+   "node.sso.recheck.confirm": "local",
+   "node.sso.recheck.interval": "local",
+   "node.sso.recheck.now": "local",
+   "node.sso.recheck.off": "local",
+   "node.sso.recheck.on": "local",
+   "node.sso.recheck.release": "local",
+   "node.sso.recheck.status": "local",
    "node.sso.secret": "local",
    "node.sso.set": "local",
    "node.sso.show": "local",
@@ -257,7 +258,11 @@
    "node.user.second-step.reset": "no-cli",
    "node.user.stop": "no-cli",
    "node.user.unbind": "local",
+   "node.user.unlock": "no-cli",
    "node.user.usage": "local",
+   "peer.info": "local",
+   "peer.job-list": "local",
+   "peer.night-status": "local",
    "placement.set": "no-cli",
    "quiet-hours.set": "no-cli",
    "services.restart": "no-cli",
@@ -290,6 +295,7 @@
   "comment": "Code that runs ssh for something other than a paired node's operation: out of scope.",
   "files": {
       "dreamference/node/node_api_route.py": "names SSH as the fallback transport; runs no ssh",
+      "dreamference/node/node_api_fallback.py": "writes the audit line of an SSH fallback; runs no ssh",
    "dreamference/hardware/support_bundle.py": "names the .ssh folder; runs no ssh",
    "dreamference/node/fleet_askpass.py": "bootstrap: the password prompt of node provision",
    "dreamference/node/fleet_session.py": "bootstrap: node add and node provision, before the target has an API",
@@ -506,7 +512,7 @@
   },
   {
    "verb": "info",
-   "class": "peer",
+   "class": "action",
    "scope": "read",
    "cli": [
     "node add",
@@ -517,7 +523,9 @@
     "night run",
     "swe-bench run"
    ],
-   "actions": [],
+   "actions": [
+    "peer.info"
+   ],
    "note": "Id, version, memory, model port, certificate, runner.",
    "served_by": [
     "python",
@@ -555,12 +563,14 @@
   },
   {
    "verb": "job-list",
-   "class": "peer",
+   "class": "action",
    "scope": "read",
    "cli": [
     "node jobs"
    ],
-   "actions": [],
+   "actions": [
+    "peer.job-list"
+   ],
    "note": "Target-side of node.jobs.",
    "served_by": [
     "python",
@@ -708,12 +718,14 @@
   },
   {
    "verb": "night-status",
-   "class": "peer",
+   "class": "action",
    "scope": "read",
    "cli": [
     "night run"
    ],
-   "actions": [],
+   "actions": [
+    "peer.night-status"
+   ],
    "note": "",
    "served_by": [
     "python",

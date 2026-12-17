@@ -30,7 +30,7 @@ from dreamference.accounts.accounts_enterprise_limiter import (
 from dreamference.accounts.accounts_enterprise_provider import EnterpriseProvider
 from dreamference.accounts.accounts_enterprise_refusal import EnterpriseRefusal
 from dreamference.accounts.accounts_enterprise_store import (
-    MODE_OPTIONAL,
+    MODE_OFF,
     SLOT_ACTIVE,
     SLOT_STAGED,
     TRANSACTION_LIFETIME_S,
@@ -47,7 +47,6 @@ HANDOFF_PATH: Final[str] = "/internal/enterprise/handoff"
 REDIRECT_PATH: Final[str] = "/auth/enterprise/callback"
 # Where a finished sign-in may send the browser; nothing else is accepted.
 RETURN_TARGETS: Final[tuple[str, ...]] = ("/signin?company=1", "/device?company=1")
-PEER_HEADER: Final[str] = "x-ragon-peer"  # the browser, as `ragon web` names it
 CLIENT_ID_WEB: Final[str] = "ragon-web"
 MACHINE: Final[str] = "browser"
 CANCELLED: Final[str] = "access_denied"
@@ -101,7 +100,7 @@ class AccountsEnterpriseFlow:
 
     def require_on(self) -> None:
         """Refused while company sign-in is off."""
-        if self.state.mode() != MODE_OPTIONAL:
+        if self.state.mode() == MODE_OFF:
             raise EnterpriseError("off", "Company sign-in is not switched on.")
 
     def limited(self, point: str, source: str) -> None:

@@ -63,11 +63,13 @@ async fn accounts(seen: Seen) -> String {
                     Some("test") => (200, json!({ "ok": true, "purpose": "test", "message": "The test passed.", "identity": { "issuer": "https://idp.test", "subject": "ab\u{2026}yz" } })),
                     _ => (200, json!({ "ok": false, "purpose": "signin", "message": "<b>No</b> such sign-in." })),
                 }
+            } else if first.contains("/internal/enterprise/home/start") && body["origin"] == "localhost:3100" {
+                (429, json!({ "error": "rate-limited", "retry_after": 17 }))
             } else if first.contains("/internal/enterprise/home/start") {
                 (200, json!({ "user_code": "ABCD-EFGH", "verification_uri": "https://primary.test/device", "expires_in": 300 }))
             } else if first.contains("/internal/enterprise/home/take") {
                 match body["handle"].as_str() {
-                    Some(h) if h.starts_with("limited") => (429, json!({ "error": "rate-limited" })),
+                    Some(h) if h.starts_with("limited") => (429, json!({ "error": "rate-limited", "retry_after": 17 })),
                     Some(h) if h.len() >= 24 && body["origin"] == "127.0.0.1:3100" => (200, json!({ "access_token": "home-at", "refresh_token": "home-rt" })),
                     _ => (400, json!({ "error": "authorization_pending" })),
                 }
@@ -353,5 +355,22 @@ async fn every_enterprise_call_names_the_browser_behind_a_proxy() {
     }
     let peers: Vec<String> = seen.lock().unwrap().iter().map(|call| call.1.clone()).collect();
     assert_eq!(peers, vec!["203.0.113.9"; 5]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn a_limited_home_call_says_when_to_retry() {
+    let seen = Seen::default();
+    let (server, dir) = web(seen.clone()).await;
+
+    let mut start = post("/auth/enterprise/home/start", "http://localhost:3100", "", json!({}));
+    start.headers_mut().insert(header::HOST, "localhost:3100".parse().unwrap());
+    let take = post("/auth/enterprise/home/session", "http://127.0.0.1:3100", "ragon_home=limited-handle", json!({}));
+    for request in [start, take] {
+        let limited = send(&server, request).await;
+        assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(limited.headers()[header::RETRY_AFTER], "17");
+        assert!(limited.headers().get(header::SET_COOKIE).is_none());
+    }
     let _ = std::fs::remove_dir_all(dir);
 }

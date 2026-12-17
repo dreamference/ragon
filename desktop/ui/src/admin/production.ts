@@ -42,7 +42,8 @@ registerKeysHelp(helpEn);
 
 type ObjectValue = Record<string, unknown>;
 type AdminMessage = { type: string } & ObjectValue;
-type Answer = { status: number; body: unknown };
+/** `retryAfter`: the Retry-After header in seconds, on the Ask routes' answers. */
+type Answer = { status: number; body: unknown; retryAfter?: number };
 type Send = (message: AdminMessage) => Promise<Answer>;
 
 function object(value: unknown): ObjectValue {
@@ -102,14 +103,25 @@ function isDestructiveCatalogueCall(action: string, inputs: ObjectValue): boolea
   return false;
 }
 
+/** The Ask messages and the official operations they name: the box's answers and reference, the page's reviews. */
+const ASK_MESSAGES = new Map<string, "askAdmin" | "adminReference" | "askReview" | "askCancel">([
+  ["admin/v1/askAdmin", "askAdmin"], ["admin/v1/adminReference", "adminReference"],
+  ["admin/v1/askReview", "askReview"], ["admin/v1/askCancel", "askCancel"],
+]);
+
+/** Retry-After as whole seconds; an HTTP date or anything else is left out (the box then waits its default). */
+function retryAfterSeconds(header: string | null): number | undefined {
+  return header !== null && /^\d{1,6}$/.test(header.trim()) ? Number(header.trim()) : undefined;
+}
+
 // A same-origin POST carries the browser's own Origin. Reviewed Ask operations and assistant
 // review/step-up endpoints call only the generated v1 routes.
 export async function webAdminMessage({ type, ...fields }: AdminMessage): Promise<Answer> {
   const token = localStorage.getItem("ragon.account.token");
 
-  if (type === "admin/v1/askReview" || type === "admin/v1/askCancel") {
-    const operation = type === "admin/v1/askReview" ? "askReview" : "askCancel";
-    const built = restRequest({ operation, inputs: fields });
+  const askOperation = ASK_MESSAGES.get(type);
+  if (askOperation) {
+    const built = restRequest({ operation: askOperation, inputs: fields });
     const headers: Record<string, string> = { ...built.headers, Accept: "application/json" };
     if (token) headers.Authorization = `Bearer ${token}`;
     const reply = await fetch(built.url, {
@@ -121,7 +133,8 @@ export async function webAdminMessage({ type, ...fields }: AdminMessage): Promis
       redirect: "error",
     });
     const body: unknown = reply.headers.get("content-type")?.includes("application/json") ? await reply.json() : null;
-    return { status: reply.status, body };
+    const retryAfter = retryAfterSeconds(reply.headers.get("retry-after"));
+    return { status: reply.status, body, ...(retryAfter !== undefined && { retryAfter }) };
   }
 
   if (type === "admin/v1/operation" && typeof fields.node === "string" && typeof fields.job === "string") {
@@ -568,9 +581,8 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
   const known = (node: string) => {
     if (!nodes.some(item => item.id === node)) throw new Error(en.failed);
   };
-  // Accounts and groups live on the primary, and v1 (the web page's route) takes them only there.
-  const home = (name: string, node: string) =>
-    send === webAdminMessage && /^node\.(user|group)\./.test(name) ? primary : node;
+  // Accounts and groups live on the primary, and v1 takes them only there.
+  const home = (name: string, node: string) => /^node\.(user|group)\./.test(name) ? primary : node;
   const declaredInputsOf = (action: string): Record<string, string | string[]> => {
     const out: Record<string, string | string[]> = {};
     const uiEntry = available.find(entry => entry.id === action);

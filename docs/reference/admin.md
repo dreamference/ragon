@@ -813,11 +813,21 @@ Sign in once in a browser; a pass saves the settings.
 
 #### `ragon-admin node sso mode`
 
-Switch company sign-in off or to optional.
+Switch company sign-in off, to optional or to required (second step).
 
 | Option | Description |
 |---|---|
-| `mode` | One of: `off`, `optional`. |
+| `mode` | One of: `off`, `optional`, `required`. |
+| `--admin` | Your admin account: second step. |
+| `--acknowledge` | Going back to optional or off: local password sign-in becomes available again. |
+
+#### `ragon-admin node sso preview`
+
+What switching to required would mean, and what blocks it.
+
+| Option | Description |
+|---|---|
+| `--json` | Print one JSON document. |
 
 #### `ragon-admin node sso links`
 
@@ -963,6 +973,19 @@ Show, pin (<node id>) or take (--self) the authentication primary.
 | Option | Description |
 |---|---|
 | `--secondary` | A secondary's node id (repeat); advertised nodes are used when none is named. |
+
+#### `ragon-admin node emergency-code`
+
+Make a one-time code for this secondary's emergency page (run with sudo at the node).
+
+#### `ragon-admin node emergency`
+
+The emergency page's actions (run by the node's own web server; secrets on standard input).
+
+| Option | Description |
+|---|---|
+| `emergency_verb` | One of: `status`, `restart`, `promote`. |
+| `--json` | Answer as JSON. |
 
 #### `ragon-admin node enable`
 
@@ -1496,6 +1519,26 @@ Check the file strictly.
 | `--file` | Use this file instead. |
 | `--nodes` | Comma-separated paired node names. |
 | `--clients` | Comma-separated client names. |
+
+### `ragon-admin peer`
+
+What a paired node reads from this one.
+
+#### `ragon-admin peer info`
+
+Print what this node tells a paired node, as JSON.
+
+#### `ragon-admin peer night-status`
+
+Print what this node tells a paired node about a night task.
+
+| Option | Description |
+|---|---|
+| `id` | The task's id. |
+
+#### `ragon-admin peer job-list`
+
+Print what this node tells a paired node about its jobs, one JSON line each.
 
 ### `ragon-admin images`
 

@@ -2,6 +2,7 @@
 //! (the `ragon-web-server` crate, serving on loopback) and its bridge policy, down to a stand-in
 //! app-server on a Unix socket. No real `ragon`, no model, no messenger.
 
+use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -183,7 +184,8 @@ async fn a_chat_message_reaches_the_agent_through_ragon_web_an_approval_comes_ba
     assert_eq!(frame["method"], "thread/start");
     // The policy, not the bridge, turned `prompt: ask` into the instructions and an Ask folder.
     assert_eq!(frame["params"]["baseInstructions"], "COMPOSED:chat");
-    assert!(frame["params"]["cwd"].as_str().unwrap().contains("/ask/"));
+    let cwd = frame["params"]["cwd"].as_str().unwrap();
+    assert!(Path::new(cwd).components().any(|c| c == Component::Normal("ask".as_ref())), "{cwd}");
     reply.send(json!({ "id": frame["id"], "result": { "thread": { "id": "thr-1" } } })).unwrap();
     let (frame, reply) = next_frame(&mut app_server).await;
     assert_eq!(frame["method"], "thread/name/set");

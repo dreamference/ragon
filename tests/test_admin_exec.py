@@ -5,9 +5,11 @@ import io
 import json
 import shlex
 import sqlite3
+import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -511,8 +513,14 @@ def test_every_wired_action_builds_what_the_shown_command_parses():
     assert mismatched == []
     # Refused on purpose: the catalogue lacks a required input (node.add `name`, forge.password
     # `show`), the parser takes a text where the catalogue has a bool (night.every.add `test`,
-    # swe-bench.run `compat`), or the sample is no choice of the parser's own list.
+    # swe-bench.run `compat`), or the sample is no choice of the parser's own list. The company
+    # sign-in changes run through their handlers; their CLI takes `--admin` for its second step,
+    # which the API proves with step-up instead.
     assert set(refused) <= {
+        "node.sso.mode",
+        "node.sso.temp-password",
+        "node.sso.approve-link",
+        "node.sso.clear-deny",
         "node.add",
         "forge.password",
         "night.every.add",
@@ -1535,6 +1543,9 @@ def test_the_real_helper_answers_every_receipt_step_web_reads(monkeypatch):
     assert vector["primary"] == node
     for step in vector["steps"]:
         assert _exec_json(step["request"]) == step["reply"], step["name"]
+    from dreamference.node.node_admin_hop import NodeAdminHop
+
+    assert NodeAdminHop.hop_refused("intent_changed") == vector["hopIntentChanged"]
     # A primary start refused for a request reserved for a member creates no record, no unit.
     assert AdminJobs.records() == []
     assert not any(args[0] == "start" for args in calls)
@@ -1975,7 +1986,7 @@ def test_a_local_start_binds_its_request_so_no_retry_goes_elsewhere(monkeypatch)
     assert _exec_json({**reserve, "op": "job.receipt"})["refused"] == "ownership"
     adapter = {"repo": "sample-org/sample-adapter", "thirdParty": False}
     other_action = {**request, "action": "adapter.install", "inputs": adapter}
-    assert _exec_json(other_action)["refused"] == "ownership"
+    assert _exec_json(other_action)["refused"] == "intent_changed"
     assert _exec_json({**reserve, "node": node}) == {
         "ok": True,
         "job": job,
@@ -2016,7 +2027,7 @@ def test_inline_action_is_refused_when_request_key_is_reserved_or_bound_to_a_job
     AdminJobs.finish(started["job"], "done")
     for key in (reserved_key, settled_key):
         assert _exec_json({"action": "chat.stop", "inputs": {}, "requestKey": key})["refused"] == (
-            "ownership"
+            "intent_changed"
         )
         assert (
             _exec_json(
@@ -2028,7 +2039,7 @@ def test_inline_action_is_refused_when_request_key_is_reserved_or_bound_to_a_job
                     "inline": True,
                 }
             )["refused"]
-            == "ownership"
+            == "intent_changed"
         )
     assert inline_effects == []
     assert sum(args[0] == "start" for args in calls) == 1
@@ -3531,7 +3542,12 @@ def test_read_worker_serves_multiple_reads_and_refuses_changes_and_jobs():
     )
     assert lines[3]["ok"] is False and lines[3]["refused"] == "read_only_worker"
     assert lines[4]["ok"] is False and lines[4]["refused"] == "read_only_worker"
-    assert lines[5]["ok"] is True and "command" in lines[5]["fields"] and lines[5]["_rid"] == 15
+    assert lines[5]["_rid"] == 15
+    if sys.platform == "linux":
+        assert lines[5]["ok"] is True and "command" in lines[5]["fields"]
+    else:  # the root helper is Linux only: the worker answers with the greyed reason
+        assert lines[5]["ok"] is False and lines[5]["greyed"] is True
+        assert lines[5].get("refused") != "read_only_worker"
     assert (
         AdminRunner.main(
             io.StringIO(""), io.StringIO(), job_id="0123456789abcdef", read_worker=True
@@ -3762,3 +3778,108 @@ def test_read_worker_and_oneshot_runner_support_windows_and_macos_contracts(
     # 3. Job list and inline receipt reads work cleanly on Windows and macOS too.
     jobs_reply = AdminRunner.run({"op": "job.list", "node": node_id}, platform=platform)
     assert jobs_reply["ok"] is True and jobs_reply["jobs"] == []
+
+
+def test_a_job_request_id_reused_for_something_else_is_a_conflict(monkeypatch):
+    node, _, calls = _fake_job_units(monkeypatch, Path.home())
+    start = {
+        "op": "job.start",
+        "node": node,
+        "requestKey": "e" * 64,
+        "action": "server.stop",
+        "inputs": {},
+        "admin": {"id": "u1", "username": "admin"},
+    }
+    assert AdminRunner.run(start)["ok"] is True
+    started = len(calls)
+    other = {**start, "action": "storage.clean", "inputs": {"node": node, "kind": "caches"}}
+    assert AdminRunner.run(other)["refused"] == "intent_changed"
+    inline = {
+        "op": "job.receipt",
+        "node": node,
+        "requestKey": "e" * 64,
+        "action": "server.stop",
+        "inline": True,
+    }
+    assert AdminRunner.run(inline)["refused"] == "intent_changed"
+    direct = {"action": "server.start", "inputs": {"noGate": True}, "requestKey": "e" * 64}
+    assert AdminRunner.run(direct, platform="linux", airgapped=False)["refused"] == "intent_changed"
+    assert len(calls) == started
+
+
+def test_an_omitted_boolean_and_false_are_one_intent():
+    from dreamference.admin.jobs import AdminJobs
+
+    assert AdminJobs.intent("server.start", {}) == AdminJobs.intent(
+        "server.start", {"noGate": False}
+    )
+    assert AdminJobs.intent("server.start", {}) != AdminJobs.intent(
+        "server.start", {"noGate": True}
+    )
+
+
+def _inline_change(key: str, **inputs: object) -> dict[str, Any]:
+    return {"action": "server.start", "inputs": {"noGate": True, **inputs}, "requestKey": key}
+
+
+def test_an_inline_change_runs_once_and_a_retry_gets_the_first_answer(monkeypatch):
+    from dreamference.admin.jobs import AdminJobs
+
+    ran = []
+
+    def command(namespace):
+        ran.append(namespace)
+        print(f"token {namespace.hf_token} accepted")
+        AdminRunner.emit_once("code", "ONCE-VALUE-88")
+
+    monkeypatch.setattr(AdminRunner, "_call_command", command)
+    options = {"platform": "linux", "airgapped": False}
+    change = _inline_change("b" * 64, hfToken="hf_FIRST_1")
+    first = AdminRunner.run(change, **options)
+    retry = AdminRunner.run(change, **options)
+    assert len(ran) == 1
+    assert first["once"] and not retry["once"]
+    assert (retry["ok"], retry["summary"]) == (first["ok"], first["summary"])
+    other = AdminRunner.run(_inline_change("b" * 64, hfToken="hf_OTHER_1"), **options)
+    assert other["refused"] == "intent_changed"
+    assert len(ran) == 1
+    with AdminJobs.request_receipts() as db:
+        kept = db.execute("SELECT intent, answer FROM inline_receipts").fetchone()
+    for value in ("ONCE-VALUE-88", "hf_FIRST_1", "hf_OTHER_1"):
+        assert value not in "".join(kept)
+
+
+def test_an_inline_change_without_an_answer_is_not_run_again(monkeypatch):
+    class Died(BaseException):
+        pass
+
+    def command(namespace):
+        raise Died
+
+    monkeypatch.setattr(AdminRunner, "_call_command", command)
+    options = {"platform": "linux", "airgapped": False}
+    with pytest.raises(Died):
+        AdminRunner.run(_inline_change("c" * 64), **options)
+    monkeypatch.setattr(AdminRunner, "_call_command", lambda namespace: pytest.fail("ran again"))
+    retry = AdminRunner.run(_inline_change("c" * 64), **options)
+    assert (retry["ok"], retry["refused"]) == (False, "conflict")
+
+
+def test_a_member_inline_claim_on_the_primary_holds_the_request_id(monkeypatch):
+    _fake_job_units(monkeypatch, Path.home())
+    member, key = "22222222-2222-4222-8222-222222222222", "9" * 64
+    claim = {
+        "op": "job.receipt",
+        "node": member,
+        "action": "labs.set",
+        "inputs": {"switch": "diffusion_sidecar", "on": True},
+        "requestKey": key,
+        "inline": True,
+        "claim": True,
+    }
+    assert not AdminRunner._is_read_worker_request(claim)
+    assert _exec_json(claim) == {"ok": True, "node": member, "job": None}
+    assert _exec_json(claim) == {"ok": True, "node": member, "job": None}
+    assert _exec_json({"op": "job.claimed", "requestKey": key})["claimed"] is True
+    other = {**claim, "inputs": {"switch": "diffusion_sidecar", "on": False}}
+    assert _exec_json(other)["refused"] == "intent_changed"

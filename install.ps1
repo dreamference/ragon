@@ -1656,6 +1656,7 @@ if ($Role -eq "node") {
     # the node's copy, which refuses `ragon update`.
     Say "On this PC, ragon in a new shell is the node's copy ($($NodePaths.LinkBin)); update with the client's own:"
     Say "  & `"$InstallDir\ragon.exe`" update   (elevated; it updates the client and the node)"
+    Say 'Power: for the node to return after a power loss, set "Restore on AC power loss" / "Power on after power failure" in the PC''s firmware; Ragon cannot set it.'
 }
 
 Say ""

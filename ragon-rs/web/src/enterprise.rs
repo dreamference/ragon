@@ -318,6 +318,7 @@ async fn home_start(State(server): State<Arc<Server>>, extensions: Extensions, h
     };
     let ok = status == 200;
     let mut response = json_answer(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), &answer);
+    retry_after(&mut response, &answer);
     if ok {
         home_cookie(&mut response, &handle, HOME_SECONDS);
     }
@@ -357,6 +358,7 @@ async fn home_session(State(server): State<Arc<Server>>, extensions: Extensions,
         return response;
     }
     let mut response = json_answer(status, &answer);
+    retry_after(&mut response, &answer);
     // Only an ended transaction drops the cookie; pending, slow-down, a rate limit or a failed
     // call to the service leaves it so the next poll can still take the session.
     if matches!(answer["error"].as_str(), Some("access_denied" | "expired_token" | "invalid_grant")) {
