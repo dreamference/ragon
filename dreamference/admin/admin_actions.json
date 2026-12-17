@@ -17,7 +17,8 @@
       "action": "action",
       "node": "nodeId",
       "inputsHash": "hash",
-      "password": "secret"
+      "password": "secret",
+      "ask": "uuid?"
     },
     "admin/jobs": {
       "node": "nodeId?",
