@@ -406,8 +406,8 @@ def _throwaway_forge(request, argv) -> bool:
 
 
 # The throwaway Keycloak of tests/test_accounts_enterprise_keycloak.py: a test marked
-# `keycloak_container`, run only when RAGON_KEYCLOAK_CONTAINER_TESTS=1, may start and remove
-# containers of its own name, never pulling.
+# `keycloak_container`, run only when RAGON_KEYCLOAK_CONTAINER_TESTS=1, may start, remove and exec into
+# containers (and make networks) of its own name, never pulling.
 KEYCLOAK_CONTAINER_MARK: str = "keycloak_container"
 THROWAWAY_KEYCLOAK_PREFIX: str = "ragon-keycloak-test-"
 
@@ -418,9 +418,10 @@ def _throwaway_keycloak(request, argv) -> bool:
     ):
         return False
     words = [str(w) for w in argv]
-    return words[1:2] in (["run"], ["rm"], ["logs"]) and any(
-        w.startswith(THROWAWAY_KEYCLOAK_PREFIX) for w in words
-    )
+    named = any(w.startswith(THROWAWAY_KEYCLOAK_PREFIX) for w in words)
+    plain = [w for w in words[1:] if not w.startswith("-")][:2]
+    networks = plain[:1] == ["network"] and plain[1:] in (["create"], ["rm"])
+    return named and (words[1:2] in (["run"], ["rm"], ["logs"], ["exec"]) or networks)
 
 
 # The one opt-out of the offline rule: a test of the built `ragon` itself (test_ragon_slash_commands.py)

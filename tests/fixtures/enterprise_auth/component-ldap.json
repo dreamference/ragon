@@ -1,0 +1,28 @@
+{
+  "name": "directory",
+  "providerId": "ldap",
+  "providerType": "org.keycloak.storage.UserStorageProvider",
+  "parentId": "@REALM_ID@",
+  "config": {
+    "enabled": ["true"],
+    "priority": ["0"],
+    "editMode": ["UNSYNCED"],
+    "importEnabled": ["true"],
+    "syncRegistrations": ["false"],
+    "vendor": ["other"],
+    "connectionUrl": ["ldaps://@LDAP_HOST@:636"],
+    "useTruststoreSpi": ["ldapsOnly"],
+    "connectionPooling": ["false"],
+    "authType": ["simple"],
+    "bindDn": ["cn=admin,@BASE_DN@"],
+    "bindCredential": ["@LDAP_ADMIN_PASSWORD@"],
+    "usersDn": ["ou=people,@BASE_DN@"],
+    "usernameLDAPAttribute": ["uid"],
+    "rdnLDAPAttribute": ["uid"],
+    "uuidLDAPAttribute": ["entryUUID"],
+    "userObjectClasses": ["inetOrgPerson, organizationalPerson"],
+    "searchScope": ["1"],
+    "pagination": ["false"],
+    "cachePolicy": ["NO_CACHE"]
+  }
+}

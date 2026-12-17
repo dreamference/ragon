@@ -1,0 +1,18 @@
+{
+  "alias": "saml",
+  "providerId": "saml",
+  "enabled": true,
+  "trustEmail": false,
+  "storeToken": false,
+  "firstBrokerLoginFlowAlias": "",
+  "config": {
+    "entityId": "@BROKER_ENTITY@",
+    "principalType": "SUBJECT",
+    "nameIDPolicyFormat": "urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified",
+    "postBindingResponse": "true",
+    "postBindingAuthnRequest": "false",
+    "wantAssertionsSigned": "true",
+    "validateSignature": "true",
+    "syncMode": "FORCE"
+  }
+}

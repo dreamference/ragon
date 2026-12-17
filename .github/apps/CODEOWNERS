@@ -368,6 +368,12 @@
 /tests/enterprise_fake_provider.py                 @dreamference/nodes @dreamference/security
 /tests/test_accounts_enterprise.py                 @dreamference/nodes @dreamference/security
 /tests/test_accounts_enterprise_keycloak.py      @dreamference/nodes @dreamference/security
+/tests/enterprise_images.py                       @dreamference/nodes @dreamference/security
+/tests/test_enterprise_images.py                  @dreamference/nodes @dreamference/security
+/tests/enterprise_keycloak_stack.py               @dreamference/nodes @dreamference/security
+/tests/test_accounts_enterprise_brokers.py        @dreamference/nodes @dreamference/security
+/tests/fixtures/enterprise_auth/                  @dreamference/nodes @dreamference/security
+/scripts/enterprise_auth_images.py                @dreamference/nodes @dreamference/security
 /tests/test_accounts_enterprise_http.py            @dreamference/nodes @dreamference/security
 /tests/test_accounts_enterprise_links.py           @dreamference/nodes @dreamference/security
 /tests/test_accounts_enterprise_clients.py         @dreamference/nodes @dreamference/security
