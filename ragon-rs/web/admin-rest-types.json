@@ -15,7 +15,8 @@
       "type": "object",
       "properties": {
         "code": {
-          "type": "string"
+          "type": "string",
+          "description": "Stable machine code. `conflict` (409): the Idempotency-Key already names another request or other inputs."
         },
         "message": {
           "type": "string"
