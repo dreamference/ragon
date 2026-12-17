@@ -1850,7 +1850,10 @@ for (const host of ["web", "electron"]) {
       await dialog.getByRole("button", { name: "Fix automated checks on Primary" }).click();
       await dialog.getByRole("heading", { name: "host.setup on Primary" }).waitFor();
       await dialog.getByRole("button", { name: "Close", exact: true }).click();
+      // F20: a passed check folds into "Passed checks (N)" with no action of its own.
+      await page.locator("details.admin-host-passed > summary").click();
       await page.getByText("Swap space meets the 64 GB floor.").waitFor();
+      assert.equal(await page.locator('details.admin-host-passed [data-check-id="swap"] button').count(), 0);
 
       // Root-helper manual commands display exact terminal commands with zero system password prompt.
       await button("Show install command").click();
@@ -2228,6 +2231,11 @@ for (const host of ["web", "electron"]) {
         await page.getByRole("heading", { name: heading, exact: true }).waitFor();
       }
       await page.getByText("128.0 MiB").waitFor();
+      // F20: settings fold under each service row's "More actions and settings".
+      // Open every row so the folded controls (Start, Restart, settings) are in the accessibility tree.
+      for (const fold of await page.locator("details.admin-sidecar-more").all()) {
+        if (!(await fold.evaluate(element => element.open))) await fold.locator(":scope > summary").click();
+      }
       await page.getByText(/engines: 4 ok/).waitFor();
 
       // Switch air-gap ON (`change` risk): disables Net actions with "This node is air-gapped." while local voice job still runs.
@@ -2241,6 +2249,9 @@ for (const host of ["web", "electron"]) {
       await page.getByText("This node is air-gapped.").first().waitFor();
 
       // Local non-Net sidecar (`voice.start`) still starts a job while air-gapped.
+      // F20: a running service shows Stop up front; Start and Restart sit in its folded "More actions and settings".
+      const voiceMore = page.locator("details.admin-sidecar-more", { has: page.locator(":scope > summary", { hasText: "Voice" }) }).first();
+      if (!(await voiceMore.evaluate(element => element.open))) await voiceMore.locator(":scope > summary").click();
       await button("Start voice sidecar").click();
       await dialog.getByRole("heading", { name: "voice.start on Primary" }).waitFor();
       await dialog.getByRole("button", { name: "Close", exact: true }).click();
