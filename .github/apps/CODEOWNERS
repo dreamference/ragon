@@ -617,3 +617,5 @@
 /conformance/admin-api/                          @dreamference/quality
 /tests/test_accounts_key_set.py                  @dreamference/nodes @dreamference/security
 /tests/test_accounts_envelope_jwt.py             @dreamference/nodes @dreamference/security
+/tests/test_sidecar_conformance_web.py            @dreamference/quality
+/tests/data/sidecar_conformance/README.md       @dreamference/quality

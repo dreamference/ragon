@@ -49,8 +49,14 @@ def platform(request):
 
 @pytest.mark.parametrize(("sidecar", "case"), CASES, ids=[f"{n}-{c['name']}" for n, c in CASES])
 def test_c1_recorded_request_gets_the_recorded_shape(platform, sidecar, case):
-    status, body = sc.request(platform.base(sidecar), case, platform.headers(case))
-    sc.check_case(status, body, case)
+    pacer = sc.SearchPacer(interval=0, live=False) if platform.name == "stand-in" else sc.LIVE_PACER
+    try:
+        status, body, got = sc.paced_request(
+            pacer, platform.base(sidecar), case, platform.headers(case)
+        )
+    except sc.LiveStoppedError as why:
+        pytest.skip(str(why))
+    assert sc.case_errors(case, status, body, got) == []
 
 
 @pytest.mark.parametrize("text", ["", "unchecked", "unrelated speech"])
