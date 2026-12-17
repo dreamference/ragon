@@ -2,6 +2,7 @@
  "comment": "Every operation one node asks of another, and where it goes on the official Admin API. Explained in docs/dev/admin-api-remote.md; checked by tests/test_admin_remote_map.py. Class: hop (the signed Admin envelope), action (a catalogue action the target runs), peer (needs a named node-to-node operation that does not exist yet), stream (bytes in or out). served_by: python is `ragon-admin node serve-job` (Linux), native is `ragon node serve-job` (Windows and Mac).",
  "senders": [
   "dreamference/admin/backups.py",
+  "dreamference/admin/runner.py",
   "dreamference/forge/forge_backup.py",
   "dreamference/forge/forge_mirrors.py",
   "dreamference/forge/forge_move.py",
@@ -17,6 +18,7 @@
   "dreamference/node/node_provisioner.py",
   "dreamference/node/node_remote.py",
   "dreamference/node/node_remove.py",
+  "ragon-rs/src/night_send.rs",
   "ragon-rs/src/node_model_transfer.rs",
   "ragon-rs/src/node_pairing.rs",
   "ragon-rs/web/src/admin/hop.rs",
@@ -127,6 +129,8 @@
    ],
    "node.disable": "local",
    "node.drain": "no-cli",
+   "node.emergency": "local",
+   "node.emergency-code": "local",
    "node.enable": "local",
    "node.fetch": [
     "git-upload-pack",
@@ -874,6 +878,9 @@
   "comment": "Every Python call that sends a pairing request, by function, with its count: a new one fails the test until the map covers it.",
   "functions": {
    "dreamference/admin/backups.py::AdminBackups.Wire._try_ssh": 1,
+   "dreamference/admin/runner.py::AdminRunner.node_jobs_report": 1,
+   "dreamference/admin/runner.py::AdminRunner.node_logs_report": 1,
+   "dreamference/admin/runner.py::AdminRunner.node_status_report": 1,
    "dreamference/forge/forge_backup.py::ForgeBackup.send": 1,
    "dreamference/forge/forge_mirrors.py::ForgeMirrors.fetch_plan": 1,
    "dreamference/forge/forge_mirrors.py::ForgeMirrors.sync": 1,
