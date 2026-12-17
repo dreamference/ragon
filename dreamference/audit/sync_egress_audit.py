@@ -14,6 +14,7 @@ No model server is needed: sync never talks to one.
 
 import contextlib
 import datetime
+import functools
 import hashlib
 import json
 import os
@@ -25,13 +26,14 @@ import tempfile
 import time
 from dataclasses import asdict
 from pathlib import Path
-from typing import Final
-
-from rich.console import Console
+from typing import TYPE_CHECKING, Final
 
 from dreamference.audit.egress_trace import EgressTrace
 from dreamference.audit.egress_verdict import FAIL, PASS, TRACE_FAILED, EgressVerdict
 from dreamference.audit.strace_parser import StraceParser
+
+if TYPE_CHECKING:
+    from rich.console import Console
 
 TRACED_SYSCALLS: Final[str] = "connect,sendto,sendmsg,sendmmsg,execve,write,writev"
 STEP_TIMEOUT_S: Final[int] = 120
@@ -45,8 +47,18 @@ SYNC_SESSION: Final[str] = "sync"
 THREAD_ID: Final[str] = "01501d9e-35a4-7942-99ae-c3151dc1a0d1"
 EXEC_ID: Final[str] = "01501d9e-35a4-7942-99ae-c3151dc1e8ec"
 PAIRING_CODE: Final[re.Pattern[str]] = re.compile(r"Pairing code: (\d{4}) (\d{4})")
-# The report's voice; no markup, since the lines quote `[sync]` settings.
-CONSOLE: Final[Console] = Console(markup=False, highlight=False)
+
+
+@functools.cache
+def _console() -> "Console":
+    """Return the report's Rich console, created on first use.
+
+    Rich is imported here, not at the top: every `ragon-admin` command imports this module
+    (tests/test_cli_startup.py). No markup, since the lines quote `[sync]` settings.
+    """
+    from rich.console import Console
+
+    return Console(markup=False, highlight=False)
 
 
 class SyncEgressAudit:
@@ -345,7 +357,7 @@ class SyncEgressAudit:
             int: The audit's exit code, or 2 for a prompt.
         """
         if prompt is not None:
-            CONSOLE.print(
+            _console().print(
                 "❌ --prompt has no effect with --sync: it traces one sync agent cycle, "
                 "with no ragon session to prompt."
             )
@@ -365,18 +377,19 @@ class SyncEgressAudit:
         """
         from dreamference.runner.codex_installer import CodexInstaller
 
+        console = _console()
         if shutil.which("strace") is None:
-            CONSOLE.print(
+            console.print(
                 "⚠️  Sync egress audit: trace failed\n   - strace is not installed: sudo apt-get install strace"
             )
             return 2
         ragon = ragon or CodexInstaller.get_codex_executable()
         if not ragon:
-            CONSOLE.print(
+            console.print(
                 "⚠️  Sync egress audit: trace failed\n   - ragon is not built: run `ragon-admin codex build` first."
             )
             return 2
-        CONSOLE.print(
+        console.print(
             "🚀 Tracing one sync agent cycle against a throwaway hub on loopback (throwaway node and device)..."
         )
         work_dir = tempfile.mkdtemp(prefix="ragon-sync-audit-")
@@ -387,21 +400,21 @@ class SyncEgressAudit:
         finished = not outputs.get("agent", "").startswith(TIMED_OUT)
         verdict = cls.judge(trace, port, published, exec_held, finished)
         mark = {PASS: "✅", FAIL: "❌"}.get(verdict.status, "⚠️ ")
-        CONSOLE.print(f"{mark} Sync egress audit: {verdict.status}")
+        console.print(f"{mark} Sync egress audit: {verdict.status}")
         for problem in verdict.problems:
-            CONSOLE.print(f"   - {problem}")
+            console.print(f"   - {problem}")
         if verdict.status == TRACE_FAILED:
             for step, said in outputs.items():
-                CONSOLE.print(f"   {step}: {said.strip()[-400:]}")
+                console.print(f"   {step}: {said.strip()[-400:]}")
         destinations = ", ".join(
             f"{target} ({count}x)" for target, count in sorted(trace.destinations.items())
         )
-        CONSOLE.print(f"Network destinations: {destinations or 'none'} (the hub: 127.0.0.1:{port})")
-        CONSOLE.print(f"DNS queries: {', '.join(sorted(trace.dns_names)) or 'none'}")
+        console.print(f"Network destinations: {destinations or 'none'} (the hub: 127.0.0.1:{port})")
+        console.print(f"DNS queries: {', '.join(sorted(trace.dns_names)) or 'none'}")
         processes = sorted(trace.processes.items(), key=lambda item: (-item[1], item[0]))
-        CONSOLE.print(
+        console.print(
             f"Processes started: {', '.join(f'{name} ({count})' for name, count in processes) or 'none'}"
         )
         if write_json:
-            CONSOLE.print(f"💡 Full result: {cls.write_result(trace, verdict, ragon)}")
+            console.print(f"💡 Full result: {cls.write_result(trace, verdict, ragon)}")
         return verdict.exit_code
