@@ -70,9 +70,7 @@
     },
     "admin/v1/operations": {
       "node": "nodeId",
-      "state": [
-        "running"
-      ],
+      "state": "name?",
       "pageToken": "text:512?"
     },
     "admin/v1/askAdmin": {
