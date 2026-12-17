@@ -484,10 +484,14 @@ def test_the_real_limiter_counts_each_start_once_and_says_when_to_retry(node):
         assert (status, answer["error"]) == (429, "rate-limited")
         assert headers["Retry-After"] == str(answer["retry_after"])
         assert 0 < answer["retry_after"] <= 60
-    refused = post("callback", {"handle": "h", "state": "s"})[2]
+    status, headers, other = post("start", {"purpose": "signin"}, peer="192.0.2.8")
+    assert status == 200
+    refused = node.finish(other)
     assert refused["reason"] == "rate-limited"
     assert 0 < refused["retry_after"] <= 60
-    assert post("start", {"purpose": "signin"}, peer="192.0.2.8")[0] == 200
+    node.link()
+    node.clock.now += 61
+    assert node.finish(other)["ok"], "a limited callback consumed nothing"
 
 
 def test_another_point_has_its_own_budget_and_does_not_use_up_the_starts(node):
@@ -516,6 +520,9 @@ def test_the_limiter_is_asked_first_at_start_and_callback(node):
     assert node.finish(started)["reason"] == "rate-limited"
     assert asked == [("enterprise-start", "192.0.2.7"), ("enterprise-callback", "192.0.2.7")]
     assert node.provider.calls == []
+    node.flow.limiter = EnterpriseLimiter()
+    node.link()
+    assert node.finish(started)["ok"], "a limited callback consumed nothing"
 
 
 @pytest.mark.parametrize(
