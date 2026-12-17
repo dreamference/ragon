@@ -11,6 +11,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import ask_conformance_evidence as evidence
 import pytest
 from ask_conformance import judge, load_cases
 from ask_conformance_evidence import audit_path
@@ -93,7 +94,9 @@ def test_a_row_that_cannot_be_staged_is_written_as_not_driven_and_fails(tmp_path
     assert RUN["unstaged"](CASES["41"], values, "off") is None
     assert RUN["unstaged"](CASES["43"], values, "off") is None
     assert "forge_off" in RUN["unstaged"](CASES["41"], values, "on")
-    assert "setup not staged" in RUN["unstaged"](CASES["49"], values, "off")
+    # Row 49 names the second node, which only staging gives.
+    assert "$selected_node_name" in RUN["unstaged"](CASES["49"], values, "off")
+    assert "page selection" in RUN["unstaged"](CASES["39"], values, "off")
     assert "$invite_code" in RUN["unstaged"]({**CASES["52"], "setup": []}, values, "off")
     row = {"case": "49", "variant": "confirm", "driver_error": "setup not staged: second_node"}
     verdict = judge(CASES["49"], row | {"platform": "linux", "surface": "browser"}, {})
@@ -336,3 +339,22 @@ def test_the_proxy_takes_the_port_the_node_asks(tmp_path):
         assert proxy.url.endswith(f":{port}")
     finally:
         proxy.close()
+
+
+def test_a_staged_row_gets_the_state_and_the_values_and_the_model_fault_ends(tmp_path, monkeypatch):
+    run, home = make_run(tmp_path, monkeypatch)
+    run.proxy = evidence.RecordingProxy("http://127.0.0.1:1", tmp_path / "model.jsonl")
+    seen = []
+
+    def attempt(command):
+        seen.append((command["values"], run.proxy.fault))
+        raise RuntimeError("driver")
+
+    run.attempt = attempt
+    try:
+        assert run.row(CASES["64"], "plain")["driver_error"] == "RuntimeError: driver"
+    finally:
+        run.proxy.close()
+        run.close()
+    assert [fault for _, fault in seen] == ["down"] and run.proxy.fault is None
+    assert (home / ".config" / "dreamference" / "nodes").is_dir() is False
