@@ -2153,3 +2153,40 @@ async fn rv6_unreadable_claims_file_refuses_v1_changes_and_is_kept() {
     assert_eq!(runs(&env), 0);
     assert_eq!(std::fs::read(&path).unwrap(), b"{\"claims\": {trunc");
 }
+
+#[tokio::test]
+async fn a_step_up_for_a_box_review_is_audited_as_the_box_s_request() {
+    let env = env("ask-step-up-origin", true).await;
+    let words = "Remove the user ana.";
+    let card = reviewed(&env, &review(words, N1, "node.user.remove", json!({ "name": "ana" }))).await;
+    let id = ticket(&card);
+    let body = |action: &str| json!({ "action": action, "node": N1, "inputsHash": "ab".repeat(32), "password": "pw" });
+    let step = |action: &str, review: Option<&str>| {
+        let mut spec = Spec::post("v1/session/step-ups", body(action));
+        if let Some(review) = review {
+            spec.headers.push(("admin-review", review.to_string()));
+        }
+        spec
+    };
+    let marks = |line: &Value| (line["action"].as_str().map(str::to_string), line["result"].as_str().map(str::to_string), line["origin"].as_str().map(str::to_string), line["asked"].as_str().map(str::to_string));
+    // The page's step-up for the reviewed request names the review: the line says the box asked, in the admin's words.
+    assert_eq!(send(&env, &step("node.user.remove", Some(&id))).await.0, StatusCode::OK);
+    assert_eq!(marks(&last_audit(&env)), (Some("node.user.remove".into()), Some("ok".into()), Some(ORIGIN.into()), Some(words.into())));
+    // The old route takes the review as the message's `ask`; v1 takes it only as the header.
+    let mut with_ask = body("node.user.remove");
+    with_ask["ask"] = json!(id);
+    assert_eq!(send(&env, &Spec::post("stepUp", with_ask.clone())).await.0, StatusCode::OK);
+    assert_eq!(marks(&last_audit(&env)).2.as_deref(), Some(ORIGIN));
+    assert_eq!(send(&env, &Spec::post("v1/session/step-ups", with_ask)).await.0, StatusCode::BAD_REQUEST);
+    // A step-up without a review, for another action, or with another session's review is the admin's own.
+    for spec in [step("node.user.remove", None), step("node.user.invite", Some(&id)), step("node.user.remove", Some(&id)).as_token(ANA_AGAIN)] {
+        assert_eq!(send(&env, &spec).await.0, StatusCode::OK);
+        let line = last_audit(&env);
+        assert!(line.get("origin").is_none() && line.get("asked").is_none(), "{line}");
+    }
+    // The step-up reads the review and spends nothing: the confirmed run still goes through once.
+    assert_eq!(runs(&env), 0);
+    let (status, _) = send(&env, &ask_run(N1, "node.user.remove", json!({ "name": "ana" }), 7, &id, Some("ana")).with_step_up("good")).await;
+    assert!(status.is_success(), "{status}");
+    assert_eq!(runs(&env), 1);
+}

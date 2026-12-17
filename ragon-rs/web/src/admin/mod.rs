@@ -1455,7 +1455,8 @@ async fn dispatch_request(State(server): State<Arc<Server>>, request: Request) -
                             return refuse(StatusCode::BAD_REQUEST, text::BAD_REQUEST, "invalid_message");
                         }
                     } else {
-                        if fields.contains_key("type") {
+                        // The review travels in `Admin-Review`, never in the body.
+                        if fields.contains_key("type") || fields.contains_key("ask") {
                             return refuse(StatusCode::BAD_REQUEST, text::BAD_REQUEST, "invalid_message");
                         }
                         fields.insert("type".into(), json!("admin/stepUp"));
@@ -1808,6 +1809,18 @@ async fn step_up_route(server: &Arc<Server>, caller: &Caller, headers: &HeaderMa
         (node, action, hash) = (n, a, h.to_ascii_lowercase());
     }
     let (shown_node, shown_action) = if unlock { ("-", name) } else { (node.as_str(), action.as_str()) };
+    // A step-up for a request the Ask Ragon box prepared names its review (`Admin-Review`): its
+    // lines then say `asked through the box` with the review's words, like every other line of
+    // that request (§18.2). A review of another administrator, session, action or node marks nothing.
+    let review = rest::one_header(headers, "admin-review").ok().flatten().map(str::to_string).or_else(|| text_of("ask"));
+    let asked = match review.as_deref() {
+        Some(id) if !unlock => box_review(admin, caller, headers, id, &action, &node),
+        _ => None,
+    };
+    let write = |node: &str, action: &str, result: &str| match asked.as_ref() {
+        Some(asked) => admin.write(asked, Record { node, action, inputs: json!({}), risk: "read", step_up: false, result: result.to_string(), job: None }),
+        None => write(node, action, result),
+    };
     match check_password(server, headers, &typed).await {
         Typed::Right => {}
         Typed::Wrong => {
@@ -1839,6 +1852,21 @@ async fn step_up_route(server: &Arc<Server>, caller: &Caller, headers: &HeaderMa
             answer(StatusCode::OK, json!({ "token": token, "expiresIn": crate::auth::STEP_UP_LIFETIME }))
         }
         None => failure(StatusCode::NOT_IMPLEMENTED, text::NOT_READY, json!({})),
+    }
+}
+
+/// The caller as the Ask Ragon box's request, when `id` (`Admin-Review`, or `ask` on the old route)
+/// names this administrator's review in this session for this action on this node (or, for
+/// accounts, on the primary it targets).
+fn box_review(admin: &Admin, caller: &Caller, headers: &HeaderMap, id: &str, action: &str, node: &str) -> Option<Caller> {
+    let session = ask_actions::session_of(headers);
+    match admin.ask().lookup(&caller.user_id, &session, id) {
+        ask_actions::Lookup::Found(ticket)
+            if ticket.action == action && (ticket.node == node || (is_accounts_action(action) && ticket.target == node)) =>
+        {
+            Some(Caller { ask: Some(ticket.words), ..caller.clone() })
+        }
+        _ => None,
     }
 }
 
