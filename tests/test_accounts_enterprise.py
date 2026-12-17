@@ -462,6 +462,47 @@ def test_a_provider_outage_refuses_and_opens_nothing(node, failing):
     assert node.store.db.execute("SELECT COUNT(*) FROM tokens").fetchone()[0] == 0
 
 
+def test_the_real_limiter_counts_each_start_once_and_says_when_to_retry(node):
+    node.oauth.limiter.clock = node.clock
+    node.pass_test()
+    node.clock.now += 61
+    asked = (
+        ("start", {"purpose": "signin"}),
+        ("start", {"purpose": "link"}),
+        ("first", {"handle": "none"}),
+    )
+
+    def post(step, fields, peer="192.0.2.7"):
+        headers = {"content-type": "application/json", "x-ragon-peer": peer}
+        body = json.dumps(fields).encode()
+        return node.oauth.handle("POST", f"/internal/enterprise/{step}", headers, body)
+
+    admitted = [post(step, fields)[0] for step, fields in asked * 10]
+    assert 429 not in admitted
+    for step, fields in asked:
+        status, headers, answer = post(step, fields)
+        assert (status, answer["error"]) == (429, "rate-limited")
+        assert headers["Retry-After"] == str(answer["retry_after"])
+        assert 0 < answer["retry_after"] <= 60
+    status, headers, other = post("start", {"purpose": "signin"}, peer="192.0.2.8")
+    assert status == 200
+    refused = node.finish(other)
+    assert refused["reason"] == "rate-limited"
+    assert 0 < refused["retry_after"] <= 60
+    node.link()
+    node.clock.now += 61
+    assert node.finish(other)["ok"], "a limited callback consumed nothing"
+
+
+def test_another_point_has_its_own_budget_and_does_not_use_up_the_starts(node):
+    rate = node.flow.limiter
+
+    polled = [rate.admit("enterprise-home-take", "192.0.2.7") for _ in range(31)]
+    assert polled[:30] == [0] * 30
+    assert polled[30] > 0
+    assert rate.admit("enterprise-start", "192.0.2.7") == 0
+
+
 def test_the_limiter_is_asked_first_at_start_and_callback(node):
     node.pass_test()
     started = node.start("signin")
@@ -479,6 +520,9 @@ def test_the_limiter_is_asked_first_at_start_and_callback(node):
     assert node.finish(started)["reason"] == "rate-limited"
     assert asked == [("enterprise-start", "192.0.2.7"), ("enterprise-callback", "192.0.2.7")]
     assert node.provider.calls == []
+    node.flow.limiter = EnterpriseLimiter()
+    node.link()
+    assert node.finish(started)["ok"], "a limited callback consumed nothing"
 
 
 @pytest.mark.parametrize(

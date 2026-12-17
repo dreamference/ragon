@@ -28,6 +28,7 @@ from dreamference.accounts.accounts_enterprise_member_flow import (
     MODE_PATH,
     AccountsEnterpriseMemberFlow,
 )
+from dreamference.accounts.accounts_enterprise_rate import EnterpriseRate
 from dreamference.accounts.accounts_enterprise_store import AccountsEnterpriseStore
 from dreamference.accounts.accounts_error import AccountsError
 from dreamference.accounts.accounts_forgejo_client import CLIENT_ID_PREFIX, AccountsForgejoClient
@@ -208,13 +209,14 @@ class AccountsOauth:
             USAGE_PATH: ((GET,), self.usage_read),
             USAGE_PATH + "/unauthenticated": ((GET, POST), self.usage_unauthenticated),
         }
-        # Company sign-in; `enterprise.identity` and `.limiter` are where other work plugs in.
+        # Company sign-in; `enterprise.identity` is where other work plugs in.
         self.enterprise = AccountsEnterpriseMemberFlow(
             AccountsEnterpriseStore(store),
             lambda user: self.new_session(user, "ragon-web", "browser"),
             caller=self.caller,
             step_up=self.step_up,
         )
+        self.enterprise.limiter = EnterpriseRate(self.limiter)
         self.routes[FIRST_PATH] = ((POST,), self.enterprise_route(self.enterprise.first_route))
         self.routes[MODE_PATH] = ((POST,), self.enterprise_route(self.enterprise.mode_route))
         self.routes[METHODS_PATH] = ((GET, DELETE), self.sign_in_methods)
@@ -231,7 +233,10 @@ class AccountsOauth:
 
         def answer(headers: dict[str, str], body: bytes) -> Answer:
             status, document = step(headers, self.parse_body(headers, body) or {})
-            return status, {}, document
+            wait = document.get("retry_after")
+            return (
+                self.limits.after((status, {}, document), wait) if wait else (status, {}, document)
+            )
 
         return answer
 

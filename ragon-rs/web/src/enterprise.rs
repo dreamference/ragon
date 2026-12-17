@@ -93,8 +93,17 @@ fn json_answer(status: StatusCode, value: &Value) -> Response {
     (status, [(header::CONTENT_TYPE, "application/json")], value.to_string()).into_response()
 }
 
-fn peer(extensions: &Extensions) -> String {
-    extensions.get::<ConnectInfo<SocketAddr>>().map_or_else(|| "unknown".to_string(), |info| info.0.ip().to_string())
+/// The browser the accounts service counts this call against: the one behind the node's own
+/// reverse proxy, when there is one.
+fn peer(server: &Server, extensions: &Extensions, headers: &HeaderMap) -> String {
+    server.sign_in_peer(extensions.get::<ConnectInfo<SocketAddr>>().map(|info| info.0.ip()), headers)
+}
+
+/// Passes on a rate limit's seconds to wait as `Retry-After`.
+fn retry_after(response: &mut Response, answer: &Value) {
+    if let Some(wait) = answer["retry_after"].as_u64() {
+        response.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(wait));
+    }
 }
 
 fn set_cookie(response: &mut Response, value: &str, max_age: u64) {
@@ -131,12 +140,14 @@ async fn start(
     let bearer = (body["purpose"].as_str() == Some("link"))
         .then(|| headers.get(header::AUTHORIZATION).and_then(|value| value.to_str().ok()))
         .flatten();
-    let Ok((status, answer)) = server.login.enterprise("start", &Value::Object(wanted), &peer(&extensions), bearer).await else {
+    let Ok((status, answer)) = server.login.enterprise("start", &Value::Object(wanted), &peer(&server, &extensions, &headers), bearer).await else {
         return json_answer(StatusCode::BAD_GATEWAY, &unreachable());
     };
     let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
     let (Some(url), Some(browser)) = (answer["authorization_url"].as_str(), answer["handle"].as_str()) else {
-        return json_answer(status, &answer);
+        let mut response = json_answer(status, &answer);
+        retry_after(&mut response, &answer);
+        return response;
     };
     let mut response = json_answer(status, &json!({ "authorization_url": url }));
     set_cookie(&mut response, browser, answer["max_age"].as_u64().unwrap_or(300));
@@ -160,7 +171,7 @@ async fn callback(
             fields.insert(name.to_string(), Value::from(value.as_str()));
         }
     }
-    let answer = server.login.enterprise("callback", &Value::Object(fields), &peer(&extensions), None).await;
+    let answer = server.login.enterprise("callback", &Value::Object(fields), &peer(&server, &extensions, &headers), None).await;
     let Ok((200, answer)) = answer else {
         return page(StatusCode::BAD_GATEWAY, result_page("Sign-in failed", "The accounts service did not answer."));
     };
@@ -189,9 +200,19 @@ async fn callback(
         (false, Some("link")) => "Linking failed",
         (false, _) => "Sign-in failed",
     };
-    let status = if ok { StatusCode::OK } else { StatusCode::BAD_REQUEST };
+    let limited = answer["reason"].as_str() == Some("rate-limited");
+    let status = match (ok, limited) {
+        (true, _) => StatusCode::OK,
+        (false, true) => StatusCode::TOO_MANY_REQUESTS,
+        (false, false) => StatusCode::BAD_REQUEST,
+    };
     let mut response = page(status, result_page(title, &message));
-    set_cookie(&mut response, "", 0);
+    // A limited callback consumed nothing: the cookie stays so that it can still be finished.
+    if limited {
+        retry_after(&mut response, &answer);
+    } else {
+        set_cookie(&mut response, "", 0);
+    }
     response
 }
 
@@ -213,7 +234,7 @@ async fn session(State(server): State<Arc<Server>>, extensions: Extensions, head
     if browser.is_empty() {
         return json_answer(StatusCode::BAD_REQUEST, &json!({ "error": "invalid_grant", "error_description": "Sign in again." }));
     }
-    let answer = server.login.enterprise("handoff", &json!({ "handle": browser }), &peer(&extensions), None).await;
+    let answer = server.login.enterprise("handoff", &json!({ "handle": browser }), &peer(&server, &extensions, &headers), None).await;
     let Ok((status, body)) = answer else {
         return json_answer(StatusCode::BAD_GATEWAY, &unreachable());
     };
@@ -236,12 +257,13 @@ async fn first(
         return json_answer(StatusCode::BAD_REQUEST, &json!({ "error": "expired", "error_description": "Sign in again." }));
     }
     let wanted = json!({ "handle": browser, "username": body["username"].as_str().unwrap_or_default() });
-    let Ok((status, answer)) = server.login.enterprise("first", &wanted, &peer(&extensions), None).await else {
+    let Ok((status, answer)) = server.login.enterprise("first", &wanted, &peer(&server, &extensions, &headers), None).await else {
         return json_answer(StatusCode::BAD_GATEWAY, &unreachable());
     };
     let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
     let signed_in = answer["access_token"].is_string();
     let mut response = json_answer(status, &answer);
+    retry_after(&mut response, &answer);
     if signed_in {
         set_cookie(&mut response, "", 0);
     }
@@ -250,8 +272,8 @@ async fn first(
 
 /// Whether the login page shows the company button: the mode is Optional or Required and the
 /// provider is set up. It says nothing else, and answers without a credential.
-async fn mode(State(server): State<Arc<Server>>, extensions: Extensions) -> Response {
-    let Ok((_, answer)) = server.login.enterprise("mode", &json!({}), &peer(&extensions), None).await else {
+async fn mode(State(server): State<Arc<Server>>, extensions: Extensions, headers: HeaderMap) -> Response {
+    let Ok((_, answer)) = server.login.enterprise("mode", &json!({}), &peer(&server, &extensions, &headers), None).await else {
         return json_answer(StatusCode::OK, &json!({ "enabled": false }));
     };
     let mut response = json_answer(StatusCode::OK, &json!({ "enabled": answer["enabled"].as_bool().unwrap_or(false) }));
