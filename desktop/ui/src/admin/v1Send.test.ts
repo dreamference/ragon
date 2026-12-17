@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RestRequest } from "./restRequest";
-import { sendOnV1, withBools, type AdminAnswer } from "./v1Send";
+import { legacyConfirm, sendOnV1, withBools, withLegacyConfirm, type AdminAnswer } from "./v1Send";
 
 const node = "node-a";
 const ok: AdminAnswer = { status: 200, body: { ok: true, result: {} } };
@@ -148,5 +148,21 @@ describe("withBools", () => {
     expect(withBools("node.remove", { name: "x" })).toEqual({ name: "x", wipe: false });
     expect(withBools("node.remove", { name: "x", wipe: true })).toEqual({ name: "x", wipe: true });
     expect(withBools("no.such", { a: 1 })).toEqual({ a: 1 });
+  });
+});
+
+describe("legacyConfirm", () => {
+  it("names the target of a destructive message that stays on the old route", () => {
+    expect(legacyConfirm(run("admin.key.mint", { name: "ops" }))).toEqual({ action: "admin.key.mint", nodeId: node, target: "ops" });
+    expect(legacyConfirm(run("backup.restore", { backup: "b1" }))).toEqual({ action: "backup.restore", nodeId: node, target: "b1" });
+    expect(legacyConfirm(run("node.migrate", { secondary: ["c", "b"] }))).toEqual({ action: "node.migrate", nodeId: node, target: "b,c" });
+  });
+
+  it("adds nothing to a safe message, an unknown one or one that has its own confirm", () => {
+    expect(legacyConfirm(run("server.start"))).toBeUndefined();
+    expect(legacyConfirm(run("no.such"))).toBeUndefined();
+    expect(legacyConfirm(run("admin.key.mint", { name: "ops" }, { confirm: "phrase" }))).toBeUndefined();
+    const safe = run("server.start");
+    expect(withLegacyConfirm(safe)).toBe(safe);
   });
 });
