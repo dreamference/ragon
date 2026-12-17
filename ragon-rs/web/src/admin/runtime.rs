@@ -16,8 +16,8 @@ use super::hop::{self, Hop};
 use super::jobs::{BUNDLE_CAP, BundleDownload, BundleError};
 
 use super::{
-    Boxed, DurableReceipt, Fleet, JobBoard, JobError, LogChunk, NodeInfo, RunAnswer, RunRequest,
-    Runner,
+    Boxed, DurableReceipt, Fleet, JobBoard, JobError, LogChunk, NodeInfo, Receipt, RunAnswer,
+    RunRequest, Runner,
 };
 use crate::policy::AdminCatalogue;
 use crate::server::Server;
@@ -288,6 +288,17 @@ impl Runner for LocalRuntime {
     fn local_receipt(&self, request: &RunRequest) -> Boxed<Option<String>> {
         let runtime = self.clone();
         let request = request.clone();
+        Box::pin(async move {
+            match runtime.recover_receipt(&request, None).await {
+                Receipt::Job(job) => Some(job),
+                Receipt::Miss | Receipt::IntentChanged => None,
+            }
+        })
+    }
+
+    fn checked_receipt(&self, request: &RunRequest) -> Boxed<Receipt> {
+        let runtime = self.clone();
+        let request = request.clone();
         Box::pin(async move { runtime.recover_receipt(&request, None).await })
     }
 
@@ -306,7 +317,10 @@ impl Runner for LocalRuntime {
             if !allows_runtime_root(&request.action, &root) {
                 return Err(());
             }
-            runtime.recover_receipt(&request, Some(&job)).await.map(|_| ()).ok_or(())
+            match runtime.recover_receipt(&request, Some(&job)).await {
+                Receipt::Job(_) => Ok(()),
+                Receipt::Miss | Receipt::IntentChanged => Err(()),
+            }
         })
     }
 
@@ -319,7 +333,10 @@ impl Runner for LocalRuntime {
                 .map_err(|_| "Could not read the primary's job receipts.".to_string())?;
             let mut local_check = request;
             local_check.node = local.id;
-            runtime.check_inline_key(&local_check).await
+            runtime.check_inline_key(&local_check).await.map_err(|refused| match refused {
+                RunAnswer::Failed { reason } => reason,
+                _ => INTENT_CHANGED_REASON.to_string(),
+            })
         })
     }
 
@@ -372,9 +389,9 @@ impl Runner for LocalRuntime {
                     return RunAnswer::Unavailable;
                 }
                 if !request.job
-                    && let Err(reason) = runtime.check_inline_key(&request).await
+                    && let Err(refused) = runtime.check_inline_key(&request).await
                 {
-                    return RunAnswer::Failed { reason };
+                    return refused;
                 }
                 return if request.job {
                     runtime.local_job(request).await
@@ -457,10 +474,11 @@ impl Runner for LocalRuntime {
                         };
                     }
                     Ok(None) => {}
-                    Err(()) => return RunAnswer::Failed { reason: "Could not read the primary's job receipts.".into() },
+                    Err(ReceiptError::IntentChanged) => return intent_changed_answer(),
+                    Err(ReceiptError::Unreadable) => return RunAnswer::Failed { reason: "Could not read the primary's job receipts.".into() },
                 }
-            } else if let Err(reason) = runtime.check_inline_key(&request).await {
-                return RunAnswer::Failed { reason };
+            } else if let Err(refused) = runtime.check_inline_key(&request).await {
+                return refused;
             }
             let hop_runtime = Arc::new(runtime.clone());
             let names_runtime = hop_runtime.clone();
@@ -743,12 +761,13 @@ impl LocalRuntime {
         // receipt says which job (if any) this request started; the reply's id is never taken.
         let result = match result {
             Ok(reply) if reply["ok"] == false => reply,
-            _ => return match self.local_receipt(&request).await {
-                Some(job) => RunAnswer::Started { job, member: false },
-                None => RunAnswer::Unavailable,
+            _ => return match self.checked_receipt(&request).await {
+                Receipt::Job(job) => RunAnswer::Started { job, member: false },
+                Receipt::IntentChanged => intent_changed_answer(),
+                Receipt::Miss => RunAnswer::Unavailable,
             },
         };
-        if result["refused"].as_str() == Some("no_source") {
+        if matches!(result["refused"].as_str(), Some("no_source" | "intent_changed")) {
             return RunAnswer::Done { result };
         }
         if result["greyed"] == true
@@ -806,7 +825,7 @@ impl LocalRuntime {
         }
     }
 
-    async fn check_inline_key(&self, request: &RunRequest) -> Result<(), String> {
+    async fn check_inline_key(&self, request: &RunRequest) -> Result<(), RunAnswer> {
         if request.request_key.is_empty() {
             return Ok(());
         }
@@ -828,9 +847,12 @@ impl LocalRuntime {
         } else {
             self.exec_json(payload, CONTROL_CAP).await
         };
+        if reply.as_ref().is_ok_and(|answer| answer["refused"] == "intent_changed") {
+            return Err(intent_changed_answer());
+        }
         match reply.and_then(|answer| receipt_job(&answer, &request.node, &request.action)) {
             Ok(None) => Ok(()),
-            Ok(Some(_)) | Err(()) => Err("Could not read the primary's job receipts.".into()),
+            Ok(Some(_)) | Err(()) => Err(RunAnswer::Failed { reason: "Could not read the primary's job receipts.".into() }),
         }
     }
 
@@ -839,11 +861,14 @@ impl LocalRuntime {
     /// it binds none: the helper's `{"ok": true, "node": <node>, "job": null}`, the `job` field
     /// present. An error when the store cannot be read, or binds or reserves the request for
     /// another node or action, or the answer has any other shape.
-    async fn request_receipt(&self, request: &RunRequest, op: &str) -> Result<Option<String>, ()> {
+    async fn request_receipt(&self, request: &RunRequest, op: &str) -> Result<Option<String>, ReceiptError> {
         // The inputs let the receipt store refuse a retried request id that asks for something else.
         let payload = json!({ "op": op, "node": request.node, "action": request.action, "inputs": request.inputs, "requestKey": request.request_key });
-        let answer = self.exec_json(payload, CONTROL_CAP).await?;
-        receipt_job(&answer, &request.node, &request.action)
+        let answer = self.exec_json(payload, CONTROL_CAP).await.map_err(|()| ReceiptError::Unreadable)?;
+        if answer["refused"] == "intent_changed" {
+            return Err(ReceiptError::IntentChanged);
+        }
+        receipt_job(&answer, &request.node, &request.action).map_err(|()| ReceiptError::Unreadable)
     }
 
     /// Finds the caller's durable job while surfacing `intent_changed` / `ownership` conflicts.
@@ -879,19 +904,24 @@ impl LocalRuntime {
 
     /// Finds the caller's durable job and restores its member index entry. A cached answer
     /// constrains the lookup to the job Web already acknowledged.
-    async fn recover_receipt(&self, request: &RunRequest, expected: Option<&str>) -> Option<String> {
-        let own = self.ready().ok()?.id == request.node;
+    async fn recover_receipt(&self, request: &RunRequest, expected: Option<&str>) -> Receipt {
+        let Ok(local) = self.ready() else { return Receipt::Miss };
+        let own = local.id == request.node;
         if !own && !(self.is_primary() && self.member(&request.node).is_some()) {
-            return None;
+            return Receipt::Miss;
         }
-        let job = self.request_receipt(request, "job.receipt").await.ok()??;
+        let job = match self.request_receipt(request, "job.receipt").await {
+            Ok(Some(job)) => job,
+            Err(ReceiptError::IntentChanged) => return Receipt::IntentChanged,
+            Ok(None) | Err(ReceiptError::Unreadable) => return Receipt::Miss,
+        };
         if expected.is_some_and(|id| id != job) {
-            return None;
+            return Receipt::Miss;
         }
-        if !own {
-            self.record_member_start(request, &job, "job.repair").await.ok()?;
+        if !own && self.record_member_start(request, &job, "job.repair").await.is_err() {
+            return Receipt::Miss;
         }
-        Some(job)
+        Receipt::Job(job)
     }
 
     /// Binds a member start in the primary's index with the request's receipt, in one claim: an
@@ -1480,6 +1510,19 @@ fn classify_receipt_answer(answer: &Value, node: &str, action: &str) -> Result<D
     }
 }
 
+/// Why the receipt store gave no answer to go on.
+enum ReceiptError {
+    /// The request ID already names other inputs.
+    IntentChanged,
+    Unreadable,
+}
+
+fn intent_changed_answer() -> RunAnswer {
+    RunAnswer::Done { result: json!({ "ok": false, "refused": "intent_changed", "summary": INTENT_CHANGED_REASON }) }
+}
+
+const INTENT_CHANGED_REASON: &str = "This request id was already used for different inputs.";
+
 /// The job a `job.receipt` or `job.reserve` answer names for `node` and `action`: None for the
 /// helper's miss, `{"ok": true, "node": <node>, "job": null}` with the `job` field present; the
 /// job for a hit, `{"ok": true, "job": <id>, "node": <node>, "action": <action>}`. A refusal, a
@@ -1816,6 +1859,7 @@ esac
 request=$(cat)
 if [ "$*" = "admin-exec" ]; then
   case "$request" in
+    *'"changed":true'*) printf '%s\n' '{changed}'; exit 0 ;;
     *'"op":"job.index"'*) printf '%s\n' '{{"ok":true,"entry":{{"node":"{member}","id":"0123456789abcdef","action":"server.stop","admin":{{"id":"sample","username":"sample"}}}}}}'; exit 0 ;;
     *'"op":"job.reserve"'*) printf '%s\n' '{miss}'; exit 0 ;;
     *'"action":"node.user.stop"'*'"stepUp":true'*) printf '%s\n' '{{"ok":true,"summary":"API key revoked.","fields":{{"name":"work","last_use":null}}}}'; exit 0 ;;
@@ -1827,7 +1871,7 @@ case "$request" in
   *'"iss":"ragon-primary"'*'"node":"{member}"'*'"op":"sign"'*) printf '%s\n' '"fixture-signature"' ;;
   *) exit 1 ;;
 esac
-"#, ssh.display(), miss = receipt_reply("reserve-miss")))?;
+"#, ssh.display(), miss = receipt_reply("reserve-miss"), changed = receipt_reply("reserve-changed-inputs")))?;
             std::fs::write(&ssh, r#"#!/bin/sh
 request=$(cat)
 case "$request" in
@@ -1835,12 +1879,13 @@ case "$request" in
   *) exit 2 ;;
 esac
 case "$1:$request" in
+  'admin-job start:'*'"changedThere":true'*) printf '%s\n' 'HOP_INTENT_CHANGED' ;;
   admin-action:*'"action":"labs.list"'*) printf '%s\n' '{"ok":true,"summary":"member replied"}' ;;
   admin-action:*'"action":"dashboard.summary"'*) printf '%s\n' '{"ok":false,"refused":"update_node","summary":"This node runs 0.9.9; update it to use this page."}' ;;
   'admin-job start:'*'"action":"server.stop"'*) printf '%s\n' '{"ok":true,"job":"0123456789abcdef","record":{"id":"0123456789abcdef","node":"22222222-2222-4222-8222-222222222222","action":"server.stop"}}' ;;
   *) exit 3 ;;
 esac
-"#)?;
+"#.replace("HOP_INTENT_CHANGED", &receipts()["hopIntentChanged"].to_string()))?;
             for script in [&admin, &ssh] {
                 std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o700))?;
             }
@@ -1866,6 +1911,18 @@ esac
 
             let job = RunRequest { action: "server.stop".into(), job: true, ..request.clone() };
             assert!(matches!(parts.runner.run(job).await, RunAnswer::Started { job, member: true } if job == "0123456789abcdef"));
+
+            // A request ID that already names other inputs is a conflict wherever it is found: the
+            // primary's reservation, the member's receipt, or the local start.
+            for (node, inputs) in [
+                (member, json!({ "changed": true })),
+                (member, json!({ "changedThere": true })),
+                (primary, json!({ "changed": true })),
+            ] {
+                let again = RunRequest { node: node.into(), action: "server.stop".into(), job: true, inputs, ..request.clone() };
+                let answer = parts.runner.run(again).await;
+                assert!(matches!(answer, RunAnswer::Done { result } if result["refused"] == "intent_changed"), "{node}");
+            }
 
             let dev_member_job = RunRequest { action: "codex.build".into(), job: true, ..request.clone() };
             assert!(matches!(parts.runner.run(dev_member_job).await, RunAnswer::Done { result }

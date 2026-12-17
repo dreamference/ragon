@@ -41,6 +41,7 @@ from pathlib import Path
 from threading import Thread
 from typing import Any, ClassVar, Final, TypeGuard, TypeVar, cast
 
+from dreamference.admin import catalogue
 from dreamference.config.file_lock import FileLock
 
 JOB_ID: Final[re.Pattern] = re.compile(r"[0-9a-f]{16}")
@@ -56,6 +57,8 @@ ONCE_FIELD: Final[str] = "once"
 # A submitted command answers its retry with the same job for a day (Admin REST API contract).
 RECEIPT_LIFE: Final = timedelta(hours=24)
 INTENT_KEY_BYTES: Final = 32
+# The catalogue's type of an input whose absence means false.
+BOOL_KIND: Final = "bool"
 INTENT_COLUMN: Final = "intent"
 # A destination reserved before a member start outlives the member's own receipt, which the
 # member writes up to an envelope's life (two minutes) and a hop's timeout after the reservation.
@@ -957,8 +960,24 @@ class AdminJobs:
         store guess the short ones.
         """
         key = cls._intent_key()
-        text = json.dumps([action, inputs], sort_keys=True, separators=(",", ":"))
+        section = catalogue.load_catalogue()["actions"]
+        asked = [action, cls._canonical(section, action, inputs)]
+        text = json.dumps(asked, sort_keys=True, separators=(",", ":"))
         return hmac.new(key, text.encode(), hashlib.sha256).hexdigest()
+
+    @classmethod
+    def _canonical(
+        cls, actions: Mapping[str, Any], action: str, inputs: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        """The inputs with every omitted boolean as false, as Web compares them in memory."""
+        result = dict(inputs)
+        for name, kind in actions.get(action, {}).get("inputs", {}).items():
+            if kind == BOOL_KIND:
+                result.setdefault(name, False)
+        inner, nested = result.get("action"), result.get("inputs")
+        if isinstance(inner, str) and inner in actions and isinstance(nested, Mapping):
+            result["inputs"] = cls._canonical(actions, inner, nested)
+        return result
 
     @staticmethod
     def same_intent(db: sqlite3.Connection, key: str, intent: str) -> bool:

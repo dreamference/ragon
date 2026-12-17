@@ -57,12 +57,29 @@ pub enum DurableReceipt {
     Conflict,
 }
 
+/// A receipt read that tells a changed input apart from no job.
+pub enum Receipt {
+    /// No job is bound to the request.
+    Miss,
+    /// It already started this job.
+    Job(String),
+    /// Its ID already names other inputs.
+    IntentChanged,
+}
+
 /// Carries an action to its node and runs it (the primary's runner and the member hop).
 pub trait Runner: Send + Sync {
     /// Finds the job a durable receipt on the primary binds this request to (its node and its
     /// action) after a lost reply or a Web restart, and restores a member binding the index lost.
     fn local_receipt(&self, _request: &RunRequest) -> Boxed<Option<String>> {
         Box::pin(async { None })
+    }
+
+    /// [`Runner::local_receipt`] for the page's `run`, which answers a changed input before the
+    /// step-up and leaves every other mismatch to the reservation.
+    fn checked_receipt(&self, request: &RunRequest) -> Boxed<Receipt> {
+        let fut = self.local_receipt(request);
+        Box::pin(async move { fut.await.map_or(Receipt::Miss, Receipt::Job) })
     }
 
     /// Checks durable job receipts while distinguishing a clean miss from an intent/target conflict.
