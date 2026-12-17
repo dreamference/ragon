@@ -533,6 +533,7 @@
 /ragon-rs/web/vectors/monitor-notices.json       @dreamference/security @dreamference/web
 /ragon-rs/web/vectors/pair.json                  @dreamference/security @dreamference/web
 /ragon-rs/web/vectors/admin-job-receipts.json    @dreamference/web @dreamference/nodes
+/ragon-rs/web/vectors/devices.json               @dreamference/security @dreamference/web
 /dreamference/admin/admin_actions.json           @dreamference/security @dreamference/web @dreamference/desktop
 /dreamference/admin/catalogue.py                 @dreamference/security @dreamference/web
 /dreamference/admin/runner.py                      @dreamference/security @dreamference/web
