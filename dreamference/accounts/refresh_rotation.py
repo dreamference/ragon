@@ -18,10 +18,12 @@ moves. Every token of a session is in exactly one state:
   first token are two parties, so presenting it is a reuse at once.
 
 A token of a revoked session never yields a token set, and logout with any token of a session
-ends it. Successors are derived, `HMAC(session salt, token | time used)`, so the same successor
-is answered again within the grace without keeping tokens in memory, also after a restart; the
-store keeps hashes only. The service answers one request at a time, so concurrent refreshes
-reach these rules one after the other.
+ends it. Successors are random. To answer the same one again within the grace, also after a
+restart, the session keeps one *wrap*: its newest successor (the offer, or the current token)
+XOR a pad that only the token it replaced can compute, `HMAC(key=that token)`. Each rotation
+overwrites it, so the store alone yields no token, and an older token unwraps nothing. Tokens
+are otherwise stored as hashes only. The service answers one request at a time, so concurrent
+refreshes reach these rules one after the other.
 """
 
 from __future__ import annotations
@@ -39,12 +41,13 @@ if TYPE_CHECKING:
     from dreamference.accounts.accounts_store import AccountsStore
 
 GRACE_S: Final[float] = 30.0
+PAD_LABEL: Final[bytes] = b"ragon-refresh-grace"
 AUDIT_REUSE: Final[str] = "refresh-reuse"
 
 SCHEMA: Final[str] = """
 CREATE TABLE IF NOT EXISTS refresh_chain (
-    session_id INTEGER PRIMARY KEY, salt TEXT NOT NULL, strict INTEGER NOT NULL DEFAULT 0,
-    offer_hash TEXT, offer_issued REAL
+    session_id INTEGER PRIMARY KEY, strict INTEGER NOT NULL DEFAULT 0,
+    offer_hash TEXT, offer_issued REAL, wrap TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS refresh_chain_offer ON refresh_chain(offer_hash);
 CREATE TABLE IF NOT EXISTS refresh_used (
@@ -99,7 +102,7 @@ class RefreshRotation:
         if row is not None:
             chain = self._chain(row["session_id"])
             if chain["strict"]:
-                return self._rotate(row, chain, token, digest, now, accept)
+                return self._rotate(row, token, digest, now, accept)
             return self._offer(row, chain, token, now, accept)
         row = self._live(
             digest, "t.rowid IN (SELECT session_id FROM refresh_chain WHERE offer_hash = ?)"
@@ -123,9 +126,11 @@ class RefreshRotation:
             return None
         issued = chain["offer_issued"]
         if issued is not None and now - issued <= GRACE_S:
-            self._touch(row, now)
-            return self._answer(row, self._successor(chain, token, issued))
-        offer = self._successor(chain, token, now)
+            offer = self._unwrap(chain["wrap"], token)
+            if offer is not None and _hash(offer) == chain["offer_hash"]:
+                self._touch(row, now)
+                return self._answer(row, offer)
+        offer = self._mint()
         with self.store.db:
             if chain["offer_hash"] is not None:
                 self.store.db.execute(
@@ -134,8 +139,9 @@ class RefreshRotation:
                     (chain["offer_hash"], row["session_id"]),
                 )
             self.store.db.execute(
-                "UPDATE refresh_chain SET offer_hash = ?, offer_issued = ? WHERE session_id = ?",
-                (_hash(offer), now, row["session_id"]),
+                "UPDATE refresh_chain SET offer_hash = ?, offer_issued = ?, wrap = ?"
+                " WHERE session_id = ?",
+                (_hash(offer), now, self._wrap(offer, token), row["session_id"]),
             )
             self.store.db.execute(
                 "UPDATE tokens SET last_use = ? WHERE rowid = ?", (now, row["session_id"])
@@ -154,7 +160,7 @@ class RefreshRotation:
         if accept is not None and not accept(row["client_id"]):
             return None
         chain = self._chain(row["session_id"])
-        successor = self._successor(chain, token, now)
+        successor = self._mint()
         with self.store.db:
             # The first token was last answered with this offer, at its issue time.
             self._mark_used(row["token_hash"], row["session_id"], chain["offer_issued"])
@@ -164,16 +170,15 @@ class RefreshRotation:
                 (_hash(successor), now, row["session_id"]),
             )
             self.store.db.execute(
-                "UPDATE refresh_chain SET strict = 1, offer_hash = NULL, offer_issued = NULL"
-                " WHERE session_id = ?",
-                (row["session_id"],),
+                "UPDATE refresh_chain SET strict = 1, offer_hash = NULL, offer_issued = NULL,"
+                " wrap = ? WHERE session_id = ?",
+                (self._wrap(successor, token), row["session_id"]),
             )
         return self._answer(row, successor)
 
     def _rotate(
         self,
         row: sqlite3.Row,
-        chain: sqlite3.Row,
         token: str,
         digest: str,
         now: float,
@@ -182,12 +187,16 @@ class RefreshRotation:
         """The current token of a strict session: used now, a new current token answered."""
         if accept is not None and not accept(row["client_id"]):
             return None
-        successor = self._successor(chain, token, now)
+        successor = self._mint()
         with self.store.db:
             self._mark_used(digest, row["session_id"], now)
             self.store.db.execute(
                 "UPDATE tokens SET token_hash = ?, last_use = ? WHERE rowid = ?",
                 (_hash(successor), now, row["session_id"]),
+            )
+            self.store.db.execute(
+                "UPDATE refresh_chain SET wrap = ? WHERE session_id = ?",
+                (self._wrap(successor, token), row["session_id"]),
             )
         return self._answer(row, successor)
 
@@ -203,8 +212,8 @@ class RefreshRotation:
             return None  # unknown, or its session already ended
         used = found["used"]
         if used is not None and now - used <= GRACE_S:
-            successor = self._successor(self._chain(row["session_id"]), token, used)
-            if _hash(successor) == row["token_hash"]:
+            successor = self._unwrap(self._chain(row["session_id"])["wrap"], token)
+            if successor is not None and _hash(successor) == row["token_hash"]:
                 if accept is not None and not accept(row["client_id"]):
                     return None
                 self._touch(row, now)
@@ -221,8 +230,7 @@ class RefreshRotation:
     def _chain(self, session_id: int) -> sqlite3.Row:
         """The session's rotation row; a session without one (any made before) is legacy."""
         self.store.db.execute(
-            "INSERT OR IGNORE INTO refresh_chain (session_id, salt) VALUES (?, ?)",
-            (session_id, secrets.token_hex(32)),
+            "INSERT OR IGNORE INTO refresh_chain (session_id) VALUES (?)", (session_id,)
         )
         self.store.db.commit()
         row: sqlite3.Row = self.store.db.execute(
@@ -237,11 +245,26 @@ class RefreshRotation:
         )
 
     @staticmethod
-    def _successor(chain: sqlite3.Row, token: str, used: float) -> str:
-        # float(): the time read back from the store is a REAL, whatever the clock returned.
-        message = f"{token}|{float(used)!r}".encode()
-        mac = hmac.new(bytes.fromhex(chain["salt"]), message, "sha256")
-        return base64.urlsafe_b64encode(mac.digest()).decode().rstrip("=")
+    def _mint() -> str:
+        return base64.urlsafe_b64encode(secrets.token_bytes(32)).decode().rstrip("=")
+
+    @staticmethod
+    def _pad(token: str) -> bytes:
+        return hmac.new(token.encode(), PAD_LABEL, "sha256").digest()
+
+    @classmethod
+    def _wrap(cls, successor: str, token: str) -> str:
+        """`successor` XOR a pad only the holder of `token` can compute."""
+        raw = base64.urlsafe_b64decode(successor + "=" * (-len(successor) % 4))
+        return bytes(a ^ b for a, b in zip(raw, cls._pad(token), strict=True)).hex()
+
+    @classmethod
+    def _unwrap(cls, wrap: str | None, token: str) -> str | None:
+        """The successor wrapped under `token`; garbage (caught by the hash check) for another."""
+        if wrap is None:
+            return None
+        raw = bytes(a ^ b for a, b in zip(bytes.fromhex(wrap), cls._pad(token), strict=True))
+        return base64.urlsafe_b64encode(raw).decode().rstrip("=")
 
     def _touch(self, row: sqlite3.Row, now: float) -> None:
         self.store.db.execute(
