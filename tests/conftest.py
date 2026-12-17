@@ -214,6 +214,22 @@ def _no_wifi_reading(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_host_strix_sysfs(tmp_path_factory, monkeypatch):
+    # Whether this machine is an AMD Strix Halo must not decide a test (`gpu_platform` reads
+    # `/sys/bus/pci/devices`, `/sys/class/kfd`, `/sys/class/drm` and `/dev`, none of which hold an
+    # AMD GPU on a GB10 or a CI runner). A test of the Strix Halo path sets `DREAMFERENCE_PLATFORM`
+    # or its own fake sysfs tree, which lands later and wins.
+    from dreamference.hardware import gpu_platform
+
+    empty = tmp_path_factory.mktemp("no-strix-sysfs")
+    monkeypatch.setattr(gpu_platform, "PCI_DEVICES_DIR", empty / "pci")
+    monkeypatch.setattr(gpu_platform, "KFD_NODES_DIR", empty / "kfd")
+    monkeypatch.setattr(gpu_platform, "DRM_ROOT", empty / "drm")
+    monkeypatch.setattr(gpu_platform, "DEVICE_ROOT", empty / "dev")
+    monkeypatch.delenv(gpu_platform.PLATFORM_ENV, raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _skip_sandbox_gate(monkeypatch):
     monkeypatch.setattr(
         SandboxPrerequisite, "gate", classmethod(lambda cls, command, subcommand: True)
