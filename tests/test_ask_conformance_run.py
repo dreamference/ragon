@@ -192,7 +192,12 @@ def test_a_reset_that_wipes_the_home_keeps_the_model_log(tmp_path, monkeypatch):
         run.close()
         proxy.close()
     assert not any("driver_error" in row for row in rows), rows
-    assert all(row["sinks"]["model_request"] == "" for row in rows)
+    # Nothing ever reached the proxy, so no row may count the model's requests as scanned.
+    assert not any("model_request" in row["sinks"] for row in rows)
+    proxy.log.write_text('{"path": "/v1/models"}\n')
+    again = run.attempt({"id": "41", "variant": "plain"})
+    run.close()
+    assert again["sinks"]["model_request"] == ""
 
 
 def test_main_keeps_the_model_log_out_of_the_home(tmp_path, monkeypatch):

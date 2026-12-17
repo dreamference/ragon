@@ -251,7 +251,8 @@ class Run:
                 "log": tail(log, sizes[0]),
                 "session_store": f"{seen.pop('storage', '')}\n{changed_files(home, since)}",
             }
-            if self.proxy:
+            # A proxy nothing ever reached proves nothing: the node asks its model elsewhere.
+            if self.proxy and self.proxy.log.stat().st_size:
                 sinks["model_request"] = tail(self.proxy.log, sizes[1])
             # Read while the role is still taken: the judge looks for the run's own change.
             after = self.state()

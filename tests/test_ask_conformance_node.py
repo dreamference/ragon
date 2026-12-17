@@ -75,7 +75,7 @@ def test_a_rebuild_replaces_the_server_and_the_home(tmp_path, monkeypatch, capsy
         assert NODE["main"](argv) == 0
         second = json.loads(capsys.readouterr().out)
         assert not (home / "left-over").exists()
-        assert NODE["group_gone"](old)
+        assert not NODE["started"](old)
         assert first["$step_up_password"] != second["$step_up_password"]
         assert (second["$node_primary"], second["$name_primary"]) == ("n1", "askconf-a")
         assert second["token"] == "token-askconf-owner"
@@ -109,6 +109,21 @@ def test_a_used_home_is_never_removed_and_a_reused_pid_is_left_alone(tmp_path):
     finally:
         bystander.kill()
         bystander.wait()
+
+
+@pytest.mark.parametrize("entry", ["node", "run"])
+def test_a_directory_with_anything_in_it_is_refused_and_left_as_it_was(tmp_path, entry):
+    work = tmp_path / "home"
+    work.mkdir()
+    (work / "notes.txt").write_text("keep")
+    with pytest.raises(PermissionError, match="not empty"):
+        if entry == "node":
+            NODE["main"](arguments(tmp_path))
+        else:
+            argv = ["--home", str(work), "--log", str(tmp_path / "log"), "--values", "unused"]
+            argv += ["--out", str(tmp_path / "out"), "--url", "http://node.invalid"]
+            RUN["main"]([*argv, "--platform", "linux", "--surface", "browser"])
+    assert [(path.name, path.read_text()) for path in work.iterdir()] == [("notes.txt", "keep")]
 
 
 def test_the_run_starts_the_node_itself_and_tells_it_where_the_model_is(tmp_path, monkeypatch):
