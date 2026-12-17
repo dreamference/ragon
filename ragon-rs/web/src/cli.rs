@@ -211,9 +211,64 @@ pub fn lan_names() -> Vec<String> {
             names.push(host);
         }
     }
+    // macOS has no /etc/hostname: its names come from the system, as the one label Bonjour serves.
+    #[cfg(target_os = "macos")]
+    for candidate in macos_host_candidates() {
+        if let Some(host) = clean_local_host_label(&candidate) {
+            names.push(format!("{host}.local"));
+            names.push(host);
+        }
+    }
     names.sort();
     names.dedup();
     names
+}
+
+/// A machine's host name as one LAN label: a trailing `.` and `.local` are cut; an empty, loopback,
+/// numeric, IP, spaced or multi-label name gives nothing.
+#[cfg(any(target_os = "macos", test))]
+fn clean_local_host_label(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    let without_dot = trimmed.strip_suffix('.').unwrap_or(&trimmed);
+    let label = without_dot.strip_suffix(".local").unwrap_or(without_dot);
+    if label.is_empty()
+        || label.len() > 63
+        || label.starts_with('-')
+        || label.ends_with('-')
+        || !label.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        || !label.bytes().any(|b| b.is_ascii_lowercase())
+    {
+        return None;
+    }
+    if matches!(label, "localhost" | "localhost6" | "ip6-localhost" | "ip6-loopback" | "broadcasthost" | "invalid") {
+        return None;
+    }
+    Some(label.to_string())
+}
+
+/// `gethostname` and the Bonjour name (`scutil --get LocalHostName`), which may differ.
+#[cfg(target_os = "macos")]
+fn macos_host_candidates() -> Vec<String> {
+    let mut candidates = Vec::new();
+    let mut buffer = [0u8; 256];
+    let status = unsafe { libc::gethostname(buffer.as_mut_ptr().cast::<libc::c_char>(), buffer.len()) };
+    if status == 0
+        && let Some(end) = buffer.iter().position(|&byte| byte == 0)
+        && let Ok(host) = std::str::from_utf8(&buffer[..end])
+    {
+        candidates.push(host.to_string());
+    }
+    let scutil = std::process::Command::new("/usr/sbin/scutil")
+        .args(["--get", "LocalHostName"])
+        .stdin(std::process::Stdio::null())
+        .output();
+    if let Ok(output) = scutil
+        && output.status.success()
+        && let Ok(host) = String::from_utf8(output.stdout)
+    {
+        candidates.push(host);
+    }
+    candidates
 }
 
 /// The address Windows routes LAN traffic from: a UDP socket "connected" to the mDNS group, which
@@ -1455,13 +1510,67 @@ mod tests {
 
     #[test]
     fn the_lan_names_leave_out_loopback_and_the_unspecified_address() {
-        for name in lan_names() {
+        let names = lan_names();
+        for name in &names {
             if let Ok(ip) = name.parse::<std::net::Ipv4Addr>() {
                 assert!(!ip.is_loopback() && !ip.is_unspecified(), "{name}");
             }
         }
+        #[cfg(target_os = "macos")]
+        {
+            assert!(names.iter().any(|name| name.ends_with(".local")), "{names:?}");
+            for name in &names {
+                assert!(!name.ends_with(".local.local") && name != "localhost.local", "{name}");
+            }
+        }
     }
 
+    #[test]
+    fn clean_local_host_label_strips_bonjour_suffix_and_rejects_spoofed_or_loopback_names() {
+        for (raw, expected) in [
+            ("mac-node", "mac-node"),
+            ("Mac-Node.local", "mac-node"),
+            ("Mac-Node.LOCAL.", "mac-node"),
+            ("  node01.\n", "node01"),
+            ("a1", "a1"),
+        ] {
+            assert_eq!(clean_local_host_label(raw).as_deref(), Some(expected), "{raw:?}");
+        }
+        for rejected in [
+            "",
+            "   \n\t",
+            ".",
+            ".local",
+            ".local.",
+            "localhost",
+            "LOCALHOST.local",
+            "localhost.localdomain",
+            "localhost6",
+            "ip6-localhost",
+            "ip6-loopback",
+            "broadcasthost",
+            "invalid",
+            "127.0.0.1",
+            "127.0.0.1.local",
+            "::1",
+            "2130706433",
+            "12345",
+            "-leading",
+            "trailing-",
+            "two words",
+            "tab\there.local",
+            "line\nbreak",
+            "host.example.com",
+            "sub.host.local",
+            "host.local.example.com",
+            "host..local",
+            "host:3100",
+            "host/path",
+            &"a".repeat(64),
+        ] {
+            assert_eq!(clean_local_host_label(rejected), None, "{rejected:?}");
+        }
+    }
     #[tokio::test]
     async fn a_server_without_the_lan_names_no_lan_address() {
         let home = scratch("loopback-only");

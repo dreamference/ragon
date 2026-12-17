@@ -42,6 +42,7 @@ from threading import Thread
 from typing import Any, ClassVar, Final, TypeGuard, TypeVar, cast
 
 from dreamference.admin import catalogue
+from dreamference.admin.job_units import WINDOWS, NativeJobUnits
 from dreamference.config.file_lock import FileLock
 
 JOB_ID: Final[re.Pattern] = re.compile(r"[0-9a-f]{16}")
@@ -275,7 +276,7 @@ class AdminJobs:
 
     @classmethod
     def systemctl(cls, arguments: Sequence[str]) -> subprocess.CompletedProcess:
-        """Runs `systemctl --user` with the arguments.
+        """Runs `systemctl --user` with the arguments, or its equivalent on macOS and Windows.
 
         Args:
             arguments: What follows `systemctl --user`.
@@ -283,6 +284,8 @@ class AdminJobs:
         Returns:
             CompletedProcess: Its outcome, text mode.
         """
+        if NativeJobUnits.needed():
+            return NativeJobUnits.control(arguments, cls.jobs_dir())
         return subprocess.run(
             ["systemctl", "--user", *arguments],
             capture_output=True,
@@ -350,6 +353,10 @@ class AdminJobs:
         Returns:
             bool: True when the file was written.
         """
+        if NativeJobUnits.needed():
+            # launchd and Task Scheduler take a definition per job, written when it starts.
+            NativeJobUnits.admin_bin = admin_bin
+            return False
         text = cls.render_unit(admin_bin)
         target = cls.unit_dir() / UNIT_TEMPLATE
         try:
@@ -1456,6 +1463,17 @@ class AdminJobs:
         cls, read_fds: Sequence[int], job_id: str, hidden: Mapping[str, Any]
     ) -> None:
         """Drains captured unit stdout and stderr pipes into the serialized job log."""
+        if NativeJobUnits.platform() == WINDOWS and len(read_fds) > 1:
+            # Windows selects only on sockets: one thread per pipe, each blocking on its read.
+            readers = [
+                Thread(target=cls._drain_unit_output, args=((fd,), job_id, hidden), daemon=True)
+                for fd in read_fds
+            ]
+            for reader in readers:
+                reader.start()
+            for reader in readers:
+                reader.join()
+            return
         compiled = cls._compile_needles(hidden)
         incremental_utf8 = codecs.getincrementaldecoder("utf-8")
         selector = selectors.DefaultSelector()
@@ -1467,13 +1485,20 @@ class AdminJobs:
                     {"decoder": incremental_utf8("replace"), "scrubbed": "", "raw": ""},
                 )
             while selector.get_map():
-                for key, _ in selector.select():
+                for key, _ in cls._ready(selector):
                     cls._drain_ready_key(selector, key, job_id, hidden, compiled)
         finally:
             for key in list(selector.get_map().values()):
                 with suppress(OSError):
                     os.close(int(key.fd))
             selector.close()
+
+    @staticmethod
+    def _ready(selector: selectors.BaseSelector) -> list[tuple[selectors.SelectorKey, int]]:
+        """Returns: the pipes to read now; on Windows the thread's one pipe, whose read blocks."""
+        if NativeJobUnits.platform() == WINDOWS:
+            return [(key, selectors.EVENT_READ) for key in list(selector.get_map().values())]
+        return selector.select()
 
     @staticmethod
     def _redirect_standard_fds(mapping: Sequence[tuple[int, int]]) -> list[tuple[int, int]]:
@@ -1630,7 +1655,8 @@ class AdminJobs:
         lock_path = directory / WORKER_LOCK_FILE
         key = str(lock_path.resolve())
         descriptor = cls.private_open(lock_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND)
-        with suppress(OSError):
+        # Windows has no `fchmod` (Python before 3.13): the job folder's ACL keeps it private.
+        with suppress(OSError, AttributeError):
             os.fchmod(descriptor, PRIVATE_MODE)
         with os.fdopen(descriptor, "a") as handle:
             try:
@@ -1725,6 +1751,8 @@ class AdminJobs:
         Returns:
             int: 0 when the job is done, 1 otherwise.
         """
+        NativeJobUnits.limit_run_time()
+        NativeJobUnits.contain_children()
         with cls.worker_lock(job_id) as held:
             if not held:
                 return 1
@@ -2214,7 +2242,10 @@ class AdminJobs:
 
     @classmethod
     def prune(cls) -> list[str]:
-        """Removes the ended jobs the history no longer keeps, with their logs.
+        """Removes the ended jobs the history no longer keeps, with their logs and units.
+
+        On launchd and Windows an ended job's service or task is removed first; a job whose
+        unit is not known to be gone keeps its folder until a later prune.
 
         Returns:
             List[str]: The ids removed.
@@ -2229,6 +2260,8 @@ class AdminJobs:
                     for record, name in history
                     if record["id"] in to_remove
                     and not cls.holds_node(record)
+                    # The unit goes before its folder: the definition names what to remove.
+                    and NativeJobUnits.release(record["id"], cls.jobs_dir())
                     and cls._prune_job(store_fd, name, record)
                 ]
         except OSError:

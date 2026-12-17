@@ -49,6 +49,9 @@ describe("a reviewed Ask request on the web page", () => {
 
     await transport.stepUp({ node: "n2", action: "node.user.reset", inputs: { name: "ana" }, ask }, "sample-proof");
     expect(last().body.node).toBe("n2");
+    // The step-up names the review it confirms, so the node audits it as the box's request.
+    expect(last().headers["Admin-Review"]).toBe("t-1");
+    expect(last().body.ask).toBeUndefined();
     await transport.run({ node: "n2", action: "node.user.reset", inputs: { name: "ana" }, ask }, "proof").catch(() => undefined);
     expect(last().url).toContain("/api/admin/v1/nodes/n2/accounts:reset");
     expect(last().headers["Idempotency-Key"]).toBe(ask.idempotencyKey);
@@ -57,6 +60,7 @@ describe("a reviewed Ask request on the web page", () => {
 
     await transport.stepUp({ node: "n2", action: "node.user.reset", inputs: { name: "ana" } }, "sample-proof");
     expect(last().body.node).toBe("n1");
+    expect(last().headers["Admin-Review"]).toBeUndefined();
     await transport.run({ node: "n2", action: "node.user.reset", inputs: { name: "ana" } }, "proof").catch(() => undefined);
     expect(last().url).toContain("/api/admin/v1/nodes/n1/accounts:reset");
     expect(last().headers["Admin-Review"]).toBeUndefined();

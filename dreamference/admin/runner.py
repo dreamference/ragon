@@ -458,6 +458,18 @@ class AdminRunner:
             return lambda inputs: cls.group_command(action, inputs)
         if action == DASHBOARD:
             return cls.dashboard_summary
+        node_report = {
+            "endpoints": cls.endpoints_report,
+            "node.status": cls.node_status_report,
+            "node.id": cls.node_id_report,
+            "node.jobs": cls.node_jobs_report,
+            "node.logs": cls.node_logs_report,
+            "node.power-config.show": cls.node_power_config_show,
+            "node.provision": cls.node_provision_report,
+            "node.prepare": cls.node_prepare_report,
+        }.get(action)
+        if node_report is not None:
+            return node_report
         if action == ENERGY:
             return cls.energy_show
         if action == QUIET_HOURS:
@@ -467,6 +479,7 @@ class AdminRunner:
             or {
                 SERVER_STATUS: cls.server_status,
                 SERVER_LOGS: cls.server_logs,
+                **cls._signal_server_handlers(),
                 LABS_LIST: cls.labs_list,
                 LABS_SET: cls.labs_set,
                 FORGE_STATUS: cls.forge_status,
@@ -486,12 +499,25 @@ class AdminRunner:
                 HOST_HELPER_INSTALL: cls.host_root_helper_install,
                 HOST_HELPER_REMOVE: cls.host_root_helper_remove,
                 DIAG_BUNDLE: cls.diag_bundle,
+                "node.user.log": cls.node_user_log_report,
+                "remote.status": cls.remote_status_report,
+                "remote.peers": cls.remote_peers_report,
+                "matrix.status": cls.matrix_status_report,
+                "night.status": cls.night_status_report,
+                "night.every.list": cls.night_every_list_report,
+                "monitor.status": cls.monitor_status_report,
+                "monitor.history": cls.monitor_history_report,
                 AIRGAP_STATUS: cls.airgap_status,
                 AIRGAP_SET: cls.airgap_set,
                 SEARXNG_STATUS: cls.searxng_status,
                 GOOGLE_STATUS: cls.google_status,
                 IMAGES_STATUS: cls.images_status,
                 VOICE_STATUS: cls.voice_status,
+                "swe-bench.report": cls.swe_bench_report,
+                "adapter.list": cls.adapter_list_report,
+                "gmail.status": cls.gmail_status_report,
+                "gmail.search": cls.gmail_search_report,
+                "gmail.read": cls.gmail_read_report,
                 DESKTOP_STATUS: cls.desktop_status,
                 CERT_LIST: cls.cert_list,
             }.get(action)
@@ -527,10 +553,12 @@ class AdminRunner:
             data = output.read(GROUP_OUTPUT_LIMIT + 1)
         if len(data) > GROUP_OUTPUT_LIMIT:
             return cls._refused("Group list exceeds the display limit.", refused="size")
+        text = data.decode("utf-8").strip()
+        ok = completed.returncode == 0
         return {
-            "ok": completed.returncode == 0,
-            "summary": data.decode("utf-8").strip(),
-            "fields": {},
+            "ok": ok,
+            "summary": text,
+            "fields": cls._group_report_fields(action, inputs, text) if ok else {},
         }
 
     @classmethod
@@ -545,6 +573,20 @@ class AdminRunner:
             str(inputs.get("switch", "")), inputs.get("on"), ConfigPathResolver.user_path()
         )
         return {"fields": {}, "summary": summary}
+
+    @staticmethod
+    def _signal_server_handlers() -> dict[str, Handler]:
+        from dreamference.admin.signal_server_actions import AdminSignalServerActions
+
+        return AdminSignalServerActions.runner_handlers()
+
+    @staticmethod
+    def _apply_signal_server_lists(
+        action: str, lists: Mapping[str, Any] | None, resolved: dict[str, Any]
+    ) -> None:
+        from dreamference.admin.signal_server_actions import AdminSignalServerActions
+
+        AdminSignalServerActions.apply_picker_lists(action, lists, resolved)
 
     @classmethod
     def node_step(cls, action: str) -> Handler | None:
@@ -1206,6 +1248,7 @@ class AdminRunner:
             if AdminAccounts.handles(action) or AdminEnterprise.handles(action)
             else dict(lists or {})
         )
+        cls._apply_signal_server_lists(action, lists, resolved)
         if lists is None and action in (
             ENERGY,
             QUIET_HOURS,
@@ -3081,6 +3124,453 @@ class AdminRunner:
             "fields": cls._forge_lifecycle_fields(),
         }
 
+    # ---- Endpoints and node Report reads (row X15, part 1) ---------------------------------
+
+    @classmethod
+    def _endpoint_host(cls) -> str:
+        import socket
+
+        with contextlib.suppress(OSError):
+            resolved = socket.gethostbyname(socket.gethostname())
+            if resolved:
+                return resolved
+        return "localhost"
+
+    @classmethod
+    def endpoints_report(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`endpoints`: structured `/v1` API endpoints and base URLs without table stdout."""
+        del inputs
+        from dreamference.config.ports import DEFAULT_MODEL_PORT
+        from dreamference.hardware.model_matrix_registry import ModelMatrixRegistry
+        from dreamference.vllm_server import DEFAULT_DIFFUSION_PORT
+
+        local_ip = cls._endpoint_host()
+
+        items: list[dict[str, Any]] = [
+            {
+                "id": "/v1/models",
+                "endpoint": "/v1/models",
+                "method": "GET",
+                "description": "List available models",
+            },
+            {
+                "id": "/v1/chat/completions",
+                "endpoint": "/v1/chat/completions",
+                "method": "POST",
+                "description": "Chat completions",
+            },
+            {
+                "id": "/v1/completions",
+                "endpoint": "/v1/completions",
+                "method": "POST",
+                "description": "Legacy text completions",
+            },
+            {
+                "id": "/v1/embeddings",
+                "endpoint": "/v1/embeddings",
+                "method": "POST",
+                "description": "Text embeddings (if supported)",
+            },
+            {
+                "id": "/health",
+                "endpoint": "/health",
+                "method": "GET",
+                "description": "vLLM server health (if enabled)",
+            },
+        ]
+        diffusion = bool(ModelMatrixRegistry.diffusion_enabled())
+        base_local = f"http://localhost:{DEFAULT_MODEL_PORT}/v1"
+        base_lan = f"http://{local_ip}:{DEFAULT_MODEL_PORT}/v1"
+        diffusion_url = f"http://localhost:{DEFAULT_DIFFUSION_PORT}/v1" if diffusion else None
+        return {
+            "summary": f"Model API endpoints at {base_lan}.",
+            "fields": {
+                "baseUrlLocal": base_local,
+                "baseUrlLan": base_lan,
+                "diffusionEnabled": diffusion,
+                "diffusionUrl": diffusion_url,
+                "items": items,
+            },
+        }
+
+    @classmethod
+    def _local_node_status_report(cls) -> dict[str, Any]:
+        from dreamference.node.node_advertiser import NodeAdvertiser
+        from dreamference.node.node_browser import NodeBrowser
+        from dreamference.node.node_identity import NodeIdentity
+        from dreamference.node.node_service_file import NodeServiceFile
+        from dreamference.node.node_settings import NodeSettings
+
+        settings = NodeSettings.load()
+        node_id = NodeIdentity.read()
+        records = NodeServiceFile.read()
+        web_available = bool(NodeAdvertiser.ragon_web_available())
+        searxng = NodeAdvertiser.searxng_published_address()
+        found = list(NodeBrowser.browse())
+        advertised = bool(settings["advertise"])
+        web_enabled = bool(settings["web"])
+        items: list[dict[str, Any]] = [
+            {
+                "id": node_id or "self",
+                "kind": "self",
+                "nodeId": node_id,
+                "advertised": advertised,
+                "webEnabled": web_enabled,
+                "webAvailable": web_available,
+                "servicePublished": records is not None,
+                "searxngAddress": searxng,
+            }
+        ]
+        for idx, peer in enumerate(found):
+            items.append(
+                {
+                    "id": str(peer.get("node") or peer.get("name") or f"seen-{idx}"),
+                    "kind": "seen",
+                    "name": str(peer.get("name") or ""),
+                    "address": str(peer.get("address") or ""),
+                    "port": peer.get("port"),
+                    "state": str(peer.get("state") or "unknown"),
+                    "version": str(peer.get("version") or ""),
+                    "platform": str(peer.get("platform") or ""),
+                    "isSelf": bool(node_id and peer.get("node") == node_id),
+                }
+            )
+        summary = (
+            "This node is advertised on the local network."
+            if advertised
+            else "This node is not advertised on the local network."
+        )
+        return {
+            "summary": summary,
+            "fields": {
+                "nodeId": node_id,
+                "advertised": advertised,
+                "webEnabled": web_enabled,
+                "webAvailable": web_available,
+                "serviceRecords": dict(records) if isinstance(records, Mapping) else None,
+                "searxngAddress": searxng,
+                "seen": found,
+                "items": items,
+            },
+        }
+
+    @classmethod
+    def _paired_node_api_status(cls, name: str, target_id: str, target_name: str) -> dict[str, Any]:
+        from urllib.parse import quote
+
+        from dreamference.node.node_api_command import NodeApiCommand
+        from dreamference.node.node_api_route import NodeApiRoute
+
+        held = NodeApiRoute.credential(target_id)
+        if held is None:
+            return {"ok": False, "summary": f"{name}: node key is unavailable.", "fields": {}}
+        path = f"/api/admin/v1/nodes/{quote(target_id, safe='')}/server"
+        try:
+            code, body = NodeApiRoute.send(
+                held, "GET", path, None, {}, timeout=NodeApiCommand.COMMAND_TIMEOUT_S
+            )
+        except OSError:
+            return {"ok": False, "summary": f"{name}: node API unreachable.", "fields": {}}
+        if code != http.client.OK or not isinstance(body, Mapping):
+            return {"ok": False, "summary": f"{name}: HTTP {code}.", "fields": {}}
+        row = {
+            "id": target_id,
+            "name": target_name,
+            "transport": "api",
+            "online": body.get("online"),
+            "health": body.get("health"),
+            "port": body.get("port"),
+            "sessions": body.get("sessions"),
+        }
+        return {
+            "summary": f"{target_name}: {body.get('health') or 'ok'}.",
+            "fields": {"node": target_id, "name": target_name, "transport": "api", "items": [row]},
+        }
+
+    @classmethod
+    def node_status_report(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`node.status`: structured advertisement status locally, or paired-node status by name."""
+        raw_name = inputs.get("name")
+        if not raw_name:
+            return cls._local_node_status_report()
+        from dreamference.node.node_api_route import NodeApiRoute
+        from dreamference.node.node_pairing import NodePairing
+
+        name = str(raw_name)
+        record = NodePairing.find(name)
+        if record is None:
+            return {"ok": False, "summary": f"{name} is not a paired node.", "fields": {}}
+        target_id = str(record["node"])
+        target_name = str(record.get("name") or name)
+        verdict, reason = NodeApiRoute.settle(target_id, "status")
+        if verdict == NodeApiRoute.STOP:
+            return {"ok": False, "summary": f"{name}: {reason}.", "fields": {}}
+        if verdict == NodeApiRoute.API:
+            return cls._paired_node_api_status(name, target_id, target_name)
+        reply = NodePairing.run(record, "status", capture=True)
+        if reply.returncode != 0:
+            return {"ok": False, "summary": f"{name}: status check failed.", "fields": {}}
+        lines = [ln.strip() for ln in (reply.stdout or "").splitlines() if ln.strip()]
+        items = (
+            [{"id": f"line-{idx}", "node": target_name, "text": ln} for idx, ln in enumerate(lines)]
+            if lines
+            else [{"id": target_id, "node": target_name, "status": "ok"}]
+        )
+        return {
+            "summary": lines[-1][:200] if lines else f"{target_name}: ok.",
+            "fields": {"node": target_id, "name": target_name, "transport": "ssh", "items": items},
+        }
+
+    @classmethod
+    def node_id_report(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`node.id`: reads the stable node UUID without mutating disk when absent."""
+        del inputs
+        from dreamference.node.node_identity import NodeIdentity
+
+        node_id = NodeIdentity.read()
+        present = node_id is not None
+        return {
+            "summary": node_id if node_id else "This machine has no node id yet.",
+            "fields": {
+                "nodeId": node_id,
+                "present": present,
+                "items": [{"id": node_id or "self", "nodeId": node_id, "present": present}],
+            },
+        }
+
+    @staticmethod
+    def _parse_node_job_line(
+        line: str, node_name: str, fallback_index: int
+    ) -> dict[str, Any] | None:
+        if not line.startswith("{"):
+            return None
+        try:
+            job = json.loads(line)
+        except ValueError:
+            return None
+        if not isinstance(job, Mapping):
+            return None
+        cmd = job.get("command")
+        cmd_str = " ".join(str(part) for part in cmd) if isinstance(cmd, list) else str(cmd or "")
+        return {
+            "id": str(job.get("id") or f"job-{fallback_index}"),
+            "node": node_name,
+            "status": str(job.get("status") or ""),
+            "command": cmd_str,
+            "branch": job.get("branch"),
+            "outFiles": job.get("out_files", 0),
+            "pruneAfter": job.get("prune_after"),
+        }
+
+    @classmethod
+    def node_jobs_report(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`node.jobs`: structured job rows across one or all paired nodes."""
+        from dreamference.node.node_pairing import NodePairing
+
+        raw_name = inputs.get("name")
+        if raw_name:
+            name = str(raw_name)
+            found = NodePairing.find(name)
+            if found is None:
+                return {"ok": False, "summary": f"{name} is not a paired node.", "fields": {}}
+            records = [found]
+        else:
+            records = list(NodePairing.paired())
+        if not records:
+            return {
+                "summary": "No node is paired.",
+                "fields": {"items": [], "unreachable": []},
+            }
+        items: list[dict[str, Any]] = []
+        unreachable: list[dict[str, Any]] = []
+        for record in records:
+            node_name = str(record.get("name") or record.get("node") or "")
+            answer = NodePairing.run(record, "job-list")
+            if answer.returncode != 0:
+                unreachable.append(
+                    {"node": node_name, "error": (answer.stderr or "").strip()[-100:]}
+                )
+                continue
+            for line in (answer.stdout or "").splitlines():
+                parsed = cls._parse_node_job_line(line, node_name, len(items))
+                if parsed is not None:
+                    items.append(parsed)
+        return {
+            "summary": f"{len(items)} job(s) across {len(records)} paired node(s).",
+            "fields": {"items": items, "unreachable": unreachable},
+        }
+
+    @classmethod
+    def node_logs_report(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`node.logs`: structured log lines captured for a sent remote node job."""
+        from dreamference.node.node_job_sender import NodeJobSender
+        from dreamference.node.node_pairing import NodePairing
+
+        job_id = str(inputs["job"])
+        sent = NodeJobSender._sent(job_id)
+        record = NodePairing.find(sent["node"]) if sent else None
+        if sent is None or record is None:
+            return {
+                "ok": False,
+                "summary": f"No job {job_id} was sent from this machine to a paired node.",
+                "fields": {},
+            }
+        answer = NodePairing.run(record, f"job-logs {job_id}", capture=True)
+        if answer.returncode != 0:
+            return {
+                "ok": False,
+                "summary": f"Could not read logs for job {job_id}.",
+                "fields": {},
+            }
+        raw_lines = (answer.stdout or "").splitlines()[-MAX_LOG_LINES:]
+        node_name = str(record.get("name") or sent["node"])
+        items = [
+            {"id": f"line-{idx}", "line": idx + 1, "text": line[:MAX_LOG_LINE]}
+            for idx, line in enumerate(raw_lines)
+        ]
+        return {
+            "summary": f"{len(items)} log line(s) for job {job_id}.",
+            "fields": {"job": job_id, "node": node_name, "items": items},
+        }
+
+    @classmethod
+    def node_power_config_show(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`node.power-config.show`: structured plug definitions and paired-node power mappings."""
+        del inputs
+        from dreamference.node.node_power_settings import NodePowerSettings
+
+        config = NodePowerSettings.load()
+        plugs = config["plugs"]
+        nodes = config["nodes"]
+        items: list[dict[str, Any]] = [
+            {
+                "id": f"plug:{name}",
+                "kind": "plug",
+                "name": name,
+                "brand": plug.get("kind"),
+                "host": plug.get("host"),
+                "channel": plug.get("channel"),
+                "generation": plug.get("generation"),
+            }
+            for name, plug in sorted(plugs.items())
+        ]
+        items.extend(
+            {
+                "id": f"node:{name}",
+                "kind": "node",
+                "name": name,
+                "plug": mapping.get("plug"),
+                "via": mapping.get("via"),
+            }
+            for name, mapping in sorted(nodes.items())
+        )
+        return {
+            "summary": f"{len(plugs)} plug(s), {len(nodes)} node assignment(s).",
+            "fields": {"plugs": plugs, "nodes": nodes, "items": items},
+        }
+
+    @classmethod
+    def node_provision_report(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`node.provision`: manual-root provisioning plan and CLI command without SSH prompts."""
+        from dreamference.node.node_pairing import NodePairing
+        from dreamference.node.node_provisioner import NodeProvisioner
+
+        try:
+            command = cls.show_command("node.provision", inputs)
+        except AdminRefusalError as error:
+            return cls._refused(str(error), refused="inputs")
+        all_nodes = bool(inputs.get("all"))
+        raw_nodes = inputs.get("nodes")
+        hosts = (
+            [str(r.get("name") or r.get("node") or "") for r in NodePairing.paired()]
+            if all_nodes
+            else [str(item) for item in raw_nodes]
+            if isinstance(raw_nodes, list)
+            else []
+        )
+        model = str(inputs.get("model") or NodeProvisioner.configured_model() or "")
+        model_source = str(inputs.get("modelSource") or "copy")
+        role = inputs.get("role")
+        dry_run = bool(inputs.get("dryRun"))
+        targets = hosts or (["all"] if all_nodes else [])
+        items = [
+            {
+                "id": host,
+                "host": host,
+                "model": model,
+                "modelSource": model_source,
+                "role": role,
+                "dryRun": dry_run,
+                "command": command,
+            }
+            for host in targets
+        ]
+        return {
+            "summary": command,
+            "fields": {
+                "command": command,
+                "manual": command,
+                "all": all_nodes,
+                "hosts": hosts,
+                "model": model,
+                "modelSource": model_source,
+                "role": role,
+                "dryRun": dry_run,
+                "items": items,
+            },
+        }
+
+    @classmethod
+    def node_prepare_report(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`node.prepare`: read-only inspection of missing root preparation steps on this node."""
+        del inputs
+        import getpass
+
+        from dreamference.node import node_prepare
+        from dreamference.node.node_prepare import NodePrepare
+
+        command = "sudo ragon-admin node prepare"
+        user = NodePrepare.user() or getpass.getuser()
+        raw_steps = (
+            NodePrepare.steps(user)
+            if getattr(node_prepare, "grp", None) is not None
+            and getattr(node_prepare, "pwd", None) is not None
+            else []
+        )
+        items: list[dict[str, Any]] = []
+        for idx, step in enumerate(raw_steps):
+            cmds = [
+                shlex.join(str(part) for part in argv)
+                for argv in (step.get("commands") or [])
+                if isinstance(argv, list)
+            ]
+            items.append(
+                {
+                    "id": str(step.get("name") or f"step-{idx}"),
+                    "name": str(step.get("name") or ""),
+                    "why": str(step.get("why") or ""),
+                    "command": "; ".join(cmds) if cmds else None,
+                    "manual": step.get("manual"),
+                }
+            )
+        ready = len(items) == 0
+        summary = (
+            f"Node is ready for {user}."
+            if ready
+            else f"{len(items)} preparation step(s) needed; run `{command}`."
+        )
+        return {
+            "summary": summary,
+            "fields": {
+                "user": user,
+                "ready": ready,
+                "command": command,
+                "manual": command,
+                "steps": raw_steps,
+                "items": items,
+            },
+        }
+
     # ---- Developer source capability and SWE-bench status (row A55) ------------------------
 
     @staticmethod
@@ -3526,6 +4016,467 @@ class AdminRunner:
         }
         summary = messages.get(reason, cls._text("bundle_failed"))
         return cls._refused(summary, refused=reason, local=reason != REFUSED_NO_JOB)
+
+    # ---- Accounts log, Remote, Matrix, Night Shift and Monitor Report reads (row X15, part 2) -
+
+    @staticmethod
+    def _parse_account_audit_line(line: str, idx: int) -> dict[str, Any]:
+        time_part, _, rest = line.partition(" ")
+        _, sep, body = rest.partition(": ")
+        payload = body if sep else rest
+        parsed: dict[str, str] = {}
+        for token in payload.split():
+            key, eq, val = token.partition("=")
+            if eq and key in ("user", "event", "client", "result"):
+                parsed[key] = val
+        return {
+            "id": f"audit-{idx}",
+            "time": time_part,
+            "user": parsed.get("user", ""),
+            "event": parsed.get("event", ""),
+            "client": parsed.get("client", ""),
+            "result": parsed.get("result", ""),
+            "text": line[:MAX_LOG_LINE],
+        }
+
+    @classmethod
+    def node_user_log_report(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`node.user.log`: structured account audit journal entries over `days`."""
+        from dreamference.accounts.accounts_store import AUDIT_TAG
+
+        days = int(inputs.get("days", 90))
+        try:
+            result = subprocess.run(
+                [
+                    "journalctl",
+                    "--no-pager",
+                    "-t",
+                    AUDIT_TAG,
+                    "-o",
+                    "short-iso",
+                    "--since",
+                    f"-{days}d",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=30,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return {"ok": False, "summary": "Account audit journal unavailable.", "fields": {}}
+        if result.returncode != 0:
+            return {"ok": False, "summary": "Account audit journal unavailable.", "fields": {}}
+        raw_lines = [
+            ln.strip()
+            for ln in (result.stdout or "").splitlines()
+            if ln.strip() and not ln.startswith("-- ")
+        ][-MAX_LOG_LINES:]
+        items = [cls._parse_account_audit_line(ln, idx) for idx, ln in enumerate(raw_lines)]
+        return {
+            "summary": f"{len(items)} account audit line(s) over {days} day(s).",
+            "fields": {"days": days, "items": items},
+        }
+
+    @classmethod
+    def _remote_status_configured(cls, record: dict[str, Any]) -> dict[str, Any]:
+        from dreamference.remote.remote_access import ACTIVE, RENEW_DAYS, RemoteAccess
+        from dreamference.remote.remote_box import RemoteBox
+        from dreamference.remote.remote_certificate_authority import RemoteCertificateAuthority
+        from dreamference.remote.remote_control_plane import RemoteControlPlane
+        from dreamference.remote.remote_settings import RemoteSettings
+        from dreamference.remote.remote_tunnel import RemoteTunnel
+
+        dns_name = str(record["dns_name"])
+        ssh_to = record.get("ssh")
+        units = RemoteBox.unit_states(dns_name, ssh_to=ssh_to)
+        units_ok = units == {"haproxy": "active", "relay": "active"}
+        port = RemoteBox.check_public_port(dns_name, RemoteCertificateAuthority.ca_certificate())
+        port_ok = port == {"own": "verified", "other": "closed"}
+        expiry = RemoteCertificateAuthority.expiry(
+            RemoteSettings.path("certs", "control-plane.crt")
+        )
+        cert_days = int((expiry.timestamp() - time.time()) // DAY_SECONDS) if expiry else None
+        box_only = bool(record.get("box_only"))
+        tunnel_state = "box_only" if box_only else str(RemoteTunnel.state())
+        control_running = False if box_only else bool(RemoteControlPlane.running())
+        token = None if box_only else RemoteSettings.read_private("admin-token")
+        peers = RemoteControlPlane.peers(dns_name, token) if token else None
+        squatters = RemoteAccess.squatter_lines(peers, record) if peers is not None else []
+        connected = sum(1 for p in (peers or []) if p.get("connected"))
+        healthy = (
+            not box_only
+            and units_ok
+            and port_ok
+            and (cert_days is None or cert_days >= RENEW_DAYS)
+            and tunnel_state == ACTIVE
+            and control_running
+            and peers is not None
+            and not squatters
+        )
+        items: list[dict[str, Any]] = [
+            {"id": "box", "dnsName": dns_name, "ssh": ssh_to, "unitsOk": units_ok},
+            {
+                "id": "public-port",
+                "ok": port_ok,
+                "own": port.get("own") if isinstance(port, Mapping) else None,
+                "other": port.get("other") if isinstance(port, Mapping) else None,
+            },
+            {"id": "certificates", "daysRemaining": cert_days},
+            {
+                "id": "overlay",
+                "boxOnly": box_only,
+                "overlayName": record.get("overlay_name"),
+                "overlayDomain": record.get("overlay_domain"),
+                "tunnel": tunnel_state,
+                "controlRunning": control_running,
+            },
+            {
+                "id": "peers",
+                "reachable": peers is not None,
+                "enrolled": len(peers) if peers is not None else None,
+                "connected": connected if peers is not None else None,
+                "warnings": len(squatters),
+            },
+        ]
+        summary = (
+            f"Remote access healthy via {dns_name}."
+            if healthy
+            else f"Remote access needs attention on {dns_name}."
+        )
+        return {
+            "summary": summary,
+            "fields": {
+                "configured": True,
+                "healthy": healthy,
+                "dnsName": dns_name,
+                "boxOnly": box_only,
+                "overlayName": record.get("overlay_name"),
+                "overlayDomain": record.get("overlay_domain"),
+                "tunnel": tunnel_state,
+                "controlRunning": control_running,
+                "certificateDays": cert_days,
+                "enrolledPeers": len(peers) if peers is not None else None,
+                "connectedPeers": connected if peers is not None else None,
+                "items": items,
+            },
+        }
+
+    @classmethod
+    def remote_status_report(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`remote.status`: structured remote box, overlay, certificate, and peer health."""
+        del inputs
+        from dreamference.remote.remote_settings import RemoteSettings
+
+        record = RemoteSettings.read()
+        if record is None:
+            return {
+                "summary": "Remote access is not set up.",
+                "fields": {
+                    "configured": False,
+                    "healthy": False,
+                    "items": [{"id": "remote", "configured": False, "healthy": False}],
+                },
+            }
+        return cls._remote_status_configured(record)
+
+    @classmethod
+    def remote_peers_report(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`remote.peers`: structured enrolled overlay peers and squatter warnings."""
+        del inputs
+        from dreamference.remote.remote_access import RemoteAccess
+        from dreamference.remote.remote_control_plane import RemoteControlPlane
+        from dreamference.remote.remote_settings import RemoteSettings
+
+        record = RemoteSettings.read()
+        token = RemoteSettings.read_private("admin-token")
+        if record is None or not token:
+            return {
+                "summary": "Remote access is not set up.",
+                "fields": {"configured": False, "items": [], "warnings": []},
+            }
+        peers = RemoteControlPlane.peers(record["dns_name"], token)
+        if peers is None:
+            return {
+                "ok": False,
+                "summary": "Remote management control plane did not answer.",
+                "fields": {},
+            }
+        ordered = sorted(peers, key=lambda entry: str(entry.get("name", "")))
+        items = [
+            {
+                "id": str(peer.get("id") or peer.get("dns_label") or peer.get("name") or f"p-{i}"),
+                "name": str(peer.get("name") or ""),
+                "dnsLabel": str(peer.get("dns_label") or ""),
+                "connected": bool(peer.get("connected")),
+                "lastSeen": peer.get("last_seen"),
+                "os": str(peer.get("os") or ""),
+            }
+            for i, peer in enumerate(ordered)
+        ]
+        warnings = RemoteAccess.squatter_lines(peers, record)
+        connected = sum(1 for item in items if item["connected"])
+        return {
+            "summary": f"{len(items)} peer(s) enrolled, {connected} connected.",
+            "fields": {"configured": True, "warnings": warnings, "items": items},
+        }
+
+    @classmethod
+    def matrix_status_report(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`matrix.status`: structured Matrix homeserver state, front, bot, and allowed users."""
+        del inputs
+        from dreamference.chat.matrix_homeserver import (
+            MATRIX_CONTAINER,
+            TLS_PORT,
+            TLS_SERVICE_UNIT,
+            UNIT_ACTIVE,
+            MatrixHomeserver,
+        )
+
+        admin = MatrixHomeserver._load("matrix-admin.json")
+        config = MatrixHomeserver._load("matrix.json")
+        if not admin:
+            return {
+                "summary": "Matrix homeserver is not set up.",
+                "fields": {
+                    "configured": False,
+                    "running": False,
+                    "items": [{"id": "matrix", "configured": False, "running": False}],
+                },
+            }
+        server_name = str(admin.get("server_name") or "")
+        running = bool(MatrixHomeserver.container_running())
+        push = bool(admin.get("push"))
+        is_overlay = server_name == MatrixHomeserver.overlay_name()
+        if is_overlay:
+            probe = MatrixHomeserver._run(
+                ["systemctl", "--user", "is-active", TLS_SERVICE_UNIT], timeout=30
+            )
+            serving = probe.stdout.strip() == UNIT_ACTIVE
+            front_kind = "overlay"
+            front_target = f"https://{server_name}:{TLS_PORT}"
+        else:
+            tailscale = MatrixHomeserver.tailscale_name()
+            serving = bool(tailscale)
+            front_kind = "tailscale"
+            front_target = str(tailscale or "")
+        bot_user = config.get("user_id")
+        allowed = [str(u) for u in (config.get("allowed") or [])]
+        items: list[dict[str, Any]] = [
+            {
+                "id": "homeserver",
+                "serverName": server_name,
+                "container": MATRIX_CONTAINER,
+                "running": running,
+                "push": push,
+                "frontKind": front_kind,
+                "frontTarget": front_target,
+                "serving": serving,
+                "botUser": bot_user,
+                "allowedCount": len(allowed),
+            },
+            *[{"id": f"allowed:{user}", "kind": "allowed", "user": user} for user in allowed],
+        ]
+        summary = f"Matrix homeserver {server_name} is {'running' if running else 'stopped'}."
+        return {
+            "summary": summary,
+            "fields": {
+                "configured": True,
+                "serverName": server_name,
+                "container": MATRIX_CONTAINER,
+                "running": running,
+                "push": push,
+                "frontKind": front_kind,
+                "frontTarget": front_target,
+                "serving": serving,
+                "botUser": bot_user,
+                "allowed": allowed,
+                "items": items,
+            },
+        }
+
+    @classmethod
+    def night_status_report(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`night.status`: structured Night Shift schedule, queued/finished tasks, and reports."""
+        del inputs
+        from datetime import UTC, datetime
+
+        from dreamference.night_shift.night_shift_admin import NightShiftAdmin
+        from dreamference.night_shift.night_shift_queue import FINAL_STATUSES, NightShiftQueue
+        from dreamference.night_shift.night_shift_scheduler import NightShiftScheduler
+        from dreamference.vllm_server.model_gate import ModelGate
+
+        directory = NightShiftQueue.night_dir()
+        tasks = NightShiftQueue.tasks(directory)
+        until = ModelGate.paused_until()
+        enabled = bool(NightShiftScheduler.is_enabled())
+        window = NightShiftScheduler.configured_window()
+
+        def describe(task: Mapping[str, Any]) -> dict[str, Any]:
+            row: dict[str, Any] = {
+                "id": str(task["id"]),
+                "status": str(task["status"]),
+                "text": str(task.get("task", "")),
+            }
+            if task.get("decision") in ("taken", "dropped"):
+                row["decision"] = task["decision"]
+            return row
+
+        queue = [describe(task) for task in NightShiftAdmin.ordered(tasks)]
+        finished = [describe(task) for task in tasks if task.get("status") in FINAL_STATUSES]
+        reports = NightShiftAdmin.reports(directory)
+        paused_iso = datetime.fromtimestamp(until, UTC).isoformat() if until else None
+        items: list[dict[str, Any]] = [
+            {
+                "id": "schedule",
+                "kind": "schedule",
+                "enabled": enabled,
+                "window": window,
+                "pausedUntil": paused_iso,
+                "queuedCount": len(queue),
+                "finishedCount": len(finished),
+                "reportCount": len(reports),
+            },
+            *[{**row, "kind": "task"} for row in queue],
+        ]
+        fields: dict[str, Any] = {
+            "enabled": enabled,
+            "window": window,
+            "queue": queue,
+            "finished": finished,
+            "reports": reports,
+            "items": items,
+        }
+        if paused_iso is not None:
+            fields["pausedUntil"] = paused_iso
+        state_word = "enabled" if enabled else "disabled"
+        return {
+            "summary": f"Night Shift {state_word} ({window}); {len(queue)} queued.",
+            "fields": fields,
+        }
+
+    @classmethod
+    def night_every_list_report(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`night.every.list`: structured recurring Night Shift task templates."""
+        del inputs
+        from dreamference.night_shift import (
+            NightShiftAutomations,
+            NightShiftQueue,
+            NightShiftRecurring,
+            NightShiftScheduler,
+        )
+
+        night_dir = NightShiftQueue.night_dir()
+        codex_home = NightShiftAutomations.codex_home(night_dir)
+        templates = (
+            NightShiftAutomations.list_templates(codex_home)
+            if NightShiftScheduler._uses_automations()
+            else NightShiftRecurring.templates(night_dir)
+        )
+        items: list[dict[str, Any]] = []
+        for idx, template in enumerate(templates):
+            if not isinstance(template, Mapping):
+                continue
+            schedule = ""
+            with contextlib.suppress(KeyError, TypeError, ValueError):
+                schedule = NightShiftRecurring.describe(dict(template))
+            items.append(
+                {
+                    **template,
+                    "id": str(template.get("id") or f"schedule-{idx}"),
+                    "schedule": schedule,
+                }
+            )
+        return {
+            "summary": f"{len(items)} repeating Night Shift task(s).",
+            "fields": {"items": items},
+        }
+
+    @classmethod
+    def monitor_status_report(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`monitor.status`: structured health checks from `ragon-node-monitor status --json`."""
+        del inputs
+        from dreamference.cli.monitor_command import RUN_TIMEOUT_SECONDS, MonitorCommand
+        from dreamference.node.node_advertiser import NodeAdvertiser
+
+        binary = MonitorCommand.executable()
+        if binary is None:
+            return {"ok": False, "summary": "ragon-node-monitor is not built.", "fields": {}}
+        port = NodeAdvertiser.model_port()
+        try:
+            done = subprocess.run(
+                [binary, "status", "--json", "--port", str(port)],
+                capture_output=True,
+                text=True,
+                timeout=RUN_TIMEOUT_SECONDS,
+                check=False,
+            )
+            payload = json.loads(done.stdout) if done.stdout.strip() else {}
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return {"ok": False, "summary": "ragon-node-monitor status failed.", "fields": {}}
+        if not isinstance(payload, Mapping) or not isinstance(payload.get("items"), list):
+            return {"ok": False, "summary": "ragon-node-monitor status unavailable.", "fields": {}}
+        items: list[dict[str, Any]] = []
+        for idx, entry in enumerate(payload["items"]):
+            if isinstance(entry, Mapping):
+                name = str(entry.get("name") or f"item-{idx}")
+                items.append(
+                    {
+                        "id": name,
+                        "name": name,
+                        "state": str(entry.get("state") or "unknown"),
+                        "summary": entry.get("summary") or entry.get("detail"),
+                    }
+                )
+        node_state = str(payload.get("state") or STATE_OK)
+        return {
+            "summary": f"Node monitor state: {node_state} ({len(items)} check(s)).",
+            "fields": {"state": node_state, "port": port, "items": items},
+        }
+
+    @classmethod
+    def monitor_history_report(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`monitor.history`: structured state samples from `ragon-node-monitor history`."""
+        from dreamference.cli.monitor_command import RUN_TIMEOUT_SECONDS, MonitorCommand
+
+        binary = MonitorCommand.executable()
+        if binary is None:
+            return {"ok": False, "summary": "ragon-node-monitor is not built.", "fields": {}}
+        window = str(inputs["window"])
+        raw_item = inputs.get("item")
+        argv = [binary, "history", "--window", window]
+        if raw_item:
+            argv.extend(["--item", str(raw_item)])
+        try:
+            done = subprocess.run(
+                argv, capture_output=True, text=True, timeout=RUN_TIMEOUT_SECONDS, check=False
+            )
+        except (OSError, subprocess.SubprocessError):
+            return {"ok": False, "summary": "ragon-node-monitor history failed.", "fields": {}}
+        if done.returncode != 0:
+            err = (done.stderr or "").strip()[:200] or "Monitor history unavailable."
+            return {"ok": False, "summary": err, "fields": {}}
+        items: list[dict[str, Any]] = []
+        sample_parts = 3
+        for idx, line in enumerate((done.stdout or "").splitlines()):
+            parts = line.split()
+            if len(parts) < sample_parts:
+                continue
+            try:
+                ts = int(parts[0])
+            except ValueError:
+                continue
+            items.append(
+                {
+                    "id": f"{parts[1]}-{ts}-{idx}",
+                    "timestamp": ts,
+                    "item": parts[1],
+                    "state": parts[2],
+                }
+            )
+        return {
+            "summary": f"{len(items)} monitor history sample(s) in window {window}.",
+            "fields": {"window": window, "item": raw_item, "items": items},
+        }
 
     # ---- Sidecars, web tools and node air-gap switch (rows A1-F3-airgap, A51) --------------
 
@@ -4545,6 +5496,282 @@ class AdminRunner:
                 "regularKeysUnavailable": regular_keys_unavailable,
             },
         }
+
+    # ---- SWE-bench, Adapter, Gmail, and Chat group Report reads (row X15, part 3) ----------
+
+    @staticmethod
+    def _group_report_fields(action: str, inputs: Mapping[str, Any], text: str) -> dict[str, Any]:
+        messenger = str(inputs.get("messenger") or "")
+        lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+
+        def group_list() -> dict[str, Any]:
+            items = []
+            for line in lines:
+                group_id, _, display_name = line.partition(" ")
+                items.append(
+                    {
+                        "id": group_id,
+                        "group": group_id,
+                        "messenger": messenger,
+                        "name": display_name.strip(),
+                    }
+                )
+            return {"messenger": messenger, "items": items}
+
+        def member_list() -> dict[str, Any]:
+            group_id = str(inputs.get("group") or "")
+            items = [
+                {
+                    "id": member,
+                    "user": member,
+                    "group": group_id,
+                    "messenger": messenger,
+                }
+                for member in lines
+            ]
+            return {"messenger": messenger, "group": group_id, "items": items}
+
+        builder = {
+            "chat.group.list": group_list,
+            "chat.group.member-list": member_list,
+        }.get(action)
+        return builder() if builder is not None else {}
+
+    @classmethod
+    def chat_group_list_report(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`chat.group.list`: structured allowed groups for a messenger bridge."""
+        return cls.group_command("chat.group.list", inputs)
+
+    @classmethod
+    def chat_group_member_list_report(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`chat.group.member-list`: structured members of an allowed messenger group."""
+        return cls.group_command("chat.group.member-list", inputs)
+
+    @classmethod
+    def swe_bench_report(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`swe-bench.report`: structured resolved counts, optional comparison, and instance rows."""
+        from dreamference.swe_bench.swe_bench_evaluator import DROP_TEST_HUNKS
+        from dreamference.swe_bench.swe_bench_report import SweBenchReport
+        from dreamference.swe_bench.swe_bench_run_store import SweBenchRunStore
+
+        run_name = str(inputs["run"])
+        variant = DROP_TEST_HUNKS if inputs.get("dropTestHunks") else None
+        data = SweBenchReport.summary(SweBenchRunStore(run_name), variant, details=False)
+        if data is None:
+            return {"ok": False, "summary": f"SWE-bench run {run_name} not found.", "fields": {}}
+        against_name = inputs.get("against")
+        against_data: dict[str, Any] | None = None
+        if against_name:
+            against_data = SweBenchReport.summary(
+                SweBenchRunStore(str(against_name)), variant, details=False
+            )
+            if against_data is None:
+                return {
+                    "ok": False,
+                    "summary": f"Comparison run {against_name} not found.",
+                    "fields": {},
+                }
+        raw_manifest = data.get("manifest")
+        instances = raw_manifest.get("instances") if isinstance(raw_manifest, Mapping) else []
+        raw_states = data.get("states")
+        states: Mapping[str, Any] = raw_states if isinstance(raw_states, Mapping) else {}
+        raw_results = data.get("results")
+        results: Mapping[str, Any] = raw_results if isinstance(raw_results, Mapping) else {}
+        raw_against_results = against_data.get("results") if against_data is not None else None
+        against_results: Mapping[str, Any] = (
+            raw_against_results if isinstance(raw_against_results, Mapping) else {}
+        )
+        items: list[dict[str, Any]] = []
+        for inst in instances if isinstance(instances, list) else []:
+            inst_id = str(inst)
+            state_obj = states.get(inst_id)
+            status = (
+                str(state_obj.get("status") or "pending")
+                if isinstance(state_obj, Mapping)
+                else "pending"
+            )
+            verdict = results.get(inst_id)
+            row: dict[str, Any] = {
+                "id": inst_id,
+                "instance": inst_id,
+                "status": status,
+                "graded": inst_id in results,
+                "resolved": bool(verdict.get("resolved")) if isinstance(verdict, Mapping) else None,
+            }
+            if against_data is not None:
+                other = against_results.get(inst_id)
+                row["againstResolved"] = (
+                    bool(other.get("resolved")) if isinstance(other, Mapping) else None
+                )
+            items.append(row)
+        fields: dict[str, Any] = {
+            "run": run_name,
+            "variant": variant,
+            "validated": data.get("validated", 0),
+            "finished": data.get("finished", 0),
+            "graded": data.get("graded", 0),
+            "ungraded": data.get("ungraded", 0),
+            "resolved": data.get("resolved", 0),
+            "items": items,
+        }
+        if against_data is not None:
+            fields["against"] = {
+                "run": str(against_name),
+                "validated": against_data.get("validated", 0),
+                "finished": against_data.get("finished", 0),
+                "graded": against_data.get("graded", 0),
+                "resolved": against_data.get("resolved", 0),
+            }
+        summary = (
+            f"{run_name}: {fields['resolved']}/{fields['graded']} resolved "
+            f"({fields['finished']}/{fields['validated']} finished)."
+        )
+        return {"summary": summary, "fields": fields}
+
+    @classmethod
+    def adapter_list_report(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`adapter.list`: structured installed LoRA adapters and optional release catalogue."""
+        from dreamference.config import DreamferenceConfig
+        from dreamference.hardware.adapter_catalog import AdapterCatalog
+        from dreamference.hardware.adapter_store import AdapterStore
+        from dreamference.hardware.adapter_verifier import AdapterVerifier
+
+        config = DreamferenceConfig()
+        base = AdapterVerifier.served_base(config.vllm_host, config.model)
+        installed_map = AdapterStore.entries()
+        installed_rows: list[dict[str, Any]] = []
+        items: list[dict[str, Any]] = []
+        copied_keys = ("name", "version", "display_name", "repo", "commit", "rank", "trust")
+        for _, entry in sorted(installed_map.items()):
+            base_matches = base is not None and (
+                entry.get("base_repo"),
+                entry.get("base_revision"),
+            ) == (base["repo"], base["revision"])
+            row = {
+                **{key: entry.get(key) for key in copied_keys},
+                "base": entry.get("base_repo"),
+                "base_matches": base_matches,
+            }
+            installed_rows.append(row)
+            items.append(
+                {
+                    "id": str(row.get("name") or f"installed-{len(items)}"),
+                    "kind": "installed",
+                    **row,
+                }
+            )
+        include_available = bool(inputs.get("available"))
+        available_rows = list(AdapterCatalog.available()) if include_available else []
+        for idx, entry in enumerate(available_rows):
+            name = str(entry.get("name") or f"catalog-{idx}")
+            items.append(
+                {
+                    "id": f"available:{name}",
+                    "kind": "available",
+                    "name": name,
+                    "version": entry.get("version"),
+                    "display_name": entry.get("display_name"),
+                    "base_alias": entry.get("base_alias"),
+                    "installed": name in installed_map,
+                }
+            )
+        return {
+            "summary": f"{len(installed_rows)} installed adapter(s).",
+            "fields": {
+                "installed": installed_rows,
+                "available": available_rows,
+                "base": base,
+                "items": items,
+            },
+        }
+
+    @classmethod
+    def gmail_status_report(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`gmail.status`: structured connected Gmail mailbox accounts."""
+        del inputs
+        from dreamference.chat.gmail_client import GmailClient
+
+        payload = GmailClient.status()
+        if payload.get("error"):
+            return {"ok": False, "summary": str(payload["error"]), "fields": {}}
+        connected = bool(payload.get("connected"))
+        raw_email = str(payload.get("email") or "").strip()
+        accounts = (
+            [addr.strip() for addr in raw_email.split(",") if addr.strip()] if connected else []
+        )
+        items = (
+            [{"id": addr, "account": addr, "connected": True} for addr in accounts]
+            if accounts
+            else [{"id": "gmail", "account": None, "connected": connected}]
+        )
+        summary = f"Connected: {raw_email}" if connected else "No Gmail account is connected."
+        return {
+            "summary": summary,
+            "fields": {
+                "connected": connected,
+                "email": raw_email or None,
+                "accounts": accounts,
+                "items": items,
+            },
+        }
+
+    @classmethod
+    def gmail_search_report(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`gmail.search`: structured matching messages across connected Gmail mailboxes."""
+        from dreamference.chat.gmail_client import GmailClient
+
+        query = str(inputs["query"])
+        limit = int(inputs.get("n") or 10)
+        payload = GmailClient.search(query, limit=limit)
+        if payload.get("error"):
+            return {"ok": False, "summary": str(payload["error"]), "fields": {}}
+        raw_messages = payload.get("messages")
+        messages = raw_messages if isinstance(raw_messages, list) else []
+        items = [
+            {
+                "id": str(msg.get("id") or f"msg-{idx}"),
+                "subject": str(msg.get("subject") or ""),
+                "from": str(msg.get("from") or ""),
+                "date": str(msg.get("date") or ""),
+                "snippet": str(msg.get("snippet") or ""),
+                "account": msg.get("account"),
+            }
+            for idx, msg in enumerate(messages)
+            if isinstance(msg, Mapping)
+        ]
+        raw_errors = payload.get("errors")
+        errors = raw_errors if isinstance(raw_errors, list) else []
+        return {
+            "summary": f"{len(items)} message(s) matched.",
+            "fields": {"query": query, "limit": limit, "errors": errors, "items": items},
+        }
+
+    @classmethod
+    def gmail_read_report(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`gmail.read`: structured message headers and bounded untrusted body."""
+        from dreamference.chat.gmail_client import GmailClient
+
+        message_id = str(inputs["id"])
+        default_max_chars = 8000
+        max_chars = int(inputs.get("maxChars") or default_max_chars)
+        payload = GmailClient.read(message_id)
+        if payload.get("error"):
+            return {"ok": False, "summary": str(payload["error"]), "fields": {}}
+        raw_body = str(payload.get("body") or "")
+        truncated = len(raw_body) > max_chars
+        row: dict[str, Any] = {
+            "id": message_id,
+            "from": payload.get("from"),
+            "to": payload.get("to"),
+            "date": payload.get("date"),
+            "subject": payload.get("subject"),
+            "body": raw_body[:max_chars],
+            "truncated": truncated,
+            "maxChars": max_chars,
+            "untrusted": True,
+        }
+        summary = str(payload.get("subject") or message_id)[:200]
+        return {"summary": summary, "fields": {**row, "items": [row]}}
 
     # ---- the command ---------------------------------------------------------------------------
 

@@ -33,7 +33,7 @@ import {
   registerKeysHelp,
 } from "./pages/keys/keys";
 import type { Action, AdminOperationState, AdminOperationStatus, AdminTransport, AskCancelReceipt, AskCancelResult, AskCancelState, AskFleetMember, AskPageInput, AskRefusal, AskReview, AskReviewRequest, Inputs, Job, NodeInfo, Request, Result, StepUpRequired } from "./transport";
-import { sendOnV1, withBools } from "./v1Send";
+import { sendOnV1, stepUpRequest, withBools } from "./v1Send";
 
 registerSidecarsHelp(helpEn);
 registerKeysHelp(helpEn);
@@ -159,7 +159,7 @@ export async function webAdminMessage({ type, ...fields }: AdminMessage): Promis
   const verb = match[1];
 
   if (verb === "stepUp") {
-    const built = restRequest({ operation: "stepUp", inputs: fields });
+    const built = stepUpRequest(fields);
     const headers: Record<string, string> = { ...built.headers, Accept: "application/json" };
     if (token) headers.Authorization = `Bearer ${token}`;
     const reply = await fetch(built.url, {
@@ -728,7 +728,11 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
       const encoded = new TextEncoder().encode(JSON.stringify(normalized));
       const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", encoded));
       const inputsHash = Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("");
-      const { token } = successful(await send({ type: "admin/stepUp", node: ask ? node : home(action, node), action, inputsHash, password: proof }));
+      const { token } = successful(await send({
+        type: "admin/stepUp", node: ask ? node : home(action, node), action, inputsHash, password: proof,
+        // The review it confirms, so the node audits the step-up as the box's request.
+        ...(ask && { ask: ask.ticket }),
+      }));
       if (typeof token !== "string") throw new Error(en.failed);
       return token;
     },
