@@ -106,6 +106,13 @@ fn canonical(value: &Value) -> String {
 pub fn reply(line: &str) -> Option<Reply> {
     let value: Value = serde_json::from_str(line.trim()).ok()?;
     value["ok"].as_bool()?;
+    if value["ok"] == false
+        && value["greyed"] == true
+        && value["refused"] != "update_node"
+        && value["reason"].as_str().is_some_and(|reason| !reason.trim().is_empty())
+    {
+        return Some(Reply::Result(value));
+    }
     let summary = value["summary"].as_str().unwrap_or("").to_string();
     match value["refused"].as_str() {
         Some("update_node") => Some(Reply::Update { summary }),

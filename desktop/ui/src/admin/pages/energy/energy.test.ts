@@ -3,7 +3,7 @@ import { renderToStaticMarkup as render } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { AdminShell } from "../../AdminShell";
 import { mockPrimary, type AdminTransport, type Result, type StepUpRequired } from "../../transport";
-import { EnergyLayout, EnergyPage, EnergyTables, QuietHoursSection } from "./EnergyPage";
+import { EnergyLayout, EnergyPage, EnergyStatusNotice, EnergyTables, QuietHoursSection } from "./EnergyPage";
 import { loadEnergy, parseEnergy, saveQuietHours, validQuietHours } from "./energy";
 
 const span = { from: "22:00", to: "06:00" };
@@ -60,12 +60,48 @@ describe("A56 energy", () => {
       ok: true, summary: "Energy readings unavailable",
       fields: { quiet_hours: span, telemetry_unavailable: true },
     }, seen);
-    expect(await loadEnergy(transport, "n1", "24h")).toEqual({ telemetry: null, quietHours: span });
+    expect(await loadEnergy(transport, "n1", "24h")).toEqual({
+      telemetry: null,
+      quietHours: span,
+      unavailableReason: "Power and temperature readings are unavailable on this node.",
+      quietHoursUnavailable: false,
+    });
     await saveQuietHours(transport, "n1", null);
     expect(seen).toEqual([
       { node: "n1", action: "energy.show", inputs: { node: "n1", period: "24h" } },
       { node: "n1", action: "quiet-hours.set", inputs: { node: "n1", from: "00:00", to: "00:00" } },
     ]);
+  });
+
+  it("S06 surfaces structured member unavailable and greyed reasons without generic load-error alert", async () => {
+    const expectedReason = "This node could not be reached, so power and temperature readings are unavailable.";
+    const memberUnavailable = await loadEnergy(stub({
+      ok: true,
+      summary: "Untranslated server prose",
+      fields: {
+        quiet_hours: null,
+        telemetry_unavailable: true,
+        telemetry_reason_code: "node_unreachable",
+        quiet_hours_unavailable: true,
+      },
+    }), "node-beta", "24h");
+    expect(memberUnavailable).toEqual({
+      telemetry: null,
+      quietHours: null,
+      unavailableReason: expectedReason,
+      quietHoursUnavailable: true,
+    });
+    const greyed = await loadEnergy(stub({
+      summary: "Power telemetry is unavailable on this platform.",
+      greyed: true,
+    }), "node-mac", "24h");
+    expect(greyed.unavailableReason).toBe("Power and temperature readings are not supported on this node.");
+    expect(greyed.quietHoursUnavailable).toBe(true);
+
+    const notice = render(h(EnergyStatusNotice, { unavailableReason: expectedReason, error: "" }));
+    expect(notice).toContain(expectedReason);
+    expect(notice).toContain('role="status"');
+    expect(notice).not.toContain('role="alert"');
   });
 
   it("refuses a failed action or unexpected step-up on either request", async () => {
