@@ -50,7 +50,7 @@ import {
 } from "./pages/jobs/jobs";
 import type { Action, AdminOperationState, AdminOperationStatus, AdminTransport, AskCancelReceipt, AskCancelResult, AskCancelState, AskFleetMember, AskPageInput, AskRefusal, AskReview, AskReviewRequest, IdleLockState, Inputs, Job, JobState, NodeInfo, Request, Result, StepUpRequired } from "./transport";
 import { AdminAnswerError } from "./transport";
-import { sendOnV1, stepUpRequest, withBools } from "./v1Send";
+import { sendOnV1, stepUpRequest, withBools, withLegacyConfirm } from "./v1Send";
 
 registerSidecarsHelp(helpEn);
 registerKeysHelp(helpEn);
@@ -315,7 +315,7 @@ export async function webAdminMessage({ type, ...fields }: AdminMessage): Promis
     headers: { Accept: "application/json", ...(token && { Authorization: `Bearer ${token}` }), ...request.headers },
     body: request.body,
   }));
-  return onV1 ?? answer(`/api/admin/${match[1]}`, { method: "POST", headers, body: JSON.stringify(fields) });
+  return onV1 ?? answer(`/api/admin/${match[1]}`, { method: "POST", headers, body: JSON.stringify(match[1] === "run" ? withLegacyConfirm(fields) : fields) });
 }
 
 const JOB_ID_RE = /^[0-9a-f]{16}$/;

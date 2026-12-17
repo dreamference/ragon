@@ -39,6 +39,28 @@ export function destructive(found: AdminRoute, inputs: Fields): boolean {
     rule.present ? inputs[rule.field] !== undefined && inputs[rule.field] !== false : inputs[rule.field] === rule.equals);
 }
 
+/** The confirm field of a destructive message that stays on the old route, naming its target as v1
+ * does; a list target (node.migrate's secondaries) is named by its sorted ids joined with commas.
+ * Nothing for a message that is not destructive, or that carries its own confirmation. */
+export function legacyConfirm(fields: Fields): { action: string; nodeId: string; target: string } | undefined {
+  const found = route(fields.action);
+  if (!found || found.binding !== "catalogue" || typeof fields.node !== "string" || fields.confirm !== undefined) return undefined;
+  const inputs = (fields.inputs ?? {}) as Fields;
+  if (!destructive(found, inputs)) return undefined;
+  const chosen = found.targetField ? inputs[found.targetField] : undefined;
+  const ids = Array.isArray(chosen) && chosen.length > 0 && chosen.every(item => typeof item === "string")
+    ? [...(chosen as string[])].sort().join(",")
+    : undefined;
+  const target = typeof chosen === "string" && chosen ? chosen : ids ?? fields.node;
+  return { action: fields.action as string, nodeId: fields.node, target };
+}
+
+/** The message with its confirm field, for the old route. */
+export function withLegacyConfirm<T extends Fields>(fields: T): T | (T & { confirm: NonNullable<ReturnType<typeof legacyConfirm>> }) {
+  const confirm = legacyConfirm(fields);
+  return confirm ? { ...fields, confirm } : fields;
+}
+
 function known(fields: Fields, keys: Set<string>): boolean {
   return Object.keys(fields).every(key => keys.has(key));
 }
