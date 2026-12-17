@@ -197,6 +197,37 @@ def test_ten_wrong_codes_block_the_lookup_for_that_source_only(primary):
     assert look(started["user_code"], "192.0.2.2") == 200
 
 
+def test_wrong_codes_count_once_per_resolved_source_across_lookup_and_approval(primary):
+    tokens = primary.first("lee")
+    _, started = opened(primary)
+
+    def decide(path, code, source):
+        headers = {"content-type": "application/json", "x-ragon-source": source}
+        headers["authorization"] = f"Bearer {tokens['access_token']}"
+        body = json.dumps({"user_code": code}).encode()
+        return primary.oauth.handle("POST", path, headers, body)
+
+    lookup = "/oauth/device/lookup"
+    wrong = [decide(lookup, "ZZZZ-ZZZZ", "192.0.2.1")[0] for _ in range(10)]
+    assert wrong == [400] * 10
+    status, headers, answer = decide(lookup, started["user_code"], "192.0.2.1")
+    assert (status, answer["error"]["code"]) == (429, "slow_down")
+    assert int(headers["Retry-After"]) > 0
+    assert "Retry-After" in decide(APPROVE, started["user_code"], "192.0.2.1")[1]
+    assert decide(lookup, started["user_code"], "192.0.2.2")[0] == 200
+
+
+@pytest.mark.parametrize("path", [START, TAKE])
+def test_a_limited_home_call_says_when_to_retry(primary, path):
+    fields = {"handle": secrets.token_urlsafe(24), "origin": ORIGIN}
+    body = json.dumps(fields).encode()
+    headers = {"content-type": "application/json", "x-ragon-peer": "192.0.2.9"}
+    for _ in range(31):
+        status, answered, answer = primary.oauth.handle("POST", path, headers, body)
+    assert (status, answer["error"]) == (429, "rate-limited")
+    assert answered["Retry-After"] == str(answer["retry_after"])
+
+
 @pytest.mark.parametrize(
     ("redirect", "host", "expected"),
     [

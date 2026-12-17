@@ -17,7 +17,6 @@ from typing import Any, Final
 
 from dreamference.accounts.accounts_bindings import AccountsBindings
 from dreamference.accounts.accounts_device import GRANT_AUTH_CODE, GRANT_DEVICE, AccountsDevice
-from dreamference.accounts.accounts_device_guard import DeviceCodeGuard
 from dreamference.accounts.accounts_enterprise_enforcement import (
     APPROVAL_REFUSED_CODE,
     CREATION_REFUSED_CODE,
@@ -30,7 +29,6 @@ from dreamference.accounts.accounts_enterprise_enforcement import (
 from dreamference.accounts.accounts_enterprise_flow import (
     CALLBACK_PATH,
     HANDOFF_PATH,
-    PEER_HEADER,
     START_PATH,
 )
 from dreamference.accounts.accounts_enterprise_home import (
@@ -240,7 +238,6 @@ class AccountsOauth:
         self.enterprise.limiter = EnterpriseRate(self.limiter)
         self.routes[FIRST_PATH] = ((POST,), self.enterprise_route(self.enterprise.first_route))
         self.home = AccountsEnterpriseHome(self.enterprise, self.device)
-        self.code_guard = DeviceCodeGuard()
         self.routes[HOME_START_PATH] = ((POST,), self.enterprise_route(self.home.start_route))
         self.routes[HOME_TAKE_PATH] = ((POST,), self.enterprise_route(self.home.take_route))
         self.routes["/oauth/device/lookup"] = ((POST,), self.device_lookup)
@@ -805,19 +802,21 @@ class AccountsOauth:
     def device_lookup(self, headers: dict[str, str], body: bytes) -> Answer:
         """`POST /oauth/device/lookup`: what a signed-in approver may check before deciding.
 
-        Only the client, where it asks from and since when; rate limited like a sign-in start.
+        Only the client, where it asks from and since when; a wrong code counts with approval's.
         """
         user = self.signed_in_person(headers)
         if user is None:
             return self.unauthorized()
-        source = headers.get(PEER_HEADER, "")
-        if self.code_guard.wait(source) > 0:
-            return self.api_error(429, "slow_down", "Too many wrong codes; try again later.")
+        source = headers.get(":source", LOCAL_SOURCE)
+        wait = self.limiter.code_wait(source, DEVICE)
+        if wait:
+            blocked = self.api_error(429, "slow_down", "Too many wrong codes; try again later.")
+            return self.limits.after(blocked, wait)
         fields = self.parse_body(headers, body) or {}
         user_code = fields.get("user_code")
         found = self.device.describe(user_code) if isinstance(user_code, str) else None
         if found is None:
-            self.code_guard.failed(source)
+            self.limiter.code_failed(source, DEVICE)
             return self.api_error(400, "invalid_grant", "The code is unknown or has expired.")
         return 200, {}, found
 
