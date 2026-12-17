@@ -8,7 +8,8 @@ import { areas, en, type Area } from "../english";
 import type { AdminTransport, NodeInfo, Session } from "../transport";
 import { AskReview } from "./AskReview";
 import { knownControl, ReferenceSearch } from "./ReferenceSearch";
-import type { AskPorts, AskReferenceEntry, AskReply, AskTarget, ModelState } from "./port";
+import { selectedRow } from "./anchors";
+import type { AskPorts, AskReferenceEntry, AskReply, AskRow, AskTarget, ModelState } from "./port";
 import { resolveProposal, resolveTarget, type ResolvedTarget } from "./resolve";
 import { AskSession, byteLength, limits, type Notice, type Turn } from "./session";
 import { askText, isolate, mark, shortcutKeys, type AskT } from "./text";
@@ -121,6 +122,28 @@ export function useAskBox(options: AskBoxOptions): AskBox {
   const returnTo = useRef<HTMLElement | null>(null);
   const keepFocus = useRef(false);
   const wasOpen = useRef(false);
+  // The selected row (spec rows that say "this group", "this account"): the row control the administrator last
+  // focused or pressed on this page. Any other page control clears it, and so does another page or node; the box,
+  // its opener and dialogs are not the page, so focus there keeps it.
+  const [row, setRow] = useState<AskRow>();
+  const page = useRef(area);
+  page.current = area;
+  useEffect(() => { setRow(undefined); }, [area, node.id]);
+  useEffect(() => {
+    if (!store) return;
+    const note = (event: Event) => {
+      const target = event.target;
+      if (!(target instanceof Element) || target === document.body || target === document.documentElement) return;
+      if (target.closest("[data-ask-root], dialog, [role='dialog'], [role='alertdialog']") || opener.current?.contains(target)) return;
+      setRow(selectedRow(target, page.current));
+    };
+    document.addEventListener("focusin", note, true);
+    document.addEventListener("pointerdown", note, true);
+    return () => {
+      document.removeEventListener("focusin", note, true);
+      document.removeEventListener("pointerdown", note, true);
+    };
+  }, [store]);
 
   const show = useCallback((selected?: string) => {
     if (!store) return;
@@ -237,7 +260,7 @@ export function useAskBox(options: AskBoxOptions): AskBox {
   </>;
   if (!open) return { open, button, panel: null, show };
 
-  const body = <AskPanelBody {...{ store, text, phone, area, node, model, field, close, go, input, transport, entries }} visible={options.visible}
+  const body = <AskPanelBody {...{ store, text, phone, area, node, model, field, row, close, go, input, transport, entries }} visible={options.visible}
     session={options.session} actions={ports?.actions} openJob={options.openJob}
     openArea={(next, id) => options.openArea(next as Area, id)} />;
   const panel = phone
@@ -261,9 +284,9 @@ function noticeText(t: AskT, notice: Notice): string {
   }
 }
 
-function AskPanelBody({ store, text, phone, area, node, model, field, close, go, input, transport, session, actions, openJob, openArea, visible, entries }: {
+function AskPanelBody({ store, text, phone, area, node, model, field, row, close, go, input, transport, session, actions, openJob, openArea, visible, entries }: {
   visible?: readonly Area[]; entries?: readonly AskReferenceEntry[]; store: AskSession; text: ReturnType<typeof askText>; phone: boolean; area: Area; node: NodeInfo; model: ModelState;
-  field?: string; close(): void; go(target: ResolvedTarget & { label?: string }): void;
+  field?: string; row?: AskRow; close(): void; go(target: ResolvedTarget & { label?: string }): void;
   input: RefObject<HTMLTextAreaElement | null>; transport: AdminTransport; session: Session;
   actions: AskPorts["actions"]; openJob(id: string): void; openArea(area: string, node: string): void;
 }) {
@@ -279,7 +302,7 @@ function AskPanelBody({ store, text, phone, area, node, model, field, close, go,
   const selected = fieldLabel ? fieldPlace!.control : undefined;
 
   function send(words: string) {
-    const outcome = store.send(words, { area, node: node.id, nodeName: node.name, field: selected, locale: text.locale });
+    const outcome = store.send(words, { area, node: node.id, nodeName: node.name, field: selected, ...(row && { row }), locale: text.locale });
     // A sent question leaves the box; a draft that looked like a secret is cleared without echo.
     if (outcome === "sent" || outcome === "secret") setDraft("");
     input.current?.focus();

@@ -3,6 +3,8 @@
 // reads these calls (string literals only) into ragon-rs/web/admin-reference.json, and the reference test
 // fails when a page control has no anchor or an anchor is missing from the reference.
 import type { Area } from "../english";
+import type { AskRow, AskRowKind } from "./port";
+import { looksSecret } from "./session";
 
 /** The DOM attributes of a registered control. */
 export interface AskAnchor { "data-ask-id": string; "data-ask-page": Area; "data-ask-node"?: string }
@@ -22,6 +24,32 @@ export const askAnchor = (page: Area, id: string, node?: string): AskAnchor =>
  */
 export const askRow = (page: Area, id: string, row: string, node?: string): AskAnchor & { "data-ask-row": string } =>
   ({ ...askAnchor(page, id, node), "data-ask-row": row });
+
+/** The kind of object each row control's `data-ask-row` names, by the control's id. A row control missing here
+ * gives no selected row (fail closed); a test holds every `askRow` call of the pages to this list. */
+export const rowKinds: Readonly<Record<string, AskRowKind>> = {
+  "node.user.promote": "account", "node.user.demote": "account", "node.user.remove": "account",
+  "node.user.invite-revoke": "invitation", "node.group.remove": "group",
+  "node.user.restore": "removedAccount", "node.user.purge": "removedAccount",
+  "fleet.tag.remove": "tag", "node.user.stop": "userKey", "admin.key.revoke": "adminKey",
+};
+
+const rowValue = /^[^\u0000-\u001f\u007f]{1,256}$/;
+
+/**
+ * The selected row an element stands in: its nearest row control with a known kind on `page`, or none. Focus or a
+ * press anywhere else on the page means no row is selected.
+ */
+export function selectedRow(element: Element, page: Area): AskRow | undefined {
+  const control = element.closest("[data-ask-row]");
+  if (!control || control.getAttribute("data-ask-page") !== page) return undefined;
+  const id = control.getAttribute("data-ask-row") ?? "";
+  const kind = Object.hasOwn(rowKinds, control.getAttribute("data-ask-id") ?? "") ? rowKinds[control.getAttribute("data-ask-id")!] : undefined;
+  // A row id shaped like a credential never enters the box's context (a key's selector can look like one).
+  if (!kind || !rowValue.test(id) || looksSecret(id)) return undefined;
+  const node = control.getAttribute("data-ask-node");
+  return node ? { kind, id, node } : { kind, id };
+}
 
 /** Where "take me there" goes: a node, a page and one registered control (none: the page itself), and for a
  * row's control the row's object. */
