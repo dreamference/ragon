@@ -2164,6 +2164,43 @@
    "kind": "action",
    "action": "storage.usage",
    "perNode": false
+  },
+  {
+   "page": "usage",
+   "id": "node.user.usage",
+   "kind": "action",
+   "action": "node.user.usage",
+   "perNode": false
+  },
+  {
+   "page": "usage",
+   "id": "node.user.usage.by",
+   "kind": "field",
+   "action": "node.user.usage",
+   "field": "by",
+   "perNode": false
+  },
+  {
+   "page": "usage",
+   "id": "node.user.usage.from",
+   "kind": "field",
+   "action": "node.user.usage",
+   "field": "from",
+   "perNode": false
+  },
+  {
+   "page": "usage",
+   "id": "node.user.usage.to",
+   "kind": "field",
+   "action": "node.user.usage",
+   "field": "to",
+   "perNode": false
+  },
+  {
+   "page": "usage",
+   "id": "usage.export",
+   "kind": "control",
+   "perNode": false
   }
  ],
  "actions": [
@@ -5991,8 +6028,15 @@
     "network": false,
     "root": "none"
    },
-   "pages": [],
-   "controls": [],
+   "pages": [
+    "usage"
+   ],
+   "controls": [
+    "usage/node.user.usage",
+    "usage/node.user.usage.by",
+    "usage/node.user.usage.from",
+    "usage/node.user.usage.to"
+   ],
    "confirm": {
     "kind": "none"
    },
