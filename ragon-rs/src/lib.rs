@@ -92,6 +92,7 @@ mod node_model_transfer;
 pub mod node_pairing;
 pub mod notice;
 pub mod plugins;
+pub mod power_hint;
 pub mod prompt;
 pub mod proxy;
 pub mod refine;
@@ -451,6 +452,15 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         && let Ok(home) = codex_utils_home_dir::find_codex_home()
     {
         println!("Account: {}", auth::commands::doctor_line(home.as_path(), None));
+    }
+    // A Windows node and a Linux AMD node are told what their firmware needs after a power cut.
+    if let Some(index) = subcommand
+        && user_args[index] == "doctor"
+        && !user_args.iter().any(|arg| arg == "--json")
+        && std::env::var_os(UPSTREAM_TESTS_ENV).is_none()
+        && let Some(line) = power_hint::this_machine()
+    {
+        println!("{line}");
     }
     // `app` is Ragon's desktop window, not OpenAI's app (see app.rs); it never reaches Codex.
     if let Some(index) = subcommand
