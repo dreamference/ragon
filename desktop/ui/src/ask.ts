@@ -13,11 +13,17 @@ export const ASK_PROMPT = "ask";
  * phone bridge's thread; ragon-rs/web/src/ask.rs). */
 const SCRATCH_FOLDER = /[\\/]ask[\\/](q|chat)-[0-9a-f]+$/;
 
+/** A path without Windows' verbatim prefix (`\\?\C:\...`, `\\?\UNC\...`): a host that names its
+ * Ask root that way still names the same folder as a thread's plain `cwd`. */
+function plainPath(path: string): string {
+  return path.replace(/^\\\\\?\\UNC\\/, "\\\\").replace(/^\\\\\?\\(?=[A-Za-z]:)/, "");
+}
+
 /** Whether a thread works in an Ask scratch folder: under the host's Ask root when it named one. */
 export function isAskThread(thread: Pick<Thread, "cwd">, askRoot: string | null): boolean {
-  const cwd = thread.cwd ?? "";
+  const cwd = plainPath(thread.cwd ?? "");
   if (askRoot) {
-    const root = askRoot.replace(/[\\/]+$/, "");
+    const root = plainPath(askRoot).replace(/[\\/]+$/, "");
     return cwd.startsWith(`${root}/`) || cwd.startsWith(`${root}\\`) ? SCRATCH_FOLDER.test(cwd) : false;
   }
   return SCRATCH_FOLDER.test(cwd);
@@ -73,8 +79,9 @@ export function askTitle(thread: Pick<Thread, "name" | "preview">): string {
 
 /** Whether a path is inside a folder (the folder itself is not), on either separator. */
 export function insideFolder(path: string, folder: string): boolean {
-  const root = folder.replace(/[\\/]+$/, "");
-  return root !== "" && (path.startsWith(`${root}/`) || path.startsWith(`${root}\\`));
+  const root = plainPath(folder).replace(/[\\/]+$/, "");
+  const inner = plainPath(path);
+  return root !== "" && (inner.startsWith(`${root}/`) || inner.startsWith(`${root}\\`));
 }
 
 /** Whether a path is inside an Ask scratch folder: under the host's Ask root, or of the folder's shape. */
