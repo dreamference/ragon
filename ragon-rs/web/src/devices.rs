@@ -239,10 +239,7 @@ pub fn owner_page_with_phone_in(
     now: u64,
     phone: &Phone,
 ) -> String {
-    let noscript = crate::access_i18n::translate_message(
-        "JavaScript is required to submit forms on this page under Ragon's same-origin policy. From a terminal on this machine, use <code>ragon web pair</code>, <code>ragon web devices --scope &lt;device&gt; watch|control</code>, <code>ragon web revoke &lt;device&gt;</code>, or <code>ragon-admin remote code</code>.",
-        language,
-    );
+    let noscript = text("access.devices.noscript", language);
     let mut body = format!(
         "<h1>{}</h1>\n<p><a href=\"/\">{}</a></p>\n<noscript><p class=\"muted\">{noscript}</p></noscript>\n",
         text("access.devices.title", language),

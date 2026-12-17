@@ -30,18 +30,17 @@
   var KEY = "ragon.session";
   var BASE = "/api/admin/v1/access";
   var UI = {
-    headingSignin: "Sign in",
-    headingSignedIn: "Signed in",
-    headingDevice: "Approve a device",
-    headingAuthorize: "Allow an application",
-    leadSignin: "Sign in with your account on this node, or create one.",
-    leadDeviceSignin: "Sign in with your Ragon account to approve the device.",
-    leadAuthorizeSignin: "Sign in with your Ragon account to review this application request.",
-    authorizeGeneric: "An application asks to sign in with your Ragon account. Continue only if you started this sign-in yourself.",
-    allowGeneric: "Allow application",
-    allowNamedPrefix: "Allow ",
+    headingSignin: t("access.js.headingSignin", "Sign in"),
+    headingSignedIn: t("access.js.headingSignedIn", "Signed in"),
+    headingDevice: t("access.js.headingDevice", "Approve a device"),
+    headingAuthorize: t("access.js.headingAuthorize", "Allow an application"),
+    leadSignin: t("access.js.leadSignin", "Sign in with your account on this node, or create one."),
+    leadDeviceSignin: t("access.js.leadDeviceSignin", "Sign in with your Ragon account to approve the device."),
+    leadAuthorizeSignin: t("access.js.leadAuthorizeSignin", "Sign in with your Ragon account to review this application request."),
+    authorizeGeneric: t("access.js.authorizeGeneric", "An application asks to sign in with your Ragon account. Continue only if you started this sign-in yourself."),
+    allowGeneric: t("access.js.allowGeneric", "Allow application"),
     failed: t("access.js.failed", "That did not work."),
-    wrongAccount: "This ragon web belongs to another account.",
+    wrongAccount: t("access.js.wrongAccount", "This ragon web belongs to another account."),
     signedOut: t("access.js.signedOut", "Signed out."),
     approved: t("access.js.approved", "Approved. You can go back to the other device."),
     codeRejected: t("access.js.codeRejected", "That code was not accepted."),
@@ -266,9 +265,13 @@
     if (allowBtn) allowBtn.textContent = UI.allowGeneric;
     var ds = document.documentElement && document.documentElement.dataset ? document.documentElement.dataset : {};
     if (typeof ds.authorizeApp === "string" && ds.authorizeApp) {
-      var hostText = typeof ds.authorizeHost === "string" && ds.authorizeHost ? " on " + ds.authorizeHost : "";
-      if (detail) detail.textContent = ds.authorizeApp + hostText + " asks to sign in with your Ragon account.";
-      if (allowBtn) allowBtn.textContent = UI.allowNamedPrefix + ds.authorizeApp;
+      var hasHost = typeof ds.authorizeHost === "string" && ds.authorizeHost;
+      if (detail) {
+        detail.textContent = hasHost
+          ? t("access.js.authorizeAppHost", "{app} on {host} asks to sign in with your Ragon account.", { app: ds.authorizeApp, host: ds.authorizeHost })
+          : t("access.js.authorizeApp", "{app} asks to sign in with your Ragon account.", { app: ds.authorizeApp });
+      }
+      if (allowBtn) allowBtn.textContent = t("access.js.allowNamed", "Allow {app}", { app: ds.authorizeApp });
     }
   }
 

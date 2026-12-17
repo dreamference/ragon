@@ -439,7 +439,7 @@ mod tests {
         }
         // `t("access.js.key", "English")` in the scripts says what en.json says.
         let call = regex::Regex::new(r#"\bt\("(access\.js\.[A-Za-z]+)", "((?:[^"\\]|\\.)*)""#).unwrap();
-        for (name, script) in [("login.js", crate::assets::LOGIN_JS), ("account.js", crate::assets::ACCOUNT_JS)] {
+        for (name, script) in [("login.js", crate::assets::LOGIN_JS), ("account.js", crate::assets::ACCOUNT_JS), ("pair.js", include_str!("../static/pair.js")), ("devices.js", include_str!("../static/devices.js"))] {
             let calls: Vec<_> = call.captures_iter(script).collect();
             assert!(!calls.is_empty(), "{name}");
             for found in calls {

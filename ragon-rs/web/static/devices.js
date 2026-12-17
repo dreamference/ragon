@@ -3,9 +3,15 @@
 // away one-time pairing and phone setup codes.
 (function () {
   "use strict";
+  var I18N = {};
+  try {
+    var block = document.getElementById && document.getElementById("ragon-i18n");
+    I18N = JSON.parse((block && block.textContent) || "{}");
+  } catch (e) { I18N = {}; }
+  var t = function (key, english) { return I18N[key] || english; };
   var TEXT = {
-    failed: "Request failed.",
-    unreachable: "Could not reach Ragon. Check your connection and try again."
+    failed: t("access.js.requestFailedPlain", "Request failed."),
+    unreachable: t("access.js.unreachable", "Could not reach Ragon. Check your connection and try again.")
   };
   var ALLOWED = {
     "/devices/pair": true,

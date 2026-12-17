@@ -882,9 +882,9 @@ async fn signin_routes_have_task_headings_session_gate_and_verified_authorize_in
     // /pair and used /login link: task headings "Pair this device" and "Link expired" with single-use copy and way back.
     let (status, pair_body) = call(&served, req("GET", "/pair").body(Body::empty()).unwrap()).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(pair_body.contains("<h1>Pair this device</h1>") && pair_body.contains("ten minutes") && pair_body.contains("href=\"/\""), "{pair_body}");
+    assert!(pair_body.contains(">Pair this device</h1>") && pair_body.contains("ten minutes") && pair_body.contains("href=\"/\""), "{pair_body}");
 
     let (status, expired_body) = call(&served, req("GET", "/login?code=used").body(Body::empty()).unwrap()).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert!(expired_body.contains("<h1>Link expired</h1>") && expired_body.contains("two minutes") && expired_body.contains("href=\"/pair\""), "{expired_body}");
+    assert!(expired_body.contains(">Link expired</h1>") && expired_body.contains("two minutes") && expired_body.contains("href=\"/pair\""), "{expired_body}");
 }

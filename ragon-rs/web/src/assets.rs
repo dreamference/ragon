@@ -186,8 +186,12 @@ pub fn pair_page(message: Option<&str>, code: Option<&str>, headers: &HeaderMap)
         .replace("<!--CODE-->", &escape(code.unwrap_or_default()));
     if let Some(title) = heading {
         let escaped = escape(&title);
-        page = replace_element_text(&page, "<title", "</title>", &format!("{escaped} - Ragon"));
-        page = replace_element_text(&page, "<h1", "</h1>", &escaped);
+        if let (Some(ts), Some(te)) = (page.find("<title"), page.find("</title>")) {
+            page.replace_range(ts..te + "</title>".len(), &format!("<title>{escaped} - Ragon</title>"));
+        }
+        if let (Some(hs), Some(he)) = (page.find("<h1"), page.find("</h1>")) {
+            page.replace_range(hs..he + "</h1>".len(), &format!("<h1>{escaped}</h1>"));
+        }
     }
     page
 }

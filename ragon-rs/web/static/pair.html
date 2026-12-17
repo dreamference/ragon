@@ -3,23 +3,23 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Pair this device - Ragon</title>
+<title data-i18n="access.pair.pageTitle">Pair this device - Ragon</title>
 <link rel="stylesheet" href="/pair.css">
 <link rel="icon" href="/ragon-app-icon.png" type="image/png">
 </head>
 <body>
 <main>
-<h1>Pair this device</h1>
+<h1 data-i18n="access.pair.heading">Pair this device</h1>
 <p data-i18n="access.pair.intro">On the Ragon machine, open Devices in Ragon and scan its QR code, or run <code>ragon web pair</code> and type the eight-digit code it shows. A code works once, for ten minutes.</p>
 <!--MESSAGE-->
 <form method="post" action="/pair">
 <label for="code" data-i18n="access.pair.code">Pairing code</label>
 <input id="code" name="code" value="<!--CODE-->" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{8}" maxlength="8" required autofocus>
-<label for="name">Name for this device (optional)</label>
+<label for="name" data-i18n="access.pair.name">Name for this device (optional)</label>
 <input id="name" name="name" maxlength="64" placeholder="My phone" data-i18n-placeholder="access.pair.namePlaceholder">
-<button class="primary" type="submit" data-admin-control="access-pair-submit">Pair device</button>
+<button class="primary" type="submit" data-admin-control="access-pair-submit" data-i18n="access.pair.submit">Pair device</button>
 </form>
-<p><a href="/">Back to sign-in instructions</a> · <a href="/signin" data-i18n="access.login.signIn">Sign in</a></p>
+<p><a href="/" data-i18n="access.pair.backInstructions">Back to sign-in instructions</a> · <a href="/signin" data-i18n="access.login.signIn">Sign in</a></p>
 </main>
 <script src="/pair.js"></script>
 </body>
