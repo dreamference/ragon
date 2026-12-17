@@ -78,8 +78,22 @@ STATUS_403_CODES: Final[frozenset[str]] = frozenset(
 STATUS_409_CODES: Final[frozenset[str]] = frozenset({"busy", "busy_now", "conflict"})
 STATUS_404_CODES: Final[frozenset[str]] = frozenset({"no_job"})
 
+PEER_INFO_FIELDS: Final[tuple[str, ...]] = (
+    "node",
+    "name",
+    "user",
+    "version",
+    "linger",
+    "model_port",
+    "model_probe_leaf",
+    "mem_available",
+    "mem_total",
+    "runner",
+)
+
 REQUIRED_SCHEMA_FIELDS: Final[dict[str, tuple[str, ...]]] = {
     "Server": ("health", "port", "sessions"),
+    "PeerInfo": ("version",),
     "Log": ("items", "events", "lines"),
     "Nodes": ("nodes", "items"),
     "Accounts": ("users", "items"),
@@ -262,6 +276,7 @@ class AdminResultAdapters:
             "Outcome": cls._outcome,
             "Report": cls._report,
             "Server": cls._server,
+            "PeerInfo": cls._peer_info,
             "Log": cls._log,
             "Nodes": cls._nodes,
             "Accounts": cls._accounts,
@@ -751,6 +766,12 @@ class AdminResultAdapters:
     def _root_helper(cls, envelope: Mapping[str, Any], ctx: AdaptContext) -> dict[str, Any]:
         del ctx
         return cls._helper_obj(cls._fields(envelope))
+
+    @classmethod
+    def _peer_info(cls, envelope: Mapping[str, Any], ctx: AdaptContext) -> dict[str, Any]:
+        del ctx
+        fields = cls._fields(envelope)
+        return {key: fields.get(key) for key in PEER_INFO_FIELDS}
 
     @classmethod
     def _host_check(cls, envelope: Mapping[str, Any], ctx: AdaptContext) -> dict[str, Any]:

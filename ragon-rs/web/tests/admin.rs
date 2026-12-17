@@ -2651,6 +2651,25 @@ async fn rest_reads_bind_typed_query_and_review_proof_fails_closed() {
 }
 
 #[tokio::test]
+async fn rest_peer_info_answers_its_declared_fields_and_keeps_nulls() {
+    let env = env("rest-peer-info", true, &[]).await;
+    let fields = json!({
+        "node": N1, "name": "node-a", "user": "someone", "version": "0.0.0", "linger": null,
+        "model_port": 8000, "model_probe_leaf": "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",
+        "mem_available": null, "mem_total": 1024, "runner": null
+    });
+    *env.answer.lock().unwrap() = RunAnswer::Done {
+        result: json!({ "ok": true, "summary": "described", "fields": fields.clone() }),
+    };
+    let (status, body) = send(&env, &Spec::get(&format!("v1/nodes/{N1}/peer/info"))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let reply = json_of(&body);
+    assert_eq!(reply, fields);
+    let doc = json_of(ragon_web_server::admin::openapi::description());
+    declared(&reply, &doc["components"]["schemas"]["PeerInfo"]).unwrap_or_else(|why| panic!("{why}: {reply}"));
+}
+
+#[tokio::test]
 async fn rest_offline_description_matches_registry_and_policy_inputs() {
     use ragon_web_server::admin::registry::{Binding, OPERATIONS};
     let env = env("rest-description", true, &[]).await;
