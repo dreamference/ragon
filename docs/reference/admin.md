@@ -715,6 +715,50 @@ Import an export.
 |---|---|
 | `file` |  |
 
+#### `ragon-admin node signing-key`
+
+The primary's token signing-key rollover.
+
+| Option | Description |
+|---|---|
+| `--json` | Print one JSON document. |
+
+#### `ragon-admin node signing-key status`
+
+Current, next and retiring key ids and times.
+
+| Option | Description |
+|---|---|
+| `--json` | Print one JSON document. |
+
+#### `ragon-admin node signing-key rotate`
+
+Rotate now: list a new key; it signs an hour later (no waiting is skipped).
+
+| Option | Description |
+|---|---|
+| `--acknowledge-old-members` | Go on although a paired member may not re-read the key set. |
+| `--json` | Print one JSON document. |
+
+#### `ragon-admin node signing-key rotate-and-retire`
+
+Suspected compromise: a new key signs at once and every old key leaves the JWKS.
+
+| Option | Description |
+|---|---|
+| `--acknowledge-old-members` | Go on although a paired member may not re-read the key set. |
+| `--json` | Print one JSON document. |
+
+#### `ragon-admin node signing-key auto`
+
+The automatic rollover interval, 30 to 365 days, or off.
+
+| Option | Description |
+|---|---|
+| `days` | 30..365, or `off`. |
+| `--reason` | Why, when it is switched off (audited) |
+| `--json` | Print one JSON document. |
+
 #### `ragon-admin node sso`
 
 Company sign-in (one OpenID Connect provider) on this primary.
@@ -796,6 +840,10 @@ Give an account a temporary password, changed at its next sign-in.
 
 Removed accounts whose company sign-in is refused.
 
+#### `ragon-admin node sso password-policy`
+
+Accounts with an empty or below-policy password (names and counts only).
+
 #### `ragon-admin node sso clear-deny`
 
 Allow a removed account's company identity again.
@@ -812,6 +860,91 @@ Approve a link made before the client registration changed.
 | Option | Description |
 |---|---|
 | `name` |  |
+| `--admin` | Your admin account: second step. |
+
+#### `ragon-admin node sso recheck`
+
+The periodic re-check of linked people.
+
+#### `ragon-admin node sso recheck status`
+
+Interval, last round, red and amber lines.
+
+#### `ragon-admin node sso recheck now`
+
+Check one person, or everyone, as soon as possible.
+
+| Option | Description |
+|---|---|
+| `name` | The person; leave out for everyone. |
+| `--all` | Everyone. |
+
+#### `ragon-admin node sso recheck interval`
+
+Hours between checks, 1..24.
+
+| Option | Description |
+|---|---|
+| `hours` |  |
+| `--admin` | Your admin account: second step. |
+
+#### `ragon-admin node sso recheck confirm`
+
+End the people a held round refused.
+
+| Option | Description |
+|---|---|
+| `--admin` | Your admin account: second step. |
+
+#### `ragon-admin node sso recheck release`
+
+Drop a held round: nobody is ended.
+
+| Option | Description |
+|---|---|
+| `--admin` | Your admin account: second step. |
+
+#### `ragon-admin node sso recheck off`
+
+Switch the re-check off (permanent amber line).
+
+| Option | Description |
+|---|---|
+| `--reason` | Why; it is audited. |
+| `--admin` | Your admin account: second step. |
+
+#### `ragon-admin node sso recheck on`
+
+Switch the re-check on again.
+
+| Option | Description |
+|---|---|
+| `--admin` | Your admin account: second step. |
+
+#### `ragon-admin node sso assignment`
+
+Require a claim (a role the application assigns) at the provider.
+
+#### `ragon-admin node sso assignment status`
+
+The claim that is required, if any.
+
+#### `ragon-admin node sso assignment set`
+
+Require CLAIM to carry VALUE (dotted for nested).
+
+| Option | Description |
+|---|---|
+| `claim` |  |
+| `value` |  |
+| `--admin` | Your admin account: second step. |
+
+#### `ragon-admin node sso assignment off`
+
+Stop requiring a claim.
+
+| Option | Description |
+|---|---|
 | `--admin` | Your admin account: second step. |
 
 #### `ragon-admin node primary`
