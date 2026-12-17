@@ -446,6 +446,21 @@
       "admin/v1/adminReference": {
         "pageSize": "int:1..200",
         "pageToken": "text:512?"
+      },
+      "admin/v1/operations": {
+        "node": "nodeId",
+        "state": "name?",
+        "pageToken": "text:512?"
+      },
+      "admin/v1/operationLog": {
+        "node": "nodeId",
+        "job": "jobId",
+        "after": "text:20?"
+      },
+      "admin/v1/cancel": {
+        "node": "nodeId",
+        "job": "jobId",
+        "nonce": "uuid"
       }
     },
     "pickLists": {
