@@ -50,6 +50,7 @@ class Many(FakeProvider):
         self.pause = 0.0
         self.grants: list[str] = []
         self.claims_by_sub: dict[str, dict] = {}
+        self.access_subjects: dict[str, str] = {}
         self.userinfo_extra: dict[str, dict] = {}
         self.userinfo_trouble: tuple[int, dict] | None = None
 
@@ -58,10 +59,12 @@ class Many(FakeProvider):
             status, document = self.userinfo_trouble
             return status, json.dumps(document).encode()
         if url.endswith("/userinfo") and self.fail != "userinfo":
-            self.calls.append((method, url))
-            token = headers.get("Authorization", "")
-            answer = {"sub": self.userinfo_subject or self.subject}
-            answer.update(self.userinfo_extra.get(token, {}))
+            with self.lock:
+                self.calls.append((method, url))
+                token = headers.get("Authorization", "")
+                subject = self.access_subjects.get(token) or self.userinfo_subject or self.subject
+                extra = dict(self.userinfo_extra.get(token, {}))
+            answer = {"sub": subject, **extra}
             return 200, json.dumps(answer).encode()
         return super().__call__(method, url, headers, body, ca_pem, deadline)
 
@@ -100,17 +103,21 @@ class Many(FakeProvider):
         if sub is None or sub in self.refused:
             return 400, {"error": "invalid_grant"}
         shown = self.other.get(sub, sub)
-        answer = {"access_token": "provider-access-" + secrets.token_urlsafe(8)}
-        if self.rotate_tokens:
-            answer["refresh_token"] = self.enrol(sub)
-        if not self.skip_id_token:
-            with self.lock:
+        access = "provider-access-" + secrets.token_urlsafe(8)
+        answer = {"access_token": access}
+        with self.lock:
+            self.access_subjects["Bearer " + access] = shown
+            self.userinfo_subject = shown
+            if self.rotate_tokens:
+                answer["refresh_token"] = self.enrol(sub)
+            if not self.skip_id_token:
                 self.subject = shown
                 saved = self.claim_changes
                 self.claim_changes = {**saved, **self.claims_by_sub.get(sub, {})}
-                answer["id_token"] = self.id_token(None)
-                self.claim_changes = saved
-        self.userinfo_subject = shown
+                try:
+                    answer["id_token"] = self.id_token(None)
+                finally:
+                    self.claim_changes = saved
         return 200, answer
 
 
