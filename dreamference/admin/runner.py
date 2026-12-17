@@ -512,6 +512,11 @@ class AdminRunner:
                 GOOGLE_STATUS: cls.google_status,
                 IMAGES_STATUS: cls.images_status,
                 VOICE_STATUS: cls.voice_status,
+                "swe-bench.report": cls.swe_bench_report,
+                "adapter.list": cls.adapter_list_report,
+                "gmail.status": cls.gmail_status_report,
+                "gmail.search": cls.gmail_search_report,
+                "gmail.read": cls.gmail_read_report,
                 DESKTOP_STATUS: cls.desktop_status,
                 CERT_LIST: cls.cert_list,
             }.get(action)
@@ -547,10 +552,12 @@ class AdminRunner:
             data = output.read(GROUP_OUTPUT_LIMIT + 1)
         if len(data) > GROUP_OUTPUT_LIMIT:
             return cls._refused("Group list exceeds the display limit.", refused="size")
+        text = data.decode("utf-8").strip()
+        ok = completed.returncode == 0
         return {
-            "ok": completed.returncode == 0,
-            "summary": data.decode("utf-8").strip(),
-            "fields": {},
+            "ok": ok,
+            "summary": text,
+            "fields": cls._group_report_fields(action, inputs, text) if ok else {},
         }
 
     @classmethod
@@ -5473,6 +5480,282 @@ class AdminRunner:
                 "regularKeysUnavailable": regular_keys_unavailable,
             },
         }
+
+    # ---- SWE-bench, Adapter, Gmail, and Chat group Report reads (row X15, part 3) ----------
+
+    @staticmethod
+    def _group_report_fields(action: str, inputs: Mapping[str, Any], text: str) -> dict[str, Any]:
+        messenger = str(inputs.get("messenger") or "")
+        lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+
+        def group_list() -> dict[str, Any]:
+            items = []
+            for line in lines:
+                group_id, _, display_name = line.partition(" ")
+                items.append(
+                    {
+                        "id": group_id,
+                        "group": group_id,
+                        "messenger": messenger,
+                        "name": display_name.strip(),
+                    }
+                )
+            return {"messenger": messenger, "items": items}
+
+        def member_list() -> dict[str, Any]:
+            group_id = str(inputs.get("group") or "")
+            items = [
+                {
+                    "id": member,
+                    "user": member,
+                    "group": group_id,
+                    "messenger": messenger,
+                }
+                for member in lines
+            ]
+            return {"messenger": messenger, "group": group_id, "items": items}
+
+        builder = {
+            "chat.group.list": group_list,
+            "chat.group.member-list": member_list,
+        }.get(action)
+        return builder() if builder is not None else {}
+
+    @classmethod
+    def chat_group_list_report(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`chat.group.list`: structured allowed groups for a messenger bridge."""
+        return cls.group_command("chat.group.list", inputs)
+
+    @classmethod
+    def chat_group_member_list_report(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`chat.group.member-list`: structured members of an allowed messenger group."""
+        return cls.group_command("chat.group.member-list", inputs)
+
+    @classmethod
+    def swe_bench_report(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`swe-bench.report`: structured resolved counts, optional comparison, and instance rows."""
+        from dreamference.swe_bench.swe_bench_evaluator import DROP_TEST_HUNKS
+        from dreamference.swe_bench.swe_bench_report import SweBenchReport
+        from dreamference.swe_bench.swe_bench_run_store import SweBenchRunStore
+
+        run_name = str(inputs["run"])
+        variant = DROP_TEST_HUNKS if inputs.get("dropTestHunks") else None
+        data = SweBenchReport.summary(SweBenchRunStore(run_name), variant, details=False)
+        if data is None:
+            return {"ok": False, "summary": f"SWE-bench run {run_name} not found.", "fields": {}}
+        against_name = inputs.get("against")
+        against_data: dict[str, Any] | None = None
+        if against_name:
+            against_data = SweBenchReport.summary(
+                SweBenchRunStore(str(against_name)), variant, details=False
+            )
+            if against_data is None:
+                return {
+                    "ok": False,
+                    "summary": f"Comparison run {against_name} not found.",
+                    "fields": {},
+                }
+        raw_manifest = data.get("manifest")
+        instances = raw_manifest.get("instances") if isinstance(raw_manifest, Mapping) else []
+        raw_states = data.get("states")
+        states: Mapping[str, Any] = raw_states if isinstance(raw_states, Mapping) else {}
+        raw_results = data.get("results")
+        results: Mapping[str, Any] = raw_results if isinstance(raw_results, Mapping) else {}
+        raw_against_results = against_data.get("results") if against_data is not None else None
+        against_results: Mapping[str, Any] = (
+            raw_against_results if isinstance(raw_against_results, Mapping) else {}
+        )
+        items: list[dict[str, Any]] = []
+        for inst in instances if isinstance(instances, list) else []:
+            inst_id = str(inst)
+            state_obj = states.get(inst_id)
+            status = (
+                str(state_obj.get("status") or "pending")
+                if isinstance(state_obj, Mapping)
+                else "pending"
+            )
+            verdict = results.get(inst_id)
+            row: dict[str, Any] = {
+                "id": inst_id,
+                "instance": inst_id,
+                "status": status,
+                "graded": inst_id in results,
+                "resolved": bool(verdict.get("resolved")) if isinstance(verdict, Mapping) else None,
+            }
+            if against_data is not None:
+                other = against_results.get(inst_id)
+                row["againstResolved"] = (
+                    bool(other.get("resolved")) if isinstance(other, Mapping) else None
+                )
+            items.append(row)
+        fields: dict[str, Any] = {
+            "run": run_name,
+            "variant": variant,
+            "validated": data.get("validated", 0),
+            "finished": data.get("finished", 0),
+            "graded": data.get("graded", 0),
+            "ungraded": data.get("ungraded", 0),
+            "resolved": data.get("resolved", 0),
+            "items": items,
+        }
+        if against_data is not None:
+            fields["against"] = {
+                "run": str(against_name),
+                "validated": against_data.get("validated", 0),
+                "finished": against_data.get("finished", 0),
+                "graded": against_data.get("graded", 0),
+                "resolved": against_data.get("resolved", 0),
+            }
+        summary = (
+            f"{run_name}: {fields['resolved']}/{fields['graded']} resolved "
+            f"({fields['finished']}/{fields['validated']} finished)."
+        )
+        return {"summary": summary, "fields": fields}
+
+    @classmethod
+    def adapter_list_report(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`adapter.list`: structured installed LoRA adapters and optional release catalogue."""
+        from dreamference.config import DreamferenceConfig
+        from dreamference.hardware.adapter_catalog import AdapterCatalog
+        from dreamference.hardware.adapter_store import AdapterStore
+        from dreamference.hardware.adapter_verifier import AdapterVerifier
+
+        config = DreamferenceConfig()
+        base = AdapterVerifier.served_base(config.vllm_host, config.model)
+        installed_map = AdapterStore.entries()
+        installed_rows: list[dict[str, Any]] = []
+        items: list[dict[str, Any]] = []
+        copied_keys = ("name", "version", "display_name", "repo", "commit", "rank", "trust")
+        for _, entry in sorted(installed_map.items()):
+            base_matches = base is not None and (
+                entry.get("base_repo"),
+                entry.get("base_revision"),
+            ) == (base["repo"], base["revision"])
+            row = {
+                **{key: entry.get(key) for key in copied_keys},
+                "base": entry.get("base_repo"),
+                "base_matches": base_matches,
+            }
+            installed_rows.append(row)
+            items.append(
+                {
+                    "id": str(row.get("name") or f"installed-{len(items)}"),
+                    "kind": "installed",
+                    **row,
+                }
+            )
+        include_available = bool(inputs.get("available"))
+        available_rows = list(AdapterCatalog.available()) if include_available else []
+        for idx, entry in enumerate(available_rows):
+            name = str(entry.get("name") or f"catalog-{idx}")
+            items.append(
+                {
+                    "id": f"available:{name}",
+                    "kind": "available",
+                    "name": name,
+                    "version": entry.get("version"),
+                    "display_name": entry.get("display_name"),
+                    "base_alias": entry.get("base_alias"),
+                    "installed": name in installed_map,
+                }
+            )
+        return {
+            "summary": f"{len(installed_rows)} installed adapter(s).",
+            "fields": {
+                "installed": installed_rows,
+                "available": available_rows,
+                "base": base,
+                "items": items,
+            },
+        }
+
+    @classmethod
+    def gmail_status_report(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`gmail.status`: structured connected Gmail mailbox accounts."""
+        del inputs
+        from dreamference.chat.gmail_client import GmailClient
+
+        payload = GmailClient.status()
+        if payload.get("error"):
+            return {"ok": False, "summary": str(payload["error"]), "fields": {}}
+        connected = bool(payload.get("connected"))
+        raw_email = str(payload.get("email") or "").strip()
+        accounts = (
+            [addr.strip() for addr in raw_email.split(",") if addr.strip()] if connected else []
+        )
+        items = (
+            [{"id": addr, "account": addr, "connected": True} for addr in accounts]
+            if accounts
+            else [{"id": "gmail", "account": None, "connected": connected}]
+        )
+        summary = f"Connected: {raw_email}" if connected else "No Gmail account is connected."
+        return {
+            "summary": summary,
+            "fields": {
+                "connected": connected,
+                "email": raw_email or None,
+                "accounts": accounts,
+                "items": items,
+            },
+        }
+
+    @classmethod
+    def gmail_search_report(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`gmail.search`: structured matching messages across connected Gmail mailboxes."""
+        from dreamference.chat.gmail_client import GmailClient
+
+        query = str(inputs["query"])
+        limit = int(inputs.get("n") or 10)
+        payload = GmailClient.search(query, limit=limit)
+        if payload.get("error"):
+            return {"ok": False, "summary": str(payload["error"]), "fields": {}}
+        raw_messages = payload.get("messages")
+        messages = raw_messages if isinstance(raw_messages, list) else []
+        items = [
+            {
+                "id": str(msg.get("id") or f"msg-{idx}"),
+                "subject": str(msg.get("subject") or ""),
+                "from": str(msg.get("from") or ""),
+                "date": str(msg.get("date") or ""),
+                "snippet": str(msg.get("snippet") or ""),
+                "account": msg.get("account"),
+            }
+            for idx, msg in enumerate(messages)
+            if isinstance(msg, Mapping)
+        ]
+        raw_errors = payload.get("errors")
+        errors = raw_errors if isinstance(raw_errors, list) else []
+        return {
+            "summary": f"{len(items)} message(s) matched.",
+            "fields": {"query": query, "limit": limit, "errors": errors, "items": items},
+        }
+
+    @classmethod
+    def gmail_read_report(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`gmail.read`: structured message headers and bounded untrusted body."""
+        from dreamference.chat.gmail_client import GmailClient
+
+        message_id = str(inputs["id"])
+        default_max_chars = 8000
+        max_chars = int(inputs.get("maxChars") or default_max_chars)
+        payload = GmailClient.read(message_id)
+        if payload.get("error"):
+            return {"ok": False, "summary": str(payload["error"]), "fields": {}}
+        raw_body = str(payload.get("body") or "")
+        truncated = len(raw_body) > max_chars
+        row: dict[str, Any] = {
+            "id": message_id,
+            "from": payload.get("from"),
+            "to": payload.get("to"),
+            "date": payload.get("date"),
+            "subject": payload.get("subject"),
+            "body": raw_body[:max_chars],
+            "truncated": truncated,
+            "maxChars": max_chars,
+            "untrusted": True,
+        }
+        summary = str(payload.get("subject") or message_id)[:200]
+        return {"summary": summary, "fields": {**row, "items": [row]}}
 
     # ---- the command ---------------------------------------------------------------------------
 
