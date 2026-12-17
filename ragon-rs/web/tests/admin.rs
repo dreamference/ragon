@@ -2259,11 +2259,7 @@ async fn a_scoped_key_sees_only_its_own_accounts_operations_of_granted_actions()
     let ids: Vec<Value> = json_of(&body)["items"].as_array().unwrap().iter().map(|i| i["id"].clone()).collect();
     assert_eq!(ids, [json!("aaaaaaaaaaaaaaaa")]);
     for hidden in ["bbbbbbbbbbbbbbbb", "cccccccccccccccc"] {
-        // The record itself is `getOperation`, which refuses a key by scope; the other routes hide the job.
-        let mut record = Spec::get(&format!("v1/nodes/{N1}/operations/{hidden}")).as_token(operate);
-        record.origin = None;
-        assert_eq!(send(&env, &record).await.0, StatusCode::FORBIDDEN, "{hidden}");
-        for path in [format!("operations/{hidden}/log"), format!("operations/{hidden}/artifact")] {
+        for path in [format!("operations/{hidden}"), format!("operations/{hidden}/log"), format!("operations/{hidden}/artifact")] {
             let mut request = Spec::get(&format!("v1/nodes/{N1}/{path}")).as_token(operate);
             request.origin = None;
             assert_eq!(send(&env, &request).await.0, StatusCode::NOT_FOUND, "{path}");
@@ -2292,7 +2288,7 @@ async fn a_read_key_cancels_nothing_and_a_key_without_a_scope_reaches_no_operati
     env.users.lock().unwrap().insert("tok-key".into(), json!({ "user_id": "u1", "username": "ana", "role": "admin", "key_name": "ci", "admin_key": true }));
     store.mint(&env.server.policy.admin_actions, "u1", "ana", "ci", &ragon_web_server::auth::sha256_hex("tok-key"), &set, "1h").unwrap();
     // With the page's own Origin, so the request is admitted as far as the routes themselves.
-    for path in ["operations", "operations/aaaaaaaaaaaaaaaa/log", "operations/aaaaaaaaaaaaaaaa/artifact"] {
+    for path in ["operations", "operations/aaaaaaaaaaaaaaaa", "operations/aaaaaaaaaaaaaaaa/log", "operations/aaaaaaaaaaaaaaaa/artifact"] {
         let request = Spec::get(&format!("v1/nodes/{N1}/{path}")).as_token("tok-key");
         assert_eq!(send(&env, &request).await.0, StatusCode::NOT_FOUND, "{path}");
     }

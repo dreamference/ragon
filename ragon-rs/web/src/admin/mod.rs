@@ -1299,6 +1299,10 @@ async fn dispatch_request(State(server): State<Arc<Server>>, request: Request) -
         if !server.admin.parts().fleet.nodes().iter().any(|known| known.id == node_id) || !jobs::is_job_id(op_id) {
             return not_found();
         }
+        // A key made before scopes reached only `run`; it is never widened.
+        if key_record.as_ref().is_some_and(|key| key.scope.is_none()) {
+            return not_found();
+        }
         if head.uri.query().is_some() {
             return rest::refusal(&server, &caller, "getOperation", node_id, StatusCode::BAD_REQUEST, "invalid_request");
         }
@@ -1310,24 +1314,9 @@ async fn dispatch_request(State(server): State<Arc<Server>>, request: Request) -
                 if record.get("node").and_then(Value::as_str) != Some(node_id) {
                     return not_found();
                 }
-                if let Some(kr) = key_record.as_ref() {
-                    let action_ok = record
-                        .get("action")
-                        .and_then(Value::as_str)
-                        .and_then(|act| {
-                            registry::OPERATIONS
-                                .iter()
-                                .find(|o| o.binding == registry::Binding::Catalogue && o.id == act)
-                        })
-                        .is_some_and(|orig| kr.permits(&server.policy.admin_actions, orig));
-                    let owner_ok = record
-                        .get("admin")
-                        .and_then(|a| a.get("id"))
-                        .and_then(Value::as_str)
-                        .is_none_or(|owner_id| owner_id == caller.user_id);
-                    if !action_ok || !owner_ok {
-                        return rest::refusal(&server, &caller, "getOperation", node_id, StatusCode::FORBIDDEN, "scope_refused");
-                    }
+                // A job this key may not know of answers like one that does not exist.
+                if key_record.as_ref().is_some_and(|key| !operations::sees(&server, &caller, Some(key), node_id, &record)) {
+                    return not_found();
                 }
                 jobs::release_ended(&server, std::slice::from_ref(&record));
                 let act = record.get("action").and_then(Value::as_str).unwrap_or("getOperation");
