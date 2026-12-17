@@ -443,7 +443,7 @@ pub(super) async fn pre_admit(
                 &head.headers,
                 &head.uri,
                 body,
-                &["username", "password", "create"],
+                &["username", "password", "create", "new_password"],
             )
             .await
             {
@@ -479,6 +479,10 @@ pub(super) async fn pre_admit(
             ];
             if create {
                 form.push(("create", "true"));
+            }
+            // The password a sign-in must replace (a temporary or below-policy one).
+            if let Some(new_password) = fields.get("new_password").and_then(Value::as_str) {
+                form.push(("new_password", new_password));
             }
             let encoded = web_login::form_encode(&form);
             let ct = HeaderValue::from_static("application/x-www-form-urlencoded");

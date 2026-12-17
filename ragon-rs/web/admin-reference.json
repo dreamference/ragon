@@ -15168,6 +15168,12 @@
    "action": null
   },
   {
+   "path": "node sso password-policy",
+   "help": "Accounts with an empty or below-policy password (names and counts only)",
+   "options": [],
+   "action": null
+  },
+  {
    "path": "node sso clear-deny",
    "help": "Allow a removed account's company identity again",
    "options": [

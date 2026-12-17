@@ -80,7 +80,15 @@
     show("done");
   }
   function signIn(create) {
-    post(BASE + "/logins", { username: $("username").value, password: $("password").value, create: !!create }).then(function (r) {
+    var request = { username: $("username").value, password: $("password").value, create: !!create };
+    if (!$("new-password-row").hidden) request.new_password = $("new-password").value;
+    post(BASE + "/logins", request).then(function (r) {
+      var code = r.body.error && (r.body.error.code || r.body.error);
+      if (!r.ok && code === "password_change_required") {
+        $("new-password-row").hidden = false;
+        say("Choose a new password to sign in.", true);
+        return;
+      }
       if (!r.ok) { say(r.body.error_description || (r.body.error && r.body.error.message) || "That did not work.", true); return; }
       store(r.body).then(function () { say("", false); afterSignIn(); });
     });
