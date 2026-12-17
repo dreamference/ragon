@@ -2215,6 +2215,175 @@ fn rest_post(node: &str, path: &str, body: Value, id: u32) -> Spec {
     request
 }
 
+struct TwoStarters;
+
+impl ragon_web_server::admin::jobs::JobBoard for TwoStarters {
+    fn list(&self, _node: Option<&str>) -> ragon_web_server::admin::Boxed<Result<Vec<Value>, ragon_web_server::admin::jobs::JobError>> {
+        let job = |id: &str, action: &str, user: &str| {
+            json!({ "id": id, "node": N1, "action": action, "admin": { "id": user, "username": user }, "started": "2026-12-01T09:00:00Z", "state": "running" })
+        };
+        let jobs = vec![
+            job("aaaaaaaaaaaaaaaa", "chat.stop", "u1"),
+            job("bbbbbbbbbbbbbbbb", "chat.stop", "u2"),
+            job("cccccccccccccccc", "chat.start", "u1"),
+            job("dddddddddddddddd", "status", "u1"),
+        ];
+        Box::pin(async move { Ok(jobs) })
+    }
+    fn job(&self, id: &str) -> ragon_web_server::admin::Boxed<Result<Value, ragon_web_server::admin::jobs::JobError>> {
+        let all = self.list(None);
+        let id = id.to_owned();
+        Box::pin(async move {
+            all.await?.into_iter().find(|job| job["id"] == id.as_str()).ok_or(ragon_web_server::admin::jobs::JobError::Missing)
+        })
+    }
+    fn cancel(&self, _node: &str, _id: &str, _by_id: &str, _by_name: &str) -> ragon_web_server::admin::Boxed<Result<Value, ragon_web_server::admin::jobs::JobError>> {
+        panic!("a hidden job is never cancelled")
+    }
+    fn log(&self, _node: &str, _id: &str, _from: usize) -> ragon_web_server::admin::Boxed<Result<ragon_web_server::admin::jobs::LogChunk, ragon_web_server::admin::jobs::JobError>> {
+        panic!("a hidden job's log is never read")
+    }
+}
+
+#[tokio::test]
+async fn a_scoped_key_sees_only_its_own_accounts_operations_of_granted_actions() {
+    let env = env("rest-operations", true, &[]).await;
+    let store = Arc::new(KeyStore::new(env.server.admin.clock.clone(), None));
+    env.server.admin.set_parts(move |parts| parts.keys = store);
+    env.server.admin.jobs.set_board(Arc::new(TwoStarters));
+    let operate = rest_key(&env, "operate", &["chat.stop"], 2).await;
+    let mut list = Spec::get(&format!("v1/nodes/{N1}/operations")).as_token(operate);
+    list.origin = None;
+    let (status, body) = send(&env, &list).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let ids: Vec<Value> = json_of(&body)["items"].as_array().unwrap().iter().map(|i| i["id"].clone()).collect();
+    assert_eq!(ids, [json!("aaaaaaaaaaaaaaaa")]);
+    for hidden in ["bbbbbbbbbbbbbbbb", "cccccccccccccccc"] {
+        // The record itself is `getOperation`, which refuses a key by scope; the other routes hide the job.
+        let mut record = Spec::get(&format!("v1/nodes/{N1}/operations/{hidden}")).as_token(operate);
+        record.origin = None;
+        assert_eq!(send(&env, &record).await.0, StatusCode::FORBIDDEN, "{hidden}");
+        for path in [format!("operations/{hidden}/log"), format!("operations/{hidden}/artifact")] {
+            let mut request = Spec::get(&format!("v1/nodes/{N1}/{path}")).as_token(operate);
+            request.origin = None;
+            assert_eq!(send(&env, &request).await.0, StatusCode::NOT_FOUND, "{path}");
+        }
+        let mut cancel = rest_post(N1, &format!("operations/{hidden}:cancel"), json!({}), 9);
+        cancel.origin = None;
+        assert_eq!(send(&env, &cancel.as_token(operate)).await.0, StatusCode::NOT_FOUND);
+    }
+}
+
+#[tokio::test]
+async fn a_read_key_cancels_nothing_and_a_key_without_a_scope_reaches_no_operation() {
+    let env = env("rest-operation-scopes", true, &[]).await;
+    let store = Arc::new(KeyStore::new(env.server.admin.clock.clone(), None));
+    env.server.admin.set_parts({
+        let store = store.clone();
+        move |parts| parts.keys = store
+    });
+    env.server.admin.jobs.set_board(Arc::new(TwoStarters));
+    let read = rest_key(&env, "read", &["status"], 2).await;
+    let mut cancel = rest_post(N1, "operations/dddddddddddddddd:cancel", json!({}), 9);
+    cancel.origin = None;
+    assert_eq!(send(&env, &cancel.as_token(read)).await.0, StatusCode::FORBIDDEN);
+
+    let set = ["chat.stop".to_string()];
+    env.users.lock().unwrap().insert("tok-key".into(), json!({ "user_id": "u1", "username": "ana", "role": "admin", "key_name": "ci", "admin_key": true }));
+    store.mint(&env.server.policy.admin_actions, "u1", "ana", "ci", &ragon_web_server::auth::sha256_hex("tok-key"), &set, "1h").unwrap();
+    // With the page's own Origin, so the request is admitted as far as the routes themselves.
+    for path in ["operations", "operations/aaaaaaaaaaaaaaaa/log", "operations/aaaaaaaaaaaaaaaa/artifact"] {
+        let request = Spec::get(&format!("v1/nodes/{N1}/{path}")).as_token("tok-key");
+        assert_eq!(send(&env, &request).await.0, StatusCode::NOT_FOUND, "{path}");
+    }
+    let mut cancel = rest_post(N1, "operations/aaaaaaaaaaaaaaaa:cancel", json!({}), 10);
+    assert_eq!(send(&env, &cancel.as_token("tok-key")).await.0, StatusCode::NOT_FOUND);
+}
+
+/// One running job of `u1`, and every cancel ticket the board was asked for.
+struct OneRunning(Arc<Mutex<Vec<String>>>);
+
+impl OneRunning {
+    fn jobs() -> Vec<Value> {
+        let job = |id: &str, state: &str| {
+            json!({ "id": id, "node": N1, "action": "chat.stop", "admin": { "id": "u1", "username": "ana" }, "started": "2026-12-01T09:00:00Z", "state": state })
+        };
+        vec![job("aaaaaaaaaaaaaaaa", "running"), job("eeeeeeeeeeeeeeee", "done")]
+    }
+}
+
+impl ragon_web_server::admin::jobs::JobBoard for OneRunning {
+    fn list(&self, _node: Option<&str>) -> ragon_web_server::admin::Boxed<Result<Vec<Value>, ragon_web_server::admin::jobs::JobError>> {
+        Box::pin(async { Ok(OneRunning::jobs()) })
+    }
+    fn job(&self, id: &str) -> ragon_web_server::admin::Boxed<Result<Value, ragon_web_server::admin::jobs::JobError>> {
+        let found = OneRunning::jobs().into_iter().find(|job| job["id"] == id);
+        Box::pin(async move { found.ok_or(ragon_web_server::admin::jobs::JobError::Missing) })
+    }
+    fn allow_cancel(&self, request_key: &str) -> ragon_web_server::admin::Boxed<Result<(), ragon_web_server::admin::jobs::JobError>> {
+        self.0.lock().unwrap().push(request_key.to_owned());
+        Box::pin(async { Ok(()) })
+    }
+    fn cancel(&self, _node: &str, id: &str, _by_id: &str, _by_name: &str) -> ragon_web_server::admin::Boxed<Result<Value, ragon_web_server::admin::jobs::JobError>> {
+        let found = OneRunning::jobs().into_iter().find(|job| job["id"] == id);
+        Box::pin(async move { found.ok_or(ragon_web_server::admin::jobs::JobError::Missing) })
+    }
+    fn log(&self, _node: &str, _id: &str, _from: usize) -> ragon_web_server::admin::Boxed<Result<ragon_web_server::admin::jobs::LogChunk, ragon_web_server::admin::jobs::JobError>> {
+        panic!("no log is read here")
+    }
+}
+
+#[tokio::test]
+async fn a_cancel_request_id_belongs_to_one_credential_and_one_command() {
+    let env = env("rest-cancel-ids", true, &[]).await;
+    let store = Arc::new(KeyStore::new(env.server.admin.clock.clone(), None));
+    env.server.admin.set_parts(move |parts| parts.keys = store);
+    let tickets: Arc<Mutex<Vec<String>>> = Arc::default();
+    env.server.admin.jobs.set_board(Arc::new(OneRunning(tickets.clone())));
+    let operate = rest_key(&env, "operate", &["chat.stop"], 2).await;
+    let cancel = |job: &str, id| rest_post(N1, &format!("operations/{job}:cancel"), json!({}), id);
+    // Minted before anything holds the node: a change waits for its lock.
+    let mut mint = Spec::post("run", run_body(N1, "admin.key.mint", json!({ "name": "old", "actions": ["dashboard.summary"], "expires": "1d" }), 933));
+    mint.body.as_mut().unwrap()["stepUp"] = json!("good");
+    let (status, body) = send(&env, &mint).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let old: &'static str = Box::leak(json_of(&body)["result"]["once"]["key"].as_str().expect("minted").to_owned().into_boxed_str());
+
+    // The same ID from the session and from a key of that account: two requests, two tickets.
+    let (status, body) = send(&env, &cancel("aaaaaaaaaaaaaaaa", 930)).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let mut keyed = cancel("aaaaaaaaaaaaaaaa", 930).as_token(operate);
+    keyed.origin = None;
+    let (status, body) = send(&env, &keyed).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let seen = tickets.lock().unwrap().clone();
+    assert_eq!(seen.len(), 2);
+    assert_ne!(seen[0], seen[1]);
+    // Both are bound in the intent store the commands use, which a restart keeps.
+    let stored = std::fs::read_to_string(env.server.config.state_dir.join("admin-v1-intents.json")).unwrap();
+    assert_eq!(stored.matches("cancel:aaaaaaaaaaaaaaaa").count(), 2, "{stored}");
+
+    // An ID that already started a command cannot also cancel.
+    *env.answer.lock().unwrap() = RunAnswer::Started { job: "job-stop-1".into(), member: false };
+    assert_eq!(send(&env, &rest_post(N1, "server:stop", json!({}), 931)).await.0, StatusCode::ACCEPTED);
+    assert_eq!(send(&env, &cancel("aaaaaaaaaaaaaaaa", 931)).await.0, StatusCode::CONFLICT);
+    assert_eq!(tickets.lock().unwrap().len(), 2);
+
+    // An ended job is not told to stop, and the request is still on record.
+    assert_eq!(send(&env, &cancel("eeeeeeeeeeeeeeee", 932)).await.0, StatusCode::ACCEPTED);
+    let audit = last_audit(&env);
+    assert_eq!((audit["action"].as_str(), audit["result"].as_str()), (Some("admin/cancel"), Some("ended")));
+    // Its ID was still checked against the node's receipts.
+    assert_eq!(tickets.lock().unwrap().len(), 3);
+
+    // An unknown node and a key from before scopes look like a path that is not there.
+    let hidden = (StatusCode::NOT_FOUND, "Not found.\n".to_owned());
+    let unknown = "99999999-9999-4999-8999-999999999999";
+    assert_eq!(send(&env, &Spec::get(&format!("v1/nodes/{unknown}/operations"))).await, hidden);
+    let inventory = Spec::get(&format!("v1/nodes/{N1}/operations")).as_token(old);
+    assert_eq!(send(&env, &inventory).await, hidden);
+}
+
 /// Mint through the HTTP route and the stand-in accounts service; return its one-time value.
 async fn rest_key(env: &Env, scope: &str, actions: &[&str], id: u32) -> &'static str {
     let mut request = rest_post(N1, "admin-keys:mint", json!({
