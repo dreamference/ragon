@@ -463,8 +463,8 @@ def test_a_provider_outage_refuses_and_opens_nothing(node, failing):
 
 
 def test_the_real_limiter_counts_each_start_once_and_says_when_to_retry(node):
-    node.pass_test()
     node.oauth.limiter.clock = node.clock
+    node.pass_test()
     node.clock.now += 61
     asked = (
         ("start", {"purpose": "signin"}),
