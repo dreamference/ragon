@@ -368,8 +368,10 @@ async function webDownloadBundle(node: string, jobId: string): Promise<Downloade
 function successful({ status, body }: Answer): ObjectValue {
   if (status < 200 || status >= 300) {
     const object = body !== null && typeof body === "object" ? body as ObjectValue : undefined;
-    const reason = typeof object?.refused === "string" ? object.refused : undefined;
-    throw new AdminAnswerError(en.failed, status, object?.needsPassword === true, reason);
+    // The unversioned routes say it in `refused`; the v1 envelope says it in `error.code`.
+    const code = (object?.error as ObjectValue | undefined)?.code;
+    const reason = typeof object?.refused === "string" ? object.refused : typeof code === "string" ? code : undefined;
+    throw new AdminAnswerError(en.failed, status, object?.needsPassword === true || reason === "no_password", reason);
   }
   return object(body);
 }
