@@ -9,6 +9,7 @@ forge/windows/README.md.
 
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -200,6 +201,7 @@ def test_pe_normalize_makes_the_stamps_depend_on_the_code_alone():
         module.normalize(b"not a pe file" * 10, 0)
 
 
+@pytest.mark.skipif(shutil.which("unzip") is None, reason="needs unzip")
 def test_stage_lays_out_the_forge_with_busybox_as_sh_and_awk(tmp_path):
     import zipfile
 

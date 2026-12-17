@@ -311,6 +311,8 @@ def test_the_installer_without_a_root_only_prints_and_refuses_bad_paths(tmp_path
 
 # ---- the backup --------------------------------------------------------------------------------
 
+needs_sqlite3 = pytest.mark.skipif(shutil.which("sqlite3") is None, reason="needs sqlite3")
+
 
 def backup_stand_in(tmp_path: Path, dump_exit: int = 0) -> tuple[Path, Path, Path]:
     binary = tmp_path / "forgejo"
@@ -327,6 +329,7 @@ def backup_stand_in(tmp_path: Path, dump_exit: int = 0) -> tuple[Path, Path, Pat
     return binary, data, tmp_path / "backups"
 
 
+@needs_sqlite3
 def test_the_backup_writes_a_set_with_a_consistent_snapshot_and_keeps_three(tmp_path: Path) -> None:
     binary, data, dest = backup_stand_in(tmp_path)
     sets = []
@@ -453,6 +456,7 @@ def test_published_digest_matches_signed_bytes(tmp_path: Path) -> None:
     ]
 
 
+@needs_sqlite3
 def test_retention_ignores_unrelated_prefixed_entries(tmp_path: Path) -> None:
     binary, data, dest = backup_stand_in(tmp_path)
     dest.mkdir()
@@ -474,6 +478,7 @@ def test_retention_ignores_unrelated_prefixed_entries(tmp_path: Path) -> None:
     assert len(list(dest.glob("forge-*/dump.zip"))) == 2
 
 
+@needs_sqlite3
 def test_repeated_timestamp_preserves_the_published_set(tmp_path: Path) -> None:
     binary, data, dest = backup_stand_in(tmp_path)
     clock = tmp_path / "date"
@@ -489,6 +494,7 @@ def test_repeated_timestamp_preserves_the_published_set(tmp_path: Path) -> None:
     assert {p.name: p.read_bytes() for p in published.iterdir()} == expected
 
 
+@needs_sqlite3
 def test_simultaneous_publication_never_nests_or_replaces(tmp_path: Path) -> None:
     binary, data, dest = backup_stand_in(tmp_path)
     clock = tmp_path / "date"
