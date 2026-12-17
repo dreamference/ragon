@@ -3,7 +3,7 @@ import { renderToStaticMarkup as render } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { AdminShell } from "../../AdminShell";
 import { mockPrimary, type AdminTransport, type Result, type StepUpRequired } from "../../transport";
-import { EnergyPage, EnergyTables } from "./EnergyPage";
+import { EnergyLayout, EnergyPage, EnergyTables, QuietHoursSection } from "./EnergyPage";
 import { loadEnergy, parseEnergy, saveQuietHours, validQuietHours } from "./energy";
 
 const span = { from: "22:00", to: "06:00" };
@@ -110,5 +110,21 @@ describe("A56 energy", () => {
     expect(html).toContain("Showing 1–25 of 30 readings");
     expect(html).toContain("Page 1 of 2");
     expect(html).not.toContain('type="checkbox"');
+  });
+});
+
+describe("F19 energy quiet hours near the summary", () => {
+  it("puts the quiet-hours settings with the current UTC interval after the summary and before the long readings", () => {
+    const view = parseEnergy(fields).telemetry!;
+    const html = render(h(EnergyLayout, {
+      view, error: "", controls: h("span", null, "period-controls"),
+      quiet: h(QuietHoursSection, { saved: { from: "22:00", to: "06:00" }, children: h("span", null, "quiet-form") }),
+    }));
+    expect(html).toContain('<section class="admin-quiet-hours" aria-label="Background quiet hours"><h3>Background quiet hours</h3><p role="status">Current quiet hours: 22:00 to 06:00 UTC.</p>');
+    const at = (needle: string) => { const index = html.indexOf(needle); expect(index, needle).toBeGreaterThanOrEqual(0); return index; };
+    expect(at("Current watts")).toBeLessThan(at("Background quiet hours"));
+    expect(at("quiet-form")).toBeLessThan(at("period-controls"));
+    expect(at("period-controls")).toBeLessThan(at("<table"));
+    expect(render(h(QuietHoursSection, { saved: null, children: null }))).toContain("Quiet hours are off.");
   });
 });

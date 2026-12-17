@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { askAnchor } from "../../ask/anchors";
 import {
   compareNullableNumber,
@@ -164,17 +164,50 @@ function EnergyDailySection({
   </>;
 }
 
+/** The current readings: the summary the page opens with. */
+export function EnergySummary({ view }: { view: EnergyReadings }) {
+  return <dl>
+    <dt>{t.nowWatts}</dt><dd>{sensor(view.current?.watts ?? null)}</dd>
+    <dt>{t.nowTemperature}</dt><dd>{sensor(view.current?.celsius ?? null)}</dd>
+    {view.current && <><dt>{t.sampledAt}</dt><dd>{utc(view.current.at)}</dd></>}
+  </dl>;
+}
+
 export function EnergyTables({ view, pageSize = ENERGY_PAGE_SIZE }: { view: EnergyReadings; pageSize?: number }) {
+  return <div><EnergySummary view={view} /><EnergyHistory view={view} pageSize={pageSize} /></div>;
+}
+
+/** The long part: readings of the period and the daily estimates. */
+export function EnergyHistory({ view, pageSize = ENERGY_PAGE_SIZE }: { view: EnergyReadings; pageSize?: number }) {
   return <div>
-    <dl>
-      <dt>{t.nowWatts}</dt><dd>{sensor(view.current?.watts ?? null)}</dd>
-      <dt>{t.nowTemperature}</dt><dd>{sensor(view.current?.celsius ?? null)}</dd>
-      {view.current && <><dt>{t.sampledAt}</dt><dd>{utc(view.current.at)}</dd></>}
-    </dl>
     {!view.readings.length && !view.perDay.length && <p>{t.none}</p>}
     {!!view.readings.length && <EnergyReadingsSection readings={view.readings} pageSize={pageSize} />}
     {!!view.perDay.length && <EnergyDailySection perDay={view.perDay} pageSize={pageSize} />}
   </div>;
+}
+
+/** Background quiet hours as a labelled settings section: the current interval in UTC, then the editor. */
+export function QuietHoursSection({ saved, children }: { saved: QuietHours | null | undefined; children: ReactNode }) {
+  return <section className="admin-quiet-hours" aria-label={t.quietTitle}>
+    <h3>{t.quietTitle}</h3>
+    <p role="status">{saved ? t.quietNow(saved.from, saved.to) : saved === null ? t.off : ""}</p>
+    <p className="admin-help">{t.quietNote}</p>
+    {children}
+  </section>;
+}
+
+/** Page order: summary, the quiet-hours settings near it, then the period controls and the long readings. */
+export function EnergyLayout({ view, error, quiet, controls }: { view: EnergyReadings | null; error: string; quiet: ReactNode; controls: ReactNode }) {
+  return <>
+    {error && <p role="alert">{error}</p>}
+    {view && <EnergySummary view={view} />}
+    {quiet}
+    <section className="admin-energy-history" aria-label={t.history}>
+      <h3>{t.history}</h3>
+      {controls}
+      {view && <EnergyHistory view={view} />}
+    </section>
+  </>;
 }
 
 interface Props { transport: AdminTransport; node: string }
@@ -239,13 +272,11 @@ function NodeEnergy({ transport, node }: Props) {
   const span = draft ?? savedSpan ?? empty;
   const valid = validQuietHours(span.from, span.to);
   return <section aria-label={t.title}>
-    <label>{t.period} <select {...askAnchor("energy", "energy.show.period")} value={period} onChange={e => setPeriod(e.target.value as Period)}>
-      {periods.map(p => <option key={p} value={p}>{label[p]}</option>)}</select></label>
-    <button onClick={() => setRefresh(count => count + 1)}>{t.refresh}</button>
-    {error && <p role="alert">{error}</p>}
-    {view && <EnergyTables view={view} />}
-    <h3>{t.quietTitle}</h3><p>{t.quietNote}</p>
-    {savedSpan === null && <p>{t.off}</p>}
+    <EnergyLayout view={view} error={error} controls={<>
+      <label>{t.period} <select {...askAnchor("energy", "energy.show.period")} value={period} onChange={e => setPeriod(e.target.value as Period)}>
+        {periods.map(p => <option key={p} value={p}>{label[p]}</option>)}</select></label>
+      <button onClick={() => setRefresh(count => count + 1)}>{t.refresh}</button>
+    </>} quiet={<QuietHoursSection saved={savedSpan}>
     <fieldset disabled={savedSpan === undefined || saving}>
       <legend>{t.quietUtc}</legend>
       <label>{t.quietFrom} <input {...askAnchor("energy", "quiet-hours.set.from")} type="time" value={span.from} onChange={e => setDraft({ ...span, from: e.target.value })} /></label>
@@ -254,5 +285,6 @@ function NodeEnergy({ transport, node }: Props) {
       <button data-ask-part="quiet-hours.set" disabled={!savedSpan} onClick={() => void save(null)}>{t.clear}</button>
       {draft && !valid && <p role="alert">{t.badTime}</p>}
     </fieldset>
-    {note && <p role="status">{note}</p>}</section>;
+    {note && <p role="status">{note}</p>}
+    </QuietHoursSection>} /></section>;
 }
