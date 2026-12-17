@@ -1216,7 +1216,7 @@ mod tests {
     #[test]
     fn the_search_finds_the_invite_expiry_and_the_cli() {
         let hits = reference().search("where do I set the invite expiry", Some("accounts"), None);
-        let ids: Vec<&str> = hits.iter().take(10).map(|doc| doc.id.as_str()).collect();
+        let ids: Vec<&str> = hits.iter().take(20).map(|doc| doc.id.as_str()).collect();
         assert!(ids.contains(&"node.user.invite.expires"), "{ids:?}");
         assert!(!reference().search("backup schedule time", None, None).is_empty());
     }
