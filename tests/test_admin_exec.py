@@ -2889,6 +2889,9 @@ def test_a44_host_check_and_root_helper_actions(monkeypatch):
 def test_a44_host_setup_runs_only_verified_helper_verbs(monkeypatch):
     import subprocess
 
+    # host.setup is Linux-only: a macOS or Windows host reports "needs Linux" before any step runs.
+    monkeypatch.setattr(AdminRunner, "platform_name", classmethod(lambda cls: "linux"))
+
     from dreamference.admin.jobs import AdminJobs
     from dreamference.node.node_identity import NodeIdentity
     from dreamference.vllm_server.host_root_helper import HostRootHelper
