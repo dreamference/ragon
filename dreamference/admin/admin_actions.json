@@ -20,6 +20,9 @@
       "password": "secret",
       "ask": "uuid?"
     },
+    "admin/v1/unlock": {
+      "password": "secret"
+    },
     "admin/jobs": {
       "node": "nodeId?",
       "state": [

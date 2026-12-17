@@ -120,6 +120,7 @@ const ROUTES: Readonly<Record<string, { method: "GET" | "POST"; path: string }>>
   "admin/nodes": { method: "GET", path: "nodes" },
   "admin/run": { method: "POST", path: "run" },
   "admin/stepUp": { method: "POST", path: "v1/session/step-ups" },
+  "admin/v1/unlock": { method: "POST", path: "v1/session:unlock" },
   "admin/v1/askReview": { method: "POST", path: "v1/assistant/reviews" },
   "admin/v1/askCancel": { method: "POST", path: "v1/assistant/reviews:cancel" },
   "admin/v1/askAdmin": { method: "POST", path: "v1/assistant/answers" },

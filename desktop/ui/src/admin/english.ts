@@ -306,4 +306,10 @@ export const en = {
   fieldLengthError: (max: number) => `Use at most ${max} characters.`,
   fieldCheck: "Check the marked fields; nothing was sent.",
   notDone: "Not done; your entries are kept so you can correct them.",
+  accountPassword: "Your account password",
+  idleLockTitle: "Admin mode locked",
+  idleLockNotice: "Admin mode locked after 30 minutes without activity. Enter your account password to continue.",
+  idleUnlockAction: "Unlock Admin",
+  idleUnlocking: "Unlocking…",
+  idleUnlockFailed: "The password was not accepted.",
 };
