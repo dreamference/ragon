@@ -541,7 +541,8 @@ $env:HOME = $home2; $env:USERPROFILE = $home2; $env:CODEX_HOME = $codex
 $env:DREAMFERENCE_VLLM_HOST = 'http://127.0.0.1:8000'
 $env:PATH = (Split-Path $ragon) + ';' + $env:PATH
 $used = (Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue).LocalPort
-$port = (3140..3199 | ? { $used -notcontains $_ } | Select-Object -First 1)
+$port = (__PORTS__ | ? { $used -notcontains $_ } | Select-Object -First 1)
+if (-not $port) { [Console]::Error.WriteLine('no free web port on the node'); exit 3 }
 $p = Start-Process -FilePath $ragon -ArgumentList @('web', 'serve', '--lan', '--port', "$port") -WorkingDirectory $root `
      -NoNewWindow -PassThru -RedirectStandardOutput (Join-Path $root 'web.out') -RedirectStandardError (Join-Path $root 'web.err')
 $ready = $false
@@ -950,11 +951,13 @@ def check_one_node_windows(
     engines: list[str],
     ragon_bin: str = "",
     open_port: bool = False,
+    port: int = 0,
 ) -> list[dict[str, Any]]:
     """`check_one_node` for a Windows node: PowerShell staging, accounts forwarded over ssh -R.
 
     A port the node's firewall blocks is a FAIL ("not reachable"), not something to work around,
-    unless `open_port` asks for a temporary rule (named after the run, removed at teardown)."""
+    unless `open_port` asks for a temporary rule (named after the run, removed at teardown).
+    `port` serves on that port only (3100: the one a node's own rule opens); 0 takes a free one."""
     if account_host != "local":
         raise RuntimeError("a Windows node needs --account-host local (its accounts are forwarded)")
     tag = secrets.token_hex(5)
@@ -971,7 +974,8 @@ def check_one_node_windows(
     try:
         create_test_account(account_host, username, password)
         account_created = True
-        serve = win_script(WIN_SERVE_PS, run_name, ragon_bin, OPEN_PORT="$true" if open_port else "$false")
+        serve = win_script(WIN_SERVE_PS, run_name, ragon_bin, OPEN_PORT="$true" if open_port else "$false",
+                           PORTS=str(port) if port else "3140..3199")
         session = subprocess.Popen(
             win_ssh_argv(node_host, serve, forward_accounts=True),
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
@@ -1078,6 +1082,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--windows-open-port",
         action="store_true",
         help="Add a temporary inbound firewall rule for the scratch port on Windows nodes",
+    )
+    parser.add_argument(
+        "--windows-port",
+        type=int,
+        default=0,
+        help="Serve on this port on Windows nodes (3100: the node's own firewall rule opens it)",
     )
     parser.add_argument(
         "--ragon-bin",
@@ -1202,6 +1212,7 @@ def main(argv: list[str] | None = None) -> int:
                     engines=engines,
                     ragon_bin=args.ragon_bin,
                     open_port=args.windows_open_port,
+                    port=args.windows_port,
                 ))
                 continue
             node_res = check_one_node(
