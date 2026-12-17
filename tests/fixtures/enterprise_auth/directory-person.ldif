@@ -1,0 +1,10 @@
+dn: uid=@NAME@,ou=people,@BASE_DN@
+objectClass: inetOrgPerson
+objectClass: organizationalPerson
+cn: @NAME@ Test
+sn: Test
+givenName: @NAME@
+uid: @NAME@
+mail: @NAME@@example.test
+userPassword: @HASH@
+
