@@ -290,4 +290,38 @@ describe("web Account static page (S03, S04, F1b, heading hierarchy)", () => {
     expect(dialog?.hidden).toBe(true);
     expect(calls.some((c) => c.method === "DELETE" && c.path === "/api/admin/v1/account/sessions")).toBe(true);
   });
+
+  it("labels the administration boundary and separates personal from whole-account actions (X4)", () => {
+    const personalPos = ACCOUNT_HTML.indexOf('id="personal-account"');
+    const wholePos = ACCOUNT_HTML.indexOf('id="whole-account"');
+    const adminPos = ACCOUNT_HTML.indexOf('id="admin"');
+    expect(personalPos).toBeGreaterThan(-1);
+    expect(wholePos).toBeGreaterThan(personalPos);
+    expect(adminPos).toBeGreaterThan(wholePos);
+
+    const personalSlice = ACCOUNT_HTML.slice(personalPos, wholePos);
+    const wholeSlice = ACCOUNT_HTML.slice(wholePos, adminPos);
+    const adminSlice = ACCOUNT_HTML.slice(adminPos);
+
+    expect(personalSlice).toContain(">Your account</h2>");
+    expect(personalSlice).toContain('id="signout"');
+    expect(personalSlice).toContain('id="sessions"');
+    expect(personalSlice).toContain('id="keys"');
+    expect(personalSlice).toContain('id="bindings"');
+    expect(personalSlice).toContain('id="password-form"');
+    expect(personalSlice).toContain('id="usage"');
+    expect(personalSlice).not.toContain('id="delete-form"');
+    expect(personalSlice).not.toContain('id="users"');
+
+    expect(wholeSlice).toContain(">Whole-account actions</h2>");
+    expect(wholeSlice).toContain('id="delete-form"');
+    expect(wholeSlice).toContain("Sign out");
+    expect(wholeSlice).not.toContain('id="users"');
+
+    expect(adminSlice).toContain(">Administration</h2>");
+    expect(adminSlice).toContain("Administrator boundary");
+    expect(adminSlice).toContain('data-admin-control="account-open-admin">Ragon home</a>');
+    expect(adminSlice).toContain("choose Admin, then Accounts");
+    expect(adminSlice).toContain('id="users"');
+  });
 });
