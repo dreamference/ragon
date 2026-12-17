@@ -49,8 +49,8 @@ SEARCH_QUERY: Final[str] = "install"
 SEARCH_WAIT_S: Final[float] = 8.0
 SLACK: Final[float] = 1.0
 
-LIGHT_JS = """(() => {
-  const input = document.querySelector('input[name="__palette"][data-md-color-scheme="default"]');
+DARK_JS = """(() => {
+  const input = document.querySelector('input[name="__palette"][data-md-color-scheme="slate"]');
   if (!input) return false;
   input.checked = true;
   input.dispatchEvent(new Event("change", { bubbles: true }));
@@ -221,12 +221,12 @@ def check_one(
             SQ.IDLE_TIMEOUT_S,
         )
         time.sleep(0.5)
-        if scheme == "light":
-            # The docs are dark by default whatever the system prefers (owner ruling 2026-12-01); the light
+        if scheme == "dark":
+            # The docs are light by default whatever the system prefers (owner ruling 2026-12-17); the dark
             # scheme is reached through the palette switch, as a visitor does.
             chrome.send(
                 "Runtime.evaluate",
-                {"expression": LIGHT_JS, "returnByValue": True},
+                {"expression": DARK_JS, "returnByValue": True},
                 session=session,
             )
             time.sleep(0.5)
