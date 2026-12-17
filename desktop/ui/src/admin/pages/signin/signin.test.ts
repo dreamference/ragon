@@ -6,6 +6,8 @@ import { submit } from "../../ActionForm";
 import { connectAdmin } from "../../production";
 import type { Session } from "../../transport";
 import { SigninOnceDialog } from "./SigninPage";
+import { AccountDetail } from "../accounts/AccountDetail";
+import { parseProvider } from "./signin";
 import { signinText } from "./english";
 import {
   isWayBack, loadSignin, modeRequest, parseLinks, parsePreview, parseStatus, personRequest, requiredAvailable,
@@ -35,7 +37,7 @@ const readyPreview = { ...blockedPreview, conditions: { testedRevision: true, ad
 describe("enterprise sign-in screens", () => {
   it("parses the status, the preview and the links, and drops what is malformed", () => {
     expect(parseStatus({ mode: "sideways" })).toBeUndefined();
-    const status = parseStatus({ mode: "optional", revision: 3, active: { revision: 2, label: "Example", issuer: "https://idp.example.com/realms/a", clientId: "c" }, staged: true, lastTest: { ok: true, at: 1_700_000_000 } });
+    const status = parseStatus({ mode: "optional", revision: 3, active: { revision: 2, label: "Example", issuer: "https://idp.example.com/realms/a", clientId: "c" }, staged: null, lastTest: { ok: true, at: 1_700_000_000 } });
     expect(status?.active?.label).toBe("Example");
     expect(status?.lastTest).toEqual({ ok: true, at: 1_700_000_000 });
     const preview = parsePreview(blockedPreview);
@@ -124,5 +126,31 @@ describe("enterprise sign-in screens", () => {
     expect(page).toContain(signinText.loading);
     const plain = render(h(AdminPage, { area: "accounts", node: transport.nodes[0], session: { ...admin, role: "user" }, transport, openJob: () => {} }));
     expect(plain).not.toContain(signinText.loading);
+  });
+
+  it("keeps the discovered endpoints, the callback and the secret flag of a revision", () => {
+    const staged = parseProvider({
+      revision: 3, label: "Co", issuer: "https://idp.example.com", clientId: "c", secretConfigured: true,
+      callback: "https://box.local:3100/auth/enterprise/callback", approved: false,
+      endpoints: { authorization: "https://idp.example.com/auth", token: "https://idp.example.com/token", userinfo: 7 },
+    });
+    expect(staged?.secretConfigured).toBe(true);
+    expect(staged?.approved).toBe(false);
+    expect(staged?.callback).toMatch(/\/auth\/enterprise\/callback$/);
+    expect(staged?.endpoints).toEqual([{ name: "authorization", url: "https://idp.example.com/auth" }, { name: "token", url: "https://idp.example.com/token" }]);
+    expect(parseProvider({ revision: 1 })?.endpoints).toBeNull();
+    expect(parseProvider(null)).toBeNull();
+  });
+
+  it("shows the real sign-in methods and the stable local id in the account detail", () => {
+    const account = { username: "ana", userId: "u-1234", hasPassword: false, role: "user", group: null, lastUse: null, lockedFor: 0, channels: [] } as never;
+    const link = { username: "ana", role: "user", issuer: "https://idp", subject: "ab…yz", checked: null, checkResult: null, review: false, suspended: false, unchecked: false };
+    const company = render(h(AccountDetail, { account, link, keys: [], canUnlock: false, busy: false, unlock: () => {} }));
+    expect(company).toContain("u-1234");
+    expect(company).not.toContain("<dd>password");
+    const none = render(h(AccountDetail, { account, link: undefined, keys: [], canUnlock: false, busy: false, unlock: () => {} }));
+    expect(none).not.toContain("<dd>password");
+    const both = render(h(AccountDetail, { account: { ...(account as object), hasPassword: true } as never, link, keys: [], canUnlock: false, busy: false, unlock: () => {} }));
+    expect(both).toContain("<dd>password, ");
   });
 });

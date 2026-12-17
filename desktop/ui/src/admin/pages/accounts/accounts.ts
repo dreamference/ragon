@@ -39,6 +39,8 @@ export interface AccountEntry {
   channels: ChannelEntry[];
   /** Seconds the sign-in lock lasts; null when the node did not report it. */
   lockedFor: number | null;
+  userId: string | null;
+  hasPassword: boolean | null;
 }
 
 export interface RemovedEntry {
@@ -156,6 +158,8 @@ export function parseAccountsSnapshot(
       devices,
       sessions,
       channels,
+      userId: typeof raw.userId === "string" && raw.userId ? raw.userId : null,
+      hasPassword: typeof raw.hasPassword === "boolean" ? raw.hasPassword : null,
       lockedFor: typeof raw.lockedFor === "number" && Number.isFinite(raw.lockedFor) ? Math.max(0, Math.floor(raw.lockedFor)) : null,
     });
   }

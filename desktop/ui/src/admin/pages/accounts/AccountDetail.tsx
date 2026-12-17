@@ -8,12 +8,13 @@ export function AccountDetail({ account, link, keys, canUnlock, busy, unlock }: 
   account: AccountEntry; link: LinkEntry | undefined; keys: readonly RegularKeyEntry[];
   canUnlock: boolean; busy: boolean; unlock(): void;
 }) {
-  const methods = [text.methodPassword, ...(link ? [text.methodCompany] : [])].join(", ");
+  const found = [...(account.hasPassword ? [text.methodPassword] : []), ...(link ? [text.methodCompany] : [])];
+  const methods = found.length ? found.join(", ") : account.hasPassword === null ? text.lockUnknown : text.methodNone;
   const own = keys.filter(key => key.username === account.username);
   return <details>
     <summary>{text.detail(account.username)}</summary>
     <dl>
-      <dt>{text.localId}</dt><dd>{account.username}</dd>
+      <dt>{text.localId}</dt><dd>{account.userId ?? text.lockUnknown}</dd>
       <dt>{text.methods}</dt><dd>{methods}</dd>
       <dt>{text.externalIdentity}</dt><dd>{link ? `${link.issuer} · ${link.subject}` : text.noLink}</dd>
       <dt>{text.lastRecheck}</dt><dd>{link
