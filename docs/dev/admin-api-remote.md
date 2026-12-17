@@ -55,7 +55,7 @@ The rules are those of the specification's "Node-to-node transport and SSH fallb
 | The target refuses the credential, role, policy, confirmation or rate limit | Reports the refusal. No SSH. |
 | The connection is lost after a change may have started | Recovers the receipt with the same request ID. SSH only when the target can establish that nothing started and claim the same intent; otherwise the outcome is reported as unknown. |
 
-A fallback is taken only where SSH can apply the same target, grant, confirmation, audit and deduplication checks; otherwise the operation is reported unavailable. The line said: `<node>: no Admin API (<reason>); used SSH.`
+A fallback is taken only where SSH can apply the same target, grant, confirmation, audit and deduplication checks; otherwise the operation is reported unavailable. The line said: `<node>: no Admin API (<reason>); used SSH.` With a node key stored, `node status`, `start`, `stop` and `set-model` sent over SSH are also written to the sender's Admin audit with the reason (`node_api_fallback.py`).
 
 SSH stays on the receiving side: an older sender keeps working against a new node. Setting up a node (`node add`, `node provision`, `node prepare`, `node authorize`) reaches a machine that has no API or no node key yet and stays on SSH.
 
