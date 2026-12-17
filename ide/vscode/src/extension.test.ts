@@ -34,6 +34,7 @@ const SIGNED_OUT = {
   local: true,
   node: "box",
   primary: "box",
+  company: false,
   signedIn: false,
   user: null,
   role: null,

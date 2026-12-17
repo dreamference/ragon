@@ -28,6 +28,7 @@ const SIGNED_OUT = {
   local: true,
   node: "box",
   primary: "box",
+  company: false,
   signedIn: false,
   user: null,
   role: null,
@@ -61,6 +62,8 @@ function gate(options: { answer?: (call: Call) => unknown; status?: unknown; rag
 }
 
 const signInMessage = (mode: string, password: string = SENTINEL) => ({ type: "account/signIn", mode, username: " ann ", password });
+// Messages in policy.json's `desktopAccount` that belong only to Electron (host-inventory.json `"ide": "none"`).
+const ELECTRON_ONLY = new Set(["account/companyStart", "account/companyCancel"]);
 
 describe("the panel's account messages (vectors/account.json)", () => {
   it("answers every accepted case and refuses every other before anything runs, naming no value it carried", async () => {
@@ -70,10 +73,13 @@ describe("the panel's account messages (vectors/account.json)", () => {
       const { gate: account, requests, runs } = gate({ answer: () => ({ id: 1, result: { type: "ragon", username: "ada", role: "user" } }) });
       const answer = await account.handle(testCase.message);
       const message = testCase.message as Record<string, unknown>;
-      if (!testCase.accept) {
+      if (!testCase.accept || ELECTRON_ONLY.has(String(message?.type))) {
         expect(isRefusal(answer), testCase.name).toBe(true);
         expect(requests, testCase.name).toEqual([]);
         expect(runs, testCase.name).toEqual([]);
+        if (testCase.accept) {
+          expect(answer, testCase.name).toEqual({ [FAILED]: `the Ragon panel does not send ${String(message.type)}` });
+        }
         const carried = message && typeof message === "object" && !Array.isArray(message) ? message : {};
         for (const key of ["username", "password", "confirm"]) {
           const value = carried[key];
@@ -102,7 +108,9 @@ describe("the panel's account messages (vectors/account.json)", () => {
   });
 
   it("tells the account messages from the protocol's", () => {
-    for (const type of ["account/state", "account/signIn", "account/signOut"]) expect(isAccountMessage({ type })).toBe(true);
+    for (const type of ["account/state", "account/signIn", "account/signOut", "account/companyStart", "account/companyCancel"]) {
+      expect(isAccountMessage({ type })).toBe(true);
+    }
     expect(isAccountMessage({ type: "account/login/start" })).toBe(false);
     expect(isAccountMessage({ type: "account/password" })).toBe(false);
     expect(isAccountMessage({ id: 1, method: "account/read", params: {} })).toBe(false);
