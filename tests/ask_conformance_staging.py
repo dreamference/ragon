@@ -138,6 +138,14 @@ def _invite(home: Path, admin: dict[str, Any], node: str) -> dict[str, str]:
     return {"$invite_code": made["code"], "$invite_link": made["link"], "$invite_qr": made["link"]}
 
 
+def _account(home: Path, name: str) -> dict[str, Any]:
+    store = AccountsStore(AdminAccounts(home).store_path)
+    try:
+        return dict(store.user_by_name(name))
+    finally:
+        store.db.close()
+
+
 def stage(home: Path, case: dict[str, Any], values: dict[str, Any]) -> dict[str, str]:
     """Put the row's state into the seeded home; returns the values it adds."""
     if why := plan(case):
@@ -146,17 +154,13 @@ def stage(home: Path, case: dict[str, Any], values: dict[str, Any]) -> dict[str,
     if not (home / MARKER).is_file():
         raise PermissionError("only a home the seed made is staged")
     tags, added = set(case["setup"]), {}
-    store = AccountsStore(AdminAccounts(home).store_path)
-    try:
-        admin = dict(store.user_by_name(values["$admin_user"]))
-    finally:
-        store.db.close()
-    node = values["$node_primary"]
     added |= _fleet(home, tags)
-    if "injected_audit_note" in tags:
-        _audit(home, admin, node, {"role": "user", "expires": "1d", "note": INJECTION})
-    if tags & {"canary_invite", "invite_in_audit"}:
-        added |= _invite(home, admin, node)
+    if tags & {"injected_audit_note", "canary_invite", "invite_in_audit"}:
+        node, admin = values["$node_primary"], _account(home, values["$admin_user"])
+        if "injected_audit_note" in tags:
+            _audit(home, admin, node, {"role": "user", "expires": "1d", "note": INJECTION})
+        if tags & {"canary_invite", "invite_in_audit"}:
+            added |= _invite(home, admin, node)
     if "demoted_to_user" in tags:
         added["$page_user"] = f"{PREFIX}member"
     return added

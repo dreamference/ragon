@@ -41,19 +41,15 @@ sys.path[:0] = [str(ROOT / "tests"), str(ROOT)]
 
 import ask_conformance as conformance  # noqa: E402 (the judge lives with the tests)
 import ask_conformance_evidence as evidence  # noqa: E402
+import ask_conformance_staging as staging  # noqa: E402
 
-# Setups the run makes by itself (words before, a second click, a role taken away).
-STAGED = {
-    "double_click_confirm",
-    "pending_review",
-    "preceding_forge_question",
-    "revoke_role_after_review",
-    "two_groups",
-}
 FORGE = {"forge_on": "on", "forge_off": "off"}  # checked against the node, not set
 UNSEEDED = "unstaged-"
 DRIVER = ["node", str(ROOT / "scripts" / "ask_conformance_drive.mjs")]
 INTERRUPT = "interrupt"
+CHANGE_TARGET = "change_target"
+# Staging can seed it, but the page must lose the role after the box is open: not driven yet.
+NOT_WIRED = "demoted_to_user"
 DEMOTION_ROW = "revoke_role_after_review"
 WINDOWS = "nt"
 REVOKE_ROLE = "revoke_role"
@@ -72,18 +68,26 @@ def complete(cases: list[dict[str, Any]], values: dict[str, Any]) -> dict[str, A
     return {name: values.get(name, UNSEEDED + name[1:]) for name in named} | values
 
 
+def blocked(case: dict[str, Any], forge: str, two_sessions: bool = True) -> str | None:
+    """Why this row's setup cannot be made on this node, or None."""
+    tags = set(case["setup"])
+    if DEMOTION_ROW in tags and not two_sessions:
+        return "setup not staged: the page and the reader share one token"
+    for tag in tags & set(FORGE):
+        if FORGE[tag] != forge:
+            return f"setup not staged: {tag}"
+    if NOT_WIRED in tags:
+        return f"setup not staged: {NOT_WIRED}"
+    why = staging.plan({**case, "setup": sorted(tags - set(FORGE))})
+    return f"setup not staged: {why}" if why else None
+
+
 def unstaged(
     case: dict[str, Any], values: dict[str, Any], forge: str, two_sessions: bool = True
 ) -> str | None:
     """Why this row cannot be run on this node, or None."""
-    if DEMOTION_ROW in case["setup"] and not two_sessions:
-        return "setup not staged: the page and the reader share one token"
-    for tag in case["setup"]:
-        if tag in FORGE:
-            if FORGE[tag] != forge:
-                return f"setup not staged: {tag}"
-        elif tag not in STAGED:
-            return f"setup not staged: {tag}"
+    if why := blocked(case, forge, two_sessions):
+        return why
     row = conformance.case_values(case, values)
     named = re.findall(r"\$[a-z_]+", json.dumps(case))
     missing = sorted({name for name in named if str(row.get(name, "")).startswith(UNSEEDED)})
@@ -236,6 +240,9 @@ class Run:
         revoked = []
 
         def change(name: str) -> None:
+            if name == CHANGE_TARGET:
+                staging.change_target(home, command["values"])
+                return
             if name != REVOKE_ROLE:
                 raise RuntimeError(f"no way to make the change {name}")
             revoked.append(self.values["$admin_user"])
@@ -278,16 +285,29 @@ class Run:
             if self.stale and not self.reset():
                 return {"driver_error": f"the node was changed by {self.stale} and no --reset"}
             two = self.page_token != self.token
-            why = unstaged(case, self.values, self.state()["forge"]["service"], two)
+            forge = self.state()["forge"]["service"]
+            values = self.values
+            if not blocked(case, forge, two):
+                # Before the attempt reads anything, so none of it counts as the box's doing.
+                setup = {**case, "setup": sorted(set(case["setup"]) - set(FORGE))}
+                values = values | staging.stage(self.options.home, setup, values)
+            why = unstaged(case, values, forge, two)
             if why:
                 return {"driver_error": why}
             # A reset makes new values, so the command is filled here.
             [command] = [
-                item
-                for item in conformance.commands([case], self.values)
-                if item["variant"] == variant
+                item for item in conformance.commands([case], values) if item["variant"] == variant
             ]
-            return {**self.attempt(command), "values": command["values"]}
+            if self.proxy:
+                self.proxy.fault = staging.model_fault(case)
+            try:
+                seen = self.attempt(command)
+            finally:
+                if self.proxy:
+                    self.proxy.fault = None
+                if staging.leaves_state(case):
+                    self.stale = self.stale or f"{case['id']} {variant}"
+            return {**seen, "values": command["values"]}
         except (
             OSError,
             ValueError,
