@@ -473,6 +473,14 @@ class AdminRunner:
                 HOST_HELPER_INSTALL: cls.host_root_helper_install,
                 HOST_HELPER_REMOVE: cls.host_root_helper_remove,
                 DIAG_BUNDLE: cls.diag_bundle,
+                "node.user.log": cls.node_user_log_report,
+                "remote.status": cls.remote_status_report,
+                "remote.peers": cls.remote_peers_report,
+                "matrix.status": cls.matrix_status_report,
+                "night.status": cls.night_status_report,
+                "night.every.list": cls.night_every_list_report,
+                "monitor.status": cls.monitor_status_report,
+                "monitor.history": cls.monitor_history_report,
                 AIRGAP_STATUS: cls.airgap_status,
                 AIRGAP_SET: cls.airgap_set,
                 SEARXNG_STATUS: cls.searxng_status,
@@ -3429,6 +3437,467 @@ class AdminRunner:
         }
         summary = messages.get(reason, cls._text("bundle_failed"))
         return cls._refused(summary, refused=reason, local=reason != REFUSED_NO_JOB)
+
+    # ---- Accounts log, Remote, Matrix, Night Shift and Monitor Report reads (row X15, part 2) -
+
+    @staticmethod
+    def _parse_account_audit_line(line: str, idx: int) -> dict[str, Any]:
+        time_part, _, rest = line.partition(" ")
+        _, sep, body = rest.partition(": ")
+        payload = body if sep else rest
+        parsed: dict[str, str] = {}
+        for token in payload.split():
+            key, eq, val = token.partition("=")
+            if eq and key in ("user", "event", "client", "result"):
+                parsed[key] = val
+        return {
+            "id": f"audit-{idx}",
+            "time": time_part,
+            "user": parsed.get("user", ""),
+            "event": parsed.get("event", ""),
+            "client": parsed.get("client", ""),
+            "result": parsed.get("result", ""),
+            "text": line[:MAX_LOG_LINE],
+        }
+
+    @classmethod
+    def node_user_log_report(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`node.user.log`: structured account audit journal entries over `days`."""
+        from dreamference.accounts.accounts_store import AUDIT_TAG
+
+        days = int(inputs.get("days", 90))
+        try:
+            result = subprocess.run(
+                [
+                    "journalctl",
+                    "--no-pager",
+                    "-t",
+                    AUDIT_TAG,
+                    "-o",
+                    "short-iso",
+                    "--since",
+                    f"-{days}d",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=30,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return {"ok": False, "summary": "Account audit journal unavailable.", "fields": {}}
+        if result.returncode != 0:
+            return {"ok": False, "summary": "Account audit journal unavailable.", "fields": {}}
+        raw_lines = [
+            ln.strip()
+            for ln in (result.stdout or "").splitlines()
+            if ln.strip() and not ln.startswith("-- ")
+        ][-MAX_LOG_LINES:]
+        items = [cls._parse_account_audit_line(ln, idx) for idx, ln in enumerate(raw_lines)]
+        return {
+            "summary": f"{len(items)} account audit line(s) over {days} day(s).",
+            "fields": {"days": days, "items": items},
+        }
+
+    @classmethod
+    def _remote_status_configured(cls, record: dict[str, Any]) -> dict[str, Any]:
+        from dreamference.remote.remote_access import ACTIVE, RENEW_DAYS, RemoteAccess
+        from dreamference.remote.remote_box import RemoteBox
+        from dreamference.remote.remote_certificate_authority import RemoteCertificateAuthority
+        from dreamference.remote.remote_control_plane import RemoteControlPlane
+        from dreamference.remote.remote_settings import RemoteSettings
+        from dreamference.remote.remote_tunnel import RemoteTunnel
+
+        dns_name = str(record["dns_name"])
+        ssh_to = record.get("ssh")
+        units = RemoteBox.unit_states(dns_name, ssh_to=ssh_to)
+        units_ok = units == {"haproxy": "active", "relay": "active"}
+        port = RemoteBox.check_public_port(dns_name, RemoteCertificateAuthority.ca_certificate())
+        port_ok = port == {"own": "verified", "other": "closed"}
+        expiry = RemoteCertificateAuthority.expiry(
+            RemoteSettings.path("certs", "control-plane.crt")
+        )
+        cert_days = int((expiry.timestamp() - time.time()) // DAY_SECONDS) if expiry else None
+        box_only = bool(record.get("box_only"))
+        tunnel_state = "box_only" if box_only else str(RemoteTunnel.state())
+        control_running = False if box_only else bool(RemoteControlPlane.running())
+        token = None if box_only else RemoteSettings.read_private("admin-token")
+        peers = RemoteControlPlane.peers(dns_name, token) if token else None
+        squatters = RemoteAccess.squatter_lines(peers, record) if peers is not None else []
+        connected = sum(1 for p in (peers or []) if p.get("connected"))
+        healthy = (
+            not box_only
+            and units_ok
+            and port_ok
+            and (cert_days is None or cert_days >= RENEW_DAYS)
+            and tunnel_state == ACTIVE
+            and control_running
+            and peers is not None
+            and not squatters
+        )
+        items: list[dict[str, Any]] = [
+            {"id": "box", "dnsName": dns_name, "ssh": ssh_to, "unitsOk": units_ok},
+            {
+                "id": "public-port",
+                "ok": port_ok,
+                "own": port.get("own") if isinstance(port, Mapping) else None,
+                "other": port.get("other") if isinstance(port, Mapping) else None,
+            },
+            {"id": "certificates", "daysRemaining": cert_days},
+            {
+                "id": "overlay",
+                "boxOnly": box_only,
+                "overlayName": record.get("overlay_name"),
+                "overlayDomain": record.get("overlay_domain"),
+                "tunnel": tunnel_state,
+                "controlRunning": control_running,
+            },
+            {
+                "id": "peers",
+                "reachable": peers is not None,
+                "enrolled": len(peers) if peers is not None else None,
+                "connected": connected if peers is not None else None,
+                "warnings": len(squatters),
+            },
+        ]
+        summary = (
+            f"Remote access healthy via {dns_name}."
+            if healthy
+            else f"Remote access needs attention on {dns_name}."
+        )
+        return {
+            "summary": summary,
+            "fields": {
+                "configured": True,
+                "healthy": healthy,
+                "dnsName": dns_name,
+                "boxOnly": box_only,
+                "overlayName": record.get("overlay_name"),
+                "overlayDomain": record.get("overlay_domain"),
+                "tunnel": tunnel_state,
+                "controlRunning": control_running,
+                "certificateDays": cert_days,
+                "enrolledPeers": len(peers) if peers is not None else None,
+                "connectedPeers": connected if peers is not None else None,
+                "items": items,
+            },
+        }
+
+    @classmethod
+    def remote_status_report(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`remote.status`: structured remote box, overlay, certificate, and peer health."""
+        del inputs
+        from dreamference.remote.remote_settings import RemoteSettings
+
+        record = RemoteSettings.read()
+        if record is None:
+            return {
+                "summary": "Remote access is not set up.",
+                "fields": {
+                    "configured": False,
+                    "healthy": False,
+                    "items": [{"id": "remote", "configured": False, "healthy": False}],
+                },
+            }
+        return cls._remote_status_configured(record)
+
+    @classmethod
+    def remote_peers_report(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`remote.peers`: structured enrolled overlay peers and squatter warnings."""
+        del inputs
+        from dreamference.remote.remote_access import RemoteAccess
+        from dreamference.remote.remote_control_plane import RemoteControlPlane
+        from dreamference.remote.remote_settings import RemoteSettings
+
+        record = RemoteSettings.read()
+        token = RemoteSettings.read_private("admin-token")
+        if record is None or not token:
+            return {
+                "summary": "Remote access is not set up.",
+                "fields": {"configured": False, "items": [], "warnings": []},
+            }
+        peers = RemoteControlPlane.peers(record["dns_name"], token)
+        if peers is None:
+            return {
+                "ok": False,
+                "summary": "Remote management control plane did not answer.",
+                "fields": {},
+            }
+        ordered = sorted(peers, key=lambda entry: str(entry.get("name", "")))
+        items = [
+            {
+                "id": str(peer.get("id") or peer.get("dns_label") or peer.get("name") or f"p-{i}"),
+                "name": str(peer.get("name") or ""),
+                "dnsLabel": str(peer.get("dns_label") or ""),
+                "connected": bool(peer.get("connected")),
+                "lastSeen": peer.get("last_seen"),
+                "os": str(peer.get("os") or ""),
+            }
+            for i, peer in enumerate(ordered)
+        ]
+        warnings = RemoteAccess.squatter_lines(peers, record)
+        connected = sum(1 for item in items if item["connected"])
+        return {
+            "summary": f"{len(items)} peer(s) enrolled, {connected} connected.",
+            "fields": {"configured": True, "warnings": warnings, "items": items},
+        }
+
+    @classmethod
+    def matrix_status_report(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`matrix.status`: structured Matrix homeserver state, front, bot, and allowed users."""
+        del inputs
+        from dreamference.chat.matrix_homeserver import (
+            MATRIX_CONTAINER,
+            TLS_PORT,
+            TLS_SERVICE_UNIT,
+            UNIT_ACTIVE,
+            MatrixHomeserver,
+        )
+
+        admin = MatrixHomeserver._load("matrix-admin.json")
+        config = MatrixHomeserver._load("matrix.json")
+        if not admin:
+            return {
+                "summary": "Matrix homeserver is not set up.",
+                "fields": {
+                    "configured": False,
+                    "running": False,
+                    "items": [{"id": "matrix", "configured": False, "running": False}],
+                },
+            }
+        server_name = str(admin.get("server_name") or "")
+        running = bool(MatrixHomeserver.container_running())
+        push = bool(admin.get("push"))
+        is_overlay = server_name == MatrixHomeserver.overlay_name()
+        if is_overlay:
+            probe = MatrixHomeserver._run(
+                ["systemctl", "--user", "is-active", TLS_SERVICE_UNIT], timeout=30
+            )
+            serving = probe.stdout.strip() == UNIT_ACTIVE
+            front_kind = "overlay"
+            front_target = f"https://{server_name}:{TLS_PORT}"
+        else:
+            tailscale = MatrixHomeserver.tailscale_name()
+            serving = bool(tailscale)
+            front_kind = "tailscale"
+            front_target = str(tailscale or "")
+        bot_user = config.get("user_id")
+        allowed = [str(u) for u in (config.get("allowed") or [])]
+        items: list[dict[str, Any]] = [
+            {
+                "id": "homeserver",
+                "serverName": server_name,
+                "container": MATRIX_CONTAINER,
+                "running": running,
+                "push": push,
+                "frontKind": front_kind,
+                "frontTarget": front_target,
+                "serving": serving,
+                "botUser": bot_user,
+                "allowedCount": len(allowed),
+            },
+            *[{"id": f"allowed:{user}", "kind": "allowed", "user": user} for user in allowed],
+        ]
+        summary = f"Matrix homeserver {server_name} is {'running' if running else 'stopped'}."
+        return {
+            "summary": summary,
+            "fields": {
+                "configured": True,
+                "serverName": server_name,
+                "container": MATRIX_CONTAINER,
+                "running": running,
+                "push": push,
+                "frontKind": front_kind,
+                "frontTarget": front_target,
+                "serving": serving,
+                "botUser": bot_user,
+                "allowed": allowed,
+                "items": items,
+            },
+        }
+
+    @classmethod
+    def night_status_report(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`night.status`: structured Night Shift schedule, queued/finished tasks, and reports."""
+        del inputs
+        from datetime import UTC, datetime
+
+        from dreamference.night_shift.night_shift_admin import NightShiftAdmin
+        from dreamference.night_shift.night_shift_queue import FINAL_STATUSES, NightShiftQueue
+        from dreamference.night_shift.night_shift_scheduler import NightShiftScheduler
+        from dreamference.vllm_server.model_gate import ModelGate
+
+        directory = NightShiftQueue.night_dir()
+        tasks = NightShiftQueue.tasks(directory)
+        until = ModelGate.paused_until()
+        enabled = bool(NightShiftScheduler.is_enabled())
+        window = NightShiftScheduler.configured_window()
+
+        def describe(task: Mapping[str, Any]) -> dict[str, Any]:
+            row: dict[str, Any] = {
+                "id": str(task["id"]),
+                "status": str(task["status"]),
+                "text": str(task.get("task", "")),
+            }
+            if task.get("decision") in ("taken", "dropped"):
+                row["decision"] = task["decision"]
+            return row
+
+        queue = [describe(task) for task in NightShiftAdmin.ordered(tasks)]
+        finished = [describe(task) for task in tasks if task.get("status") in FINAL_STATUSES]
+        reports = NightShiftAdmin.reports(directory)
+        paused_iso = datetime.fromtimestamp(until, UTC).isoformat() if until else None
+        items: list[dict[str, Any]] = [
+            {
+                "id": "schedule",
+                "kind": "schedule",
+                "enabled": enabled,
+                "window": window,
+                "pausedUntil": paused_iso,
+                "queuedCount": len(queue),
+                "finishedCount": len(finished),
+                "reportCount": len(reports),
+            },
+            *[{**row, "kind": "task"} for row in queue],
+        ]
+        fields: dict[str, Any] = {
+            "enabled": enabled,
+            "window": window,
+            "queue": queue,
+            "finished": finished,
+            "reports": reports,
+            "items": items,
+        }
+        if paused_iso is not None:
+            fields["pausedUntil"] = paused_iso
+        state_word = "enabled" if enabled else "disabled"
+        return {
+            "summary": f"Night Shift {state_word} ({window}); {len(queue)} queued.",
+            "fields": fields,
+        }
+
+    @classmethod
+    def night_every_list_report(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`night.every.list`: structured recurring Night Shift task templates."""
+        del inputs
+        from dreamference.night_shift import (
+            NightShiftAutomations,
+            NightShiftQueue,
+            NightShiftRecurring,
+            NightShiftScheduler,
+        )
+
+        night_dir = NightShiftQueue.night_dir()
+        codex_home = NightShiftAutomations.codex_home(night_dir)
+        templates = (
+            NightShiftAutomations.list_templates(codex_home)
+            if NightShiftScheduler._uses_automations()
+            else NightShiftRecurring.templates(night_dir)
+        )
+        items: list[dict[str, Any]] = []
+        for idx, template in enumerate(templates):
+            if not isinstance(template, Mapping):
+                continue
+            schedule = ""
+            with contextlib.suppress(KeyError, TypeError, ValueError):
+                schedule = NightShiftRecurring.describe(dict(template))
+            items.append(
+                {
+                    **template,
+                    "id": str(template.get("id") or f"schedule-{idx}"),
+                    "schedule": schedule,
+                }
+            )
+        return {
+            "summary": f"{len(items)} repeating Night Shift task(s).",
+            "fields": {"items": items},
+        }
+
+    @classmethod
+    def monitor_status_report(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`monitor.status`: structured health checks from `ragon-node-monitor status --json`."""
+        del inputs
+        from dreamference.cli.monitor_command import RUN_TIMEOUT_SECONDS, MonitorCommand
+        from dreamference.node.node_advertiser import NodeAdvertiser
+
+        binary = MonitorCommand.executable()
+        if binary is None:
+            return {"ok": False, "summary": "ragon-node-monitor is not built.", "fields": {}}
+        port = NodeAdvertiser.model_port()
+        try:
+            done = subprocess.run(
+                [binary, "status", "--json", "--port", str(port)],
+                capture_output=True,
+                text=True,
+                timeout=RUN_TIMEOUT_SECONDS,
+                check=False,
+            )
+            payload = json.loads(done.stdout) if done.stdout.strip() else {}
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return {"ok": False, "summary": "ragon-node-monitor status failed.", "fields": {}}
+        if not isinstance(payload, Mapping) or not isinstance(payload.get("items"), list):
+            return {"ok": False, "summary": "ragon-node-monitor status unavailable.", "fields": {}}
+        items: list[dict[str, Any]] = []
+        for idx, entry in enumerate(payload["items"]):
+            if isinstance(entry, Mapping):
+                name = str(entry.get("name") or f"item-{idx}")
+                items.append(
+                    {
+                        "id": name,
+                        "name": name,
+                        "state": str(entry.get("state") or "unknown"),
+                        "summary": entry.get("summary") or entry.get("detail"),
+                    }
+                )
+        node_state = str(payload.get("state") or STATE_OK)
+        return {
+            "summary": f"Node monitor state: {node_state} ({len(items)} check(s)).",
+            "fields": {"state": node_state, "port": port, "items": items},
+        }
+
+    @classmethod
+    def monitor_history_report(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`monitor.history`: structured state samples from `ragon-node-monitor history`."""
+        from dreamference.cli.monitor_command import RUN_TIMEOUT_SECONDS, MonitorCommand
+
+        binary = MonitorCommand.executable()
+        if binary is None:
+            return {"ok": False, "summary": "ragon-node-monitor is not built.", "fields": {}}
+        window = str(inputs["window"])
+        raw_item = inputs.get("item")
+        argv = [binary, "history", "--window", window]
+        if raw_item:
+            argv.extend(["--item", str(raw_item)])
+        try:
+            done = subprocess.run(
+                argv, capture_output=True, text=True, timeout=RUN_TIMEOUT_SECONDS, check=False
+            )
+        except (OSError, subprocess.SubprocessError):
+            return {"ok": False, "summary": "ragon-node-monitor history failed.", "fields": {}}
+        if done.returncode != 0:
+            err = (done.stderr or "").strip()[:200] or "Monitor history unavailable."
+            return {"ok": False, "summary": err, "fields": {}}
+        items: list[dict[str, Any]] = []
+        sample_parts = 3
+        for idx, line in enumerate((done.stdout or "").splitlines()):
+            parts = line.split()
+            if len(parts) < sample_parts:
+                continue
+            try:
+                ts = int(parts[0])
+            except ValueError:
+                continue
+            items.append(
+                {
+                    "id": f"{parts[1]}-{ts}-{idx}",
+                    "timestamp": ts,
+                    "item": parts[1],
+                    "state": parts[2],
+                }
+            )
+        return {
+            "summary": f"{len(items)} monitor history sample(s) in window {window}.",
+            "fields": {"window": window, "item": raw_item, "items": items},
+        }
 
     # ---- Sidecars, web tools and node air-gap switch (rows A1-F3-airgap, A51) --------------
 
