@@ -41,6 +41,7 @@ export const ADMIN_ROUTES = {
   "node.set": {"method": "POST", "path": "/nodes/{nodeId}/membership:set", "binding": "catalogue", "scope": "operate", "answers": "outcome"},
   "node.status": {"method": "GET", "path": "/nodes/{nodeId}/membership/status", "binding": "catalogue", "scope": "read"},
   "node.id": {"method": "GET", "path": "/nodes/{nodeId}/membership/id", "binding": "catalogue", "scope": "read"},
+  "peer.info": {"method": "GET", "path": "/nodes/{nodeId}/peer/info", "binding": "catalogue", "scope": "read"},
   "node.enable": {"method": "POST", "path": "/nodes/{nodeId}/membership:enable", "binding": "catalogue", "answers": "operation", "bools": ["noWeb", "noForge"]},
   "node.disable": {"method": "POST", "path": "/nodes/{nodeId}/membership:disable", "binding": "catalogue", "answers": "operation", "danger": true},
   "node.join-code": {"method": "POST", "path": "/nodes/{nodeId}/membership:join-code", "binding": "catalogue", "answers": "outcome", "danger": true},
