@@ -304,7 +304,10 @@ impl Host for RlimitHost {
     }
 
     fn start_scope(&self, _unit: &str, cap: u64, argv: &[String], log: &Path) -> Result<Child> {
+        #[cfg(target_os = "linux")]
         use std::os::unix::process::CommandExt;
+        #[cfg(not(target_os = "linux"))]
+        let _ = cap;
         let log = File::create(log)?;
         let mut command = Command::new(&argv[0]);
         command
@@ -313,6 +316,7 @@ impl Host for RlimitHost {
             .stdout(log.try_clone()?)
             .stderr(log);
         // SAFETY: setrlimit is async-signal-safe and touches only the child.
+        #[cfg(target_os = "linux")]
         unsafe {
             command.pre_exec(move || {
                 let limit = libc::rlimit {
@@ -523,6 +527,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn the_stand_in_host_caps_its_child_s_address_space() {
         let dir = tempfile::tempdir().unwrap();
         let host = RlimitHost {

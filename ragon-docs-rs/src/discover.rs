@@ -779,6 +779,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn names_that_read_alike_once_made_text_keep_one_file() {
         use std::os::unix::ffi::OsStrExt;
         let home = tempfile::tempdir().unwrap();
