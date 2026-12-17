@@ -91,10 +91,25 @@ PEER_INFO_FIELDS: Final[tuple[str, ...]] = (
     "runner",
 )
 
+PEER_JOB_FIELDS: Final[tuple[str, ...]] = (
+    "id",
+    "status",
+    "command",
+    "branch",
+    "submitted",
+    "finished",
+    "exit_code",
+    "note",
+    "fetched",
+    "out_files",
+    "prune_after",
+)
+
 REQUIRED_SCHEMA_FIELDS: Final[dict[str, tuple[str, ...]]] = {
     "Server": ("health", "port", "sessions"),
     "PeerInfo": ("version",),
     "PeerNightStatus": ("status",),
+    "PeerJobs": ("items",),
     "Log": ("items", "events", "lines"),
     "Nodes": ("nodes", "items"),
     "Accounts": ("users", "items"),
@@ -279,6 +294,7 @@ class AdminResultAdapters:
             "Server": cls._server,
             "PeerInfo": cls._peer_info,
             "PeerNightStatus": cls._peer_night_status,
+            "PeerJobs": cls._peer_jobs,
             "Log": cls._log,
             "Nodes": cls._nodes,
             "Accounts": cls._accounts,
@@ -780,6 +796,16 @@ class AdminResultAdapters:
         del ctx
         fields = cls._fields(envelope)
         return {key: fields.get(key) for key in ("status", "result", "attempts")}
+
+    @classmethod
+    def _peer_jobs(cls, envelope: Mapping[str, Any], ctx: AdaptContext) -> dict[str, Any]:
+        raw = cls._fields(envelope).get("items") or []
+        items = [
+            {key: row.get(key) for key in PEER_JOB_FIELDS}
+            for row in raw
+            if isinstance(row, Mapping)
+        ]
+        return cls.paginate(items, ctx.page_size, ctx.page_token)
 
     @classmethod
     def _host_check(cls, envelope: Mapping[str, Any], ctx: AdaptContext) -> dict[str, Any]:

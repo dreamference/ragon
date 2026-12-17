@@ -2695,6 +2695,32 @@ async fn rest_peer_night_status_binds_the_id_and_keeps_the_result_whole() {
 }
 
 #[tokio::test]
+async fn rest_peer_job_list_is_a_typed_collection_and_takes_no_input() {
+    let env = env("rest-peer-jobs", true, &[]).await;
+    let path = format!("v1/nodes/{N1}/peer/job-list");
+    let job = json!({
+        "id": "20151001-0100-a01", "status": "failed", "command": ["python3", "train.py"], "branch": null,
+        "submitted": "2015-10-01T01:00:00+00:00", "finished": "2015-10-01T02:00:00+00:00", "exit_code": null,
+        "note": "stopped", "fetched": null, "out_files": 2, "prune_after": "2015-10-15T02:00:00+00:00"
+    });
+    for items in [json!([]), json!([job])] {
+        *env.answer.lock().unwrap() = RunAnswer::Done {
+            result: json!({ "ok": true, "summary": "listed", "fields": { "items": items.clone() } }),
+        };
+        let (status, body) = send(&env, &Spec::get(&path)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let reply = json_of(&body);
+        assert_eq!(reply, json!({ "items": items, "nextPageToken": null }));
+        let doc = json_of(ragon_web_server::admin::openapi::description());
+        declared(&reply, &doc["components"]["schemas"]["PeerJobs"]).unwrap_or_else(|why| panic!("{why}: {reply}"));
+    }
+    let asked = runs(&env);
+    let (status, body) = send(&env, &Spec::get(&format!("{path}?id=a"))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(runs(&env), asked);
+}
+
+#[tokio::test]
 async fn rest_offline_description_matches_registry_and_policy_inputs() {
     use ragon_web_server::admin::registry::{Binding, OPERATIONS};
     let env = env("rest-description", true, &[]).await;
