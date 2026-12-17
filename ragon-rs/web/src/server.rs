@@ -1637,6 +1637,9 @@ async fn auth_login(State(server): State<Arc<Server>>, headers: HeaderMap, exten
     if create {
         fields.push(("create", "true"));
     }
+    if let Some(new_password) = field(&body, "new_password") {
+        fields.push(("new_password", new_password));
+    }
     let peer = extensions.get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|info| info.0.ip());
     limited(server.login.token_from(&server.sign_in_peer(peer, &headers), &fields).await)
 }

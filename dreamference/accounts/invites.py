@@ -382,7 +382,12 @@ class AccountsInvites:
         user = self.store.user_by_id(row["user_id"])
         if user is None:
             raise AccountsError(TEXT["invite.invalid"])
-        self.store.set_password(user["username"], password)
+        try:
+            self.store.set_password(user["username"], password)
+        except AccountsError:
+            # Refused (the password policy): no password changed, so the link stays usable.
+            self._give_back(row)
+            raise
         self.store.revoke_sessions(user["user_id"])
         hand = bool(row["hand_over"])
         self.add_notice(

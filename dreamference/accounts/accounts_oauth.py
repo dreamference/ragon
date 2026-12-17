@@ -55,7 +55,9 @@ from dreamference.accounts.accounts_source import (
     AccountsSource,
 )
 from dreamference.accounts.accounts_step_up import (
+    CHANGE_TEXT,
     LOCKED,
+    MUST_CHANGE,
     NO_PASSWORD,
     OK,
     AccountsStepUp,
@@ -1039,11 +1041,15 @@ class AccountsOauth:
         result = self.step_up.check(user["username"], typed)
         if result == OK:
             return 200, {}, {"ok": True}
-        if result == LOCKED:
-            return self.api_error(429, "step_up_locked", STEP_UP_TEXT["accounts.stepUp.locked"])
-        if result == NO_PASSWORD:
-            return self.api_error(403, "no_password", STEP_UP_TEXT["accounts.stepUp.noPassword"])
-        return self.api_error(403, "invalid_password", STEP_UP_TEXT["accounts.stepUp.wrong"])
+        refusals = {
+            LOCKED: (429, "step_up_locked", STEP_UP_TEXT["accounts.stepUp.locked"]),
+            NO_PASSWORD: (403, "no_password", STEP_UP_TEXT["accounts.stepUp.noPassword"]),
+            MUST_CHANGE: (403, "password_change_required", CHANGE_TEXT),
+        }
+        status, code, text = refusals.get(
+            result, (403, "invalid_password", STEP_UP_TEXT["accounts.stepUp.wrong"])
+        )
+        return self.api_error(status, code, text)
 
     def change_password(self, user: dict[str, Any], headers: dict[str, str], body: bytes) -> Answer:
         """`{current, new}`; either may be empty; clears the must-change flag."""
@@ -1054,7 +1060,10 @@ class AccountsOauth:
         current, new = values
         if not self.step_up.has_credential(user["username"]):
             return self.api_error(403, "no_password", STEP_UP_TEXT["accounts.stepUp.noPassword"])
-        if self.store.verify_password(user["username"], current, client="ragon") is None:
+        if (
+            self.store.verify_password(user["username"], current, client="ragon", keep_empty=True)
+            is None
+        ):
             return self.api_error(403, "invalid_password", "The current password is wrong.")
         try:
             self.store.set_password(user["username"], new)
