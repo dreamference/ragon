@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   HubRefusal, SETTLE_WITHIN, ago, approvalOf, approveAsk, awaitCommand, banner, byDevice, canControl, elsewhere, emptyLive, folderName, foldLive, hub, liveShown,
-  queuedLabel, sendAsk, settleLive, startAsk, startDevices, stopAsk,
+  probeSync, queuedLabel, sendAsk, settleLive, startAsk, startDevices, stopAsk,
   type LiveMessage, type SyncCommand, type SyncDevice, type SyncStatus, type SyncedItem, type SyncedThread,
 } from "./sync";
 
@@ -37,6 +37,19 @@ describe("threads from other devices", () => {
     expect(await api.status()).toBeNull();
     const { api: on } = stand_in({ "/api/sync/status": [200, { enabled: true, cursor: 3, this_device: null, caller: { device: "ph", agent: false, scope: "watch" } }] });
     expect((await on.status())?.caller.scope).toBe("watch");
+  });
+
+  it("S05 probes /api/sync first and skips /api/sync/status when sync is off so no 404 is logged", async () => {
+    const off = stand_in({ "/api/sync": [200, { enabled: false }] });
+    expect(await probeSync(off.api)).toBeNull();
+    expect(off.sent.map((item) => item.url)).toEqual(["/api/sync"]);
+
+    const on = stand_in({
+      "/api/sync": [200, { enabled: true }],
+      "/api/sync/status": [200, { enabled: true, cursor: 7, this_device: null, caller: { device: "ph", agent: false, scope: "control" } }],
+    });
+    expect((await probeSync(on.api))?.cursor).toBe(7);
+    expect(on.sent.map((item) => item.url)).toEqual(["/api/sync", "/api/sync/status"]);
   });
 
   it("is nothing when the status answer is not JSON (a page served in its place)", async () => {

@@ -50,12 +50,6 @@
    "note": "no v1 route served"
   },
   {
-   "message": "admin/unlock",
-   "v1": "unlock",
-   "state": "waiting",
-   "note": "no v1 route served; ledger row X10"
-  },
-  {
    "message": "admin/bundleDownload",
    "v1": "operationArtifact",
    "state": "waiting",
@@ -65,11 +59,10 @@
  "other": {
   "/ragon/v1/info, /ragon/v1/setup, /ragon/v1/users/me": "the page's sign-in check before Admin: access surfaces of #637"
  },
- "x10_note": "Ledger row X10 (adm-fix): these branches add legacy calls (admin/job, admin/jobs, admin/cancel, admin/unlock) because no served v1 route exists yet; move them onto v1 and lower the counts once the served operation reads, cancel and unlock land.",
  "legacy_references": {
   "desktop/ui/src/admin/help/helpText.ts": 1,
-  "desktop/ui/src/admin/production.ts": 22,
+  "desktop/ui/src/admin/production.ts": 10,
   "desktop/ui/src/admin/transport.ts": 3,
-  "desktop/electron/src/admin-forward.ts": 18
+  "desktop/electron/src/admin-forward.ts": 17
  }
 }

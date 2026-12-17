@@ -56,7 +56,7 @@ export const dashboardText = {
   fleetChartLabel: (metric: string, period: string) => `Fleet ${metric} over ${period}`,
   nodeChartLabel: (node: string, metric: string) => `${node} ${metric} chart`,
   more: "More",
-  tilesTitle: "Fleet overview",
+  tilesTitle: "Fleet metrics",
   openArea: (label: string) => `Open ${label}`,
   metrics: {
     sessions: "Sessions",

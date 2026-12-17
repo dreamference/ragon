@@ -8,7 +8,8 @@ class EnterpriseError(Exception):
     be shown to the person. Neither ever carries a secret, a token, a code or a provider payload.
     """
 
-    def __init__(self, code: str, message: str) -> None:
-        """Keeps the reason code beside the message."""
+    def __init__(self, code: str, message: str, wait: int = 0) -> None:
+        """Keeps the reason code, and a rate limit's seconds to wait, beside the message."""
         super().__init__(message)
         self.code = code
+        self.wait = wait

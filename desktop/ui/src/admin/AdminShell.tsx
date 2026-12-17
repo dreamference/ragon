@@ -101,6 +101,11 @@ function IdleUnlockDialog({ transport, state }: { transport: AdminTransport; sta
   </Dialog>;
 }
 
+export function AdminConnection({ failed }: { failed: boolean }) {
+  return <section><h1>{failed ? en.connectionHeading : en.admin}</h1>
+    <p role="status">{failed ? en.connectionFailed : en.connecting}</p></section>;
+}
+
 export function AdminPage({
   area, node, session, transport, openJob, openArea, phone = false, save = downloadFile,
   saveBundle = saveBundleFile, developerEnabled = false, onDeveloperChange,
@@ -113,7 +118,9 @@ export function AdminPage({
   const labs = useMemo(() => transportLabs(transport, node.id), [transport, node.id]);
   const sourceCap = nodeSourceCapability(transport, node);
   const nodeHasSource = sourceCap?.hasSource === true;
-  return <><h1>{en.page(areas[area], node.name)}</h1>
+  const heading = area === "dashboard" ? en.fleetOverview : area === "audit" ? en.fleetAudit
+    : area === "keys" ? areas.keys : en.page(areas[area], node.name);
+  return <><h1>{heading}</h1>
     {area === "dashboard" ? <DashboardPage {...{ node, session, transport, openJob, phone }} openArea={openArea ?? (() => {})} />
     : area === "jobs" ? <JobsPage key={node.id} {...{ node, session, transport, openJob }} />
     : area === "accounts" && actions.some(action => action.id === "node.user.list")

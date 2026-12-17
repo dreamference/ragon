@@ -63,8 +63,16 @@ pub fn pair_html_with(message: Option<&str>, code: Option<&str>) -> String {
     PAIR_HTML.replace("<!--MESSAGE-->", &message).replace("<!--CODE-->", &escape(code.unwrap_or_default()))
 }
 
-pub(crate) fn refusal_page(title: &str, message: &str) -> String {
-    crate::devices::page(title, &format!("<h1>{}</h1><p class=\"error\">{}</p>", escape(title), escape(message.trim_end())))
+pub(crate) fn refusal_page(title: &str, message: &str, links: &[(&str, &str)]) -> String {
+    let mut body = format!("<h1>{}</h1>\n<p class=\"error\">{}</p>", escape(title), escape(message.trim_end()));
+    if !links.is_empty() {
+        let items: Vec<String> = links
+            .iter()
+            .map(|(href, label)| format!("<a href=\"{}\">{}</a>", escape(href), escape(label)))
+            .collect();
+        body.push_str(&format!("\n<p>{}</p>", items.join(" · ")));
+    }
+    crate::devices::page(title, &body)
 }
 
 fn escape(text: &str) -> String {

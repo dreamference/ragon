@@ -1057,6 +1057,8 @@ const ROUTES_THAT_CHANGE: &[(&str, &str, &str)] = &[
     ("POST", "/auth/enterprise/start", "/auth/enterprise/start"),
     ("POST", "/auth/enterprise/session", "/auth/enterprise/session"),
     ("POST", "/auth/enterprise/first", "/auth/enterprise/first"),
+    ("POST", "/auth/enterprise/home/start", "/auth/enterprise/home/start"),
+    ("POST", "/auth/enterprise/home/session", "/auth/enterprise/home/session"),
     ("POST", "/api/transcribe", "/api/transcribe"),
     ("POST", "/api/docs/{action}", "/api/docs/add"),
     ("POST", "/api/night/add", "/api/night/add"),
@@ -2258,4 +2260,192 @@ async fn the_node_certificate_serves_https_beside_plain_http_on_one_port() {
 
     let _ = stop.send(());
     serving.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn browser_refusals_render_titled_html_with_way_back_while_api_callers_keep_plain_text() {
+    let scratch = scratch("browser-refusals");
+    let server = Server::new(config(&scratch.dir, 3100, Vec::new())).unwrap();
+    std::fs::write(server.config.state_dir.join("served-account.json"), r#"{"user_id":"7","username":"ann"}"#).unwrap();
+
+    // Screen 12 (/devices without owner sign-in) and other protected routes: browser gets titled HTML + Sign in / Pair links.
+    for (uri, heading) in [("/devices", "<h1>Devices</h1>"), ("/account", "<h1>Account</h1>")] {
+        let html_req = request("GET", uri).header(header::ACCEPT, "text/html,application/xhtml+xml").body(Body::empty()).unwrap();
+        let (status, headers, body) = call(&server, html_req).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}");
+        assert!(headers[header::CONTENT_TYPE].to_str().unwrap().starts_with("text/html"), "{uri}");
+        assert_eq!(headers[header::VARY], "Accept", "{uri}");
+        assert!(body.contains("/pair.css") && body.contains(heading), "{uri}: {body}");
+        assert!(body.contains("Sign in first"), "{uri}: {body}");
+        assert!(body.contains("href=\"/signin\"") && body.contains("href=\"/pair\""), "{uri}: {body}");
+
+        for accept in [Some("application/json"), None] {
+            let mut api_req = request("GET", uri);
+            if let Some(a) = accept {
+                api_req = api_req.header(header::ACCEPT, a);
+            }
+            let (status, headers, body) = call(&server, api_req.body(Body::empty()).unwrap()).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri} api");
+            assert!(headers[header::CONTENT_TYPE].to_str().unwrap().starts_with("text/plain"), "{uri} api");
+            assert_eq!(body, "Sign in first: `ragon web open` on this machine, or pair this device.\n");
+        }
+    }
+
+    // Screen 08 (POST /pair cross-site/null-origin refusal): titled HTML with Back to pairing, never claiming an expired code.
+    let bad_pair_html = request("POST", "/pair")
+        .header(header::ORIGIN, "https://other.example")
+        .header(header::ACCEPT, "text/html")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from("code=00000000&name=phone"))
+        .unwrap();
+    let (status, headers, body) = call(&server, bad_pair_html).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(headers[header::CONTENT_TYPE].to_str().unwrap().starts_with("text/html"));
+    assert!(body.contains("/pair.css") && body.contains("<h1>"), "{body}");
+    assert!(body.contains("Requests from other sites are refused."), "{body}");
+    assert!(body.contains("href=\"/pair\""), "{body}");
+    assert!(!body.to_ascii_lowercase().contains("expired"), "{body}");
+
+    // Signal bridge pair refusal on an account-bound home: HTML for browser, exact plain text for API/CLI.
+    let code = auth::issue_pairing_code(&server.config.state_dir).unwrap();
+    let bridge_html = request("POST", "/pair")
+        .header(header::ORIGIN, ORIGIN)
+        .header(header::ACCEPT, "text/html")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(format!("code={code}&name=signal-bridge")))
+        .unwrap();
+    let (status, headers, body) = call(&server, bridge_html).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(headers[header::CONTENT_TYPE].to_str().unwrap().starts_with("text/html"));
+    assert!(body.contains("<h1>") && body.contains("ragon signal setup") && body.contains("href=\"/pair\""), "{body}");
+
+    let bridge_api = pair_form(&code, "signal-bridge");
+    let (status, headers, body) = call(&server, bridge_api).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(headers[header::CONTENT_TYPE].to_str().unwrap().starts_with("text/plain"));
+    assert_eq!(body, ragon_web_server::server::BRIDGE_PAIRS_THROUGH_ITS_ACCOUNT);
+
+    // Misdirected Host and signed-in 404 also render titled HTML for browsers and keep plain text for API callers.
+    let bad_host = Request::builder()
+        .uri("/")
+        .header(header::HOST, "unknown.example:3100")
+        .header(header::ACCEPT, "text/html")
+        .body(Body::empty())
+        .unwrap();
+    let (status, headers, body) = call(&server, bad_host).await;
+    assert_eq!(status, StatusCode::MISDIRECTED_REQUEST);
+    assert!(headers[header::CONTENT_TYPE].to_str().unwrap().starts_with("text/html"));
+    assert!(body.contains("<h1>") && body.contains("This server does not answer to that name."), "{body}");
+
+    let cookie = sign_in(&server).await;
+    let missing_html = request("GET", "/no-such-page")
+        .header(header::COOKIE, &cookie)
+        .header(header::ACCEPT, "text/html")
+        .body(Body::empty())
+        .unwrap();
+    let (status, headers, body) = call(&server, missing_html).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(headers[header::CONTENT_TYPE].to_str().unwrap().starts_with("text/html"));
+    assert!(body.contains("<h1>Not found</h1>") && body.contains("href=\"/\""), "{body}");
+
+    let missing_api = request("GET", "/no-such-page").header(header::COOKIE, &cookie).body(Body::empty()).unwrap();
+    let (status, headers, body) = call(&server, missing_api).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(headers[header::CONTENT_TYPE].to_str().unwrap().starts_with("text/plain"));
+    assert_eq!(body, "Not found.\n");
+}
+
+#[tokio::test]
+async fn pair_form_reports_expired_code_only_when_the_code_expired() {
+    let scratch = scratch("pair-expired-reason");
+    let server = Server::new(config(&scratch.dir, 3100, Vec::new())).unwrap();
+
+    // An unknown code was never issued: say it was not accepted, not that it expired.
+    let (status, _, body) = call(&server, pair_form("12345678", "phone")).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(!body.to_ascii_lowercase().contains("expired"), "{body}");
+    assert!(body.contains("action=\"/pair\""), "{body}");
+
+    // A code whose expiry timestamp is in the past reports the real expired-code reason.
+    let code = auth::issue_pairing_code(&server.config.state_dir).unwrap();
+    let pairing_dir = server.config.state_dir.join("pairing");
+    for entry in std::fs::read_dir(&pairing_dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_file() {
+            std::fs::write(&path, r#"{"expires":1}"#).unwrap();
+        }
+    }
+    let (status, _, body) = call(&server, pair_form(&code, "phone")).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(body.to_ascii_lowercase().contains("expired"), "{body}");
+    assert!(body.contains("ragon web pair") && body.contains("action=\"/pair\""), "{body}");
+}
+
+#[tokio::test]
+async fn placeholder_leads_with_unavailable_message_and_links_install_guide() {
+    let scratch = scratch("placeholder-copy");
+    let server = Server::new(config(&scratch.dir, 3100, Vec::new())).unwrap();
+    let cookie = sign_in(&server).await;
+    let (status, _, page) = call(&server, request("GET", "/").header(header::COOKIE, &cookie).body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::OK);
+    if ragon_web_server::assets::ui_asset("index.html").is_some() {
+        return;
+    }
+    let lead = page.find("The web interface is unavailable on this installation").expect("unavailable lead");
+    let details = page.find("RAGON_WEB_UI_DIST").expect("build details");
+    assert!(lead < details, "{page}");
+    assert!(page.contains("https://ragon.dreamference.ai/docs/get-started/installation/"), "{page}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn status_page_names_the_node_offers_retry_and_way_back_without_scripts() {
+    let dir = scratch("status-node-scope");
+    let mut cfg = config(&dir.dir, 3100, vec!["node-alpha".to_string(), "node-alpha.local".to_string()]);
+    cfg.monitor = Some(fake_monitor(&dir.dir));
+    cfg.user_config = Some(dir.dir.join("dreamference.toml"));
+    let server = Server::new(cfg).unwrap();
+    let cookie = sign_in(&server).await;
+    let get_status = || {
+        Request::builder()
+            .uri("/status")
+            .header(header::HOST, "node-alpha.local:3100")
+            .header(header::COOKIE, &cookie)
+            .body(Body::empty())
+            .unwrap()
+    };
+    let (status, _, page) = call(&server, get_status()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(page.contains("node-alpha"), "must name the node: {page}");
+    assert!(page.contains("href=\"/status\""), "must offer script-free retry: {page}");
+    assert!(page.contains("href=\"/\""), "must offer way back: {page}");
+    assert!(!page.contains("<script"), "{page}");
+
+    std::fs::write(dir.dir.join("node-advertise.json"), r#"{"display_name":"Studio Primary"}"#).unwrap();
+    let (status, _, named_page) = call(&server, get_status()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(named_page.contains("Studio Primary"), "must prefer configured display_name: {named_page}");
+
+    std::fs::write(dir.dir.join("node-advertise.json"), r#"{"display_name":"bad/name"}"#).unwrap();
+    let (status, _, fallback_page) = call(&server, get_status()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(fallback_page.contains("node-alpha") && !fallback_page.contains("bad/name"), "{fallback_page}");
+
+    // Loopback-only server with empty lan_names falls back to the machine's host name, not 127.0.0.1.
+    let loopback_scratch = scratch("status-loopback-host");
+    let mut loopback_cfg = config(&loopback_scratch.dir, 3100, Vec::new());
+    loopback_cfg.monitor = Some(fake_monitor(&loopback_scratch.dir));
+    let loopback_server = Server::new(loopback_cfg).unwrap();
+    let loopback_cookie = sign_in(&loopback_server).await;
+    let loopback_req = Request::builder()
+        .uri("/status")
+        .header(header::HOST, "127.0.0.1:3100")
+        .header(header::COOKIE, &loopback_cookie)
+        .body(Body::empty())
+        .unwrap();
+    let (status, _, loopback_page) = call(&loopback_server, loopback_req).await;
+    assert_eq!(status, StatusCode::OK);
+    let machine_host = ragon_web_server::cli::node_label();
+    assert!(loopback_page.contains(&machine_host), "expected machine host {machine_host}: {loopback_page}");
+    assert!(!loopback_page.contains("127.0.0.1"), "must not fall back to request Host 127.0.0.1: {loopback_page}");
 }

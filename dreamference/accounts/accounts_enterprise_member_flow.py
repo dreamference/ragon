@@ -13,12 +13,12 @@ identity, through `AccountsEnterpriseLinks`:
 Nothing is ever matched by name or email.
 """
 
+import urllib.parse
 from collections.abc import Callable, Mapping
 from typing import Any, Final
 
 from dreamference.accounts.accounts_enterprise_error import EnterpriseError
 from dreamference.accounts.accounts_enterprise_flow import (
-    PEER_HEADER,
     RATE_LIMITED,
     AccountsEnterpriseFlow,
     OpenSession,
@@ -34,7 +34,15 @@ from dreamference.accounts.accounts_enterprise_store import (
     AccountsEnterpriseStore,
 )
 from dreamference.accounts.accounts_error import AccountsError
-from dreamference.accounts.accounts_step_up import LOCKED, NO_PASSWORD, OK, AccountsStepUp
+from dreamference.accounts.accounts_step_up import (
+    CHANGE_TEXT,
+    LOCKED,
+    MUST_CHANGE,
+    NO_PASSWORD,
+    OK,
+    AccountsStepUp,
+)
+from dreamference.accounts.accounts_store import ROLE_ADMIN
 
 PURPOSE_LINK: Final[str] = "link"
 FIRST_PATH: Final[str] = "/internal/enterprise/first"
@@ -96,7 +104,7 @@ class AccountsEnterpriseMemberFlow(AccountsEnterpriseFlow):
         """The session's user, once their non-empty password proved the local side.
 
         Raises:
-            EnterpriseError: `unauthorized`, `no-password`, `locked` or `wrong-password`.
+            EnterpriseError: `unauthorized`, `no-password`, `locked`, `wrong-password` or `below-policy`.
         """
         user, session_id = self.caller(headers) or ({}, None)
         if session_id is None or user["service"]:
@@ -110,13 +118,17 @@ class AccountsEnterpriseMemberFlow(AccountsEnterpriseFlow):
             )
         if result == LOCKED:
             raise EnterpriseError("locked", "Too many wrong passwords. Try again in ten minutes.")
+        if result == MUST_CHANGE:
+            raise EnterpriseError("below-policy", CHANGE_TEXT)
         if result != OK:
             raise EnterpriseError("wrong-password", "The password is wrong.")
+        if reason := self.state.accounts.policy.problem(password, user["username"]):
+            raise EnterpriseError("below-policy", f"Change your password first: {reason}")
         return user, session_id
 
     def start_link(self, headers: dict[str, str], password: str) -> dict[str, Any]:
         """A `link` transaction for the signed-in person (the local proof comes first)."""
-        self.limited(LIMIT_START, headers.get(PEER_HEADER, ""))
+        self.limited(LIMIT_START, self.source_of(headers))
         self.require_on()
         config = self.usable(SLOT_ACTIVE)
         user, session_id = self.signed_in_person(headers, password)
@@ -136,11 +148,8 @@ class AccountsEnterpriseMemberFlow(AccountsEnterpriseFlow):
         except EnterpriseError as error:
             self.event("oidc-link", "-", error.code)
             statuses = {"unauthorized": 401, "locked": 429, "rate-limited": 429,
-                        "no-password": 403, "wrong-password": 403}  # fmt: skip
-            return statuses.get(error.code, 400), {
-                "error": error.code,
-                "error_description": str(error),
-            }
+                        "no-password": 403, "wrong-password": 403, "below-policy": 403}  # fmt: skip
+            return self.refusal(statuses.get(error.code, 400), error)
 
     # ----- the proven identity ---------------------------------------------------------------
 
@@ -208,6 +217,9 @@ class AccountsEnterpriseMemberFlow(AccountsEnterpriseFlow):
         user = None if user_id is None else self.state.accounts.user_by_id(user_id)
         if user is None:
             return 400, {"error": "invalid_grant", "error_description": "Sign in again."}
+        if user["must_change"] and user["role"] == ROLE_ADMIN:
+            # An admin owes a new local password before Admin opens (spec §6.3), company link or not.
+            return 400, {"error": "password_change_required", "error_description": CHANGE_TEXT}
         return 200, self.company_session(user)
 
     def company_on(self) -> bool:
@@ -220,13 +232,39 @@ class AccountsEnterpriseMemberFlow(AccountsEnterpriseFlow):
             return False
         return True
 
-    def mode_route(self, headers: dict[str, str], fields: dict[str, Any]) -> tuple[int, dict]:
-        """`POST /internal/enterprise/mode`: whether the login page shows the company button.
+    def is_home(self, host: str) -> bool:
+        """Whether `host` (a `host:port`) is not the web origin the provider redirects back to.
 
-        It says nothing else about the configuration.
+        Such a page is a per-account home: it signs in by a home transaction, not the redirect.
         """
-        del headers, fields
-        return 200, {"enabled": self.company_on()}
+        config = self.state.config(SLOT_ACTIVE)
+        if not host or config is None:
+            return False
+        redirect = self.redirect_uri(config, self.state.accounts.primary_name)
+        # The default port is the same page with or without it (a browser's Host omits it).
+        parts = urllib.parse.urlsplit(redirect)
+        default = {"https": 443, "http": 80}.get(parts.scheme)
+        try:
+            theirs = urllib.parse.urlsplit(f"{parts.scheme}://{host}")
+            return (parts.hostname, parts.port or default) != (
+                theirs.hostname,
+                theirs.port or default,
+            )
+        except ValueError:
+            return True
+
+    def mode_route(self, headers: dict[str, str], fields: dict[str, Any]) -> tuple[int, dict]:
+        """`POST /internal/enterprise/mode {host}`: whether the login page shows the company button.
+
+        It says nothing else about the configuration; `home` tells a per-account home at another
+        origin to use the home transaction.
+        """
+        del headers
+        enabled = self.company_on()
+        return 200, {
+            "enabled": enabled,
+            "home": enabled and self.is_home(self.text(fields, "host")),
+        }
 
     # ----- first sign-in ---------------------------------------------------------------------
 
@@ -236,7 +274,7 @@ class AccountsEnterpriseMemberFlow(AccountsEnterpriseFlow):
         username = self.text(fields, "username")
         try:
             # A taken name answers so, which would otherwise let names be guessed freely.
-            self.limited(LIMIT_START, headers.get(PEER_HEADER, ""))
+            self.limited(LIMIT_START, self.source_of(headers))
             self.require_on()
             if not username:
                 pending = self.links.pending(handle)
@@ -247,8 +285,7 @@ class AccountsEnterpriseMemberFlow(AccountsEnterpriseFlow):
                 self.event("oidc-collision", username, error.code)
                 return 409, {"error": error.code, "error_description": str(error)}
             self.event("oidc-jit", "-", error.code)
-            status = 429 if error.code == RATE_LIMITED else 400
-            return status, {"error": error.code, "error_description": str(error)}
+            return self.refusal(429 if error.code == RATE_LIMITED else 400, error)
         if made:
             self.event("oidc-jit", user["username"])
         self.event("oidc-signin", user["username"])

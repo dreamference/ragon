@@ -74,6 +74,39 @@ describe("the forwarder checks in the main process", () => {
     expect(seen[0].url).toBe("https://primary.example:3100/api/admin/audit?days=7");
   });
 
+  it("forwards the Ask box's review, cancel, step-up and confirmed named v1 action, and refuses a proposal naming its own risk", async () => {
+    const { seen, forwarder } = recorder();
+    const ticket = "7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+    const proposal = { node: NODE, action: "node.disable", inputs: {}, words: "Disable this node." };
+    await forwarder.forward({ type: "admin/v1/askReview", ...proposal });
+    await forwarder.forward({ type: "admin/v1/askCancel", ticket });
+    await forwarder.forward({ type: "admin/stepUp", node: NODE, action: "node.disable", inputsHash: "a".repeat(64), password: "pw" });
+    await forwarder.forward({ type: "admin/run", node: NODE, action: "node.disable", inputs: {}, nonce: NONCE, ask: ticket, confirm: "studio", stepUp: "step-tok" });
+    await forwarder.forward({ type: "admin/run", node: NODE, action: "dashboard.summary", inputs: {}, nonce: NONCE, ask: ticket });
+    expect(seen.map(request => [request.method, request.url])).toEqual([
+      ["POST", "https://primary.example:3100/api/admin/v1/assistant/reviews"],
+      ["POST", "https://primary.example:3100/api/admin/v1/assistant/reviews:cancel"],
+      ["POST", "https://primary.example:3100/api/admin/v1/session/step-ups"],
+      ["POST", `https://primary.example:3100/api/admin/v1/nodes/${NODE}/membership:disable`],
+      ["GET", `https://primary.example:3100/api/admin/v1/nodes/${NODE}/summary`],
+    ]);
+    expect(JSON.parse(seen[0].body ?? "")).toEqual(proposal);
+    expect(seen[3].headers["Admin-Review"]).toBe(ticket);
+    expect(seen[3].headers["Idempotency-Key"]).toBe(NONCE);
+    expect(seen[3].headers["Admin-Step-Up"]).toBe("step-tok");
+    expect(JSON.parse(seen[3].body ?? "")).toEqual({
+      confirmPhrase: "studio",
+      confirm: { action: "node.disable", nodeId: NODE, target: NODE },
+    });
+    expect(seen[4].headers["Admin-Review"]).toBe(ticket);
+    expect(seen[4].body).toBeNull();
+    for (const extra of [{ risk: "read" }, { confirm: "studio" }, { stepUp: "good" }]) {
+      await expect(forwarder.forward({ type: "admin/v1/askReview", ...proposal, ...extra })).rejects.toBeInstanceOf(AdminRefusal);
+    }
+    await expect(forwarder.forward({ type: "admin/run", node: NODE, action: "node.disable", inputs: {}, nonce: NONCE, ask: "not-a-ticket" })).rejects.toBeInstanceOf(AdminRefusal);
+    expect(seen).toHaveLength(5);
+  });
+
   it("is not connected without a target, and never sends plain HTTP", async () => {
     const none = new AdminForwarder(async () => null, async () => ({ status: 200, body: "{}" }), async () => CA);
     await expect(none.forward({ type: "admin/nodes" })).rejects.toThrow(/not connected/);
@@ -597,20 +630,42 @@ describe("the transport (a loopback server with its own certificate)", () => {
     })).status).toBe(200);
   });
 
-  it("C12b forwards vetted admin/unlock POST to /api/admin/unlock and passes 423 status through", async () => {
+  it("C12b forwards vetted admin/v1/unlock POST to /api/admin/v1/session:unlock and passes 423 status through", async () => {
     const { seen, forwarder: lockedForwarder } = recorder(423, JSON.stringify({ locked: "idle", error: "Locked." }));
     const lockedReply = await lockedForwarder.forward({ type: "admin/nodes" });
     expect(lockedReply.status).toBe(423);
     expect(seen[0].url).toBe("https://primary.example:3100/api/admin/nodes");
 
     const { seen: unlockSeen, forwarder: unlockForwarder } = recorder(200, JSON.stringify({ ok: true }));
-    await expect(unlockForwarder.forward({ type: "admin/unlock", password: "" })).rejects.toThrow(AdminRefusal);
-    await expect(unlockForwarder.forward({ type: "admin/unlock", password: "pw", extra: true })).rejects.toThrow(AdminRefusal);
+    await expect(unlockForwarder.forward({ type: "admin/v1/unlock", password: "" })).rejects.toThrow(AdminRefusal);
+    await expect(unlockForwarder.forward({ type: "admin/v1/unlock", password: "pw", extra: true })).rejects.toThrow(AdminRefusal);
     expect(unlockSeen).toEqual([]);
 
-    const unlocked = await unlockForwarder.forward({ type: "admin/unlock", password: "real-account-password" });
+    const unlocked = await unlockForwarder.forward({ type: "admin/v1/unlock", password: "real-account-password" });
     expect(unlocked).toEqual({ status: 200, body: { ok: true } });
     expect(unlockSeen[0].method).toBe("POST");
-    expect(unlockSeen[0].url).toBe("https://primary.example:3100/api/admin/unlock");
+    expect(unlockSeen[0].url).toBe("https://primary.example:3100/api/admin/v1/session:unlock");
+  });
+
+  it("rv4: forwards lost-acknowledgement getOperation and audit.search reconciliation reads to official v1 endpoints", async () => {
+    const { seen, forwarder } = recorder(200, '{"items":[],"nextPageToken":null}');
+    await forwarder.forward({
+      type: "admin/run",
+      node: NODE,
+      action: "audit.search",
+      inputs: { action: "node.disable", from: "2026-12-15", to: "2026-12-17", result: "any" },
+      nonce: NONCE,
+    });
+    await forwarder.forward({
+      type: "admin/job",
+      node: NODE,
+      job: "0123456789abcdef",
+    });
+    expect(seen.map(req => [req.method, req.url])).toEqual([
+      ["GET", `https://primary.example:3100/api/admin/v1/nodes/${NODE}/audit-events?action=node.disable&from=2026-12-15&result=any&to=2026-12-17`],
+      ["GET", `https://primary.example:3100/api/admin/v1/nodes/${NODE}/operations/0123456789abcdef`],
+    ]);
+    expect(seen[0].body).toBeNull();
+    expect(seen[1].body).toBeNull();
   });
 });

@@ -9,6 +9,8 @@
 import https from "node:https";
 import tls from "node:tls";
 
+import adminRestFile from "../../../ragon-rs/web/admin-rest.json";
+import policyFile from "../../../ragon-rs/web/policy.json";
 import { AdminRefusal, vetAdminMessage } from "../../shared/policy";
 import { ADMIN_TEXT } from "./admin-text";
 
@@ -20,7 +22,7 @@ export interface AdminTarget {
 }
 
 export interface AdminRequest {
-  method: "GET" | "POST";
+  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   url: string;
   /** The pinned CA (PEM) of the primary node: the trust root of this one request. */
   ca: string;
@@ -44,13 +46,81 @@ export interface AdminAnswer {
   body: unknown;
 }
 
+type RestRouteEntry = {
+  id: string;
+  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+  path: string;
+  binding: string;
+  targetField?: string;
+  destructive?: boolean;
+};
+
+const CATALOGUE_V1_ROUTES: ReadonlyMap<string, RestRouteEntry> = new Map(
+  (adminRestFile as RestRouteEntry[])
+    .filter(entry => entry.binding === "catalogue")
+    .map(entry => [entry.id, entry]),
+);
+
+const POLICY_ACTIONS = (policyFile.adminActions.actions as unknown as Record<
+  string,
+  { risk?: string; inputs?: Record<string, unknown>; inherit?: string | boolean; when?: { field: string; equals?: unknown; risk?: string }[] }
+>);
+
+function sortJson(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sortJson);
+  if (value !== null && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      out[key] = sortJson((value as Record<string, unknown>)[key]);
+    }
+    return out;
+  }
+  return value;
+}
+
+function canonicalInputs(action: string, inputs: Record<string, unknown>): Record<string, unknown> {
+  const next: Record<string, unknown> = { ...inputs };
+  const entry = Object.hasOwn(POLICY_ACTIONS, action) ? POLICY_ACTIONS[action] : undefined;
+  if (entry?.inputs) {
+    for (const [name, spec] of Object.entries(entry.inputs)) {
+      if (spec === "bool" && !Object.hasOwn(next, name)) next[name] = false;
+    }
+  }
+  if (typeof next.action === "string" && Object.hasOwn(POLICY_ACTIONS, next.action) && next.inputs && typeof next.inputs === "object" && !Array.isArray(next.inputs)) {
+    next.inputs = canonicalInputs(next.action, next.inputs as Record<string, unknown>);
+  }
+  return sortJson(next) as Record<string, unknown>;
+}
+
+function isDestructiveAction(route: RestRouteEntry, action: string, inputs: Record<string, unknown>): boolean {
+  if (route.destructive === true) return true;
+  const entry = Object.hasOwn(POLICY_ACTIONS, action) ? POLICY_ACTIONS[action] : undefined;
+  if (!entry) return false;
+  if (entry.inherit && typeof inputs.action === "string" && inputs.inputs && typeof inputs.inputs === "object" && !Array.isArray(inputs.inputs)) {
+    const innerRoute = CATALOGUE_V1_ROUTES.get(inputs.action);
+    return innerRoute ? isDestructiveAction(innerRoute, inputs.action, inputs.inputs as Record<string, unknown>) : false;
+  }
+  if (entry.risk === "danger") return true;
+  if (Array.isArray(entry.when)) {
+    for (const rule of entry.when) {
+      if (rule.risk === "danger" && Object.hasOwn(inputs, rule.field) && (rule.equals === undefined || inputs[rule.field] === rule.equals)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 /** The message type to the route on the primary: the method and the last path part. */
 const ROUTES: Readonly<Record<string, { method: "GET" | "POST"; path: string }>> = {
   "admin/catalogue": { method: "GET", path: "catalogue" },
   "admin/nodes": { method: "GET", path: "nodes" },
   "admin/run": { method: "POST", path: "run" },
-  "admin/stepUp": { method: "POST", path: "stepUp" },
-  "admin/unlock": { method: "POST", path: "unlock" },
+  "admin/stepUp": { method: "POST", path: "v1/session/step-ups" },
+  "admin/v1/unlock": { method: "POST", path: "v1/session:unlock" },
+  "admin/v1/askReview": { method: "POST", path: "v1/assistant/reviews" },
+  "admin/v1/askCancel": { method: "POST", path: "v1/assistant/reviews:cancel" },
+  "admin/v1/operation": { method: "GET", path: "v1/operation" },
   "admin/jobs": { method: "GET", path: "jobs" },
   "admin/job": { method: "GET", path: "job" },
   "admin/cancel": { method: "POST", path: "cancel" },
@@ -146,6 +216,7 @@ type Lists = Record<string, readonly string[]>;
 export class AdminForwarder {
   private session: AdminTarget | null = null;
   private readonly lists = new Map<string, Lists>();
+  private readonly snapshots = new Map<string, string>();
 
   constructor(
     private readonly target: () => Promise<AdminTarget | null>,
@@ -158,6 +229,7 @@ export class AdminForwarder {
     const target = await this.target();
     if (!this.sameSession(target)) {
       this.lists.clear();
+      this.snapshots.clear();
       this.session = target;
     }
     if (
@@ -186,24 +258,69 @@ export class AdminForwarder {
     if (!ca) throw new Error(ADMIN_TEXT["admin.badPin"]);
     const { type: _type, ...fields } = vetted;
     const base = new URL(target.url);
-    base.pathname = `/api/admin/${route.path}`;
     base.search = "";
     base.hash = "";
+    const headers: Record<string, string> = { Authorization: `Bearer ${target.token}`, Origin: ADMIN_ORIGIN, Accept: "application/json" };
+    let method: AdminRequest["method"] = route.method;
     let body: string | null = null;
-    if (route.method === "GET") {
-      for (const [name, value] of Object.entries(fields)) {
-        if (value !== undefined && value !== null) base.searchParams.set(name, typeof value === "string" ? value : JSON.stringify(value));
+
+    if ((route.path === "v1/operation" || route.path === "job") && typeof fields.node === "string") {
+      method = "GET";
+      base.pathname = `/api/admin/v1/nodes/${encodeURIComponent(String(fields.node))}/operations/${encodeURIComponent(String(fields.job))}`;
+    } else if (route.path === "run" && (typeof fields.ask === "string" || fields.action === "audit.search")) {
+      const action = String(fields.action);
+      const node = String(fields.node);
+      const v1Route = CATALOGUE_V1_ROUTES.get(action);
+      if (!v1Route) throw new AdminRefusal(ADMIN_TEXT["admin.refused"]);
+      method = v1Route.method;
+      base.pathname = `/api/admin/v1${v1Route.path.replace("{nodeId}", encodeURIComponent(node))}`;
+      const rawInputs = fields.inputs && typeof fields.inputs === "object" && !Array.isArray(fields.inputs)
+        ? (fields.inputs as Record<string, unknown>)
+        : {};
+      const inputs = canonicalInputs(action, rawInputs);
+      if (typeof fields.ask === "string") {
+        headers["Admin-Review"] = fields.ask;
+      }
+      if (method === "GET") {
+        for (const name of Object.keys(inputs).sort()) {
+          const value = inputs[name];
+          if (value === undefined) continue;
+          for (const item of Array.isArray(value) ? value : [value]) base.searchParams.append(name, String(item));
+        }
+      } else {
+        headers["Idempotency-Key"] = String(fields.nonce);
+        if (typeof fields.stepUp === "string") headers["Admin-Step-Up"] = fields.stepUp;
+        const payload: Record<string, unknown> = { ...inputs };
+        if (typeof fields.confirm === "string") payload.confirmPhrase = fields.confirm;
+        const explicitTarget = typeof fields.confirmTarget === "string" && fields.confirmTarget.length > 0
+          ? fields.confirmTarget
+          : typeof fields.ask === "string"
+            ? this.snapshots.get(fields.ask)
+            : undefined;
+        if (explicitTarget || isDestructiveAction(v1Route, action, inputs)) {
+          const chosen = explicitTarget ?? (v1Route.targetField ? inputs[v1Route.targetField] : undefined);
+          const confirmTarget = typeof chosen === "string" && chosen.length > 0 ? chosen : node;
+          payload.confirm = { action, nodeId: node, target: confirmTarget };
+        }
+        body = JSON.stringify(payload);
       }
     } else {
-      body = JSON.stringify(fields);
+      base.pathname = `/api/admin/${route.path}`;
+      if (route.method === "GET") {
+        for (const [name, value] of Object.entries(fields)) {
+          if (value !== undefined && value !== null) base.searchParams.set(name, typeof value === "string" ? value : JSON.stringify(value));
+        }
+      } else {
+        body = JSON.stringify(fields);
+      }
     }
-    const headers: Record<string, string> = { Authorization: `Bearer ${target.token}`, Origin: ADMIN_ORIGIN, Accept: "application/json" };
+
     if (body !== null) {
       headers["Content-Type"] = "application/json";
       headers["Content-Length"] = String(Buffer.byteLength(body));
     }
     if (!this.sameSession(await this.target(), target)) throw new Error(ADMIN_TEXT["admin.notConnected"]);
-    const reply = await this.transport({ method: route.method, url: base.toString(), ca, headers, body });
+    const reply = await this.transport({ method, url: base.toString(), ca, headers, body });
     if (!this.sameSession(await this.target(), target)) throw new Error(ADMIN_TEXT["admin.notConnected"]);
     let parsed: unknown = null;
     if (reply.body.length > 0) {
@@ -211,6 +328,13 @@ export class AdminForwarder {
         parsed = JSON.parse(reply.body);
       } catch {
         throw new Error(ADMIN_TEXT["admin.notJson"]);
+      }
+    }
+    if (type === "admin/v1/askReview" && reply.status === 200 && this.sameSession(target) && parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      const rev = parsed as Record<string, unknown>;
+      const revTarget = rev.target && typeof rev.target === "object" && !Array.isArray(rev.target) ? (rev.target as Record<string, unknown>) : null;
+      if (typeof rev.ticket === "string" && typeof revTarget?.snapshot === "string" && revTarget.snapshot.length > 0) {
+        this.snapshots.set(rev.ticket, revTarget.snapshot);
       }
     }
     if (type === "admin/pick" && reply.status === 200 && this.sameSession(target)) {
