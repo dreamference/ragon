@@ -2734,9 +2734,11 @@ async fn run(
         return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
     };
     // Ask box reviews execute only on the official named v1 operations, never on unversioned `admin/run`.
+    // `confirm` as an object is the target confirmation v1 takes; a string is an Ask phrase.
+    let legacy_confirm = body.get("confirm").filter(|v| v.is_object() && submission.is_none());
     if submission.is_none()
         && (body.contains_key("ask")
-            || body.contains_key("confirm")
+            || (body.contains_key("confirm") && legacy_confirm.is_none())
             || body.contains_key("confirmTarget"))
     {
         admin.write(caller, Record { node: "-", action: "admin/run", inputs: json!({}), risk: "read", step_up: false, result: "refused: invalid_message".to_string(), job: None });
@@ -2764,6 +2766,9 @@ async fn run(
         failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({ "detail": detail }))
     };
     let mut message = body.clone();
+    if legacy_confirm.is_some() {
+        message.remove("confirm");
+    }
     message.insert("type".to_string(), json!("admin/run"));
     let lists = AdminLists::new();
     if let Err(why) = catalogue.vet_message(&Value::Object(message), &lists) {
@@ -2781,7 +2786,7 @@ async fn run(
     if action == "admin.key.mint" && submission.is_some() != inputs.get("scope").is_some() {
         return bad(&action, "invalid_inputs", "invalid key scope");
     }
-    if ask_id.is_none() && body.contains_key("confirm") {
+    if ask_id.is_none() && body.contains_key("confirm") && legacy_confirm.is_none() {
         return bad(&action, "invalid_message", "confirm without ask");
     }
     let nonce = body.get("nonce").and_then(Value::as_str).unwrap_or("-").to_string();
@@ -2927,7 +2932,10 @@ async fn run(
     } else {
         crate::auth::sha256_hex(&json!(["admin-actor-legacy", caller.user_id, credential_id(caller, &session)]).to_string())
     };
-    let confirm_meta = submission.and_then(|s| s.confirmation_tuple());
+    // What the confirmation is checked against: v1's own, or the object a legacy body carried.
+    let legacy_checked = rest::Submission::legacy(&action, legacy_confirm);
+    let checked = submission.or_else(|| legacy_checked.as_ref().ok().and_then(Option::as_ref));
+    let confirm_meta = checked.and_then(|s| s.confirmation_tuple());
     let route_kind = if submission.is_some() { "v1" } else { "legacy" };
     let intent_payload = json!([
         route_kind,
@@ -3063,18 +3071,21 @@ async fn run(
         admin.write_targeted_receipt(caller, selected_audit, receipt_id, Record { node: &target_node, action: &action, inputs: shown.clone(), risk: &risk, step_up: false, result: format!("refused: {why}"), job: None });
         failure(status, key, extra)
     };
-    if let Some(s) = submission {
-        if destructive && !s.confirmation_supplied() {
-            return refuse(StatusCode::PRECONDITION_REQUIRED, text::BAD_REQUEST, "confirmation_required", json!({ "code": "confirmation_required" }));
-        }
+    if legacy_checked.is_err() {
+        return refuse(StatusCode::BAD_REQUEST, text::BAD_REQUEST, "invalid_confirmation", json!({ "code": "invalid_confirmation" }));
+    }
+    if let Some(s) = checked.filter(|s| s.confirmation_supplied()) {
         let fleet_snapshot = match (&ask, &recovered) {
             (Some((_, ticket)), _) => ticket.snapshot.as_deref(),
             (None, Some(binding)) => binding.snapshot.as_deref(),
             _ => None,
         };
-        if s.confirmation_supplied() && !s.confirmed(&node, &inputs, fleet_snapshot) {
+        let named = if submission.is_none() { s.legacy_inputs(&inputs) } else { inputs.clone() };
+        if !s.confirmed(&node, &named, fleet_snapshot) {
             return refuse(StatusCode::BAD_REQUEST, text::BAD_REQUEST, "invalid_confirmation", json!({ "code": "invalid_confirmation" }));
         }
+    } else if destructive {
+        return refuse(StatusCode::PRECONDITION_REQUIRED, text::BAD_REQUEST, "confirmation_required", json!({ "code": "confirmation_required" }));
     }
     // A ticket lost by a restart is replaced by what its claim kept (the intent digest proves the same
     // ticket, inputs, target and typed confirmation): pinned members, snapshot and the selected member.

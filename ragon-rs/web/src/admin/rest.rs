@@ -59,6 +59,37 @@ impl Submission {
         !target.is_empty() && target == given.target
     }
 
+    /// The confirm field of a legacy `/api/admin/run` body (the object v1 takes), checked by
+    /// `confirmed` like v1's. `Ok(None)`: none given. `Err`: not a confirmation of this action.
+    pub fn legacy(action: &str, confirm: Option<&Value>) -> Result<Option<Self>, ()> {
+        let Some(confirm) = confirm else {
+            return Ok(None);
+        };
+        let confirmation: Confirmation = serde_json::from_value(confirm.clone()).map_err(|_| ())?;
+        let operation = super::registry::OPERATIONS
+            .iter()
+            .find(|op| op.binding == super::registry::Binding::Catalogue && op.id == action)
+            .ok_or(())?;
+        Ok(Some(Self { operation, confirmation: Some(confirmation) }))
+    }
+
+    /// The inputs a legacy confirmation is checked against: a list target (node.migrate's secondaries)
+    /// is named as its ids, sorted and joined with commas, since `confirmed` takes one string.
+    pub fn legacy_inputs(&self, inputs: &Value) -> Value {
+        let mut out = inputs.clone();
+        let Some(field) = self.operation.target_field.as_deref().filter(|_| self.operation.id != "fleet.run") else {
+            return out;
+        };
+        if let Some(Value::Array(items)) = inputs.get(field) {
+            let mut ids: Vec<&str> = items.iter().filter_map(Value::as_str).collect();
+            if ids.len() == items.len() && !ids.is_empty() {
+                ids.sort_unstable();
+                out[field] = Value::String(ids.join(","));
+            }
+        }
+        out
+    }
+
     pub fn confirmation_supplied(&self) -> bool {
         self.confirmation.is_some()
     }
