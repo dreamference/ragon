@@ -1116,9 +1116,13 @@ async fn admit(server: &Arc<Server>, headers: &HeaderMap, reach: Reach, path: &s
 
 /// The credential a rate-limit bucket belongs to: a key's hash, or the hash of the session's bearer token
 /// (one browser session, not the whole account); the accounts-off owner has only the account.
-fn rate_credential(caller: &Caller, headers: &HeaderMap) -> String {
+fn rate_credential(server: &Server, caller: &Caller, headers: &HeaderMap) -> String {
     if caller.key.is_some() {
         return caller.key_hash.clone();
+    }
+    if caller.owner {
+        // Accounts off: the verified session cookie, never a header the node did not check.
+        return server.session_token(headers).map_or_else(|| "owner".to_string(), crate::auth::sha256_hex);
     }
     match web_login::bearer(header_str(headers, header::AUTHORIZATION)) {
         Some(token) => crate::auth::sha256_hex(token),
@@ -1126,15 +1130,35 @@ fn rate_credential(caller: &Caller, headers: &HeaderMap) -> String {
     }
 }
 
-/// Takes a token from the caller's read or write bucket; `Some` is the 429 to send (audited).
-fn rate_limited(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, write: bool, action: &str) -> Option<Response> {
-    let credential = rate_credential(caller, headers);
-    let taken = server.admin.limiter.lock().unwrap_or_else(|e| e.into_inner()).take(&credential, write, server.admin.clock.now());
-    let wait = taken.err()?;
+/// Moves a request already charged a read to the writes bucket: the write token is taken first, and
+/// only when it is granted is the read token given back (a refused write stays charged as a read).
+fn rate_upgrade(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, action: &str) -> Option<Response> {
+    let credential = rate_credential(server, caller, headers);
+    let now = server.admin.clock.now();
+    {
+        let mut limiter = server.admin.limiter.lock().unwrap_or_else(|e| e.into_inner());
+        match limiter.take(&credential, true, now) {
+            Ok(()) => {
+                limiter.refund(&credential, false, now);
+                return None;
+            }
+            Err(wait) => return Some(rate_refusal(server, caller, action, wait)),
+        }
+    }
+}
+
+fn rate_refusal(server: &Arc<Server>, caller: &Caller, action: &str, wait: u64) -> Response {
     server.admin.write(caller, Record { node: "-", action, inputs: json!({}), risk: "read", step_up: false, result: "refused: rate_limited".to_string(), job: None });
     let mut reply = failure(StatusCode::TOO_MANY_REQUESTS, text::RATE_LIMITED, json!({ "refused": "rate_limited", "retryAfter": wait }));
     reply.headers_mut().insert(header::RETRY_AFTER, wait.into());
-    Some(reply)
+    reply
+}
+
+/// Takes a token from the caller's read or write bucket; `Some` is the 429 to send (audited).
+fn rate_limited(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, write: bool, action: &str) -> Option<Response> {
+    let credential = rate_credential(server, caller, headers);
+    let taken = server.admin.limiter.lock().unwrap_or_else(|e| e.into_inner()).take(&credential, write, server.admin.clock.now());
+    taken.err().map(|wait| rate_refusal(server, caller, action, wait))
 }
 
 /// Whether the JWT `token` is addressed to `ragon web` alone: its `aud` claim is `ragon-web` (a
@@ -1244,15 +1268,12 @@ async fn dispatch_request(State(server): State<Arc<Server>>, request: Request) -
     if !origin_ok {
         return refuse(StatusCode::FORBIDDEN, text::WRONG_ORIGIN, "origin");
     }
-    // The rate limit (row X13). Catalogue actions (legacy `run` and every v1 command) are charged in
-    // `run`, by the resolved action's risk; the rest here: a read unless it is a changing resource call.
-    let by_action = command.is_some() || (method == Method::POST && rest == "run");
-    if !by_action {
-        let read_post = method == Method::POST
-            && (matches!(rest.as_str(), "catalogue" | "nodes" | "pick" | "jobs" | "job")
-                || resource.is_some_and(|op| matches!(op.id.as_str(), "nodes" | "session" | "capabilities" | "choices")));
-        let write = !matches!(method, Method::GET | Method::HEAD) && !read_post;
-        if let Some(refused) = rate_limited(&server, &caller, &headers, write, audit_action) {
+    // The rate limit (row X13). A catalogue action (legacy `run`, every v1 command) takes a read token
+    // here, so every refusal after this point is bounded; `run` moves it to the writes bucket when the
+    // resolved action changes something and is no replay. Other routes are charged where they are
+    // known (below), so an unknown or hidden route still answers 404.
+    if command.is_some() || (method == Method::POST && rest == "run") {
+        if let Some(refused) = rate_limited(&server, &caller, &headers, false, audit_action) {
             return refused;
         }
     }
@@ -1286,6 +1307,16 @@ async fn dispatch_request(State(server): State<Arc<Server>>, request: Request) -
             return rest::refusal(&server, &caller, &op.id, node, StatusCode::FORBIDDEN, "scope_refused");
         }
         return rest::command(&server, &caller, &headers, &head.uri, op, node, body).await;
+    }
+    if let Some((op, _)) = &fixed {
+        let discovery_read = matches!(op.id.as_str(), "nodes" | "session" | "capabilities" | "choices");
+        let key_reaches = discovery_read || surfaces::is_node_resource(&op.id) || op.id == "getOperation";
+        if caller.key.is_none() || key_reaches {
+            let write = !matches!(method, Method::GET | Method::HEAD) && !discovery_read;
+            if let Some(refused) = rate_limited(&server, &caller, &headers, write, audit_action) {
+                return refused;
+            }
+        }
     }
     if let Some((op, params)) = &fixed
         && matches!(op.id.as_str(), "nodes" | "session" | "capabilities" | "choices")
@@ -1411,6 +1442,15 @@ async fn dispatch_request(State(server): State<Arc<Server>>, request: Request) -
     // An admin API key reaches `run` and nothing else.
     if caller.key.is_some() && !(method == Method::POST && rest == "run") {
         return not_found();
+    }
+    // Legacy routes that exist are charged (a `run` already is); the reads a page makes by POST are reads.
+    let legacy_read = matches!(rest.as_str(), "catalogue" | "nodes" | "pick" | "jobs" | "job") || jobs::download_job(&rest).is_some();
+    let legacy_known = legacy_read || matches!(rest.as_str(), "logTicket" | "cancel" | "stepUp" | "unlock" | "audit");
+    if legacy_known && !(method == Method::POST && rest == "run") {
+        let write = !matches!(method, Method::GET | Method::HEAD) && !legacy_read;
+        if let Some(refused) = rate_limited(&server, &caller, &headers, write, audit_action) {
+            return refused;
+        }
     }
     match (&method, rest.as_str()) {
         (&Method::GET, "catalogue") => catalogue(&server),
@@ -2925,12 +2965,6 @@ async fn run(
     {
         claimed = lock::Claim::Answered(cached);
     }
-    // The rate limit (row X13): by the resolved action's risk, never the HTTP method; a replay of an
-    // answered request only reads its stored answer.
-    let replay = matches!(claimed, lock::Claim::Answered(_));
-    if let Some(refused) = rate_limited(server, caller, headers, risk != "read" && !replay, &action) {
-        return refused;
-    }
     match claimed {
         lock::Claim::Answered(mut first) => {
             let cached_job_id = first
@@ -3036,6 +3070,13 @@ async fn run(
     }
     if ask.as_ref().is_some_and(|(_, ticket)| ticket.used.is_some()) {
         return refuse(StatusCode::CONFLICT, text::ASK_USED, "ask: replay", json!({ "refused": "ask_replay" }));
+    }
+    // The rate limit (row X13): the request holds a read token since admission; a changing action that
+    // reaches the runner (no replay: those returned above) moves to the writes bucket.
+    if risk != "read"
+        && let Some(refused) = rate_upgrade(server, caller, headers, &action)
+    {
+        return refused;
     }
     // One box action at a time per admin, held until its answer (a long one: until its job starts).
     let _running = match &ask {

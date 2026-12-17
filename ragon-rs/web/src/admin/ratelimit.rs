@@ -62,11 +62,28 @@ impl Limiter {
         self.buckets.clear();
     }
 
+    /// Gives back one token of `credential` (a charge that turned out to belong to another bucket).
+    pub fn refund(&mut self, credential: &str, write: bool, now: u64) {
+        let bucket = if write { self.limits.writes } else { self.limits.reads };
+        if let Some(state) = self.buckets.get_mut(&(credential.to_string(), write)) {
+            let rate = f64::from(bucket.per_minute) / 60.0;
+            let full = f64::from(bucket.burst);
+            let elapsed = now.saturating_sub(state.at) as f64;
+            state.tokens = (state.tokens + elapsed * rate + 1.0).min(full);
+            state.at = now;
+        }
+    }
+
     /// Takes one token for `credential` (a key's hash or a user id) at `now` seconds; `Err(seconds)` is the
     /// wait until the next token.
     pub fn take(&mut self, credential: &str, write: bool, now: u64) -> Result<(), u64> {
         if self.buckets.len() >= MAX_BUCKETS {
             self.buckets.retain(|_, s| now.saturating_sub(s.at) < IDLE_SECONDS);
+            // Still full of live buckets: drop the least recently used, so the map never outgrows its bound.
+            while self.buckets.len() >= MAX_BUCKETS {
+                let Some(oldest) = self.buckets.iter().min_by_key(|(_, s)| s.at).map(|(k, _)| k.clone()) else { break };
+                self.buckets.remove(&oldest);
+            }
         }
         let bucket = if write { self.limits.writes } else { self.limits.reads };
         let rate = f64::from(bucket.per_minute) / 60.0;
@@ -106,6 +123,18 @@ mod tests {
         assert_eq!(l.take("a", true, 0), Err(10));
         assert!(l.take("a", false, 0).is_ok());
         assert!(l.take("b", true, 0).is_ok());
+    }
+
+    #[test]
+    fn a_refund_gives_the_token_back_and_the_map_stays_bounded() {
+        let mut l = small();
+        assert!((0..3).all(|_| l.take("k", false, 5).is_ok()));
+        l.refund("k", false, 5);
+        assert!(l.take("k", false, 5).is_ok());
+        for n in 0..(MAX_BUCKETS as u64 * 3) {
+            let _ = l.take(&format!("c{n}"), false, 6 + n / 100);
+        }
+        assert!(l.buckets.len() <= MAX_BUCKETS);
     }
 
     #[test]
