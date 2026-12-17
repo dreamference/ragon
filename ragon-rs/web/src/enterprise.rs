@@ -313,7 +313,7 @@ fn home_origin(headers: &HeaderMap) -> String {
 async fn home_start(State(server): State<Arc<Server>>, extensions: Extensions, headers: HeaderMap) -> Response {
     let handle = crate::auth::random_hex(24);
     let wanted = json!({ "handle": handle, "origin": home_origin(&headers) });
-    let Ok((status, answer)) = server.login.enterprise("home/start", &wanted, &peer(&extensions), None).await else {
+    let Ok((status, answer)) = server.login.enterprise("home/start", &wanted, &peer(&server, &extensions, &headers), None).await else {
         return json_answer(StatusCode::BAD_GATEWAY, &unreachable());
     };
     let ok = status == 200;
@@ -334,7 +334,7 @@ async fn home_session(State(server): State<Arc<Server>>, extensions: Extensions,
         return json_answer(StatusCode::BAD_REQUEST, &json!({ "error": "expired_token", "error_description": "Start again." }));
     }
     let wanted = json!({ "handle": handle, "origin": home_origin(&headers) });
-    let Ok((status, answer)) = server.login.enterprise("home/take", &wanted, &peer(&extensions), None).await else {
+    let Ok((status, answer)) = server.login.enterprise("home/take", &wanted, &peer(&server, &extensions, &headers), None).await else {
         return json_answer(StatusCode::BAD_GATEWAY, &unreachable());
     };
     let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
