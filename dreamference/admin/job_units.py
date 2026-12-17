@@ -10,8 +10,9 @@ import plistlib
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Sequence
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import ClassVar, Final
 from xml.sax.saxutils import escape
 
@@ -39,16 +40,24 @@ LAUNCHD_ABSENT: Final[int] = 113
 # Task Scheduler's last results: running, not yet run, ended by a stop.
 TASK_PENDING: Final[tuple[str, ...]] = ("267009", "267011")
 TASK_STOPPED: Final[str] = "267014"
-# The node service's own virtual account: a task of its own runs logged off (S4U), with nobody signed in.
-TASK_USER: Final[str] = "NT SERVICE\\ragon-node"
 TASK_LIVE: Final[tuple[str, ...]] = ("Running", "Queued")
+# How long a stop waits for the task to leave Running, and how often it looks.
+STOP_WAIT_SECONDS: Final[float] = 10.0
+STOP_POLL_SECONDS: Final[float] = 0.5
+KILL_ON_JOB_CLOSE: Final[int] = 0x2000
+EXTENDED_LIMIT_INFORMATION: Final[int] = 9
 SIGNAL_FIELD: Final[str] = "last terminating signal"
+
+SYSTEM32: Final[PureWindowsPath] = (
+    PureWindowsPath(os.environ.get("SYSTEMROOT", r"C:\Windows")) / "System32"
+)
+SCHTASKS: Final[str] = str(SYSTEM32 / "schtasks.exe")
+POWERSHELL: Final[str] = str(SYSTEM32 / "WindowsPowerShell" / "v1.0" / "powershell.exe")
 
 TASK_XML: Final[str] = """<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <Principals>
     <Principal id="Author">
-      <UserId>{user}</UserId>
       <LogonType>S4U</LogonType>
       <RunLevel>LeastPrivilege</RunLevel>
     </Principal>
@@ -135,7 +144,65 @@ class NativeJobUnits:
                 continue
             # `inactive` and `failed` have just removed it; no answer keeps it for the next time.
             if cls._ask(IS_ACTIVE, job, jobs_dir).stdout in ENDED:
+                cls._reap(job)
                 path.unlink(missing_ok=True)
+
+    @classmethod
+    def _reap(cls, job: str) -> None:
+        """Unregisters an ended job's service or task: only here, never on a status read."""
+        if cls.platform() == MACOS:
+            cls.run(["launchctl", "bootout", f"user/{os.getuid()}/{LAUNCHD_PREFIX}{job}"])
+        else:
+            cls.run([SCHTASKS, "/Delete", "/TN", TASK_PREFIX + job, "/F"])
+
+    @classmethod
+    def contain_children(cls) -> None:
+        """Puts this job process in a Windows Job Object that kills its tree when it ends."""
+        if cls.platform() != WINDOWS:
+            return
+        import ctypes
+        from ctypes import wintypes
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+        kernel.CreateJobObjectW.restype = wintypes.HANDLE
+        kernel.GetCurrentProcess.restype = wintypes.HANDLE
+        handle = kernel.CreateJobObjectW(None, None)
+        if not handle:
+            return
+
+        class Basic(ctypes.Structure):
+            _fields_ = (
+                ("PerProcessUserTimeLimit", ctypes.c_int64),
+                ("PerJobUserTimeLimit", ctypes.c_int64),
+                ("LimitFlags", wintypes.DWORD),
+                ("MinimumWorkingSetSize", ctypes.c_size_t),
+                ("MaximumWorkingSetSize", ctypes.c_size_t),
+                ("ActiveProcessLimit", wintypes.DWORD),
+                ("Affinity", ctypes.c_size_t),
+                ("PriorityClass", wintypes.DWORD),
+                ("SchedulingClass", wintypes.DWORD),
+            )
+
+        class Counters(ctypes.Structure):
+            _fields_ = tuple((f"c{n}", ctypes.c_uint64) for n in range(6))
+
+        class Extended(ctypes.Structure):
+            _fields_ = (
+                ("Basic", Basic),
+                ("Io", Counters),
+                ("ProcessMemoryLimit", ctypes.c_size_t),
+                ("JobMemoryLimit", ctypes.c_size_t),
+                ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                ("PeakJobMemoryUsed", ctypes.c_size_t),
+            )
+
+        info = Extended()
+        info.Basic.LimitFlags = KILL_ON_JOB_CLOSE
+        if kernel.SetInformationJobObject(
+            handle, EXTENDED_LIMIT_INFORMATION, ctypes.byref(info), ctypes.sizeof(info)
+        ):
+            # The handle stays open for the life of the process; closing it kills the tree.
+            kernel.AssignProcessToJobObject(handle, kernel.GetCurrentProcess())
 
     @classmethod
     def limit_run_time(cls) -> None:
@@ -190,8 +257,7 @@ class NativeJobUnits:
         killed = SIGNAL_FIELD in fields
         if fields.get("state") == RUNNING or (ended.startswith("(") and not killed):
             return cls._answer(0, "active")
-        # An ended service stays loaded until it is removed.
-        cls.run(["launchctl", "bootout", service])
+        # An ended service stays loaded until the next start reaps it: a read removes nothing.
         return cls._answer(3, "inactive" if ended == CLEAN_EXIT else "failed")
 
     @classmethod
@@ -203,24 +269,26 @@ class NativeJobUnits:
                     seconds=RUNTIME_MAX_SECONDS,
                     command=escape(cls.admin_bin),
                     job=job,
-                    user=escape(TASK_USER),
                 ),
                 encoding="utf-16",
             )
-            made = cls.run(["schtasks", "/Create", "/TN", name, "/XML", str(definition), "/F"])
+            made = cls.run([SCHTASKS, "/Create", "/TN", name, "/XML", str(definition), "/F"])
             if made.returncode != 0:
                 return made
-            started = cls.run(["schtasks", "/Run", "/TN", name])
+            started = cls.run([SCHTASKS, "/Run", "/TN", name])
             if started.returncode != 0:
                 # A Ready task nobody ran would be reported active for ever.
-                cls.run(["schtasks", "/Delete", "/TN", name, "/F"])
+                cls.run([SCHTASKS, "/Delete", "/TN", name, "/F"])
             return started
         if verb == STOP:
-            ended = cls.run(["schtasks", "/End", "/TN", name])
-            # Remove the task, and so release the job's node, only once the process is gone.
-            if cls._task_state_name(name) in TASK_LIVE:
-                return cls._answer(1, error=ended.stderr or "the task is still running")
-            cls.run(["schtasks", "/Delete", "/TN", name, "/F"])
+            ended = cls.run([SCHTASKS, "/End", "/TN", name])
+            # End is asynchronous: wait for the process to go before the job's node is released.
+            deadline = time.monotonic() + STOP_WAIT_SECONDS
+            while cls._task_state_name(name) in TASK_LIVE:
+                if time.monotonic() >= deadline:
+                    return cls._answer(1, error=ended.stderr or "the task is still running")
+                time.sleep(STOP_POLL_SECONDS)
+            cls.run([SCHTASKS, "/Delete", "/TN", name, "/F"])
             return cls._answer(0)
         return cls._task_state(name)
 
@@ -235,7 +303,7 @@ class NativeJobUnits:
     def _task_query(cls, name: str) -> subprocess.CompletedProcess:
         return cls.run(
             [
-                "powershell",
+                POWERSHELL,
                 "-NoProfile",
                 "-NonInteractive",
                 "-Command",
@@ -256,5 +324,4 @@ class NativeJobUnits:
             return cls._answer(3, "inactive")
         if state != TASK_READY or result in TASK_PENDING:
             return cls._answer(0, "active")
-        cls.run(["schtasks", "/Delete", "/TN", name, "/F"])
         return cls._answer(3, "inactive" if result in (CLEAN_EXIT, TASK_STOPPED) else "failed")

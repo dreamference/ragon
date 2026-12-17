@@ -30,7 +30,7 @@ def manager(monkeypatch):
     def run(cls, command):
         calls.append(list(command))
         code, output = answers.get(
-            command[0] if command[0] == "powershell" else command[1], (0, "")
+            "powershell" if command[0].endswith("powershell.exe") else command[1], (0, "")
         )
         return subprocess.CompletedProcess(command, code, output, "")
 
@@ -62,7 +62,9 @@ def test_launchd_starts_stops_and_reads_a_job(monkeypatch, manager):
         "--job",
         JOB,
     ]
-    assert plistlib.loads(definition.read_bytes())["EnvironmentVariables"] == {"HOME": str(Path.home())}
+    assert plistlib.loads(definition.read_bytes())["EnvironmentVariables"] == {
+        "HOME": str(Path.home())
+    }
     assert calls == [["launchctl", "bootstrap", "user/501", str(definition)]]
     for printed, answer in (
         ("\tstate = running\n\tlast exit code = (never exited)\n", "active"),
@@ -168,7 +170,11 @@ def test_task_scheduler_starts_stops_and_reads_a_job(monkeypatch, manager):
     assert "<ExecutionTimeLimit>PT28800S</ExecutionTimeLimit>" in text
     assert "<LogonType>S4U</LogonType>" in text
     assert "InteractiveToken" not in text
-    assert "<UserId>NT SERVICE\\ragon-node</UserId>" in text
+    assert "<UserId>" not in text  # the calling account: no cross-account registration
+    assert all(
+        call[0].lower().endswith(("schtasks.exe", "powershell.exe")) and "System32" in call[0]
+        for call in calls
+    )
     assert [call[1] for call in calls] == ["/Create", "/Run"]
     for printed, answer in (
         ("Running 267009", "active"),
@@ -188,8 +194,37 @@ def test_task_scheduler_starts_stops_and_reads_a_job(monkeypatch, manager):
     assert [call[1] for call in calls] == ["/End", "-NoProfile", "/Delete"]
 
 
+def test_a_stop_waits_for_the_task_to_leave_running(monkeypatch, manager):
+    calls, _ = manager
+    _on(monkeypatch, "win32")
+    states = iter(["Running", "Queued", "Ready"])
+    monkeypatch.setattr(NativeJobUnits, "_task_state_name", classmethod(lambda c, n: next(states)))
+    monkeypatch.setattr("dreamference.admin.job_units.STOP_POLL_SECONDS", 0)
+    assert AdminJobs.systemctl(["stop", "--no-block", UNIT]).returncode == 0
+    assert [call[1] for call in calls] == ["/End", "/Delete"]
+
+
+@pytest.mark.parametrize(
+    ("platform", "failed", "key"),
+    [
+        ("darwin", "\tstate = not running\n\tlast exit code = 1\n", "print"),
+        ("win32", "Ready 1", "powershell"),
+    ],
+)
+def test_reading_a_failed_unit_removes_nothing(monkeypatch, manager, platform, failed, key):
+    """status(), holds_node() and interrupt() each read it: all three must see `failed`."""
+    calls, answers = manager
+    _on(monkeypatch, platform)
+    answers[key] = (0, failed)
+    for _ in range(3):
+        assert _state("failed", platform) == "failed"
+    removers = ("bootout", "/Delete")
+    assert not [call for call in calls if call[1] in removers]
+
+
 def test_a_stop_keeps_the_task_while_its_process_runs(monkeypatch, manager):
     calls, answers = manager
+    monkeypatch.setattr("dreamference.admin.job_units.STOP_WAIT_SECONDS", 0)
     _on(monkeypatch, "win32")
     answers["/End"] = (1, "")
     for state in ("Running 267009", "", "Queued 0"):
