@@ -18,11 +18,17 @@ Release notes for version 0.9.10.1, a release on main one day after 0.9.10: the 
 
 1. **Updating:** update a client or a Windows node with `ragon update`, or re-run the release installer (`install.sh`, `install.ps1`).
 2. **Mac node:** update it by running `install.sh --role node` again; `ragon update` on the Mac updates your own client only.
+3. **Windows node after a power cut:** some PCs stay off when power comes back. Turn on "restore on AC power loss" (or the same setting under another name) in the PC's firmware, or press the power button once; the node service then starts by itself, with nobody signed in.
+
+### Security
+
+- **Fixed: a client on the network could pass the first-account check.** The model gate and the accounts service read request headers differently, so a request from the network could pass as local. 0.9.10 has this flaw: update every node and client.
 
 ### Known issues
 
 - **Windows node without web search, voice, image search and the forge:** the node serves the model, jobs and Night Shift; these four come in 0.9.11. A client's own web search keeps working.
-- **Mac node: model serving only.** It runs no jobs, takes no pairing, model copy or Night Shift tasks, and has no web search, voice, image search, forge or network audit yet. Use it on a trusted network only: like 0.9.10's Mac engine, it does not check a sign-in or an API key on port 8000.
+- **Windows node, checked in 0.9.11:** the network audit (`ragon-admin audit egress`), image input and structured output, and its memory figures beyond idle. A long Work turn there took 191 s; a time limit set for the node comes in 0.9.11.
+- **Mac node: model serving only.** It runs no jobs, takes no pairing, model copy or Night Shift tasks, and has no phone messengers, web search, voice, image search, forge or network audit yet; these come in 0.9.11, with its memory figures. Use it on a trusted network only: like 0.9.10's Mac engine, it does not check a sign-in or an API key on port 8000.
 - **Windows idle memory (W2)** from 0.9.10 is unchanged: an idle engine at 32K context holds 1.1 to 1.5 GiB more than the target.
 
 ---
