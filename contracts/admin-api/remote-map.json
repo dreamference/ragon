@@ -229,6 +229,7 @@
    "node.user.invite-revoke": "no-cli",
    "node.user.invites": "no-cli",
    "node.user.key": "local",
+   "node.user.legacy-sessions": "local",
    "node.user.limits": "no-cli",
    "node.user.list": "local",
    "node.user.log": "local",
