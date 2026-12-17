@@ -124,6 +124,7 @@ export function SigninSection({ node, session, transport, openJob }: {
   const wayBack = isWayBack(status.mode, target);
   const requiredOk = requiredAvailable(preview);
   const unchecked = snapshot.links.filter(link => link.unchecked);
+  const shown = status.staged ?? status.active;
   const lastTest = status.lastTest
     ? (status.lastTest.ok ? text.lastTestOk : text.lastTestFailed)(formatEpochUtc(status.lastTest.at, text.never))
     : text.neverTested;
@@ -138,6 +139,7 @@ export function SigninSection({ node, session, transport, openJob }: {
       <p>{text.modeLabel(modeLabel[status.mode])} · {text.revisionLabel(status.revision)}</p>
       <p>{status.active ? text.providerLine(status.active.label, status.active.issuer, status.active.clientId) : text.noProvider}</p>
       <p>{lastTest} {status.staged ? text.stagedYes : text.stagedNo}</p>
+      {shown && <p>{shown.secretConfigured ? text.secretConfigured : text.secretMissing}</p>}
     </section>
 
     <section aria-label={text.providerHeading}>
@@ -167,6 +169,14 @@ export function SigninSection({ node, session, transport, openJob }: {
         <button type="submit" disabled={busy} {...askAnchor("accounts", "node.sso.secret")}>{text.secretReplace}</button>
         <p>{text.secretNote}</p>
       </form>}
+      {shown && shown.callback && <p>{text.callback(shown.callback)}</p>}
+      <h4>{text.endpointsHeading}</h4>
+      {shown?.endpoints
+        ? <>
+          <ul>{shown.endpoints.map(endpoint => <li key={endpoint.name}><b>{endpoint.name}</b>: <code>{endpoint.url}</code></li>)}</ul>
+          <p>{shown.approved ? text.endpointsApproved : text.endpointsPending}</p>
+        </>
+        : <p>{text.endpointsNone}</p>}
       <p>
         {find("node.sso.endpoints") && <button type="button" disabled={busy} {...askAnchor("accounts", "node.sso.endpoints")}
           onClick={() => dispatch(() => simpleRequest(node.id, "node.sso.endpoints"))}>{text.discover}</button>}

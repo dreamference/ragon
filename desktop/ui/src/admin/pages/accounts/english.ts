@@ -30,6 +30,7 @@ export const accountsText = {
   localId: "Local ID",
   methods: "Sign-in methods",
   methodPassword: "password",
+  methodNone: "none (no password and no company link)",
   methodCompany: "company sign-in",
   externalIdentity: "External identity (masked)",
   noLink: "Not linked to a company identity.",

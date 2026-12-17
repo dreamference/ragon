@@ -3,12 +3,15 @@ import type { AdminTransport, Request } from "../../transport";
 export const signinModes = ["off", "optional", "required"] as const;
 export type SigninMode = typeof signinModes[number];
 
-export interface ActiveProvider { revision: number; label: string; issuer: string; clientId: string }
+export interface ActiveProvider {
+  revision: number; label: string; issuer: string; clientId: string;
+  secretConfigured: boolean; callback: string; endpoints: Array<{ name: string; url: string }> | null; approved: boolean;
+}
 export interface SigninStatus {
   mode: SigninMode;
   revision: number;
   active: ActiveProvider | null;
-  staged: boolean;
+  staged: ActiveProvider | null;
   lastTest: { ok: boolean; at: number | null } | null;
 }
 export interface PreviewBlocker { code: string; text: string }
@@ -74,13 +77,23 @@ const names = (value: unknown): string[] =>
 const USERNAME = /^[^\u0000-\u001f\u007f-\u009f/\\]{1,256}$/;
 const isMode = (value: unknown): value is SigninMode => (signinModes as readonly unknown[]).includes(value);
 
+export function parseProvider(raw: unknown): ActiveProvider | null {
+  if (!isRecord(raw)) return null;
+  const endpoints = isRecord(raw.endpoints)
+    ? Object.entries(raw.endpoints).filter(([, url]) => typeof url === "string").map(([name, url]) => ({ name, url: String(url) }))
+    : null;
+  return {
+    revision: Number(raw.revision) || 0, label: str(raw.label), issuer: str(raw.issuer), clientId: str(raw.clientId),
+    secretConfigured: raw.secretConfigured === true, callback: str(raw.callback), endpoints, approved: raw.approved === true,
+  };
+}
+
 export function parseStatus(raw: unknown): SigninStatus | undefined {
   if (!isRecord(raw) || !isMode(raw.mode)) return undefined;
-  const active = isRecord(raw.active)
-    ? { revision: Number(raw.active.revision) || 0, label: str(raw.active.label), issuer: str(raw.active.issuer), clientId: str(raw.active.clientId) }
-    : null;
+  const active = parseProvider(raw.active);
+  const staged = parseProvider(raw.staged);
   const last = isRecord(raw.lastTest) ? { ok: raw.lastTest.ok === true, at: epoch(raw.lastTest.at) } : null;
-  return { mode: raw.mode, revision: Number(raw.revision) || 0, active, staged: raw.staged === true, lastTest: last };
+  return { mode: raw.mode, revision: Number(raw.revision) || 0, active, staged, lastTest: last };
 }
 
 export function parsePreview(raw: unknown): SigninPreview | undefined {
