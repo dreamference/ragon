@@ -1167,5 +1167,11 @@
   "admin.ask.review.primary": "Account changes run on the primary, {node}.",
   "admin.ask.review.cancelling": "Cancelling…",
   "admin.ask.review.alreadySubmitted": "This change was already submitted. Check Jobs for its result.",
-  "admin.ask.review.cancelFailed": "The node has not confirmed the cancellation. Try again."
+  "admin.ask.review.cancelFailed": "The node has not confirmed the cancellation. Try again.",
+  "admin.shell.en.fleetAudit": "Fleet audit log",
+  "admin.shell.en.connectionHeading": "Primary unreachable",
+  "admin.backups.backupsText.scheduleHeading": "Destination and schedule",
+  "admin.dashboard.dashboardText.tilesTitle~2": "Fleet metrics",
+  "admin.keys.keysText.keysHeading~2": "API keys · Primary",
+  "admin.keys.keysText.keysHeading.2": "API keys · Primary ({primary})"
 }

@@ -1167,5 +1167,11 @@
   "admin.ask.review.primary": "Изменения учётных записей выполняются на основном узле {node}.",
   "admin.ask.review.cancelling": "Отмена…",
   "admin.ask.review.alreadySubmitted": "Это изменение уже отправлено. Результат смотрите в разделе «Задания».",
-  "admin.ask.review.cancelFailed": "Узел ещё не подтвердил отмену. Повторите попытку."
+  "admin.ask.review.cancelFailed": "Узел ещё не подтвердил отмену. Повторите попытку.",
+  "admin.shell.en.fleetAudit": "Журнал аудита флота",
+  "admin.shell.en.connectionHeading": "Основной узел недоступен",
+  "admin.backups.backupsText.scheduleHeading": "Место назначения и расписание",
+  "admin.dashboard.dashboardText.tilesTitle~2": "Показатели флота",
+  "admin.keys.keysText.keysHeading~2": "API-ключи · Основной",
+  "admin.keys.keysText.keysHeading.2": "API-ключи · Основной ({primary})"
 }

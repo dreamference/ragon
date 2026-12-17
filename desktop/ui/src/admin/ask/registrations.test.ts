@@ -24,6 +24,8 @@ const SHELL_CONTROLS: [string, string][] = [
   ["../AdminShell.tsx", "value={node.id}"],
   ["../ActionForm.tsx", "value={proof}"],
   ["../ActionForm.tsx", "value={typed}"],
+  // Settings › Language is this device's display choice, not a node setting: not an Ask destination.
+  ["../LanguageSettings.tsx", "value={choice}"],
 ];
 
 describe("the Ask reference's page side", () => {

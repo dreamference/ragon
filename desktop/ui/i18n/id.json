@@ -1167,5 +1167,11 @@
   "admin.ask.review.primary": "Perubahan akun berjalan di node utama, {node}.",
   "admin.ask.review.cancelling": "Membatalkan…",
   "admin.ask.review.alreadySubmitted": "Perubahan ini sudah dikirim. Lihat hasilnya di Tugas.",
-  "admin.ask.review.cancelFailed": "Node belum mengonfirmasi pembatalan. Coba lagi."
+  "admin.ask.review.cancelFailed": "Node belum mengonfirmasi pembatalan. Coba lagi.",
+  "admin.shell.en.fleetAudit": "Log audit armada",
+  "admin.shell.en.connectionHeading": "Node utama tidak terjangkau",
+  "admin.backups.backupsText.scheduleHeading": "Tujuan dan jadwal",
+  "admin.dashboard.dashboardText.tilesTitle~2": "Metrik armada",
+  "admin.keys.keysText.keysHeading~2": "Kunci API · Utama",
+  "admin.keys.keysText.keysHeading.2": "Kunci API · Utama ({primary})"
 }

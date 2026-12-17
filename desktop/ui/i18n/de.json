@@ -1167,5 +1167,11 @@
   "admin.ask.review.primary": "Kontoänderungen laufen auf dem Primärknoten {node}.",
   "admin.ask.review.cancelling": "Wird abgebrochen…",
   "admin.ask.review.alreadySubmitted": "Diese Änderung wurde bereits gesendet. Das Ergebnis steht unter Aufträge.",
-  "admin.ask.review.cancelFailed": "Der Knoten hat den Abbruch noch nicht bestätigt. Versuchen Sie es erneut."
+  "admin.ask.review.cancelFailed": "Der Knoten hat den Abbruch noch nicht bestätigt. Versuchen Sie es erneut.",
+  "admin.shell.en.fleetAudit": "Prüfprotokoll der Flotte",
+  "admin.shell.en.connectionHeading": "Primärer Knoten nicht erreichbar",
+  "admin.backups.backupsText.scheduleHeading": "Ziel und Zeitplan",
+  "admin.dashboard.dashboardText.tilesTitle~2": "Flottenkennzahlen",
+  "admin.keys.keysText.keysHeading~2": "API-Schlüssel · Primär",
+  "admin.keys.keysText.keysHeading.2": "API-Schlüssel · Primär ({primary})"
 }

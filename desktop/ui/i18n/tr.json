@@ -1167,5 +1167,11 @@
   "admin.ask.review.primary": "Hesap değişiklikleri birincil düğümde, {node} üzerinde çalışır.",
   "admin.ask.review.cancelling": "İptal ediliyor…",
   "admin.ask.review.alreadySubmitted": "Bu değişiklik zaten gönderildi. Sonucunu İşler'de görün.",
-  "admin.ask.review.cancelFailed": "Düğüm iptali henüz onaylamadı. Yeniden deneyin."
+  "admin.ask.review.cancelFailed": "Düğüm iptali henüz onaylamadı. Yeniden deneyin.",
+  "admin.shell.en.fleetAudit": "Filo denetim günlüğü",
+  "admin.shell.en.connectionHeading": "Ana düğüme ulaşılamıyor",
+  "admin.backups.backupsText.scheduleHeading": "Hedef ve zamanlama",
+  "admin.dashboard.dashboardText.tilesTitle~2": "Filo ölçümleri",
+  "admin.keys.keysText.keysHeading~2": "API anahtarları · Birincil",
+  "admin.keys.keysText.keysHeading.2": "API anahtarları · Birincil ({primary})"
 }

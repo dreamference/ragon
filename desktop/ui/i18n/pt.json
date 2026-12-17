@@ -1167,5 +1167,11 @@
   "admin.ask.review.primary": "As alterações de contas são executadas no principal, {node}.",
   "admin.ask.review.cancelling": "Cancelando…",
   "admin.ask.review.alreadySubmitted": "Esta alteração já foi enviada. Veja o resultado em Tarefas.",
-  "admin.ask.review.cancelFailed": "O nó ainda não confirmou o cancelamento. Tente de novo."
+  "admin.ask.review.cancelFailed": "O nó ainda não confirmou o cancelamento. Tente de novo.",
+  "admin.shell.en.fleetAudit": "Registro de auditoria da frota",
+  "admin.shell.en.connectionHeading": "Nó principal inacessível",
+  "admin.backups.backupsText.scheduleHeading": "Destino e agendamento",
+  "admin.dashboard.dashboardText.tilesTitle~2": "Métricas da frota",
+  "admin.keys.keysText.keysHeading~2": "Chaves de API · Primário",
+  "admin.keys.keysText.keysHeading.2": "Chaves de API · Primário ({primary})"
 }

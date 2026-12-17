@@ -1167,5 +1167,11 @@
   "admin.ask.review.primary": "Les modifications de comptes s’exécutent sur le principal, {node}.",
   "admin.ask.review.cancelling": "Annulation…",
   "admin.ask.review.alreadySubmitted": "Cette modification a déjà été envoyée. Consultez son résultat dans Tâches.",
-  "admin.ask.review.cancelFailed": "Le nœud n’a pas confirmé l’annulation. Réessayez."
+  "admin.ask.review.cancelFailed": "Le nœud n’a pas confirmé l’annulation. Réessayez.",
+  "admin.shell.en.fleetAudit": "Journal de contrôle de la flotte",
+  "admin.shell.en.connectionHeading": "Nœud principal injoignable",
+  "admin.backups.backupsText.scheduleHeading": "Destination et programme",
+  "admin.dashboard.dashboardText.tilesTitle~2": "Mesures de la flotte",
+  "admin.keys.keysText.keysHeading~2": "Clés API · Principale",
+  "admin.keys.keysText.keysHeading.2": "Clés API · Principale ({primary})"
 }

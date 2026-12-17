@@ -64,7 +64,7 @@ export const keysText = localized({
     public_certificate_binding_unverified: "Public certificate chain does not match the recorded copy.",
   },
 
-  keysHeading: (primary: string) => primary === "Primary" ? "API keys · Primary" : `API keys · Primary (${primary})`,
+  keysHeading: (primary: string) => primary === "Primary" ? msg("API keys · Primary") : msg("API keys · Primary ({primary})", { primary }),
   keysPrimaryNote: (primary: string) =>
     msg("API keys live in the authoritative primary accounts store ({primary}) and apply across the fleet. Raw key values are never stored or shown here.", { primary }),
   accountsOffNote: "User accounts are switched off on this node.",

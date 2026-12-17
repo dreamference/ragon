@@ -1167,5 +1167,11 @@
   "admin.ask.review.primary": "खाते के बदलाव प्राथमिक नोड {node} पर चलते हैं।",
   "admin.ask.review.cancelling": "रद्द किया जा रहा है…",
   "admin.ask.review.alreadySubmitted": "यह बदलाव पहले ही भेजा जा चुका है। इसका परिणाम Jobs में देखें।",
-  "admin.ask.review.cancelFailed": "नोड ने रद्द करने की पुष्टि नहीं की है। फिर से कोशिश करें।"
+  "admin.ask.review.cancelFailed": "नोड ने रद्द करने की पुष्टि नहीं की है। फिर से कोशिश करें।",
+  "admin.shell.en.fleetAudit": "फ़्लीट ऑडिट लॉग",
+  "admin.shell.en.connectionHeading": "प्राथमिक तक पहुँच नहीं",
+  "admin.backups.backupsText.scheduleHeading": "गंतव्य और अनुसूची",
+  "admin.dashboard.dashboardText.tilesTitle~2": "फ़्लीट मेट्रिक्स",
+  "admin.keys.keysText.keysHeading~2": "API कुंजियाँ · प्राथमिक",
+  "admin.keys.keysText.keysHeading.2": "API कुंजियाँ · प्राथमिक ({primary})"
 }

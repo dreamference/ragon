@@ -1167,5 +1167,11 @@
   "admin.ask.review.primary": "खात्यातील बदल प्राथमिक नोड {node} वर चालतात.",
   "admin.ask.review.cancelling": "रद्द करत आहे…",
   "admin.ask.review.alreadySubmitted": "हा बदल आधीच पाठवला आहे. त्याचा निकाल Jobs मध्ये पाहा.",
-  "admin.ask.review.cancelFailed": "नोडने रद्द केल्याची पुष्टी अजून केलेली नाही. पुन्हा प्रयत्न करा."
+  "admin.ask.review.cancelFailed": "नोडने रद्द केल्याची पुष्टी अजून केलेली नाही. पुन्हा प्रयत्न करा.",
+  "admin.shell.en.fleetAudit": "फ्लीट परीक्षण लॉग",
+  "admin.shell.en.connectionHeading": "प्राथमिक नोडपर्यंत पोहोचता येत नाही",
+  "admin.backups.backupsText.scheduleHeading": "स्थळ आणि सूची",
+  "admin.dashboard.dashboardText.tilesTitle~2": "फ्लीट मेट्रिक्स",
+  "admin.keys.keysText.keysHeading~2": "API कیزी · प्राथमिक",
+  "admin.keys.keysText.keysHeading.2": "API कیزी · प्राथमिक ({primary})"
 }

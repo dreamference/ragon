@@ -1167,5 +1167,11 @@
   "admin.ask.review.primary": "Account change dey run for di main node, {node}.",
   "admin.ask.review.cancelling": "E dey cancel…",
   "admin.ask.review.alreadySubmitted": "Dem don already send dis change. Check Jobs for di result.",
-  "admin.ask.review.cancelFailed": "Di node never confam di cancel. Try am again."
+  "admin.ask.review.cancelFailed": "Di node never confam di cancel. Try am again.",
+  "admin.shell.en.fleetAudit": "Fleet check-am log",
+  "admin.shell.en.connectionHeading": "Main one no dey reach",
+  "admin.backups.backupsText.scheduleHeading": "Where to put am and when",
+  "admin.dashboard.dashboardText.tilesTitle~2": "Fleet numbers",
+  "admin.keys.keysText.keysHeading~2": "API keys · Main one",
+  "admin.keys.keysText.keysHeading.2": "API keys · Main one ({primary})"
 }
