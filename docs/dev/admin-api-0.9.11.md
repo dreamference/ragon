@@ -13,10 +13,21 @@ The primary home owner can manage groups from the Messengers page. Select a mess
 
 # Company sign-in actions in 0.9.11
 
-Admins on the primary read the company sign-in mode and the activation preview, and switch the mode. Switching needs the admin second step; going to required needs every activation condition met, going back needs an acknowledgement. An API key can read but never switch.
+Admins on the primary set up company sign-in, read the mode and the activation preview, switch the mode, review links and deny records, and clear sign-in locks. Every change needs the admin second step; going to required needs every activation condition met, going back needs an acknowledgement. The client secret is write-only, and a one-time password or test link is shown once. An API key can read but never change.
 
 | Action | Risk | Key | Inputs |
 | --- | --- | --- | --- |
 | `node.sso.show` | read | yes | none |
 | `node.sso.preview` | read | yes | none |
 | `node.sso.mode` | danger | no | mode (`off`, `optional`, `required`), acknowledge |
+| `node.sso.set` | danger | no | issuer, clientId, label, webOrigin (each optional) |
+| `node.sso.secret` | danger | no | secret (write-only) |
+| `node.sso.endpoints` | danger | no | none |
+| `node.sso.approve` | danger | no | none |
+| `node.sso.test` | danger | no | none |
+| `node.sso.links` | read | yes | none |
+| `node.sso.denied` | read | yes | none |
+| `node.sso.temp-password` | danger | no | name |
+| `node.sso.approve-link` | danger | no | name |
+| `node.sso.clear-deny` | danger | no | name |
+| `node.user.unlock` | danger | no | name |

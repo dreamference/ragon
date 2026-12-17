@@ -1145,7 +1145,7 @@ class AdminRunner:
             {**AdminBackups().lists(), **dict(lists or {})}
             if action.startswith(BACKUP_PREFIX)
             else {**AdminAccounts().lists(), **dict(lists or {})}
-            if AdminAccounts.handles(action)
+            if AdminAccounts.handles(action) or AdminEnterprise.handles(action)
             else dict(lists or {})
         )
         if lists is None and action in (

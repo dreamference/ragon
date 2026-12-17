@@ -242,6 +242,7 @@
    "node.user.second-step.reset": "no-cli",
    "node.user.stop": "no-cli",
    "node.user.unbind": "local",
+   "node.user.unlock": "no-cli",
    "node.user.usage": "local",
    "placement.set": "no-cli",
    "quiet-hours.set": "no-cli",

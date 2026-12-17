@@ -150,23 +150,38 @@ class AccountsEnterpriseAdmin:
         return 0
 
     @classmethod
-    def do_set(cls, args: argparse.Namespace, state: AccountsEnterpriseStore) -> int:
-        """`sso set`."""
+    def staged_changes(
+        cls,
+        issuer: str | None,
+        client_id: str | None,
+        label: str | None,
+        web_origin: str | None,
+    ) -> dict[str, str]:
+        """The checked settings to stage (shared with the Admin API's `node.sso.set`).
+
+        Raises:
+            EnterpriseError: For a bad URL, a web origin with a path, or nothing to set.
+        """
         changes: dict[str, str] = {}
-        if args.issuer is not None:
-            changes["issuer"] = EnterpriseProvider.check_url(args.issuer, "issuer")
-        if args.client_id is not None:
-            changes["client_id"] = args.client_id
-        if args.label is not None:
-            changes["label"] = args.label
-        if args.web_origin is not None:
-            origin = EnterpriseProvider.check_url(args.web_origin.rstrip("/"), "web origin")
+        if issuer is not None:
+            changes["issuer"] = EnterpriseProvider.check_url(issuer, "issuer")
+        if client_id is not None:
+            changes["client_id"] = client_id
+        if label is not None:
+            changes["label"] = label
+        if web_origin is not None:
+            origin = EnterpriseProvider.check_url(web_origin.rstrip("/"), "web origin")
             if urllib.parse.urlsplit(origin).path:
                 raise EnterpriseError("bad-url", "The web origin has no path.")
             changes["web_origin"] = origin
         if not changes:
             raise EnterpriseError("nothing", "Name what to set.")
-        state.edit(**changes)
+        return changes
+
+    @classmethod
+    def do_set(cls, args: argparse.Namespace, state: AccountsEnterpriseStore) -> int:
+        """`sso set`."""
+        state.edit(**cls.staged_changes(args.issuer, args.client_id, args.label, args.web_origin))
         cls.audit(state, "staged")
         cls.say("✅ Staged. It takes effect when `ragon-admin node sso test` passes.")
         return 0
@@ -183,7 +198,11 @@ class AccountsEnterpriseAdmin:
             text = getpass.getpass("Client secret: ")
         else:
             text = sys.stdin.read(MAX_SECRET + 1)
-        text = text.rstrip("\r\n")
+        return cls.checked_secret(text.rstrip("\r\n"))
+
+    @classmethod
+    def checked_secret(cls, text: str) -> str:
+        """The secret, once it is one non-empty line of bounded length."""
         if not text or len(text) > MAX_SECRET or NEWLINE in text:
             raise EnterpriseError("secret", "The secret must be one non-empty line.")
         return text
@@ -248,6 +267,19 @@ class AccountsEnterpriseAdmin:
     @classmethod
     def do_test(cls, args: argparse.Namespace, state: AccountsEnterpriseStore) -> int:
         """`sso test`: a one-time link, then the outcome of the browser round trip."""
+        ticket, link = cls.test_link(state)
+        cls.say(f"Open within 5 minutes and sign in as an assigned test user:\n{link}")
+        if args.no_wait:
+            return 0
+        return cls.wait_for_test(state, ticket)
+
+    @classmethod
+    def test_link(cls, state: AccountsEnterpriseStore) -> tuple[str, str]:
+        """A test ticket and the one-time page link carrying it (shared with `node.sso.test`).
+
+        Raises:
+            EnterpriseError: When the settings are not complete and approved.
+        """
         config = state.staged_or_active()
         if (
             config is None
@@ -261,10 +293,11 @@ class AccountsEnterpriseAdmin:
         ticket = state.make_ticket(config["revision"])
         redirect = AccountsEnterpriseFlow.redirect_uri(config, state.accounts.primary_name)
         origin = redirect[: -len("/auth/enterprise/callback")]
-        cls.say(f"Open within 5 minutes and sign in as an assigned test user:\n{origin}{TEST_PATH}"
-                f"#{ticket}")  # fmt: skip
-        if args.no_wait:
-            return 0
+        return ticket, f"{origin}{TEST_PATH}#{ticket}"
+
+    @classmethod
+    def wait_for_test(cls, state: AccountsEnterpriseStore, ticket: str) -> int:
+        """Waits for the browser round trip of one test ticket and says how it went."""
         deadline = time.monotonic() + TRANSACTION_LIFETIME_S
         outcome = None
         while outcome is None and time.monotonic() < deadline:

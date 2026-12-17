@@ -24,12 +24,15 @@ from dreamference.accounts.accounts_enterprise_store import (
 from dreamference.accounts.accounts_error import AccountsError
 from dreamference.accounts.accounts_store import PASSWORD_EMPTY, PASSWORD_NONE, AccountsStore
 from dreamference.admin.accounts import AdminAccounts
+from dreamference.admin.enterprise_settings import ACTIONS as SETTINGS_ACTIONS
+from dreamference.admin.enterprise_settings import CHANGES as SETTINGS_CHANGES
+from dreamference.admin.enterprise_settings import AdminEnterpriseSettings
 
 ACT_SHOW: Final[str] = "node.sso.show"
 ACT_PREVIEW: Final[str] = "node.sso.preview"
 ACT_MODE: Final[str] = "node.sso.mode"
-ACTIONS: Final[frozenset[str]] = frozenset({ACT_SHOW, ACT_PREVIEW, ACT_MODE})
-STEP_UP_ACTIONS: Final[frozenset[str]] = frozenset({ACT_MODE})
+ACTIONS: Final[frozenset[str]] = frozenset({ACT_SHOW, ACT_PREVIEW, ACT_MODE}) | SETTINGS_ACTIONS
+STEP_UP_ACTIONS: Final[frozenset[str]] = frozenset({ACT_MODE}) | SETTINGS_CHANGES
 CLIENT: Final[str] = "admin-api"
 TEXT: Final[dict[str, str]] = {
     "primary": "Company sign-in is set on the primary; this node is not it.",
@@ -100,11 +103,15 @@ class AdminEnterprise:
             ):
                 return self.refused("no_password", "step_up")
             state = AccountsEnterpriseStore(store)
-            if action == ACT_SHOW:
-                return self.status(state)
-            if action == ACT_PREVIEW:
-                return self.preview(state)
-            return self.mode(state, admin, inputs)
+            routes: dict[str, Callable[[], dict[str, Any]]] = {
+                ACT_SHOW: lambda: self.status(state),
+                ACT_PREVIEW: lambda: self.preview(state),
+                ACT_MODE: lambda: self.mode(state, admin, inputs),
+            }
+            run = routes.get(action) or (
+                lambda: AdminEnterpriseSettings.run(action, state, admin, inputs)
+            )
+            return run()
         except (EnterpriseError, AccountsError) as error:
             return {"ok": False, "summary": str(error), "fields": {}}
         finally:

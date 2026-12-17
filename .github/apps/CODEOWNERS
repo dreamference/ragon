@@ -374,6 +374,7 @@
 /tests/test_accounts_enterprise_clients.py         @dreamference/nodes @dreamference/security
 /tests/test_accounts_enterprise_modes.py          @dreamference/nodes @dreamference/security
 /tests/test_accounts_enterprise_upgrade.py        @dreamference/nodes @dreamference/security
+/tests/test_admin_enterprise.py                   @dreamference/nodes @dreamference/security
 /tests/data/accounts-0.9.10-schema.sql           @dreamference/nodes @dreamference/security
 /tests/test_account_invites.py                   @dreamference/nodes @dreamference/security
 /scripts/mac_node_gate.sh                       @dreamference/nodes
@@ -580,6 +581,7 @@
 /tests/test_admin_backups.py                      @dreamference/security @dreamference/web
 /dreamference/admin/accounts.py                   @dreamference/nodes @dreamference/security @dreamference/web
 /dreamference/admin/enterprise.py                 @dreamference/nodes @dreamference/security @dreamference/web
+/dreamference/admin/enterprise_settings.py        @dreamference/nodes @dreamference/security @dreamference/web
 /tests/test_admin_accounts.py                     @dreamference/nodes @dreamference/security @dreamference/web
 /desktop/ui/src/admin/pages/accounts/             @dreamference/desktop
 /desktop/ui/src/admin/pages/developer/            @dreamference/desktop

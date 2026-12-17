@@ -1474,6 +1474,120 @@
         "cuts": false,
         "wave": 3
       },
+      "node.sso.set": {
+        "inputs": {
+          "issuer": "text?",
+          "clientId": "text?",
+          "label": "text?",
+          "webOrigin": "text?"
+        },
+        "risk": "danger",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 3
+      },
+      "node.sso.secret": {
+        "inputs": {
+          "secret": "secret"
+        },
+        "risk": "danger",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 3
+      },
+      "node.sso.endpoints": {
+        "inputs": {},
+        "risk": "danger",
+        "long": false,
+        "root": "none",
+        "network": true,
+        "cuts": false,
+        "wave": 3
+      },
+      "node.sso.approve": {
+        "inputs": {},
+        "risk": "danger",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 3
+      },
+      "node.sso.test": {
+        "inputs": {},
+        "risk": "danger",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 3
+      },
+      "node.sso.links": {
+        "inputs": {},
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 3
+      },
+      "node.sso.denied": {
+        "inputs": {},
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 3
+      },
+      "node.sso.temp-password": {
+        "inputs": {
+          "name": "pick:node.user.list"
+        },
+        "risk": "danger",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 3
+      },
+      "node.sso.approve-link": {
+        "inputs": {
+          "name": "pick:node.user.list"
+        },
+        "risk": "danger",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 3
+      },
+      "node.sso.clear-deny": {
+        "inputs": {
+          "name": "name"
+        },
+        "risk": "danger",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 3
+      },
+      "node.user.unlock": {
+        "inputs": {
+          "name": "pick:node.user.list"
+        },
+        "risk": "danger",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 3
+      },
       "remote.setup": {
         "inputs": {
           "dnsName": "hostname",
