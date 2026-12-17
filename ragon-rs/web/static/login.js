@@ -242,7 +242,7 @@
   else if (path === "/device" && remembered() && $("user-code")) $("user-code").value = remembered();
 
   function codeValue() { return $("user-code").value.replace(/[\s-]/g, "").toUpperCase(); }
-  $("do-deny").addEventListener("click", function () {
+  if ($("do-deny")) $("do-deny").addEventListener("click", function () {
     var s = saved();
     if (!s) { show("signin"); return; }
     request(BASE + "/device-approvals", { user_code: codeValue(), decision: "deny" }, s.access_token, "POST").then(function (r) {
@@ -252,11 +252,15 @@
   });
 
   // Company sign-in: the button shows only when the node says it is on.
-  $("do-company").textContent = t("company");
-  $("do-deny").textContent = t("deny");
-  $("do-first").textContent = t("next");
-  $("first-intro").textContent = t("first");
-  $("first-name").previousSibling.textContent = t("name") + " ";
+  // A page without the company sign-in elements keeps the plain sign-in.
+  var hasCompany = Boolean($("do-company"));
+  if (hasCompany) {
+    $("do-company").textContent = t("company");
+    $("do-deny").textContent = t("deny");
+    $("do-first").textContent = t("next");
+    $("first-intro").textContent = t("first");
+    $("first-name").previousSibling.textContent = t("name") + " ";
+  }
   function startCompany() {
     remember(path === "/device" ? codeValue() : "");
     request("/auth/enterprise/start", { purpose: "signin", return_to: path === "/device" ? "/device?company=1" : "/signin?company=1" }, null, "POST").then(function (r) {
@@ -264,8 +268,10 @@
       say(r.body.error === "rate-limited" ? t("wait") : t("refused"), true);
     });
   }
-  $("do-company").addEventListener("click", startCompany);
-  request("/auth/enterprise/mode", null, null, "GET").then(function (r) { $("company-box").hidden = !(r.ok && r.body.enabled === true); });
+  if (hasCompany) {
+    $("do-company").addEventListener("click", startCompany);
+    request("/auth/enterprise/mode", null, null, "GET").then(function (r) { $("company-box").hidden = !(r.ok && r.body.enabled === true); });
+  }
 
   // A company identity new to this node: its one step is the choice of a name (400/409 keep the page).
   function firstStep(name) {
@@ -291,8 +297,10 @@
       else { say(t(err === "expired" ? "expired" : "refused"), true); show("signin"); }
     });
   }
-  $("do-first").addEventListener("click", finishFirst);
-  $("first-name").addEventListener("keydown", function (e) { if (e.key === "Enter") finishFirst(); });
+  if (hasCompany) {
+    $("do-first").addEventListener("click", finishFirst);
+    $("first-name").addEventListener("keydown", function (e) { if (e.key === "Enter") finishFirst(); });
+  }
   function askFirst() {
     history.replaceState(null, "", path);
     return firstStep("").then(function (r) {
