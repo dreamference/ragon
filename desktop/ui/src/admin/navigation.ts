@@ -3,7 +3,7 @@ import { areas, type Area } from "./english";
 const routeEvent = "admin-route-change";
 
 export const areaGroups = {
-  overview: ["dashboard", "jobs", "monitor", "audit"],
+  overview: ["dashboard", "jobs", "usage", "monitor", "audit"],
   infrastructure: ["server", "models", "nodes", "host", "services", "storage", "energy", "updates"],
   access: ["accounts", "remote", "keys"],
   integrations: ["messengers", "forge", "adapters", "mail", "sidecars"],
