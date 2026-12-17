@@ -9,10 +9,18 @@ export const areas = localized({
   sidecars: "Sidecars", keys: "Keys and certificates", settings: "Settings", energy: "Energy", labs: "Labs", audit: "Audit", developer: "Developer",
 });
 // Catalogue identifiers also appear in the documented API. Keep the labels shared by both hosts.
-export const catalogueText = {
+export const catalogueText = localized({
   mailSections: [
-    { namespace: "gmail", heading: "Mail", empty: "No mail actions are available on this node." },
-    { namespace: "index", heading: "Indexing", empty: "No indexing actions are available on this node." },
+    {
+      namespace: "gmail", // i18n: keep
+      heading: "Mail",
+      empty: "No mail actions are available on this node.",
+    },
+    {
+      namespace: "index", // i18n: keep
+      heading: "Indexing",
+      empty: "No indexing actions are available on this node.",
+    },
   ],
   actions: {
     "model.list": "List models",
@@ -200,22 +208,22 @@ export const catalogueText = {
     "window": "Time window",
     "wipe": "Erase node data",
   } as Record<string, string>,
-  effect: (label: string, node: string) => `${label} on ${node}.`,
-  confirmTarget: (action: string, target: string) => `${action}: ${target}`,
-  option: (field: string, value: string) => `${field}: ${value}.`,
+  effect: (label: string, node: string) => msg("{label} on {node}.", { label, node }),
+  confirmTarget: (action: string, target: string) => msg("{action}: {target}", { action, target }),
+  option: (field: string, value: string) => msg("{field}: {value}.", { field, value }),
   yes: "Yes", no: "No",
   planned: "This operation is unavailable on this installation.",
   invalid: "Check the selected values and try again.",
-  exclusive: (options: string) => `Choose exactly one of these options: ${options}.`,
+  exclusive: (options: string) => msg("Choose exactly one of these options: {options}.", { options }),
   emptyChoices: "No choices available.",
-};
+});
 export type Area = keyof typeof areas;
-export const areaMenu = {
+export const areaMenu = localized({
   overview: "Overview", infrastructure: "Infrastructure", access: "Access",
   integrations: "Integrations", operations: "Operations",
   filter: "Search areas", none: "No matching areas.",
-  current: (area: string) => `Current area: ${area}`,
-};
+  current: (area: string) => msg("Current area: {area}", { area }),
+});
 export const en = localized({
   ask: "Ask", work: "Work", admin: "Admin", views: "View", menu: "Areas", node: "Target node",
   connecting: "Connecting to Admin…", connectFailed: "Admin could not connect to the primary.",
@@ -226,17 +234,18 @@ export const en = localized({
   connectionHeading: "Primary unreachable", connectionFailed: "Admin could not connect to the primary.",
   page: (area: string, node: string) => msg("{area} on {node}", { area, node }),
   command: "Show command", cancel: "Cancel", close: "Close", copy: "Copy", copied: "Copied",
-  copyNamed: (label: string) => `Copy ${label}`,
-  copiedNamedButton: (label: string) => `Copied ${label}`,
-  copiedNamedStatus: (label: string) => `${label} copied to clipboard.`,
-  copyFailedStatus: (label: string) => `Could not copy ${label} automatically. The value is selected below for manual copy.`,
-  manualCopyLabel: (label: string) => `Selected ${label} for manual copy`,
+  copyNamed: (label: string) => msg("Copy {label}", { label }),
+  copiedNamedButton: (label: string) => msg("Copied {label}", { label }),
+  copiedNamedStatus: (label: string) => msg("{label} copied to clipboard.", { label }),
+  copyFailedStatus: (label: string) => msg("Could not copy {label} automatically. The value is selected below for manual copy.", { label }),
+  manualCopyLabel: (label: string) => msg("Selected {label} for manual copy", { label }),
   clearFilters: "Clear filters", clearSelection: "Clear selection",
   previousPage: "Previous page", nextPage: "Next page",
-  pageOf: (page: number, total: number) => `Page ${page} of ${total}`,
-  sortAscending: (column: string) => `Sort by ${column} ascending`,
-  sortDescending: (column: string) => `Sort by ${column} descending`,
-  sortedAscMark: " ▲", sortedDescMark: " ▼",
+  pageOf: (page: number, total: number) => msg("Page {page} of {total}", { page, total }),
+  sortAscending: (column: string) => msg("Sort by {column} ascending", { column }),
+  sortDescending: (column: string) => msg("Sort by {column} descending", { column }),
+  sortedAscMark: " ▲", // i18n: keep
+  sortedDescMark: " ▼", // i18n: keep
   once: "Shown once", onceHint: "Copy this value before closing.", password: "Enter a sample password",
   stepRefused: "Nothing was changed: the password was not accepted. Check it and try again.",
   nameRefused: "Nothing was changed: the node's name did not match. If the node was renamed, reload this page and try again.",
@@ -325,16 +334,16 @@ export const en = localized({
   startServerHelp: "Starts the model server on the node with its configured options after checking host memory safety.",
   // The shared action form field (F15a): marker, accepted range and format, and one error per field.
   fieldRequired: "(required)",
-  fieldRange: (min: number, max: number) => `Whole number from ${min} to ${max}.`,
-  fieldPort: (min: number, max: number) => `Port number from ${min} to ${max}.`,
+  fieldRange: (min: number, max: number) => msg("Whole number from {min} to {max}.", { min: String(min), max: String(max) }),
+  fieldPort: (min: number, max: number) => msg("Port number from {min} to {max}.", { min: String(min), max: String(max) }),
   fieldTime: "Time as HH:MM, 24-hour clock.",
-  fieldLength: (max: number) => `Up to ${max} characters.`,
-  fieldUpload: (bytes: number) => `A file of at most ${bytes} bytes.`,
-  fieldEnter: (label: string) => `Enter ${label}.`,
-  fieldChoose: (label: string) => `Choose ${label}.`,
-  fieldRangeError: (min: number, max: number) => `Enter a whole number from ${min} to ${max}.`,
+  fieldLength: (max: number) => msg("Up to {max} characters.", { max: String(max) }),
+  fieldUpload: (bytes: number) => msg("A file of at most {bytes} bytes.", { bytes: String(bytes) }),
+  fieldEnter: (label: string) => msg("Enter {label}.", { label }),
+  fieldChoose: (label: string) => msg("Choose {label}.", { label }),
+  fieldRangeError: (min: number, max: number) => msg("Enter a whole number from {min} to {max}.", { min: String(min), max: String(max) }),
   fieldTimeError: "Enter the time as HH:MM, for example 02:30.",
-  fieldLengthError: (max: number) => `Use at most ${max} characters.`,
+  fieldLengthError: (max: number) => msg("Use at most {max} characters.", { max: String(max) }),
   fieldCheck: "Check the marked fields; nothing was sent.",
   notDone: "Not done; your entries are kept so you can correct them.",
   accountPassword: "Your account password",
@@ -345,7 +354,7 @@ export const en = localized({
   idleUnlockFailed: "The password was not accepted.",
 });
 
-export const unavailableArea = {
+export const unavailableArea = localized({
   title: "Area unavailable",
   offline: "The selected node is offline.",
   reconnect: "Bring the node back online or select another target to continue.",
@@ -375,12 +384,12 @@ export const unavailableArea = {
   labs: ["Labs controls are unavailable on this node.", "Select a node that exposes experimental features."],
   audit: ["Audit search is unavailable on this node.", "Select the primary to query the fleet audit log."],
   developer: ["Developer requires an enabled source checkout.", "On a source-capable node, enable Developer in Settings."],
-} as const satisfies Record<Area, readonly [string, string]> & Record<string, string | readonly [string, string]>;
+} as const satisfies Record<Area, readonly [string, string]> & Record<string, string | readonly [string, string]>);
 
-export const checkText = {
+export const checkText = localized({
   pending: "Checking…", failed: "The check failed.", complete: "Check complete.",
-  lastSuccess: (time: string) => `Last successful check: ${time}`, never: "None yet",
+  lastSuccess: (time: string) => msg("Last successful check: {time}", { time }), never: "None yet",
   retry: "Retry", stale: "Showing results from the last successful check.",
   primaryFailed: "Admin could not connect to the primary.",
   fleetFailed: "Some fleet checks could not be completed.",
-};
+});

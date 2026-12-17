@@ -1,5 +1,5 @@
 // English source for the Labs page and its source: switches are read and written through the shell's transport.
-import { localized } from "../../../i18n";
+import { localized, msg } from "../../../i18n";
 import type { AdminTransport } from "../../transport";
 
 export interface LabsSwitch { name: string; on: boolean; effect: string; rollback: string }
@@ -17,8 +17,8 @@ export const labsEn = localized({
   off: "Off",
   failed: "The switch could not be changed.",
   saving: "Saving…",
-  saved: (state: string) => `Saved: ${state}.`,
-  rowFailed: (state: string) => `Not saved: the switch is still ${state}.`,
+  saved: (state: string) => msg("Saved: {state}.", { state }),
+  rowFailed: (state: string) => msg("Not saved: the switch is still {state}.", { state }),
   listFailed: "The switches could not be loaded.",
   none: "This node has no experimental switches.",
   diffusionEffect: "Allows the experimental diffusion sidecar to start alongside the main model on the next server start.",

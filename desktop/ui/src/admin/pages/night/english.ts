@@ -1,5 +1,6 @@
 /** Every string of the Night Shift page; one module so the translation table (A3) can take it in one step. */
-export const night = {
+import { localized, msg } from "../../../i18n";
+export const night = localized({
   title: "Night Shift",
   queue: "Queue",
   queueEmpty: "No tasks are waiting.",
@@ -16,7 +17,7 @@ export const night = {
   disabled: "Night Shift is off.",
   pause: "Pause",
   resume: "Resume",
-  pausedUntil: (when: string) => `Paused until ${when}.`,
+  pausedUntil: (when: string) => msg("Paused until {when}.", { when }),
   duration: "Pause for",
   reports: "Reports",
   reportsEmpty: "No report yet.",
@@ -25,10 +26,10 @@ export const night = {
   resultsEmpty: "No finished task is waiting for a decision.",
   take: "Take the result",
   drop: "Drop the result",
-  takeEffect: (task: string, node: string) => `Keeps the branch of ${task} on ${node} so it can be merged. Nothing is merged or pushed.`,
-  dropEffect: (task: string, node: string) => `Deletes the branch of ${task} on ${node}. This cannot be undone.`,
-  decided: (task: string, what: string) => `${task}: ${what}.`,
+  takeEffect: (task: string, node: string) => msg("Keeps the branch of {task} on {node} so it can be merged. Nothing is merged or pushed.", { task, node }),
+  dropEffect: (task: string, node: string) => msg("Deletes the branch of {task} on {node}. This cannot be undone.", { task, node }),
+  decided: (task: string, what: string) => msg("{task}: {what}.", { task, what }),
   taken: "taken",
   dropped: "dropped",
   failed: "That did not work.",
-} as const;
+} as const);

@@ -255,15 +255,15 @@ describe("access sign-in, device approval, consent, pair & expired-link pages (S
   it("renders task-specific headings, server-verified requester identity without extra UI calls, named approval actions, and safe ways back (F23)", async () => {
     expect(LOGIN_HTML).toMatch(/<form\b[^>]*id="signin-form"[^>]*method="post"/i);
     expect(LOGIN_HTML).toMatch(/<form\b[^>]*id="device-form"[^>]*method="post"/i);
-    expect(PAIR_HTML).toContain("<h1>Pair this device</h1>");
+    expect(PAIR_HTML).toMatch(/<h1\b[^>]*>Pair this device<\/h1>/);
     expect(PAIR_HTML).toContain("ten minutes");
     expect(PAIR_HTML).toContain('href="/"');
 
-    expect(LOGIN_FAILED_HTML).toContain("<h1>Link expired</h1>");
+    expect(LOGIN_FAILED_HTML).toMatch(/<h1\b[^>]*>Link expired<\/h1>/);
     expect(LOGIN_FAILED_HTML).toContain("two minutes");
     expect(LOGIN_FAILED_HTML).toContain('href="/pair"');
 
-    expect(LOCKED_HTML).toContain("<title>Sign in to Ragon</title>");
+    expect(LOCKED_HTML).toMatch(/<title\b[^>]*>Sign in to Ragon<\/title>/);
 
     const dev = bootLoginPage({
       pathname: "/device",

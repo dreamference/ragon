@@ -6,7 +6,7 @@ export const auditText = localized({
   result: "Result", anyNode: "Any node", search: "Search", exportPeriod: "Export all events in period…",
   exportResults: "Export these results", applied: "Applied filters", any: "Any",
   stale: "These results are stale. The latest search failed.", cancelled: "Cancelled",
-  periodScope: (from: string, to: string) => `All actors, actions, nodes and outcomes from ${from} through ${to} (UTC).`,
+  periodScope: (from: string, to: string) => msg("All actors, actions, nodes and outcomes from {from} through {to} (UTC).", { from, to }),
   results: { any: "Any", ok: "Succeeded", failed: "Failed", refused: "Refused" },
   via: { page: "Page", key: "Admin API key", phone: "Phone approval" },
   columns: { when: "When", who: "Who", what: "Action", node: "Node", result: "Result", via: "From" },
@@ -18,12 +18,12 @@ export const auditText = localized({
   noFilteredResults: "No loaded audit lines match this filter.",
   showingCount: (start: number, end: number, matching: number, total: number) =>
     matching === 0
-      ? `0 of ${total} line${total === 1 ? "" : "s"}`
+      ? msg("0 of {total, plural, one {# line} other {# lines}}", { total })
       : start === 1 && end === matching && matching === total
-        ? `${total} line${total === 1 ? "" : "s"}`
+        ? msg("{total, plural, one {# line} other {# lines}}", { total })
         : start === 1 && end === matching
-          ? `Showing ${matching} of ${total} line${total === 1 ? "" : "s"}`
-          : `Showing ${start}–${end} of ${matching} line${matching === 1 ? "" : "s"}`,
+          ? msg("Showing {matching} of {total, plural, one {# line} other {# lines}}", { matching, total })
+          : msg("Showing {start}–{end} of {matching, plural, one {# line} other {# lines}}", { start, end, matching }),
   badRange: "Enter both dates as YYYY-MM-DD, with From not after To.",
   failed: "The audit could not be read.", exported: (n: number, name: string) => msg("Saved {n} lines to {name}.", { n, name }),
   retention: "Lines older than 90 days are removed.",

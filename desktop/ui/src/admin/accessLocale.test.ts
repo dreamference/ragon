@@ -73,7 +73,7 @@ describe("public sign-in in French (finding 3)", () => {
     const { byId } = page(loginJs, "/login", url => url === "/api/admin/v1/access/logins"
       ? [401, { error: "invalid_grant", error_description: "Invalid username or password." }] : [404, {}]);
     await settle();
-    byId("do-signin").on.click();
+    byId("signin-form").on.submit({ preventDefault() {} });
     await settle();
     expect(byId("message").textContent).toBe(fr("access.js.signInFailed"));
     expect(byId("message").className).toBe("bad");
@@ -86,7 +86,7 @@ describe("public sign-in in French (finding 3)", () => {
     const { byId } = page(loginJs, "/login", url => url === "/api/admin/v1/access/logins"
       ? [502, { error: "server_error", error_description: "fixture backend diagnostic" }] : [404, {}]);
     await settle();
-    byId("do-signin").on.click();
+    byId("signin-form").on.submit({ preventDefault() {} });
     await settle();
     expect(byId("message").textContent).toBe(fr("access.js.signInFailed"));
     expect(warn).toHaveBeenCalledWith("refused:", "server_error", "fixture backend diagnostic");
@@ -143,7 +143,7 @@ describe("public sign-in in French (finding 3)", () => {
       vi.spyOn(console, "warn").mockImplementation(() => {});
       const { byId } = page(loginJs, "/login", url => url === "/api/admin/v1/access/logins" ? [500, body] : [404, {}]);
       await settle();
-      byId("do-signin").on.click();
+      byId("signin-form").on.submit({ preventDefault() {} });
       await settle();
       expect(byId("message").textContent).toBe(fr("access.js.signInFailed"));
       expect(byId("message").className).toBe("bad");
@@ -175,11 +175,11 @@ describe("public sign-in in French (finding 3)", () => {
     }, { "ragon.session": session });
     await settle();
     byId("user-code").value = "ABCD-EFGH";
-    byId("do-approve").on.click();
+    byId("device-form").on.submit({ preventDefault() {} });
     await settle();
     expect(byId("message").textContent).toBe(fr("access.js.codeRejected"));
     answer = [503, { error: { code: "store_unavailable", message: "Store down." } }];
-    byId("do-approve").on.click();
+    byId("device-form").on.submit({ preventDefault() {} });
     await settle();
     expect(byId("message").textContent).toBe(fr("access.js.codeRejected"));
   });
@@ -194,7 +194,7 @@ describe("public sign-in in French (finding 3)", () => {
     }, { "ragon.session": session });
     await settle();
     expect(byId("device").hidden).toBe(false);
-    byId("do-approve").on.click();
+    byId("device-form").on.submit({ preventDefault() {} });
     await settle();
     expect(requests).toContain("/api/admin/v1/access/device-approvals");
     expect(byId("message").textContent).toBe(fr("access.js.codeRejected"));

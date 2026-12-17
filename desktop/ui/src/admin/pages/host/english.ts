@@ -17,7 +17,7 @@ export const hostText = localized({
   stateOk: "OK",
   stateWarn: "Warning",
   stateFail: "Needs attention",
-  passedChecks: (count: number) => `Passed checks (${count})`,
+  passedChecks: (count: number) => msg("Passed checks ({count})", { count }),
   allChecksOk: (node: string) => msg("Every health check passed on {node}.", { node }),
   attentionCount: (count: number, node: string) => msg("{count} check(s) need attention on {node}.", { count, node }),
   setupEffect: (node: string) =>
