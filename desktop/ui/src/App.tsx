@@ -312,7 +312,6 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       });
     return () => { active = false; };
   }, [adminOpen, principal, adminAccounts, adminPreview, connectAttempt]);
-  useEffect(() => setAdminOpen(false), [principal]);
   const [companyEnded, setCompanyEnded] = useState<{ seq: number; success: boolean; loginId: string | null } | null>(null);
   const accountFace = accountView(account);
   const accountGate = account && isGate(accountFace) && !accountPutAway && !POPOUT ? account : null;
