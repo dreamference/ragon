@@ -6,15 +6,59 @@ import { fieldKey } from "./help/helpText";
 import { Help } from "./help/Help";
 import { inputRisk, needsStepUp, type Action, type AdminTransport, type Inputs, type NodeInfo, type Request, type Result, type Session, type StepUpRequired } from "./transport";
 
-export function Dialog({ title, close, children, drawer }: { drawer?: boolean; title: string; close(): void; children: ReactNode }) {
+// The last control focused at all and the last one outside a dialog: a dialog that appears after a wait
+// opens with nothing focused.
+let lastFocused: HTMLElement | null = null;
+let lastOutside: HTMLElement | null = null;
+if (typeof document !== "undefined") {
+  document.addEventListener("focusin", event => {
+    if (!(event.target instanceof HTMLElement)) return;
+    lastFocused = event.target;
+    if (!event.target.closest("dialog")) lastOutside = event.target;
+  });
+}
+
+/**
+ * Where to go back to. `direct` may sit in a dialog that stays open under this one (the Jobs drawer);
+ * `outside` is for when that dialog went away with it (a confirmation replaced by the one-time answer).
+ */
+function currentOpener(): { direct: HTMLElement | null; outside: HTMLElement | null } {
+  if (typeof document === "undefined") return { direct: null, outside: null };
+  const active = document.activeElement;
+  return { direct: active instanceof HTMLElement && active !== document.body ? active : lastFocused, outside: lastOutside };
+}
+
+/** Focus the control now, or once the reload that keeps it disabled ends, unless focus has moved on. */
+function focusWhenEnabled(control: HTMLElement): void {
+  control.focus();
+  if (!control.matches(":disabled")) return;
+  const watch = new MutationObserver(() => {
+    if (control.matches(":disabled")) return;
+    watch.disconnect();
+    if (document.activeElement === document.body) control.focus();
+  });
+  watch.observe(control, { attributes: true, attributeFilter: ["disabled"] });
+}
+
+export function Dialog({ title, close, children, drawer, className = "", id, onKeyDown, describedBy }: {
+  drawer?: boolean; title: string; close(): void; children: ReactNode; className?: string; id?: string;
+  onKeyDown?: React.KeyboardEventHandler<HTMLDialogElement>; describedBy?: string;
+}) {
   const dialog = useRef<HTMLDialogElement>(null);
+  // Read while rendering: an autofocused field inside the dialog takes focus before any effect runs.
+  const [opener] = useState(currentOpener);
   useEffect(() => {
     const element = dialog.current;
     element?.showModal();
-    return () => element?.close();
-  }, []);
-  return <dialog className="admin-dialog" ref={dialog} data-drawer={drawer || undefined} aria-label={title}
-    onCancel={event => { event.preventDefault(); close(); }}>
+    return () => {
+      element?.close();
+      // The node has already left the page here, so the browser cannot return focus by itself.
+      const back = opener.direct?.isConnected ? opener.direct : opener.outside;
+      if (back?.isConnected) focusWhenEnabled(back);
+    };
+  }, [opener]);
+  return <dialog id={id} className={`admin-dialog ${className}`.trimEnd()} ref={dialog} data-drawer={drawer || undefined} aria-modal="true" aria-label={title}
+    aria-describedby={describedBy} onKeyDown={onKeyDown} onCancel={event => { event.preventDefault(); close(); }}>
     <h2>{title}</h2>{children}
   </dialog>;
 }
