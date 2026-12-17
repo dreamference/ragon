@@ -121,6 +121,9 @@ const ROUTES: Readonly<Record<string, { method: "GET" | "POST"; path: string }>>
   "admin/v1/askReview": { method: "POST", path: "v1/assistant/reviews" },
   "admin/v1/askCancel": { method: "POST", path: "v1/assistant/reviews:cancel" },
   "admin/v1/operation": { method: "GET", path: "v1/operation" },
+  "admin/v1/operations": { method: "GET", path: "v1/operations" },
+  "admin/v1/operationLog": { method: "GET", path: "v1/operationLog" },
+  "admin/v1/cancel": { method: "POST", path: "v1/cancel" },
   "admin/jobs": { method: "GET", path: "jobs" },
   "admin/job": { method: "GET", path: "job" },
   "admin/cancel": { method: "POST", path: "cancel" },
@@ -267,6 +270,18 @@ export class AdminForwarder {
     if ((route.path === "v1/operation" || route.path === "job") && typeof fields.node === "string") {
       method = "GET";
       base.pathname = `/api/admin/v1/nodes/${encodeURIComponent(String(fields.node))}/operations/${encodeURIComponent(String(fields.job))}`;
+    } else if (route.path === "v1/operations" && typeof fields.node === "string") {
+      method = "GET";
+      base.pathname = `/api/admin/v1/nodes/${encodeURIComponent(fields.node)}/operations`;
+      base.search = new URLSearchParams({ pageSize: "200", ...(typeof fields.state === "string" && { state: fields.state }), ...(typeof fields.pageToken === "string" && { pageToken: fields.pageToken }) }).toString();
+    } else if (route.path === "v1/operationLog" && typeof fields.node === "string" && typeof fields.job === "string") {
+      method = "GET";
+      base.pathname = `/api/admin/v1/nodes/${encodeURIComponent(fields.node)}/operations/${encodeURIComponent(fields.job)}/log`;
+      base.search = new URLSearchParams({ pageSize: "200", ...(typeof fields.after === "string" && { after: fields.after }) }).toString();
+    } else if (route.path === "v1/cancel" && typeof fields.node === "string" && typeof fields.job === "string" && typeof fields.nonce === "string") {
+      base.pathname = `/api/admin/v1/nodes/${encodeURIComponent(fields.node)}/operations/${encodeURIComponent(fields.job)}:cancel`;
+      headers["Idempotency-Key"] = fields.nonce;
+      body = "{}";
     } else if (route.path === "run" && (typeof fields.ask === "string" || fields.action === "audit.search")) {
       const action = String(fields.action);
       const node = String(fields.node);
