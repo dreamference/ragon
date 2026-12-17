@@ -3184,6 +3184,9 @@ mod tests {
                 while !stop_bg.load(Ordering::SeqCst) {
                     match listener.accept() {
                         Ok((mut stream, _)) => {
+                            // BSD and macOS hand an accepted socket the listener's non-blocking mode; Linux does not.
+                            stream.set_nonblocking(false).unwrap();
+                            stream.set_read_timeout(Some(turn::SOCKET_TIMEOUT)).unwrap();
                             let mut cmd = [0u8; 1];
                             if stream.read_exact(&mut cmd).is_ok() {
                                 match cmd[0] {
@@ -6755,5 +6758,25 @@ mod tests {
             cont.iter().any(|p| p["requestId"] == "req-13-0"),
             "{cont:?}"
         );
+    }
+
+    #[test]
+    fn fake_turn_owner_waits_for_command_byte_after_accept() {
+        let dir = tempfile::tempdir().unwrap();
+        let channel = channel_in(dir.path());
+        let _turn = FakeTurnOwner::start(&channel, "turn-delayed");
+        let socket = turn::socket_path(&channel, "turn-delayed").unwrap();
+        let mut stream = UnixStream::connect(&socket).unwrap();
+        stream.set_read_timeout(Some(turn::SOCKET_TIMEOUT)).unwrap();
+        stream
+            .set_write_timeout(Some(turn::SOCKET_TIMEOUT))
+            .unwrap();
+        // Let the 2 ms non-blocking accept loop pick up the connection before the byte arrives;
+        // on BSD and macOS an accepted stream inherits O_NONBLOCK unless cleared explicitly.
+        std::thread::sleep(Duration::from_millis(15));
+        stream.write_all(&[turn::CHECK]).unwrap();
+        let mut reply = [0u8; 1];
+        stream.read_exact(&mut reply).unwrap();
+        assert_eq!(reply, [turn::CHECK]);
     }
 }

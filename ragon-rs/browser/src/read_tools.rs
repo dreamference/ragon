@@ -4138,6 +4138,9 @@ mod tests {
                 while !stop_bg.load(Ordering::SeqCst) {
                     match listener.accept() {
                         Ok((mut stream, _)) => {
+                            // BSD and macOS hand an accepted socket the listener's non-blocking mode; Linux does not.
+                            stream.set_nonblocking(false).unwrap();
+                            stream.set_read_timeout(Some(turn::SOCKET_TIMEOUT)).unwrap();
                             let mut cmd = [0u8; 1];
                             if stream.read_exact(&mut cmd).is_ok() {
                                 match cmd[0] {
