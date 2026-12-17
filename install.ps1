@@ -1459,7 +1459,9 @@ if ($Role -eq "node") {
     } finally {
         if ($NodeEngineZip) { Remove-Item -Force -Path $NodeEngineZip -ErrorAction SilentlyContinue }
     }
-    if (Test-Path -LiteralPath $NodePaths.Choice) { Say "A phone or browser on this network: run ragon web --lan here ($($NodePaths.Choice) says whether it may)." }
+    # The node's own copy: the firewall opens TCP 3100 for it alone, and the ragon on this shell's
+    # PATH is the per-user client copy (the machine PATH reaches only new shells, never with -NoPath).
+    if (Test-Path -LiteralPath $NodePaths.Choice) { Say "A phone or browser on this network: & '$($NodeTools.Ragon)' web start --lan ($($NodePaths.Choice) says whether it may)." }
     if ($Healthy) { Say "The ragon-node service is running and healthy." }
     else { Say "The ragon-node service is installed but not healthy yet: ragon server status --name ragon-node" }
     Say "Weights: from a Linux node, ragon-admin node sync-model <this node> qwen3.8-27b-nvfp4-dflash2 copies them into $($NodePaths.Models) and restarts the engine on them."
