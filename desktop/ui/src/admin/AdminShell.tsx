@@ -27,6 +27,7 @@ import { ServerPage } from "./pages/server/ServerPage";
 import { SidecarsPage } from "./pages/sidecars/SidecarsPage";
 import { UsagePage } from "./pages/usage/UsagePage";
 import { usageText } from "./pages/usage/text";
+import { SettingsPage } from "./pages/settings/SettingsPage";
 import { KeysPage } from "./pages/keys/KeysPage";
 import { FirstRunOffer, FirstRunReopen, FirstRunWizard } from "./pages/first-run/FirstRunWizard";
 import { browserStore, shouldOffer, wizardShown } from "./pages/first-run/firstRun";
@@ -198,14 +199,13 @@ export function AdminPage({
       : <p>{en.unavailable}</p>
     : area === "server" ? <ServerPage key={node.id} {...{ node, session, transport, openJob }} />
     : area === "labs" ? <LabsPage key={node.id} source={labs} />
-    : area === "settings" ? (nodeHasSource
-      ? <>
-          <DeveloperSettings key={`dev-settings-${node.id}`} node={node} enabled={developerEnabled} onChange={onDeveloperChange ?? (() => {})} />
-          {actions.map(action =>
-            <ActionForm key={JSON.stringify([node.id, action.id])} {...{ action, node, session, transport, openJob }} />)}
-        </>
-      : actions.length ? actions.map(action =>
-          <ActionForm key={JSON.stringify([node.id, action.id])} {...{ action, node, session, transport, openJob }} />) : <p>{en.unavailable}</p>)
+    : area === "settings" && (nodeHasSource || actions.length > 0) ? <>
+        {actions.some(action => action.id === "settings.get") &&
+          <SettingsPage key={node.id} node={node.id} transport={transport} editable={actions.some(action => action.id === "settings.set")} />}
+        {nodeHasSource && <DeveloperSettings node={node} enabled={developerEnabled} onChange={onDeveloperChange ?? (() => {})} />}
+        {actions.filter(action => action.id !== "settings.get" && action.id !== "settings.set").map(action =>
+          <ActionForm key={action.id} {...{ action, node, session, transport, openJob }} />)}
+      </>
     : area === "developer" ? (developerEnabled && nodeHasSource && actions.length > 0
       ? <DeveloperPage key={node.id} {...{ node, session, transport, openJob, openArea }} />
       : <p>{en.unavailable}</p>)

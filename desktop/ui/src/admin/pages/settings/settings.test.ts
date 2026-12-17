@@ -32,7 +32,7 @@ describe("T15 settings cases", () => {
     expect(html).toContain("Steps per round.");
     expect(html).toContain("Allowed: 1 to 64");
     expect(html).toContain("Needs a restart");
-    expect(html).toContain("Takes effect at once");
+    expect(html).not.toContain("Takes effect at once");
     expect(html).toMatch(/<textarea[^>]*readOnly=""|<textarea[^>]*readonly=""/i);
     expect(html).toContain("num_scheduler_steps = 4");
   });
@@ -40,4 +40,32 @@ describe("T15 settings cases", () => {
   it("says a section without settings has none", () => {
     expect(render(h(SettingsForm, { section: "web", answer: { fields: [], raw: "", note: "" } }))).toContain("no settings yet");
   });
+});
+
+it("mounts the structured editor beside Developer settings and preserves typed values on the wire", async () => {
+  const { connectAdmin } = await import("../../production");
+  const { AdminPage } = await import("../../AdminShell");
+  const transport = await connectAdmin(async msg => {
+    if (msg.type === "admin/nodes") return { status: 200, body: { primary: "n", nodes: [{ id: "n", name: "Primary", hasSource: true }] } };
+    if (msg.type === "admin/catalogue") return { status: 200, body: { actions: { "settings.get": { risk: "read" }, "settings.set": { risk: "change" } } } };
+    expect(msg.inputs).toEqual({ section: "server", values: { numSchedulerSteps: 3 } });
+    return { status: 200, body: { ok: true, result: { ok: true, summary: "saved" } } };
+  }, true);
+  const html = render(h(AdminPage, { area: "settings", node: transport.nodes[0], transport, openJob() {}, session: {
+    signedIn: true, role: "admin", accounts: true, local: false, reachable: true, user: "sample", apiKey: false } }));
+  for (const label of ["Settings group", "Search settings", "Enable Developer area"]) expect(html).toContain(label);
+  await expect(transport.run({ node: "n", action: "settings.set", inputs: { section: "server", values: { numSchedulerSteps: 3 } } })).resolves.toMatchObject({ summary: "saved" });
+});
+
+it("reports a completed settings write when only the subsequent read fails", async () => {
+  const { writeSettings } = await import("./SettingsPage");
+  const { mockPrimary } = await import("../../transport");
+  const base = mockPrimary();
+  let writes = 0;
+  const transport = { ...base, run: async () => { writes++; return { ok: true, summary: "Saved." }; },
+    read: async () => { throw Error(); } };
+  const result = await writeSettings(transport, base.primary, "server", { numSchedulerSteps: 3 });
+  expect(result.updated).toBeUndefined();
+  expect(result.note).toContain("Settings saved.");
+  expect(writes).toBe(1);
 });
