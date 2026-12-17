@@ -17,11 +17,11 @@ const TARGET: AdminTarget = { url: "https://primary.example:3100", nodeId: NODE,
 const CA = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
 const NONCE = "123e4567-e89b-42d3-a456-426614174000";
 
-function recorder(status = 200, body = "{}") {
+function recorder(status = 200, body = "{}", headers?: Record<string, string>) {
   const seen: AdminRequest[] = [];
   const transport = async (request: AdminRequest) => {
     seen.push(request);
-    return { status, body };
+    return { status, body, ...(headers && { headers }) };
   };
   return { seen, forwarder: new AdminForwarder(async () => TARGET, transport, async () => CA) };
 }
@@ -105,6 +105,29 @@ describe("the forwarder checks in the main process", () => {
     }
     await expect(forwarder.forward({ type: "admin/run", node: NODE, action: "node.disable", inputs: {}, nonce: NONCE, ask: "not-a-ticket" })).rejects.toBeInstanceOf(AdminRefusal);
     expect(seen).toHaveLength(5);
+  });
+
+  it("forwards the Ask box's questions and reference reads on their v1 routes, with Retry-After in whole seconds", async () => {
+    const { seen, forwarder } = recorder(503, '{"error":{"code":"model_busy"}}', { "retry-after": "7" });
+    const question = { node: NODE, page: "accounts", focus: "node.user.invite", question: "What does this do?" };
+    expect(await forwarder.forward({ type: "admin/v1/askAdmin", ...question }))
+      .toEqual({ status: 503, body: { error: { code: "model_busy" } }, retryAfter: 7 });
+    expect(await forwarder.forward({ type: "admin/v1/adminReference", pageSize: 200, pageToken: "p2" })).toMatchObject({ retryAfter: 7 });
+    expect(seen.map(request => [request.method, request.url])).toEqual([
+      ["POST", "https://primary.example:3100/api/admin/v1/assistant/answers"],
+      ["GET", "https://primary.example:3100/api/admin/v1/assistant/reference?pageSize=200&pageToken=p2"],
+    ]);
+    expect(JSON.parse(seen[0].body ?? "")).toEqual(question);
+    expect(seen[1].body).toBeNull();
+    // Only the schema's fields go out: a history, facts or a leading dash is refused before anything is sent.
+    for (const extra of [{ history: [] }, { facts: ["x"] }, { question: "--help" }]) {
+      await expect(forwarder.forward({ type: "admin/v1/askAdmin", ...question, ...extra })).rejects.toBeInstanceOf(AdminRefusal);
+    }
+    expect(seen).toHaveLength(2);
+    const dated = recorder(503, "{}", { "retry-after": "Wed, 21 Oct 2026 07:28:00 GMT" });
+    expect(await dated.forwarder.forward({ type: "admin/v1/askAdmin", ...question })).not.toHaveProperty("retryAfter");
+    const other = recorder(503, "{}", { "retry-after": "7" });
+    expect(await other.forwarder.forward({ type: "admin/audit", days: 7 })).not.toHaveProperty("retryAfter");
   });
 
   it("is not connected without a target, and never sends plain HTTP", async () => {
@@ -440,7 +463,11 @@ describe("the transport (a loopback server with its own certificate)", () => {
       const port = (server.address() as AddressInfo).port;
       const url = `https://127.0.0.1:${port}/api/admin/nodes`;
       try {
-        expect(await pinnedHttps({ method: "GET", url, ca: good.cert, headers, body: null })).toEqual({ status: 200, body: '{"ok":true}' });
+        const reply = await pinnedHttps({ method: "GET", url, ca: good.cert, headers, body: null });
+        expect(reply).toMatchObject({ status: 200, body: '{"ok":true}' });
+        // The reply's headers come back lower-cased, so Retry-After can reach the Ask box.
+        expect(reply.headers?.["content-type"]).toBe("application/json");
+        expect(reply.bodyBytes).toBeUndefined();
         expect(requests).toEqual([`GET /api/admin/nodes Bearer t host=127.0.0.1:${port}`]);
         await expect(pinnedHttps({ method: "GET", url, ca: other.cert, headers, body: null })).rejects.toThrow(/pinned CA/);
         expect(requests).toHaveLength(1);

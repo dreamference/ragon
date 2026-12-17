@@ -66,6 +66,16 @@
     "admin/v1/operation": {
       "node": "nodeId",
       "job": "jobId"
+    },
+    "admin/v1/askAdmin": {
+      "node": "nodeId",
+      "page": "name",
+      "focus": "id?",
+      "question": "text:4000"
+    },
+    "admin/v1/adminReference": {
+      "pageSize": "int:1..200",
+      "pageToken": "text:512?"
     }
   },
   "pickLists": {

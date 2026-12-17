@@ -44,6 +44,8 @@ export type AdminTransport = (request: AdminRequest) => Promise<AdminReply>;
 export interface AdminAnswer {
   status: number;
   body: unknown;
+  /** The Retry-After header in whole seconds, on the Ask box's answers and reviews. */
+  retryAfter?: number;
 }
 
 type RestRouteEntry = {
@@ -119,6 +121,8 @@ const ROUTES: Readonly<Record<string, { method: "GET" | "POST"; path: string }>>
   "admin/stepUp": { method: "POST", path: "v1/session/step-ups" },
   "admin/v1/askReview": { method: "POST", path: "v1/assistant/reviews" },
   "admin/v1/askCancel": { method: "POST", path: "v1/assistant/reviews:cancel" },
+  "admin/v1/askAdmin": { method: "POST", path: "v1/assistant/answers" },
+  "admin/v1/adminReference": { method: "GET", path: "v1/assistant/reference" },
   "admin/v1/operation": { method: "GET", path: "v1/operation" },
   "admin/jobs": { method: "GET", path: "jobs" },
   "admin/job": { method: "GET", path: "job" },
@@ -127,6 +131,11 @@ const ROUTES: Readonly<Record<string, { method: "GET" | "POST"; path: string }>>
   "admin/audit": { method: "GET", path: "audit" },
   "admin/pick": { method: "GET", path: "pick" },
 };
+
+/** Retry-After as whole seconds; an HTTP date or anything else is left out (the box then waits its default). */
+function retryAfterSeconds(header: string | undefined): number | undefined {
+  return header !== undefined && /^\d{1,6}$/.test(header.trim()) ? Number(header.trim()) : undefined;
+}
 
 export const ADMIN_ORIGIN = "app://-";
 export const ADMIN_REPLY_MAX = 4 * 1024 * 1024;
@@ -196,7 +205,8 @@ export const pinnedHttps: AdminTransport = (request) =>
             resolve({
               status: response.statusCode ?? 0,
               body: combined.toString("utf8"),
-              ...(request.maxBytes !== undefined ? { bodyBytes: new Uint8Array(combined), headers: responseHeaders } : {}),
+              headers: responseHeaders,
+              ...(request.maxBytes !== undefined ? { bodyBytes: new Uint8Array(combined) } : {}),
             });
           }));
           // A reset after the headers never ends the body: settle on every way it can stop.
@@ -339,7 +349,9 @@ export class AdminForwarder {
     if (type === "admin/pick" && reply.status === 200 && this.sameSession(target)) {
       this.remember(String(fields.node), String(fields.list), parsed);
     }
-    return { status: reply.status, body: parsed };
+    const retryAfter = type.startsWith("admin/v1/ask") || type === "admin/v1/adminReference"
+      ? retryAfterSeconds(reply.headers?.["retry-after"]) : undefined;
+    return { status: reply.status, body: parsed, ...(retryAfter !== undefined && { retryAfter }) };
   }
 
   private sameSession(target: AdminTarget | null, other = this.session): boolean {
