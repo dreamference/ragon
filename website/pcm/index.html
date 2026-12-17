@@ -70,6 +70,87 @@
 <li class="maker"><img class="maker-logo" src="/assets/brands/msi/msi-logo-blk-520.png" alt="MSI" width="86" height="28"></li>
   </ul>
 </section>
+<section id="fit" class="fit">
+<header class="section-intro"><h2>E go fit run for my machine?</h2><p>New for 0.9.10: one row for each chip family and memory size from di fit-card check (32K-token read and 400-token write), plus read-only check command; 0.9.10 default speed wey dem measure 6 December 2026 dey di benchmark table for down. Physical 32 GB machine no go gree start with plain GiB message. Dis page no dey read anything from your browser and e no dey send anything.</p><p>Dis commands go work when di latest release wey dem don publish get fit.sh and fit.ps1 for download.</p></header>
+<div class="fit-cmds">
+<div class="fit-cmd"><span class="fit-cmd-os">macOS wit Linux</span><pre class="fit-pre"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/fit.sh | sh</code></pre></div>
+<div class="fit-cmd"><span class="fit-cmd-os">Windows wit PowerShell</span><pre class="fit-pre"><code>irm https://github.com/dreamference/ragon/releases/latest/download/fit.ps1 | iex</code></pre></div>
+</div>
+<div class="fit-scroll">
+<table class="fit-table">
+<thead><tr><th scope="col">Chip wit memory</th><th scope="col">Level wey e dey</th><th scope="col">How e dey read</th><th scope="col">How e dey write</th><th scope="col">Chats wey e fit hold</th><th scope="col">Date wey dem check am</th></tr></thead>
+<tbody><tr><th scope="row"><span class="fit-chip">NVIDIA DGX Spark</span><span class="fit-meta">128 GB &middot; Linux</span></th><td class="fit-tier">Full node wey dey</td><td><span class="fit-val">2190 tok/s</span> <span class="fit-kind">dem check am</span></td><td><span class="fit-val">68.2 tok/s</span> <span class="fit-kind">dem check am</span></td><td><span class="fit-val">10</span> <span class="fit-kind">dem check am</span></td><td class="fit-source">2026-11-21, 2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M5</span><span class="fit-meta">128 GB &middot; macOS 27.2+</span><p class="fit-note">New for 0.9.10: as Q4 projection dey on by default, short-answer writing dey reach 103.1 tok/s (dem measure am 6 December 2026; speed port dem dey final testing). Picture input no dey for 0.9.10 (e dey come for 0.9.11).</p></th><td class="fit-tier">Full node wey dey</td><td><span class="fit-val">934 tok/s</span> <span class="fit-kind">dem check am</span></td><td><span class="fit-val">80.6 tok/s</span> <span class="fit-kind">dem check am</span></td><td><span class="fit-val">14</span> <span class="fit-kind fit-est">na estimate</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M5</span><span class="fit-meta">64 GB &middot; macOS 27.2+</span></th><td class="fit-tier">Entry node wey dey</td><td><span class="fit-val">434 tok/s</span> <span class="fit-kind">dem check am</span></td><td><span class="fit-val">45.6 tok/s</span> <span class="fit-kind">dem check am</span></td><td><span class="fit-val">4</span> <span class="fit-kind fit-est">na estimate</span></td><td class="fit-source">2026-11-23</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">128 GB &middot; Windows</span><p class="fit-note">New for 0.9.10 (di engine; di Windows node na new for 0.9.10.1): e dey read and write 1.6 reach 2.0 times faster pass general local runner for di same machine; warm load na 5.63 s and 32K idle memory na 24.74 GiB (dem measure am 6 December 2026; soak test dey final testing).</p></th><td class="fit-tier">Full node wey dey</td><td><span class="fit-val">508 tok/s</span> <span class="fit-kind">dem check am</span></td><td><span class="fit-val">38 tok/s</span> <span class="fit-kind">dem check am</span></td><td><span class="fit-na">dem never check am</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">128 GB &middot; Linux</span></th><td class="fit-tier">Full node wey dey</td><td><span class="fit-val">450 tok/s</span> <span class="fit-kind">dem check am</span></td><td><span class="fit-val">38.1 tok/s</span> <span class="fit-kind">dem check am</span></td><td><span class="fit-val">3</span> <span class="fit-kind fit-est">na estimate</span></td><td class="fit-source">2026-12-04</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">64 GB &middot; Linux</span></th><td class="fit-tier">Entry node wey dey</td><td><span class="fit-na">dem never check am</span></td><td><span class="fit-na">dem never check am</span></td><td><span class="fit-na">dem never check am</span></td><td class="fit-source">2026-12-04</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">64 GB &middot; Windows</span></th><td class="fit-tier">Entry node wey dey</td><td><span class="fit-val">508 tok/s</span> <span class="fit-kind fit-est">na estimate</span></td><td><span class="fit-val">38 tok/s</span> <span class="fit-kind fit-est">na estimate</span></td><td><span class="fit-val">2</span> <span class="fit-kind fit-est">na estimate</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M2</span><span class="fit-meta">128 GB &middot; macOS</span></th><td class="fit-tier">Na client only</td><td>&mdash;</td><td>&mdash;</td><td>&mdash;</td><td class="fit-source">2026-11-30</td></tr></tbody>
+</table>
+</div>
+</section>
+<section id="benchmarks" class="benchmarks">
+<header class="section-intro"><h2>Wetin we measure for our machines</h2><p>Speed and coding-task results for each machine wey we support, with the method link beside every figure. The coding-task figure dey compare configurations for our machines; e no be leaderboard score.</p></header>
+<div class="bench-scroll">
+<table class="bench-table">
+<thead><tr><th scope="col">Di machine</th><th scope="col">Speed (token per second wey e dey do)</th><th scope="col">Coding tasks wey e solve</th></tr></thead>
+<tbody>
+<tr>
+<th scope="row">DGX Spark</th>
+<td data-p="Speed (token per second wey e dey do)">
+<div class="bbs">
+<div class="bb" style="--w:86.4%"><span class="bnm">4 stream dem (0.9.10)</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">89.1 tok/s</span></div>
+<div class="bb" style="--w:53.0%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">54.6 tok/s</span></div>
+<div class="bb" style="--w:42.8%"><span class="bnm">SGLang</span><span class="bt"><span class="bf"></span></span><span class="bv">44.1 tok/s</span></div>
+</div>
+<p class="bench-note">New for 0.9.10: 89.1 tok/s across 4 stream together, paged KV reach 10 session, 0.24 s 100K idle return and 0.483 s 8-way fork at 10K (dem measure am 6 December 2026). One-stream warm decode: 54.6 vs 44.1 tok/s (release 0.9.7, 2026-11-17). <a href="/docs/reference/benchmarks/">Di method</a></p>
+</td>
+<td data-p="Coding tasks wey e solve">
+<div class="bbs">
+<div class="bb" style="--w:67.5%"><span class="bt"><span class="bf bfr"></span></span><span class="bv">241 / 357</span></div>
+</div>
+<p class="bench-note">SWE-bench Verified, 357 task inside 4 slice, release 0.9.7 (2026-11-17; spread 232 reach 248); 0.9.10 second pass dem dey final testing. Na setup comparison for dis machine, no be leaderboard score. <a href="/docs/reference/swe-bench-history/">Di method</a></p>
+</td>
+</tr>
+<tr>
+<th scope="row">Linux for AMD Ryzen AI Max (Strix Halo) · New wey dey 0.9.10</th>
+<td data-p="Speed (token per second wey e dey do)">
+<div class="bbs">
+<div class="bb" style="--w:44.4%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">45.8 tok/s</span></div>
+</div>
+<p class="bench-note">New for 0.9.10: 45.8 tok/s decode, 450 tok/s 32K prompt read, 1.95 s warm load and 24.1 GiB idle memory at 32K for 128 GB Ubuntu 24.04 (dem measure am 6 December 2026). <a href="/docs/nodes/amd-linux/">Di method</a></p>
+</td>
+<td data-p="Coding tasks wey e solve">
+<p class="bench-note">Coding-task run dem and di full live node check dey inside final testing. <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-12-04-amd-ryzen-ai-max-395-linux.md">Di method</a></p>
+</td>
+</tr>
+<tr>
+<th scope="row">Windows 11 for AMD Ryzen AI Max (Strix Halo) · engine New for 0.9.10, node dey come for 0.9.10.1</th>
+<td data-p="Speed (token per second wey e dey do)">
+<div class="bbs">
+<div class="bb" style="--w:40.6%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">41.9 tok/s</span></div>
+</div>
+<p class="bench-note">New for 0.9.10: 41.9 tok/s one-stream decode (37.9 tok/s 400-token write, 58.4 tok/s across 2 stream), 507 tok/s 32K read, 5.63 s warm load and 24.74 GiB idle memory at 32K for 128 GB (dem measure am 6 December 2026). <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md">Di method</a></p>
+</td>
+<td data-p="Coding tasks wey e solve">
+<p class="bench-note">1.6 reach 2.0 times di read and write speed of general local runner for di same machine; overnight soak and memory re-check dey final testing. <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md">Di method</a></p>
+</td>
+</tr>
+<tr>
+<th scope="row">Apple silicon Mac (M5 Max and M5 Pro) · node dey come for 0.9.10.1</th>
+<td data-p="Speed (token per second wey e dey do)">
+<div class="bbs">
+<div class="bb" style="--w:100%"><span class="bnm">M5 Max, 128 GB memory wey dey</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">103.1 tok/s</span></div>
+<div class="bb" style="--w:62.0%"><span class="bnm">M5 Pro, 64 GB memory wey dey</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">63.9 tok/s</span></div>
+</div>
+<p class="bench-note">New for 0.9.10.1: full support for macOS 27.2+ with Q4 projection and Neural Engine wey dey on by default; short-answer write dey up, 934 tok/s 32K read for M5 Max, 0.691 s 4-stream first token for M5 Pro (dem measure am 6 December 2026; speed port and final re-measure dey final testing). <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-apple-m5-max-128.md">Di method</a></p>
+</td>
+<td data-p="Coding tasks wey e solve">
+<div class="bbs">
+<div class="bb" style="--w:71.8%"><span class="bt"><span class="bf bfr"></span></span><span class="bv">28 / 39</span></div>
+</div>
+<p class="bench-note">Q4 quality check for M5 Max (dem measure am 6 December 2026); Metal structured output dey final testing. Picture input no dey for 0.9.10 (e dey come for 0.9.11). <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-apple-m5-max-128.md">Di method</a></p>
+</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p class="bench-note bench-foot">0.9.10 release for December 2026; --auto-prefix still dey off by default. For DGX Spark inside 0.9.7, SGLang lead for 4-stream first token and warm turn dem. <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">Di method</a></p>
+</section>
 <section id="hero-demo" aria-label="Ragon workspace wey you fit use">
 <div class="demo-window" data-product-view="workspace">
   <div class="demo-titlebar" aria-hidden="true">
@@ -482,19 +563,6 @@ ragon</code></pre>
 </ul></div>
 </section>
 </div>
-<section id="fit" class="fit">
-<header class="section-intro"><h2>E go fit run for my machine?</h2><p>New for 0.9.10: one row for each chip family and memory size from di fit-card check (32K-token read and 400-token write), plus read-only check command; 0.9.10 default speed wey dem measure 6 December 2026 dey di benchmark table for down. Physical 32 GB machine no go gree start with plain GiB message. Dis page no dey read anything from your browser and e no dey send anything.</p><p>Dis commands go work when di latest release wey dem don publish get fit.sh and fit.ps1 for download.</p></header>
-<div class="fit-cmds">
-<div class="fit-cmd"><span class="fit-cmd-os">macOS wit Linux</span><pre class="fit-pre"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/fit.sh | sh</code></pre></div>
-<div class="fit-cmd"><span class="fit-cmd-os">Windows wit PowerShell</span><pre class="fit-pre"><code>irm https://github.com/dreamference/ragon/releases/latest/download/fit.ps1 | iex</code></pre></div>
-</div>
-<div class="fit-scroll">
-<table class="fit-table">
-<thead><tr><th scope="col">Chip wit memory</th><th scope="col">Level wey e dey</th><th scope="col">How e dey read</th><th scope="col">How e dey write</th><th scope="col">Chats wey e fit hold</th><th scope="col">Date wey dem check am</th></tr></thead>
-<tbody><tr><th scope="row"><span class="fit-chip">NVIDIA DGX Spark</span><span class="fit-meta">128 GB &middot; Linux</span></th><td class="fit-tier">Full node wey dey</td><td><span class="fit-val">2190 tok/s</span> <span class="fit-kind">dem check am</span></td><td><span class="fit-val">68.2 tok/s</span> <span class="fit-kind">dem check am</span></td><td><span class="fit-val">10</span> <span class="fit-kind">dem check am</span></td><td class="fit-source">2026-11-21, 2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M5</span><span class="fit-meta">128 GB &middot; macOS 27.2+</span><p class="fit-note">New for 0.9.10: as Q4 projection dey on by default, short-answer writing dey reach 103.1 tok/s (dem measure am 6 December 2026; speed port dem dey final testing). Picture input no dey for 0.9.10 (e dey come for 0.9.11).</p></th><td class="fit-tier">Full node wey dey</td><td><span class="fit-val">934 tok/s</span> <span class="fit-kind">dem check am</span></td><td><span class="fit-val">80.6 tok/s</span> <span class="fit-kind">dem check am</span></td><td><span class="fit-val">14</span> <span class="fit-kind fit-est">na estimate</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M5</span><span class="fit-meta">64 GB &middot; macOS 27.2+</span></th><td class="fit-tier">Entry node wey dey</td><td><span class="fit-val">434 tok/s</span> <span class="fit-kind">dem check am</span></td><td><span class="fit-val">45.6 tok/s</span> <span class="fit-kind">dem check am</span></td><td><span class="fit-val">4</span> <span class="fit-kind fit-est">na estimate</span></td><td class="fit-source">2026-11-23</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">128 GB &middot; Windows</span><p class="fit-note">New for 0.9.10 (di engine; di Windows node na new for 0.9.10.1): e dey read and write 1.6 reach 2.0 times faster pass general local runner for di same machine; warm load na 5.63 s and 32K idle memory na 24.74 GiB (dem measure am 6 December 2026; soak test dey final testing).</p></th><td class="fit-tier">Full node wey dey</td><td><span class="fit-val">508 tok/s</span> <span class="fit-kind">dem check am</span></td><td><span class="fit-val">38 tok/s</span> <span class="fit-kind">dem check am</span></td><td><span class="fit-na">dem never check am</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">128 GB &middot; Linux</span></th><td class="fit-tier">Full node wey dey</td><td><span class="fit-val">450 tok/s</span> <span class="fit-kind">dem check am</span></td><td><span class="fit-val">38.1 tok/s</span> <span class="fit-kind">dem check am</span></td><td><span class="fit-val">3</span> <span class="fit-kind fit-est">na estimate</span></td><td class="fit-source">2026-12-04</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">64 GB &middot; Linux</span></th><td class="fit-tier">Entry node wey dey</td><td><span class="fit-na">dem never check am</span></td><td><span class="fit-na">dem never check am</span></td><td><span class="fit-na">dem never check am</span></td><td class="fit-source">2026-12-04</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">64 GB &middot; Windows</span></th><td class="fit-tier">Entry node wey dey</td><td><span class="fit-val">508 tok/s</span> <span class="fit-kind fit-est">na estimate</span></td><td><span class="fit-val">38 tok/s</span> <span class="fit-kind fit-est">na estimate</span></td><td><span class="fit-val">2</span> <span class="fit-kind fit-est">na estimate</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M2</span><span class="fit-meta">128 GB &middot; macOS</span></th><td class="fit-tier">Na client only</td><td>&mdash;</td><td>&mdash;</td><td>&mdash;</td><td class="fit-source">2026-11-30</td></tr></tbody>
-</table>
-</div>
-</section>
 <!-- Data: docs/rbrb.json -->
 <section id="rbrb" class="rbrb">
 <h2 class="rbrb-headline">How much of Ragon own development Ragon dey generate</h2>
@@ -516,74 +584,6 @@ ragon</code></pre>
 <li class="proof-cell"><span class="proof-value">262K</span><span class="proof-label">tokens for context</span></li>
 <li class="proof-cell"><span class="proof-value">$0</span><span class="proof-label">for each token</span></li>
 </ul>
-</section>
-<section id="benchmarks" class="benchmarks">
-<header class="section-intro"><h2>Wetin we measure for our machines</h2><p>Speed and coding-task results for each machine wey we support, with the method link beside every figure. The coding-task figure dey compare configurations for our machines; e no be leaderboard score.</p></header>
-<div class="bench-scroll">
-<table class="bench-table">
-<thead><tr><th scope="col">Di machine</th><th scope="col">Speed (token per second wey e dey do)</th><th scope="col">Coding tasks wey e solve</th></tr></thead>
-<tbody>
-<tr>
-<th scope="row">DGX Spark</th>
-<td data-p="Speed (token per second wey e dey do)">
-<div class="bbs">
-<div class="bb" style="--w:86.4%"><span class="bnm">4 stream dem (0.9.10)</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">89.1 tok/s</span></div>
-<div class="bb" style="--w:53.0%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">54.6 tok/s</span></div>
-<div class="bb" style="--w:42.8%"><span class="bnm">SGLang</span><span class="bt"><span class="bf"></span></span><span class="bv">44.1 tok/s</span></div>
-</div>
-<p class="bench-note">New for 0.9.10: 89.1 tok/s across 4 stream together, paged KV reach 10 session, 0.24 s 100K idle return and 0.483 s 8-way fork at 10K (dem measure am 6 December 2026). One-stream warm decode: 54.6 vs 44.1 tok/s (release 0.9.7, 2026-11-17). <a href="/docs/reference/benchmarks/">Di method</a></p>
-</td>
-<td data-p="Coding tasks wey e solve">
-<div class="bbs">
-<div class="bb" style="--w:67.5%"><span class="bt"><span class="bf bfr"></span></span><span class="bv">241 / 357</span></div>
-</div>
-<p class="bench-note">SWE-bench Verified, 357 task inside 4 slice, release 0.9.7 (2026-11-17; spread 232 reach 248); 0.9.10 second pass dem dey final testing. Na setup comparison for dis machine, no be leaderboard score. <a href="/docs/reference/swe-bench-history/">Di method</a></p>
-</td>
-</tr>
-<tr>
-<th scope="row">Linux for AMD Ryzen AI Max (Strix Halo) · New wey dey 0.9.10</th>
-<td data-p="Speed (token per second wey e dey do)">
-<div class="bbs">
-<div class="bb" style="--w:44.4%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">45.8 tok/s</span></div>
-</div>
-<p class="bench-note">New for 0.9.10: 45.8 tok/s decode, 450 tok/s 32K prompt read, 1.95 s warm load and 24.1 GiB idle memory at 32K for 128 GB Ubuntu 24.04 (dem measure am 6 December 2026). <a href="/docs/nodes/amd-linux/">Di method</a></p>
-</td>
-<td data-p="Coding tasks wey e solve">
-<p class="bench-note">Coding-task run dem and di full live node check dey inside final testing. <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-12-04-amd-ryzen-ai-max-395-linux.md">Di method</a></p>
-</td>
-</tr>
-<tr>
-<th scope="row">Windows 11 for AMD Ryzen AI Max (Strix Halo) · engine New for 0.9.10, node dey come for 0.9.10.1</th>
-<td data-p="Speed (token per second wey e dey do)">
-<div class="bbs">
-<div class="bb" style="--w:40.6%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">41.9 tok/s</span></div>
-</div>
-<p class="bench-note">New for 0.9.10: 41.9 tok/s one-stream decode (37.9 tok/s 400-token write, 58.4 tok/s across 2 stream), 507 tok/s 32K read, 5.63 s warm load and 24.74 GiB idle memory at 32K for 128 GB (dem measure am 6 December 2026). <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md">Di method</a></p>
-</td>
-<td data-p="Coding tasks wey e solve">
-<p class="bench-note">1.6 reach 2.0 times di read and write speed of general local runner for di same machine; overnight soak and memory re-check dey final testing. <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md">Di method</a></p>
-</td>
-</tr>
-<tr>
-<th scope="row">Apple silicon Mac (M5 Max and M5 Pro) · node dey come for 0.9.10.1</th>
-<td data-p="Speed (token per second wey e dey do)">
-<div class="bbs">
-<div class="bb" style="--w:100%"><span class="bnm">M5 Max, 128 GB memory wey dey</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">103.1 tok/s</span></div>
-<div class="bb" style="--w:62.0%"><span class="bnm">M5 Pro, 64 GB memory wey dey</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">63.9 tok/s</span></div>
-</div>
-<p class="bench-note">New for 0.9.10.1: full support for macOS 27.2+ with Q4 projection and Neural Engine wey dey on by default; short-answer write dey up, 934 tok/s 32K read for M5 Max, 0.691 s 4-stream first token for M5 Pro (dem measure am 6 December 2026; speed port and final re-measure dey final testing). <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-apple-m5-max-128.md">Di method</a></p>
-</td>
-<td data-p="Coding tasks wey e solve">
-<div class="bbs">
-<div class="bb" style="--w:71.8%"><span class="bt"><span class="bf bfr"></span></span><span class="bv">28 / 39</span></div>
-</div>
-<p class="bench-note">Q4 quality check for M5 Max (dem measure am 6 December 2026); Metal structured output dey final testing. Picture input no dey for 0.9.10 (e dey come for 0.9.11). <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-apple-m5-max-128.md">Di method</a></p>
-</td>
-</tr>
-</tbody>
-</table>
-</div>
-<p class="bench-note bench-foot">0.9.10 release for December 2026; --auto-prefix still dey off by default. For DGX Spark inside 0.9.7, SGLang lead for 4-stream first token and warm turn dem. <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">Di method</a></p>
 </section>
 <section id="compare" class="compare">
 <header class="section-intro"><h2>Comparison with other coding agents</h2><p>Each cell wey talk about another product dey quote that product own public documentation, wey we read on 2026-12-01. If the page no settle one fact, the cell go talk am.</p></header>

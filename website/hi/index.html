@@ -70,6 +70,87 @@
 <li class="maker"><img class="maker-logo" src="/assets/brands/msi/msi-logo-blk-520.png" alt="MSI" width="86" height="28"></li>
   </ul>
 </section>
+<section id="fit" class="fit">
+<header class="section-intro"><h2>क्या यह मेरी मशीन पर चलेगा?</h2><p>0.9.10 में नया: फ़िट-कार्ड मापन (32K-टोकन पढ़ना व 400-टोकन लिखना) से हर चिप परिवार व मेमोरी आकार की एक पंक्ति और रीड-ओनली जाँच कमांड; 6 दिसंबर 2026 को मापी गई 0.9.10 डिफ़ॉल्ट गति नीचे बेंचमार्क तालिका में है। 32 GB मशीनें GiB संदेश के साथ अस्वीकार होती हैं। यह पेज ब्राउज़र से कुछ नहीं पढ़ता और कुछ नहीं भेजता।</p><p>ये कमांड तब काम करेंगी जब नवीनतम प्रकाशित रिलीज़ में fit.sh और fit.ps1 दोनों डाउनलोड के लिए उपलब्ध हों।</p></header>
+<div class="fit-cmds">
+<div class="fit-cmd"><span class="fit-cmd-os">macOS और Linux</span><pre class="fit-pre"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/fit.sh | sh</code></pre></div>
+<div class="fit-cmd"><span class="fit-cmd-os">PowerShell से Windows</span><pre class="fit-pre"><code>irm https://github.com/dreamference/ragon/releases/latest/download/fit.ps1 | iex</code></pre></div>
+</div>
+<div class="fit-scroll">
+<table class="fit-table">
+<thead><tr><th scope="col">चिप और मेमोरी</th><th scope="col">स्तर</th><th scope="col">पढ़ना</th><th scope="col">लिखना</th><th scope="col">बातचीत</th><th scope="col">माप की तारीख</th></tr></thead>
+<tbody><tr><th scope="row"><span class="fit-chip">NVIDIA DGX Spark</span><span class="fit-meta">128 GB &middot; Linux</span></th><td class="fit-tier">पूर्ण नोड</td><td><span class="fit-val">2190 tok/s</span> <span class="fit-kind">मापा गया</span></td><td><span class="fit-val">68.2 tok/s</span> <span class="fit-kind">मापा गया</span></td><td><span class="fit-val">10</span> <span class="fit-kind">मापा गया</span></td><td class="fit-source">2026-11-21, 2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M5</span><span class="fit-meta">128 GB &middot; macOS 27.2+</span><p class="fit-note">0.9.10 में नया: डिफ़ॉल्ट Q4 प्रोजेक्शन के साथ संक्षिप्त उत्तर लेखन 103.1 tok/s तक पहुँचता है (मापन 6 दिसंबर 2026; गति सुधार अंतिम परीक्षण में)। 0.9.10 में चित्र इनपुट नहीं है (0.9.11 में आएगा)।</p></th><td class="fit-tier">पूर्ण नोड</td><td><span class="fit-val">934 tok/s</span> <span class="fit-kind">मापा गया</span></td><td><span class="fit-val">80.6 tok/s</span> <span class="fit-kind">मापा गया</span></td><td><span class="fit-val">14</span> <span class="fit-kind fit-est">अनुमानित</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M5</span><span class="fit-meta">64 GB &middot; macOS 27.2+</span></th><td class="fit-tier">एंट्री नोड</td><td><span class="fit-val">434 tok/s</span> <span class="fit-kind">मापा गया</span></td><td><span class="fit-val">45.6 tok/s</span> <span class="fit-kind">मापा गया</span></td><td><span class="fit-val">4</span> <span class="fit-kind fit-est">अनुमानित</span></td><td class="fit-source">2026-11-23</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">128 GB &middot; Windows</span><p class="fit-note">0.9.10 में नया (इंजन; Windows नोड 0.9.10.1 में नया है): उसी मशीन पर सामान्य लोकल रनर से 1.6 से 2.0 गुना तेज़ पढ़ता और लिखता है; वॉर्म लोड 5.63 s और 32K निष्क्रिय मेमोरी 24.74 GiB है (मापन 6 दिसंबर 2026; सोक परीक्षण अंतिम चरण में)।</p></th><td class="fit-tier">पूर्ण नोड</td><td><span class="fit-val">508 tok/s</span> <span class="fit-kind">मापा गया</span></td><td><span class="fit-val">38 tok/s</span> <span class="fit-kind">मापा गया</span></td><td><span class="fit-na">अभी मापा नहीं गया</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">128 GB &middot; Linux</span></th><td class="fit-tier">पूर्ण नोड</td><td><span class="fit-val">450 tok/s</span> <span class="fit-kind">मापा गया</span></td><td><span class="fit-val">38.1 tok/s</span> <span class="fit-kind">मापा गया</span></td><td><span class="fit-val">3</span> <span class="fit-kind fit-est">अनुमानित</span></td><td class="fit-source">2026-12-04</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">64 GB &middot; Linux</span></th><td class="fit-tier">एंट्री नोड</td><td><span class="fit-na">अभी मापा नहीं गया</span></td><td><span class="fit-na">अभी मापा नहीं गया</span></td><td><span class="fit-na">अभी मापा नहीं गया</span></td><td class="fit-source">2026-12-04</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">64 GB &middot; Windows</span></th><td class="fit-tier">एंट्री नोड</td><td><span class="fit-val">508 tok/s</span> <span class="fit-kind fit-est">अनुमानित</span></td><td><span class="fit-val">38 tok/s</span> <span class="fit-kind fit-est">अनुमानित</span></td><td><span class="fit-val">2</span> <span class="fit-kind fit-est">अनुमानित</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M2</span><span class="fit-meta">128 GB &middot; macOS</span></th><td class="fit-tier">केवल क्लाइंट</td><td>&mdash;</td><td>&mdash;</td><td>&mdash;</td><td class="fit-source">2026-11-30</td></tr></tbody>
+</table>
+</div>
+</section>
+<section id="benchmarks" class="benchmarks">
+<header class="section-intro"><h2>हमारी मशीनों पर मापा गया</h2><p>हर समर्थित मशीन के लिए गति और कोडिंग-कार्य के परिणाम, हर आँकड़े के पास मापने की विधि के लिंक के साथ। कोडिंग-कार्य का आँकड़ा हमारी मशीनों पर विन्यासों की तुलना करता है; यह लीडरबोर्ड स्कोर नहीं है।</p></header>
+<div class="bench-scroll">
+<table class="bench-table">
+<thead><tr><th scope="col">मशीन</th><th scope="col">गति (टोकन प्रति सेकंड)</th><th scope="col">हल किए गए कोडिंग कार्य</th></tr></thead>
+<tbody>
+<tr>
+<th scope="row">DGX Spark</th>
+<td data-p="गति (टोकन प्रति सेकंड)">
+<div class="bbs">
+<div class="bb" style="--w:86.4%"><span class="bnm">4 स्ट्रीम (0.9.10)</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">89.1 tok/s</span></div>
+<div class="bb" style="--w:53.0%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">54.6 tok/s</span></div>
+<div class="bb" style="--w:42.8%"><span class="bnm">SGLang</span><span class="bt"><span class="bf"></span></span><span class="bv">44.1 tok/s</span></div>
+</div>
+<p class="bench-note">0.9.10 में नया: 4 समानांतर स्ट्रीम पर 89.1 tok/s, 10 सत्रों तक पेज्ड KV, 0.24 s में 100K निष्क्रिय वापसी और 10K पर 0.483 s में 8-तरफ़ा फ़ोर्क (मापन 6 दिसंबर 2026)। एकल-स्ट्रीम वॉर्म डिकोड: 54.6 बनाम 44.1 tok/s (रिलीज़ 0.9.7, 2026-11-17)। <a href="/docs/reference/benchmarks/">विधि</a></p>
+</td>
+<td data-p="हल किए गए कोडिंग कार्य">
+<div class="bbs">
+<div class="bb" style="--w:67.5%"><span class="bt"><span class="bf bfr"></span></span><span class="bv">241 / 357</span></div>
+</div>
+<p class="bench-note">SWE-bench Verified, 4 हिस्सों में 357 कार्य, रिलीज़ 0.9.7 (2026-11-17; विस्तार 232 से 248); 0.9.10 के दूसरे राउंड अंतिम परीक्षण में हैं। यह इस मशीन पर विन्यासों की तुलना है, लीडरबोर्ड स्कोर नहीं। <a href="/docs/reference/swe-bench-history/">विधि</a></p>
+</td>
+</tr>
+<tr>
+<th scope="row">AMD Ryzen AI Max (Strix Halo) पर Linux · 0.9.10 में नया</th>
+<td data-p="गति (टोकन प्रति सेकंड)">
+<div class="bbs">
+<div class="bb" style="--w:44.4%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">45.8 tok/s</span></div>
+</div>
+<p class="bench-note">0.9.10 में नया: 128 GB Ubuntu 24.04 पर 45.8 tok/s डिकोड, 450 tok/s 32K पठन, 1.95 s वॉर्म लोड और 32K पर 24.1 GiB निष्क्रिय मेमोरी (मापन 6 दिसंबर 2026)। <a href="/docs/nodes/amd-linux/">विधि</a></p>
+</td>
+<td data-p="हल किए गए कोडिंग कार्य">
+<p class="bench-note">कोडिंग कार्य रन और पूर्ण लाइव नोड जाँच अंतिम परीक्षण में हैं। <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-12-04-amd-ryzen-ai-max-395-linux.md">विधि</a></p>
+</td>
+</tr>
+<tr>
+<th scope="row">AMD Ryzen AI Max (Strix Halo) पर Windows 11 · इंजन 0.9.10 में नया, नोड 0.9.10.1 में</th>
+<td data-p="गति (टोकन प्रति सेकंड)">
+<div class="bbs">
+<div class="bb" style="--w:40.6%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">41.9 tok/s</span></div>
+</div>
+<p class="bench-note">0.9.10 में नया: 128 GB पर 41.9 tok/s एकल-स्ट्रीम डिकोड (400-टोकन लेखन 37.9 tok/s, 2 स्ट्रीम पर 58.4 tok/s), 507 tok/s 32K पठन, 5.63 s वॉर्म लोड और 32K पर 24.74 GiB निष्क्रिय मेमोरी (मापन 6 दिसंबर 2026)। <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md">विधि</a></p>
+</td>
+<td data-p="हल किए गए कोडिंग कार्य">
+<p class="bench-note">उसी मशीन पर सामान्य लोकल रनर की तुलना में 1.6 से 2.0 गुना पठन व लेखन गति; रात्रिकालीन सोक और मेमोरी पुनःजाँच अंतिम परीक्षण में। <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md">विधि</a></p>
+</td>
+</tr>
+<tr>
+<th scope="row">Apple silicon Mac (M5 Max व M5 Pro) · नोड 0.9.10.1 में</th>
+<td data-p="गति (टोकन प्रति सेकंड)">
+<div class="bbs">
+<div class="bb" style="--w:100%"><span class="bnm">M5 Max, 128 GB मेमोरी</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">103.1 tok/s</span></div>
+<div class="bb" style="--w:62.0%"><span class="bnm">M5 Pro, 64 GB मेमोरी</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">63.9 tok/s</span></div>
+</div>
+<p class="bench-note">0.9.10.1 में नया: डिफ़ॉल्ट Q4 प्रोजेक्शन व Neural Engine सहित macOS 27.2+ पर पूर्ण समर्थन; संक्षिप्त लेखन ऊपर, M5 Max पर 934 tok/s 32K पठन, M5 Pro पर 4-स्ट्रीम पहला टोकन 0.691 s (मापन 6 दिसंबर 2026; गति पोर्ट व अंतिम मापन परीक्षण में)। <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-apple-m5-max-128.md">विधि</a></p>
+</td>
+<td data-p="हल किए गए कोडिंग कार्य">
+<div class="bbs">
+<div class="bb" style="--w:71.8%"><span class="bt"><span class="bf bfr"></span></span><span class="bv">28 / 39</span></div>
+</div>
+<p class="bench-note">M5 Max पर Q4 गुणवत्ता जाँच (मापन 6 दिसंबर 2026); Metal संरचित आउटपुट अंतिम परीक्षण में है। 0.9.10 में चित्र इनपुट नहीं है (0.9.11 में आएगा)। <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-apple-m5-max-128.md">विधि</a></p>
+</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p class="bench-note bench-foot">0.9.10 दिसंबर 2026 में जारी हो चुका है; --auto-prefix डिफ़ॉल्ट रूप से बंद रहता है। 0.9.7 में DGX Spark पर 4-स्ट्रीम पहले टोकन और वॉर्म टर्न में SGLang आगे था। <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">विधि</a></p>
+</section>
 <section id="hero-demo" aria-label="इंटरैक्टिव Ragon वर्कस्पेस">
 <div class="demo-window" data-product-view="workspace">
   <div class="demo-titlebar" aria-hidden="true">
@@ -482,19 +563,6 @@ ragon</code></pre>
 </ul></div>
 </section>
 </div>
-<section id="fit" class="fit">
-<header class="section-intro"><h2>क्या यह मेरी मशीन पर चलेगा?</h2><p>0.9.10 में नया: फ़िट-कार्ड मापन (32K-टोकन पढ़ना व 400-टोकन लिखना) से हर चिप परिवार व मेमोरी आकार की एक पंक्ति और रीड-ओनली जाँच कमांड; 6 दिसंबर 2026 को मापी गई 0.9.10 डिफ़ॉल्ट गति नीचे बेंचमार्क तालिका में है। 32 GB मशीनें GiB संदेश के साथ अस्वीकार होती हैं। यह पेज ब्राउज़र से कुछ नहीं पढ़ता और कुछ नहीं भेजता।</p><p>ये कमांड तब काम करेंगी जब नवीनतम प्रकाशित रिलीज़ में fit.sh और fit.ps1 दोनों डाउनलोड के लिए उपलब्ध हों।</p></header>
-<div class="fit-cmds">
-<div class="fit-cmd"><span class="fit-cmd-os">macOS और Linux</span><pre class="fit-pre"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/fit.sh | sh</code></pre></div>
-<div class="fit-cmd"><span class="fit-cmd-os">PowerShell से Windows</span><pre class="fit-pre"><code>irm https://github.com/dreamference/ragon/releases/latest/download/fit.ps1 | iex</code></pre></div>
-</div>
-<div class="fit-scroll">
-<table class="fit-table">
-<thead><tr><th scope="col">चिप और मेमोरी</th><th scope="col">स्तर</th><th scope="col">पढ़ना</th><th scope="col">लिखना</th><th scope="col">बातचीत</th><th scope="col">माप की तारीख</th></tr></thead>
-<tbody><tr><th scope="row"><span class="fit-chip">NVIDIA DGX Spark</span><span class="fit-meta">128 GB &middot; Linux</span></th><td class="fit-tier">पूर्ण नोड</td><td><span class="fit-val">2190 tok/s</span> <span class="fit-kind">मापा गया</span></td><td><span class="fit-val">68.2 tok/s</span> <span class="fit-kind">मापा गया</span></td><td><span class="fit-val">10</span> <span class="fit-kind">मापा गया</span></td><td class="fit-source">2026-11-21, 2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M5</span><span class="fit-meta">128 GB &middot; macOS 27.2+</span><p class="fit-note">0.9.10 में नया: डिफ़ॉल्ट Q4 प्रोजेक्शन के साथ संक्षिप्त उत्तर लेखन 103.1 tok/s तक पहुँचता है (मापन 6 दिसंबर 2026; गति सुधार अंतिम परीक्षण में)। 0.9.10 में चित्र इनपुट नहीं है (0.9.11 में आएगा)।</p></th><td class="fit-tier">पूर्ण नोड</td><td><span class="fit-val">934 tok/s</span> <span class="fit-kind">मापा गया</span></td><td><span class="fit-val">80.6 tok/s</span> <span class="fit-kind">मापा गया</span></td><td><span class="fit-val">14</span> <span class="fit-kind fit-est">अनुमानित</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M5</span><span class="fit-meta">64 GB &middot; macOS 27.2+</span></th><td class="fit-tier">एंट्री नोड</td><td><span class="fit-val">434 tok/s</span> <span class="fit-kind">मापा गया</span></td><td><span class="fit-val">45.6 tok/s</span> <span class="fit-kind">मापा गया</span></td><td><span class="fit-val">4</span> <span class="fit-kind fit-est">अनुमानित</span></td><td class="fit-source">2026-11-23</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">128 GB &middot; Windows</span><p class="fit-note">0.9.10 में नया (इंजन; Windows नोड 0.9.10.1 में नया है): उसी मशीन पर सामान्य लोकल रनर से 1.6 से 2.0 गुना तेज़ पढ़ता और लिखता है; वॉर्म लोड 5.63 s और 32K निष्क्रिय मेमोरी 24.74 GiB है (मापन 6 दिसंबर 2026; सोक परीक्षण अंतिम चरण में)।</p></th><td class="fit-tier">पूर्ण नोड</td><td><span class="fit-val">508 tok/s</span> <span class="fit-kind">मापा गया</span></td><td><span class="fit-val">38 tok/s</span> <span class="fit-kind">मापा गया</span></td><td><span class="fit-na">अभी मापा नहीं गया</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">128 GB &middot; Linux</span></th><td class="fit-tier">पूर्ण नोड</td><td><span class="fit-val">450 tok/s</span> <span class="fit-kind">मापा गया</span></td><td><span class="fit-val">38.1 tok/s</span> <span class="fit-kind">मापा गया</span></td><td><span class="fit-val">3</span> <span class="fit-kind fit-est">अनुमानित</span></td><td class="fit-source">2026-12-04</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">64 GB &middot; Linux</span></th><td class="fit-tier">एंट्री नोड</td><td><span class="fit-na">अभी मापा नहीं गया</span></td><td><span class="fit-na">अभी मापा नहीं गया</span></td><td><span class="fit-na">अभी मापा नहीं गया</span></td><td class="fit-source">2026-12-04</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">64 GB &middot; Windows</span></th><td class="fit-tier">एंट्री नोड</td><td><span class="fit-val">508 tok/s</span> <span class="fit-kind fit-est">अनुमानित</span></td><td><span class="fit-val">38 tok/s</span> <span class="fit-kind fit-est">अनुमानित</span></td><td><span class="fit-val">2</span> <span class="fit-kind fit-est">अनुमानित</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M2</span><span class="fit-meta">128 GB &middot; macOS</span></th><td class="fit-tier">केवल क्लाइंट</td><td>&mdash;</td><td>&mdash;</td><td>&mdash;</td><td class="fit-source">2026-11-30</td></tr></tbody>
-</table>
-</div>
-</section>
 <!-- Data: docs/rbrb.json -->
 <section id="rbrb" class="rbrb">
 <h2 class="rbrb-headline">Ragon के अपने विकास का कितना हिस्सा Ragon स्वयं बनाता है</h2>
@@ -516,74 +584,6 @@ ragon</code></pre>
 <li class="proof-cell"><span class="proof-value">262K</span><span class="proof-label">संदर्भ के tokens</span></li>
 <li class="proof-cell"><span class="proof-value">$0</span><span class="proof-label">प्रति token</span></li>
 </ul>
-</section>
-<section id="benchmarks" class="benchmarks">
-<header class="section-intro"><h2>हमारी मशीनों पर मापा गया</h2><p>हर समर्थित मशीन के लिए गति और कोडिंग-कार्य के परिणाम, हर आँकड़े के पास मापने की विधि के लिंक के साथ। कोडिंग-कार्य का आँकड़ा हमारी मशीनों पर विन्यासों की तुलना करता है; यह लीडरबोर्ड स्कोर नहीं है।</p></header>
-<div class="bench-scroll">
-<table class="bench-table">
-<thead><tr><th scope="col">मशीन</th><th scope="col">गति (टोकन प्रति सेकंड)</th><th scope="col">हल किए गए कोडिंग कार्य</th></tr></thead>
-<tbody>
-<tr>
-<th scope="row">DGX Spark</th>
-<td data-p="गति (टोकन प्रति सेकंड)">
-<div class="bbs">
-<div class="bb" style="--w:86.4%"><span class="bnm">4 स्ट्रीम (0.9.10)</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">89.1 tok/s</span></div>
-<div class="bb" style="--w:53.0%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">54.6 tok/s</span></div>
-<div class="bb" style="--w:42.8%"><span class="bnm">SGLang</span><span class="bt"><span class="bf"></span></span><span class="bv">44.1 tok/s</span></div>
-</div>
-<p class="bench-note">0.9.10 में नया: 4 समानांतर स्ट्रीम पर 89.1 tok/s, 10 सत्रों तक पेज्ड KV, 0.24 s में 100K निष्क्रिय वापसी और 10K पर 0.483 s में 8-तरफ़ा फ़ोर्क (मापन 6 दिसंबर 2026)। एकल-स्ट्रीम वॉर्म डिकोड: 54.6 बनाम 44.1 tok/s (रिलीज़ 0.9.7, 2026-11-17)। <a href="/docs/reference/benchmarks/">विधि</a></p>
-</td>
-<td data-p="हल किए गए कोडिंग कार्य">
-<div class="bbs">
-<div class="bb" style="--w:67.5%"><span class="bt"><span class="bf bfr"></span></span><span class="bv">241 / 357</span></div>
-</div>
-<p class="bench-note">SWE-bench Verified, 4 हिस्सों में 357 कार्य, रिलीज़ 0.9.7 (2026-11-17; विस्तार 232 से 248); 0.9.10 के दूसरे राउंड अंतिम परीक्षण में हैं। यह इस मशीन पर विन्यासों की तुलना है, लीडरबोर्ड स्कोर नहीं। <a href="/docs/reference/swe-bench-history/">विधि</a></p>
-</td>
-</tr>
-<tr>
-<th scope="row">AMD Ryzen AI Max (Strix Halo) पर Linux · 0.9.10 में नया</th>
-<td data-p="गति (टोकन प्रति सेकंड)">
-<div class="bbs">
-<div class="bb" style="--w:44.4%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">45.8 tok/s</span></div>
-</div>
-<p class="bench-note">0.9.10 में नया: 128 GB Ubuntu 24.04 पर 45.8 tok/s डिकोड, 450 tok/s 32K पठन, 1.95 s वॉर्म लोड और 32K पर 24.1 GiB निष्क्रिय मेमोरी (मापन 6 दिसंबर 2026)। <a href="/docs/nodes/amd-linux/">विधि</a></p>
-</td>
-<td data-p="हल किए गए कोडिंग कार्य">
-<p class="bench-note">कोडिंग कार्य रन और पूर्ण लाइव नोड जाँच अंतिम परीक्षण में हैं। <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-12-04-amd-ryzen-ai-max-395-linux.md">विधि</a></p>
-</td>
-</tr>
-<tr>
-<th scope="row">AMD Ryzen AI Max (Strix Halo) पर Windows 11 · इंजन 0.9.10 में नया, नोड 0.9.10.1 में</th>
-<td data-p="गति (टोकन प्रति सेकंड)">
-<div class="bbs">
-<div class="bb" style="--w:40.6%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">41.9 tok/s</span></div>
-</div>
-<p class="bench-note">0.9.10 में नया: 128 GB पर 41.9 tok/s एकल-स्ट्रीम डिकोड (400-टोकन लेखन 37.9 tok/s, 2 स्ट्रीम पर 58.4 tok/s), 507 tok/s 32K पठन, 5.63 s वॉर्म लोड और 32K पर 24.74 GiB निष्क्रिय मेमोरी (मापन 6 दिसंबर 2026)। <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md">विधि</a></p>
-</td>
-<td data-p="हल किए गए कोडिंग कार्य">
-<p class="bench-note">उसी मशीन पर सामान्य लोकल रनर की तुलना में 1.6 से 2.0 गुना पठन व लेखन गति; रात्रिकालीन सोक और मेमोरी पुनःजाँच अंतिम परीक्षण में। <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md">विधि</a></p>
-</td>
-</tr>
-<tr>
-<th scope="row">Apple silicon Mac (M5 Max व M5 Pro) · नोड 0.9.10.1 में</th>
-<td data-p="गति (टोकन प्रति सेकंड)">
-<div class="bbs">
-<div class="bb" style="--w:100%"><span class="bnm">M5 Max, 128 GB मेमोरी</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">103.1 tok/s</span></div>
-<div class="bb" style="--w:62.0%"><span class="bnm">M5 Pro, 64 GB मेमोरी</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">63.9 tok/s</span></div>
-</div>
-<p class="bench-note">0.9.10.1 में नया: डिफ़ॉल्ट Q4 प्रोजेक्शन व Neural Engine सहित macOS 27.2+ पर पूर्ण समर्थन; संक्षिप्त लेखन ऊपर, M5 Max पर 934 tok/s 32K पठन, M5 Pro पर 4-स्ट्रीम पहला टोकन 0.691 s (मापन 6 दिसंबर 2026; गति पोर्ट व अंतिम मापन परीक्षण में)। <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-apple-m5-max-128.md">विधि</a></p>
-</td>
-<td data-p="हल किए गए कोडिंग कार्य">
-<div class="bbs">
-<div class="bb" style="--w:71.8%"><span class="bt"><span class="bf bfr"></span></span><span class="bv">28 / 39</span></div>
-</div>
-<p class="bench-note">M5 Max पर Q4 गुणवत्ता जाँच (मापन 6 दिसंबर 2026); Metal संरचित आउटपुट अंतिम परीक्षण में है। 0.9.10 में चित्र इनपुट नहीं है (0.9.11 में आएगा)। <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-apple-m5-max-128.md">विधि</a></p>
-</td>
-</tr>
-</tbody>
-</table>
-</div>
-<p class="bench-note bench-foot">0.9.10 दिसंबर 2026 में जारी हो चुका है; --auto-prefix डिफ़ॉल्ट रूप से बंद रहता है। 0.9.7 में DGX Spark पर 4-स्ट्रीम पहले टोकन और वॉर्म टर्न में SGLang आगे था। <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">विधि</a></p>
 </section>
 <section id="compare" class="compare">
 <header class="section-intro"><h2>अन्य कोडिंग एजेंटों से तुलना</h2><p>किसी अन्य उत्पाद के बारे में हर कक्ष उस उत्पाद के अपने सार्वजनिक दस्तावेज़ों को उद्धृत करता है, जो 2026-12-01 को पढ़े गए। जहाँ पृष्ठ किसी तथ्य को तय नहीं करता, वहाँ कक्ष यह बताता है।</p></header>
