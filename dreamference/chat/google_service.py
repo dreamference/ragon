@@ -21,6 +21,7 @@ from typing import ClassVar, Final
 
 from dreamference.chat.sidecar_network import SIDECAR_NETWORK, SidecarNetwork
 from dreamference.config.container_log_options import ContainerLogOptions
+from dreamference.config.host_mount_sources import HostMountSources
 
 GOOGLE_CONTAINER_NAME: Final[str] = "dreamference-gmail"
 # Python 3.14.7 slim, the multi-architecture index, pinned by digest: the Google service holds
@@ -225,7 +226,7 @@ class GoogleService:
             cls.problem = f"Could not create the Docker network {SIDECAR_NETWORK}."
             return False
         result = subprocess.run(
-            cls.run_command(directory),
+            HostMountSources.ensure(cls.run_command(directory)),
             capture_output=True,
             text=True,
             timeout=600,

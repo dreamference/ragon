@@ -1,16 +1,21 @@
 //! The firewall rules of an advertising Windows node (specs/DREAMFERENCE_WINDOWS_NODE.md §6 item 4,
 //! §7: "Firewall rules are per program, Private and Domain"), made by `server install --advertise`
 //! (elevated, as the installer runs it) and removed by `server uninstall`: UDP 5353 for the
-//! program that runs the mDNS responder (`ragon.exe`, whose `server run` registers the node) and
-//! TCP for the model server's port for the engine program, on the Private and Domain profiles
+//! program that runs the mDNS responder (`ragon.exe`, whose `server run` registers the node), TCP
+//! for the web UI's port for the same program (`ragon web --lan`: a phone on the LAN), and TCP for
+//! the model server's port for the engine program, on the Private and Domain profiles
 //! only, so a node on a network marked Public is not reachable and is not heard. They are the
-//! supervisor's own, named `Ragon-Node-<service>-mDNS` and `Ragon-Node-<service>-TCP`, so they
+//! supervisor's own, named `Ragon-Node-<service>-mDNS`, `Ragon-Node-<service>-Web` and
+//! `Ragon-Node-<service>-TCP`, so they
 //! never touch the installer's per-user client rules (`Ragon-mDNS-*`, install.ps1). The scripts
 //! are plain text, built and tested everywhere; only [`apply`] and [`remove`] run PowerShell, and
 //! only on Windows. The launcher's `node_advertise_windows::firewall_rules` is the same list.
 
 /// The mDNS port the responder answers on.
 pub const MDNS_PORT: u16 = 5353;
+/// The port `ragon web` serves on (`ragon_web_server::server::DEFAULT_PORT`; the launcher's tests
+/// hold the two together).
+pub const WEB_PORT: u16 = 3100;
 /// The profiles the rules apply to: never Public.
 pub const PROFILES: &[&str] = &["Private", "Domain"];
 
@@ -27,7 +32,11 @@ pub fn tcp_rule_name(service: &str) -> String {
     format!("Ragon-Node-{service}-TCP")
 }
 
-/// The script that (re)creates the two rules.
+pub fn web_rule_name(service: &str) -> String {
+    format!("Ragon-Node-{service}-Web")
+}
+
+/// The script that (re)creates the three rules.
 pub fn install_script(service: &str, supervisor: &str, engine: &str, port: u16) -> String {
     let rule = |name: String, display: String, proto: &str, local_port: u16, program: &str| {
         format!(
@@ -41,8 +50,9 @@ pub fn install_script(service: &str, supervisor: &str, engine: &str, port: u16) 
         )
     };
     format!(
-        "$ErrorActionPreference = 'Stop'; {}; {}",
+        "$ErrorActionPreference = 'Stop'; {}; {}; {}",
         rule(mdns_rule_name(service), format!("Ragon node discovery (mDNS, {service})"), "UDP", MDNS_PORT, supervisor),
+        rule(web_rule_name(service), format!("Ragon node web UI (TCP {WEB_PORT}, {service})"), "TCP", WEB_PORT, supervisor),
         rule(tcp_rule_name(service), format!("Ragon node model server (TCP {port}, {service})"), "TCP", port, engine),
     )
 }
@@ -53,9 +63,10 @@ pub fn install_script(service: &str, supervisor: &str, engine: &str, port: u16) 
 pub fn remove_script(service: &str) -> String {
     format!(
         "$ErrorActionPreference = 'Stop'; \
-         $found = @(Get-NetFirewallRule -Name {},{} -ErrorAction SilentlyContinue); \
+         $found = @(Get-NetFirewallRule -Name {},{},{} -ErrorAction SilentlyContinue); \
          if ($found.Count -gt 0) {{ $found | Remove-NetFirewallRule }}; {}; exit 0",
         ps(&mdns_rule_name(service)),
+        ps(&web_rule_name(service)),
         ps(&tcp_rule_name(service)),
         remove_sidecar_rules(service)
     )
@@ -231,6 +242,8 @@ mod tests {
         assert!(s.contains("-Profile Private,Domain") && !s.contains("Public"));
         assert!(s.contains("-Protocol UDP -LocalPort 5353 -Program 'C:\\Ragon\\ragon.exe'"));
         assert!(s.contains("-Protocol TCP -LocalPort 8000 -Program 'C:\\Ragon\\ragon-serve.exe'"));
+        assert!(s.contains("-Protocol TCP -LocalPort 3100 -Program 'C:\\Ragon\\ragon.exe'"));
+        assert!(s.contains("'Ragon-Node-ragon-node-Web'"));
         assert!(s.contains("'Ragon-Node-ragon-node-mDNS'") && s.contains("'Ragon-Node-ragon-node-TCP'"));
     }
 
@@ -242,7 +255,7 @@ mod tests {
     #[test]
     fn removal_names_only_its_own_rules() {
         let s = remove_script("n");
-        assert!(s.contains("'Ragon-Node-n-mDNS','Ragon-Node-n-TCP'") && !s.contains("Ragon-mDNS-"));
+        assert!(s.contains("'Ragon-Node-n-mDNS','Ragon-Node-n-Web','Ragon-Node-n-TCP'") && !s.contains("Ragon-mDNS-"));
         assert!(s.contains("if ($found.Count -gt 0)") && s.ends_with("exit 0"));
         assert!(s.contains("$_.Name.StartsWith('Ragon-Node-n-SC-', [System.StringComparison]::OrdinalIgnoreCase)"), "{s}");
         // A wildcard in the name stays a literal character.

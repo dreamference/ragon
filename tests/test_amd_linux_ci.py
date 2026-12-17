@@ -66,7 +66,8 @@ def test_package_script_stages_every_node_binary():
 
 def test_build_clients_linux_target_packages_with_package_script():
     text = BUILD_CLIENTS.read_text()
-    assert re.search(r"target: x86_64-unknown-linux-gnu", text)
+    # The matrix is a plain target list (a release leaves out the Mac clients it stages).
+    assert re.search(r"target: .*inputs\.targets \|\| '\[\"x86_64-unknown-linux-gnu\",", text)
     assert 'scripts/package_ragon.sh "${{ matrix.target }}" "$RAGON_BIN" dist' in text
 
 

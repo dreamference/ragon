@@ -13,8 +13,7 @@ that folder on your PATH, with no administrator rights. Then Windows asks once f
 the sandbox the agent's commands run in (which /airgapped on needs), to let ragon find nodes on
 Private networks, and to run the egress audit; -NoSandbox skips that, and declining leaves a working
 client without a sandbox. The model runs on a Ragon node on your network (a DGX Spark or another
-GB10): `ragon` finds it by itself. A Windows PC as a node (-Role node) comes in Ragon 0.9.10.1;
-this release refuses that role and installs nothing.
+GB10): `ragon` finds it by itself.
 
 It also installs the desktop app, from the release's Ragon-Setup-<version>-<arm64|x64>.exe
 (checked against SHA256SUMS), silently and for you alone, under
@@ -582,18 +581,38 @@ function Get-NodeId($Paths) {
 
 # The placed ragon's server usage: --advertise (the node that advertises on the LAN also gets its
 # firewall rules from `server install`: Ragon-Node-<service>-TCP for the engine's port and
-# Ragon-Node-<service>-mDNS for UDP 5353, program-scoped, Private and Domain only) and --jobs-dir (the service runs node jobs from that
+# Ragon-Node-<service>-Web for the web UI's port 3100, Ragon-Node-<service>-mDNS for UDP 5353,
+# program-scoped, Private and Domain only) and --jobs-dir (the service runs node jobs from that
 # queue; `ragon update` lists it before it moves the node on) are passed only when it names them.
 function Get-NodeServerUsage($Tools) {
     Invoke-NodeNative $Tools.Ragon @("server", "--help") | Out-Null
     return ($script:NodeNativeOutput -join " ")
 }
 
-function Save-NodeRecord($Paths, [string]$Tag, [string[]]$Created, [int]$Port, [string]$Sshd = "", [string]$Jobs = "") {
+# The installing user's node choice (~\.config\dreamference\node-advertise.json), which `ragon web --lan`
+# reads: a DGX Spark gets it from `ragon-admin node enable`, a Windows node here. An existing file is
+# the user's and is never rewritten. No byte-order mark: the readers are JSON parsers.
+function Get-NodeChoiceText { return '{"advertise": true, "web": true}' + "`n" }
+function New-NodeChoice([string]$Path) {
+    if (-not $Path -or (Test-Path -LiteralPath $Path)) { return $false }
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Path) | Out-Null
+    [IO.File]::WriteAllText($Path, (Get-NodeChoiceText))
+    return $true
+}
+
+# Removes the file New-NodeChoice wrote, unless the user has changed it since.
+function Remove-NodeChoice([string]$Path) {
+    if ($Path -and (Test-Path -LiteralPath $Path) -and ([IO.File]::ReadAllText($Path) -ceq (Get-NodeChoiceText))) {
+        Remove-Item -Force -LiteralPath $Path
+    }
+}
+
+function Save-NodeRecord($Paths, [string]$Tag, [string[]]$Created, [int]$Port, [string]$Sshd = "", [string]$Jobs = "", [string]$Choice = "") {
     $Lines = @("tag=$Tag", "service=$NodeServiceName", "created=$($Created -join ',')", "port=$Port", "state=$($Paths.NodeState)")
     if ($Paths.LinkBin) { $Lines += "link=$($Paths.LinkBin)" }
     if ($Sshd) { $Lines += "sshd=$Sshd" }
     if ($Jobs) { $Lines += "jobs=$Jobs" }
+    if ($Choice) { $Lines += "choice=$Choice" }
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Paths.Record) | Out-Null
     Set-Content -Path $Paths.Record -Encoding ASCII -Value $Lines
 }
@@ -650,7 +669,7 @@ function Remove-NodeNightTimer($Paths, $Tools, $Hooks) {
 
 # Installs the node. $Tools: Ragon (the placed ragon.exe), Sc, Icacls, Sshd (paths of executables).
 # $Hooks: UserExists, NewUser, RemoveUser, AddPath, RemovePath, RestartSshd, OwnerSid, RevokeCounters,
-# RemoveNightTask (scriptblocks).
+# RemoveNightTask, RemoveFirewall (scriptblocks).
 # Called only after every download has been checked. $ClientBinaries are the unpacked executables
 # to place next to ragon.exe; $Expect holds the SHA-256 each was checked with (Binaries, by file
 # name) and the engine zip's (Engine): both are checked again once copied where users cannot write.
@@ -697,7 +716,8 @@ function Install-RagonNode($Paths, [string]$Tag, [string[]]$ClientBinaries, [str
     $ModelsPending = $false
     $SshdRecorded = ""
     $JobsDir = ""
-    $Save = { Save-NodeRecord $Paths $Tag $Created $Port $SshdRecorded $JobsDir }
+    $ChoiceRecorded = ""
+    $Save = { Save-NodeRecord $Paths $Tag $Created $Port $SshdRecorded $JobsDir $ChoiceRecorded }
     try {
         New-Item -ItemType Directory -Force -Path $Paths.Bin | Out-Null
         # Taken over before anything is written in it; closed to users until the table opens it.
@@ -740,8 +760,8 @@ function Install-RagonNode($Paths, [string]$Tag, [string[]]$ClientBinaries, [str
         $Engine = Join-Path $Paths.Engine "ragon-serve.exe"
         if (-not (Test-Path $Engine)) { throw "the engine zip has no ragon-serve.exe." }
         $Usage = Get-NodeServerUsage $Tools
-        # `server install --advertise` makes the firewall rules of an advertising node (UDP 5353 and
-        # the engine's port, Private and Domain only: a network marked Public stays closed).
+        # `server install --advertise` makes the firewall rules of an advertising node (UDP 5353,
+        # the web UI's port and the engine's port, Private and Domain only: a network marked Public stays closed).
         $Advertise = @()
         if ($Usage -match "--advertise") { $Advertise = @("--advertise", (Get-NodeId $Paths)) }
         # The job runner starts only with --jobs-dir; the record keeps it for `ragon update`.
@@ -754,6 +774,11 @@ function Install-RagonNode($Paths, [string]$Tag, [string[]]$ClientBinaries, [str
         Invoke-NodeTool $Tools.Ragon $Install | Out-Null
         $Created += "service:$NodeServiceName"
         & $Save
+        # An advertised node shares its web UI with the network unless the user says otherwise.
+        if ($Advertise.Count -gt 0 -and (New-NodeChoice $Paths.Choice)) {
+            $ChoiceRecorded = $Paths.Choice
+            & $Save
+        }
         # The service's virtual account exists once the service does, so the table is applied now.
         $Sandbox = @($NodeSandboxAccounts | Where-Object { & $Hooks.UserExists $_ })
         foreach ($Command in (Get-NodeAclCommands $Paths $Sandbox $NodeServiceAccount $NodeJobAccount)) {
@@ -814,7 +839,10 @@ function Install-RagonNode($Paths, [string]$Tag, [string[]]$ClientBinaries, [str
 # forge's data stay unless $RemoveData.
 function Uninstall-RagonNode($Paths, $Tools, $Hooks, [string]$SshdConfig, [bool]$RemoveData) {
     $Created = ""
+    $Choice = ""
     if (Test-Path $Paths.Record) {
+        $ChoiceLine = Get-Content -Path $Paths.Record | Where-Object { $_ -like "choice=*" } | Select-Object -First 1
+        if ($ChoiceLine) { $Choice = $ChoiceLine.Substring(7) }
         $Line = Get-Content -Path $Paths.Record | Where-Object { $_ -like "created=*" } | Select-Object -First 1
         if ($Line) { $Created = $Line.Substring(8) }
     }
@@ -832,14 +860,11 @@ function Uninstall-RagonNode($Paths, $Tools, $Hooks, [string]$SshdConfig, [bool]
         Start-Sleep -Seconds 2
         Invoke-NodeNative $Tools.Sc @("delete", $NodeServiceName) | Out-Null
         # The supervisor's firewall rules, by their names (never the client's Ragon-mDNS-* rules).
-        if (Get-Command Get-NetFirewallRule -ErrorAction SilentlyContinue) {
-            try {
-                Get-NetFirewallRule -Name "Ragon-Node-$NodeServiceName-mDNS", "Ragon-Node-$NodeServiceName-TCP" -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
-            } catch { }
-        }
+        & $Hooks.RemoveFirewall @("Ragon-Node-$NodeServiceName-mDNS", "Ragon-Node-$NodeServiceName-Web", "Ragon-Node-$NodeServiceName-TCP")
         & $Hooks.RevokeCounters $NodeServiceName
     }
     $Removed += "service"
+    Remove-NodeChoice $Choice
     if ($SshdConfig -and (Test-Path $SshdConfig) -and ([IO.File]::ReadAllText($SshdConfig).Contains($NodeSshdBegin))) {
         Remove-NodeSshdBlock $SshdConfig
         & $Hooks.RestartSshd
@@ -882,15 +907,6 @@ function Uninstall-RagonNode($Paths, $Tools, $Hooks, [string]$SshdConfig, [bool]
 $Repo = if ($env:RAGON_RELEASE_REPO) { $env:RAGON_RELEASE_REPO } else { "dreamference/ragon" }
 $Api = if ($env:RAGON_RELEASE_API) { $env:RAGON_RELEASE_API } else { "https://api.github.com" }
 $InstallDir = if ($env:RAGON_INSTALL_DIR) { $env:RAGON_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "Programs\Ragon\bin" }
-
-# -- the node role is not offered in 0.9.10 --------------------------------------------------------
-#
-# 0.9.10 ships the Windows client and the engine; the Windows node follows in 0.9.10.1. The refusal
-# comes before anything is fetched or placed. Removing a node installed earlier still works, and
-# RAGON_WINDOWS_NODE_EARLY=1 lets the node's own box proofs install it (docs/dev/install-modes.md).
-if ($Role -eq "node" -and -not $Uninstall -and $env:RAGON_WINDOWS_NODE_EARLY -ne "1") {
-    Fail "the Windows node comes in Ragon 0.9.10.1; the client and the engine work now (install the client with -Role client). Nothing was installed."
-}
 
 # -- which machine ---------------------------------------------------------------------------
 
@@ -1187,6 +1203,7 @@ try {
         $NodePaths = Get-NodePaths $(if ($env:RAGON_NODE_PROGRAM_FILES) { $env:RAGON_NODE_PROGRAM_FILES } else { $env:ProgramFiles }) `
             $(if ($env:RAGON_NODE_PROGRAM_DATA) { $env:RAGON_NODE_PROGRAM_DATA } else { $env:ProgramData }) `
             $(if ($env:RAGON_NODE_LINK_ROOT) { $env:RAGON_NODE_LINK_ROOT } else { Join-Path $env:SystemDrive "Ragon" })
+        $NodePaths.Choice = Join-Path $env:USERPROFILE ".config\dreamference\node-advertise.json"
         $NodeSshdConfig = if ($NoSshd) { "" } elseif ($env:RAGON_NODE_SSHD_CONFIG) { $env:RAGON_NODE_SSHD_CONFIG } else { Join-Path $env:ProgramData "ssh\sshd_config" }
         # The web UI the service serves (on unless -NoWeb) and the primary its sign-in goes through.
         $NodeWeb = @{ Off = [bool]$NoWeb; Primary = $WebPrimary; PrimaryUrl = $WebPrimaryUrl
@@ -1221,6 +1238,14 @@ try {
                     -AccountNeverExpires -Description "Ragon node jobs" | Out-Null
             }
             RemoveUser = { param($Name) Remove-LocalUser -Name $Name -ErrorAction SilentlyContinue }
+            RemoveFirewall = {
+                param([string[]]$Names)
+                if (Get-Command Get-NetFirewallRule -ErrorAction SilentlyContinue) {
+                    try {
+                        Get-NetFirewallRule -Name $Names -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+                    } catch { }
+                }
+            }
             # The machine PATH, so the job account (which has no profile of its own) finds `ragon`.
             AddPath = {
                 param($Dir)
@@ -1633,6 +1658,9 @@ if ($Role -eq "node") {
         if ($NodeEngineZip) { Remove-Item -Force -Path $NodeEngineZip -ErrorAction SilentlyContinue }
         if ($NodeExpect.SidecarZip) { Remove-Item -Force -Path $NodeExpect.SidecarZip -ErrorAction SilentlyContinue }
     }
+    # The node's own copy: the firewall opens TCP 3100 for it alone, and the ragon on this shell's
+    # PATH is the per-user client copy (the machine PATH reaches only new shells, never with -NoPath).
+    if (Test-Path -LiteralPath $NodePaths.Choice) { Say "A phone or browser on this network: & '$($NodeTools.Ragon)' web start --lan ($($NodePaths.Choice) says whether it may)." }
     if ($Healthy) { Say "The ragon-node service is running and healthy." }
     else {
         Say "The ragon-node service is installed but not healthy yet: ragon server status --name ragon-node"

@@ -31,6 +31,16 @@ Night Shift is two halves that share only files:
 - `[night] nodes` and `/night add --on <node>` use paired nodes; see [node.md](node.md).
 - The sandbox needs the AppArmor profile when the run comes from the timer; see [host-safety.md](host-safety.md#bubblewrap-needs-an-apparmor-profile-and-this-machine-now-has-one).
 
+## A client's sender (no ragon-admin)
+
+On Linux and macOS a task queued with `--on <node>` is handed over, and its result collected, by `ragon-admin night run` (`night_shift_remote.py`). A client with only the `ragon` binary (a Windows client always; a macOS or Linux client without `ragon-admin`) has the launcher do it: `ragon-rs/src/night_send.rs`, the port of `hand_off`, `submit`, `request_for`, `collect` and `_bring_back`. It is used wherever no runner is present (`night_send::is_sender`: not a node and no `~/.local/bin/ragon-admin`); there `ragon node pair <user@host> [port]` is the Rust pairing too.
+
+- **Hand-over.** `/night add --on <node>` (and `ragon night add --on`) pushes the base commit to `jobs/<slug>.git` over the pairing and sends `night-submit` at once; the task becomes `sent` with `sent_to`. A node that does not answer (ssh exit 255, no address, a failed push) leaves the task `queued` with a note, and it is handed over again when `ragon` starts (a background thread nobody waits for), on `/night list` and `/night show` when the repository has such a task, and with `/night send`. A refusal fails the task with the node's own `error`. A request over 30,000 characters goes on standard input (`night-submit -`); an older node's `base64` refusal is answered with the request as the argument. Windows limits a command line to 32,767 characters, so that retry of a very long request can fail there and the task then stays queued.
+- **Collection.** The same moments ask `night-status`; a finished task has `night/<id>` fetched, its status, result and `diff_stat` copied, and `night-fetched` sent. The queue is written before the node is told, so an interrupted `ragon` asks the node once too often and never loses a result. A fetch that fails leaves the task `sent` with a note. A `/night drop` of a sent task is forwarded as `night-cancel` first. The branch name the node returns is fetched only if it is `night/` and a plain name.
+- **The node's address.** A record the Rust pairing wrote has none: a browse for the node's id, then the remembered node when its id matches, then the record's `address`, its overlay name and its name (on macOS and Linux `<name>.local` when the bare name does not resolve: Windows answers for a bare name on the LAN, the others often only under `.local`).
+- **git over ssh.** `GIT_SSH_COMMAND` is run through `sh` by Git for Windows: each argument is single-quoted and paths are written with forward slashes (tested with a path with a space and a quote). The port is in the URL.
+- **Tests.** `ragon-rs/src/night_send_tests.rs` runs every flow against a fake `Transport`; the repository names are held to the Python sender by `ragon-rs/vectors/night-repo-slugs.json`, read there and by `tests/test_night_repo_slug_vectors.py`. `/night retry` stays refused on a client: queue the task again.
+
 ## Morning review of autofilled tasks
 
 For each task whose first line is `[autofill:<key>]` in the morning report (Claude agent or owner), in this order:

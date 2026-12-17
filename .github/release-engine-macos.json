@@ -1,8 +1,8 @@
 {
-  "version": "0.9.10",
+  "version": "0.9.10.1",
   "engine_commit": "7014eb5d68c24d7551055a6594c162b21624be55",
-  "asset": "ragon-engine-macos-arm64-0.9.10.tar.gz",
-  "staged_release": "engine-stage-macos-0.9.10",
+  "asset": "ragon-engine-macos-arm64-0.9.10.1.tar.gz",
+  "staged_release": "engine-stage-macos-0.9.10.1",
   "tarball_sha256": "7aaf08cd36dfbf808cc407f68dbf4a44091ed0734126aed68b3f51899c6fc998",
   "ragon_serve_sha256": "06aa61bf2cb32761521620586c5452827c7e291ad2872da71085fcc4971c24a1",
   "minos": "27.2",

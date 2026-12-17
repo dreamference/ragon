@@ -175,39 +175,25 @@ def test_the_default_engine_args_name_the_folders_a_model_copy_makes() -> None:
     assert "not built yet" not in INSTALL[INSTALL.index('Say "Weights:') :][:300]
 
 
-def test_the_windows_node_is_refused_before_anything_is_fetched_until_0_9_10_1() -> None:
-    gate = INSTALL.index(
-        'if ($Role -eq "node" -and -not $Uninstall -and $env:RAGON_WINDOWS_NODE_EARLY'
+def test_uninstall_removes_firewall_rules_only_through_a_hook() -> None:
+    """The installer's tests run on real nodes: a direct removal would delete the live rules."""
+    body = INSTALL[INSTALL.index("function Uninstall-RagonNode") :]
+    body = body[: body.index("\n}\n")]
+    assert "& $Hooks.RemoveFirewall" in body
+    assert "Remove-NetFirewallRule" not in body
+
+
+def test_the_phone_hint_names_a_real_command_on_the_nodes_own_copy() -> None:
+    # `ragon web --lan` is not a command (the web CLI wants start or serve), and the ragon on the
+    # installer shell's PATH is the client copy, which the program-scoped TCP 3100 rule does not
+    # admit: the hint names `web start --lan` on $NodeTools.Ragon, the copy the rule names.
+    hint = next(
+        line for line in INSTALL.splitlines() if "A phone or browser on this network" in line
     )
-    refusal = INSTALL.index("the Windows node comes in Ragon 0.9.10.1", gate)
-    assert INSTALL[gate:refusal].count("\n") == 1 and "Fail " in INSTALL[gate:refusal]
-    assert "Nothing was installed." in INSTALL[refusal : INSTALL.index("\n", refusal)]
-    for later in ("# -- which machine", "$Work = Join-Path", "Invoke-RestMethod -Uri $ReleaseUrl"):
-        assert gate < INSTALL.index(later)
-
-
-def test_the_windows_node_override_is_named_for_developers_only() -> None:
-    header = INSTALL[: INSTALL.index("#>")]
-    assert "0.9.10.1" in header and "RAGON_WINDOWS_NODE_EARLY" not in header
-    dev = (ROOT / "docs" / "dev" / "install-modes.md").read_text(encoding="utf-8")
-    assert "RAGON_WINDOWS_NODE_EARLY=1" in dev
-    user_docs = [
-        path
-        for path in (ROOT / "docs").rglob("*.md")
-        if "dev" not in path.relative_to(ROOT / "docs").parts
-        and "RAGON_WINDOWS_NODE_EARLY" in path.read_text(encoding="utf-8")
+    assert "& '$($NodeTools.Ragon)' web start --lan" in hint
+    assert not [
+        line for line in INSTALL.splitlines() if "Say " in line and "ragon web --lan" in line
     ]
-    assert user_docs == []
-
-
-def test_the_entry_point_tests_cover_the_refusal_and_the_uninstall() -> None:
-    tests = (ROOT / "tests" / "windows" / "install-fit.tests.ps1").read_text(encoding="utf-8")
-    refused = tests.index('$env:RAGON_WINDOWS_NODE_EARLY = ""')
-    assert (
-        tests.index('"the Windows node comes in Ragon 0.9.10.1', refused)
-        < tests.index('@("uninstall") -FromFile -Uninstall', refused)
-        < tests.index('$env:RAGON_WINDOWS_NODE_EARLY = "1"', refused)
-    )
 
 
 def test_the_night_shift_task_is_registered_before_the_start_and_removed_before_the_service() -> (

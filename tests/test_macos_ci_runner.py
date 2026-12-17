@@ -163,18 +163,17 @@ def test_the_hook_waits_for_a_hand_build_and_takes_over_a_stale_ci_lock(tmp_path
 def test_only_the_apple_silicon_client_is_routed_to_the_mac() -> None:
     build = workflow("build-clients.yml")
     job = build["jobs"]["build"]
-    assert job["runs-on"] == "${{ fromJSON(matrix.runner) }}"
-    runners = {entry["target"]: entry["runner"] for entry in job["strategy"]["matrix"]["include"]}
-    assert runners == {
-        "x86_64-unknown-linux-gnu": '"ubuntu-24.04"',
-        "aarch64-apple-darwin": ROUTED,
-        "x86_64-apple-darwin": '"macos-15-intel"',
-    }
+    # The runner by target (the matrix is a plain list a release can shorten, mac_clients_stage.py).
+    assert job["runs-on"] == (
+        "${{ fromJSON(matrix.target == 'aarch64-apple-darwin' && ("
+        + ROUTED[len("${{ ") : -len(" }}")]
+        + ") || matrix.target == 'x86_64-apple-darwin' && '\"macos-15-intel\"' || '\"ubuntu-24.04\"') }}"
+    )
     for name in ("workflow_dispatch", "workflow_call"):
         assert build[True][name]["inputs"]["macos_runner"]["default"] == "mac"
     # The dmg job starts the app, which opens a window: GitHub's runners only.
-    preview = workflow("mac-preview.yml")["jobs"]["build"]["strategy"]["matrix"]["include"]
-    assert {entry["runner"] for entry in preview} == {"macos-15", "macos-15-intel"}
+    preview = workflow("mac-preview.yml")["jobs"]["build"]["runs-on"]
+    assert preview == "${{ matrix.arch == 'arm64' && 'macos-15' || 'macos-15-intel' }}"
 
 
 def test_the_release_workflows_pass_the_choice_through() -> None:

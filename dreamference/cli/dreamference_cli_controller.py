@@ -4386,37 +4386,44 @@ class DreamferenceCLIController:
             config: Active DreamferenceConfig, whose resolved values fill what the flags left out.
             engine (str | None): The engine to serve with.
         """
-        vllm_mgr.start_server(
-            model=args.model,
-            port=args.port,
-            quantization=args.quantization,
-            draft_model=args.draft_model,
-            # The config has resolved flag > env > file > default; the raw flag is None
-            # when omitted, which used to reach the command line as "None".
-            num_speculative_tokens=config.num_speculative_tokens,
-            hf_token=config.hf_token,
-            enable_prefix_caching=config.enable_prefix_caching,
-            enable_chunked_prefill=config.enable_chunked_prefill,
-            num_scheduler_steps=config.num_scheduler_steps,
-            attention_backend=config.attention_backend,
-            kv_cache_dtype=config.kv_cache_dtype,
-            api_key=args.api_key,
-            enable_auto_tool_choice=args.enable_auto_tool_choice,
-            tool_call_parser=args.tool_call_parser or config.tool_call_parser,
-            reasoning_parser=getattr(args, "reasoning_parser", None),
-            moe_backend=getattr(args, "moe_backend", None),
-            max_num_batched_tokens=(
-                args.max_num_batched_tokens
-                if args.max_num_batched_tokens is not None
-                else config.max_num_batched_tokens
-            ),
-            guided_decoding_backend=args.guided_decoding_backend or config.guided_decoding_backend,
-            use_tensorizer=getattr(args, "tensorize", None),
-            background=True,
-            docker_image=getattr(args, "docker_image", None),
-            gate=not getattr(args, "no_gate", False),
-            engine=engine,
-        )
+        try:
+            vllm_mgr.start_server(
+                model=args.model,
+                port=args.port,
+                quantization=args.quantization,
+                draft_model=args.draft_model,
+                # The config has resolved flag > env > file > default; the raw flag is None
+                # when omitted, which used to reach the command line as "None".
+                num_speculative_tokens=config.num_speculative_tokens,
+                hf_token=config.hf_token,
+                enable_prefix_caching=config.enable_prefix_caching,
+                enable_chunked_prefill=config.enable_chunked_prefill,
+                num_scheduler_steps=config.num_scheduler_steps,
+                attention_backend=config.attention_backend,
+                kv_cache_dtype=config.kv_cache_dtype,
+                api_key=args.api_key,
+                enable_auto_tool_choice=args.enable_auto_tool_choice,
+                tool_call_parser=args.tool_call_parser or config.tool_call_parser,
+                reasoning_parser=getattr(args, "reasoning_parser", None),
+                moe_backend=getattr(args, "moe_backend", None),
+                max_num_batched_tokens=(
+                    args.max_num_batched_tokens
+                    if args.max_num_batched_tokens is not None
+                    else config.max_num_batched_tokens
+                ),
+                guided_decoding_backend=args.guided_decoding_backend
+                or config.guided_decoding_backend,
+                use_tensorizer=getattr(args, "tensorize", None),
+                background=True,
+                docker_image=getattr(args, "docker_image", None),
+                gate=not getattr(args, "no_gate", False),
+                engine=engine,
+            )
+        except PermissionError as error:
+            # A folder the containers mount is not the user's (HostMountSources): the message
+            # names it and the one `sudo chown -R` line, so it is shown without a traceback.
+            print(error)
+            sys.exit(1)
 
     @classmethod
     def _wait_for_model_server(cls, monitor, vllm_mgr) -> None:

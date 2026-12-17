@@ -1,0 +1,25 @@
+{
+  "version": "0.9.10.1",
+  "staged_release": "clients-stage-macos-0.9.10.1",
+  "files": {
+    "Ragon-0.9.10.1-arm64-preview.dmg": "7fdabaa763b1faa34fb0c3585e1da363cf801b589a5d4880d4513776751bb3f4",
+    "Ragon-0.9.10.1-x64-preview.dmg": "883ce5c9d3b94c04df205904867d998e7109603b0a62870bf759c0412b17f87f",
+    "codex-code-mode-host-aarch64-apple-darwin.gz": "d9d79d352787514b60282e19715684f90ba8ab578e876e0b6aa8c49c12884a2c",
+    "codex-code-mode-host-x86_64-apple-darwin.gz": "86bab49b7e0e11030bc11ad89662493c60d831333b171f64e02273a850a673bb",
+    "ragon-aarch64-apple-darwin.gz": "07f3419cf39842f6f4274187f3376f7e376e8ffd4bebae184d210b7c91f92e28",
+    "ragon-aarch64-apple-darwin.sha256sums": "042a049e21af4df926e48522e8f4f88c65d1694e7d74b8e93937237828997ed1",
+    "ragon-code-aarch64-apple-darwin.gz": "a059916252bbc084ac9838d8a54307b84b35da4be1a64d3a39d5ee7b49defa12",
+    "ragon-code-x86_64-apple-darwin.gz": "55a2776b93c7a3f6a64afb836e2b3616acc8529c6d4bdc3580917dc2baf4a9e8",
+    "ragon-fetch-aarch64-apple-darwin.gz": "afff43c70293289660d46b366319b6dc414e1e4d3d8861e6a56822c37ce37fd0",
+    "ragon-fetch-x86_64-apple-darwin.gz": "b574688a6561447155122325cf05535ce281bf7b5d1821714cf3a61aa0676a57",
+    "ragon-search-aarch64-apple-darwin.gz": "5a82259145a75a72643caf66513da2ab629a13f4bf93e56a4c8519d66f1d116e",
+    "ragon-search-x86_64-apple-darwin.gz": "0db2f2f8b9e6c244942685a8ab99007512dd4d19f9f9e34776b85345cbc69ea8",
+    "ragon-x86_64-apple-darwin.gz": "ce9ef649fa3e674194a210d925fd1620f30ef6265b6cf19b0e934c8b255a474f",
+    "ragon-x86_64-apple-darwin.sha256sums": "ebe641f8d15c8a7d462ae4d79bca6d694312117ac0ddf3d1e6310c64a0482177"
+  },
+  "minos": {
+    "aarch64-apple-darwin": "11.0",
+    "x86_64-apple-darwin": "10.12"
+  },
+  "built_on": "our own Macs (arm64 client: Apple M5 Max; arm64 dmg: Apple M5 Pro; x86_64 client: cross-compiled on Apple M2 Ultra; x64 dmg: Apple M1 under Rosetta), not a GitHub runner"
+}

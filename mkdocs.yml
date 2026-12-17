@@ -10,20 +10,20 @@ theme:
   favicon: assets/ragon.svg
   # System fonts: a privacy-first product should not send every visitor to a font CDN.
   font: false
-  # Dark by default, with the switch; the choice is kept on the device (no cookie).
+  # Light by default, with the switch; the choice is kept on the device (no cookie).
   palette:
-    - scheme: slate
-      primary: custom
-      accent: custom
-      toggle:
-        icon: material/weather-sunny
-        name: Switch to light mode
     - scheme: default
       primary: custom
       accent: custom
       toggle:
         icon: material/weather-night
         name: Switch to dark mode
+    - scheme: slate
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to light mode
   features:
     - navigation.tabs
     - navigation.tabs.sticky

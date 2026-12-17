@@ -303,7 +303,7 @@ The box is also the Windows CI runner: `windows.yml`, `release-build.yml` and th
 | G8 | Images in, structured output, batches of two | The engine's own server tests pass |
 | G9 | Job over the forced command: run, status, fetch, cancel, disconnect mid-run | The job survives the disconnect; its memory cap and time limit trip when exceeded; no shell is reachable |
 | G10 | `sync-model` from a GB10 over cable | Hash equal; served after restart |
-| G11 | Night Shift: `/night add --on <node>`, three attempts, chooser, report | Commit in a worktree; nothing merged or pushed |
+| G11 | Night Shift: `/night add --on <node>`, three attempts, chooser, report | Commit in a worktree; nothing merged or pushed; a Windows client's sender is `ragon-rs/src/night_send.rs` |
 | G12 | Search, voice, image search | `ragon-search`, `/api/transcribe`, `image_search` all answer from a client |
 | G13 | The forge | Push over SSH, `/forge/` through `ragon web`, second mDNS service seen, backup runs |
 | G14 | `ragon web --lan` from a phone and the desktop app against the node | The policy's conformance cases pass |

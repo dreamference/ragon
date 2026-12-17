@@ -48,6 +48,10 @@ on:
         description: "Sign and notarise the macOS binaries with the Developer ID when the release environment has the Apple secrets"
         type: boolean
         default: false
+      targets:
+        description: "JSON list of the targets to build; empty: all three. release.yml leaves out a Mac target whose client is staged from our own Mac (scripts/mac_clients_stage.py)"
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -57,16 +61,13 @@ jobs:
     name: ${{ matrix.target }}
     strategy:
       fail-fast: false
+      # The targets as a plain list, not include rows: an include row whose target the list leaves
+      # out would come back as a combination of its own. A push or a hand run builds all three.
       matrix:
-        include:
-          - target: x86_64-unknown-linux-gnu
-            runner: '"ubuntu-24.04"'
-          # JSON for runs-on: the self-hosted Mac's labels from MACOS_RUNNER, or macos-15.
-          - target: aarch64-apple-darwin
-            runner: ${{ (inputs.macos_runner != 'github' && !startsWith(github.event_name, 'pull_request') && vars.MACOS_RUNNER) || '"macos-15"' }}
-          - target: x86_64-apple-darwin
-            runner: '"macos-15-intel"'
-    runs-on: ${{ fromJSON(matrix.runner) }}
+        target: ${{ fromJSON(inputs.targets || '["x86_64-unknown-linux-gnu","aarch64-apple-darwin","x86_64-apple-darwin"]') }}
+    # JSON for runs-on, by target: the Apple silicon build on the self-hosted Mac's labels from
+    # MACOS_RUNNER, or macos-15; the Intel one on macos-15-intel; Linux on ubuntu-24.04.
+    runs-on: ${{ fromJSON(matrix.target == 'aarch64-apple-darwin' && ((inputs.macos_runner != 'github' && !startsWith(github.event_name, 'pull_request') && vars.MACOS_RUNNER) || '"macos-15"') || matrix.target == 'x86_64-apple-darwin' && '"macos-15-intel"' || '"ubuntu-24.04"') }}
     # The Apple secrets live only in the release environment (main and release/* only); asked for
     # only when signing is, so a push to clients/** runs as before.
     environment: ${{ inputs.sign && 'release' || '' }}

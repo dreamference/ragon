@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from dreamference.config.container_log_options import ContainerLogOptions
+from dreamference.config.host_mount_sources import HostMountSources
 from dreamference.forge.forge_app_ini import RECORD_ALIAS, WORK_DIR
 from dreamference.forge.forge_bind import ForgeBind
 from dreamference.forge.forge_settings import (
@@ -67,7 +68,9 @@ class ForgeContainer:
         """
         try:
             return subprocess.run(
-                ["docker", *argv],
+                HostMountSources.ensure(["docker", *argv])
+                if argv[:1] == ["run"]
+                else ["docker", *argv],
                 capture_output=True,
                 text=True,
                 timeout=timeout,

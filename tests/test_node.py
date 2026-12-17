@@ -4084,3 +4084,14 @@ def test_explicit_node_display_name_survives_service_updates(machine, monkeypatc
     assert updated["platform"] == "gb10"
     assert updated["display-name"] == "Test Primary"
     assert NodeServiceFile.parse_forge(updated_text) == ("record", 3000)
+
+
+def test_web_start_gets_the_user_bus_without_a_login_session(monkeypatch, tmp_path):
+    runtime = tmp_path / str(os.getuid())
+    runtime.mkdir()
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    monkeypatch.setattr("dreamference.node.node_advertiser.RUNTIME_ROOT", str(tmp_path))
+    monkeypatch.setattr("dreamference.node.node_advertiser.LINGER_DIR", str(tmp_path / "linger"))
+    assert NodeAdvertiser._user_bus_environment()["XDG_RUNTIME_DIR"] == str(runtime)
+    monkeypatch.setenv("XDG_RUNTIME_DIR", "/elsewhere")
+    assert NodeAdvertiser._user_bus_environment()["XDG_RUNTIME_DIR"] == "/elsewhere"

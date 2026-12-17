@@ -1,6 +1,6 @@
 # Apple silicon Mac
 
-<p><strong class="new-0910">Comes in 0.9.10.1</strong> 0.9.10 was released in December 2026 and ships the macOS client and desktop app, which use a node over your network. The Mac node comes in 0.9.10.1, about a week after 0.9.10. From 0.9.10.1, Ragon runs the model directly on an Apple silicon Mac (<strong>M5 Max</strong> and <strong>M5 Pro</strong>) with full node support; this page describes that node, measured on 0.9.10 engine builds.</p>
+<p><strong class="new-0910">New in 0.9.10.1</strong> The macOS client and desktop app, which use a node over your network, ship from 0.9.10; the Mac node is available from 0.9.10.1 (December 2026). From 0.9.10.1, Ragon runs the model directly on an Apple silicon Mac (<strong>M5 Max</strong> and <strong>M5 Pro</strong>) with full node support; this page describes that node, measured on 0.9.10 engine builds.</p>
 
 The speed table below is generated from dated measurements (10 December 2026 on build `dfa377f5`, rows marked `†` on `f797cfb5`, against Splash 1.7.4) and shows how Ragon on Metal compares with Splash, the fastest competing Mac server measured on the same machines.
 
@@ -19,7 +19,7 @@ Run the pre-install hardware check before downloading the model ([Will it run on
 curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/fit.sh | sh
 ```
 
-Once 0.9.10.1 is out, install the node on an M5 Max or M5 Pro with 64 GB or more of unified memory; run it once with `--dry-run` first to see every step without changing anything:
+Install the node on an M5 Max or M5 Pro with 64 GB or more of unified memory; run it once with `--dry-run` first to see every step without changing anything:
 
 ```bash
 curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role node --dry-run

@@ -65,6 +65,8 @@ try {
         RestartSshd = { [void]$Calls.Add("restartsshd") }.GetNewClosure()
         RevokeCounters = { param($Service) [void]$Calls.Add("revokecounters $Service") }.GetNewClosure()
         RemoveNightTask = { [void]$Calls.Add("removenighttask") }.GetNewClosure()
+        # Never the machine's own firewall: a real node's rules carry the same names.
+        RemoveFirewall = { param($Names) [void]$Calls.Add("removefirewall $($Names -join ',')") }.GetNewClosure()
         # Everything is owned by Administrators, except paths matching a pattern in $Foreign.
         # Every folder has the node's closed access list, except paths matching a pattern in $Loose
         # (inherited, Authenticated Users modify: what a folder made by hand under C:\ gets).
@@ -232,6 +234,21 @@ try {
     Check "the record names what was created" ((Get-Content $P.Record) -join ";") "tag=v0.9.10;service=ragon-node;created=path:$($P.LinkBin),user:RagonJob,service:ragon-node;port=8000;state=$($P.NodeState);link=$($P.LinkBin);sshd=$Sshd;jobs=$($P.Jobs)"
     Check "the sshd block is in the config" ([IO.File]::ReadAllText($Sshd).Contains("BEGIN ragon-node")) $true
     Throws "a second install is refused" { Install-RagonNode $P "v0.9.10" $Binaries $Zip $Tools $Hooks @() @() "" 8000 1 (Expect $Zip) } "already installed"
+
+    # --- the user's node choice (ragon web --lan reads it) ---
+    Check "no choice file is written unless a path for it is given" (Get-Content $P.Record | Where-Object { $_ -like "choice=*" }) $null
+    $PC = New-Prefix "choice"
+    $PC.Choice = Join-Path $Temp "choice\home\.config\dreamference\node-advertise.json"
+    Install-RagonNode $PC "v0.9.10" $Binaries $Zip $Tools $Hooks @() @() "" 8000 5 (Expect $Zip) | Out-Null
+    Check "an advertising node's install writes the user's choice, without a byte-order mark" ([IO.File]::ReadAllBytes($PC.Choice)[0]) ([byte][char]"{")
+    Check "advertised and sharing its web UI" ((Get-Content -Raw $PC.Choice).Trim()) '{"advertise": true, "web": true}'
+    Check "the record names it" (@(Get-Content $PC.Record | Where-Object { $_ -eq "choice=$($PC.Choice)" }).Count) 1
+    Uninstall-RagonNode $PC $Tools $Hooks "" $true | Out-Null
+    Check "uninstall removes the file it wrote" (Test-Path $PC.Choice) $false
+    [IO.File]::WriteAllText($PC.Choice, '{"advertise": true, "web": false}')
+    Install-RagonNode $PC "v0.9.10" $Binaries $Zip $Tools $Hooks @() @() "" 8000 5 (Expect $Zip) | Out-Null
+    Uninstall-RagonNode $PC $Tools $Hooks "" $true | Out-Null
+    Check "the user's own choice is neither rewritten nor removed" (Get-Content -Raw $PC.Choice).Trim() '{"advertise": true, "web": false}'
 
     # --- a tool that writes to stderr is not an error (Windows PowerShell 5.1 under Stop) ---
     $env:FAKE_STDERR = "1"
@@ -516,6 +533,7 @@ try {
     Uninstall-RagonNode $P6 $Tools $Hooks "" $true | Out-Null
     Remove-Item Env:\FAKE_RAGON_EXIT
     Check "the fallback uninstall revokes the service's Performance Monitor Users membership" ($Calls -contains "revokecounters ragon-node") $true
+    Check "and removes the three firewall rules through the hook, not the machine's" ($Calls -contains "removefirewall Ragon-Node-ragon-node-mDNS,Ragon-Node-ragon-node-Web,Ragon-Node-ragon-node-TCP") $true
     Reset-Log
     Check "the service SID is the one Windows computes" (Get-NodeServiceSid "ragon-node") "S-1-5-80-3518135819-602812445-1188497144-4013863811-1379065690"
     $env:FAKE_ICACLS_EXIT = "5"

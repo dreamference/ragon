@@ -178,6 +178,158 @@ pub fn print_args(kind: Kind, service: &str) -> Vec<String> {
     vec!["print".into(), service_target(kind, service)]
 }
 
+/// `launchctl enable system/<label>`: clear a `launchctl disable` (a disabled service refuses
+/// `bootstrap` with error 5); harmless when it is already enabled.
+pub fn enable_args(kind: Kind, service: &str) -> Vec<String> {
+    vec!["enable".into(), service_target(kind, service)]
+}
+
+/// `launchctl print-disabled system` (`gui/<uid>`): the domain's enabled/disabled overrides.
+pub fn print_disabled_args(kind: Kind) -> Vec<String> {
+    vec!["print-disabled".into(), domain(kind)]
+}
+
+/// Whether `launchctl print-disabled` lists the service as disabled: `"<label>" => disabled`
+/// (macOS 13 and later) or `"<label>" => true` (earlier).
+pub fn parse_disabled(output: &str, service: &str) -> bool {
+    let quoted = format!("\"{}\"", label_for(service));
+    output.lines().any(|line| {
+        let mut parts = line.trim().splitn(2, "=>");
+        let (Some(name), Some(value)) = (parts.next(), parts.next()) else { return false };
+        name.trim() == quoted && matches!(value.trim(), "disabled" | "true")
+    })
+}
+
+/// Whether `launchctl print <target>` shows the service loaded: the exit status first (0 loaded,
+/// anything else, 113 "Could not find service" on macOS 27, not loaded), the text second when
+/// there is no status (the text differs by macOS version).
+pub fn print_says_loaded(status: Option<i32>, output: &str) -> bool {
+    match status {
+        Some(0) => !output.contains("Could not find service"),
+        Some(_) => false,
+        None => parse_print_state(output) != "not loaded" && !output.trim().is_empty(),
+    }
+}
+
+/// The job's own `pid = N` (one tab of indent) in `launchctl print`'s output, while it runs.
+pub fn parse_print_pid(output: &str) -> Option<u32> {
+    output.lines().find_map(|line| {
+        let indent = line.len() - line.trim_start_matches('\t').len();
+        if indent != 1 {
+            return None;
+        }
+        line.trim().strip_prefix("pid = ")?.trim().parse().ok()
+    })
+}
+
+/// What launchd has of the service before `server install` loads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServiceState {
+    /// launchd does not know it (never installed, uninstalled, or stopped).
+    Absent,
+    /// Loaded (running or waiting): the old supervisor must be booted out and gone first.
+    Loaded,
+    /// Not loaded and disabled (`launchctl disable`): `bootstrap` fails with error 5 until enabled.
+    Disabled,
+}
+
+impl ServiceState {
+    pub fn from_launchctl(loaded: bool, disabled: bool) -> Self {
+        match (loaded, disabled) {
+            (true, _) => ServiceState::Loaded,
+            (false, true) => ServiceState::Disabled,
+            (false, false) => ServiceState::Absent,
+        }
+    }
+
+    pub fn describe(self) -> &'static str {
+        match self {
+            ServiceState::Absent => "not loaded",
+            ServiceState::Loaded => "loaded (the old supervisor was booted out first)",
+            ServiceState::Disabled => "disabled (launchctl disable)",
+        }
+    }
+}
+
+/// One step of loading the service.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// `launchctl bootout` the loaded service.
+    Bootout,
+    /// Wait (bounded, [`UNLOAD_WAIT_S`]) until launchd no longer has it and the old pid is gone.
+    WaitUnloaded,
+    /// Write the plist (install only).
+    WritePlist,
+    /// `launchctl enable`.
+    Enable,
+    /// `launchctl bootstrap`, retried once on error 5 after [`BOOTSTRAP_RETRY_S`].
+    Bootstrap,
+    /// `launchctl kickstart` (start only: a loaded service that is not running).
+    Kickstart,
+}
+
+/// Seconds `server install` waits after a bootout for the old supervisor to stop its engine and exit.
+pub const UNLOAD_WAIT_S: u64 = 60;
+/// Seconds before the one retry of a `bootstrap` that failed with error 5.
+pub const BOOTSTRAP_RETRY_S: u64 = 5;
+
+/// `server install`: unload what is there and wait for it to be gone, write the plist, enable,
+/// load. `load_now` is false for an agent whose account is not logged in (it loads at its login).
+pub fn install_plan(state: ServiceState, load_now: bool) -> Vec<Step> {
+    let mut steps = Vec::new();
+    if state == ServiceState::Loaded {
+        steps.extend([Step::Bootout, Step::WaitUnloaded]);
+    }
+    steps.extend([Step::WritePlist, Step::Enable]);
+    if load_now {
+        steps.push(Step::Bootstrap);
+    }
+    steps
+}
+
+/// `server start` with the service installed: enable it, then start a loaded one or load it.
+pub fn start_plan(loaded: bool) -> Vec<Step> {
+    vec![Step::Enable, if loaded { Step::Kickstart } else { Step::Bootstrap }]
+}
+
+/// A `launchctl` call that failed: its exit status (if it exited) and what it said.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failed {
+    pub status: Option<i32>,
+    pub said: String,
+}
+
+/// launchd's "5: Input/output error": the service is still unloading, or it is disabled. The exit
+/// status first, the text second.
+pub fn is_io_error(failed: &Failed) -> bool {
+    failed.status == Some(5) || failed.said.contains("failed: 5:")
+}
+
+/// `bootstrap`, retried once after `pause` when it fails with error 5.
+pub fn bootstrap_retrying(mut attempt: impl FnMut() -> Result<(), Failed>, pause: impl FnOnce()) -> Result<(), Failed> {
+    match attempt() {
+        Err(failed) if is_io_error(&failed) => {
+            pause();
+            attempt()
+        }
+        other => other,
+    }
+}
+
+/// The message of a `bootstrap` that still failed, naming the state the service was in.
+pub fn bootstrap_failure(kind: Kind, service: &str, state: ServiceState, failed: &Failed) -> String {
+    let retried = if is_io_error(failed) { " (also after one retry)" } else { "" };
+    format!(
+        "launchctl {} failed{retried}: {}; the service was {} before this step; \
+         `launchctl print {}` and `launchctl print-disabled {}` show what launchd has",
+        bootstrap_args(kind, service).join(" "),
+        failed.said.trim(),
+        state.describe(),
+        service_target(kind, service),
+        domain(kind),
+    )
+}
+
 /// The installed kind from which plist exists (the daemon's first) and the console user's uid.
 pub fn installed_kind(service: &str, exists: impl Fn(&Path) -> bool, console_uid: Option<u32>) -> Option<Kind> {
     if exists(&plist_path(Kind::Daemon, service)) {
@@ -359,5 +511,112 @@ mod tests {
         assert_eq!(parse_print_state("gui/501/x = {\n\tstate = xpcproxy\n\tpid = 71380\n}\n"), "running");
         assert_eq!(parse_print_state("system/x = {\n\tstate = penalty box\n}\n"), "unknown");
         assert_eq!(parse_print_state(""), "unknown");
+    }
+
+    #[test]
+    fn enable_and_print_disabled_arguments() {
+        assert_eq!(enable_args(Kind::Daemon, "ragon-node"), ["enable", "system/ai.dreamference.ragon-node"]);
+        assert_eq!(enable_args(Kind::Agent(501), "ragon-node"), ["enable", "gui/501/ai.dreamference.ragon-node"]);
+        assert_eq!(print_disabled_args(Kind::Daemon), ["print-disabled", "system"]);
+        assert_eq!(print_disabled_args(Kind::Agent(501)), ["print-disabled", "gui/501"]);
+    }
+
+    #[test]
+    fn the_disabled_flag_from_print_disabled() {
+        let now = "disabled services = {\n\t\"com.apple.ftpd\" => disabled\n\t\"ai.dreamference.ragon-node\" => disabled\n}\n";
+        assert!(parse_disabled(now, "ragon-node"));
+        let older = "disabled services = {\n\t\"ai.dreamference.ragon-node\" => true\n}\n";
+        assert!(parse_disabled(older, "ragon-node"));
+        let enabled = "disabled services = {\n\t\"ai.dreamference.ragon-node\" => enabled\n\t\"com.apple.x\" => disabled\n}\n";
+        assert!(!parse_disabled(enabled, "ragon-node"));
+        assert!(!parse_disabled("disabled services = {\n\t\"ai.dreamference.ragon-node\" => false\n}\n", "ragon-node"));
+        assert!(!parse_disabled("disabled services = {\n\t\"ai.dreamference.ragon-node-2\" => disabled\n}\n", "ragon-node"));
+        assert!(!parse_disabled("", "ragon-node"));
+    }
+
+    #[test]
+    fn loaded_goes_by_the_exit_status_first() {
+        let running = "system/ai.dreamference.ragon-node = {\n\tstate = running\n\tpid = 412\n}\n";
+        assert!(print_says_loaded(Some(0), running));
+        assert!(!print_says_loaded(Some(113), "Could not find service \"ai.dreamference.ragon-node\" in domain for system\n"));
+        assert!(!print_says_loaded(Some(113), "some other macOS wording\n"), "the status decides");
+        assert!(print_says_loaded(None, running), "no status: the text");
+        assert!(!print_says_loaded(None, "Could not find service \"x\"\n"));
+        assert_eq!(parse_print_pid(running), Some(412));
+        assert_eq!(parse_print_pid("system/x = {\n\tstate = not running\n\tendpoints = {\n\t\tpid = 9\n\t}\n}\n"), None);
+    }
+
+    #[test]
+    fn the_install_plan_for_the_three_states() {
+        use Step::*;
+        assert_eq!(ServiceState::from_launchctl(false, false), ServiceState::Absent);
+        assert_eq!(ServiceState::from_launchctl(true, false), ServiceState::Loaded);
+        assert_eq!(ServiceState::from_launchctl(true, true), ServiceState::Loaded, "loaded wins: boot it out first");
+        assert_eq!(ServiceState::from_launchctl(false, true), ServiceState::Disabled);
+        // Absent: enable (harmless), bootstrap.
+        assert_eq!(install_plan(ServiceState::Absent, true), [WritePlist, Enable, Bootstrap]);
+        // Running (the 09:38Z re-setup over a serving node): boot out, wait until gone, enable, bootstrap.
+        assert_eq!(install_plan(ServiceState::Loaded, true), [Bootout, WaitUnloaded, WritePlist, Enable, Bootstrap]);
+        // Disabled (item 140): enable before bootstrap.
+        assert_eq!(install_plan(ServiceState::Disabled, true), [WritePlist, Enable, Bootstrap]);
+        // An agent whose account is not logged in loads at its login: enabled, not bootstrapped.
+        assert_eq!(install_plan(ServiceState::Disabled, false), [WritePlist, Enable]);
+        for state in [ServiceState::Absent, ServiceState::Loaded, ServiceState::Disabled] {
+            let plan = install_plan(state, true);
+            let enable = plan.iter().position(|s| *s == Enable).unwrap();
+            assert_eq!(plan[enable + 1], Bootstrap, "{state:?}: enable right before bootstrap");
+        }
+    }
+
+    #[test]
+    fn start_also_enables() {
+        assert_eq!(start_plan(false), [Step::Enable, Step::Bootstrap]);
+        assert_eq!(start_plan(true), [Step::Enable, Step::Kickstart]);
+        assert_eq!(UNLOAD_WAIT_S, 60);
+    }
+
+    fn io_error() -> Failed {
+        Failed { status: Some(5), said: "Bootstrap failed: 5: Input/output error\n".into() }
+    }
+
+    #[test]
+    fn bootstrap_is_retried_once_on_error_5() {
+        let mut calls = 0;
+        let mut paused = 0;
+        let ok = bootstrap_retrying(
+            || {
+                calls += 1;
+                if calls == 1 { Err(io_error()) } else { Ok(()) }
+            },
+            || paused += 1,
+        );
+        assert_eq!((ok, calls, paused), (Ok(()), 2, 1));
+
+        let mut calls = 0;
+        let still = bootstrap_retrying(
+            || {
+                calls += 1;
+                Err(io_error())
+            },
+            || {},
+        );
+        assert_eq!(calls, 2, "one retry, not more");
+        let message = bootstrap_failure(Kind::Daemon, "ragon-node", ServiceState::Disabled, &still.unwrap_err());
+        assert!(message.contains("bootstrap system /Library/LaunchDaemons/ai.dreamference.ragon-node.plist failed (also after one retry)"));
+        assert!(message.contains("Bootstrap failed: 5: Input/output error; the service was disabled (launchctl disable)"));
+        assert!(message.contains("launchctl print-disabled system"));
+
+        // The text alone (no status) also counts as error 5; other errors are not retried.
+        assert!(is_io_error(&Failed { status: None, said: "Bootstrap failed: 5: Input/output error".into() }));
+        let mut calls = 0;
+        let other = bootstrap_retrying(
+            || {
+                calls += 1;
+                Err(Failed { status: Some(37), said: "Bootstrap failed: 37: Operation already in progress".into() })
+            },
+            || panic!("no pause for another error"),
+        );
+        assert_eq!(calls, 1);
+        assert!(other.is_err());
     }
 }

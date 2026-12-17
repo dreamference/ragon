@@ -96,6 +96,8 @@ serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 # Claude Code's agent files: their YAML frontmatter (src/compat_agents.rs).
 serde_yaml = { workspace = true }
+# The repository slug a node names a task's job repository by (src/night_send.rs).
+sha1 = { workspace = true }
 sha2 = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "net", "rt", "time"] }
 toml = { workspace = true }

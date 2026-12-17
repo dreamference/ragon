@@ -52,7 +52,7 @@ echo $! > {child_pid}
 sleep 300
 """,
     )
-    monkeypatch.setattr("dreamference.audit.egress_audit.SESSION_TIMEOUT_S", 1)
+    monkeypatch.setattr("dreamference.audit.egress_audit.SESSION_TIMEOUT_S", 3)
     work_dir = tmp_path / "work"
     work_dir.mkdir()
     started = time.monotonic()

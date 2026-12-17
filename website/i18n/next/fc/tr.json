@@ -18,7 +18,7 @@
   "fc.not_measured": "henüz ölçülmedi",
   "fc.os.any": "Windows veya Linux",
   "fc.compare.apple_m5_max": "0.9.10'da yeni: Q4 projeksiyonları varsayılan olarak açıkken kısa yanıt yazma hızı 103.1 tok/s düzeyine ulaşır (6 Aralık 2026 ölçümü; hız aktarımları son test aşamasında). 0.9.10'da görsel girişi yoktur (0.9.11'de gelir).",
-  "fc.compare.amd_windows": "0.9.10'da yeni (motor; Windows düğümü 0.9.10.1'de geliyor): aynı makinedeki genel bir yerel çalıştırıcıdan 1.6 ila 2.0 kat hızlı okur ve yazar; sıcak yükleme 5.63 sn ve 32K boşta bellek 24.74 GiB'dir (6 Aralık 2026 ölçümü; dayanıklılık testi son aşamada).",
+  "fc.compare.amd_windows": "0.9.10'da yeni (motor; Windows düğümü 0.9.10.1'de yeni): aynı makinedeki genel bir yerel çalıştırıcıdan 1.6 ila 2.0 kat hızlı okur ve yazar; sıcak yükleme 5.63 sn ve 32K boşta bellek 24.74 GiB'dir (6 Aralık 2026 ölçümü; dayanıklılık testi son aşamada).",
   "fc.reason.full": "Bu makine ({chip}, {memory}, {os}) Ragon uygulamasını tam düğüm olarak çalıştırır.",
   "fc.reason.entry": "Bu makine ({chip}, {memory}, {os}) Ragon uygulamasını giriş düğümü olarak çalıştırır: sohbet başına 128 GB modelle aynı hız, aynı anda daha az sohbet.",
   "fc.reason.client_memory": "{memory}, çalışma payıyla birlikte modeli tutmaya yetmez; bu makine Ragon uygulamasını bir düğümün istemcisi olarak kullanabilir.",
@@ -27,7 +27,7 @@
   "fc.reason.client_os": "Mac motoru macOS {min_os} veya üzerini gerektirir; bu Mac üzerinde macOS {os_version} var. Güncellemeden sonra Ragon uygulamasını düğüm olarak çalıştırır.",
   "fc.reason.client_chip": "Ragon model sunucusu henüz bu yongada çalışmıyor; bu makine Ragon uygulamasını bir düğümün istemcisi olarak kullanabilir.",
   "fc.reason.client_chip_generation": "Ragon bu yonga neslinde ({chip}) henüz doğrulanmadı; şimdilik Ragon uygulamasını bir düğümün istemcisi olarak kullanabilir.",
-  "fc.next.install_node": "Düğümü install.sh --role node komutuyla kurun (Windows düğümü, install.ps1 -Role node, 0.9.10.1'de geliyor).",
+  "fc.next.install_node": "Düğümü install.sh --role node komutuyla kurun (Windows'ta, install.ps1 -Role node).",
   "fc.next.install_client": "İstemciyi install.sh (veya Windows üzerinde install.ps1) komutuyla kurup ağınızdaki bir düğüme bağlanın.",
   "fc.next.free_disk": "Düğümü kurmadan önce diskte yaklaşık {disk_short_gb} GB daha yer açın.",
   "fc.full": "Bu makine ({chip}, {memory}, {os}) Ragon uygulamasını tam düğüm olarak çalıştırır.",
@@ -38,7 +38,7 @@
   "fc.client_os": "Mac motoru macOS {min_os} veya üzerini gerektirir; bu Mac üzerinde macOS {os_version} var. Güncellemeden sonra Ragon uygulamasını düğüm olarak çalıştırır.",
   "fc.client_chip": "Ragon model sunucusu henüz bu yongada çalışmıyor; bu makine Ragon uygulamasını bir düğümün istemcisi olarak kullanabilir.",
   "fc.client_chip_generation": "Ragon bu yonga neslinde ({chip}) henüz doğrulanmadı; şimdilik Ragon uygulamasını bir düğümün istemcisi olarak kullanabilir.",
-  "fc.next_node": "Düğümü install.sh --role node komutuyla kurun (Windows düğümü, install.ps1 -Role node, 0.9.10.1'de geliyor).",
+  "fc.next_node": "Düğümü install.sh --role node komutuyla kurun (Windows'ta, install.ps1 -Role node).",
   "fc.next_client": "İstemciyi install.sh (veya Windows üzerinde install.ps1) komutuyla kurup ağınızdaki bir düğüme bağlanın.",
   "fc.next_free_disk": "Düğümü kurmadan önce diskte yaklaşık {disk_short_gb} GB daha yer açın."
 }

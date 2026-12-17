@@ -32,9 +32,8 @@
 #            server is not installed until its image is pinned, and it asks for /dev/kfd,
 #            /dev/dri/renderD* and the groups video and render. Every other machine gets the client.
 #
-# A Mac as a node (specs/DREAMFERENCE_MAC_NODE.md §6) comes in Ragon 0.9.10.1: until then it is
-# installed only with RAGON_MAC_NODE_PREVIEW=1 (internal, for the node's own proofs), and
-# `--role node --dry-run` runs its checks and prints every step, changing nothing and asking for no password. The checks come first and every
+# A Mac as a node (specs/DREAMFERENCE_MAC_NODE.md §6; its gate G1 passed on 2026-12-13): `--role node`
+# installs it, and `--role node --dry-run` runs its checks and prints every step, changing nothing and asking for no password. The checks come first and every
 # refusal ends "Nothing was installed.": an Apple M5 or later (an M1 or M2 is refused, as the
 # engine refuses it), macOS 27.2 or later (the engine's release floor), memory by the Metal
 # recipes (36 GB and more as they are, less with the recipes' warning and the install going on), the
@@ -441,7 +440,7 @@ mac_node_checks() {
 # What an install does, for --dry-run: every step, in order, and the one sudo for the middle ones.
 mac_plan() {
     say ""
-    say "📋 A Mac node install (bash install.sh --role node, from Ragon 0.9.10.1) would:"
+    say "📋 An install (bash install.sh --role node) would:"
     if [ "$APP" = 1 ]; then
         say "  1. install the client: ragon and its commands in $INSTALL_DIR/bin, the desktop app"
     else
@@ -596,12 +595,8 @@ MAC_NODE=0
 if [ "$DRY_RUN" = 1 ] && [ "$MAC_NODE" = 0 ]; then
     fail "--dry-run shows what a Mac node install would check and change (--role node on macOS); there is no plan to show for a $ROLE on this machine. Nothing was installed."
 fi
-# The Mac node comes in Ragon 0.9.10.1 (its gate rows wait for the owner): refused unless asked for
-# by name; --dry-run only looks. Every refusal is before any change.
+# A Mac node: the checks first; --dry-run only looks. Every refusal is before any change.
 if [ "$MAC_NODE" = 1 ]; then
-    if [ "$DRY_RUN" = 0 ] && [ "${RAGON_MAC_NODE_PREVIEW:-0}" != 1 ]; then
-        fail "the Mac node comes in Ragon 0.9.10.1; on macOS this release installs the client (--role client, the default), which uses a node on your network; \`bash install.sh --role node --dry-run\` shows what a Mac node install would check and change. Nothing was installed."
-    fi
     mac_node_checks
     if [ -n "$MAC_REFUSALS" ]; then
         say ""
@@ -1465,6 +1460,14 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
             ;;
     esac
 
+    # The folders the model server's containers mount, made by this user first: Docker makes a
+    # missing mount folder as root, and the start after it then failed (0.9.10 on a new account).
+    # `server start` does the same (HostMountSources); a folder left root-owned is named, never
+    # chowned here.
+    mkdir -p "$HOME/.cache/dreamference/vllm" 2> /dev/null || true
+    if [ ! -w "$HOME/.cache/dreamference" ] || [ ! -w "$HOME/.cache/dreamference/vllm" ]; then
+        step failed "cache folder: $HOME/.cache/dreamference is not this user's (Docker made it as root); run \`sudo chown -R $(id -un):$(id -gn) $HOME/.cache/dreamference\` and then \`ragon-admin server start\`"
+    fi
     if [ "$MODEL" = 1 ]; then
         say ""
         say "⬇️  Downloading the default model (tens of GB; this is the long part) ... log: $LOG"
