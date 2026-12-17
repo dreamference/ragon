@@ -96,8 +96,7 @@
 <div class="bb" style="--w:53.0%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">54.6 tok/s</span></div>
 <div class="bb" style="--w:42.8%"><span class="bnm">SGLang</span><span class="bt"><span class="bf"></span></span><span class="bv">44.1 tok/s</span></div>
 </div>
-<p class="bench-note">سرعة 89.1 tok/s عبر 4 مسارات متزامنة، وذاكرة KV مقسّمة حتى 10 جلسات، وعودة خمول 100K خلال 0.24 ثانية وتفرّع ثماني 8 عند 10K خلال 0.483 ثانية (قيس في 6 ديسمبر 2026). <a href="/docs/reference/benchmarks/">الطريقة</a></p>
-<p class="bench-note">فك التشفير الدافئ لمسار واحد: 54.6 مقابل 44.1 tok/s (2026-11-17). <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">الطريقة</a></p>
+<p class="bench-note">سرعة 89.1 tok/s عبر 4 مسارات متزامنة، وذاكرة KV مقسّمة حتى 10 جلسات، وعودة خمول 100K خلال 0.24 ثانية وتفرّع ثماني 8 عند 10K خلال 0.483 ثانية (قيس في 6 ديسمبر 2026). فك التشفير الدافئ لمسار واحد: 54.6 مقابل 44.1 tok/s (2026-11-17). <a href="/docs/reference/benchmarks/">الطريقة</a></p>
 </td>
 <td data-p="مهام البرمجة المحلولة">
 <div class="bbs">
@@ -149,7 +148,7 @@
 </tbody>
 </table>
 </div>
-<p class="bench-note bench-foot">الخيار --auto-prefix متوقف افتراضياً.</p>
+<p class="bench-note bench-foot">الخيار --auto-prefix متوقف افتراضياً. على DGX Spark يتقدّم SGLang في زمن أول رمز لـ 4 مسارات وفي الأدوار الدافئة (2026-11-17). <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">الطريقة</a></p>
 </section>
 <section id="hero-demo" aria-label="مساحة عمل Ragon التفاعلية">
 <div class="demo-window" data-product-view="workspace">

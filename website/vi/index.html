@@ -96,8 +96,7 @@
 <div class="bb" style="--w:53.0%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">54.6 tok/s</span></div>
 <div class="bb" style="--w:42.8%"><span class="bnm">SGLang</span><span class="bt"><span class="bf"></span></span><span class="bv">44.1 tok/s</span></div>
 </div>
-<p class="bench-note">Đạt 89.1 tok/s qua 4 luồng đồng thời, KV phân trang tối đa 10 phiên, phản hồi nghỉ 100K mất 0.24 s và phân nhánh 8 hướng ở 10K mất 0.483 s (đo ngày 6 tháng 12 năm 2026). <a href="/docs/reference/benchmarks/">Phương pháp</a></p>
-<p class="bench-note">Giải mã ấm đơn luồng: 54.6 so với 44.1 tok/s (2026-11-17). <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">Phương pháp</a></p>
+<p class="bench-note">Đạt 89.1 tok/s qua 4 luồng đồng thời, KV phân trang tối đa 10 phiên, phản hồi nghỉ 100K mất 0.24 s và phân nhánh 8 hướng ở 10K mất 0.483 s (đo ngày 6 tháng 12 năm 2026). Giải mã ấm đơn luồng: 54.6 so với 44.1 tok/s (2026-11-17). <a href="/docs/reference/benchmarks/">Phương pháp</a></p>
 </td>
 <td data-p="Tác vụ lập trình đã giải">
 <div class="bbs">
@@ -149,7 +148,7 @@
 </tbody>
 </table>
 </div>
-<p class="bench-note bench-foot">--auto-prefix mặc định tắt.</p>
+<p class="bench-note bench-foot">--auto-prefix mặc định tắt. Trên DGX Spark, SGLang dẫn trước về token đầu với 4 luồng và số lượt ấm (2026-11-17). <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">Phương pháp</a></p>
 </section>
 <section id="hero-demo" aria-label="Không gian làm việc Ragon tương tác">
 <div class="demo-window" data-product-view="workspace">

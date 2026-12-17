@@ -96,8 +96,7 @@
 <div class="bb" style="--w:53.0%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">54.6 tok/s</span></div>
 <div class="bb" style="--w:42.8%"><span class="bnm">SGLang</span><span class="bt"><span class="bf"></span></span><span class="bv">44.1 tok/s</span></div>
 </div>
-<p class="bench-note">89.1 tok/s em 4 fluxos simultâneos, KV paginado até 10 sessões, regresso em repouso a 100K em 0.24 s e bifurcação de 8 vias a 10K em 0.483 s (medido a 6 de dezembro de 2026). <a href="/docs/reference/benchmarks/">Método</a></p>
-<p class="bench-note">Descodificação quente de 1 fluxo: 54.6 vs 44.1 tok/s (2026-11-17). <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">Método</a></p>
+<p class="bench-note">89.1 tok/s em 4 fluxos simultâneos, KV paginado até 10 sessões, regresso em repouso a 100K em 0.24 s e bifurcação de 8 vias a 10K em 0.483 s (medido a 6 de dezembro de 2026). Descodificação quente de 1 fluxo: 54.6 vs 44.1 tok/s (2026-11-17). <a href="/docs/reference/benchmarks/">Método</a></p>
 </td>
 <td data-p="Tarefas de programação resolvidas">
 <div class="bbs">
@@ -149,7 +148,7 @@
 </tbody>
 </table>
 </div>
-<p class="bench-note bench-foot">--auto-prefix está desligado por predefinição.</p>
+<p class="bench-note bench-foot">--auto-prefix está desligado por predefinição. No DGX Spark, o SGLang lidera no primeiro token com 4 fluxos e turnos quentes (2026-11-17). <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">Método</a></p>
 </section>
 <section id="hero-demo" aria-label="Espaço de trabalho interativo do Ragon">
 <div class="demo-window" data-product-view="workspace">
