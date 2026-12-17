@@ -452,18 +452,21 @@ mod tests {
         // Outside the repository nothing matches, as before.
         assert_eq!(repository_relative("/elsewhere/x", root), "/elsewhere/x");
         // A path through a symlinked ancestor (e.g. macOS /var -> /private/var) resolves against a canonical root.
-        let dir = tempfile::tempdir().unwrap();
-        let real_root = dir.path().join("real").canonicalize().unwrap_or_else(|_| {
-            std::fs::create_dir_all(dir.path().join("real/shapes")).unwrap();
-            dir.path().join("real").canonicalize().unwrap()
-        });
-        std::fs::create_dir_all(real_root.join("shapes")).unwrap();
-        let link_root = dir.path().join("link");
-        std::os::unix::fs::symlink(&real_root, &link_root).unwrap();
-        let via_link = link_root.join("shapes/*.py");
-        assert_eq!(
-            repository_relative(via_link.to_str().unwrap(), &real_root),
-            "shapes/*.py"
-        );
+        #[cfg(unix)]
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let real_root = dir.path().join("real").canonicalize().unwrap_or_else(|_| {
+                std::fs::create_dir_all(dir.path().join("real/shapes")).unwrap();
+                dir.path().join("real").canonicalize().unwrap()
+            });
+            std::fs::create_dir_all(real_root.join("shapes")).unwrap();
+            let link_root = dir.path().join("link");
+            std::os::unix::fs::symlink(&real_root, &link_root).unwrap();
+            let via_link = link_root.join("shapes/*.py");
+            assert_eq!(
+                repository_relative(via_link.to_str().unwrap(), &real_root),
+                "shapes/*.py"
+            );
+        }
     }
 }
