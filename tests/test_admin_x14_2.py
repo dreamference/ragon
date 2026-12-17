@@ -1,0 +1,210 @@
+"""Unit tests for X14 batch 2 Admin handlers (`chat.*` and `chat.repos.full-access`)."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from dreamference.admin.availability import READY, AdminAvailability
+from dreamference.admin.chat_actions import AdminChatActions, DiscordPayload
+from dreamference.admin.local_reads import AdminLocalReads
+from dreamference.admin.runner import AdminRunner
+from dreamference.config.config_file_storage_manager import ConfigFileStorageManager
+
+BATCH2_ACTIONS = (
+    "chat.status",
+    "chat.start",
+    "chat.stop",
+    "chat.telegram.setup",
+    "chat.telegram.off",
+    "chat.telegram.users",
+    "chat.telegram.remove",
+    "chat.discord.setup",
+    "chat.discord.off",
+    "chat.repos.full-access",
+)
+
+
+def _run(action: str, inputs: dict[str, Any]) -> dict[str, Any]:
+    return AdminRunner.run({"action": action, "inputs": inputs}, platform="linux", airgapped=False)
+
+
+@pytest.fixture
+def chat_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Isolated HOME and CODEX_HOME for hermetic chat bridge tests."""
+    home = tmp_path / "home"
+    codex = home / ".ragon"
+    codex.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("CODEX_HOME", str(codex))
+    monkeypatch.delenv("RAGON_NODE_DIR", raising=False)
+    monkeypatch.setattr(AdminChatActions, "TELEGRAM_GET_ME", None)
+    monkeypatch.setattr(AdminChatActions, "DISCORD_REQUEST", None)
+    monkeypatch.setattr(AdminChatActions, "UNIT_ACTIVE", lambda: False)
+    return home
+
+
+def test_batch2_actions_are_wired_in_availability(chat_home: Path) -> None:
+    del chat_home
+    inv = AdminAvailability.inventory(
+        AdminAvailability.NodeFacts(platform="linux", has_source=True, airgapped=False)
+    )["actions"]
+    for action_id in BATCH2_ACTIONS:
+        assert inv[action_id]["state"] == READY, action_id
+        assert inv[action_id]["handler"] is True
+
+
+def test_chat_telegram_setup_users_remove_and_off(
+    chat_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cdir = chat_home / ".ragon" / "chat"
+    cdir.mkdir(parents=True)
+    (cdir / "telegram.json").write_text(json.dumps({"consented": 1, "users": [101, 202]}))
+    (cdir / "pairing").mkdir()
+    (cdir / "pairing" / "code1").write_text("pending")
+
+    secret_token = "123456:ABCDEF-test-token"
+    monkeypatch.setattr(
+        AdminChatActions,
+        "TELEGRAM_GET_ME",
+        lambda root, tok: {
+            "id": 99,
+            "username": "ragon_test_bot",
+            "root": root,
+            "ok_tok": tok == secret_token,
+        },
+    )
+
+    bad = _run("chat.telegram.setup", {"botToken": "not-a-token"})
+    assert bad["ok"] is False
+
+    setup_res = _run("chat.telegram.setup", {"botToken": secret_token})
+    assert setup_res["ok"] is True
+    assert setup_res["fields"]["username"] == "ragon_test_bot"
+    assert secret_token not in json.dumps(setup_res)
+    assert (cdir / "secrets" / "telegram-bot-token").read_text().strip() == secret_token
+    saved_meta = json.loads((cdir / "telegram.json").read_text())
+    assert "token" not in saved_meta
+    assert saved_meta["users"] == [101, 202]
+
+    assert AdminLocalReads.choices("chat.telegram.users") == ["101", "202"]
+    users_res = _run("chat.telegram.users", {})
+    assert users_res["ok"] is True
+    assert [row["id"] for row in users_res["fields"]["items"]] == ["101", "202"]
+
+    rm_res = _run("chat.telegram.remove", {"id": "101"})
+    assert rm_res["ok"] is True
+    assert AdminLocalReads.choices("chat.telegram.users") == ["202"]
+
+    off_res = _run("chat.telegram.off", {})
+    assert off_res["ok"] is True
+    assert not (cdir / "secrets" / "telegram-bot-token").exists()
+    assert not (cdir / "telegram.json").exists()
+    assert not (cdir / "pairing").exists()
+
+
+def test_chat_discord_setup_refuses_bad_portal_settings_and_turns_off(
+    chat_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cdir = chat_home / ".ragon" / "chat"
+    calls: list[str] = []
+    discord_tok = "MTIzNDU2Nzg5MDEyMzQ1Njc4.GhIjKl.MnOpQrStUvWxYz123456"
+
+    def fake_discord(
+        _root: str, _tok: str, endpoint: str, _body: DiscordPayload | None
+    ) -> DiscordPayload:
+        calls.append(endpoint)
+        if endpoint == "GET /users/@me":
+            return {"username": "ragon_dc"}
+        if endpoint == "GET /applications/@me":
+            return {"id": "987654321098765432", "bot_public": True}
+        return []
+
+    monkeypatch.setattr(AdminChatActions, "DISCORD_REQUEST", fake_discord)
+    ok_res = _run("chat.discord.setup", {"botToken": discord_tok})
+    assert ok_res["ok"] is True
+    assert ok_res["fields"]["applicationId"] == "987654321098765432"
+    assert len(ok_res["fields"]["warnings"]) == 1
+    assert discord_tok not in json.dumps(ok_res)
+    assert (cdir / "discord.json").is_file()
+
+    def bad_discord(
+        _root: str, _tok: str, endpoint: str, _body: DiscordPayload | None
+    ) -> DiscordPayload:
+        if endpoint == "GET /users/@me":
+            return {"username": "x"}
+        return {
+            "id": "987654321098765432",
+            "interactions_endpoint_url": "https://example.invalid/hook",
+        }
+
+    monkeypatch.setattr(AdminChatActions, "DISCORD_REQUEST", bad_discord)
+    refused = _run("chat.discord.setup", {"botToken": discord_tok})
+    assert refused["ok"] is False
+
+    monkeypatch.setattr(AdminChatActions, "DISCORD_REQUEST", fake_discord)
+    off_res = _run("chat.discord.off", {})
+    assert off_res["ok"] is True
+    assert not (cdir / "discord.json").exists()
+    assert "PUT /applications/987654321098765432/commands" in calls
+
+
+def test_chat_status_start_stop_and_secondary_refusal(
+    chat_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[list[str]] = []
+
+    def fake_run(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if len(cmd) >= 2 and cmd[1] == "chat":
+            seen.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0, stdout="Bridge updated.\n", stderr="")
+
+    monkeypatch.setattr(
+        AdminChatActions, "_ragon_executable", staticmethod(lambda: "/usr/bin/ragon")
+    )
+    monkeypatch.setattr("dreamference.admin.chat_actions.subprocess.run", fake_run)
+    monkeypatch.setattr(AdminChatActions, "UNIT_ACTIVE", lambda: True)
+
+    st = _run("chat.status", {})
+    assert st["ok"] is True
+    assert st["fields"]["unitActive"] is True
+    assert len(st["fields"]["items"]) == len(("telegram", "matrix", "discord"))
+
+    assert _run("chat.start", {})["ok"] is True
+    assert _run("chat.stop", {})["ok"] is True
+    assert seen == [["/usr/bin/ragon", "chat", "start"], ["/usr/bin/ragon", "chat", "stop"]]
+
+    adv = chat_home / ".config" / "dreamference" / "node-advertise.json"
+    adv.parent.mkdir(parents=True, exist_ok=True)
+    adv.write_text(json.dumps({"primary": "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001"}))
+    sec_start = _run("chat.start", {})
+    assert sec_start["ok"] is False
+    assert sec_start["refused"] == "unavailable"
+
+
+def test_chat_repos_full_access_preserves_other_settings(
+    chat_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = chat_home / ".config" / "dreamference" / "config.toml"
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    cfg.write_text('ragon_airgapped = "on"\n\n[chat_repos]\nmax_checkouts = 12\n')
+    monkeypatch.setattr(
+        "dreamference.config.config_path_resolver.ConfigPathResolver.user_path",
+        classmethod(lambda _cls: cfg),
+    )
+
+    on_res = _run("chat.repos.full-access", {"on": True})
+    assert on_res["ok"] is True
+    assert on_res["fields"] == {"previous": False, "on": True, "changed": True}
+    loaded = ConfigFileStorageManager.load_config_dict(cfg)
+    assert loaded["ragon_airgapped"] == "on"
+    assert loaded["chat_repos"]["max_checkouts"] == 12
+    assert loaded["chat_repos"]["full_access"] is True
+
+    off_res = _run("chat.repos.full-access", {"on": False})
+    assert off_res["ok"] is True
+    assert off_res["fields"] == {"previous": True, "on": False, "changed": True}

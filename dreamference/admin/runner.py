@@ -460,6 +460,11 @@ class AdminRunner:
         """The result function of an action that has one of its own."""
         if action in GROUP_COMMANDS:
             return lambda inputs: cls.group_command(action, inputs)
+        from dreamference.admin.chat_actions import AdminChatActions
+
+        chat_handler = AdminChatActions.runner_handlers().get(action)
+        if chat_handler is not None:
+            return chat_handler
         if action == DASHBOARD:
             return cls.dashboard_summary
         node_report = {
@@ -1309,6 +1314,9 @@ class AdminRunner:
                 )
         if action == LABS_SET:
             resolved.setdefault(LABS_LIST, [switch.name for switch in SWITCHES])
+        from dreamference.admin.chat_actions import AdminChatActions
+
+        AdminChatActions.apply_picker_lists(action, lists, resolved)
         if action in (CERT_RENEW, CERT_REVOKE):
             resolved.setdefault(CERT_LIST, list(_CERT_SERVICES))
         if action.startswith(SWE_BENCH_PREFIX):
