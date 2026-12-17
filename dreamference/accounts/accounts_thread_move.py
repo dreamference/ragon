@@ -24,6 +24,7 @@ import json
 import os
 import shutil
 import sqlite3
+import subprocess
 from pathlib import Path
 from typing import Any, Final
 
@@ -563,12 +564,37 @@ class AccountsThreadMove:
     def _refuse_open(cls, *homes: Path) -> None:
         """Refuses while any process holds one of the homes' databases open (an app-server)."""
         wanted = {str((home / name).resolve()) for home in homes for name in DATABASES}
+        if not Path("/proc/self/fd").is_dir():
+            cls._refuse_open_lsof(wanted)
+            return
         for fd_dir in Path("/proc").glob("[0-9]*/fd"):
             if wanted & cls._open_files(fd_dir):
                 pid = fd_dir.parent.name
                 raise AccountsError(
                     f"process {pid} has a Ragon database of these homes open: stop it first"
                 )
+
+    @classmethod
+    def _refuse_open_lsof(cls, wanted: set[str]) -> None:
+        """The same refusal on a host without /proc (macOS), asking lsof about the existing files."""
+        existing = sorted(path for path in wanted if Path(path).exists())
+        if not existing:
+            return
+        try:
+            done = subprocess.run(
+                ["lsof", "-t", "--", *existing],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return
+        pids = done.stdout.split()
+        if pids:
+            raise AccountsError(
+                f"process {pids[0]} has a Ragon database of these homes open: stop it first"
+            )
 
     @classmethod
     def _open_files(cls, fd_dir: Path) -> set[str]:
