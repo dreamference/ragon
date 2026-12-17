@@ -16,12 +16,15 @@ const KFD_NODES: &str = "/sys/class/kfd/kfd/topology/nodes";
 
 /// Whether the KFD topology under `nodes` holds a GPU: a CPU's entry says gfx target 0.
 fn has_amd_gpu(nodes: &Path) -> bool {
-    let Ok(entries) = std::fs::read_dir(nodes) else { return false };
+    let Ok(entries) = std::fs::read_dir(nodes) else {
+        return false;
+    };
     entries.flatten().any(|entry| {
         std::fs::read_to_string(entry.path().join("properties")).is_ok_and(|text| {
             text.lines().any(|line| {
                 let mut words = line.split_whitespace();
-                words.next() == Some("gfx_target_version") && words.next().is_some_and(|version| version != "0")
+                words.next() == Some("gfx_target_version")
+                    && words.next().is_some_and(|version| version != "0")
             })
         })
     })
@@ -34,9 +37,12 @@ pub fn doctor_line(os: &str, is_node: bool, kfd_nodes: &Path) -> Option<String> 
     applies.then(|| format!("Power (hint): {POWER_HINT}"))
 }
 
-/// [`doctor_line`] for this machine.
+/// [`doctor_line`] for this machine. A Windows node's id lies under `ProgramData\Ragon`, which is
+/// closed to an ordinary (or not elevated) user; the install record under `ProgramFiles` is not,
+/// so either one says this is a node.
 pub fn this_machine() -> Option<String> {
-    doctor_line(std::env::consts::OS, ragon_node_locator::is_node(), Path::new(KFD_NODES))
+    let is_node = ragon_node_locator::is_node() || crate::node_update::installed().is_some();
+    doctor_line(std::env::consts::OS, is_node, Path::new(KFD_NODES))
 }
 
 #[cfg(test)]
@@ -48,7 +54,11 @@ mod tests {
         for (number, target) in targets.iter().enumerate() {
             let node = dir.path().join(number.to_string());
             std::fs::create_dir(&node).unwrap();
-            std::fs::write(node.join("properties"), format!("simd_count 80\ngfx_target_version {target}\n")).unwrap();
+            std::fs::write(
+                node.join("properties"),
+                format!("simd_count 80\ngfx_target_version {target}\n"),
+            )
+            .unwrap();
         }
         dir
     }
@@ -57,7 +67,10 @@ mod tests {
     fn a_windows_node_and_a_linux_amd_node_are_told_once_and_as_a_hint() {
         let amd = kfd(&["0", "110501"]);
         let line = format!("Power (hint): {POWER_HINT}");
-        assert_eq!(doctor_line("windows", true, Path::new("/nowhere")), Some(line.clone()));
+        assert_eq!(
+            doctor_line("windows", true, Path::new("/nowhere")),
+            Some(line.clone())
+        );
         assert_eq!(doctor_line("linux", true, amd.path()), Some(line));
     }
 
