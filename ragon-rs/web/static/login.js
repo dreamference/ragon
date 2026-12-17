@@ -259,7 +259,7 @@
     $("do-deny").textContent = t("deny");
     $("do-first").textContent = t("next");
     $("first-intro").textContent = t("first");
-    $("first-name").previousSibling.textContent = t("name") + " ";
+    if ($("first-name").previousSibling) $("first-name").previousSibling.textContent = t("name") + " ";
   }
   function startCompany() {
     remember(path === "/device" ? codeValue() : "");
