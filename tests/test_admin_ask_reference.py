@@ -56,6 +56,20 @@ def test_the_committed_reference_is_the_generated_one(generator):
     )
 
 
+def test_the_published_reference_ids_are_the_reference_s_own(generator):
+    published = generator.IDS.read_text(encoding="utf-8")
+    assert published == generator.reference_ids(REFERENCE.read_text(encoding="utf-8")), (
+        "tests/data/ask_conformance/reference_ids.json is out of date: run "
+        "`.venv/bin/python scripts/gen_admin_ask_reference.py`"
+    )
+    ids = json.loads(published)
+    for kind in ("pages", "actions"):
+        assert len(set(ids[kind])) == len(ids[kind]), f"duplicate {kind} ids"
+    # A control id repeats only when one action is presented on several pages (a binding to it is ambiguous).
+    repeated = {control for control in ids["controls"] if ids["controls"].count(control) > 1}
+    assert repeated <= set(ids["actions"]), repeated - set(ids["actions"])
+
+
 def test_every_cli_command_path_is_in_the_reference(generator, reference):
     paths = [entry["path"] for entry in generator.command_paths()]
     assert paths, "the parser walk found no command"
