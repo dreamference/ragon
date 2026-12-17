@@ -376,6 +376,8 @@ class AdminAccounts:
                 "effectiveLimits": effective,
             }
             if not row["service"]:
+                entry["userId"] = str(uid)
+                entry["hasPassword"] = row["has_password"]
                 locked_for = unlocks.locked_for(username)
                 entry["locked"] = locked_for > 0
                 entry["lockedFor"] = locked_for

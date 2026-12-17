@@ -14,6 +14,7 @@ from typing import Any, Final
 
 from dreamference.accounts.accounts_enterprise_enforcement import AccountsEnterpriseEnforcement
 from dreamference.accounts.accounts_enterprise_error import EnterpriseError
+from dreamference.accounts.accounts_enterprise_flow import AccountsEnterpriseFlow
 from dreamference.accounts.accounts_enterprise_mode_change import AccountsEnterpriseModeChange
 from dreamference.accounts.accounts_enterprise_preview import AccountsEnterprisePreview
 from dreamference.accounts.accounts_enterprise_store import (
@@ -127,6 +128,24 @@ class AdminEnterprise:
             store.db.close()
 
     @classmethod
+    def revision_fields(
+        cls, config: Mapping[str, Any] | None, state: AccountsEnterpriseStore
+    ) -> dict[str, Any] | None:
+        """One revision's non-secret fields: what to register, what was discovered, whether approved."""
+        if config is None:
+            return None
+        return {
+            "revision": config["revision"],
+            "label": config["label"],
+            "issuer": config["issuer"],
+            "clientId": config["client_id"],
+            "secretConfigured": bool(config["sealed_secret"]),
+            "callback": AccountsEnterpriseFlow.redirect_uri(config, state.accounts.primary_name),
+            "endpoints": dict(config["endpoints"]) if config["endpoints"] else None,
+            "approved": bool(config["approved"]),
+        }
+
+    @classmethod
     def status(cls, state: AccountsEnterpriseStore) -> dict[str, Any]:
         """`node.sso.show`: mode, policy revision, the revisions and the last test; no secret."""
         active = state.config(SLOT_ACTIVE)
@@ -144,15 +163,8 @@ class AdminEnterprise:
             "fields": {
                 "mode": mode,
                 "revision": AccountsEnterpriseEnforcement.revision(state.accounts),
-                "active": None
-                if active is None
-                else {
-                    "revision": active["revision"],
-                    "label": active["label"],
-                    "issuer": active["issuer"],
-                    "clientId": active["client_id"],
-                },
-                "staged": state.config(SLOT_STAGED) is not None,
+                "active": cls.revision_fields(active, state),
+                "staged": cls.revision_fields(state.config(SLOT_STAGED), state),
                 "lastTest": outcome,
             },
         }

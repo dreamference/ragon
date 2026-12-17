@@ -190,6 +190,7 @@ class AccountsOauth:
             issuer, f"{self.web_root}/device", forgejo=store.forgejo_client
         )
         unlocks = AccountsUnlocks(store)
+        unlocks.reset_locks()
         self.limiter = limiter or AccountsLimiter(
             store.audit, unlocks=unlocks.count, lock_note=unlocks.note_lock
         )

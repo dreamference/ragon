@@ -28,11 +28,20 @@ class AccountsUnlocks:
         self.store = store
         store.db.executescript(UNLOCK_SCHEMA)
 
+    def reset_locks(self) -> None:
+        """Forgets every noted lock: the limiter's counters reset on a restart, so do the notes (§6.1)."""
+        try:
+            with self.store.db:
+                self.store.db.execute("DELETE FROM lock_notes")
+        except sqlite3.Error:
+            return
+
     def note_lock(self, name: str, seconds: int) -> None:
         """Notes that the service locked the account for `seconds` (0: it is no longer locked).
 
         The limiter's counters are in the service's memory; this note lets Admin show the state.
-        A store that cannot be written never stops a sign-in.
+        Only a real, active, non-service account is noted, so a probe of an invented name writes
+        nothing; expired notes are pruned. A store that cannot be written never stops a sign-in.
         """
         try:
             with self.store.db:
@@ -41,10 +50,14 @@ class AccountsUnlocks:
                         "DELETE FROM lock_notes WHERE username_lower = ?", (name.lower(),)
                     )
                 else:
+                    now = time.time()
+                    self.store.db.execute("DELETE FROM lock_notes WHERE until <= ?", (now,))
                     self.store.db.execute(
-                        "INSERT INTO lock_notes (username_lower, until) VALUES (?, ?)"
+                        "INSERT INTO lock_notes (username_lower, until)"
+                        " SELECT username_lower, ? FROM users"
+                        " WHERE username_lower = ? AND removed IS NULL AND service = 0"
                         " ON CONFLICT (username_lower) DO UPDATE SET until = excluded.until",
-                        (name.lower(), time.time() + seconds),
+                        (now + seconds, name.lower()),
                     )
         except sqlite3.Error:
             return

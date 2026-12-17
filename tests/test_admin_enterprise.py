@@ -101,6 +101,10 @@ def test_settings_are_staged_discovered_approved_and_tested(env, monkeypatch):
     read = env.run("node.sso.endpoints", {}, step_up=True)
     assert read["ok"] is True and read["fields"]["approved"] is False
     assert read["fields"]["endpoints"] == discovered()
+    shown = env.run("node.sso.show")["fields"]["staged"]
+    assert shown["endpoints"] == discovered() and shown["approved"] is False
+    assert shown["callback"].endswith("/auth/enterprise/callback")
+    assert shown["secretConfigured"] is False
     assert env.run("node.sso.test", {}, step_up=True)["ok"] is False  # no secret, not approved
     assert env.run("node.sso.approve", {}, step_up=True)["ok"] is True
     assert env.run("node.sso.secret", {"secret": "s-" + secrets.token_urlsafe(8)}, step_up=True)[

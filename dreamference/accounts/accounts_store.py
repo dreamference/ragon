@@ -271,6 +271,7 @@ class AccountsStore:
             "role": row["role"],
             "service": bool(row["service"]),
             "must_change": bool(row["must_change"]),
+            "has_password": row["password_hash"] != NO_PASSWORD_HASH,
             "created": row["created"],
         }
 
