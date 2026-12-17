@@ -30,6 +30,20 @@
 .admin-shell > main > label { display: flex; flex-flow: row wrap; align-items: center; gap: 8px; margin-block-end: 16px; }
 .admin-shell :is(p, dd), .admin-dialog p { margin-block: 6px 12px; }
 .admin-shell :is(p, dt, small, summary), .admin-dialog p { color: var(--muted); }
+.admin-areas-search input, .admin-palette input, .admin-palette [role="listbox"],
+.admin-areas-drawer .settings-nav { inline-size: 100%; }
+.admin-areas-group { display: grid; gap: 2px; margin-block: 4px; }
+.admin-areas-group-label { padding: 4px 10px; color: var(--muted); font-size: 12px; }
+.admin-areas-group a { display: flex; align-items: center; gap: 10px; overflow-wrap: anywhere; }
+.admin-palette [role="listbox"] { border: 0; background: transparent; }
+.admin-palette [role="option"] + [role="option"] { border-block-start: 0; }
+.admin-areas-current, .admin-palette-hint { font-size: 13px; }
+.admin-dialog.admin-areas-drawer[open] {
+  margin-inline-start: 0;
+  margin-inline-end: auto;
+  inline-size: min(320px, 90vw);
+  overflow: auto;
+}
 .admin-shell .admin-preview, .admin-shell main > h1 + p, .admin-shell [role="status"]:not(:empty) {
   padding: 12px 16px;
   background: var(--panel);

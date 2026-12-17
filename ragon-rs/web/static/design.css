@@ -184,8 +184,10 @@ pre { white-space: pre-wrap; word-break: break-word; margin: 6px 0; }
 
 :is(.dialog, .admin-dialog) { width: min(640px, calc(100vw - 32px)); max-height: 80vh; overflow: auto; background: var(--raised); border-radius: var(--radius-lg); box-shadow: var(--shadow-focus); padding: 16px 20px 20px; }
 :is(.danger-button, .admin-shell .danger) { color: var(--danger); border-color: var(--danger); }
-.settings-nav button { border: none; background: none; text-align: start; padding: 6px 10px; border-radius: var(--radius-sm); color: var(--muted); }
-.settings-nav button:is(.selected, [aria-current="page"]) { background: var(--selected); color: var(--text); font-weight: 500; }
+.settings-nav button, .settings-nav a[href] { border: none; background: none; text-align: start; padding: 6px 10px; border-radius: var(--radius-sm); color: var(--muted); }
+.settings-nav a[href] { text-decoration: none; }
+.settings-nav a[href]:where(:hover) { background: var(--hover); }
+.settings-nav button:is(.selected, [aria-current="page"]), .settings-nav a[aria-current="page"] { background: var(--selected); color: var(--text); font-weight: 500; }
 :is(.setting-rows, .admin-node-card, .admin-tile, .admin-sidecar-card), .admin-shell :is(ul, ol) { border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--panel); }
 .shortcut-table, .admin-shell table, .account-page table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .shortcut-table td, .admin-shell td, .account-page td { padding: 4px 6px; border-bottom: 1px solid var(--line); vertical-align: middle; }

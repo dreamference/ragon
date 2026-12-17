@@ -468,9 +468,9 @@ button.recording { border-color: var(--accent); background: var(--accent-soft); 
 .dialog.command-menu { padding: 8px; width: min(640px, calc(100vw - 32px)); }
 .command-menu > input { width: 100%; font-size: 15px; padding: 10px 12px; border: none; border-bottom: 1px solid var(--line); border-radius: 0; }
 .command-menu > input:focus-visible { box-shadow: none; }
-.command-menu ul { list-style: none; margin: 6px 0 0; padding: 0; max-height: 50vh; overflow: auto; }
-.command-menu li { display: flex; align-items: baseline; gap: 10px; padding: 7px 10px; border-radius: var(--radius-sm); cursor: pointer; }
-.command-menu li.selected { background: var(--selected); }
+.command-menu ul, .admin-palette [role="listbox"] { list-style: none; margin: 6px 0 0; padding: 0; max-height: 50vh; overflow: auto; }
+.command-menu li, .admin-palette [role="option"] { display: flex; align-items: baseline; gap: 10px; padding: 7px 10px; border-radius: var(--radius-sm); cursor: pointer; }
+.command-menu li.selected, .admin-palette [aria-selected="true"] { background: var(--selected); }
 .command-menu .kind { width: 64px; flex: none; font-size: 11.5px; color: var(--faint); }
 .command-label { font-weight: 500; white-space: nowrap; }
 .command-detail { flex: 1; min-width: 0; color: var(--muted); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
