@@ -175,3 +175,14 @@ def test_phone_browser_driver_submits_real_pair_form_without_injected_fetch_bypa
     assert "real-form-submit(/pair.js)" in driver
     assert "same-origin-fetch-fallback" not in driver
     assert "page.evaluate" not in driver
+
+
+def test_a_windows_node_serves_on_the_port_asked_for() -> None:
+    """The node's own firewall rule opens one port; the run can be made to use it."""
+    run_phone_qa = _load_module("run_phone_qa", SCRIPTS_QA / "run_phone_qa.py")
+    template = run_phone_qa.WIN_SERVE_PS
+    assert "$port = (__PORTS__ |" in template
+    script = run_phone_qa.win_script(template, "rpe-1", "", OPEN_PORT="$false", PORTS="3100")
+    assert "$port = (3100 |" in script and "__" not in script
+    args = run_phone_qa.build_parser().parse_args(["--windows-port", "3100"])
+    assert args.windows_port == 3100
