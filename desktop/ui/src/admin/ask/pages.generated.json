@@ -2055,5 +2055,42 @@
     "kind": "action",
     "action": "storage.usage",
     "perNode": false
+  },
+  {
+    "page": "usage",
+    "id": "node.user.usage",
+    "kind": "action",
+    "action": "node.user.usage",
+    "perNode": false
+  },
+  {
+    "page": "usage",
+    "id": "node.user.usage.by",
+    "kind": "field",
+    "action": "node.user.usage",
+    "field": "by",
+    "perNode": false
+  },
+  {
+    "page": "usage",
+    "id": "node.user.usage.from",
+    "kind": "field",
+    "action": "node.user.usage",
+    "field": "from",
+    "perNode": false
+  },
+  {
+    "page": "usage",
+    "id": "node.user.usage.to",
+    "kind": "field",
+    "action": "node.user.usage",
+    "field": "to",
+    "perNode": false
+  },
+  {
+    "page": "usage",
+    "id": "usage.export",
+    "kind": "control",
+    "perNode": false
   }
 ]
