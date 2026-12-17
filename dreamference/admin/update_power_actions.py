@@ -1,0 +1,681 @@
+"""Admin runner handlers for binary updates, rolling updates, node power and service restarts."""
+
+from __future__ import annotations
+
+import contextlib
+import http.client
+import json
+import os
+import secrets
+import shutil
+import subprocess
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from typing import Any, ClassVar, Final
+
+from dreamference import __version__
+from dreamference.admin.jobs import OPEN_STATES, AdminJobs
+from dreamference.admin.root_ticket import RootTicket
+from dreamference.admin.root_ticket_error import RootTicketError
+from dreamference.node.node_api_route import NodeApiRoute
+from dreamference.node.node_identity import NodeIdentity
+from dreamference.node.node_reboot_record import NodeRebootRecord
+
+Handler = Callable[[Mapping[str, Any]], dict[str, Any]]
+ReleaseChecker = Callable[[str], dict[str, Any]]
+UpdateRunner = Callable[[str], tuple[bool, str]]
+ServiceRestarter = Callable[[str], tuple[bool, str]]
+PowerCaller = Callable[[str, list[str], str], tuple[bool, str]]
+RemoteNodeCaller = Callable[[str, str, dict[str, Any]], dict[str, Any]]
+
+UPDATE_CHECK: Final[str] = "update.check"
+UPDATE_RUN: Final[str] = "update.run"
+UPDATE_RESTART: Final[str] = "update.restart"
+UPDATE_ROLL: Final[str] = "update.roll"
+UPDATE_ROLLBACK: Final[str] = "update.rollback"
+UPDATE_FULL: Final[str] = "update.full"
+NODE_REBOOT: Final[str] = "node.reboot"
+NODE_SHUTDOWN: Final[str] = "node.shutdown"
+SERVICES_RESTART: Final[str] = "services.restart"
+
+NODE_LIST_NAME: Final[str] = "node.list"
+NODE_SERVICES_LIST: Final[str] = "node.services"
+DEFAULT_RELEASE_REPO: Final[str] = "dreamference/ragon"
+GITHUB_RELEASES_API: Final[str] = "https://api.github.com/repos"
+ADMIN_STATE_REL: Final[str] = ".local/share/dreamference/admin"
+UPDATE_STATUS_FILE: Final[str] = "update-status.json"
+UPDATE_ROLL_FILE: Final[str] = "update-roll.json"
+UPDATE_PREV_FILE: Final[str] = "update-previous.json"
+ROLLBACK_SUFFIX: Final[str] = ".rollback"
+SUMS_ASSET: Final[str] = "SHA256SUMS"
+SIG_ASSET: Final[str] = "SHA256SUMS.sig"
+HTTP_TIMEOUT_S: Final[int] = 20
+CLI_TIMEOUT_S: Final[int] = 120
+PRIVATE_DIR_MODE: Final[int] = 0o700
+PRIVATE_FILE_MODE: Final[int] = 0o600
+EXEC_FILE_MODE: Final[int] = 0o755
+
+SERVICE_UNITS: Final[dict[str, str]] = {
+    "web": "ragon-web.service",
+    "monitor": "ragon-node-monitor.service",
+    "chat": "ragon-chat.service",
+    "automations": "ragon-automations.service",
+    "model-server": "ragon-model-gate.service",
+}
+RESTART_GROUP_UNITS: Final[dict[str, tuple[str, ...]]] = {
+    "server": ("ragon-model-gate.service",),
+    "web": ("ragon-web.service",),
+    "bridges": ("ragon-chat.service",),
+}
+RESTART_GROUPS: Final[tuple[str, ...]] = ("server", "web", "bridges")
+
+
+class AdminUpdatePowerActions:
+    """Structured local handlers for `update.*`, `node.reboot`, `node.shutdown` and `services.restart`."""
+
+    RELEASE_CHECK: ClassVar[ReleaseChecker | None] = None
+    UPDATE_RUNNER: ClassVar[UpdateRunner | None] = None
+    SERVICE_RESTART: ClassVar[ServiceRestarter | None] = None
+    POWER_CALL: ClassVar[PowerCaller | None] = None
+    REMOTE_NODE_CALL: ClassVar[RemoteNodeCaller | None] = None
+
+    @classmethod
+    def runner_handlers(cls) -> dict[str, Handler]:
+        """Catalogue action IDs handled by this module."""
+        return {
+            UPDATE_CHECK: cls.update_check,
+            UPDATE_RUN: cls.update_run,
+            UPDATE_RESTART: cls.update_restart,
+            UPDATE_ROLL: cls.update_roll,
+            UPDATE_ROLLBACK: cls.update_rollback,
+            UPDATE_FULL: cls.update_full,
+            NODE_REBOOT: cls.node_reboot,
+            NODE_SHUTDOWN: cls.node_shutdown,
+            SERVICES_RESTART: cls.services_restart,
+        }
+
+    @staticmethod
+    def _refused(message: str, code: str = "inputs") -> dict[str, Any]:
+        from dreamference.admin.runner import AdminRunner
+
+        return AdminRunner._refused(message, refused=code)
+
+    @staticmethod
+    def _ragon_executable() -> str:
+        from dreamference.runner.codex_branded_builder import CodexBrandedBuilder
+
+        return CodexBrandedBuilder.executable_path()
+
+    @staticmethod
+    def _admin_state_dir() -> Path:
+        return Path.home() / ADMIN_STATE_REL
+
+    @classmethod
+    def _write_state_json(cls, filename: str, payload: Mapping[str, Any]) -> None:
+        parent = cls._admin_state_dir()
+        parent.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIR_MODE)
+        path = parent / filename
+        tmp = parent / f".{filename}.{os.getpid()}.tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, PRIVATE_FILE_MODE)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(json.dumps(dict(payload), indent=2) + "\n")
+            tmp.replace(path)
+        except Exception:
+            with contextlib.suppress(OSError):
+                tmp.unlink()
+            raise
+
+    @classmethod
+    def _read_state_json(cls, filename: str) -> dict[str, Any]:
+        path = cls._admin_state_dir() / filename
+        if not path.is_file():
+            return {}
+        try:
+            parsed = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+
+    @classmethod
+    def _installed_version(cls) -> str:
+        binary = cls._ragon_executable()
+        if not Path(binary).is_file():
+            return str(__version__)
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            proc = subprocess.run(
+                [binary, "--version"],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            tokens = proc.stdout.strip().split() if proc.returncode == 0 else []
+            if tokens:
+                return tokens[-1].lstrip("v")
+        return str(__version__)
+
+    @classmethod
+    def _fetch_latest_release(cls, repo: str) -> dict[str, Any]:
+        if cls.RELEASE_CHECK is not None:
+            return cls.RELEASE_CHECK(repo)
+        url = f"{GITHUB_RELEASES_API}/{repo}/releases/latest"
+        headers = {
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "dreamference-ragon-admin",
+        }
+        req = urllib.request.Request(url, headers=headers, method="GET")
+        try:
+            with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_S) as resp:
+                parsed = json.loads(resp.read().decode("utf-8", errors="replace"))
+        except urllib.error.HTTPError as exc:
+            raise ValueError(f"Release check failed (HTTP {exc.code}).") from None
+        except (OSError, ValueError):
+            raise ValueError("Could not reach the release feed.") from None
+        if not isinstance(parsed, dict):
+            raise ValueError("Release feed returned an unexpected payload.")
+        return parsed
+
+    @classmethod
+    def update_check(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`update.check`: compares installed version against the latest signed release."""
+        del inputs
+        repo = (
+            os.environ.get("RAGON_RELEASE_REPO", DEFAULT_RELEASE_REPO).strip()
+            or DEFAULT_RELEASE_REPO
+        )
+        installed = cls._installed_version()
+        try:
+            release = cls._fetch_latest_release(repo)
+        except ValueError as err:
+            return cls._refused(str(err), code="unavailable")
+        tag = str(release.get("tag_name") or "").strip().lstrip("v")
+        if not tag:
+            return cls._refused("Release feed named no release tag.", code="unavailable")
+        raw_assets = release.get("assets")
+        asset_names = (
+            {str(item.get("name") or "") for item in raw_assets if isinstance(item, Mapping)}
+            if isinstance(raw_assets, list)
+            else set()
+        )
+        signed = SUMS_ASSET in asset_names and SIG_ASSET in asset_names
+        update_available = tag != installed
+        node_id = NodeIdentity.read() or "local"
+        row = {
+            "id": node_id,
+            "node": node_id,
+            "installedVersion": installed,
+            "latestVersion": tag,
+            "updateAvailable": update_available,
+            "signed": signed,
+        }
+        summary = (
+            f"Release {tag} available (installed {installed})."
+            if update_available
+            else f"Up to date on {installed}."
+        )
+        return {
+            "ok": True,
+            "summary": summary,
+            "fields": {
+                "installedVersion": installed,
+                "latestVersion": tag,
+                "updateAvailable": update_available,
+                "signed": signed,
+                "items": [row],
+            },
+        }
+
+    @classmethod
+    def _stash_current_binary(cls, binary_path: Path, version: str) -> str | None:
+        if not binary_path.is_file():
+            return None
+        backup_path = binary_path.with_name(f".{binary_path.name}{ROLLBACK_SUFFIX}")
+        with contextlib.suppress(OSError):
+            shutil.copy2(binary_path, backup_path)
+            cls._write_state_json(
+                UPDATE_PREV_FILE,
+                {
+                    "previousVersion": version,
+                    "binaryPath": str(binary_path),
+                    "backupPath": str(backup_path),
+                    "at": int(time.time()),
+                },
+            )
+            return str(backup_path)
+        return None
+
+    @classmethod
+    def _invoke_ragon_update(cls, binary: str) -> tuple[bool, str]:
+        if cls.UPDATE_RUNNER is not None:
+            return cls.UPDATE_RUNNER(binary)
+        try:
+            proc = subprocess.run(
+                [binary, "update"],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=CLI_TIMEOUT_S,
+                check=False,
+            )
+        except OSError:
+            return False, "Ragon binary is unavailable on this node."
+        except subprocess.SubprocessError:
+            return False, "Ragon update timed out."
+        combined = f"{proc.stdout}\n{proc.stderr}".strip()
+        lines = [line.strip() for line in combined.splitlines() if line.strip()]
+        summary = lines[-1] if lines else ("Updated." if proc.returncode == 0 else "Update failed.")
+        return proc.returncode == 0, summary
+
+    @classmethod
+    def update_run(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`update.run`: runs `ragon update` locally and records status for dashboard alerts."""
+        del inputs
+        binary = cls._ragon_executable()
+        prev_ver = cls._installed_version()
+        cls._stash_current_binary(Path(binary), prev_ver)
+        ok, summary = cls._invoke_ragon_update(binary)
+        new_ver = cls._installed_version() if ok else prev_ver
+        changed = ok and new_ver != prev_ver
+        restart_needed = list(RESTART_GROUPS) if ok else []
+        cls._write_state_json(
+            UPDATE_STATUS_FILE,
+            {
+                "ok": ok,
+                "state": "ok" if ok else "failed",
+                "detail": "" if ok else summary,
+                "previousVersion": prev_ver,
+                "version": new_ver,
+                "at": int(time.time()),
+            },
+        )
+        return {
+            "ok": ok,
+            "summary": summary,
+            "fields": {
+                "previousVersion": prev_ver,
+                "version": new_ver,
+                "changed": changed,
+                "restartNeeded": restart_needed,
+            },
+        }
+
+    @classmethod
+    def _restart_unit(cls, unit: str) -> tuple[bool, str]:
+        if cls.SERVICE_RESTART is not None:
+            return cls.SERVICE_RESTART(unit)
+        try:
+            proc = subprocess.run(
+                ["systemctl", "--user", "restart", unit],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+        except OSError:
+            return False, f"Service manager unavailable for {unit}."
+        except subprocess.SubprocessError:
+            return False, f"Restart timed out for {unit}."
+        if proc.returncode != 0:
+            detail = proc.stderr.strip() or f"Restart failed for {unit}."
+            return False, detail
+        return True, f"Restarted {unit}."
+
+    @classmethod
+    def update_restart(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`update.restart`: restarts `server`, `web` or `bridges` on the updated binaries."""
+        which = str(inputs.get("which") or "").strip()
+        units = RESTART_GROUP_UNITS.get(which)
+        if units is None:
+            return cls._refused("Field 'which' must be one of server, web or bridges.")
+        restarted: list[str] = []
+        for unit in units:
+            ok, detail = cls._restart_unit(unit)
+            if not ok:
+                return {
+                    "ok": False,
+                    "summary": detail,
+                    "fields": {"which": which, "restarted": restarted, "changed": bool(restarted)},
+                }
+            restarted.append(unit)
+        return {
+            "ok": True,
+            "summary": f"Restarted {which} ({', '.join(restarted)}).",
+            "fields": {"which": which, "units": restarted, "changed": True},
+        }
+
+    @classmethod
+    def _ordered_roll_nodes(cls, requested: object) -> list[str]:
+        from dreamference.admin.local_reads import AdminLocalReads
+
+        own = NodeIdentity.read() or ""
+        known = AdminLocalReads.known_node_ids()
+        if isinstance(requested, list) and requested:
+            candidates = [str(item).strip() for item in requested if str(item).strip()]
+        else:
+            candidates = list(known) if known else ([own] if own else [])
+        members = [nid for nid in candidates if nid != own]
+        return [*members, own] if own in candidates else members
+
+    @classmethod
+    def _call_remote_update(
+        cls, node_id: str, subpath: str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        if cls.REMOTE_NODE_CALL is not None:
+            return cls.REMOTE_NODE_CALL(node_id, subpath, payload)
+        held = NodeApiRoute.credential(node_id)
+        if held is None:
+            return {"ok": False, "summary": f"Node {node_id} has no readable Admin API key."}
+        quoted = urllib.parse.quote(node_id, safe="")
+        path = f"/api/admin/v1/nodes/{quoted}/{subpath}"
+        headers = {"Idempotency-Key": f"00000000-0000-4000-8000-{secrets.token_hex(6)}"}
+        try:
+            status, raw = NodeApiRoute.send(
+                held, "POST", path, json.dumps(payload).encode("utf-8"), headers, timeout=60.0
+            )
+        except (OSError, http.client.HTTPException):
+            return {"ok": False, "summary": f"Connection to node {node_id} failed."}
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            parsed = {}
+        body = parsed if isinstance(parsed, dict) else {}
+        if status in (http.client.OK, http.client.ACCEPTED):
+            res = body.get("result")
+            fields = res if isinstance(res, dict) else body
+            return {"ok": True, "summary": f"Node {node_id} updated.", "fields": fields}
+        err = body.get("error")
+        msg = err.get("message") if isinstance(err, dict) else None
+        return {"ok": False, "summary": str(msg or f"Node {node_id} answered HTTP {status}.")}
+
+    @classmethod
+    def update_roll(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`update.roll`: updates one node at a time, primary last, stopping on the first failure."""
+        targets = cls._ordered_roll_nodes(inputs.get("nodes"))
+        if not targets:
+            return cls._refused("No target nodes selected for rolling update.")
+        own = NodeIdentity.read() or ""
+        rows: list[dict[str, Any]] = []
+        changed_nodes: list[str] = []
+        for nid in targets:
+            ans = (
+                cls.update_run({})
+                if nid == own
+                else cls._call_remote_update(nid, "updates:run", {})
+            )
+            ok = ans.get("ok") is True
+            raw_fields = ans.get("fields")
+            fields: Mapping[str, Any] = raw_fields if isinstance(raw_fields, Mapping) else {}
+            rows.append(
+                {
+                    "id": nid,
+                    "node": nid,
+                    "ok": ok,
+                    "previousVersion": fields.get("previousVersion"),
+                    "version": fields.get("version"),
+                    "summary": str(ans.get("summary") or ""),
+                }
+            )
+            if not ok:
+                cls._write_state_json(
+                    UPDATE_ROLL_FILE,
+                    {"nodes": changed_nodes, "items": rows, "at": int(time.time())},
+                )
+                return {
+                    "ok": False,
+                    "summary": f"Rolling update stopped on {nid}: {ans.get('summary')}",
+                    "fields": {"items": rows, "completedNodes": changed_nodes, "stoppedOn": nid},
+                }
+            changed_nodes.append(nid)
+        cls._write_state_json(
+            UPDATE_ROLL_FILE, {"nodes": changed_nodes, "items": rows, "at": int(time.time())}
+        )
+        return {
+            "ok": True,
+            "summary": f"Rolling update completed across {len(rows)} node(s).",
+            "fields": {"items": rows, "completedNodes": changed_nodes, "changed": True},
+        }
+
+    @classmethod
+    def _local_rollback(cls) -> dict[str, Any]:
+        prev = cls._read_state_json(UPDATE_PREV_FILE)
+        backup = Path(str(prev.get("backupPath") or ""))
+        target = Path(str(prev.get("binaryPath") or cls._ragon_executable()))
+        if not str(prev.get("backupPath") or "") or not backup.is_file():
+            return cls._refused(
+                "No previous release backup is stored on this node.", code="unavailable"
+            )
+        tmp = target.with_name(f".{target.name}.restore.{os.getpid()}.tmp")
+        try:
+            shutil.copy2(backup, tmp)
+            tmp.chmod(EXEC_FILE_MODE)
+            tmp.replace(target)
+        except OSError:
+            with contextlib.suppress(OSError):
+                tmp.unlink()
+            return {
+                "ok": False,
+                "summary": "Could not restore the previous Ragon binary.",
+                "fields": {},
+            }
+        restored_ver = str(prev.get("previousVersion") or cls._installed_version())
+        cls._write_state_json(
+            UPDATE_STATUS_FILE,
+            {
+                "ok": True,
+                "state": "ok",
+                "detail": "",
+                "version": restored_ver,
+                "at": int(time.time()),
+            },
+        )
+        return {
+            "ok": True,
+            "summary": f"Rolled back to {restored_ver}.",
+            "fields": {"version": restored_ver, "changed": True},
+        }
+
+    @classmethod
+    def update_rollback(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`update.rollback`: restores the previous binary release in reverse roll order."""
+        raw_nodes = inputs.get("nodes")
+        own = NodeIdentity.read() or ""
+        if isinstance(raw_nodes, list) and raw_nodes:
+            targets = [str(item).strip() for item in raw_nodes if str(item).strip()]
+        else:
+            last_roll = cls._read_state_json(UPDATE_ROLL_FILE).get("nodes")
+            if isinstance(last_roll, list) and last_roll:
+                targets = [str(item) for item in reversed(last_roll) if str(item)]
+            else:
+                targets = [own] if own else []
+        if not targets:
+            return cls._refused("No nodes recorded for rollback.", code="unavailable")
+        rows: list[dict[str, Any]] = []
+        for nid in targets:
+            ans = (
+                cls._local_rollback()
+                if nid == own
+                else cls._call_remote_update(nid, "updates:rollback", {"nodes": [nid]})
+            )
+            ok = ans.get("ok") is True
+            raw_fields = ans.get("fields")
+            fields: Mapping[str, Any] = raw_fields if isinstance(raw_fields, Mapping) else {}
+            rows.append(
+                {
+                    "id": nid,
+                    "node": nid,
+                    "ok": ok,
+                    "version": fields.get("version"),
+                    "summary": str(ans.get("summary") or ""),
+                }
+            )
+            if not ok:
+                return {
+                    "ok": False,
+                    "summary": f"Rollback stopped on {nid}: {ans.get('summary')}",
+                    "fields": {"items": rows, "stoppedOn": nid},
+                }
+        return {
+            "ok": True,
+            "summary": f"Rolled back {len(rows)} node(s).",
+            "fields": {"items": rows, "changed": True},
+        }
+
+    @classmethod
+    def update_full(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`update.full`: returns the manual `ragon-admin node provision` step without running sudo."""
+        all_flag = inputs.get("all") is True
+        raw_nodes = inputs.get("nodes")
+        selected = (
+            [str(n).strip() for n in raw_nodes if str(n).strip()]
+            if isinstance(raw_nodes, list)
+            else []
+        )
+        if all_flag or not selected:
+            cmd = "ragon-admin node provision --all"
+            items = [{"id": "all", "target": "all", "command": cmd}]
+        else:
+            items = [
+                {"id": nid, "target": nid, "command": f"ragon-admin node provision {nid}"}
+                for nid in selected
+            ]
+            cmd = " && ".join(row["command"] for row in items)
+        return {
+            "ok": True,
+            "summary": cmd,
+            "fields": {"manual": cmd, "command": cmd, "items": items},
+        }
+
+    @staticmethod
+    def _job_entry_is_open(entry: Path, current_job: str) -> bool:
+        if not entry.is_dir() or entry.name == current_job:
+            return False
+        rec_file = entry / "record.json"
+        if not rec_file.is_file():
+            return False
+        try:
+            rec = json.loads(rec_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        return isinstance(rec, Mapping) and rec.get("state") in OPEN_STATES
+
+    @classmethod
+    def _other_job_running(cls) -> bool:
+        jobs_root = AdminJobs.state_dir() / "admin-jobs"
+        if not jobs_root.is_dir():
+            return False
+        current_job = os.environ.get("RAGON_ADMIN_JOB_ID", "")
+        try:
+            entries = list(jobs_root.iterdir())
+        except OSError:
+            return False
+        return any(cls._job_entry_is_open(entry, current_job) for entry in entries)
+
+    @classmethod
+    def _execute_power(
+        cls, inputs: Mapping[str, Any], *, verb_arg: str, reason: str
+    ) -> dict[str, Any]:
+        own = NodeIdentity.read() or ""
+        target = str(inputs.get("name") or "").strip()
+        if not target or (own and target != own):
+            return cls._refused("Target node name does not match this node.")
+        force = inputs.get("force") is True
+        if not force and cls._other_job_running():
+            return cls._refused(
+                "Another Admin job is running on this node; pass force=true to proceed.",
+                code="busy",
+            )
+        NodeRebootRecord.record(reason)
+        args = [verb_arg, "--force"] if force else [verb_arg]
+        node_id = own or target
+        if cls.POWER_CALL is not None:
+            ok, summary = cls.POWER_CALL(node_id, args, reason)
+            return {
+                "ok": ok,
+                "summary": summary,
+                "fields": {"node": node_id, "action": reason, "force": force, "changed": ok},
+            }
+        from dreamference.node.move_primary import MovePrimary
+
+        ticket_key = MovePrimary.paths()["ticketKey"]
+        job_id = os.environ.get("RAGON_ADMIN_JOB_ID") or f"pwr-{secrets.token_hex(8)}"
+        try:
+            ticket = RootTicket.issue(str(ticket_key), job_id, node_id, "power", args)
+        except RootTicketError:
+            return cls._refused(
+                "This node lacks the admin-ticket signing key required for root power commands.",
+                code="ticket",
+            )
+        proc = RootTicket.call("power", args, ticket)
+        ok = proc.returncode == 0
+        detail = (proc.stderr or proc.stdout or "").strip()
+        summary = detail or (f"Node {reason} initiated." if ok else f"Node {reason} refused.")
+        return {
+            "ok": ok,
+            "summary": summary,
+            "fields": {"node": node_id, "action": reason, "force": force, "changed": ok},
+        }
+
+    @classmethod
+    def node_reboot(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`node.reboot`: records an expected reboot and invokes the root helper `power reboot`."""
+        return cls._execute_power(inputs, verb_arg="reboot", reason="reboot")
+
+    @classmethod
+    def node_shutdown(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`node.shutdown`: records an expected shutdown and invokes the root helper `power poweroff`."""
+        return cls._execute_power(inputs, verb_arg="poweroff", reason="shutdown")
+
+    @classmethod
+    def services_restart(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`services.restart`: restarts one named Ragon service on this node."""
+        own = NodeIdentity.read() or ""
+        node = str(inputs.get("node") or "").strip()
+        if not node or (own and node != own):
+            return cls._refused("Target node does not match this node.")
+        service = str(inputs.get("service") or "").strip()
+        unit = SERVICE_UNITS.get(service)
+        if unit is None:
+            return cls._refused("Unknown Ragon service.")
+        ok, summary = cls._restart_unit(unit)
+        return {
+            "ok": ok,
+            "summary": summary,
+            "fields": {"node": node, "service": service, "unit": unit, "changed": ok},
+        }
+
+    @classmethod
+    def node_services(cls) -> list[str]:
+        """Allowed service names for `pick:node.services`."""
+        return list(SERVICE_UNITS)
+
+    @classmethod
+    def apply_picker_lists(
+        cls, action: str, lists: Mapping[str, Any] | None, resolved: dict[str, Any]
+    ) -> None:
+        """Populates `node.list` and `node.services` picker choices for update, power and service actions."""
+        if lists is not None:
+            return
+        if action in (
+            UPDATE_ROLL,
+            UPDATE_ROLLBACK,
+            UPDATE_FULL,
+            NODE_REBOOT,
+            NODE_SHUTDOWN,
+            SERVICES_RESTART,
+        ):
+            from dreamference.admin.local_reads import AdminLocalReads
+
+            known = AdminLocalReads.known_node_ids()
+            own = NodeIdentity.read()
+            if own and own not in known:
+                known = [own, *known]
+            resolved.setdefault(NODE_LIST_NAME, known)
+        if action == SERVICES_RESTART:
+            resolved.setdefault(NODE_SERVICES_LIST, cls.node_services())

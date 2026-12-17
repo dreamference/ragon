@@ -1,0 +1,183 @@
+"""Unit tests for X14 batch 3 Admin handlers (`update.*`, `node.reboot`, `node.shutdown`, `services.restart`)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from dreamference.admin.availability import READY, TICKET, AdminAvailability
+from dreamference.admin.local_reads import AdminLocalReads
+from dreamference.admin.runner import AdminRunner
+from dreamference.admin.update_power_actions import AdminUpdatePowerActions
+from dreamference.node.node_identity import NodeIdentity
+from dreamference.node.node_reboot_record import NodeRebootRecord
+
+LOCAL_NODE = "11111111-1111-4111-8111-111111111111"
+MEMBER_NODE = "22222222-2222-4222-8222-222222222222"
+
+
+def _run(action: str, inputs: dict[str, Any]) -> dict[str, Any]:
+    return AdminRunner.run({"action": action, "inputs": inputs}, platform="linux", airgapped=False)
+
+
+@pytest.fixture
+def update_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Isolated HOME and local node identity for update/power tests."""
+    home = tmp_path / "home"
+    home.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda _cls: LOCAL_NODE))
+    monkeypatch.setattr(
+        AdminLocalReads,
+        "known_node_ids",
+        staticmethod(lambda: [LOCAL_NODE, MEMBER_NODE]),
+    )
+    monkeypatch.setattr(AdminUpdatePowerActions, "RELEASE_CHECK", None)
+    monkeypatch.setattr(AdminUpdatePowerActions, "UPDATE_RUNNER", None)
+    monkeypatch.setattr(AdminUpdatePowerActions, "SERVICE_RESTART", None)
+    monkeypatch.setattr(AdminUpdatePowerActions, "POWER_CALL", None)
+    monkeypatch.setattr(AdminUpdatePowerActions, "REMOTE_NODE_CALL", None)
+    return home
+
+
+def test_batch3_availability_ready_and_ticket(update_home: Path) -> None:
+    del update_home
+    inv = AdminAvailability.inventory(
+        AdminAvailability.NodeFacts(platform="linux", has_source=True, airgapped=False)
+    )["actions"]
+    for ready_id in (
+        "update.check",
+        "update.run",
+        "update.restart",
+        "update.roll",
+        "update.rollback",
+        "update.full",
+        "services.restart",
+    ):
+        assert inv[ready_id]["state"] == READY, ready_id
+        assert inv[ready_id]["handler"] is True
+    for ticket_id in ("node.reboot", "node.shutdown"):
+        assert inv[ticket_id]["state"] == TICKET, ticket_id
+        assert inv[ticket_id]["handler"] is True
+
+
+def test_update_check_run_rollback_and_dashboard_status(
+    update_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_bin = update_home / "ragon"
+    fake_bin.write_text("#!/bin/sh\necho 'ragon 0.9.10'\n")
+    fake_bin.chmod(0o755)
+    monkeypatch.setattr(
+        AdminUpdatePowerActions, "_ragon_executable", staticmethod(lambda: str(fake_bin))
+    )
+    monkeypatch.setattr(
+        AdminUpdatePowerActions,
+        "RELEASE_CHECK",
+        lambda _repo: {
+            "tag_name": "v0.9.11",
+            "assets": [{"name": "SHA256SUMS"}, {"name": "SHA256SUMS.sig"}],
+        },
+    )
+
+    chk = _run("update.check", {})
+    assert chk["ok"] is True
+    assert chk["fields"]["installedVersion"] == "0.9.10"
+    assert chk["fields"]["latestVersion"] == "0.9.11"
+    assert chk["fields"]["updateAvailable"] is True
+    assert chk["fields"]["signed"] is True
+
+    def do_update(binary: str) -> tuple[bool, str]:
+        Path(binary).write_text("#!/bin/sh\necho 'ragon 0.9.11'\n")
+        Path(binary).chmod(0o755)
+        return True, "Updated to 0.9.11."
+
+    monkeypatch.setattr(AdminUpdatePowerActions, "UPDATE_RUNNER", do_update)
+    up = _run("update.run", {})
+    assert up["ok"] is True
+    assert up["fields"]["previousVersion"] == "0.9.10"
+    assert up["fields"]["version"] == "0.9.11"
+    assert up["fields"]["changed"] is True
+
+    status_file = update_home / ".local/share/dreamference/admin/update-status.json"
+    assert json.loads(status_file.read_text())["state"] == "ok"
+
+    rb = _run("update.rollback", {"nodes": [LOCAL_NODE]})
+    assert rb["ok"] is True
+    assert rb["fields"]["items"][0]["version"] == "0.9.10"
+    assert "0.9.10" in fake_bin.read_text()
+
+
+def test_update_roll_orders_primary_last_and_update_full_manual(
+    update_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_bin = update_home / "ragon"
+    fake_bin.write_text("#!/bin/sh\necho 'ragon 0.9.11'\n")
+    fake_bin.chmod(0o755)
+    monkeypatch.setattr(
+        AdminUpdatePowerActions, "_ragon_executable", staticmethod(lambda: str(fake_bin))
+    )
+
+    order: list[str] = []
+
+    def fake_remote(nid: str, subpath: str, _payload: dict[str, Any]) -> dict[str, Any]:
+        order.append(f"{nid}:{subpath}")
+        return {"ok": True, "summary": "ok", "fields": {"version": "0.9.11"}}
+
+    def fake_local_update(_binary: str) -> tuple[bool, str]:
+        order.append(f"{LOCAL_NODE}:local")
+        return True, "ok"
+
+    monkeypatch.setattr(AdminUpdatePowerActions, "REMOTE_NODE_CALL", fake_remote)
+    monkeypatch.setattr(AdminUpdatePowerActions, "UPDATE_RUNNER", fake_local_update)
+
+    rolled = _run("update.roll", {"nodes": [LOCAL_NODE, MEMBER_NODE]})
+    assert rolled["ok"] is True
+    assert order == [f"{MEMBER_NODE}:updates:run", f"{LOCAL_NODE}:local"]
+
+    full_all = _run("update.full", {"all": True})
+    assert full_all["ok"] is True
+    assert full_all["fields"]["command"] == "ragon-admin node provision --all"
+
+    full_one = _run("update.full", {"nodes": [MEMBER_NODE], "all": False})
+    assert full_one["ok"] is True
+    assert full_one["fields"]["command"] == f"ragon-admin node provision {MEMBER_NODE}"
+
+
+def test_update_restart_services_restart_and_node_power(
+    update_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    restarted: list[str] = []
+
+    def fake_restart(unit: str) -> tuple[bool, str]:
+        restarted.append(unit)
+        return True, f"Restarted {unit}."
+
+    monkeypatch.setattr(AdminUpdatePowerActions, "SERVICE_RESTART", fake_restart)
+    assert "web" in AdminLocalReads.choices("node.services")
+
+    ur = _run("update.restart", {"which": "web"})
+    assert ur["ok"] is True
+    sr = _run("services.restart", {"node": LOCAL_NODE, "service": "monitor"})
+    assert sr["ok"] is True
+    assert restarted == ["ragon-web.service", "ragon-node-monitor.service"]
+
+    power_calls: list[tuple[str, list[str], str]] = []
+
+    def fake_power(nid: str, args: list[str], reason: str) -> tuple[bool, str]:
+        power_calls.append((nid, args, reason))
+        return True, "ok"
+
+    monkeypatch.setattr(AdminUpdatePowerActions, "POWER_CALL", fake_power)
+    rb_res = _run("node.reboot", {"name": LOCAL_NODE, "force": False})
+    assert rb_res["ok"] is True
+    sd_res = _run("node.shutdown", {"name": LOCAL_NODE, "force": True})
+    assert sd_res["ok"] is True
+    assert power_calls == [
+        (LOCAL_NODE, ["reboot"], "reboot"),
+        (LOCAL_NODE, ["poweroff", "--force"], "shutdown"),
+    ]
+    reasons = [row["reason"] for row in NodeRebootRecord.expected(update_home)]
+    assert reasons == ["reboot", "shutdown"]
