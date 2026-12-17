@@ -102,6 +102,9 @@ impl Node {
         let home = std::env::temp_dir().join(format!("ragon-setup-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         let dirs = RemoteDirs::unix(&home);
+        // The installer's private folders (on Windows the stage refuses to make them itself).
+        std::fs::create_dir_all(&dirs.state).unwrap();
+        std::fs::create_dir_all(&dirs.server).unwrap();
         let install = home.join("install");
         std::fs::create_dir_all(&install).unwrap();
         std::fs::write(install.join(control_plane::program_name(false)), b"x").unwrap();
