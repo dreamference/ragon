@@ -1293,7 +1293,7 @@ remote_dests = AdminRunner.run(
 remote_now = AdminRunner.run(
     {"action": "backup.now", "inputs": {"nodes": ["remote-linux"]}}, airgapped=False
 )
-fleet_loaded = "dreamference.admin.fleet" in sys.modules
+fcntl_loaded = "fcntl" in sys.modules
 restored = AdminRunner.run(
     {"action": "backup.restore", "inputs": {"backup": local_now["fields"]["file"]}},
     airgapped=False,
@@ -1305,7 +1305,7 @@ print(json.dumps({
     "set_dest": set_dest["ok"],
     "local_now": local_now,
     "direct_local": direct_local["ok"],
-    "fleet_loaded": fleet_loaded,
+    "fcntl_loaded": fcntl_loaded,
     "remote_dests": remote_dests,
     "remote_now": remote_now,
     "restored": restored["ok"],
@@ -1334,7 +1334,7 @@ print(json.dumps({
     assert payload["set_dest"] is True
     assert payload["local_now"]["ok"] is True
     assert payload["direct_local"] is True
-    assert payload["fleet_loaded"] is False
+    assert payload["fcntl_loaded"] is False
     assert payload["restored"] is True
     assert payload["remote_dests"]["ok"] is False and payload["remote_dests"].get("greyed") is True
     assert "Windows" in payload["remote_dests"]["reason"]

@@ -339,7 +339,7 @@ def test_windows_without_fcntl_imports_runner_and_answers_actions(tmp_path):
             airgapped=False,
         )
         assert local_now["ok"] is True and local_now["fields"]["file"].endswith(".bak")
-        assert "dreamference.admin.fleet" not in sys.modules
+        assert sys.modules.get("fcntl") is None
         remote_now = AdminRunner.run(
             {"action": "backup.now", "inputs": {"nodes": ["linux-peer"]}},
             platform="win32",
