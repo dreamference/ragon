@@ -76,6 +76,13 @@ on:
         options:
           - box
           - github
+      windows_engine_runner:
+        # The Node engine job only: a JSON runs-on value (a self-hosted runner holding the staged engine,
+        # e.g. '["self-hosted","windows","x64","engine-win"]'); empty: the WINDOWS_X64_RUNNER box, when the
+        # x86-64 build runs there. Lets the engine be packed on another box while the x86-64 build is on GitHub.
+        description: "Runner for the Windows node engine job only (JSON runs-on; empty: the WINDOWS_X64_RUNNER box when windows_x64_runner is box)"
+        type: string
+        default: ""
       build_clients:
         description: "Also build the client for Intel/AMD Linux and macOS (build-clients.yml)"
         type: boolean
@@ -93,6 +100,16 @@ on:
         description: "Also build the Mac desktop app (.dmg, Apple silicon and Intel; preview, unsigned). Needs build_clients, whose macOS ragon it bundles"
         type: boolean
         default: true
+      mac_clients:
+        # staged: for the version .github/release-clients-macos.json pins, the Mac clients and dmgs it
+        # stages come from our own Mac (job mac-clients) and no hosted Mac job builds them. build:
+        # every one on GitHub's macOS runners, as before (the cross-check of a staged release).
+        description: "Mac clients and dmgs: staged (from our own Mac, when .github/release-clients-macos.json pins this version) or build (GitHub's macOS runners)"
+        type: choice
+        default: staged
+        options:
+          - staged
+          - build
 
 # Read-only by default; only the job that publishes the release may write (security review).
 # Every action is pinned to a commit, with its tag in a comment, so a moved tag cannot
@@ -169,10 +186,83 @@ jobs:
           python3 scripts/release_benchmark.py check
           if [[ -f "docs/releases/$VERSION.json" ]]; then python3 scripts/release_benchmark.py check --version "$VERSION"; else echo "::notice::No benchmark entry for $VERSION; the Benchmarks page shows no number for it."; fi
 
+  # The Mac clients and Mac dmgs built on our own Mac (scripts/mac_clients_stage.py): for the version
+  # .github/release-clients-macos.json pins, the files it stages come from the draft release it
+  # names, refused on any SHA-256 mismatch, and are uploaded as this run's ragon-client-<target> and
+  # desktop-mac-<arch> artifacts, the names and layout the hosted jobs upload; `build` then builds
+  # only the rest on GitHub's runners (a hosted dmg bundles a staged client like a built one), and
+  # SHA256SUMS, its signature and the asset check take them like any build's files. Only a token
+  # that can write sees a draft, hence the second writer: it reads the draft and nothing else, with
+  # no environment and no secret, and runs only the pin and the script it checks out.
+  mac-clients:
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    outputs:
+      staged: ${{ steps.decide.outputs.staged }}
+      targets: ${{ steps.decide.outputs.targets }}
+      arches: ${{ steps.decide.outputs.arches }}
+      minos: ${{ steps.fetch.outputs.minos }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          sparse-checkout: |
+            .github/release-clients-macos.json
+            scripts/mac_clients_stage.py
+          sparse-checkout-cone-mode: false
+      - name: Staged or built
+        id: decide
+        env:
+          # No clients asked for: nothing staged either.
+          MODE: ${{ inputs.build_clients && inputs.mac_clients || 'build' }}
+        run: |
+          decision="$(python3 scripts/mac_clients_stage.py decide --version "$VERSION" --mode "$MODE")"
+          echo "$decision" | tee -a "$GITHUB_OUTPUT"
+          if grep -qx 'staged=true' <<< "$decision"; then
+            echo "::notice::$VERSION ships the Mac clients and dmgs staged in .github/release-clients-macos.json (built on our own Mac); the hosted jobs build $(grep -E '^(targets|arches)=' <<< "$decision" | tr '\n' ' ')"
+          fi
+      - name: Fetch and check the staged files
+        id: fetch
+        if: ${{ steps.decide.outputs.staged == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/mac_clients_stage.py fetch --version "$VERSION" --repo "$GITHUB_REPOSITORY" --out staged
+          python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); print("minos=" + ", ".join(f"{t} {v}" for t, v in sorted(p["minos"].items())))' \
+            .github/release-clients-macos.json >> "$GITHUB_OUTPUT"
+      # One upload per artifact the hosted jobs would make, each with its files at the root (as
+      # dist/* is): what the pin does not stage has no directory and uploads nothing.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ steps.decide.outputs.staged == 'true' }}
+        with:
+          name: ragon-client-aarch64-apple-darwin
+          path: staged/ragon-client-aarch64-apple-darwin/*
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ steps.decide.outputs.staged == 'true' }}
+        with:
+          name: ragon-client-x86_64-apple-darwin
+          path: staged/ragon-client-x86_64-apple-darwin/*
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ steps.decide.outputs.staged == 'true' && inputs.build_mac_preview }}
+        with:
+          name: desktop-mac-arm64
+          path: staged/desktop-mac-arm64/*
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ steps.decide.outputs.staged == 'true' && inputs.build_mac_preview }}
+        with:
+          name: desktop-mac-x64
+          path: staged/desktop-mac-x64/*
+          if-no-files-found: ignore
+
   # Every build and test, for every platform: release-build.yml, which release-dry-run.yml runs
   # nightly on main as well, so what a release builds has been built and tested the night before.
   build:
-    needs: validate
+    needs: [validate, mac-clients]
     # The called workflow declares actions: read (mac-preview.yml reads artifacts); a caller must
     # grant at least what it asks. Read-only, like every job here but `release`.
     permissions:
@@ -189,16 +279,20 @@ jobs:
       ragon_runner: ${{ inputs.ragon_runner }}
       build_windows: ${{ inputs.build_windows }}
       windows_x64_runner: ${{ inputs.windows_x64_runner }}
+      windows_engine_runner: ${{ inputs.windows_engine_runner }}
       build_clients: ${{ inputs.build_clients }}
       macos_runner: ${{ inputs.macos_runner }}
       build_mac_preview: ${{ inputs.build_mac_preview }}
+      # What mac-clients staged is not built again; empty lists the whole matrix.
+      client_targets: ${{ needs.mac-clients.outputs.targets }}
+      dmg_arches: ${{ needs.mac-clients.outputs.arches }}
       # The macOS binaries and the dmgs signed and notarised with the Developer ID once the Apple
       # secrets are in the release environment; unsigned as before while they are not
       # (docs/dev/macos-signing.md).
       sign: true
 
   release:
-    needs: [validate, build]
+    needs: [validate, build, mac-clients]
     permissions:
       contents: write
       # Build provenance: the OIDC token Sigstore certifies, and the right to store the attestation.
@@ -390,6 +484,9 @@ jobs:
           MAC_ENGINE_STAGED: ${{ steps.mac_stage.outputs.staged }}
           MAC_ENGINE_COMMIT: ${{ steps.mac_stage.outputs.commit }}
           MAC_ENGINE_MINOS: ${{ steps.mac_stage.outputs.minos }}
+          # true when some Mac clients or dmgs are the files staged from our own Mac (job mac-clients).
+          MAC_CLIENTS_STAGED: ${{ needs.mac-clients.outputs.staged }}
+          MAC_CLIENTS_MINOS: ${{ needs.mac-clients.outputs.minos }}
           SKIP_RELEASE_NOTES: ${{ needs.validate.outputs.skip_release_notes }}
         run: |
           # GitHub's generated notes come last (the "Full Changelog" line); --notes-file is prepended.
@@ -436,6 +533,15 @@ jobs:
               echo "### Mac engine build record"
               echo
               echo "The macOS engine was built on our own Mac (Apple M5) from ragon-engine ${MAC_ENGINE_COMMIT}, not on a GitHub runner. \`ragon-engine-macos-arm64-${VERSION}.tar.gz\` is the tarball staged from that build and checked against .github/release-engine-macos.json before it was listed in SHA256SUMS; it needs macOS ${MAC_ENGINE_MINOS} or later."
+              echo
+            } >> notes.md
+          fi
+          # The Mac clients' build record, when some are the files staged from our own Mac.
+          if [[ "$MAC_CLIENTS_STAGED" == "true" ]]; then
+            {
+              echo "### Mac clients build record"
+              echo
+              echo "The macOS clients or desktop app files that .github/release-clients-macos.json lists were built on our own Mac (Apple M5), not on a GitHub runner, and checked against that file before they were listed in SHA256SUMS; minimum macOS: ${MAC_CLIENTS_MINOS}."
               echo
             } >> notes.md
           fi

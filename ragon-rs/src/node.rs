@@ -139,7 +139,8 @@ const USAGE: &str = "Usage: ragon node [list [--json]] | ragon node use <name|ad
                      ragon node sync-model <paired-node> <model-key>   (send an adopted Windows model)\n       \
                      ragon node peers [--json]   (node peers NetBird lists; none is used by itself)\n       \
                      ragon node use <overlay name> [--yes]   (adopt one, after checking it is the node)\n       \
-                     ragon node remote join --code <8 digits>   (remote access, on the node's LAN)";
+                     ragon node remote join --code <8 digits>   (remote access, on the node's LAN)\n       \
+                     ragon node pair <user@host> [port]   (on a client without ragon-admin: pair with a node over SSH)";
 
 /// What a node advertises: where it is, and the records that are not kept in `node.json`.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
@@ -922,6 +923,12 @@ pub enum Request {
 
 impl Request {
     pub fn from_args(args: &[String]) -> Request {
+        Request::from_args_on(args, cfg!(windows), !crate::night::runner_present())
+    }
+
+    /// [`Request::from_args`] with the machine given: `windows`, and `client` for a machine without
+    /// ragon-admin (whose `ragon-admin node pair` is the sender elsewhere).
+    pub fn from_args_on(args: &[String], windows: bool, client: bool) -> Request {
         let words: Vec<&str> = args.iter().map(String::as_str).collect();
         match words.as_slice() {
             [] | ["list"] => Request::List,
@@ -933,8 +940,10 @@ impl Request {
             ["forget"] => Request::Forget,
             ["remote", ..] => Request::Remote(args[1..].to_vec()),
             // Pairing and serving jobs through the forced command are the Windows node's own (Rust,
-            // no Python); a Linux node does the same through `ragon-admin node`.
-            _ if cfg!(windows) && is_pairing_words(&words) => Request::Pairing(args.to_vec()),
+            // no Python); a Linux node does the same through `ragon-admin node`. The sender's half,
+            // `pair`, is also every client's without ragon-admin (macOS, Linux).
+            _ if windows && is_pairing_words(&words) => Request::Pairing(args.to_vec()),
+            ["pair", _] | ["pair", _, _] if client => Request::Pairing(args.to_vec()),
             _ => Request::Usage,
         }
     }
@@ -2244,8 +2253,11 @@ mod tests {
         assert_eq!(Request::from_args(&args(&["use"])), Request::Usage);
         for words in [&["id"][..], &["authorize"], &["unauthorize", "0123456789abcdef"], &["pair", "u@h"], &["pair", "u@h", "22"], &["serve-job", "--key", "0123456789abcdef"]] {
             assert!(is_pairing_words(words), "{words:?}");
-            let expected = if cfg!(windows) { Request::Pairing(args(words)) } else { Request::Usage };
-            assert_eq!(Request::from_args(&args(words)), expected, "{words:?}");
+            assert_eq!(Request::from_args_on(&args(words), true, false), Request::Pairing(args(words)), "{words:?}");
+            assert_eq!(Request::from_args_on(&args(words), false, false), Request::Usage, "{words:?}");
+            // A macOS or Linux client (no ragon-admin) pairs; the node's own words stay the Windows node's.
+            let client = if words[0] == "pair" { Request::Pairing(args(words)) } else { Request::Usage };
+            assert_eq!(Request::from_args_on(&args(words), false, true), client, "{words:?}");
         }
         assert!(!is_pairing_words(&["pair"]) && !is_pairing_words(&["list"]));
         assert_eq!(Request::from_args(&args(&["enable"])), Request::Usage);

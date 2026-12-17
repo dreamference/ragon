@@ -1,9 +1,11 @@
 """Moving a second person's Signal threads out of the owner's Ragon home into their own root."""
 
 import argparse
+import contextlib
 import json
 import os
 import sqlite3
+import subprocess
 import sys
 from pathlib import Path
 from unittest.mock import patch
@@ -371,3 +373,62 @@ def test_run_as_root_what_the_move_wrote_goes_back_to_its_owners(tmp_path):
     assert chowned[str(root / "link")] == theirs
     assert chowned[str(backup)] == owner and chowned[str(backup.parent)] == owner
     assert chowned[str(backup / "copy")] == owner
+
+
+@contextlib.contextmanager
+def _without_proc(lsof, run=None):
+    """The guard on the macOS path: no /proc, the given lsof binary and its answer."""
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(
+            patch("dreamference.accounts.accounts_thread_move.PROC_FDS", Path("/nonexistent/fd"))
+        )
+        stack.enter_context(patch.object(AccountsThreadMove, "_lsof", return_value=lsof))
+        if run is not None:
+            stack.enter_context(
+                patch("dreamference.accounts.accounts_thread_move.subprocess.run", run)
+            )
+        yield
+
+
+def _lsof_answer(stdout="", stderr="", returncode=1):
+    return lambda *_args, **_kwargs: subprocess.CompletedProcess([], returncode, stdout, stderr)
+
+
+@pytest.mark.parametrize(
+    ("lsof", "answer", "refusal"),
+    [
+        (
+            "/usr/sbin/lsof",
+            _lsof_answer("p4242\nf3\nn/x/logs_2.sqlite\n"),
+            "process 4242 .* stop it",
+        ),
+        ("/usr/sbin/lsof", _lsof_answer("", "lsof: odd\n"), "lsof exited 1"),
+        ("/usr/sbin/lsof", _lsof_answer("garbage\n", "", 0), "lsof exited 0"),
+        (None, None, "no /proc and no lsof"),
+    ],
+)
+def test_without_proc_lsof_names_the_holders_and_anything_unclear_refuses(
+    tmp_path, lsof, answer, refusal
+):
+    home = _home(tmp_path)
+    root = tmp_path / "root"
+    before = AccountsThreadMove.manifest(home)
+    with _without_proc(lsof, answer), pytest.raises(AccountsError, match=refusal):
+        AccountsThreadMove.move(home, root, [THEIR_SIGNAL], tmp_path / "bk")
+    assert AccountsThreadMove.manifest(home) == before
+
+
+def test_without_proc_lsof_naming_no_holder_lets_the_move_run(tmp_path):
+    home = _home(tmp_path)
+    root = tmp_path / "root"
+    asked: list[list[str]] = []
+
+    def run(argv, **_kwargs):
+        asked.append(argv)
+        return subprocess.CompletedProcess(argv, 1, "", "")
+
+    with _without_proc("/usr/sbin/lsof", run):
+        AccountsThreadMove.move(home, root, [THEIR_SIGNAL], tmp_path / "bk")
+    assert THEIR_SIGNAL in json.dumps(AccountsThreadMove.manifest(root)["threads"])
+    paths = asked[0][asked[0].index("--") + 1 :]
+    assert paths and all(Path(path).exists() for path in paths)  # the root's missing ones not

@@ -5,6 +5,7 @@ include!(concat!(env!("OUT_DIR"), "/ui_assets.rs"));
 
 pub const BRIDGE_JS: &str = include_str!("../static/bridge.js");
 pub const PAIR_CSS: &str = include_str!(concat!(env!("OUT_DIR"), "/pair.css"));
+pub const PAIR_JS: &str = include_str!("../static/pair.js");
 pub const LOCKED_HTML: &str = include_str!("../static/locked.html");
 pub const ACCOUNT_HTML: &str = include_str!("../static/account.html");
 pub const ACCOUNT_JS: &str = include_str!("../static/account.js");
@@ -78,7 +79,10 @@ pub fn pair_html(message: Option<&str>) -> String {
 
 /// The pairing page with the code field filled in, as the Devices page's QR code links to it.
 pub fn pair_html_with(message: Option<&str>, code: Option<&str>) -> String {
-    let message = message.map(|text| format!("<p class=\"error\">{}</p>", escape(text))).unwrap_or_default();
+    let message = match message {
+        Some(text) => format!("<p id=\"message\" class=\"error\" role=\"status\">{}</p>", escape(text)),
+        None => "<p id=\"message\" class=\"error\" role=\"status\" hidden></p>".to_string(),
+    };
     PAIR_HTML.replace("<!--MESSAGE-->", &message).replace("<!--CODE-->", &escape(code.unwrap_or_default()))
 }
 
@@ -147,6 +151,7 @@ mod tests {
         assert!(!pair_html(None).contains("<!--MESSAGE-->"));
         assert!(!pair_html(None).contains("<!--CODE-->"));
         assert!(pair_html_with(None, Some("01234567")).contains("value=\"01234567\""));
+        assert!(pair_html(None).contains("<script src=\"/pair.js\"></script>"));
     }
 
     #[test]

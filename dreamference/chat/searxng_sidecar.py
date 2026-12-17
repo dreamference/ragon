@@ -17,6 +17,7 @@ from typing import Final
 from dreamference.chat.searxng_settings import OWN, UNWRITTEN, WRITTEN, SearxngSettings
 from dreamference.chat.sidecar_network import SIDECAR_NETWORK, SidecarNetwork
 from dreamference.config.container_log_options import ContainerLogOptions
+from dreamference.config.host_mount_sources import HostMountSources
 
 # The name other sidecars (image search) resolve SearXNG by on the sidecar network. SearXNG publishes
 # only on 127.0.0.1, so the bridge gateway that reaches vLLM does not reach it -- the shared
@@ -118,24 +119,26 @@ class SearxngSidecar:
             "mv /etc/searxng/settings.yml.new /etc/searxng/settings.yml"
         )
         result = subprocess.run(
-            [
-                "docker",
-                "run",
-                "--rm",
-                *ContainerLogOptions.args("searxng"),
-                "-i",
-                "--network",
-                "none",
-                "--user",
-                "0",
-                "--entrypoint",
-                "sh",
-                "-v",
-                f"{config_dir}:/etc/searxng",
-                SEARXNG_IMAGE,
-                "-c",
-                script,
-            ],
+            HostMountSources.ensure(
+                [
+                    "docker",
+                    "run",
+                    "--rm",
+                    *ContainerLogOptions.args("searxng"),
+                    "-i",
+                    "--network",
+                    "none",
+                    "--user",
+                    "0",
+                    "--entrypoint",
+                    "sh",
+                    "-v",
+                    f"{config_dir}:/etc/searxng",
+                    SEARXNG_IMAGE,
+                    "-c",
+                    script,
+                ]
+            ),
             input=text,
             capture_output=True,
             text=True,
@@ -248,7 +251,11 @@ class SearxngSidecar:
                 check=False,
             )
         result = subprocess.run(
-            cls.run_command(), capture_output=True, text=True, timeout=600, check=False
+            HostMountSources.ensure(cls.run_command()),
+            capture_output=True,
+            text=True,
+            timeout=600,
+            check=False,
         )
         if result.returncode != 0:
             _say(f"⚠️  {result.stderr.strip()[:200]}")

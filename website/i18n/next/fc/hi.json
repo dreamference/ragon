@@ -18,7 +18,7 @@
   "fc.not_measured": "अभी मापा नहीं गया",
   "fc.os.any": "Windows या Linux",
   "fc.compare.apple_m5_max": "0.9.10 में नया: डिफ़ॉल्ट Q4 प्रोजेक्शन के साथ संक्षिप्त उत्तर लेखन 103.1 tok/s तक पहुँचता है (मापन 6 दिसंबर 2026; गति सुधार अंतिम परीक्षण में)। 0.9.10 में चित्र इनपुट नहीं है (0.9.11 में आएगा)।",
-  "fc.compare.amd_windows": "0.9.10 में नया (इंजन; Windows नोड 0.9.10.1 में आएगा): उसी मशीन पर सामान्य लोकल रनर से 1.6 से 2.0 गुना तेज़ पढ़ता और लिखता है; वॉर्म लोड 5.63 s और 32K निष्क्रिय मेमोरी 24.74 GiB है (मापन 6 दिसंबर 2026; सोक परीक्षण अंतिम चरण में)।",
+  "fc.compare.amd_windows": "0.9.10 में नया (इंजन; Windows नोड 0.9.10.1 में नया है): उसी मशीन पर सामान्य लोकल रनर से 1.6 से 2.0 गुना तेज़ पढ़ता और लिखता है; वॉर्म लोड 5.63 s और 32K निष्क्रिय मेमोरी 24.74 GiB है (मापन 6 दिसंबर 2026; सोक परीक्षण अंतिम चरण में)।",
   "fc.reason.full": "यह मशीन ({chip}, {memory}, {os}) पूर्ण नोड के रूप में Ragon चलाती है।",
   "fc.reason.entry": "यह मशीन ({chip}, {memory}, {os}) एंट्री नोड के रूप में Ragon चलाती है: प्रति बातचीत 128 GB मॉडल जितनी ही गति, पर एक साथ कम बातचीत।",
   "fc.reason.client_memory": "काम करने की जगह के साथ मॉडल रखने के लिए {memory} पर्याप्त नहीं है; यह मशीन किसी नोड के क्लाइंट के रूप में Ragon का उपयोग कर सकती है।",
@@ -27,7 +27,7 @@
   "fc.reason.client_os": "Mac इंजन को macOS {min_os} या नए संस्करण की आवश्यकता है; इस Mac पर macOS {os_version} है। अपडेट के बाद यह नोड के रूप में Ragon चलाएगा।",
   "fc.reason.client_chip": "Ragon का मॉडल सर्वर अभी इस चिप पर नहीं चलता; यह मशीन किसी नोड के क्लाइंट के रूप में Ragon का उपयोग कर सकती है।",
   "fc.reason.client_chip_generation": "इस चिप पीढ़ी ({chip}) पर Ragon की अभी जाँच नहीं हुई है; फ़िलहाल यह किसी नोड के क्लाइंट के रूप में Ragon का उपयोग कर सकती है।",
-  "fc.next.install_node": "install.sh --role node से नोड इंस्टॉल करें (Windows नोड, install.ps1 -Role node, 0.9.10.1 में आएगा)।",
+  "fc.next.install_node": "install.sh --role node से नोड इंस्टॉल करें (Windows पर, install.ps1 -Role node)।",
   "fc.next.install_client": "install.sh (या Windows पर install.ps1) से क्लाइंट इंस्टॉल करें और अपने नेटवर्क के किसी नोड से जुड़ें।",
   "fc.next.free_disk": "नोड इंस्टॉल करने से पहले डिस्क पर लगभग {disk_short_gb} GB और जगह खाली करें।",
   "fc.full": "यह मशीन ({chip}, {memory}, {os}) पूर्ण नोड के रूप में Ragon चलाती है।",
@@ -38,7 +38,7 @@
   "fc.client_os": "Mac इंजन को macOS {min_os} या नए संस्करण की आवश्यकता है; इस Mac पर macOS {os_version} है। अपडेट के बाद यह नोड के रूप में Ragon चलाएगा।",
   "fc.client_chip": "Ragon का मॉडल सर्वर अभी इस चिप पर नहीं चलता; यह मशीन किसी नोड के क्लाइंट के रूप में Ragon का उपयोग कर सकती है।",
   "fc.client_chip_generation": "इस चिप पीढ़ी ({chip}) पर Ragon की अभी जाँच नहीं हुई है; फ़िलहाल यह किसी नोड के क्लाइंट के रूप में Ragon का उपयोग कर सकती है।",
-  "fc.next_node": "install.sh --role node से नोड इंस्टॉल करें (Windows नोड, install.ps1 -Role node, 0.9.10.1 में आएगा)।",
+  "fc.next_node": "install.sh --role node से नोड इंस्टॉल करें (Windows पर, install.ps1 -Role node)।",
   "fc.next_client": "install.sh (या Windows पर install.ps1) से क्लाइंट इंस्टॉल करें और अपने नेटवर्क के किसी नोड से जुड़ें।",
   "fc.next_free_disk": "नोड इंस्टॉल करने से पहले डिस्क पर लगभग {disk_short_gb} GB और जगह खाली करें।"
 }

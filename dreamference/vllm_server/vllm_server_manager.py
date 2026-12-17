@@ -20,6 +20,7 @@ from dreamference.config.container_log_options import ContainerLogOptions
 from dreamference.config.dreamference_config import (
     DEFAULT_GUIDED_DECODING_BACKEND,
 )
+from dreamference.config.host_mount_sources import HostMountSources
 from dreamference.config.ports import DEFAULT_MODEL_PORT, DEFAULT_VLLM_HOST
 from dreamference.hardware.gpu_platform import (
     PLATFORM_STRIX_HALO_LINUX,
@@ -1113,8 +1114,9 @@ class VLLMServerManager:
         from dreamference.hardware.model_downloader import ModelDownloader
 
         dgx_cache = str(Path("~/.cache/dreamference").expanduser())
-        Path(dgx_cache).mkdir(parents=True, exist_ok=True)
-        Path(VLLM_CACHE_HOME).mkdir(parents=True, exist_ok=True)
+        # Created as the user before Docker can create them as root (HostMountSources).
+        HostMountSources.prepare()
+        HostMountSources.ensure_dir(Path(VLLM_CACHE_HOME))
 
         # Leave the host some CPU so the desktop keeps scheduling during model load.
         total_cpus = os.cpu_count() or 1
@@ -1852,19 +1854,21 @@ class VLLMServerManager:
             )
             try:
                 subprocess.run(
-                    [
-                        "docker",
-                        "run",
-                        "--rm",
-                        *ContainerLogOptions.args("engine"),
-                        "-v",
-                        f"{Path.home() / '.cache' / 'dreamference'}:/root/.cache/dreamference",
-                        "--entrypoint",
-                        "rm",
-                        docker_image,
-                        "-rf",
-                        f"{CONTAINER_VLLM_CACHE_ROOT}/torch_compile_cache",
-                    ],
+                    HostMountSources.ensure(
+                        [
+                            "docker",
+                            "run",
+                            "--rm",
+                            *ContainerLogOptions.args("engine"),
+                            "-v",
+                            f"{Path.home() / '.cache' / 'dreamference'}:/root/.cache/dreamference",
+                            "--entrypoint",
+                            "rm",
+                            docker_image,
+                            "-rf",
+                            f"{CONTAINER_VLLM_CACHE_ROOT}/torch_compile_cache",
+                        ]
+                    ),
                     check=True,
                     capture_output=True,
                     timeout=120,
@@ -2026,6 +2030,7 @@ class VLLMServerManager:
             )[1:],
             "--plan-only",
         ]
+        HostMountSources.ensure(cmd)
         try:
             out = subprocess.run(cmd, capture_output=True, text=True, timeout=120, check=False)
         except (OSError, subprocess.SubprocessError):
@@ -2154,6 +2159,9 @@ class VLLMServerManager:
         # indexer holds memory the pre-flight below would count as free.
         self._stop_index_scopes()
         self.check_host_safety()
+        # The folders the containers below mount, created as the user before the first Docker
+        # call (ragon-serve's plan run): Docker would create them as root (HostMountSources).
+        HostMountSources.prepare()
 
         # Check memory availability.
         #
@@ -2518,7 +2526,9 @@ class VLLMServerManager:
         from dreamference.vllm_server.adapter_serving import AdapterServing
 
         serve_adapters = AdapterServing.prepare(model, docker_image, gate and not api_key, engine)
-        cmd = self.build_launch_command(**launch, gate=gate, serve_adapters=serve_adapters)
+        cmd = HostMountSources.ensure(
+            self.build_launch_command(**launch, gate=gate, serve_adapters=serve_adapters)
+        )
 
         # Step 3: Cleanup potential container name conflicts prior to launch
         if cmd and cmd[0] == DOCKER_BINARY:

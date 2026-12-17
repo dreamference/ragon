@@ -78,6 +78,7 @@ pub mod monitor;
 pub mod night;
 pub mod night_node;
 pub mod night_run;
+pub mod night_send;
 pub mod no_new_privs;
 mod destination;
 pub mod node;
@@ -804,6 +805,14 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         && let Some(line) = night::startup_line(&dir, &cwd)
     {
         notice::say(&line);
+    }
+    // A client's sender (night_send.rs, no ragon-admin here): tasks queued for a node and tasks a node holds are
+    // looked after in a thread nobody waits for.
+    if interactive
+        && night_send::is_sender(night::runner_present())
+        && let Some(dir) = night::night_dir()
+    {
+        night_send::in_background(dir);
     }
 
     // Where the model server is: configuration, this machine if it is a node, or a node found on

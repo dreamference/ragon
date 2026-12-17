@@ -59,6 +59,9 @@ INDEX_FILES: Final[tuple[tuple[str, str], ...]] = (
 )
 CHAT_MAP: Final[str] = "chat/threads.json"
 SERVED_ACCOUNT: Final[str] = "web/served-account.json"
+PROC_FDS: Final[Path] = Path("/proc/self/fd")
+LSOF: Final[str] = "/usr/sbin/lsof"
+LSOF_TIMEOUT_S: Final[int] = 30
 PROJECT_TABLES: Final[tuple[str, ...]] = ("[projects.", '[projects."')
 PRIVATE_DIR: Final[int] = 0o700
 PRIVATE_FILE: Final[int] = 0o600
@@ -564,37 +567,57 @@ class AccountsThreadMove:
     def _refuse_open(cls, *homes: Path) -> None:
         """Refuses while any process holds one of the homes' databases open (an app-server)."""
         wanted = {str((home / name).resolve()) for home in homes for name in DATABASES}
-        if not Path("/proc/self/fd").is_dir():
-            cls._refuse_open_lsof(wanted)
-            return
-        for fd_dir in Path("/proc").glob("[0-9]*/fd"):
-            if wanted & cls._open_files(fd_dir):
-                pid = fd_dir.parent.name
-                raise AccountsError(
-                    f"process {pid} has a Ragon database of these homes open: stop it first"
-                )
+        if PROC_FDS.is_dir():
+            holders = [
+                fd_dir.parent.name
+                for fd_dir in Path("/proc").glob("[0-9]*/fd")
+                if wanted & cls._open_files(fd_dir)
+            ]
+        else:
+            holders = cls._lsof_holders(sorted(path for path in wanted if Path(path).exists()))
+        if holders:
+            raise AccountsError(
+                f"process {holders[0]} has a Ragon database of these homes open: stop it first"
+            )
 
     @classmethod
-    def _refuse_open_lsof(cls, wanted: set[str]) -> None:
-        """The same refusal on a host without /proc (macOS), asking lsof about the existing files."""
-        existing = sorted(path for path in wanted if Path(path).exists())
-        if not existing:
-            return
+    def _lsof_holders(cls, paths: list[str]) -> list[str]:
+        """The pids `lsof` names as holding one of the paths (no /proc, as on macOS); fails closed.
+
+        Raises:
+            AccountsError: No `lsof`, or it failed or answered in a way that is not understood.
+        """
+        if not paths:
+            return []
+        lsof = cls._lsof()
+        if lsof is None:
+            raise AccountsError("cannot check for open databases: no /proc and no lsof")
         try:
             done = subprocess.run(
-                ["lsof", "-t", "--", *existing],
+                [lsof, "-F", "pn", "--", *paths],
                 capture_output=True,
                 text=True,
-                timeout=30,
+                timeout=LSOF_TIMEOUT_S,
                 check=False,
             )
-        except (OSError, subprocess.SubprocessError):
-            return
-        pids = done.stdout.split()
-        if pids:
+        except (OSError, subprocess.SubprocessError) as error:
             raise AccountsError(
-                f"process {pids[0]} has a Ragon database of these homes open: stop it first"
-            )
+                f"cannot check for open databases: lsof failed ({error})"
+            ) from error
+        holders = [line[1:] for line in done.stdout.splitlines() if line.startswith("p")]
+        if holders:
+            return holders
+        if done.returncode in (0, 1) and not done.stdout.strip() and not done.stderr.strip():
+            return []
+        detail = (done.stderr or done.stdout).strip()[:200]
+        raise AccountsError(
+            f"cannot check for open databases: lsof exited {done.returncode} ({detail})"
+        )
+
+    @classmethod
+    def _lsof(cls) -> str | None:
+        """The `lsof` binary: macOS's fixed path first (launchd's PATH may lack /usr/sbin)."""
+        return LSOF if Path(LSOF).is_file() else shutil.which("lsof")
 
     @classmethod
     def _open_files(cls, fd_dir: Path) -> set[str]:

@@ -121,6 +121,7 @@
 /.github/pull_request_template.md               @dreamference/docs
 /.github/ISSUE_TEMPLATE/                        @dreamference/docs
 /.github/release-engine-macos.json               @dreamference/release
+/.github/release-clients-macos.json              @dreamference/release
 /install.sh                                     @dreamference/release
 /install.ps1                                    @dreamference/release
 /tests/windows/install-fit.tests.ps1             @dreamference/release
@@ -145,6 +146,7 @@
 /scripts/plugin_mirror.py                       @dreamference/release
 /tests/test_plugin_mirror.py                    @dreamference/release
 /scripts/mac_engine_stage.py                    @dreamference/release
+/scripts/mac_clients_stage.py                   @dreamference/release
 /scripts/release_benchmark.py                   @dreamference/release
 /scripts/release_matrix.py                    @dreamference/release
 /scripts/release_on_green.py                    @dreamference/release
@@ -336,6 +338,8 @@
 /ragon-rs/src/night_timer.rs                     @dreamference/night-shift
 /ragon-rs/src/night_run.rs                       @dreamference/night-shift
 /ragon-rs/src/night_run_tests.rs                 @dreamference/night-shift
+/ragon-rs/src/night_send.rs                      @dreamference/night-shift
+/ragon-rs/src/night_send_tests.rs                @dreamference/night-shift
 
 # Benchmarks
 /dreamference/swe_bench/                        @dreamference/benchmarks
@@ -459,6 +463,7 @@
 /ragon-rs/src/model_registry.rs                   @dreamference/nodes
 /ragon-rs/vectors/model-registry.json            @dreamference/nodes
 /ragon-rs/vectors/model-sync-folders.json        @dreamference/nodes
+/ragon-rs/vectors/night-repo-slugs.json         @dreamference/nodes
 /ragon-rs/src/node_command.rs                    @dreamference/nodes
 /ragon-rs/src/node_pairing.rs                    @dreamference/nodes
 /ragon-rs/src/node_model_transfer.rs             @dreamference/nodes
@@ -520,6 +525,7 @@
 /ragon-rs/web/vectors/account.json               @dreamference/security @dreamference/web @dreamference/desktop
 /ragon-rs/web/vectors/admin.json                 @dreamference/security @dreamference/web @dreamference/desktop
 /ragon-rs/web/vectors/monitor-notices.json       @dreamference/security @dreamference/web
+/ragon-rs/web/vectors/pair.json                  @dreamference/security @dreamference/web
 /ragon-rs/web/vectors/admin-job-receipts.json    @dreamference/web @dreamference/nodes
 /dreamference/admin/admin_actions.json           @dreamference/security @dreamference/web @dreamference/desktop
 /dreamference/admin/catalogue.py                 @dreamference/security @dreamference/web

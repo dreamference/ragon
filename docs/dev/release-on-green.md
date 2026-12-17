@@ -4,6 +4,9 @@ Owner's decision: a release goes out whenever main is green and holds something 
 would notice. Releases were already automatic once started (built, signed and published by
 `release.yml` with no approval); this adds the start.
 
+A planned tag (a minor release or a named patch) is rehearsed as a full draft a day before it:
+[release-runbook.md](release-runbook.md).
+
 ## Where it runs
 
 `.github/workflows/release-on-green.yml`, one job, on `workflow_run` completion of **Release dry

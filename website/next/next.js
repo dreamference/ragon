@@ -231,7 +231,7 @@
     activate(tabs[next]);
   });
 })();
-// Theme switch. The page is dark by default; the top bar's light switch sets data-theme on <html>.
+// Theme switch. The page is light by default; the top bar's switch sets data-theme on <html>.
 // The choice is kept in localStorage under front.theme, on the device. No cookie is set.
 (function () {
   "use strict";
@@ -258,8 +258,8 @@
     root.setAttribute("data-theme", theme);
   }
 
-  // Dark unless the reader chose light before.
-  apply(stored() === "light" ? "light" : "dark");
+  // Light unless the reader chose dark before.
+  apply(stored() === "dark" ? "dark" : "light");
 
   var button = document.querySelector(".top-theme");
   if (!button) {

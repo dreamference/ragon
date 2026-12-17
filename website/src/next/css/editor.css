@@ -21,7 +21,7 @@
 #editor .integration-mark { margin: 0 0 24px; padding: 12px; }
 #editor .integration-mark a { display: inline-block; padding: 12px; }
 #editor .integration-mark img { display: block; height: 32px; width: auto; }
-#editor .integration-mark .mark-light { display: none; }
-[data-theme=light] #editor .integration-mark .mark-light { display: block; }
-[data-theme=light] #editor .integration-mark .mark-dark { display: none; }
+#editor .integration-mark .mark-dark { display: none; }
+[data-theme=dark] #editor .integration-mark .mark-light { display: none; }
+[data-theme=dark] #editor .integration-mark .mark-dark { display: block; }
 #editor .integration-mark small { display: block; margin-top: 8px; font-size: 12px; line-height: 1.5; color: var(--color-ink-soft); }

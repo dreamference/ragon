@@ -1,0 +1,50 @@
+{
+  "_comment": "Repository names on a node (NodeJobSender.repo_slug, night_send::repo_slug): the folder name and ten hex digits of sha1('<sender node id>:<resolved path>'). Paths are resolved ones; the sender id is empty on a client with none.",
+  "cases": [
+    {
+      "sender": "",
+      "path": "/srv/ragon-vectors/demo",
+      "slug": "demo-90299ef216"
+    },
+    {
+      "sender": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+      "path": "/srv/ragon-vectors/demo",
+      "slug": "demo-f6f263cd19"
+    },
+    {
+      "sender": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+      "path": "/srv/ragon-vectors/My Project (v2)",
+      "slug": "My-Project--v2-77e710608d"
+    },
+    {
+      "sender": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+      "path": "/srv/ragon-vectors/.hidden-",
+      "slug": "hidden-3d65196175"
+    },
+    {
+      "sender": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+      "path": "/srv/ragon-vectors/...",
+      "slug": "repo-d11c2d2f19"
+    },
+    {
+      "sender": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+      "path": "/srv/ragon-vectors/naïve repo",
+      "slug": "naïve-repo-d6376650b3"
+    },
+    {
+      "sender": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+      "path": "/srv/ragon-vectors/long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-",
+      "slug": "long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-"
+    },
+    {
+      "sender": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+      "path": "/srv/ragon-vectors/a/b/",
+      "slug": "b-d4f1d3334b"
+    },
+    {
+      "sender": "other-sender",
+      "path": "/srv/ragon-vectors/demo",
+      "slug": "demo-eafcc67d59"
+    }
+  ]
+}

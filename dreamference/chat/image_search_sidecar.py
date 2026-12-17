@@ -29,6 +29,7 @@ from dreamference.chat.docker_bridge import DockerBridge
 from dreamference.chat.searxng_sidecar import SEARXNG_CONTAINER_NAME
 from dreamference.chat.sidecar_network import SIDECAR_NETWORK, SidecarNetwork
 from dreamference.config.container_log_options import ContainerLogOptions
+from dreamference.config.host_mount_sources import HostMountSources
 
 IMAGE_SEARCH_CONTAINER_NAME: Final[str] = "dreamference-image-search"
 IMAGE_SEARCH_HOST_PORT: Final[int] = 8768
@@ -282,7 +283,11 @@ class ImageSearchSidecar:
             )
             return started.returncode == 0
         result = subprocess.run(
-            cls.siglip_command(), capture_output=True, text=True, timeout=300, check=False
+            HostMountSources.ensure(cls.siglip_command()),
+            capture_output=True,
+            text=True,
+            timeout=300,
+            check=False,
         )
         return result.returncode == 0
 
@@ -364,7 +369,7 @@ class ImageSearchSidecar:
             with_siglip,
         )
         result = subprocess.run(
-            command,
+            HostMountSources.ensure(command),
             capture_output=True,
             text=True,
             timeout=300,

@@ -343,7 +343,7 @@ impl Tab {
     fn ask_root(&self) -> String {
         let root = self.server.ask_root();
         let _ = crate::auth::private_dir(&root);
-        root.canonicalize().unwrap_or(root).to_string_lossy().into_owned()
+        plain_path(root.canonicalize().unwrap_or(root).to_string_lossy().into_owned())
     }
 
     async fn send(&mut self, message: Value) -> Result<(), String> {
@@ -898,6 +898,19 @@ pub fn deliver(
     let _ = out.send(event("work://message", value));
 }
 
+/// A path without Windows' verbatim prefix. `canonicalize` answers `\\?\C:\...` there, while a
+/// thread's `cwd` is the plain `C:\...`: the page compares the two. Any other path is unchanged.
+fn plain_path(path: String) -> String {
+    let Some(rest) = path.strip_prefix(r"\\?\") else { return path };
+    if let Some(share) = rest.strip_prefix(r"UNC\") {
+        return format!(r"\\{share}");
+    }
+    if rest.as_bytes().get(1) == Some(&b':') {
+        return rest.to_string();
+    }
+    path
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -938,6 +951,17 @@ mod tests {
         let other = json!({"id": 6, "method": "item/tool/call", "params": {"threadId": "11111111-1111-4111-8111-111111111111", "tool": "other"}}).to_string();
         deliver(&server, &shared, &out, 8, &other, &up_tx);
         assert!(rx.try_recv().is_ok());
+    }
+
+    #[test]
+    fn the_ask_root_is_named_as_a_thread_names_its_cwd() {
+        let plain = |path: &str| plain_path(path.to_string());
+        assert_eq!(plain(r"\\?\C:\Users\u\.ragon\ask"), r"C:\Users\u\.ragon\ask");
+        assert_eq!(plain(r"\\?\UNC\host\home\ask"), r"\\host\home\ask");
+        assert_eq!(plain(r"C:\Users\u\.ragon\ask"), r"C:\Users\u\.ragon\ask");
+        assert_eq!(plain("/home/u/.ragon/ask"), "/home/u/.ragon/ask");
+        // No drive letter (a volume GUID): the prefix is part of the path.
+        assert_eq!(plain(r"\\?\Volume{0}\ask"), r"\\?\Volume{0}\ask");
     }
 
     #[test]

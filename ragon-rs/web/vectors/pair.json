@@ -1,0 +1,93 @@
+{
+  "comment": "HTTP conformance for policy.json's devicePairing routes under PW-33 (`Referrer-Policy: no-referrer`, strict CSP with no inline script, and same-origin `Origin` check). The fixture serves loopback (`127.0.0.1:3100`) and one LAN name (`node.local:3100`).",
+  "cases": [
+    {
+      "name": "GET /pair is public, keeps Referrer-Policy: no-referrer, and loads external /pair.js",
+      "method": "GET",
+      "uri": "/pair?code=valid",
+      "host": "node.local:3100",
+      "status": 200,
+      "referrerPolicy": "no-referrer",
+      "contains": "<script src=\"/pair.js\"></script>"
+    },
+    {
+      "name": "GET /pair.js is public JavaScript served with Referrer-Policy: no-referrer",
+      "method": "GET",
+      "uri": "/pair.js",
+      "host": "node.local:3100",
+      "status": 200,
+      "referrerPolicy": "no-referrer",
+      "contentType": "text/javascript; charset=utf-8",
+      "contains": "fetch(\"/pair\""
+    },
+    {
+      "name": "raw HTML form POST under Referrer-Policy: no-referrer sends Origin: null and is refused 403 without spending code",
+      "method": "POST",
+      "uri": "/pair",
+      "host": "node.local:3100",
+      "origin": "null",
+      "code": "valid",
+      "status": 403,
+      "spendsCode": false
+    },
+    {
+      "name": "POST /pair without Origin header is refused 403 without spending code",
+      "method": "POST",
+      "uri": "/pair",
+      "host": "node.local:3100",
+      "origin": null,
+      "code": "valid",
+      "status": 403,
+      "spendsCode": false
+    },
+    {
+      "name": "cross-site POST /pair is refused 403 without spending code",
+      "method": "POST",
+      "uri": "/pair",
+      "host": "node.local:3100",
+      "origin": "http://evil.example",
+      "code": "valid",
+      "status": 403,
+      "spendsCode": false
+    },
+    {
+      "name": "POST /pair to an unserved Host is refused 421 without spending code",
+      "method": "POST",
+      "uri": "/pair",
+      "host": "evil.example:3100",
+      "origin": "http://evil.example:3100",
+      "code": "valid",
+      "status": 421,
+      "spendsCode": false
+    },
+    {
+      "name": "same-origin script fetch POST /pair with concrete LAN Origin and no Referer pairs device and sets HttpOnly SameSite=Strict cookie",
+      "method": "POST",
+      "uri": "/pair",
+      "host": "node.local:3100",
+      "origin": "http://node.local:3100",
+      "code": "valid",
+      "status": 303,
+      "setsDeviceCookie": true,
+      "spendsCode": true
+    },
+    {
+      "name": "replaying a spent pairing code with valid same-origin Origin answers 401",
+      "method": "POST",
+      "uri": "/pair",
+      "host": "node.local:3100",
+      "origin": "http://node.local:3100",
+      "code": "spent",
+      "status": 401
+    },
+    {
+      "name": "wrong pairing code with valid same-origin Origin answers 401",
+      "method": "POST",
+      "uri": "/pair",
+      "host": "127.0.0.1:3100",
+      "origin": "http://127.0.0.1:3100",
+      "code": "wrong",
+      "status": 401
+    }
+  ]
+}

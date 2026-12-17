@@ -18,7 +18,7 @@
   "fc.not_measured": "pas encore mesuré",
   "fc.os.any": "Windows ou Linux",
   "fc.compare.apple_m5_max": "Nouveau dans 0.9.10 : avec les projections Q4 activées par défaut, l'écriture de réponses courtes atteint 103.1 tok/s (mesuré le 6 décembre 2026 ; optimisations de vitesse en test final). Pas d'entrée image dans 0.9.10 (prévue dans 0.9.11).",
-  "fc.compare.amd_windows": "Nouveau dans 0.9.10 (le moteur ; le nœud Windows arrive dans 0.9.10.1) : lit et écrit 1.6 à 2.0 fois plus vite qu'un exécuteur local généraliste sur la même machine ; chargement à chaud en 5.63 s et mémoire au repos à 32K de 24.74 GiB (mesuré le 6 décembre 2026 ; test d'endurance en phase finale).",
+  "fc.compare.amd_windows": "Nouveau dans 0.9.10 (le moteur ; le nœud Windows est nouveau dans 0.9.10.1) : lit et écrit 1.6 à 2.0 fois plus vite qu'un exécuteur local généraliste sur la même machine ; chargement à chaud en 5.63 s et mémoire au repos à 32K de 24.74 GiB (mesuré le 6 décembre 2026 ; test d'endurance en phase finale).",
   "fc.reason.full": "Cette machine ({chip}, {memory}, {os}) fait tourner Ragon comme nœud complet.",
   "fc.reason.entry": "Cette machine ({chip}, {memory}, {os}) fait tourner Ragon comme nœud d'entrée : la même vitesse par conversation que le modèle 128 GB, avec moins de conversations simultanées.",
   "fc.reason.client_memory": "{memory} ne suffisent pas à loger le modèle avec une marge de travail ; cette machine peut utiliser Ragon comme client d'un nœud.",
@@ -27,7 +27,7 @@
   "fc.reason.client_os": "Le moteur Mac exige macOS {min_os} ou ultérieur ; ce Mac dispose de macOS {os_version}. Après mise à jour, il fera tourner Ragon comme nœud.",
   "fc.reason.client_chip": "Le serveur de modèle de Ragon ne tourne pas encore sur cette puce ; cette machine peut utiliser Ragon comme client d'un nœud.",
   "fc.reason.client_chip_generation": "Ragon n'a pas encore été vérifié sur cette génération de puce ({chip}) ; pour l'instant elle peut utiliser Ragon comme client d'un nœud.",
-  "fc.next.install_node": "Installez le nœud via install.sh --role node (le nœud Windows, install.ps1 -Role node, arrive dans 0.9.10.1).",
+  "fc.next.install_node": "Installez le nœud via install.sh --role node (sous Windows, install.ps1 -Role node).",
   "fc.next.install_client": "Installez le client via install.sh (ou install.ps1 sous Windows) et connectez-vous à un nœud de votre réseau.",
   "fc.next.free_disk": "Libérez environ {disk_short_gb} GB d'espace disque supplémentaire avant d'installer le nœud.",
   "fc.full": "Cette machine ({chip}, {memory}, {os}) fait tourner Ragon comme nœud complet.",
@@ -38,7 +38,7 @@
   "fc.client_os": "Le moteur Mac exige macOS {min_os} ou ultérieur ; ce Mac dispose de macOS {os_version}. Après mise à jour, il fera tourner Ragon comme nœud.",
   "fc.client_chip": "Le serveur de modèle de Ragon ne tourne pas encore sur cette puce ; cette machine peut utiliser Ragon comme client d'un nœud.",
   "fc.client_chip_generation": "Ragon n'a pas encore été vérifié sur cette génération de puce ({chip}) ; pour l'instant elle peut utiliser Ragon comme client d'un nœud.",
-  "fc.next_node": "Installez le nœud via install.sh --role node (le nœud Windows, install.ps1 -Role node, arrive dans 0.9.10.1).",
+  "fc.next_node": "Installez le nœud via install.sh --role node (sous Windows, install.ps1 -Role node).",
   "fc.next_client": "Installez le client via install.sh (ou install.ps1 sous Windows) et connectez-vous à un nœud de votre réseau.",
   "fc.next_free_disk": "Libérez environ {disk_short_gb} GB d'espace disque supplémentaire avant d'installer le nœud."
 }

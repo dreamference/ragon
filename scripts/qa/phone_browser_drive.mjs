@@ -224,7 +224,9 @@ async function runFlow(req, nextLine) {
       throw new Error(`Expected unpaired 401 on /, got status=${rootStatus} data-unpaired=${unpairedAttr}`);
     }
 
-    // 3. Pair by handing over the pairing link (no camera).
+    // 3. Pair through the real /pair form (no injected fetch fallback): verify Referrer-Policy:
+    // no-referrer stays enforced on GET /pair, verify typing and submitting the real form sends a
+    // concrete same-origin Origin header via /pair.js, pairs the device, and unlocks /.
     const pairResp = await page.goto(req.pairLink, {
       waitUntil: "domcontentloaded",
       timeout: 30_000,
@@ -232,67 +234,56 @@ async function runFlow(req, nextLine) {
     if (!pairResp || pairResp.status() !== 200) {
       throw new Error(`Pairing link returned status=${pairResp ? pairResp.status() : 0}`);
     }
+    const pairHeaders = await pairResp.allHeaders();
+    if (pairHeaders["referrer-policy"] !== "no-referrer") {
+      throw new Error(
+        `Expected Referrer-Policy: no-referrer on GET /pair, got ${pairHeaders["referrer-policy"] || "(absent)"}`,
+      );
+    }
     const prefilled = await page.locator("#code").inputValue();
     if (!/^\d{8}$/.test(prefilled)) {
       throw new Error(`Pairing code input was not prefilled with 8 digits (length=${prefilled.length})`);
     }
+    // Also exercise opening bare /pair without ?code= and typing the 8-digit code into the real form.
+    const barePairResp = await page.goto(`${req.baseUrl}/pair`, {
+      waitUntil: "domcontentloaded",
+      timeout: 30_000,
+    });
+    if (!barePairResp || barePairResp.status() !== 200) {
+      throw new Error(`GET /pair returned status=${barePairResp ? barePairResp.status() : 0}`);
+    }
+    await page.locator("#code").fill(prefilled);
     await page.locator("#name").fill(req.deviceName || `qa-${engine}`);
-    let pairMethod = "html-form";
-    let formOriginNull403 = false;
-    let formSubmitFailed = false;
-    try {
-      const [postPairResp] = await Promise.all([
-        page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: 20_000 }),
-        page.locator('form[action="/pair"] button[type="submit"]').click(),
-      ]);
-      if (new URL(page.url()).pathname !== "/") {
-        if (postPairResp && postPairResp.status() === 403) {
-          formOriginNull403 = true;
-          formSubmitFailed = true;
-        } else {
-          const bodyTxt = (await page.locator("body").innerText().catch(() => "")).slice(0, 240);
-          throw new Error(
-            `POST /pair stayed at ${page.url()} status=${postPairResp ? postPairResp.status() : 0}: ${bodyTxt}`,
-          );
-        }
-      }
-    } catch (navErr) {
-      // WebKit WPE surfaces the server's immediate 403 close on Origin:null form POST as connection reset.
-      const msg = String(navErr && navErr.message ? navErr.message : navErr);
-      if (msg.includes("Connection reset") || msg.includes("frame was detached")) {
-        formOriginNull403 = true;
-        formSubmitFailed = true;
-      } else {
-        throw navErr;
-      }
-    }
 
-    if (formSubmitFailed) {
-      if (req.strictForm) {
-        throw new Error("HTML form POST /pair rejected with 403 due to Referrer-Policy: no-referrer (Origin: null)");
-      }
-      await page.goto(req.pairLink, { waitUntil: "domcontentloaded", timeout: 30_000 });
-      const codeVal = await page.locator("#code").inputValue();
-      const nameVal = req.deviceName || `qa-${engine}`;
-      const fetchStatus = await page.evaluate(
-        async ({ code, name }) => {
-          const body = new URLSearchParams({ code, name }).toString();
-          const r = await fetch("/pair", {
-            method: "POST",
-            headers: { "Content-Type": "application/x-www-form-urlencoded" },
-            body,
-            credentials: "same-origin",
-          });
-          return r.status;
-        },
-        { code: codeVal, name: nameVal },
+    const navToRoot = page.waitForURL((url) => url.pathname === "/", { timeout: 20_000 });
+    navToRoot.catch(() => {});
+    const [postPairResp] = await Promise.all([
+      page.waitForResponse(
+        (resp) => new URL(resp.url()).pathname === "/pair" && resp.request().method() === "POST",
+        { timeout: 20_000 },
+      ),
+      page.locator('form[action="/pair"] button[type="submit"]').click(),
+    ]);
+    const postHeaders = await postPairResp
+      .request()
+      .allHeaders()
+      .catch(() => postPairResp.request().headers());
+    const postOrigin = postHeaders["origin"] || "";
+    const formOriginNull403 = postPairResp.status() === 403 && postOrigin === "null";
+    if (postPairResp.status() !== 303 && postPairResp.status() !== 200) {
+      const bodyTxt = (await postPairResp.text().catch(() => "")).slice(0, 240);
+      throw new Error(
+        `Real form POST /pair failed with status=${postPairResp.status()} origin=${JSON.stringify(postOrigin)}: ${bodyTxt}`,
       );
-      if (fetchStatus !== 200 && fetchStatus !== 303) {
-        throw new Error(`Same-origin fetch POST /pair failed with status=${fetchStatus}`);
-      }
-      pairMethod = "same-origin-fetch-fallback(form-origin-null-403)";
-      await page.goto(`${req.baseUrl}/`, { waitUntil: "domcontentloaded", timeout: 30_000 });
     }
+    if (!postOrigin || postOrigin === "null") {
+      throw new Error(
+        `Expected concrete same-origin Origin on POST /pair, got origin=${JSON.stringify(postOrigin)}`,
+      );
+    }
+    await navToRoot;
+    await page.waitForLoadState("domcontentloaded");
+    const pairMethod = "real-form-submit(/pair.js)";
 
     const afterPairAttr = await page.locator("html").getAttribute("data-unpaired");
     if (afterPairAttr === "1") {

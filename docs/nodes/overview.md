@@ -3,13 +3,13 @@
 A **node** is a machine that serves Ragon's model. Every other computer that uses it is a **client**.
 
 !!! note "Node platforms in 0.9.9.2 and 0.9.10"
-    0.9.10 was released in December 2026, and the release installer installs it. A node is an **NVIDIA DGX Spark** (or a compatible 128 GB machine). <span class="new-0910">New in 0.9.10</span> adds full node support on **Linux on AMD Ryzen AI Max** (64 GB+, in final testing). The **Apple silicon Mac node** (M5 Max and M5 Pro, 64 GB+) and the **Windows 11 node on AMD Ryzen AI Max** (64 GB+) come in 0.9.10.1, about a week after 0.9.10; the macOS and Windows clients ship in 0.9.10. Machines with **32 GiB** of memory are client-only and are refused in plain words if `ragon-serve` is started on them.
+    0.9.10 was released in December 2026, and the release installer installs it. A node is an **NVIDIA DGX Spark** (or a compatible 128 GB machine). <span class="new-0910">New in 0.9.10</span> adds full node support on **Linux on AMD Ryzen AI Max** (64 GB+, in final testing). The **Apple silicon Mac node** (M5 Max and M5 Pro, 64 GB+) and the **Windows 11 node on AMD Ryzen AI Max** (64 GB+) are available from 0.9.10.1 (December 2026); the macOS and Windows clients ship in 0.9.10. Machines with **32 GiB** of memory are client-only and are refused in plain words if `ragon-serve` is started on them.
 
 | Node platform | Memory tiers | Engine & capabilities | Status |
 | --- | --- | --- | --- |
 | **NVIDIA DGX Spark and compatible machines** | 128 GB unified | `ragon-serve` (CUDA) and SGLang fallback; text, structured JSON output and image input | Available in 0.9.9.2 |
-| **Apple silicon Mac** (M5 Max, M5 Pro) | 64 GB entry · 128 GB full | `ragon-serve` (Metal, native), Q4 projections and Neural Engine by default; HTTP 400 image refusal in 0.9.10 (image input arrives in 0.9.11); structured output in final testing | Comes in 0.9.10.1 (about a week after 0.9.10) |
-| **Windows 11 on AMD Ryzen AI Max+ 395** | 64 GB entry · 128 GB full | `ragon-serve.exe` (HIP, native under `ragon-node`); text and structured output; HTTP 400 image refusal | Comes in 0.9.10.1 (about a week after 0.9.10) |
+| **Apple silicon Mac** (M5 Max, M5 Pro) | 64 GB entry · 128 GB full | `ragon-serve` (Metal, native), Q4 projections and Neural Engine by default; HTTP 400 image refusal in 0.9.10 (image input arrives in 0.9.11); structured output in final testing | From 0.9.10.1 |
+| **Windows 11 on AMD Ryzen AI Max+ 395** | 64 GB entry · 128 GB full | `ragon-serve.exe` (HIP, native under `ragon-node`); text and structured output; HTTP 400 image refusal | From 0.9.10.1 |
 | **Linux on AMD Ryzen AI Max+ 395** (Ubuntu 24.04) | 64 GB entry (36–40 GB carve-out) · 128 GB full (64 GB carve-out) | `ragon-serve-hip` container; text and structured output; HTTP 400 image refusal | <span class="new-0910">New in 0.9.10</span> ([setup guide](amd-linux.md), in final testing) |
 
 A client finds its node by itself on your network. You can also name one with `RAGON_NODE=<host>` or `ragon node use <name>`, and `ragon node list` shows what it found.

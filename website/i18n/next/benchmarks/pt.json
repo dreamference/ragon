@@ -17,7 +17,7 @@
   "benchmarks.row.mac": "Mac Apple silicon (M5 Max e M5 Pro) · nó na 0.9.10.1",
   "benchmarks.mac.max": "M5 Max, 128 GB de memória",
   "benchmarks.mac.pro": "M5 Pro, 64 GB de memória",
-  "benchmarks.mac.speed_note": "Chega na 0.9.10.1: suporte completo no macOS 27.2+ com projeções Q4 e Neural Engine ativos por predefinição; escrita curta acima, leitura de 32K a 934 tok/s no M5 Max e primeiro token de 4 fluxos em 0.691 s no M5 Pro (medido a 6 de dezembro de 2026; otimizações e remedição em testes finais).",
+  "benchmarks.mac.speed_note": "Novo na 0.9.10.1: suporte completo no macOS 27.2+ com projeções Q4 e Neural Engine ativos por predefinição; escrita curta acima, leitura de 32K a 934 tok/s no M5 Max e primeiro token de 4 fluxos em 0.691 s no M5 Pro (medido a 6 de dezembro de 2026; otimizações e remedição em testes finais).",
   "benchmarks.mac.tasks_note": "Verificação de qualidade Q4 no M5 Max (medido a 6 de dezembro de 2026); saída estruturada Metal em testes finais. Sem entrada de imagem na 0.9.10 (chega na 0.9.11).",
   "benchmarks.more.note": "A 0.9.10 foi lançada em dezembro de 2026; --auto-prefix mantém-se desligado por predefinição. No DGX Spark na 0.9.7, o SGLang liderava no primeiro token com 4 fluxos e turnos quentes.",
   "benchmarks.machine.spark": "DGX Spark",

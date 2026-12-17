@@ -14,7 +14,7 @@ Ragon is an OpenAI Codex fork that runs entirely on a desk-side NVIDIA DGX Spark
 Your own AI coding agent. On your desk. Nothing leaves. Ragon turns a supported machine into a private AI that codes, searches and answers for you, with no cloud account, no API bill and no telemetry.
 
 !!! note "0.9.10 was released in December 2026"
-    The release installer installs **0.9.10** (DGX Spark and Linux on AMD Ryzen AI Max nodes, plus Linux, macOS and Windows clients and the Windows engine package). Everything new in 0.9.10 — Linux on AMD Ryzen AI Max nodes, the Windows client and engine package, Admin mode, the VS Code extension, Scheduled Automations and Desk work — carries a <span class="new-0910">New in 0.9.10</span> badge across these docs. The Apple silicon Mac node and the Windows 11 node on AMD Ryzen AI Max come in 0.9.10.1, about a week after 0.9.10.
+    The release installer installs **0.9.10.1** (DGX Spark and Linux on AMD Ryzen AI Max nodes, plus Linux, macOS and Windows clients, the Windows engine package, and from 0.9.10.1 the Apple silicon Mac and Windows 11 nodes). Everything new in 0.9.10 — Linux on AMD Ryzen AI Max nodes, the Windows client and engine package, Admin mode, the VS Code extension, Scheduled Automations and Desk work — carries a <span class="new-0910">New in 0.9.10</span> badge across these docs.
 
 ## Main paths { .visually-hidden }
 
@@ -72,13 +72,13 @@ Your own AI coding agent. On your desk. Nothing leaves. Ragon turns a supported 
 
 </div>
 
-Ragon serves a strong open model on your own node — an NVIDIA DGX Spark today, joined in 0.9.10 (<span class="new-0910">New in 0.9.10</span>) by AMD Ryzen AI Max machines on Ubuntu 24.04 LTS (64 GB+), with Apple silicon Macs (M5 Max and M5 Pro, 64 GB+) and Windows 11 on AMD Ryzen AI Max in 0.9.10.1 — and puts its agent in front of it: in a terminal, in a browser, in a desktop window, in VS Code and on your phone.
+Ragon serves a strong open model on your own node — an NVIDIA DGX Spark today, joined in 0.9.10 (<span class="new-0910">New in 0.9.10</span>) by AMD Ryzen AI Max machines on Ubuntu 24.04 LTS (64 GB+), with Apple silicon Macs (M5 Max and M5 Pro, 64 GB+) and Windows 11 on AMD Ryzen AI Max from 0.9.10.1 — and puts its agent in front of it: in a terminal, in a browser, in a desktop window, in VS Code and on your phone.
 
 ## Choose where to start
 
 | Path | Use it when | Where it runs |
 |---|---|---|
-| [Installation](get-started/installation.md) | You want to install Ragon on a node or client | DGX Spark today; Linux AMD nodes <span class="new-0910">New in 0.9.10</span>; Mac and Windows AMD nodes in 0.9.10.1 |
+| [Installation](get-started/installation.md) | You want to install Ragon on a node or client | DGX Spark today; Linux AMD nodes <span class="new-0910">New in 0.9.10</span>; Mac and Windows AMD nodes from 0.9.10.1 |
 | [Will it run on your machine?](get-started/will-it-run.md) | You want to check your chip, OS and memory before installing | `fit.sh` / `fit.ps1` (<span class="new-0910">New in 0.9.10</span>) or [System requirements](get-started/system-requirements.md) |
 | [Terminal agent](terminal/overview.md) | You work in a repository from a shell | Any node, or a Linux, Mac or Windows client |
 | [Web UI](apps/web.md), [desktop app](apps/desktop/use.md) and [VS Code](ide.md) | You want Ask, Work and Admin in a window or editor | Browser, `ragon-app` on Linux/macOS/Windows, or VS Code (<span class="new-0910">New in 0.9.10</span>) |

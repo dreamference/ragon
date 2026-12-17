@@ -187,7 +187,7 @@ async fn every_route_but_the_sign_in_pages_needs_a_credential_on_loopback_too() 
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {uri}");
         assert!(headers.get(header::CONTENT_SECURITY_POLICY).unwrap().to_str().unwrap().starts_with("default-src 'none'"));
     }
-    for uri in ["/pair", "/pair.css"] {
+    for uri in ["/pair", "/pair.css", "/pair.js"] {
         let (status, _, _) = call(&server, request("GET", uri).body(Body::empty()).unwrap()).await;
         assert_eq!(status, StatusCode::OK, "{uri}");
     }
@@ -353,6 +353,150 @@ async fn a_pairing_code_pairs_one_device_once() {
         call(&server, request("GET", "/healthz").header(header::COOKIE, &device).body(Body::empty()).unwrap()).await.0,
         StatusCode::UNAUTHORIZED
     );
+}
+
+#[tokio::test]
+async fn browser_pairing_submits_same_origin_fetch_while_origin_null_form_post_stays_refused() {
+    let scratch = scratch("pair-browser");
+    let server = Server::new(config(&scratch.dir, 3100, vec!["node.local".to_string()])).unwrap();
+    let code = auth::issue_pairing_code(&server.config.state_dir).unwrap();
+
+    // 1. Browser loads GET /pair?code=... and receives Referrer-Policy: no-referrer + external /pair.js.
+    let get_page = Request::builder()
+        .method("GET")
+        .uri(format!("/pair?code={code}"))
+        .header(header::HOST, "node.local:3100")
+        .body(Body::empty())
+        .unwrap();
+    let (status, headers, page_body) = call(&server, get_page).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::REFERRER_POLICY], "no-referrer");
+    assert!(!headers[header::CONTENT_SECURITY_POLICY].to_str().unwrap().contains("script-src 'self' 'unsafe-inline'"));
+    assert!(page_body.contains(&format!("value=\"{code}\"")));
+    assert!(page_body.contains("<script src=\"/pair.js\"></script>"));
+
+    let get_script = Request::builder()
+        .method("GET")
+        .uri("/pair.js")
+        .header(header::HOST, "node.local:3100")
+        .body(Body::empty())
+        .unwrap();
+    let (js_status, js_headers, js_body) = call(&server, get_script).await;
+    assert_eq!(js_status, StatusCode::OK);
+    assert_eq!(js_headers[header::CONTENT_TYPE], "text/javascript; charset=utf-8");
+    assert_eq!(js_headers[header::REFERRER_POLICY], "no-referrer");
+    assert!(js_body.contains("fetch(\"/pair\""));
+
+    // 2. A raw HTML <form method="post" action="/pair"> navigation under Referrer-Policy: no-referrer
+    // sends `Origin: null` and omits `Referer`; `origin_ok` refuses it with 403 without spending the code.
+    let raw_form_post = Request::builder()
+        .method("POST")
+        .uri("/pair")
+        .header(header::HOST, "node.local:3100")
+        .header(header::ORIGIN, "null")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .header("sec-fetch-mode", "navigate")
+        .header("sec-fetch-dest", "document")
+        .body(Body::from(format!("code={code}&name=My+phone")))
+        .unwrap();
+    let (form_status, _, form_body) = call(&server, raw_form_post).await;
+    assert_eq!(form_status, StatusCode::FORBIDDEN);
+    assert_eq!(form_body, "Requests from other sites are refused.\n");
+    assert!(auth::load_devices(&server.config.state_dir).is_empty());
+
+    // 3. The exact request `/pair.js` sends via same-origin `fetch("/pair", { method: "POST", ... })`
+    // under Referrer-Policy: no-referrer: concrete `Origin`, no `Referer`, URL-encoded form body.
+    let script_fetch_post = Request::builder()
+        .method("POST")
+        .uri("/pair")
+        .header(header::HOST, "node.local:3100")
+        .header(header::ORIGIN, "http://node.local:3100")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .header("sec-fetch-mode", "cors")
+        .header("sec-fetch-site", "same-origin")
+        .header("sec-fetch-dest", "empty")
+        .body(Body::from(format!("code={code}&name=My+phone")))
+        .unwrap();
+    let (fetch_status, fetch_headers, _) = call(&server, script_fetch_post).await;
+    assert_eq!(fetch_status, StatusCode::SEE_OTHER);
+    assert_eq!(fetch_headers[header::LOCATION], "/");
+    let cookie = fetch_headers[header::SET_COOKIE].to_str().unwrap().to_string();
+    assert!(cookie.starts_with("ragon_device=") && cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"));
+    let device_cookie = cookie.split(';').next().unwrap();
+    let authed = Request::builder()
+        .method("GET")
+        .uri("/healthz")
+        .header(header::HOST, "node.local:3100")
+        .header(header::COOKIE, device_cookie)
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(call(&server, authed).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn device_pairing_conformance_vectors_hold() {
+    let policy = ragon_web_server::policy::Policy::embedded();
+    assert_eq!(policy.device_pairing.path, "/pair");
+    assert_eq!(policy.device_pairing.script_path, "/pair.js");
+    assert_eq!(policy.device_pairing.referrer_policy, "no-referrer");
+
+    let scratch = scratch("pair-vectors");
+    let server = Server::new(config(&scratch.dir, 3100, vec!["node.local".to_string()])).unwrap();
+    let valid_code = auth::issue_pairing_code(&server.config.state_dir).unwrap();
+    let wrong_code = if valid_code == "00000000" { "11111111" } else { "00000000" };
+    let vectors: Value = serde_json::from_str(include_str!("../vectors/pair.json")).unwrap();
+    let mut spent = false;
+
+    for case in vectors["cases"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let method = case["method"].as_str().unwrap();
+        let uri = case["uri"].as_str().unwrap().replace("code=valid", &format!("code={valid_code}"));
+        let host = case["host"].as_str().unwrap();
+        let mut builder = Request::builder().method(method).uri(uri).header(header::HOST, host);
+        if let Some(origin) = case.get("origin").and_then(Value::as_str) {
+            builder = builder.header(header::ORIGIN, origin);
+        }
+        let body = if method == "POST" {
+            builder = builder.header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+            let code = match case["code"].as_str().unwrap() {
+                "valid" | "spent" => valid_code.as_str(),
+                "wrong" => wrong_code,
+                other => other,
+            };
+            Body::from(format!("code={code}&name=conformance-phone"))
+        } else {
+            Body::empty()
+        };
+        let devices_before = auth::load_devices(&server.config.state_dir).len();
+        let (status, headers, text) = call(&server, builder.body(body).unwrap()).await;
+        assert_eq!(status.as_u16(), case["status"].as_u64().unwrap() as u16, "{name}: {text}");
+        if let Some(rp) = case.get("referrerPolicy").and_then(Value::as_str) {
+            assert_eq!(headers[header::REFERRER_POLICY], rp, "{name}");
+        }
+        if let Some(ct) = case.get("contentType").and_then(Value::as_str) {
+            assert_eq!(headers[header::CONTENT_TYPE], ct, "{name}");
+        }
+        if let Some(snippet) = case.get("contains").and_then(Value::as_str) {
+            assert!(text.contains(snippet), "{name}: missing {snippet:?} in {text:?}");
+        }
+        if case.get("setsDeviceCookie").and_then(Value::as_bool) == Some(true) {
+            let cookie = headers[header::SET_COOKIE].to_str().unwrap();
+            assert!(cookie.starts_with("ragon_device=") && cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"), "{name}: {cookie}");
+            assert_eq!(headers[header::LOCATION], "/", "{name}");
+        }
+        match case.get("spendsCode").and_then(Value::as_bool) {
+            Some(false) => {
+                assert!(!spent, "{name}");
+                assert_eq!(auth::load_devices(&server.config.state_dir).len(), devices_before, "{name}");
+            }
+            Some(true) => {
+                spent = true;
+                assert_eq!(auth::load_devices(&server.config.state_dir).len(), devices_before + 1, "{name}");
+            }
+            None => {}
+        }
+    }
+    assert!(spent, "conformance suite must exercise the code-spending success case");
 }
 
 #[tokio::test]

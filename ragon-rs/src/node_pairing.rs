@@ -26,6 +26,9 @@ pub const KEY_COMMENT: &str = "ragon-node";
 /// ProgramData tree) but from what OpenSSH reads for a non-administrator account.
 pub const AUTHORIZED_KEYS: &str = ".ssh/authorized_keys";
 
+/// How long `pair` waits for the node to answer through the new key.
+const PAIR_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
 /// Whether `id` may name a node: it names a record file and a host-key alias.
 pub fn is_node_id(id: &str) -> bool {
     let bytes = id.as_bytes();
@@ -198,6 +201,15 @@ pub fn ssh_options(key: &Path, known_hosts: &Path, node_id: &str, port: u16, acc
     args.extend(["-o".into(), format!("StrictHostKeyChecking={}", if accept_new { "accept-new" } else { "yes" })]);
     args.extend(["-o".into(), "ConnectTimeout=10".into()]);
     args
+}
+
+/// The options of the one login that may ask for a password: `ssh_options` while pairing, with
+/// `BatchMode=no` in place of `BatchMode=yes` (removing only the value left a bare `-o` that ssh refuses).
+pub fn authorize_options(key: &Path, known_hosts: &Path, node_id: &str, port: u16) -> Vec<String> {
+    ssh_options(key, known_hosts, node_id, port, true)
+        .into_iter()
+        .map(|a| if a == "BatchMode=yes" { "BatchMode=no".to_string() } else { a })
+        .collect()
 }
 
 /// Offers this one key and no other (many agent keys end a login with "Too many authentication failures").
@@ -626,6 +638,7 @@ pub fn run_pair(target: &str, port: u16) -> i32 {
     let probe = Command::new("ssh")
         .args(["-p", &port.to_string(), "-o", &format!("UserKnownHostsFile={}", known.display())])
         .args(["-o", "StrictHostKeyChecking=accept-new", "-o", "HostKeyAlias=ragon-node-pending"])
+        .arg("-n")
         .arg(target)
         .arg("ragon node id")
         .stderr(Stdio::inherit())
@@ -658,8 +671,7 @@ pub fn run_pair(target: &str, port: u16) -> i32 {
         }
     }
     let mut child = match Command::new("ssh")
-        .args(ssh_options(&key_path(&home), &known, id, port, true).into_iter().filter(|a| a != "BatchMode=yes").collect::<Vec<_>>())
-        .args(["-o", "BatchMode=no"])
+        .args(authorize_options(&key_path(&home), &known, id, port))
         .arg(target)
         .arg("ragon node authorize")
         .stdin(Stdio::piped())
@@ -677,7 +689,17 @@ pub fn run_pair(target: &str, port: u16) -> i32 {
     }
     let record_path = nodes_dir(&home).join(format!("{id}.json"));
     let _ = std::fs::write(&record_path, record_json(id, name, user, port).to_string());
-    let check = Command::new("ssh").args(ssh_options(&key_path(&home), &known, id, port, false)).arg(target).arg("info").output();
+    // Key login only, nothing to type: bounded, so a login that never closes cannot hold `pair`.
+    let check = Command::new("ssh")
+        .args(ssh_options(&key_path(&home), &known, id, port, false))
+        .arg("-n")
+        .arg(target)
+        .arg("info")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .and_then(|child| crate::night_send::wait_bounded(child, PAIR_CHECK_TIMEOUT));
     let answered = check.ok().filter(|o| o.status.success()).and_then(|o| reported_node(&String::from_utf8_lossy(&o.stdout)));
     if answered.as_deref() != Some(id) {
         let _ = std::fs::remove_file(&record_path);
@@ -814,6 +836,19 @@ mod tests {
         assert!(args.windows(2).any(|w| w == ["-o", "HostKeyAlias=ragon-node-n1"]));
         assert!(args.windows(2).any(|w| w == ["-p", "2222"]));
         assert!(ssh_options(Path::new("/k"), Path::new("/kh"), "n1", 22, true).contains(&"StrictHostKeyChecking=accept-new".to_string()));
+    }
+
+    #[test]
+    fn the_password_login_asks_with_every_option_whole() {
+        let args = authorize_options(Path::new("/k"), Path::new("/kh"), "n1", 22);
+        for (i, a) in args.iter().enumerate() {
+            if a == "-o" {
+                let value = args.get(i + 1).expect("a value after -o");
+                assert!(!value.starts_with('-') && value.contains('='), "-o {value}");
+            }
+        }
+        assert_eq!(args.iter().filter(|a| a.starts_with("BatchMode=")).collect::<Vec<_>>(), ["BatchMode=no"]);
+        assert!(args.contains(&"StrictHostKeyChecking=accept-new".to_string()));
     }
 
     #[test]

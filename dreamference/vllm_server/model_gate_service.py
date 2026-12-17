@@ -153,6 +153,7 @@ RELAY_HEADER: Final[bytes] = b"x-ragon-peer"
 # Set by the gate for a caller off this node (it drops any copy a client sends).
 SOURCE_HEADER: Final[bytes] = b"x-ragon-source"
 UNKNOWN_SOURCE: Final[str] = "unknown"
+# The accounts service (http.server) breaks header lines at a bare CR or LF too.
 HEAD_LINE_BREAK: Final[re.Pattern[bytes]] = re.compile(rb"\r\n|\r|\n")
 # A header line: a token, a colon at once, a value. No fold, no junk.
 HEADER_LINE: Final[re.Pattern[bytes]] = re.compile(rb"[!#$%&'*+.^_`|~0-9A-Za-z-]+:")
