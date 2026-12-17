@@ -14711,6 +14711,24 @@
    "action": "audit.egress"
   },
   {
+   "path": "accounts",
+   "help": "Sign-in locks of the accounts",
+   "options": [],
+   "action": null
+  },
+  {
+   "path": "accounts unlock",
+   "help": "Clear an account's sign-in lock",
+   "options": [
+    {
+     "name": "name",
+     "dest": "name",
+     "help": "The person's account"
+    }
+   ],
+   "action": null
+  },
+  {
    "path": "node",
    "help": "Advertise this machine on the local network so clients find it with no address typed",
    "options": [],
