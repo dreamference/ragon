@@ -301,7 +301,19 @@ fn uuid(n: u32) -> String {
 }
 
 fn run_body(node: &str, action: &str, inputs: Value, nonce: u32) -> Value {
-    json!({ "node": node, "action": action, "inputs": inputs, "nonce": uuid(nonce) })
+    confirmed(json!({ "node": node, "action": action, "inputs": inputs, "nonce": uuid(nonce) }))
+}
+
+/// `body` with the confirm object `/api/admin/run` checks for a destructive action (the one v1 takes):
+/// the action, the node and the target, the operation's target field of the inputs or else the node.
+/// A correct confirm on any other action is accepted and ignored.
+fn confirmed(mut body: Value) -> Value {
+    use ragon_web_server::admin::registry;
+    let (node, action) = (body["node"].as_str().unwrap().to_string(), body["action"].as_str().unwrap().to_string());
+    let field = registry::OPERATIONS.iter().find(|op| op.binding == registry::Binding::Catalogue && op.id == action).and_then(|op| op.target_field.clone());
+    let target = field.and_then(|f| body["inputs"].get(&f).and_then(Value::as_str).map(str::to_string)).unwrap_or_else(|| node.clone());
+    body["confirm"] = json!({ "action": action, "nodeId": node, "target": target });
+    body
 }
 
 /// Python for the fake helpers: `vec_reply(name, node=..., job=..., action=...)` prints a reply of
@@ -692,7 +704,7 @@ async fn lock_of(env: &Env, node: &str) -> Value {
 }
 
 fn move_body(nonce: u32) -> Value {
-    json!({ "node": N1, "action": "node.primary", "inputs": { "primaryId": N2 }, "nonce": uuid(nonce), "stepUp": "good" })
+    confirmed(json!({ "node": N1, "action": "node.primary", "inputs": { "primaryId": N2 }, "nonce": uuid(nonce), "stepUp": "good" }))
 }
 
 #[tokio::test]
@@ -707,7 +719,7 @@ async fn a_move_of_the_primary_is_refused_while_no_board_reads_member_jobs_to_th
     assert!(env.tokens.asked.lock().unwrap().is_empty(), "the step-up was not spent");
     // Pinning a node (`self`) is no move: it takes its own node's lock only, as before.
     *env.answer.lock().unwrap() = RunAnswer::Done { result: json!({ "ok": true }) };
-    let pin = json!({ "node": N1, "action": "node.primary", "inputs": { "self": true }, "nonce": uuid(2), "stepUp": "good" });
+    let pin = confirmed(json!({ "node": N1, "action": "node.primary", "inputs": { "self": true }, "nonce": uuid(2), "stepUp": "good" }));
     assert_eq!(send(&env, &Spec::post("run", pin)).await.0, StatusCode::OK);
 }
 
@@ -1171,7 +1183,7 @@ else:
     });
     let priv_start = send(&env, &Spec::post("run", run_body(N1, "server.start", start_inputs, 3))).await;
     assert_eq!(priv_start.0, StatusCode::SERVICE_UNAVAILABLE, "{}", priv_start.1);
-    let reboot = json!({ "node": N1, "action": "node.reboot", "inputs": { "name": "Primary", "force": false }, "nonce": uuid(4), "stepUp": "good" });
+    let reboot = confirmed(json!({ "node": N1, "action": "node.reboot", "inputs": { "name": "Primary", "force": false }, "nonce": uuid(4), "stepUp": "good" }));
     assert_eq!(send(&env, &Spec::post("run", reboot)).await.0, StatusCode::SERVICE_UNAVAILABLE);
     assert!(lock_of(&env, N1).await.is_null(), "unavailable privileged requests release the lock");
     assert!(!calls_file.exists(), "privileged root actions are refused before spawning the runner");

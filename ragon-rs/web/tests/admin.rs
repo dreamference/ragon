@@ -403,8 +403,38 @@ fn uuid(n: u32) -> String {
     format!("00000000-0000-4000-8000-{n:012}")
 }
 
+/// A legacy-route body. A destructive action (registry flag or catalogue risk danger, the server's
+/// own predicate) carries the confirm object v1 takes, naming its target; `bare_run_body` omits it.
 fn run_body(node: &str, action: &str, inputs: Value, nonce: u32) -> Value {
+    let mut body = bare_run_body(node, action, inputs.clone(), nonce);
+    if is_destructive_action(action) {
+        body["confirm"] = confirm_for(node, action, &inputs);
+    }
+    body
+}
+
+fn bare_run_body(node: &str, action: &str, inputs: Value, nonce: u32) -> Value {
     json!({ "node": node, "action": action, "inputs": inputs, "nonce": uuid(nonce) })
+}
+
+fn is_destructive_action(action: &str) -> bool {
+    use ragon_web_server::admin::registry;
+    static DANGER: std::sync::OnceLock<std::collections::BTreeSet<String>> = std::sync::OnceLock::new();
+    let danger = DANGER.get_or_init(|| {
+        let policy: Value = serde_json::from_str(include_str!("../policy.json")).unwrap();
+        let actions = &policy["adminActions"];
+        let actions = actions.get("actions").unwrap_or(actions);
+        actions.as_object().unwrap().iter().filter(|(_, v)| v["risk"] == "danger").map(|(k, _)| k.clone()).collect()
+    });
+    danger.contains(action) || registry::OPERATIONS.iter().any(|op| op.binding == registry::Binding::Catalogue && op.destructive && op.id == action)
+}
+
+/// The confirm object of `action` on `node`: the target is the operation's target field, else the node.
+fn confirm_for(node: &str, action: &str, inputs: &Value) -> Value {
+    use ragon_web_server::admin::registry;
+    let field = registry::OPERATIONS.iter().find(|op| op.binding == registry::Binding::Catalogue && op.id == action).and_then(|op| op.target_field.clone());
+    let target = field.and_then(|f| inputs.get(&f).and_then(Value::as_str).map(str::to_string)).unwrap_or_else(|| node.to_string());
+    json!({ "action": action, "nodeId": node, "target": target })
 }
 
 fn runs(env: &Env) -> usize {
@@ -1227,7 +1257,9 @@ async fn token_for(env: &Env, action: &str, node: &str, inputs: &Value) -> Strin
 }
 
 fn run_with(action: &str, node: &str, inputs: Value, nonce: u32, token: &str) -> Spec {
-    let mut body = run_body(node, action, inputs, nonce);
+    // A stepped-up action may be destructive only for these inputs (an admin invite): always confirmed.
+    let mut body = bare_run_body(node, action, inputs.clone(), nonce);
+    body["confirm"] = confirm_for(node, action, &inputs);
     body["stepUp"] = json!(token);
     Spec::post("run", body)
 }
@@ -1252,6 +1284,102 @@ async fn a_step_up_token_runs_exactly_the_request_it_was_minted_for_and_once() {
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(json_of(&body)["refused"], "step_up");
     assert_eq!(runs(&env), 1);
+}
+
+/// The unversioned route checks the confirm object v1 takes (`Submission::confirmed`, the same
+/// function), with v1's status and code: a destructive action without it is refused 428
+/// `confirmation_required`, with one that does not name the target 400 `invalid_confirmation`,
+/// and the step-up token is never reached or spent.
+#[tokio::test]
+async fn the_unversioned_route_refuses_a_destructive_action_without_its_confirm() {
+    let env = env("x12-missing", true, &[]).await;
+    real_step_up(&env);
+    let inputs = json!({});
+    let token = token_for(&env, "node.disable", N1, &inputs).await;
+    let mut body = bare_run_body(N1, "node.disable", inputs.clone(), 1);
+    body["stepUp"] = json!(token);
+    let (status, text) = send(&env, &Spec::post("run", body.clone())).await;
+    assert_eq!((status, json_of(&text)["code"].clone()), (StatusCode::PRECONDITION_REQUIRED, json!("confirmation_required")), "{text}");
+    // Not a confirmation of a destructive action: an empty object, the Ask phrase, a bare string.
+    for bad in [json!({}), json!("node.disable"), json!(true)] {
+        body["confirm"] = bad;
+        let (status, text) = send(&env, &Spec::post("run", body.clone())).await;
+        assert_ne!(status, StatusCode::OK, "{text}");
+        assert_eq!(runs(&env), 0);
+    }
+    // The refusals left the token alone: the right confirm now runs with it.
+    body["confirm"] = confirm_for(N1, "node.disable", &inputs);
+    assert_eq!(send(&env, &Spec::post("run", body)).await.0, StatusCode::OK);
+    assert_eq!(runs(&env), 1);
+}
+
+#[tokio::test]
+async fn the_unversioned_route_confirms_a_list_target_by_its_sorted_ids() {
+    let env = env("x12-list", true, &[]).await;
+    real_step_up(&env);
+    let inputs = json!({ "secondary": [N2, N1] });
+    let mut body = bare_run_body(N1, "node.migrate", inputs.clone(), 1);
+    let named = |target: String| json!({ "action": "node.migrate", "nodeId": N1, "target": target });
+    for bad in [N1.to_string(), N2.to_string(), format!("{N2},{N1}")] {
+        body["confirm"] = named(bad);
+        let (status, text) = send(&env, &Spec::post("run", body.clone())).await;
+        assert_eq!((status, json_of(&text)["code"].clone()), (StatusCode::BAD_REQUEST, json!("invalid_confirmation")), "{text}");
+    }
+    let mut ids = [N1, N2];
+    ids.sort_unstable();
+    body["confirm"] = named(ids.join(","));
+    let (status, text) = send(&env, &Spec::post("run", body)).await;
+    assert_ne!(json_of(&text)["code"], json!("invalid_confirmation"), "{status} {text}");
+    assert_eq!(runs(&env), 0);
+}
+
+#[tokio::test]
+async fn the_unversioned_route_refuses_a_confirm_naming_another_target() {
+    let env = env("x12-wrong", true, &[]).await;
+    real_step_up(&env);
+    let inputs = json!({});
+    let token = token_for(&env, "node.disable", N1, &inputs).await;
+    let mut body = bare_run_body(N1, "node.disable", inputs.clone(), 1);
+    body["stepUp"] = json!(token);
+    let right = confirm_for(N1, "node.disable", &inputs);
+    let mut other_node = right.clone();
+    other_node["nodeId"] = json!(N2);
+    let mut other_target = right.clone();
+    other_target["target"] = json!(N2);
+    let mut other_action = right.clone();
+    other_action["action"] = json!("node.remove");
+    let mut extra = right.clone();
+    extra["stray"] = json!(1);
+    for bad in [other_node, other_target, other_action, extra] {
+        body["confirm"] = bad.clone();
+        let (status, text) = send(&env, &Spec::post("run", body.clone())).await;
+        assert_eq!((status, json_of(&text)["code"].clone()), (StatusCode::BAD_REQUEST, json!("invalid_confirmation")), "{bad} {text}");
+    }
+    assert_eq!(runs(&env), 0);
+    body["confirm"] = right;
+    assert_eq!(send(&env, &Spec::post("run", body)).await.0, StatusCode::OK);
+}
+
+/// A destructive action the catalogue rates below danger (a registry flag) is held to the same.
+#[tokio::test]
+async fn the_unversioned_route_holds_a_registry_flagged_action_to_its_confirm() {
+    let env = env("x12-flag", true, &[]).await;
+    real_step_up(&env);
+    let inputs = json!({ "group": "Beta" });
+    std::fs::write(env.server.config.state_dir.join("served-account.json"), r#"{"user_id":"u1"}"#).unwrap();
+    let missing = bare_run_body(N1, "node.group.remove", inputs.clone(), 1);
+    let (status, text) = send(&env, &Spec::post("run", missing)).await;
+    assert_eq!((status, json_of(&text)["code"].clone()), (StatusCode::PRECONDITION_REQUIRED, json!("confirmation_required")), "{text}");
+    let mut wrong = bare_run_body(N1, "node.group.remove", inputs.clone(), 2);
+    wrong["confirm"] = json!({ "action": "node.group.remove", "nodeId": N1, "target": "Alpha" });
+    let (status, text) = send(&env, &Spec::post("run", wrong)).await;
+    assert_eq!((status, json_of(&text)["code"].clone()), (StatusCode::BAD_REQUEST, json!("invalid_confirmation")), "{text}");
+    // Named right, it goes on to the step-up the route already asks for.
+    let right = run_body(N1, "node.group.remove", inputs, 3);
+    assert_eq!(right["confirm"]["target"], "Beta");
+    let (status, text) = send(&env, &Spec::post("run", right)).await;
+    assert_eq!((status, json_of(&text)["stepUp"].clone()), (StatusCode::PRECONDITION_REQUIRED, json!("required")), "{text}");
+    assert_eq!(runs(&env), 0);
 }
 
 /// Every action the Admin REST register marks destructive asks for step-up on `/api/admin/run`
