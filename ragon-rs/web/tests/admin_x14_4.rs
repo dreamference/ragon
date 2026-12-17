@@ -291,21 +291,30 @@ async fn mint_key(env: &Env, name: &str, scope: &str, actions: &[&str], nonce: u
 async fn x14_batch4_index_alerts_placement_maintenance_and_fleet_export_scopes() {
     let env = setup("b4-scopes").await;
     let read_key = mint_key(&env, "reader", "read", &["index.status"], 1).await;
-    let op_key = mint_key(
+    let op_key_a = mint_key(
         &env,
-        "operator",
+        "operator-a",
         "operate",
         &[
             "index.pause",
             "index.resume",
             "index.budget",
             "alerts.set",
+        ],
+        2,
+    )
+    .await;
+    let op_key_b = mint_key(
+        &env,
+        "operator-b",
+        "operate",
+        &[
             "placement.set",
             "maintenance.on",
             "maintenance.off",
             "fleet.export",
         ],
-        2,
+        3,
     )
     .await;
 
@@ -326,27 +335,36 @@ async fn x14_batch4_index_alerts_placement_maintenance_and_fleet_export_scopes()
     *env.answer.lock().unwrap() = RunAnswer::Done {
         result: json!({ "ok": true, "summary": "ok", "fields": { "changed": true } }),
     };
-    for (idx, (subpath, body, expected)) in [
-        ("index:pause", json!({}), "index.pause"),
-        ("index:resume", json!({}), "index.resume"),
-        ("index:budget", json!({ "memory": 4096 }), "index.budget"),
+    for (idx, (key, subpath, body, expected)) in [
+        (&op_key_a, "index:pause", json!({}), "index.pause"),
+        (&op_key_a, "index:resume", json!({}), "index.resume"),
         (
+            &op_key_a,
+            "index:budget",
+            json!({ "memory": 4096 }),
+            "index.budget",
+        ),
+        (
+            &op_key_a,
             "alerts:set",
             json!({ "diskFull": "dashboardAndPhone", "quietFrom": "22:00", "quietTo": "07:00" }),
             "alerts.set",
         ),
         (
+            &op_key_b,
             "placement:set",
             json!({ "node": N1, "accepts": true, "reservedUser": "ana" }),
             "placement.set",
         ),
         (
+            &op_key_b,
             "maintenance:on",
             json!({ "message": "Draining node", "countdown": "15m" }),
             "maintenance.on",
         ),
-        ("maintenance:off", json!({}), "maintenance.off"),
+        (&op_key_b, "maintenance:off", json!({}), "maintenance.off"),
         (
+            &op_key_b,
             "fleet:export",
             json!({ "passphrase": "correct-horse-battery", "accounts": false }),
             "fleet.export",
@@ -355,7 +373,16 @@ async fn x14_batch4_index_alerts_placement_maintenance_and_fleet_export_scopes()
     .into_iter()
     .enumerate()
     {
-        let (st, resp) = call(&env, "POST", subpath, &op_key, Some(body), Some(20 + idx as u32), false).await;
+        let (st, resp) = call(
+            &env,
+            "POST",
+            subpath,
+            key,
+            Some(body),
+            Some(20 + idx as u32),
+            false,
+        )
+        .await;
         assert_eq!(st, StatusCode::OK, "{subpath}: {resp}");
         assert_eq!(env.runs.lock().unwrap().last().unwrap().action, expected);
     }
@@ -365,7 +392,7 @@ async fn x14_batch4_index_alerts_placement_maintenance_and_fleet_export_scopes()
         &env,
         "POST",
         "fleet:export",
-        &op_key,
+        &op_key_b,
         Some(json!({ "passphrase": "correct-horse-battery", "accounts": true })),
         Some(40),
         false,
