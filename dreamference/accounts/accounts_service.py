@@ -18,6 +18,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any, Final
 
+from dreamference.accounts.accounts_enterprise_recheck_runner import AccountsEnterpriseRecheckRunner
 from dreamference.accounts.accounts_error import AccountsError
 from dreamference.accounts.accounts_jwt import KEY_FILE, AccountsJwt
 from dreamference.accounts.accounts_key_set import AccountsKeySet
@@ -335,6 +336,8 @@ class AccountsService:
             oauth = cls.build(store)
             if args.store is None and NodeSettings.auth_primary():
                 cls.provision_service_key(store)
+        if isinstance(oauth, AccountsOauth):
+            AccountsEnterpriseRecheckRunner(oauth.store, cls.log).start()
         httpd = cls.server(oauth, args.port)
         cls.log(f"accounts service on {LISTEN_HOST}:{httpd.server_address[1]}")
         with contextlib.suppress(KeyboardInterrupt):

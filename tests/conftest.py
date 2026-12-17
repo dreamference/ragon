@@ -421,7 +421,7 @@ def _throwaway_keycloak(request, argv) -> bool:
     named = any(w.startswith(THROWAWAY_KEYCLOAK_PREFIX) for w in words)
     plain = [w for w in words[1:] if not w.startswith("-")][:2]
     networks = plain[:1] == ["network"] and plain[1:] in (["create"], ["rm"])
-    return named and (words[1:2] in (["run"], ["rm"], ["logs"], ["exec"]) or networks)
+    return named and (words[1:2] in (["run"], ["rm"], ["logs"], ["exec"], ["stop"]) or networks)
 
 
 # The one opt-out of the offline rule: a test of the built `ragon` itself (test_ragon_slash_commands.py)

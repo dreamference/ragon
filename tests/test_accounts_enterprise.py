@@ -125,7 +125,7 @@ def test_a_passing_test_activates_the_revision_and_makes_nothing_else(node):
     answer = node.finish(node.start())
 
     assert answer["ok"], answer
-    assert answer["identity"] == {"issuer": ISSUER, "subject": "su…01"}
+    assert answer["identity"] == {"issuer": ISSUER, "subject": "su…01", "assignment": "off"}
     assert node.state.config("active")["issuer"] == ISSUER
     assert node.state.config("staged") is None
     assert node.store.list_users() == users

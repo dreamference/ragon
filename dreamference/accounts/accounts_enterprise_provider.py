@@ -35,6 +35,8 @@ MAX_KEYS: Final[int] = 16
 MIN_RSA_BITS: Final[int] = 2048
 MAX_SUBJECT: Final[int] = 255
 HTTP_OK: Final[int] = 200
+HTTP_TOO_MANY: Final[int] = 429
+HTTP_SERVER_ERROR: Final[int] = 500
 FORM: Final[str] = "application/x-www-form-urlencoded"
 USERINFO_MARK: Final[str] = "@"
 KEY_TYPE: Final[str] = "RSA"
@@ -174,7 +176,9 @@ class EnterpriseProvider:
         if status != HTTP_OK:
             known = ("invalid_grant", "invalid_client", "unauthorized_client", "invalid_request")
             error = answer.get("error")
-            code = error if error in known else "token-refused"
+            # A 429 or a 5xx is the provider's trouble, whatever its body says.
+            trouble = status == HTTP_TOO_MANY or status >= HTTP_SERVER_ERROR
+            code = error if error in known and not trouble else "token-refused"
             raise EnterpriseError(code, f"The provider refused the token request ({code}).")
         return answer
 
@@ -190,6 +194,34 @@ class EnterpriseProvider:
             {"Authorization": f"Bearer {access_token}"},
         )
         return answer.get("sub") if status == HTTP_OK else None
+
+    def userinfo_claims(
+        self,
+        settings: dict[str, Any],
+        access_token: str,
+        deadline: float,
+        expected_sub: str | None = None,
+    ) -> dict[str, Any]:
+        """What the userinfo endpoint says about an access token.
+
+        Raises:
+            EnterpriseError: On any answer but a 200 with a `sub`, or when `expected_sub` is
+                given and the `sub` differs (OIDC Core 5.3.2): that is the provider's trouble,
+                never a verdict on the person.
+        """
+        status, answer = self.call(
+            "GET",
+            settings["endpoints"]["userinfo_endpoint"],
+            settings["ca"],
+            deadline,
+            {"Authorization": f"Bearer {access_token}"},
+        )
+        subject = answer.get("sub")
+        if status != HTTP_OK or not isinstance(subject, str) or not subject:
+            raise EnterpriseError("userinfo", "Userinfo did not answer with a subject.")
+        if expected_sub is not None and subject != expected_sub:
+            raise EnterpriseError("userinfo", "Userinfo named another subject than the ID token.")
+        return answer
 
     def keys(
         self, settings: dict[str, Any], deadline: float, wanted: str | None
