@@ -70,6 +70,87 @@
 <li class="maker"><img class="maker-logo" src="/assets/brands/msi/msi-logo-blk-520.png" alt="MSI" width="86" height="28"></li>
   </ul>
 </section>
+<section id="fit" class="fit">
+<header class="section-intro"><h2>Will it run on my machine?</h2><p>New in 0.9.10: one row per chip family and memory size from the fit-card measurements (32K-token read and 400-token write), plus a read-only check command; 0.9.10 default speeds measured 6 December 2026 are in the benchmark table below. Physical 32 GB machines are refused with a plain message in GiB. This page reads nothing from your browser and sends nothing.</p><p>These commands work once the latest published release includes both fit.sh and fit.ps1 as downloads.</p></header>
+<div class="fit-cmds">
+<div class="fit-cmd"><span class="fit-cmd-os">macOS and Linux</span><pre class="fit-pre"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/fit.sh | sh</code></pre></div>
+<div class="fit-cmd"><span class="fit-cmd-os">Windows via PowerShell</span><pre class="fit-pre"><code>irm https://github.com/dreamference/ragon/releases/latest/download/fit.ps1 | iex</code></pre></div>
+</div>
+<div class="fit-scroll">
+<table class="fit-table">
+<thead><tr><th scope="col">Chip and memory</th><th scope="col">Tier</th><th scope="col">Reading</th><th scope="col">Writing</th><th scope="col">Conversations at once</th><th scope="col">Source date</th></tr></thead>
+<tbody><tr><th scope="row"><span class="fit-chip">NVIDIA DGX Spark</span><span class="fit-meta">128 GB &middot; Linux</span></th><td class="fit-tier">Full node</td><td><span class="fit-val">2190 tok/s</span> <span class="fit-kind">measured</span></td><td><span class="fit-val">68.2 tok/s</span> <span class="fit-kind">measured</span></td><td><span class="fit-val">10</span> <span class="fit-kind">measured</span></td><td class="fit-source">2026-11-21, 2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M5</span><span class="fit-meta">128 GB &middot; macOS 27.2+</span><p class="fit-note">New in 0.9.10: with Q4 projections on by default, short-answer writing reaches 103.1 tok/s (measured 6 December 2026; speed ports in final testing). No image input in 0.9.10 (comes in 0.9.11).</p></th><td class="fit-tier">Full node</td><td><span class="fit-val">934 tok/s</span> <span class="fit-kind">measured</span></td><td><span class="fit-val">80.6 tok/s</span> <span class="fit-kind">measured</span></td><td><span class="fit-val">14</span> <span class="fit-kind fit-est">estimated</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M5</span><span class="fit-meta">64 GB &middot; macOS 27.2+</span></th><td class="fit-tier">Entry node</td><td><span class="fit-val">434 tok/s</span> <span class="fit-kind">measured</span></td><td><span class="fit-val">45.6 tok/s</span> <span class="fit-kind">measured</span></td><td><span class="fit-val">4</span> <span class="fit-kind fit-est">estimated</span></td><td class="fit-source">2026-11-23</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">128 GB &middot; Windows</span><p class="fit-note">New in 0.9.10 (the engine; the Windows node is new in 0.9.10.1): reads and writes 1.6 to 2.0 times as fast as a general local runner on the same machine; warm load is 5.63 s and 32K idle memory is 24.74 GiB (measured 6 December 2026; soak in final testing).</p></th><td class="fit-tier">Full node</td><td><span class="fit-val">508 tok/s</span> <span class="fit-kind">measured</span></td><td><span class="fit-val">38 tok/s</span> <span class="fit-kind">measured</span></td><td><span class="fit-na">not measured yet</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">128 GB &middot; Linux</span></th><td class="fit-tier">Full node</td><td><span class="fit-val">450 tok/s</span> <span class="fit-kind">measured</span></td><td><span class="fit-val">38.1 tok/s</span> <span class="fit-kind">measured</span></td><td><span class="fit-val">3</span> <span class="fit-kind fit-est">estimated</span></td><td class="fit-source">2026-12-04</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">64 GB &middot; Linux</span></th><td class="fit-tier">Entry node</td><td><span class="fit-na">not measured yet</span></td><td><span class="fit-na">not measured yet</span></td><td><span class="fit-na">not measured yet</span></td><td class="fit-source">2026-12-04</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">64 GB &middot; Windows</span></th><td class="fit-tier">Entry node</td><td><span class="fit-val">508 tok/s</span> <span class="fit-kind fit-est">estimated</span></td><td><span class="fit-val">38 tok/s</span> <span class="fit-kind fit-est">estimated</span></td><td><span class="fit-val">2</span> <span class="fit-kind fit-est">estimated</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M2</span><span class="fit-meta">128 GB &middot; macOS</span></th><td class="fit-tier">Client only</td><td>&mdash;</td><td>&mdash;</td><td>&mdash;</td><td class="fit-source">2026-11-30</td></tr></tbody>
+</table>
+</div>
+</section>
+<section id="benchmarks" class="benchmarks">
+<header class="section-intro"><h2>Measured on our machines</h2><p>Speed and coding-task results for each supported machine, with the method linked beside every figure. The coding-task figure compares configurations on our machines; it is not a leaderboard score.</p></header>
+<div class="bench-scroll">
+<table class="bench-table">
+<thead><tr><th scope="col">Machine</th><th scope="col">Speed (tokens per second)</th><th scope="col">Coding tasks resolved</th></tr></thead>
+<tbody>
+<tr>
+<th scope="row">DGX Spark</th>
+<td data-p="Speed (tokens per second)">
+<div class="bbs">
+<div class="bb" style="--w:86.4%"><span class="bnm">4 streams (0.9.10)</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">89.1 tok/s</span></div>
+<div class="bb" style="--w:53.0%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">54.6 tok/s</span></div>
+<div class="bb" style="--w:42.8%"><span class="bnm">SGLang</span><span class="bt"><span class="bf"></span></span><span class="bv">44.1 tok/s</span></div>
+</div>
+<p class="bench-note">New in 0.9.10: 89.1 tok/s across 4 concurrent streams, paged KV up to 10 sessions, 0.24 s 100K idle return and 0.483 s 8-way fork at 10K (measured 6 December 2026). Single-stream warm decode: 54.6 vs 44.1 tok/s (release 0.9.7, 2026-11-17). <a href="/docs/reference/benchmarks/">Method</a></p>
+</td>
+<td data-p="Coding tasks resolved">
+<div class="bbs">
+<div class="bb" style="--w:67.5%"><span class="bt"><span class="bf bfr"></span></span><span class="bv">241 / 357</span></div>
+</div>
+<p class="bench-note">SWE-bench Verified, 357 tasks in 4 slices, release 0.9.7 (2026-11-17; spread 232 to 248); 0.9.10 paired second passes are in final testing. Compares configurations on this machine, not a leaderboard score. <a href="/docs/reference/swe-bench-history/">Method</a></p>
+</td>
+</tr>
+<tr>
+<th scope="row">Linux on AMD Ryzen AI Max (Strix Halo) · New in 0.9.10</th>
+<td data-p="Speed (tokens per second)">
+<div class="bbs">
+<div class="bb" style="--w:44.4%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">45.8 tok/s</span></div>
+</div>
+<p class="bench-note">New in 0.9.10: 45.8 tok/s decode, 450 tok/s 32K prompt read, 1.95 s warm load and 24.1 GiB idle memory at 32K on 128 GB Ubuntu 24.04 (measured 6 December 2026). <a href="/docs/nodes/amd-linux/">Method</a></p>
+</td>
+<td data-p="Coding tasks resolved">
+<p class="bench-note">Coding-task runs and the full live node check are in final testing. <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-12-04-amd-ryzen-ai-max-395-linux.md">Method</a></p>
+</td>
+</tr>
+<tr>
+<th scope="row">Windows 11 on AMD Ryzen AI Max (Strix Halo) · engine New in 0.9.10, node in 0.9.10.1</th>
+<td data-p="Speed (tokens per second)">
+<div class="bbs">
+<div class="bb" style="--w:40.6%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">41.9 tok/s</span></div>
+</div>
+<p class="bench-note">New in 0.9.10: 41.9 tok/s single-stream decode (37.9 tok/s 400-token write, 58.4 tok/s across 2 streams), 507 tok/s 32K read, 5.63 s warm load and 24.74 GiB idle memory at 32K on 128 GB (measured 6 December 2026). <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md">Method</a></p>
+</td>
+<td data-p="Coding tasks resolved">
+<p class="bench-note">1.6 to 2.0 times the read and write speed of a general local runner on the same machine; overnight soak and memory re-check are in final testing. <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md">Method</a></p>
+</td>
+</tr>
+<tr>
+<th scope="row">Apple silicon Mac (M5 Max and M5 Pro) · node in 0.9.10.1</th>
+<td data-p="Speed (tokens per second)">
+<div class="bbs">
+<div class="bb" style="--w:100%"><span class="bnm">M5 Max, 128 GB memory</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">103.1 tok/s</span></div>
+<div class="bb" style="--w:62.0%"><span class="bnm">M5 Pro, 64 GB memory</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">63.9 tok/s</span></div>
+</div>
+<p class="bench-note">New in 0.9.10.1: full support on macOS 27.2+ with Q4 projections and Neural Engine on by default; short-answer write above, 934 tok/s 32K read on M5 Max, 0.691 s 4-stream first token on M5 Pro (measured 6 December 2026; speed ports and final re-measure in final testing). <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-apple-m5-max-128.md">Method</a></p>
+</td>
+<td data-p="Coding tasks resolved">
+<div class="bbs">
+<div class="bb" style="--w:71.8%"><span class="bt"><span class="bf bfr"></span></span><span class="bv">28 / 39</span></div>
+</div>
+<p class="bench-note">Q4 quality check on M5 Max (measured 6 December 2026); Metal structured output is in final testing. No image input in 0.9.10 (comes in 0.9.11). <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-apple-m5-max-128.md">Method</a></p>
+</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p class="bench-note bench-foot">0.9.10 was released in December 2026; --auto-prefix stays off by default. On DGX Spark in 0.9.7, SGLang remained ahead on 4-stream first token and warm turns served. <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">Method</a></p>
+</section>
 <section id="hero-demo" aria-label="Interactive Ragon workspace">
 <div class="demo-window" data-product-view="workspace">
   <div class="demo-titlebar" aria-hidden="true">
@@ -482,19 +563,6 @@ ragon</code></pre>
 </ul></div>
 </section>
 </div>
-<section id="fit" class="fit">
-<header class="section-intro"><h2>Will it run on my machine?</h2><p>New in 0.9.10: one row per chip family and memory size from the fit-card measurements (32K-token read and 400-token write), plus a read-only check command; 0.9.10 default speeds measured 6 December 2026 are in the benchmark table below. Physical 32 GB machines are refused with a plain message in GiB. This page reads nothing from your browser and sends nothing.</p><p>These commands work once the latest published release includes both fit.sh and fit.ps1 as downloads.</p></header>
-<div class="fit-cmds">
-<div class="fit-cmd"><span class="fit-cmd-os">macOS and Linux</span><pre class="fit-pre"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/fit.sh | sh</code></pre></div>
-<div class="fit-cmd"><span class="fit-cmd-os">Windows via PowerShell</span><pre class="fit-pre"><code>irm https://github.com/dreamference/ragon/releases/latest/download/fit.ps1 | iex</code></pre></div>
-</div>
-<div class="fit-scroll">
-<table class="fit-table">
-<thead><tr><th scope="col">Chip and memory</th><th scope="col">Tier</th><th scope="col">Reading</th><th scope="col">Writing</th><th scope="col">Conversations at once</th><th scope="col">Source date</th></tr></thead>
-<tbody><tr><th scope="row"><span class="fit-chip">NVIDIA DGX Spark</span><span class="fit-meta">128 GB &middot; Linux</span></th><td class="fit-tier">Full node</td><td><span class="fit-val">2190 tok/s</span> <span class="fit-kind">measured</span></td><td><span class="fit-val">68.2 tok/s</span> <span class="fit-kind">measured</span></td><td><span class="fit-val">10</span> <span class="fit-kind">measured</span></td><td class="fit-source">2026-11-21, 2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M5</span><span class="fit-meta">128 GB &middot; macOS 27.2+</span><p class="fit-note">New in 0.9.10: with Q4 projections on by default, short-answer writing reaches 103.1 tok/s (measured 6 December 2026; speed ports in final testing). No image input in 0.9.10 (comes in 0.9.11).</p></th><td class="fit-tier">Full node</td><td><span class="fit-val">934 tok/s</span> <span class="fit-kind">measured</span></td><td><span class="fit-val">80.6 tok/s</span> <span class="fit-kind">measured</span></td><td><span class="fit-val">14</span> <span class="fit-kind fit-est">estimated</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M5</span><span class="fit-meta">64 GB &middot; macOS 27.2+</span></th><td class="fit-tier">Entry node</td><td><span class="fit-val">434 tok/s</span> <span class="fit-kind">measured</span></td><td><span class="fit-val">45.6 tok/s</span> <span class="fit-kind">measured</span></td><td><span class="fit-val">4</span> <span class="fit-kind fit-est">estimated</span></td><td class="fit-source">2026-11-23</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">128 GB &middot; Windows</span><p class="fit-note">New in 0.9.10 (the engine; the Windows node is new in 0.9.10.1): reads and writes 1.6 to 2.0 times as fast as a general local runner on the same machine; warm load is 5.63 s and 32K idle memory is 24.74 GiB (measured 6 December 2026; soak in final testing).</p></th><td class="fit-tier">Full node</td><td><span class="fit-val">508 tok/s</span> <span class="fit-kind">measured</span></td><td><span class="fit-val">38 tok/s</span> <span class="fit-kind">measured</span></td><td><span class="fit-na">not measured yet</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">128 GB &middot; Linux</span></th><td class="fit-tier">Full node</td><td><span class="fit-val">450 tok/s</span> <span class="fit-kind">measured</span></td><td><span class="fit-val">38.1 tok/s</span> <span class="fit-kind">measured</span></td><td><span class="fit-val">3</span> <span class="fit-kind fit-est">estimated</span></td><td class="fit-source">2026-12-04</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">64 GB &middot; Linux</span></th><td class="fit-tier">Entry node</td><td><span class="fit-na">not measured yet</span></td><td><span class="fit-na">not measured yet</span></td><td><span class="fit-na">not measured yet</span></td><td class="fit-source">2026-12-04</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">64 GB &middot; Windows</span></th><td class="fit-tier">Entry node</td><td><span class="fit-val">508 tok/s</span> <span class="fit-kind fit-est">estimated</span></td><td><span class="fit-val">38 tok/s</span> <span class="fit-kind fit-est">estimated</span></td><td><span class="fit-val">2</span> <span class="fit-kind fit-est">estimated</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M2</span><span class="fit-meta">128 GB &middot; macOS</span></th><td class="fit-tier">Client only</td><td>&mdash;</td><td>&mdash;</td><td>&mdash;</td><td class="fit-source">2026-11-30</td></tr></tbody>
-</table>
-</div>
-</section>
 <!-- Data: docs/rbrb.json -->
 <section id="rbrb" class="rbrb">
 <h2 class="rbrb-headline">Ragon's share of its own development</h2>
@@ -516,74 +584,6 @@ ragon</code></pre>
 <li class="proof-cell"><span class="proof-value">262K</span><span class="proof-label">tokens of context</span></li>
 <li class="proof-cell"><span class="proof-value">$0</span><span class="proof-label">per token</span></li>
 </ul>
-</section>
-<section id="benchmarks" class="benchmarks">
-<header class="section-intro"><h2>Measured on our machines</h2><p>Speed and coding-task results for each supported machine, with the method linked beside every figure. The coding-task figure compares configurations on our machines; it is not a leaderboard score.</p></header>
-<div class="bench-scroll">
-<table class="bench-table">
-<thead><tr><th scope="col">Machine</th><th scope="col">Speed (tokens per second)</th><th scope="col">Coding tasks resolved</th></tr></thead>
-<tbody>
-<tr>
-<th scope="row">DGX Spark</th>
-<td data-p="Speed (tokens per second)">
-<div class="bbs">
-<div class="bb" style="--w:86.4%"><span class="bnm">4 streams (0.9.10)</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">89.1 tok/s</span></div>
-<div class="bb" style="--w:53.0%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">54.6 tok/s</span></div>
-<div class="bb" style="--w:42.8%"><span class="bnm">SGLang</span><span class="bt"><span class="bf"></span></span><span class="bv">44.1 tok/s</span></div>
-</div>
-<p class="bench-note">New in 0.9.10: 89.1 tok/s across 4 concurrent streams, paged KV up to 10 sessions, 0.24 s 100K idle return and 0.483 s 8-way fork at 10K (measured 6 December 2026). Single-stream warm decode: 54.6 vs 44.1 tok/s (release 0.9.7, 2026-11-17). <a href="/docs/reference/benchmarks/">Method</a></p>
-</td>
-<td data-p="Coding tasks resolved">
-<div class="bbs">
-<div class="bb" style="--w:67.5%"><span class="bt"><span class="bf bfr"></span></span><span class="bv">241 / 357</span></div>
-</div>
-<p class="bench-note">SWE-bench Verified, 357 tasks in 4 slices, release 0.9.7 (2026-11-17; spread 232 to 248); 0.9.10 paired second passes are in final testing. Compares configurations on this machine, not a leaderboard score. <a href="/docs/reference/swe-bench-history/">Method</a></p>
-</td>
-</tr>
-<tr>
-<th scope="row">Linux on AMD Ryzen AI Max (Strix Halo) · New in 0.9.10</th>
-<td data-p="Speed (tokens per second)">
-<div class="bbs">
-<div class="bb" style="--w:44.4%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">45.8 tok/s</span></div>
-</div>
-<p class="bench-note">New in 0.9.10: 45.8 tok/s decode, 450 tok/s 32K prompt read, 1.95 s warm load and 24.1 GiB idle memory at 32K on 128 GB Ubuntu 24.04 (measured 6 December 2026). <a href="/docs/nodes/amd-linux/">Method</a></p>
-</td>
-<td data-p="Coding tasks resolved">
-<p class="bench-note">Coding-task runs and the full live node check are in final testing. <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-12-04-amd-ryzen-ai-max-395-linux.md">Method</a></p>
-</td>
-</tr>
-<tr>
-<th scope="row">Windows 11 on AMD Ryzen AI Max (Strix Halo) · engine New in 0.9.10, node in 0.9.10.1</th>
-<td data-p="Speed (tokens per second)">
-<div class="bbs">
-<div class="bb" style="--w:40.6%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">41.9 tok/s</span></div>
-</div>
-<p class="bench-note">New in 0.9.10: 41.9 tok/s single-stream decode (37.9 tok/s 400-token write, 58.4 tok/s across 2 streams), 507 tok/s 32K read, 5.63 s warm load and 24.74 GiB idle memory at 32K on 128 GB (measured 6 December 2026). <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md">Method</a></p>
-</td>
-<td data-p="Coding tasks resolved">
-<p class="bench-note">1.6 to 2.0 times the read and write speed of a general local runner on the same machine; overnight soak and memory re-check are in final testing. <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md">Method</a></p>
-</td>
-</tr>
-<tr>
-<th scope="row">Apple silicon Mac (M5 Max and M5 Pro) · node in 0.9.10.1</th>
-<td data-p="Speed (tokens per second)">
-<div class="bbs">
-<div class="bb" style="--w:100%"><span class="bnm">M5 Max, 128 GB memory</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">103.1 tok/s</span></div>
-<div class="bb" style="--w:62.0%"><span class="bnm">M5 Pro, 64 GB memory</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">63.9 tok/s</span></div>
-</div>
-<p class="bench-note">New in 0.9.10.1: full support on macOS 27.2+ with Q4 projections and Neural Engine on by default; short-answer write above, 934 tok/s 32K read on M5 Max, 0.691 s 4-stream first token on M5 Pro (measured 6 December 2026; speed ports and final re-measure in final testing). <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-apple-m5-max-128.md">Method</a></p>
-</td>
-<td data-p="Coding tasks resolved">
-<div class="bbs">
-<div class="bb" style="--w:71.8%"><span class="bt"><span class="bf bfr"></span></span><span class="bv">28 / 39</span></div>
-</div>
-<p class="bench-note">Q4 quality check on M5 Max (measured 6 December 2026); Metal structured output is in final testing. No image input in 0.9.10 (comes in 0.9.11). <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-apple-m5-max-128.md">Method</a></p>
-</td>
-</tr>
-</tbody>
-</table>
-</div>
-<p class="bench-note bench-foot">0.9.10 was released in December 2026; --auto-prefix stays off by default. On DGX Spark in 0.9.7, SGLang remained ahead on 4-stream first token and warm turns served. <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">Method</a></p>
 </section>
 <section id="compare" class="compare">
 <header class="section-intro"><h2>Compared with other coding agents</h2><p>Each cell about another product quotes that product's own public documentation, read on 2026-12-01. Where the page does not settle a fact, the cell says so.</p></header>

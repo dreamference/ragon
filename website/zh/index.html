@@ -70,6 +70,87 @@
 <li class="maker"><img class="maker-logo" src="/assets/brands/msi/msi-logo-blk-520.png" alt="MSI" width="86" height="28"></li>
   </ul>
 </section>
+<section id="fit" class="fit">
+<header class="section-intro"><h2>我的机器能运行吗？</h2><p>0.9.10 新增：按适配卡实测数据（32K 词元读取与 400 词元写入）列出各芯片系列与内存容量，并提供只读检测命令；2026 年 12 月 6 日实测的 0.9.10 默认速度见下方基准表。物理 32 GB 机器将以清晰的 GiB 提示拒绝。本页面不读取浏览器信息，也不发送任何数据。</p><p>最新发布的版本提供 fit.sh 和 fit.ps1 两个下载文件后，即可使用这些命令。</p></header>
+<div class="fit-cmds">
+<div class="fit-cmd"><span class="fit-cmd-os">macOS 和 Linux</span><pre class="fit-pre"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/fit.sh | sh</code></pre></div>
+<div class="fit-cmd"><span class="fit-cmd-os">Windows（通过 PowerShell）</span><pre class="fit-pre"><code>irm https://github.com/dreamference/ragon/releases/latest/download/fit.ps1 | iex</code></pre></div>
+</div>
+<div class="fit-scroll">
+<table class="fit-table">
+<thead><tr><th scope="col">芯片与内存</th><th scope="col">级别</th><th scope="col">读取</th><th scope="col">生成</th><th scope="col">并发会话</th><th scope="col">实测日期</th></tr></thead>
+<tbody><tr><th scope="row"><span class="fit-chip">NVIDIA DGX Spark</span><span class="fit-meta">128 GB &middot; Linux</span></th><td class="fit-tier">完整节点</td><td><span class="fit-val">2190 tok/s</span> <span class="fit-kind">实测</span></td><td><span class="fit-val">68.2 tok/s</span> <span class="fit-kind">实测</span></td><td><span class="fit-val">10</span> <span class="fit-kind">实测</span></td><td class="fit-source">2026-11-21, 2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M5</span><span class="fit-meta">128 GB &middot; macOS 27.2+</span><p class="fit-note">0.9.10 新增：默认启用 Q4 投影时，短回答写入速度达 103.1 tok/s（2026 年 12 月 6 日实测；速度优化移植正处于最终测试）。0.9.10 不支持图片输入（将于 0.9.11 提供）。</p></th><td class="fit-tier">完整节点</td><td><span class="fit-val">934 tok/s</span> <span class="fit-kind">实测</span></td><td><span class="fit-val">80.6 tok/s</span> <span class="fit-kind">实测</span></td><td><span class="fit-val">14</span> <span class="fit-kind fit-est">估算</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M5</span><span class="fit-meta">64 GB &middot; macOS 27.2+</span></th><td class="fit-tier">入门节点</td><td><span class="fit-val">434 tok/s</span> <span class="fit-kind">实测</span></td><td><span class="fit-val">45.6 tok/s</span> <span class="fit-kind">实测</span></td><td><span class="fit-val">4</span> <span class="fit-kind fit-est">估算</span></td><td class="fit-source">2026-11-23</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">128 GB &middot; Windows</span><p class="fit-note">0.9.10 新增（引擎；Windows 节点为 0.9.10.1 新增）：读写速度为同机通用本地运行器的 1.6 至 2.0 倍；热加载 5.63 s，32K 空闲内存 24.74 GiB（2026 年 12 月 6 日实测；长时间稳定性测试正处于最终测试）。</p></th><td class="fit-tier">完整节点</td><td><span class="fit-val">508 tok/s</span> <span class="fit-kind">实测</span></td><td><span class="fit-val">38 tok/s</span> <span class="fit-kind">实测</span></td><td><span class="fit-na">尚未实测</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">128 GB &middot; Linux</span></th><td class="fit-tier">完整节点</td><td><span class="fit-val">450 tok/s</span> <span class="fit-kind">实测</span></td><td><span class="fit-val">38.1 tok/s</span> <span class="fit-kind">实测</span></td><td><span class="fit-val">3</span> <span class="fit-kind fit-est">估算</span></td><td class="fit-source">2026-12-04</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">64 GB &middot; Linux</span></th><td class="fit-tier">入门节点</td><td><span class="fit-na">尚未实测</span></td><td><span class="fit-na">尚未实测</span></td><td><span class="fit-na">尚未实测</span></td><td class="fit-source">2026-12-04</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">64 GB &middot; Windows</span></th><td class="fit-tier">入门节点</td><td><span class="fit-val">508 tok/s</span> <span class="fit-kind fit-est">估算</span></td><td><span class="fit-val">38 tok/s</span> <span class="fit-kind fit-est">估算</span></td><td><span class="fit-val">2</span> <span class="fit-kind fit-est">估算</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M2</span><span class="fit-meta">128 GB &middot; macOS</span></th><td class="fit-tier">仅客户端</td><td>&mdash;</td><td>&mdash;</td><td>&mdash;</td><td class="fit-source">2026-11-30</td></tr></tbody>
+</table>
+</div>
+</section>
+<section id="benchmarks" class="benchmarks">
+<header class="section-intro"><h2>在我们的机器上测得</h2><p>每台受支持机器的速度和编程任务结果,每个数值旁都附有方法链接。编程任务数值比较的是我们机器上的各种配置,不是排行榜得分。</p></header>
+<div class="bench-scroll">
+<table class="bench-table">
+<thead><tr><th scope="col">机器</th><th scope="col">速度（每秒词元数）</th><th scope="col">已解决的编程任务</th></tr></thead>
+<tbody>
+<tr>
+<th scope="row">DGX Spark</th>
+<td data-p="速度（每秒词元数）">
+<div class="bbs">
+<div class="bb" style="--w:86.4%"><span class="bnm">4 路流 (0.9.10)</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">89.1 tok/s</span></div>
+<div class="bb" style="--w:53.0%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">54.6 tok/s</span></div>
+<div class="bb" style="--w:42.8%"><span class="bnm">SGLang</span><span class="bt"><span class="bf"></span></span><span class="bv">44.1 tok/s</span></div>
+</div>
+<p class="bench-note">0.9.10 新增：4 路并发流达 89.1 tok/s，分页 KV 最多 10 个会话，100K 空闲返回 0.24 s，10K 下 8 路分叉 0.483 s（2026 年 12 月 6 日实测）。单流热解码：54.6 对比 44.1 tok/s（0.9.7 版，2026-11-17）。 <a href="/docs/reference/benchmarks/">方法</a></p>
+</td>
+<td data-p="已解决的编程任务">
+<div class="bbs">
+<div class="bb" style="--w:67.5%"><span class="bt"><span class="bf bfr"></span></span><span class="bv">241 / 357</span></div>
+</div>
+<p class="bench-note">SWE-bench Verified，4 个分片共 357 道任务，0.9.7 版（2026-11-17；波动范围 232 至 248）；0.9.10 配对二轮验证正处于最终测试。用于比较同机配置，并非榜单分数。 <a href="/docs/reference/swe-bench-history/">方法</a></p>
+</td>
+</tr>
+<tr>
+<th scope="row">AMD Ryzen AI Max (Strix Halo) 上的 Linux · 0.9.10 新增</th>
+<td data-p="速度（每秒词元数）">
+<div class="bbs">
+<div class="bb" style="--w:44.4%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">45.8 tok/s</span></div>
+</div>
+<p class="bench-note">0.9.10 新增：128 GB Ubuntu 24.04 上解码 45.8 tok/s、32K 提示读取 450 tok/s、热加载 1.95 s、32K 空闲内存 24.1 GiB（2026 年 12 月 6 日实测）。 <a href="/docs/nodes/amd-linux/">方法</a></p>
+</td>
+<td data-p="已解决的编程任务">
+<p class="bench-note">编程任务测试与完整实机节点验证正处于最终测试。 <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-12-04-amd-ryzen-ai-max-395-linux.md">方法</a></p>
+</td>
+</tr>
+<tr>
+<th scope="row">AMD Ryzen AI Max (Strix Halo) 上的 Windows 11 · 引擎 0.9.10 新增，节点 0.9.10.1</th>
+<td data-p="速度（每秒词元数）">
+<div class="bbs">
+<div class="bb" style="--w:40.6%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">41.9 tok/s</span></div>
+</div>
+<p class="bench-note">0.9.10 新增：128 GB 上单流解码 41.9 tok/s（400 词元写入 37.9 tok/s，2 路流 58.4 tok/s）、32K 读取 507 tok/s、热加载 5.63 s、32K 空闲内存 24.74 GiB（2026 年 12 月 6 日实测）。 <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md">方法</a></p>
+</td>
+<td data-p="已解决的编程任务">
+<p class="bench-note">读写速度为同机通用本地运行器的 1.6 至 2.0 倍；夜间耐久测试与内存复核正处于最终测试。 <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md">方法</a></p>
+</td>
+</tr>
+<tr>
+<th scope="row">Apple silicon Mac (M5 Max 与 M5 Pro) · 节点 0.9.10.1</th>
+<td data-p="速度（每秒词元数）">
+<div class="bbs">
+<div class="bb" style="--w:100%"><span class="bnm">M5 Max，128 GB 内存</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">103.1 tok/s</span></div>
+<div class="bb" style="--w:62.0%"><span class="bnm">M5 Pro，64 GB 内存</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">63.9 tok/s</span></div>
+</div>
+<p class="bench-note">0.9.10.1 新增：macOS 27.2+ 完整支持，默认启用 Q4 投影与 Neural Engine；短回答写入见上，M5 Max 的 32K 读取 934 tok/s，M5 Pro 的 4 路流首词元 0.691 s（2026 年 12 月 6 日实测；速度优化与最终复测正处于最终测试）。 <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-apple-m5-max-128.md">方法</a></p>
+</td>
+<td data-p="已解决的编程任务">
+<div class="bbs">
+<div class="bb" style="--w:71.8%"><span class="bt"><span class="bf bfr"></span></span><span class="bv">28 / 39</span></div>
+</div>
+<p class="bench-note">M5 Max 上的 Q4 质量测试（2026 年 12 月 6 日实测）；Metal 结构化输出正处于最终测试。0.9.10 不支持图片输入（将于 0.9.11 提供）。 <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-apple-m5-max-128.md">方法</a></p>
+</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p class="bench-note bench-foot">0.9.10 已于 2026 年 12 月发布；--auto-prefix 默认保持关闭。在 0.9.7 的 DGX Spark 上，SGLang 在 4 路流首词元时间与热轮次上保持领先。 <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">方法</a></p>
+</section>
 <section id="hero-demo" aria-label="交互式 Ragon 工作区">
 <div class="demo-window" data-product-view="workspace">
   <div class="demo-titlebar" aria-hidden="true">
@@ -482,19 +563,6 @@ ragon</code></pre>
 </ul></div>
 </section>
 </div>
-<section id="fit" class="fit">
-<header class="section-intro"><h2>我的机器能运行吗？</h2><p>0.9.10 新增：按适配卡实测数据（32K 词元读取与 400 词元写入）列出各芯片系列与内存容量，并提供只读检测命令；2026 年 12 月 6 日实测的 0.9.10 默认速度见下方基准表。物理 32 GB 机器将以清晰的 GiB 提示拒绝。本页面不读取浏览器信息，也不发送任何数据。</p><p>最新发布的版本提供 fit.sh 和 fit.ps1 两个下载文件后，即可使用这些命令。</p></header>
-<div class="fit-cmds">
-<div class="fit-cmd"><span class="fit-cmd-os">macOS 和 Linux</span><pre class="fit-pre"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/fit.sh | sh</code></pre></div>
-<div class="fit-cmd"><span class="fit-cmd-os">Windows（通过 PowerShell）</span><pre class="fit-pre"><code>irm https://github.com/dreamference/ragon/releases/latest/download/fit.ps1 | iex</code></pre></div>
-</div>
-<div class="fit-scroll">
-<table class="fit-table">
-<thead><tr><th scope="col">芯片与内存</th><th scope="col">级别</th><th scope="col">读取</th><th scope="col">生成</th><th scope="col">并发会话</th><th scope="col">实测日期</th></tr></thead>
-<tbody><tr><th scope="row"><span class="fit-chip">NVIDIA DGX Spark</span><span class="fit-meta">128 GB &middot; Linux</span></th><td class="fit-tier">完整节点</td><td><span class="fit-val">2190 tok/s</span> <span class="fit-kind">实测</span></td><td><span class="fit-val">68.2 tok/s</span> <span class="fit-kind">实测</span></td><td><span class="fit-val">10</span> <span class="fit-kind">实测</span></td><td class="fit-source">2026-11-21, 2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M5</span><span class="fit-meta">128 GB &middot; macOS 27.2+</span><p class="fit-note">0.9.10 新增：默认启用 Q4 投影时，短回答写入速度达 103.1 tok/s（2026 年 12 月 6 日实测；速度优化移植正处于最终测试）。0.9.10 不支持图片输入（将于 0.9.11 提供）。</p></th><td class="fit-tier">完整节点</td><td><span class="fit-val">934 tok/s</span> <span class="fit-kind">实测</span></td><td><span class="fit-val">80.6 tok/s</span> <span class="fit-kind">实测</span></td><td><span class="fit-val">14</span> <span class="fit-kind fit-est">估算</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M5</span><span class="fit-meta">64 GB &middot; macOS 27.2+</span></th><td class="fit-tier">入门节点</td><td><span class="fit-val">434 tok/s</span> <span class="fit-kind">实测</span></td><td><span class="fit-val">45.6 tok/s</span> <span class="fit-kind">实测</span></td><td><span class="fit-val">4</span> <span class="fit-kind fit-est">估算</span></td><td class="fit-source">2026-11-23</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">128 GB &middot; Windows</span><p class="fit-note">0.9.10 新增（引擎；Windows 节点为 0.9.10.1 新增）：读写速度为同机通用本地运行器的 1.6 至 2.0 倍；热加载 5.63 s，32K 空闲内存 24.74 GiB（2026 年 12 月 6 日实测；长时间稳定性测试正处于最终测试）。</p></th><td class="fit-tier">完整节点</td><td><span class="fit-val">508 tok/s</span> <span class="fit-kind">实测</span></td><td><span class="fit-val">38 tok/s</span> <span class="fit-kind">实测</span></td><td><span class="fit-na">尚未实测</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">128 GB &middot; Linux</span></th><td class="fit-tier">完整节点</td><td><span class="fit-val">450 tok/s</span> <span class="fit-kind">实测</span></td><td><span class="fit-val">38.1 tok/s</span> <span class="fit-kind">实测</span></td><td><span class="fit-val">3</span> <span class="fit-kind fit-est">估算</span></td><td class="fit-source">2026-12-04</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">64 GB &middot; Linux</span></th><td class="fit-tier">入门节点</td><td><span class="fit-na">尚未实测</span></td><td><span class="fit-na">尚未实测</span></td><td><span class="fit-na">尚未实测</span></td><td class="fit-source">2026-12-04</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">64 GB &middot; Windows</span></th><td class="fit-tier">入门节点</td><td><span class="fit-val">508 tok/s</span> <span class="fit-kind fit-est">估算</span></td><td><span class="fit-val">38 tok/s</span> <span class="fit-kind fit-est">估算</span></td><td><span class="fit-val">2</span> <span class="fit-kind fit-est">估算</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M2</span><span class="fit-meta">128 GB &middot; macOS</span></th><td class="fit-tier">仅客户端</td><td>&mdash;</td><td>&mdash;</td><td>&mdash;</td><td class="fit-source">2026-11-30</td></tr></tbody>
-</table>
-</div>
-</section>
 <!-- Data: docs/rbrb.json -->
 <section id="rbrb" class="rbrb">
 <h2 class="rbrb-headline">Ragon 为自身开发生成了多少内容</h2>
@@ -516,74 +584,6 @@ ragon</code></pre>
 <li class="proof-cell"><span class="proof-value">262K</span><span class="proof-label">上下文词元</span></li>
 <li class="proof-cell"><span class="proof-value">$0</span><span class="proof-label">每个词元</span></li>
 </ul>
-</section>
-<section id="benchmarks" class="benchmarks">
-<header class="section-intro"><h2>在我们的机器上测得</h2><p>每台受支持机器的速度和编程任务结果,每个数值旁都附有方法链接。编程任务数值比较的是我们机器上的各种配置,不是排行榜得分。</p></header>
-<div class="bench-scroll">
-<table class="bench-table">
-<thead><tr><th scope="col">机器</th><th scope="col">速度（每秒词元数）</th><th scope="col">已解决的编程任务</th></tr></thead>
-<tbody>
-<tr>
-<th scope="row">DGX Spark</th>
-<td data-p="速度（每秒词元数）">
-<div class="bbs">
-<div class="bb" style="--w:86.4%"><span class="bnm">4 路流 (0.9.10)</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">89.1 tok/s</span></div>
-<div class="bb" style="--w:53.0%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">54.6 tok/s</span></div>
-<div class="bb" style="--w:42.8%"><span class="bnm">SGLang</span><span class="bt"><span class="bf"></span></span><span class="bv">44.1 tok/s</span></div>
-</div>
-<p class="bench-note">0.9.10 新增：4 路并发流达 89.1 tok/s，分页 KV 最多 10 个会话，100K 空闲返回 0.24 s，10K 下 8 路分叉 0.483 s（2026 年 12 月 6 日实测）。单流热解码：54.6 对比 44.1 tok/s（0.9.7 版，2026-11-17）。 <a href="/docs/reference/benchmarks/">方法</a></p>
-</td>
-<td data-p="已解决的编程任务">
-<div class="bbs">
-<div class="bb" style="--w:67.5%"><span class="bt"><span class="bf bfr"></span></span><span class="bv">241 / 357</span></div>
-</div>
-<p class="bench-note">SWE-bench Verified，4 个分片共 357 道任务，0.9.7 版（2026-11-17；波动范围 232 至 248）；0.9.10 配对二轮验证正处于最终测试。用于比较同机配置，并非榜单分数。 <a href="/docs/reference/swe-bench-history/">方法</a></p>
-</td>
-</tr>
-<tr>
-<th scope="row">AMD Ryzen AI Max (Strix Halo) 上的 Linux · 0.9.10 新增</th>
-<td data-p="速度（每秒词元数）">
-<div class="bbs">
-<div class="bb" style="--w:44.4%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">45.8 tok/s</span></div>
-</div>
-<p class="bench-note">0.9.10 新增：128 GB Ubuntu 24.04 上解码 45.8 tok/s、32K 提示读取 450 tok/s、热加载 1.95 s、32K 空闲内存 24.1 GiB（2026 年 12 月 6 日实测）。 <a href="/docs/nodes/amd-linux/">方法</a></p>
-</td>
-<td data-p="已解决的编程任务">
-<p class="bench-note">编程任务测试与完整实机节点验证正处于最终测试。 <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-12-04-amd-ryzen-ai-max-395-linux.md">方法</a></p>
-</td>
-</tr>
-<tr>
-<th scope="row">AMD Ryzen AI Max (Strix Halo) 上的 Windows 11 · 引擎 0.9.10 新增，节点 0.9.10.1</th>
-<td data-p="速度（每秒词元数）">
-<div class="bbs">
-<div class="bb" style="--w:40.6%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">41.9 tok/s</span></div>
-</div>
-<p class="bench-note">0.9.10 新增：128 GB 上单流解码 41.9 tok/s（400 词元写入 37.9 tok/s，2 路流 58.4 tok/s）、32K 读取 507 tok/s、热加载 5.63 s、32K 空闲内存 24.74 GiB（2026 年 12 月 6 日实测）。 <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md">方法</a></p>
-</td>
-<td data-p="已解决的编程任务">
-<p class="bench-note">读写速度为同机通用本地运行器的 1.6 至 2.0 倍；夜间耐久测试与内存复核正处于最终测试。 <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md">方法</a></p>
-</td>
-</tr>
-<tr>
-<th scope="row">Apple silicon Mac (M5 Max 与 M5 Pro) · 节点 0.9.10.1</th>
-<td data-p="速度（每秒词元数）">
-<div class="bbs">
-<div class="bb" style="--w:100%"><span class="bnm">M5 Max，128 GB 内存</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">103.1 tok/s</span></div>
-<div class="bb" style="--w:62.0%"><span class="bnm">M5 Pro，64 GB 内存</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">63.9 tok/s</span></div>
-</div>
-<p class="bench-note">0.9.10.1 新增：macOS 27.2+ 完整支持，默认启用 Q4 投影与 Neural Engine；短回答写入见上，M5 Max 的 32K 读取 934 tok/s，M5 Pro 的 4 路流首词元 0.691 s（2026 年 12 月 6 日实测；速度优化与最终复测正处于最终测试）。 <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-apple-m5-max-128.md">方法</a></p>
-</td>
-<td data-p="已解决的编程任务">
-<div class="bbs">
-<div class="bb" style="--w:71.8%"><span class="bt"><span class="bf bfr"></span></span><span class="bv">28 / 39</span></div>
-</div>
-<p class="bench-note">M5 Max 上的 Q4 质量测试（2026 年 12 月 6 日实测）；Metal 结构化输出正处于最终测试。0.9.10 不支持图片输入（将于 0.9.11 提供）。 <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-apple-m5-max-128.md">方法</a></p>
-</td>
-</tr>
-</tbody>
-</table>
-</div>
-<p class="bench-note bench-foot">0.9.10 已于 2026 年 12 月发布；--auto-prefix 默认保持关闭。在 0.9.7 的 DGX Spark 上，SGLang 在 4 路流首词元时间与热轮次上保持领先。 <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">方法</a></p>
 </section>
 <section id="compare" class="compare">
 <header class="section-intro"><h2>与其他编程代理的比较</h2><p>关于其他产品的每个单元格都引用该产品自己的公开文档,阅读日期为 2026-12-01。页面未能确定某项事实时,单元格会注明。</p></header>

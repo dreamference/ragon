@@ -70,6 +70,87 @@
 <li class="maker"><img class="maker-logo" src="/assets/brands/msi/msi-logo-blk-520.png" alt="MSI" width="86" height="28"></li>
   </ul>
 </section>
+<section id="fit" class="fit">
+<header class="section-intro"><h2>Je, itaendesha kwenye mashine yangu?</h2><p>Mpya katika 0.9.10: safu moja kwa kila familia ya chipu na ukubwa wa kumbukumbu kutokana na vipimo vya ufaafu (kusoma tokeni 32K na kuandika tokeni 400), pamoja na amri ya ukaguzi ya kusoma pekee; kasi chaguomsingi za 0.9.10 zilizopimwa 6 Desemba 2026 zipo kwenye jedwali hapa chini. Mashine za 32 GB hukataliwa kwa ujumbe wa GiB. Ukurasa huu hausomi chochote kutoka kivinjari chako wala hautumi chochote.</p><p>Amri hizi zitafanya kazi toleo jipya zaidi lililochapishwa litakapojumuisha faili za fit.sh na fit.ps1 za kupakua.</p></header>
+<div class="fit-cmds">
+<div class="fit-cmd"><span class="fit-cmd-os">macOS na Linux</span><pre class="fit-pre"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/fit.sh | sh</code></pre></div>
+<div class="fit-cmd"><span class="fit-cmd-os">Windows kupitia PowerShell</span><pre class="fit-pre"><code>irm https://github.com/dreamference/ragon/releases/latest/download/fit.ps1 | iex</code></pre></div>
+</div>
+<div class="fit-scroll">
+<table class="fit-table">
+<thead><tr><th scope="col">Chipu na kumbukumbu</th><th scope="col">Ngazi</th><th scope="col">Kusoma</th><th scope="col">Kuandika</th><th scope="col">Mazungumzo</th><th scope="col">Tarehe ya kipimo</th></tr></thead>
+<tbody><tr><th scope="row"><span class="fit-chip">NVIDIA DGX Spark</span><span class="fit-meta">128 GB &middot; Linux</span></th><td class="fit-tier">Nodi kamili</td><td><span class="fit-val">2190 tok/s</span> <span class="fit-kind">imepimwa</span></td><td><span class="fit-val">68.2 tok/s</span> <span class="fit-kind">imepimwa</span></td><td><span class="fit-val">10</span> <span class="fit-kind">imepimwa</span></td><td class="fit-source">2026-11-21, 2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M5</span><span class="fit-meta">128 GB &middot; macOS 27.2+</span><p class="fit-note">Mpya katika 0.9.10: makadirio ya Q4 yakiwa yamewashwa kichaguomsingi, uandishi wa majibu mafupi hufikia 103.1 tok/s (imepimwa 6 Desemba 2026; maboresho ya kasi yapo kwenye majaribio ya mwisho). Hakuna uingizaji picha katika 0.9.10 (unakuja katika 0.9.11).</p></th><td class="fit-tier">Nodi kamili</td><td><span class="fit-val">934 tok/s</span> <span class="fit-kind">imepimwa</span></td><td><span class="fit-val">80.6 tok/s</span> <span class="fit-kind">imepimwa</span></td><td><span class="fit-val">14</span> <span class="fit-kind fit-est">imekisiwa</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M5</span><span class="fit-meta">64 GB &middot; macOS 27.2+</span></th><td class="fit-tier">Nodi ya msingi</td><td><span class="fit-val">434 tok/s</span> <span class="fit-kind">imepimwa</span></td><td><span class="fit-val">45.6 tok/s</span> <span class="fit-kind">imepimwa</span></td><td><span class="fit-val">4</span> <span class="fit-kind fit-est">imekisiwa</span></td><td class="fit-source">2026-11-23</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">128 GB &middot; Windows</span><p class="fit-note">Mpya katika 0.9.10 (injini; nodi ya Windows ni mpya katika 0.9.10.1): husoma na kuandika mara 1.6 hadi 2.0 zaidi ya kiendeshaji cha kawaida cha ndani kwenye mashine ileile; upakiaji joto ni 5.63 s na kumbukumbu tulivu ya 32K ni 24.74 GiB (imepimwa 6 Desemba 2026; jaribio la muda mrefu lipo hatua ya mwisho).</p></th><td class="fit-tier">Nodi kamili</td><td><span class="fit-val">508 tok/s</span> <span class="fit-kind">imepimwa</span></td><td><span class="fit-val">38 tok/s</span> <span class="fit-kind">imepimwa</span></td><td><span class="fit-na">haijapimwa bado</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">128 GB &middot; Linux</span></th><td class="fit-tier">Nodi kamili</td><td><span class="fit-val">450 tok/s</span> <span class="fit-kind">imepimwa</span></td><td><span class="fit-val">38.1 tok/s</span> <span class="fit-kind">imepimwa</span></td><td><span class="fit-val">3</span> <span class="fit-kind fit-est">imekisiwa</span></td><td class="fit-source">2026-12-04</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">64 GB &middot; Linux</span></th><td class="fit-tier">Nodi ya msingi</td><td><span class="fit-na">haijapimwa bado</span></td><td><span class="fit-na">haijapimwa bado</span></td><td><span class="fit-na">haijapimwa bado</span></td><td class="fit-source">2026-12-04</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">64 GB &middot; Windows</span></th><td class="fit-tier">Nodi ya msingi</td><td><span class="fit-val">508 tok/s</span> <span class="fit-kind fit-est">imekisiwa</span></td><td><span class="fit-val">38 tok/s</span> <span class="fit-kind fit-est">imekisiwa</span></td><td><span class="fit-val">2</span> <span class="fit-kind fit-est">imekisiwa</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M2</span><span class="fit-meta">128 GB &middot; macOS</span></th><td class="fit-tier">Mteja pekee</td><td>&mdash;</td><td>&mdash;</td><td>&mdash;</td><td class="fit-source">2026-11-30</td></tr></tbody>
+</table>
+</div>
+</section>
+<section id="benchmarks" class="benchmarks">
+<header class="section-intro"><h2>Imepimwa kwenye mashine zetu</h2><p>Matokeo ya kasi na ya kazi za uandishi wa programu kwa kila mashine inayotumika, na kiungo cha mbinu kando ya kila kielezo. Kielezo cha kazi za uandishi wa programu kinalinganisha usanidi kwenye mashine zetu; si alama ya jedwali la viwango.</p></header>
+<div class="bench-scroll">
+<table class="bench-table">
+<thead><tr><th scope="col">Mashine</th><th scope="col">Kasi (tokeni kwa sekunde)</th><th scope="col">Kazi za uandishi wa programu zilizotatuliwa</th></tr></thead>
+<tbody>
+<tr>
+<th scope="row">DGX Spark</th>
+<td data-p="Kasi (tokeni kwa sekunde)">
+<div class="bbs">
+<div class="bb" style="--w:86.4%"><span class="bnm">mikondo 4 (0.9.10)</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">89.1 tok/s</span></div>
+<div class="bb" style="--w:53.0%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">54.6 tok/s</span></div>
+<div class="bb" style="--w:42.8%"><span class="bnm">SGLang</span><span class="bt"><span class="bf"></span></span><span class="bv">44.1 tok/s</span></div>
+</div>
+<p class="bench-note">Mpya katika 0.9.10: 89.1 tok/s kwenye mikondo 4 ya pamoja, KV ya kurasa hadi vipindi 10, kurudi tulivu kwa 100K ndani ya 0.24 s na mgawanyo wa njia 8 kwenye 10K ndani ya 0.483 s (imepimwa 6 Desemba 2026). Mkondo mmoja joto: 54.6 dhidi ya 44.1 tok/s (toleo 0.9.7, 2026-11-17). <a href="/docs/reference/benchmarks/">Mbinu</a></p>
+</td>
+<td data-p="Kazi za uandishi wa programu zilizotatuliwa">
+<div class="bbs">
+<div class="bb" style="--w:67.5%"><span class="bt"><span class="bf bfr"></span></span><span class="bv">241 / 357</span></div>
+</div>
+<p class="bench-note">SWE-bench Verified, kazi 357 katika sehemu 4, toleo 0.9.7 (2026-11-17; mtawanyiko 232 hadi 248); mizunguko ya pili ya 0.9.10 ipo kwenye majaribio ya mwisho. Hulinganisha mipangilio kwenye mashine hii, si alama ya mashindano. <a href="/docs/reference/swe-bench-history/">Mbinu</a></p>
+</td>
+</tr>
+<tr>
+<th scope="row">Linux kwenye AMD Ryzen AI Max (Strix Halo) · Mpya katika 0.9.10</th>
+<td data-p="Kasi (tokeni kwa sekunde)">
+<div class="bbs">
+<div class="bb" style="--w:44.4%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">45.8 tok/s</span></div>
+</div>
+<p class="bench-note">Mpya katika 0.9.10: 45.8 tok/s uandishi, 450 tok/s usomaji wa 32K, 1.95 s upakiaji joto na 24.1 GiB kumbukumbu tulivu kwenye 32K ndani ya 128 GB Ubuntu 24.04 (imepimwa 6 Desemba 2026). <a href="/docs/nodes/amd-linux/">Mbinu</a></p>
+</td>
+<td data-p="Kazi za uandishi wa programu zilizotatuliwa">
+<p class="bench-note">Majaribio ya kazi za usimbaji na ukaguzi kamili wa nodi mubashara yapo kwenye majaribio ya mwisho. <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-12-04-amd-ryzen-ai-max-395-linux.md">Mbinu</a></p>
+</td>
+</tr>
+<tr>
+<th scope="row">Windows 11 kwenye AMD Ryzen AI Max (Strix Halo) · injini Mpya katika 0.9.10, nodi katika 0.9.10.1</th>
+<td data-p="Kasi (tokeni kwa sekunde)">
+<div class="bbs">
+<div class="bb" style="--w:40.6%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">41.9 tok/s</span></div>
+</div>
+<p class="bench-note">Mpya katika 0.9.10: 41.9 tok/s mkondo mmoja (37.9 tok/s uandishi wa tokeni 400, 58.4 tok/s kwenye mikondo 2), 507 tok/s usomaji wa 32K, 5.63 s upakiaji joto na 24.74 GiB tulivu kwenye 32K ndani ya 128 GB (imepimwa 6 Desemba 2026). <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md">Mbinu</a></p>
+</td>
+<td data-p="Kazi za uandishi wa programu zilizotatuliwa">
+<p class="bench-note">Mara 1.6 hadi 2.0 ya kasi ya kusoma na kuandika ya kiendeshaji cha kawaida cha ndani kwenye mashine ileile; jaribio la usiku kucha na uhakiki wa kumbukumbu vipo kwenye majaribio ya mwisho. <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md">Mbinu</a></p>
+</td>
+</tr>
+<tr>
+<th scope="row">Apple silicon Mac (M5 Max na M5 Pro) · nodi katika 0.9.10.1</th>
+<td data-p="Kasi (tokeni kwa sekunde)">
+<div class="bbs">
+<div class="bb" style="--w:100%"><span class="bnm">M5 Max, kumbukumbu 128 GB</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">103.1 tok/s</span></div>
+<div class="bb" style="--w:62.0%"><span class="bnm">M5 Pro, kumbukumbu 64 GB</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">63.9 tok/s</span></div>
+</div>
+<p class="bench-note">Mpya katika 0.9.10.1: usaidizi kamili kwenye macOS 27.2+ ukiwa na Q4 na Neural Engine kichaguomsingi; uandishi mfupi hapo juu, 934 tok/s usomaji wa 32K kwenye M5 Max, tokeni ya kwanza ya mikondo 4 kwa 0.691 s kwenye M5 Pro (imepimwa 6 Desemba 2026; maboresho na kipimo cha mwisho vipo majaribioni). <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-apple-m5-max-128.md">Mbinu</a></p>
+</td>
+<td data-p="Kazi za uandishi wa programu zilizotatuliwa">
+<div class="bbs">
+<div class="bb" style="--w:71.8%"><span class="bt"><span class="bf bfr"></span></span><span class="bv">28 / 39</span></div>
+</div>
+<p class="bench-note">Ukaguzi wa ubora wa Q4 kwenye M5 Max (imepimwa 6 Desemba 2026); matokeo yenye muundo ya Metal yapo kwenye majaribio ya mwisho. Hakuna uingizaji picha katika 0.9.10 (unakuja katika 0.9.11). <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-apple-m5-max-128.md">Mbinu</a></p>
+</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p class="bench-note bench-foot">0.9.10 imechapishwa mnamo Desemba 2026; --auto-prefix inabaki imezimwa kichaguomsingi. Kwenye DGX Spark katika 0.9.7, SGLang ilitangulia kwenye tokeni ya kwanza ya mikondo 4 na zamu joto. <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">Mbinu</a></p>
+</section>
 <section id="hero-demo" aria-label="Eneo la kazi shirikishi la Ragon">
 <div class="demo-window" data-product-view="workspace">
   <div class="demo-titlebar" aria-hidden="true">
@@ -482,19 +563,6 @@ ragon</code></pre>
 </ul></div>
 </section>
 </div>
-<section id="fit" class="fit">
-<header class="section-intro"><h2>Je, itaendesha kwenye mashine yangu?</h2><p>Mpya katika 0.9.10: safu moja kwa kila familia ya chipu na ukubwa wa kumbukumbu kutokana na vipimo vya ufaafu (kusoma tokeni 32K na kuandika tokeni 400), pamoja na amri ya ukaguzi ya kusoma pekee; kasi chaguomsingi za 0.9.10 zilizopimwa 6 Desemba 2026 zipo kwenye jedwali hapa chini. Mashine za 32 GB hukataliwa kwa ujumbe wa GiB. Ukurasa huu hausomi chochote kutoka kivinjari chako wala hautumi chochote.</p><p>Amri hizi zitafanya kazi toleo jipya zaidi lililochapishwa litakapojumuisha faili za fit.sh na fit.ps1 za kupakua.</p></header>
-<div class="fit-cmds">
-<div class="fit-cmd"><span class="fit-cmd-os">macOS na Linux</span><pre class="fit-pre"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/fit.sh | sh</code></pre></div>
-<div class="fit-cmd"><span class="fit-cmd-os">Windows kupitia PowerShell</span><pre class="fit-pre"><code>irm https://github.com/dreamference/ragon/releases/latest/download/fit.ps1 | iex</code></pre></div>
-</div>
-<div class="fit-scroll">
-<table class="fit-table">
-<thead><tr><th scope="col">Chipu na kumbukumbu</th><th scope="col">Ngazi</th><th scope="col">Kusoma</th><th scope="col">Kuandika</th><th scope="col">Mazungumzo</th><th scope="col">Tarehe ya kipimo</th></tr></thead>
-<tbody><tr><th scope="row"><span class="fit-chip">NVIDIA DGX Spark</span><span class="fit-meta">128 GB &middot; Linux</span></th><td class="fit-tier">Nodi kamili</td><td><span class="fit-val">2190 tok/s</span> <span class="fit-kind">imepimwa</span></td><td><span class="fit-val">68.2 tok/s</span> <span class="fit-kind">imepimwa</span></td><td><span class="fit-val">10</span> <span class="fit-kind">imepimwa</span></td><td class="fit-source">2026-11-21, 2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M5</span><span class="fit-meta">128 GB &middot; macOS 27.2+</span><p class="fit-note">Mpya katika 0.9.10: makadirio ya Q4 yakiwa yamewashwa kichaguomsingi, uandishi wa majibu mafupi hufikia 103.1 tok/s (imepimwa 6 Desemba 2026; maboresho ya kasi yapo kwenye majaribio ya mwisho). Hakuna uingizaji picha katika 0.9.10 (unakuja katika 0.9.11).</p></th><td class="fit-tier">Nodi kamili</td><td><span class="fit-val">934 tok/s</span> <span class="fit-kind">imepimwa</span></td><td><span class="fit-val">80.6 tok/s</span> <span class="fit-kind">imepimwa</span></td><td><span class="fit-val">14</span> <span class="fit-kind fit-est">imekisiwa</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M5</span><span class="fit-meta">64 GB &middot; macOS 27.2+</span></th><td class="fit-tier">Nodi ya msingi</td><td><span class="fit-val">434 tok/s</span> <span class="fit-kind">imepimwa</span></td><td><span class="fit-val">45.6 tok/s</span> <span class="fit-kind">imepimwa</span></td><td><span class="fit-val">4</span> <span class="fit-kind fit-est">imekisiwa</span></td><td class="fit-source">2026-11-23</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">128 GB &middot; Windows</span><p class="fit-note">Mpya katika 0.9.10 (injini; nodi ya Windows ni mpya katika 0.9.10.1): husoma na kuandika mara 1.6 hadi 2.0 zaidi ya kiendeshaji cha kawaida cha ndani kwenye mashine ileile; upakiaji joto ni 5.63 s na kumbukumbu tulivu ya 32K ni 24.74 GiB (imepimwa 6 Desemba 2026; jaribio la muda mrefu lipo hatua ya mwisho).</p></th><td class="fit-tier">Nodi kamili</td><td><span class="fit-val">508 tok/s</span> <span class="fit-kind">imepimwa</span></td><td><span class="fit-val">38 tok/s</span> <span class="fit-kind">imepimwa</span></td><td><span class="fit-na">haijapimwa bado</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">128 GB &middot; Linux</span></th><td class="fit-tier">Nodi kamili</td><td><span class="fit-val">450 tok/s</span> <span class="fit-kind">imepimwa</span></td><td><span class="fit-val">38.1 tok/s</span> <span class="fit-kind">imepimwa</span></td><td><span class="fit-val">3</span> <span class="fit-kind fit-est">imekisiwa</span></td><td class="fit-source">2026-12-04</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">64 GB &middot; Linux</span></th><td class="fit-tier">Nodi ya msingi</td><td><span class="fit-na">haijapimwa bado</span></td><td><span class="fit-na">haijapimwa bado</span></td><td><span class="fit-na">haijapimwa bado</span></td><td class="fit-source">2026-12-04</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">64 GB &middot; Windows</span></th><td class="fit-tier">Nodi ya msingi</td><td><span class="fit-val">508 tok/s</span> <span class="fit-kind fit-est">imekisiwa</span></td><td><span class="fit-val">38 tok/s</span> <span class="fit-kind fit-est">imekisiwa</span></td><td><span class="fit-val">2</span> <span class="fit-kind fit-est">imekisiwa</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M2</span><span class="fit-meta">128 GB &middot; macOS</span></th><td class="fit-tier">Mteja pekee</td><td>&mdash;</td><td>&mdash;</td><td>&mdash;</td><td class="fit-source">2026-11-30</td></tr></tbody>
-</table>
-</div>
-</section>
 <!-- Data: docs/rbrb.json -->
 <section id="rbrb" class="rbrb">
 <h2 class="rbrb-headline">Ragon inatengeneza kiasi gani cha maendeleo yake yenyewe</h2>
@@ -516,74 +584,6 @@ ragon</code></pre>
 <li class="proof-cell"><span class="proof-value">262K</span><span class="proof-label">tokeni za muktadha</span></li>
 <li class="proof-cell"><span class="proof-value">$0</span><span class="proof-label">kwa kila tokeni</span></li>
 </ul>
-</section>
-<section id="benchmarks" class="benchmarks">
-<header class="section-intro"><h2>Imepimwa kwenye mashine zetu</h2><p>Matokeo ya kasi na ya kazi za uandishi wa programu kwa kila mashine inayotumika, na kiungo cha mbinu kando ya kila kielezo. Kielezo cha kazi za uandishi wa programu kinalinganisha usanidi kwenye mashine zetu; si alama ya jedwali la viwango.</p></header>
-<div class="bench-scroll">
-<table class="bench-table">
-<thead><tr><th scope="col">Mashine</th><th scope="col">Kasi (tokeni kwa sekunde)</th><th scope="col">Kazi za uandishi wa programu zilizotatuliwa</th></tr></thead>
-<tbody>
-<tr>
-<th scope="row">DGX Spark</th>
-<td data-p="Kasi (tokeni kwa sekunde)">
-<div class="bbs">
-<div class="bb" style="--w:86.4%"><span class="bnm">mikondo 4 (0.9.10)</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">89.1 tok/s</span></div>
-<div class="bb" style="--w:53.0%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">54.6 tok/s</span></div>
-<div class="bb" style="--w:42.8%"><span class="bnm">SGLang</span><span class="bt"><span class="bf"></span></span><span class="bv">44.1 tok/s</span></div>
-</div>
-<p class="bench-note">Mpya katika 0.9.10: 89.1 tok/s kwenye mikondo 4 ya pamoja, KV ya kurasa hadi vipindi 10, kurudi tulivu kwa 100K ndani ya 0.24 s na mgawanyo wa njia 8 kwenye 10K ndani ya 0.483 s (imepimwa 6 Desemba 2026). Mkondo mmoja joto: 54.6 dhidi ya 44.1 tok/s (toleo 0.9.7, 2026-11-17). <a href="/docs/reference/benchmarks/">Mbinu</a></p>
-</td>
-<td data-p="Kazi za uandishi wa programu zilizotatuliwa">
-<div class="bbs">
-<div class="bb" style="--w:67.5%"><span class="bt"><span class="bf bfr"></span></span><span class="bv">241 / 357</span></div>
-</div>
-<p class="bench-note">SWE-bench Verified, kazi 357 katika sehemu 4, toleo 0.9.7 (2026-11-17; mtawanyiko 232 hadi 248); mizunguko ya pili ya 0.9.10 ipo kwenye majaribio ya mwisho. Hulinganisha mipangilio kwenye mashine hii, si alama ya mashindano. <a href="/docs/reference/swe-bench-history/">Mbinu</a></p>
-</td>
-</tr>
-<tr>
-<th scope="row">Linux kwenye AMD Ryzen AI Max (Strix Halo) · Mpya katika 0.9.10</th>
-<td data-p="Kasi (tokeni kwa sekunde)">
-<div class="bbs">
-<div class="bb" style="--w:44.4%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">45.8 tok/s</span></div>
-</div>
-<p class="bench-note">Mpya katika 0.9.10: 45.8 tok/s uandishi, 450 tok/s usomaji wa 32K, 1.95 s upakiaji joto na 24.1 GiB kumbukumbu tulivu kwenye 32K ndani ya 128 GB Ubuntu 24.04 (imepimwa 6 Desemba 2026). <a href="/docs/nodes/amd-linux/">Mbinu</a></p>
-</td>
-<td data-p="Kazi za uandishi wa programu zilizotatuliwa">
-<p class="bench-note">Majaribio ya kazi za usimbaji na ukaguzi kamili wa nodi mubashara yapo kwenye majaribio ya mwisho. <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-12-04-amd-ryzen-ai-max-395-linux.md">Mbinu</a></p>
-</td>
-</tr>
-<tr>
-<th scope="row">Windows 11 kwenye AMD Ryzen AI Max (Strix Halo) · injini Mpya katika 0.9.10, nodi katika 0.9.10.1</th>
-<td data-p="Kasi (tokeni kwa sekunde)">
-<div class="bbs">
-<div class="bb" style="--w:40.6%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">41.9 tok/s</span></div>
-</div>
-<p class="bench-note">Mpya katika 0.9.10: 41.9 tok/s mkondo mmoja (37.9 tok/s uandishi wa tokeni 400, 58.4 tok/s kwenye mikondo 2), 507 tok/s usomaji wa 32K, 5.63 s upakiaji joto na 24.74 GiB tulivu kwenye 32K ndani ya 128 GB (imepimwa 6 Desemba 2026). <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md">Mbinu</a></p>
-</td>
-<td data-p="Kazi za uandishi wa programu zilizotatuliwa">
-<p class="bench-note">Mara 1.6 hadi 2.0 ya kasi ya kusoma na kuandika ya kiendeshaji cha kawaida cha ndani kwenye mashine ileile; jaribio la usiku kucha na uhakiki wa kumbukumbu vipo kwenye majaribio ya mwisho. <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md">Mbinu</a></p>
-</td>
-</tr>
-<tr>
-<th scope="row">Apple silicon Mac (M5 Max na M5 Pro) · nodi katika 0.9.10.1</th>
-<td data-p="Kasi (tokeni kwa sekunde)">
-<div class="bbs">
-<div class="bb" style="--w:100%"><span class="bnm">M5 Max, kumbukumbu 128 GB</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">103.1 tok/s</span></div>
-<div class="bb" style="--w:62.0%"><span class="bnm">M5 Pro, kumbukumbu 64 GB</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">63.9 tok/s</span></div>
-</div>
-<p class="bench-note">Mpya katika 0.9.10.1: usaidizi kamili kwenye macOS 27.2+ ukiwa na Q4 na Neural Engine kichaguomsingi; uandishi mfupi hapo juu, 934 tok/s usomaji wa 32K kwenye M5 Max, tokeni ya kwanza ya mikondo 4 kwa 0.691 s kwenye M5 Pro (imepimwa 6 Desemba 2026; maboresho na kipimo cha mwisho vipo majaribioni). <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-apple-m5-max-128.md">Mbinu</a></p>
-</td>
-<td data-p="Kazi za uandishi wa programu zilizotatuliwa">
-<div class="bbs">
-<div class="bb" style="--w:71.8%"><span class="bt"><span class="bf bfr"></span></span><span class="bv">28 / 39</span></div>
-</div>
-<p class="bench-note">Ukaguzi wa ubora wa Q4 kwenye M5 Max (imepimwa 6 Desemba 2026); matokeo yenye muundo ya Metal yapo kwenye majaribio ya mwisho. Hakuna uingizaji picha katika 0.9.10 (unakuja katika 0.9.11). <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-apple-m5-max-128.md">Mbinu</a></p>
-</td>
-</tr>
-</tbody>
-</table>
-</div>
-<p class="bench-note bench-foot">0.9.10 imechapishwa mnamo Desemba 2026; --auto-prefix inabaki imezimwa kichaguomsingi. Kwenye DGX Spark katika 0.9.7, SGLang ilitangulia kwenye tokeni ya kwanza ya mikondo 4 na zamu joto. <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">Mbinu</a></p>
 </section>
 <section id="compare" class="compare">
 <header class="section-intro"><h2>Ulinganisho na mawakala wengine wa uandishi wa programu</h2><p>Kila seli kuhusu bidhaa nyingine inanukuu nyaraka za umma za bidhaa hiyo yenyewe, zilizosomwa 2026-12-01. Ukurasa usipothibitisha jambo, seli inasema hivyo.</p></header>

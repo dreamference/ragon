@@ -70,6 +70,87 @@
 <li class="maker"><img class="maker-logo" src="/assets/brands/msi/msi-logo-blk-520.png" alt="MSI" width="86" height="28"></li>
   </ul>
 </section>
+<section id="fit" class="fit">
+<header class="section-intro"><h2>自分のマシンで動きますか？</h2><p>0.9.10 の新機能：適合カード計測（32K トークン読込・400 トークン書込）に基づくチップ系統・メモリ容量ごとの一覧と読み取り専用の確認コマンドです。2026 年 12 月 6 日計測の 0.9.10 既定速度は下のベンチマーク表にあります。物理 32 GB マシンは GiB 表示で拒否されます。このページはブラウザから何も読み取らず送信もしません。</p><p>これらのコマンドは、公開済みの最新リリースで fit.sh と fit.ps1 の両方をダウンロードできるようになると使えます。</p></header>
+<div class="fit-cmds">
+<div class="fit-cmd"><span class="fit-cmd-os">macOS と Linux</span><pre class="fit-pre"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/fit.sh | sh</code></pre></div>
+<div class="fit-cmd"><span class="fit-cmd-os">Windows（PowerShell 経由）</span><pre class="fit-pre"><code>irm https://github.com/dreamference/ragon/releases/latest/download/fit.ps1 | iex</code></pre></div>
+</div>
+<div class="fit-scroll">
+<table class="fit-table">
+<thead><tr><th scope="col">チップとメモリ</th><th scope="col">区分</th><th scope="col">読み取り</th><th scope="col">書き出し</th><th scope="col">同時会話数</th><th scope="col">計測日</th></tr></thead>
+<tbody><tr><th scope="row"><span class="fit-chip">NVIDIA DGX Spark</span><span class="fit-meta">128 GB &middot; Linux</span></th><td class="fit-tier">フルノード</td><td><span class="fit-val">2190 tok/s</span> <span class="fit-kind">実測</span></td><td><span class="fit-val">68.2 tok/s</span> <span class="fit-kind">実測</span></td><td><span class="fit-val">10</span> <span class="fit-kind">実測</span></td><td class="fit-source">2026-11-21, 2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M5</span><span class="fit-meta">128 GB &middot; macOS 27.2+</span><p class="fit-note">0.9.10 の新機能：既定で有効な Q4 射影により短文応答の書込が 103.1 tok/s に到達（2026 年 12 月 6 日計測、高速化移植は最終テスト中）。0.9.10 では画像入力非対応（0.9.11 で対応予定）。</p></th><td class="fit-tier">フルノード</td><td><span class="fit-val">934 tok/s</span> <span class="fit-kind">実測</span></td><td><span class="fit-val">80.6 tok/s</span> <span class="fit-kind">実測</span></td><td><span class="fit-val">14</span> <span class="fit-kind fit-est">推定</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M5</span><span class="fit-meta">64 GB &middot; macOS 27.2+</span></th><td class="fit-tier">エントリーノード</td><td><span class="fit-val">434 tok/s</span> <span class="fit-kind">実測</span></td><td><span class="fit-val">45.6 tok/s</span> <span class="fit-kind">実測</span></td><td><span class="fit-val">4</span> <span class="fit-kind fit-est">推定</span></td><td class="fit-source">2026-11-23</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">128 GB &middot; Windows</span><p class="fit-note">0.9.10 の新機能（エンジン。Windows ノードは 0.9.10.1 で新たに対応）：同一マシン上の一般的なローカル実行環境と比べて読込・書込が 1.6〜2.0 倍高速。ウォームロード 5.63 s、32K 待機メモリ 24.74 GiB（2026 年 12 月 6 日計測、耐久試験は最終テスト中）。</p></th><td class="fit-tier">フルノード</td><td><span class="fit-val">508 tok/s</span> <span class="fit-kind">実測</span></td><td><span class="fit-val">38 tok/s</span> <span class="fit-kind">実測</span></td><td><span class="fit-na">未計測</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">128 GB &middot; Linux</span></th><td class="fit-tier">フルノード</td><td><span class="fit-val">450 tok/s</span> <span class="fit-kind">実測</span></td><td><span class="fit-val">38.1 tok/s</span> <span class="fit-kind">実測</span></td><td><span class="fit-val">3</span> <span class="fit-kind fit-est">推定</span></td><td class="fit-source">2026-12-04</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">64 GB &middot; Linux</span></th><td class="fit-tier">エントリーノード</td><td><span class="fit-na">未計測</span></td><td><span class="fit-na">未計測</span></td><td><span class="fit-na">未計測</span></td><td class="fit-source">2026-12-04</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">64 GB &middot; Windows</span></th><td class="fit-tier">エントリーノード</td><td><span class="fit-val">508 tok/s</span> <span class="fit-kind fit-est">推定</span></td><td><span class="fit-val">38 tok/s</span> <span class="fit-kind fit-est">推定</span></td><td><span class="fit-val">2</span> <span class="fit-kind fit-est">推定</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M2</span><span class="fit-meta">128 GB &middot; macOS</span></th><td class="fit-tier">クライアント専用</td><td>&mdash;</td><td>&mdash;</td><td>&mdash;</td><td class="fit-source">2026-11-30</td></tr></tbody>
+</table>
+</div>
+</section>
+<section id="benchmarks" class="benchmarks">
+<header class="section-intro"><h2>当社のマシンでの測定結果</h2><p>対応する各マシンの速度とコーディングタスクの結果です。各数値の隣に測定方法へのリンクを付けています。コーディングタスクの数値は当社のマシン上で構成を比較したものであり、リーダーボードのスコアではありません。</p></header>
+<div class="bench-scroll">
+<table class="bench-table">
+<thead><tr><th scope="col">マシン</th><th scope="col">速度（毎秒トークン数）</th><th scope="col">解決したコーディングタスク</th></tr></thead>
+<tbody>
+<tr>
+<th scope="row">DGX Spark</th>
+<td data-p="速度（毎秒トークン数）">
+<div class="bbs">
+<div class="bb" style="--w:86.4%"><span class="bnm">4 ストリーム (0.9.10)</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">89.1 tok/s</span></div>
+<div class="bb" style="--w:53.0%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">54.6 tok/s</span></div>
+<div class="bb" style="--w:42.8%"><span class="bnm">SGLang</span><span class="bt"><span class="bf"></span></span><span class="bv">44.1 tok/s</span></div>
+</div>
+<p class="bench-note">0.9.10 の新機能：4 並列ストリームで 89.1 tok/s、最大 10 セッションのページング KV、100K 待機復帰 0.24 s、10K での 8 分岐フォーク 0.483 s（2026 年 12 月 6 日計測）。単一ストリームのウォームデコード：54.6 対 44.1 tok/s（リリース 0.9.7、2026-11-17）。 <a href="/docs/reference/benchmarks/">方法</a></p>
+</td>
+<td data-p="解決したコーディングタスク">
+<div class="bbs">
+<div class="bb" style="--w:67.5%"><span class="bt"><span class="bf bfr"></span></span><span class="bv">241 / 357</span></div>
+</div>
+<p class="bench-note">SWE-bench Verified、4 分割 357 タスク、リリース 0.9.7（2026-11-17、幅 232〜248）。0.9.10 のペア 2 回目計測は最終テスト中です。同一マシン上の構成比較でありリーダーボード記録ではありません。 <a href="/docs/reference/swe-bench-history/">方法</a></p>
+</td>
+</tr>
+<tr>
+<th scope="row">AMD Ryzen AI Max (Strix Halo) 上の Linux · 0.9.10 の新機能</th>
+<td data-p="速度（毎秒トークン数）">
+<div class="bbs">
+<div class="bb" style="--w:44.4%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">45.8 tok/s</span></div>
+</div>
+<p class="bench-note">0.9.10 の新機能：128 GB Ubuntu 24.04 でデコード 45.8 tok/s、32K 読込 450 tok/s、ウォームロード 1.95 s、32K 待機メモリ 24.1 GiB（2026 年 12 月 6 日計測）。 <a href="/docs/nodes/amd-linux/">方法</a></p>
+</td>
+<td data-p="解決したコーディングタスク">
+<p class="bench-note">コーディングタスク計測と実機ノード全体確認は最終テスト中です。 <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-12-04-amd-ryzen-ai-max-395-linux.md">方法</a></p>
+</td>
+</tr>
+<tr>
+<th scope="row">AMD Ryzen AI Max (Strix Halo) 上の Windows 11 · エンジンは 0.9.10 の新機能、ノードは 0.9.10.1</th>
+<td data-p="速度（毎秒トークン数）">
+<div class="bbs">
+<div class="bb" style="--w:40.6%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">41.9 tok/s</span></div>
+</div>
+<p class="bench-note">0.9.10 の新機能：128 GB で単一ストリーム 41.9 tok/s（400 トークン書込 37.9 tok/s、2 ストリーム 58.4 tok/s）、32K 読込 507 tok/s、ウォームロード 5.63 s、32K 待機メモリ 24.74 GiB（2026 年 12 月 6 日計測）。 <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md">方法</a></p>
+</td>
+<td data-p="解決したコーディングタスク">
+<p class="bench-note">同一マシン上の一般的なローカル実行環境の 1.6〜2.0 倍の読込・書込速度。夜間耐久試験とメモリ再確認は最終テスト中です。 <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md">方法</a></p>
+</td>
+</tr>
+<tr>
+<th scope="row">Apple silicon Mac (M5 Max / M5 Pro) · ノードは 0.9.10.1</th>
+<td data-p="速度（毎秒トークン数）">
+<div class="bbs">
+<div class="bb" style="--w:100%"><span class="bnm">M5 Max、128 GB メモリ</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">103.1 tok/s</span></div>
+<div class="bb" style="--w:62.0%"><span class="bnm">M5 Pro、64 GB メモリ</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">63.9 tok/s</span></div>
+</div>
+<p class="bench-note">0.9.10.1 の新機能：既定で有効な Q4 射影と Neural Engine により macOS 27.2+ を完全サポート。短文書込は上記、M5 Max の 32K 読込 934 tok/s、M5 Pro の 4 ストリーム初回トークン 0.691 s（2026 年 12 月 6 日計測、高速化と最終再計測は最終テスト中）。 <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-apple-m5-max-128.md">方法</a></p>
+</td>
+<td data-p="解決したコーディングタスク">
+<div class="bbs">
+<div class="bb" style="--w:71.8%"><span class="bt"><span class="bf bfr"></span></span><span class="bv">28 / 39</span></div>
+</div>
+<p class="bench-note">M5 Max での Q4 品質確認（2026 年 12 月 6 日計測）。Metal の構造化出力は最終テスト中です。0.9.10 は画像入力非対応（0.9.11 で対応予定）。 <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-apple-m5-max-128.md">方法</a></p>
+</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p class="bench-note bench-foot">0.9.10 は 2026 年 12 月に公開されました。--auto-prefix は既定でオフのままです。0.9.7 の DGX Spark では 4 ストリーム初回トークンとウォームターン数で SGLang が先行していました。 <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">方法</a></p>
+</section>
 <section id="hero-demo" aria-label="インタラクティブな Ragon ワークスペース">
 <div class="demo-window" data-product-view="workspace">
   <div class="demo-titlebar" aria-hidden="true">
@@ -482,19 +563,6 @@ ragon</code></pre>
 </ul></div>
 </section>
 </div>
-<section id="fit" class="fit">
-<header class="section-intro"><h2>自分のマシンで動きますか？</h2><p>0.9.10 の新機能：適合カード計測（32K トークン読込・400 トークン書込）に基づくチップ系統・メモリ容量ごとの一覧と読み取り専用の確認コマンドです。2026 年 12 月 6 日計測の 0.9.10 既定速度は下のベンチマーク表にあります。物理 32 GB マシンは GiB 表示で拒否されます。このページはブラウザから何も読み取らず送信もしません。</p><p>これらのコマンドは、公開済みの最新リリースで fit.sh と fit.ps1 の両方をダウンロードできるようになると使えます。</p></header>
-<div class="fit-cmds">
-<div class="fit-cmd"><span class="fit-cmd-os">macOS と Linux</span><pre class="fit-pre"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/fit.sh | sh</code></pre></div>
-<div class="fit-cmd"><span class="fit-cmd-os">Windows（PowerShell 経由）</span><pre class="fit-pre"><code>irm https://github.com/dreamference/ragon/releases/latest/download/fit.ps1 | iex</code></pre></div>
-</div>
-<div class="fit-scroll">
-<table class="fit-table">
-<thead><tr><th scope="col">チップとメモリ</th><th scope="col">区分</th><th scope="col">読み取り</th><th scope="col">書き出し</th><th scope="col">同時会話数</th><th scope="col">計測日</th></tr></thead>
-<tbody><tr><th scope="row"><span class="fit-chip">NVIDIA DGX Spark</span><span class="fit-meta">128 GB &middot; Linux</span></th><td class="fit-tier">フルノード</td><td><span class="fit-val">2190 tok/s</span> <span class="fit-kind">実測</span></td><td><span class="fit-val">68.2 tok/s</span> <span class="fit-kind">実測</span></td><td><span class="fit-val">10</span> <span class="fit-kind">実測</span></td><td class="fit-source">2026-11-21, 2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M5</span><span class="fit-meta">128 GB &middot; macOS 27.2+</span><p class="fit-note">0.9.10 の新機能：既定で有効な Q4 射影により短文応答の書込が 103.1 tok/s に到達（2026 年 12 月 6 日計測、高速化移植は最終テスト中）。0.9.10 では画像入力非対応（0.9.11 で対応予定）。</p></th><td class="fit-tier">フルノード</td><td><span class="fit-val">934 tok/s</span> <span class="fit-kind">実測</span></td><td><span class="fit-val">80.6 tok/s</span> <span class="fit-kind">実測</span></td><td><span class="fit-val">14</span> <span class="fit-kind fit-est">推定</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M5</span><span class="fit-meta">64 GB &middot; macOS 27.2+</span></th><td class="fit-tier">エントリーノード</td><td><span class="fit-val">434 tok/s</span> <span class="fit-kind">実測</span></td><td><span class="fit-val">45.6 tok/s</span> <span class="fit-kind">実測</span></td><td><span class="fit-val">4</span> <span class="fit-kind fit-est">推定</span></td><td class="fit-source">2026-11-23</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">128 GB &middot; Windows</span><p class="fit-note">0.9.10 の新機能（エンジン。Windows ノードは 0.9.10.1 で新たに対応）：同一マシン上の一般的なローカル実行環境と比べて読込・書込が 1.6〜2.0 倍高速。ウォームロード 5.63 s、32K 待機メモリ 24.74 GiB（2026 年 12 月 6 日計測、耐久試験は最終テスト中）。</p></th><td class="fit-tier">フルノード</td><td><span class="fit-val">508 tok/s</span> <span class="fit-kind">実測</span></td><td><span class="fit-val">38 tok/s</span> <span class="fit-kind">実測</span></td><td><span class="fit-na">未計測</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">128 GB &middot; Linux</span></th><td class="fit-tier">フルノード</td><td><span class="fit-val">450 tok/s</span> <span class="fit-kind">実測</span></td><td><span class="fit-val">38.1 tok/s</span> <span class="fit-kind">実測</span></td><td><span class="fit-val">3</span> <span class="fit-kind fit-est">推定</span></td><td class="fit-source">2026-12-04</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">64 GB &middot; Linux</span></th><td class="fit-tier">エントリーノード</td><td><span class="fit-na">未計測</span></td><td><span class="fit-na">未計測</span></td><td><span class="fit-na">未計測</span></td><td class="fit-source">2026-12-04</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">64 GB &middot; Windows</span></th><td class="fit-tier">エントリーノード</td><td><span class="fit-val">508 tok/s</span> <span class="fit-kind fit-est">推定</span></td><td><span class="fit-val">38 tok/s</span> <span class="fit-kind fit-est">推定</span></td><td><span class="fit-val">2</span> <span class="fit-kind fit-est">推定</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M2</span><span class="fit-meta">128 GB &middot; macOS</span></th><td class="fit-tier">クライアント専用</td><td>&mdash;</td><td>&mdash;</td><td>&mdash;</td><td class="fit-source">2026-11-30</td></tr></tbody>
-</table>
-</div>
-</section>
 <!-- Data: docs/rbrb.json -->
 <section id="rbrb" class="rbrb">
 <h2 class="rbrb-headline">Ragon 自身の開発のうち、Ragon が作った割合</h2>
@@ -516,74 +584,6 @@ ragon</code></pre>
 <li class="proof-cell"><span class="proof-value">262K</span><span class="proof-label">コンテキストのトークン</span></li>
 <li class="proof-cell"><span class="proof-value">$0</span><span class="proof-label">トークンごと</span></li>
 </ul>
-</section>
-<section id="benchmarks" class="benchmarks">
-<header class="section-intro"><h2>当社のマシンでの測定結果</h2><p>対応する各マシンの速度とコーディングタスクの結果です。各数値の隣に測定方法へのリンクを付けています。コーディングタスクの数値は当社のマシン上で構成を比較したものであり、リーダーボードのスコアではありません。</p></header>
-<div class="bench-scroll">
-<table class="bench-table">
-<thead><tr><th scope="col">マシン</th><th scope="col">速度（毎秒トークン数）</th><th scope="col">解決したコーディングタスク</th></tr></thead>
-<tbody>
-<tr>
-<th scope="row">DGX Spark</th>
-<td data-p="速度（毎秒トークン数）">
-<div class="bbs">
-<div class="bb" style="--w:86.4%"><span class="bnm">4 ストリーム (0.9.10)</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">89.1 tok/s</span></div>
-<div class="bb" style="--w:53.0%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">54.6 tok/s</span></div>
-<div class="bb" style="--w:42.8%"><span class="bnm">SGLang</span><span class="bt"><span class="bf"></span></span><span class="bv">44.1 tok/s</span></div>
-</div>
-<p class="bench-note">0.9.10 の新機能：4 並列ストリームで 89.1 tok/s、最大 10 セッションのページング KV、100K 待機復帰 0.24 s、10K での 8 分岐フォーク 0.483 s（2026 年 12 月 6 日計測）。単一ストリームのウォームデコード：54.6 対 44.1 tok/s（リリース 0.9.7、2026-11-17）。 <a href="/docs/reference/benchmarks/">方法</a></p>
-</td>
-<td data-p="解決したコーディングタスク">
-<div class="bbs">
-<div class="bb" style="--w:67.5%"><span class="bt"><span class="bf bfr"></span></span><span class="bv">241 / 357</span></div>
-</div>
-<p class="bench-note">SWE-bench Verified、4 分割 357 タスク、リリース 0.9.7（2026-11-17、幅 232〜248）。0.9.10 のペア 2 回目計測は最終テスト中です。同一マシン上の構成比較でありリーダーボード記録ではありません。 <a href="/docs/reference/swe-bench-history/">方法</a></p>
-</td>
-</tr>
-<tr>
-<th scope="row">AMD Ryzen AI Max (Strix Halo) 上の Linux · 0.9.10 の新機能</th>
-<td data-p="速度（毎秒トークン数）">
-<div class="bbs">
-<div class="bb" style="--w:44.4%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">45.8 tok/s</span></div>
-</div>
-<p class="bench-note">0.9.10 の新機能：128 GB Ubuntu 24.04 でデコード 45.8 tok/s、32K 読込 450 tok/s、ウォームロード 1.95 s、32K 待機メモリ 24.1 GiB（2026 年 12 月 6 日計測）。 <a href="/docs/nodes/amd-linux/">方法</a></p>
-</td>
-<td data-p="解決したコーディングタスク">
-<p class="bench-note">コーディングタスク計測と実機ノード全体確認は最終テスト中です。 <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-12-04-amd-ryzen-ai-max-395-linux.md">方法</a></p>
-</td>
-</tr>
-<tr>
-<th scope="row">AMD Ryzen AI Max (Strix Halo) 上の Windows 11 · エンジンは 0.9.10 の新機能、ノードは 0.9.10.1</th>
-<td data-p="速度（毎秒トークン数）">
-<div class="bbs">
-<div class="bb" style="--w:40.6%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">41.9 tok/s</span></div>
-</div>
-<p class="bench-note">0.9.10 の新機能：128 GB で単一ストリーム 41.9 tok/s（400 トークン書込 37.9 tok/s、2 ストリーム 58.4 tok/s）、32K 読込 507 tok/s、ウォームロード 5.63 s、32K 待機メモリ 24.74 GiB（2026 年 12 月 6 日計測）。 <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md">方法</a></p>
-</td>
-<td data-p="解決したコーディングタスク">
-<p class="bench-note">同一マシン上の一般的なローカル実行環境の 1.6〜2.0 倍の読込・書込速度。夜間耐久試験とメモリ再確認は最終テスト中です。 <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md">方法</a></p>
-</td>
-</tr>
-<tr>
-<th scope="row">Apple silicon Mac (M5 Max / M5 Pro) · ノードは 0.9.10.1</th>
-<td data-p="速度（毎秒トークン数）">
-<div class="bbs">
-<div class="bb" style="--w:100%"><span class="bnm">M5 Max、128 GB メモリ</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">103.1 tok/s</span></div>
-<div class="bb" style="--w:62.0%"><span class="bnm">M5 Pro、64 GB メモリ</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">63.9 tok/s</span></div>
-</div>
-<p class="bench-note">0.9.10.1 の新機能：既定で有効な Q4 射影と Neural Engine により macOS 27.2+ を完全サポート。短文書込は上記、M5 Max の 32K 読込 934 tok/s、M5 Pro の 4 ストリーム初回トークン 0.691 s（2026 年 12 月 6 日計測、高速化と最終再計測は最終テスト中）。 <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-apple-m5-max-128.md">方法</a></p>
-</td>
-<td data-p="解決したコーディングタスク">
-<div class="bbs">
-<div class="bb" style="--w:71.8%"><span class="bt"><span class="bf bfr"></span></span><span class="bv">28 / 39</span></div>
-</div>
-<p class="bench-note">M5 Max での Q4 品質確認（2026 年 12 月 6 日計測）。Metal の構造化出力は最終テスト中です。0.9.10 は画像入力非対応（0.9.11 で対応予定）。 <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-apple-m5-max-128.md">方法</a></p>
-</td>
-</tr>
-</tbody>
-</table>
-</div>
-<p class="bench-note bench-foot">0.9.10 は 2026 年 12 月に公開されました。--auto-prefix は既定でオフのままです。0.9.7 の DGX Spark では 4 ストリーム初回トークンとウォームターン数で SGLang が先行していました。 <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">方法</a></p>
 </section>
 <section id="compare" class="compare">
 <header class="section-intro"><h2>他のコーディングエージェントとの比較</h2><p>他の製品に関する各セルは、その製品自身の公開ドキュメント(2026-12-01に確認)を引用しています。ページで事実が確定しない場合は、セルにその旨を記しています。</p></header>

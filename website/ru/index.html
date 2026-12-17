@@ -70,6 +70,87 @@
 <li class="maker"><img class="maker-logo" src="/assets/brands/msi/msi-logo-blk-520.png" alt="MSI" width="86" height="28"></li>
   </ul>
 </section>
+<section id="fit" class="fit">
+<header class="section-intro"><h2>Запустится ли на моей машине?</h2><p>Новое в 0.9.10: по одной строке на семейство чипов и объём памяти из замеров совместимости (чтение 32K токенов и запись 400 токенов) плюс команда проверки только для чтения; штатные скорости 0.9.10 от 6 декабря 2026 приведены в таблице ниже. Машины с 32 GB отклоняются с сообщением в GiB. Страница ничего не читает в браузере и ничего не отправляет.</p><p>Эти команды заработают, когда в последней опубликованной версии будут доступны для скачивания fit.sh и fit.ps1.</p></header>
+<div class="fit-cmds">
+<div class="fit-cmd"><span class="fit-cmd-os">macOS и Linux</span><pre class="fit-pre"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/fit.sh | sh</code></pre></div>
+<div class="fit-cmd"><span class="fit-cmd-os">Windows через PowerShell</span><pre class="fit-pre"><code>irm https://github.com/dreamference/ragon/releases/latest/download/fit.ps1 | iex</code></pre></div>
+</div>
+<div class="fit-scroll">
+<table class="fit-table">
+<thead><tr><th scope="col">Чип и память</th><th scope="col">Уровень</th><th scope="col">Чтение</th><th scope="col">Запись</th><th scope="col">Диалоги</th><th scope="col">Дата замера</th></tr></thead>
+<tbody><tr><th scope="row"><span class="fit-chip">NVIDIA DGX Spark</span><span class="fit-meta">128 GB &middot; Linux</span></th><td class="fit-tier">Полный узел</td><td><span class="fit-val">2190 tok/s</span> <span class="fit-kind">измерено</span></td><td><span class="fit-val">68.2 tok/s</span> <span class="fit-kind">измерено</span></td><td><span class="fit-val">10</span> <span class="fit-kind">измерено</span></td><td class="fit-source">2026-11-21, 2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M5</span><span class="fit-meta">128 GB &middot; macOS 27.2+</span><p class="fit-note">Новое в 0.9.10: с включёнными по умолчанию проекциями Q4 короткая генерация достигает 103.1 tok/s (измерено 6 декабря 2026; оптимизации скорости на финальном тестировании). Без ввода изображений в 0.9.10 (появится в 0.9.11).</p></th><td class="fit-tier">Полный узел</td><td><span class="fit-val">934 tok/s</span> <span class="fit-kind">измерено</span></td><td><span class="fit-val">80.6 tok/s</span> <span class="fit-kind">измерено</span></td><td><span class="fit-val">14</span> <span class="fit-kind fit-est">оценка</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M5</span><span class="fit-meta">64 GB &middot; macOS 27.2+</span></th><td class="fit-tier">Начальный узел</td><td><span class="fit-val">434 tok/s</span> <span class="fit-kind">измерено</span></td><td><span class="fit-val">45.6 tok/s</span> <span class="fit-kind">измерено</span></td><td><span class="fit-val">4</span> <span class="fit-kind fit-est">оценка</span></td><td class="fit-source">2026-11-23</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">128 GB &middot; Windows</span><p class="fit-note">Новое в 0.9.10 (движок; узел Windows добавлен в 0.9.10.1): читает и пишет в 1.6–2.0 раза быстрее типичного локального раннера на той же машине; тёплый старт 5.63 с, память в простое на 32K — 24.74 GiB (измерено 6 декабря 2026; нагрузочный прогон на финальном тестировании).</p></th><td class="fit-tier">Полный узел</td><td><span class="fit-val">508 tok/s</span> <span class="fit-kind">измерено</span></td><td><span class="fit-val">38 tok/s</span> <span class="fit-kind">измерено</span></td><td><span class="fit-na">ещё не измерено</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">128 GB &middot; Linux</span></th><td class="fit-tier">Полный узел</td><td><span class="fit-val">450 tok/s</span> <span class="fit-kind">измерено</span></td><td><span class="fit-val">38.1 tok/s</span> <span class="fit-kind">измерено</span></td><td><span class="fit-val">3</span> <span class="fit-kind fit-est">оценка</span></td><td class="fit-source">2026-12-04</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">64 GB &middot; Linux</span></th><td class="fit-tier">Начальный узел</td><td><span class="fit-na">ещё не измерено</span></td><td><span class="fit-na">ещё не измерено</span></td><td><span class="fit-na">ещё не измерено</span></td><td class="fit-source">2026-12-04</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">64 GB &middot; Windows</span></th><td class="fit-tier">Начальный узел</td><td><span class="fit-val">508 tok/s</span> <span class="fit-kind fit-est">оценка</span></td><td><span class="fit-val">38 tok/s</span> <span class="fit-kind fit-est">оценка</span></td><td><span class="fit-val">2</span> <span class="fit-kind fit-est">оценка</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M2</span><span class="fit-meta">128 GB &middot; macOS</span></th><td class="fit-tier">Только клиент</td><td>&mdash;</td><td>&mdash;</td><td>&mdash;</td><td class="fit-source">2026-11-30</td></tr></tbody>
+</table>
+</div>
+</section>
+<section id="benchmarks" class="benchmarks">
+<header class="section-intro"><h2>Измерено на наших машинах</h2><p>Результаты по скорости и по задачам программирования для каждой поддерживаемой машины; рядом с каждым значением дана ссылка на метод. Показатель по задачам программирования сравнивает конфигурации на наших машинах; это не результат рейтинга.</p></header>
+<div class="bench-scroll">
+<table class="bench-table">
+<thead><tr><th scope="col">Машина</th><th scope="col">Скорость (токенов в секунду)</th><th scope="col">Решённые задачи программирования</th></tr></thead>
+<tbody>
+<tr>
+<th scope="row">DGX Spark</th>
+<td data-p="Скорость (токенов в секунду)">
+<div class="bbs">
+<div class="bb" style="--w:86.4%"><span class="bnm">4 потока (0.9.10)</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">89.1 tok/s</span></div>
+<div class="bb" style="--w:53.0%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">54.6 tok/s</span></div>
+<div class="bb" style="--w:42.8%"><span class="bnm">SGLang</span><span class="bt"><span class="bf"></span></span><span class="bv">44.1 tok/s</span></div>
+</div>
+<p class="bench-note">Новое в 0.9.10: 89.1 tok/s в 4 параллельных потоках, страничный KV до 10 сессий, возврат из простоя на 100K за 0.24 с и 8-кратный форк на 10K за 0.483 с (измерено 6 декабря 2026). Один поток, тёплый декод: 54.6 против 44.1 tok/s (релиз 0.9.7, 2026-11-17). <a href="/docs/reference/benchmarks/">Метод</a></p>
+</td>
+<td data-p="Решённые задачи программирования">
+<div class="bbs">
+<div class="bb" style="--w:67.5%"><span class="bt"><span class="bf bfr"></span></span><span class="bv">241 / 357</span></div>
+</div>
+<p class="bench-note">SWE-bench Verified, 357 задач в 4 частях, релиз 0.9.7 (2026-11-17; разброс от 232 до 248); парные вторые прогоны 0.9.10 на финальном тестировании. Сравнение конфигураций на этой машине, а не рейтинг. <a href="/docs/reference/swe-bench-history/">Метод</a></p>
+</td>
+</tr>
+<tr>
+<th scope="row">Linux на AMD Ryzen AI Max (Strix Halo) · Новое в 0.9.10</th>
+<td data-p="Скорость (токенов в секунду)">
+<div class="bbs">
+<div class="bb" style="--w:44.4%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">45.8 tok/s</span></div>
+</div>
+<p class="bench-note">Новое в 0.9.10: декод 45.8 tok/s, чтение 32K — 450 tok/s, тёплый старт 1.95 с и 24.1 GiB в простое на 32K под Ubuntu 24.04 со 128 GB (измерено 6 декабря 2026). <a href="/docs/nodes/amd-linux/">Метод</a></p>
+</td>
+<td data-p="Решённые задачи программирования">
+<p class="bench-note">Прогоны задач программирования и полная живая проверка узла находятся на финальном тестировании. <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-12-04-amd-ryzen-ai-max-395-linux.md">Метод</a></p>
+</td>
+</tr>
+<tr>
+<th scope="row">Windows 11 на AMD Ryzen AI Max (Strix Halo) · движок Новое в 0.9.10, узел в 0.9.10.1</th>
+<td data-p="Скорость (токенов в секунду)">
+<div class="bbs">
+<div class="bb" style="--w:40.6%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">41.9 tok/s</span></div>
+</div>
+<p class="bench-note">Новое в 0.9.10: один поток — 41.9 tok/s (запись 400 токенов — 37.9 tok/s, 58.4 tok/s в 2 потоках), чтение 32K — 507 tok/s, тёплый старт 5.63 с и 24.74 GiB в простое на 32K при 128 GB (измерено 6 декабря 2026). <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md">Метод</a></p>
+</td>
+<td data-p="Решённые задачи программирования">
+<p class="bench-note">Скорость чтения и записи в 1.6–2.0 раза выше обычного локального раннера на той же машине; ночной прогон и повторная проверка памяти на финальном тестировании. <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md">Метод</a></p>
+</td>
+</tr>
+<tr>
+<th scope="row">Mac с Apple silicon (M5 Max и M5 Pro) · узел в 0.9.10.1</th>
+<td data-p="Скорость (токенов в секунду)">
+<div class="bbs">
+<div class="bb" style="--w:100%"><span class="bnm">M5 Max, 128 GB памяти</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">103.1 tok/s</span></div>
+<div class="bb" style="--w:62.0%"><span class="bnm">M5 Pro, 64 GB памяти</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">63.9 tok/s</span></div>
+</div>
+<p class="bench-note">Новое в 0.9.10.1: полная поддержка в macOS 27.2+ с Q4-проекциями и Neural Engine по умолчанию; короткая запись выше, чтение 32K — 934 tok/s на M5 Max, первый токен в 4 потоках — 0.691 с на M5 Pro (измерено 6 декабря 2026; ускорения и финальный перемер на тестировании). <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-apple-m5-max-128.md">Метод</a></p>
+</td>
+<td data-p="Решённые задачи программирования">
+<div class="bbs">
+<div class="bb" style="--w:71.8%"><span class="bt"><span class="bf bfr"></span></span><span class="bv">28 / 39</span></div>
+</div>
+<p class="bench-note">Проверка качества Q4 на M5 Max (измерено 6 декабря 2026); структурированный вывод Metal на финальном тестировании. Без ввода изображений в 0.9.10 (появится в 0.9.11). <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-apple-m5-max-128.md">Метод</a></p>
+</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p class="bench-note bench-foot">Версия 0.9.10 вышла в декабре 2026 года; --auto-prefix выключен по умолчанию. На DGX Spark в 0.9.7 SGLang опережал по первому токену в 4 потоках и тёплым ходам. <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">Метод</a></p>
+</section>
 <section id="hero-demo" aria-label="Интерактивное рабочее пространство Ragon">
 <div class="demo-window" data-product-view="workspace">
   <div class="demo-titlebar" aria-hidden="true">
@@ -482,19 +563,6 @@ ragon</code></pre>
 </ul></div>
 </section>
 </div>
-<section id="fit" class="fit">
-<header class="section-intro"><h2>Запустится ли на моей машине?</h2><p>Новое в 0.9.10: по одной строке на семейство чипов и объём памяти из замеров совместимости (чтение 32K токенов и запись 400 токенов) плюс команда проверки только для чтения; штатные скорости 0.9.10 от 6 декабря 2026 приведены в таблице ниже. Машины с 32 GB отклоняются с сообщением в GiB. Страница ничего не читает в браузере и ничего не отправляет.</p><p>Эти команды заработают, когда в последней опубликованной версии будут доступны для скачивания fit.sh и fit.ps1.</p></header>
-<div class="fit-cmds">
-<div class="fit-cmd"><span class="fit-cmd-os">macOS и Linux</span><pre class="fit-pre"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/fit.sh | sh</code></pre></div>
-<div class="fit-cmd"><span class="fit-cmd-os">Windows через PowerShell</span><pre class="fit-pre"><code>irm https://github.com/dreamference/ragon/releases/latest/download/fit.ps1 | iex</code></pre></div>
-</div>
-<div class="fit-scroll">
-<table class="fit-table">
-<thead><tr><th scope="col">Чип и память</th><th scope="col">Уровень</th><th scope="col">Чтение</th><th scope="col">Запись</th><th scope="col">Диалоги</th><th scope="col">Дата замера</th></tr></thead>
-<tbody><tr><th scope="row"><span class="fit-chip">NVIDIA DGX Spark</span><span class="fit-meta">128 GB &middot; Linux</span></th><td class="fit-tier">Полный узел</td><td><span class="fit-val">2190 tok/s</span> <span class="fit-kind">измерено</span></td><td><span class="fit-val">68.2 tok/s</span> <span class="fit-kind">измерено</span></td><td><span class="fit-val">10</span> <span class="fit-kind">измерено</span></td><td class="fit-source">2026-11-21, 2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M5</span><span class="fit-meta">128 GB &middot; macOS 27.2+</span><p class="fit-note">Новое в 0.9.10: с включёнными по умолчанию проекциями Q4 короткая генерация достигает 103.1 tok/s (измерено 6 декабря 2026; оптимизации скорости на финальном тестировании). Без ввода изображений в 0.9.10 (появится в 0.9.11).</p></th><td class="fit-tier">Полный узел</td><td><span class="fit-val">934 tok/s</span> <span class="fit-kind">измерено</span></td><td><span class="fit-val">80.6 tok/s</span> <span class="fit-kind">измерено</span></td><td><span class="fit-val">14</span> <span class="fit-kind fit-est">оценка</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M5</span><span class="fit-meta">64 GB &middot; macOS 27.2+</span></th><td class="fit-tier">Начальный узел</td><td><span class="fit-val">434 tok/s</span> <span class="fit-kind">измерено</span></td><td><span class="fit-val">45.6 tok/s</span> <span class="fit-kind">измерено</span></td><td><span class="fit-val">4</span> <span class="fit-kind fit-est">оценка</span></td><td class="fit-source">2026-11-23</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">128 GB &middot; Windows</span><p class="fit-note">Новое в 0.9.10 (движок; узел Windows добавлен в 0.9.10.1): читает и пишет в 1.6–2.0 раза быстрее типичного локального раннера на той же машине; тёплый старт 5.63 с, память в простое на 32K — 24.74 GiB (измерено 6 декабря 2026; нагрузочный прогон на финальном тестировании).</p></th><td class="fit-tier">Полный узел</td><td><span class="fit-val">508 tok/s</span> <span class="fit-kind">измерено</span></td><td><span class="fit-val">38 tok/s</span> <span class="fit-kind">измерено</span></td><td><span class="fit-na">ещё не измерено</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">128 GB &middot; Linux</span></th><td class="fit-tier">Полный узел</td><td><span class="fit-val">450 tok/s</span> <span class="fit-kind">измерено</span></td><td><span class="fit-val">38.1 tok/s</span> <span class="fit-kind">измерено</span></td><td><span class="fit-val">3</span> <span class="fit-kind fit-est">оценка</span></td><td class="fit-source">2026-12-04</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">64 GB &middot; Linux</span></th><td class="fit-tier">Начальный узел</td><td><span class="fit-na">ещё не измерено</span></td><td><span class="fit-na">ещё не измерено</span></td><td><span class="fit-na">ещё не измерено</span></td><td class="fit-source">2026-12-04</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">64 GB &middot; Windows</span></th><td class="fit-tier">Начальный узел</td><td><span class="fit-val">508 tok/s</span> <span class="fit-kind fit-est">оценка</span></td><td><span class="fit-val">38 tok/s</span> <span class="fit-kind fit-est">оценка</span></td><td><span class="fit-val">2</span> <span class="fit-kind fit-est">оценка</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M2</span><span class="fit-meta">128 GB &middot; macOS</span></th><td class="fit-tier">Только клиент</td><td>&mdash;</td><td>&mdash;</td><td>&mdash;</td><td class="fit-source">2026-11-30</td></tr></tbody>
-</table>
-</div>
-</section>
 <!-- Data: docs/rbrb.json -->
 <section id="rbrb" class="rbrb">
 <h2 class="rbrb-headline">Какую долю собственной разработки Ragon генерирует сам</h2>
@@ -516,74 +584,6 @@ ragon</code></pre>
 <li class="proof-cell"><span class="proof-value">262K</span><span class="proof-label">токенов контекста</span></li>
 <li class="proof-cell"><span class="proof-value">$0</span><span class="proof-label">за токен</span></li>
 </ul>
-</section>
-<section id="benchmarks" class="benchmarks">
-<header class="section-intro"><h2>Измерено на наших машинах</h2><p>Результаты по скорости и по задачам программирования для каждой поддерживаемой машины; рядом с каждым значением дана ссылка на метод. Показатель по задачам программирования сравнивает конфигурации на наших машинах; это не результат рейтинга.</p></header>
-<div class="bench-scroll">
-<table class="bench-table">
-<thead><tr><th scope="col">Машина</th><th scope="col">Скорость (токенов в секунду)</th><th scope="col">Решённые задачи программирования</th></tr></thead>
-<tbody>
-<tr>
-<th scope="row">DGX Spark</th>
-<td data-p="Скорость (токенов в секунду)">
-<div class="bbs">
-<div class="bb" style="--w:86.4%"><span class="bnm">4 потока (0.9.10)</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">89.1 tok/s</span></div>
-<div class="bb" style="--w:53.0%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">54.6 tok/s</span></div>
-<div class="bb" style="--w:42.8%"><span class="bnm">SGLang</span><span class="bt"><span class="bf"></span></span><span class="bv">44.1 tok/s</span></div>
-</div>
-<p class="bench-note">Новое в 0.9.10: 89.1 tok/s в 4 параллельных потоках, страничный KV до 10 сессий, возврат из простоя на 100K за 0.24 с и 8-кратный форк на 10K за 0.483 с (измерено 6 декабря 2026). Один поток, тёплый декод: 54.6 против 44.1 tok/s (релиз 0.9.7, 2026-11-17). <a href="/docs/reference/benchmarks/">Метод</a></p>
-</td>
-<td data-p="Решённые задачи программирования">
-<div class="bbs">
-<div class="bb" style="--w:67.5%"><span class="bt"><span class="bf bfr"></span></span><span class="bv">241 / 357</span></div>
-</div>
-<p class="bench-note">SWE-bench Verified, 357 задач в 4 частях, релиз 0.9.7 (2026-11-17; разброс от 232 до 248); парные вторые прогоны 0.9.10 на финальном тестировании. Сравнение конфигураций на этой машине, а не рейтинг. <a href="/docs/reference/swe-bench-history/">Метод</a></p>
-</td>
-</tr>
-<tr>
-<th scope="row">Linux на AMD Ryzen AI Max (Strix Halo) · Новое в 0.9.10</th>
-<td data-p="Скорость (токенов в секунду)">
-<div class="bbs">
-<div class="bb" style="--w:44.4%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">45.8 tok/s</span></div>
-</div>
-<p class="bench-note">Новое в 0.9.10: декод 45.8 tok/s, чтение 32K — 450 tok/s, тёплый старт 1.95 с и 24.1 GiB в простое на 32K под Ubuntu 24.04 со 128 GB (измерено 6 декабря 2026). <a href="/docs/nodes/amd-linux/">Метод</a></p>
-</td>
-<td data-p="Решённые задачи программирования">
-<p class="bench-note">Прогоны задач программирования и полная живая проверка узла находятся на финальном тестировании. <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-12-04-amd-ryzen-ai-max-395-linux.md">Метод</a></p>
-</td>
-</tr>
-<tr>
-<th scope="row">Windows 11 на AMD Ryzen AI Max (Strix Halo) · движок Новое в 0.9.10, узел в 0.9.10.1</th>
-<td data-p="Скорость (токенов в секунду)">
-<div class="bbs">
-<div class="bb" style="--w:40.6%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">41.9 tok/s</span></div>
-</div>
-<p class="bench-note">Новое в 0.9.10: один поток — 41.9 tok/s (запись 400 токенов — 37.9 tok/s, 58.4 tok/s в 2 потоках), чтение 32K — 507 tok/s, тёплый старт 5.63 с и 24.74 GiB в простое на 32K при 128 GB (измерено 6 декабря 2026). <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md">Метод</a></p>
-</td>
-<td data-p="Решённые задачи программирования">
-<p class="bench-note">Скорость чтения и записи в 1.6–2.0 раза выше обычного локального раннера на той же машине; ночной прогон и повторная проверка памяти на финальном тестировании. <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md">Метод</a></p>
-</td>
-</tr>
-<tr>
-<th scope="row">Mac с Apple silicon (M5 Max и M5 Pro) · узел в 0.9.10.1</th>
-<td data-p="Скорость (токенов в секунду)">
-<div class="bbs">
-<div class="bb" style="--w:100%"><span class="bnm">M5 Max, 128 GB памяти</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">103.1 tok/s</span></div>
-<div class="bb" style="--w:62.0%"><span class="bnm">M5 Pro, 64 GB памяти</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">63.9 tok/s</span></div>
-</div>
-<p class="bench-note">Новое в 0.9.10.1: полная поддержка в macOS 27.2+ с Q4-проекциями и Neural Engine по умолчанию; короткая запись выше, чтение 32K — 934 tok/s на M5 Max, первый токен в 4 потоках — 0.691 с на M5 Pro (измерено 6 декабря 2026; ускорения и финальный перемер на тестировании). <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-apple-m5-max-128.md">Метод</a></p>
-</td>
-<td data-p="Решённые задачи программирования">
-<div class="bbs">
-<div class="bb" style="--w:71.8%"><span class="bt"><span class="bf bfr"></span></span><span class="bv">28 / 39</span></div>
-</div>
-<p class="bench-note">Проверка качества Q4 на M5 Max (измерено 6 декабря 2026); структурированный вывод Metal на финальном тестировании. Без ввода изображений в 0.9.10 (появится в 0.9.11). <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-apple-m5-max-128.md">Метод</a></p>
-</td>
-</tr>
-</tbody>
-</table>
-</div>
-<p class="bench-note bench-foot">Версия 0.9.10 вышла в декабре 2026 года; --auto-prefix выключен по умолчанию. На DGX Spark в 0.9.7 SGLang опережал по первому токену в 4 потоках и тёплым ходам. <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">Метод</a></p>
 </section>
 <section id="compare" class="compare">
 <header class="section-intro"><h2>Сравнение с другими агентами для программирования</h2><p>Каждая ячейка о другом продукте цитирует его собственную публичную документацию, прочитанную 2026-12-01. Если страница не устанавливает факт, ячейка сообщает об этом.</p></header>

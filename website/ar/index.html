@@ -70,6 +70,87 @@
 <li class="maker"><img class="maker-logo" src="/assets/brands/msi/msi-logo-blk-520.png" alt="MSI" width="86" height="28"></li>
   </ul>
 </section>
+<section id="fit" class="fit">
+<header class="section-intro"><h2>هل سيعمل على جهازي؟</h2><p>جديد في 0.9.10: صف لكل فئة معالج وحجم ذاكرة من قياسات بطاقة الملاءمة (قراءة 32K رمزاً وكتابة 400 رمز)، مع أمر فحص للقراءة فقط؛ سرعات 0.9.10 الافتراضية المقيسة في 6 ديسمبر 2026 مدرجة في جدول القياسات أدناه. تُرفض الأجهزة ذات 32 GB برسالة واضحة بوحدة GiB. لا تقرأ هذه الصفحة شيئاً من متصفحك ولا ترسل شيئاً.</p><p>تعمل هذه الأوامر عندما يتضمن أحدث إصدار منشور ملفَي التنزيل fit.sh و fit.ps1.</p></header>
+<div class="fit-cmds">
+<div class="fit-cmd"><span class="fit-cmd-os">macOS و Linux</span><pre class="fit-pre"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/fit.sh | sh</code></pre></div>
+<div class="fit-cmd"><span class="fit-cmd-os">Windows عبر PowerShell</span><pre class="fit-pre"><code>irm https://github.com/dreamference/ragon/releases/latest/download/fit.ps1 | iex</code></pre></div>
+</div>
+<div class="fit-scroll">
+<table class="fit-table">
+<thead><tr><th scope="col">الشريحة والذاكرة</th><th scope="col">الفئة</th><th scope="col">القراءة</th><th scope="col">الكتابة</th><th scope="col">المحادثات</th><th scope="col">تاريخ القياس</th></tr></thead>
+<tbody><tr><th scope="row"><span class="fit-chip">NVIDIA DGX Spark</span><span class="fit-meta">128 GB &middot; Linux</span></th><td class="fit-tier">عقدة كاملة</td><td><span class="fit-val">2190 tok/s</span> <span class="fit-kind">مقاس</span></td><td><span class="fit-val">68.2 tok/s</span> <span class="fit-kind">مقاس</span></td><td><span class="fit-val">10</span> <span class="fit-kind">مقاس</span></td><td class="fit-source">2026-11-21, 2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M5</span><span class="fit-meta">128 GB &middot; macOS 27.2+</span><p class="fit-note">جديد في 0.9.10: مع تفعيل إسقاطات Q4 افتراضياً، تصل سرعة الكتابة للإجابات القصيرة إلى 103.1 tok/s (قيس في 6 ديسمبر 2026؛ تحسينات السرعة قيد الاختبار النهائي). لا يدعم إدخال الصور في 0.9.10 (قادم في 0.9.11).</p></th><td class="fit-tier">عقدة كاملة</td><td><span class="fit-val">934 tok/s</span> <span class="fit-kind">مقاس</span></td><td><span class="fit-val">80.6 tok/s</span> <span class="fit-kind">مقاس</span></td><td><span class="fit-val">14</span> <span class="fit-kind fit-est">مقدّر</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M5</span><span class="fit-meta">64 GB &middot; macOS 27.2+</span></th><td class="fit-tier">عقدة أساسية</td><td><span class="fit-val">434 tok/s</span> <span class="fit-kind">مقاس</span></td><td><span class="fit-val">45.6 tok/s</span> <span class="fit-kind">مقاس</span></td><td><span class="fit-val">4</span> <span class="fit-kind fit-est">مقدّر</span></td><td class="fit-source">2026-11-23</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">128 GB &middot; Windows</span><p class="fit-note">جديد في 0.9.10 (المحرّك؛ وعقدة Windows جديدة في 0.9.10.1): يقرأ ويكتب بسرعة تفوق مشغّلاً محلياً عاماً على الجهاز نفسه بمقدار 1.6 إلى 2.0 مرة؛ التحميل الدافئ 5.63 ثانية وذاكرة الخمول عند 32K هي 24.74 GiB (قيس في 6 ديسمبر 2026؛ اختبار التحمل قيد الاختبار النهائي).</p></th><td class="fit-tier">عقدة كاملة</td><td><span class="fit-val">508 tok/s</span> <span class="fit-kind">مقاس</span></td><td><span class="fit-val">38 tok/s</span> <span class="fit-kind">مقاس</span></td><td><span class="fit-na">لم يُقَس بعد</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">128 GB &middot; Linux</span></th><td class="fit-tier">عقدة كاملة</td><td><span class="fit-val">450 tok/s</span> <span class="fit-kind">مقاس</span></td><td><span class="fit-val">38.1 tok/s</span> <span class="fit-kind">مقاس</span></td><td><span class="fit-val">3</span> <span class="fit-kind fit-est">مقدّر</span></td><td class="fit-source">2026-12-04</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">64 GB &middot; Linux</span></th><td class="fit-tier">عقدة أساسية</td><td><span class="fit-na">لم يُقَس بعد</span></td><td><span class="fit-na">لم يُقَس بعد</span></td><td><span class="fit-na">لم يُقَس بعد</span></td><td class="fit-source">2026-12-04</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">64 GB &middot; Windows</span></th><td class="fit-tier">عقدة أساسية</td><td><span class="fit-val">508 tok/s</span> <span class="fit-kind fit-est">مقدّر</span></td><td><span class="fit-val">38 tok/s</span> <span class="fit-kind fit-est">مقدّر</span></td><td><span class="fit-val">2</span> <span class="fit-kind fit-est">مقدّر</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M2</span><span class="fit-meta">128 GB &middot; macOS</span></th><td class="fit-tier">عميل فقط</td><td>&mdash;</td><td>&mdash;</td><td>&mdash;</td><td class="fit-source">2026-11-30</td></tr></tbody>
+</table>
+</div>
+</section>
+<section id="benchmarks" class="benchmarks">
+<header class="section-intro"><h2>قياسات على أجهزتنا</h2><p>السرعة ونتائج مهام البرمجة لكل جهاز مدعوم، مع رابط الطريقة بجانب كل رقم. رقم مهام البرمجة يقارن بين إعدادات على أجهزتنا؛ وهو ليس درجة في لوحة ترتيب.</p></header>
+<div class="bench-scroll">
+<table class="bench-table">
+<thead><tr><th scope="col">الجهاز</th><th scope="col">السرعة (رموز في الثانية)</th><th scope="col">مهام البرمجة المحلولة</th></tr></thead>
+<tbody>
+<tr>
+<th scope="row">DGX Spark</th>
+<td data-p="السرعة (رموز في الثانية)">
+<div class="bbs">
+<div class="bb" style="--w:86.4%"><span class="bnm">4 مسارات (0.9.10)</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">89.1 tok/s</span></div>
+<div class="bb" style="--w:53.0%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">54.6 tok/s</span></div>
+<div class="bb" style="--w:42.8%"><span class="bnm">SGLang</span><span class="bt"><span class="bf"></span></span><span class="bv">44.1 tok/s</span></div>
+</div>
+<p class="bench-note">جديد في 0.9.10: سرعة 89.1 tok/s عبر 4 مسارات متزامنة، وذاكرة KV مقسّمة حتى 10 جلسات، وعودة خمول 100K خلال 0.24 ثانية وتفرّع ثماني 8 عند 10K خلال 0.483 ثانية (قيس في 6 ديسمبر 2026). فك التشفير الدافئ لمسار واحد: 54.6 مقابل 44.1 tok/s (الإصدار 0.9.7، بتاريخ 2026-11-17). <a href="/docs/reference/benchmarks/">الطريقة</a></p>
+</td>
+<td data-p="مهام البرمجة المحلولة">
+<div class="bbs">
+<div class="bb" style="--w:67.5%"><span class="bt"><span class="bf bfr"></span></span><span class="bv">241 / 357</span></div>
+</div>
+<p class="bench-note">معيار SWE-bench Verified، بعدد 357 مهمة في 4 شرائح، الإصدار 0.9.7 (2026-11-17؛ النطاق 232 إلى 248)؛ الجولات المزدوجة للإصدار 0.9.10 قيد الاختبار النهائي. يقارن الإعدادات على هذا الجهاز وليس درجة لوحة صدارة. <a href="/docs/reference/swe-bench-history/">الطريقة</a></p>
+</td>
+</tr>
+<tr>
+<th scope="row">Linux على AMD Ryzen AI Max (Strix Halo) · جديد في 0.9.10</th>
+<td data-p="السرعة (رموز في الثانية)">
+<div class="bbs">
+<div class="bb" style="--w:44.4%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">45.8 tok/s</span></div>
+</div>
+<p class="bench-note">جديد في 0.9.10: سرعة 45.8 tok/s في التوليد، و450 tok/s لقراءة 32K، وتحميل دافئ 1.95 ثانية وذاكرة خمول 24.1 GiB عند 32K على ذاكرة 128 GB ونظام Ubuntu 24.04 (قيس في 6 ديسمبر 2026). <a href="/docs/nodes/amd-linux/">الطريقة</a></p>
+</td>
+<td data-p="مهام البرمجة المحلولة">
+<p class="bench-note">اختبارات المهام البرمجية والفحص الحي الكامل للعقدة قيد الاختبار النهائي. <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-12-04-amd-ryzen-ai-max-395-linux.md">الطريقة</a></p>
+</td>
+</tr>
+<tr>
+<th scope="row">Windows 11 على AMD Ryzen AI Max (Strix Halo) · المحرّك جديد في 0.9.10، والعقدة في 0.9.10.1</th>
+<td data-p="السرعة (رموز في الثانية)">
+<div class="bbs">
+<div class="bb" style="--w:40.6%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">41.9 tok/s</span></div>
+</div>
+<p class="bench-note">جديد في 0.9.10: سرعة 41.9 tok/s لمسار واحد (37.9 tok/s لكتابة 400 رمز، و58.4 tok/s عبر مسارين 2)، و507 tok/s لقراءة 32K، وتحميل دافئ 5.63 ثانية وذاكرة خمول 24.74 GiB عند 32K على ذاكرة 128 GB (قيس في 6 ديسمبر 2026). <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md">الطريقة</a></p>
+</td>
+<td data-p="مهام البرمجة المحلولة">
+<p class="bench-note">أسرع بمقدار 1.6 إلى 2.0 مرة في القراءة والكتابة من مشغّل محلي عام على الجهاز نفسه؛ اختبار التحمل الليلي ومراجعة الذاكرة قيد الاختبار النهائي. <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md">الطريقة</a></p>
+</td>
+</tr>
+<tr>
+<th scope="row">Apple silicon Mac (M5 Max وM5 Pro) · العقدة في 0.9.10.1</th>
+<td data-p="السرعة (رموز في الثانية)">
+<div class="bbs">
+<div class="bb" style="--w:100%"><span class="bnm">M5 Max، ذاكرة 128 GB</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">103.1 tok/s</span></div>
+<div class="bb" style="--w:62.0%"><span class="bnm">M5 Pro، ذاكرة 64 GB</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">63.9 tok/s</span></div>
+</div>
+<p class="bench-note">جديد في 0.9.10.1: دعم كامل على macOS 27.2+ مع تفعيل إسقاطات Q4 والمحرك العصبي افتراضياً؛ سرعة الكتابة القصيرة أعلاه، وقراءة 32K بسرعة 934 tok/s على M5 Max، وأول رمز لـ 4 مسارات خلال 0.691 ثانية على M5 Pro (قيس في 6 ديسمبر 2026؛ تحسينات السرعة وإعادة القياس النهائية قيد الاختبار النهائي). <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-apple-m5-max-128.md">الطريقة</a></p>
+</td>
+<td data-p="مهام البرمجة المحلولة">
+<div class="bbs">
+<div class="bb" style="--w:71.8%"><span class="bt"><span class="bf bfr"></span></span><span class="bv">28 / 39</span></div>
+</div>
+<p class="bench-note">فحص جودة Q4 على M5 Max (قيس في 6 ديسمبر 2026)؛ المخرجات المهيكلة على Metal قيد الاختبار النهائي. لا يدعم إدخال الصور في 0.9.10 (قادم في 0.9.11). <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-apple-m5-max-128.md">الطريقة</a></p>
+</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p class="bench-note bench-foot">صدر الإصدار 0.9.10 في ديسمبر 2026؛ يبقى الخيار --auto-prefix متوقفاً افتراضياً. على DGX Spark في الإصدار 0.9.7 تقدّم SGLang في زمن أول رمز لـ 4 مسارات وفي الأدوار الدافئة. <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">الطريقة</a></p>
+</section>
 <section id="hero-demo" aria-label="مساحة عمل Ragon التفاعلية">
 <div class="demo-window" data-product-view="workspace">
   <div class="demo-titlebar" aria-hidden="true">
@@ -482,19 +563,6 @@ ragon</code></pre>
 </ul></div>
 </section>
 </div>
-<section id="fit" class="fit">
-<header class="section-intro"><h2>هل سيعمل على جهازي؟</h2><p>جديد في 0.9.10: صف لكل فئة معالج وحجم ذاكرة من قياسات بطاقة الملاءمة (قراءة 32K رمزاً وكتابة 400 رمز)، مع أمر فحص للقراءة فقط؛ سرعات 0.9.10 الافتراضية المقيسة في 6 ديسمبر 2026 مدرجة في جدول القياسات أدناه. تُرفض الأجهزة ذات 32 GB برسالة واضحة بوحدة GiB. لا تقرأ هذه الصفحة شيئاً من متصفحك ولا ترسل شيئاً.</p><p>تعمل هذه الأوامر عندما يتضمن أحدث إصدار منشور ملفَي التنزيل fit.sh و fit.ps1.</p></header>
-<div class="fit-cmds">
-<div class="fit-cmd"><span class="fit-cmd-os">macOS و Linux</span><pre class="fit-pre"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/fit.sh | sh</code></pre></div>
-<div class="fit-cmd"><span class="fit-cmd-os">Windows عبر PowerShell</span><pre class="fit-pre"><code>irm https://github.com/dreamference/ragon/releases/latest/download/fit.ps1 | iex</code></pre></div>
-</div>
-<div class="fit-scroll">
-<table class="fit-table">
-<thead><tr><th scope="col">الشريحة والذاكرة</th><th scope="col">الفئة</th><th scope="col">القراءة</th><th scope="col">الكتابة</th><th scope="col">المحادثات</th><th scope="col">تاريخ القياس</th></tr></thead>
-<tbody><tr><th scope="row"><span class="fit-chip">NVIDIA DGX Spark</span><span class="fit-meta">128 GB &middot; Linux</span></th><td class="fit-tier">عقدة كاملة</td><td><span class="fit-val">2190 tok/s</span> <span class="fit-kind">مقاس</span></td><td><span class="fit-val">68.2 tok/s</span> <span class="fit-kind">مقاس</span></td><td><span class="fit-val">10</span> <span class="fit-kind">مقاس</span></td><td class="fit-source">2026-11-21, 2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M5</span><span class="fit-meta">128 GB &middot; macOS 27.2+</span><p class="fit-note">جديد في 0.9.10: مع تفعيل إسقاطات Q4 افتراضياً، تصل سرعة الكتابة للإجابات القصيرة إلى 103.1 tok/s (قيس في 6 ديسمبر 2026؛ تحسينات السرعة قيد الاختبار النهائي). لا يدعم إدخال الصور في 0.9.10 (قادم في 0.9.11).</p></th><td class="fit-tier">عقدة كاملة</td><td><span class="fit-val">934 tok/s</span> <span class="fit-kind">مقاس</span></td><td><span class="fit-val">80.6 tok/s</span> <span class="fit-kind">مقاس</span></td><td><span class="fit-val">14</span> <span class="fit-kind fit-est">مقدّر</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M5</span><span class="fit-meta">64 GB &middot; macOS 27.2+</span></th><td class="fit-tier">عقدة أساسية</td><td><span class="fit-val">434 tok/s</span> <span class="fit-kind">مقاس</span></td><td><span class="fit-val">45.6 tok/s</span> <span class="fit-kind">مقاس</span></td><td><span class="fit-val">4</span> <span class="fit-kind fit-est">مقدّر</span></td><td class="fit-source">2026-11-23</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">128 GB &middot; Windows</span><p class="fit-note">جديد في 0.9.10 (المحرّك؛ وعقدة Windows جديدة في 0.9.10.1): يقرأ ويكتب بسرعة تفوق مشغّلاً محلياً عاماً على الجهاز نفسه بمقدار 1.6 إلى 2.0 مرة؛ التحميل الدافئ 5.63 ثانية وذاكرة الخمول عند 32K هي 24.74 GiB (قيس في 6 ديسمبر 2026؛ اختبار التحمل قيد الاختبار النهائي).</p></th><td class="fit-tier">عقدة كاملة</td><td><span class="fit-val">508 tok/s</span> <span class="fit-kind">مقاس</span></td><td><span class="fit-val">38 tok/s</span> <span class="fit-kind">مقاس</span></td><td><span class="fit-na">لم يُقَس بعد</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">128 GB &middot; Linux</span></th><td class="fit-tier">عقدة كاملة</td><td><span class="fit-val">450 tok/s</span> <span class="fit-kind">مقاس</span></td><td><span class="fit-val">38.1 tok/s</span> <span class="fit-kind">مقاس</span></td><td><span class="fit-val">3</span> <span class="fit-kind fit-est">مقدّر</span></td><td class="fit-source">2026-12-04</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">64 GB &middot; Linux</span></th><td class="fit-tier">عقدة أساسية</td><td><span class="fit-na">لم يُقَس بعد</span></td><td><span class="fit-na">لم يُقَس بعد</span></td><td><span class="fit-na">لم يُقَس بعد</span></td><td class="fit-source">2026-12-04</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">64 GB &middot; Windows</span></th><td class="fit-tier">عقدة أساسية</td><td><span class="fit-val">508 tok/s</span> <span class="fit-kind fit-est">مقدّر</span></td><td><span class="fit-val">38 tok/s</span> <span class="fit-kind fit-est">مقدّر</span></td><td><span class="fit-val">2</span> <span class="fit-kind fit-est">مقدّر</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M2</span><span class="fit-meta">128 GB &middot; macOS</span></th><td class="fit-tier">عميل فقط</td><td>&mdash;</td><td>&mdash;</td><td>&mdash;</td><td class="fit-source">2026-11-30</td></tr></tbody>
-</table>
-</div>
-</section>
 <!-- Data: docs/rbrb.json -->
 <section id="rbrb" class="rbrb">
 <h2 class="rbrb-headline">كم من تطوير Ragon نفسه يولّده Ragon</h2>
@@ -516,74 +584,6 @@ ragon</code></pre>
 <li class="proof-cell"><span class="proof-value">262K</span><span class="proof-label">رمزًا من السياق</span></li>
 <li class="proof-cell"><span class="proof-value">$0</span><span class="proof-label">لكل رمز</span></li>
 </ul>
-</section>
-<section id="benchmarks" class="benchmarks">
-<header class="section-intro"><h2>قياسات على أجهزتنا</h2><p>السرعة ونتائج مهام البرمجة لكل جهاز مدعوم، مع رابط الطريقة بجانب كل رقم. رقم مهام البرمجة يقارن بين إعدادات على أجهزتنا؛ وهو ليس درجة في لوحة ترتيب.</p></header>
-<div class="bench-scroll">
-<table class="bench-table">
-<thead><tr><th scope="col">الجهاز</th><th scope="col">السرعة (رموز في الثانية)</th><th scope="col">مهام البرمجة المحلولة</th></tr></thead>
-<tbody>
-<tr>
-<th scope="row">DGX Spark</th>
-<td data-p="السرعة (رموز في الثانية)">
-<div class="bbs">
-<div class="bb" style="--w:86.4%"><span class="bnm">4 مسارات (0.9.10)</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">89.1 tok/s</span></div>
-<div class="bb" style="--w:53.0%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">54.6 tok/s</span></div>
-<div class="bb" style="--w:42.8%"><span class="bnm">SGLang</span><span class="bt"><span class="bf"></span></span><span class="bv">44.1 tok/s</span></div>
-</div>
-<p class="bench-note">جديد في 0.9.10: سرعة 89.1 tok/s عبر 4 مسارات متزامنة، وذاكرة KV مقسّمة حتى 10 جلسات، وعودة خمول 100K خلال 0.24 ثانية وتفرّع ثماني 8 عند 10K خلال 0.483 ثانية (قيس في 6 ديسمبر 2026). فك التشفير الدافئ لمسار واحد: 54.6 مقابل 44.1 tok/s (الإصدار 0.9.7، بتاريخ 2026-11-17). <a href="/docs/reference/benchmarks/">الطريقة</a></p>
-</td>
-<td data-p="مهام البرمجة المحلولة">
-<div class="bbs">
-<div class="bb" style="--w:67.5%"><span class="bt"><span class="bf bfr"></span></span><span class="bv">241 / 357</span></div>
-</div>
-<p class="bench-note">معيار SWE-bench Verified، بعدد 357 مهمة في 4 شرائح، الإصدار 0.9.7 (2026-11-17؛ النطاق 232 إلى 248)؛ الجولات المزدوجة للإصدار 0.9.10 قيد الاختبار النهائي. يقارن الإعدادات على هذا الجهاز وليس درجة لوحة صدارة. <a href="/docs/reference/swe-bench-history/">الطريقة</a></p>
-</td>
-</tr>
-<tr>
-<th scope="row">Linux على AMD Ryzen AI Max (Strix Halo) · جديد في 0.9.10</th>
-<td data-p="السرعة (رموز في الثانية)">
-<div class="bbs">
-<div class="bb" style="--w:44.4%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">45.8 tok/s</span></div>
-</div>
-<p class="bench-note">جديد في 0.9.10: سرعة 45.8 tok/s في التوليد، و450 tok/s لقراءة 32K، وتحميل دافئ 1.95 ثانية وذاكرة خمول 24.1 GiB عند 32K على ذاكرة 128 GB ونظام Ubuntu 24.04 (قيس في 6 ديسمبر 2026). <a href="/docs/nodes/amd-linux/">الطريقة</a></p>
-</td>
-<td data-p="مهام البرمجة المحلولة">
-<p class="bench-note">اختبارات المهام البرمجية والفحص الحي الكامل للعقدة قيد الاختبار النهائي. <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-12-04-amd-ryzen-ai-max-395-linux.md">الطريقة</a></p>
-</td>
-</tr>
-<tr>
-<th scope="row">Windows 11 على AMD Ryzen AI Max (Strix Halo) · المحرّك جديد في 0.9.10، والعقدة في 0.9.10.1</th>
-<td data-p="السرعة (رموز في الثانية)">
-<div class="bbs">
-<div class="bb" style="--w:40.6%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">41.9 tok/s</span></div>
-</div>
-<p class="bench-note">جديد في 0.9.10: سرعة 41.9 tok/s لمسار واحد (37.9 tok/s لكتابة 400 رمز، و58.4 tok/s عبر مسارين 2)، و507 tok/s لقراءة 32K، وتحميل دافئ 5.63 ثانية وذاكرة خمول 24.74 GiB عند 32K على ذاكرة 128 GB (قيس في 6 ديسمبر 2026). <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md">الطريقة</a></p>
-</td>
-<td data-p="مهام البرمجة المحلولة">
-<p class="bench-note">أسرع بمقدار 1.6 إلى 2.0 مرة في القراءة والكتابة من مشغّل محلي عام على الجهاز نفسه؛ اختبار التحمل الليلي ومراجعة الذاكرة قيد الاختبار النهائي. <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md">الطريقة</a></p>
-</td>
-</tr>
-<tr>
-<th scope="row">Apple silicon Mac (M5 Max وM5 Pro) · العقدة في 0.9.10.1</th>
-<td data-p="السرعة (رموز في الثانية)">
-<div class="bbs">
-<div class="bb" style="--w:100%"><span class="bnm">M5 Max، ذاكرة 128 GB</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">103.1 tok/s</span></div>
-<div class="bb" style="--w:62.0%"><span class="bnm">M5 Pro، ذاكرة 64 GB</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">63.9 tok/s</span></div>
-</div>
-<p class="bench-note">جديد في 0.9.10.1: دعم كامل على macOS 27.2+ مع تفعيل إسقاطات Q4 والمحرك العصبي افتراضياً؛ سرعة الكتابة القصيرة أعلاه، وقراءة 32K بسرعة 934 tok/s على M5 Max، وأول رمز لـ 4 مسارات خلال 0.691 ثانية على M5 Pro (قيس في 6 ديسمبر 2026؛ تحسينات السرعة وإعادة القياس النهائية قيد الاختبار النهائي). <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-apple-m5-max-128.md">الطريقة</a></p>
-</td>
-<td data-p="مهام البرمجة المحلولة">
-<div class="bbs">
-<div class="bb" style="--w:71.8%"><span class="bt"><span class="bf bfr"></span></span><span class="bv">28 / 39</span></div>
-</div>
-<p class="bench-note">فحص جودة Q4 على M5 Max (قيس في 6 ديسمبر 2026)؛ المخرجات المهيكلة على Metal قيد الاختبار النهائي. لا يدعم إدخال الصور في 0.9.10 (قادم في 0.9.11). <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-apple-m5-max-128.md">الطريقة</a></p>
-</td>
-</tr>
-</tbody>
-</table>
-</div>
-<p class="bench-note bench-foot">صدر الإصدار 0.9.10 في ديسمبر 2026؛ يبقى الخيار --auto-prefix متوقفاً افتراضياً. على DGX Spark في الإصدار 0.9.7 تقدّم SGLang في زمن أول رمز لـ 4 مسارات وفي الأدوار الدافئة. <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">الطريقة</a></p>
 </section>
 <section id="compare" class="compare">
 <header class="section-intro"><h2>مقارنة مع وكلاء برمجة آخرين</h2><p>كل خلية عن منتج آخر تقتبس من التوثيق العام لذلك المنتج، كما قُرئ في 2026-12-01. وحيث لا تحسم الصفحة حقيقة ما، تذكر الخلية ذلك.</p></header>
