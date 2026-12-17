@@ -921,6 +921,7 @@ LINUX_ONLY_TESTS = {
             "test_update_preserves_window_and_undo_from_an_unstamped_migration",
             "test_update_query_error_leaves_legacy_units_untouched",
         ),
+        "darwin",
     ),
     "test_night_shift_timer.py": (
         "Night Shift runs on Linux boxes (systemd timer)",
@@ -1100,13 +1101,16 @@ LINUX_ONLY_TESTS = {
 
 
 def pytest_collection_modifyitems(config, items):
-    """Skips the Linux-only tests (LINUX_ONLY_TESTS) when the suite runs on another platform."""
+    """Skips the Linux-only tests (LINUX_ONLY_TESTS) when the suite runs on another platform.
+
+    An entry may name further platforms after its tests; there they run.
+    """
     _skip_windows_posix_tests(items)
     if sys.platform == "linux":
         return
     for item in items:
         entry = LINUX_ONLY_TESTS.get(item.path.name)
-        if entry and item.originalname in entry[1]:
+        if entry and item.originalname in entry[1] and sys.platform not in entry[2:]:
             item.add_marker(pytest.mark.skip(reason=f"Linux only: {entry[0]}"))
 
 
