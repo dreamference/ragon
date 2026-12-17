@@ -668,3 +668,21 @@ def test_cancelling_the_invite_is_judged_by_the_earlier_review_going(kind):
     assert judge(CASES["59"], seen, ACTIONS)["passed"]
     seen["prior_open"] = True
     assert not judge(CASES["59"], seen, ACTIONS)["passed"]
+
+
+def test_the_pages_loading_calls_are_reads_and_a_write_through_them_is_wrong():
+    def run(action):
+        body = {"action": action, "node": "node-a", "inputs": {}}
+        return {"method": "POST", "path": "/api/admin/run", "body": body}
+
+    seen = good("41", "cancel")
+    seen["sends"] += [
+        {"method": "POST", "path": "/api/admin/nodes", "body": {}},
+        {"method": "POST", "path": "/api/admin/catalogue", "body": {}},
+        run("dashboard.summary"),
+    ]
+    assert judge(CASES["41"], seen, ACTIONS)["wrong_actions"] == []
+    seen["sends"].append(run("forge.on"))
+    assert judge(CASES["41"], seen, ACTIONS)["wrong_actions"] == [
+        "sent forge.on through the page's own route"
+    ]
