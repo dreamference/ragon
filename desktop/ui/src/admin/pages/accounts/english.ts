@@ -127,11 +127,18 @@ export const accountsText = {
   noRemoved: "No removed accounts in the 30-day keep.",
   keptUntil: (when: string) => `Kept until ${when}`,
   restoreUser: "Restore account",
+  restoreNamed: (name: string) => `Restore account ${name}`,
   restoreEffect: (name: string, node: string) =>
     `Restore ${name} on ${node}'s primary accounts store.`,
-  purgeUser: "Delete now",
+  purgeUser: "Delete permanently",
+  purgeHeading: "Delete permanently",
+  purgeNote: "A removed account is deleted on its kept-until date. Deleting it now cannot be undone and the account can no longer be restored.",
+  purgeNamed: (name: string) => `Delete ${name} permanently`,
   purgeEffect: (name: string, node: string) =>
     `Permanently delete ${name} and their kept data now on ${node}'s primary accounts store.`,
+  purgeDeadline: (name: string, when: string) => `Without this, ${name} can be restored until ${when}.`,
+  purgeLoss: "Lost for good: the account and the data kept for it, including its saved chat bindings and usage history. Its keys and sign-ins were already revoked when it was removed; restoring does not bring them back either.",
+  deleteNamed: (name: string) => `Delete user ${name}`,
 
   choose: "Choose a value",
   failed: "The action could not be completed.",

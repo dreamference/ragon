@@ -485,7 +485,7 @@ for (const host of ["web", "electron"]) {
       await button("Back up this node").click();
       await page.getByText("Job started.", { exact: true }).waitFor();
       const dialog = page.getByRole("dialog");
-      const password = dialog.getByLabel("Enter a sample password");
+      const password = dialog.getByLabel("Your account password");
       await destinationPicker.selectOption("member-share");
       await page.getByLabel("Backup passphrase", { exact: true }).fill("sample-backup-passphrase");
       await page.getByLabel("Backup passphrase again").fill("sample-backup-passphrase");
@@ -596,8 +596,10 @@ function syntheticAccountsAdmin() {
       }
       case "admin/stepUp":
         assert.equal(message.node, PRIMARY);
-        assert.equal(message.password, "sample-accounts-proof");
         assert.ok(["node.user.invite", "node.user.reset", "node.user.stop", "node.user.purge"].includes(message.action));
+        // A wrong password is refused before anything runs, as the primary's step-up does.
+        if (message.password === "sample-locked-proof") return { status: 429, body: { error: "Too many wrong passwords: try again in ten minutes." } };
+        if (message.password !== "sample-accounts-proof") return { status: 403, body: { error: "The password was not accepted." } };
         return ok({ token: `accounts-step-up:${message.node}:${message.action}:${message.inputsHash}` });
       case "admin/run": {
         assert.match(message.nonce, /^[a-f0-9-]{36}$/);
@@ -711,6 +713,8 @@ for (const host of ["web", "electron"]) {
     const page = await browser.newPage({ bypassCSP: true });
     const origin = new URL(server.resolvedUrls.local[0]).origin;
     const fixture = syntheticAccountsAdmin();
+    const consoleLines = [];
+    page.on("console", message => consoleLines.push(message.text()));
     page.setDefaultTimeout(25000);
     try {
       await page.exposeFunction("answerAccountsAdmin", fixture.answer);
@@ -758,7 +762,7 @@ for (const host of ["web", "electron"]) {
       await page.getByText("workstation-[redacted]").waitFor();
 
       const dialog = page.getByRole("dialog");
-      const password = dialog.getByLabel("Enter a sample password");
+      const password = dialog.getByLabel("Your account password");
 
       // Admin invite shows link + code + QR once, then clears them on Close.
       await page.getByLabel("Invite role").selectOption("admin");
@@ -775,6 +779,8 @@ for (const host of ["web", "electron"]) {
       await page.getByLabel("Reset account").selectOption("ana");
       await page.getByLabel("Bound chat").selectOption("0123456789abcdef");
       await button("Send reset link").click();
+      // Signing every device out is confirmed first: the consequence names the person and every device.
+      await dialog.getByText("Start a password reset for ana on Member's primary accounts store and sign out every device.").waitFor();
       await password.fill("sample-accounts-proof");
       await dialog.getByRole("button", { name: "Send reset link on Member" }).click();
       await page.getByText("Reset link sent to signal. It is never shown here.").waitFor();
@@ -807,11 +813,65 @@ for (const host of ["web", "electron"]) {
       await dialog.getByRole("button", { name: "Revoke key on Member" }).click();
       await page.getByText("No live regular API keys.").waitFor();
 
-      // Purge kept account with password step-up.
-      await button("Delete now").click();
+      // Restore and permanent deletion are separate controls; Cancel and a wrong password change nothing.
+      const changes = () => fixture.calls.filter(m => m.type === "admin/run" && /^node\.user\.(purge|restore|remove)$/.test(m.action)).length;
+      const unchanged = changes();
+      const removedList = page.getByRole("region", { name: "Removed accounts (30-day keep)" });
+      const purgeSection = removedList.getByRole("region", { name: "Delete permanently" });
+      await removedList.getByRole("button", { name: "Restore account kept-person" }).waitFor();
+      assert.equal(await purgeSection.getByRole("button", { name: /Restore/ }).count(), 0);
+      await purgeSection.getByRole("button", { name: "Delete kept-person permanently" }).click();
+      await dialog.getByText("Permanently delete kept-person and their kept data now on Member's primary accounts store.").waitFor();
+      await dialog.getByText(/^Without this, kept-person can be restored until /).waitFor();
+      await dialog.getByText(/^Lost for good: /).waitFor();
+      const shape = await dialog.evaluate(element => ({
+        focus: document.activeElement === element.querySelector("input") ? "password" : document.activeElement?.textContent,
+        described: element.getAttribute("aria-describedby") && document.getElementById(element.getAttribute("aria-describedby"))?.textContent,
+        order: [...element.querySelectorAll("p, label, button")].map(item => item.tagName === "P" ? "p" : item.tagName === "LABEL" ? "password" : item.textContent),
+        row: [...element.querySelectorAll(".dialog-buttons > button")].map(item => item.textContent),
+      }));
+      assert.equal(shape.focus, "password");
+      assert.match(shape.described, /Permanently delete kept-person.*restored until.*Lost for good/);
+      assert.deepEqual(shape.order, ["p", "p", "p", "password", "Cancel", "Delete kept-person permanently"]);
+      assert.deepEqual(shape.row, ["Cancel", "Delete kept-person permanently"]);
+      assert.equal(await dialog.getByRole("button", { name: "Delete kept-person permanently" }).isEnabled(), false);
+      // Typed, then Cancel: no step-up and no change is sent, and the reopened field is empty.
+      const exchanges = () => fixture.calls.filter(m => m.type === "admin/stepUp").length;
+      const exchanged = exchanges();
+      await password.fill("typed-then-cancelled");
+      await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+      await dialog.waitFor({ state: "detached" });
+      assert.equal(changes(), unchanged);
+      assert.equal(exchanges(), exchanged);
+      await purgeSection.getByRole("button", { name: "Delete kept-person permanently" }).click();
+      assert.equal(await password.inputValue(), "");
+      await password.fill("not-the-account-password");
+      // While the dialog is open the typed value lives only in the field's live value, never in the page's markup.
+      assert.equal((await page.content()).includes("not-the-account-password"), false, "typed password in the open dialog's markup");
+      await dialog.getByRole("button", { name: "Delete kept-person permanently" }).click();
+      await dialog.getByRole("alert").getByText("Nothing was changed: the password was not accepted. Check it and try again.").waitFor();
+      assert.equal(await password.inputValue(), "");
+      assert.equal((await page.content()).includes("not-the-account-password"), false, "refused password in the reopened dialog's markup");
+      assert.equal(changes(), unchanged);
+      // A lockout is not reported as a wrong password, and still runs nothing.
+      await password.fill("sample-locked-proof");
+      await dialog.getByRole("button", { name: "Delete kept-person permanently" }).click();
+      await dialog.getByRole("alert").getByText("Nothing was changed: too many wrong passwords. Try again in ten minutes.").waitFor();
+      assert.equal(await password.inputValue(), "");
+      assert.equal(changes(), unchanged);
+      await removedList.getByText("kept-person", { exact: true }).waitFor();
       await password.fill("sample-accounts-proof");
-      await dialog.getByRole("button", { name: "Delete now on Member" }).click();
+      await dialog.getByRole("button", { name: "Delete kept-person permanently" }).click();
       await page.getByText("No removed accounts in the 30-day keep.").waitFor();
+      assert.equal(changes(), unchanged + 1);
+
+      // Removing a person asks for the password and names the person; Cancel leaves the account.
+      await page.getByRole("button", { name: "Delete user ana" }).click();
+      await dialog.getByRole("button", { name: "Delete user ana" }).waitFor();
+      await password.waitFor();
+      await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+      await dialog.waitFor({ state: "detached" });
+      assert.equal(changes(), unchanged + 1);
 
       // Primary selection reflects the same authoritative state and renders unavailable key-store alert when unavailable.
       fixture.setKeysUnavailable(true);
@@ -820,9 +880,11 @@ for (const host of ["web", "electron"]) {
       await page.getByText("The primary API key store is unavailable.").waitFor();
 
       const html = await page.content();
-      for (const secret of [PLANTED_RAW_KEY, PLANTED_KEY_HASH, "+15550009999", ANA_KEY_SELECTOR, "sample-accounts-proof"]) {
+      const typed = ["sample-accounts-proof", "not-the-account-password", "sample-locked-proof", "typed-then-cancelled"];
+      for (const secret of [PLANTED_RAW_KEY, PLANTED_KEY_HASH, "+15550009999", ANA_KEY_SELECTOR, ...typed]) {
         assert.equal(html.includes(secret), false, `leaked ${secret}`);
       }
+      for (const secret of typed) assert.equal(consoleLines.some(line => line.includes(secret)), false, `logged ${secret}`);
     } finally {
       await page.close();
     }
@@ -1105,7 +1167,7 @@ for (const host of ["web", "electron"]) {
       await dialog.getByText("Stop Forge on Member and remove its network advertisement. Repository data stays on disk.").waitFor();
       await dialog.getByRole("button", { name: "Turn off Forge on Member" }).click();
       await dialog.getByText("This action needs your password again.").waitFor();
-      await dialog.getByLabel("Enter a sample password").fill("sample-forge-proof");
+      await dialog.getByLabel("Your account password").fill("sample-forge-proof");
       await dialog.getByRole("button", { name: "Turn off Forge on Member" }).click();
       await dialog.getByRole("heading", { name: "forge.off on Member" }).waitFor();
       await button("Close").click();
@@ -1392,7 +1454,7 @@ for (const host of ["web", "electron"]) {
       await unfold("admin-action", "Clean SWE-bench artefacts");
       await page.getByLabel("Also remove instance images").check();
       await button("Clean SWE-bench artefacts").click();
-      await dialog.getByLabel("Enter a sample password").fill("sample-dev-proof");
+      await dialog.getByLabel("Your account password").fill("sample-dev-proof");
       await dialog.getByRole("button", { name: "Clean SWE-bench artefacts on Primary" }).click();
       await dialog.getByRole("heading", { name: "swe-bench.clean on Primary" }).waitFor();
       await button("Close").click();
@@ -1846,7 +1908,7 @@ for (const host of ["web", "electron"]) {
       // Fix button opens Confirmation dialog, handles 428 step-up password, starts host.setup job, and refreshes checks.
       await page.getByRole("button", { name: "Fix Swap space", exact: true }).click();
       await dialog.getByRole("button", { name: "Fix automated checks on Primary" }).click();
-      await dialog.getByLabel("Enter a sample password").fill("sample-host-proof");
+      await dialog.getByLabel("Your account password").fill("sample-host-proof");
       await dialog.getByRole("button", { name: "Fix automated checks on Primary" }).click();
       await dialog.getByRole("heading", { name: "host.setup on Primary" }).waitFor();
       await dialog.getByRole("button", { name: "Close", exact: true }).click();
@@ -2281,7 +2343,7 @@ for (const host of ["web", "electron"]) {
       // Turning air-gap OFF resolves to `risky` and prompts for 428 password step-up over overlay.
       await button("Turn off air-gap").click();
       await dialog.getByRole("button", { name: "Turn off air-gap on Primary" }).click();
-      await dialog.getByLabel("Enter a sample password").fill("sample-airgap-proof");
+      await dialog.getByLabel("Your account password").fill("sample-airgap-proof");
       await dialog.getByRole("button", { name: "Turn off air-gap on Primary" }).click();
       await page.getByText("Air-gap switched off for this node.").waitFor();
       assert.equal(await button("Start SearXNG").isDisabled(), false);
@@ -2293,7 +2355,7 @@ for (const host of ["web", "electron"]) {
       await page.getByText("No egress audit recorded on this node yet.").waitFor();
       await button("Turn off air-gap").click();
       await dialog.getByRole("button", { name: "Turn off air-gap on Member" }).click();
-      await dialog.getByLabel("Enter a sample password").fill("sample-member-proof");
+      await dialog.getByLabel("Your account password").fill("sample-member-proof");
       await dialog.getByRole("button", { name: "Turn off air-gap on Member" }).click();
       await page.getByText("Air-gap stays on: DREAMFERENCE_RAGON_AIRGAPPED holds this node air-gapped.").waitFor();
       assert.equal(await button("Start SearXNG").isDisabled(), true);
@@ -2782,7 +2844,7 @@ for (const host of ["web", "electron"]) {
       await page.locator('summary[aria-label="Actions for ci-runner (bo)"]').click();
       await page.getByRole("button", { name: "Revoke API key ci-runner (bo)", exact: true }).click();
       await dialog.getByRole("button", { name: "Revoke key on Member" }).click();
-      await dialog.getByLabel("Enter a sample password").fill("sample-stepup-proof");
+      await dialog.getByLabel("Your account password").fill("sample-stepup-proof");
       await dialog.getByRole("button", { name: "Revoke key on Member" }).click();
       await page.getByText("API key ci-runner of bo revoked.").waitFor();
       assert.equal(await page.getByRole("button", { name: "Revoke API key ci-runner (bo)" }).count(), 0);
