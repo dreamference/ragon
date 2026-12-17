@@ -189,7 +189,10 @@ class AccountsOauth:
         self.device = device or AccountsDevice(
             issuer, f"{self.web_root}/device", forgejo=store.forgejo_client
         )
-        self.limiter = limiter or AccountsLimiter(store.audit, unlocks=AccountsUnlocks(store).count)
+        unlocks = AccountsUnlocks(store)
+        self.limiter = limiter or AccountsLimiter(
+            store.audit, unlocks=unlocks.count, lock_note=unlocks.note_lock
+        )
         self.limits = AccountsLimitRoutes(self)
         self.device.on_cancel = lambda: store.audit(DEVICE, "-", "-", LIMIT_LOCKED)
         self.remote_policy = AccountsRemotePolicy(self)

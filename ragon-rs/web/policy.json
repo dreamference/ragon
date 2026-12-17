@@ -3631,6 +3631,127 @@
         "network": false,
         "cuts": false,
         "wave": 2
+      },
+      "node.sso.recheck.status": {
+        "inputs": {},
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 3
+      },
+      "node.sso.recheck.now": {
+        "inputs": {
+          "name": "pick:node.user.list?"
+        },
+        "risk": "danger",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 3
+      },
+      "node.sso.recheck.interval": {
+        "inputs": {
+          "hours": "int:1..24"
+        },
+        "risk": "danger",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 3
+      },
+      "node.sso.recheck.confirm": {
+        "inputs": {},
+        "risk": "danger",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 3
+      },
+      "node.sso.recheck.release": {
+        "inputs": {},
+        "risk": "danger",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 3
+      },
+      "node.sso.recheck.on": {
+        "inputs": {},
+        "risk": "danger",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 3
+      },
+      "node.sso.recheck.off": {
+        "inputs": {
+          "reason": "text"
+        },
+        "risk": "danger",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 3
+      },
+      "node.sso.password-policy": {
+        "inputs": {},
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 3
+      },
+      "node.signing-key.status": {
+        "inputs": {},
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 3
+      },
+      "node.signing-key.rotate": {
+        "inputs": {
+          "acknowledgeOldMembers": "bool?"
+        },
+        "risk": "danger",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 3
+      },
+      "node.signing-key.rotate-and-retire": {
+        "inputs": {
+          "acknowledgeOldMembers": "bool?"
+        },
+        "risk": "danger",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 3
+      },
+      "node.signing-key.auto": {
+        "inputs": {
+          "days": "text",
+          "reason": "text?"
+        },
+        "risk": "danger",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 3
       }
     },
     "settingsFields": {

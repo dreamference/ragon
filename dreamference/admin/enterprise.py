@@ -22,8 +22,12 @@ from dreamference.accounts.accounts_enterprise_store import (
     AccountsEnterpriseStore,
 )
 from dreamference.accounts.accounts_error import AccountsError
+from dreamference.accounts.accounts_jwt import KEY_FILE
 from dreamference.accounts.accounts_store import PASSWORD_EMPTY, PASSWORD_NONE, AccountsStore
 from dreamference.admin.accounts import AdminAccounts
+from dreamference.admin.enterprise_recheck import ACTIONS as RECHECK_ACTIONS
+from dreamference.admin.enterprise_recheck import CHANGES as RECHECK_CHANGES
+from dreamference.admin.enterprise_recheck import AdminEnterpriseRecheck
 from dreamference.admin.enterprise_settings import ACTIONS as SETTINGS_ACTIONS
 from dreamference.admin.enterprise_settings import CHANGES as SETTINGS_CHANGES
 from dreamference.admin.enterprise_settings import AdminEnterpriseSettings
@@ -31,8 +35,10 @@ from dreamference.admin.enterprise_settings import AdminEnterpriseSettings
 ACT_SHOW: Final[str] = "node.sso.show"
 ACT_PREVIEW: Final[str] = "node.sso.preview"
 ACT_MODE: Final[str] = "node.sso.mode"
-ACTIONS: Final[frozenset[str]] = frozenset({ACT_SHOW, ACT_PREVIEW, ACT_MODE}) | SETTINGS_ACTIONS
-STEP_UP_ACTIONS: Final[frozenset[str]] = frozenset({ACT_MODE}) | SETTINGS_CHANGES
+ACTIONS: Final[frozenset[str]] = (
+    frozenset({ACT_SHOW, ACT_PREVIEW, ACT_MODE}) | SETTINGS_ACTIONS | RECHECK_ACTIONS
+)
+STEP_UP_ACTIONS: Final[frozenset[str]] = frozenset({ACT_MODE}) | SETTINGS_CHANGES | RECHECK_CHANGES
 CLIENT: Final[str] = "admin-api"
 TEXT: Final[dict[str, str]] = {
     "primary": "Company sign-in is set on the primary; this node is not it.",
@@ -108,8 +114,11 @@ class AdminEnterprise:
                 ACT_PREVIEW: lambda: self.preview(state),
                 ACT_MODE: lambda: self.mode(state, admin, inputs),
             }
+            key_file = self.accounts.store_path.parent / KEY_FILE
             run = routes.get(action) or (
-                lambda: AdminEnterpriseSettings.run(action, state, admin, inputs)
+                (lambda: AdminEnterpriseRecheck.run(action, state, admin, inputs, key_file))
+                if action in RECHECK_ACTIONS
+                else (lambda: AdminEnterpriseSettings.run(action, state, admin, inputs))
             )
             return run()
         except (EnterpriseError, AccountsError) as error:
