@@ -3227,11 +3227,11 @@
       "accept": true
     },
     {
-      "name": "v1 operations list message with an unknown state",
+      "name": "v1 operations list message with a state that is not a name",
       "message": {
         "type": "admin/v1/operations",
         "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
-        "state": "everything"
+        "state": "every thing"
       },
       "accept": false
     }

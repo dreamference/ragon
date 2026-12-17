@@ -85,7 +85,7 @@ describe("the forwarder checks in the main process", () => {
     await forwarder.forward({ type: "admin/v1/operations", node: NODE, state: "running" });
     expect(seen[0].method).toBe("GET");
     expect(seen[0].url).toBe(`https://primary.example:3100/api/admin/v1/nodes/${NODE}/operations?pageSize=200&state=running`);
-    await expect(forwarder.forward({ type: "admin/v1/operations", node: NODE, state: "everything" })).rejects.toThrow();
+    await expect(forwarder.forward({ type: "admin/v1/operations", node: NODE, state: "every thing" })).rejects.toThrow();
   });
 
   it("forwards the Ask box's review, cancel, step-up and confirmed named v1 action, and refuses a proposal naming its own risk", async () => {
