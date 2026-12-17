@@ -33,7 +33,7 @@
 
       <section id="personal-sessions">
         <h3>Sessions</h3>
-        <table><thead><tr><th>Machine</th><th>Client</th><th>Last use</th><th></th></tr></thead><tbody id="sessions"></tbody></table>
+        <table><thead><tr><th>Machine</th><th>Client</th><th>Last use</th><th role="cell"></th></tr></thead><tbody id="sessions"></tbody></table>
         <p><button class="danger-button" id="revoke-all" type="button" data-admin-control="account-revoke-all-open">Revoke all sessions</button></p>
         <dialog class="dialog" id="revoke-all-dialog" aria-labelledby="revoke-all-title" hidden>
           <h4 id="revoke-all-title">Revoke all sessions?</h4>
@@ -48,7 +48,7 @@
 
       <section id="personal-keys">
         <h3>API keys</h3>
-        <table><thead><tr><th>Name</th><th>Created</th><th>Last use</th><th></th></tr></thead><tbody id="keys"></tbody></table>
+        <table><thead><tr><th>Name</th><th>Created</th><th>Last use</th><th role="cell"></th></tr></thead><tbody id="keys"></tbody></table>
         <form id="new-key"><label>Key name <input id="key-name" required></label> <button type="submit">Create key</button></form>
         <div id="key-once" hidden>
           <p>Copy this key now: it is shown once.</p>
@@ -64,7 +64,7 @@
 
       <section id="personal-bindings">
         <h3>Phones and chats</h3>
-        <table><thead><tr><th>Kind</th><th>Bound</th><th></th></tr></thead><tbody id="bindings"></tbody></table>
+        <table><thead><tr><th>Kind</th><th>Bound</th><th role="cell"></th></tr></thead><tbody id="bindings"></tbody></table>
         <p><button id="pair-phone" type="button">Pair a phone</button> <span id="pairing-code"></span></p>
       </section>
 
