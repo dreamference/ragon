@@ -513,8 +513,14 @@ def test_every_wired_action_builds_what_the_shown_command_parses():
     assert mismatched == []
     # Refused on purpose: the catalogue lacks a required input (node.add `name`, forge.password
     # `show`), the parser takes a text where the catalogue has a bool (night.every.add `test`,
-    # swe-bench.run `compat`), or the sample is no choice of the parser's own list.
+    # swe-bench.run `compat`), or the sample is no choice of the parser's own list. The company
+    # sign-in changes run through their handlers; their CLI takes `--admin` for its second step,
+    # which the API proves with step-up instead.
     assert set(refused) <= {
+        "node.sso.mode",
+        "node.sso.temp-password",
+        "node.sso.approve-link",
+        "node.sso.clear-deny",
         "node.add",
         "forge.password",
         "night.every.add",

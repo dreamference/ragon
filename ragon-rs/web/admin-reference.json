@@ -5701,6 +5701,609 @@
    "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
   },
   {
+   "id": "node.sso.show",
+   "cli": "ragon-admin node sso show",
+   "help": "Mode, staged and active settings, last test; no secret",
+   "route": {
+    "operationId": "node.sso.show",
+    "method": "GET",
+    "path": "/api/admin/v1/nodes/{nodeId}/enterprise-sign-in",
+    "scope": "read",
+    "authority": "Admin"
+   },
+   "risk": "read",
+   "when": [],
+   "inputs": {},
+   "scope": "node",
+   "flags": {
+    "long": false,
+    "cuts": false,
+    "network": false,
+    "root": "none"
+   },
+   "pages": [],
+   "controls": [],
+   "confirm": {
+    "kind": "none"
+   },
+   "undo": null,
+   "proposable": false,
+   "helpKey": "node.sso.show",
+   "notProposable": "read-only: the box explains or links, there is nothing to confirm"
+  },
+  {
+   "id": "node.sso.preview",
+   "cli": "ragon-admin node sso preview",
+   "help": "What switching to required would mean, and what blocks it",
+   "route": {
+    "operationId": "node.sso.preview",
+    "method": "GET",
+    "path": "/api/admin/v1/nodes/{nodeId}/enterprise-sign-in/preview",
+    "scope": "read",
+    "authority": "Admin"
+   },
+   "risk": "read",
+   "when": [],
+   "inputs": {},
+   "scope": "node",
+   "flags": {
+    "long": false,
+    "cuts": false,
+    "network": false,
+    "root": "none"
+   },
+   "pages": [],
+   "controls": [],
+   "confirm": {
+    "kind": "none"
+   },
+   "undo": null,
+   "proposable": false,
+   "helpKey": "node.sso.preview",
+   "notProposable": "read-only: the box explains or links, there is nothing to confirm"
+  },
+  {
+   "id": "node.sso.mode",
+   "cli": "ragon-admin node sso mode",
+   "help": "Switch company sign-in off, to optional or to required (second step)",
+   "route": {
+    "operationId": "node.sso.mode",
+    "method": "POST",
+    "path": "/api/admin/v1/nodes/{nodeId}/enterprise-sign-in:mode",
+    "scope": "admin",
+    "authority": "Admin"
+   },
+   "risk": "danger",
+   "when": [],
+   "inputs": {
+    "mode": {
+     "kind": "one",
+     "values": [
+      "off",
+      "optional",
+      "required"
+     ],
+     "optional": false,
+     "pageOnly": false,
+     "help": "",
+     "helpKey": "node.sso.mode.mode"
+    },
+    "acknowledge": {
+     "kind": "bool",
+     "optional": false,
+     "pageOnly": false,
+     "help": "Going back to optional or off: local password sign-in becomes available again",
+     "helpKey": "node.sso.mode.acknowledge"
+    }
+   },
+   "scope": "node",
+   "flags": {
+    "long": false,
+    "cuts": false,
+    "network": false,
+    "root": "none"
+   },
+   "pages": [],
+   "controls": [],
+   "confirm": {
+    "kind": "typed",
+    "effect": "page",
+    "cancel": true,
+    "destructive": true,
+    "typed": {
+     "accountsOn": "stepUpPassword",
+     "accountsOff": "nodeName",
+     "object": "node"
+    }
+   },
+   "undo": null,
+   "proposable": false,
+   "helpKey": "node.sso.mode",
+   "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
+  },
+  {
+   "id": "node.sso.set",
+   "cli": "ragon-admin node sso set",
+   "help": "Stage the issuer, client ID, label or web origin",
+   "route": {
+    "operationId": "node.sso.set",
+    "method": "POST",
+    "path": "/api/admin/v1/nodes/{nodeId}/enterprise-sign-in:stage",
+    "scope": "admin",
+    "authority": "Admin"
+   },
+   "risk": "danger",
+   "when": [],
+   "inputs": {
+    "issuer": {
+     "kind": "text",
+     "optional": true,
+     "pageOnly": false,
+     "help": "The provider's exact https issuer",
+     "helpKey": "node.sso.set.issuer"
+    },
+    "clientId": {
+     "kind": "text",
+     "optional": true,
+     "pageOnly": false,
+     "help": "The web application's client ID",
+     "helpKey": "node.sso.set.clientId"
+    },
+    "label": {
+     "kind": "text",
+     "optional": true,
+     "pageOnly": false,
+     "help": "What people see on the sign-in button",
+     "helpKey": "node.sso.set.label"
+    },
+    "webOrigin": {
+     "kind": "text",
+     "optional": true,
+     "pageOnly": false,
+     "help": "This primary's https web origin (default <name>.local:3100)",
+     "helpKey": "node.sso.set.webOrigin"
+    }
+   },
+   "scope": "node",
+   "flags": {
+    "long": false,
+    "cuts": false,
+    "network": false,
+    "root": "none"
+   },
+   "pages": [],
+   "controls": [],
+   "confirm": {
+    "kind": "typed",
+    "effect": "page",
+    "cancel": true,
+    "destructive": true,
+    "typed": {
+     "accountsOn": "stepUpPassword",
+     "accountsOff": "nodeName",
+     "object": "node"
+    }
+   },
+   "undo": null,
+   "proposable": false,
+   "helpKey": "node.sso.set",
+   "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
+  },
+  {
+   "id": "node.sso.secret",
+   "cli": "ragon-admin node sso secret",
+   "help": "Stage a new client secret, from a prompt, a pipe or --file",
+   "route": {
+    "operationId": "node.sso.secret",
+    "method": "POST",
+    "path": "/api/admin/v1/nodes/{nodeId}/enterprise-sign-in:secret",
+    "scope": "admin",
+    "authority": "Admin"
+   },
+   "risk": "danger",
+   "when": [],
+   "inputs": {
+    "secret": {
+     "kind": "secret",
+     "optional": false,
+     "pageOnly": true,
+     "help": "",
+     "helpKey": "node.sso.secret.secret"
+    }
+   },
+   "scope": "node",
+   "flags": {
+    "long": false,
+    "cuts": false,
+    "network": false,
+    "root": "none"
+   },
+   "pages": [],
+   "controls": [],
+   "confirm": {
+    "kind": "typed",
+    "effect": "page",
+    "cancel": true,
+    "destructive": true,
+    "typed": {
+     "accountsOn": "stepUpPassword",
+     "accountsOff": "nodeName",
+     "object": "node"
+    }
+   },
+   "undo": null,
+   "proposable": false,
+   "helpKey": "node.sso.secret",
+   "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
+  },
+  {
+   "id": "node.sso.endpoints",
+   "cli": "ragon-admin node sso endpoints",
+   "help": "Read the issuer's discovery document and show it",
+   "route": {
+    "operationId": "node.sso.endpoints",
+    "method": "POST",
+    "path": "/api/admin/v1/nodes/{nodeId}/enterprise-sign-in:discover",
+    "scope": "admin",
+    "authority": "Admin"
+   },
+   "risk": "danger",
+   "when": [],
+   "inputs": {},
+   "scope": "node",
+   "flags": {
+    "long": false,
+    "cuts": false,
+    "network": true,
+    "root": "none"
+   },
+   "pages": [],
+   "controls": [],
+   "confirm": {
+    "kind": "typed",
+    "effect": "page",
+    "cancel": true,
+    "destructive": true,
+    "typed": {
+     "accountsOn": "stepUpPassword",
+     "accountsOff": "nodeName",
+     "object": "node"
+    }
+   },
+   "undo": null,
+   "proposable": false,
+   "helpKey": "node.sso.endpoints",
+   "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
+  },
+  {
+   "id": "node.sso.approve",
+   "cli": "ragon-admin node sso approve",
+   "help": "Approve the endpoints last shown by `endpoints`",
+   "route": {
+    "operationId": "node.sso.approve",
+    "method": "POST",
+    "path": "/api/admin/v1/nodes/{nodeId}/enterprise-sign-in:approve-endpoints",
+    "scope": "admin",
+    "authority": "Admin"
+   },
+   "risk": "danger",
+   "when": [],
+   "inputs": {},
+   "scope": "node",
+   "flags": {
+    "long": false,
+    "cuts": false,
+    "network": false,
+    "root": "none"
+   },
+   "pages": [],
+   "controls": [],
+   "confirm": {
+    "kind": "typed",
+    "effect": "page",
+    "cancel": true,
+    "destructive": true,
+    "typed": {
+     "accountsOn": "stepUpPassword",
+     "accountsOff": "nodeName",
+     "object": "node"
+    }
+   },
+   "undo": null,
+   "proposable": false,
+   "helpKey": "node.sso.approve",
+   "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
+  },
+  {
+   "id": "node.sso.test",
+   "cli": "ragon-admin node sso test",
+   "help": "Sign in once in a browser; a pass saves the settings",
+   "route": {
+    "operationId": "node.sso.test",
+    "method": "POST",
+    "path": "/api/admin/v1/nodes/{nodeId}/enterprise-sign-in:test",
+    "scope": "admin",
+    "authority": "Admin"
+   },
+   "risk": "danger",
+   "when": [],
+   "inputs": {},
+   "scope": "node",
+   "flags": {
+    "long": false,
+    "cuts": false,
+    "network": false,
+    "root": "none"
+   },
+   "pages": [],
+   "controls": [],
+   "confirm": {
+    "kind": "typed",
+    "effect": "page",
+    "cancel": true,
+    "destructive": true,
+    "typed": {
+     "accountsOn": "stepUpPassword",
+     "accountsOff": "nodeName",
+     "object": "node"
+    }
+   },
+   "undo": null,
+   "proposable": false,
+   "helpKey": "node.sso.test",
+   "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
+  },
+  {
+   "id": "node.sso.links",
+   "cli": "ragon-admin node sso links",
+   "help": "The company sign-in links; subjects are masked",
+   "route": {
+    "operationId": "node.sso.links",
+    "method": "GET",
+    "path": "/api/admin/v1/nodes/{nodeId}/enterprise-sign-in/links",
+    "scope": "read",
+    "authority": "Admin"
+   },
+   "risk": "read",
+   "when": [],
+   "inputs": {},
+   "scope": "node",
+   "flags": {
+    "long": false,
+    "cuts": false,
+    "network": false,
+    "root": "none"
+   },
+   "pages": [],
+   "controls": [],
+   "confirm": {
+    "kind": "none"
+   },
+   "undo": null,
+   "proposable": false,
+   "helpKey": "node.sso.links",
+   "notProposable": "read-only: the box explains or links, there is nothing to confirm"
+  },
+  {
+   "id": "node.sso.denied",
+   "cli": "ragon-admin node sso denied",
+   "help": "Removed accounts whose company sign-in is refused",
+   "route": {
+    "operationId": "node.sso.denied",
+    "method": "GET",
+    "path": "/api/admin/v1/nodes/{nodeId}/enterprise-sign-in/denied",
+    "scope": "read",
+    "authority": "Admin"
+   },
+   "risk": "read",
+   "when": [],
+   "inputs": {},
+   "scope": "node",
+   "flags": {
+    "long": false,
+    "cuts": false,
+    "network": false,
+    "root": "none"
+   },
+   "pages": [],
+   "controls": [],
+   "confirm": {
+    "kind": "none"
+   },
+   "undo": null,
+   "proposable": false,
+   "helpKey": "node.sso.denied",
+   "notProposable": "read-only: the box explains or links, there is nothing to confirm"
+  },
+  {
+   "id": "node.sso.temp-password",
+   "cli": "ragon-admin node sso temp-password",
+   "help": "Give an account a temporary password, changed at its next sign-in",
+   "route": {
+    "operationId": "node.sso.temp-password",
+    "method": "POST",
+    "path": "/api/admin/v1/nodes/{nodeId}/enterprise-sign-in/links:temp-password",
+    "scope": "admin",
+    "authority": "Admin"
+   },
+   "risk": "danger",
+   "when": [],
+   "inputs": {
+    "name": {
+     "kind": "pick:node.user.list",
+     "optional": false,
+     "pageOnly": false,
+     "help": "",
+     "helpKey": "node.sso.temp-password.name"
+    }
+   },
+   "scope": "node",
+   "flags": {
+    "long": false,
+    "cuts": false,
+    "network": false,
+    "root": "none"
+   },
+   "pages": [],
+   "controls": [],
+   "confirm": {
+    "kind": "typed",
+    "effect": "page",
+    "cancel": true,
+    "destructive": true,
+    "typed": {
+     "accountsOn": "stepUpPassword",
+     "accountsOff": "nodeName",
+     "object": "name"
+    }
+   },
+   "undo": null,
+   "proposable": false,
+   "helpKey": "node.sso.temp-password",
+   "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
+  },
+  {
+   "id": "node.sso.approve-link",
+   "cli": "ragon-admin node sso approve-link",
+   "help": "Approve a link made before the client registration changed",
+   "route": {
+    "operationId": "node.sso.approve-link",
+    "method": "POST",
+    "path": "/api/admin/v1/nodes/{nodeId}/enterprise-sign-in/links:approve",
+    "scope": "admin",
+    "authority": "Admin"
+   },
+   "risk": "danger",
+   "when": [],
+   "inputs": {
+    "name": {
+     "kind": "pick:node.user.list",
+     "optional": false,
+     "pageOnly": false,
+     "help": "",
+     "helpKey": "node.sso.approve-link.name"
+    }
+   },
+   "scope": "node",
+   "flags": {
+    "long": false,
+    "cuts": false,
+    "network": false,
+    "root": "none"
+   },
+   "pages": [],
+   "controls": [],
+   "confirm": {
+    "kind": "typed",
+    "effect": "page",
+    "cancel": true,
+    "destructive": true,
+    "typed": {
+     "accountsOn": "stepUpPassword",
+     "accountsOff": "nodeName",
+     "object": "name"
+    }
+   },
+   "undo": null,
+   "proposable": false,
+   "helpKey": "node.sso.approve-link",
+   "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
+  },
+  {
+   "id": "node.sso.clear-deny",
+   "cli": "ragon-admin node sso clear-deny",
+   "help": "Allow a removed account's company identity again",
+   "route": {
+    "operationId": "node.sso.clear-deny",
+    "method": "POST",
+    "path": "/api/admin/v1/nodes/{nodeId}/enterprise-sign-in/denied:clear",
+    "scope": "admin",
+    "authority": "Admin"
+   },
+   "risk": "danger",
+   "when": [],
+   "inputs": {
+    "name": {
+     "kind": "name",
+     "optional": false,
+     "pageOnly": false,
+     "help": "The removed account's name or user ID",
+     "helpKey": "node.sso.clear-deny.name"
+    }
+   },
+   "scope": "node",
+   "flags": {
+    "long": false,
+    "cuts": false,
+    "network": false,
+    "root": "none"
+   },
+   "pages": [],
+   "controls": [],
+   "confirm": {
+    "kind": "typed",
+    "effect": "page",
+    "cancel": true,
+    "destructive": true,
+    "typed": {
+     "accountsOn": "stepUpPassword",
+     "accountsOff": "nodeName",
+     "object": "name"
+    }
+   },
+   "undo": null,
+   "proposable": false,
+   "helpKey": "node.sso.clear-deny",
+   "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
+  },
+  {
+   "id": "node.user.unlock",
+   "cli": null,
+   "help": "",
+   "route": {
+    "operationId": "node.user.unlock",
+    "method": "POST",
+    "path": "/api/admin/v1/nodes/{nodeId}/accounts:unlock",
+    "scope": "admin",
+    "authority": "Admin"
+   },
+   "risk": "danger",
+   "when": [],
+   "inputs": {
+    "name": {
+     "kind": "pick:node.user.list",
+     "optional": false,
+     "pageOnly": false,
+     "help": "",
+     "helpKey": "node.user.unlock.name"
+    }
+   },
+   "scope": "primary",
+   "flags": {
+    "long": false,
+    "cuts": false,
+    "network": false,
+    "root": "none"
+   },
+   "pages": [],
+   "controls": [],
+   "confirm": {
+    "kind": "typed",
+    "effect": "page",
+    "cancel": true,
+    "destructive": true,
+    "typed": {
+     "accountsOn": "stepUpPassword",
+     "accountsOff": "nodeName",
+     "object": "name"
+    }
+   },
+   "undo": null,
+   "proposable": false,
+   "helpKey": "node.user.unlock",
+   "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
+  },
+  {
    "id": "remote.setup",
    "cli": "ragon-admin remote setup",
    "help": "Set up (or update) the control plane here, the box over SSH, the tunnel, and this node's peer",
@@ -15227,7 +15830,7 @@
    "path": "node sso show",
    "help": "Mode, staged and active settings, last test; no secret",
    "options": [],
-   "action": null
+   "action": "node.sso.show"
   },
   {
    "path": "node sso set",
@@ -15254,7 +15857,7 @@
      "help": "This primary's https web origin (default <name>.local:3100)"
     }
    ],
-   "action": null
+   "action": "node.sso.set"
   },
   {
    "path": "node sso secret",
@@ -15266,7 +15869,7 @@
      "help": "Read the secret from this file"
     }
    ],
-   "action": null
+   "action": "node.sso.secret"
   },
   {
    "path": "node sso ca",
@@ -15289,13 +15892,13 @@
    "path": "node sso endpoints",
    "help": "Read the issuer's discovery document and show it",
    "options": [],
-   "action": null
+   "action": "node.sso.endpoints"
   },
   {
    "path": "node sso approve",
    "help": "Approve the endpoints last shown by `endpoints`",
    "options": [],
-   "action": null
+   "action": "node.sso.approve"
   },
   {
    "path": "node sso test",
@@ -15307,11 +15910,11 @@
      "help": "Print the link and return"
     }
    ],
-   "action": null
+   "action": "node.sso.test"
   },
   {
    "path": "node sso mode",
-   "help": "Switch company sign-in off or to optional",
+   "help": "Switch company sign-in off, to optional or to required (second step)",
    "options": [
     {
      "name": "mode",
@@ -15319,11 +15922,34 @@
      "help": "",
      "choices": [
       "off",
-      "optional"
+      "optional",
+      "required"
      ]
+    },
+    {
+     "name": "--admin",
+     "dest": "admin",
+     "help": "Your admin account: second step"
+    },
+    {
+     "name": "--acknowledge",
+     "dest": "acknowledge",
+     "help": "Going back to optional or off: local password sign-in becomes available again"
     }
    ],
-   "action": null
+   "action": "node.sso.mode"
+  },
+  {
+   "path": "node sso preview",
+   "help": "What switching to required would mean, and what blocks it",
+   "options": [
+    {
+     "name": "--json",
+     "dest": "json",
+     "help": "Print one JSON document"
+    }
+   ],
+   "action": "node.sso.preview"
   },
   {
    "path": "node sso links",
@@ -15335,7 +15961,7 @@
      "help": "Show one user's link only"
     }
    ],
-   "action": null
+   "action": "node.sso.links"
   },
   {
    "path": "node sso temp-password",
@@ -15352,13 +15978,13 @@
      "help": "Your admin account: second step"
     }
    ],
-   "action": null
+   "action": "node.sso.temp-password"
   },
   {
    "path": "node sso denied",
    "help": "Removed accounts whose company sign-in is refused",
    "options": [],
-   "action": null
+   "action": "node.sso.denied"
   },
   {
    "path": "node sso password-policy",
@@ -15381,7 +16007,7 @@
      "help": "Your admin account: second step"
     }
    ],
-   "action": null
+   "action": "node.sso.clear-deny"
   },
   {
    "path": "node sso approve-link",
@@ -15398,7 +16024,7 @@
      "help": "Your admin account: second step"
     }
    ],
-   "action": null
+   "action": "node.sso.approve-link"
   },
   {
    "path": "node sso recheck",

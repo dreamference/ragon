@@ -249,8 +249,13 @@ class AccountsDevice:
             entry = self.by_user_code(user_code)
             return entry is not None and entry.user is None and not entry.denied
 
-    def approve(self, user_code: str, user_id: str, machine: str = "") -> bool:
-        """Records that the user with `user_id` approved the code; True when a live code matched."""
+    def approve(
+        self, user_code: str, user_id: str, machine: str = "", company: bool = False
+    ) -> bool:
+        """Records that the user with `user_id` approved the code; True when a live code matched.
+
+        `company` says the approver's session came from company sign-in (a home inherits it).
+        """
         with self.lock:
             self.purge()
             entry = self.by_user_code(user_code)
@@ -258,6 +263,7 @@ class AccountsDevice:
                 return False
             entry.user = user_id
             entry.machine = machine
+            entry.company = company
             entry.approved_at = self.clock()
             if entry.shape == SHAPE_CODEX:
                 entry.auth_code = secrets.token_urlsafe(32)

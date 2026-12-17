@@ -27,6 +27,10 @@ from dreamference.accounts.accounts_enterprise_link_admin import (
     COMMANDS as LINK_COMMANDS,
 )
 from dreamference.accounts.accounts_enterprise_link_admin import AccountsEnterpriseLinkAdmin
+from dreamference.accounts.accounts_enterprise_mode_admin import (
+    COMMANDS as MODE_COMMANDS,
+)
+from dreamference.accounts.accounts_enterprise_mode_admin import AccountsEnterpriseModeAdmin
 from dreamference.accounts.accounts_enterprise_provider import ENDPOINTS, EnterpriseProvider
 from dreamference.accounts.accounts_enterprise_recheck_admin import (
     COMMANDS as RECHECK_COMMANDS,
@@ -35,8 +39,6 @@ from dreamference.accounts.accounts_enterprise_recheck_admin import (
     AccountsEnterpriseRecheckAdmin,
 )
 from dreamference.accounts.accounts_enterprise_store import (
-    MODE_OFF,
-    MODES,
     SLOT_ACTIVE,
     SLOT_STAGED,
     TRANSACTION_LIFETIME_S,
@@ -82,8 +84,7 @@ class AccountsEnterpriseAdmin:
         sub.add_parser("approve", help="Approve the endpoints last shown by `endpoints`")
         test = sub.add_parser("test", help="Sign in once in a browser; a pass saves the settings")
         test.add_argument("--no-wait", action="store_true", help="Print the link and return")
-        mode = sub.add_parser("mode", help="Switch company sign-in off or to optional")
-        mode.add_argument("mode", choices=MODES)
+        AccountsEnterpriseModeAdmin.add_parser(sub)
         AccountsEnterpriseLinkAdmin.add_parser(sub)
         AccountsEnterpriseRecheckAdmin.add_parser(sub)
         AccountsEnterpriseAssignmentAdmin.add_parser(sub)
@@ -99,7 +100,9 @@ class AccountsEnterpriseAdmin:
         """Runs one sub-command; 1 for a refusal, 2 without a sub-command."""
         command = getattr(args, "sso_command", None)
         if command is None:
-            cls.say("❌ Say what to do: show, set, secret, ca, endpoints, approve, test, mode")
+            cls.say(
+                "❌ Say what to do: show, set, secret, ca, endpoints, approve, test, mode, preview"
+            )
             return 2
         from dreamference.node.node_settings import NodeSettings
 
@@ -110,6 +113,8 @@ class AccountsEnterpriseAdmin:
         try:
             name = command.replace("-", "_")
             owner: type = AccountsEnterpriseLinkAdmin if name in LINK_COMMANDS else cls
+            if name in MODE_COMMANDS:
+                owner = AccountsEnterpriseModeAdmin
             if name in RECHECK_COMMANDS:
                 owner = AccountsEnterpriseRecheckAdmin
             if name in ASSIGNMENT_COMMANDS:
@@ -161,23 +166,38 @@ class AccountsEnterpriseAdmin:
         return 0
 
     @classmethod
-    def do_set(cls, args: argparse.Namespace, state: AccountsEnterpriseStore) -> int:
-        """`sso set`."""
+    def staged_changes(
+        cls,
+        issuer: str | None,
+        client_id: str | None,
+        label: str | None,
+        web_origin: str | None,
+    ) -> dict[str, str]:
+        """The checked settings to stage (shared with the Admin API's `node.sso.set`).
+
+        Raises:
+            EnterpriseError: For a bad URL, a web origin with a path, or nothing to set.
+        """
         changes: dict[str, str] = {}
-        if args.issuer is not None:
-            changes["issuer"] = EnterpriseProvider.check_url(args.issuer, "issuer")
-        if args.client_id is not None:
-            changes["client_id"] = args.client_id
-        if args.label is not None:
-            changes["label"] = args.label
-        if args.web_origin is not None:
-            origin = EnterpriseProvider.check_url(args.web_origin.rstrip("/"), "web origin")
+        if issuer is not None:
+            changes["issuer"] = EnterpriseProvider.check_url(issuer, "issuer")
+        if client_id is not None:
+            changes["client_id"] = client_id
+        if label is not None:
+            changes["label"] = label
+        if web_origin is not None:
+            origin = EnterpriseProvider.check_url(web_origin.rstrip("/"), "web origin")
             if urllib.parse.urlsplit(origin).path:
                 raise EnterpriseError("bad-url", "The web origin has no path.")
             changes["web_origin"] = origin
         if not changes:
             raise EnterpriseError("nothing", "Name what to set.")
-        state.edit(**changes)
+        return changes
+
+    @classmethod
+    def do_set(cls, args: argparse.Namespace, state: AccountsEnterpriseStore) -> int:
+        """`sso set`."""
+        state.edit(**cls.staged_changes(args.issuer, args.client_id, args.label, args.web_origin))
         cls.audit(state, "staged")
         cls.say("✅ Staged. It takes effect when `ragon-admin node sso test` passes.")
         return 0
@@ -194,7 +214,11 @@ class AccountsEnterpriseAdmin:
             text = getpass.getpass("Client secret: ")
         else:
             text = sys.stdin.read(MAX_SECRET + 1)
-        text = text.rstrip("\r\n")
+        return cls.checked_secret(text.rstrip("\r\n"))
+
+    @classmethod
+    def checked_secret(cls, text: str) -> str:
+        """The secret, once it is one non-empty line of bounded length."""
         if not text or len(text) > MAX_SECRET or NEWLINE in text:
             raise EnterpriseError("secret", "The secret must be one non-empty line.")
         return text
@@ -259,6 +283,19 @@ class AccountsEnterpriseAdmin:
     @classmethod
     def do_test(cls, args: argparse.Namespace, state: AccountsEnterpriseStore) -> int:
         """`sso test`: a one-time link, then the outcome of the browser round trip."""
+        ticket, link = cls.test_link(state)
+        cls.say(f"Open within 5 minutes and sign in as an assigned test user:\n{link}")
+        if args.no_wait:
+            return 0
+        return cls.wait_for_test(state, ticket)
+
+    @classmethod
+    def test_link(cls, state: AccountsEnterpriseStore) -> tuple[str, str]:
+        """A test ticket and the one-time page link carrying it (shared with `node.sso.test`).
+
+        Raises:
+            EnterpriseError: When the settings are not complete and approved.
+        """
         config = state.staged_or_active()
         if (
             config is None
@@ -272,10 +309,11 @@ class AccountsEnterpriseAdmin:
         ticket = state.make_ticket(config["revision"])
         redirect = AccountsEnterpriseFlow.redirect_uri(config, state.accounts.primary_name)
         origin = redirect[: -len("/auth/enterprise/callback")]
-        cls.say(f"Open within 5 minutes and sign in as an assigned test user:\n{origin}{TEST_PATH}"
-                f"#{ticket}")  # fmt: skip
-        if args.no_wait:
-            return 0
+        return ticket, f"{origin}{TEST_PATH}#{ticket}"
+
+    @classmethod
+    def wait_for_test(cls, state: AccountsEnterpriseStore, ticket: str) -> int:
+        """Waits for the browser round trip of one test ticket and says how it went."""
         deadline = time.monotonic() + TRANSACTION_LIFETIME_S
         outcome = None
         while outcome is None and time.monotonic() < deadline:
@@ -289,14 +327,4 @@ class AccountsEnterpriseAdmin:
             return 1
         identity = outcome["identity"]
         cls.say(f"✅ Passed: issuer {identity['issuer']}, subject {identity['subject']}. Saved.")
-        return 0
-
-    @classmethod
-    def do_mode(cls, args: argparse.Namespace, state: AccountsEnterpriseStore) -> int:
-        """`sso mode`."""
-        if args.mode != MODE_OFF and state.config(SLOT_ACTIVE) is None:
-            raise EnterpriseError("not-configured", "Pass `ragon-admin node sso test` first.")
-        state.set_state("mode", args.mode)
-        cls.audit(state, f"mode-{args.mode}")
-        cls.say(f"✅ Company sign-in is {args.mode}.")
         return 0
