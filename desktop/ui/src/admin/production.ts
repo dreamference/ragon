@@ -793,13 +793,15 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
       known(node);
       const running: { id: string; node: string; state: "running"; label: string; log: string[] }[] = [];
       let pageToken: string | undefined;
-      // A node's running operations come a page at a time; one more than the cap is not "none".
+      // The route filters one exact state and queued or cancelling work is running work too, so read them all
+      // and drop the finished ones. They come a page at a time; one page more than the cap is not "none".
       for (let page = 0; page < 5; page += 1) {
-        const body = successful(await send({ type: "admin/v1/operations", node, state: "running", ...(pageToken && { pageToken }) }));
+        const body = successful(await send({ type: "admin/v1/operations", node, ...(pageToken && { pageToken }) }));
         if (!Array.isArray(body.items)) throw Error(en.failed);
         for (const value of body.items) {
           const job = object(value);
           if (job.node !== node || typeof job.id !== "string") throw Error(en.failed);
+          if (job.state === "succeeded" || job.state === "failed" || job.state === "cancelled") continue;
           running.push({ id: job.id, node, state: "running", label: String(job.action ?? ""), log: [] });
         }
         if (typeof body.nextPageToken !== "string") return running;
