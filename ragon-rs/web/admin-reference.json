@@ -15079,6 +15079,18 @@
    "action": "node.user.usage"
   },
   {
+   "path": "node user legacy-sessions",
+   "help": "Sessions whose client never stores the refresh token it is sent (not rotated)",
+   "options": [
+    {
+     "name": "--end",
+     "dest": "end",
+     "help": "Sign every one of them out"
+    }
+   ],
+   "action": null
+  },
+  {
    "path": "node user export",
    "help": "Print users, roles and key hashes as JSON (never tokens)",
    "options": [],
@@ -15095,6 +15107,86 @@
     }
    ],
    "action": "node.user.import"
+  },
+  {
+   "path": "node signing-key",
+   "help": "The primary's token signing-key rollover",
+   "options": [
+    {
+     "name": "--json",
+     "dest": "json",
+     "help": "Print one JSON document"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "node signing-key status",
+   "help": "Current, next and retiring key ids and times",
+   "options": [
+    {
+     "name": "--json",
+     "dest": "json",
+     "help": "Print one JSON document"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "node signing-key rotate",
+   "help": "Rotate now: list a new key; it signs an hour later (no waiting is skipped)",
+   "options": [
+    {
+     "name": "--acknowledge-old-members",
+     "dest": "acknowledge_old_members",
+     "help": "Go on although a paired member may not re-read the key set"
+    },
+    {
+     "name": "--json",
+     "dest": "json",
+     "help": "Print one JSON document"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "node signing-key rotate-and-retire",
+   "help": "Suspected compromise: a new key signs at once and every old key leaves the JWKS",
+   "options": [
+    {
+     "name": "--acknowledge-old-members",
+     "dest": "acknowledge_old_members",
+     "help": "Go on although a paired member may not re-read the key set"
+    },
+    {
+     "name": "--json",
+     "dest": "json",
+     "help": "Print one JSON document"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "node signing-key auto",
+   "help": "The automatic rollover interval, 30 to 365 days, or off",
+   "options": [
+    {
+     "name": "days",
+     "dest": "days",
+     "help": "30..365, or `off`"
+    },
+    {
+     "name": "--reason",
+     "dest": "reason",
+     "help": "Why, when it is switched off (audited)"
+    },
+    {
+     "name": "--json",
+     "dest": "json",
+     "help": "Print one JSON document"
+    }
+   ],
+   "action": null
   },
   {
    "path": "node sso",
@@ -15240,6 +15332,12 @@
    "action": null
   },
   {
+   "path": "node sso password-policy",
+   "help": "Accounts with an empty or below-policy password (names and counts only)",
+   "options": [],
+   "action": null
+  },
+  {
    "path": "node sso clear-deny",
    "help": "Allow a removed account's company identity again",
    "options": [
@@ -15265,6 +15363,151 @@
      "dest": "name",
      "help": ""
     },
+    {
+     "name": "--admin",
+     "dest": "admin",
+     "help": "Your admin account: second step"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "node sso recheck",
+   "help": "The periodic re-check of linked people",
+   "options": [],
+   "action": null
+  },
+  {
+   "path": "node sso recheck status",
+   "help": "Interval, last round, red and amber lines",
+   "options": [],
+   "action": null
+  },
+  {
+   "path": "node sso recheck now",
+   "help": "Check one person, or everyone, as soon as possible",
+   "options": [
+    {
+     "name": "name",
+     "dest": "name",
+     "help": "The person; leave out for everyone"
+    },
+    {
+     "name": "--all",
+     "dest": "all",
+     "help": "Everyone"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "node sso recheck interval",
+   "help": "Hours between checks, 1..24",
+   "options": [
+    {
+     "name": "hours",
+     "dest": "hours",
+     "help": ""
+    },
+    {
+     "name": "--admin",
+     "dest": "admin",
+     "help": "Your admin account: second step"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "node sso recheck confirm",
+   "help": "End the people a held round refused",
+   "options": [
+    {
+     "name": "--admin",
+     "dest": "admin",
+     "help": "Your admin account: second step"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "node sso recheck release",
+   "help": "Drop a held round: nobody is ended",
+   "options": [
+    {
+     "name": "--admin",
+     "dest": "admin",
+     "help": "Your admin account: second step"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "node sso recheck off",
+   "help": "Switch the re-check off (permanent amber line)",
+   "options": [
+    {
+     "name": "--reason",
+     "dest": "reason",
+     "help": "Why; it is audited"
+    },
+    {
+     "name": "--admin",
+     "dest": "admin",
+     "help": "Your admin account: second step"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "node sso recheck on",
+   "help": "Switch the re-check on again",
+   "options": [
+    {
+     "name": "--admin",
+     "dest": "admin",
+     "help": "Your admin account: second step"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "node sso assignment",
+   "help": "Require a claim (a role the application assigns) at the provider",
+   "options": [],
+   "action": null
+  },
+  {
+   "path": "node sso assignment status",
+   "help": "The claim that is required, if any",
+   "options": [],
+   "action": null
+  },
+  {
+   "path": "node sso assignment set",
+   "help": "Require CLAIM to carry VALUE (dotted for nested)",
+   "options": [
+    {
+     "name": "claim",
+     "dest": "claim",
+     "help": ""
+    },
+    {
+     "name": "value",
+     "dest": "value",
+     "help": ""
+    },
+    {
+     "name": "--admin",
+     "dest": "admin",
+     "help": "Your admin account: second step"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "node sso assignment off",
+   "help": "Stop requiring a claim",
+   "options": [
     {
      "name": "--admin",
      "dest": "admin",

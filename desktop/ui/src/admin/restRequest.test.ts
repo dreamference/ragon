@@ -86,10 +86,21 @@ describe("restRequest", () => {
     expect(JSON.parse(confirm({}).body!).confirm.target).toBe(node);
   });
 
-  it("refuses a collection or an empty value as the target, and a fleet run", () => {
+  it("refuses a collection or an empty value as the target, and an unsnapshotted fleet run", () => {
     expect(() => confirm({ name: ["a", "b"] })).toThrow();
     expect(() => confirm({ name: "" })).toThrow();
     expect(() => restRequest({ operation: "fleet.run", node, confirm: true })).toThrow();
+    expect(
+      JSON.parse(
+        restRequest({
+          operation: "fleet.run",
+          node,
+          inputs: { action: "update.run", inputs: {}, tag: "gpu" },
+          confirm: "snap-123",
+        }).body!,
+      ).confirm,
+    ).toEqual({ action: "fleet.run", nodeId: node, target: "snap-123" });
+    expect(() => restRequest({ operation: "fleet.run", node, confirm: "" })).toThrow();
   });
 
   it("carries a review ticket, with its phrase only when given", () => {

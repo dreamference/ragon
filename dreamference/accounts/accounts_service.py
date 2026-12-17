@@ -18,8 +18,10 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any, Final
 
+from dreamference.accounts.accounts_enterprise_recheck_runner import AccountsEnterpriseRecheckRunner
 from dreamference.accounts.accounts_error import AccountsError
 from dreamference.accounts.accounts_jwt import KEY_FILE, AccountsJwt
+from dreamference.accounts.accounts_key_set import AccountsKeySet
 from dreamference.accounts.accounts_oauth import AccountsOauth
 from dreamference.accounts.accounts_secondary import AccountsSecondary
 from dreamference.accounts.accounts_store import AccountsStore
@@ -62,6 +64,11 @@ class AccountsService:
             NodeIdentity.read() or "",
             store.primary_name,
         )
+        from dreamference.accounts.accounts_key_admin import AccountsKeyAdmin
+
+        AccountsKeySet.ensure_envelope(signer.key_path)  # before any rollover can change the key
+        signer.keyset.journal = store.audit_sink
+        signer.keyset.members = AccountsKeyAdmin.paired_members
         return AccountsOauth(store, signer, log=cls.log, on_first=lambda: cls.first_account(store))
 
     @classmethod
@@ -329,6 +336,8 @@ class AccountsService:
             oauth = cls.build(store)
             if args.store is None and NodeSettings.auth_primary():
                 cls.provision_service_key(store)
+        if isinstance(oauth, AccountsOauth):
+            AccountsEnterpriseRecheckRunner(oauth.store, cls.log).start()
         httpd = cls.server(oauth, args.port)
         cls.log(f"accounts service on {LISTEN_HOST}:{httpd.server_address[1]}")
         with contextlib.suppress(KeyboardInterrupt):

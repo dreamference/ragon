@@ -18,6 +18,7 @@ import time
 from collections.abc import Callable
 from typing import Any, Final
 
+from dreamference.accounts.accounts_enterprise_assignment import MISSING, EnterpriseAssignment
 from dreamference.accounts.accounts_enterprise_error import EnterpriseError
 from dreamference.accounts.accounts_enterprise_http import BUDGET_S, EnterpriseHttp
 from dreamference.accounts.accounts_enterprise_identity import EnterpriseIdentity
@@ -35,6 +36,7 @@ from dreamference.accounts.accounts_enterprise_store import (
     TRANSACTION_LIFETIME_S,
     AccountsEnterpriseStore,
 )
+from dreamference.accounts.accounts_source import AccountsSource
 from dreamference.config.airgapped_resolver import AirgappedResolver
 
 PURPOSE_TEST: Final[str] = "test"
@@ -45,7 +47,7 @@ HANDOFF_PATH: Final[str] = "/internal/enterprise/handoff"
 REDIRECT_PATH: Final[str] = "/auth/enterprise/callback"
 # Where a finished sign-in may send the browser; nothing else is accepted.
 RETURN_TARGETS: Final[tuple[str, ...]] = ("/signin?company=1", "/device?company=1")
-PEER_HEADER: Final[str] = "x-ragon-peer"
+PEER_HEADER: Final[str] = "x-ragon-peer"  # the browser, as `ragon web` names it
 CLIENT_ID_WEB: Final[str] = "ragon-web"
 MACHINE: Final[str] = "browser"
 CANCELLED: Final[str] = "access_denied"
@@ -75,6 +77,7 @@ class AccountsEnterpriseFlow:
         self.provider = provider or EnterpriseProvider(EnterpriseHttp(self.airgapped))
         self.identity = identity or EnterpriseIdentity()
         self.limiter = limiter or EnterpriseLimiter()
+        self.assignment = EnterpriseAssignment(state)
 
     @classmethod
     def airgapped(cls) -> bool:
@@ -105,7 +108,18 @@ class AccountsEnterpriseFlow:
         """Asks the limiter before anything is looked up or contacted."""
         wait = self.limiter.admit(point, source)
         if wait > 0:
-            raise EnterpriseError(RATE_LIMITED, f"Too many attempts; try again in {wait} s.")
+            raise EnterpriseError(RATE_LIMITED, f"Too many attempts; try again in {wait} s.", wait)
+
+    @classmethod
+    def source_of(cls, headers: dict[str, str]) -> str:
+        """The source the service resolved for this request (spec §6.1)."""
+        return headers.get(":source") or AccountsSource.of(headers)
+
+    @classmethod
+    def refusal(cls, status: int, error: EnterpriseError) -> tuple[int, dict]:
+        """A refused call's answer; a limited one also says when to try again."""
+        retry = {"retry_after": error.wait} if error.wait else {}
+        return status, {"error": error.code, "error_description": str(error), **retry}
 
     # ----- start ----------------------------------------------------------------------------
 
@@ -201,6 +215,8 @@ class AccountsEnterpriseFlow:
             answer = self.finish(transaction, fields, handle)
         except EnterpriseError as error:
             answer = {"ok": False, "reason": error.code, "message": str(error)}
+            if error.wait:
+                answer["retry_after"] = error.wait
         answer = {"purpose": purpose, "return_to": RETURN_TARGETS[0], **answer}
         self.audit(purpose, answer.get("username", "-"), "ok" if answer["ok"] else answer["reason"])
         answer.pop("username", None)
@@ -255,8 +271,22 @@ class AccountsEnterpriseFlow:
         )
         refresh = tokens.get("refresh_token")
         refresh = refresh if isinstance(refresh, str) and refresh else ""
+        found = EnterpriseAssignment.judge(
+            self.assignment.setting(),
+            self.provider,
+            config,
+            claims,
+            tokens.get("access_token"),
+            deadline,
+        )
         if purpose == PURPOSE_TEST:
-            return self.finish_test(config, secret, claims, refresh, deadline)
+            result = self.finish_test(config, secret, claims, refresh, deadline)
+            result["identity"]["assignment"] = found
+            return result
+        if found == MISSING:
+            raise EnterpriseError(
+                "unassigned", "This company account is not assigned to Ragon at the provider."
+            )
         return self.finish_signin(transaction, claims, refresh, handle)
 
     def finish_test(
@@ -334,19 +364,19 @@ class AccountsEnterpriseFlow:
         try:
             return 200, self.start(
                 self.text(fields, "purpose") or PURPOSE_SIGNIN,
-                headers.get(PEER_HEADER, ""),
+                self.source_of(headers),
                 self.text(fields, "ticket"),
                 self.text(fields, "return_to"),
             )
         except EnterpriseError as error:
             self.audit("start", "-", error.code)
             status = 429 if error.code == RATE_LIMITED else 400
-            return status, {"error": error.code, "error_description": str(error)}
+            return self.refusal(status, error)
 
     def callback_route(self, headers: dict[str, str], fields: dict[str, Any]) -> tuple[int, dict]:
         """`POST /internal/enterprise/callback`: the query arrives as a body, never in a URL."""
         query = {name: self.text(fields, name) for name in ("state", "code", "error", "iss")}
-        return 200, self.callback(query, self.text(fields, "handle"), headers.get(PEER_HEADER, ""))
+        return 200, self.callback(query, self.text(fields, "handle"), self.source_of(headers))
 
     def handoff_route(self, headers: dict[str, str], fields: dict[str, Any]) -> tuple[int, dict]:
         """`POST /internal/enterprise/handoff`: opens the session of a finished sign-in, once."""

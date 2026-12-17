@@ -215,6 +215,10 @@ impl Jobs {
         }));
     }
 
+    pub(super) async fn read_one_for_rest(&self, server: &Server, id: &str, caller: &Caller) -> Result<Value, JobError> {
+        self.read_one(server, id, caller).await
+    }
+
     async fn read_one(&self, server: &Server, id: &str, caller: &Caller) -> Result<Value, JobError> {
         let result = self.board().job(id).await;
         let fleet = server.admin.parts().fleet;
@@ -592,7 +596,7 @@ pub async fn log_socket(server: &Arc<Server>, mut head: RequestParts, id: &str) 
     let admin = &server.admin;
     let reach = reach_of(server, &head);
     let Some((user_id, username, node)) = admin.jobs.redeem(given, id, reach, admin.clock.now()) else { return hidden() };
-    let caller = Caller { user_id, username, key: None, key_hash: String::new(), client: super::client_kind(&head.headers, false), reach, owner: false };
+    let caller = Caller { user_id, username, key: None, key_hash: String::new(), client: super::client_kind(&head.headers, false), reach, owner: false, ask: None };
     admin.write(&caller, Record { node: &node, action: "admin/log", inputs: json!({}), risk: "read", step_up: false, result: "ok".to_string(), job: Some(id) });
     let (board, poll, life, id) = (admin.jobs.board(), admin.jobs.poll(), admin.jobs.life(), id.to_string());
     upgrade.on_upgrade(move |socket| async move {

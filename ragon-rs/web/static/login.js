@@ -11,23 +11,23 @@
 
   // English, Portuguese, Spanish, German and French, as the launcher's own text (auth/strings.rs).
   var TEXT = {
-    en: { company: "Sign in with company account", first: "Your company account is new here. Choose a name for your account on this node.",
+    en: { homeCode: "Open the company sign-in page on the main server and enter this code: ", homeOpen: "Open page", homeCancel: "Cancel", homeWait: "Waiting for approval on the main server.", check: "Request from {0}, {1}. Check it, then press Approve to allow it.", wrongAccount: "That company account is not the one this home serves.", codeExpired: "The code ran out. Start again.", unknownClient: "Unknown client", company: "Sign in with company account", first: "Your company account is new here. Choose a name for your account on this node.",
       name: "Name", next: "Continue", deny: "Deny", denied: "Denied. The other device was refused.", taken: "That name is taken. Choose another.",
       badname: "That name cannot be used. Choose another.", expired: "The company sign-in took too long. Start again.", refused: "Company sign-in did not work.",
       wait: "Too many attempts. Try again in a moment.", provider: "Company account: " },
-    pt: { company: "Entrar com a conta da empresa", first: "A sua conta da empresa é nova aqui. Escolha um nome para a sua conta neste nó.",
+    pt: { homeCode: "Abra a página de entrada da empresa no servidor principal e digite este código: ", homeOpen: "Abrir página", homeCancel: "Cancelar", homeWait: "Aguardando aprovação no servidor principal.", check: "Pedido de {0}, {1}. Confira e pressione Aprovar para permitir.", wrongAccount: "Essa conta da empresa não é a que esta casa atende.", codeExpired: "O código expirou. Comece de novo.", unknownClient: "Cliente desconhecido", company: "Entrar com a conta da empresa", first: "A sua conta da empresa é nova aqui. Escolha um nome para a sua conta neste nó.",
       name: "Nome", next: "Continuar", deny: "Recusar", denied: "Recusado. O outro dispositivo foi recusado.", taken: "Esse nome já existe. Escolha outro.",
       badname: "Esse nome não pode ser usado. Escolha outro.", expired: "A entrada pela empresa demorou demais. Comece de novo.", refused: "A entrada pela empresa não funcionou.",
       wait: "Tentativas demais. Tente de novo daqui a pouco.", provider: "Conta da empresa: " },
-    es: { company: "Iniciar sesión con la cuenta de la empresa", first: "Su cuenta de la empresa es nueva aquí. Elija un nombre para su cuenta en este nodo.",
+    es: { homeCode: "Abra la página de inicio de sesión de la empresa en el servidor principal e introduzca este código: ", homeOpen: "Abrir página", homeCancel: "Cancelar", homeWait: "Esperando la aprobación en el servidor principal.", check: "Solicitud de {0}, {1}. Compruébela y pulse Aprobar para permitirla.", wrongAccount: "Esa cuenta de empresa no es la que atiende este espacio.", codeExpired: "El código caducó. Empiece de nuevo.", unknownClient: "Cliente desconocido", company: "Iniciar sesión con la cuenta de la empresa", first: "Su cuenta de la empresa es nueva aquí. Elija un nombre para su cuenta en este nodo.",
       name: "Nombre", next: "Continuar", deny: "Rechazar", denied: "Rechazado. Se rechazó el otro dispositivo.", taken: "Ese nombre ya existe. Elija otro.",
       badname: "Ese nombre no se puede usar. Elija otro.", expired: "El inicio de sesión de la empresa tardó demasiado. Empiece de nuevo.", refused: "El inicio de sesión de la empresa no funcionó.",
       wait: "Demasiados intentos. Inténtelo de nuevo en un momento.", provider: "Cuenta de la empresa: " },
-    de: { company: "Mit dem Firmenkonto anmelden", first: "Ihr Firmenkonto ist hier neu. Wählen Sie einen Namen für Ihr Konto auf diesem Knoten.",
+    de: { homeCode: "Öffnen Sie auf dem Hauptserver die Firmenanmeldung und geben Sie diesen Code ein: ", homeOpen: "Seite öffnen", homeCancel: "Abbrechen", homeWait: "Warte auf die Freigabe auf dem Hauptserver.", check: "Anfrage von {0}, {1}. Prüfen Sie sie und drücken Sie Genehmigen, um zuzulassen.", wrongAccount: "Dieses Firmenkonto gehört nicht zu diesem Bereich.", codeExpired: "Der Code ist abgelaufen. Bitte neu beginnen.", unknownClient: "Unbekannter Client", company: "Mit dem Firmenkonto anmelden", first: "Ihr Firmenkonto ist hier neu. Wählen Sie einen Namen für Ihr Konto auf diesem Knoten.",
       name: "Name", next: "Weiter", deny: "Ablehnen", denied: "Abgelehnt. Das andere Gerät wurde abgewiesen.", taken: "Dieser Name ist vergeben. Wählen Sie einen anderen.",
       badname: "Dieser Name ist nicht zulässig. Wählen Sie einen anderen.", expired: "Die Firmenanmeldung hat zu lange gedauert. Bitte neu beginnen.", refused: "Die Firmenanmeldung hat nicht funktioniert.",
       wait: "Zu viele Versuche. Bitte gleich noch einmal versuchen.", provider: "Firmenkonto: " },
-    fr: { company: "Se connecter avec le compte d'entreprise", first: "Votre compte d'entreprise est nouveau ici. Choisissez un nom pour votre compte sur ce nœud.",
+    fr: { homeCode: "Ouvrez la page de connexion d\'entreprise sur le serveur principal et saisissez ce code : ", homeOpen: "Ouvrir la page", homeCancel: "Annuler", homeWait: "En attente de l\'approbation sur le serveur principal.", check: "Demande de {0}, {1}. Vérifiez-la puis appuyez sur Approuver pour l\'autoriser.", wrongAccount: "Ce compte d\'entreprise n\'est pas celui de cet espace.", codeExpired: "Le code a expiré. Recommencez.", unknownClient: "Client inconnu", company: "Se connecter avec le compte d'entreprise", first: "Votre compte d'entreprise est nouveau ici. Choisissez un nom pour votre compte sur ce nœud.",
       name: "Nom", next: "Continuer", deny: "Refuser", denied: "Refusé. L'autre appareil a été refusé.", taken: "Ce nom est déjà pris. Choisissez-en un autre.",
       badname: "Ce nom ne peut pas être utilisé. Choisissez-en un autre.", expired: "La connexion d'entreprise a pris trop de temps. Recommencez.", refused: "La connexion d'entreprise n'a pas fonctionné.",
       wait: "Trop de tentatives. Réessayez dans un instant.", provider: "Compte d'entreprise : " }
@@ -80,7 +80,15 @@
     show("done");
   }
   function signIn(create) {
-    post(BASE + "/logins", { username: $("username").value, password: $("password").value, create: !!create }).then(function (r) {
+    var request = { username: $("username").value, password: $("password").value, create: !!create };
+    if (!$("new-password-row").hidden) request.new_password = $("new-password").value;
+    post(BASE + "/logins", request).then(function (r) {
+      var code = r.body.error && (r.body.error.code || r.body.error);
+      if (!r.ok && code === "password_change_required") {
+        $("new-password-row").hidden = false;
+        say("Choose a new password to sign in.", true);
+        return;
+      }
       if (!r.ok) { say(r.body.error_description || (r.body.error && r.body.error.message) || "That did not work.", true); return; }
       store(r.body).then(function () { say("", false); afterSignIn(); });
     });
@@ -95,10 +103,26 @@
     say("Signed out.", false);
     show("signin");
   });
+  // Approve checks the request first: who asks, from where and since when. A second press allows it.
+  var checked = "";
+  $("user-code").addEventListener("input", function () { checked = ""; $("request-info").textContent = ""; });
   $("do-approve").addEventListener("click", function () {
     var s = saved();
     if (!s) { show("signin"); return; }
-    post(BASE + "/device-approvals", { user_code: $("user-code").value.replace(/[\s-]/g, "").toUpperCase() }, s.access_token).then(function (r) {
+    var code = codeValue();
+    if (checked !== code) {
+      post(BASE + "/device-approvals", { user_code: code, decision: "check" }, s.access_token).then(function (r) {
+        if (!r.ok) { say(r.body.error_description || (r.body.error && r.body.error.message) || t("refused"), true); return; }
+        var ago = new Date(r.body.requested_at * 1000).toLocaleTimeString();
+        var who = r.body.client || t("unknownClient");
+        if (r.body.machine) who += ", " + r.body.machine;
+        $("request-info").textContent = t("check").replace("{0}", who).replace("{1}", ago);
+        checked = code;
+        say("", false);
+      });
+      return;
+    }
+    post(BASE + "/device-approvals", { user_code: code }, s.access_token).then(function (r) {
       if (r.ok) remember("");
       say(r.ok ? "Approved. You can go back to the other device." : (r.body.error_description || (r.body.error && r.body.error.message) || "That code was not accepted."), !r.ok);
     });
@@ -141,7 +165,42 @@
   $("do-first").textContent = t("next");
   $("first-intro").textContent = t("first");
   $("first-name").previousSibling.textContent = t("name") + " ";
+  // A home at another origin cannot take the provider's redirect: it shows a code to approve at the
+  // main server and fetches its session once, with a cookie only this browser holds.
+  var isHome = false, homeTimer = null;
+  function stopHome() {
+    if (homeTimer) clearTimeout(homeTimer);
+    homeTimer = null;
+    $("home-box").hidden = true;
+  }
+  function pollHome(deadline, wait) {
+    homeTimer = setTimeout(function () {
+      post("/auth/enterprise/home/session").then(function (r) {
+        if (r.ok && r.body.access_token) { stopHome(); store(r.body).then(function (s) { return s; }).then(function () { say("", false); afterSignIn(); }); return; }
+        var err = r.body && r.body.error;
+        if (err === "authorization_pending" || err === "slow_down") {
+          if (Date.now() < deadline) pollHome(deadline, 5000); else { stopHome(); say(t("codeExpired"), true); }
+          return;
+        }
+        stopHome();
+        say(err === "wrong-account" ? t("wrongAccount") : err === "access_denied" ? t("denied") : err === "expired_token" ? t("codeExpired") : t("refused"), true);
+      });
+    }, wait);
+  }
+  function startHome() {
+    post("/auth/enterprise/home/start").then(function (r) {
+      if (!r.ok) { say(r.body.error === "rate-limited" ? t("wait") : t("refused"), true); return; }
+      $("home-code").textContent = t("homeCode") + r.body.user_code;
+      // Only a web address is followed; anything else leaves the link unset.
+      if (/^https?:\/\//i.test(r.body.verification_uri || "")) $("home-open").href = r.body.verification_uri + "?user_code=" + encodeURIComponent(r.body.user_code);
+      $("home-box").hidden = false;
+      $("home-cancel").focus();
+      say("", false);
+      pollHome(Date.now() + (r.body.expires_in || 300) * 1000, 5000);
+    });
+  }
   function startCompany() {
+    if (isHome) { startHome(); return; }
     remember(path === "/device" ? codeValue() : "");
     post("/auth/enterprise/start", { purpose: "signin", return_to: path === "/device" ? "/device?company=1" : "/signin?company=1" }).then(function (r) {
       if (r.ok && r.body.authorization_url) { location.href = r.body.authorization_url; return; }
@@ -149,7 +208,14 @@
     });
   }
   $("do-company").addEventListener("click", startCompany);
-  post("/auth/enterprise/mode", null, null, "GET").then(function (r) { $("company-box").hidden = !(r.ok && r.body.enabled === true); });
+  $("home-open").textContent = t("homeOpen");
+  $("home-cancel").textContent = t("homeCancel");
+  $("home-wait").textContent = t("homeWait");
+  $("home-cancel").addEventListener("click", function () { stopHome(); $("do-company").focus(); });
+  post("/auth/enterprise/mode", null, null, "GET").then(function (r) {
+    $("company-box").hidden = !(r.ok && r.body.enabled === true);
+    isHome = r.ok && r.body.home === true;
+  });
 
   // A company identity new to this node: its one step is the choice of a name (400/409 keep the page).
   function firstStep(name) {

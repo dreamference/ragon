@@ -306,8 +306,10 @@ def test_a_subject_linked_elsewhere_and_a_second_link_are_refused(primary):
 def test_an_empty_password_cannot_link_until_an_admin_sets_a_temporary_one(
     primary, monkeypatch, capsys
 ):
+    primary.state.set_state("mode", "off")
     primary.store.create_user("eve", "")
     tokens = primary.session("eve", "")
+    primary.state.set_state("mode", "optional")
     status, refusal = primary.start_link(tokens, "")
     assert (status, refusal["error"]) == (403, "no-password")
 
@@ -343,6 +345,29 @@ def test_unlink_ends_company_sessions_only_and_keeps_no_deny_record(primary):
     assert primary.flow.links.link_for_user(user["user_id"]) is None
     assert primary.flow.links.deny_records() == []
     assert "user=alice event=oidc-unlink client=web result=ok" in primary.audit
+
+
+def test_unlink_ends_a_company_session_after_its_refresh_token_rotated(primary):
+    # HOOK ent-auth-l2: the note keys on the tokens rowid, which rotation keeps.
+    _, local = primary.linked_user()
+    started, _ = primary.sign_in()
+    company = primary.post("handoff", handle=started["handle"])[1]
+    token = company["refresh_token"]
+    for _ in range(3):  # legacy offer, the offer redeemed (strict), one strict rotation
+        status, _, answer = primary.oauth.handle(
+            "POST",
+            "/oauth/token",
+            {"content-type": "application/json"},
+            json.dumps({"grant_type": "refresh_token", "refresh_token": token}).encode(),
+        )
+        assert status == 200
+        token = answer["refresh_token"]
+
+    status, answer = primary.call("DELETE", METHODS, local, password=PASSWORD)
+
+    assert (status, answer) == (200, {"unlinked": True, "sessions_ended": 1})
+    assert not primary.store.refresh_token_valid(token)
+    assert primary.store.refresh_token_valid(local["refresh_token"])
 
 
 def test_a_company_only_account_cannot_unlink(primary):

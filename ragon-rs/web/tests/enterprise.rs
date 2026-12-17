@@ -50,13 +50,26 @@ async fn accounts(seen: Seen) -> String {
             let peer = head.lines().find_map(|l| l.strip_prefix("X-Ragon-Peer: ")).unwrap_or_default().to_string();
             let body: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
             seen.lock().unwrap().push((first.clone(), peer, body.clone()));
-            let (status, answer) = if first.contains("/internal/enterprise/start") {
+            let slow = json!({ "error": "rate-limited", "error_description": "Too many attempts.", "retry_after": 17 });
+            let (status, answer) = if body["purpose"] == "busy" || body["username"] == "busy" {
+                (429, slow)
+            } else if body["code"] == "busy" {
+                (200, json!({ "ok": false, "purpose": "signin", "reason": "rate-limited", "message": "Too many attempts.", "retry_after": 17 }))
+            } else if first.contains("/internal/enterprise/start") {
                 (200, json!({ "authorization_url": "https://idp.test/auth?state=s1", "handle": "handle-1", "max_age": 300 }))
             } else if first.contains("/internal/enterprise/callback") {
                 match body["code"].as_str() {
                     Some("signin") => (200, json!({ "ok": true, "purpose": "signin", "return_to": "/signin?company=1" })),
                     Some("test") => (200, json!({ "ok": true, "purpose": "test", "message": "The test passed.", "identity": { "issuer": "https://idp.test", "subject": "ab\u{2026}yz" } })),
                     _ => (200, json!({ "ok": false, "purpose": "signin", "message": "<b>No</b> such sign-in." })),
+                }
+            } else if first.contains("/internal/enterprise/home/start") {
+                (200, json!({ "user_code": "ABCD-EFGH", "verification_uri": "https://primary.test/device", "expires_in": 300 }))
+            } else if first.contains("/internal/enterprise/home/take") {
+                match body["handle"].as_str() {
+                    Some(h) if h.starts_with("limited") => (429, json!({ "error": "rate-limited" })),
+                    Some(h) if h.len() >= 24 && body["origin"] == "127.0.0.1:3100" => (200, json!({ "access_token": "home-at", "refresh_token": "home-rt" })),
+                    _ => (400, json!({ "error": "authorization_pending" })),
                 }
             } else if first.contains("/internal/enterprise/mode") {
                 (200, json!({ "enabled": true, "label": "must not pass through" }))
@@ -218,7 +231,66 @@ async fn the_login_page_learns_only_whether_to_show_the_button() {
     let answer = send(&server, get("/auth/enterprise/mode", "")).await;
     assert_eq!(answer.status(), StatusCode::OK);
     assert_eq!(answer.headers().get(header::CACHE_CONTROL).unwrap(), "no-store");
-    assert_eq!(text(answer).await, json!({ "enabled": true }).to_string());
+    assert_eq!(text(answer).await, json!({ "enabled": true, "home": false }).to_string());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn a_home_gets_a_code_and_a_cookie_and_takes_its_session_once() {
+    let seen = Seen::default();
+    let (server, dir) = web(seen.clone()).await;
+    let origin = "http://127.0.0.1:3100";
+    let started = send(&server, post("/auth/enterprise/home/start", origin, "", json!({}))).await;
+    assert_eq!(started.status(), StatusCode::OK);
+    let cookie = cookie_of(&started);
+    assert!(cookie.contains("ragon_home=") && cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict") && cookie.contains("Max-Age=300"), "{cookie}");
+    let handle = cookie.split(';').next().unwrap().to_string();
+    let body = text(started).await;
+    assert!(body.contains("ABCD-EFGH") && !body.contains(handle.trim_start_matches("ragon_home=")), "{body}");
+    // The accounts service got the handle and this origin, never a cookie of the browser's.
+    let sent = seen.lock().unwrap().iter().find(|(line, _, _)| line.contains("home/start")).cloned().unwrap();
+    assert_eq!(sent.2["origin"], "127.0.0.1:3100");
+    let foreign = send(&server, post("/auth/enterprise/home/start", "https://evil.test", "", json!({}))).await;
+    assert_eq!(foreign.status(), StatusCode::FORBIDDEN);
+    let none = send(&server, post("/auth/enterprise/home/session", origin, "", json!({}))).await;
+    assert_eq!(none.status(), StatusCode::BAD_REQUEST);
+    // A home that serves no account yet hands tokens only to a browser the machine trusts.
+    let stranger = send(&server, post("/auth/enterprise/home/session", origin, &handle, json!({}))).await;
+    assert_eq!(stranger.status(), StatusCode::FORBIDDEN);
+    assert!(!text(stranger).await.contains("home-at"));
+    let (_, device) = ragon_web_server::auth::add_device(&server.config.state_dir, "fixture").unwrap();
+    let trusted = format!("{handle}; {}={device}", ragon_web_server::auth::DEVICE_COOKIE);
+    let got = send(&server, post("/auth/enterprise/home/session", origin, &trusted, json!({}))).await;
+    assert_eq!(got.status(), StatusCode::OK);
+    assert!(cookie_of(&got).contains("Max-Age=0"));
+    assert!(text(got).await.contains("home-at"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn a_rate_limit_or_a_wait_keeps_the_homes_cookie() {
+    let seen = Seen::default();
+    let (server, dir) = web(seen.clone()).await;
+    let origin = "http://127.0.0.1:3100";
+    for handle in ["ragon_home=limited-aaaaaaaaaaaaaaaaaaaaaaaaaa", "ragon_home=short"] {
+        let got = send(&server, post("/auth/enterprise/home/session", origin, handle, json!({}))).await;
+        assert!(!cookie_of(&got).contains("Max-Age=0"), "{handle}: {}", cookie_of(&got));
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn a_home_drops_the_tokens_of_an_account_it_does_not_serve() {
+    let seen = Seen::default();
+    let (server, dir) = web(seen.clone()).await;
+    std::fs::create_dir_all(&server.config.state_dir).unwrap();
+    std::fs::write(server.config.state_dir.join("served-account.json"), "{\"user_id\":\"someone-else\",\"username\":\"x\"}\n").unwrap();
+    let origin = "http://127.0.0.1:3100";
+    let handle = format!("ragon_home={}", "a".repeat(32));
+    let got = send(&server, post("/auth/enterprise/home/session", origin, &handle, json!({}))).await;
+    assert_eq!(got.status(), StatusCode::FORBIDDEN);
+    let body = text(got).await;
+    assert!(body.contains("wrong-account") && !body.contains("home-at"), "{body}");
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -232,4 +304,54 @@ fn the_login_script_calls_the_mode_route_with_get_and_keeps_its_return_and_no_st
     assert!(script.contains(r#"firstReturn === "/device?company=1""#));
     assert!(script.contains("firstReturn = r.body.return_to"));
     assert!(!script.contains("r.ok ? store(r.body) : fresh()"));
+    // The lookup is a decision of the v1 device approval, not a legacy route; a link needs a web address.
+    assert!(script.contains(r#"decision: "check""#) && !script.contains("device-lookup"));
+    assert!(script.contains(r#"/^https?:\/\//i.test(r.body.verification_uri"#));
+}
+
+#[tokio::test]
+async fn a_limited_call_says_when_to_retry_and_keeps_the_browser_cookie() {
+    let seen = Seen::default();
+    let (server, dir) = web(seen.clone()).await;
+    let origin = "http://127.0.0.1:3100";
+    let cookie = "ragon_enterprise=handle-1";
+
+    let start = send(&server, post("/auth/enterprise/start", origin, "", json!({ "purpose": "busy" }))).await;
+    let first = send(&server, post("/auth/enterprise/first", origin, cookie, json!({ "username": "busy" }))).await;
+    for limited in [start, first] {
+        assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(limited.headers()[header::RETRY_AFTER], "17");
+        assert!(limited.headers().get(header::SET_COOKIE).is_none());
+    }
+    let back = send(&server, get("/auth/enterprise/callback?state=s1&code=busy", cookie)).await;
+    assert_eq!(back.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(back.headers()[header::RETRY_AFTER], "17");
+    assert!(back.headers().get(header::SET_COOKIE).is_none(), "the sign-in can still be finished");
+    assert!(text(back).await.contains("Too many attempts."));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Behind the node's own reverse proxy the browser is the last forwarded address, not the proxy.
+#[tokio::test]
+async fn every_enterprise_call_names_the_browser_behind_a_proxy() {
+    let seen = Seen::default();
+    let (server, dir) = web(seen.clone()).await;
+    let origin = "http://127.0.0.1:3100";
+    let cookie = "ragon_enterprise=handle-1";
+
+    for request in [
+        post("/auth/enterprise/start", origin, "", json!({})),
+        get("/auth/enterprise/callback?state=s1&code=signin", cookie),
+        post("/auth/enterprise/session", origin, cookie, json!({})),
+        post("/auth/enterprise/first", origin, cookie, json!({})),
+        get("/auth/enterprise/mode", ""),
+    ] {
+        let mut request = request;
+        request.headers_mut().insert("x-forwarded-for", "198.51.100.1, 203.0.113.9".parse().unwrap());
+        request.extensions_mut().insert(axum::extract::ConnectInfo(std::net::SocketAddr::from(([127, 0, 0, 1], 40000))));
+        send(&server, request).await;
+    }
+    let peers: Vec<String> = seen.lock().unwrap().iter().map(|call| call.1.clone()).collect();
+    assert_eq!(peers, vec!["203.0.113.9"; 5]);
+    let _ = std::fs::remove_dir_all(dir);
 }

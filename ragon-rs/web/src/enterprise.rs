@@ -42,6 +42,8 @@ pub const PUBLIC_PATHS: &[&str] = &[
     "/auth/enterprise/session",
     "/auth/enterprise/first",
     "/auth/enterprise/mode",
+    "/auth/enterprise/home/start",
+    "/auth/enterprise/home/session",
     "/auth/enterprise/test",
     "/auth/enterprise/test.js",
 ];
@@ -73,6 +75,8 @@ pub fn routes() -> Router<Arc<Server>> {
         .route("/auth/enterprise/session", post(session))
         .route("/auth/enterprise/first", post(first))
         .route("/auth/enterprise/mode", get(mode))
+        .route("/auth/enterprise/home/start", post(home_start))
+        .route("/auth/enterprise/home/session", post(home_session))
         .route("/auth/enterprise/test", get(test_page))
         .route("/auth/enterprise/test.js", get(test_js))
 }
@@ -93,8 +97,17 @@ fn json_answer(status: StatusCode, value: &Value) -> Response {
     (status, [(header::CONTENT_TYPE, "application/json")], value.to_string()).into_response()
 }
 
-fn peer(extensions: &Extensions) -> String {
-    extensions.get::<ConnectInfo<SocketAddr>>().map_or_else(|| "unknown".to_string(), |info| info.0.ip().to_string())
+/// The browser the accounts service counts this call against: the one behind the node's own
+/// reverse proxy, when there is one.
+fn peer(server: &Server, extensions: &Extensions, headers: &HeaderMap) -> String {
+    server.sign_in_peer(extensions.get::<ConnectInfo<SocketAddr>>().map(|info| info.0.ip()), headers)
+}
+
+/// Passes on a rate limit's seconds to wait as `Retry-After`.
+fn retry_after(response: &mut Response, answer: &Value) {
+    if let Some(wait) = answer["retry_after"].as_u64() {
+        response.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(wait));
+    }
 }
 
 fn set_cookie(response: &mut Response, value: &str, max_age: u64) {
@@ -131,12 +144,14 @@ async fn start(
     let bearer = (body["purpose"].as_str() == Some("link"))
         .then(|| headers.get(header::AUTHORIZATION).and_then(|value| value.to_str().ok()))
         .flatten();
-    let Ok((status, answer)) = server.login.enterprise("start", &Value::Object(wanted), &peer(&extensions), bearer).await else {
+    let Ok((status, answer)) = server.login.enterprise("start", &Value::Object(wanted), &peer(&server, &extensions, &headers), bearer).await else {
         return json_answer(StatusCode::BAD_GATEWAY, &unreachable());
     };
     let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
     let (Some(url), Some(browser)) = (answer["authorization_url"].as_str(), answer["handle"].as_str()) else {
-        return json_answer(status, &answer);
+        let mut response = json_answer(status, &answer);
+        retry_after(&mut response, &answer);
+        return response;
     };
     let mut response = json_answer(status, &json!({ "authorization_url": url }));
     set_cookie(&mut response, browser, answer["max_age"].as_u64().unwrap_or(300));
@@ -160,7 +175,7 @@ async fn callback(
             fields.insert(name.to_string(), Value::from(value.as_str()));
         }
     }
-    let answer = server.login.enterprise("callback", &Value::Object(fields), &peer(&extensions), None).await;
+    let answer = server.login.enterprise("callback", &Value::Object(fields), &peer(&server, &extensions, &headers), None).await;
     let Ok((200, answer)) = answer else {
         return page(StatusCode::BAD_GATEWAY, result_page("Sign-in failed", "The accounts service did not answer."));
     };
@@ -189,9 +204,19 @@ async fn callback(
         (false, Some("link")) => "Linking failed",
         (false, _) => "Sign-in failed",
     };
-    let status = if ok { StatusCode::OK } else { StatusCode::BAD_REQUEST };
+    let limited = answer["reason"].as_str() == Some("rate-limited");
+    let status = match (ok, limited) {
+        (true, _) => StatusCode::OK,
+        (false, true) => StatusCode::TOO_MANY_REQUESTS,
+        (false, false) => StatusCode::BAD_REQUEST,
+    };
     let mut response = page(status, result_page(title, &message));
-    set_cookie(&mut response, "", 0);
+    // A limited callback consumed nothing: the cookie stays so that it can still be finished.
+    if limited {
+        retry_after(&mut response, &answer);
+    } else {
+        set_cookie(&mut response, "", 0);
+    }
     response
 }
 
@@ -213,7 +238,7 @@ async fn session(State(server): State<Arc<Server>>, extensions: Extensions, head
     if browser.is_empty() {
         return json_answer(StatusCode::BAD_REQUEST, &json!({ "error": "invalid_grant", "error_description": "Sign in again." }));
     }
-    let answer = server.login.enterprise("handoff", &json!({ "handle": browser }), &peer(&extensions), None).await;
+    let answer = server.login.enterprise("handoff", &json!({ "handle": browser }), &peer(&server, &extensions, &headers), None).await;
     let Ok((status, body)) = answer else {
         return json_answer(StatusCode::BAD_GATEWAY, &unreachable());
     };
@@ -236,12 +261,13 @@ async fn first(
         return json_answer(StatusCode::BAD_REQUEST, &json!({ "error": "expired", "error_description": "Sign in again." }));
     }
     let wanted = json!({ "handle": browser, "username": body["username"].as_str().unwrap_or_default() });
-    let Ok((status, answer)) = server.login.enterprise("first", &wanted, &peer(&extensions), None).await else {
+    let Ok((status, answer)) = server.login.enterprise("first", &wanted, &peer(&server, &extensions, &headers), None).await else {
         return json_answer(StatusCode::BAD_GATEWAY, &unreachable());
     };
     let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
     let signed_in = answer["access_token"].is_string();
     let mut response = json_answer(status, &answer);
+    retry_after(&mut response, &answer);
     if signed_in {
         set_cookie(&mut response, "", 0);
     }
@@ -249,12 +275,92 @@ async fn first(
 }
 
 /// Whether the login page shows the company button: the mode is Optional or Required and the
-/// provider is set up. It says nothing else, and answers without a credential.
-async fn mode(State(server): State<Arc<Server>>, extensions: Extensions) -> Response {
-    let Ok((_, answer)) = server.login.enterprise("mode", &json!({}), &peer(&extensions), None).await else {
-        return json_answer(StatusCode::OK, &json!({ "enabled": false }));
+/// provider is set up. It says nothing else, and answers without a credential. `home` is true for
+/// a page served at another origin than the provider's redirect: it signs in by a home
+/// transaction (`home_start`, `home_session`).
+async fn mode(State(server): State<Arc<Server>>, extensions: Extensions, headers: HeaderMap) -> Response {
+    let host = headers.get(header::HOST).and_then(|value| value.to_str().ok()).unwrap_or_default();
+    let Ok((_, answer)) = server.login.enterprise("mode", &json!({ "host": host }), &peer(&server, &extensions, &headers), None).await else {
+        return json_answer(StatusCode::OK, &json!({ "enabled": false, "home": false }));
     };
-    let mut response = json_answer(StatusCode::OK, &json!({ "enabled": answer["enabled"].as_bool().unwrap_or(false) }));
+    let mut response = json_answer(
+        StatusCode::OK,
+        &json!({ "enabled": answer["enabled"].as_bool().unwrap_or(false), "home": answer["home"].as_bool().unwrap_or(false) }),
+    );
     response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+/// The cookie that names a home's own handle: only this browser holds it, and only the hash of it
+/// reaches the accounts service.
+const HOME_COOKIE: &str = "ragon_home";
+const HOME_SECONDS: u64 = 300;
+
+fn home_cookie(response: &mut Response, value: &str, max_age: u64) {
+    let cookie = format!("{HOME_COOKIE}={value}; Secure; HttpOnly; SameSite=Strict; Path=/auth/enterprise/home; Max-Age={max_age}");
+    if let Ok(value) = HeaderValue::from_str(&cookie) {
+        response.headers_mut().append(header::SET_COOKIE, value);
+    }
+}
+
+fn home_origin(headers: &HeaderMap) -> String {
+    headers.get(header::HOST).and_then(|value| value.to_str().ok()).unwrap_or_default().to_ascii_lowercase()
+}
+
+/// A home at another origin starts its sign-in: a code to enter in the primary's browser. The
+/// handle is made here and kept in a cookie; the accounts service holds only its hash and this
+/// origin.
+async fn home_start(State(server): State<Arc<Server>>, extensions: Extensions, headers: HeaderMap) -> Response {
+    let handle = crate::auth::random_hex(24);
+    let wanted = json!({ "handle": handle, "origin": home_origin(&headers) });
+    let Ok((status, answer)) = server.login.enterprise("home/start", &wanted, &peer(&server, &extensions, &headers), None).await else {
+        return json_answer(StatusCode::BAD_GATEWAY, &unreachable());
+    };
+    let ok = status == 200;
+    let mut response = json_answer(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), &answer);
+    if ok {
+        home_cookie(&mut response, &handle, HOME_SECONDS);
+    }
+    response
+}
+
+/// The home's one fetch: while the person has not decided, the accounts service's word
+/// (`authorization_pending`); once approved, the token set, but only for the account this home
+/// serves. Any other account's tokens are dropped unread and the code is spent.
+async fn home_session(State(server): State<Arc<Server>>, extensions: Extensions, headers: HeaderMap) -> Response {
+    let cookies = headers.get(header::COOKIE).and_then(|value| value.to_str().ok());
+    let handle = crate::auth::cookie(cookies, HOME_COOKIE).unwrap_or_default().to_string();
+    if handle.is_empty() {
+        return json_answer(StatusCode::BAD_REQUEST, &json!({ "error": "expired_token", "error_description": "Start again." }));
+    }
+    let wanted = json!({ "handle": handle, "origin": home_origin(&headers) });
+    let Ok((status, answer)) = server.login.enterprise("home/take", &wanted, &peer(&server, &extensions, &headers), None).await else {
+        return json_answer(StatusCode::BAD_GATEWAY, &unreachable());
+    };
+    let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
+    if let Some(token) = answer["access_token"].as_str()
+        && status == StatusCode::OK
+    {
+        // A home that serves no account yet gives its tokens only to a browser this machine
+        // already trusts (its own session or a paired device); anyone else is refused.
+        let mismatch = if server.served_account().is_some() {
+            server.verify_served(token).await.is_none()
+        } else {
+            !server.authenticated("/api/auth/session", &headers)
+        };
+        let mut response = if mismatch {
+            json_answer(StatusCode::FORBIDDEN, &json!({ "error": "wrong-account", "error_description": "That company account is not the one this home serves." }))
+        } else {
+            json_answer(StatusCode::OK, &answer)
+        };
+        home_cookie(&mut response, "", 0);
+        return response;
+    }
+    let mut response = json_answer(status, &answer);
+    // Only an ended transaction drops the cookie; pending, slow-down, a rate limit or a failed
+    // call to the service leaves it so the next poll can still take the session.
+    if matches!(answer["error"].as_str(), Some("access_denied" | "expired_token" | "invalid_grant")) {
+        home_cookie(&mut response, "", 0);
+    }
     response
 }

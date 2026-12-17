@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { connectAdmin } from "./production";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { connectAdmin, webAdminMessage } from "./production";
 
 // The node hashes its own serialization of the inputs: sorted keys, every omitted boolean false,
 // non-ASCII unescaped (`hash_of` in ragon-rs/web/tests/admin.rs, `canonical_inputs` in rest.rs).
@@ -24,5 +24,41 @@ describe("the step-up inputs hash", () => {
     expect(sent).toBe(await sha(WIRE));
     await transport.stepUp({ node: "n1", action: "node.user.reset", inputs: { name: 'z\u00fcrich "a"/b' } }, "sample-proof");
     expect(sent).toBe(await sha(NAMED));
+  });
+});
+
+describe("a reviewed Ask request on the web page", () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it("goes to v1 as reviewed (its node, its key, its ticket) while other account commands go to the primary", async () => {
+    const calls: { url: string; headers: Record<string, string>; body: Record<string, unknown> }[] = [];
+    vi.stubGlobal("localStorage", { getItem: () => null });
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      const body = typeof init.body === "string" ? JSON.parse(init.body) as Record<string, unknown> : {};
+      calls.push({ url, headers: (init.headers ?? {}) as Record<string, string>, body });
+      const reply = url === "/api/admin/nodes"
+        ? { primary: "n1", nodes: [{ id: "n1", name: "One" }, { id: "n2", name: "Two" }] }
+        : url === "/api/admin/catalogue"
+          ? { actions: { "node.user.reset": { risk: "danger", inputs: { name: "text" } } } }
+          : url.endsWith("/session/step-ups") ? { token: "proof" } : { id: "feedface00000001", state: "queued" };
+      return new Response(JSON.stringify(reply), { status: 200, headers: { "content-type": "application/json" } });
+    });
+    const transport = await connectAdmin(webAdminMessage, true);
+    const ask = { ticket: "t-1", idempotencyKey: "00000000-0000-4000-8000-000000000001", confirm: "reset", confirmTarget: "ana" };
+    const last = () => calls[calls.length - 1];
+
+    await transport.stepUp({ node: "n2", action: "node.user.reset", inputs: { name: "ana" }, ask }, "sample-proof");
+    expect(last().body.node).toBe("n2");
+    await transport.run({ node: "n2", action: "node.user.reset", inputs: { name: "ana" }, ask }, "proof").catch(() => undefined);
+    expect(last().url).toContain("/api/admin/v1/nodes/n2/accounts:reset");
+    expect(last().headers["Idempotency-Key"]).toBe(ask.idempotencyKey);
+    expect(last().headers["Admin-Review"]).toBe("t-1");
+    expect(last().body.confirmPhrase).toBe("reset");
+
+    await transport.stepUp({ node: "n2", action: "node.user.reset", inputs: { name: "ana" } }, "sample-proof");
+    expect(last().body.node).toBe("n1");
+    await transport.run({ node: "n2", action: "node.user.reset", inputs: { name: "ana" } }, "proof").catch(() => undefined);
+    expect(last().url).toContain("/api/admin/v1/nodes/n1/accounts:reset");
+    expect(last().headers["Admin-Review"]).toBeUndefined();
   });
 });

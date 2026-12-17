@@ -37,9 +37,9 @@ def as_json(primary, path, fields, token=None):
 
 
 def test_the_login_page_asks_whether_to_show_the_company_button(primary):
-    assert primary.post("mode") == (200, {"enabled": True})
+    assert primary.post("mode") == (200, {"enabled": True, "home": False})
     primary.state.set_state("mode", "off")
-    assert primary.post("mode") == (200, {"enabled": False})
+    assert primary.post("mode") == (200, {"enabled": False, "home": False})
 
 
 def test_the_setup_page_tells_the_desktop_whether_to_offer_the_company_choice(primary):

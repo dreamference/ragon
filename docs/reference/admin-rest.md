@@ -14,7 +14,7 @@ Read inventories with GET. The fleet inventory is `GET /api/admin/v1/nodes`. Und
 
 Each target uses one warm, read-only `ragon-admin` worker for eligible reads. Each change runs in a fresh local `ragon-admin` process. Both use the same command implementation. Windows and macOS nodes must pass the same Admin runner checks as Linux before 0.9.11 ships.
 
-Every node-to-node command goes first to the target node’s Admin API using a node-to-node Admin key. An alternative UI continues to use its own scoped key or interactive session. Nodes retain SSH as a fallback when the API transport is unavailable before dispatch and the target can enforce the same authorization. An API refusal is final. If a connection drops after a write may have started, recover its receipt with the same request ID before considering another dispatch. The node records any use of SSH in the audit.
+Commands that one node sends to another still go over SSH. The plan for 0.9.11 is to send them to the target node's Admin API with a node-to-node Admin key, keeping SSH as the fallback; nodes do not mint or accept that key yet. An alternative UI uses its own scoped key or an interactive session ([calling as a signed-in person](admin-rest-browser.md)).
 
 ### 1. Read server health
 

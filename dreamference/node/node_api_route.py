@@ -1,8 +1,8 @@
 """Which transport reaches another node: its official Admin API, or SSH.
 
 The rules are those of `docs/dev/admin-api-remote.md`, "Old nodes and version negotiation", and are
-settled before anything that changes the target is sent. Nothing calls this yet: a target accepts
-no node key until the web server verifies one.
+settled before anything that changes the target is sent. No node holds a key yet (nothing mints or
+verifies one), so in an installation today every command settles on SSH.
 """
 
 import errno
@@ -173,11 +173,32 @@ class NodeApiRoute:
 
     @classmethod
     def _get(cls, held: dict[str, str], path: str) -> tuple[int, bytes]:
-        """One GET to the target, trusting only its pinned CA and following no redirect or proxy.
+        """Args: held: The credential. path: The request's path and query.
+
+        Returns:
+            Tuple[int, bytes]: `send`'s answer to a GET.
+        """
+        return cls.send(held, "GET", path, None, {})
+
+    @classmethod
+    def send(
+        cls,
+        held: dict[str, str],
+        method: str,
+        path: str,
+        body: bytes | None,
+        extra: dict[str, str],
+        timeout: float | None = None,
+    ) -> tuple[int, bytes]:
+        """One request to the target, trusting only its pinned CA and following no redirect or proxy.
 
         Args:
             held: The credential.
+            method: The HTTP method.
             path: The request's path and query.
+            body: The request's body, if any.
+            extra: Headers beside the credential.
+            timeout: Seconds to wait; the probe's `TIMEOUT_S` when not given.
 
         Returns:
             Tuple[int, bytes]: The status and the body, cut at `REPLY_MAX`.
@@ -188,11 +209,11 @@ class NodeApiRoute:
             str(address.hostname),
             address.port or cls.HTTPS_PORT,
             context=context,
-            timeout=cls.TIMEOUT_S,
+            timeout=timeout or cls.TIMEOUT_S,
         )
         try:
-            headers: dict[str, Any] = {"Authorization": f"Bearer {held['key']}"}
-            connection.request("GET", path, headers=headers)
+            headers: dict[str, Any] = {"Authorization": f"Bearer {held['key']}", **extra}
+            connection.request(method, path, body=body, headers=headers)
             answer = connection.getresponse()
             return answer.status, answer.read(cls.REPLY_MAX)
         finally:

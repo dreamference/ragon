@@ -84,7 +84,64 @@ export interface Action {
   effect: (node: string, inputs: Inputs) => string;
   command: (inputs: Inputs) => string;
 }
-export interface Request { node: string; action: string; inputs: Inputs }
+export interface Request { node: string; action: string; inputs: Inputs; ask?: AskSubmission }
+/** The Ask Ragon box's proposal (ADMIN_UI §18.2): one catalogue action for one node and the administrator's words. Nothing in it is trusted. */
+export interface AskReviewRequest { node: string; action: string; inputs: Inputs; words: string }
+/** A page input the box never carries: the page's masked or file control supplies it at confirmation. */
+export interface AskPageInput { field: string; required: boolean }
+/** One frozen server-resolved fleet member bound into a `fleet.run` review. */
+export interface AskFleetMember { id: string; name: string; revision: string }
+export type AskCancelState = "cancelled" | "used" | "running" | "unknown";
+export interface AskCancelReceipt {
+  idempotencyKey: string;
+  receiptId?: string;
+  state: "running" | "succeeded" | "job" | "failed";
+  summary?: string;
+  job?: string;
+}
+export type AdminOperationState =
+  | "queued"
+  | "running"
+  | "cancelling"
+  | "cancelled"
+  | "succeeded"
+  | "failed"
+  | "interrupted"
+  | "unknown";
+export interface AdminOperationStatus {
+  id: string;
+  node: string;
+  action?: string;
+  state: AdminOperationState;
+  summary?: string;
+  error?: string;
+}
+export interface AskCancelResult {
+  cancelled: boolean;
+  state: AskCancelState;
+  receipt?: AskCancelReceipt;
+}
+/** The primary's review of a proposal: what the trusted page shows, and the phrase the administrator types. */
+export interface AskReview {
+  ticket: string; action: string; node: string;
+  target: { id: string; name: string; scope: "node" | "fleet" | "primary"; members?: AskFleetMember[]; snapshot?: string };
+  inputs: Record<string, unknown>; pageInputs: AskPageInput[];
+  risk: Action["risk"]; cuts: boolean; long: boolean;
+  stepUp: boolean; stepUpKind: "password" | "nodeName";
+  confirm: { kind: "object" | "node"; phrase: string } | null;
+  undo: { action: string; inputs: Inputs } | null;
+  expiresIn: number;
+}
+/** The primary refused to review: nothing is kept, and a draft holding a secret is cleared unechoed. */
+export interface AskRefusal { refused: string; error: string; retryAfter?: number; pageInputs?: AskPageInput[]; clearDraft?: boolean }
+/** The review a run carries, with what the administrator typed on the page and the stable operation key. */
+export interface AskSubmission {
+  ticket: string;
+  confirm?: string;
+  idempotencyKey?: string;
+  confirmTarget?: string;
+}
+export const isAskReview = (answer: AskReview | AskRefusal): answer is AskReview => "ticket" in answer;
 export interface Job { id: string; node: string; label: string; state: "running" | "cancelled"; log: string[] }
 export interface Result { summary: string; fields?: Record<string, unknown>; ok?: boolean; once?: Record<string, string>; job?: string; greyed?: true; refused?: string }
 /** The primary's answer to a run without a valid step-up token (spec 3.5): nothing ran. */
@@ -109,7 +166,12 @@ export interface AdminTransport {
   probeSourceCapability?(node: string): Promise<SourceCapability | null>;
   moveJob?: MoveTransport["job"];
   jobStatus?(id: string): Promise<BundleJobStatus | null>;
+  operationStatus?(node: string, id: string): Promise<AdminOperationStatus | null>;
   downloadBundle?(node: string, jobId: string): Promise<DownloadedBundle>;
+  /** The Ask Ragon box: the primary resolves a proposal into a single-use review (ADMIN_UI §18.2). */
+  askReview?(proposal: AskReviewRequest): Promise<AskReview | AskRefusal>;
+  /** The administrator dismissed a review: returns the server's acknowledgement and ticket state. */
+  askCancel?(ticket: string): Promise<AskCancelResult>;
 }
 
 export const inputRisk = (action: Action, inputs: Inputs): Action["risk"] => action.when?.(inputs) ?? action.risk;

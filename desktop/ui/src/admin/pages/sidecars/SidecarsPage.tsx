@@ -556,7 +556,7 @@ function renderSidecarCard({
 
   return (
     <section key={id} className="admin-sidecar-card" aria-label={meta.title}>
-      <h3>{meta.title} · {node.name}</h3>
+      <h3>{meta.title}</h3>
       <p>{meta.description}</p>
       <dl>
         <dt>{text.runningLabel}</dt><dd>{runningText(card, id)}</dd>

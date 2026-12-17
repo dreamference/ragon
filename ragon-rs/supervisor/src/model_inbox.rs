@@ -1288,7 +1288,9 @@ mod tests {
             ("an absolute name", Tar::new().raw("/etc", b"", tar::EntryType::Directory).bytes()),
             ("an absolute name in the folder", Tar::new().raw(&format!("/{a}/blobs/{w}"), WEIGHTS, tar::EntryType::Regular).bytes()),
             ("a drive letter", Tar::new().raw("C:", b"", tar::EntryType::Directory).bytes()),
-            ("a backslash", Tar::new().file(&format!("{a}\\blobs\\{w}"), WEIGHTS).bytes()),
+            // Raw: on Windows the builder takes a backslash for a separator and would write a
+            // well-formed name, so the case would test nothing there.
+            ("a backslash", Tar::new().raw(&format!("{a}\\blobs\\{w}"), WEIGHTS, tar::EntryType::Regular).bytes()),
             ("a device name", Tar::new().file(&format!("{a}/blobs/NUL"), WEIGHTS).bytes()),
             ("a blob not named by a hash", Tar::new().file(&format!("{a}/blobs/readme"), WEIGHTS).bytes()),
             ("a blob below blobs", Tar::new().file(&format!("{a}/blobs/x/{w}"), WEIGHTS).bytes()),
