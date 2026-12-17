@@ -119,7 +119,8 @@ def test_ssh_with_a_key_is_audited_with_its_reason(wire, word):
         "ok",
     )
     assert line["action"] == NodeApiFallback.ACTIONS[word.split()[0]][0]
-    assert line["inputs"] == {"transport": "ssh", "fallback": NodeApiCommand.NOT_SENT}
+    model = {"modelName": "sample"} if " " in word else {}
+    assert line["inputs"] == {**model, "transport": "ssh", "fallback": NodeApiCommand.NOT_SENT}
 
 
 def test_a_failed_fallback_is_audited_as_failed(wire, monkeypatch):
@@ -140,9 +141,10 @@ def test_no_key_or_an_api_answer_writes_no_fallback_line(wire, monkeypatch):
     assert list(AdminAudit().search()) == []
 
 
-def test_an_audit_that_cannot_be_written_keeps_the_exit_code(wire, monkeypatch):
+@pytest.mark.parametrize("failure", [OSError("no space"), ImportError("fcntl")])
+def test_an_audit_that_cannot_be_written_keeps_the_exit_code(wire, monkeypatch, failure):
     def full(self, event):
-        raise OSError("no space")
+        raise failure
 
     monkeypatch.setattr(AdminAudit, "record", full)
     assert NodeRemote.start("member") == 0

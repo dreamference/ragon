@@ -23,18 +23,20 @@ class NodeApiFallback:
     CALLER = "cli"
 
     @classmethod
-    def record(cls, node_id: str, word: str, reason: str, code: int) -> None:
+    def record(cls, node_id: str, request: str, reason: str, code: int) -> None:
         """Writes the line. A failure to write never changes the command's outcome.
 
         Args:
             node_id: The target's id.
-            word: The operation sent over SSH; one outside `ACTIONS` is not recorded.
+            request: The operation sent over SSH; a word outside `ACTIONS` is not recorded.
             reason: Why the Admin API was not used.
             code: The exit code SSH returned.
         """
+        word, _, argument = request.partition(" ")
         if word not in cls.ACTIONS:
             return
         action, risk = cls.ACTIONS[word]
+        inputs = {"modelName": argument} if argument else {}
         event = AdminAudit.Event(
             user=cls.CALLER,
             user_id=cls.CALLER,
@@ -44,7 +46,8 @@ class NodeApiFallback:
             action=action,
             risk=risk,
             result="ok" if code == 0 else "failed",
-            inputs={"transport": "ssh", "fallback": reason},
+            inputs={**inputs, "transport": "ssh", "fallback": reason},
         )
-        with contextlib.suppress(OSError):
+        # ImportError: the audit locks with `fcntl`, which Windows does not have.
+        with contextlib.suppress(OSError, ImportError):
             AdminAudit().record(event)

@@ -164,7 +164,7 @@ class NodeRemote:
             sys.stderr.write(NodeApiRoute.fallback_line(name, reason) + "\n")
         code = NodePairing.run(record, request, capture=False).returncode
         if keyed:
-            NodeApiFallback.record(record["node"], word, reason, code)
+            NodeApiFallback.record(record["node"], request, reason, code)
         return code
 
     @classmethod
