@@ -41,6 +41,7 @@ from pathlib import Path
 from threading import Thread
 from typing import Any, ClassVar, Final, TypeGuard, TypeVar, cast
 
+from dreamference.admin.job_units import WINDOWS, NativeJobUnits
 from dreamference.config.file_lock import FileLock
 
 JOB_ID: Final[re.Pattern] = re.compile(r"[0-9a-f]{16}")
@@ -272,7 +273,7 @@ class AdminJobs:
 
     @classmethod
     def systemctl(cls, arguments: Sequence[str]) -> subprocess.CompletedProcess:
-        """Runs `systemctl --user` with the arguments.
+        """Runs `systemctl --user` with the arguments, or its equivalent on macOS and Windows.
 
         Args:
             arguments: What follows `systemctl --user`.
@@ -280,6 +281,8 @@ class AdminJobs:
         Returns:
             CompletedProcess: Its outcome, text mode.
         """
+        if NativeJobUnits.needed():
+            return NativeJobUnits.control(arguments, cls.jobs_dir())
         return subprocess.run(
             ["systemctl", "--user", *arguments],
             capture_output=True,
@@ -347,6 +350,10 @@ class AdminJobs:
         Returns:
             bool: True when the file was written.
         """
+        if NativeJobUnits.needed():
+            # launchd and Task Scheduler take a definition per job, written when it starts.
+            NativeJobUnits.admin_bin = admin_bin
+            return False
         text = cls.render_unit(admin_bin)
         target = cls.unit_dir() / UNIT_TEMPLATE
         try:
@@ -1391,6 +1398,17 @@ class AdminJobs:
         cls, read_fds: Sequence[int], job_id: str, hidden: Mapping[str, Any]
     ) -> None:
         """Drains captured unit stdout and stderr pipes into the serialized job log."""
+        if NativeJobUnits.platform() == WINDOWS and len(read_fds) > 1:
+            # Windows selects only on sockets: one thread per pipe, each blocking on its read.
+            readers = [
+                Thread(target=cls._drain_unit_output, args=((fd,), job_id, hidden), daemon=True)
+                for fd in read_fds
+            ]
+            for reader in readers:
+                reader.start()
+            for reader in readers:
+                reader.join()
+            return
         compiled = cls._compile_needles(hidden)
         incremental_utf8 = codecs.getincrementaldecoder("utf-8")
         selector = selectors.DefaultSelector()
@@ -1402,13 +1420,20 @@ class AdminJobs:
                     {"decoder": incremental_utf8("replace"), "scrubbed": "", "raw": ""},
                 )
             while selector.get_map():
-                for key, _ in selector.select():
+                for key, _ in cls._ready(selector):
                     cls._drain_ready_key(selector, key, job_id, hidden, compiled)
         finally:
             for key in list(selector.get_map().values()):
                 with suppress(OSError):
                     os.close(int(key.fd))
             selector.close()
+
+    @staticmethod
+    def _ready(selector: selectors.BaseSelector) -> list[tuple[selectors.SelectorKey, int]]:
+        """Returns: the pipes to read now; on Windows the thread's one pipe, whose read blocks."""
+        if NativeJobUnits.platform() == WINDOWS:
+            return [(key, selectors.EVENT_READ) for key in list(selector.get_map().values())]
+        return selector.select()
 
     @staticmethod
     def _redirect_standard_fds(mapping: Sequence[tuple[int, int]]) -> list[tuple[int, int]]:
