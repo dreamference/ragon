@@ -111,11 +111,10 @@ pub fn advertised_web(home: &Path) -> bool {
 }
 
 /// Why `--lan` is refused on a machine that is not an advertised node, and what to do. A Windows
-/// node has no `ragon-admin` and does not serve its web UI to the network yet (the port is open
-/// in specs/DREAMFERENCE_WINDOWS_NODE.md, gate G14), so it is not sent to a step it cannot run.
+/// node has no `ragon-admin`: its installer (`install.ps1 -Role node`) writes the same file.
 pub fn lan_refusal(windows: bool) -> &'static str {
     if windows {
-        "--lan serves the web UI to the network, which a Windows node does not do yet."
+        "--lan serves the web UI to the network, which only an advertised node does: install this PC as a node (install.ps1 -Role node), or set \"advertise\": true in .config\\dreamference\\node-advertise.json in your user folder."
     } else {
         "--lan serves the web UI to the network, which only an advertised node does: run `ragon-admin node enable` first."
     }
@@ -1051,7 +1050,7 @@ mod tests {
         assert!(lan_refusal(false).contains("ragon-admin node enable"));
         let windows = lan_refusal(true);
         assert!(!windows.contains("ragon-admin"), "{windows}");
-        assert!(windows.contains("a Windows node does not do yet"), "{windows}");
+        assert!(windows.contains("install.ps1 -Role node") && windows.contains("node-advertise.json"), "{windows}");
     }
 
     #[test]
