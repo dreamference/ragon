@@ -6,7 +6,9 @@ from pathlib import Path
 
 import pytest
 
+from dreamference.audit.admin_audit import AdminAudit
 from dreamference.node.node_api_command import NodeApiCommand
+from dreamference.node.node_api_fallback import NodeApiFallback
 from dreamference.node.node_api_route import NodeApiRoute
 from dreamference.node.node_pairing import NodePairing
 from dreamference.node.node_remote import NodeRemote
@@ -15,9 +17,11 @@ NODE = "22222222-2222-4222-8222-222222222222"
 
 
 @pytest.fixture
-def wire(monkeypatch):
+def wire(monkeypatch, tmp_path):
     """A paired node; records what goes over SSH and over the API."""
     seen = {"ssh": [], "api": []}
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(AdminAudit, "_journal", staticmethod(lambda line: None))
     monkeypatch.setattr(NodePairing, "find", classmethod(lambda cls, name: {"node": NODE}))
 
     def ssh(cls, record, request, capture=True, input_text=None):
@@ -102,3 +106,52 @@ def test_every_sent_command_is_the_registrys_get_without_inputs():
         assert registry[action]["method"] == "GET"
         assert registry[action]["path"] == f"/nodes/{{nodeId}}/{path}"
         assert policy[action]["inputs"] == {}
+
+
+@pytest.mark.parametrize("word", ["start", "stop", "set-model sample"])
+def test_ssh_with_a_key_is_audited_with_its_reason(wire, word):
+    assert NodeRemote.request("member", word) == 0
+    (line,) = AdminAudit().search()
+    assert (line["node"], line["client"], line["from"], line["result"]) == (
+        NODE,
+        "cli",
+        "node",
+        "ok",
+    )
+    assert line["action"] == NodeApiFallback.ACTIONS[word.split()[0]][0]
+    model = {"modelName": "sample"} if " " in word else {}
+    assert line["inputs"] == {**model, "transport": "ssh", "fallback": NodeApiCommand.NOT_SENT}
+
+
+def test_a_failed_fallback_is_audited_as_failed(wire, monkeypatch):
+    def failing(cls, record, request, capture=True, input_text=None):
+        return subprocess.CompletedProcess([], 3)
+
+    monkeypatch.setattr(NodePairing, "run", classmethod(failing))
+    assert NodeRemote.stop("member") == 3
+    assert [line["result"] for line in AdminAudit().search()] == ["failed"]
+
+
+def test_no_key_or_an_api_answer_writes_no_fallback_line(wire, monkeypatch):
+    _seen, answer = wire
+    answer((200, b'{"health": "ok"}'))
+    assert NodeRemote.status("member") == 0
+    monkeypatch.setattr(NodeApiRoute, "credential", classmethod(lambda cls, node: None))
+    assert NodeRemote.stop("member") == 0
+    assert list(AdminAudit().search()) == []
+
+
+@pytest.mark.parametrize("failure", [OSError("no space"), ImportError("fcntl")])
+def test_an_audit_that_cannot_be_written_keeps_the_exit_code(wire, monkeypatch, failure):
+    def full(self, event):
+        raise failure
+
+    monkeypatch.setattr(AdminAudit, "record", full)
+    assert NodeRemote.start("member") == 0
+
+
+def test_each_audited_action_has_the_catalogues_risk():
+    path = Path(__file__).resolve().parents[1] / "ragon-rs/web/policy.json"
+    policy = json.loads(path.read_text("utf-8"))["adminActions"]["actions"]
+    for action, risk in NodeApiFallback.ACTIONS.values():
+        assert policy[action].get("risk") == risk
