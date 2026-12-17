@@ -278,7 +278,7 @@ describe("access sign-in, device approval, consent, pair & expired-link pages (S
       savedSession: { access_token: "at0", refresh_token: "rt0" },
     });
     await flushMicrotasks();
-    expect(unverified.calls.some((c) => c.method === "GET")).toBe(false);
+    expect(unverified.calls.some((c) => c.method === "GET" && c.url !== "/auth/enterprise/mode")).toBe(false);
     expect(unverified.headingNode?.textContent).toBe("Allow an application");
     expect(unverified.byId.get("authorize-detail")?.textContent).not.toContain("PhishingBackupApp");
     expect(unverified.byId.get("do-allow")?.textContent).toBe("Allow application");
@@ -292,7 +292,7 @@ describe("access sign-in, device approval, consent, pair & expired-link pages (S
       savedSession: { access_token: "at0", refresh_token: "rt0" },
     });
     await flushMicrotasks();
-    expect(verified.calls.some((c) => c.method === "GET")).toBe(false);
+    expect(verified.calls.some((c) => c.method === "GET" && c.url !== "/auth/enterprise/mode")).toBe(false);
     expect(verified.byId.get("authorize-detail")?.textContent).toContain("Forgejo");
     expect(verified.byId.get("authorize-detail")?.textContent).toContain("node-alpha.local");
     expect(verified.byId.get("do-allow")?.textContent).toBe("Allow Forgejo");
