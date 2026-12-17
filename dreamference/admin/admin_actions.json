@@ -20,7 +20,7 @@
       "password": "secret",
       "ask": "uuid?"
     },
-    "admin/unlock": {
+    "admin/v1/unlock": {
       "password": "secret"
     },
     "admin/jobs": {
