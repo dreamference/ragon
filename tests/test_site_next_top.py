@@ -23,7 +23,11 @@ def _root() -> dict[str, str]:
 
 
 def _light() -> dict[str, str]:
-    return _block(BASE_CSS.read_text(encoding="utf-8"), "[data-theme=light]")
+    return _root()
+
+
+def _dark() -> dict[str, str]:
+    return _block(BASE_CSS.read_text(encoding="utf-8"), "[data-theme=dark]")
 
 
 def test_tokens_header_height_and_blur() -> None:
@@ -33,7 +37,7 @@ def test_tokens_header_height_and_blur() -> None:
 
 
 def test_tokens_header_background_is_95_percent() -> None:
-    for block in (_root(), _light()):
+    for block in (_root(), _dark()):
         match = re.fullmatch(
             r"rgba\(\s*[\d\s,]+,\s*0?\.95\s*\)", block["--color-header-bg"].strip()
         )
@@ -59,14 +63,14 @@ def test_tokens_no_shadows() -> None:
     assert "box-shadow" not in BASE_CSS.read_text(encoding="utf-8")
 
 
-def test_tokens_dark_is_the_default_and_light_overrides_colours() -> None:
-    root, light = _root(), _light()
-    assert root["--color-bg"].strip() == "#0a0a0a"
-    assert root["--color-ink"].strip() == "#fafafa"
-    assert light["--color-bg"].strip() == "#ffffff"
-    assert light["--color-ink"].strip() == "#171717"
-    # The light block only overrides colours; geometry and timing stay in :root.
-    assert not any(name.startswith(("--radius", "--transition", "--header")) for name in light)
+def test_tokens_light_is_the_default_and_dark_overrides_colours() -> None:
+    root, dark = _root(), _dark()
+    assert root["--color-bg"].strip() == "#ffffff"
+    assert root["--color-ink"].strip() == "#171717"
+    assert dark["--color-bg"].strip() == "#0a0a0a"
+    assert dark["--color-ink"].strip() == "#fafafa"
+    # The dark block only overrides colours; geometry and timing stay in :root.
+    assert not any(name.startswith(("--radius", "--transition", "--header")) for name in dark)
 
 
 def test_tokens_accent_is_the_old_ragon_orange() -> None:
@@ -74,7 +78,7 @@ def test_tokens_accent_is_the_old_ragon_orange() -> None:
     old_accent = re.search(r"--accent:\s*(#[0-9a-fA-F]{6})\s*;", old)
     assert old_accent, "old style.css no longer names --accent"
     assert _root()["--color-accent"].strip().lower() == old_accent.group(1).lower()
-    assert _light()["--color-accent"].strip().lower() == old_accent.group(1).lower()
+    assert _dark()["--color-accent"].strip().lower() == old_accent.group(1).lower()
 
 
 SECTION = REPO / "website" / "src" / "next" / "sections" / "top.html"
@@ -256,10 +260,11 @@ def test_phone_menu_script_toggles_the_open_class_and_aria_expanded() -> None:
 THEME_JS = REPO / "website" / "src" / "next" / "js" / "theme.js"
 
 
-def test_theme_is_dark_by_default_and_light_only_when_stored_as_light() -> None:
+def test_theme_is_light_by_default_and_dark_only_when_stored_as_dark() -> None:
     script = THEME_JS.read_text(encoding="utf-8")
-    assert 'stored() === "light" ? "light" : "dark"' in script
-    assert _root()["--color-bg"].strip() == "#0a0a0a"
+    assert 'stored() === "dark" ? "dark" : "light"' in script
+    assert _root()["--color-bg"].strip() == "#ffffff"
+    assert _dark()["--color-bg"].strip() == "#0a0a0a"
 
 
 def test_theme_switch_sits_in_the_top_bar_after_docs_before_the_star() -> None:
@@ -398,3 +403,16 @@ def test_lang_switch_arrow_keys_move_between_the_links() -> None:
     for key in ("ArrowDown", "ArrowUp", "Home", "End"):
         assert key in script
     assert "<script" not in script and "innerHTML" not in script
+
+
+def test_a_stored_dark_choice_is_kept_and_the_dark_logo_mark_follows_it() -> None:
+    script = THEME_JS.read_text(encoding="utf-8")
+    assert 'stored() === "dark"' in script
+    assert 'remember(next)' in script
+    css = (REPO / "website" / "src" / "next" / "css" / "editor.css").read_text(encoding="utf-8")
+    assert "[data-theme=dark] #editor .integration-mark .mark-dark { display: block; }" in css
+
+
+def test_docs_palette_lists_the_light_scheme_first() -> None:
+    text = (REPO / "mkdocs.yml").read_text(encoding="utf-8")
+    assert text.index("scheme: default") < text.index("scheme: slate")
