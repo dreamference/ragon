@@ -279,13 +279,19 @@
   });
 })();
 // Top bar dropdowns. Each menu is a <details> whose summary is the button. A click or Enter on the
-// button opens or closes it; on a fine pointer wider than 1023 px, hovering a menu opens it and leaving
-// closes it again, unless a click opened it. Escape closes the open menu and returns focus to its button.
-// aria-expanded on each button follows the open state.
+// button opens or closes it; on a fine pointer when the horizontal bar is expanded, hovering a menu
+// opens it and leaving closes it again, unless a click opened it. Escape closes the open menu and
+// returns focus to its button. aria-expanded on each button follows the open state.
 (function () {
   "use strict";
-  var hoverMenus = window.matchMedia && window.matchMedia("(hover: hover) and (min-width: 1024px)").matches;
+  var finePointer = window.matchMedia && window.matchMedia("(hover: hover)");
   var menus = Array.prototype.slice.call(document.querySelectorAll(".top-menu"));
+
+  function canHover() {
+    var toggle = document.querySelector(".top-menu-toggle");
+    var compact = toggle && window.getComputedStyle(toggle).display !== "none";
+    return Boolean(!compact && finePointer && finePointer.matches);
+  }
 
   function buttonOf(menu) {
     return menu.querySelector("summary");
@@ -380,23 +386,21 @@
       event.preventDefault();
       items[at].focus();
     });
-    if (hoverMenus) {
-      menu.addEventListener("mouseenter", function () {
-        if (!menu.open) {
-          closeOthers(menu);
-          menu.open = true;
-          hoverOpened = true;
-          sync(menu);
-        }
-      });
-      menu.addEventListener("mouseleave", function () {
-        if (hoverOpened) {
-          menu.open = false;
-          hoverOpened = false;
-          sync(menu);
-        }
-      });
-    }
+    menu.addEventListener("mouseenter", function () {
+      if (canHover() && !menu.open) {
+        closeOthers(menu);
+        menu.open = true;
+        hoverOpened = true;
+        sync(menu);
+      }
+    });
+    menu.addEventListener("mouseleave", function () {
+      if (hoverOpened) {
+        menu.open = false;
+        hoverOpened = false;
+        sync(menu);
+      }
+    });
   });
 
   document.addEventListener("keydown", function (event) {
@@ -422,9 +426,10 @@
   });
 })();
 
-// Phone menu: under 1024 px a menu button (created here, so the section markup is unchanged) folds the
-// header open. The button's label is the nav's own translated aria-label. Escape closes it and
-// returns focus to the button; growing past 1023 px closes it.
+// Compact menu: when the bar cannot fit its items on one horizontal line (via CSS @container or
+// live content-width measurement for arbitrarily long translations), a menu button folds the header
+// open. The button's label is the nav's own translated aria-label. Escape closes it and returns
+// focus to the button; growing wide enough to fit closes it.
 (function () {
   "use strict";
   var header = document.querySelector(".top");
@@ -432,6 +437,7 @@
   if (!nav) {
     return;
   }
+  var logo = header.querySelector(".top-logo");
   if (!nav.id) {
     nav.id = "top-nav";
   }
@@ -460,6 +466,55 @@
     button.setAttribute("aria-expanded", open ? "true" : "false");
   }
 
+  var neededWidth = 0;
+  function measureNeeded() {
+    header.setAttribute("data-measuring", "1");
+    var style = window.getComputedStyle(header);
+    var gap = parseFloat(style.columnGap || style.gap) || 12;
+    var logoWidth = logo ? logo.getBoundingClientRect().width : 0;
+    var navWidth = nav.getBoundingClientRect().width;
+    header.removeAttribute("data-measuring");
+    neededWidth = Math.ceil(logoWidth + gap + navWidth);
+  }
+
+  function syncCompact() {
+    if (!neededWidth) {
+      measureNeeded();
+    }
+    var style = window.getComputedStyle(header);
+    var pad = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
+    var available = Math.floor(header.clientWidth - pad);
+    var overflow = neededWidth > available;
+    header.classList.toggle("is-compact", overflow);
+    if (window.getComputedStyle(button).display === "none" && header.classList.contains("is-open")) {
+      setOpen(false);
+    }
+  }
+
+  measureNeeded();
+  syncCompact();
+  if (document.fonts && document.fonts.ready) {
+    document.fonts.ready.then(function () {
+      measureNeeded();
+      syncCompact();
+    });
+  }
+  if (typeof ResizeObserver === "function") {
+    var ro = new ResizeObserver(function () {
+      syncCompact();
+    });
+    ro.observe(header);
+  } else {
+    window.addEventListener("resize", syncCompact);
+  }
+  if (typeof MutationObserver === "function") {
+    var mo = new MutationObserver(function () {
+      measureNeeded();
+      syncCompact();
+    });
+    mo.observe(nav, { characterData: true, childList: true, subtree: true });
+  }
+
   button.addEventListener("click", function () {
     setOpen(!header.classList.contains("is-open"));
   });
@@ -469,14 +524,6 @@
       button.focus();
     }
   });
-  var wide = window.matchMedia && window.matchMedia("(min-width: 1024px)");
-  if (wide && wide.addEventListener) {
-    wide.addEventListener("change", function (event) {
-      if (event.matches) {
-        setOpen(false);
-      }
-    });
-  }
 })();
 /* A local sample workspace. Scenario prose comes from the translated document. */
 (() => {
