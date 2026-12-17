@@ -674,6 +674,22 @@ describe("the transport (a loopback server with its own certificate)", () => {
     expect(seen).toHaveLength(5);
   });
 
+  it("sends the confirm naming the target on a destructive message that stays on the old route", async () => {
+    const seen: AdminRequest[] = [];
+    const forwarder = new AdminForwarder(
+      async () => ({ url: "https://primary.example:3100", nodeId: NODE, token: "jwt-admin" }),
+      async (request) => {
+        seen.push(request);
+        return { status: 200, body: JSON.stringify({ ok: true, result: {} }) };
+      },
+      async () => CA,
+    );
+    const nonce = "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f";
+    await forwarder.forward({ type: "admin/run", node: NODE, action: "backup.restore", inputs: { backup: "b1" }, nonce });
+    const sent = seen.find(request => request.url.endsWith("/api/admin/run"));
+    expect(sent && JSON.parse(sent.body ?? "{}").confirm).toEqual({ action: "backup.restore", nodeId: NODE, target: "b1" });
+  });
+
   it("vets A53 cert.list, key pickers, and key revocations while refusing unpicked or malformed targets", async () => {
     const member = "323e4567-e89b-42d3-a456-426614174222";
     const keySelector = "0123456789abcdef0123456789abcdef:fedcba9876543210fedcba9876543210";
