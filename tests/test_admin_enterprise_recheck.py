@@ -14,7 +14,7 @@ from test_admin_accounts import PrimaryAccountsEnv
 
 from dreamference.accounts.accounts_key_admin import AccountsKeyAdmin
 from dreamference.accounts.accounts_limiter import ACCOUNT_FAILURES, AccountsLimiter
-from dreamference.accounts.accounts_store import AccountsStore
+from dreamference.accounts.accounts_store import NO_PASSWORD_HASH, AccountsStore
 from dreamference.accounts.accounts_unlocks import AccountsUnlocks
 from dreamference.admin.enterprise import AdminEnterprise
 
@@ -172,3 +172,64 @@ def test_a_good_password_clears_the_noted_lock(env):
     assert unlocks.locked_for("ana") > 0
     limiter.password_succeeded("ana")
     assert unlocks.locked_for("ana") == 0
+
+
+def lock_rows(env) -> list[str]:
+    rows = env.open_store().db.execute("SELECT username_lower FROM lock_notes").fetchall()
+    return [row["username_lower"] for row in rows]
+
+
+def test_a_probe_of_an_unknown_name_writes_no_lock_note(env):
+    store = env.open_store()
+    unlocks = AccountsUnlocks(store)
+    limiter = AccountsLimiter(store.audit, unlocks=unlocks.count, lock_note=unlocks.note_lock)
+    for index in range(3):
+        for _ in range(ACCOUNT_FAILURES):
+            limiter.password_failed(SOURCE, f"nobody-{index}")
+    assert lock_rows(env) == []
+    for _ in range(ACCOUNT_FAILURES):
+        limiter.password_failed(SOURCE, "ana")
+    assert lock_rows(env) == ["ana"]
+
+
+def test_a_service_account_is_never_noted_and_expired_notes_are_pruned(env, monkeypatch):
+    store = env.open_store()
+    store.create_user("svc-box", "service-secret-" + "x" * 12, service=True)
+    unlocks = AccountsUnlocks(store)
+    unlocks.note_lock("svc-box", 600)
+    assert lock_rows(env) == []
+    unlocks.note_lock("ana", 600)
+    with store.db:
+        store.db.execute("UPDATE lock_notes SET until = 1")
+    unlocks.note_lock("root", 600)
+    assert lock_rows(env) == ["root"]
+
+
+def test_a_restart_forgets_the_noted_locks(env, tmp_path):
+    from dreamference.accounts.accounts_jwt import AccountsJwt
+    from dreamference.accounts.accounts_oauth import AccountsOauth
+    from dreamference.accounts.accounts_service import AccountsService
+
+    store = env.open_store()
+    AccountsUnlocks(store).note_lock("ana", 600)
+    assert lock_rows(env) == ["ana"]
+    signer = AccountsJwt(tmp_path / "k.pem", AccountsService.issuer("box"), "node-1", "box")
+    AccountsOauth(store, signer)
+    assert lock_rows(env) == []
+    assert locked_for(env, "ana") == 0
+
+
+def test_the_listing_gives_the_stable_id_and_whether_a_password_exists(env):
+    store = env.open_store()
+    with store.db:
+        store.db.execute(
+            "UPDATE users SET password_hash = ? WHERE username_lower = 'ana'", (NO_PASSWORD_HASH,)
+        )
+    users = {
+        user["username"]: user
+        for user in env.run("node.user.list", {"sessions": False})["fields"]["users"]
+    }
+    row = store.user_by_name("ana")
+    assert users["ana"]["hasPassword"] is False
+    assert users["ana"]["userId"] == str(row["user_id"]) != "ana"
+    assert users["root"]["hasPassword"] is True
