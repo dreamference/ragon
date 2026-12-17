@@ -514,6 +514,8 @@
 /tests/test_admin_api_disposable.py               @dreamference/security @dreamference/web
 /tests/test_admin_availability.py                @dreamference/security @dreamference/web
 /tests/test_admin_local_reads.py                 @dreamference/security @dreamference/web
+/dreamference/admin/chat_actions.py              @dreamference/security @dreamference/web
+/tests/test_admin_x14_2.py                       @dreamference/security @dreamference/web
 /tests/test_admin_api_examples.py                 @dreamference/docs
 /codex-patches/0013-*                           @dreamference/security @dreamference/agent
 /codex-patches/0015-*                           @dreamference/security @dreamference/agent

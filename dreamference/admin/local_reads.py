@@ -789,5 +789,10 @@ class AdminLocalReads:
             return AdminRunner._swe_bench_lists().get(list_name, [])
         if list_name in ("backup.list", "backup.destinations"):
             return [str(x) for x in AdminBackups().lists().get(list_name, [])]
+        from dreamference.admin.chat_actions import AdminChatActions
+
+        chat_choices = AdminChatActions.choices(list_name)
+        if chat_choices is not None:
+            return chat_choices
         raw = AdminAccounts().lists().get(list_name)
         return [str(x) for x in raw] if isinstance(raw, list) else []
