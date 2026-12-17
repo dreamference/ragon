@@ -86,7 +86,7 @@ describe("the forwarder checks in the main process", () => {
     const proposal = { node: NODE, action: "node.disable", inputs: {}, words: "Disable this node." };
     await forwarder.forward({ type: "admin/v1/askReview", ...proposal });
     await forwarder.forward({ type: "admin/v1/askCancel", ticket });
-    await forwarder.forward({ type: "admin/stepUp", node: NODE, action: "node.disable", inputsHash: "a".repeat(64), password: "pw" });
+    await forwarder.forward({ type: "admin/stepUp", node: NODE, action: "node.disable", inputsHash: "a".repeat(64), password: "pw", ask: ticket });
     await forwarder.forward({ type: "admin/run", node: NODE, action: "node.disable", inputs: {}, nonce: NONCE, ask: ticket, confirm: "studio", stepUp: "step-tok" });
     await forwarder.forward({ type: "admin/run", node: NODE, action: "dashboard.summary", inputs: {}, nonce: NONCE, ask: ticket });
     expect(seen.map(request => [request.method, request.url])).toEqual([
@@ -97,6 +97,9 @@ describe("the forwarder checks in the main process", () => {
       ["GET", `https://primary.example:3100/api/admin/v1/nodes/${NODE}/summary`],
     ]);
     expect(JSON.parse(seen[0].body ?? "")).toEqual(proposal);
+    // The step-up names the review it confirms in the header, so the node audits it as the box's.
+    expect(seen[2].headers["Admin-Review"]).toBe(ticket);
+    expect(JSON.parse(seen[2].body ?? "")).toEqual({ node: NODE, action: "node.disable", inputsHash: "a".repeat(64), password: "pw" });
     expect(seen[3].headers["Admin-Review"]).toBe(ticket);
     expect(seen[3].headers["Idempotency-Key"]).toBe(NONCE);
     expect(seen[3].headers["Admin-Step-Up"]).toBe("step-tok");

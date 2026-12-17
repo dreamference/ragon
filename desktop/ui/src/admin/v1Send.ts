@@ -17,7 +17,7 @@ const NOT_ON_V1 = new Set(["admin.key.mint", "fleet.run", "signal.pair-code", "c
 const OWN_NODE = new Set(["diag.bundle", "energy.show", "backup.destinations", "services.restart",
   "storage.clean", "storage.usage", "quiet-hours.set"]);
 const RUN_KEYS = new Set(["action", "node", "inputs", "nonce", "stepUp"]);
-const STEP_UP_KEYS = new Set(["action", "node", "inputsHash", "password"]);
+const STEP_UP_KEYS = new Set(["action", "node", "inputsHash", "password", "ask"]);
 const GREYED = new Set(["command_refused", "cert_lifecycle_unavailable"]);
 // The most choices one list is read to: 200 a page.
 const MAX_PAGES = 50;
@@ -114,13 +114,19 @@ function servedByV1(fields: Fields, found: AdminRoute): boolean {
   return !(found.listTarget && destructive(found, inputs));
 }
 
+/** A step-up on v1. One for a request the Ask Ragon box prepared names its review in
+ * `Admin-Review`, so the node audits it as the box's, with the administrator's words. */
+export function stepUpRequest({ ask, ...inputs }: Fields): RestRequest {
+  return restRequest({ operation: "stepUp", inputs, ...(typeof ask === "string" && { review: { ticket: ask } }) });
+}
+
 /** The answer over v1, or null for a message that still goes to its old route. */
 export function sendOnV1(type: string, fields: Fields, exchange: Exchange): Promise<AdminAnswer> | null {
   if (type === "admin/pick" && typeof fields.node === "string" && typeof fields.list === "string") {
     return choices(fields.node, fields.list, exchange);
   }
   if (type === "admin/stepUp" && known(fields, STEP_UP_KEYS)) {
-    return exchange(restRequest({ operation: "stepUp", inputs: fields }));
+    return exchange(stepUpRequest(fields));
   }
   if (type !== "admin/run" || !known(fields, RUN_KEYS) || typeof fields.node !== "string") return null;
   const found = route(fields.action);
