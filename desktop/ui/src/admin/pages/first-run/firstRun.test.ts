@@ -156,14 +156,14 @@ describe("C12a first-run wizard: in the shell", () => {
     const fresh = render(h(AdminLayout, { session: admin, transport, modes: null, phone: false }));
     expect(fresh).toContain("has not been through first-run setup yet");
     expect(fresh).toContain("data-admin-control=\"first-run.start\"");
-    expect(fresh).toContain("<h1>Dashboard on");
+    expect(fresh).toContain("<h1>Fleet overview</h1>");
     expect(fresh).not.toContain("Step 1 of 7");
     const elsewhere = render(h(AdminLayout, { session: admin, transport, modes: null, phone: false, initialArea: "host" }));
     expect(elsewhere).not.toContain("first-run.start");
     holder.localStorage = memoryStore({ [storageKey(transport.primary)]: JSON.stringify(dismiss(freshState())) });
     const skipped = render(h(AdminLayout, { session: admin, transport, modes: null, phone: false }));
     expect(skipped).not.toContain("first-run.start");
-    expect(skipped).toContain("<h1>Dashboard on");
+    expect(skipped).toContain("<h1>Fleet overview</h1>");
   });
 
   it("never offers in the sample preview (the hosts e2e and demo captures)", () => {
