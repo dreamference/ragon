@@ -551,9 +551,8 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
   const known = (node: string) => {
     if (!nodes.some(item => item.id === node)) throw new Error(en.failed);
   };
-  // Accounts and groups live on the primary, and v1 (the web page's route) takes them only there.
-  const home = (name: string, node: string) =>
-    send === webAdminMessage && /^node\.(user|group)\./.test(name) ? primary : node;
+  // Accounts and groups live on the primary, and v1 takes them only there.
+  const home = (name: string, node: string) => /^node\.(user|group)\./.test(name) ? primary : node;
   const declaredInputsOf = (action: string): Record<string, string | string[]> => {
     const out: Record<string, string | string[]> = {};
     const uiEntry = available.find(entry => entry.id === action);

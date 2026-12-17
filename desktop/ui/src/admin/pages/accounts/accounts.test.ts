@@ -150,12 +150,12 @@ describe("A32 + A53 Accounts page and production bindings", () => {
     const offHtml = render(h(AdminPage, { area: "accounts", node: transport.nodes[1], session: { ...adminSession, accounts: false }, transport, openJob: () => {} }));
     expect(offHtml).toContain("This node offers no actions in this area.");
 
-    // Load snapshot while Member is selected -> binds MEMBER in requests and fetches picks for MEMBER.
+    // With Member selected, account requests and picks are still addressed to the primary.
     const snap = await loadAccounts(transport, MEMBER);
     expect(snap?.keys).toEqual([{ selector: KEY_SEL, username: "ana", name: "laptop", lastUse: null }]);
-    expect(calls.filter(c => c.type === "admin/pick" && c.node === MEMBER).length).toBeGreaterThanOrEqual(8);
+    expect(calls.filter(c => c.type === "admin/pick" && c.node === PRIMARY).length).toBeGreaterThanOrEqual(8);
 
-    // Overlay 428 step-up on `node.user.stop` binds MEMBER and strips unexpected `once`.
+    // Overlay 428 step-up on `node.user.stop` and strips unexpected `once`.
     const stopReq = stopKeyRequest(MEMBER, snap!.keys[0], snap!.keys);
     expect(await submit(transport, stopReq)).toEqual({ stepUp: "required", risk: "risky" });
     const stopped = await submit(transport, stopReq, "admin-pass");

@@ -12,6 +12,7 @@ import tls from "node:tls";
 import adminRestFile from "../../../ragon-rs/web/admin-rest.json";
 import policyFile from "../../../ragon-rs/web/policy.json";
 import { AdminRefusal, vetAdminMessage } from "../../shared/policy";
+import { sendOnV1 } from "../../ui/src/admin/v1Send";
 import { ADMIN_TEXT } from "./admin-text";
 
 /** Where the primary is and what to present to it: its node id names the pinned CA that its certificate must chain to. */
@@ -127,6 +128,9 @@ const ROUTES: Readonly<Record<string, { method: "GET" | "POST"; path: string }>>
   "admin/audit": { method: "GET", path: "audit" },
   "admin/pick": { method: "GET", path: "pick" },
 };
+
+/** The old route of the primary for `path`, one place for what v1 has not replaced. */
+const oldRoute = (path: string): string => `/api/admin/${path}`;
 
 export const ADMIN_ORIGIN = "app://-";
 export const ADMIN_REPLY_MAX = 4 * 1024 * 1024;
@@ -256,88 +260,123 @@ export class AdminForwarder {
     const ca = await this.caOf(target.nodeId);
     if (!ca) throw new Error(ADMIN_TEXT["admin.badPin"]);
     const { type: _type, ...fields } = vetted;
-    const base = new URL(target.url);
-    base.search = "";
-    base.hash = "";
-    const headers: Record<string, string> = { Authorization: `Bearer ${target.token}`, Origin: ADMIN_ORIGIN, Accept: "application/json" };
-    let method: AdminRequest["method"] = route.method;
-    let body: string | null = null;
-
-    if ((route.path === "v1/operation" || route.path === "job") && typeof fields.node === "string") {
-      method = "GET";
-      base.pathname = `/api/admin/v1/nodes/${encodeURIComponent(String(fields.node))}/operations/${encodeURIComponent(String(fields.job))}`;
-    } else if (route.path === "run" && (typeof fields.ask === "string" || fields.action === "audit.search")) {
-      const action = String(fields.action);
-      const node = String(fields.node);
-      const v1Route = CATALOGUE_V1_ROUTES.get(action);
-      if (!v1Route) throw new AdminRefusal(ADMIN_TEXT["admin.refused"]);
-      method = v1Route.method;
-      base.pathname = `/api/admin/v1${v1Route.path.replace("{nodeId}", encodeURIComponent(node))}`;
-      const rawInputs = fields.inputs && typeof fields.inputs === "object" && !Array.isArray(fields.inputs)
-        ? (fields.inputs as Record<string, unknown>)
-        : {};
-      const inputs = canonicalInputs(action, rawInputs);
-      if (typeof fields.ask === "string") {
-        headers["Admin-Review"] = fields.ask;
+    const operationRead = (route.path === "v1/operation" || route.path === "job") && typeof fields.node === "string";
+    const reviewedRun = route.path === "run" && (typeof fields.ask === "string" || fields.action === "audit.search");
+    // What v1 serves for the page goes there, with the same rules as the web page. A primary
+    // without v1 is not tried again on the old route: it has to be updated.
+    const onV1 = operationRead || reviewedRun ? null : sendOnV1(type, fields, async (request) => {
+      const answer = await this.exchange(target, ca, request.method, request.url, request.headers, request.body ?? null);
+      // A primary also answers 404 to a caller it does not admit: it is an old one only if it has
+      // no v1 session either and still serves the old route.
+      const get = (path: string) => this.exchange(target, ca, "GET", path, {}, null);
+      if (answer.status === 404 && (await get("/api/admin/v1/session")).status === 404
+        && (await get(oldRoute("catalogue"))).status === 200) {
+        throw new Error(ADMIN_TEXT["admin.updatePrimary"]);
       }
-      if (method === "GET") {
-        for (const name of Object.keys(inputs).sort()) {
-          const value = inputs[name];
-          if (value === undefined) continue;
-          for (const item of Array.isArray(value) ? value : [value]) base.searchParams.append(name, String(item));
-        }
-      } else {
-        headers["Idempotency-Key"] = String(fields.nonce);
-        if (typeof fields.stepUp === "string") headers["Admin-Step-Up"] = fields.stepUp;
-        const payload: Record<string, unknown> = { ...inputs };
-        if (typeof fields.confirm === "string") payload.confirmPhrase = fields.confirm;
-        const explicitTarget = typeof fields.confirmTarget === "string" && fields.confirmTarget.length > 0
-          ? fields.confirmTarget
-          : typeof fields.ask === "string"
-            ? this.snapshots.get(fields.ask)
-            : undefined;
-        if (explicitTarget || isDestructiveAction(v1Route, action, inputs)) {
-          const chosen = explicitTarget ?? (v1Route.targetField ? inputs[v1Route.targetField] : undefined);
-          const confirmTarget = typeof chosen === "string" && chosen.length > 0 ? chosen : node;
-          payload.confirm = { action, nodeId: node, target: confirmTarget };
-        }
-        body = JSON.stringify(payload);
-      }
+      return answer;
+    });
+    let answer: AdminAnswer;
+    if (onV1) {
+      answer = await onV1;
     } else {
-      base.pathname = `/api/admin/${route.path}`;
-      if (route.method === "GET") {
-        for (const [name, value] of Object.entries(fields)) {
-          if (value !== undefined && value !== null) base.searchParams.set(name, typeof value === "string" ? value : JSON.stringify(value));
+      const base = new URL(target.url);
+      base.search = "";
+      base.hash = "";
+      const headers: Record<string, string> = {};
+      let method: AdminRequest["method"] = route.method;
+      let body: string | null = null;
+
+      if (operationRead) {
+        method = "GET";
+        base.pathname = `/api/admin/v1/nodes/${encodeURIComponent(String(fields.node))}/operations/${encodeURIComponent(String(fields.job))}`;
+      } else if (reviewedRun) {
+        const action = String(fields.action);
+        const node = String(fields.node);
+        const v1Route = CATALOGUE_V1_ROUTES.get(action);
+        if (!v1Route) throw new AdminRefusal(ADMIN_TEXT["admin.refused"]);
+        method = v1Route.method;
+        base.pathname = `/api/admin/v1${v1Route.path.replace("{nodeId}", encodeURIComponent(node))}`;
+        const rawInputs = fields.inputs && typeof fields.inputs === "object" && !Array.isArray(fields.inputs)
+          ? (fields.inputs as Record<string, unknown>)
+          : {};
+        const inputs = canonicalInputs(action, rawInputs);
+        if (typeof fields.ask === "string") {
+          headers["Admin-Review"] = fields.ask;
+        }
+        if (method === "GET") {
+          for (const name of Object.keys(inputs).sort()) {
+            const value = inputs[name];
+            if (value === undefined) continue;
+            for (const item of Array.isArray(value) ? value : [value]) base.searchParams.append(name, String(item));
+          }
+        } else {
+          headers["Idempotency-Key"] = String(fields.nonce);
+          if (typeof fields.stepUp === "string") headers["Admin-Step-Up"] = fields.stepUp;
+          const payload: Record<string, unknown> = { ...inputs };
+          if (typeof fields.confirm === "string") payload.confirmPhrase = fields.confirm;
+          const explicitTarget = typeof fields.confirmTarget === "string" && fields.confirmTarget.length > 0
+            ? fields.confirmTarget
+            : typeof fields.ask === "string"
+              ? this.snapshots.get(fields.ask)
+              : undefined;
+          if (explicitTarget || isDestructiveAction(v1Route, action, inputs)) {
+            const chosen = explicitTarget ?? (v1Route.targetField ? inputs[v1Route.targetField] : undefined);
+            const confirmTarget = typeof chosen === "string" && chosen.length > 0 ? chosen : node;
+            payload.confirm = { action, nodeId: node, target: confirmTarget };
+          }
+          body = JSON.stringify(payload);
         }
       } else {
-        body = JSON.stringify(fields);
+        base.pathname = oldRoute(route.path);
+        if (route.method === "GET") {
+          for (const [name, value] of Object.entries(fields)) {
+            if (value !== undefined && value !== null) base.searchParams.set(name, typeof value === "string" ? value : JSON.stringify(value));
+          }
+        } else {
+          body = JSON.stringify(fields);
+        }
+      }
+
+      if (body !== null) headers["Content-Type"] = "application/json";
+      answer = await this.exchange(target, ca, method, `${base.pathname}${base.search}`, headers, body);
+    }
+    if (type === "admin/v1/askReview" && answer.status === 200 && this.sameSession(target) && answer.body && typeof answer.body === "object" && !Array.isArray(answer.body)) {
+      const rev = answer.body as Record<string, unknown>;
+      const revTarget = rev.target && typeof rev.target === "object" && !Array.isArray(rev.target) ? (rev.target as Record<string, unknown>) : null;
+      if (typeof rev.ticket === "string" && typeof revTarget?.snapshot === "string" && revTarget.snapshot.length > 0) {
+        this.snapshots.set(rev.ticket, revTarget.snapshot);
       }
     }
-
-    if (body !== null) {
-      headers["Content-Type"] = "application/json";
-      headers["Content-Length"] = String(Buffer.byteLength(body));
+    if (type === "admin/pick" && answer.status === 200 && this.sameSession(target)) {
+      this.remember(String(fields.node), String(fields.list), answer.body);
     }
+    return answer;
+  }
+
+  /** One request to the primary, dropped if the signed-in session changes around it. */
+  private async exchange(
+    target: AdminTarget,
+    ca: string,
+    method: AdminRequest["method"],
+    path: string,
+    extra: Record<string, string>,
+    body: string | null,
+  ): Promise<AdminAnswer> {
+    const headers: Record<string, string> = {
+      ...extra, Authorization: `Bearer ${target.token}`, Origin: ADMIN_ORIGIN, Accept: "application/json",
+    };
+    if (body !== null) headers["Content-Length"] = String(Buffer.byteLength(body));
     if (!this.sameSession(await this.target(), target)) throw new Error(ADMIN_TEXT["admin.notConnected"]);
-    const reply = await this.transport({ method, url: base.toString(), ca, headers, body });
+    const reply = await this.transport({ method, url: new URL(path, target.url).toString(), ca, headers, body });
     if (!this.sameSession(await this.target(), target)) throw new Error(ADMIN_TEXT["admin.notConnected"]);
     let parsed: unknown = null;
     if (reply.body.length > 0) {
       try {
         parsed = JSON.parse(reply.body);
       } catch {
-        throw new Error(ADMIN_TEXT["admin.notJson"]);
+        // The node's 404 is plain text ("Not found."), and it says nothing a body would add.
+        if (reply.status !== 404) throw new Error(ADMIN_TEXT["admin.notJson"]);
       }
-    }
-    if (type === "admin/v1/askReview" && reply.status === 200 && this.sameSession(target) && parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      const rev = parsed as Record<string, unknown>;
-      const revTarget = rev.target && typeof rev.target === "object" && !Array.isArray(rev.target) ? (rev.target as Record<string, unknown>) : null;
-      if (typeof rev.ticket === "string" && typeof revTarget?.snapshot === "string" && revTarget.snapshot.length > 0) {
-        this.snapshots.set(rev.ticket, revTarget.snapshot);
-      }
-    }
-    if (type === "admin/pick" && reply.status === 200 && this.sameSession(target)) {
-      this.remember(String(fields.node), String(fields.list), parsed);
     }
     return { status: reply.status, body: parsed };
   }
