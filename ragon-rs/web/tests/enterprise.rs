@@ -254,7 +254,7 @@ async fn a_limited_call_says_when_to_retry_and_keeps_the_browser_cookie() {
         assert!(limited.headers().get(header::SET_COOKIE).is_none());
     }
     let back = send(&server, get("/auth/enterprise/callback?state=s1&code=busy", cookie)).await;
-    assert_eq!(back.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(back.status(), StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(back.headers()[header::RETRY_AFTER], "17");
     assert!(back.headers().get(header::SET_COOKIE).is_none(), "the sign-in can still be finished");
     assert!(text(back).await.contains("Too many attempts."));
