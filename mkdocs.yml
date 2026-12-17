@@ -129,6 +129,7 @@ nav:
       - Overview: nodes/overview.md
       - Connect from another computer: nodes/connect.md
       - Accounts: nodes/accounts.md
+      - Enterprise sign-in: nodes/enterprise-sign-in.md
       - Away from home: nodes/remote.md
       - Monitoring: nodes/monitoring.md
       - Apple silicon Mac: nodes/mac.md
