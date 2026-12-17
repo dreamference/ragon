@@ -362,11 +362,26 @@ fn bind(
     name: &str,
     addresses: &[SocketAddr],
 ) -> reqwest::ClientBuilder {
-    let dns: Vec<_> = addresses
-        .iter()
+    let dns: Vec<_> = reachable_first(addresses)
+        .into_iter()
         .map(|a| SocketAddr::new(a.ip(), 0))
         .collect();
     builder.resolve_to_addrs(name, &dns)
+}
+
+/// The addresses a client should try, in order. A `.local` name resolves to an IPv6 link-local
+/// address (`fe80::/10`) ahead of the IPv4 one on macOS; the binding drops the interface scope, so
+/// that address cannot be reached ("No route to host", os error 65). Link-local IPv6 addresses go
+/// last, and are dropped when any other address exists.
+fn reachable_first(addresses: &[SocketAddr]) -> Vec<SocketAddr> {
+    let local = |a: &&SocketAddr| matches!(a.ip(), IpAddr::V6(v6) if v6.segments()[0] & 0xffc0 == 0xfe80);
+    let mut routable: Vec<SocketAddr> = addresses.iter().filter(|a| !local(a)).copied().collect();
+    // IPv4 first: it needs no scope and a LAN node always has one.
+    routable.sort_by_key(|a| a.is_ipv6());
+    if routable.is_empty() {
+        return addresses.to_vec();
+    }
+    routable
 }
 
 pub(crate) fn apply(mut builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
@@ -466,6 +481,16 @@ pub(crate) fn require_direct(url: &str, home: &Path) -> Result<CheckedRoute> {
 mod tests {
     use super::*;
     use std::net::Ipv4Addr;
+
+    #[test]
+    fn a_link_local_ipv6_address_is_dropped_when_another_exists_and_ipv4_goes_first() {
+        let ll: SocketAddr = "[fe80::1]:8000".parse().unwrap();
+        let global: SocketAddr = "[2001:db8::1]:8000".parse().unwrap();
+        let v4: SocketAddr = "192.0.2.7:8000".parse().unwrap();
+        assert_eq!(reachable_first(&[ll, global, v4]), vec![v4, global]);
+        assert_eq!(reachable_first(&[ll, v4]), vec![v4]);
+        assert_eq!(reachable_first(&[ll]), vec![ll]);
+    }
 
     thread_local! {
         pub(super) static FAKE_ADDRESS: std::cell::Cell<Option<IpAddr>> = const { std::cell::Cell::new(None) };
