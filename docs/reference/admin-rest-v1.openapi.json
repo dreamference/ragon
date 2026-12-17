@@ -291,7 +291,7 @@
   "components": {
     "schemas": {
       "Error": {"type": "object","properties": {"error": {"$ref": "#/components/schemas/ErrorDetail"}},"required": ["error"]},
-      "ErrorDetail": {"type": "object","properties": {"code": {"type": "string"},"message": {"type": "string"},"requestId": {"type": "string"},"fields": {"type": "array","items": {"type": "object","properties": {"field": {"type": "string"},"reason": {"type": "string"}},"required": ["field","reason"]}}},"required": ["code","message","requestId"]},
+      "ErrorDetail": {"type": "object","properties": {"code": {"type": "string","description": "Stable machine code. `conflict` (409): the Idempotency-Key already names another request or other inputs."},"message": {"type": "string"},"requestId": {"type": "string"},"fields": {"type": "array","items": {"type": "object","properties": {"field": {"type": "string"},"reason": {"type": "string"}},"required": ["field","reason"]}}},"required": ["code","message","requestId"]},
       "Outcome": {"type": "object","properties": {"summary": {"type": "string"},"changed": {"type": "boolean"},"restartRequired": {"type": "boolean"},"once": {"type": "object","additionalProperties": {"type": "string"},"description": "Only allowlisted one-time results of this operation, first successful response only."}},"required": ["summary","changed"]},
       "Attribute": {"type": "object","properties": {"key": {"type": "string"},"value": {"oneOf": [{"type": "string"},{"type": "number"},{"type": "boolean"},{"type": "null"}]},"unit": {"type": "string"}},"required": ["key","value"]},
       "Entry": {"type": "object","properties": {"id": {"type": "string"},"attributes": {"type": "array","items": {"$ref": "#/components/schemas/Attribute"}}},"required": ["id","attributes"]},
