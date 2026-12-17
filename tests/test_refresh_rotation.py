@@ -203,6 +203,13 @@ def test_r6_a_concurrent_strict_refresh_gets_the_same_successor_even_after_a_res
     assert not reused(lines)
 
 
+def test_r6_the_grace_answer_does_not_depend_on_the_clock_returning_a_float(oauth, clock):
+    _, current = strict_session(oauth)
+    clock.now = 2_000_000  # an int: read back from the store as a REAL
+    one = refresh(oauth, current)[1]["refresh_token"]
+    assert refresh(oauth, current)[1]["refresh_token"] == one
+
+
 def test_r7_a_used_token_whose_successor_was_already_used_is_a_reuse(oauth, store, clock, lines):
     _, current = strict_session(oauth)
     clock.now += 600
