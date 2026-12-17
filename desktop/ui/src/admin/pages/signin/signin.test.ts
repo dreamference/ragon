@@ -9,17 +9,20 @@ import { SigninOnceDialog } from "./SigninPage";
 import { signinText } from "./english";
 import {
   isWayBack, loadSignin, modeRequest, parseLinks, parsePreview, parseStatus, personRequest, requiredAvailable,
-  secretRequest, stageRequest,
+  secretRequest, stageRequest, parseRecheck, parseKey, parsePolicy, intervalRequest, recheckNowRequest, recheckOffRequest,
+  rotateRequest, autoRequest,
 } from "./signin";
 
 const PRIMARY = "11111111-1111-4111-8111-111111111111";
 const admin: Session = { reachable: true, accounts: true, local: false, signedIn: true, user: "root", role: "admin", apiKey: false };
-const SSO = ["show", "preview", "links", "denied"].map(name => `node.sso.${name}`);
+const SSO = ["show", "preview", "links", "denied", "recheck.status", "password-policy"].map(name => `node.sso.${name}`).concat("node.signing-key.status");
 const catalogue = Object.fromEntries([
   ["node.user.list", { risk: "read" }], ["node.user.unlock", { risk: "danger" }],
   ...SSO.map(id => [id, { risk: "read" }]),
-  ...["mode", "set", "secret", "endpoints", "approve", "test", "temp-password", "approve-link", "clear-deny"]
+  ...["mode", "set", "secret", "endpoints", "approve", "test", "temp-password", "approve-link", "clear-deny",
+    "recheck.now", "recheck.interval", "recheck.confirm", "recheck.release", "recheck.on", "recheck.off"]
     .map(name => [`node.sso.${name}`, { risk: "danger" }]),
+  ...["rotate", "rotate-and-retire", "auto"].map(name => [`node.signing-key.${name}`, { risk: "danger" }]),
 ]);
 const blockedPreview = {
   mode: "optional", conditions: { testedRevision: true, adminPassword: false }, localOnlyLive: [], emptyPassword: ["bob"],
@@ -64,6 +67,25 @@ describe("enterprise sign-in screens", () => {
     expect(() => secretRequest(PRIMARY, "")).toThrow("secret");
     expect(personRequest(PRIMARY, "node.sso.clear-deny", "ana", ["ana"]).inputs).toEqual({ name: "ana" });
     expect(() => personRequest(PRIMARY, "node.user.unlock", "eve", ["ana"])).toThrow("user");
+  });
+
+  it("parses the re-check, key and policy reports and builds only checked requests for them", () => {
+    expect(parseRecheck({})).toBeUndefined();
+    const found = parseRecheck({ hours: 4, off: "", last_round: { closed: 5, links: 3, yes: 1, no: 2, unknown: 0, ended: 0, held: 2 }, open_round: { links: 0, done: 0 }, next_round: 0, held: 2, lines: [{ level: "red", text: "x" }] });
+    expect(found?.held).toBe(2);
+    expect(found?.next).toBeNull();
+    expect(parseKey({ current: { kid: "k1", since: 1 }, next: { kid: "k2", signs_at: 2 }, retiring: null, auto_days: null, auto_off_reason: "why" })?.next?.kid).toBe("k2");
+    expect(parsePolicy({ active: false, empty: { count: 1, usernames: ["bob"] }, unchecked: 3 })?.empty.usernames).toEqual(["bob"]);
+    expect(intervalRequest(PRIMARY, "6").inputs).toEqual({ hours: 6 });
+    expect(() => intervalRequest(PRIMARY, "25")).toThrow("hours");
+    expect(recheckNowRequest(PRIMARY, "", []).inputs).toEqual({});
+    expect(() => recheckNowRequest(PRIMARY, "eve", ["ana"])).toThrow("user");
+    expect(() => recheckOffRequest(PRIMARY, "  ")).toThrow("reason");
+    expect(rotateRequest(PRIMARY, "node.signing-key.rotate", true).inputs).toEqual({ acknowledgeOldMembers: true });
+    expect(autoRequest(PRIMARY, "90", "").inputs).toEqual({ days: "90" });
+    expect(() => autoRequest(PRIMARY, "10", "")).toThrow("days");
+    expect(() => autoRequest(PRIMARY, "off", "")).toThrow("reason");
+    expect(autoRequest(PRIMARY, "OFF", "audit").inputs).toEqual({ days: "off", reason: "audit" });
   });
 
   it("loads the page through the registered reads, goes through the second step, and shows one-time values once", async () => {

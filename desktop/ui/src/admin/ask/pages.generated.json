@@ -109,6 +109,51 @@
   },
   {
     "page": "accounts",
+    "id": "node.signing-key.auto",
+    "kind": "action",
+    "action": "node.signing-key.auto",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.signing-key.auto.days",
+    "kind": "field",
+    "action": "node.signing-key.auto",
+    "field": "days",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.signing-key.auto.reason",
+    "kind": "field",
+    "action": "node.signing-key.auto",
+    "field": "reason",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.signing-key.rotate",
+    "kind": "action",
+    "action": "node.signing-key.rotate",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.signing-key.rotate-and-retire",
+    "kind": "action",
+    "action": "node.signing-key.rotate-and-retire",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.signing-key.rotate.acknowledgeOldMembers",
+    "kind": "field",
+    "action": "node.signing-key.rotate",
+    "field": "acknowledgeOldMembers",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
     "id": "node.sso.approve",
     "kind": "action",
     "action": "node.sso.approve",
@@ -158,6 +203,72 @@
     "kind": "field",
     "action": "node.sso.mode",
     "field": "mode",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.sso.recheck.confirm",
+    "kind": "action",
+    "action": "node.sso.recheck.confirm",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.sso.recheck.interval",
+    "kind": "action",
+    "action": "node.sso.recheck.interval",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.sso.recheck.interval.hours",
+    "kind": "field",
+    "action": "node.sso.recheck.interval",
+    "field": "hours",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.sso.recheck.now",
+    "kind": "action",
+    "action": "node.sso.recheck.now",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.sso.recheck.now.name",
+    "kind": "field",
+    "action": "node.sso.recheck.now",
+    "field": "name",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.sso.recheck.off",
+    "kind": "action",
+    "action": "node.sso.recheck.off",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.sso.recheck.off.reason",
+    "kind": "field",
+    "action": "node.sso.recheck.off",
+    "field": "reason",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.sso.recheck.on",
+    "kind": "action",
+    "action": "node.sso.recheck.on",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.sso.recheck.release",
+    "kind": "action",
+    "action": "node.sso.recheck.release",
     "perNode": false
   },
   {

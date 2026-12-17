@@ -42,6 +42,9 @@ function loadedFleet(): AdminTransport {
     "node.sso.preview": { mode: "required", revision: 2, conditions: { testedRevision: true }, blockers: [], localOnlyLive: [], emptyPassword: [], belowPolicy: [], noPassword: [], companyOnly: [], uncheckedLinks: [], admins: [], members: [] },
     "node.sso.links": { links: [{ username: "ana", role: "user", issuer: "https://idp.example.com/realms/a", subject: "ab…yz", checked: 1_700_000_000, checkResult: "yes", review: true, suspended: false, unchecked: false }] },
     "node.sso.denied": { records: [{ username: "gone", since: 1_700_000_000 }] },
+    "node.sso.recheck.status": { hours: 4, off: "", last_round: { closed: 1_700_000_000, links: 3, yes: 1, no: 2, unknown: 0, ended: 0, held: 2 }, open_round: { links: 0, done: 0 }, next_round: 1_700_014_400, held: 2, lines: [{ level: "red", text: "The provider refused 2 of 3 people." }] },
+    "node.sso.password-policy": { active: true, empty: { count: 1, usernames: ["bob"] }, below_policy: { count: 0, usernames: [] }, below_policy_admins: { count: 0, usernames: [] }, unchecked: 2 },
+    "node.signing-key.status": { current: { kid: "k1", since: 1_700_000_000 }, next: null, retiring: null, auto_days: 90, auto_off_reason: "", next_auto_at: null },
   };
   const backups: Record<string, Result> = {
     "backup.status": { ok: true, summary: "", fields: {

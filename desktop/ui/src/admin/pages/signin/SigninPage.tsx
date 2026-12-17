@@ -7,11 +7,17 @@ import { needsStepUp, type Action, type AdminTransport, type NodeInfo, type Requ
 import { formatEpochUtc } from "../accounts/accounts";
 import { signinText as text } from "./english";
 import {
+  autoRequest,
+  intervalRequest,
   isWayBack,
   loadSignin,
   modeRequest,
   personRequest,
+  recheckNowRequest,
+  recheckOffRequest,
+  recheckPlainRequest,
   requiredAvailable,
+  rotateRequest,
   secretRequest,
   signinModes,
   simpleRequest,
@@ -37,6 +43,11 @@ export function SigninOnceDialog({ values, close }: { values: Record<string, str
     </section>)}
     <button type="button" onClick={close}>{text.close}</button>
   </Dialog>;
+}
+
+function membersChecked(form: HTMLFormElement | null): boolean {
+  const field = form?.elements.namedItem("members");
+  return field instanceof HTMLInputElement && field.checked;
 }
 
 function Names({ label, items }: { label: string; items: readonly string[] }) {
@@ -209,8 +220,54 @@ export function SigninSection({ node, session, transport, openJob }: {
     <section aria-label={text.recheckHeading} {...askAnchor("accounts", "fact.accounts.enterprise-recheck")}>
       <h3>{text.recheckHeading}</h3>
       <p>{text.recheckNote}</p>
-      <p>{text.gap} {text.commandLine} <code>{text.recheckCommands}</code></p>
-      <p>{text.holdNote}</p>
+      {!snapshot.recheck ? <p>{text.unreadable}</p> : <>
+        <p>{text.recheckState(snapshot.recheck.hours, snapshot.recheck.off)}</p>
+        <p>{snapshot.recheck.last
+          ? text.recheckLast(formatEpochUtc(snapshot.recheck.last.closed, text.never), snapshot.recheck.last.links, snapshot.recheck.last.yes,
+            snapshot.recheck.last.no, snapshot.recheck.last.unknown, snapshot.recheck.last.ended, snapshot.recheck.last.held)
+          : text.recheckNoRound}
+          {snapshot.recheck.open.links > 0 ? ` ${text.recheckOpen(snapshot.recheck.open.done, snapshot.recheck.open.links)}`
+            : snapshot.recheck.next ? ` ${text.recheckNext(formatEpochUtc(snapshot.recheck.next))}` : ""}</p>
+        <h4>{text.recheckLines}</h4>
+        {snapshot.recheck.lines.length === 0 ? <p>{text.recheckNoLines}</p>
+          : <ul>{snapshot.recheck.lines.map(line => <li key={`${line.level}:${line.text}`}><strong>{text.recheckLevel(line.level)}</strong> {line.text}</li>)}</ul>}
+        {find("node.sso.recheck.interval") && <form onSubmit={event => {
+          event.preventDefault();
+          const hours = String(new FormData(event.currentTarget).get("hours") ?? "");
+          dispatch(() => intervalRequest(node.id, hours));
+        }}>
+          <label>{text.intervalLabel} <input {...askAnchor("accounts", "node.sso.recheck.interval.hours")} name="hours" type="number" min={1} max={24}
+            defaultValue={snapshot.recheck.hours} /></label>
+          <button type="submit" disabled={busy} {...askAnchor("accounts", "node.sso.recheck.interval")}>{text.setInterval}</button>
+        </form>}
+        {find("node.sso.recheck.now") && <form onSubmit={event => {
+          event.preventDefault();
+          const who = String(new FormData(event.currentTarget).get("name") ?? "");
+          dispatch(() => recheckNowRequest(node.id, who, known));
+        }}>
+          <label>{text.checkPerson} <select {...askAnchor("accounts", "node.sso.recheck.now.name")} name="name" defaultValue="">
+            <option value="" />{known.map(name => <option key={name} value={name}>{name}</option>)}</select></label>
+          <button type="submit" disabled={busy} {...askAnchor("accounts", "node.sso.recheck.now")}>{text.runNow}</button>
+        </form>}
+        <h4>{text.holdHeading}</h4>
+        {snapshot.recheck.held > 0 ? <>
+          <p role="alert">{text.holdLine(snapshot.recheck.held)}</p>
+          {find("node.sso.recheck.confirm") && <button type="button" disabled={busy} {...askAnchor("accounts", "node.sso.recheck.confirm")}
+            onClick={() => dispatch(() => recheckPlainRequest(node.id, "node.sso.recheck.confirm"))}>{text.holdConfirm}</button>}
+          {find("node.sso.recheck.release") && <button type="button" disabled={busy} {...askAnchor("accounts", "node.sso.recheck.release")}
+            onClick={() => dispatch(() => recheckPlainRequest(node.id, "node.sso.recheck.release"))}>{text.holdRelease}</button>}
+        </> : <p>{text.noHold}</p>}
+        {find("node.sso.recheck.on") && <button type="button" disabled={busy || !snapshot.recheck.off} {...askAnchor("accounts", "node.sso.recheck.on")}
+          onClick={() => dispatch(() => recheckPlainRequest(node.id, "node.sso.recheck.on"))}>{text.recheckOn}</button>}
+        {find("node.sso.recheck.off") && <form onSubmit={event => {
+          event.preventDefault();
+          const reason = String(new FormData(event.currentTarget).get("reason") ?? "");
+          dispatch(() => recheckOffRequest(node.id, reason));
+        }}>
+          <label>{text.offReason} <input {...askAnchor("accounts", "node.sso.recheck.off.reason")} name="reason" type="text" maxLength={200} /></label>
+          <button type="submit" disabled={busy || Boolean(snapshot.recheck.off)} {...askAnchor("accounts", "node.sso.recheck.off")}>{text.recheckOff}</button>
+        </form>}
+      </>}
       <h4>{text.uncheckedHeading}</h4>
       <p>{text.uncheckedNote}</p>
       <p>{unchecked.length ? unchecked.map(link => link.username).join(", ") : text.none}</p>
@@ -246,12 +303,42 @@ export function SigninSection({ node, session, transport, openJob }: {
     <section aria-label={text.signingHeading} {...askAnchor("accounts", "fact.accounts.enterprise-signing-key")}>
       <h3>{text.signingHeading}</h3>
       <p>{text.signingNote}</p>
-      <p>{text.gap} {text.commandLine} <code>{text.signingCommands}</code></p>
+      {!snapshot.key ? <p>{text.keyUnreadable}</p> : <>
+        <p>{text.keyCurrent(snapshot.key.current.kid, formatEpochUtc(snapshot.key.current.since))}</p>
+        {snapshot.key.next && <p>{text.keyNext(snapshot.key.next.kid, formatEpochUtc(snapshot.key.next.signsAt))}</p>}
+        {snapshot.key.retiring && <p>{text.keyRetiring(snapshot.key.retiring.kid, formatEpochUtc(snapshot.key.retiring.deletedAt))}</p>}
+        <p>{snapshot.key.autoDays ? text.keyAuto(snapshot.key.autoDays) : text.keyAutoOff(snapshot.key.autoOffReason)}</p>
+        {(find("node.signing-key.rotate") || find("node.signing-key.rotate-and-retire")) && <form onSubmit={event => event.preventDefault()}>
+          <label><input {...askAnchor("accounts", "node.signing-key.rotate.acknowledgeOldMembers")} name="members" type="checkbox" /> {text.acknowledgeMembers}</label>
+          {find("node.signing-key.rotate") && <button type="submit" disabled={busy} {...askAnchor("accounts", "node.signing-key.rotate")}
+            onClick={event => dispatch(() => rotateRequest(node.id, "node.signing-key.rotate", membersChecked(event.currentTarget.form)))}>{text.rotate}</button>}
+          {find("node.signing-key.rotate-and-retire") && <button type="submit" disabled={busy} {...askAnchor("accounts", "node.signing-key.rotate-and-retire")}
+            onClick={event => dispatch(() => rotateRequest(node.id, "node.signing-key.rotate-and-retire", membersChecked(event.currentTarget.form)))}>{text.rotateRetire}</button>}
+        </form>}
+        {find("node.signing-key.auto") && <form onSubmit={event => {
+          event.preventDefault();
+          const data = new FormData(event.currentTarget);
+          dispatch(() => autoRequest(node.id, String(data.get("days") ?? ""), String(data.get("reason") ?? "")));
+        }}>
+          <label>{text.autoDays} <input {...askAnchor("accounts", "node.signing-key.auto.days")} name="days" type="text" maxLength={3}
+            defaultValue={snapshot.key.autoDays ?? "off"} /></label>
+          <label>{text.autoReason} <input {...askAnchor("accounts", "node.signing-key.auto.reason")} name="reason" type="text" maxLength={200} /></label>
+          <button type="submit" disabled={busy} {...askAnchor("accounts", "node.signing-key.auto")}>{text.setAuto}</button>
+        </form>}
+      </>}
     </section>
 
     <section aria-label={text.policyHeading} {...askAnchor("accounts", "fact.accounts.enterprise-password-policy")}>
       <h3>{text.policyHeading}</h3>
-      <p>{text.policyNote} <code>{text.policyCommands}</code></p>
+      {!snapshot.policy ? <p>{text.policyUnreadable}</p> : <>
+        <p>{snapshot.policy.active ? text.policyOn : text.policyOff}</p>
+        <ul>
+          <Names label={text.policyEmpty} items={snapshot.policy.empty.usernames} />
+          <Names label={text.policyBelow} items={snapshot.policy.belowPolicy.usernames} />
+          <Names label={text.policyAdmins} items={snapshot.policy.belowPolicyAdmins.usernames} />
+        </ul>
+        <p>{text.policyUnchecked(snapshot.policy.unchecked)}</p>
+      </>}
     </section>
 
     {pending && <Confirmation action={pending.action} inputs={pending.request.inputs} node={node}

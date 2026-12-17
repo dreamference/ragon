@@ -36,7 +36,29 @@ export interface LinkEntry {
   unchecked: boolean;
 }
 export interface DenyRecord { username: string; since: number | null }
+export interface RecheckRound { closed: number | null; links: number; yes: number; no: number; unknown: number; ended: number; held: number }
+export interface RecheckStatus {
+  hours: number;
+  off: string;
+  last: RecheckRound | null;
+  open: { links: number; done: number };
+  next: number | null;
+  held: number;
+  lines: Array<{ level: string; text: string }>;
+}
+export interface KeyStatus {
+  current: { kid: string; since: number | null };
+  next: { kid: string; signsAt: number | null } | null;
+  retiring: { kid: string; deletedAt: number | null } | null;
+  autoDays: number | null;
+  autoOffReason: string;
+}
+export interface PolicyGroup { count: number; usernames: string[] }
+export interface PolicyReport { active: boolean; empty: PolicyGroup; belowPolicy: PolicyGroup; belowPolicyAdmins: PolicyGroup; unchecked: number }
 export interface SigninSnapshot {
+  recheck: RecheckStatus | undefined;
+  key: KeyStatus | undefined;
+  policy: PolicyReport | undefined;
   status: SigninStatus;
   preview: SigninPreview | undefined;
   links: LinkEntry[];
@@ -88,6 +110,40 @@ export function parsePreview(raw: unknown): SigninPreview | undefined {
   };
 }
 
+const count = (value: unknown): number => typeof value === "number" && Number.isFinite(value) ? value : 0;
+
+export function parseRecheck(raw: unknown): RecheckStatus | undefined {
+  if (!isRecord(raw) || typeof raw.hours !== "number") return undefined;
+  const last = isRecord(raw.last_round)
+    ? { closed: epoch(raw.last_round.closed), links: count(raw.last_round.links), yes: count(raw.last_round.yes), no: count(raw.last_round.no),
+      unknown: count(raw.last_round.unknown), ended: count(raw.last_round.ended), held: count(raw.last_round.held) }
+    : null;
+  const open = isRecord(raw.open_round) ? { links: count(raw.open_round.links), done: count(raw.open_round.done) } : { links: 0, done: 0 };
+  const lines = Array.isArray(raw.lines)
+    ? raw.lines.filter(isRecord).map(item => ({ level: str(item.level), text: str(item.text) })) : [];
+  return { hours: raw.hours, off: typeof raw.off === "string" ? raw.off : "", last, open, next: epoch(raw.next_round), held: count(raw.held), lines };
+}
+
+export function parseKey(raw: unknown): KeyStatus | undefined {
+  if (!isRecord(raw) || !isRecord(raw.current) || typeof raw.current.kid !== "string") return undefined;
+  const next = isRecord(raw.next) ? { kid: str(raw.next.kid), signsAt: epoch(raw.next.signs_at) } : null;
+  const retiring = isRecord(raw.retiring) ? { kid: str(raw.retiring.kid), deletedAt: epoch(raw.retiring.deleted_at) } : null;
+  return {
+    current: { kid: raw.current.kid, since: epoch(raw.current.since) }, next, retiring,
+    autoDays: typeof raw.auto_days === "number" ? raw.auto_days : null, autoOffReason: str(raw.auto_off_reason),
+  };
+}
+
+function group(raw: unknown): PolicyGroup {
+  return isRecord(raw) ? { count: count(raw.count), usernames: names(raw.usernames) } : { count: 0, usernames: [] };
+}
+
+export function parsePolicy(raw: unknown): PolicyReport | undefined {
+  if (!isRecord(raw) || typeof raw.active !== "boolean") return undefined;
+  return { active: raw.active, empty: group(raw.empty), belowPolicy: group(raw.below_policy),
+    belowPolicyAdmins: group(raw.below_policy_admins), unchecked: count(raw.unchecked) };
+}
+
 export function parseLinks(raw: unknown): LinkEntry[] | undefined {
   if (!isRecord(raw) || !Array.isArray(raw.links)) return undefined;
   return raw.links.filter(isRecord).filter(item => USERNAME.test(str(item.username))).map(item => ({
@@ -115,6 +171,11 @@ export function isWayBack(from: SigninMode, to: SigninMode): boolean {
 }
 
 export async function loadSignin(transport: AdminTransport, node: string): Promise<SigninSnapshot | undefined> {
+  const listed = new Set(transport.catalogue(node).map(action => action.id));
+  const optional = (id: string) => listed.has(id) ? transport.read(node, id, {}).catch(() => undefined) : Promise.resolve(undefined);
+  const [recheck, key, policy] = await Promise.all([
+    optional("node.sso.recheck.status"), optional("node.signing-key.status"), optional("node.sso.password-policy"),
+  ]);
   const [show, preview, links, denied] = await Promise.all([
     transport.read(node, "node.sso.show", {}),
     transport.read(node, "node.sso.preview", {}).catch(() => undefined),
@@ -123,7 +184,10 @@ export async function loadSignin(transport: AdminTransport, node: string): Promi
   ]);
   const status = parseStatus(show);
   if (!status) return undefined;
-  return { status, preview: parsePreview(preview), links: parseLinks(links) ?? [], denied: parseDenied(denied) ?? [] };
+  return {
+    status, preview: parsePreview(preview), links: parseLinks(links) ?? [], denied: parseDenied(denied) ?? [],
+    recheck: parseRecheck(recheck), key: parseKey(key), policy: parsePolicy(policy),
+  };
 }
 
 export function modeRequest(node: string, from: SigninMode, to: SigninMode, preview: SigninPreview | undefined, acknowledged: boolean): Request {
@@ -167,4 +231,37 @@ export function personRequest(
 ): Request {
   if (!known.includes(username)) throw new Error("user");
   return { node, action, inputs: { name: username } };
+}
+
+export function intervalRequest(node: string, hours: string): Request {
+  if (!/^[0-9]{1,2}$/.test(hours) || Number(hours) < 1 || Number(hours) > 24) throw new Error("hours");
+  return { node, action: "node.sso.recheck.interval", inputs: { hours: Number(hours) } };
+}
+
+export function recheckNowRequest(node: string, name: string, known: readonly string[]): Request {
+  if (name && !known.includes(name)) throw new Error("user");
+  return { node, action: "node.sso.recheck.now", inputs: name ? { name } : {} };
+}
+
+export function recheckOffRequest(node: string, reason: string): Request {
+  const text = reason.trim();
+  if (!text || text.length > 200 || /[\u0000-\u001f\u007f]/.test(text)) throw new Error("reason");
+  return { node, action: "node.sso.recheck.off", inputs: { reason: text } };
+}
+
+export function recheckPlainRequest(node: string, action: "node.sso.recheck.confirm" | "node.sso.recheck.release" | "node.sso.recheck.on"): Request {
+  return { node, action, inputs: {} };
+}
+
+export function rotateRequest(node: string, action: "node.signing-key.rotate" | "node.signing-key.rotate-and-retire", acknowledge: boolean): Request {
+  return { node, action, inputs: acknowledge ? { acknowledgeOldMembers: true } : {} };
+}
+
+export function autoRequest(node: string, days: string, reason: string): Request {
+  const value = days.trim().toLowerCase();
+  const off = value === "off";
+  if (!off && !(/^[0-9]{2,3}$/.test(value) && Number(value) >= 30 && Number(value) <= 365)) throw new Error("days");
+  const why = reason.trim();
+  if (off && (!why || why.length > 200)) throw new Error("reason");
+  return { node, action: "node.signing-key.auto", inputs: off ? { days: value, reason: why } : { days: value } };
 }
