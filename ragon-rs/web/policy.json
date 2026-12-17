@@ -415,6 +415,13 @@
         "node": "nodeId",
         "job": "jobId"
       },
+      "admin/v1/operations": {
+        "node": "nodeId",
+        "state": [
+          "running"
+        ],
+        "pageToken": "text:512?"
+      },
       "admin/v1/askAdmin": {
         "node": "nodeId",
         "page": "name",

@@ -80,6 +80,14 @@ describe("the forwarder checks in the main process", () => {
     expect(seen[0].url).toBe("https://primary.example:3100/api/admin/audit?days=7");
   });
 
+  it("lists a node's running operations on the v1 route, a page of 200 at most", async () => {
+    const { seen, forwarder } = recorder();
+    await forwarder.forward({ type: "admin/v1/operations", node: NODE, state: "running" });
+    expect(seen[0].method).toBe("GET");
+    expect(seen[0].url).toBe(`https://primary.example:3100/api/admin/v1/nodes/${NODE}/operations?pageSize=200&state=running`);
+    await expect(forwarder.forward({ type: "admin/v1/operations", node: NODE, state: "everything" })).rejects.toThrow();
+  });
+
   it("forwards the Ask box's review, cancel, step-up and confirmed named v1 action, and refuses a proposal naming its own risk", async () => {
     const { seen, forwarder } = recorder();
     const ticket = "7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
