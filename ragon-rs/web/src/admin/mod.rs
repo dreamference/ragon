@@ -2527,6 +2527,16 @@ fn project_forge_status(
     );
 }
 
+/// Whether this request destroys something: its resolved risk is `danger`, or the Admin REST
+/// register marks the action destructive (which also covers actions classified below danger).
+/// `/api/admin/run` and the v1 routes both decide by this.
+fn is_destructive(action: &str, risk: &str) -> bool {
+    risk == "danger"
+        || registry::OPERATIONS
+            .iter()
+            .any(|op| op.binding == registry::Binding::Catalogue && op.destructive && op.id == action)
+}
+
 /// `admin/run` and v1 named catalogue operations.
 async fn run(
     server: &Arc<Server>,
@@ -2677,7 +2687,7 @@ async fn run(
             return refuse_with_selected(selected_owned.as_deref(), StatusCode::FORBIDDEN, text::KEY_REFUSED, "group policy belongs to the primary owner", json!({}));
         }
     }
-    let destructive = risk == "danger" || submission.is_some_and(|s| s.operation.destructive);
+    let destructive = is_destructive(&action, &risk);
     let needs_step_up = destructive || (risk == "risky" && caller.reach == Reach::Overlay);
     let mut confirmed_key = false;
     if let Some(key) = caller.key.as_deref() {
@@ -3030,12 +3040,15 @@ async fn run(
     };
     let mut stepped = false;
     if needs_step_up && !confirmed_key {
+        // The page's password prompt knows `risky` and `danger`; on `/api/admin/run` a destructive
+        // action classified `change` must not answer with a class the page drops.
+        let asked_risk = if destructive && submission.is_none() { "danger" } else { risk.as_str() };
         let given = body.get("stepUp").and_then(Value::as_str).filter(|given| !given.is_empty());
         if caller.owner {
             // Accounts off, at the node itself: the node's own name stands for the password.
             let name = parts.fleet.nodes().into_iter().find(|known| known.id == node).map(|known| known.name).unwrap_or_default();
             match given {
-                None => return refuse(StatusCode::PRECONDITION_REQUIRED, text::NODE_NAME_WRONG, "step-up required", json!({ "stepUp": "required", "risk": risk, "confirm": "nodeName" })),
+                None => return refuse(StatusCode::PRECONDITION_REQUIRED, text::NODE_NAME_WRONG, "step-up required", json!({ "stepUp": "required", "risk": asked_risk, "confirm": "nodeName" })),
                 Some(typed) if !crate::auth::same_secret(typed.trim(), &name) => return refuse(StatusCode::FORBIDDEN, text::NODE_NAME_WRONG, "node name", json!({})),
                 Some(_) => {}
             }
@@ -3044,7 +3057,7 @@ async fn run(
                 return refuse(StatusCode::FORBIDDEN, text::NEEDS_PASSWORD, "no password", json!({ "needsPassword": true }));
             }
             let Some(token) = given else {
-                return refuse(StatusCode::PRECONDITION_REQUIRED, text::STEP_UP_REFUSED, "step-up required", json!({ "stepUp": "required", "risk": risk }));
+                return refuse(StatusCode::PRECONDITION_REQUIRED, text::STEP_UP_REFUSED, "step-up required", json!({ "stepUp": "required", "risk": asked_risk }));
             };
             let hash_source = if submission.is_some() { &canonical } else { &inputs };
             let hash = crate::auth::sha256_hex(&hash_source.to_string());

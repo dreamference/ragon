@@ -1247,6 +1247,62 @@ async fn a_step_up_token_runs_exactly_the_request_it_was_minted_for_and_once() {
     assert_eq!(runs(&env), 1);
 }
 
+/// Every action the Admin REST register marks destructive asks for step-up on `/api/admin/run`
+/// too, also where the catalogue classifies it below danger (v1 already did).
+#[tokio::test]
+async fn the_unversioned_route_asks_for_step_up_for_every_destructive_action() {
+    use ragon_web_server::admin::registry;
+
+    let env = env("t7-destructive", true, &[]).await;
+    real_step_up(&env);
+    // Messenger groups are the primary home owner's.
+    std::fs::write(env.server.config.state_dir.join("served-account.json"), r#"{"user_id":"u1"}"#).unwrap();
+    let below_danger = [
+        ("server.remove", json!({})),
+        ("clear.tensorize-cache", json!({})),
+        ("node.balancer.remove", json!({ "name": "attic" })),
+        ("node.user.invite-revoke", json!({ "invite": "abc123" })),
+        ("node.group.remove", json!({ "group": "Beta" })),
+        ("chat.group.member-remove", json!({ "messenger": "signal", "group": "Beta", "user": "u2" })),
+        ("adapter.remove", json!({ "name": "mine" })),
+        ("admin.key.revoke", json!({ "key": "ci" })),
+        ("storage.clean", json!({ "node": N1, "kind": "caches" })),
+        ("cert.revoke", json!({ "cert": "model_gate" })),
+    ];
+    // The register holds no other destructive action below danger than the ones tested here.
+    let catalogue = env.server.policy.admin_actions.actions();
+    let registered: std::collections::BTreeSet<&str> = registry::OPERATIONS
+        .iter()
+        .filter(|op| op.binding == registry::Binding::Catalogue && op.destructive && catalogue[&op.id]["risk"] != "danger")
+        .map(|op| op.id.as_str())
+        .collect();
+    assert_eq!(registered, below_danger.iter().map(|(action, _)| *action).collect());
+    let mut nonce = 100;
+    for (action, inputs) in below_danger {
+        let before = runs(&env);
+        nonce += 1;
+        let spec = Spec::post("run", run_body(N1, action, inputs.clone(), nonce)).from("192.168.1.9");
+        let (status, body) = send(&env, &spec).await;
+        assert_eq!(status, StatusCode::PRECONDITION_REQUIRED, "{action}: {body}");
+        let body = json_of(&body);
+        assert_eq!((body["stepUp"].as_str(), body["risk"].as_str()), (Some("required"), Some("danger")), "{action}");
+        assert_eq!(runs(&env), before, "{action} ran without step-up");
+        let token = token_for(&env, action, N1, &inputs).await;
+        nonce += 1;
+        let (status, body) = send(&env, &run_with(action, N1, inputs, nonce, &token).from("192.168.1.9")).await;
+        assert!(
+            !matches!(status, StatusCode::PRECONDITION_REQUIRED | StatusCode::FORBIDDEN),
+            "{action}: {status} {body}"
+        );
+        assert_eq!(last_audit(&env)["stepUp"], true, "{action}: {status} {body}");
+    }
+    // A change the register does not mark destructive still runs on the dialog alone.
+    let spec = Spec::post("run", run_body(N1, "fleet.tag.remove", json!({ "node": N1, "tag": "lab" }), 200)).from("192.168.1.9");
+    let (status, body) = send(&env, &spec).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(last_audit(&env)["stepUp"], false, "{body}");
+}
+
 #[tokio::test]
 async fn a_step_up_token_dies_after_two_minutes() {
     let env = env("t7-expiry", true, &[]).await;
