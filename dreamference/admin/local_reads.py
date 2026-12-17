@@ -770,6 +770,11 @@ class AdminLocalReads:
     def choices(cls, list_name: str) -> list[str]:
         """Resolves live picker values on this node for `{"op": "choices", "list": ...}`."""
         from dreamference.admin.runner import AdminRunner
+        from dreamference.admin.signal_server_actions import AdminSignalServerActions
+
+        extra = AdminSignalServerActions.choices(list_name)
+        if extra is not None:
+            return extra
 
         direct: dict[str, Callable[[], list[str]]] = {
             NODE_LIST: cls.known_node_ids,
