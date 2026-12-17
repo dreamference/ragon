@@ -302,6 +302,7 @@ async fn env_with_model(tag: &str, accounts_on: bool, lan_names: &[&str], model:
     let tokens = Arc::new(Tokens { asked: Mutex::default(), password: true });
     {
         let (runs, answer, reads, audit, tokens) = (runs.clone(), answer.clone(), reads.clone(), audit.clone(), tokens.clone());
+        server.admin.set_rate_limits(ragon_web_server::admin::ratelimit::Limits { reads: ragon_web_server::admin::ratelimit::Bucket { per_minute: 600_000, burst: 100_000 }, writes: ragon_web_server::admin::ratelimit::Bucket { per_minute: 600_000, burst: 100_000 } });
         server.admin.set_parts(move |parts| {
             parts.runner = Arc::new(Recorder { runs, answer, reads });
             parts.audit = audit;
@@ -3308,4 +3309,36 @@ async fn rest_a_started_command_and_its_retry_name_the_operation_in_location() {
             "{send}"
         );
     }
+}
+
+#[tokio::test]
+async fn x13_a_key_and_a_session_each_get_their_own_rate_limit_and_a_429_with_retry_after() {
+    use ragon_web_server::admin::ratelimit::{Bucket, Limits};
+    let env = env("x13-rate", true, &[]).await;
+    let store = Arc::new(KeyStore::new(env.server.admin.clock.clone(), None));
+    env.server.admin.set_parts(move |parts| parts.keys = store);
+    let read = rest_key(&env, "read", &["status"], 1).await;
+    env.server.admin.set_rate_limits(Limits { reads: Bucket { per_minute: 60, burst: 2 }, writes: Bucket { per_minute: 6, burst: 1 } });
+    let mut inventory = Spec::get(&format!("v1/nodes/{N1}/server")).as_token(read);
+    inventory.origin = None;
+    // The key: two reads pass, the third is refused in the documented error schema.
+    assert_eq!(send(&env, &inventory).await.0, StatusCode::OK);
+    assert_eq!(send(&env, &inventory).await.0, StatusCode::OK);
+    let (status, headers, body) = send_head(&env, &inventory).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(headers[header::RETRY_AFTER], "1");
+    assert_eq!(json_of(&body)["error"]["code"], "rate_limited");
+    assert!(last_audit(&env)["result"].as_str().unwrap().contains("rate_limited"));
+    // The session of the page is another credential: it still reads, and its writes have their own bucket.
+    assert_eq!(send(&env, &Spec::get("v1/nodes")).await.0, StatusCode::OK);
+    let write = || Spec::post("run", run_body(N1, "status", json!({}), 31));
+    assert_ne!(send(&env, &write()).await.0, StatusCode::TOO_MANY_REQUESTS);
+    let (status, headers, _) = send_head(&env, &write()).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(headers[header::RETRY_AFTER], "10");
+    // A token comes back with time.
+    env.server.admin.clock.advance(10);
+    assert_ne!(send(&env, &write()).await.0, StatusCode::TOO_MANY_REQUESTS);
+    env.server.admin.clock.advance(1);
+    assert_eq!(send(&env, &inventory).await.0, StatusCode::OK);
 }

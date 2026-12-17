@@ -28,6 +28,7 @@ pub mod keys;
 mod lock;
 pub mod openapi;
 pub mod placement;
+pub mod ratelimit;
 pub mod registry;
 mod rest_adapters;
 mod surfaces;
@@ -437,6 +438,8 @@ pub struct Admin {
     /// 24-hour v1 `(request_key -> DurableV1Claim)` claims and dispatched tickets persisted in
     /// `state_dir/admin-v1-intents.json`.
     v1_intents: Mutex<(StoreLoad, V1Store)>,
+    /// The per-credential rate limit (row X13).
+    limiter: Mutex<ratelimit::Limiter>,
 }
 
 impl Admin {
@@ -463,8 +466,14 @@ impl Admin {
             ask: Mutex::new(ask_actions::Desk::default()),
             v1_key: std::sync::OnceLock::new(),
             v1_intents: Mutex::new((StoreLoad::NotYet, V1Store::default())),
+            limiter: Mutex::new(ratelimit::Limiter::new(ratelimit::Limits::from_env())),
             clock,
         }
+    }
+
+    /// Sets the rate limits (tests, and a later settings row).
+    pub fn set_rate_limits(&self, limits: ratelimit::Limits) {
+        self.limiter.lock().unwrap_or_else(|e| e.into_inner()).set_limits(limits);
     }
 
     fn v1_intent_key(&self, state_dir: &Path) -> [u8; 32] {
@@ -1211,6 +1220,18 @@ async fn dispatch_request(State(server): State<Arc<Server>>, request: Request) -
     };
     if !origin_ok {
         return refuse(StatusCode::FORBIDDEN, text::WRONG_ORIGIN, "origin");
+    }
+    // The rate limit (row X13), for every admitted caller of either route: one bucket per key or session.
+    {
+        let credential = if caller.key.is_some() { caller.key_hash.as_str() } else { caller.user_id.as_str() };
+        let write = !matches!(method, Method::GET | Method::HEAD);
+        let taken = server.admin.limiter.lock().unwrap_or_else(|e| e.into_inner()).take(credential, write, server.admin.clock.now());
+        if let Err(wait) = taken {
+            server.admin.write(&caller, Record { node: "-", action: audit_action, inputs: json!({}), risk: "read", step_up: false, result: "refused: rate_limited".to_string(), job: None });
+            let mut reply = failure(StatusCode::TOO_MANY_REQUESTS, text::RATE_LIMITED, json!({ "refused": "rate_limited", "retryAfter": wait }));
+            reply.headers_mut().insert(header::RETRY_AFTER, wait.into());
+            return reply;
+        }
     }
     let now = server.admin.clock.now();
     server.admin.state().touch(&caller.user_id, &caller.username, now);

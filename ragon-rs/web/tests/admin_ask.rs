@@ -355,6 +355,7 @@ async fn env(tag: &str, accounts_on: bool) -> Env {
             audit.clone(),
             roles.clone(),
         );
+        server.admin.set_rate_limits(ragon_web_server::admin::ratelimit::Limits { reads: ragon_web_server::admin::ratelimit::Bucket { per_minute: 600_000, burst: 100_000 }, writes: ragon_web_server::admin::ratelimit::Bucket { per_minute: 600_000, burst: 100_000 } });
         server.admin.set_parts(move |parts| {
             parts.runner = Arc::new(Recorder { runs, answer, gate, durable_jobs });
             parts.audit = audit;
