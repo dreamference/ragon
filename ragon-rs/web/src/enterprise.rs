@@ -204,10 +204,15 @@ async fn callback(
         (false, Some("link")) => "Linking failed",
         (false, _) => "Sign-in failed",
     };
-    let status = if ok { StatusCode::OK } else { StatusCode::BAD_REQUEST };
+    let limited = answer["reason"].as_str() == Some("rate-limited");
+    let status = match (ok, limited) {
+        (true, _) => StatusCode::OK,
+        (false, true) => StatusCode::TOO_MANY_REQUESTS,
+        (false, false) => StatusCode::BAD_REQUEST,
+    };
     let mut response = page(status, result_page(title, &message));
     // A limited callback consumed nothing: the cookie stays so that it can still be finished.
-    if answer["reason"].as_str() == Some("rate-limited") {
+    if limited {
         retry_after(&mut response, &answer);
     } else {
         set_cookie(&mut response, "", 0);
