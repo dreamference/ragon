@@ -26,6 +26,8 @@ const SHELL_CONTROLS: [string, string][] = [
   ["../ActionForm.tsx", "value={typed}"],
   // The read-only field shows a one-time value for a hand copy after the clipboard refused it.
   ["../ActionForm.tsx", "aria-label={en.manualCopyLabel(label)}"],
+  // The first-run wizard is the shell's overlay, not a page of the fleet: nothing navigates into it.
+  ["../pages/first-run/FirstRunWizard.tsx", 'name="first-run-role"'],
 ];
 
 describe("the Ask reference's page side", () => {
