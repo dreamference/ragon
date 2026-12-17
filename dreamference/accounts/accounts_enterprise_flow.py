@@ -15,7 +15,7 @@ import base64
 import hashlib
 import secrets
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any, Final
 
 from dreamference.accounts.accounts_enterprise_assignment import MISSING, EnterpriseAssignment
@@ -84,7 +84,7 @@ class AccountsEnterpriseFlow:
         return AirgappedResolver.level() != AIRGAPPED_OFF
 
     @classmethod
-    def redirect_uri(cls, config: dict[str, Any], primary_name: str) -> str:
+    def redirect_uri(cls, config: Mapping[str, Any], primary_name: str) -> str:
         """The one callback: the configured web origin, or the primary's `ragon web`."""
         origin = config.get("web_origin") or f"https://{primary_name}.local:3100"
         return origin.rstrip("/") + REDIRECT_PATH
