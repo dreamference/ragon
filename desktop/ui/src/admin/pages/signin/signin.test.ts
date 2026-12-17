@@ -1,0 +1,106 @@
+import { createElement as h } from "react";
+import { renderToStaticMarkup as render } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import { AdminPage } from "../../AdminShell";
+import { submit } from "../../ActionForm";
+import { connectAdmin } from "../../production";
+import type { Session } from "../../transport";
+import { SigninOnceDialog } from "./SigninPage";
+import { signinText } from "./english";
+import {
+  isWayBack, loadSignin, modeRequest, parseLinks, parsePreview, parseStatus, personRequest, requiredAvailable,
+  secretRequest, stageRequest,
+} from "./signin";
+
+const PRIMARY = "11111111-1111-4111-8111-111111111111";
+const admin: Session = { reachable: true, accounts: true, local: false, signedIn: true, user: "root", role: "admin", apiKey: false };
+const SSO = ["show", "preview", "links", "denied"].map(name => `node.sso.${name}`);
+const catalogue = Object.fromEntries([
+  ["node.user.list", { risk: "read" }], ["node.user.unlock", { risk: "danger" }],
+  ...SSO.map(id => [id, { risk: "read" }]),
+  ...["mode", "set", "secret", "endpoints", "approve", "test", "temp-password", "approve-link", "clear-deny"]
+    .map(name => [`node.sso.${name}`, { risk: "danger" }]),
+]);
+const blockedPreview = {
+  mode: "optional", conditions: { testedRevision: true, adminPassword: false }, localOnlyLive: [], emptyPassword: ["bob"],
+  belowPolicy: null, noPassword: [], companyOnly: [], uncheckedLinks: ["ana"], admins: [{ username: "root", policy: "ok" }],
+  members: [{ name: "second", release: "0.9.10", canEnforce: false }],
+  blockers: [{ code: "no-admin-password", text: "No local admin password meets the policy." }],
+};
+const readyPreview = { ...blockedPreview, conditions: { testedRevision: true, adminPassword: true }, blockers: [] };
+
+describe("enterprise sign-in screens", () => {
+  it("parses the status, the preview and the links, and drops what is malformed", () => {
+    expect(parseStatus({ mode: "sideways" })).toBeUndefined();
+    const status = parseStatus({ mode: "optional", revision: 3, active: { revision: 2, label: "Example", issuer: "https://idp.example.com/realms/a", clientId: "c" }, staged: true, lastTest: { ok: true, at: 1_700_000_000 } });
+    expect(status?.active?.label).toBe("Example");
+    expect(status?.lastTest).toEqual({ ok: true, at: 1_700_000_000 });
+    const preview = parsePreview(blockedPreview);
+    expect(preview?.belowPolicy).toBeNull();
+    expect(preview?.admins).toEqual(["root"]);
+    const links = parseLinks({ links: [{ username: "ana", role: "user", issuer: "i", subject: "ab…yz", checked: 5, checkResult: "yes", review: false, suspended: false, unchecked: true }, { username: "../x" }] });
+    expect(links).toHaveLength(1);
+    expect(parseLinks({})).toBeUndefined();
+  });
+
+  it("offers Required only while the preview has no blocker, and asks for the acknowledgement on the way back", () => {
+    expect(requiredAvailable(parsePreview(blockedPreview))).toBe(false);
+    expect(requiredAvailable(parsePreview(readyPreview))).toBe(true);
+    expect(requiredAvailable(undefined)).toBe(false);
+    expect(() => modeRequest(PRIMARY, "optional", "required", parsePreview(blockedPreview), false)).toThrow("blocked");
+    expect(modeRequest(PRIMARY, "optional", "required", parsePreview(readyPreview), false).inputs).toEqual({ mode: "required" });
+    expect(isWayBack("required", "optional")).toBe(true);
+    expect(isWayBack("off", "optional")).toBe(false);
+    expect(() => modeRequest(PRIMARY, "required", "optional", parsePreview(readyPreview), false)).toThrow("acknowledge");
+    expect(modeRequest(PRIMARY, "required", "off", parsePreview(readyPreview), true).inputs).toEqual({ mode: "off", acknowledge: true });
+    expect(() => modeRequest(PRIMARY, "off", "off", undefined, false)).toThrow("mode");
+  });
+
+  it("builds only checked requests", () => {
+    expect(stageRequest(PRIMARY, { issuer: " https://idp.example.com/realms/a ", clientId: "", label: "Example" }).inputs)
+      .toEqual({ label: "Example", issuer: "https://idp.example.com/realms/a" });
+    expect(() => stageRequest(PRIMARY, {})).toThrow("empty");
+    expect(() => stageRequest(PRIMARY, { label: "a\nb" })).toThrow();
+    expect(() => secretRequest(PRIMARY, "")).toThrow("secret");
+    expect(personRequest(PRIMARY, "node.sso.clear-deny", "ana", ["ana"]).inputs).toEqual({ name: "ana" });
+    expect(() => personRequest(PRIMARY, "node.user.unlock", "eve", ["ana"])).toThrow("user");
+  });
+
+  it("loads the page through the registered reads, goes through the second step, and shows one-time values once", async () => {
+    const seen: Array<Record<string, unknown>> = [];
+    const transport = await connectAdmin(async message => {
+      seen.push(message);
+      if (message.type === "admin/nodes") return { status: 200, body: { primary: PRIMARY, nodes: [{ id: PRIMARY, name: "Primary", state: "online" }] } };
+      if (message.type === "admin/catalogue") return { status: 200, body: { actions: catalogue } };
+      if (message.type === "admin/pick") return { status: 200, body: { items: ["ana"] } };
+      if (message.type === "admin/stepUp") return { status: 200, body: { token: "t" } };
+      const fields: Record<string, unknown> = {
+        "node.sso.show": { mode: "optional", revision: 1, active: null, staged: false, lastTest: null },
+        "node.sso.preview": readyPreview, "node.sso.links": { links: [] }, "node.sso.denied": { records: [] },
+      };
+      if (message.action === "node.sso.mode" && !message.stepUp) return { status: 428, body: { stepUp: "required", risk: "danger" } };
+      if (message.action === "node.sso.temp-password") {
+        return { status: 200, body: { ok: true, result: { ok: true, summary: "Set", once: { password: "generated-once" } } } };
+      }
+      if (fields[String(message.action)]) return { status: 200, body: { ok: true, result: { ok: true, fields: fields[String(message.action)] } } };
+      return { status: 200, body: { ok: true, result: { ok: true, summary: "Done" } } };
+    }, true);
+    const snapshot = await loadSignin(transport, PRIMARY);
+    expect(snapshot?.status.mode).toBe("optional");
+    expect(requiredAvailable(snapshot?.preview)).toBe(true);
+
+    const request = modeRequest(PRIMARY, "optional", "required", snapshot?.preview, false);
+    expect(await submit(transport, request)).toEqual({ stepUp: "required", risk: "danger" });
+    expect(await submit(transport, request, "admin-pass")).toEqual({ summary: "Done" });
+    const temp = await submit(transport, personRequest(PRIMARY, "node.sso.temp-password", "ana", ["ana"]), "admin-pass");
+    expect("once" in temp ? temp.once : undefined).toEqual({ password: "generated-once" });
+
+    const html = render(h(SigninOnceDialog, { values: { password: "generated-once" }, close: () => {} }));
+    expect(html).toContain(signinText.tempPasswordOnce);
+
+    const page = render(h(AdminPage, { area: "accounts", node: transport.nodes[0], session: admin, transport, openJob: () => {} }));
+    expect(page).toContain(signinText.loading);
+    const plain = render(h(AdminPage, { area: "accounts", node: transport.nodes[0], session: { ...admin, role: "user" }, transport, openJob: () => {} }));
+    expect(plain).not.toContain(signinText.loading);
+  });
+});

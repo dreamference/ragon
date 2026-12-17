@@ -97,5 +97,15 @@
   "admin.ask.review.primary": "تُنفَّذ تغييرات الحسابات على العقدة الرئيسية {node}.",
   "admin.ask.review.cancelling": "جارٍ الإلغاء…",
   "admin.ask.review.alreadySubmitted": "أُرسل هذا التغيير بالفعل. راجع نتيجته في المهام.",
-  "admin.ask.review.cancelFailed": "لم تؤكد العقدة الإلغاء بعد. حاول مرة أخرى."
+  "admin.ask.review.cancelFailed": "لم تؤكد العقدة الإلغاء بعد. حاول مرة أخرى.",
+  "admin.signin.title": "تسجيل دخول المؤسسة",
+  "admin.signin.mode": "الوضع",
+  "admin.signin.off": "متوقف",
+  "admin.signin.optional": "اختياري",
+  "admin.signin.required": "إلزامي",
+  "admin.signin.preview": "معاينة التفعيل",
+  "admin.signin.recheck": "إعادة التحقق لدى المزوّد",
+  "admin.signin.links": "الروابط",
+  "admin.signin.signingKey": "مفتاح التوقيع",
+  "admin.signin.passwordPolicy": "تقرير سياسة كلمات المرور"
 }

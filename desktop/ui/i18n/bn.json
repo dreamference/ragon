@@ -97,5 +97,15 @@
   "admin.ask.review.primary": "অ্যাকাউন্টের পরিবর্তন প্রধান নোড {node}-এ চলে।",
   "admin.ask.review.cancelling": "বাতিল করা হচ্ছে…",
   "admin.ask.review.alreadySubmitted": "এই পরিবর্তনটি আগেই পাঠানো হয়েছে। ফলাফল Jobs-এ দেখুন।",
-  "admin.ask.review.cancelFailed": "নোড এখনও বাতিল নিশ্চিত করেনি। আবার চেষ্টা করুন।"
+  "admin.ask.review.cancelFailed": "নোড এখনও বাতিল নিশ্চিত করেনি। আবার চেষ্টা করুন।",
+  "admin.signin.title": "এন্টারপ্রাইজ সাইন-ইন",
+  "admin.signin.mode": "মোড",
+  "admin.signin.off": "বন্ধ",
+  "admin.signin.optional": "ঐচ্ছিক",
+  "admin.signin.required": "বাধ্যতামূলক",
+  "admin.signin.preview": "সক্রিয়করণ প্রাক-দর্শন",
+  "admin.signin.recheck": "প্রদানকারীর কাছে পুনরায় যাচাই",
+  "admin.signin.links": "লিঙ্ক",
+  "admin.signin.signingKey": "স্বাক্ষর কী",
+  "admin.signin.passwordPolicy": "পাসওয়ার্ড নীতির প্রতিবেদন"
 }

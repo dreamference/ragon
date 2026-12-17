@@ -97,5 +97,15 @@
   "admin.ask.review.primary": "Account changes run on the primary, {node}.",
   "admin.ask.review.cancelling": "Cancelling…",
   "admin.ask.review.alreadySubmitted": "This change was already submitted. Check Jobs for its result.",
-  "admin.ask.review.cancelFailed": "The node has not confirmed the cancellation. Try again."
+  "admin.ask.review.cancelFailed": "The node has not confirmed the cancellation. Try again.",
+  "admin.signin.title": "Enterprise sign-in",
+  "admin.signin.mode": "Mode",
+  "admin.signin.off": "Off",
+  "admin.signin.optional": "Optional",
+  "admin.signin.required": "Required",
+  "admin.signin.preview": "Activation preview",
+  "admin.signin.recheck": "Re-check with the provider",
+  "admin.signin.links": "Links",
+  "admin.signin.signingKey": "Signing key",
+  "admin.signin.passwordPolicy": "Password policy report"
 }

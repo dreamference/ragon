@@ -1,6 +1,12 @@
 [
   {
     "page": "accounts",
+    "id": "accounts.enterprise",
+    "kind": "control",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
     "id": "accounts.keys",
     "kind": "control",
     "perNode": false
@@ -21,6 +27,30 @@
     "page": "accounts",
     "id": "accounts.stop-target",
     "kind": "control",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "fact.accounts.enterprise-password-policy",
+    "kind": "fact",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "fact.accounts.enterprise-recheck",
+    "kind": "fact",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "fact.accounts.enterprise-signing-key",
+    "kind": "fact",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "fact.accounts.enterprise-status",
+    "kind": "fact",
     "perNode": false
   },
   {
@@ -75,6 +105,128 @@
     "kind": "field",
     "action": "node.group.set",
     "field": "tokensPerDay",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.sso.approve",
+    "kind": "action",
+    "action": "node.sso.approve",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.sso.approve-link",
+    "kind": "action",
+    "action": "node.sso.approve-link",
+    "perNode": false,
+    "perRow": true
+  },
+  {
+    "page": "accounts",
+    "id": "node.sso.clear-deny",
+    "kind": "action",
+    "action": "node.sso.clear-deny",
+    "perNode": false,
+    "perRow": true
+  },
+  {
+    "page": "accounts",
+    "id": "node.sso.endpoints",
+    "kind": "action",
+    "action": "node.sso.endpoints",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.sso.mode",
+    "kind": "action",
+    "action": "node.sso.mode",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.sso.mode.acknowledge",
+    "kind": "field",
+    "action": "node.sso.mode",
+    "field": "acknowledge",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.sso.mode.mode",
+    "kind": "field",
+    "action": "node.sso.mode",
+    "field": "mode",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.sso.secret",
+    "kind": "action",
+    "action": "node.sso.secret",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.sso.secret.secret",
+    "kind": "field",
+    "action": "node.sso.secret",
+    "field": "secret",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.sso.set",
+    "kind": "action",
+    "action": "node.sso.set",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.sso.set.clientId",
+    "kind": "field",
+    "action": "node.sso.set",
+    "field": "clientId",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.sso.set.issuer",
+    "kind": "field",
+    "action": "node.sso.set",
+    "field": "issuer",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.sso.set.label",
+    "kind": "field",
+    "action": "node.sso.set",
+    "field": "label",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.sso.set.webOrigin",
+    "kind": "field",
+    "action": "node.sso.set",
+    "field": "webOrigin",
+    "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.sso.temp-password",
+    "kind": "action",
+    "action": "node.sso.temp-password",
+    "perNode": false,
+    "perRow": true
+  },
+  {
+    "page": "accounts",
+    "id": "node.sso.test",
+    "kind": "action",
+    "action": "node.sso.test",
     "perNode": false
   },
   {
@@ -246,6 +398,14 @@
     "action": "node.user.stop",
     "field": "name",
     "perNode": false
+  },
+  {
+    "page": "accounts",
+    "id": "node.user.unlock",
+    "kind": "action",
+    "action": "node.user.unlock",
+    "perNode": false,
+    "perRow": true
   },
   {
     "page": "audit",

@@ -97,5 +97,15 @@
   "admin.ask.review.primary": "Les modifications de comptes s’exécutent sur le principal, {node}.",
   "admin.ask.review.cancelling": "Annulation…",
   "admin.ask.review.alreadySubmitted": "Cette modification a déjà été envoyée. Consultez son résultat dans Tâches.",
-  "admin.ask.review.cancelFailed": "Le nœud n’a pas confirmé l’annulation. Réessayez."
+  "admin.ask.review.cancelFailed": "Le nœud n’a pas confirmé l’annulation. Réessayez.",
+  "admin.signin.title": "Connexion d'entreprise",
+  "admin.signin.mode": "Fonctionnement",
+  "admin.signin.off": "Désactivé",
+  "admin.signin.optional": "Facultatif",
+  "admin.signin.required": "Obligatoire",
+  "admin.signin.preview": "Aperçu d'activation",
+  "admin.signin.recheck": "Nouvelle vérification auprès du fournisseur",
+  "admin.signin.links": "Liens",
+  "admin.signin.signingKey": "Clé de signature",
+  "admin.signin.passwordPolicy": "Rapport de la politique de mots de passe"
 }

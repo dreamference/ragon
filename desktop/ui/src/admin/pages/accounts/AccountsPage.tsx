@@ -24,6 +24,8 @@ import {
   type RegularKeyEntry,
 } from "./accounts";
 import { accountsText as text } from "./english";
+import { AccountDetail } from "./AccountDetail";
+import { parseLinks, personRequest, type LinkEntry } from "../signin/signin";
 
 type Pending = { request: Request; action: Action; handOverUser?: string };
 
@@ -118,9 +120,12 @@ export function AccountsPage({ node, session, transport, openJob }: {
   const find = (id: string) => catalogue.find(entry => entry.id === id);
   const primaryNode = transport.nodes.find(item => item.id === transport.primary);
 
+  const [links, setLinks] = useState<LinkEntry[]>([]);
+  const linksListed = catalogue.some(entry => entry.id === "node.sso.links");
   async function refresh() {
     const next = await loadAccounts(transport, node.id);
     setSnapshot(next);
+    if (linksListed) setLinks(parseLinks(await transport.read(node.id, "node.sso.links", {}).catch(() => undefined)) ?? []);
   }
 
   useEffect(() => {
@@ -129,6 +134,11 @@ export function AccountsPage({ node, session, transport, openJob }: {
     loadAccounts(transport, node.id)
       .then(next => { if (live) setSnapshot(next); })
       .catch(() => { if (live) setSnapshot(undefined); });
+    if (linksListed) {
+      transport.read(node.id, "node.sso.links", {})
+        .then(raw => { if (live) setLinks(parseLinks(raw) ?? []); })
+        .catch(() => { if (live) setLinks([]); });
+    }
     return () => { live = false; };
   }, [transport, node.id]);
 
@@ -230,6 +240,9 @@ export function AccountsPage({ node, session, transport, openJob }: {
               }}>
               {text.demote}
             </button>}
+            <AccountDetail account={account} link={links.find(item => item.username === account.username)} keys={snapshot.keys}
+              canUnlock={Boolean(find("node.user.unlock"))} busy={busy}
+              unlock={() => dispatch(find("node.user.unlock"), personRequest(node.id, "node.user.unlock", account.username, usernames))} />
             {account.username !== session.user && find("node.user.remove") && <button className="danger-button" type="button" disabled={busy}
               {...askRow("accounts", "node.user.remove", account.username)}
               onClick={() => dispatch(find("node.user.remove"), removeUserRequest(node.id, account.username, usernames))}>

@@ -97,5 +97,15 @@
   "admin.ask.review.primary": "Canje-canjen asusu suna gudana a kan babban node, {node}.",
   "admin.ask.review.cancelling": "Ana sokewa…",
   "admin.ask.review.alreadySubmitted": "An riga an aika wannan canjin. Duba sakamakonsa a Ayyuka.",
-  "admin.ask.review.cancelFailed": "Node bai tabbatar da sokewar ba tukuna. Sake gwadawa."
+  "admin.ask.review.cancelFailed": "Node bai tabbatar da sokewar ba tukuna. Sake gwadawa.",
+  "admin.signin.title": "Shiga na kamfani",
+  "admin.signin.mode": "Yanayi",
+  "admin.signin.off": "A kashe",
+  "admin.signin.optional": "Na zaɓi",
+  "admin.signin.required": "Wajibi",
+  "admin.signin.preview": "Duba kafin kunnawa",
+  "admin.signin.recheck": "Sake dubawa da mai bayarwa",
+  "admin.signin.links": "Hanyoyin haɗi",
+  "admin.signin.signingKey": "Makullin sa hannu",
+  "admin.signin.passwordPolicy": "Rahoton manufar kalmar sirri"
 }

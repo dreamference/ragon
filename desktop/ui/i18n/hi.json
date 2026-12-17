@@ -97,5 +97,15 @@
   "admin.ask.review.primary": "खाते के बदलाव प्राथमिक नोड {node} पर चलते हैं।",
   "admin.ask.review.cancelling": "रद्द किया जा रहा है…",
   "admin.ask.review.alreadySubmitted": "यह बदलाव पहले ही भेजा जा चुका है। इसका परिणाम Jobs में देखें।",
-  "admin.ask.review.cancelFailed": "नोड ने रद्द करने की पुष्टि नहीं की है। फिर से कोशिश करें।"
+  "admin.ask.review.cancelFailed": "नोड ने रद्द करने की पुष्टि नहीं की है। फिर से कोशिश करें।",
+  "admin.signin.title": "एंटरप्राइज़ साइन-इन",
+  "admin.signin.mode": "मोड",
+  "admin.signin.off": "बंद",
+  "admin.signin.optional": "वैकल्पिक",
+  "admin.signin.required": "अनिवार्य",
+  "admin.signin.preview": "सक्रियण पूर्वावलोकन",
+  "admin.signin.recheck": "प्रदाता से पुनः जाँच",
+  "admin.signin.links": "लिंक",
+  "admin.signin.signingKey": "हस्ताक्षर कुंजी",
+  "admin.signin.passwordPolicy": "पासवर्ड नीति रिपोर्ट"
 }

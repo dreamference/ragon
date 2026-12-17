@@ -97,5 +97,15 @@
   "admin.ask.review.primary": "اکاؤنٹ کی تبدیلیاں بنیادی نوڈ {node} پر چلتی ہیں۔",
   "admin.ask.review.cancelling": "منسوخ کیا جا رہا ہے…",
   "admin.ask.review.alreadySubmitted": "یہ تبدیلی پہلے ہی بھیجی جا چکی ہے۔ اس کا نتیجہ Jobs میں دیکھیں۔",
-  "admin.ask.review.cancelFailed": "نوڈ نے ابھی منسوخی کی تصدیق نہیں کی۔ دوبارہ کوشش کریں۔"
+  "admin.ask.review.cancelFailed": "نوڈ نے ابھی منسوخی کی تصدیق نہیں کی۔ دوبارہ کوشش کریں۔",
+  "admin.signin.title": "انٹرپرائز سائن اِن",
+  "admin.signin.mode": "موڈ",
+  "admin.signin.off": "بند",
+  "admin.signin.optional": "اختیاری",
+  "admin.signin.required": "لازمی",
+  "admin.signin.preview": "فعال کرنے کا پیشگی منظر",
+  "admin.signin.recheck": "فراہم کنندہ سے دوبارہ جانچ",
+  "admin.signin.links": "روابط",
+  "admin.signin.signingKey": "دستخطی کلید",
+  "admin.signin.passwordPolicy": "پاس ورڈ پالیسی کی رپورٹ"
 }
