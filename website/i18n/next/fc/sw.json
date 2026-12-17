@@ -1,9 +1,9 @@
 {
   "fc.heading": "Je, itaendesha kwenye mashine yangu?",
-  "fc.lead": "Mpya katika 0.9.10: safu moja kwa kila familia ya chipu na ukubwa wa kumbukumbu kutokana na vipimo vya ufaafu (kusoma tokeni 32K na kuandika tokeni 400), pamoja na amri ya ukaguzi ya kusoma pekee; kasi chaguomsingi za 0.9.10 zilizopimwa 6 Desemba 2026 zipo kwenye jedwali hapa chini. Mashine za 32 GB hukataliwa kwa ujumbe wa GiB. Ukurasa huu hausomi chochote kutoka kivinjari chako wala hautumi chochote.",
-  "fc.cmd.availability": "Amri hizi zitafanya kazi toleo jipya zaidi lililochapishwa litakapojumuisha faili za fit.sh na fit.ps1 za kupakua.",
   "fc.cmd.unix_label": "macOS na Linux",
   "fc.cmd.windows_label": "Windows kupitia PowerShell",
+  "fc.cmd.copy": "Nakili",
+  "fc.cmd.copied": "Imenakiliwa",
   "fc.col.machine": "Chipu na kumbukumbu",
   "fc.col.tier": "Ngazi",
   "fc.col.reading": "Kusoma",

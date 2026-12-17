@@ -1,9 +1,9 @@
 {
   "fc.heading": "Zai yi aiki a kan kwamfutata?",
-  "fc.lead": "Sabon a 0.9.10: layi ɗaya ga kowane dangin guntu da girman ƙwaƙwalwa daga ma'aunin dacewa (karatun alamu 32K da rubutun alamu 400), tare da umarnin dubawa na karatu kaɗai; gudun asali na 0.9.10 da aka auna a 6 Disamba 2026 yana cikin teburin gwaji a ƙasa. Ana ƙin na'urori masu 32 GB da saƙo a GiB. Wannan shafin ba ya karanta komai daga mashigarka kuma ba ya tura komai.",
-  "fc.cmd.availability": "Waɗannan umarnin za su yi aiki idan sabuwar sigar da aka wallafa ya ƙunshi fayilolin fit.sh da fit.ps1 don saukewa.",
   "fc.cmd.unix_label": "macOS da Linux",
   "fc.cmd.windows_label": "Windows ta PowerShell",
+  "fc.cmd.copy": "Kwafa",
+  "fc.cmd.copied": "An kwafa",
   "fc.col.machine": "Guntu da ƙwaƙwalwa",
   "fc.col.tier": "Mataki",
   "fc.col.reading": "Karatu",

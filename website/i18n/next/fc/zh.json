@@ -1,9 +1,9 @@
 {
   "fc.heading": "我的机器能运行吗？",
-  "fc.lead": "0.9.10 新增：按适配卡实测数据（32K 词元读取与 400 词元写入）列出各芯片系列与内存容量，并提供只读检测命令；2026 年 12 月 6 日实测的 0.9.10 默认速度见下方基准表。物理 32 GB 机器将以清晰的 GiB 提示拒绝。本页面不读取浏览器信息，也不发送任何数据。",
-  "fc.cmd.availability": "最新发布的版本提供 fit.sh 和 fit.ps1 两个下载文件后，即可使用这些命令。",
   "fc.cmd.unix_label": "macOS 和 Linux",
   "fc.cmd.windows_label": "Windows（通过 PowerShell）",
+  "fc.cmd.copy": "复制",
+  "fc.cmd.copied": "已复制",
   "fc.col.machine": "芯片与内存",
   "fc.col.tier": "级别",
   "fc.col.reading": "读取",

@@ -6,6 +6,7 @@ import html
 import importlib.util
 import json
 import re
+import sys
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -93,6 +94,7 @@ def test_every_fc_key_exists_in_every_language_file() -> None:
     en_fit = json.loads((FIT_I18N_DIR / "en.json").read_text(encoding="utf-8"))
     expected_keys = set(en_fit.keys())
     assert expected_keys and all(key.startswith("fc.") for key in expected_keys)
+    assert "fc.lead" not in expected_keys and "fc.cmd.availability" not in expected_keys
 
     table = json.loads(FIT_TABLE.read_text(encoding="utf-8"))
     for row in table["rows"]:
@@ -112,6 +114,7 @@ def test_every_fc_key_exists_in_every_language_file() -> None:
         lang_path = FIT_I18N_DIR / f"{code}.json"
         assert lang_path.is_file(), f"missing {lang_path}"
         lang_fit = json.loads(lang_path.read_text(encoding="utf-8"))
+        assert "fc.lead" not in lang_fit and "fc.cmd.availability" not in lang_fit, code
         missing_file = sorted(expected_keys - set(lang_fit.keys()))
         assert not missing_file, f"{code}: missing fc.* keys in fit/{code}.json: {missing_file}"
         merged = builder.next_strings(code)
@@ -147,8 +150,20 @@ def _assert_row_rendered(
         assert strings[row["compare"]["key"]] in tr_text, f"{code}: missing compare text"
 
 
+def _assert_heading_order(page_html: str, route: Path) -> None:
+    """Assert headings start at ``<h1>`` and never skip a heading level."""
+    levels = [int(level) for level in re.findall(r"<h([1-6])\b", page_html)]
+    assert levels and levels[0] == 1, (
+        f"{route}: expected first heading to be <h1>, got {levels[:3]}"
+    )
+    prev = levels[0]
+    for level in levels[1:]:
+        assert level <= prev + 1, f"{route}: heading order jumped from h{prev} to h{level}"
+        prev = level
+
+
 def test_fit_builder_and_section(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Render the table, commands and availability notice with a pre-asset release."""
+    """Render the commands and accessible fit table without the removed heading block or notice."""
     module = _load_builder_module()
     release = tmp_path / "release.txt"
     release.write_text("v0.9.9.2\n", encoding="utf-8")
@@ -163,10 +178,7 @@ def test_fit_builder_and_section(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 
     builder.build_front(tmp_path)
     english = builder.next_strings("en")
-    assert english["fc.cmd.availability"] == (
-        "These commands work once the latest published release includes both fit.sh and fit.ps1 "
-        "as downloads."
-    )
+    assert "fc.lead" not in english and "fc.cmd.availability" not in english
 
     routes = [(Path(lang["code"]) / "index.html", lang["code"]) for lang in languages]
     routes.append((Path("index.html"), "en"))
@@ -174,21 +186,137 @@ def test_fit_builder_and_section(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
         strings = builder.next_strings(code)
         page_html = (tmp_path / route).read_text(encoding="utf-8")
         assert page_html.count('id="fit"') == 1, route
+        _assert_heading_order(page_html, route)
         section = _fit_section(page_html)
         assert section == _fit_section((WEBSITE / route).read_text(encoding="utf-8"))
+        assert "<header" not in section and "<h2" not in section, code
         unescaped_section = html.unescape(section)
+        visible_text = html.unescape(re.sub(r"<[^>]+>", " ", section))
 
-        assert strings["fc.heading"] in unescaped_section
-        notice = strings["fc.cmd.availability"]
-        assert "fit.sh" in notice and "fit.ps1" in notice, code
-        notice_position = unescaped_section.index(notice)
-        assert notice_position < unescaped_section.index(FIT_CMD_UNIX)
-        assert notice_position < unescaped_section.index(FIT_CMD_WINDOWS)
+        assert strings["fc.heading"] not in visible_text, code
+        assert "New in 0.9.10: one row per chip family" not in unescaped_section, code
+        assert "These commands work once the latest published release" not in unescaped_section, (
+            code
+        )
+        assert f'<table class="fit-table" aria-label="{strings["fc.heading"]}">' in (
+            unescaped_section
+        ), code
+        assert FIT_CMD_UNIX in unescaped_section and FIT_CMD_WINDOWS in unescaped_section, code
 
         tr_list = _tbody_rows(section)
         assert len(tr_list) == len(rows), f"{code}: expected {len(rows)} rows, got {len(tr_list)}"
         for row, tr_html in zip(rows, tr_list, strict=True):
             _assert_row_rendered(code, row, tr_html, strings)
+
+
+def test_fit_command_lines_each_have_copy_button_matching_command(tmp_path: Path) -> None:
+    """Each check-command line carries a keyboard-usable copy button whose copied text equals the command."""
+    module = _load_builder_module()
+    builder = module.WebsiteBuilder
+    languages = builder.languages()
+    builder.build_front(tmp_path)
+
+    button_re = re.compile(
+        r'<button\s+type="button"\s+class="copy"\s+'
+        r'aria-label="([^"]+)"\s+data-done="([^"]+)"\s+data-copy="([^"]+)">([^<]+)</button>'
+    )
+    code_re = re.compile(r"<code>([^<]+)</code>")
+
+    routes = [(Path(lang["code"]) / "index.html", lang["code"]) for lang in languages]
+    routes.append((Path("index.html"), "en"))
+    for route, code in routes:
+        strings = builder.next_strings(code)
+        section = _fit_section((tmp_path / route).read_text(encoding="utf-8"))
+        cmd_lines = re.findall(r'<div class="fit-cmd">.*?</div>', section, re.DOTALL)
+        assert len(cmd_lines) == 2, f"{code}: expected 2 fit-cmd lines, got {len(cmd_lines)}"
+
+        aria_labels: list[str] = []
+        expected_pairs = (
+            ("fc.cmd.unix_label", FIT_CMD_UNIX),
+            ("fc.cmd.windows_label", FIT_CMD_WINDOWS),
+        )
+        for line_html, (label_key, expected_cmd) in zip(cmd_lines, expected_pairs, strict=True):
+            code_match = code_re.search(line_html)
+            assert code_match is not None, f"{code}: missing <code> in fit-cmd"
+            assert html.unescape(code_match.group(1)) == expected_cmd, code
+
+            btn_match = button_re.search(line_html)
+            assert btn_match is not None, f"{code}: missing button.copy in {line_html}"
+            aria_label, data_done, data_copy, btn_text = (
+                html.unescape(group) for group in btn_match.groups()
+            )
+            os_label = strings[label_key]
+            assert data_copy == expected_cmd, (
+                f"{code}: copied text {data_copy!r} != {expected_cmd!r}"
+            )
+            assert os_label not in data_copy, f"{code}: label leaked into copied command"
+            assert data_done == strings["fc.cmd.copied"], code
+            assert btn_text == strings["fc.cmd.copy"], code
+            assert aria_label == f"{strings['fc.cmd.copy']}: {os_label}", code
+            aria_labels.append(aria_label)
+
+        assert len(set(aria_labels)) == 2, (
+            f"{code}: copy buttons must have distinct accessible names"
+        )
+
+
+def _probe_copy_buttons_on_page(chrome: Any, url: str) -> dict[str, list[str]]:
+    """Open ``url`` in ``chrome``, click each ``#fit`` copy button, and return copied and shown texts."""
+    target = chrome.send("Target.createTarget", {"url": "about:blank"})["targetId"]
+    session = chrome.send("Target.attachToTarget", {"targetId": target, "flatten": True})[
+        "sessionId"
+    ]
+    try:
+        chrome.send("Page.enable", session=session)
+        chrome.send("Page.navigate", {"url": url}, session=session)
+        chrome.wait_event(session, lambda e: e.get("method") == "Page.loadEventFired", 30)
+        expression = """(async () => {
+          const copied = [];
+          Object.defineProperty(navigator, 'clipboard', {
+            configurable: true,
+            value: { writeText: (t) => { copied.push(t); return Promise.resolve(); } }
+          });
+          const btns = [...document.querySelectorAll('#fit .fit-cmd button.copy')];
+          const texts = [];
+          for (const b of btns) {
+            b.click();
+            await Promise.resolve();
+            texts.push(b.textContent);
+          }
+          return { copied, texts };
+        })()"""
+        result = chrome.send(
+            "Runtime.evaluate",
+            {"awaitPromise": True, "returnByValue": True, "expression": expression},
+            session=session,
+        )
+        return result["result"]["value"]
+    finally:
+        chrome.send("Target.closeTarget", {"targetId": target})
+
+
+def test_fit_copy_buttons_copy_exact_command_in_browser() -> None:
+    """Clicking each fit copy button in headless Chrome writes that line's exact command and shows Copied."""
+    spec = importlib.util.spec_from_file_location(
+        "site_quality_fit", REPO_ROOT / "scripts" / "site_quality.py"
+    )
+    assert spec is not None and spec.loader is not None
+    sq = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = sq
+    spec.loader.exec_module(sq)
+    binary = sq.find_chrome(None)
+    if binary is None:
+        pytest.skip("no Chrome")
+
+    chrome = sq.Chrome(binary, True)
+    try:
+        with sq.served(str(WEBSITE)) as base_url:
+            for path, expected_done in (("en/", "Copied"), ("ar/", "تم النسخ")):
+                probe = _probe_copy_buttons_on_page(chrome, base_url + path)
+                assert probe["copied"] == [FIT_CMD_UNIX, FIT_CMD_WINDOWS], path
+                assert probe["texts"] == [expected_done, expected_done], path
+    finally:
+        chrome.close()
 
 
 def test_no_script_reads_visitor_machine(tmp_path: Path) -> None:

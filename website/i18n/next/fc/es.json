@@ -1,9 +1,9 @@
 {
   "fc.heading": "¿Funcionará en mi equipo?",
-  "fc.lead": "Novedad en 0.9.10: una fila por familia de chip y tamaño de memoria según las mediciones de ajuste (lectura de 32K tokens y escritura de 400 tokens), más un comando de comprobación de solo lectura; las velocidades por defecto de 0.9.10 medidas el 6 de diciembre de 2026 figuran en la tabla inferior. Los equipos físicos de 32 GB se rechazan con un mensaje claro en GiB. Esta página no lee nada de tu navegador ni envía nada.",
-  "fc.cmd.availability": "Estos comandos funcionarán cuando la versión publicada más reciente incluya fit.sh y fit.ps1 como descargas.",
   "fc.cmd.unix_label": "macOS y Linux",
   "fc.cmd.windows_label": "Windows con PowerShell",
+  "fc.cmd.copy": "Copiar",
+  "fc.cmd.copied": "Copiado",
   "fc.col.machine": "Chip y memoria",
   "fc.col.tier": "Nivel",
   "fc.col.reading": "Lectura",

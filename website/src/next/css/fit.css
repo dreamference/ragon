@@ -1,9 +1,10 @@
 .fit { padding: 0; }
-.fit .section-intro { padding: var(--section-space) var(--gutter) 24px; }
-.fit-cmds { display: grid; gap: 12px; margin: 0 var(--gutter) 20px; }
-.fit-cmd { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 12px; padding: 12px 16px; background: var(--color-bg-soft); border: 1px solid var(--color-line); border-radius: var(--radius-card); }
+.fit-cmds { display: grid; gap: 12px; margin: var(--gutter) var(--gutter) 20px; }
+.fit-cmd { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 12px; padding-block: 10px; padding-inline: 16px 12px; background: var(--color-bg-soft); border: 1px solid var(--color-line); border-radius: var(--radius-card); }
 .fit-cmd-os { font-size: 13px; font-weight: 600; white-space: nowrap; }
-.fit-pre { margin: 0; overflow-x: auto; font-size: 13px; color: var(--color-code-ink); }
+.fit-pre { margin: 0; overflow-x: auto; font-size: 13px; color: var(--color-code-ink); direction: ltr; text-align: left; }
+.fit-cmd .copy { font: inherit; font-size: 12px; font-weight: 600; line-height: 1; white-space: nowrap; min-height: 32px; padding: 8px 12px; color: var(--color-code-ink); background: var(--color-bg); border: 1px solid var(--color-line); border-radius: var(--radius-button); cursor: pointer; transition: border-color var(--transition-fast), color var(--transition-fast); }
+.fit-cmd .copy:hover { border-color: var(--color-accent-ink); color: var(--color-accent-ink); }
 .fit-scroll { overflow-x: auto; margin: 0 var(--gutter) var(--gutter); border: 1px solid var(--color-line); border-radius: var(--radius-card); }
 .fit-table { border-collapse: collapse; width: 100%; min-width: 640px; text-align: start; }
 .fit-table th, .fit-table td { padding: 16px; vertical-align: top; text-align: start; border-bottom: 1px solid var(--color-line); border-inline-end: 1px solid var(--color-line); }
@@ -21,7 +22,8 @@
 .fit-na { color: var(--color-ink-soft); }
 .fit-source { font-variant-numeric: tabular-nums; font-size: 13px; color: var(--color-ink-soft); white-space: nowrap; }
 @media (max-width: 767px) {
-  .fit .section-intro { padding-block-end: 16px; }
-  .fit-cmd { grid-template-columns: minmax(0, 1fr); }
+  .fit-cmd { grid-template-columns: minmax(0, 1fr) auto; padding: 12px; }
+  .fit-cmd-os { white-space: normal; }
+  .fit-pre { grid-column: 1 / -1; grid-row: 2; }
   .fit-table th, .fit-table td { padding: 12px 10px; }
 }
