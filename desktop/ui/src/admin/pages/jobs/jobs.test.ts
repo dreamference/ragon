@@ -323,7 +323,7 @@ describe("F7 durable jobs view, drawer cancel/retry, and C12b 423 idle-lock dial
       }
       if (message.type === "admin/unlock") {
         if (message.password !== "correct-horse") {
-          return { status: 403, body: { error: "The password is wrong." } };
+          return { status: 403, body: { error: { code: "policy_refused", message: "The password is wrong.", requestId: "r1" } } };
         }
         locked = false;
         return { status: 200, body: { ok: true } };

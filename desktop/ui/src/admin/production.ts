@@ -314,8 +314,10 @@ function successful({ status, body }: Answer): ObjectValue {
 
 function errorMessage(body: unknown, fallback: string): string {
   if (body !== null && typeof body === "object" && !Array.isArray(body)) {
+    // v1 refusals are {error: {code, message}}; the older routes answer {error: "..."}.
     const raw = (body as ObjectValue).error;
-    if (typeof raw === "string" && raw.trim()) return raw.trim();
+    const text = raw !== null && typeof raw === "object" ? (raw as ObjectValue).message : raw;
+    if (typeof text === "string" && text.trim()) return text.trim();
   }
   return fallback;
 }
