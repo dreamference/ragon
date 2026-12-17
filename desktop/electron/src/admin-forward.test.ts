@@ -26,6 +26,12 @@ function recorder(status = 200, body = "{}") {
   return { seen, forwarder: new AdminForwarder(async () => TARGET, transport, async () => CA) };
 }
 
+// The list a picker request asks for, on v1's path or the old route's query.
+const listOf = (address: string) => {
+  const url = new URL(address);
+  return /\/choices\/([^/]+)$/.exec(url.pathname)?.[1] ?? url.searchParams.get("list");
+};
+
 describe("the forwarder checks in the main process", () => {
   it("refuses an unlisted message type before anything is sent", async () => {
     const { seen, forwarder } = recorder();
@@ -128,8 +134,8 @@ describe("the forwarder checks in the main process", () => {
       async () => TARGET,
       async (request) => {
         seen.push(request);
-        if (request.url.includes("list=node.user.list")) return { status: 200, body: JSON.stringify({ items: ["ana"] }) };
-        if (request.url.includes("list=node.user.keys")) return { status: 200, body: JSON.stringify({ items: [keySelector] }) };
+        if (listOf(request.url) === "node.user.list") return { status: 200, body: JSON.stringify({ items: [{ id: "ana" }] }) };
+        if (listOf(request.url) === "node.user.keys") return { status: 200, body: JSON.stringify({ items: [{ id: keySelector }] }) };
         return { status: 200, body: JSON.stringify({ ok: true, result: { ok: true, summary: "Revoked", fields: { name: "work", last_use: null } } }) };
       },
       async () => CA,
@@ -185,8 +191,8 @@ describe("the forwarder checks in the main process", () => {
     const seen: AdminRequest[] = [];
     const forwarder = new AdminForwarder(async () => TARGET, async request => {
       seen.push(request);
-      if (request.url.includes("/api/admin/pick")) {
-        return { status: 200, body: JSON.stringify({ items: ["nightly-run-1"] }) };
+      if (listOf(request.url)) {
+        return { status: 200, body: JSON.stringify({ items: [{ id: "nightly-run-1" }] }) };
       }
       return { status: 200, body: JSON.stringify({ ok: true }) };
     }, async () => CA);
@@ -225,6 +231,49 @@ describe("the forwarder checks in the main process", () => {
       nonce: NONCE,
     })).rejects.toBeInstanceOf(AdminRefusal);
     expect(seen).toHaveLength(6);
+  });
+});
+
+describe("what the forwarder sends on v1", () => {
+  const run = { type: "admin/run", node: NODE, action: "server.start", inputs: {}, nonce: NONCE };
+
+  it("sends a change to its route and gives the page the old route's shape", async () => {
+    const { seen, forwarder } = recorder(202, JSON.stringify({ id: "j1", state: "queued" }));
+    expect(await forwarder.forward(run)).toEqual({ status: 200, body: { ok: true, job: "j1" } });
+    expect(seen[0].url).toBe(`https://primary.example:3100/api/admin/v1/nodes/${NODE}/server:start`);
+    expect(seen[0].headers).toMatchObject({ Authorization: `Bearer ${TARGET.token}`, "Idempotency-Key": NONCE });
+  });
+
+  it("gives the page a greyed answer's reason", async () => {
+    const { forwarder } = recorder(503, JSON.stringify({ error: { code: "command_refused", message: "Not on this platform yet." } }));
+    expect(await forwarder.forward(run)).toEqual({
+      status: 200, body: { ok: false, result: { greyed: true, reason: "Not on this platform yet." } },
+    });
+  });
+
+  const primary = (statuses: Record<string, number>) => {
+    const seen: string[] = [];
+    const forwarder = new AdminForwarder(async () => TARGET, async request => {
+      const path = new URL(request.url).pathname;
+      seen.push(path);
+      const status = statuses[path] ?? 404;
+      // What `ragon web` answers for a path it hides or does not have.
+      return { status, body: status === 404 ? "Not found.\n" : "{}" };
+    }, async () => CA);
+    return { seen, forwarder };
+  };
+
+  it("says to update a primary without v1, and does not send the command to the old route", async () => {
+    const { seen, forwarder } = primary({ "/api/admin/catalogue": 200 });
+    await expect(forwarder.forward(run)).rejects.toThrow("Update the primary node");
+    expect(seen).not.toContain("/api/admin/run");
+  });
+
+  it("passes on a 404 from a primary that has v1, or that admits nothing", async () => {
+    for (const statuses of [{ "/api/admin/v1/session": 200 }, {}]) {
+      const { forwarder } = primary(statuses as Record<string, number>);
+      expect((await forwarder.forward(run)).status).toBe(404);
+    }
   });
 });
 
@@ -399,13 +448,13 @@ describe("the session and the trust root", () => {
     const seen: AdminRequest[] = [];
     const forwarder = new AdminForwarder(async () => current, async request => {
       seen.push(request);
-      return { status: 200, body: '{"items":["a"]}' };
+      return { status: 200, body: '{"items":[{"id":"a"}]}' };
     }, async () => CA);
     await forwarder.forward({ type: "admin/pick", node: member, list: "labs.list" });
     const run = { type: "admin/run", node: member, action: "labs.set", inputs: { switch: "b", on: true }, nonce: NONCE };
     await expect(forwarder.forward(run)).rejects.toThrow();
     await forwarder.forward({ ...run, node: NODE });
-    expect(new URL(seen[0].url).searchParams.get("node")).toBe(member);
+    expect(new URL(seen[0].url).pathname).toBe(`/api/admin/v1/nodes/${member}/choices/labs.list`);
     current = { ...TARGET, token: "replacement.sample.session" };
     await forwarder.forward(run);
     expect(seen).toHaveLength(3);
@@ -579,12 +628,12 @@ describe("the transport (a loopback server with its own certificate)", () => {
       async (request) => {
         seen.push(request);
         const url = new URL(request.url);
-        if (url.pathname === "/api/admin/pick") {
-          const list = url.searchParams.get("list");
+        const list = listOf(url.toString());
+        if (list) {
           if (list === "cert.list") return { status: 200, body: JSON.stringify({ items: [] }) };
-          if (list === "admin.keys") return { status: 200, body: JSON.stringify({ items: ["ops-monitor"] }) };
-          if (list === "node.user.list") return { status: 200, body: JSON.stringify({ items: ["ana"] }) };
-          if (list === "node.user.keys") return { status: 200, body: JSON.stringify({ items: [keySelector] }) };
+          if (list === "admin.keys") return { status: 200, body: JSON.stringify({ items: [{ id: "ops-monitor" }] }) };
+          if (list === "node.user.list") return { status: 200, body: JSON.stringify({ items: [{ id: "ana" }] }) };
+          if (list === "node.user.keys") return { status: 200, body: JSON.stringify({ items: [{ id: keySelector }] }) };
         }
         return { status: 200, body: JSON.stringify({ ok: true, result: { ok: true, fields: {} } }) };
       },
