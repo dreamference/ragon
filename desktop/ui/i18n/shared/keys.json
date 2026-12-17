@@ -51,7 +51,12 @@
     "admin.shell.en.sampleInvite",
     "admin.sidecars.sidecarsText.settingsPortLan",
     "admin.storage.storageText.kinds.caches",
-    "admin.usage.usageText.total"
+    "admin.usage.usageText.total",
+    "admin.shell.catalogueText.fields.kind",
+    "admin.shell.catalogueText.fields.service",
+    "admin.shell.areaMenu.infrastructure",
+    "admin.accounts.accountsText.colActions",
+    "admin.accounts.accountsText.openInvites"
   ],
   "bn": [
     "admin.shell.areas.labs",
@@ -79,7 +84,8 @@
     "admin.storage.storageText.kinds.caches",
     "admin.storage.storageText.kinds.logs",
     "admin.usage.usageText.tokens",
-    "admin.usage.usageText.total"
+    "admin.usage.usageText.total",
+    "admin.shell.catalogueText.fields.item"
   ],
   "id": [
     "admin.dashboard.dashboardText.metrics.disk",
@@ -99,7 +105,9 @@
     "admin.sidecars.sidecarsText.settingsPortLan",
     "admin.sidecars.sidecarsText.settingsPortLoopback",
     "admin.sidecars.sidecarsText.settingsVoice",
-    "admin.usage.usageText.total"
+    "admin.usage.usageText.total",
+    "admin.shell.catalogueText.fields.model",
+    "admin.signin.signinText.modeLabel"
   ],
   "ur": [
     "admin.shell.en.sampleAccount",
@@ -133,7 +141,9 @@
     "admin.sidecars.sidecarsText.settingsPortLan",
     "admin.storage.storageText.kinds.caches",
     "admin.usage.usageText.key",
-    "admin.usage.usageText.tokens"
+    "admin.usage.usageText.tokens",
+    "admin.shell.catalogueText.fields.generation",
+    "admin.shell.catalogueText.fields.repo"
   ],
   "ja": [
     "admin.shell.areas.labs",
@@ -144,7 +154,6 @@
   "pcm": [
     "admin.accounts.accountsText.accountGroup",
     "admin.accounts.accountsText.groupName",
-    "admin.accounts.accountsText.keysHeading",
     "admin.accounts.accountsText.removeGroup",
     "admin.accounts.accountsText.resetHeading",
     "admin.accounts.accountsText.roleAdmin",
@@ -154,7 +163,6 @@
     "admin.accounts.accountsText.stopHeading",
     "admin.accounts.accountsText.stopSession",
     "admin.audit.auditText.anyNode",
-    "admin.audit.auditText.from",
     "admin.audit.auditText.result",
     "admin.audit.auditText.via.key",
     "admin.audit.auditText.via.phone",
@@ -357,6 +365,7 @@
     "admin.sidecars.sidecarsText.settingsConfig",
     "admin.sidecars.sidecarsText.settingsPortLan",
     "admin.sidecars.sidecarsText.settingsPortLoopback",
-    "admin.sidecars.sidecarsText.settingsVoice"
+    "admin.sidecars.sidecarsText.settingsVoice",
+    "admin.shell.catalogueText.fields.model"
   ]
 }

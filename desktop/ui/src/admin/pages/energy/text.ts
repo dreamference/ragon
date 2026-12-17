@@ -1,5 +1,5 @@
 // English source for the Energy page; the keys move into the translation table in one step.
-import { localized } from "../../../i18n";
+import { localized, msg } from "../../../i18n";
 export const energyText = localized({
   title: "Energy",
   period: "Period", day: "Last day", week: "Last 7 days", month: "Last 30 days", refresh: "Refresh readings",
@@ -18,29 +18,29 @@ export const energyText = localized({
   noMatchingReadings: "No readings match this filter.",
   showingReadings: (start: number, end: number, matching: number, total: number) =>
     matching === 0
-      ? `0 of ${total} readings`
+      ? msg("0 of {total} readings", { total })
       : start === 1 && end === matching && matching === total
-        ? `Showing ${total} ${total === 1 ? "reading" : "readings"}`
+        ? msg("Showing {total, plural, one {# reading} other {# readings}}", { total })
         : start === 1 && end === matching
-          ? `Showing ${matching} of ${total} readings`
-          : `Showing ${start}–${end} of ${matching} readings`,
+          ? msg("Showing {matching} of {total} readings", { matching, total })
+          : msg("Showing {start}–{end} of {matching} readings", { start, end, matching }),
   dailyToolbar: "Daily energy estimate controls",
   filterDaily: "Filter days",
   filterDailyPlaceholder: "Date or Wh",
   noMatchingDays: "No daily estimates match this filter.",
   showingDays: (start: number, end: number, matching: number, total: number) =>
     matching === 0
-      ? `0 of ${total} days`
+      ? msg("0 of {total} days", { total })
       : start === 1 && end === matching && matching === total
-        ? `Showing ${total} ${total === 1 ? "day" : "days"}`
+        ? msg("Showing {total, plural, one {# day} other {# days}}", { total })
         : start === 1 && end === matching
-          ? `Showing ${matching} of ${total} days`
-          : `Showing ${start}–${end} of ${matching} days`,
+          ? msg("Showing {matching} of {total} days", { matching, total })
+          : msg("Showing {start}–{end} of {matching} days", { start, end, matching }),
   estimate: "Energy per day is an estimate from the sampled watts.",
   quietTitle: "Background quiet hours",
   quietNote: "Indexing, Night Shift and benchmarks do not start inside these hours. They are not the phone quiet hours of the alerts.",
   quietUtc: "Quiet hours (UTC)", off: "Quiet hours are off.", clear: "Clear quiet hours",
-  quietNow: (from: string, to: string) => `Current quiet hours: ${from} to ${to} UTC.`,
+  quietNow: (from: string, to: string) => msg("Current quiet hours: {from} to {to} UTC.", { from, to }),
   history: "Readings",
   quietFrom: "From (HH:MM)", quietTo: "To (HH:MM)", save: "Save quiet hours",
   badTime: "Enter both times as HH:MM, and not the same time twice.",

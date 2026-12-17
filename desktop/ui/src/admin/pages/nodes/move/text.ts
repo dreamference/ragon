@@ -16,7 +16,7 @@ export const moveText = localized({
   rollback: "If any step fails, every change is rolled back and nothing moves.",
   cuts: (from: string, to: string) =>
     msg("Your connection to {from} will drop. The page reconnects when it is back, or open Admin mode on {to}.", { from, to }),
-  localConfirm: (primary: string) => `Type ${primary} to confirm the move.`,
+  localConfirm: (primary: string) => msg("Type {primary} to confirm the move.", { primary }),
   stepUp: "Type your password again to move the primary.",
   running: (to: string) => msg("Moving the primary to {to}…", { to }),
   steps: {

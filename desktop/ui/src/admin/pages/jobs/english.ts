@@ -1,5 +1,6 @@
 // English source for the Jobs page and drawer; keys move into the translation table in one step.
-export const jobsText = {
+import { localized, msg } from "../../../i18n";
+export const jobsText = localized({
   title: "Jobs",
   refresh: "Refresh jobs",
   refreshing: "Refreshing…",
@@ -8,7 +9,7 @@ export const jobsText = {
   filterActive: "Active",
   filterCompleted: "Completed",
   scopeLabel: "Scope",
-  scopeNode: (node: string) => `Selected node (${node})`,
+  scopeNode: (node: string) => msg("Selected node ({node})", { node }),
   scopeFleet: "All fleet nodes",
   emptyNode: "No jobs for this node.",
   emptyFiltered: "No jobs match the selected filter.",
@@ -21,7 +22,7 @@ export const jobsText = {
   colDetails: "Details",
   openDetails: "View job",
   drawerTitle: "Job details",
-  headingOnNode: (label: string, node: string) => `${label} on ${node}`,
+  headingOnNode: (label: string, node: string) => msg("{label} on {node}", { label, node }),
   states: {
     queued: "Queued",
     running: "Running",
@@ -39,7 +40,7 @@ export const jobsText = {
   fieldStartedBy: "Started by",
   fieldProgress: "Progress",
   fieldResult: "Result",
-  progressText: (percent: number, stage?: string) => (stage ? `${percent}% · ${stage}` : `${percent}%`),
+  progressText: (percent: number, stage?: string) => (stage ? msg("{percent}% · {stage}", { percent, stage }) : msg("{percent}%", { percent })),
   logHeading: "Log output",
   noLogYet: "No log output recorded yet.",
   loadingDetails: "Loading job details…",
@@ -93,4 +94,4 @@ export const jobsText = {
     "swe-bench.eval": "Grade SWE-bench run",
     "swe-bench.clean": "Clean SWE-bench artifacts",
   } as Readonly<Record<string, string>>,
-};
+});

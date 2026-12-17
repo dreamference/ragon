@@ -78,11 +78,11 @@ export const keysText = localized({
   statusActive: "Active",
   statusRevoked: "Revoked",
   statusExpired: "Expired",
-  statusRevokedAt: (when: string) => `Revoked · ${when}`,
-  statusActiveExpires: (when: string) => `Active · expires ${when}`,
-  statusExpiredAt: (when: string) => `Expired · ${when}`,
+  statusRevokedAt: (when: string) => msg("Revoked · {when}", { when }),
+  statusActiveExpires: (when: string) => msg("Active · expires {when}", { when }),
+  statusExpiredAt: (when: string) => msg("Expired · {when}", { when }),
   createdLabel: "created",
-  createdDetail: (when: string) => `Created ${when}`,
+  createdDetail: (when: string) => msg("Created {when}", { when }),
   lastUseLabel: "last use",
   expiresKeyLabel: "expires",
   revokedAtLabel: "revoked",
@@ -95,17 +95,17 @@ export const keysText = localized({
   allScopes: "All scopes",
   scopeUserApi: "User API",
   scopeAdminApi: "Admin API",
-  scopeAdminActions: (actions: string) => `Admin API (${actions})`,
+  scopeAdminActions: (actions: string) => msg("Admin API ({actions})", { actions }),
   filterStatus: "Status",
   allStatuses: "All statuses",
   clearFilters: "Clear filters",
   noMatchingKeys: "No API keys match the current filter.",
   showingKeys: (start: number, end: number, matching: number, total: number) =>
     matching === 0
-      ? `0 of ${total} API keys`
+      ? msg("0 of {total} API keys", { total })
       : start === 1 && end === matching
-        ? `Showing ${matching} of ${total} API ${total === 1 ? "key" : "keys"}`
-        : `Showing ${start}–${end} of ${matching} API keys`,
+        ? msg("Showing {matching} of {total, plural, one {# API key} other {# API keys}}", { matching, total })
+        : msg("Showing {start}–{end} of {matching} API keys", { start, end, matching }),
 
   colName: "Name",
   colOwner: "Owner",
@@ -114,7 +114,7 @@ export const keysText = localized({
   colExpiryStatus: "Expiry / status",
   colActions: "Actions",
   rowMenuLabel: "Actions",
-  rowMenuAria: (name: string, owner: string) => `Actions for ${name} (${owner})`,
+  rowMenuAria: (name: string, owner: string) => msg("Actions for {name} ({owner})", { name, owner }),
   noRowActions: "No actions available",
 
   revokeRegularButton: "Revoke key",

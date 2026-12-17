@@ -45,7 +45,7 @@ export const sidecarsText = localized({
   memoryLabel: "Memory",
   settingsLabel: "Settings",
   servicesHeading: "Services",
-  moreLabel: (service: string) => `More actions and settings: ${service}`,
+  moreLabel: (service: string) => msg("More actions and settings: {service}", { service }),
   stateRunning: "Running",
   stateStopped: "Stopped",
   stateOnDemand: "On-demand",

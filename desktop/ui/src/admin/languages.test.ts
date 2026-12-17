@@ -57,7 +57,7 @@ describe("Admin in the reader's language", () => {
   // A page that leaks English shows a run of Latin words in Japanese. Allowed: product and model names, the
   // sample data, each language's own name, commands, and an option whose label is its machine value (a CLI flag value).
   const names = new Set(["Ragon", "app-server", "Primary", "Member", "Node", "Night", "Shift", "SWE-bench", "NVIDIA",
-    "GB10", "Linux", "Matrix", "cpp", "rust", "java", "ruby", "php", "txt", "Telegram", "Discord", "Signal", "SearXNG", "Forge", "Labs", "UTC", "ana",
+    "GB10", "Linux", "Matrix", "cpp", "rust", "java", "ruby", "php", "txt", "multilingual", "Claude", "Code", "Telegram", "Discord", "Signal", "SearXNG", "Forge", "Labs", "UTC", "ana",
     ...Object.values(adminLanguageNames).flatMap(name => name.split(" "))]);
   const allowedWord = (word: string) => names.has(word) || /^(sample[-\w]*|Qwen[\w.-]*|ragon(-admin)?|\d+)$/.test(word);
   const withoutValueOptions = (html: string) => html.replace(/<option value="([^"]*)"[^>]*>\1<\/option>/g, " ");
@@ -68,7 +68,7 @@ describe("Admin in the reader's language", () => {
     const html = withoutValueOptions(render(h(AdminPage, { area, node, session: admin, transport, openJob: noop, developerEnabled: true })));
     const text = `${visible(html)} | ${attributes(html)}`;
     const runs = Array.from(text.matchAll(/[A-Za-z][A-Za-z'’-]{2,}(?: [A-Za-z][A-Za-z'’-]{2,})+/g), match => match[0])
-      .filter(run => !/^ragon(-admin)? /.test(run) && !run.split(" ").every(allowedWord));
+      .filter(run => !/^ragon(-admin)? /.test(run) && run !== "cargo test" && !run.split(" ").every(allowedWord));
     expect(runs).toEqual([]);
   });
 

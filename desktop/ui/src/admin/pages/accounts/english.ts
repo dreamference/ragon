@@ -33,10 +33,10 @@ export const accountsText = localized({
   clearFilters: "Clear filters",
   showingPeople: (start: number, end: number, matching: number, total: number) =>
     matching === 0
-      ? `0 of ${total} ${total === 1 ? "person" : "people"}`
+      ? msg("0 of {total, plural, one {# person} other {# people}}", { total })
       : start === 1 && end === matching
-        ? `Showing ${matching} of ${total} ${total === 1 ? "person" : "people"}`
-        : `Showing ${start}–${end} of ${matching} people`,
+        ? msg("Showing {matching} of {total, plural, one {# person} other {# people}}", { matching, total })
+        : msg("Showing {start}–{end} of {matching} people", { start, end, matching }),
 
   colName: "Name",
   colRole: "Role",
@@ -50,12 +50,12 @@ export const accountsText = localized({
 
   viewPersonDetails: "Details",
   hidePersonDetails: "Hide details",
-  personDetailsAria: (name: string) => `Details for ${name}`,
-  personDetailHeading: (name: string) => `Account details: ${name}`,
+  personDetailsAria: (name: string) => msg("Details for {name}", { name }),
+  personDetailHeading: (name: string) => msg("Account details: {name}", { name }),
   closePersonDetails: "Close details",
   effectiveLimitsLabel: "Effective limits",
   effectiveLimitsValue: (sessions: string, tokens: string) =>
-    `${sessions} sessions · ${tokens} tokens / UTC day`,
+    msg("{sessions} sessions · {tokens} tokens / UTC day", { sessions, tokens }),
   boundChatsLabel: "Bound chats",
   roleSectionHeading: "Role and access",
 
@@ -69,7 +69,7 @@ export const accountsText = localized({
     selfDemote
       ? msg("Demote {name} to user on {node}'s primary accounts store. You will lose Admin mode now.", { name, node })
       : msg("Demote {name} to user on {node}'s primary accounts store.", { name, node }),
-  detail: (name: string) => `Details of ${name}`,
+  detail: (name: string) => msg("Details of {name}", { name }),
   localId: "Local ID",
   methods: "Sign-in methods",
   methodPassword: "password",
@@ -88,13 +88,13 @@ export const accountsText = localized({
   lockState: "Lock state",
   lockUnknown: "Not reported by this node.",
   notLocked: "Not locked.",
-  lockedFor: (minutes: number) => `Locked for about ${minutes} more minute(s).`,
+  lockedFor: (minutes: number) => msg("Locked for about {minutes} more minute(s).", { minutes }),
   keyInventory: "Keys",
   bindingInventory: "Bindings",
   none: "None",
   unlock: "Unlock account",
   unlockEffect: (name: string, node: string) =>
-    `Clear the sign-in lock of ${name} on ${node}'s primary accounts store.`,
+    msg("Clear the sign-in lock of {name} on {node}'s primary accounts store.", { name, node }),
   deleteUser: "Delete user",
   deleteEffect: (name: string, node: string) =>
     msg("Disable {name} on {node}'s primary accounts store, revoke keys and devices at once, and keep data 30 days.", { name, node }),
@@ -111,7 +111,7 @@ export const accountsText = localized({
   openInvites: "Invitations",
   noInvites: "No open invites.",
   revokeInvite: "Revoke invite",
-  revokeInviteAria: (id: string) => `Revoke invite ${id}`,
+  revokeInviteAria: (id: string) => msg("Revoke invite {id}", { id }),
   onceLink: "Invite link",
   onceCode: "Invite code",
   onceQr: "Invite QR code",
@@ -142,14 +142,14 @@ export const accountsText = localized({
   noGroups: "No groups yet.",
   noMembers: "No members",
   groupLimitsSummary: (sessions: string, tokens: string) =>
-    `${sessions} sessions · ${tokens} tokens / day`,
+    msg("{sessions} sessions · {tokens} tokens / day", { sessions, tokens }),
   groupName: "Group name",
   groupMembers: "Group members",
   groupSessions: "Group max sessions (optional)",
   groupTokens: "Group max tokens per day (optional)",
   saveGroup: "Save group",
   removeGroup: "Remove group",
-  removeGroupAria: (group: string) => `Remove group ${group}`,
+  removeGroupAria: (group: string) => msg("Remove group {group}", { group }),
   groupSetEffect: (group: string, node: string) =>
     msg("Save group {group} on {node}'s primary accounts store.", { group, node }),
   groupRemoveEffect: (group: string, node: string) =>
@@ -157,9 +157,9 @@ export const accountsText = localized({
 
   stopHeading: "Devices and sessions",
   noDevicesOrSessions: "No signed-in devices or active sessions.",
-  devicesSummary: (devices: string) => `Signed-in devices: ${devices}`,
-  sessionsSummary: (count: number) => `${count} active ${count === 1 ? "session" : "sessions"}`,
-  sessionOptionLabel: (device: string, client: string, id: string) => `${device} (${client} #${id})`,
+  devicesSummary: (devices: string) => msg("Signed-in devices: {devices}", { devices }),
+  sessionsSummary: (count: number) => msg("{count, plural, one {# active session} other {# active sessions}}", { count }),
+  sessionOptionLabel: (device: string, client: string, id: string) => msg("{device} ({client} #{id})", { device, client, id }),
   stopAccount: "Session account",
   stopKind: "Stop target kind",
   stopDevice: "Device",
@@ -175,7 +175,7 @@ export const accountsText = localized({
   noKeys: "No live regular API keys.",
   keysUnavailable: "The primary API key store is unavailable.",
   revokeKey: "Revoke key",
-  revokeKeyAria: (keyName: string, username: string) => `Revoke key ${keyName} (${username})`,
+  revokeKeyAria: (keyName: string, username: string) => msg("Revoke key {keyName} ({username})", { keyName, username }),
   revokeKeyEffect: (keyName: string, username: string, node: string) =>
     msg("Revoke API key {keyName} of {username} on {node}'s primary accounts store and notify the user.", { keyName, username, node }),
 
@@ -183,18 +183,18 @@ export const accountsText = localized({
   noRemoved: "No removed accounts in the 30-day keep.",
   keptUntil: (when: string) => msg("Kept until {when}", { when }),
   restoreUser: "Restore account",
-  restoreNamed: (name: string) => `Restore account ${name}`,
+  restoreNamed: (name: string) => msg("Restore account {name}", { name }),
   restoreEffect: (name: string, node: string) =>
     msg("Restore {name} on {node}'s primary accounts store.", { name, node }),
   purgeUser: "Delete permanently",
   purgeHeading: "Delete permanently",
   purgeNote: "A removed account is deleted on its kept-until date. Deleting it now cannot be undone and the account can no longer be restored.",
-  purgeNamed: (name: string) => `Delete ${name} permanently`,
+  purgeNamed: (name: string) => msg("Delete {name} permanently", { name }),
   purgeEffect: (name: string, node: string) =>
     msg("Permanently delete {name} and their kept data now on {node}'s primary accounts store.", { name, node }),
-  purgeDeadline: (name: string, when: string) => `Without this, ${name} can be restored until ${when}.`,
+  purgeDeadline: (name: string, when: string) => msg("Without this, {name} can be restored until {when}.", { name, when }),
   purgeLoss: "Lost for good: the account and the data kept for it, including its saved chat bindings and usage history. Its keys and sign-ins were already revoked when it was removed; restoring does not bring them back either.",
-  deleteNamed: (name: string) => `Delete user ${name}`,
+  deleteNamed: (name: string) => msg("Delete user {name}", { name }),
 
   choose: "Choose a value",
   accountGroup: (group: string) => ` · ${msg("group {group}", { group })}`,

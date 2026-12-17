@@ -103,7 +103,7 @@ function TagControls({ card, canTag, busy, onTagSet, onTagRemove }: {
   return <div className="admin-node-tags">
     {card.tags.length === 0 ? <span>{t.noTags}</span> : card.tags.map(tag => <span key={tag} className="admin-tag">
       <span>{tag}</span>
-      {canTag && <button type="button" disabled={busy} aria-label={`${t.removeTag(tag)} on ${card.name}`}
+      {canTag && <button type="button" disabled={busy} aria-label={t.removeTagOn(tag, card.name)}
         {...askRow("dashboard", "fleet.tag.remove", tag, card.id)}
         onClick={() => onTagRemove(card.id, tag)}>×</button>}
     </span>)}
@@ -111,7 +111,7 @@ function TagControls({ card, canTag, busy, onTagSet, onTagRemove }: {
       event.preventDefault();
       if (draft.trim()) { onTagSet(card.id, draft); setDraft(""); }
     }}>
-      <input {...askAnchor("dashboard", "fleet.tag.set.tag", card.id)} aria-label={`${t.newTag} for ${card.name}`} value={draft} placeholder={t.newTag}
+      <input {...askAnchor("dashboard", "fleet.tag.set.tag", card.id)} aria-label={t.newTagFor(card.name)} value={draft} placeholder={t.newTag}
         autoComplete="off" onChange={event => setDraft(event.target.value)} />
       <button type="submit" disabled={busy || !draft.trim()}>{t.addTag}</button>
     </form>}

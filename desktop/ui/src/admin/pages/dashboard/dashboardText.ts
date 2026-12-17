@@ -42,6 +42,8 @@ export const dashboardText = localized({
   newTag: "New tag",
   addTag: "Add tag",
   removeTag: (tag: string) => msg("Remove tag {tag}", { tag }),
+  removeTagOn: (tag: string, node: string) => msg("Remove tag {tag} on {node}", { tag, node }),
+  newTagFor: (node: string) => msg("New tag for {node}", { node }),
   cardsView: "Cards",
   tableView: "Table",
   fleetToolbar: "Fleet controls",
@@ -57,12 +59,12 @@ export const dashboardText = localized({
   showingNodes: (shown: number, total: number) => msg("Showing {shown} of {total, plural, one {# node} other {# nodes}}", { shown, total }),
   showingNodesPaged: (start: number, end: number, matching: number, total: number) =>
     matching === 0
-      ? `Showing 0 of ${total} nodes`
+      ? msg("Showing 0 of {total} nodes", { total })
       : start === 1 && end === matching
-        ? `Showing ${matching} of ${total} nodes`
+        ? msg("Showing {matching} of {total} nodes", { matching, total })
         : matching === total
-          ? `Showing ${start}–${end} of ${total} nodes`
-          : `Showing ${start}–${end} of ${matching} matching nodes (${total} total)`,
+          ? msg("Showing {start}–{end} of {total} nodes", { start, end, total })
+          : msg("Showing {start}–{end} of {matching} matching nodes ({total} total)", { start, end, matching, total }),
   noMatchingNodes: "No nodes match the current search and filters.",
   clearFilters: "Clear filters",
   layoutGroup: "Layout",
@@ -70,23 +72,24 @@ export const dashboardText = localized({
   nodeColumn: "Node",
   stateColumn: "State",
   selectNode: (name: string) => msg("Select {name}", { name }),
-  selectVisibleNodes: (count: number) => `Select ${count} visible ${count === 1 ? "node" : "nodes"}`,
+  selectVisibleNodes: (count: number) => msg("Select {count, plural, one {# visible node} other {# visible nodes}}", { count }),
   selectedScoped: (visibleSelected: number, matching: number, isFiltered: boolean, excluded: number) => {
     if (visibleSelected === 0 && excluded === 0) return "";
-    const noun = matching === 1 ? "node" : "nodes";
-    if (!isFiltered) return `${visibleSelected} of ${matching} fleet ${noun} selected`;
-    if (excluded > 0) {
-      return `${visibleSelected} of ${matching} matching ${noun} selected (${excluded} outside filter excluded)`;
+    if (!isFiltered) {
+      return msg("{visibleSelected} of {matching, plural, one {# fleet node} other {# fleet nodes}} selected", { visibleSelected, matching });
     }
-    return `${visibleSelected} of ${matching} matching ${noun} selected`;
+    if (excluded > 0) {
+      return msg("{visibleSelected} of {matching, plural, one {# matching node} other {# matching nodes}} selected ({excluded} outside filter excluded)", { visibleSelected, matching, excluded });
+    }
+    return msg("{visibleSelected} of {matching, plural, one {# matching node} other {# matching nodes}} selected", { visibleSelected, matching });
   },
   fleetAction: "Fleet action",
   runOnTag: (tag: string) => msg("Run on tag {tag}", { tag }),
   runOnSelected: (count: number) => msg("Run on {count} selected", { count }),
   runOnSelectedScoped: (count: number, isFiltered: boolean) =>
     isFiltered
-      ? `Run on ${count} selected matching ${count === 1 ? "node" : "nodes"}`
-      : `Run on ${count} selected ${count === 1 ? "node" : "nodes"}`,
+      ? msg("Run on {count, plural, one {# selected matching node} other {# selected matching nodes}}", { count })
+      : msg("Run on {count, plural, one {# selected node} other {# selected nodes}}", { count }),
   unavailableValue: "Unavailable",
   offlineTelemetryNotice: "Live readings are unavailable while this node is offline.",
   retryNodeCheck: "Retry check",
@@ -99,11 +102,8 @@ export const dashboardText = localized({
   nodeChartLabel: (node: string, metric: string) => msg("{node} {metric} chart", { node, metric }),
   more: "More",
   tilesTitle: "Fleet metrics",
-  layoutGroup: "Layout",
   fleetCards: "Fleet cards",
   selectColumn: "Select",
-  nodeColumn: "Node",
-  stateColumn: "State",
   tileOnline: (online: number, total: number) => msg("{online} of {total} online", { online, total }),
   tileServing: (serving: number, sessions: number) =>
     msg("{serving} serving · {sessions, plural, one {# session} other {# sessions}}", { serving, sessions }),
