@@ -63,10 +63,15 @@ SCOPE_ADMIN: Final[str] = "admin"
 # Root actions the web runtime still hands to the runner (runtime.rs `allows_runtime_root`); every
 # other root action is the root-ticket dispatcher's (ticket) or a human's (manual).
 RUNTIME_ROOT_ACTIONS: Final[frozenset[str]] = frozenset(
-    {"host.setup", "host.root-helper.install", "host.root-helper.remove"}
+    {"host.setup", "host.root-helper.install", "host.root-helper.remove", "update.full"}
 )
 PURE_INSTRUCTION_ACTIONS: Final[frozenset[str]] = frozenset(
-    {"host.root-helper.install", "host.root-helper.remove", "host.root-helper.status"}
+    {
+        "host.root-helper.install",
+        "host.root-helper.remove",
+        "host.root-helper.status",
+        "update.full",
+    }
 )
 # Read-labelled catalogue entries that enqueue work, mutate state, or fan out when invoked.
 NON_WARM_READ_ACTIONS: Final[frozenset[str]] = frozenset(

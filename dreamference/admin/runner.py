@@ -472,6 +472,7 @@ class AdminRunner:
                 HOST_HELPER_STATUS: cls.host_root_helper_status,
                 HOST_HELPER_INSTALL: cls.host_root_helper_install,
                 HOST_HELPER_REMOVE: cls.host_root_helper_remove,
+                **cls._update_power_handlers(),
                 DIAG_BUNDLE: cls.diag_bundle,
                 AIRGAP_STATUS: cls.airgap_status,
                 AIRGAP_SET: cls.airgap_set,
@@ -1157,6 +1158,7 @@ class AdminRunner:
 
             node_id = NodeIdentity.read()
             resolved["node.list"] = [node_id] if node_id else []
+        cls._apply_update_power_lists(action, lists, resolved)
         if lists is None and action in (AUDIT_SEARCH, PLACEMENT_SET):
             resolved["node.list"] = AdminLocalReads.known_node_ids()
             if action == PLACEMENT_SET:
@@ -3267,6 +3269,20 @@ class AdminRunner:
             "summary": MANUAL_HELPER_REMOVE,
             "fields": {"manual": MANUAL_HELPER_REMOVE, "command": MANUAL_HELPER_REMOVE},
         }
+
+    @staticmethod
+    def _update_power_handlers() -> dict[str, Handler]:
+        from dreamference.admin.update_power_actions import AdminUpdatePowerActions
+
+        return AdminUpdatePowerActions.runner_handlers()
+
+    @staticmethod
+    def _apply_update_power_lists(
+        action: str, lists: Mapping[str, Any] | None, resolved: dict[str, Any]
+    ) -> None:
+        from dreamference.admin.update_power_actions import AdminUpdatePowerActions
+
+        AdminUpdatePowerActions.apply_picker_lists(action, lists, resolved)
 
     @classmethod
     def diag_bundle(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:

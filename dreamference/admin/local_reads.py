@@ -199,6 +199,12 @@ class AdminLocalReads:
         return seen
 
     @staticmethod
+    def _node_services_choices() -> list[str]:
+        from dreamference.admin.update_power_actions import AdminUpdatePowerActions
+
+        return AdminUpdatePowerActions.node_services()
+
+    @staticmethod
     def _project_audit_row(raw: Mapping[str, Any], index: int) -> dict[str, Any]:
         raw_res = str(raw.get("result") or "ok").split(":", maxsplit=1)[0].strip()
         result = raw_res if raw_res in ALLOWED_RESULTS else "failed"
@@ -782,6 +788,7 @@ class AdminLocalReads:
                 for c in (AdminRunner.cert_list({})["fields"].get("certificates") or [])
                 if isinstance(c, Mapping) and c.get("service")
             ],
+            "node.services": cls._node_services_choices,
         }
         if list_name in direct:
             return direct[list_name]()

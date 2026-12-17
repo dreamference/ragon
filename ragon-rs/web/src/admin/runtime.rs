@@ -37,7 +37,10 @@ fn is_developer_action(action: &str) -> bool {
 fn allows_runtime_root(action: &str, root: &str) -> bool {
     root == "none"
         || action == "host.setup"
-        || matches!(action, "host.root-helper.install" | "host.root-helper.remove")
+        || matches!(
+            action,
+            "host.root-helper.install" | "host.root-helper.remove" | "update.full"
+        )
 }
 
 fn member_has_developer_source(action: &str, summary_result: &Value) -> bool {
