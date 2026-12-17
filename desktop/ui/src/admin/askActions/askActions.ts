@@ -256,7 +256,7 @@ export function askReady(
     if (given === undefined || given === "") return !input.required;
     const declared = actionInputs?.[input.field]?.kind;
     if (typeof declared === "string" && declared.startsWith("upload:")) {
-      return typeof given === "object" && !Array.isArray(given) && validUploadFile(declared, given);
+      return given instanceof File && validUploadFile(declared, given);
     }
     return true;
   });
