@@ -250,6 +250,11 @@ pub(super) fn project_success_body(
             "mem_total": int_or_null(fields.get("mem_total")),
             "runner": str_or_null(fields.get("runner")),
         }),
+        "PeerNightStatus" => json!({
+            "status": fields.get("status").and_then(Value::as_str).unwrap_or(""),
+            "result": fields.get("result").filter(|result| result.is_object()).cloned().unwrap_or(Value::Null),
+            "attempts": int_or_null(fields.get("attempts")),
+        }),
         "Log" => {
             let raw = fields
                 .get("items")

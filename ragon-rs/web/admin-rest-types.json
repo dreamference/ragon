@@ -936,6 +936,40 @@
         "nextPageToken"
       ]
     },
+    "PeerNightStatus": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string"
+        },
+        "result": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": true
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "attempts": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "status",
+        "result",
+        "attempts"
+      ]
+    },
     "PeerInfo": {
       "type": "object",
       "properties": {

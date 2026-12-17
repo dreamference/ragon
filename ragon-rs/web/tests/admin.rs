@@ -2670,6 +2670,31 @@ async fn rest_peer_info_answers_its_declared_fields_and_keeps_nulls() {
 }
 
 #[tokio::test]
+async fn rest_peer_night_status_binds_the_id_and_keeps_the_result_whole() {
+    let env = env("rest-peer-night", true, &[]).await;
+    let path = format!("v1/nodes/{N1}/peer/night-status");
+    for result in [Value::Null, json!({"branch": "night/20151001-0100-a01", "last_message": "done"})] {
+        let fields = json!({ "status": "done", "result": result, "attempts": 1 });
+        *env.answer.lock().unwrap() = RunAnswer::Done {
+            result: json!({ "ok": true, "summary": "told", "fields": fields.clone() }),
+        };
+        let (status, body) = send(&env, &Spec::get(&format!("{path}?id=20151001-0100-a01"))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(env.runs.lock().unwrap().last().unwrap().inputs, json!({"id": "20151001-0100-a01"}));
+        let reply = json_of(&body);
+        assert_eq!(reply, fields);
+        let doc = json_of(ragon_web_server::admin::openapi::description());
+        declared(&reply, &doc["components"]["schemas"]["PeerNightStatus"]).unwrap_or_else(|why| panic!("{why}: {reply}"));
+    }
+    let asked = runs(&env);
+    for query in ["", "?id=..%2Fx", "?id=a%20b", "?id=a&id=b", "?task=a"] {
+        let (status, body) = send(&env, &Spec::get(&format!("{path}{query}"))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{query}: {body}");
+    }
+    assert_eq!(runs(&env), asked);
+}
+
+#[tokio::test]
 async fn rest_offline_description_matches_registry_and_policy_inputs() {
     use ragon_web_server::admin::registry::{Binding, OPERATIONS};
     let env = env("rest-description", true, &[]).await;

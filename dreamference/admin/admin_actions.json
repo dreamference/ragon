@@ -367,6 +367,17 @@
       "cuts": false,
       "wave": 2
     },
+    "peer.night-status": {
+      "inputs": {
+        "id": "id"
+      },
+      "risk": "read",
+      "long": false,
+      "root": "none",
+      "network": false,
+      "cuts": false,
+      "wave": 2
+    },
     "node.enable": {
       "inputs": {
         "noWeb": "bool",

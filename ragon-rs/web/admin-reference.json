@@ -2759,6 +2759,45 @@
    "notProposable": "read-only: the box explains or links, there is nothing to confirm"
   },
   {
+   "id": "peer.night-status",
+   "cli": "ragon-admin peer night-status",
+   "help": "Print what this node tells a paired node about a night task",
+   "route": {
+    "operationId": "peer.night-status",
+    "method": "GET",
+    "path": "/api/admin/v1/nodes/{nodeId}/peer/night-status",
+    "scope": "read",
+    "authority": "Admin"
+   },
+   "risk": "read",
+   "when": [],
+   "inputs": {
+    "id": {
+     "kind": "id",
+     "optional": false,
+     "pageOnly": false,
+     "help": "The task's id",
+     "helpKey": "peer.night-status.id"
+    }
+   },
+   "scope": "node",
+   "flags": {
+    "long": false,
+    "cuts": false,
+    "network": false,
+    "root": "none"
+   },
+   "pages": [],
+   "controls": [],
+   "confirm": {
+    "kind": "none"
+   },
+   "undo": null,
+   "proposable": false,
+   "helpKey": "peer.night-status",
+   "notProposable": "read-only: the box explains or links, there is nothing to confirm"
+  },
+  {
    "id": "node.enable",
    "cli": "ragon-admin node enable",
    "help": "Advertise the node and publish the web UI and web search to the local network",
@@ -16606,6 +16645,18 @@
    "help": "Print what this node tells a paired node, as JSON",
    "options": [],
    "action": "peer.info"
+  },
+  {
+   "path": "peer night-status",
+   "help": "Print what this node tells a paired node about a night task",
+   "options": [
+    {
+     "name": "id",
+     "dest": "id",
+     "help": "The task's id"
+    }
+   ],
+   "action": "peer.night-status"
   },
   {
    "path": "images",
