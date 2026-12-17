@@ -80,7 +80,9 @@
       wait: "Trop de tentatives. Réessayez dans un instant.", provider: "Compte d'entreprise : " }
   };
   var LANG = (function () {
-    var wanted = (navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language || "en"]);
+    // The server chose the page's language (cookie, then Accept-Language); the browser's list is the fallback.
+    var served = document.documentElement.lang;
+    var wanted = served ? [served] : (navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language || "en"]);
     for (var i = 0; i < wanted.length; i++) {
       var code = String(wanted[i]).slice(0, 2).toLowerCase();
       if (TEXT[code]) return code;
@@ -88,7 +90,6 @@
     return "en";
   })();
   var tc = function (key) { return TEXT[LANG][key]; };
-  document.documentElement.lang = LANG;
 
   function saved() {
     try { return JSON.parse(localStorage.getItem(KEY) || "null"); } catch (e) { return null; }
@@ -238,7 +239,7 @@
     var code = codeValue();
     if (checked !== code) {
       post(BASE + "/device-approvals", { user_code: code, decision: "check" }, s.access_token).then(function (r) {
-        if (!r.ok) { say(r.body.error_description || (r.body.error && r.body.error.message) || tc("refused"), true); return; }
+        if (!r.ok) { say(refusal(r.body, t("access.js.codeRejected", "That code was not accepted.")), true); return; }
         var ago = new Date(r.body.requested_at * 1000).toLocaleTimeString();
         var who = r.body.client || tc("unknownClient");
         if (r.body.machine) who += ", " + r.body.machine;
@@ -298,7 +299,7 @@
     if (!s) { show("signin"); return; }
     post(BASE + "/device-approvals", { user_code: codeValue(), decision: "deny" }, s.access_token).then(function (r) {
       if (r.ok) remember("");
-      say(r.ok ? tc("denied") : (r.body.error_description || (r.body.error && r.body.error.message) || tc("refused")), !r.ok);
+      say(r.ok ? tc("denied") : refusal(r.body, tc("refused")), !r.ok);
     });
   });
 
