@@ -44,6 +44,7 @@ SSH_FAILED: Final[int] = 255
 OP_SUBMIT: Final[str] = "night-submit"
 OP_STATUS: Final[str] = "night-status"
 OP_CANCEL: Final[str] = "night-cancel"
+NO_SUCH_TASK: Final[str] = "no such task from another node"
 
 # `night-submit -`: the request comes on standard input. One argument of a Linux command holds at
 # most 131072 bytes (MAX_ARG_STRLEN), and the sender's own `ssh` could not start with a longer request
@@ -393,20 +394,12 @@ class NightShiftRemote:
             and len(arguments) == 1
             and JOB_ID.fullmatch(arguments[0])
         ):
-            task = NightShiftQueue.read(NightShiftQueue.night_dir(), arguments[0])
-            if task is None or not task.get("remote"):
-                _say(json.dumps({"error": "no such task from another node"}))
+            status = cls.status(arguments[0])
+            if status is None:
+                _say(json.dumps({"error": NO_SUCH_TASK}))
                 return 1
             if operation == OP_STATUS:
-                _say(
-                    json.dumps(
-                        {
-                            "status": task.get("status"),
-                            "result": task.get("result"),
-                            "attempts": task.get("attempts"),
-                        }
-                    )
-                )
+                _say(json.dumps(status))
                 return 0
             if operation == OP_CANCEL:
                 _say(json.dumps({"status": cls.cancel(arguments[0])}))
@@ -416,10 +409,30 @@ class NightShiftRemote:
                 arguments[0],
                 lambda record: record.setdefault("fetched", NightShiftQueue.now()),
             )
-            _say(json.dumps({"status": task.get("status")}))
+            _say(json.dumps({"status": status["status"]}))
             return 0
         _say(REFUSAL, error=True)
         return 2
+
+    @classmethod
+    def status(cls, task_id: str) -> dict[str, Any] | None:
+        """What `night-status` answers about a task another machine queued here.
+
+        Args:
+            task_id: The task's id.
+
+        Returns:
+            Optional[Dict[str, Any]]: Its `status`, `result` and `attempts`; None when the id is
+            not one of a task from another node (the owner's own tasks are never told).
+        """
+        from dreamference.node.node_job import JOB_ID
+
+        if not JOB_ID.fullmatch(task_id):
+            return None
+        task = NightShiftQueue.read(NightShiftQueue.night_dir(), task_id)
+        if task is None or not task.get("remote"):
+            return None
+        return {key: task.get(key) for key in ("status", "result", "attempts")}
 
     @classmethod
     def _held(

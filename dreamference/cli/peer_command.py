@@ -1,4 +1,4 @@
-"""`ragon-admin peer info`: this node as a paired node sees it."""
+"""`ragon-admin peer`: this node as a paired node sees it."""
 
 import argparse
 import json
@@ -6,6 +6,7 @@ from typing import Final
 
 PEER_COMMAND: Final[str] = "peer"
 INFO: Final[str] = "info"
+NIGHT_STATUS: Final[str] = "night-status"
 USAGE_EXIT: Final[int] = 2
 
 
@@ -27,6 +28,10 @@ class PeerCommand:
         parser = subparsers.add_parser(PEER_COMMAND, help="What a paired node reads from this one")
         commands = parser.add_subparsers(dest="peer_command")
         commands.add_parser(INFO, help="Print what this node tells a paired node, as JSON")
+        status = commands.add_parser(
+            NIGHT_STATUS, help="Print what this node tells a paired node about a night task"
+        )
+        status.add_argument("id", help="The task's id")
         return parser
 
     @classmethod
@@ -39,8 +44,13 @@ class PeerCommand:
         Returns:
             int: The exit code.
         """
-        if getattr(args, "peer_command", None) != INFO:
-            print("usage: ragon-admin peer info")
+        command = getattr(args, "peer_command", None)
+        if command == NIGHT_STATUS:
+            from dreamference.night_shift.night_shift_remote import NightShiftRemote
+
+            return NightShiftRemote.serve(NIGHT_STATUS, [args.id])
+        if command != INFO:
+            print("usage: ragon-admin peer {info,night-status <id>}")
             return USAGE_EXIT
         from dreamference.node.node_serve import NodeServe
 
