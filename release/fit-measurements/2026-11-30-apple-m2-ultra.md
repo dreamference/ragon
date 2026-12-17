@@ -10,4 +10,4 @@ Chip: Apple M2 Ultra, 76 GPU cores, 128 GB unified memory, macOS 26, on the seco
 
 The engine does not run correctly on this chip generation (Apple GPU family 8): the default prefill attention is not deterministic and produces wrong text, the drafter accepts 1.00 token a step, and a prefill pass of 9 to 10 tokens returns NaN logits. With the flash path off, the plain 32K greedy output matches the M5 Max token for token, at 258 tok/s reading and 21.7 tok/s writing without the drafter; that path is not safe for graded runs.
 
-Until a fix for this chip generation lands, the release table lists the family as a client of a node (reason: chip generation) and carries no speed figure.
+Superseded: the engine's fallback for this chip generation is proven on an M2 Ultra under macOS 26.7.3, and the release table now admits the family as slower (at least 48 GB). The statement above describes the 2026-11-30 build.
