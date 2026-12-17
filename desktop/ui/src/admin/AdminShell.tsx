@@ -156,7 +156,6 @@ export function AdminPage({
   const fleetActions = area === "nodes" ? transport.catalogue(transport.primary) : [];
   const hasPlacement = fleetActions.some(action => action.id === "placement.show");
   const canMove = fleetActions.some(action => action.id === "node.primary");
-  const jobs = transport.jobs(node.id);
   const labs = useMemo(() => transportLabs(transport, node.id), [transport, node.id]);
   const sourceCap = nodeSourceCapability(transport, node);
   const nodeHasSource = sourceCap?.hasSource === true;
