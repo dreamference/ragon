@@ -1364,6 +1364,14 @@ What a paired node reads from this one.
 
 Print what this node tells a paired node, as JSON.
 
+#### `ragon-admin peer night-status`
+
+Print what this node tells a paired node about a night task.
+
+| Option | Description |
+|---|---|
+| `id` | The task's id. |
+
 ### `ragon-admin images`
 
 Manage image search (the image_search tool and /images/).
