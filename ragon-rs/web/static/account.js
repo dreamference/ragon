@@ -227,8 +227,11 @@
       td.appendChild(button(t("access.js.reset", "Reset"), function () {
         return adminAccountCommand(":reset", "node.user.reset", u.username).then(function (r) {
           var once = r && r.once;
-          var pw = (once && (once.password || once.link)) || (r && (r.password || r.one_time_password));
-          $("reset-result").textContent = pw ? t("access.js.oneTimePassword", "One-time password for {user}: {password}", { user: u.username, password: pw }) : t("access.js.passwordReset", "Password reset for {user}.", { user: u.username });
+          var pw = (once && once.password) || (r && (r.password || r.one_time_password));
+          // A hand-over reset answers with a one-time link instead of a password.
+          var link = once && once.link;
+          $("reset-result").textContent = pw ? t("access.js.oneTimePassword", "One-time password for {user}: {password}", { user: u.username, password: pw })
+            : t("access.js.passwordReset", "Password reset for {user}.", { user: u.username }) + (link ? " " + link : "");
         });
       }));
       td.appendChild(button(u.role === "admin" ? t("access.js.demote", "Demote") : t("access.js.promote", "Promote"), function () {
