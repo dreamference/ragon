@@ -227,10 +227,10 @@ describe("F21 Developer tool families", () => {
       ["Codex tests", "Runs the patched agent&#x27;s own test suite"],
       ["SWE-bench", "Sets up, runs and scores the SWE-bench benchmark"],
     ]) {
-      expect(html).toContain(`<details class="admin-developer-group" aria-label="${title}"><summary><h3>${title}</h3></summary><p class="admin-help">${note}`);
+      expect(html).toContain(`<details class="admin-developer-group" aria-label="${title}"><summary><h3 aria-level="2">${title}</h3></summary><p class="admin-help">${note}`);
     }
     expect(html).not.toContain("<details open");
-    expect(html).toMatch(/<details class="admin-action" aria-label="[^"]+"><summary><h4>/);
+    expect(html).toMatch(/<details class="admin-action" aria-label="[^"]+"><summary><h4 aria-level="3">/);
   });
 
   it("offers View job after a run that started a job", () => {
