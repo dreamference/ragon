@@ -1336,7 +1336,12 @@ async fn the_idle_lock_opens_on_the_v1_session_unlock_route_with_the_password() 
     env.server.admin.clock.advance(31 * 60);
     assert_eq!(send(&env, &Spec::get("nodes")).await.0, StatusCode::LOCKED);
     // A wrong password keeps it locked and the route takes the password and nothing else.
-    assert_eq!(send(&env, &Spec::post("v1/session:unlock", json!({ "password": "wrong" }))).await.0, StatusCode::FORBIDDEN);
+    let (status, body) = send(&env, &Spec::post("v1/session:unlock", json!({ "password": "wrong" }))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    // The page shows this sentence, so the refusal is v1's envelope with a code and a message.
+    let refusal = json_of(&body);
+    assert!(refusal["error"]["code"].as_str().is_some_and(|code| !code.is_empty()), "{refusal}");
+    assert!(refusal["error"]["message"].as_str().is_some_and(|message| !message.is_empty()), "{refusal}");
     assert_eq!(send(&env, &Spec::post("v1/session:unlock", json!({ "password": "pw", "extra": true }))).await.0, StatusCode::BAD_REQUEST);
     assert_eq!(send(&env, &Spec::get("nodes")).await.0, StatusCode::LOCKED);
     let (status, body) = send(&env, &Spec::post("v1/session:unlock", json!({ "password": "pw" }))).await;
