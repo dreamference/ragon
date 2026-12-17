@@ -49,7 +49,7 @@ Ragon asks the provider about every linked person once per interval (4 hours by 
 
 A person the provider refuses loses access within one interval plus 60 seconds after the provider starts refusing, plus the provider's own propagation time.
 
-On the page, **Re-check with the provider** shows the people whose link is unchecked. Setting the interval, running a check now, confirming or releasing a held round, switching the re-check on or off, rotating the signing key and the full password policy report are available from the command line (`ragon-admin node sso recheck`, `ragon-admin node signing-key`, `ragon-admin node sso password-policy`).
+On the page, **Re-check with the provider** shows the state, the last round and the people whose link is unchecked. There you set the interval (1 to 24 hours), run a check now, confirm or release a held round, and switch the re-check on or off (off needs a reason). **Signing key** shows the current, next and retiring keys and lets you rotate, rotate and retire, or set automatic rotation. **Password policy** shows the report of passwords below the policy. Each change asks for the second step. The same actions run from the command line (`ragon-admin node sso recheck`, `ragon-admin node signing-key`, `ragon-admin node sso password-policy`).
 
 **Mass-refusal hold.** When one round says no for more than 20 % of the links and at least three people, the endings of that round are held and a red line asks an administrator to confirm them (second step) or to fix the provider application. A removed application assignment cannot then end everyone at once.
 
