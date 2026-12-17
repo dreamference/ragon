@@ -695,6 +695,14 @@ Requests and tokens per user per day and client kind.
 | `--days` |  |
 | `--unauthenticated` | The requests served without credentials, per day, node, client kind and source. |
 
+#### `ragon-admin node user legacy-sessions`
+
+Sessions whose client never stores the refresh token it is sent (not rotated).
+
+| Option | Description |
+|---|---|
+| `--end` | Sign every one of them out. |
+
 #### `ragon-admin node user export`
 
 Print users, roles and key hashes as JSON (never tokens).
