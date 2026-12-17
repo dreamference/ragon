@@ -26,7 +26,7 @@ export interface AskPair { words: string; reply: string }
  * resolves and re-checks; it never widens what the box may propose.
  */
 export interface AskRow { kind: AskRowKind; id: string; node?: string }
-export type AskRowKind = "account" | "invitation" | "group" | "removedAccount" | "tag" | "userKey" | "adminKey";
+export type AskRowKind = "account" | "invitation" | "group" | "removedAccount" | "tag" | "userKey" | "adminKey" | "node";
 
 export interface AskContext {
   area: Area;
