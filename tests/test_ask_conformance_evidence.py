@@ -3,9 +3,11 @@
 import importlib.util
 import json
 import os
+import socket
 import sys
 import threading
 import urllib.request
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -152,3 +154,41 @@ def test_the_proxy_records_the_request_and_passes_the_stream_on(tmp_path):
         proxy.close()
         model.shutdown()
         model.server_close()
+
+
+def test_the_seeded_home_is_a_primary_node_under_this_hosts_name(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    seed(home)
+    config = home / ".config" / "dreamference"
+    node = (config / "node-id").read_text(encoding="utf-8").strip()
+    assert str(uuid.UUID(node)) == node
+    advertised = json.loads((config / "node-advertise.json").read_text(encoding="utf-8"))
+    assert advertised == {"name": socket.gethostname(), "auth": "primary"}
+
+
+def test_the_proxy_keeps_the_nodes_token_to_itself(tmp_path):
+    seen = []
+
+    class Gate(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            seen.append(self.headers.get("authorization"))
+            self.send_response(200)
+            self.end_headers()
+
+    gate = ThreadingHTTPServer(("127.0.0.1", 0), Gate)
+    threading.Thread(target=gate.serve_forever, daemon=True).start()
+    proxy = RecordingProxy(f"http://127.0.0.1:{gate.server_port}", tmp_path / "model.jsonl")
+    try:
+        asked = urllib.request.Request(
+            f"{proxy.url}/v1/models", headers={"authorization": "Bearer tok"}
+        )
+        urllib.request.urlopen(asked, timeout=10).close()
+    finally:
+        proxy.close()
+        gate.shutdown()
+        gate.server_close()
+    assert seen == [None]

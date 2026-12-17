@@ -2,12 +2,15 @@
 r"""Rebuild the conformance run's node: fresh seeded home, web server, both sessions, its values.
 
     python scripts/ask_conformance_node.py --home HOME --url http://127.0.0.1:PORT \
-        --log NODE.log --serve "ragon-admin web --port PORT"
+        --log NODE.log --serve "ragon web serve --port PORT"
 
 Prints the values `ask_conformance_run.py` reads, so it serves as its `--reset` command: a
 server it started before is stopped, the throwaway home is removed and seeded again, and the
 server starts with `HOME` there and its model at `RAGON_ASK_MODEL_URL`. The server must run
-under a host name starting `askconf-`, so put that wrapper in `--serve`. `--stop` only stops it.
+under a host name starting `askconf-`, so put that wrapper in `--serve`; the serve command also
+starts the accounts service the sign-in asks (`python -m dreamference.accounts.accounts_service`)
+and waits for it, and names the tree's `ragon-admin` in `RAGON_ADMIN_BIN` (the node reads its state
+through it). `--stop` only stops it.
 The pid file and the log stay outside the home, which is removed.
 """
 
@@ -118,7 +121,8 @@ def ask(url: str, path: str, token: str = "", body: dict[str, str] | None = None
     """One JSON request to the node."""
     if not url.startswith(("http://", "https://")):
         raise ValueError(f"not a node address: {url}")
-    headers = {"content-type": "application/json"}
+    # The node refuses a change that does not name its own page as the origin, as a browser does.
+    headers = {"content-type": "application/json", "origin": url.rstrip("/")}
     if token:
         headers["authorization"] = f"Bearer {token}"
     data = None if body is None else json.dumps(body).encode()
