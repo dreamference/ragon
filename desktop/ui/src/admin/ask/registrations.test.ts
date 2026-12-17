@@ -35,6 +35,8 @@ const SHELL_CONTROLS: [string, string][] = [
   // The menu's area filter and the command palette find pages; neither is a control of a page.
   ["../AdminShell.tsx", 'data-admin-control="areas-filter"'],
   ["../palette/Palette.tsx", 'data-admin-control="palette-query"'],
+  // Settings › Language is this device's display choice, not a node setting: not an Ask destination.
+  ["../LanguageSettings.tsx", "value={choice}"],
 ];
 
 describe("the Ask reference's page side", () => {

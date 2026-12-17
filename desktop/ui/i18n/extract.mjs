@@ -18,7 +18,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const ADMIN = join(HERE, "..", "src", "admin");
 const KEEP = /i18n:\s*keep/;
 // The shell and area keys of the first translation pass: kept even before a source reads them.
-const ORIGINAL = /^(mode\.admin|admin\.(area|node|confirm|job)\.[A-Za-z]+|admin\.(navigation|nodePicker|pageTitle|areaUnavailable|cancel|close|copy|showCommand))$/;
+const ORIGINAL = /^(mode\.admin|admin\.(area|node|confirm|job)\.[A-Za-z]+|admin\.ask\..+|admin\.(navigation|nodePicker|pageTitle|areaUnavailable|cancel|close|copy|showCommand))$/;
 const WORDS = /[A-Za-z]{2,}[^\n]*\s[A-Za-z]{2,}|^[A-Z][a-z]{2,}/;
 
 function files(dir) {

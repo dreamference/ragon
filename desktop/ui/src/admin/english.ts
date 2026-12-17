@@ -223,7 +223,7 @@ export const en = localized({
   preview: "Preview with sample nodes. Actions only change sample data.",
   unavailable: "This node offers no actions in this area.", away: "This node is offline.",
   fleetOverview: "Fleet overview", fleetAudit: "Fleet audit log",
-  connectionHeading: "Primary unreachable", connectionFailed: "Admin could not connect to the primary.", connecting: "Connecting to Admin…",
+  connectionHeading: "Primary unreachable", connectionFailed: "Admin could not connect to the primary.",
   page: (area: string, node: string) => msg("{area} on {node}", { area, node }),
   command: "Show command", cancel: "Cancel", close: "Close", copy: "Copy", copied: "Copied",
   copyNamed: (label: string) => `Copy ${label}`,
