@@ -12,9 +12,15 @@
 
 1. **Memperbarui:** perbarui klien atau node Windows dengan `ragon update`, atau jalankan ulang penginstal rilis (`install.sh`, `install.ps1`).
 2. **Node Mac:** perbarui dengan menjalankan `install.sh --role node` lagi; `ragon update` di Mac hanya memperbarui klien Anda sendiri.
+3. **Node Windows setelah listrik padam:** beberapa PC tetap mati saat listrik kembali. Aktifkan "restore on AC power loss" (pulihkan setelah listrik padam, atau pengaturan yang sama dengan nama lain) di firmware PC, atau tekan tombol daya sekali; layanan node lalu berjalan sendiri, tanpa ada yang login.
+
+### Keamanan
+
+- **Diperbaiki: klien di jaringan bisa lolos dari pemeriksaan akun pertama.** Gerbang model dan layanan akun membaca header permintaan secara berbeda, sehingga permintaan dari jaringan bisa lolos sebagai permintaan lokal. 0.9.10 memiliki celah ini: perbarui setiap node dan klien.
 
 ### Masalah yang diketahui
 
 - **Node Windows tanpa pencarian web, suara, pencarian gambar, dan forge:** node menyajikan model, job, dan Night Shift; keempat fitur ini hadir di 0.9.11. Pencarian web milik klien sendiri tetap berfungsi.
-- **Node Mac: hanya menyajikan model.** Node ini tidak menjalankan job, tidak menerima pairing, salinan model, atau tugas Night Shift, dan belum memiliki pencarian web, suara, pencarian gambar, forge, atau audit jaringan. Gunakan hanya di jaringan tepercaya: seperti mesin Mac di 0.9.10, node ini tidak memeriksa login atau kunci API di port 8000.
+- **Node Windows, akan diperiksa di 0.9.11:** audit jaringan (`ragon-admin audit egress`), input gambar dan output terstruktur, serta angka memorinya di luar kondisi diam. Satu giliran Work yang panjang di sana memakan 191 s; batas waktu yang diatur untuk node hadir di 0.9.11.
+- **Node Mac: hanya menyajikan model.** Node ini tidak menjalankan job, tidak menerima pairing, salinan model, atau tugas Night Shift, dan belum memiliki messenger ponsel, pencarian web, suara, pencarian gambar, forge, atau audit jaringan; semuanya hadir di 0.9.11, bersama angka memorinya. Gunakan hanya di jaringan tepercaya: seperti mesin Mac di 0.9.10, node ini tidak memeriksa login atau kunci API di port 8000.
 - **Memori Windows saat menganggur (W2)** dari 0.9.10 tidak berubah: mesin yang menganggur dengan konteks 32K memakai 1,1 hingga 1,5 GiB lebih banyak dari target.

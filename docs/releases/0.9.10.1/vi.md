@@ -12,9 +12,15 @@
 
 1. **Cập nhật:** cập nhật máy khách hoặc nút Windows bằng `ragon update`, hoặc chạy lại trình cài đặt của bản phát hành (`install.sh`, `install.ps1`).
 2. **Nút Mac:** cập nhật bằng cách chạy lại `install.sh --role node`; `ragon update` trên Mac chỉ cập nhật máy khách của chính bạn.
+3. **Nút Windows sau khi mất điện:** một số PC vẫn tắt khi có điện lại. Bật "restore on AC power loss" (khôi phục sau khi mất điện, hoặc cùng cài đặt đó dưới tên khác) trong firmware của PC, hoặc nhấn nút nguồn một lần; dịch vụ nút sau đó tự khởi động, không cần ai đăng nhập.
+
+### Bảo mật
+
+- **Đã sửa: một máy khách trong mạng có thể vượt qua bước kiểm tra tài khoản đầu tiên.** Cổng mô hình và dịch vụ tài khoản đọc tiêu đề yêu cầu theo cách khác nhau, nên một yêu cầu từ mạng có thể được coi là cục bộ. 0.9.10 có lỗi này: hãy cập nhật mọi nút và máy khách.
 
 ### Vấn đề đã biết
 
 - **Nút Windows chưa có tìm kiếm web, giọng nói, tìm kiếm hình ảnh và forge:** nút phục vụ mô hình, việc và Night Shift; bốn tính năng này sẽ có trong 0.9.11. Tìm kiếm web riêng của máy khách vẫn hoạt động.
-- **Nút Mac: chỉ phục vụ mô hình.** Nó không chạy việc, không nhận ghép cặp, sao chép mô hình hay tác vụ Night Shift, và chưa có tìm kiếm web, giọng nói, tìm kiếm hình ảnh, forge hay kiểm tra mạng. Chỉ dùng nó trên mạng tin cậy: giống engine Mac của 0.9.10, nó không kiểm tra đăng nhập hay khóa API trên cổng `8000`.
+- **Nút Windows, sẽ kiểm tra trong 0.9.11:** kiểm tra mạng (`ragon-admin audit egress`), đầu vào hình ảnh và đầu ra có cấu trúc, cùng số liệu bộ nhớ ngoài lúc rảnh. Một lượt Work dài ở đó mất 191 s; giới hạn thời gian đặt cho nút sẽ có trong 0.9.11.
+- **Nút Mac: chỉ phục vụ mô hình.** Nó không chạy việc, không nhận ghép cặp, sao chép mô hình hay tác vụ Night Shift, và chưa có ứng dụng nhắn tin trên điện thoại, tìm kiếm web, giọng nói, tìm kiếm hình ảnh, forge hay kiểm tra mạng; các tính năng này sẽ có trong 0.9.11, cùng số liệu bộ nhớ của nó. Chỉ dùng nó trên mạng tin cậy: giống engine Mac của 0.9.10, nó không kiểm tra đăng nhập hay khóa API trên cổng `8000`.
 - **Bộ nhớ khi rảnh trên Windows (W2)** từ 0.9.10 vẫn không đổi: một engine rảnh với ngữ cảnh 32K giữ nhiều hơn mục tiêu 1,1–1,5 GiB.

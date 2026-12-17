@@ -12,9 +12,15 @@
 
 1. **Aktualisieren:** Aktualisieren Sie einen Client oder einen Windows-Node mit `ragon update`, oder führen Sie den Installer des Releases erneut aus (`install.sh`, `install.ps1`).
 2. **Mac-Node:** Aktualisieren Sie ihn, indem Sie `install.sh --role node` erneut ausführen; `ragon update` auf dem Mac aktualisiert nur Ihren eigenen Client.
+3. **Windows-Node nach einem Stromausfall:** Manche PCs bleiben aus, wenn der Strom zurückkommt. Schalten Sie in der Firmware des PCs „restore on AC power loss“ (Wiederherstellung nach Stromausfall, oder dieselbe Einstellung unter anderem Namen) ein, oder drücken Sie einmal den Netzschalter; der Node-Dienst startet dann von selbst, ohne dass jemand angemeldet ist.
+
+### Sicherheit
+
+- **Behoben: Ein Client im Netzwerk konnte die Prüfung des ersten Kontos umgehen.** Das Modell-Gate und der Kontendienst lasen Anfrage-Header unterschiedlich, sodass eine Anfrage aus dem Netzwerk als lokal durchgehen konnte. 0.9.10 hat diesen Fehler: Aktualisieren Sie jeden Node und jeden Client.
 
 ### Bekannte Probleme
 
 - **Windows-Node ohne Websuche, Sprache, Bildsuche und Forge:** Der Node stellt das Modell, Jobs und Night Shift bereit; diese vier kommen mit 0.9.11. Die eigene Websuche eines Clients funktioniert weiterhin.
-- **Mac-Node: nur Bereitstellung des Modells.** Er führt keine Jobs aus, nimmt kein Pairing, keine Modellkopie und keine Night-Shift-Aufgaben an und hat noch keine Websuche, Sprache, Bildsuche, Forge oder Netzwerkprüfung. Verwenden Sie ihn nur in einem vertrauenswürdigen Netzwerk: Wie die Mac-Engine von 0.9.10 prüft er auf Port 8000 weder eine Anmeldung noch einen API-Schlüssel.
+- **Windows-Node, geprüft mit 0.9.11:** die Netzwerkprüfung (`ragon-admin audit egress`), Bildeingabe und strukturierte Ausgabe sowie seine Speicherwerte über den Leerlauf hinaus. Ein langer Work-Durchgang dauerte dort 191 s; ein für den Node festgelegtes Zeitlimit kommt mit 0.9.11.
+- **Mac-Node: nur Bereitstellung des Modells.** Er führt keine Jobs aus, nimmt kein Pairing, keine Modellkopie und keine Night-Shift-Aufgaben an und hat noch keine Telefon-Messenger, Websuche, Sprache, Bildsuche, Forge oder Netzwerkprüfung; diese kommen mit 0.9.11, zusammen mit seinen Speicherwerten. Verwenden Sie ihn nur in einem vertrauenswürdigen Netzwerk: Wie die Mac-Engine von 0.9.10 prüft er auf Port 8000 weder eine Anmeldung noch einen API-Schlüssel.
 - **Windows-Speicher im Leerlauf (W2)** aus 0.9.10 ist unverändert: Eine Engine im Leerlauf mit 32K Kontext belegt 1,1 bis 1,5 GiB mehr als der Zielwert.

@@ -12,9 +12,15 @@
 
 1. **Güncelleme:** bir istemciyi veya Windows düğümünü `ragon update` ile güncelleyin ya da sürüm yükleyicisini yeniden çalıştırın (`install.sh`, `install.ps1`).
 2. **Mac düğümü:** `install.sh --role node` komutunu yeniden çalıştırarak güncelleyin; Mac'te `ragon update` yalnızca kendi istemcinizi günceller.
+3. **Elektrik kesintisinden sonra Windows düğümü:** bazı PC'ler elektrik geri geldiğinde kapalı kalır. PC'nin donanım yazılımında "restore on AC power loss" (elektrik kesintisinden sonra geri yükleme ya da başka adla aynı ayar) seçeneğini açın veya güç düğmesine bir kez basın; düğüm hizmeti ardından kimse oturum açmadan kendiliğinden başlar.
+
+### Güvenlik
+
+- **Düzeltildi: ağdaki bir istemci ilk hesap denetimini geçebiliyordu.** Model kapısı ile hesap hizmeti istek başlıklarını farklı okuyordu; bu yüzden ağdan gelen bir istek yerel gibi geçebiliyordu. 0.9.10'da bu açık var: her düğümü ve istemciyi güncelleyin.
 
 ### Bilinen sorunlar
 
 - **Web araması, ses, görsel arama ve forge olmadan Windows düğümü:** düğüm modeli, işleri ve Night Shift'i sunar; bu dördü 0.9.11'de gelecek. Bir istemcinin kendi web araması çalışmaya devam eder.
-- **Mac düğümü: yalnızca model sunumu.** İş çalıştırmaz; eşleştirme, model kopyalama veya Night Shift görevi kabul etmez ve henüz web araması, ses, görsel arama, forge veya ağ denetimi yoktur. Yalnızca güvenilir bir ağda kullanın: 0.9.10'un Mac motoru gibi, 8000 numaralı bağlantı noktasında oturum açmayı veya API anahtarını denetlemez.
+- **Windows düğümü, 0.9.11'de denetlenecekler:** ağ denetimi (`ragon-admin audit egress`), görsel girdi ve yapılandırılmış çıktı ile boşta olmanın ötesindeki bellek değerleri. Orada uzun bir Work turu 191 s sürdü; düğüm için ayarlanan bir süre sınırı 0.9.11'de gelecek.
+- **Mac düğümü: yalnızca model sunumu.** İş çalıştırmaz; eşleştirme, model kopyalama veya Night Shift görevi kabul etmez ve henüz telefon mesajlaşma uygulamaları, web araması, ses, görsel arama, forge veya ağ denetimi yoktur; bunlar bellek değerleriyle birlikte 0.9.11'de gelecek. Yalnızca güvenilir bir ağda kullanın: 0.9.10'un Mac motoru gibi, 8000 numaralı bağlantı noktasında oturum açmayı veya API anahtarını denetlemez.
 - **Windows boşta bellek (W2)** sorunu 0.9.10'dan beri değişmedi: 32K bağlamla boşta duran bir motor, hedeften 1,1 ila 1,5 GiB fazla bellek tutar.
