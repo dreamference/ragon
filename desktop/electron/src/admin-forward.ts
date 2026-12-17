@@ -126,6 +126,9 @@ const ROUTES: Readonly<Record<string, { method: "GET" | "POST"; path: string }>>
   "admin/v1/askAdmin": { method: "POST", path: "v1/assistant/answers" },
   "admin/v1/adminReference": { method: "GET", path: "v1/assistant/reference" },
   "admin/v1/operation": { method: "GET", path: "v1/operation" },
+  "admin/v1/operations": { method: "GET", path: "v1/operations" },
+  "admin/v1/operationLog": { method: "GET", path: "v1/operationLog" },
+  "admin/v1/cancel": { method: "POST", path: "v1/cancel" },
   "admin/jobs": { method: "GET", path: "jobs" },
   "admin/job": { method: "GET", path: "job" },
   "admin/cancel": { method: "POST", path: "cancel" },
@@ -278,7 +281,10 @@ export class AdminForwarder {
     const reviewedRun = route.path === "run" && (typeof fields.ask === "string" || fields.action === "audit.search");
     // What v1 serves for the page goes there, with the same rules as the web page. A primary
     // without v1 is not tried again on the old route: it has to be updated.
-    const onV1 = operationRead || reviewedRun ? null : sendOnV1(type, fields, async (request) => {
+    const operationList = route.path === "v1/operations" && typeof fields.node === "string";
+    const operationLog = route.path === "v1/operationLog" && typeof fields.node === "string" && typeof fields.job === "string";
+    const operationCancel = route.path === "v1/cancel" && typeof fields.node === "string" && typeof fields.job === "string" && typeof fields.nonce === "string";
+    const onV1 = operationRead || operationList || operationLog || operationCancel || reviewedRun ? null : sendOnV1(type, fields, async (request) => {
       const answer = await this.exchange(target, ca, request.method, request.url, request.headers, request.body ?? null);
       // A primary also answers 404 to a caller it does not admit: it is an old one only if it has
       // no v1 session either and still serves the old route.
@@ -303,6 +309,18 @@ export class AdminForwarder {
       if (operationRead) {
         method = "GET";
         base.pathname = `/api/admin/v1/nodes/${encodeURIComponent(String(fields.node))}/operations/${encodeURIComponent(String(fields.job))}`;
+      } else if (operationList) {
+        method = "GET";
+        base.pathname = `/api/admin/v1/nodes/${encodeURIComponent(String(fields.node))}/operations`;
+        base.search = new URLSearchParams({ pageSize: "200", ...(typeof fields.state === "string" && { state: fields.state }), ...(typeof fields.pageToken === "string" && { pageToken: fields.pageToken }) }).toString();
+      } else if (operationLog) {
+        method = "GET";
+        base.pathname = `/api/admin/v1/nodes/${encodeURIComponent(String(fields.node))}/operations/${encodeURIComponent(String(fields.job))}/log`;
+        base.search = new URLSearchParams({ pageSize: "200", ...(typeof fields.after === "string" && { after: fields.after }) }).toString();
+      } else if (operationCancel) {
+        base.pathname = `/api/admin/v1/nodes/${encodeURIComponent(String(fields.node))}/operations/${encodeURIComponent(String(fields.job))}:cancel`;
+        headers["Idempotency-Key"] = String(fields.nonce);
+        body = "{}";
       } else if (reviewedRun) {
         const action = String(fields.action);
         const node = String(fields.node);
