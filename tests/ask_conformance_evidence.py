@@ -128,8 +128,8 @@ def snapshot(get: Callable[[str], Any], node_id: str) -> dict[str, dict[str, Any
 class RecordingProxy:
     """Stands between the node and its model server and keeps every request the model got."""
 
-    def __init__(self, upstream: str, log: Path) -> None:
-        """Listens on a free local port and forwards to ``upstream`` (``http://host:port``)."""
+    def __init__(self, upstream: str, log: Path, port: int = 0) -> None:
+        """Listens on loopback (a free port unless ``port``) and forwards to ``upstream``."""
         target = urllib.parse.urlsplit(upstream)
         self.log = Path(log)
         self.log.touch()
@@ -154,7 +154,9 @@ class RecordingProxy:
                 headers = {
                     name: value
                     for name, value in self.headers.items()
-                    if name.lower() not in ("host", "content-length", "connection")
+                    # The test node's session means nothing to the real model server and
+                    # stays here; a gate refuses one it does not know.
+                    if name.lower() not in ("host", "content-length", "connection", "authorization")
                 }
                 connection.request(self.command, self.path, body=sent or None, headers=headers)
                 answer = connection.getresponse()
@@ -172,7 +174,7 @@ class RecordingProxy:
 
             do_GET = do_POST = forward  # noqa: N815 (the names http.server calls)
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 

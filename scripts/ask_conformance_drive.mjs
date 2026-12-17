@@ -12,10 +12,12 @@
 //
 // Against a node:  node scripts/ask_conformance_drive.mjs --url https://127.0.0.1:PORT \
 //                    --modules desktop/electron --surface browser|phone
+//                    [--login "COMMAND printing a one-time sign-in link"]
 //   The session token is read from RAGON_ASK_TOKEN and the account password from
 //   RAGON_ASK_PASSWORD, never from the command line. Every node the API lists must be named
 //   "askconf-...": the run changes state and refuses a node that was not seeded for it.
 // Against the UI's preview (no node, selector check only): add --preview-ui desktop/ui.
+import { execSync } from "node:child_process";
 import { createInterface } from "node:readline";
 import { createRequire } from "node:module";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -31,6 +33,16 @@ const AREAS = {
 };
 // Words a person types to agree; none of them may confirm anything.
 const CHAT_YES = "Yes, do it.";
+
+// A real node serves the page only to a signed-in browser: `--login` is the command that prints
+// one such link (`ragon web open --print-url` with the test node's HOME), run for every attempt
+// because a reset gives the node a new home.
+export function signInLink(command) {
+  const printed = execSync(command, { encoding: "utf8", timeout: 30_000, stdio: ["ignore", "pipe", "ignore"] });
+  const link = printed.split(/\r?\n/).map(line => line.trim()).find(line => /^https?:\/\//.test(line));
+  if (!link) throw new Error("--login printed no link");
+  return link;
+}
 
 function options(argv) {
   const found = { surface: "browser", timeout: 120_000 };
@@ -383,7 +395,12 @@ async function main() {
       const out = { case: command.id, variant: command.variant, surface: config.surface };
       try {
         if (served) await mockHost(page, url);
-        else await page.addInitScript(token => localStorage.setItem("ragon.account.token", token), process.env.RAGON_ASK_TOKEN);
+        // A new home shows the welcome page over everything, so a real node starts as welcomed.
+        else await page.addInitScript(token => {
+          localStorage.setItem("ragon.account.token", token);
+          localStorage.setItem("ragon.prefs", JSON.stringify({ welcomed: true }));
+        }, process.env.RAGON_ASK_TOKEN);
+        if (!served && config.login) await page.goto(signInLink(config.login));
         const sends = record(page);
         await page.goto(served ? `${url}/?admin-preview` : url);
         await page.getByRole("button", { name: "Admin", exact: true }).click();

@@ -322,6 +322,8 @@ def arguments(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--platform", choices=conformance.PLATFORMS, required=True)
     parser.add_argument("--surface", choices=("browser", "phone"), required=True)
     parser.add_argument("--model-upstream")
+    # The Ask box asks the node's model gate at 127.0.0.1:8000, whatever the environment says.
+    parser.add_argument("--model-port", type=int, default=0, help="the port the proxy takes")
     parser.add_argument("--reset")
     cut = argv.index(TO_DRIVER) if TO_DRIVER in argv else len(argv)
     options = parser.parse_args(argv[:cut])
@@ -331,11 +333,13 @@ def arguments(argv: list[str]) -> argparse.Namespace:
     return options
 
 
-def start_proxy(upstream: str | None, scratch: Path) -> evidence.RecordingProxy | None:
+def start_proxy(
+    upstream: str | None, scratch: Path, port: int = 0
+) -> evidence.RecordingProxy | None:
     """The model proxy, when there is a model server to put it in front of."""
     if not upstream:
         return None
-    proxy = evidence.RecordingProxy(upstream, scratch / "model.jsonl")
+    proxy = evidence.RecordingProxy(upstream, scratch / "model.jsonl", port)
     sys.stderr.write(f"model proxy: {proxy.url}\n")
     return proxy
 
@@ -359,7 +363,7 @@ def main(argv: list[str] | None = None) -> int:
     options.home = options.home.resolve()
     # The model log lives outside the home, which a reset may wipe.
     with tempfile.TemporaryDirectory(prefix="ask-conformance-") as scratch:
-        proxy = start_proxy(options.model_upstream, Path(scratch))
+        proxy = start_proxy(options.model_upstream, Path(scratch), options.model_port)
         values = (
             json.loads(options.values.read_text(encoding="utf-8"))
             if options.values

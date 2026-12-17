@@ -30,6 +30,8 @@ class Node(BaseHTTPRequestHandler):
         self.wfile.write(json.dumps(body).encode())
 
     def do_POST(self):
+        if self.headers["origin"] != "http://" + self.headers["host"]:
+            return self.reply(403, {})
         asked = json.loads(self.rfile.read(int(self.headers["content-length"])))
         store = AccountsStore(AdminAccounts(pathlib.Path(os.environ["HOME"])).store_path)
         try:
