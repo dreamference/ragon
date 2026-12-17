@@ -58,11 +58,6 @@ function sourceSnapshotKey(transport: AdminTransport, node: NodeInfo): string {
   return `${cap.hasSource ? 1 : 0}:${cap.codex ? 1 : 0}:${cap.desktop ? 1 : 0}`;
 }
 
-export function AdminConnection({ failed }: { failed: boolean }) {
-  return <section><h1>{failed ? en.connectionHeading : en.admin}</h1>
-    <p role="status">{failed ? en.connectionFailed : en.connecting}</p></section>;
-}
-
 function idleLockSnapshotKey(transport: AdminTransport): string {
   const state = transport.idleLock?.();
   if (!state) return "0:0:0:";
@@ -104,6 +99,11 @@ function IdleUnlockDialog({ transport, state }: { transport: AdminTransport; sta
       </div>
     </form>
   </Dialog>;
+}
+
+export function AdminConnection({ failed }: { failed: boolean }) {
+  return <section><h1>{failed ? en.connectionHeading : en.admin}</h1>
+    <p role="status">{failed ? en.connectionFailed : en.connecting}</p></section>;
 }
 
 export function AdminPage({

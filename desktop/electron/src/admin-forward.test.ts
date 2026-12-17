@@ -706,6 +706,23 @@ describe("the transport (a loopback server with its own certificate)", () => {
     })).status).toBe(200);
   });
 
+  it("C12b forwards vetted admin/v1/unlock POST to /api/admin/v1/session:unlock and passes 423 status through", async () => {
+    const { seen, forwarder: lockedForwarder } = recorder(423, JSON.stringify({ locked: "idle", error: "Locked." }));
+    const lockedReply = await lockedForwarder.forward({ type: "admin/nodes" });
+    expect(lockedReply.status).toBe(423);
+    expect(seen[0].url).toBe("https://primary.example:3100/api/admin/nodes");
+
+    const { seen: unlockSeen, forwarder: unlockForwarder } = recorder(200, JSON.stringify({ ok: true }));
+    await expect(unlockForwarder.forward({ type: "admin/v1/unlock", password: "" })).rejects.toThrow(AdminRefusal);
+    await expect(unlockForwarder.forward({ type: "admin/v1/unlock", password: "pw", extra: true })).rejects.toThrow(AdminRefusal);
+    expect(unlockSeen).toEqual([]);
+
+    const unlocked = await unlockForwarder.forward({ type: "admin/v1/unlock", password: "real-account-password" });
+    expect(unlocked).toEqual({ status: 200, body: { ok: true } });
+    expect(unlockSeen[0].method).toBe("POST");
+    expect(unlockSeen[0].url).toBe("https://primary.example:3100/api/admin/v1/session:unlock");
+  });
+
   it("rv4: forwards lost-acknowledgement getOperation and audit.search reconciliation reads to official v1 endpoints", async () => {
     const { seen, forwarder } = recorder(200, '{"items":[],"nextPageToken":null}');
     await forwarder.forward({
