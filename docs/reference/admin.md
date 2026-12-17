@@ -761,11 +761,21 @@ Sign in once in a browser; a pass saves the settings.
 
 #### `ragon-admin node sso mode`
 
-Switch company sign-in off or to optional.
+Switch company sign-in off, to optional or to required (second step).
 
 | Option | Description |
 |---|---|
-| `mode` | One of: `off`, `optional`. |
+| `mode` | One of: `off`, `optional`, `required`. |
+| `--admin` | Your admin account: second step. |
+| `--acknowledge` | Going back to optional or off: local password sign-in becomes available again. |
+
+#### `ragon-admin node sso preview`
+
+What switching to required would mean, and what blocks it.
+
+| Option | Description |
+|---|---|
+| `--json` | Print one JSON document. |
 
 #### `ragon-admin node sso links`
 

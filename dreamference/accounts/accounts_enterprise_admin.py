@@ -21,10 +21,12 @@ from dreamference.accounts.accounts_enterprise_link_admin import (
     COMMANDS as LINK_COMMANDS,
 )
 from dreamference.accounts.accounts_enterprise_link_admin import AccountsEnterpriseLinkAdmin
+from dreamference.accounts.accounts_enterprise_mode_admin import (
+    COMMANDS as MODE_COMMANDS,
+)
+from dreamference.accounts.accounts_enterprise_mode_admin import AccountsEnterpriseModeAdmin
 from dreamference.accounts.accounts_enterprise_provider import ENDPOINTS, EnterpriseProvider
 from dreamference.accounts.accounts_enterprise_store import (
-    MODE_OFF,
-    MODES,
     SLOT_ACTIVE,
     SLOT_STAGED,
     TRANSACTION_LIFETIME_S,
@@ -70,8 +72,7 @@ class AccountsEnterpriseAdmin:
         sub.add_parser("approve", help="Approve the endpoints last shown by `endpoints`")
         test = sub.add_parser("test", help="Sign in once in a browser; a pass saves the settings")
         test.add_argument("--no-wait", action="store_true", help="Print the link and return")
-        mode = sub.add_parser("mode", help="Switch company sign-in off or to optional")
-        mode.add_argument("mode", choices=MODES)
+        AccountsEnterpriseModeAdmin.add_parser(sub)
         AccountsEnterpriseLinkAdmin.add_parser(sub)
 
     @staticmethod
@@ -85,7 +86,9 @@ class AccountsEnterpriseAdmin:
         """Runs one sub-command; 1 for a refusal, 2 without a sub-command."""
         command = getattr(args, "sso_command", None)
         if command is None:
-            cls.say("❌ Say what to do: show, set, secret, ca, endpoints, approve, test, mode")
+            cls.say(
+                "❌ Say what to do: show, set, secret, ca, endpoints, approve, test, mode, preview"
+            )
             return 2
         from dreamference.node.node_settings import NodeSettings
 
@@ -95,7 +98,11 @@ class AccountsEnterpriseAdmin:
         state = AccountsEnterpriseStore(store or AccountsStore())
         try:
             name = command.replace("-", "_")
-            owner = AccountsEnterpriseLinkAdmin if name in LINK_COMMANDS else cls
+            owner: Any = cls
+            if name in LINK_COMMANDS:
+                owner = AccountsEnterpriseLinkAdmin
+            elif name in MODE_COMMANDS:
+                owner = AccountsEnterpriseModeAdmin
             return getattr(owner, f"do_{name}")(args, state)
         except (EnterpriseError, AccountsError) as error:
             cls.say(f"❌ {error}")
@@ -271,14 +278,4 @@ class AccountsEnterpriseAdmin:
             return 1
         identity = outcome["identity"]
         cls.say(f"✅ Passed: issuer {identity['issuer']}, subject {identity['subject']}. Saved.")
-        return 0
-
-    @classmethod
-    def do_mode(cls, args: argparse.Namespace, state: AccountsEnterpriseStore) -> int:
-        """`sso mode`."""
-        if args.mode != MODE_OFF and state.config(SLOT_ACTIVE) is None:
-            raise EnterpriseError("not-configured", "Pass `ragon-admin node sso test` first.")
-        state.set_state("mode", args.mode)
-        cls.audit(state, f"mode-{args.mode}")
-        cls.say(f"✅ Company sign-in is {args.mode}.")
         return 0

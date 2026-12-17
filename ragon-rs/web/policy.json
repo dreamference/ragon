@@ -1440,6 +1440,40 @@
         "cuts": false,
         "wave": 1
       },
+      "node.sso.show": {
+        "inputs": {},
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 3
+      },
+      "node.sso.preview": {
+        "inputs": {},
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 3
+      },
+      "node.sso.mode": {
+        "inputs": {
+          "mode": [
+            "off",
+            "optional",
+            "required"
+          ],
+          "acknowledge": "bool"
+        },
+        "risk": "danger",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 3
+      },
       "remote.setup": {
         "inputs": {
           "dnsName": "hostname",

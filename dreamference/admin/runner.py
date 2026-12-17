@@ -36,6 +36,7 @@ from dreamference.admin import catalogue
 from dreamference.admin.accounts import ACT_DEMOTE, AdminAccounts
 from dreamference.admin.backups import AdminBackups
 from dreamference.admin.catalogue import AdminRefusalError
+from dreamference.admin.enterprise import AdminEnterprise
 from dreamference.admin.jobs import (
     FINAL_STATES,
     JOB_ID,
@@ -484,6 +485,7 @@ class AdminRunner:
             }.get(action)
             or AdminBackups.runner_handlers().get(action)
             or AdminAccounts.runner_handlers().get(action)
+            or AdminEnterprise.runner_handlers().get(action)
             or AdminLocalReads.runner_handlers().get(action)
         )
 

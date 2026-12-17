@@ -353,6 +353,10 @@
 /tests/test_node_api_route.py                  @dreamference/nodes
 /tests/test_node_api_command.py                @dreamference/nodes
 /dreamference/accounts/                          @dreamference/nodes @dreamference/security
+/dreamference/accounts/accounts_enterprise_enforcement.py  @dreamference/nodes @dreamference/security
+/dreamference/accounts/accounts_enterprise_preview.py      @dreamference/nodes @dreamference/security
+/dreamference/accounts/accounts_enterprise_mode_change.py  @dreamference/nodes @dreamference/security
+/dreamference/accounts/accounts_enterprise_mode_admin.py   @dreamference/nodes @dreamference/security
 /dreamference/accounts/accounts_remote_policy.py @dreamference/nodes @dreamference/security
 /dreamference/admin/__init__.py                  @dreamference/nodes
 /dreamference/admin/jobs.py                      @dreamference/nodes
@@ -368,6 +372,9 @@
 /tests/test_accounts_enterprise_http.py            @dreamference/nodes @dreamference/security
 /tests/test_accounts_enterprise_links.py           @dreamference/nodes @dreamference/security
 /tests/test_accounts_enterprise_clients.py         @dreamference/nodes @dreamference/security
+/tests/test_accounts_enterprise_modes.py          @dreamference/nodes @dreamference/security
+/tests/test_accounts_enterprise_upgrade.py        @dreamference/nodes @dreamference/security
+/tests/data/accounts-0.9.10-schema.sql           @dreamference/nodes @dreamference/security
 /tests/test_account_invites.py                   @dreamference/nodes @dreamference/security
 /scripts/mac_node_gate.sh                       @dreamference/nodes
 /scripts/mac_node_gate_client.sh                @dreamference/nodes
@@ -572,6 +579,7 @@
 /dreamference/admin/backup_error.py                @dreamference/security @dreamference/web
 /tests/test_admin_backups.py                      @dreamference/security @dreamference/web
 /dreamference/admin/accounts.py                   @dreamference/nodes @dreamference/security @dreamference/web
+/dreamference/admin/enterprise.py                 @dreamference/nodes @dreamference/security @dreamference/web
 /tests/test_admin_accounts.py                     @dreamference/nodes @dreamference/security @dreamference/web
 /desktop/ui/src/admin/pages/accounts/             @dreamference/desktop
 /desktop/ui/src/admin/pages/developer/            @dreamference/desktop

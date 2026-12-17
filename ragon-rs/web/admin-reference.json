@@ -5600,6 +5600,127 @@
    "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
   },
   {
+   "id": "node.sso.show",
+   "cli": "ragon-admin node sso show",
+   "help": "Mode, staged and active settings, last test; no secret",
+   "route": {
+    "operationId": "node.sso.show",
+    "method": "GET",
+    "path": "/api/admin/v1/nodes/{nodeId}/enterprise-sign-in",
+    "scope": "read",
+    "authority": "Admin"
+   },
+   "risk": "read",
+   "when": [],
+   "inputs": {},
+   "scope": "node",
+   "flags": {
+    "long": false,
+    "cuts": false,
+    "network": false,
+    "root": "none"
+   },
+   "pages": [],
+   "controls": [],
+   "confirm": {
+    "kind": "none"
+   },
+   "undo": null,
+   "proposable": false,
+   "helpKey": "node.sso.show",
+   "notProposable": "read-only: the box explains or links, there is nothing to confirm"
+  },
+  {
+   "id": "node.sso.preview",
+   "cli": "ragon-admin node sso preview",
+   "help": "What switching to required would mean, and what blocks it",
+   "route": {
+    "operationId": "node.sso.preview",
+    "method": "GET",
+    "path": "/api/admin/v1/nodes/{nodeId}/enterprise-sign-in/preview",
+    "scope": "read",
+    "authority": "Admin"
+   },
+   "risk": "read",
+   "when": [],
+   "inputs": {},
+   "scope": "node",
+   "flags": {
+    "long": false,
+    "cuts": false,
+    "network": false,
+    "root": "none"
+   },
+   "pages": [],
+   "controls": [],
+   "confirm": {
+    "kind": "none"
+   },
+   "undo": null,
+   "proposable": false,
+   "helpKey": "node.sso.preview",
+   "notProposable": "read-only: the box explains or links, there is nothing to confirm"
+  },
+  {
+   "id": "node.sso.mode",
+   "cli": "ragon-admin node sso mode",
+   "help": "Switch company sign-in off, to optional or to required (second step)",
+   "route": {
+    "operationId": "node.sso.mode",
+    "method": "POST",
+    "path": "/api/admin/v1/nodes/{nodeId}/enterprise-sign-in:mode",
+    "scope": "admin",
+    "authority": "Admin"
+   },
+   "risk": "danger",
+   "when": [],
+   "inputs": {
+    "mode": {
+     "kind": "one",
+     "values": [
+      "off",
+      "optional",
+      "required"
+     ],
+     "optional": false,
+     "pageOnly": false,
+     "help": "",
+     "helpKey": "node.sso.mode.mode"
+    },
+    "acknowledge": {
+     "kind": "bool",
+     "optional": false,
+     "pageOnly": false,
+     "help": "Going back to optional or off: local password sign-in becomes available again",
+     "helpKey": "node.sso.mode.acknowledge"
+    }
+   },
+   "scope": "node",
+   "flags": {
+    "long": false,
+    "cuts": false,
+    "network": false,
+    "root": "none"
+   },
+   "pages": [],
+   "controls": [],
+   "confirm": {
+    "kind": "typed",
+    "effect": "page",
+    "cancel": true,
+    "destructive": true,
+    "typed": {
+     "accountsOn": "stepUpPassword",
+     "accountsOff": "nodeName",
+     "object": "node"
+    }
+   },
+   "undo": null,
+   "proposable": false,
+   "helpKey": "node.sso.mode",
+   "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
+  },
+  {
    "id": "remote.setup",
    "cli": "ragon-admin remote setup",
    "help": "Set up (or update) the control plane here, the box over SSH, the tunnel, and this node's peer",
@@ -15034,7 +15155,7 @@
    "path": "node sso show",
    "help": "Mode, staged and active settings, last test; no secret",
    "options": [],
-   "action": null
+   "action": "node.sso.show"
   },
   {
    "path": "node sso set",
@@ -15118,7 +15239,7 @@
   },
   {
    "path": "node sso mode",
-   "help": "Switch company sign-in off or to optional",
+   "help": "Switch company sign-in off, to optional or to required (second step)",
    "options": [
     {
      "name": "mode",
@@ -15126,11 +15247,34 @@
      "help": "",
      "choices": [
       "off",
-      "optional"
+      "optional",
+      "required"
      ]
+    },
+    {
+     "name": "--admin",
+     "dest": "admin",
+     "help": "Your admin account: second step"
+    },
+    {
+     "name": "--acknowledge",
+     "dest": "acknowledge",
+     "help": "Going back to optional or off: local password sign-in becomes available again"
     }
    ],
-   "action": null
+   "action": "node.sso.mode"
+  },
+  {
+   "path": "node sso preview",
+   "help": "What switching to required would mean, and what blocks it",
+   "options": [
+    {
+     "name": "--json",
+     "dest": "json",
+     "help": "Print one JSON document"
+    }
+   ],
+   "action": "node.sso.preview"
   },
   {
    "path": "node sso links",

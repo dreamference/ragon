@@ -569,6 +569,7 @@ def test_the_commands_configure_test_and_switch_on(tmp_path, monkeypatch, capsys
     node.store.db.execute("DELETE FROM enterprise_config")
     node.store.db.commit()
     store = node.store
+    store.create_user("root", "a password")
 
     def run(*words):
         return AccountsEnterpriseAdmin.run(parse(*words), store)
@@ -579,7 +580,8 @@ def test_the_commands_configure_test_and_switch_on(tmp_path, monkeypatch, capsys
     )
     monkeypatch.setattr("sys.stdin", io.StringIO(node.secret + "\n"))
 
-    assert run("mode", "optional") == 1
+    assert run("mode", "optional", "--admin", "root") == 1
+    monkeypatch.setattr("sys.stdin", io.StringIO(node.secret + "\n"))
     assert run("approve") == 1
     assert run("test") == 1
     assert run("set", "--issuer", "http://idp.test") == 1
@@ -600,7 +602,8 @@ def test_the_commands_configure_test_and_switch_on(tmp_path, monkeypatch, capsys
     node.state.clock = time.time
     node.clock.now = node.state.clock()
     assert run("test") == 0
-    assert run("mode", "optional") == 0
+    monkeypatch.setattr("sys.stdin", io.StringIO("a password\n"))
+    assert run("mode", "optional", "--admin", "root") == 0
     assert run("show") == 0
     shown = capsys.readouterr().out
 
@@ -608,7 +611,10 @@ def test_the_commands_configure_test_and_switch_on(tmp_path, monkeypatch, capsys
     assert "client secret: configured" in shown
     assert CALLBACK in shown
     assert node.secret not in shown
-    assert any("event=oidc-config client=cli result=mode-optional" in line for line in node.audit)
+    assert any(
+        "user=root event=oidc-enforcement client=cli result=mode-optional-from-off-rev-1" in line
+        for line in node.audit
+    )
 
 
 def test_the_secret_is_never_an_argument():
