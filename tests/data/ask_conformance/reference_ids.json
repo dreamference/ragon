@@ -29,6 +29,8 @@
   "developer"
  ],
  "controls": [
+  "accounts.filter-group",
+  "accounts.filter-role",
   "accounts.keys",
   "accounts.removed",
   "accounts.stop-kind",
@@ -49,7 +51,6 @@
   "node.user.invite.role",
   "node.user.invites",
   "node.user.limits",
-  "node.user.limits.name",
   "node.user.limits.sessions",
   "node.user.limits.tokensPerDay",
   "node.user.list",
@@ -58,10 +59,8 @@
   "node.user.remove",
   "node.user.reset",
   "node.user.reset.channel",
-  "node.user.reset.name",
   "node.user.restore",
   "node.user.stop",
-  "node.user.stop.name",
   "audit.search.action",
   "audit.search.from",
   "audit.search.node",
