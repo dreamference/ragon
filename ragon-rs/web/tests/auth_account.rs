@@ -119,7 +119,7 @@ async fn the_account_page_and_its_script_need_the_device_sign_in_and_carry_every
     for needed in ["id=\"identity-rows\"", "id=\"sessions\"", "id=\"revoke-all\"", "id=\"keys\"", "id=\"bindings\"", "id=\"pair-phone\"", "id=\"usage\"", "id=\"users\"", "id=\"snippet-config\""] {
         assert!(body.contains(needed), "missing {needed}");
     }
-    assert!(body.contains(r#"<a href="/" data-admin-control="account-admin-accounts">"#), "people management links to the app home");
+    assert!(body.contains(r#"<a href="/" data-admin-control="account-open-admin">"#), "people management links to the app home");
     assert!(!body.contains("<script>"), "scripts are external: the page's policy allows 'self' only");
     let (status, headers, script) = call(&server, get("/account.js", &cookie)).await;
     assert_eq!(status, StatusCode::OK);
