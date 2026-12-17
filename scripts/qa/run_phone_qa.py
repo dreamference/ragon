@@ -26,6 +26,7 @@ run time by CLI flags or systemd user unit arguments.
 from __future__ import annotations
 
 import argparse
+import base64
 import datetime
 import json
 import re
@@ -36,7 +37,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Callable, Final
 
 DRIVER_SCRIPT: Final[Path] = Path(__file__).with_name("phone_browser_drive.mjs")
 DEFAULT_REPORTS: Final[Path] = Path.home() / ".local" / "state" / "dreamference" / "qa" / "phone"
@@ -508,6 +509,111 @@ def render_units(
     )
 
 
+# A Windows node (`--windows-node LABEL`) has no bash and no python of its own: the scratch
+# `ragon web serve --lan` is staged by PowerShell (WIN_SERVE_PS mirrors NODE_HELPER_PY's stage()),
+# inside ONE long-lived ssh session that also forwards the driving host's accounts service to the
+# node's 127.0.0.1:18100 (`ssh -R`; a Windows node runs no accounts service). Windows OpenSSH ends a
+# session's processes with the session, so the scratch server lives exactly as long as that session.
+WIN_RAGON_CANDIDATES: Final[tuple[str, ...]] = (
+    r"$env:ProgramFiles\Ragon\current\bin\ragon.exe",
+    r"$env:LOCALAPPDATA\Programs\Ragon\bin\ragon.exe",
+)
+
+WIN_PRELUDE_PS: Final[str] = r"""
+$ProgressPreference = 'SilentlyContinue'
+# Continue: PowerShell 5.1 turns a native command's stderr line into a terminating error under Stop.
+$ErrorActionPreference = 'Continue'
+$root = Join-Path $env:TEMP '__RUN__'
+$ragon = '__RAGON__'
+if (-not $ragon) { $ragon = (@(__CANDIDATES__) | ? { Test-Path $_ } | Select-Object -First 1) }
+if (-not $ragon -or -not (Test-Path $ragon)) { [Console]::Error.WriteLine('ragon.exe not found on node'); exit 2 }
+$home2 = Join-Path $root 'h'
+"""
+
+WIN_SERVE_PS: Final[str] = WIN_PRELUDE_PS + r"""
+if (Test-Path $root) { Remove-Item -Recurse -Force $root }
+$codex = Join-Path $home2 '.ragon'
+$cfg = Join-Path $home2 '.config\dreamference'
+New-Item -ItemType Directory -Force -Path $codex, $cfg | Out-Null
+Set-Content -Path (Join-Path $cfg 'node-advertise.json') -Value '{"advertise": true, "web": true}' -Encoding ascii
+Get-ChildItem env: | ? { $_.Name -match '^(XDG_|CODEX_|DREAMFERENCE_|RAGON_)' } | % { Remove-Item ('env:' + $_.Name) }
+$env:HOME = $home2; $env:USERPROFILE = $home2; $env:CODEX_HOME = $codex
+$env:DREAMFERENCE_VLLM_HOST = 'http://127.0.0.1:8000'
+$env:PATH = (Split-Path $ragon) + ';' + $env:PATH
+$used = (Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue).LocalPort
+$port = (3140..3199 | ? { $used -notcontains $_ } | Select-Object -First 1)
+$p = Start-Process -FilePath $ragon -ArgumentList @('web', 'serve', '--lan', '--port', "$port") -WorkingDirectory $root `
+     -NoNewWindow -PassThru -RedirectStandardOutput (Join-Path $root 'web.out') -RedirectStandardError (Join-Path $root 'web.err')
+$ready = $false
+for ($i = 0; $i -lt 240; $i++) {
+  if ($p.HasExited) { break }
+  if (Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue) { $ready = $true; break }
+  Start-Sleep -Milliseconds 500
+}
+if (-not $ready) { [Console]::Error.WriteLine("ragon web serve did not listen on $($port): " + (Get-Content (Join-Path $root 'web.err') -Tail 5 -ErrorAction SilentlyContinue)); exit 3 }
+$ip = Get-NetIPConfiguration | ? { $_.IPv4DefaultGateway -and $_.NetAdapter.Status -eq 'Up' } | % { $_.IPv4Address.IPAddress } | Select-Object -First 1
+if (__OPEN_PORT__) {
+  New-NetFirewallRule -Name '__RUN__' -DisplayName "phone QA scratch web (TCP $port)" -Direction Inbound -Protocol TCP -LocalPort $port -Action Allow -Profile Private | Out-Null
+}
+$state = [ordered]@{ web_pid = $p.Id; proxy_pid = 0; port = $port; lan_ip = "$ip"; local_name = ($env:COMPUTERNAME.ToLower() + '.local');
+  ragon = $ragon; ragon_version = "$(& $ragon --version 2>$null | Select-Object -Last 1)" }
+Write-Output ('STATE ' + ($state | ConvertTo-Json -Compress))
+$stop = Join-Path $root 'stop'
+$deadline = (Get-Date).AddMinutes(40)
+while (-not (Test-Path $stop) -and (Get-Date) -lt $deadline -and -not $p.HasExited) { Start-Sleep -Seconds 1 }
+if (-not $p.HasExited) { & taskkill.exe /PID $p.Id /T /F | Out-Null }
+Write-Output 'STOPPED'
+"""
+
+WIN_WEBCMD_PS: Final[str] = WIN_PRELUDE_PS + r"""
+$env:HOME = $home2; $env:USERPROFILE = $home2; $env:CODEX_HOME = (Join-Path $home2 '.ragon')
+if ('__MODE__' -eq 'pair') {
+  $out = (& $ragon web pair 2>&1 | Out-String)
+  if ($out -match 'Pairing code:\s*(\d{4})\s*(\d{4})') { Write-Output (@{ code = $Matches[1] + $Matches[2] } | ConvertTo-Json -Compress) }
+  else { [Console]::Error.WriteLine("could not parse pairing code from: $out"); exit 1 }
+} elseif ('__MODE__' -eq 'revoke') {
+  $rev = @()
+  foreach ($line in (& $ragon web devices 2>&1)) {
+    $parts = ("$line".Trim() -split '\s+')
+    if ($parts[0] -match '^[0-9a-f]{8,64}$') { & $ragon web revoke $parts[0] | Out-Null; if ($LASTEXITCODE -ne 0) { exit 1 }; $rev += $parts[0] }
+  }
+  Write-Output (@{ revoked = $rev } | ConvertTo-Json -Compress)
+} elseif ('__MODE__' -eq 'stop') {
+  New-Item -ItemType File -Force -Path (Join-Path $root 'stop') | Out-Null
+} else {
+  Remove-NetFirewallRule -Name '__RUN__' -ErrorAction SilentlyContinue
+  for ($i = 0; $i -lt 20 -and (Test-Path $root); $i++) { Remove-Item -Recurse -Force $root -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 500 }
+  Write-Output (@{ removed = -not (Test-Path $root) } | ConvertTo-Json -Compress)
+}
+"""
+
+
+def win_script(template: str, run_name: str, ragon_bin: str, **extra: str) -> str:
+    """Fills a Windows PowerShell template for one run."""
+    candidates = ", ".join(f'"{c}"' for c in WIN_RAGON_CANDIDATES)
+    text = template.replace("__RUN__", run_name).replace("__RAGON__", ragon_bin.replace("'", "''"))
+    text = text.replace("__CANDIDATES__", candidates)
+    for key, value in extra.items():
+        text = text.replace(f"__{key}__", value)
+    return text
+
+
+def win_ssh_argv(host: str, script: str, forward_accounts: bool = False) -> list[str]:
+    """`ssh host powershell -EncodedCommand ...` (no quoting through cmd or PowerShell)."""
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    argv = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
+    if forward_accounts:
+        argv += ["-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=30",
+                 "-R", "127.0.0.1:18100:127.0.0.1:18100"]
+    return argv + [host, f"powershell -NoProfile -NonInteractive -EncodedCommand {encoded}"]
+
+
+def win_run(host: str, script: str, timeout: int = 60) -> subprocess.CompletedProcess[str]:
+    """Runs one PowerShell script on a Windows node."""
+    return subprocess.run(win_ssh_argv(host, script), capture_output=True, text=True,
+                          timeout=timeout, check=False)
+
+
 def ssh_run(
     host: str,
     remote_cmd: str,
@@ -592,14 +698,21 @@ def run_browser_engine(
     state: dict[str, Any],
     username: str,
     password: str,
+    node_call: Callable[[str], subprocess.CompletedProcess[str]] | None = None,
 ) -> dict[str, Any]:
-    """Run one phone browser engine (`android` or `webkit`) end-to-end including unpair."""
+    """Run one phone browser engine (`android` or `webkit`) end-to-end including unpair.
+
+    `node_call(mode)` runs the node-side `pair` / `revoke` step (default: the POSIX helper)."""
+    if node_call is None:
+        def node_call(mode: str) -> subprocess.CompletedProcess[str]:
+            return ssh_run(
+                node_host,
+                f"python3 {shlex.quote(run_dir + '/helper.py')} {mode} {shlex.quote(run_dir)}",
+                timeout=30,
+            )
+
     started = time.monotonic()
-    pair_proc = ssh_run(
-        node_host,
-        f"python3 {shlex.quote(run_dir + '/helper.py')} pair {shlex.quote(run_dir)}",
-        timeout=30,
-    )
+    pair_proc = node_call("pair")
     if pair_proc.returncode != 0:
         raise RuntimeError(f"ragon web pair failed on {node_label}: {mask(pair_proc.stderr)}")
     code = json.loads(pair_proc.stdout.strip().splitlines()[-1])["code"]
@@ -688,11 +801,7 @@ def run_browser_engine(
             )
 
         # Revoke the paired device on the node while the phone browser tab stays open.
-        rev_proc = ssh_run(
-            node_host,
-            f"python3 {shlex.quote(run_dir + '/helper.py')} revoke {shlex.quote(run_dir)}",
-            timeout=30,
-        )
+        rev_proc = node_call("revoke")
         if rev_proc.returncode != 0:
             raise RuntimeError(f"revoke failed on {node_label}: {mask(rev_proc.stderr)}")
         revoked = json.loads(rev_proc.stdout.strip().splitlines()[-1]).get("revoked", [])
@@ -833,6 +942,85 @@ def check_one_node(
     return results
 
 
+def check_one_node_windows(
+    desktop: str,
+    node_label: str,
+    node_host: str,
+    account_host: str,
+    engines: list[str],
+    ragon_bin: str = "",
+    open_port: bool = False,
+) -> list[dict[str, Any]]:
+    """`check_one_node` for a Windows node: PowerShell staging, accounts forwarded over ssh -R.
+
+    A port the node's firewall blocks is a FAIL ("not reachable"), not something to work around,
+    unless `open_port` asks for a temporary rule (named after the run, removed at teardown)."""
+    if account_host != "local":
+        raise RuntimeError("a Windows node needs --account-host local (its accounts are forwarded)")
+    tag = secrets.token_hex(5)
+    run_name = f"rpe-{tag}"
+    username = f"phone-qa-{tag}"
+    password = secrets.token_hex(18)
+    results: list[dict[str, Any]] = []
+    session: subprocess.Popen[str] | None = None
+    account_created = False
+
+    def node_call(mode: str) -> subprocess.CompletedProcess[str]:
+        return win_run(node_host, win_script(WIN_WEBCMD_PS, run_name, ragon_bin, MODE=mode), timeout=60)
+
+    try:
+        create_test_account(account_host, username, password)
+        account_created = True
+        serve = win_script(WIN_SERVE_PS, run_name, ragon_bin, OPEN_PORT="$true" if open_port else "$false")
+        session = subprocess.Popen(
+            win_ssh_argv(node_host, serve, forward_accounts=True),
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        assert session.stdout is not None and session.stderr is not None
+        state: dict[str, Any] | None = None
+        for line in session.stdout:
+            if line.startswith("STATE "):
+                state = json.loads(line[len("STATE "):])
+                break
+        if state is None:
+            raise RuntimeError(f"could not start scratch ragon web on {node_label}: "
+                               f"{mask(session.stderr.read())[-400:]}")
+        reach = ssh_run(
+            desktop,
+            f"curl -s -o /dev/null -m 8 -w '%{{http_code}}' http://{state['lan_ip']}:{state['port']}/pair",
+            timeout=30,
+        )
+        if reach.stdout.strip() in ("", "000"):
+            raise RuntimeError(
+                f"{node_label}: port {state['port']} is not reachable from {desktop} "
+                "(the node's firewall has no inbound rule for the web port)"
+            )
+        for engine in engines:
+            try:
+                results.append(run_browser_engine(
+                    desktop=desktop, node_host=node_host, run_dir=run_name, node_label=node_label,
+                    engine=engine, state=state, username=username, password=password,
+                    node_call=node_call,
+                ))
+            except Exception as exc:
+                results.append({
+                    "node": node_label, "engine": engine, "ok": False, "error": mask(str(exc)),
+                    "byName": {"ok": False, "detail": "skipped-or-failed"},
+                })
+    finally:
+        if session is not None:
+            node_call("stop")
+            try:
+                session.wait(timeout=60)
+            except subprocess.TimeoutExpired:
+                session.kill()
+                session.wait(timeout=10)
+            node_call("teardown")
+        if account_created:
+            remove_test_account(account_host, username)
+    return results
+
+
 def append_ledger_line(ledger_path: Path, stamp: str, summary_line: str) -> None:
     """Append one dated phone-check result line to `ledger_path`."""
     ledger_path.parent.mkdir(parents=True, exist_ok=True)
@@ -879,6 +1067,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--engines",
         default="android,webkit",
         help="Comma-separated phone engines to run (default: android,webkit)",
+    )
+    parser.add_argument(
+        "--windows-node",
+        action="append",
+        default=[],
+        help="Label of a --node that is a Windows node (PowerShell staging; repeatable)",
+    )
+    parser.add_argument(
+        "--windows-open-port",
+        action="store_true",
+        help="Add a temporary inbound firewall rule for the scratch port on Windows nodes",
     )
     parser.add_argument(
         "--ragon-bin",
@@ -994,6 +1193,17 @@ def main(argv: list[str] | None = None) -> int:
     all_results: list[dict[str, Any]] = []
     for label, host in nodes:
         try:
+            if label in args.windows_node:
+                all_results.extend(check_one_node_windows(
+                    desktop=args.desktop,
+                    node_label=label,
+                    node_host=host,
+                    account_host=args.account_host,
+                    engines=engines,
+                    ragon_bin=args.ragon_bin,
+                    open_port=args.windows_open_port,
+                ))
+                continue
             node_res = check_one_node(
                 desktop=args.desktop,
                 node_label=label,
