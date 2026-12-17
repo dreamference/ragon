@@ -462,6 +462,34 @@ def test_a_provider_outage_refuses_and_opens_nothing(node, failing):
     assert node.store.db.execute("SELECT COUNT(*) FROM tokens").fetchone()[0] == 0
 
 
+def test_the_real_limiter_counts_each_start_once_and_says_when_to_retry(node):
+    node.pass_test()
+    node.oauth.limiter.clock = node.clock
+    node.clock.now += 61
+    asked = (
+        ("start", {"purpose": "signin"}),
+        ("start", {"purpose": "link"}),
+        ("first", {"handle": "none"}),
+    )
+
+    def post(step, fields, peer="192.0.2.7"):
+        headers = {"content-type": "application/json", "x-ragon-peer": peer}
+        body = json.dumps(fields).encode()
+        return node.oauth.handle("POST", f"/internal/enterprise/{step}", headers, body)
+
+    admitted = [post(step, fields)[0] for step, fields in asked * 10]
+    assert 429 not in admitted
+    for step, fields in asked:
+        status, headers, answer = post(step, fields)
+        assert (status, answer["error"]) == (429, "rate-limited")
+        assert headers["Retry-After"] == str(answer["retry_after"])
+        assert 0 < answer["retry_after"] <= 60
+    refused = post("callback", {"handle": "h", "state": "s"})[2]
+    assert refused["reason"] == "rate-limited"
+    assert 0 < refused["retry_after"] <= 60
+    assert post("start", {"purpose": "signin"}, peer="192.0.2.8")[0] == 200
+
+
 def test_the_limiter_is_asked_first_at_start_and_callback(node):
     node.pass_test()
     started = node.start("signin")
