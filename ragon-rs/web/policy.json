@@ -367,7 +367,7 @@
         "inputsHash": "hash",
         "password": "secret"
       },
-      "admin/unlock": {
+      "admin/v1/unlock": {
         "password": "secret"
       },
       "admin/jobs": {
