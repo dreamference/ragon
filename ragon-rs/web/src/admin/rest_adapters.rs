@@ -238,6 +238,18 @@ pub(super) fn project_success_body(
                 "holders": fields.get("holders").and_then(Value::as_array).cloned().unwrap_or_default(),
             })
         }
+        "PeerInfo" => json!({
+            "node": str_or_null(fields.get("node")),
+            "name": fields.get("name").and_then(Value::as_str).unwrap_or(""),
+            "user": fields.get("user").and_then(Value::as_str).unwrap_or(""),
+            "version": fields.get("version").and_then(Value::as_str).unwrap_or(""),
+            "linger": fields.get("linger").and_then(Value::as_bool),
+            "model_port": fields.get("model_port").and_then(Value::as_u64).unwrap_or(0),
+            "model_probe_leaf": str_or_null(fields.get("model_probe_leaf")),
+            "mem_available": int_or_null(fields.get("mem_available")),
+            "mem_total": int_or_null(fields.get("mem_total")),
+            "runner": str_or_null(fields.get("runner")),
+        }),
         "Log" => {
             let raw = fields
                 .get("items")

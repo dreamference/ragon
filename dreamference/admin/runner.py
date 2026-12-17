@@ -120,6 +120,7 @@ BACKUP_NOW: Final[str] = "backup.now"
 ENERGY: Final[str] = "energy.show"
 QUIET_HOURS: Final[str] = "quiet-hours.set"
 HOST_CHECK: Final[str] = "host.check"
+PEER_INFO: Final[str] = "peer.info"
 HOST_SETUP: Final[str] = "host.setup"
 HOST_HELPER_STATUS: Final[str] = "host.root-helper.status"
 HOST_HELPER_INSTALL: Final[str] = "host.root-helper.install"
@@ -468,6 +469,7 @@ class AdminRunner:
                 FLEET_TAG_REMOVE: cls.fleet_tag_remove,
                 SWE_BENCH_STATUS: cls.swe_bench_status,
                 HOST_CHECK: cls.host_check,
+                PEER_INFO: cls.peer_info,
                 HOST_SETUP: cls.host_setup,
                 HOST_HELPER_STATUS: cls.host_root_helper_status,
                 HOST_HELPER_INSTALL: cls.host_root_helper_install,
@@ -3194,6 +3196,14 @@ class AdminRunner:
                 "rootHelper": report.get("rootHelper", {}),
             },
         }
+
+    @classmethod
+    def peer_info(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`peer.info`: what a paired node is told by the `info` verb, from the same function."""
+        del inputs
+        from dreamference.node.node_serve import NodeServe
+
+        return {"summary": "This node's description.", "fields": NodeServe.info()}
 
     @classmethod
     def host_setup(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
