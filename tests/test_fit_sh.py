@@ -49,8 +49,10 @@ CASES = {
         "fc.next_node",
         0,
     ),
-    "m4pro-24-macos15": ("client", "fc.client_chip_generation", 24, None, "fc.next_client", 0),
-    "m2ultra-128-macos26": ("client", "fc.client_chip_generation", 128, None, "fc.next_client", 0),
+    "m4pro-24-macos15": ("client", "fc.client_os", 24, None, "fc.next_client", 0),
+    "m2ultra-128-macos26": ("full", "fc.full", 128, {}, "fc.next_node", 0),
+    "m2ultra-192-macos26": ("full", "fc.full", 192, {}, "fc.next_node", 0),
+    "m1-16-macos26": ("client", "fc.client_memory", 16, None, "fc.next_client", 0),
     "x86-linux-32": ("client", "fc.client_chip", 32, None, "fc.next_client", 0),
     "mac-96gb": ("entry", "fc.entry", 96, {}, "fc.next_node", 0),
     "disk-short": (
@@ -166,9 +168,12 @@ def test_client_sentences(tmp_path):
     )
     assert "48 GB is under study" in _run("m5pro-48-macos26", tmp_path).stdout
     assert (
-        "not yet been checked on this chip generation (Apple M4 Pro)"
-        in _run("m4pro-24-macos15", tmp_path).stdout
+        "macOS 27.2 or later" in _run("m4pro-24-macos15", tmp_path).stdout
     )
+    assert "needs at least 48 GB" in _run("m1-16-macos26", tmp_path).stdout
+    slower = _run("m2ultra-192-macos26", tmp_path).stdout
+    assert "Supported, slower" in slower and "proven on M2 Ultra" in slower
+    assert "Supported, slower" not in _run("m5max-128-macos26", tmp_path).stdout
     assert "does not run on this chip yet" in _run("x86-linux-32", tmp_path).stdout
 
 

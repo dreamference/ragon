@@ -23,7 +23,7 @@ FIT_CMD_WINDOWS = "irm https://github.com/dreamference/ragon/releases/latest/dow
 FAMILY_LABELS = {
     "nvidia-gb10": "NVIDIA DGX Spark",
     "apple-m5": "Apple M5",
-    "apple-m2": "Apple M2",
+    "apple-silicon": "Apple M1 to M4 (slower)",
     "amd-gfx1151": "AMD Ryzen AI Max+ 395",
 }
 DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")

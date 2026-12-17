@@ -90,7 +90,7 @@ FIT_CMD_WINDOWS: Final[str] = (
 FIT_FAMILY_NAMES: Final[dict[str, str]] = {
     "nvidia-gb10": "NVIDIA DGX Spark",
     "apple-m5": "Apple M5",
-    "apple-m2": "Apple M2",
+    "apple-silicon": "Apple M1 to M4 (slower)",
     "amd-gfx1151": "AMD Ryzen AI Max+ 395",
 }
 # A new page with next.css, next.js and every /assets/ or /demo/ file it references must stay under this many bytes.

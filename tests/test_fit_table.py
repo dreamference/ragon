@@ -115,7 +115,12 @@ def test_an_unknown_cell_is_absent_not_empty(copy_root: Path) -> None:
 
 def test_a_client_row_carries_no_speed(copy_root: Path) -> None:
     def change(table: dict[str, Any]) -> None:
-        _row(table, "apple-m2", 128, "macos")["read_tps"] = {
+        fam = next(f for f in table["families"] if f["id"] == "apple-silicon")
+        fam.update({"engine": False, "reason": "chip_generation"})
+        fam.pop("min_os"), fam.pop("speed"), fam.pop("min_memory_gb")
+        row = _row(table, "apple-silicon", 128, "macos")
+        row["tier"] = "client"
+        row["read_tps"] = {
             "value": 258,
             "kind": "M",
             "source": "release/fit-measurements/2026-11-30-apple-m2-ultra.md",
@@ -197,7 +202,7 @@ def test_a_base_from_another_family_is_caught(copy_root: Path) -> None:
 
 def test_a_missing_row_source_and_an_unhashable_family_are_caught(copy_root: Path) -> None:
     def change(table: dict[str, Any]) -> None:
-        _row(table, "apple-m2", 128, "macos")["source"] = "release/fit-measurements/none.md"
+        _row(table, "apple-silicon", 128, "macos")["source"] = "release/fit-measurements/none.md"
         table["rows"].append({"family": ["x"], "memory_gb": 64, "os": "any", "tier": "entry"})
 
     errors = _edit(copy_root, change)

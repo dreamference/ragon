@@ -35,8 +35,9 @@
 # A Mac as a node (specs/DREAMFERENCE_MAC_NODE.md §6) comes in Ragon 0.9.10.1: until then it is
 # installed only with RAGON_MAC_NODE_PREVIEW=1 (internal, for the node's own proofs), and
 # `--role node --dry-run` runs its checks and prints every step, changing nothing and asking for no password. The checks come first and every
-# refusal ends "Nothing was installed.": an Apple M5 or later (an M1 or M2 is refused, as the
-# engine refuses it), macOS 27.2 or later (the engine's release floor), memory by the Metal
+# refusal ends "Nothing was installed.": Apple silicon (M5: full speed; older Apple
+# silicon with at least 48 GB: supported, slower; proven on M2 Ultra, other chips expected, not
+# proven; less memory is refused), macOS 27.2 or later (the engine's release floor), memory by the Metal
 # recipes (36 GB and more as they are, less with the recipes' warning and the install going on), the
 # Command Line Tools. FileVault, Remote Login, the GPU working-set cap, the power source and
 # cable or Wi-Fi are reported. Then, with one sudo named up front: the engine tarball (checked
@@ -319,14 +320,16 @@ esac
 # -- the Mac node's checks, plan and model ----------------------------------------------------------
 
 # The Mac node (specs/DREAMFERENCE_MAC_NODE.md §4, §6). The constants equal the fit table's apple-m5
-# min_os (scripts/fit/fit.sh) and ragon-rs/vectors/metal-recipes.json (a test keeps them equal).
+# and apple-silicon min_os and min_memory_gb (scripts/fit/fit.sh) and ragon-rs/vectors/metal-recipes.json (a test keeps them equal).
 MAC_PREFIX="${RAGON_MAC_PREFIX:-/usr/local/lib/ragon}"
 MAC_STATE="${RAGON_MAC_STATE:-/Library/Application Support/Ragon}"
 MAC_LABEL="ai.dreamference.ragon-node"
 MAC_ROLE_USER="_ragon"
 # The application firewall's tool (macOS); the tests point it elsewhere.
 MAC_FIREWALL="${RAGON_MAC_FIREWALL:-/usr/libexec/ApplicationFirewall/socketfilterfw}"
-MAC_MIN_CHIP=5          # Apple M5 or later; an M1 or M2 is refused, as the engine does
+MAC_FULL_SPEED_CHIP=5   # Apple M5 or later runs at full speed; older Apple silicon runs the engine's slower fallback
+MAC_SLOWER_MIN_GB=48    # older Apple silicon needs this much for the full context (the fit table's min_memory_gb)
+MAC_SUPPORT_NOTE="M5: full speed; older Apple silicon with enough memory: supported, slower (proven on M2 Ultra; other chips expected, not proven)"
 MAC_MIN_MACOS=27.2      # the engine release's floor (the fit table's min_os)
 MAC_SMALL_BELOW_GB=36   # below this the Mac starts with the warning (recipes: small_memory_below_gb)
 MAC_SMALL_WARNING="This Mac has less memory than the model is sized for (36 GB). It starts, but expect one short conversation at a time and refused requests while other apps use memory."
@@ -349,6 +352,7 @@ probe() { "$@" 2>/dev/null || true; }
 # MAC_REFUSALS (one per line); the rest is told and goes on.
 MAC_REFUSALS=""
 MAC_MEM_GB=0
+MAC_SLOWER=0
 refuse_mac() { MAC_REFUSALS="$MAC_REFUSALS$1
 "; say "  ❌ $1"; }
 mac_node_checks() {
@@ -362,9 +366,9 @@ mac_node_checks() {
         case "$chip" in
             "Apple M"[0-9]*)
                 value="${chip#Apple M}"; value="${value%%[!0-9]*}"
-                if [ "$value" -ge "$MAC_MIN_CHIP" ]; then say "  ✅ $chip"
-                else refuse_mac "$chip: the Metal engine needs an Apple M$MAC_MIN_CHIP or later (an M1 or M2 is refused)"; fi ;;
-            *) refuse_mac "the chip is unknown ('$chip'); the Metal engine needs an Apple M$MAC_MIN_CHIP or later" ;;
+                if [ "$value" -ge "$MAC_FULL_SPEED_CHIP" ]; then say "  ✅ $chip (full speed)"
+                else MAC_SLOWER=1; say "  ✅ $chip (supported, slower: $MAC_SUPPORT_NOTE)"; fi ;;
+            *) refuse_mac "the chip is unknown ('$chip'); the Metal engine runs on Apple M-series chips ($MAC_SUPPORT_NOTE)" ;;
         esac
     fi
 
@@ -386,6 +390,8 @@ mac_node_checks() {
     # it the same warning and the install goes on; only a size the Mac does not report is refused.
     if [ "$gb" -le 0 ]; then
         refuse_mac "memory: the size is unknown (sysctl hw.memsize gave no number)"
+    elif [ "$MAC_SLOWER" = 1 ] && [ "$gb" -lt "$MAC_SLOWER_MIN_GB" ]; then
+        refuse_mac "memory: $gb GB is not enough for this chip: older Apple silicon needs at least $MAC_SLOWER_MIN_GB GB for the full context ($MAC_SUPPORT_NOTE)"
     elif [ "$gb" -lt "$MAC_SMALL_BELOW_GB" ]; then
         say "  ⚠️  memory: $gb GB. $MAC_SMALL_WARNING"
     else

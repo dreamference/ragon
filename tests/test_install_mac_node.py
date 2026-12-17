@@ -250,9 +250,10 @@ def test_a_dry_run_needs_no_preview_flag_and_a_real_install_does(tmp_path, relea
 @pytest.mark.parametrize(
     ("env", "reason"),
     [
-        ({"FAKE_CHIP": "Apple M2 Ultra"}, "needs an Apple M5 or later (an M1 or M2 is refused)"),
-        ({"FAKE_CHIP": "Apple M1"}, "needs an Apple M5 or later"),
+        ({"FAKE_CHIP": "Apple M1", "FAKE_MEM_GB": "16"}, "older Apple silicon needs at least 48 GB"),
+        ({"FAKE_CHIP": "Apple M2 Ultra", "FAKE_MEM_GB": "32"}, "older Apple silicon needs at least 48 GB"),
         ({"FAKE_CHIP": "Intel(R) Core(TM) i9"}, "the chip is unknown"),
+        ({"FAKE_CHIP": "Apple"}, "the chip is unknown"),
         ({"FAKE_ARM": "0"}, "not Apple silicon"),
         ({"FAKE_MACOS": "15.4"}, "the engine needs macOS 27.2 or later"),
         ({"FAKE_MACOS": "26.4"}, "macOS 26.4: the engine needs macOS 27.2 or later"),
@@ -272,9 +273,23 @@ def test_a_mac_that_cannot_be_a_node_is_refused_before_any_change(
     assert not (tmp_path / "sudo.log").exists() and not (tmp_path / ".local").exists()
 
 
+def test_older_apple_silicon_with_enough_memory_is_admitted_as_slower(tmp_path, release_server):
+    result = dry_run(tmp_path, release_server, FAKE_CHIP="Apple M2 Ultra", FAKE_MEM_GB="192")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "✅ Apple M2 Ultra (supported, slower" in result.stdout
+    assert "proven on M2 Ultra; other chips expected, not proven" in result.stdout
+    assert "❌" not in result.stdout
+
+
+def test_an_m5_is_full_speed(tmp_path, release_server):
+    result = dry_run(tmp_path, release_server, FAKE_CHIP="Apple M5 Max")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "✅ Apple M5 Max (full speed)" in result.stdout
+
+
 def test_a_real_install_refuses_the_same_way_before_downloading(tmp_path, release_server):
     server = release_server(mac_release())
-    env = prepare(tmp_path, FAKE_CHIP="Apple M2 Max")
+    env = prepare(tmp_path, FAKE_CHIP="Apple M2 Max", FAKE_MEM_GB="16")
     result = run_install(
         tmp_path, server, "--role", "node", uname_s="Darwin", uname_m="arm64", env_extra=env
     )
