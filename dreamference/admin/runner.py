@@ -479,6 +479,7 @@ class AdminRunner:
             or {
                 SERVER_STATUS: cls.server_status,
                 SERVER_LOGS: cls.server_logs,
+                **cls._signal_server_handlers(),
                 LABS_LIST: cls.labs_list,
                 LABS_SET: cls.labs_set,
                 FORGE_STATUS: cls.forge_status,
@@ -572,6 +573,20 @@ class AdminRunner:
             str(inputs.get("switch", "")), inputs.get("on"), ConfigPathResolver.user_path()
         )
         return {"fields": {}, "summary": summary}
+
+    @staticmethod
+    def _signal_server_handlers() -> dict[str, Handler]:
+        from dreamference.admin.signal_server_actions import AdminSignalServerActions
+
+        return AdminSignalServerActions.runner_handlers()
+
+    @staticmethod
+    def _apply_signal_server_lists(
+        action: str, lists: Mapping[str, Any] | None, resolved: dict[str, Any]
+    ) -> None:
+        from dreamference.admin.signal_server_actions import AdminSignalServerActions
+
+        AdminSignalServerActions.apply_picker_lists(action, lists, resolved)
 
     @classmethod
     def node_step(cls, action: str) -> Handler | None:
@@ -1233,6 +1248,7 @@ class AdminRunner:
             if AdminAccounts.handles(action) or AdminEnterprise.handles(action)
             else dict(lists or {})
         )
+        cls._apply_signal_server_lists(action, lists, resolved)
         if lists is None and action in (
             ENERGY,
             QUIET_HOURS,
