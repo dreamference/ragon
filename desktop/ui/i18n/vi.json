@@ -97,5 +97,15 @@
   "admin.ask.review.primary": "Thay đổi tài khoản chạy trên nút chính, {node}.",
   "admin.ask.review.cancelling": "Đang hủy…",
   "admin.ask.review.alreadySubmitted": "Thay đổi này đã được gửi. Xem kết quả trong Công việc.",
-  "admin.ask.review.cancelFailed": "Nút chưa xác nhận việc hủy. Hãy thử lại."
+  "admin.ask.review.cancelFailed": "Nút chưa xác nhận việc hủy. Hãy thử lại.",
+  "admin.signin.title": "Đăng nhập doanh nghiệp",
+  "admin.signin.mode": "Chế độ",
+  "admin.signin.off": "Tắt",
+  "admin.signin.optional": "Tùy chọn",
+  "admin.signin.required": "Bắt buộc",
+  "admin.signin.preview": "Xem trước kích hoạt",
+  "admin.signin.recheck": "Kiểm tra lại với nhà cung cấp",
+  "admin.signin.links": "Liên kết",
+  "admin.signin.signingKey": "Khóa ký",
+  "admin.signin.passwordPolicy": "Báo cáo chính sách mật khẩu"
 }

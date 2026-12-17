@@ -37,6 +37,11 @@ function loadedFleet(): AdminTransport {
     },
     "node.user.invites": { invites: [{ id: "inv-1", role: "user", group: "eng", issuedBy: "sample-account", expires: 1_700_090_000 }] },
     "node.group.list": { groups: [{ name: "eng", members: ["ana"], sessions: 4, tokensPerDay: 50000 }], fleet: { sessions: 8, tokensPerDay: 100000 } },
+    // Required with a ready preview, one link waiting for review and one deny record: every control of the section renders.
+    "node.sso.show": { mode: "required", revision: 2, active: { revision: 1, label: "Example", issuer: "https://idp.example.com/realms/a", clientId: "client" }, staged: false, lastTest: { ok: true, at: 1_700_000_000 } },
+    "node.sso.preview": { mode: "required", revision: 2, conditions: { testedRevision: true }, blockers: [], localOnlyLive: [], emptyPassword: [], belowPolicy: [], noPassword: [], companyOnly: [], uncheckedLinks: [], admins: [], members: [] },
+    "node.sso.links": { links: [{ username: "ana", role: "user", issuer: "https://idp.example.com/realms/a", subject: "ab…yz", checked: 1_700_000_000, checkResult: "yes", review: true, suspended: false, unchecked: false }] },
+    "node.sso.denied": { records: [{ username: "gone", since: 1_700_000_000 }] },
   };
   const backups: Record<string, Result> = {
     "backup.status": { ok: true, summary: "", fields: {

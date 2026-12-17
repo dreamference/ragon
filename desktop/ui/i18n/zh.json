@@ -97,5 +97,15 @@
   "admin.ask.review.primary": "账户更改在主节点 {node} 上运行。",
   "admin.ask.review.cancelling": "正在取消…",
   "admin.ask.review.alreadySubmitted": "此更改已提交。请在“作业”中查看结果。",
-  "admin.ask.review.cancelFailed": "节点尚未确认取消。请重试。"
+  "admin.ask.review.cancelFailed": "节点尚未确认取消。请重试。",
+  "admin.signin.title": "企业登录",
+  "admin.signin.mode": "模式",
+  "admin.signin.off": "关闭",
+  "admin.signin.optional": "可选",
+  "admin.signin.required": "必需",
+  "admin.signin.preview": "启用预览",
+  "admin.signin.recheck": "向提供方重新核查",
+  "admin.signin.links": "关联",
+  "admin.signin.signingKey": "签名密钥",
+  "admin.signin.passwordPolicy": "密码策略报告"
 }

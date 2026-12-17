@@ -97,5 +97,15 @@
   "admin.ask.review.primary": "Kontoänderungen laufen auf dem Primärknoten {node}.",
   "admin.ask.review.cancelling": "Wird abgebrochen…",
   "admin.ask.review.alreadySubmitted": "Diese Änderung wurde bereits gesendet. Das Ergebnis steht unter Aufträge.",
-  "admin.ask.review.cancelFailed": "Der Knoten hat den Abbruch noch nicht bestätigt. Versuchen Sie es erneut."
+  "admin.ask.review.cancelFailed": "Der Knoten hat den Abbruch noch nicht bestätigt. Versuchen Sie es erneut.",
+  "admin.signin.title": "Unternehmensanmeldung",
+  "admin.signin.mode": "Modus",
+  "admin.signin.off": "Aus",
+  "admin.signin.optional": "Wahlfrei",
+  "admin.signin.required": "Verpflichtend",
+  "admin.signin.preview": "Vorschau der Aktivierung",
+  "admin.signin.recheck": "Erneute Prüfung beim Anbieter",
+  "admin.signin.links": "Verknüpfungen",
+  "admin.signin.signingKey": "Signaturschlüssel",
+  "admin.signin.passwordPolicy": "Bericht zur Passwortrichtlinie"
 }

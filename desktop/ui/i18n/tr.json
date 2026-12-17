@@ -97,5 +97,15 @@
   "admin.ask.review.primary": "Hesap değişiklikleri birincil düğümde, {node} üzerinde çalışır.",
   "admin.ask.review.cancelling": "İptal ediliyor…",
   "admin.ask.review.alreadySubmitted": "Bu değişiklik zaten gönderildi. Sonucunu İşler'de görün.",
-  "admin.ask.review.cancelFailed": "Düğüm iptali henüz onaylamadı. Yeniden deneyin."
+  "admin.ask.review.cancelFailed": "Düğüm iptali henüz onaylamadı. Yeniden deneyin.",
+  "admin.signin.title": "Kurumsal oturum açma",
+  "admin.signin.mode": "Mod",
+  "admin.signin.off": "Kapalı",
+  "admin.signin.optional": "İsteğe bağlı",
+  "admin.signin.required": "Zorunlu",
+  "admin.signin.preview": "Etkinleştirme önizlemesi",
+  "admin.signin.recheck": "Sağlayıcıyla yeniden denetim",
+  "admin.signin.links": "Bağlantılar",
+  "admin.signin.signingKey": "İmza anahtarı",
+  "admin.signin.passwordPolicy": "Parola ilkesi raporu"
 }

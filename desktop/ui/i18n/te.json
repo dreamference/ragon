@@ -97,5 +97,15 @@
   "admin.ask.review.primary": "ఖాతా మార్పులు ప్రాథమిక నోడ్ {node}పై నడుస్తాయి.",
   "admin.ask.review.cancelling": "రద్దు చేస్తోంది…",
   "admin.ask.review.alreadySubmitted": "ఈ మార్పు ఇప్పటికే పంపబడింది. దాని ఫలితాన్ని Jobs‌లో చూడండి.",
-  "admin.ask.review.cancelFailed": "నోడ్ ఇంకా రద్దును నిర్ధారించలేదు. మళ్లీ ప్రయత్నించండి."
+  "admin.ask.review.cancelFailed": "నోడ్ ఇంకా రద్దును నిర్ధారించలేదు. మళ్లీ ప్రయత్నించండి.",
+  "admin.signin.title": "ఎంటర్‌ప్రైజ్ సైన్-ఇన్",
+  "admin.signin.mode": "మోడ్",
+  "admin.signin.off": "ఆఫ్",
+  "admin.signin.optional": "ఐచ్ఛికం",
+  "admin.signin.required": "తప్పనిసరి",
+  "admin.signin.preview": "సక్రియం ప్రివ్యూ",
+  "admin.signin.recheck": "ప్రొవైడర్‌తో మళ్లీ తనిఖీ",
+  "admin.signin.links": "లింకులు",
+  "admin.signin.signingKey": "సంతకం కీ",
+  "admin.signin.passwordPolicy": "పాస్‌వర్డ్ విధాన నివేదిక"
 }

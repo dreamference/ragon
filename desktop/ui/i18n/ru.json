@@ -97,5 +97,15 @@
   "admin.ask.review.primary": "Изменения учётных записей выполняются на основном узле {node}.",
   "admin.ask.review.cancelling": "Отмена…",
   "admin.ask.review.alreadySubmitted": "Это изменение уже отправлено. Результат смотрите в разделе «Задания».",
-  "admin.ask.review.cancelFailed": "Узел ещё не подтвердил отмену. Повторите попытку."
+  "admin.ask.review.cancelFailed": "Узел ещё не подтвердил отмену. Повторите попытку.",
+  "admin.signin.title": "Корпоративный вход",
+  "admin.signin.mode": "Режим",
+  "admin.signin.off": "Выключен",
+  "admin.signin.optional": "Необязательный",
+  "admin.signin.required": "Обязательный",
+  "admin.signin.preview": "Предпросмотр включения",
+  "admin.signin.recheck": "Повторная проверка у поставщика",
+  "admin.signin.links": "Связи",
+  "admin.signin.signingKey": "Ключ подписи",
+  "admin.signin.passwordPolicy": "Отчёт о политике паролей"
 }

@@ -97,5 +97,15 @@
   "admin.ask.review.primary": "Mabadiliko ya akaunti hufanyika kwenye nodi kuu, {node}.",
   "admin.ask.review.cancelling": "Inaghairi…",
   "admin.ask.review.alreadySubmitted": "Mabadiliko haya yameshatumwa. Angalia matokeo yake kwenye Kazi.",
-  "admin.ask.review.cancelFailed": "Nodi bado haijathibitisha kughairi. Jaribu tena."
+  "admin.ask.review.cancelFailed": "Nodi bado haijathibitisha kughairi. Jaribu tena.",
+  "admin.signin.title": "Kuingia kwa kampuni",
+  "admin.signin.mode": "Hali",
+  "admin.signin.off": "Imezimwa",
+  "admin.signin.optional": "Hiari",
+  "admin.signin.required": "Lazima",
+  "admin.signin.preview": "Hakikisho la kuwasha",
+  "admin.signin.recheck": "Ukaguzi upya na mtoa huduma",
+  "admin.signin.links": "Viungo",
+  "admin.signin.signingKey": "Ufunguo wa kusaini",
+  "admin.signin.passwordPolicy": "Ripoti ya sera ya nenosiri"
 }

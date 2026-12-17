@@ -30,7 +30,8 @@ export const askRow = (page: Area, id: string, row: string, node?: string): AskA
 export const rowKinds: Readonly<Record<string, AskRowKind>> = {
   "node.user.promote": "account", "node.user.demote": "account", "node.user.remove": "account",
   "node.user.invite-revoke": "invitation", "node.group.remove": "group",
-  "node.user.restore": "removedAccount", "node.user.purge": "removedAccount",
+  "node.sso.temp-password": "account", "node.sso.approve-link": "account", "node.sso.clear-deny": "account",
+  "node.user.unlock": "account", "node.user.restore": "removedAccount", "node.user.purge": "removedAccount",
   "fleet.tag.remove": "tag", "node.user.stop": "userKey", "admin.key.revoke": "adminKey",
 };
 

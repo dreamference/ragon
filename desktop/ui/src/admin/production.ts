@@ -4,6 +4,7 @@ import { ADMIN_ROUTES, type AdminRoute, type OperationId } from "./generated/rou
 import { restRequest } from "./restRequest";
 import { helpEn } from "./help/helpText";
 import { accountsText } from "./pages/accounts/english";
+import { signinText } from "./pages/signin/english";
 import { parseNames, parseStatus } from "./pages/backups/backups";
 import { backupsText } from "./pages/backups/english";
 import { forgeText } from "./pages/forge/english";
@@ -491,6 +492,43 @@ const accountsActions: Action[] = [
   { id: "node.user.demote", area: "accounts", label: accountsText.demote, risk: "danger",
     inputs: { name: { label: en.name, kind: "pick:node.user.list" } },
     effect: (node, inputs) => accountsText.demoteEffect(String(inputs.name ?? ""), node, false), command: () => "" },
+  { id: "node.user.unlock", area: "accounts", label: accountsText.unlock, risk: "danger",
+    inputs: { name: { label: en.name, kind: "pick:node.user.list" } },
+    effect: (node, inputs) => accountsText.unlockEffect(String(inputs.name ?? ""), node), command: () => "" },
+];
+
+const signinRead = (id: string): Action =>
+  ({ id, area: "accounts", label: signinText.title, risk: "read", inputs: {},
+    effect: node => en.page(signinText.title, node), command: () => "" });
+
+const person = { name: { label: en.name, kind: "pick:node.user.list" } };
+
+const signinActions: Action[] = [
+  signinRead("node.sso.show"), signinRead("node.sso.preview"), signinRead("node.sso.links"), signinRead("node.sso.denied"),
+  { id: "node.sso.mode", area: "accounts", label: signinText.switchMode, risk: "danger",
+    inputs: { mode: { label: signinText.modeChoice, kind: ["off", "optional", "required"] },
+      acknowledge: { label: signinText.acknowledge, kind: "bool?" } },
+    effect: (node, inputs) => signinText.modeEffect(String(inputs.mode ?? ""), node), command: () => "" },
+  { id: "node.sso.set", area: "accounts", label: signinText.stage, risk: "danger",
+    inputs: { label: { label: signinText.providerLabel, kind: "text?" }, issuer: { label: signinText.issuer, kind: "text?" },
+      clientId: { label: signinText.clientId, kind: "text?" }, webOrigin: { label: signinText.webOrigin, kind: "text?" } },
+    effect: node => signinText.stageEffect(node), command: () => "" },
+  { id: "node.sso.secret", area: "accounts", label: signinText.secretReplace, risk: "danger",
+    inputs: { secret: { label: signinText.secretLabel, kind: "secret" } },
+    effect: node => signinText.secretEffect(node), command: () => "" },
+  { id: "node.sso.endpoints", area: "accounts", label: signinText.discover, risk: "danger", inputs: {},
+    effect: node => signinText.discoverEffect(node), command: () => "" },
+  { id: "node.sso.approve", area: "accounts", label: signinText.approve, risk: "danger", inputs: {},
+    effect: node => signinText.approveEffect(node), command: () => "" },
+  { id: "node.sso.test", area: "accounts", label: signinText.test, risk: "danger", inputs: {},
+    effect: node => signinText.testEffect(node), command: () => "" },
+  { id: "node.sso.temp-password", area: "accounts", label: signinText.tempPassword, risk: "danger", inputs: person,
+    effect: (node, inputs) => signinText.tempPasswordEffect(String(inputs.name ?? ""), node), command: () => "" },
+  { id: "node.sso.approve-link", area: "accounts", label: signinText.approveLink, risk: "danger", inputs: person,
+    effect: (node, inputs) => signinText.approveLinkEffect(String(inputs.name ?? ""), node), command: () => "" },
+  { id: "node.sso.clear-deny", area: "accounts", label: signinText.clearDeny, risk: "danger",
+    inputs: { name: { label: en.name, kind: "name" } },
+    effect: (node, inputs) => signinText.clearDenyEffect(String(inputs.name ?? ""), node), command: () => "" },
 ];
 
 const forgeActions: Action[] = [
@@ -526,7 +564,7 @@ function allowsOnce(request: Request): boolean {
 
 /** Every action the shell presents on a page (the Ask reference's page side reads this list). */
 export const presentedActions = (): Action[] =>
-  [summary, ...groupActions, ...backupActions, ...accountsActions, ...forgeActions, ...developerActions, ...hostActions, ...sidecarsActions, ...keysActions];
+  [summary, ...groupActions, ...backupActions, ...accountsActions, ...signinActions, ...forgeActions, ...developerActions, ...hostActions, ...sidecarsActions, ...keysActions];
 
 export async function connectAdmin(send: Send, accounts: boolean): Promise<AdminTransport> {
   const [inventory, catalogue] = await Promise.all([

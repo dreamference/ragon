@@ -97,5 +97,15 @@
   "admin.ask.review.primary": "Los cambios de cuentas se ejecutan en el principal, {node}.",
   "admin.ask.review.cancelling": "Cancelando…",
   "admin.ask.review.alreadySubmitted": "Este cambio ya se envió. Consulta su resultado en Trabajos.",
-  "admin.ask.review.cancelFailed": "El nodo no ha confirmado la cancelación. Inténtalo de nuevo."
+  "admin.ask.review.cancelFailed": "El nodo no ha confirmado la cancelación. Inténtalo de nuevo.",
+  "admin.signin.title": "Inicio de sesión corporativo",
+  "admin.signin.mode": "Modo",
+  "admin.signin.off": "Desactivado",
+  "admin.signin.optional": "Opcional",
+  "admin.signin.required": "Obligatorio",
+  "admin.signin.preview": "Vista previa de activación",
+  "admin.signin.recheck": "Nueva comprobación con el proveedor",
+  "admin.signin.links": "Vínculos",
+  "admin.signin.signingKey": "Clave de firma",
+  "admin.signin.passwordPolicy": "Informe de la política de contraseñas"
 }

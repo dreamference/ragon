@@ -97,5 +97,15 @@
   "admin.ask.review.primary": "アカウントの変更はプライマリ {node} で実行されます。",
   "admin.ask.review.cancelling": "キャンセルしています…",
   "admin.ask.review.alreadySubmitted": "この変更はすでに送信されています。結果はジョブで確認してください。",
-  "admin.ask.review.cancelFailed": "ノードはまだキャンセルを確認していません。もう一度お試しください。"
+  "admin.ask.review.cancelFailed": "ノードはまだキャンセルを確認していません。もう一度お試しください。",
+  "admin.signin.title": "企業サインイン",
+  "admin.signin.mode": "モード",
+  "admin.signin.off": "オフ",
+  "admin.signin.optional": "任意",
+  "admin.signin.required": "必須",
+  "admin.signin.preview": "有効化のプレビュー",
+  "admin.signin.recheck": "プロバイダーでの再確認",
+  "admin.signin.links": "リンク",
+  "admin.signin.signingKey": "署名鍵",
+  "admin.signin.passwordPolicy": "パスワードポリシーのレポート"
 }

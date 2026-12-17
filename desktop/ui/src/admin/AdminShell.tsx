@@ -10,6 +10,7 @@ import { DashboardPage } from "./pages/dashboard/DashboardPage";
 import { DeveloperPage, DeveloperSettings } from "./pages/developer/DeveloperPage";
 import { nodeSourceCapability } from "./pages/developer/developer";
 import { AccountsPage } from "./pages/accounts/AccountsPage";
+import { SigninSection } from "./pages/signin/SigninPage";
 import { BackupsPage } from "./pages/backups/BackupsPage";
 import { EnergyPage } from "./pages/energy/EnergyPage";
 import { ForgePage } from "./pages/forge/ForgePage";
@@ -82,7 +83,11 @@ export function AdminPage({
     : area === "jobs" ? jobs.length ? jobs.map(job => <button key={job.id} onClick={() => openJob(job.id)}>
       {job.label} · {en[job.state]}</button>) : <p>{en.noJobs}</p>
     : area === "accounts" && actions.some(action => action.id === "node.user.list")
-      ? (session.accounts ? <AccountsPage key={node.id} {...{ node, session, transport, openJob }} /> : <p>{en.unavailable}</p>)
+      ? (session.accounts ? <>
+        <AccountsPage key={node.id} {...{ node, session, transport, openJob }} />
+        {session.role === "admin" && actions.some(action => action.id === "node.sso.show")
+          && <SigninSection key={`${node.id}:signin`} {...{ node, session, transport, openJob }} />}
+      </> : <p>{en.unavailable}</p>)
     : area === "keys" ? (actions.some(action => action.id === "cert.list")
       ? <KeysPage key={node.id} {...{ node, session, transport, openJob }} /> : <p>{en.unavailable}</p>)
     : node.state === "offline" ? <p>{en.away}</p>

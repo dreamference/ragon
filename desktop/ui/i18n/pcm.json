@@ -97,5 +97,15 @@
   "admin.ask.review.primary": "Account change dey run for di main node, {node}.",
   "admin.ask.review.cancelling": "E dey cancel…",
   "admin.ask.review.alreadySubmitted": "Dem don already send dis change. Check Jobs for di result.",
-  "admin.ask.review.cancelFailed": "Di node never confam di cancel. Try am again."
+  "admin.ask.review.cancelFailed": "Di node never confam di cancel. Try am again.",
+  "admin.signin.title": "Company sign-in",
+  "admin.signin.mode": "How e dey work",
+  "admin.signin.off": "E don off",
+  "admin.signin.optional": "Fit be",
+  "admin.signin.required": "Must be",
+  "admin.signin.preview": "Wetin go happen if you on am",
+  "admin.signin.recheck": "Check again with di provider",
+  "admin.signin.links": "Di links wey connect",
+  "admin.signin.signingKey": "Key wey dey sign",
+  "admin.signin.passwordPolicy": "Password rule report"
 }
