@@ -1,6 +1,6 @@
 {
   "platforms.heading": "在您的平台上安装",
-  "platforms.lead": "0.9.10 已于 2026 年 12 月发布，安装脚本会安装该版本。安装页为每个平台提供独立章节，列出安装命令、后续步骤与首条运行命令。",
+  "platforms.lead": "0.9.10.1 已于 2026 年 12 月发布，安装脚本会安装该版本。安装页为每个平台提供独立章节，列出安装命令、后续步骤与首条运行命令。",
   "platforms.tile_node": "NVIDIA DGX Spark 节点",
   "platforms.tile_linux": "Linux 客户端 · AMD 节点（0.9.10 新增）",
   "platforms.tile_mac": "Mac 客户端 · Mac 节点（0.9.10.1）",

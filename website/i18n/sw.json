@@ -19,7 +19,7 @@
  "install.button03": "Nakili",
  "install.span04": "# inapakua modeli mara moja (~20 GB), kisha inaihudumia",
  "install.span05": "# ndiyo yote",
- "install.p06": "0.9.10 ilitolewa Desemba 2026. Kisakinishi husakinisha hiyo. Hufanya kazi kwenye NVIDIA DGX Spark na mashine zinazooana, na tangu 0.9.10 pia kwenye mifumo ya AMD Ryzen AI Max kwenye Linux (64 GB awali, 128 GB kamili; Mac za Apple silicon na Windows 11 kuanzia 0.9.10.1). Hati hukagua kila upakuaji dhidi ya nambari za uhakiki na huonyesha kila amri ya <code>sudo</code> kabla ya kuiendesha. Unaweza <a href=\"https://github.com/dreamference/ragon/blob/main/install.sh\">kusoma hati kwanza</a>.",
+ "install.p06": "0.9.10.1 ilitolewa Desemba 2026. Kisakinishi husakinisha hiyo. Hufanya kazi kwenye NVIDIA DGX Spark na mashine zinazooana, na tangu 0.9.10 pia kwenye mifumo ya AMD Ryzen AI Max kwenye Linux (64 GB awali, 128 GB kamili; Mac za Apple silicon na Windows 11 kuanzia 0.9.10.1). Hati hukagua kila upakuaji dhidi ya nambari za uhakiki na huonyesha kila amri ya <code>sudo</code> kabla ya kuiendesha. Unaweza <a href=\"https://github.com/dreamference/ragon/blob/main/install.sh\">kusoma hati kwanza</a>.",
  "install.h307": "Clients za Mac na Linux",
  "install.p08": "Kompyuta zako nyingine zinatumia modeli ya DGX Spark kupitia mtandao wa ndani. Kwenye Mac au mashine nyingine ya Linux, amri ile ile hapo juu inasakinisha client ya <code>ragon</code>; inaipata DGX Spark yenyewe.",
  "install.h310": "Client ya Windows <span class=\"tag\">onyesho</span>",

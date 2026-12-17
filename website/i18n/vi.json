@@ -19,7 +19,7 @@
  "install.button03": "Sao chép",
  "install.span04": "# tải mô hình một lần (~20 GB), rồi bắt đầu phục vụ",
  "install.span05": "# xong rồi đấy",
- "install.p06": "Bản 0.9.10 đã ra mắt vào tháng 12 năm 2026. Trình cài đặt sẽ cài bản này. Hiện chạy trên NVIDIA DGX Spark và máy tương thích, và từ bản 0.9.10 chạy thêm trên hệ thống AMD Ryzen AI Max trên Linux (64 GB khởi điểm, 128 GB đầy đủ; Mac Apple silicon và Windows 11 từ 0.9.10.1). Kịch bản đối chiếu từng tệp tải về với mã kiểm tra và hiển thị mọi lệnh <code>sudo</code> trước khi chạy. Bạn có thể <a href=\"https://github.com/dreamference/ragon/blob/main/install.sh\">đọc kịch bản trước</a>.",
+ "install.p06": "Bản 0.9.10.1 đã ra mắt vào tháng 12 năm 2026. Trình cài đặt sẽ cài bản này. Hiện chạy trên NVIDIA DGX Spark và máy tương thích, và từ bản 0.9.10 chạy thêm trên hệ thống AMD Ryzen AI Max trên Linux (64 GB khởi điểm, 128 GB đầy đủ; Mac Apple silicon và Windows 11 từ 0.9.10.1). Kịch bản đối chiếu từng tệp tải về với mã kiểm tra và hiển thị mọi lệnh <code>sudo</code> trước khi chạy. Bạn có thể <a href=\"https://github.com/dreamference/ragon/blob/main/install.sh\">đọc kịch bản trước</a>.",
  "install.h307": "Máy khách Mac và Linux",
  "install.p08": "Các máy tính khác của bạn dùng mô hình trên DGX Spark qua mạng cục bộ. Trên Mac hoặc một máy Linux khác, cũng chính lệnh ở trên sẽ cài máy khách <code>ragon</code>; nó tự tìm thấy DGX Spark.",
  "install.h310": "Máy khách Windows <span class=\"tag\">bản xem trước</span>",

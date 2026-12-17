@@ -19,7 +19,7 @@
  "install.button03": "कॉपी करें",
  "install.span04": "# मॉडल एक बार डाउनलोड होता है (~20 GB), फिर चालू हो जाता है",
  "install.span05": "# बस, इतना ही",
- "install.p06": "0.9.10 दिसंबर 2026 में जारी हो चुका है और इंस्टॉलर उसे इंस्टॉल करता है। यह NVIDIA DGX Spark व संगत मशीनों पर, और 0.9.10 से Linux पर AMD Ryzen AI Max सिस्टम (64 GB एंट्री, 128 GB पूर्ण; Apple silicon Mac व Windows 11 0.9.10.1 से) पर भी चलता है। स्क्रिप्ट हर डाउनलोड को चेकसम से जाँचती है और चलाने से पहले हर <code>sudo</code> कमांड दिखाती है। आप <a href=\"https://github.com/dreamference/ragon/blob/main/install.sh\">पहले स्क्रिप्ट पढ़ सकते हैं</a>।",
+ "install.p06": "0.9.10.1 दिसंबर 2026 में जारी हो चुका है और इंस्टॉलर उसे इंस्टॉल करता है। यह NVIDIA DGX Spark व संगत मशीनों पर, और 0.9.10 से Linux पर AMD Ryzen AI Max सिस्टम (64 GB एंट्री, 128 GB पूर्ण; Apple silicon Mac व Windows 11 0.9.10.1 से) पर भी चलता है। स्क्रिप्ट हर डाउनलोड को चेकसम से जाँचती है और चलाने से पहले हर <code>sudo</code> कमांड दिखाती है। आप <a href=\"https://github.com/dreamference/ragon/blob/main/install.sh\">पहले स्क्रिप्ट पढ़ सकते हैं</a>।",
  "install.h307": "Mac और Linux क्लाइंट",
  "install.p08": "आपके बाकी कंप्यूटर लोकल नेटवर्क पर DGX Spark के मॉडल का इस्तेमाल करते हैं। Mac या किसी दूसरी Linux मशीन पर ऊपर वाली वही कमांड <code>ragon</code> क्लाइंट इंस्टॉल करती है; वह DGX Spark को खुद ढूँढ लेता है।",
  "install.h310": "Windows क्लाइंट <span class=\"tag\">प्रीव्यू</span>",

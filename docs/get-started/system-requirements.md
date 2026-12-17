@@ -4,7 +4,7 @@ You can run the AI model on a supported machine or use Ragon as a client that co
 machine running the model. The machine that runs the model is called a node.
 
 !!! note "Release version today"
-    0.9.10 was released in December 2026, and the installer installs it. It runs the model on DGX Spark and compatible machines. Platforms and memory rules new in 0.9.10 carry <span class="new-0910">New in 0.9.10</span> below.
+    0.9.10.1 was released in December 2026, and the installer installs it. It runs the model on DGX Spark and compatible machines. Platforms and memory rules new in 0.9.10 carry <span class="new-0910">New in 0.9.10</span> below.
 
 ## Run the model today (0.9.9.2)
 

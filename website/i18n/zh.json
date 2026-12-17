@@ -19,7 +19,7 @@
  "install.button03": "复制",
  "install.span04": "# 模型只下载一次（约 20 GB），随后即开始提供服务",
  "install.span05": "# 就这么简单",
- "install.p06": "0.9.10 已于 2026 年 12 月发布，安装脚本将安装该版本。它支持 NVIDIA DGX Spark 与兼容机器，0.9.10 起还支持 Linux 上的 AMD Ryzen AI Max 系统（64 GB 入门，128 GB 完整；Apple silicon Mac 与 Windows 11 自 0.9.10.1 起）。脚本会校验每次下载的校验和，并在执行前显示每条 <code>sudo</code> 命令。你可以<a href=\"https://github.com/dreamference/ragon/blob/main/install.sh\">先阅读安装脚本</a>。",
+ "install.p06": "0.9.10.1 已于 2026 年 12 月发布，安装脚本将安装该版本。它支持 NVIDIA DGX Spark 与兼容机器，0.9.10 起还支持 Linux 上的 AMD Ryzen AI Max 系统（64 GB 入门，128 GB 完整；Apple silicon Mac 与 Windows 11 自 0.9.10.1 起）。脚本会校验每次下载的校验和，并在执行前显示每条 <code>sudo</code> 命令。你可以<a href=\"https://github.com/dreamference/ragon/blob/main/install.sh\">先阅读安装脚本</a>。",
  "install.h307": "Mac 和 Linux 客户端",
  "install.p08": "你的其他电脑通过本地网络使用 DGX Spark 上的模型。在 Mac 或另一台 Linux 机器上，运行上面同一条命令即可安装 <code>ragon</code> 客户端，它会自动找到 DGX Spark。",
  "install.h310": "Windows 客户端 <span class=\"tag\">预览</span>",

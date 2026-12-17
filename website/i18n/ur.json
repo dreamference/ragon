@@ -19,7 +19,7 @@
  "install.button03": "کاپی",
  "install.span04": "# ماڈل ایک بار ڈاؤن لوڈ کرتا ہے (~20 GB)، پھر اسے چلاتا ہے",
  "install.span05": "# بس یہی",
- "install.p06": "0.9.10 دسمبر 2026 میں ریلیز ہو چکا ہے۔ انسٹالر 0.9.10 انسٹال کرتا ہے۔ یہ NVIDIA DGX Spark اور ہم آہنگ مشینوں پر، اور 0.9.10 سے Linux پر AMD Ryzen AI Max سسٹمز (64 GB ابتدائی، 128 GB مکمل؛ Apple silicon Mac اور Windows 11 0.9.10.1 سے) پر بھی چلتا ہے۔ اسکرپٹ ہر ڈاؤن لوڈ کو چیک سم سے پرکھتی ہے اور چلانے سے پہلے ہر <code>sudo</code> کمانڈ دکھاتی ہے۔ آپ <a href=\"https://github.com/dreamference/ragon/blob/main/install.sh\">پہلے اسکرپٹ پڑھ سکتے ہیں</a>۔",
+ "install.p06": "0.9.10.1 دسمبر 2026 میں ریلیز ہو چکا ہے۔ انسٹالر 0.9.10.1 انسٹال کرتا ہے۔ یہ NVIDIA DGX Spark اور ہم آہنگ مشینوں پر، اور 0.9.10 سے Linux پر AMD Ryzen AI Max سسٹمز (64 GB ابتدائی، 128 GB مکمل؛ Apple silicon Mac اور Windows 11 0.9.10.1 سے) پر بھی چلتا ہے۔ اسکرپٹ ہر ڈاؤن لوڈ کو چیک سم سے پرکھتی ہے اور چلانے سے پہلے ہر <code>sudo</code> کمانڈ دکھاتی ہے۔ آپ <a href=\"https://github.com/dreamference/ragon/blob/main/install.sh\">پہلے اسکرپٹ پڑھ سکتے ہیں</a>۔",
  "install.h307": "Mac اور Linux کلائنٹس",
  "install.p08": "آپ کے باقی کمپیوٹر مقامی نیٹ ورک پر DGX Spark کا ماڈل استعمال کرتے ہیں۔ Mac یا کسی دوسری Linux مشین پر اوپر والی وہی کمانڈ <code>ragon</code> کلائنٹ انسٹال کرتی ہے؛ وہ DGX Spark کو خود ڈھونڈ لیتا ہے۔",
  "install.h310": "Windows کلائنٹ <span class=\"tag\">پری ویو</span>",
