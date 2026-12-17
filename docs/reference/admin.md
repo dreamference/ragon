@@ -974,6 +974,19 @@ Show, pin (<node id>) or take (--self) the authentication primary.
 |---|---|
 | `--secondary` | A secondary's node id (repeat); advertised nodes are used when none is named. |
 
+#### `ragon-admin node emergency-code`
+
+Make a one-time code for this secondary's emergency page (run with sudo at the node).
+
+#### `ragon-admin node emergency`
+
+The emergency page's actions (run by the node's own web server; secrets on standard input).
+
+| Option | Description |
+|---|---|
+| `emergency_verb` | One of: `status`, `restart`, `promote`. |
+| `--json` | Answer as JSON. |
+
 #### `ragon-admin node enable`
 
 Advertise the node and publish the web UI and web search to the local network.
