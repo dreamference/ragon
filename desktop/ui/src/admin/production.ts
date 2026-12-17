@@ -156,6 +156,25 @@ export async function webAdminMessage({ type, ...fields }: AdminMessage): Promis
     return { status: reply.status, body };
   }
 
+  if (type === "admin/v1/operations" && typeof fields.node === "string") {
+    const built = restRequest({
+      operation: "operations",
+      node: fields.node,
+      inputs: { pageSize: 200, ...(typeof fields.state === "string" && { state: fields.state }), ...(typeof fields.pageToken === "string" && { pageToken: fields.pageToken }) },
+    });
+    const headers: Record<string, string> = { ...built.headers, Accept: "application/json" };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const reply = await fetch(built.url, {
+      method: built.method,
+      headers,
+      credentials: "same-origin",
+      cache: "no-store",
+      redirect: "error",
+    });
+    const body: unknown = reply.headers.get("content-type")?.includes("application/json") ? await reply.json() : null;
+    return { status: reply.status, body };
+  }
+
   const match = /^admin\/(catalogue|nodes|pick|run|stepUp|cancel|job|jobs)$/.exec(type);
   if (!match) throw new Error(en.failed);
   const verb = match[1];
@@ -786,6 +805,24 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
       };
     },
     read,
+    async runningJobs(node) {
+      known(node);
+      const running: { id: string; node: string; state: "running"; label: string; log: string[] }[] = [];
+      let pageToken: string | undefined;
+      // A node's running operations come a page at a time; one more than the cap is not "none".
+      for (let page = 0; page < 5; page += 1) {
+        const body = successful(await send({ type: "admin/v1/operations", node, state: "running", ...(pageToken && { pageToken }) }));
+        if (!Array.isArray(body.items)) throw Error(en.failed);
+        for (const value of body.items) {
+          const job = object(value);
+          if (job.node !== node || typeof job.id !== "string") throw Error(en.failed);
+          running.push({ id: job.id, node, state: "running", label: String(job.action ?? ""), log: [] });
+        }
+        if (typeof body.nextPageToken !== "string") return running;
+        pageToken = body.nextPageToken;
+      }
+      throw Error(en.failed);
+    },
     jobs: node => [...jobs.values()].filter(job => job.node === node),
     cancel(id) {
       const job = jobs.get(id);
