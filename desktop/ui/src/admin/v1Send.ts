@@ -41,12 +41,14 @@ export function destructive(found: AdminRoute, inputs: Fields): boolean {
 
 /** The confirm field of a destructive message that stays on the old route, naming its target as v1
  * does; a list target (node.migrate's secondaries) is named by its sorted ids joined with commas.
- * Nothing for a message that is not destructive, or that carries its own confirmation. */
+ * Pair codes also carry it: only the primary knows whether the user is an admin (danger), and the
+ * route accepts a matching confirm when it resolves non-destructive. Nothing for any other safe
+ * message, or one that carries its own confirmation. */
 export function legacyConfirm(fields: Fields): { action: string; nodeId: string; target: string } | undefined {
   const found = route(fields.action);
   if (!found || found.binding !== "catalogue" || typeof fields.node !== "string" || fields.confirm !== undefined) return undefined;
   const inputs = (fields.inputs ?? {}) as Fields;
-  if (!destructive(found, inputs)) return undefined;
+  if (!destructive(found, inputs) && fields.action !== "signal.pair-code" && fields.action !== "chat.pair-code") return undefined;
   const chosen = found.targetField ? inputs[found.targetField] : undefined;
   const ids = Array.isArray(chosen) && chosen.length > 0 && chosen.every(item => typeof item === "string")
     ? [...(chosen as string[])].sort().join(",")
