@@ -715,8 +715,7 @@ pub fn serve_receive(
             }
             Err(e) => return Err(e),
         };
-        let lock = File::options().create(true).truncate(false).write(true).open(dir.join("lock"))?;
-        lock.try_lock().map_err(io::Error::from)?;
+        let lock = WriterLock::try_acquire(&dir.join("lock"), true)?;
         Ok::<_, io::Error>((parent, directory, lock))
     })();
     let _writer = match lock {
@@ -826,8 +825,8 @@ fn maintain_partials(jobs: &Path, logged: &mut BTreeMap<PathBuf, (usize, u64)>, 
         if !dir.file_type().is_ok_and(|t| t.is_dir()) { continue; }
         let dir = dir.path();
         let Ok(_directory) = open_directory(&dir) else { continue };
-        let Ok(lock) = File::options().write(true).open(dir.join("lock")) else { continue };
-        if lock.try_lock().is_err() || (dir.join(READY).exists() && !dir.join(RESULT).exists()) {
+        let Ok(_lock) = WriterLock::try_acquire(&dir.join("lock"), false) else { continue };
+        if dir.join(READY).exists() && !dir.join(RESULT).exists() {
             continue;
         }
         let files = dir.join(FILES);
@@ -911,6 +910,23 @@ pub fn service_sid(name: &str) -> String {
 /// the job sandbox's accounts may write.
 pub fn staging_sddl(service_sid: &str, receiver_sid: &str) -> String {
     format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{service_sid})(A;OICI;FA;;;{receiver_sid})")
+}
+
+struct WriterLock(File);
+
+impl WriterLock {
+    fn try_acquire(path: &Path, create: bool) -> io::Result<Self> {
+        let file = File::options().create(create).truncate(false).write(true).open(path)?;
+        file.try_lock().map_err(io::Error::from)?;
+        Ok(Self(file))
+    }
+}
+
+impl Drop for WriterLock {
+    fn drop(&mut self) {
+        // Release the open-file-description flock before close so a concurrent fork before exec cannot hold it open.
+        let _ = self.0.unlock();
+    }
 }
 
 /// Keep the directory in place while using paths beneath it. In particular a
@@ -1522,7 +1538,8 @@ mod tests {
 
     #[test]
     fn idle_partials_are_logged_and_expire_under_the_writer_lock() {
-        let jobs = temp("expire");
+        let root = temp("expire");
+        let jobs = root.join("jobs");
         let dir = partial_dir(&jobs, "the-key");
         let full = cache_stream();
         let data = full.windows(WEIGHTS.len()).position(|window| window == WEIGHTS).unwrap();
@@ -1546,15 +1563,14 @@ mod tests {
             options.access_mode(FILE_WRITE_ATTRIBUTES).custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
         }
         options.open(&files).unwrap().set_modified(std::time::SystemTime::now() - KEEP_PARTIAL).unwrap();
-        let writer = File::options().write(true).open(dir.join("lock")).unwrap();
-        writer.try_lock().unwrap();
+        let writer = WriterLock::try_acquire(&dir.join("lock"), false).unwrap();
         maintain_partials(&jobs, &mut logged, &say);
         assert!(files.exists());
         drop(writer);
         maintain_partials(&jobs, &mut logged, &say);
         assert!(!files.exists());
         assert!(messages.borrow().last().unwrap().contains("expired"));
-        fs::remove_dir_all(jobs).unwrap();
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
