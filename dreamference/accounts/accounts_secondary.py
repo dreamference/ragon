@@ -23,6 +23,13 @@ from pathlib import Path
 from typing import Any, Final
 
 from dreamference.accounts.accounts_oauth import ME_PATH, AccountsOauth, Answer
+from dreamference.accounts.accounts_source import (
+    CLIENT_ADDRESS_HEADER,
+    LOCAL_SOURCE,
+    NODE_KEY_HEADER,
+    AccountsSource,
+)
+from dreamference.node.service_key import ServiceKey
 
 CACHE_TTL_S: Final[float] = 60.0
 CACHE_LIMIT: Final[int] = 4096
@@ -35,6 +42,10 @@ JWKS_PATH: Final[str] = "/.well-known/jwks.json"
 USERINFO_PATH: Final[str] = "/oauth/userinfo"
 CA_PATH: Final[str] = "/ragon/v1/ca.pem"
 INFO_PATH: Final[str] = "/ragon/v1/info"
+# The primary's `Retry-After`, carried beside the JSON body from the wire to `relay`.
+RETRY_AFTER: Final[str] = ":retry-after"
+# The pseudo-header `handle` puts the request's source in.
+SOURCE: Final[str] = ":source"
 # The most of a node's `/ragon/v1/info` read at first contact.
 INFO_LIMIT: Final[int] = 64 * 1024
 UNREACHABLE: Final[str] = "authentication server unreachable"
@@ -202,23 +213,37 @@ class AccountsSecondary:
         else:
             context = ssl.create_default_context()
         request = urllib.request.Request(url, data=body or None, headers=headers, method=method)
+        wait = None
         try:
             with urllib.request.urlopen(request, timeout=FETCH_TIMEOUT_S, context=context) as reply:
                 status, raw = reply.status, reply.read()
         except urllib.error.HTTPError as error:
             status, raw = error.code, error.read()
+            wait = error.headers.get("Retry-After") if error.headers else None
         except (urllib.error.URLError, ssl.SSLError, TimeoutError) as error:
             raise OSError(UNREACHABLE) from error
         try:
-            return status, json.loads(raw)
+            document = json.loads(raw)
         except ValueError:
             return status, None
+        if wait and isinstance(document, dict):
+            document[RETRY_AFTER] = wait
+        return status, document
 
     def ask(
         self, method: str, path: str, headers: dict[str, str], body: bytes = b""
     ) -> tuple[int, Any]:
-        """Sends one request to the primary with only the headers that matter."""
+        """Sends one request to the primary with only the headers that matter.
+
+        With a node key the address the request came from goes too; the primary counts its
+        rate limits by it, and by this node without one (enterprise auth spec §6.1).
+        """
         kept = {name: value for name, value in headers.items() if name in FORWARD_HEADERS}
+        key = ServiceKey.read()
+        if key and SOURCE in headers:
+            source = headers[SOURCE]
+            kept[CLIENT_ADDRESS_HEADER] = "127.0.0.1" if source == LOCAL_SOURCE else source
+            kept[NODE_KEY_HEADER] = key
         return self.transport(method, self.primary_url + path, kept, body)
 
     # ----- the routes ---------------------------------------------------------------------
@@ -249,6 +274,7 @@ class AccountsSecondary:
     def handle(self, method: str, path: str, headers: dict[str, str], body: bytes) -> Answer:  # noqa: PLR0911
         """Answers one request: the held key and the cached live check, else the primary's answer."""
         split = urllib.parse.urlsplit(path)
+        headers = {**headers, SOURCE: AccountsSource.of(headers)}
         route = split.path.rstrip("/") or "/"
         if AccountsOauth.query_has_secret(path):
             return AccountsOauth.unauthorized()
@@ -283,7 +309,11 @@ class AccountsSecondary:
     def relay(cls, status: int, document: Any) -> Answer:  # noqa: ANN401
         """The primary's answer, with the `WWW-Authenticate` a 401 carries."""
         headers = {"WWW-Authenticate": 'Bearer realm="ragon"'} if status == 401 else {}  # noqa: PLR2004
-        return status, headers, document if isinstance(document, dict) else {}
+        body = dict(document) if isinstance(document, dict) else {}
+        wait = body.pop(RETRY_AFTER, None)
+        if wait:
+            headers["Retry-After"] = str(wait)
+        return status, headers, body
 
     def jwks(self, kid: str | None = None) -> Answer:
         """The primary's key set: fetched at first use, re-read hourly and on an unknown `kid`.

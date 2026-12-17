@@ -26,6 +26,7 @@ ALGORITHM: Final[str] = "RS256"
 OPENAI_AUTH_CLAIM: Final[str] = "https://api.openai.com/auth"
 RAGON_AUTH_CLAIM: Final[str] = "https://ragon.dev/auth"
 JWT_PARTS: Final[int] = 3
+CRITICAL_HEADER: Final[str] = "crit"
 
 
 class AccountsJwt:
@@ -158,20 +159,8 @@ class AccountsJwt:
         Returns:
             dict[str, Any] | None: Its claims, or None for anything not valid now.
         """
-        parts = token.split(".")
-        try:
-            if len(parts) != JWT_PARTS:
-                raise ValueError("not a compact JWT")
-            header = json.loads(self.b64url_decode(parts[0]))
-            claims = json.loads(self.b64url_decode(parts[1]))
-            signature = self.b64url_decode(parts[2])
-        except ValueError:
-            return None
-        if not isinstance(header, dict) or header.get("alg") != ALGORITHM:
-            return None
-        if not isinstance(claims, dict) or claims.get("iss") != self.issuer:
-            return None
-        if not self.signed_by_listed(header, f"{parts[0]}.{parts[1]}".encode(), signature):
+        claims = self.verified_claims(token, self.listed_key)
+        if claims is None or claims.get("iss") != self.issuer:
             return None
         clock = int(time.time()) if now is None else now
         exp = claims.get("exp")
@@ -179,21 +168,58 @@ class AccountsJwt:
             return None
         return claims
 
-    def signed_by_listed(self, header: dict[str, Any], message: bytes, signature: bytes) -> bool:
-        """Whether a listed key (current, next or retiring) made the signature.
+    @classmethod
+    def verified_claims(
+        cls, token: str, key_for: Callable[[dict[str, Any]], rsa.RSAPublicKey | None]
+    ) -> dict[str, Any] | None:
+        """Checks a compact JWT's RS256 signature with the key `key_for` picks by its header.
 
-        The header's `kid` picks the key; a token without one is tried against each.
+        The one signature check of the primary's own tokens and of an enterprise provider's ID
+        tokens. Only RS256 is accepted, whatever the header asks; a `crit` header is refused and
+        key locations in the header (`jku`, `x5u`, `jwk`) are never read.
+
+        Args:
+            token: The compact JWT.
+            key_for: Returns the public key for a decoded header, or None for an unknown one.
+
+        Returns:
+            dict[str, Any] | None: The claims (none of them checked), or None.
+        """
+        parts = token.split(".")
+        if len(parts) != JWT_PARTS:
+            return None
+        try:
+            header = json.loads(cls.b64url_decode(parts[0]))
+            if (
+                not isinstance(header, dict)
+                or header.get("alg") != ALGORITHM
+                or CRITICAL_HEADER in header
+            ):
+                return None
+            key = key_for(header)
+            if key is None:
+                return None
+            key.verify(
+                cls.b64url_decode(parts[2]),
+                f"{parts[0]}.{parts[1]}".encode(),
+                padding.PKCS1v15(),
+                hashes.SHA256(),
+            )
+            claims = json.loads(cls.b64url_decode(parts[1]))
+        except (ValueError, InvalidSignature):
+            return None
+        return claims if isinstance(claims, dict) else None
+
+    def listed_key(self, header: dict[str, Any]) -> rsa.RSAPublicKey | None:
+        """The listed key (current, next or retiring) a token's `kid` names.
+
+        A token with no `kid` gets the current key; an unknown `kid` gets None.
         """
         kid = header.get("kid")
         for listed in self.keyset.listed():
-            if kid is not None and listed.kid != kid:
-                continue
-            try:
-                listed.public.verify(signature, message, padding.PKCS1v15(), hashes.SHA256())
-            except InvalidSignature:
-                continue
-            return True
-        return False
+            if listed.kid == kid or (kid is None and listed.kid == self.keyset.current_kid):
+                return listed.public
+        return None
 
     def jwks(self) -> dict[str, Any]:
         """Returns the listed public keys as a JWK Set, for `/.well-known/jwks.json`."""

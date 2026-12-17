@@ -72,13 +72,9 @@ def token(jwt, clock):
     return jwt.sign(jwt.claims(USER, "c", 1, "m", now=clock.now))
 
 
-def signature_parts(text):
-    head, body, signature = text.split(".")
-    return (
-        json.loads(AccountsJwt.b64url_decode(head)),
-        f"{head}.{body}".encode(),
-        AccountsJwt.b64url_decode(signature),
-    )
+def listed_verifies(jwt, text):
+    """Whether a listed key made the signature (the expiry is not looked at)."""
+    return jwt.verified_claims(text, jwt.listed_key) is not None
 
 
 def kids(jwt):
@@ -116,7 +112,7 @@ def test_the_overlap_verifies_both_keys_then_the_old_one_is_deleted(jwt, clock, 
     assert kids(jwt) == [nxt, first]
     clock.advance(1)
     assert kids(jwt) == [nxt] and not (state / RETIRING_FILE).exists()
-    assert not jwt.signed_by_listed(*signature_parts(old_token))
+    assert not listed_verifies(jwt, old_token)
     assert jwt.verify(token(jwt, clock), now=clock.now)
     assert new_token
 
@@ -127,9 +123,9 @@ def test_the_retiring_key_outlives_the_last_access_token_it_signed(jwt, clock):
     last = token(jwt, clock)  # signed a second before the swap: valid for 3,600 s
     clock.advance(3598)  # its last valid second, long before the retiring key leaves
     assert jwt.verify(last, now=clock.now) is not None
-    assert jwt.signed_by_listed(*signature_parts(last))
+    assert listed_verifies(jwt, last)
     clock.advance(RETIRE_AFTER_S - 3597)  # it leaves at the swap + 3,900 s
-    assert not jwt.signed_by_listed(*signature_parts(last))
+    assert not listed_verifies(jwt, last)
 
 
 def test_every_key_file_is_0600_and_no_line_names_a_key(jwt, clock, lines, tmp_path):
@@ -439,3 +435,30 @@ def test_a_leftover_new_key_file_does_not_block_rotate_and_retire(jwt, tmp_path)
 def forged_kid_token(kid):
     head = AccountsJwt.b64url(json.dumps({"alg": "RS256", "kid": kid}).encode())
     return f"{head}.e30.AAAA"
+
+
+def test_an_upgraded_old_key_meets_the_old_member_refusal_and_the_audit_at_startup(
+    tmp_path, monkeypatch
+):
+    from dreamference.accounts import AccountsService, AccountsStore
+    from dreamference.accounts.accounts_key_admin import AccountsKeyAdmin
+
+    audit: list[str] = []
+    store = AccountsStore(
+        tmp_path / "a" / "accounts.db", primary_name="box", audit_sink=audit.append
+    )
+    key = tmp_path / "a" / "signing-key.pem"
+    AccountsKeySet(key)  # what an older release left: one PEM, 200 days old
+    old = key.stat().st_mtime - 200 * DAY_S
+    os.utime(key, (old, old))
+    monkeypatch.setattr(
+        AccountsKeyAdmin, "paired_members", staticmethod(lambda: [("laggard", "0.9.10")])
+    )
+    oauth = AccountsService.build(store)
+    assert len(oauth.signer.jwks()["keys"]) == 1  # the automatic rollover was refused
+    assert not (tmp_path / "a" / NEXT_FILE).exists()
+    assert any("auto_rollover_refused" in line and "laggard" in line for line in audit)
+    oauth.signer.keyset.members = lambda: [("laggard", "0.9.11")]  # it was upgraded meanwhile
+    oauth.signer.keyset.retry_at = 0.0
+    assert len(oauth.signer.jwks()["keys"]) == 2
+    assert any("event=staged" in line for line in audit)

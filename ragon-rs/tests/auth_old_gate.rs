@@ -72,8 +72,9 @@ fn the_line_names_the_node_and_no_vendor() {
 
 #[test]
 fn the_setup_document_says_whether_the_first_account_is_open_and_who_may_make_it() {
-    assert_eq!(auth::parse_setup(r#"{"setup":true,"local":true,"node":"box"}"#), Some(auth::Setup { open: true, local: true }));
-    assert_eq!(auth::parse_setup(r#"{"setup":false,"node":"box"}"#), Some(auth::Setup { open: false, local: false }));
+    assert_eq!(auth::parse_setup(r#"{"setup":true,"local":true,"node":"box"}"#), Some(auth::Setup { open: true, local: true, company: false }));
+    assert_eq!(auth::parse_setup(r#"{"setup":false,"node":"box"}"#), Some(auth::Setup { open: false, local: false, company: false }));
+    assert_eq!(auth::parse_setup(r#"{"setup":false,"company":true}"#), Some(auth::Setup { open: false, local: false, company: true }));
     assert_eq!(auth::parse_setup(r#"{"error":"not_found"}"#), None);
     assert_eq!(auth::parse_setup("<html>"), None);
     assert_eq!(auth::parse_info(r#"{"node_id":"n1","name":"box"}"#).unwrap().node_name, "box");
@@ -82,9 +83,9 @@ fn the_setup_document_says_whether_the_first_account_is_open_and_who_may_make_it
 #[test]
 fn only_an_interactive_start_on_a_node_with_no_account_is_asked_about_its_first() {
     use auth::FirstRun;
-    let open_here = auth::Setup { open: true, local: true };
-    let open_elsewhere = auth::Setup { open: true, local: false };
-    let done = auth::Setup { open: false, local: true };
+    let open_here = auth::Setup { open: true, local: true, company: false };
+    let open_elsewhere = auth::Setup { open: true, local: false, company: false };
+    let done = auth::Setup { open: false, local: true, company: false };
     assert_eq!(auth::first_run(true, Some(&open_here)), FirstRun::Create);
     assert_eq!(auth::first_run(true, Some(&open_elsewhere)), FirstRun::Elsewhere);
     assert_eq!(auth::first_run(true, Some(&done)), FirstRun::SignIn);

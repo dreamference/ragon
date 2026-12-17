@@ -394,6 +394,8 @@ pub(super) async fn respond(future: impl std::future::Future<Output = Response>)
     }
     // A handler's own Retry-After (a busy model, a rate window) survives the rewrite.
     let retry_after = response.headers().get(axum::http::header::RETRY_AFTER).cloned();
+    // A sign-in limit's wait survives the envelope, whatever the status.
+    let wait = response.headers().get(axum::http::header::RETRY_AFTER).cloned();
     let bytes = axum::body::to_bytes(response.into_body(), 65536)
         .await
         .unwrap_or_default();
@@ -443,6 +445,9 @@ pub(super) async fn respond(future: impl std::future::Future<Output = Response>)
         reply
             .headers_mut()
             .insert(axum::http::header::RETRY_AFTER, delay.into());
+    }
+    if let Some(value) = wait {
+        reply.headers_mut().insert(axum::http::header::RETRY_AFTER, value);
     }
     reply
 }

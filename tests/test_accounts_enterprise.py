@@ -1,0 +1,626 @@
+"""Company sign-in, lane 1 (specs/DREAMFERENCE_ENTERPRISE_AUTH.md §2, §3, §7 "Protocol and trust").
+
+Deterministic clocks and keys, and an in-process provider (tests/enterprise_fake_provider.py).
+"""
+
+import argparse
+import io
+import json
+import secrets
+import time
+import urllib.parse
+
+import pytest
+from enterprise_fake_provider import CLIENT_ID, ISSUER, Clock, FakeProvider
+
+from dreamference.accounts.accounts_enterprise_admin import AccountsEnterpriseAdmin
+from dreamference.accounts.accounts_enterprise_error import EnterpriseError
+from dreamference.accounts.accounts_enterprise_identity import EnterpriseIdentity
+from dreamference.accounts.accounts_enterprise_limiter import EnterpriseLimiter
+from dreamference.accounts.accounts_enterprise_provider import EnterpriseProvider
+from dreamference.accounts.accounts_enterprise_refusal import EnterpriseRefusal
+from dreamference.accounts.accounts_jwt import AccountsJwt
+from dreamference.accounts.accounts_oauth import AccountsOauth
+from dreamference.accounts.accounts_store import AccountsStore
+
+WEB = "https://primary.local:3100"
+CALLBACK = WEB + "/auth/enterprise/callback"
+
+
+class MemoryIdentity(EnterpriseIdentity):
+    """A test-only link table: subjects to users, and the refresh tokens handed over."""
+
+    def __init__(self) -> None:
+        self.users: dict[tuple[str, str], dict] = {}
+        self.refresh: dict[tuple[str, str], str] = {}
+
+    def resolve_user(self, iss, sub, claims):
+        return self.users.get((iss, sub)) or EnterpriseRefusal("no-link", "Not linked.")
+
+    def store_provider_refresh(self, iss, sub, token):
+        self.refresh[(iss, sub)] = token
+
+
+class Node:
+    """A primary with its provider configured, staged and not yet tested."""
+
+    def __init__(self, path) -> None:
+        self.path = path
+        self.clock = Clock()
+        self.secret = "canary-client-secret-" + secrets.token_urlsafe(24)
+        self.provider = FakeProvider(self.clock, self.secret)
+        self.audit: list[str] = []
+        self.logs: list[str] = []
+        self.answers: list[str] = []
+        self.identity = MemoryIdentity()
+        self.restart()
+        self.state.edit(issuer=ISSUER, client_id=CLIENT_ID, secret=self.secret)
+        self.state.edit(endpoints=self.flow.provider.discover(ISSUER, ""), approved=True)
+
+    def restart(self) -> None:
+        """A new service process over the same files."""
+        self.store = AccountsStore(self.path, "primary", audit_sink=self.audit.append)
+        signer = AccountsJwt(self.path.parent / "signing-key.pem", "https://primary.local:8000")
+        self.oauth = AccountsOauth(self.store, signer, log=self.logs.append)
+        self.flow = self.oauth.enterprise
+        self.state = self.flow.state
+        self.state.clock = self.clock
+        self.flow.provider = EnterpriseProvider(self.provider, self.clock)
+        self.flow.identity = self.identity
+
+    def post(self, step: str, **fields) -> tuple[int, dict]:
+        status, _headers, answer = self.oauth.handle(
+            "POST",
+            f"/internal/enterprise/{step}",
+            {"content-type": "application/json", "x-ragon-peer": "192.0.2.7"},
+            json.dumps(fields).encode(),
+        )
+        self.answers.append(json.dumps(answer) if step != "handoff" else "")
+        return status, answer
+
+    def start(self, purpose="test") -> dict:
+        fields = {"purpose": purpose}
+        if purpose == "test":
+            fields["ticket"] = self.state.make_ticket(self.state.staged_or_active()["revision"])
+        status, answer = self.post("start", **fields)
+        assert status == 200, answer
+        return answer
+
+    def finish(self, started, handle=None, **changes) -> dict:
+        query = self.provider.authorize(started["authorization_url"])
+        query.update(changes)
+        return self.post("callback", handle=handle or started["handle"], **query)[1]
+
+    def pass_test(self) -> None:
+        assert self.finish(self.start())["ok"]
+        self.state.set_state("mode", "optional")
+
+    def link(self, name="alice") -> dict:
+        user = self.store.create_user(name, "a password")
+        self.identity.users[(ISSUER, self.provider.subject)] = user
+        return user
+
+
+@pytest.fixture
+def node(tmp_path):
+    return Node(tmp_path / "accounts.db")
+
+
+def test_the_redirect_carries_the_code_flow_with_s256_state_and_nonce(node):
+    url = urllib.parse.urlsplit(node.start()["authorization_url"])
+    query = dict(urllib.parse.parse_qsl(url.query))
+
+    assert f"{url.scheme}://{url.netloc}{url.path}" == ISSUER + "/auth"
+    assert query["response_type"] == "code"
+    assert query["redirect_uri"] == CALLBACK
+    assert query["scope"] == "openid offline_access profile"
+    assert query["code_challenge_method"] == "S256"
+    assert len(query["state"]) >= 40
+    assert len(query["nonce"]) >= 40
+    assert len(query["code_challenge"]) == 43
+
+
+def test_a_passing_test_activates_the_revision_and_makes_nothing_else(node):
+    users = node.store.list_users()
+    answer = node.finish(node.start())
+
+    assert answer["ok"], answer
+    assert answer["identity"] == {"issuer": ISSUER, "subject": "su…01"}
+    assert node.state.config("active")["issuer"] == ISSUER
+    assert node.state.config("staged") is None
+    assert node.store.list_users() == users
+    assert node.store.db.execute("SELECT COUNT(*) FROM tokens").fetchone()[0] == 0
+    assert node.identity.refresh == {}
+    assert [url.rsplit("/", 1)[-1] for _m, url in node.provider.calls].count("token") == 2
+    assert node.state.mode() == "off"
+
+
+@pytest.mark.parametrize(
+    ("changes", "reason"),
+    [
+        ({"token_changes": {"refresh_token": None}}, "no-refresh-token"),
+        ({"token_changes": {"id_token": None}}, "no-id-token"),
+        ({"userinfo_subject": "another", "claim_changes": {}}, "subject-changed"),
+    ],
+)
+def test_a_failing_test_keeps_the_active_revision(node, changes, reason):
+    node.pass_test()
+    active = node.state.config("active")["revision"]
+    node.state.edit(label="new label")
+    if reason == "subject-changed":
+        # The refresh answers without an ID token, so userinfo decides.
+        original = node.provider.token
+
+        def token(headers, body):
+            status, answer = original(headers, body)
+            if b"grant_type=refresh_token" in body:
+                answer.pop("id_token")
+            return status, answer
+
+        node.provider.token = token
+    for name, value in changes.items():
+        setattr(node.provider, name, value)
+
+    answer = node.finish(node.start())
+
+    assert answer["reason"] == reason
+    assert node.state.config("active")["revision"] == active
+    assert node.state.config("staged")["label"] == "new label"
+
+
+def test_an_edit_during_a_test_voids_it(node):
+    started = node.start()
+    node.state.edit(label="changed meanwhile")
+
+    assert node.finish(started)["reason"] == "changed"
+    assert node.state.config("active") is None
+
+
+def test_a_changed_issuer_or_ca_drops_the_approval(node):
+    node.pass_test()
+    staged = node.state.edit(issuer="https://other.test")
+
+    assert staged["endpoints"] is None
+    assert not staged["approved"]
+    assert node.state.config("active")["approved"]
+
+
+def test_a_ticket_works_once_and_expires(node):
+    ticket = node.state.make_ticket(node.state.config("staged")["revision"])
+
+    assert node.post("start", purpose="test", ticket=ticket)[0] == 200
+    assert node.post("start", purpose="test", ticket=ticket)[1]["error"] == "ticket"
+    late = node.state.make_ticket(node.state.config("staged")["revision"])
+    node.clock.now += 301
+    assert node.post("start", purpose="test", ticket=late)[1]["error"] == "ticket"
+    assert node.post("start", purpose="test")[1]["error"] == "ticket"
+
+
+def test_unapproved_endpoints_are_never_used(node):
+    node.state.edit(approved=False)
+    node.provider.calls.clear()
+    ticket = node.state.make_ticket(node.state.config("staged")["revision"])
+
+    assert node.post("start", purpose="test", ticket=ticket)[1]["error"] == "not-configured"
+    assert node.provider.calls == []
+
+
+def test_sign_in_needs_the_mode_an_active_revision_and_a_registered_return(node):
+    assert node.post("start", purpose="signin")[1]["error"] == "off"
+    node.state.set_state("mode", "optional")
+    assert node.post("start", purpose="signin")[1]["error"] == "changed"
+    node.pass_test()
+    assert node.post("start", return_to="https://evil.test/")[1]["error"] == "return-target"
+    assert node.post("start", purpose="other")[1]["error"] == "purpose"
+
+
+def test_the_default_resolver_refuses_every_sign_in(node):
+    node.pass_test()
+    node.flow.identity = EnterpriseIdentity()
+
+    answer = node.finish(node.start("signin"))
+
+    assert not answer["ok"]
+    # An unlinked identity: on a node without an admin it gets nothing, not even a first sign-in.
+    assert answer["reason"] == "no-admin"
+    assert node.store.db.execute("SELECT COUNT(*) FROM tokens").fetchone()[0] == 0
+
+
+def test_a_linked_person_gets_one_ordinary_session_handed_to_that_browser_once(node):
+    node.pass_test()
+    user = node.link()
+    started = node.start("signin")
+
+    answer = node.finish(started)
+
+    assert answer["ok"], answer
+    assert answer["return_to"] == "/signin?company=1"
+    assert "username" not in answer
+    assert "access_token" not in answer
+    assert node.identity.refresh[(ISSUER, "subject-0001")].startswith("provider-refresh-")
+    assert node.store.db.execute("SELECT COUNT(*) FROM tokens").fetchone()[0] == 0
+    assert node.post("handoff", handle="someone else")[0] == 400
+    status, tokens = node.post("handoff", handle=started["handle"])
+    assert status == 200
+    claims = node.oauth.signer.verify(tokens["access_token"])
+    assert claims["sub"] == user["user_id"]
+    assert claims["aud"] == "ragon-web"
+    assert node.post("handoff", handle=started["handle"])[0] == 400
+    assert "user=alice event=oidc-signin client=web result=ok" in node.audit
+
+
+def test_the_waiting_session_expires(node):
+    node.pass_test()
+    node.link()
+    started = node.start("signin")
+    node.finish(started)
+    node.clock.now += 61
+
+    assert node.post("handoff", handle=started["handle"])[0] == 400
+
+
+def test_a_person_removed_before_the_browser_asks_gets_no_session(node):
+    node.pass_test()
+    node.store.create_user("root", "a password")
+    node.link()
+    started = node.start("signin")
+    node.finish(started)
+    node.store.remove_user("alice")
+
+    assert node.post("handoff", handle=started["handle"])[0] == 400
+
+
+def test_switching_off_refuses_a_sign_in_under_way(node):
+    node.pass_test()
+    node.link()
+    started = node.start("signin")
+    node.state.set_state("mode", "off")
+
+    assert node.finish(started)["reason"] == "off"
+
+
+@pytest.mark.parametrize(
+    ("claims", "reason"),
+    [
+        ({"iss": ISSUER + "/"}, "wrong-issuer"),
+        ({"aud": "another-client"}, "wrong-audience"),
+        ({"aud": [CLIENT_ID, "another-client"]}, "wrong-audience"),
+        ({"azp": "another-client"}, "wrong-authorized-party"),
+        ({"sub": None}, "no-subject"),
+        ({"sub": ""}, "no-subject"),
+        ({"sub": "x" * 256}, "no-subject"),
+        ({"nonce": "another"}, "wrong-nonce"),
+        ({"nonce": None}, "wrong-nonce"),
+        ({"exp": None}, "no-exp"),
+        ({"exp": True}, "no-exp"),
+        ({"iat": None}, "no-iat"),
+    ],
+)
+def test_wrong_claims_are_refused(node, claims, reason):
+    node.pass_test()
+    node.link()
+    node.provider.claim_changes = claims
+
+    assert node.finish(node.start("signin"))["reason"] == reason
+
+
+@pytest.mark.parametrize(
+    ("name", "offset", "reason"),
+    [
+        ("exp", -59, "ok"),
+        ("exp", -60, "expired"),
+        ("iat", 60, "ok"),
+        ("iat", 61, "not-yet-valid"),
+        ("nbf", 60, "ok"),
+        ("nbf", 61, "not-yet-valid"),
+    ],
+)
+def test_the_clock_tolerance_is_sixty_seconds(node, name, offset, reason):
+    node.pass_test()
+    node.link()
+    node.provider.claim_changes = {name: int(node.clock()) + offset}
+
+    assert node.finish(node.start("signin"))["reason"] == reason
+
+
+@pytest.mark.parametrize(
+    "header",
+    [{"alg": "none"}, {"alg": "HS256"}, {"crit": ["x"]}, {"kid": "unpublished"}, {"kid": 7}],
+)
+def test_only_an_rs256_signature_by_a_published_key_counts(node, header):
+    node.pass_test()
+    node.link()
+    node.provider.header_changes = header
+
+    assert node.finish(node.start("signin"))["reason"] == "signature"
+
+
+def test_a_signature_by_another_key_and_a_key_location_in_the_token_are_refused(node):
+    node.pass_test()
+    node.link()
+    published = dict(node.provider.published)
+    node.provider.rotate(publish=False)
+    node.provider.header_changes = {"kid": "first", "jku": "https://evil.test/keys"}
+
+    assert node.finish(node.start("signin"))["reason"] == "signature"
+    assert node.provider.published == published
+    assert not any("evil.test" in url for _method, url in node.provider.calls)
+
+
+def test_key_rollover_is_followed_by_one_bounded_refetch(node):
+    node.pass_test()
+    node.link()
+
+    def certs():
+        return sum(url.endswith("/certs") for _m, url in node.provider.calls)
+
+    node.provider.rotate()
+    fetched = certs()
+
+    node.clock.now += 61
+    assert node.finish(node.start("signin"))["ok"]
+    assert certs() == fetched + 1
+
+    node.provider.rotate()
+    assert node.finish(node.start("signin"))["reason"] == "signature"
+    assert certs() == fetched + 1
+    node.clock.now += 61
+    assert node.finish(node.start("signin"))["ok"]
+    assert certs() == fetched + 2
+
+
+def test_a_replayed_callback_and_a_reused_code_are_refused(node):
+    node.pass_test()
+    node.link()
+    started = node.start("signin")
+    query = node.provider.authorize(started["authorization_url"])
+    first = node.post("callback", handle=started["handle"], **query)[1]
+
+    assert first["ok"]
+    assert node.post("callback", handle=started["handle"], **query)[1]["reason"] == "unknown-state"
+    again = node.start("signin")
+    node.provider.authorize(again["authorization_url"])
+    state = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(again["authorization_url"]).query))
+    answer = node.post(
+        "callback", handle=again["handle"], code=query["code"], state=state["state"]
+    )[1]
+    assert answer["reason"] == "invalid_grant"
+
+
+@pytest.mark.parametrize(
+    ("changes", "reason"),
+    [
+        ({"state": "made-up"}, "unknown-state"),
+        ({"state": ""}, "unknown-state"),
+        ({"code": ""}, "no-code"),
+        ({"code": "made-up"}, "invalid_grant"),
+        ({"error": "access_denied"}, "cancelled"),
+        ({"error": "server_error"}, "provider-error"),
+        ({"iss": "https://other.test"}, "wrong-issuer"),
+    ],
+)
+def test_the_callback_refuses(node, changes, reason):
+    node.pass_test()
+    node.link()
+
+    assert node.finish(node.start("signin"), **changes)["reason"] == reason
+
+
+def test_another_browser_spends_the_transaction(node):
+    node.pass_test()
+    node.link()
+    started = node.start("signin")
+    query = node.provider.authorize(started["authorization_url"])
+
+    assert node.post("callback", handle="other", **query)[1]["reason"] == "wrong-browser"
+    assert node.post("callback", handle=started["handle"], **query)[1]["reason"] == "unknown-state"
+
+
+def test_a_verifier_the_provider_does_not_expect_is_refused(node):
+    node.pass_test()
+    node.link()
+    started = node.start("signin")
+    node.store.db.execute("UPDATE enterprise_transactions SET verifier = 'another'")
+    node.store.db.commit()
+
+    assert node.finish(started)["reason"] == "invalid_grant"
+
+
+def test_the_redirect_uri_must_be_the_one_the_code_was_asked_with(node):
+    node.pass_test()
+    node.link()
+    started = node.start("signin")
+    query = node.provider.authorize(started["authorization_url"])
+    node.provider.codes[query["code"]]["redirect_uri"] = CALLBACK + "x"
+
+    answer = node.post("callback", handle=started["handle"], **query)[1]
+
+    assert answer["reason"] == "invalid_grant"
+
+
+def test_a_transaction_lives_five_minutes_and_survives_a_restart(node):
+    node.pass_test()
+    node.link()
+    kept = node.start("signin")
+    node.restart()
+    assert node.finish(kept)["ok"]
+    node.restart()
+    late = node.start("signin")
+    node.clock.now += 301
+
+    assert node.finish(late)["reason"] == "unknown-state"
+
+
+@pytest.mark.parametrize("failing", ["token", "certs"])
+def test_a_provider_outage_refuses_and_opens_nothing(node, failing):
+    node.pass_test()
+    node.link()
+    node.flow.provider.cache.clear()
+    node.provider.fail = failing
+
+    assert node.finish(node.start("signin"))["reason"] == "provider-unreachable"
+    assert node.store.db.execute("SELECT COUNT(*) FROM tokens").fetchone()[0] == 0
+
+
+def test_the_limiter_is_asked_first_at_start_and_callback(node):
+    node.pass_test()
+    started = node.start("signin")
+    asked = []
+
+    class Refusing(EnterpriseLimiter):
+        def admit(self, point, source):
+            asked.append((point, source))
+            return 30
+
+    node.flow.limiter = Refusing()
+    node.provider.calls.clear()
+
+    assert node.post("start", purpose="signin")[0] == 429
+    assert node.finish(started)["reason"] == "rate-limited"
+    assert asked == [("enterprise-start", "192.0.2.7"), ("enterprise-callback", "192.0.2.7")]
+    assert node.provider.calls == []
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"issuer": ISSUER + "/"},
+        {"token_endpoint": "http://idp.test/token"},
+        {"jwks_uri": "https://user@idp.test/certs"},
+        {"userinfo_endpoint": "https://idp.test/userinfo#x"},
+        {"authorization_endpoint": None},
+        {"code_challenge_methods_supported": ["plain"]},
+        {"token_endpoint_auth_methods_supported": ["none"]},
+    ],
+)
+def test_a_bad_discovery_document_is_refused(node, change):
+    node.provider.discovery_changes = change
+
+    with pytest.raises(EnterpriseError):
+        node.flow.provider.discover(ISSUER, "")
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://idp.test",
+        "https://",
+        "https://user:pw@idp.test",
+        "https://idp.test/#frag",
+        "https://idp.test/?q=1",
+        "https://*.idp.test",
+        "https://idp.test/a b",
+        "https://idp.test:port",
+    ],
+)
+def test_an_issuer_must_be_an_exact_https_url(url):
+    with pytest.raises(EnterpriseError):
+        EnterpriseProvider.check_url(url, "issuer")
+
+
+def test_no_secret_reaches_a_log_the_journal_an_answer_an_export_or_the_store(node, capsys):
+    node.pass_test()
+    user = node.link()
+    started = node.start("signin")
+    query = node.provider.authorize(started["authorization_url"])
+    node.post("callback", handle=started["handle"], **query)
+    AccountsEnterpriseAdmin.do_show(argparse.Namespace(), node.state)
+    exported = node.store.export_json()
+    node.provider.client_secret = "rotated"
+    failed = node.finish(node.start("signin"))
+    assert failed["reason"] == "invalid_client"
+
+    outputs = "\n".join([*node.audit, *node.logs, *node.answers, capsys.readouterr().out, exported])
+    verifiers = [
+        row[0] for row in node.store.db.execute("SELECT verifier FROM enterprise_transactions")
+    ]
+    canaries = [node.secret, query["code"], *node.provider.refresh_tokens]
+    # The handle is in `start`'s answer on purpose (it becomes the cookie), nowhere else.
+    assert started["handle"] not in "\n".join([*node.audit, *node.logs, exported])
+    for canary in [*canaries, *verifiers]:
+        assert canary not in outputs
+    at_rest = b"".join(
+        path.read_bytes() for path in node.path.parent.iterdir() if path.suffix != ".key"
+    )
+    for canary in [node.secret, *node.provider.refresh_tokens]:
+        assert canary.encode() not in at_rest
+    key = node.path.parent / "enterprise-secret.key"
+    assert key.stat().st_mode & 0o777 == 0o600
+    assert user["username"] in exported
+
+
+def test_a_sealed_secret_cannot_be_moved_to_another_purpose(node):
+    sealed = node.state.box.seal("value", "refresh:a:b")
+
+    assert node.state.box.open(sealed, "refresh:a:b") == "value"
+    with pytest.raises(EnterpriseError):
+        node.state.box.open(sealed, "client-secret")
+
+
+def parse(*words):
+    parser = argparse.ArgumentParser()
+    subs = parser.add_subparsers(dest="node_command")
+    AccountsEnterpriseAdmin.add_parser(subs)
+    return parser.parse_args(["sso", *words])
+
+
+def test_the_commands_configure_test_and_switch_on(tmp_path, monkeypatch, capsys):
+    node = Node(tmp_path / "accounts.db")
+    node.store.db.execute("DELETE FROM enterprise_config")
+    node.store.db.commit()
+    store = node.store
+
+    def run(*words):
+        return AccountsEnterpriseAdmin.run(parse(*words), store)
+
+    monkeypatch.setattr(
+        "dreamference.accounts.accounts_enterprise_admin.EnterpriseHttp.__call__",
+        lambda _self, *args: node.provider(*args),
+    )
+    monkeypatch.setattr("sys.stdin", io.StringIO(node.secret + "\n"))
+
+    assert run("mode", "optional") == 1
+    assert run("approve") == 1
+    assert run("test") == 1
+    assert run("set", "--issuer", "http://idp.test") == 1
+    assert run("set", "--web-origin", WEB + "/path") == 1
+    assert run("set", "--issuer", ISSUER, "--client-id", CLIENT_ID, "--web-origin", WEB) == 0
+    assert run("secret") == 0
+    assert run("endpoints") == 0
+    assert run("test") == 1
+    assert run("approve") == 0
+
+    def browser(_seconds):
+        link = capsys.readouterr().out.split("#")[1].split()[0]
+        status, started = node.post("start", purpose="test", ticket=link)
+        assert status == 200, started
+        node.finish(started)
+
+    monkeypatch.setattr("dreamference.accounts.accounts_enterprise_admin.time.sleep", browser)
+    node.state.clock = time.time
+    node.clock.now = node.state.clock()
+    assert run("test") == 0
+    assert run("mode", "optional") == 0
+    assert run("show") == 0
+    shown = capsys.readouterr().out
+
+    assert node.state.mode() == "optional"
+    assert "client secret: configured" in shown
+    assert CALLBACK in shown
+    assert node.secret not in shown
+    assert any("event=oidc-config client=cli result=mode-optional" in line for line in node.audit)
+
+
+def test_the_secret_is_never_an_argument():
+    with pytest.raises(SystemExit):
+        parse("secret", "hunter2")
+    assert AccountsEnterpriseAdmin.run(parse()) == 2
+
+
+def test_a_ca_file_must_be_a_certificate(node, tmp_path):
+    bad = tmp_path / "ca.pem"
+    bad.write_text("not a certificate")
+
+    assert AccountsEnterpriseAdmin.run(parse("ca", str(bad)), node.store) == 1
+    assert AccountsEnterpriseAdmin.run(parse("ca"), node.store) == 1
+    assert AccountsEnterpriseAdmin.run(parse("ca", "--clear"), node.store) == 0

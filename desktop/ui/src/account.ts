@@ -16,6 +16,8 @@ export interface AccountState {
   local: boolean;
   node: string | null;
   primary: string | null;
+  /** Company sign-in can be started on this node (the mode is on and the provider is set up). */
+  company?: boolean;
   signedIn: boolean;
   user: string | null;
   role: string | null;
@@ -62,6 +64,12 @@ export const ENGLISH: Record<string, string> = {
   BackAction: "Back",
   BadName: "Usernames are 1-32 letters, digits, '.', '_' or '-'.",
   ContinueAction: "Continue",
+  CompanyCancel: "Cancel",
+  CompanyCode: "Check that this code is shown on the page that opened in your browser: {0}",
+  CompanyDenied: "The company sign-in was refused or cancelled.",
+  CompanySignIn: "Sign in with company account",
+  CompanyTimedOut: "The company sign-in took too long. Start again.",
+  CompanyWaiting: "Waiting for you to sign in and approve in the browser.",
   CreateAction: "Create account",
   CreateFirstHint: "The first account is the admin of {0}. Choose a username and a password.",
   CreateFirstTitle: "Create the first account on {0}",
@@ -130,6 +138,11 @@ export const NAME_TAKEN = -32002;
 export const UNREACHABLE = -32003;
 
 /** What `account/signIn` resolves with (login.ts `SignInResult`). */
+/** What the main process answers to the company sign-in's start (electron/src/company-login.ts). */
+export type CompanyStartAnswer =
+  | { ok: true; loginId: string; userCode: string; timeoutMs: number }
+  | { ok: false; message: string };
+
 export type SignInAnswer =
   | { ok: true; username: string; role: string | null; mustChangePassword: boolean }
   | { ok: false; code: number | null; message: string };

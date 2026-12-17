@@ -93,8 +93,9 @@ class AccountsKeySet:
         self.state: dict[str, Any] = {}
         self.keys: dict[str, SigningKey] = {}
         self.current_kid = ""
+        # No sync here: the first read happens after the caller wired the journal and the members
+        # (an upgraded key older than the interval must meet the old-member refusal and the audit).
         self.adopt()
-        self.sync()
 
     # ----- files ------------------------------------------------------------------------------
 
@@ -177,6 +178,7 @@ class AccountsKeySet:
         if not self.current_path.exists():
             with contextlib.suppress(FileExistsError):  # another process made it first
                 self.write_key(self.current_path)
+        self.read_key(self.current_path)  # refuses a key that is not RSA, forces mode 0600
 
     def since(self) -> float:
         """When the current key began: the timetable's word, else its file's age (an upgrade)."""

@@ -549,6 +549,18 @@ Trace one real ragon session and list every network destination and process, wit
 | `--prompt` | Prompt for the traced session (default: a one-word reply) |
 | `--json` | Also write the full result to $CODEX_HOME/audit/<timestamp>-<session>.json (the session is exec, tui, app, web, docs or sync) |
 
+### `ragon-admin accounts`
+
+Sign-in locks of the accounts.
+
+#### `ragon-admin accounts unlock`
+
+Clear an account's sign-in lock.
+
+| Option | Description |
+|---|---|
+| `name` | The person's account. |
+
 ### `ragon-admin node`
 
 Advertise this machine on the local network so clients find it with no address typed.
@@ -694,6 +706,105 @@ Import an export.
 | Option | Description |
 |---|---|
 | `file` |  |
+
+#### `ragon-admin node sso`
+
+Company sign-in (one OpenID Connect provider) on this primary.
+
+#### `ragon-admin node sso show`
+
+Mode, staged and active settings, last test; no secret.
+
+#### `ragon-admin node sso set`
+
+Stage the issuer, client ID, label or web origin.
+
+| Option | Description |
+|---|---|
+| `--issuer` | The provider's exact https issuer. |
+| `--client-id` | The web application's client ID. |
+| `--label` | What people see on the sign-in button. |
+| `--web-origin` | This primary's https web origin (default <name>.local:3100) |
+
+#### `ragon-admin node sso secret`
+
+Stage a new client secret, from a prompt, a pipe or --file.
+
+| Option | Description |
+|---|---|
+| `--file` | Read the secret from this file. |
+
+#### `ragon-admin node sso ca`
+
+Import the provider's CA certificate (PEM).
+
+| Option | Description |
+|---|---|
+| `file` |  |
+| `--clear` | Trust the system's CAs only. |
+
+#### `ragon-admin node sso endpoints`
+
+Read the issuer's discovery document and show it.
+
+#### `ragon-admin node sso approve`
+
+Approve the endpoints last shown by `endpoints`.
+
+#### `ragon-admin node sso test`
+
+Sign in once in a browser; a pass saves the settings.
+
+| Option | Description |
+|---|---|
+| `--no-wait` | Print the link and return. |
+
+#### `ragon-admin node sso mode`
+
+Switch company sign-in off or to optional.
+
+| Option | Description |
+|---|---|
+| `mode` | One of: `off`, `optional`. |
+
+#### `ragon-admin node sso links`
+
+The company sign-in links; subjects are masked.
+
+| Option | Description |
+|---|---|
+| `name` | Show one user's link only. |
+
+#### `ragon-admin node sso temp-password`
+
+Give an account a temporary password, changed at its next sign-in.
+
+| Option | Description |
+|---|---|
+| `name` |  |
+| `--admin` | Your admin account: second step. |
+
+#### `ragon-admin node sso denied`
+
+Removed accounts whose company sign-in is refused.
+
+#### `ragon-admin node sso clear-deny`
+
+Allow a removed account's company identity again.
+
+| Option | Description |
+|---|---|
+| `name` | The removed account's name or user ID. |
+| `--admin` | Your admin account: second step. |
+
+#### `ragon-admin node sso approve-link`
+
+Approve a link made before the client registration changed.
+
+| Option | Description |
+|---|---|
+| `name` |  |
+| `--admin` | Your admin account: second step. |
 
 #### `ragon-admin node primary`
 

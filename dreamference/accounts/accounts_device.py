@@ -19,6 +19,7 @@ from typing import Final
 from dreamference.accounts.accounts_auth_code import AuthCode
 from dreamference.accounts.accounts_device_entry import DeviceEntry
 from dreamference.accounts.accounts_forgejo_client import AccountsForgejoClient
+from dreamference.accounts.accounts_limiter import ATTEMPTS_PER_REQUEST
 
 # The Forgejo client, or the store's lookup of a node's Forgejo client by client id.
 ForgejoClients = AccountsForgejoClient | Callable[[str], AccountsForgejoClient | None]
@@ -62,6 +63,11 @@ class AccountsDevice:
         self.lock = threading.Lock()
         self.entries: dict[str, DeviceEntry] = {}
         self.auth_codes: dict[str, AuthCode] = {}
+        # Told when wrong attempts cancel a pending request.
+        self.on_cancel: Callable[[], None] = lambda: None
+        # (user_id, approved_at) -> whether that approval was cancelled since (a removal or an
+        # unlink); checked when a code is redeemed, as another process may have done it.
+        self.cancelled: Callable[[str, float], bool] = lambda _user, _approved_at: False
 
     # ----- helpers ------------------------------------------------------------------------
 
@@ -101,6 +107,15 @@ class AccountsDevice:
             if entry.user_code == wanted:
                 return entry
         return None
+
+    def wrong_attempt(self, entry: DeviceEntry) -> None:
+        """Counts a wrong attempt on a pending row; the fifth refuses it (call with the lock held)."""
+        if entry.user is not None or entry.denied:
+            return
+        entry.wrong += 1
+        if entry.wrong >= ATTEMPTS_PER_REQUEST:
+            entry.denied = True
+            self.on_cancel()
 
     # ----- start --------------------------------------------------------------------------
 
@@ -169,10 +184,11 @@ class AccountsDevice:
         with self.lock:
             self.purge()
             entry = self.by_user_code(user_code)
-            if entry is None or entry.denied:
+            if entry is None or entry.denied or entry.user is not None:
                 return False
             entry.user = user_id
             entry.machine = machine
+            entry.approved_at = self.clock()
             if entry.shape == SHAPE_CODEX:
                 entry.auth_code = secrets.token_urlsafe(32)
                 self.auth_codes[entry.auth_code] = AuthCode(
@@ -182,6 +198,7 @@ class AccountsDevice:
                     entry.challenge,
                     entry.expires_at,
                     machine,
+                    entry.approved_at,
                 )
             return True
 
@@ -190,7 +207,7 @@ class AccountsDevice:
         with self.lock:
             self.purge()
             entry = self.by_user_code(user_code)
-            if entry is None:
+            if entry is None or entry.denied or entry.user is not None:
                 return False
             entry.denied = True
             return True
@@ -202,13 +219,12 @@ class AccountsDevice:
         with self.lock:
             self.purge()
             entry = self.entries.get(device_id)
-            if (
-                entry is None
-                or entry.shape != SHAPE_CODEX
-                or entry.user_code != self.normalize(user_code)
-            ):
+            if entry is None or entry.shape != SHAPE_CODEX:
                 return 404, {}
-            if entry.denied:
+            if entry.user_code != self.normalize(user_code):
+                self.wrong_attempt(entry)
+                return 404, {}
+            if entry.denied or (entry.user and self.cancelled(entry.user, entry.approved_at)):
                 return 400, {"error": "access_denied"}
             if entry.auth_code is None:
                 return 403, {}
@@ -246,9 +262,12 @@ class AccountsDevice:
                 del self.entries[entry.device_id]
                 return "expired_token", None
             if entry.client_id != client_id or entry.shape != SHAPE_STANDARD:
+                self.wrong_attempt(entry)
                 return "invalid_grant", None
             fast = bool(entry.last_poll) and now - entry.last_poll < POLL_INTERVAL_S
             entry.last_poll = now
+            if entry.user and self.cancelled(entry.user, entry.approved_at):
+                entry.denied = True
             word = "slow_down" if fast else self.pending_word(entry)
             if word != WORD_PENDING and not fast:
                 del self.entries[entry.device_id]
@@ -275,7 +294,12 @@ class AccountsDevice:
         with self.lock:
             self.purge()
             self.auth_codes[code] = AuthCode(
-                user_id, client_id, redirect_uri, challenge, self.clock() + CODE_LIFETIME_S
+                user_id,
+                client_id,
+                redirect_uri,
+                challenge,
+                self.clock() + CODE_LIFETIME_S,
+                approved_at=self.clock(),
             )
         return code
 
@@ -297,7 +321,7 @@ class AccountsDevice:
         with self.lock:
             self.purge()
             row = self.auth_codes.pop(code, None)
-        if row is None:
+        if row is None or self.cancelled(row.user, row.approved_at):
             return "The authorization code is not valid.", None
         if row.client_id != client_id or row.redirect_uri != redirect_uri:
             return "The client or the redirect URI does not match the code.", None

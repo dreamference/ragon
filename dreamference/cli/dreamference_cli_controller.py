@@ -16,6 +16,7 @@ import time
 from typing import TYPE_CHECKING, Any, Final
 
 from dreamference.accounts import AccountsAdmin, AccountsMigrate
+from dreamference.accounts.accounts_enterprise_admin import AccountsEnterpriseAdmin
 from dreamference.accounts.accounts_key_admin import COMMAND as SIGNING_KEY_COMMAND
 from dreamference.accounts.accounts_key_admin import AccountsKeyAdmin
 from dreamference.cli.adapter_command import ADAPTER_COMMAND, AdapterCommand
@@ -181,6 +182,8 @@ _ARG_MATRIX: Final[str] = "matrix"
 _ARG_NIGHT: Final[str] = "night"
 _ARG_USER: Final[str] = "user"
 _ARG_NODE: Final[str] = "node"
+_ARG_SSO: Final[str] = "sso"
+_ARG_ACCOUNTS: Final[str] = "accounts"
 _ARG_NVFP4: Final[str] = "nvfp4"
 _ARG_OK: Final[str] = "ok"
 _ARG_ON: Final[str] = "on"
@@ -2557,6 +2560,7 @@ class DreamferenceCLIController:
         audit_egress_parser.add_argument("--ragon-docs-bin", default=None, help=argparse.SUPPRESS)
 
         # Command: ragon-admin node (offer this machine to the local network as a Ragon node)
+        AccountsAdmin.add_unlock_parser(subparsers)
         node_parser = subparsers.add_parser(
             "node",
             help="Advertise this machine on the local network so clients find it with no address typed",
@@ -2564,6 +2568,7 @@ class DreamferenceCLIController:
         node_subparsers = node_parser.add_subparsers(dest="node_command")
         AccountsAdmin.add_parser(node_subparsers)
         AccountsKeyAdmin.add_parser(node_subparsers)
+        AccountsEnterpriseAdmin.add_parser(node_subparsers)
         AccountsMigrate.add_parser(node_subparsers)
         node_enable_parser = node_subparsers.add_parser(
             "enable",
@@ -5211,6 +5216,9 @@ class DreamferenceCLIController:
 
             sys.exit(SweBenchCommand.dispatch(args))
 
+        elif args.command == _ARG_ACCOUNTS:
+            sys.exit(AccountsAdmin.run_unlock(args))
+
         elif args.command == _ARG_NODE:
             from dreamference.node import NodeAdvertiser
 
@@ -5222,6 +5230,8 @@ class DreamferenceCLIController:
                 sys.exit(AccountsAdmin.run(args))
             if args.node_command == SIGNING_KEY_COMMAND:
                 sys.exit(AccountsKeyAdmin.run(args))
+            if args.node_command == _ARG_SSO:
+                sys.exit(AccountsEnterpriseAdmin.run(args))
 
             if args.node_command == _ARG_ENABLE:
                 enabled = NodeAdvertiser.enable(no_web=args.no_web, yes=args.yes)
