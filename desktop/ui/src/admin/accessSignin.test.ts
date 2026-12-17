@@ -18,6 +18,7 @@ interface FakeNode {
   addEventListener: (type: string, fn: (ev: { preventDefault: () => void }) => void) => void;
   click: () => void;
   submit: () => void;
+  focus: () => void;
 }
 
 function makeNode(tagName: string, id = "", hidden = false, className = "", type = "", textContent = ""): FakeNode {
@@ -31,6 +32,7 @@ function makeNode(tagName: string, id = "", hidden = false, className = "", type
     type,
     hidden,
     listeners,
+    focus() {},
     addEventListener(evType, fn) {
       const list = listeners.get(evType) ?? [];
       list.push(fn);
@@ -133,8 +135,8 @@ function bootLoginPage(opts: {
     });
   };
 
-  const run = new Function("document", "location", "localStorage", "fetch", LOGIN_JS);
-  run(document, location, localStorage, fetchFn);
+  const run = new Function("document", "location", "localStorage", "fetch", "history", LOGIN_JS);
+  run(document, location, localStorage, fetchFn, { replaceState: () => {} });
 
   return { byId, headingNode, document, calls, storage, location };
 }
@@ -296,5 +298,75 @@ describe("access sign-in, device approval, consent, pair & expired-link pages (S
     expect(verified.byId.get("authorize-detail")?.textContent).toContain("Forgejo");
     expect(verified.byId.get("authorize-detail")?.textContent).toContain("node-alpha.local");
     expect(verified.byId.get("do-allow")?.textContent).toBe("Allow Forgejo");
+  });
+
+  it("follows the v1 authorization answer's redirect", async () => {
+    const env = bootLoginPage({
+      pathname: "/oauth/authorize",
+      search: "?client_id=forgejo",
+      savedSession: { access_token: "at0", refresh_token: "rt0" },
+      responder: (_method, url) => url === "/api/admin/v1/access/authorizations"
+        ? { status: 200, body: { state: "authorized", redirect: "https://forge.test/callback" } }
+        : { status: 200, body: { access_token: "at1", refresh_token: "rt1" } },
+    });
+    await flushMicrotasks();
+    env.byId.get("do-allow")?.click();
+    await flushMicrotasks();
+    expect(env.location.href).toBe("https://forge.test/callback");
+  });
+
+  it.each([
+    ["the first sign-in", "?company=new", true],
+    ["the company handoff", "?company=1", false],
+  ])("shows the v1 session refusal's own message after %s", async (_, search, first) => {
+    const env = bootLoginPage({
+      pathname: "/signin",
+      search,
+      appSession: true,
+      responder: (_method, url) => {
+        if (url === "/api/admin/v1/access/session") return { status: 403, body: { error: { code: "policy_refused", message: "Refused by the node." } } };
+        if (url === "/auth/enterprise/first") return { status: 200, body: { access_token: "at1", refresh_token: "rt1", suggested: "ann" } };
+        if (url === "/auth/enterprise/session") return { status: 200, body: { access_token: "at1", refresh_token: "rt1" } };
+        return { status: 200, body: {} };
+      },
+    });
+    await flushMicrotasks();
+    if (first) {
+      env.byId.get("do-first")?.click();
+      await flushMicrotasks();
+    }
+    expect(env.byId.get("message")?.textContent).toBe("Refused by the node.");
+    expect(env.byId.get("signin")?.hidden).toBe(false);
+  });
+
+  it("keeps the two presses of a device approval through the form", async () => {
+    const env = bootLoginPage({
+      pathname: "/device",
+      savedSession: { access_token: "at0", refresh_token: "rt0" },
+      responder: (_method, url) => url === "/api/admin/v1/access/device-approvals"
+        ? { status: 200, body: { client: "ragon", machine: "laptop", requested_at: 0 } }
+        : { status: 200, body: { access_token: "at1", refresh_token: "rt1" } },
+    });
+    await flushMicrotasks();
+    env.byId.get("user-code")!.value = "abcd-efgh";
+    const approvals = () => env.calls.filter((c) => c.url === "/api/admin/v1/access/device-approvals").map((c) => c.body);
+    env.byId.get("device-form")?.submit();
+    await flushMicrotasks();
+    expect(approvals()).toEqual([{ user_code: "ABCDEFGH", decision: "check" }]);
+    expect(env.byId.get("request-info")?.textContent).toContain("ragon, laptop");
+    env.byId.get("device-form")?.submit();
+    await flushMicrotasks();
+    expect(approvals()[1]).toEqual({ user_code: "ABCDEFGH" });
+  });
+
+  it("asks for a new password when the node requires a change", async () => {
+    const env = bootLoginPage({
+      pathname: "/signin",
+      responder: () => ({ status: 403, body: { error: { code: "password_change_required" } } }),
+    });
+    await flushMicrotasks();
+    env.byId.get("signin-form")?.submit();
+    await flushMicrotasks();
+    expect(env.byId.get("new-password-row")?.hidden).toBe(false);
   });
 });
