@@ -7,6 +7,7 @@
   "models",
   "nodes",
   "accounts",
+  "usage",
   "remote",
   "messengers",
   "updates",
@@ -305,7 +306,12 @@
   "voice.start",
   "voice.stop",
   "storage.clean",
-  "storage.usage"
+  "storage.usage",
+  "node.user.usage",
+  "node.user.usage.by",
+  "node.user.usage.from",
+  "node.user.usage.to",
+  "usage.export"
  ],
  "actions": [
   "status",
