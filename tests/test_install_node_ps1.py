@@ -142,3 +142,11 @@ def test_the_default_engine_args_name_the_folders_a_model_copy_makes() -> None:
         in INSTALL
     )
     assert "not built yet" not in INSTALL[INSTALL.index('Say "Weights:') :][:300]
+
+
+def test_uninstall_removes_firewall_rules_only_through_a_hook() -> None:
+    """The installer's tests run on real nodes: a direct removal would delete the live rules."""
+    body = INSTALL[INSTALL.index("function Uninstall-RagonNode") :]
+    body = body[: body.index("\n}\n")]
+    assert "& $Hooks.RemoveFirewall" in body
+    assert "Remove-NetFirewallRule" not in body
