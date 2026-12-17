@@ -195,7 +195,7 @@ function send<T>(message: object): Promise<T> {
 }
 
 export const adminMessage = (message: { type: string }) =>
-  send<{ status: number; body: unknown }>(message);
+  send<{ status: number; body: unknown; retryAfter?: number }>(message);
 
 export const bridgeTransport: Transport = {
   send: (message: object) => send<void>({ type: "work/send", message }),

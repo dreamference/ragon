@@ -284,9 +284,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     if (!adminOpen || !principal || adminPreview) return;
     let active = true;
     setConnectedAdmin(undefined);
-    void connectAdmin(HOST === "electron" ? bridge.adminMessage : webAdminMessage, adminAccounts === true)
-      // The desktop host forwards no Ask answers yet, so the box opens on the web page only.
-      .then(transport => { if (active) setConnectedAdmin({ principal, transport, ask: HOST === "electron" ? undefined : connectAsk(webAdminMessage, transport) }); })
+    const send = HOST === "electron" ? bridge.adminMessage : webAdminMessage;
+    void connectAdmin(send, adminAccounts === true)
+      .then(transport => { if (active) setConnectedAdmin({ principal, transport, ask: connectAsk(send, transport) }); })
       .catch(() => { if (active) setConnectedAdmin({ principal, transport: null }); });
     return () => { active = false; };
   }, [adminOpen, principal, adminAccounts, adminPreview]);
