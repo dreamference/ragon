@@ -1057,6 +1057,8 @@ const ROUTES_THAT_CHANGE: &[(&str, &str, &str)] = &[
     ("POST", "/auth/enterprise/start", "/auth/enterprise/start"),
     ("POST", "/auth/enterprise/session", "/auth/enterprise/session"),
     ("POST", "/auth/enterprise/first", "/auth/enterprise/first"),
+    ("POST", "/auth/enterprise/home/start", "/auth/enterprise/home/start"),
+    ("POST", "/auth/enterprise/home/session", "/auth/enterprise/home/session"),
     ("POST", "/api/transcribe", "/api/transcribe"),
     ("POST", "/api/docs/{action}", "/api/docs/add"),
     ("POST", "/api/night/add", "/api/night/add"),

@@ -24,6 +24,7 @@ COMMANDS: Final[tuple[str, ...]] = (
     "denied",
     "clear_deny",
     "approve_link",
+    "password_policy",
 )
 STAMP: Final[str] = "%Y-%m-%d %H:%M"
 
@@ -42,6 +43,10 @@ class AccountsEnterpriseLinkAdmin:
         )
         temp.add_argument("name")
         sub.add_parser("denied", help="Removed accounts whose company sign-in is refused")
+        sub.add_parser(
+            "password-policy",
+            help="Accounts with an empty or below-policy password (names and counts only)",
+        )
         clear = sub.add_parser(
             "clear-deny", help="Allow a removed account's company identity again"
         )
@@ -118,6 +123,22 @@ class AccountsEnterpriseLinkAdmin:
         state.accounts.audit("temp-password", args.name, f"admin:{admin}", "ok")
         cls.say(f"✅ One-time password for {args.name} (shown once): {one_time}")
         cls.say("💡 The next sign-in must set a new password; sessions are revoked.")
+        return 0
+
+    @classmethod
+    def do_password_policy(cls, args: argparse.Namespace, state: AccountsEnterpriseStore) -> int:
+        """`sso password-policy`: the password policy report (spec §6.3), never a password."""
+        report = state.accounts.policy.report()
+        cls.say(f"Password policy: {'on' if report['active'] else 'off (company sign-in is off)'}")
+        for key, label in (
+            ("empty", "empty password (cannot sign in while the policy is on)"),
+            ("below_policy", "below policy (flagged at their last sign-in)"),
+            ("below_policy_admins", "admins below policy (must change at next sign-in)"),
+        ):
+            group = report[key]
+            names = ", ".join(group["usernames"]) or "-"
+            cls.say(f"{group['count']} {label}: {names}")
+        cls.say(f"{report['unchecked']} not checked yet (a password is only seen at sign-in)")
         return 0
 
     @classmethod

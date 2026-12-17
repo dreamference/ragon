@@ -125,6 +125,10 @@ FILES: Final[tuple[str, ...]] = (
     "primaryKey",
     "accounts",
     "signingKey",
+    "jwtNext",
+    "jwtRetiring",
+    "jwtState",
+    "envelopeKey",
     "ticketKey",
     "ticketPublic",
 )
@@ -343,7 +347,7 @@ class MovePrimary:
         Raises:
             FileNotFoundError: This node has no JWT key (it is no primary).
         """
-        from dreamference.accounts.accounts_jwt import AccountsJwt
+        from dreamference.accounts.accounts_envelope_jwt import AccountsEnvelopeJwt
         from dreamference.node.node_admin_hop import (
             ENVELOPE_ISSUER,
             ENVELOPE_LIFETIME_S,
@@ -351,7 +355,7 @@ class MovePrimary:
         )
 
         key = cls.paths()["signingKey"]
-        if not key.is_file():  # AccountsJwt would make one
+        if not key.is_file():  # the envelope signer would make one from it
             raise FileNotFoundError(key.name)
         now = int(time.time())
         claims = {
@@ -368,7 +372,7 @@ class MovePrimary:
             "exp": now + ENVELOPE_LIFETIME_S,
         }
         return {
-            "token": AccountsJwt(key, issuer="").sign(claims),
+            "token": AccountsEnvelopeJwt.open(key.parent, "", create=False).sign(claims),
             "action": action,
             "inputs": dict(inputs),
             "admin": dict(admin),
@@ -1013,6 +1017,12 @@ class MovePrimary:
     def paths(cls) -> dict[str, Path]:
         """The files the move touches on this node, by name."""
         from dreamference.accounts.accounts_jwt import KEY_FILE
+        from dreamference.accounts.accounts_key_set import (
+            ENVELOPE_FILE,
+            NEXT_FILE,
+            RETIRING_FILE,
+            STATE_FILE,
+        )
         from dreamference.accounts.accounts_store import AccountsStore
         from dreamference.node.node_admin_hop import NodeAdminHop
         from dreamference.node.node_settings import NodeSettings
@@ -1023,6 +1033,10 @@ class MovePrimary:
             "primaryKey": NodeAdminHop.primary_key_path(),
             "accounts": accounts,
             "signingKey": accounts.parent / KEY_FILE,
+            "jwtNext": accounts.parent / NEXT_FILE,
+            "jwtRetiring": accounts.parent / RETIRING_FILE,
+            "jwtState": accounts.parent / STATE_FILE,
+            "envelopeKey": accounts.parent / ENVELOPE_FILE,
             "ticketKey": accounts.parent / TICKET_KEY_FILE,
             "ticketPublic": accounts.parent / f"{TICKET_KEY_FILE}.pub",
         }
@@ -1194,11 +1208,13 @@ class MovePrimary:
         """
         from cryptography.hazmat.primitives import serialization
 
+        from dreamference.accounts.accounts_envelope_jwt import AccountsEnvelopeJwt
         from dreamference.accounts.accounts_jwt import AccountsJwt
         from dreamference.node.node_settings import NodeSettings
 
         paths = cls.paths()
-        signer = AccountsJwt(paths["signingKey"], issuer="")
+        AccountsJwt(paths["signingKey"], issuer="")  # the JWT key, as the accounts service makes it
+        signer = AccountsEnvelopeJwt.open(paths["signingKey"].parent, "")
         jwt_key = signer.public.public_bytes(
             serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
         ).decode("ascii")
@@ -1271,7 +1287,11 @@ class MovePrimary:
             "ticketKey": public.read_text(encoding="ascii").strip()
             if primary and public.exists()
             else "",
-            "jwtKey": cls.jwt_public(paths["signingKey"]) if primary else "",
+            "jwtKey": cls.jwt_public(
+                paths["envelopeKey"] if paths["envelopeKey"].exists() else paths["signingKey"]
+            )
+            if primary
+            else "",
             "bridgesRunning": cls.bridges_running(),
             "bridgesSetUp": cls.bridges_set_up(),
         }

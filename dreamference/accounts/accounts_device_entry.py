@@ -23,3 +23,7 @@ class DeviceEntry:
     # Wrong attempts against this pending request (spec §6.1).
     wrong: int = 0
     approved_at: float = 0.0
+    # What the approval page shows (a lookup by the signed-in approver) and what binds a home.
+    created_at: float = 0.0
+    home_hash: str = ""
+    origin: str = ""

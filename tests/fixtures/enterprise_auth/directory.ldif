@@ -1,0 +1,4 @@
+dn: ou=people,@BASE_DN@
+objectClass: organizationalUnit
+ou: people
+

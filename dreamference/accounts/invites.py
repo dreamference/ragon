@@ -392,7 +392,12 @@ class AccountsInvites:
         if Enforcement.reset_refused(self.store, user):
             self._give_back(row)
             raise AccountsError(USE_COMPANY)
-        self.store.set_password(user["username"], password)
+        try:
+            self.store.set_password(user["username"], password)
+        except AccountsError:
+            # Refused (the password policy): no password changed, so the link stays usable.
+            self._give_back(row)
+            raise
         self.store.revoke_sessions(user["user_id"])
         hand = bool(row["hand_over"])
         self.add_notice(

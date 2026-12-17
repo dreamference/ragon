@@ -14,6 +14,12 @@ import urllib.parse
 from pathlib import Path
 from typing import Any, Final
 
+from dreamference.accounts.accounts_enterprise_assignment_admin import (
+    COMMANDS as ASSIGNMENT_COMMANDS,
+)
+from dreamference.accounts.accounts_enterprise_assignment_admin import (
+    AccountsEnterpriseAssignmentAdmin,
+)
 from dreamference.accounts.accounts_enterprise_error import EnterpriseError
 from dreamference.accounts.accounts_enterprise_flow import AccountsEnterpriseFlow
 from dreamference.accounts.accounts_enterprise_http import EnterpriseHttp
@@ -26,6 +32,12 @@ from dreamference.accounts.accounts_enterprise_mode_admin import (
 )
 from dreamference.accounts.accounts_enterprise_mode_admin import AccountsEnterpriseModeAdmin
 from dreamference.accounts.accounts_enterprise_provider import ENDPOINTS, EnterpriseProvider
+from dreamference.accounts.accounts_enterprise_recheck_admin import (
+    COMMANDS as RECHECK_COMMANDS,
+)
+from dreamference.accounts.accounts_enterprise_recheck_admin import (
+    AccountsEnterpriseRecheckAdmin,
+)
 from dreamference.accounts.accounts_enterprise_store import (
     SLOT_ACTIVE,
     SLOT_STAGED,
@@ -74,6 +86,8 @@ class AccountsEnterpriseAdmin:
         test.add_argument("--no-wait", action="store_true", help="Print the link and return")
         AccountsEnterpriseModeAdmin.add_parser(sub)
         AccountsEnterpriseLinkAdmin.add_parser(sub)
+        AccountsEnterpriseRecheckAdmin.add_parser(sub)
+        AccountsEnterpriseAssignmentAdmin.add_parser(sub)
 
     @staticmethod
     def say(text: str) -> None:
@@ -98,11 +112,13 @@ class AccountsEnterpriseAdmin:
         state = AccountsEnterpriseStore(store or AccountsStore())
         try:
             name = command.replace("-", "_")
-            owner: Any = cls
-            if name in LINK_COMMANDS:
-                owner = AccountsEnterpriseLinkAdmin
-            elif name in MODE_COMMANDS:
+            owner: type = AccountsEnterpriseLinkAdmin if name in LINK_COMMANDS else cls
+            if name in MODE_COMMANDS:
                 owner = AccountsEnterpriseModeAdmin
+            if name in RECHECK_COMMANDS:
+                owner = AccountsEnterpriseRecheckAdmin
+            if name in ASSIGNMENT_COMMANDS:
+                owner = AccountsEnterpriseAssignmentAdmin
             return getattr(owner, f"do_{name}")(args, state)
         except (EnterpriseError, AccountsError) as error:
             cls.say(f"❌ {error}")

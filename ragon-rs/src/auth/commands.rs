@@ -316,8 +316,9 @@ impl Primary {
             return false;
         }
         let Ok(tokens) = response.json::<Value>().await else { return false };
-        for key in ["id_token", "access_token"] {
-            if let Some(value) = tokens.get(key).cloned() {
+        // The refresh token rotates: keep the successor, or the next refresh signs the session out.
+        for key in ["id_token", "access_token", "refresh_token"] {
+            if let Some(value) = tokens.get(key).filter(|v| v.as_str().is_some_and(|text| !text.is_empty())).cloned() {
                 entry["tokens"][key] = value;
             }
         }

@@ -17,6 +17,7 @@ from typing import Any, Final
 
 from dreamference.accounts.accounts_bindings import AccountsBindings
 from dreamference.accounts.accounts_device import GRANT_AUTH_CODE, GRANT_DEVICE, AccountsDevice
+from dreamference.accounts.accounts_device_guard import DeviceCodeGuard
 from dreamference.accounts.accounts_enterprise_enforcement import (
     APPROVAL_REFUSED_CODE,
     CREATION_REFUSED_CODE,
@@ -29,7 +30,13 @@ from dreamference.accounts.accounts_enterprise_enforcement import (
 from dreamference.accounts.accounts_enterprise_flow import (
     CALLBACK_PATH,
     HANDOFF_PATH,
+    PEER_HEADER,
     START_PATH,
+)
+from dreamference.accounts.accounts_enterprise_home import (
+    HOME_START_PATH,
+    HOME_TAKE_PATH,
+    AccountsEnterpriseHome,
 )
 from dreamference.accounts.accounts_enterprise_member_flow import (
     FIRST_PATH,
@@ -37,6 +44,7 @@ from dreamference.accounts.accounts_enterprise_member_flow import (
     MODE_PATH,
     AccountsEnterpriseMemberFlow,
 )
+from dreamference.accounts.accounts_enterprise_rate import EnterpriseRate
 from dreamference.accounts.accounts_enterprise_store import AccountsEnterpriseStore
 from dreamference.accounts.accounts_error import AccountsError
 from dreamference.accounts.accounts_forgejo_client import CLIENT_ID_PREFIX, AccountsForgejoClient
@@ -57,7 +65,9 @@ from dreamference.accounts.accounts_source import (
     AccountsSource,
 )
 from dreamference.accounts.accounts_step_up import (
+    CHANGE_TEXT,
     LOCKED,
+    MUST_CHANGE,
     NO_PASSWORD,
     OK,
     AccountsStepUp,
@@ -73,6 +83,7 @@ from dreamference.accounts.accounts_store import (
 )
 from dreamference.accounts.accounts_unlocks import AccountsUnlocks
 from dreamference.accounts.accounts_usage import AccountsUsage
+from dreamference.accounts.refresh_rotation import RefreshRotation
 
 GRANT_PASSWORD: Final[str] = "password"
 GRANT_REFRESH: Final[str] = "refresh_token"
@@ -187,6 +198,7 @@ class AccountsOauth:
         self.bindings = AccountsBindings(store)
         self.step_up = AccountsStepUp(store, log=self.log)
         self.usage = AccountsUsage(store)
+        self.rotation = RefreshRotation(store)
         # The fixed routes: path -> (the methods allowed, the answer).
         self.routes: dict[str, tuple[tuple[str, ...], Route]] = {
             "/.well-known/jwks.json": ((GET,), lambda _h, _b: (200, {}, self.signer.jwks())),
@@ -217,14 +229,20 @@ class AccountsOauth:
             USAGE_PATH: ((GET,), self.usage_read),
             USAGE_PATH + "/unauthenticated": ((GET, POST), self.usage_unauthenticated),
         }
-        # Company sign-in; `enterprise.identity` and `.limiter` are where other work plugs in.
+        # Company sign-in; `enterprise.identity` is where other work plugs in.
         self.enterprise = AccountsEnterpriseMemberFlow(
             AccountsEnterpriseStore(store),
             lambda user: self.new_session(user, "ragon-web", "browser"),
             caller=self.caller,
             step_up=self.step_up,
         )
+        self.enterprise.limiter = EnterpriseRate(self.limiter)
         self.routes[FIRST_PATH] = ((POST,), self.enterprise_route(self.enterprise.first_route))
+        self.home = AccountsEnterpriseHome(self.enterprise, self.device)
+        self.code_guard = DeviceCodeGuard()
+        self.routes[HOME_START_PATH] = ((POST,), self.enterprise_route(self.home.start_route))
+        self.routes[HOME_TAKE_PATH] = ((POST,), self.enterprise_route(self.home.take_route))
+        self.routes["/oauth/device/lookup"] = ((POST,), self.device_lookup)
         self.routes[MODE_PATH] = ((POST,), self.enterprise_route(self.enterprise.mode_route))
         self.routes[METHODS_PATH] = ((GET, DELETE), self.sign_in_methods)
         self.device.cancelled = self.enterprise.links.cancelled
@@ -240,7 +258,10 @@ class AccountsOauth:
 
         def answer(headers: dict[str, str], body: bytes) -> Answer:
             status, document = step(headers, self.parse_body(headers, body) or {})
-            return status, {}, document
+            wait = document.get("retry_after")
+            return (
+                self.limits.after((status, {}, document), wait) if wait else (status, {}, document)
+            )
 
         return answer
 
@@ -509,24 +530,34 @@ class AccountsOauth:
         return None
 
     def refresh_grant(self, fields: dict[str, Any]) -> Answer:
-        """Codex's refresh: a new access and id token, the refresh token returned unchanged."""
+        """Codex's refresh: a new access and id token and a successor refresh token (rotation)."""
         values = self.text_fields(fields, "refresh_token")
         if values is None or not values[0]:
             return self.oauth_error(400, "invalid_request", "refresh_token is required.")
-        session = self.store.session_for_refresh(values[0])
+        client_id = fields.get("client_id")
+
+        def client_of(session_client: str) -> str:
+            return client_id if isinstance(client_id, str) and client_id else session_client
+
+        def accept(session_client: str) -> bool:
+            # Only ragon web's own password grant opens a ragon-web session. Checked before the
+            # token rotates, so a refused refresh does not spend it.
+            client = client_of(session_client)
+            return not reserved_lookalike(client) and not (
+                client == RESERVED_CLIENT and session_client != RESERVED_CLIENT
+            )
+
+        session = self.rotation.redeem(values[0], accept)
         if session is None:
             self.store.audit("refresh", "-", "ragon", "invalid_grant")
             return self.oauth_error(400, "invalid_grant", "The refresh token is not valid.")
-        client_id = fields.get("client_id")
-        client = client_id if isinstance(client_id, str) and client_id else session["client_id"]
-        if reserved_lookalike(client) or (
-            client == RESERVED_CLIENT and session["client_id"] != RESERVED_CLIENT
-        ):
-            # Only ragon web's own password grant opens a ragon-web session.
-            self.store.audit("refresh", "-", "ragon", "invalid_grant")
-            return self.oauth_error(400, "invalid_grant", "The refresh token is not valid.")
+        client = client_of(session["client_id"])
         answer = self.token_set(
-            session["user"], client, session["machine"], session["session_id"], values[0]
+            session["user"],
+            client,
+            session["machine"],
+            session["session_id"],
+            session["refresh_token"],
         )
         return 200, {}, answer
 
@@ -619,7 +650,7 @@ class AccountsOauth:
             if isinstance(sid, int):
                 self.store.revoke_sessions(str(claims.get("sub")), sid)
         else:
-            self.store.revoke_refresh_token(token)
+            self.rotation.revoke(token)
         self.store.audit("revoke", "-", "ragon", "ok")
         return 200, {}, {}
 
@@ -758,6 +789,25 @@ class AccountsOauth:
             params["state"] = state
         joiner = "&" if QUERY_MARK in redirect_uri else QUERY_MARK
         return 200, {}, {"redirect_to": redirect_uri + joiner + urllib.parse.urlencode(params)}
+
+    def device_lookup(self, headers: dict[str, str], body: bytes) -> Answer:
+        """`POST /oauth/device/lookup`: what a signed-in approver may check before deciding.
+
+        Only the client, where it asks from and since when; rate limited like a sign-in start.
+        """
+        user = self.signed_in_person(headers)
+        if user is None:
+            return self.unauthorized()
+        source = headers.get(PEER_HEADER, "")
+        if self.code_guard.wait(source) > 0:
+            return self.api_error(429, "slow_down", "Too many wrong codes; try again later.")
+        fields = self.parse_body(headers, body) or {}
+        user_code = fields.get("user_code")
+        found = self.device.describe(user_code) if isinstance(user_code, str) else None
+        if found is None:
+            self.code_guard.failed(source)
+            return self.api_error(400, "invalid_grant", "The code is unknown or has expired.")
+        return 200, {}, found
 
     def device_approve(self, headers: dict[str, str], body: bytes) -> Answer:
         """`POST /oauth/device/approve`: the signed-in user approves a device code."""
@@ -1045,11 +1095,15 @@ class AccountsOauth:
         result = self.step_up.check(user["username"], typed)
         if result == OK:
             return 200, {}, {"ok": True}
-        if result == LOCKED:
-            return self.api_error(429, "step_up_locked", STEP_UP_TEXT["accounts.stepUp.locked"])
-        if result == NO_PASSWORD:
-            return self.api_error(403, "no_password", STEP_UP_TEXT["accounts.stepUp.noPassword"])
-        return self.api_error(403, "invalid_password", STEP_UP_TEXT["accounts.stepUp.wrong"])
+        refusals = {
+            LOCKED: (429, "step_up_locked", STEP_UP_TEXT["accounts.stepUp.locked"]),
+            NO_PASSWORD: (403, "no_password", STEP_UP_TEXT["accounts.stepUp.noPassword"]),
+            MUST_CHANGE: (403, "password_change_required", CHANGE_TEXT),
+        }
+        status, code, text = refusals.get(
+            result, (403, "invalid_password", STEP_UP_TEXT["accounts.stepUp.wrong"])
+        )
+        return self.api_error(status, code, text)
 
     def change_password(self, user: dict[str, Any], headers: dict[str, str], body: bytes) -> Answer:
         """`{current, new}`; either may be empty; clears the must-change flag."""
@@ -1060,7 +1114,10 @@ class AccountsOauth:
         current, new = values
         if not self.step_up.has_credential(user["username"]):
             return self.api_error(403, "no_password", STEP_UP_TEXT["accounts.stepUp.noPassword"])
-        if self.store.verify_password(user["username"], current, client="ragon") is None:
+        if (
+            self.store.verify_password(user["username"], current, client="ragon", keep_empty=True)
+            is None
+        ):
             return self.api_error(403, "invalid_password", "The current password is wrong.")
         try:
             self.store.set_password(user["username"], new)
