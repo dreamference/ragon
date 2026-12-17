@@ -20,6 +20,7 @@ _SPAN: Final[re.Pattern[str]] = re.compile(
 _SETTING: Final[str] = "quiet_hours"
 
 KINDS: Final[tuple[str, ...]] = ("index", "night", "benchmark")
+INDEX_KIND: Final[str] = KINDS[0]
 
 
 class BackgroundQuietHours:
@@ -132,6 +133,9 @@ class BackgroundQuietHours:
         Returns:
             str | None: The reason, or None.
         """
+        cfg_file = path if path is not None else ConfigPathResolver.user_path()
+        if kind == INDEX_KIND and (cfg_file.parent / "index-paused").exists():
+            return "Indexing is paused on this node."
         try:
             span = cls.read(path)
         except (OSError, ValueError):

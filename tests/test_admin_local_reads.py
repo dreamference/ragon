@@ -7,7 +7,7 @@ from pathlib import Path
 
 from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.accounts.groups import AccountsGroups
-from dreamference.admin.availability import NOT_WIRED, READY, AdminAvailability, NodeFacts
+from dreamference.admin.availability import READY, AdminAvailability, NodeFacts
 from dreamference.admin.result_adapters import AdaptContext, AdminResultAdapters
 from dreamference.admin.runner import AdminRunner
 from dreamference.audit.admin_audit import AdminAudit
@@ -48,9 +48,9 @@ def test_newly_wired_reads_are_ready_in_availability_inventory() -> None:
     ):
         assert inv["actions"][action]["state"] == READY, action
         assert inv["actions"][action]["handler"] is True, action
-    for unwired_write in ("alerts.set", "placement.set"):
-        assert inv["actions"][unwired_write]["state"] == NOT_WIRED, unwired_write
-        assert inv["actions"][unwired_write]["handler"] is False, unwired_write
+    for wired_write in ("alerts.set", "placement.set"):
+        assert inv["actions"][wired_write]["state"] == READY, wired_write
+        assert inv["actions"][wired_write]["handler"] is True, wired_write
 
 
 def test_audit_search_and_export_roundtrip(monkeypatch, tmp_path: Path) -> None:
@@ -254,14 +254,14 @@ def test_alerts_placement_nodes_and_choices(monkeypatch, tmp_path: Path) -> None
         },
         platform="linux",
     )
-    assert set_alerts["ok"] is False
-    assert set_alerts.get("greyed") is True
-    assert not (state / "admin-alerts.json").exists()
+    assert set_alerts["ok"] is True
+    assert (state / "admin-alerts.json").is_file()
 
     listed_alerts = AdminRunner.run({"action": "alerts.list", "inputs": {}})
     assert listed_alerts["ok"] is True
-    assert listed_alerts["fields"]["channels"]["disk-full"] == "dashboard"
-    assert listed_alerts["fields"]["quietFrom"] is None
+    assert listed_alerts["fields"]["channels"]["disk-full"] == "dashboardAndPhone"
+    assert listed_alerts["fields"]["quietFrom"] == "22:00"
+    assert listed_alerts["fields"]["quietTo"] == "07:00"
 
     set_place = AdminRunner.run(
         {
@@ -270,29 +270,20 @@ def test_alerts_placement_nodes_and_choices(monkeypatch, tmp_path: Path) -> None
         },
         platform="linux",
     )
-    assert set_place["ok"] is False
-    assert set_place.get("greyed") is True
-    assert not (state / "admin-placement.json").exists()
+    assert set_place["ok"] is True
+    assert (state / "placement.json").is_file()
 
     peer_id = "22222222-2222-4222-8222-222222222222"
-    (state / "placement.json").write_text(
-        json.dumps(
-            {
-                "node_id": node_id,
-                "role": "primary",
-                "capacity": 0,
-                "peers": [{"node_id": peer_id, "capacity": 8}],
-            }
-        ),
-        encoding="utf-8",
-    )
+    stored_place = json.loads((state / "placement.json").read_text(encoding="utf-8"))
+    stored_place["peers"] = [{"node_id": peer_id, "capacity": 8}]
+    (state / "placement.json").write_text(json.dumps(stored_place), encoding="utf-8")
     shown_place = AdminRunner.run({"action": "placement.show", "inputs": {}})
     assert shown_place["ok"] is True
     by_id = {row["id"]: row for row in shown_place["fields"]["nodes"]}
     assert by_id[node_id]["accepts"] is False
-    assert by_id[node_id]["reservedUser"] is None
+    assert by_id[node_id]["reservedUser"] == "alice"
     assert by_id[node_id]["reservedGroup"] is None
-    assert by_id[node_id]["reservedFor"] is None
+    assert by_id[node_id]["reservedFor"] == {"kind": "user", "name": "alice"}
     assert by_id[peer_id]["accepts"] is True
 
     adv_path = Path(tmp_path / "home/.config/dreamference/node-advertise.json")

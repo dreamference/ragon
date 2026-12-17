@@ -63,7 +63,7 @@ impl Channel {
     fn parse(s: &str) -> Option<Channel> {
         match s {
             "dashboard" => Some(Channel::Dashboard),
-            "dashboard and phone" => Some(Channel::DashboardAndPhone),
+            "dashboard and phone" | "dashboardAndPhone" => Some(Channel::DashboardAndPhone),
             _ => None,
         }
     }
@@ -161,6 +161,64 @@ impl Settings {
         o.insert("quietFrom".into(), json!(from));
         o.insert("quietTo".into(), json!(to));
         Value::Object(o)
+    }
+
+    /// Loads `admin-alerts.json` from `<home>/.local/state/dreamference/admin-alerts.json` if present.
+    pub fn load_from_home(home: &std::path::Path) -> Option<Settings> {
+        let path = home.join(".local/state/dreamference/admin-alerts.json");
+        let raw = std::fs::read_to_string(path).ok()?;
+        let doc: Value = serde_json::from_str(&raw).ok()?;
+        let obj = doc.as_object()?;
+        let mut flat = serde_json::Map::new();
+        if let Some(channels) = obj.get("channels").and_then(Value::as_object) {
+            for (k, v) in channels {
+                if KINDS.contains(&k.as_str()) {
+                    flat.insert(k.clone(), v.clone());
+                }
+            }
+        }
+        for k in KINDS {
+            if let Some(v) = obj.get(k) {
+                flat.insert(k.into(), v.clone());
+            }
+        }
+        let qf = obj.get("quietFrom").and_then(Value::as_str).unwrap_or("");
+        let qt = obj.get("quietTo").and_then(Value::as_str).unwrap_or("");
+        if !qf.is_empty() && !qt.is_empty() {
+            flat.insert("quietFrom".into(), json!(qf));
+            flat.insert("quietTo".into(), json!(qt));
+        }
+        let mut settings = Settings::default();
+        settings.set(&Value::Object(flat)).ok()?;
+        Some(settings)
+    }
+
+    /// Whether a monitor component event may be delivered to the phone at `minute`.
+    pub fn allows_component(&self, component: &str, minute: u32) -> bool {
+        if self.is_quiet(minute) {
+            return false;
+        }
+        match kind_of_monitor_component(component) {
+            Some(kind) => self.channel_of(kind) == Channel::DashboardAndPhone,
+            None => true,
+        }
+    }
+}
+
+/// Maps a `ragon-node-monitor` component name to one of the five Admin alert kinds, if applicable.
+pub fn kind_of_monitor_component(component: &str) -> Option<&'static str> {
+    if matches!(component, "liveness" | "reach" | "node-down") {
+        Some("node-down")
+    } else if component == "disk-full" || component == "disk" || component.starts_with("disk:") {
+        Some("disk-full")
+    } else if matches!(component, "psi" | "mem_available" | "memory" | "memory-pressure") {
+        Some("memory-pressure")
+    } else if component == "backup-failed" || component == "backup" || component.starts_with("backup:") {
+        Some("backup-failed")
+    } else if component == "update-failed" || component == "update" || component.starts_with("update:") {
+        Some("update-failed")
+    } else {
+        None
     }
 }
 

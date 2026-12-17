@@ -1,0 +1,862 @@
+"""Admin runner handlers for index controls, alerts, placement, maintenance and fleet operations."""
+
+from __future__ import annotations
+
+import base64
+import contextlib
+import http.client
+import json
+import os
+import re
+import secrets
+import subprocess
+import time
+import urllib.parse
+from collections.abc import Callable, Iterator, Mapping
+from datetime import UTC, datetime
+from hashlib import sha256
+from pathlib import Path
+from typing import Any, ClassVar, Final
+
+from dreamference.admin.accounts import AdminAccounts
+from dreamference.admin.fleet import Fleet
+from dreamference.admin.fleet_file import ACCOUNTS, FleetFile
+from dreamference.admin.fleet_transport import FleetTransport
+from dreamference.config.admin_settings import SECTIONS, AdminSettings
+from dreamference.config.config_file_storage_manager import ConfigFileStorageManager
+from dreamference.config.config_path_resolver import ConfigPathResolver
+from dreamference.config.file_lock import FileLock
+from dreamference.node.node_api_route import NodeApiRoute
+from dreamference.node.node_identity import NodeIdentity
+from dreamference.node.node_pairing import NodePairing
+
+Handler = Callable[[Mapping[str, Any]], dict[str, Any]]
+
+INDEX_STATUS: Final[str] = "index.status"
+INDEX_PAUSE: Final[str] = "index.pause"
+INDEX_RESUME: Final[str] = "index.resume"
+INDEX_BUDGET: Final[str] = "index.budget"
+ALERTS_SET: Final[str] = "alerts.set"
+FLEET_RUN: Final[str] = "fleet.run"
+PLACEMENT_SET: Final[str] = "placement.set"
+MAINTENANCE_ON: Final[str] = "maintenance.on"
+MAINTENANCE_OFF: Final[str] = "maintenance.off"
+FLEET_EXPORT: Final[str] = "fleet.export"
+FLEET_IMPORT: Final[str] = "fleet.import"
+
+NODE_LIST_NAME: Final[str] = "node.list"
+NODE_GROUP_LIST_NAME: Final[str] = "node.group.list"
+INDEX_DIRS_LIST: Final[str] = "index.dirs"
+STATE_REL: Final[str] = ".local/state/dreamference"
+ALERTS_FILE: Final[str] = "admin-alerts.json"
+PLACEMENT_FILE: Final[str] = "placement.json"
+MAINTENANCE_FILE: Final[str] = "maintenance.json"
+PAUSE_MARKER_NAME: Final[str] = "index-paused"
+CONTEXT_REGISTRY_DIR: Final[str] = "context-workspaces"
+INDEX_SLICE_UNIT: Final[str] = "ragon-index.slice"
+BUDGET_KEY: Final[str] = "code_index_memory_ceiling_mb"
+MIN_MEMORY_MB: Final[int] = 256
+MAX_MEMORY_MB: Final[int] = 65536
+DEFAULT_MEMORY_MB: Final[int] = 40960
+DEFAULT_PLACEMENT_CAPACITY: Final[int] = 12
+MAX_MAINTENANCE_SECONDS: Final[int] = 86400
+PRIVATE_DIR_MODE: Final[int] = 0o700
+PRIVATE_FILE_MODE: Final[int] = 0o600
+FILE_TYPE_JSON: Final[str] = "json"
+QUIET_FROM_KEY: Final[str] = "quietFrom"
+QUIET_TO_KEY: Final[str] = "quietTo"
+METHOD_GET: Final[str] = "GET"
+ERROR_KEY: Final[str] = "error"
+
+ALERT_FIELD_TO_KIND: Final[dict[str, str]] = {
+    "nodeDown": "node-down",
+    "diskFull": "disk-full",
+    "memoryPressure": "memory-pressure",
+    "backupFailed": "backup-failed",
+    "updateFailed": "update-failed",
+}
+ALERT_CHANNELS: Final[frozenset[str]] = frozenset({"dashboard", "dashboardAndPhone"})
+TIME_RE: Final[re.Pattern[str]] = re.compile(r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
+DURATION_RE: Final[re.Pattern[str]] = re.compile(r"^([1-9][0-9]{0,5})([smhd])$")
+DURATION_MULTIPLIERS: Final[dict[str, int]] = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+DB_SUFFIXES: Final[tuple[str, ...]] = ("", "-journal", "-wal", "-shm")
+NODE_IDENTITY_FIELDS: Final[tuple[str, ...]] = ("node", "name", "address")
+NODE_ID_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+
+class AdminClusterIndexActions:
+    """Structured local handlers for index controls, alerts, placement, maintenance and fleet."""
+
+    FLEET_TRANSPORT: ClassVar[FleetTransport | None] = None
+    STOP_INDEX_SCOPES: ClassVar[Callable[[], None] | None] = None
+
+    class _DefaultFleetTransport:
+        """Primary-side `FleetTransport` dispatching locally or over `NodeApiRoute`."""
+
+        @contextlib.contextmanager
+        def lock(self, node: str, action: str) -> Iterator[None]:
+            del action
+            lock_dir = AdminClusterIndexActions._state_dir() / "fleet-locks"
+            lock_dir.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIR_MODE)
+            safe = re.sub(r"[^A-Za-z0-9._-]", "_", node)
+            with (lock_dir / f"{safe}.lock").open("a+b") as handle:
+                FileLock.lock(handle)
+                yield
+
+        def run(self, node: str, action: str, inputs: Mapping[str, Any]) -> Mapping[str, Any]:
+            from dreamference.admin.runner import AdminRunner
+
+            own = NodeIdentity.read() or ""
+            if not own or node == own:
+                return AdminRunner.run({"action": action, "inputs": dict(inputs)})
+            return AdminClusterIndexActions._remote_fleet_step(node, action, inputs)
+
+    @classmethod
+    def runner_handlers(cls) -> dict[str, Handler]:
+        """Catalogue action IDs handled by this module."""
+        return {
+            INDEX_STATUS: cls.index_status,
+            INDEX_PAUSE: cls.index_pause,
+            INDEX_RESUME: cls.index_resume,
+            INDEX_BUDGET: cls.index_budget,
+            ALERTS_SET: cls.alerts_set,
+            FLEET_RUN: cls.fleet_run,
+            PLACEMENT_SET: cls.placement_set,
+            MAINTENANCE_ON: cls.maintenance_on,
+            MAINTENANCE_OFF: cls.maintenance_off,
+            FLEET_EXPORT: cls.fleet_export,
+            FLEET_IMPORT: cls.fleet_import,
+        }
+
+    @staticmethod
+    def _refused(message: str, code: str = "inputs") -> dict[str, Any]:
+        from dreamference.admin.runner import AdminRunner
+
+        return AdminRunner._refused(message, refused=code)
+
+    @staticmethod
+    def _state_dir() -> Path:
+        return Path.home() / STATE_REL
+
+    @staticmethod
+    def _config_dir() -> Path:
+        return ConfigPathResolver.user_path().parent
+
+    @classmethod
+    def _pause_marker(cls) -> Path:
+        return cls._config_dir() / PAUSE_MARKER_NAME
+
+    @staticmethod
+    def _codex_home() -> Path:
+        raw = os.environ.get("CODEX_HOME")
+        return Path(raw.strip()) if raw and raw.strip() else Path.home() / ".ragon"
+
+    @staticmethod
+    def _read_json_dict(path: Path) -> dict[str, Any]:
+        if not path.is_file():
+            return {}
+        try:
+            parsed = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+
+    @staticmethod
+    def _write_private_json(path: Path, payload: Mapping[str, Any]) -> None:
+        parent = path.parent
+        parent.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIR_MODE)
+        with contextlib.suppress(OSError):
+            parent.chmod(PRIVATE_DIR_MODE)
+        tmp = parent / f".{path.name}.{os.getpid()}.tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, PRIVATE_FILE_MODE)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(json.dumps(dict(payload), indent=2) + "\n")
+            with contextlib.suppress(OSError):
+                tmp.chmod(PRIVATE_FILE_MODE)
+            tmp.replace(path)
+        except Exception:
+            with contextlib.suppress(OSError):
+                tmp.unlink()
+            raise
+
+    # ---- index controls ---------------------------------------------------------------------
+
+    @staticmethod
+    def _file_size(path: Path) -> int:
+        with contextlib.suppress(OSError):
+            if path.is_file() and not path.is_symlink():
+                return path.stat().st_size
+        return 0
+
+    @classmethod
+    def _sqlite_size(cls, db_path: Path) -> int:
+        if not db_path.is_file() or db_path.is_symlink():
+            return 0
+        return sum(cls._file_size(db_path.with_name(db_path.name + sfx)) for sfx in DB_SUFFIXES)
+
+    @classmethod
+    def _registered_context_roots(cls) -> list[Path]:
+        reg = cls._config_dir() / CONTEXT_REGISTRY_DIR
+        if not reg.is_dir():
+            return []
+        roots: list[Path] = []
+        with contextlib.suppress(OSError):
+            for entry in sorted(reg.iterdir()):
+                if not entry.is_file() or entry.is_symlink():
+                    continue
+                raw = entry.read_bytes().strip()
+                candidate = Path(os.fsdecode(raw)) if raw else None
+                if candidate is not None and candidate.is_dir() and candidate not in roots:
+                    roots.append(candidate)
+        return roots
+
+    @classmethod
+    def _code_index_dbs(cls) -> list[Path]:
+        code_dir = cls._codex_home() / "code-index"
+        if not code_dir.is_dir():
+            return []
+        with contextlib.suppress(OSError):
+            return [p for p in sorted(code_dir.glob("*.db")) if p.is_file() and not p.is_symlink()]
+        return []
+
+    @classmethod
+    def _doc_index_dbs(cls) -> list[Path]:
+        docs_dir = cls._codex_home() / "docs"
+        if not docs_dir.is_dir():
+            return []
+        with contextlib.suppress(OSError):
+            return [p for p in sorted(docs_dir.glob("*.db")) if p.is_file() and not p.is_symlink()]
+        return []
+
+    @classmethod
+    def index_dirs(cls) -> list[str]:
+        """Opaque workspace IDs for `pick:index.dirs`."""
+        return sorted(
+            sha256(os.fsencode(root)).hexdigest() for root in cls._registered_context_roots()
+        )
+
+    @classmethod
+    def _memory_budget_mb(cls) -> int:
+        cfg = ConfigPathResolver.user_path()
+        raw = (
+            ConfigFileStorageManager.load_config_dict(cfg).get(BUDGET_KEY)
+            if cfg.is_file()
+            else None
+        )
+        if isinstance(raw, int) and not isinstance(raw, bool) and raw >= MIN_MEMORY_MB:
+            return raw
+        return DEFAULT_MEMORY_MB
+
+    @classmethod
+    def index_status(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`index.status`: reports indexed stores, pause state and memory ceiling."""
+        del inputs
+        rows: list[dict[str, Any]] = []
+        for db in cls._code_index_dbs():
+            rows.append(
+                {
+                    "id": f"code:{db.stem}",
+                    "kind": "code",
+                    "name": f"Code: {db.stem}",
+                    "sizeBytes": cls._sqlite_size(db),
+                }
+            )
+        for root in cls._registered_context_roots():
+            ws_id = sha256(os.fsencode(root)).hexdigest()
+            state = root / ".dreamference"
+            size = cls._file_size(state / "context_index.json") + cls._sqlite_size(
+                state / "context.db"
+            )
+            rows.append(
+                {
+                    "id": ws_id,
+                    "kind": "workspace",
+                    "name": f"Workspace: {root.name}",
+                    "sizeBytes": size,
+                }
+            )
+        for db in cls._doc_index_dbs():
+            rows.append(
+                {
+                    "id": f"docs:{db.stem}",
+                    "kind": "docs",
+                    "name": f"Documents: {db.stem}",
+                    "sizeBytes": cls._sqlite_size(db),
+                }
+            )
+        paused = cls._pause_marker().exists()
+        memory_mb = cls._memory_budget_mb()
+        state_word = "paused" if paused else "active"
+        return {
+            "ok": True,
+            "summary": f"{len(rows)} index(es); indexing {state_word} ({memory_mb} MB budget).",
+            "fields": {
+                "indexes": rows,
+                "items": rows,
+                "dirs": cls.index_dirs(),
+                "memoryMb": memory_mb,
+                "paused": paused,
+            },
+        }
+
+    @classmethod
+    def _stop_live_index_slice(cls) -> None:
+        if cls.STOP_INDEX_SCOPES is not None:
+            cls.STOP_INDEX_SCOPES()
+            return
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            proc = subprocess.run(
+                [
+                    "systemctl",
+                    "--user",
+                    "show",
+                    "--property=ActiveState",
+                    "--value",
+                    INDEX_SLICE_UNIT,
+                ],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            if proc.returncode == 0 and proc.stdout.strip() not in ("", "inactive", "failed"):
+                subprocess.run(
+                    ["systemctl", "--user", "stop", INDEX_SLICE_UNIT],
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    timeout=15,
+                    check=False,
+                )
+
+    @classmethod
+    def index_pause(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`index.pause`: writes the shared `index-paused` marker and stops running index scopes."""
+        del inputs
+        marker = cls._pause_marker()
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        was_paused = marker.exists()
+        marker.touch()
+        cls._stop_live_index_slice()
+        return {
+            "ok": True,
+            "summary": "Indexing paused.",
+            "fields": {"paused": True, "changed": not was_paused},
+        }
+
+    @classmethod
+    def index_resume(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`index.resume`: removes `index-paused` so indexers admit work again."""
+        del inputs
+        marker = cls._pause_marker()
+        was_paused = marker.exists()
+        marker.unlink(missing_ok=True)
+        return {
+            "ok": True,
+            "summary": "Indexing resumed.",
+            "fields": {"paused": False, "changed": was_paused},
+        }
+
+    @classmethod
+    def index_budget(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`index.budget`: sets `code_index_memory_ceiling_mb` read by code and docs indexers."""
+        memory = inputs.get("memory")
+        if memory is None:
+            current = cls._memory_budget_mb()
+            return {
+                "ok": True,
+                "summary": f"Memory budget remains {current} MB.",
+                "fields": {"memoryMb": current, "changed": False},
+            }
+        if (
+            not isinstance(memory, int)
+            or isinstance(memory, bool)
+            or not (MIN_MEMORY_MB <= memory <= MAX_MEMORY_MB)
+        ):
+            return cls._refused("Memory budget must be an integer from 256 to 65536 MB.")
+        cfg_path = ConfigPathResolver.user_path()
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
+        previous = cls._memory_budget_mb()
+        with (cfg_path.parent / "index-control.lock").open("a+b") as lock_file:
+            FileLock.lock(lock_file)
+            ConfigFileStorageManager.save_config_dict(cfg_path, {BUDGET_KEY: memory})
+        return {
+            "ok": True,
+            "summary": f"Memory budget set to {memory} MB.",
+            "fields": {
+                "previousMemoryMb": previous,
+                "memoryMb": memory,
+                "changed": previous != memory,
+            },
+        }
+
+    # ---- alerts -----------------------------------------------------------------------------
+
+    @classmethod
+    def _validate_quiet_pair(
+        cls, inputs: Mapping[str, Any], current_from: str | None, current_to: str | None
+    ) -> tuple[str | None, str | None, str | None]:
+        has_from = QUIET_FROM_KEY in inputs and inputs[QUIET_FROM_KEY] is not None
+        has_to = QUIET_TO_KEY in inputs and inputs[QUIET_TO_KEY] is not None
+        if not has_from and not has_to:
+            return None, current_from, current_to
+        if has_from != has_to:
+            return (
+                "Give both the start and the end of the phone quiet hours, or neither.",
+                None,
+                None,
+            )
+        qf = inputs[QUIET_FROM_KEY]
+        qt = inputs[QUIET_TO_KEY]
+        if not isinstance(qf, str) or not isinstance(qt, str):
+            return "Phone quiet hours must be HH:MM times.", None, None
+        if qf == "" and qt == "":
+            return None, None, None
+        if not TIME_RE.fullmatch(qf) or not TIME_RE.fullmatch(qt):
+            return "Phone quiet hours must be HH:MM times like 22:00.", None, None
+        return None, qf, qt
+
+    @classmethod
+    def alerts_set(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`alerts.set`: persists alert delivery channels and phone quiet hours for `/api/monitor/notices`."""
+        alert_path = cls._state_dir() / ALERTS_FILE
+        stored = cls._read_json_dict(alert_path)
+        channels = dict.fromkeys(ALERT_FIELD_TO_KIND.values(), "dashboard")
+        raw_channels = stored.get("channels")
+        if isinstance(raw_channels, Mapping):
+            for kind in channels:
+                if raw_channels.get(kind) in ALERT_CHANNELS:
+                    channels[kind] = str(raw_channels[kind])
+        cur_from = (
+            str(stored["quietFrom"])
+            if isinstance(stored.get("quietFrom"), str) and stored["quietFrom"]
+            else None
+        )
+        cur_to = (
+            str(stored["quietTo"])
+            if isinstance(stored.get("quietTo"), str) and stored["quietTo"]
+            else None
+        )
+        for key, value in inputs.items():
+            if key in ("quietFrom", "quietTo") or value is None:
+                continue
+            kind_id = ALERT_FIELD_TO_KIND.get(key)
+            if kind_id is None:
+                return cls._refused(f"Unknown alert field '{key}'.")
+            if not isinstance(value, str) or value not in ALERT_CHANNELS:
+                return cls._refused("Alert channel must be 'dashboard' or 'dashboardAndPhone'.")
+            channels[kind_id] = value
+        err, next_from, next_to = cls._validate_quiet_pair(inputs, cur_from, cur_to)
+        if err is not None:
+            return cls._refused(err)
+        doc = {
+            "channels": channels,
+            "quietFrom": next_from or "",
+            "quietTo": next_to or "",
+        }
+        cls._write_private_json(alert_path, doc)
+        return {
+            "ok": True,
+            "summary": "Alert preferences saved.",
+            "fields": {
+                "channels": channels,
+                "quietFrom": next_from,
+                "quietTo": next_to,
+                "changed": True,
+            },
+        }
+
+    # ---- placement & maintenance ------------------------------------------------------------
+
+    @classmethod
+    def placement_set(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`placement.set`: updates per-node placement rules consumed by `GatePlacement`."""
+        if not AdminAccounts().owns_primary():
+            return cls._refused("Placement rules live on the primary node only.", code="ownership")
+        from dreamference.admin.local_reads import AdminLocalReads
+
+        target_node = str(inputs.get("node") or "").strip()
+        known = AdminLocalReads.known_node_ids()
+        if not target_node or (known and target_node not in known):
+            return cls._refused("Unknown target node.")
+        accepts = inputs.get("accepts")
+        if not isinstance(accepts, bool):
+            return cls._refused("Field 'accepts' must be a boolean.")
+        res_user = (
+            str(inputs["reservedUser"]).strip()
+            if isinstance(inputs.get("reservedUser"), str) and str(inputs["reservedUser"]).strip()
+            else None
+        )
+        res_group = (
+            str(inputs["reservedGroup"]).strip()
+            if isinstance(inputs.get("reservedGroup"), str) and str(inputs["reservedGroup"]).strip()
+            else None
+        )
+        if res_user is not None and res_group is not None:
+            return cls._refused("A node can be reserved for a user or a group, not both.")
+        place_path = cls._state_dir() / PLACEMENT_FILE
+        doc = cls._read_json_dict(place_path)
+        own_id = NodeIdentity.read() or target_node
+        if not doc.get("node_id"):
+            doc = {
+                "node_id": own_id,
+                "role": "primary",
+                "capacity": DEFAULT_PLACEMENT_CAPACITY,
+                "peers": [],
+            }
+        raw_rules = doc.get("rules")
+        rules = dict(raw_rules) if isinstance(raw_rules, Mapping) else {}
+        rule = {
+            "accepts": accepts,
+            "reservedUser": res_user,
+            "reservedGroup": res_group,
+        }
+        rules[target_node] = rule
+        doc["rules"] = rules
+        cls._write_private_json(place_path, doc)
+        reserved_for = (
+            {"kind": "user", "name": res_user}
+            if res_user
+            else {"kind": "group", "name": res_group}
+            if res_group
+            else None
+        )
+        return {
+            "ok": True,
+            "summary": f"Placement rule updated for {target_node}.",
+            "fields": {
+                "node": target_node,
+                "accepts": accepts,
+                "reservedUser": res_user,
+                "reservedGroup": res_group,
+                "reservedFor": reserved_for,
+                "changed": True,
+            },
+        }
+
+    @staticmethod
+    def _parse_duration_seconds(raw: object) -> int | None:
+        if raw is None or raw == "":
+            return 0
+        if not isinstance(raw, str):
+            return None
+        match = DURATION_RE.fullmatch(raw.strip())
+        if match is None:
+            return None
+        total = int(match.group(1)) * DURATION_MULTIPLIERS[match.group(2)]
+        return total if total <= MAX_MAINTENANCE_SECONDS else None
+
+    @classmethod
+    def maintenance_on(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`maintenance.on`: enables maintenance admission refusal in `GatePlacement`."""
+        message = str(inputs.get("message") or "").strip()
+        if not message:
+            return cls._refused("Maintenance message must not be empty.")
+        countdown_raw = inputs.get("countdown")
+        seconds = cls._parse_duration_seconds(countdown_raw)
+        if seconds is None:
+            return cls._refused("Countdown must be a valid duration up to 1d (e.g. 30m, 2h, 1d).")
+        now = int(time.time())
+        expires_at = now + seconds if seconds > 0 else None
+        payload = {
+            "active": True,
+            "message": message,
+            "startedAt": now,
+            "expiresAt": expires_at,
+        }
+        cls._write_private_json(cls._state_dir() / MAINTENANCE_FILE, payload)
+        return {
+            "ok": True,
+            "summary": f"Maintenance mode enabled: {message}",
+            "fields": {
+                "active": True,
+                "message": message,
+                "countdownSeconds": seconds or None,
+                "expiresAt": expires_at,
+                "changed": True,
+            },
+        }
+
+    @classmethod
+    def maintenance_off(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`maintenance.off`: clears maintenance mode so new sessions can attach again."""
+        del inputs
+        maint_path = cls._state_dir() / MAINTENANCE_FILE
+        existed = maint_path.is_file()
+        maint_path.unlink(missing_ok=True)
+        return {
+            "ok": True,
+            "summary": "Maintenance mode turned off.",
+            "fields": {"active": False, "changed": existed},
+        }
+
+    # ---- fleet.run --------------------------------------------------------------------------
+
+    @classmethod
+    def _remote_fleet_step(
+        cls, node_id: str, action: str, inputs: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        held = NodeApiRoute.credential(node_id)
+        if held is None:
+            return {"ok": False, "summary": "Node has no readable Admin API key."}
+        rest_path = Path(__file__).resolve().parents[2] / "ragon-rs" / "web" / "admin-rest.json"
+        with contextlib.suppress(OSError, ValueError):
+            ops = json.loads(rest_path.read_text(encoding="utf-8"))
+            spec = next((o for o in ops if isinstance(o, Mapping) and o.get("id") == action), None)
+            if spec is not None:
+                method = str(spec["method"])
+                quoted = urllib.parse.quote(node_id, safe="")
+                rel = str(spec["path"]).replace("{nodeId}", quoted)
+                full_path = f"/api/admin/v1{rel}"
+                is_get = method == METHOD_GET
+                headers = (
+                    {}
+                    if is_get
+                    else {"Idempotency-Key": f"00000000-0000-4000-8000-{secrets.token_hex(6)}"}
+                )
+                body = None if is_get else json.dumps(dict(inputs)).encode("utf-8")
+                status, raw = NodeApiRoute.send(
+                    held, method, full_path, body, headers, timeout=60.0
+                )
+                parsed = json.loads(raw) if raw else {}
+                ok = status in (http.client.OK, http.client.ACCEPTED)
+                summary = (
+                    str(parsed.get("summary") or "Done.")
+                    if isinstance(parsed, Mapping) and ok
+                    else f"HTTP {status}"
+                )
+                return {"ok": ok, "summary": summary}
+        return {"ok": False, "summary": "Could not dispatch action over Admin API."}
+
+    @classmethod
+    def fleet_run(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`fleet.run`: runs a fleet-eligible catalogue action across selected or tagged nodes."""
+        if not AdminAccounts().owns_primary():
+            return cls._refused("Fleet runs execute from the primary node only.", code="ownership")
+        from dreamference.admin.local_reads import AdminLocalReads
+
+        known = list(AdminLocalReads.known_node_ids())
+        for tagged_node in Fleet.tags():
+            if tagged_node not in known:
+                known.append(tagged_node)
+        transport = cls.FLEET_TRANSPORT or cls._DefaultFleetTransport()
+        res = Fleet.run(inputs, transport, lists={NODE_LIST_NAME: known})
+        nodes = list(res.get("nodes") or [])
+        items = [
+            {**row, "id": str(row.get("node") or "")} for row in nodes if isinstance(row, Mapping)
+        ]
+        return {
+            "ok": bool(res.get("ok")),
+            "summary": str(res.get("summary") or ""),
+            "fields": {"nodes": items, "items": items},
+        }
+
+    # ---- fleet.export & fleet.import --------------------------------------------------------
+
+    @classmethod
+    def _collect_settings(cls) -> dict[str, dict[str, Any]]:
+        path = ConfigPathResolver.user_path()
+        out: dict[str, dict[str, Any]] = {}
+        for section in SECTIONS:
+            fields = AdminSettings.get(section, path).get("fields", [])
+            out[section] = {str(f["name"]): f["value"] for f in fields if isinstance(f, Mapping)}
+        return out
+
+    @classmethod
+    def _collect_nodes(cls) -> list[dict[str, Any]]:
+        return [
+            {name: record[name] for name in NODE_IDENTITY_FIELDS if name in record}
+            for record in NodePairing.paired()
+        ]
+
+    @classmethod
+    def _collect_placement(cls) -> dict[str, Any]:
+        doc = cls._read_json_dict(cls._state_dir() / PLACEMENT_FILE)
+        raw_rules = doc.get("rules")
+        rules = dict(raw_rules) if isinstance(raw_rules, Mapping) else {}
+        return {"rules": rules}
+
+    @classmethod
+    def _collect_accounts(cls) -> str:
+        from dreamference.node.move_primary import MovePrimary
+
+        answer = MovePrimary.node_accounts_export({})
+        if not answer.get("ok"):
+            raise ValueError(str(answer.get("summary") or "Could not export accounts."))
+        return str(answer["accounts"])
+
+    @classmethod
+    def fleet_export(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`fleet.export`: seals settings, nodes, placement rules and optional accounts."""
+        if not AdminAccounts().owns_primary():
+            return cls._refused("Fleet export runs on the primary node only.", code="ownership")
+        try:
+            blob = FleetFile.export(
+                str(inputs.get("passphrase") or ""),
+                {
+                    "settings": cls._collect_settings,
+                    "nodes": cls._collect_nodes,
+                    "placement": cls._collect_placement,
+                    ACCOUNTS: cls._collect_accounts,
+                },
+                accounts=inputs.get("accounts") is True,
+            )
+        except ValueError as err:
+            return cls._refused(str(err))
+        stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
+        return {
+            "ok": True,
+            "summary": "The fleet file is ready; keep the passphrase, nothing opens it without it.",
+            "fields": {
+                "file": {
+                    "name": f"ragon-fleet-{stamp}.json",
+                    "type": FILE_TYPE_JSON,
+                    "size": len(blob),
+                    "data": base64.b64encode(blob).decode("ascii"),
+                }
+            },
+        }
+
+    @staticmethod
+    def _decode_text_or_base64(text: str) -> bytes | None:
+        cleaned = text.strip()
+        if cleaned.startswith("{"):
+            return cleaned.encode("utf-8")
+        with contextlib.suppress(ValueError):
+            return base64.b64decode(cleaned, validate=True)
+        return None
+
+    @classmethod
+    def _extract_upload_bytes(cls, raw_file: object) -> bytes | None:
+        if isinstance(raw_file, bytes):
+            return raw_file
+        if isinstance(raw_file, str):
+            return cls._decode_text_or_base64(raw_file)
+        if isinstance(raw_file, Mapping) and isinstance(raw_file.get("data"), str):
+            return cls._decode_text_or_base64(str(raw_file["data"]))
+        return None
+
+    @classmethod
+    def _apply_settings(cls, payload: object) -> None:
+        if not isinstance(payload, Mapping):
+            raise ValueError("Invalid settings section in fleet file.")
+        cfg_path = ConfigPathResolver.user_path()
+        for section, values in payload.items():
+            if section in SECTIONS and isinstance(values, dict) and values:
+                res = AdminSettings.set(str(section), dict(values), cfg_path)
+                if ERROR_KEY in res:
+                    raise ValueError(str(res[ERROR_KEY]))
+
+    @classmethod
+    def _apply_nodes(cls, payload: object) -> None:
+        if not isinstance(payload, list):
+            raise ValueError("Invalid nodes section in fleet file.")
+        nodes_dir = NodePairing.nodes_dir()
+        nodes_dir.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIR_MODE)
+        for item in payload:
+            if not isinstance(item, Mapping):
+                continue
+            nid = str(item.get("node") or "").strip()
+            name = str(item.get("name") or "").strip()
+            if not (NODE_ID_RE.fullmatch(nid) and name):
+                continue
+            rec_path = NodePairing.record_path(nid)
+            if rec_path.is_file():
+                continue
+            record: dict[str, Any] = {"node": nid, "name": name, "imported": True}
+            addr = item.get("address")
+            if isinstance(addr, str) and addr:
+                record["address"] = addr
+            cls._write_private_json(rec_path, record)
+
+    @classmethod
+    def _apply_placement(cls, payload: object) -> None:
+        if not isinstance(payload, Mapping):
+            raise ValueError("Invalid placement section in fleet file.")
+        raw_rules = payload.get("rules")
+        rules: dict[str, Any] = {}
+        if isinstance(raw_rules, Mapping):
+            for nid, rule in raw_rules.items():
+                if isinstance(nid, str) and nid and isinstance(rule, Mapping):
+                    rules[nid] = {
+                        "accepts": rule.get("accepts") is not False,
+                        "reservedUser": (
+                            str(rule["reservedUser"])
+                            if isinstance(rule.get("reservedUser"), str) and rule["reservedUser"]
+                            else None
+                        ),
+                        "reservedGroup": (
+                            str(rule["reservedGroup"])
+                            if isinstance(rule.get("reservedGroup"), str) and rule["reservedGroup"]
+                            else None
+                        ),
+                    }
+        place_path = cls._state_dir() / PLACEMENT_FILE
+        doc = cls._read_json_dict(place_path)
+        if not doc.get("node_id"):
+            doc = {
+                "node_id": NodeIdentity.read() or "primary",
+                "role": "primary",
+                "capacity": DEFAULT_PLACEMENT_CAPACITY,
+                "peers": [],
+            }
+        doc["rules"] = rules
+        cls._write_private_json(place_path, doc)
+
+    @classmethod
+    def _apply_accounts(cls, payload: object) -> None:
+        if not isinstance(payload, str):
+            raise ValueError("Invalid accounts section in fleet file.")
+        if not payload:
+            return
+        from dreamference.node.move_primary import MovePrimary
+
+        ans = MovePrimary.node_accounts_take({"accounts": payload})
+        if not ans.get("ok"):
+            raise ValueError(str(ans.get("summary") or "Could not restore accounts database."))
+
+    @classmethod
+    def fleet_import(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`fleet.import`: decrypts and restores settings, nodes, placement rules and accounts."""
+        if not AdminAccounts().owns_primary():
+            return cls._refused("Fleet import runs on the primary node only.", code="ownership")
+        blob = cls._extract_upload_bytes(inputs.get("file"))
+        if blob is None:
+            return cls._refused("This is not a fleet file.")
+        try:
+            applied = FleetFile.restore(
+                blob,
+                str(inputs.get("passphrase") or ""),
+                {
+                    "settings": cls._apply_settings,
+                    "nodes": cls._apply_nodes,
+                    "placement": cls._apply_placement,
+                    ACCOUNTS: cls._apply_accounts,
+                },
+            )
+        except ValueError as err:
+            return cls._refused(str(err))
+        return {
+            "ok": True,
+            "summary": f"Restored {len(applied)} section(s) from fleet file.",
+            "fields": {"sections": applied, "changed": bool(applied)},
+        }
+
+    @classmethod
+    def apply_picker_lists(
+        cls, action: str, lists: Mapping[str, Any] | None, resolved: dict[str, Any]
+    ) -> None:
+        """Populates `node.list` and `index.dirs` picker choices for fleet and index actions."""
+        if lists is not None:
+            return
+        if action == FLEET_RUN:
+            from dreamference.admin.local_reads import AdminLocalReads
+
+            known = list(AdminLocalReads.known_node_ids())
+            for tagged in Fleet.tags():
+                if tagged not in known:
+                    known.append(tagged)
+            resolved.setdefault(NODE_LIST_NAME, known)
+        if action.startswith("index."):
+            resolved.setdefault(INDEX_DIRS_LIST, cls.index_dirs())
