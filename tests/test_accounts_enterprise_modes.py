@@ -523,3 +523,46 @@ def test_the_admin_api_switch_writes_a_revision(p, monkeypatch):
         .fetchone()[0]
         == "off"
     )
+
+
+# ----- company sign-in itself under Required ---------------------------------------------------
+
+
+def test_required_keeps_a_first_company_sign_in(p):
+    required(p)
+    tokens = p.first("dana")
+    assert p.user_id(tokens) == p.store.user_by_name("dana")["user_id"]
+
+
+def test_required_keeps_a_returning_company_sign_in_and_its_approvals(p):
+    p.first("dana")
+    required(p)
+    started, answer = p.sign_in()
+    assert answer["reason"] == "ok", answer
+    status, tokens = p.post("handoff", handle=started["handle"])
+    assert status == 200, tokens
+    status, refreshed = grant(
+        p, "", "", grant_type="refresh_token", refresh_token=tokens["refresh_token"]
+    )
+    assert status == 200
+    assert device_approve(p, refreshed) == (200, {"approved": True})
+
+
+# ----- Required through the real seams ---------------------------------------------------------
+
+
+def test_the_cli_switches_to_required_once_the_password_policy_vouches_for_an_admin(p, monkeypatch):
+    """The default verdict seam: the password policy's own table (row h4)."""
+    p.first("dana")
+    monkeypatch.setattr("sys.stdin", io.StringIO(PASSWORD + "\n"))
+    assert AccountsEnterpriseAdmin.run(parse("mode", "required", "--admin", "root"), p.store) == 1
+    assert p.state.mode() == "optional"
+    p.store.db.execute(
+        "CREATE TABLE IF NOT EXISTS password_checks (user_id TEXT PRIMARY KEY, below_policy INTEGER)"
+    )
+    p.store.db.execute("INSERT INTO password_checks VALUES (?, 0)", (p.admin["user_id"],))
+    p.store.db.commit()
+    monkeypatch.setattr("sys.stdin", io.StringIO(PASSWORD + "\n"))
+    assert AccountsEnterpriseAdmin.run(parse("mode", "required", "--admin", "root"), p.store) == 0
+    assert p.state.mode() == "required"
+    assert grant(p, "ann", USER_PW)[1]["error_description"] == USE_COMPANY
