@@ -490,6 +490,15 @@ def test_the_real_limiter_counts_each_start_once_and_says_when_to_retry(node):
     assert post("start", {"purpose": "signin"}, peer="192.0.2.8")[0] == 200
 
 
+def test_another_point_has_its_own_budget_and_does_not_use_up_the_starts(node):
+    rate = node.flow.limiter
+
+    polled = [rate.admit("enterprise-home-take", "192.0.2.7") for _ in range(31)]
+    assert polled[:30] == [0] * 30
+    assert polled[30] > 0
+    assert rate.admit("enterprise-start", "192.0.2.7") == 0
+
+
 def test_the_limiter_is_asked_first_at_start_and_callback(node):
     node.pass_test()
     started = node.start("signin")
