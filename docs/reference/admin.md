@@ -1356,6 +1356,14 @@ Check the file strictly.
 | `--nodes` | Comma-separated paired node names. |
 | `--clients` | Comma-separated client names. |
 
+### `ragon-admin peer`
+
+What a paired node reads from this one.
+
+#### `ragon-admin peer info`
+
+Print what this node tells a paired node, as JSON.
+
 ### `ragon-admin images`
 
 Manage image search (the image_search tool and /images/).

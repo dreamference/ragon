@@ -409,6 +409,7 @@ How to read the tables: one row per action. **Inputs** use the kinds of §4.2; f
 | `node.list` | — | each node: id, name, role, online, version, model | read | — | — | — | 1 |
 | `node.status` | `name pick:node.list?` | role, address source, services, GPU lock, jobs | read | — | — | — | 1 |
 | `node.id` | — | this node's id and name | read | — | — | — | 1 |
+| `peer.info` | — | what a paired node reads over `info` (id, version, memory, model port and certificate, runner); no page, API and CLI only | read | — | — | — | 2 |
 | `node.enable` | `noWeb bool`, `noForge bool` (the runner passes `--yes`) | services started, web on the LAN | risky | yes | helper (mDNS service file) | — | 1 |
 | `node.disable` | — | services stopped | danger, `cuts` | yes | helper (mDNS service file) | — | 1 |
 | `node.join-code` | `ttl duration` (at most 1 h), `model pick:model.list?` | `once.code`, `once.qr` for the new box (answer 15) | danger (lets a box in; `noKey`) | — | — | — | 1 |
