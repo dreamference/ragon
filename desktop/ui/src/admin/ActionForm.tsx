@@ -5,18 +5,26 @@ import { askAnchor, type AskAnchor } from "./ask/anchors";
 import { fieldKey } from "./help/helpText";
 import { AdminAnswerError, inputRisk, needsStepUp, type Action, type AdminTransport, type Inputs, type NodeInfo, type Request, type Result, type Session, type StepUpRequired } from "./transport";
 
-// The last control focused outside a dialog: a dialog that appears after a wait opens with nothing focused.
+// The last control focused at all and the last one outside a dialog: a dialog that appears after a wait
+// opens with nothing focused.
+let lastFocused: HTMLElement | null = null;
 let lastOutside: HTMLElement | null = null;
 if (typeof document !== "undefined") {
   document.addEventListener("focusin", event => {
-    if (event.target instanceof HTMLElement && !event.target.closest("dialog")) lastOutside = event.target;
+    if (!(event.target instanceof HTMLElement)) return;
+    lastFocused = event.target;
+    if (!event.target.closest("dialog")) lastOutside = event.target;
   });
 }
 
-function currentOpener(): HTMLElement | null {
-  if (typeof document === "undefined") return null;
+/**
+ * Where to go back to. `direct` may sit in a dialog that stays open under this one (the Jobs drawer);
+ * `outside` is for when that dialog went away with it (a confirmation replaced by the one-time answer).
+ */
+function currentOpener(): { direct: HTMLElement | null; outside: HTMLElement | null } {
+  if (typeof document === "undefined") return { direct: null, outside: null };
   const active = document.activeElement;
-  return active instanceof HTMLElement && active !== document.body && !active.closest("dialog") ? active : lastOutside;
+  return { direct: active instanceof HTMLElement && active !== document.body ? active : lastFocused, outside: lastOutside };
 }
 
 /** Focus the control now, or once the reload that keeps it disabled ends, unless focus has moved on. */
@@ -44,7 +52,8 @@ export function Dialog({ title, close, children, drawer, className = "", id, onK
     return () => {
       element?.close();
       // The node has already left the page here, so the browser cannot return focus by itself.
-      if (opener?.isConnected) focusWhenEnabled(opener);
+      const back = opener.direct?.isConnected ? opener.direct : opener.outside;
+      if (back?.isConnected) focusWhenEnabled(back);
     };
   }, [opener]);
   return <dialog id={id} className={`admin-dialog ${className}`.trimEnd()} ref={dialog} data-drawer={drawer || undefined} aria-modal="true" aria-label={title}

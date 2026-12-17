@@ -61,8 +61,11 @@ export function restoreJobsDrawerFocus(opener: HTMLElement | null, closedJobId: 
     return;
   }
   // The route left Jobs with the drawer open: the new area's heading is where reading starts.
+  // A drawer an action opened elsewhere has already given focus back to its button; leave it there.
+  const placed = document.activeElement && document.activeElement !== document.body
+    && document.activeElement !== document.documentElement;
   const heading = document.querySelector<HTMLElement>(".admin-shell main h1");
-  if (heading) {
+  if (heading && !placed) {
     heading.tabIndex = -1;
     heading.focus();
   }
