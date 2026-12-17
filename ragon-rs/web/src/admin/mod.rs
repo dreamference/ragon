@@ -3285,6 +3285,9 @@ async fn run(
                 write("refused: intent changed", None);
                 return intent_changed(result["summary"].clone(), submission.is_none());
             }
+            // "Not now" and "no answer yet" are not the request's answer: the retry must reach the
+            // node, whose own receipt says whether it ran.
+            let unanswered = !ok && matches!(result.get("refused").and_then(Value::as_str), Some("conflict" | "busy" | "busy_now"));
             let summary_text = result.get("summary").and_then(Value::as_str).unwrap_or_default().to_string();
             if let Some((id, _)) = &ask {
                 let ticket_outcome = if ok {
@@ -3311,9 +3314,19 @@ async fn run(
                 crate::sidecars::sanitize_admin_sidecar_response(&action, &mut first);
             }
             if remember {
-                admin.state().answer(&receipt_actor, &nonce, first.clone());
+                if unanswered {
+                    admin.state().forget(&receipt_actor, &nonce);
+                } else {
+                    admin.state().answer(&receipt_actor, &nonce, first.clone());
+                }
             }
-            settle(ClaimPhase::Answered, Some(first.clone()), None);
+            // An unanswered one stays bound to its intent and may be sent again: the node holds its
+            // request ID, so sending it again cannot run it twice.
+            if unanswered {
+                settle(ClaimPhase::Retryable, None, None);
+            } else {
+                settle(ClaimPhase::Answered, Some(first.clone()), None);
+            }
             if ok && action == "forge.status" {
                 project_forge_status(server, caller, headers, &node, &mut first);
             }

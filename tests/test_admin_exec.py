@@ -8,6 +8,7 @@ import sqlite3
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -3803,3 +3804,70 @@ def test_an_omitted_boolean_and_false_are_one_intent():
     assert AdminJobs.intent("server.start", {}) != AdminJobs.intent(
         "server.start", {"noGate": True}
     )
+
+
+def _inline_change(key: str, **inputs: object) -> dict[str, Any]:
+    return {"action": "server.start", "inputs": {"noGate": True, **inputs}, "requestKey": key}
+
+
+def test_an_inline_change_runs_once_and_a_retry_gets_the_first_answer(monkeypatch):
+    from dreamference.admin.jobs import AdminJobs
+
+    ran = []
+
+    def command(namespace):
+        ran.append(namespace)
+        print(f"token {namespace.hf_token} accepted")
+        AdminRunner.emit_once("code", "ONCE-VALUE-88")
+
+    monkeypatch.setattr(AdminRunner, "_call_command", command)
+    options = {"platform": "linux", "airgapped": False}
+    change = _inline_change("b" * 64, hfToken="hf_FIRST_1")
+    first = AdminRunner.run(change, **options)
+    retry = AdminRunner.run(change, **options)
+    assert len(ran) == 1
+    assert first["once"] and not retry["once"]
+    assert (retry["ok"], retry["summary"]) == (first["ok"], first["summary"])
+    other = AdminRunner.run(_inline_change("b" * 64, hfToken="hf_OTHER_1"), **options)
+    assert other["refused"] == "intent_changed"
+    assert len(ran) == 1
+    with AdminJobs.request_receipts() as db:
+        kept = db.execute("SELECT intent, answer FROM inline_receipts").fetchone()
+    for value in ("ONCE-VALUE-88", "hf_FIRST_1", "hf_OTHER_1"):
+        assert value not in "".join(kept)
+
+
+def test_an_inline_change_without_an_answer_is_not_run_again(monkeypatch):
+    class Died(BaseException):
+        pass
+
+    def command(namespace):
+        raise Died
+
+    monkeypatch.setattr(AdminRunner, "_call_command", command)
+    options = {"platform": "linux", "airgapped": False}
+    with pytest.raises(Died):
+        AdminRunner.run(_inline_change("c" * 64), **options)
+    monkeypatch.setattr(AdminRunner, "_call_command", lambda namespace: pytest.fail("ran again"))
+    retry = AdminRunner.run(_inline_change("c" * 64), **options)
+    assert (retry["ok"], retry["refused"]) == (False, "conflict")
+
+
+def test_a_member_inline_claim_on_the_primary_holds_the_request_id(monkeypatch):
+    _fake_job_units(monkeypatch, Path.home())
+    member, key = "22222222-2222-4222-8222-222222222222", "9" * 64
+    claim = {
+        "op": "job.receipt",
+        "node": member,
+        "action": "labs.set",
+        "inputs": {"switch": "diffusion_sidecar", "on": True},
+        "requestKey": key,
+        "inline": True,
+        "claim": True,
+    }
+    assert not AdminRunner._is_read_worker_request(claim)
+    assert _exec_json(claim) == {"ok": True, "node": member, "job": None}
+    assert _exec_json(claim) == {"ok": True, "node": member, "job": None}
+    assert _exec_json({"op": "job.claimed", "requestKey": key})["claimed"] is True
+    other = {**claim, "inputs": {"switch": "diffusion_sidecar", "on": False}}
+    assert _exec_json(other)["refused"] == "intent_changed"

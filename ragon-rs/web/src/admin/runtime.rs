@@ -333,7 +333,7 @@ impl Runner for LocalRuntime {
                 .map_err(|_| "Could not read the primary's job receipts.".to_string())?;
             let mut local_check = request;
             local_check.node = local.id;
-            runtime.check_inline_key(&local_check).await.map_err(|refused| match refused {
+            runtime.check_inline_key(&local_check, false).await.map_err(|refused| match refused {
                 RunAnswer::Failed { reason } => reason,
                 _ => INTENT_CHANGED_REASON.to_string(),
             })
@@ -389,7 +389,7 @@ impl Runner for LocalRuntime {
                     return RunAnswer::Unavailable;
                 }
                 if !request.job
-                    && let Err(refused) = runtime.check_inline_key(&request).await
+                    && let Err(refused) = runtime.check_inline_key(&request, false).await
                 {
                     return refused;
                 }
@@ -477,7 +477,7 @@ impl Runner for LocalRuntime {
                     Err(ReceiptError::IntentChanged) => return intent_changed_answer(),
                     Err(ReceiptError::Unreadable) => return RunAnswer::Failed { reason: "Could not read the primary's job receipts.".into() },
                 }
-            } else if let Err(refused) = runtime.check_inline_key(&request).await {
+            } else if let Err(refused) = runtime.check_inline_key(&request, request.risk != "read").await {
                 return refused;
             }
             let hop_runtime = Arc::new(runtime.clone());
@@ -825,7 +825,10 @@ impl LocalRuntime {
         }
     }
 
-    async fn check_inline_key(&self, request: &RunRequest) -> Result<(), RunAnswer> {
+    /// With `claim`, for a member's change, the primary also records the request ID as used by
+    /// this inline call: the member keeps the answer, and the primary's cancel and job paths
+    /// must know the ID is taken.
+    async fn check_inline_key(&self, request: &RunRequest, claim: bool) -> Result<(), RunAnswer> {
         if request.request_key.is_empty() {
             return Ok(());
         }
@@ -836,6 +839,11 @@ impl LocalRuntime {
             "requestKey": request.request_key,
             "inline": true,
         });
+        let mut payload = payload;
+        if claim {
+            payload["claim"] = json!(true);
+            payload["inputs"] = request.inputs.clone();
+        }
         let reply = if super::warm_worker::is_warm_read(&self.catalogue, request) {
             match self.read_worker.query(&payload, CONTROL_CAP).await {
                 Ok(answer) => Ok(answer),
@@ -1859,6 +1867,7 @@ esac
 request=$(cat)
 if [ "$*" = "admin-exec" ]; then
   case "$request" in
+    *'"claim":true'*) : > claimed; printf '%s\n' '{miss}'; exit 0 ;;
     *'"changed":true'*) printf '%s\n' '{changed}'; exit 0 ;;
     *'"op":"job.index"'*) printf '%s\n' '{{"ok":true,"entry":{{"node":"{member}","id":"0123456789abcdef","action":"server.stop","admin":{{"id":"sample","username":"sample"}}}}}}'; exit 0 ;;
     *'"op":"job.reserve"'*) printf '%s\n' '{miss}'; exit 0 ;;
@@ -1879,6 +1888,7 @@ case "$request" in
   *) exit 2 ;;
 esac
 case "$1:$request" in
+  admin-action:*'"unanswered":true'*) printf '%s\n' '{"ok":false,"refused":"conflict","summary":"no answer yet"}' ;;
   'admin-job start:'*'"changedThere":true'*) printf '%s\n' 'HOP_INTENT_CHANGED' ;;
   admin-action:*'"action":"labs.list"'*) printf '%s\n' '{"ok":true,"summary":"member replied"}' ;;
   admin-action:*'"action":"dashboard.summary"'*) printf '%s\n' '{"ok":false,"refused":"update_node","summary":"This node runs 0.9.9; update it to use this page."}' ;;
@@ -1923,6 +1933,13 @@ esac
                 let answer = parts.runner.run(again).await;
                 assert!(matches!(answer, RunAnswer::Done { result } if result["refused"] == "intent_changed"), "{node}");
             }
+
+            // A member's change that has no answer yet is a conflict, not a failed node, and the
+            // primary holds its request ID before anything is sent.
+            let unanswered = RunRequest { action: "labs.set".into(), inputs: json!({ "unanswered": true }), risk: "change".into(), request_key: "ab".repeat(32), ..request.clone() };
+            let answer = parts.runner.run(unanswered).await;
+            assert!(matches!(answer, RunAnswer::Done { result } if result["refused"] == "conflict"));
+            assert!(home.join("claimed").is_file());
 
             let dev_member_job = RunRequest { action: "codex.build".into(), job: true, ..request.clone() };
             assert!(matches!(parts.runner.run(dev_member_job).await, RunAnswer::Done { result }

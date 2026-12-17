@@ -919,6 +919,10 @@ class AdminJobs:
                 "CREATE TABLE IF NOT EXISTS start_reservations "
                 "(request TEXT PRIMARY KEY, node TEXT, action TEXT, expires INTEGER)"
             )
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS inline_receipts "
+                "(request TEXT PRIMARY KEY, intent TEXT, answer TEXT, expires INTEGER)"
+            )
             db.execute("BEGIN IMMEDIATE")
             columns = [row[1] for row in db.execute("PRAGMA table_info(start_receipts)")]
             if INTENT_COLUMN not in columns:
@@ -929,6 +933,7 @@ class AdminJobs:
             now = int(cls.now().timestamp())
             db.execute("DELETE FROM start_receipts WHERE expires <= ?", (now,))
             db.execute("DELETE FROM start_reservations WHERE expires <= ?", (now,))
+            db.execute("DELETE FROM inline_receipts WHERE expires <= ?", (now,))
             yield db
             db.commit()
 
@@ -990,6 +995,7 @@ class AdminJobs:
             or db.execute(
                 "SELECT intent FROM start_reservations WHERE request = ?", (key,)
             ).fetchone()
+            or db.execute("SELECT intent FROM inline_receipts WHERE request = ?", (key,)).fetchone()
         )
         return row is None or row[0] is None or hmac.compare_digest(row[0], intent)
 
@@ -1008,6 +1014,46 @@ class AdminJobs:
             "SELECT node, action FROM start_reservations WHERE request = ?", (key,)
         ).fetchone()
         return None if row is None else {"node": row[0], "action": row[1]}
+
+    @classmethod
+    def claim_inline(
+        cls, db: sqlite3.Connection, key: str, intent: str
+    ) -> tuple[bool, dict[str, Any] | None]:
+        """Claims a request key for one inline run.
+
+        Returns:
+            Whether this caller is the first, and for a later one the answer kept, if any.
+        """
+        row = db.execute("SELECT answer FROM inline_receipts WHERE request = ?", (key,)).fetchone()
+        if row is not None:
+            return False, None if row[0] is None else json.loads(row[0])
+        expires = int((cls.now() + RECEIPT_LIFE).timestamp())
+        db.execute("INSERT INTO inline_receipts VALUES (?, ?, NULL, ?)", (key, intent, expires))
+        return True, None
+
+    @staticmethod
+    def has_inline_claim(db: sqlite3.Connection, key: str) -> bool:
+        """Whether an inline change has used this request key."""
+        row = db.execute("SELECT 1 FROM inline_receipts WHERE request = ?", (key,)).fetchone()
+        return row is not None
+
+    @staticmethod
+    def kept_inline(db: sqlite3.Connection, key: str) -> dict[str, Any] | None:
+        """The answer kept for an inline run's key, or None."""
+        row = db.execute("SELECT answer FROM inline_receipts WHERE request = ?", (key,)).fetchone()
+        return None if row is None or row[0] is None else json.loads(row[0])
+
+    @staticmethod
+    def settle_inline(db: sqlite3.Connection, key: str, answer: Mapping[str, Any] | None) -> None:
+        """Keeps an inline run's answer, or drops the claim of one that did not run (None).
+
+        Once-only values and the log are never stored.
+        """
+        if answer is None:
+            db.execute("DELETE FROM inline_receipts WHERE request = ?", (key,))
+            return
+        kept = json.dumps({**answer, "once": {}, "log": []})
+        db.execute("UPDATE inline_receipts SET answer = ? WHERE request = ?", (kept, key))
 
     @classmethod
     def has_job_claim(cls, db: sqlite3.Connection, key: str) -> bool:
