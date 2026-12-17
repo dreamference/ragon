@@ -249,6 +249,8 @@
   "host.root-helper.install",
   "host.root-helper.remove",
   "host.setup",
+  "jobs.filter-state",
+  "jobs.scope",
   "admin.key.revoke",
   "keys.filter-scope",
   "keys.filter-status",
