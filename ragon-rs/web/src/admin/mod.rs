@@ -1129,7 +1129,7 @@ async fn step_up_route(server: &Arc<Server>, caller: &Caller, headers: &HeaderMa
         }
         Typed::NoPassword => {
             write(shown_node, shown_action, "refused: no password");
-            return failure(StatusCode::FORBIDDEN, text::NEEDS_PASSWORD, json!({ "needsPassword": true }));
+            return failure(StatusCode::FORBIDDEN, text::NEEDS_PASSWORD, json!({ "needsPassword": true, "refused": "no_password" }));
         }
         Typed::Locked => {
             write(shown_node, shown_action, "refused: step-up locked");
@@ -2106,7 +2106,7 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
             }
         } else {
             if !parts.step_up.has_password(&caller.user_id) {
-                return refuse(StatusCode::FORBIDDEN, text::NEEDS_PASSWORD, "no password", json!({ "needsPassword": true }));
+                return refuse(StatusCode::FORBIDDEN, text::NEEDS_PASSWORD, "no password", json!({ "needsPassword": true, "refused": "no_password" }));
             }
             let Some(token) = given else {
                 return refuse(StatusCode::PRECONDITION_REQUIRED, text::STEP_UP_REFUSED, "step-up required", json!({ "stepUp": "required", "risk": risk }));
