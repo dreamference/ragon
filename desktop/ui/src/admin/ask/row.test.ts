@@ -126,6 +126,9 @@ describe("the context the box sends", () => {
     expect((await question("And how many sessions?")).row).toEqual({ kind: "group", id: "eng" });
 
     // An account's Remove focused by keyboard: that account instead.
+    // The Accounts page keeps a person's Remove in that person's details, opened from their table row.
+    await act(async () => { find('[data-admin-control="accounts-people.select.ana"]').click(); });
+    await settle();
     await focus(find('[data-ask-id="node.user.remove"][data-ask-row="ana"]'));
     expect((await question("Remove this account.")).row).toEqual({ kind: "account", id: "ana" });
 
