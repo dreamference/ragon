@@ -122,6 +122,7 @@ QUIET_HOURS: Final[str] = "quiet-hours.set"
 HOST_CHECK: Final[str] = "host.check"
 PEER_INFO: Final[str] = "peer.info"
 PEER_NIGHT_STATUS: Final[str] = "peer.night-status"
+PEER_JOB_LIST: Final[str] = "peer.job-list"
 HOST_SETUP: Final[str] = "host.setup"
 HOST_HELPER_STATUS: Final[str] = "host.root-helper.status"
 HOST_HELPER_INSTALL: Final[str] = "host.root-helper.install"
@@ -472,6 +473,7 @@ class AdminRunner:
                 HOST_CHECK: cls.host_check,
                 PEER_INFO: cls.peer_info,
                 PEER_NIGHT_STATUS: cls.peer_night_status,
+                PEER_JOB_LIST: cls.peer_job_list,
                 HOST_SETUP: cls.host_setup,
                 HOST_HELPER_STATUS: cls.host_root_helper_status,
                 HOST_HELPER_INSTALL: cls.host_root_helper_install,
@@ -3216,6 +3218,21 @@ class AdminRunner:
         if status is None:
             return cls._refused(NO_SUCH_TASK, refused=REFUSED_NO_JOB)
         return {"summary": "A task from another node.", "fields": status}
+
+    COMMAND_SHOWN = 60
+
+    @classmethod
+    def peer_job_list(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`peer.job-list`: the `job-list` verb's rows, read without pruning or writing."""
+        del inputs
+        from dreamference.node.node_serve import NodeServe
+
+        rows = NodeServe.job_rows()
+        for row in rows:
+            # A command line may hold a secret typed by its sender, and a read key sees this answer:
+            # it gets what `node jobs` prints, not the whole line.
+            row["command"] = [" ".join(row["command"] or [])[: cls.COMMAND_SHOWN]]
+        return {"summary": "Jobs sent to this node.", "fields": {"items": rows}}
 
     @classmethod
     def host_setup(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:

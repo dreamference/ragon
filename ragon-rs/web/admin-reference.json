@@ -2798,6 +2798,37 @@
    "notProposable": "read-only: the box explains or links, there is nothing to confirm"
   },
   {
+   "id": "peer.job-list",
+   "cli": "ragon-admin peer job-list",
+   "help": "Print what this node tells a paired node about its jobs, one JSON line each",
+   "route": {
+    "operationId": "peer.job-list",
+    "method": "GET",
+    "path": "/api/admin/v1/nodes/{nodeId}/peer/job-list",
+    "scope": "read",
+    "authority": "Admin"
+   },
+   "risk": "read",
+   "when": [],
+   "inputs": {},
+   "scope": "node",
+   "flags": {
+    "long": false,
+    "cuts": false,
+    "network": false,
+    "root": "none"
+   },
+   "pages": [],
+   "controls": [],
+   "confirm": {
+    "kind": "none"
+   },
+   "undo": null,
+   "proposable": false,
+   "helpKey": "peer.job-list",
+   "notProposable": "read-only: the box explains or links, there is nothing to confirm"
+  },
+  {
    "id": "node.enable",
    "cli": "ragon-admin node enable",
    "help": "Advertise the node and publish the web UI and web search to the local network",
@@ -16414,6 +16445,12 @@
     }
    ],
    "action": "peer.night-status"
+  },
+  {
+   "path": "peer job-list",
+   "help": "Print what this node tells a paired node about its jobs, one JSON line each",
+   "options": [],
+   "action": "peer.job-list"
   },
   {
    "path": "images",

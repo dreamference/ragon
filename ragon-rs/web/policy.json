@@ -700,6 +700,15 @@
         "cuts": false,
         "wave": 2
       },
+      "peer.job-list": {
+        "inputs": {},
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2
+      },
       "node.enable": {
         "inputs": {
           "noWeb": "bool",
