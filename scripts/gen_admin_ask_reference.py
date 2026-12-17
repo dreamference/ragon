@@ -286,13 +286,13 @@ def generate() -> str:
     """Returns the reference as it is now, as the committed file's text."""
     policy = json.loads(POLICY.read_text(encoding="utf-8"))["adminActions"]
     registrations = json.loads(PAGES.read_text(encoding="utf-8"))
-    areas = dict(
-        _AREA_ENTRY.findall(
-            AREAS.read_text(encoding="utf-8")
-            .split("export const areas = {", 1)[1]
-            .split("};", 1)[0]
-        )
+    areas_text = AREAS.read_text(encoding="utf-8")
+    areas_body = (
+        areas_text.split("export const areas = localized({", 1)[1].split("});", 1)[0]
+        if "export const areas = localized({" in areas_text
+        else areas_text.split("export const areas = {", 1)[1].split("};", 1)[0]
     )
+    areas = dict(_AREA_ENTRY.findall(areas_body))
     commands = command_paths()
     operations = {
         operation["id"]: operation
