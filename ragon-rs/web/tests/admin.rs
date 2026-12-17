@@ -2214,6 +2214,56 @@ fn rest_post(node: &str, path: &str, body: Value, id: u32) -> Spec {
     request
 }
 
+struct TwoStarters;
+
+impl ragon_web_server::admin::jobs::JobBoard for TwoStarters {
+    fn list(&self, _node: Option<&str>) -> ragon_web_server::admin::Boxed<Result<Vec<Value>, ragon_web_server::admin::jobs::JobError>> {
+        let job = |id: &str, action: &str, user: &str| {
+            json!({ "id": id, "node": N1, "action": action, "admin": { "id": user, "username": user }, "started": "2026-12-01T09:00:00Z", "state": "running" })
+        };
+        let jobs = vec![
+            job("aaaaaaaaaaaaaaaa", "chat.stop", "u1"),
+            job("bbbbbbbbbbbbbbbb", "chat.stop", "u2"),
+            job("cccccccccccccccc", "chat.start", "u1"),
+            job("dddddddddddddddd", "status", "u1"),
+        ];
+        Box::pin(async move { Ok(jobs) })
+    }
+    fn job(&self, id: &str) -> ragon_web_server::admin::Boxed<Result<Value, ragon_web_server::admin::jobs::JobError>> {
+        let all = self.list(None);
+        let id = id.to_owned();
+        Box::pin(async move {
+            all.await?.into_iter().find(|job| job["id"] == id.as_str()).ok_or(ragon_web_server::admin::jobs::JobError::Missing)
+        })
+    }
+    fn cancel(&self, _node: &str, _id: &str, _by_id: &str, _by_name: &str) -> ragon_web_server::admin::Boxed<Result<Value, ragon_web_server::admin::jobs::JobError>> {
+        panic!("reading never cancels")
+    }
+    fn log(&self, _node: &str, _id: &str, _from: usize) -> ragon_web_server::admin::Boxed<Result<ragon_web_server::admin::jobs::LogChunk, ragon_web_server::admin::jobs::JobError>> {
+        panic!("a hidden job's log is never read")
+    }
+}
+
+#[tokio::test]
+async fn a_scoped_key_sees_only_its_own_accounts_operations_of_granted_actions() {
+    let env = env("rest-operations", true, &[]).await;
+    let store = Arc::new(KeyStore::new(env.server.admin.clock.clone(), None));
+    env.server.admin.set_parts(move |parts| parts.keys = store);
+    env.server.admin.jobs.set_board(Arc::new(TwoStarters));
+    let operate = rest_key(&env, "operate", &["chat.stop"], 2).await;
+    let mut own = Spec::get(&format!("v1/nodes/{N1}/operations/aaaaaaaaaaaaaaaa")).as_token(operate);
+    own.origin = None;
+    let (status, body) = send(&env, &own).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    for hidden in ["bbbbbbbbbbbbbbbb", "cccccccccccccccc"] {
+        for path in [format!("operations/{hidden}"), format!("operations/{hidden}/log"), format!("operations/{hidden}/artifact")] {
+            let mut request = Spec::get(&format!("v1/nodes/{N1}/{path}")).as_token(operate);
+            request.origin = None;
+            assert_eq!(send(&env, &request).await.0, StatusCode::NOT_FOUND, "{path}");
+        }
+    }
+}
+
 /// Mint through the HTTP route and the stand-in accounts service; return its one-time value.
 async fn rest_key(env: &Env, scope: &str, actions: &[&str], id: u32) -> &'static str {
     let mut request = rest_post(N1, "admin-keys:mint", json!({

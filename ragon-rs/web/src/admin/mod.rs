@@ -28,6 +28,7 @@ mod lock;
 pub mod placement;
 pub mod registry;
 pub mod openapi;
+mod operations;
 mod rest;
 mod rest_adapters;
 mod surfaces;
@@ -720,6 +721,12 @@ async fn dispatch_request(State(server): State<Arc<Server>>, request: Request) -
     if let Some((op, params)) = &fixed
         && matches!(op.id.as_str(), "nodes" | "session" | "capabilities" | "choices") {
         return discovery::read(&server, &caller, &headers, &head.uri, op, params, key_record.as_ref()).await;
+    }
+    if let Some((op, params)) = &fixed
+        && operations::handles(&op.id)
+    {
+        let node = params.node.unwrap_or_default();
+        return operations::serve(&server, &caller, key_record.as_ref(), &head.uri, &op.id, node, params.id).await;
     }
     if let Some((op, params)) = &fixed
         && surfaces::is_node_resource(&op.id)

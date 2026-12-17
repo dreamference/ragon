@@ -346,9 +346,19 @@ struct Board {
     /// The state a cancel answers when set (a unit that still stops); `cancelled` otherwise.
     cancel_state: Mutex<Option<String>>,
     down: Mutex<bool>,
+    bundle: Mutex<Option<ragon_web_server::admin::BundleDownload>>,
 }
 
 impl JobBoard for Board {
+    fn bundle(&self, _node: Option<&str>, _id: &str, caller_id: &str, _caller_name: &str) -> ragon_web_server::admin::Boxed<Result<ragon_web_server::admin::BundleDownload, ragon_web_server::admin::BundleError>> {
+        let found = if caller_id == "u1" {
+            self.bundle.lock().unwrap().clone().ok_or(ragon_web_server::admin::BundleError::Missing)
+        } else {
+            Err(ragon_web_server::admin::BundleError::Forbidden("another admin"))
+        };
+        Box::pin(async move { found })
+    }
+
     fn allow_cancel(&self, _request_key: &str) -> ragon_web_server::admin::Boxed<Result<(), JobError>> {
         Box::pin(async { Ok(()) })
     }
@@ -385,6 +395,8 @@ impl JobBoard for Board {
         let found = self.logs.lock().unwrap().get(id).cloned();
         Box::pin(async move {
             let (lines, ended) = found.ok_or(JobError::Missing)?;
+            // Like the runner and the member read: an offset past the end starts over.
+            let from = if from <= lines.len() { from } else { 0 };
             Ok(LogChunk { lines: lines.into_iter().skip(from).collect(), ended })
         })
     }
@@ -1765,6 +1777,15 @@ else:
     assert_eq!(retained[0]["admin"], index[0]["admin"]);
     assert_eq!(retained[0]["admin"]["id"], "u1");
 
+    // The published operation routes read the same member job: record and log.
+    let operation = format!("v1/nodes/{N2}/operations/{job_id}");
+    let (status, body) = send(&env, &Spec::get(&operation)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!((json_of(&body)["node"].as_str(), json_of(&body)["action"].as_str()), (Some(N2), Some("server.stop")));
+    let (status, body) = send(&env, &Spec::get(&format!("{operation}/log?after=100"))).await;
+    assert_eq!((status, json_of(&body)["items"].clone()), (StatusCode::OK, json!([])), "{body}");
+    // Another node's path does not show it.
+    assert_eq!(send(&env, &Spec::get(&format!("v1/nodes/{N3}/operations/{job_id}"))).await.0, StatusCode::NOT_FOUND);
     // Authentic member `done` status strips `once` and releases N2's lock.
     std::fs::write(&mode_file, "done").unwrap();
     let (done_status, done_raw) = send(&env, &Spec::get(&format!("job?job={job_id}"))).await;
@@ -1773,6 +1794,9 @@ else:
     assert_eq!(done_job["state"], "done");
     assert!(done_job["result"].get("once").is_none());
     assert!(lock_of(&env, N2).await.is_null(), "member terminal state releases the lock");
+    let (status, body) = send(&env, &Spec::get(&operation)).await;
+    assert_eq!((status, json_of(&body)["state"].as_str()), (StatusCode::OK, Some("succeeded")), "{body}");
+    assert!(!body.contains("\"once\""), "{body}");
     // After the job ended, a restarted primary that lost its own receipt refuses an inline
     // retry on N2 via the member's signed receipt, and a matching job retry recovers the first job.
     std::fs::remove_file(store.join("primary-receipts.json")).unwrap();
@@ -2282,4 +2306,44 @@ sys.exit(2)
     let jw = json_of(&body_w);
     assert!(jw["result"]["summary"].as_str().unwrap().starts_with("fresh:"));
     assert_ne!(jw["result"]["summary"], j1["result"]["summary"]);
+}
+
+#[tokio::test]
+async fn an_operation_is_read_by_its_node_with_its_log_and_artifact() {
+    let (env, board) = with_board("operation-read").await;
+    let (status, body) = send(&env, &Spec::get(&format!("v1/nodes/{N1}/operations/{JOB2}"))).await;
+    assert_eq!((status, json_of(&body)["action"].as_str(), json_of(&body)["state"].as_str()), (StatusCode::OK, Some("update.run"), Some("running")), "{body}");
+    let absent = send(&env, &Spec::get(&format!("v1/nodes/{N1}/operations/ffffffffffffffff"))).await;
+    assert_eq!(absent, (StatusCode::NOT_FOUND, "Not found.\n".to_owned()));
+    assert_eq!(send(&env, &Spec::get(&format!("v1/nodes/{N1}/operations/{JOB3}"))).await.0, StatusCode::NOT_FOUND);
+
+    board.logs.lock().unwrap().insert(JOB2.into(), (vec!["one".into(), "two".into(), "three".into()], false));
+    let path = format!("v1/nodes/{N1}/operations/{JOB2}/log");
+    let (status, body) = send(&env, &Spec::get(&format!("{path}?pageSize=2"))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!((json_of(&body)["items"][1]["sequence"].as_u64(), json_of(&body)["nextPageToken"].as_str()), (Some(2), Some("2")));
+    let (_, body) = send(&env, &Spec::get(&format!("{path}?pageToken=2"))).await;
+    assert_eq!((json_of(&body)["items"][0]["text"].as_str(), json_of(&body)["items"][0]["sequence"].as_u64()), (Some("three"), Some(3)));
+    for past in ["after=3", "after=9", "pageToken=9", "after=2147483647"] {
+        let (status, body) = send(&env, &Spec::get(&format!("{path}?{past}"))).await;
+        assert_eq!((status, json_of(&body)), (StatusCode::OK, json!({"items": [], "nextPageToken": null})), "{past}");
+    }
+    for bad in ["after=x", "after=2147483648", "pageSize=0", "notAField=1"] {
+        assert_eq!(send(&env, &Spec::get(&format!("{path}?{bad}"))).await.0, StatusCode::BAD_REQUEST, "{bad}");
+    }
+    board.logs.lock().unwrap().insert(JOB2.into(), ((0..60).map(|n| n.to_string()).collect(), false));
+    let (_, body) = send(&env, &Spec::get(&path)).await;
+    assert_eq!(json_of(&body)["items"].as_array().unwrap().len(), 50, "the described default page");
+
+    let bundle_job = "dddddddddddddddd";
+    board.entries.lock().unwrap().push(entry(bundle_job, N1, "diag.bundle", "done", "2026-12-01T11:00:00Z"));
+    board.bundle.lock().unwrap().replace(ragon_web_server::admin::BundleDownload {
+        node: N1.into(),
+        file_name: "support.tar.gz".into(),
+        bytes: vec![0x1f, 0x8b, 8, 0],
+    });
+    let artifact = Spec::get(&format!("v1/nodes/{N1}/operations/{bundle_job}/artifact"));
+    assert_eq!(send(&env, &artifact).await.0, StatusCode::OK);
+    assert_eq!(send(&env, &artifact.as_token(BO)).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(send(&env, &Spec::get(&format!("v1/nodes/{N1}/operations/{JOB2}/artifact"))).await.0, StatusCode::NOT_FOUND);
 }
