@@ -29,6 +29,7 @@ from dreamference.accounts.accounts_store import (
     ROLE_USER,
     AccountsStore,
 )
+from dreamference.accounts.accounts_unlocks import AccountsUnlocks
 from dreamference.accounts.groups import AccountsGroups
 from dreamference.accounts.invites import KIND_INVITE, AccountsInvites, Sender
 from dreamference.accounts.lifecycle import AccountLifecycle
@@ -348,6 +349,7 @@ class AdminAccounts:
         groups_map, membership, fleet_limits = self._read_groups_raw()
         groups_obj = AccountsGroups(self.groups_path) if self.groups_path.exists() else None
         raw_users = store.list_users(sessions=False)
+        unlocks = AccountsUnlocks(store)
         users_out: list[dict[str, Any]] = []
         for row in raw_users:
             username = row["username"]
@@ -373,6 +375,10 @@ class AdminAccounts:
                 "limits": own_limits,
                 "effectiveLimits": effective,
             }
+            if not row["service"]:
+                locked_for = unlocks.locked_for(username)
+                entry["locked"] = locked_for > 0
+                entry["lockedFor"] = locked_for
             if include_sessions and not row["service"]:
                 sessions = store.sessions(uid)
                 entry["sessions"] = [

@@ -49,6 +49,7 @@ class AccountsLimiter:
         audit: Audit,
         clock: Callable[[], float] = time.monotonic,
         unlocks: Callable[[str], int] | None = None,
+        lock_note: Callable[[str, int], None] | None = None,
     ) -> None:
         """Starts with empty counters.
 
@@ -57,10 +58,13 @@ class AccountsLimiter:
             clock: Seconds, monotonic; tests pass their own.
             unlocks: How many times an operator has unlocked an account name; a change clears its
                 lock (`ragon-admin accounts unlock` runs in another process).
+            lock_note: Told an account name and the seconds it is locked for (0: not locked);
+                Admin reads the note, because these counters live only in this process.
         """
         self.audit = audit
         self.clock = clock
         self.unlocks = unlocks or (lambda name: 0)
+        self.lock_note = lock_note or (lambda name, seconds: None)
         self.lock = threading.Lock()
         self.passwords: OrderedDict[str, Tally] = OrderedDict()
         self.accounts: OrderedDict[str, Tally] = OrderedDict()
@@ -141,6 +145,7 @@ class AccountsLimiter:
         if source == LOCAL_SOURCE:
             return
         name = username.lower()
+        locked_for = 0
         with self.lock:
             self._block(
                 self._tally(self.passwords, source),
@@ -155,11 +160,16 @@ class AccountsLimiter:
                 row.until = self.clock() + lasts
                 row.failures = 0
                 row.level = min(row.level + 1, ACCOUNT_LOCK_MAX_S // ACCOUNT_LOCK_S)
+                locked_for = lasts
+        if locked_for:
+            self.lock_note(name, locked_for)
 
     def password_succeeded(self, username: str) -> None:
         """A successful sign-in clears the account's count, lock and doubling."""
         with self.lock:
-            self.accounts.pop(username.lower(), None)
+            had = self.accounts.pop(username.lower(), None) is not None
+        if had:
+            self.lock_note(username.lower(), 0)
 
     def locks(self) -> dict[str, int]:
         """The locked account names and the seconds each lock has left (Admin shows them)."""
@@ -172,6 +182,7 @@ class AccountsLimiter:
         """Clears the account's lock and counts (the Admin action, in this process)."""
         with self.lock:
             self.accounts.pop(username.lower(), None)
+        self.lock_note(username.lower(), 0)
 
     # ----- account creation ---------------------------------------------------------------
 
