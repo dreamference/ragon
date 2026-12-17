@@ -15,7 +15,7 @@
   "compare.ragon.cost": "トークンごとの課金はありません。費用はマシンとその電力です。",
   "compare.ragon.offline": "はい。すべてお使いのマシン上で動作します。",
   "compare.ragon.open": "はい。GNU Affero General Public License v3 以降です。",
-  "compare.ragon.platforms": "DGX Spark に加え、（0.9.10 の新機能）Linux 上の AMD Ryzen AI Max、および（0.9.10.1）Apple silicon Mac と AMD Ryzen AI Max 上の Windows 11。クライアントは Linux、Mac、Windows 11。",
+  "compare.ragon.platforms": "DGX Spark、Linux 上の AMD Ryzen AI Max、Apple silicon Mac と AMD Ryzen AI Max 上の Windows 11。クライアントは Linux、Mac、Windows 11。",
   "compare.claude.where": "アプリはローカルで動作し、ネットワーク経由でモデルにデータを送信します。",
   "compare.claude.leaves": "すべてのプロンプトとモデルの出力がTLSで送信されます。利用状況の指標とエラーレポートについては出典に記載があります。",
   "compare.claude.account": "Pro、Max、Ultra、Team、Enterprise、またはConsoleのアカウントが必要です。",

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ragon — Frontier AI for machine wey you own</title>
-<meta name="description" content="E dey fully compatible with Claude and OpenAI. Ragon na coding agent, chat helper and desktop app wey dey run for your own DGX Spark, plus (New for 0.9.10) for Linux with AMD Ryzen AI Max (Apple silicon Mac dem and Windows 11 from 0.9.10.1). Nothing dey go cloud: no cloud account, no bill per token and no tracking.">
+<meta name="description" content="E dey fully compatible with Claude and OpenAI. Ragon na coding agent, chat helper and desktop app wey dey run for your own DGX Spark, AMD Ryzen AI Max (Linux abi Windows 11) abi Apple silicon Mac. Nothing dey go cloud: no cloud account, no bill per token and no tracking.">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <link rel="canonical" href="https://ragon.dreamference.ai/pcm/">
@@ -36,7 +36,7 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Ragon">
 <meta property="og:title" content="Ragon — Frontier AI for machine wey you own. E dey fully compatible with Claude and OpenAI.">
-<meta property="og:description" content="E dey fully compatible with Claude and OpenAI. Ragon na coding agent, chat helper and desktop app wey dey run for your own DGX Spark, plus (New for 0.9.10) for Linux with AMD Ryzen AI Max (Apple silicon Mac dem and Windows 11 from 0.9.10.1). Nothing dey go cloud: no cloud account, no bill per token and no tracking.">
+<meta property="og:description" content="E dey fully compatible with Claude and OpenAI. Ragon na coding agent, chat helper and desktop app wey dey run for your own DGX Spark, AMD Ryzen AI Max (Linux abi Windows 11) abi Apple silicon Mac. Nothing dey go cloud: no cloud account, no bill per token and no tracking.">
 <meta property="og:url" content="https://ragon.dreamference.ai/pcm/">
 <meta property="og:locale" content="en_NG">
 <meta property="og:image" content="https://ragon.dreamference.ai/assets/og.png">
@@ -70,7 +70,7 @@
 <img alt="Ragon" class="logo logo-light" height="181" src="/assets/ragon-logo-light.svg" width="300"/>
 <img alt="Ragon" class="logo logo-dark" height="181" src="/assets/ragon-logo-dark.svg" width="300"/>
 <h1>Frontier AI for machine wey you own. E dey fully compatible with Claude and OpenAI.</h1>
-<p class="lede">Ragon na coding helper, chat assistant and desktop app wey dey run for your own DGX Spark (abi compatible machine), and — New for 0.9.10 — for Linux with AMD Ryzen AI Max (Apple silicon Mac dem and Windows 11 with AMD Ryzen AI Max dey come from 0.9.10.1). Nothing dey go cloud: no cloud account, no bill for each use, and no tracking.</p>
+<p class="lede">Ragon na coding helper, chat assistant and desktop app wey dey run for your own DGX Spark (abi compatible machine), AMD Ryzen AI Max (Linux abi Windows 11) abi Apple silicon Mac. Nothing dey go cloud: no cloud account, no bill for each use, and no tracking.</p>
 <div class="buttons hero-btns">
 <a class="btn primary" href="/docs/get-started/installation/">Install</a>
 <a class="btn ghost" href="/docs/get-started/installation/">Docs</a>
@@ -160,7 +160,7 @@
 <pre><span class="p">$ </span>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash</pre></div>
 <div class="cmd"><pre><span class="p">$ </span>ragon-admin server start      <span class="c"># e go download di model once (~20 GB), then e go start serve am</span>
 <span class="p">$ </span>cd ~/your-project &amp;&amp; ragon    <span class="c"># na so e be</span></pre></div>
-<p class="note">0.9.10.1 don release for December 2026. Di installer dey put am. E dey work for NVIDIA DGX Spark and compatible machine, and since 0.9.10 e dey run for AMD Ryzen AI Max system for Linux too (64 GB entry, 128 GB full; Apple silicon Mac and Windows 11 from 0.9.10.1). Di script dey check every download against release checksum, and e dey show each <code>sudo</code> command before e run am. You fit <a href="https://github.com/dreamference/ragon/blob/main/install.sh">read di script first</a>.</p>
+<p class="note">E dey work for NVIDIA DGX Spark and compatible machine, AMD Ryzen AI Max system for Linux abi Windows 11 (64 GB entry, 128 GB full), and Apple silicon Mac. Di script dey check every download against release checksum, and e dey show each <code>sudo</code> command before e run am. You fit <a href="https://github.com/dreamference/ragon/blob/main/install.sh">read di script first</a>.</p>
 <div class="clients">
 <div class="client">
 <h3>Mac and Linux clients</h3>
@@ -182,12 +182,12 @@
 </details>
 </div>
 <div class="machines-block" id="machines">
-<h3>E dey run for DGX Spark, plus (New for 0.9.10) AMD Ryzen AI Max for Linux</h3>
+<h3>E dey run for DGX Spark, AMD Ryzen AI Max and Apple silicon Mac</h3>
 <ul class="machines">
 <li>NVIDIA DGX Spark</li><li>Acer Veriton GN100</li><li>ASUS Ascent GX10</li><li>Dell Pro Max with NVIDIA Grace Blackwell</li>
 <li>Gigabyte TOP ATOM</li><li>HP ZGX Nano</li><li>Lenovo ThinkStation PGX</li><li>MSI EdgeXpert</li>
 </ul>
-<p class="sub flush">DGX Spark and compatible machine dem dey share 128 GB unified memory and DGX OS 7. New for 0.9.10 (0.9.10 don come for December 2026): Ragon dey run as node too for Linux with AMD Ryzen AI Max (64 GB entry, 128 GB full; 32 GB machine no go gree start with plain GiB message; AMD build dey refuse picture input for 0.9.10). Di Apple silicon Mac node (M5 Max and M5 Pro) and di Windows 11 node on AMD Ryzen AI Max dey available from 0.9.10.1 (December 2026), and Mac picture input dey come for 0.9.11.</p>
+<p class="sub flush">DGX Spark and compatible machine dem dey share 128 GB unified memory and DGX OS 7. Ragon dey run as node too for Linux and Windows 11 with AMD Ryzen AI Max (64 GB entry, 128 GB full; 32 GB machine no go gree start with plain GiB message) and for Apple silicon Mac (M5 Max and M5 Pro); AMD and Mac node never take picture input yet.</p>
 </div>
 </div>
 </section>
@@ -369,15 +369,15 @@ Networked git commands: none</pre></div>
 <div class="wrap">
 <h2>FAQ</h2>
 <details><summary>I need DGX Spark?</summary>
-<p>Di DGX Spark dey run di model. New for 0.9.10 (don release for December 2026): Ragon dey run di model with full support too for Linux with AMD Ryzen AI Max (64 GB abi 128 GB); Apple silicon Mac (M5 Max and M5 Pro, 64 GB abi 128 GB) and Windows 11 with AMD Ryzen AI Max dey supported from 0.9.10.1 (December 2026). Any Linux, macOS abi Windows 11 computer fit connect as client (Windows dey use <a href="#install">di PowerShell line</a>).</p></details>
+<p>Di DGX Spark dey run di model. Ragon dey run di model with full support too for Linux with AMD Ryzen AI Max (64 GB abi 128 GB); Apple silicon Mac (M5 Max and M5 Pro, 64 GB abi 128 GB) and Windows 11 with AMD Ryzen AI Max dey supported. Any Linux, macOS abi Windows 11 computer fit connect as client (Windows dey use <a href="#install">di PowerShell line</a>).</p></details>
 <details><summary>E really free?</summary>
 <p>Yes. Ragon na open source under di AGPL, and di model weights free. Di only running cost wey you get na electricity.</p></details>
 <details><summary>Wetin I need apart from di machine?</summary>
-<p>For DGX Spark: DGX OS 7 abi Ubuntu 24.04, Docker with NVIDIA Container Toolkit, Python 3 and Git. New for 0.9.10: for Linux with AMD Ryzen AI Max na Ubuntu 24.04 with firmware GPU carve-out and Docker; for Apple silicon Mac na macOS 27.2 abi newer; for Windows 11 with AMD Ryzen AI Max na PowerShell. <code>ragon-admin host check</code> go tell you wetin remain.</p></details>
+<p>For DGX Spark: DGX OS 7 abi Ubuntu 24.04, Docker with NVIDIA Container Toolkit, Python 3 and Git. For Linux with AMD Ryzen AI Max na Ubuntu 24.04 with firmware GPU carve-out and Docker; for Apple silicon Mac na macOS 27.2 abi newer; for Windows 11 with AMD Ryzen AI Max na PowerShell. <code>ragon-admin host check</code> go tell you wetin remain.</p></details>
 <details><summary>Anything dey ever reach internet?</summary>
 <p>Only wetin you or di agent ask for, like web search through SearXNG for your own machine, and di first-time downloads. <code>/airgapped on</code> dey turn all of am off.</p></details>
 <details><summary>Which model e dey run?</summary>
-<p>Qwen3.8-27B, wey di ragon-serve engine dey serve with small guessing helper wey dem call drafter (NVFP4 for DGX Spark; New for 0.9.10: HIP for AMD Ryzen AI Max, and Metal with Q4 projection and Neural Engine on by default for Apple silicon; SGLang still dey as fallback for DGX Spark through 0.9.x). New for 0.9.10: paged KV, true fork and structured output dey inside, and --auto-prefix still dey off by default.</p></details>
+<p>Qwen3.8-27B, wey di ragon-serve engine dey serve with small guessing helper wey dem call drafter (NVFP4 for DGX Spark; HIP for AMD Ryzen AI Max, and Metal with Q4 projection and Neural Engine on by default for Apple silicon; SGLang still dey as fallback for DGX Spark). Paged KV, true fork and structured output dey inside, and --auto-prefix still dey off by default.</p></details>
 </div>
 </section>
 <section class="cta">
@@ -410,7 +410,7 @@ Networked git commands: none</pre></div>
 <li><a href="#new">Desktop app</a></li>
 <li><a href="#workflows">Try dis ones first</a></li>
 <li><a href="#surfaces">Wetin you go get</a></li>
-<li><a href="#machines">E dey run for DGX Spark, plus (New for 0.9.10) AMD Ryzen AI Max for Linux</a></li>
+<li><a href="#machines">E dey run for DGX Spark, AMD Ryzen AI Max and Apple silicon Mac</a></li>
 </ul>
 </div>
 <div class="footer-col">

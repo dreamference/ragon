@@ -144,8 +144,8 @@ def _media_block(css: str, width: str) -> str:
 
 def test_machines_strip_caption_names_the_host_and_client_platforms() -> None:
     assert _machines_strings()["hero-machines.caption"] == (
-        "Runs on DGX Spark, and (New in 0.9.10) on Linux with AMD Ryzen AI Max; Apple silicon Mac "
-        "and Windows 11 nodes are new in 0.9.10.1. Connect from Mac, Windows or Linux."
+        "Runs on DGX Spark, Linux and Windows 11 on AMD Ryzen AI Max, and Apple silicon Mac. "
+        "Connect from Mac, Windows or Linux."
     )
     assert "{{hero-machines.caption}}" in MACHINES_HTML.read_text(encoding="utf-8")
 
