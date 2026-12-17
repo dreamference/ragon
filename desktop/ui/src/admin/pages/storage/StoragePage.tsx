@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { askAnchor } from "../../ask/anchors";
 import { Confirmation, submit } from "../../ActionForm";
 import type { AdminTransport, NodeInfo, Session } from "../../transport";
 import { storageText as text } from "./english";
@@ -12,7 +13,7 @@ export function StorageView({ usage, node, cleaning, clean }: {
   const used = usageKinds.reduce((sum, kind) => sum + usage.kinds[kind], 0);
   const free = formatBytes(usage.freeBytes);
   return <section className="admin-storage">
-    <h2>{text.usageTitle}</h2>
+    <h2 {...askAnchor("storage", "storage.usage")}>{text.usageTitle}</h2>
     {warning !== "none" && <p role="alert" data-level={warning}>
       {warning === "low" ? text.warnLow(free, node) : text.warnNear(free, node)}</p>}
     <p>{text.of(free, formatBytes(usage.totalBytes))}</p>
@@ -22,7 +23,7 @@ export function StorageView({ usage, node, cleaning, clean }: {
       <tr><th scope="row">{text.total}</th><td>{formatBytes(used)}</td></tr>
     </tbody></table>
     <p>{text.kept}</p>
-    <h2>{text.cleanTitle}</h2>
+    <h2 {...askAnchor("storage", "storage.clean")}>{text.cleanTitle}</h2>
     {cleanKinds.map(kind => <button key={kind} disabled={cleaning || !clean} onClick={() => clean?.(kind)}>
       {text.cleanLabels[kind]}</button>)}
   </section>;

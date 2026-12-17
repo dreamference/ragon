@@ -1,4 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { askAnchor } from "../../ask/anchors";
 import { night as en } from "./english";
 import { WINDOW, type NightApi, type NightStatus } from "./api";
 import { NightController } from "./controller";
@@ -13,38 +14,37 @@ export interface NightHandlers {
 }
 
 /** Draws the area from a status; no state of its own beyond the form fields. */
-export function NightView({ status, order, node, message, report, confirm, handlers }: {
+export function NightView({ status, order, node, message, report, confirm, handlers, controls }: {
   status: NightStatus; order: string[]; node: string; message?: string; report?: string;
-  confirm?: { id: string; decision: "taken" | "dropped" }; handlers: NightHandlers;
+  confirm?: { id: string; decision: "taken" | "dropped" }; handlers: NightHandlers; controls?: { order: boolean; report: boolean; decide: boolean; hours: boolean; pause: boolean; resume: boolean };
 }) {
   const queue = order.map(id => status.queue.find(task => task.id === id)).filter(task => task !== undefined);
-  return <section aria-label={en.title}>
-    <h2>{en.title} · {node}</h2>
+  return <section aria-label={en.title} {...askAnchor("night", "night.status")}>
     {message && <p role="status">{message}</p>}
     <p>{status.enabled ? en.enabled : en.disabled}{status.pausedUntil && ` ${en.pausedUntil(status.pausedUntil)}`}</p>
-    <h3>{en.queue}</h3>
+    <h2>{en.queue}</h2>
     {queue.length === 0 ? <p>{en.queueEmpty}</p> : <ol>{queue.map((task, index) => <li key={task.id}>
       {task.text} ({task.status})
-      <button disabled={index === 0} onClick={() => handlers.moveTask(index, -1)}>{en.up}</button>
-      <button disabled={index === queue.length - 1} onClick={() => handlers.moveTask(index, 1)}>{en.down}</button>
+      {(!controls || controls.order) && <><button disabled={index === 0} onClick={() => handlers.moveTask(index, -1)}>{en.up}</button>
+      <button disabled={index === queue.length - 1} onClick={() => handlers.moveTask(index, 1)}>{en.down}</button></>}
     </li>)}</ol>}
-    <button disabled={queue.length === 0} onClick={handlers.saveOrder}>{en.save}</button>
-    <h3>{en.hours}</h3>
-    <form onSubmit={event => {
+    {(!controls || controls.order) && <button disabled={queue.length === 0} onClick={handlers.saveOrder}>{en.save}</button>}
+    <h2>{en.hours}</h2>
+    {(!controls || controls.hours) ? <form onSubmit={event => {
       event.preventDefault();
       handlers.setWindow(String(new FormData(event.currentTarget).get("window") ?? ""));
     }}>
-      <label>{en.window} <input name="window" defaultValue={status.window} pattern={WINDOW.source} required /></label>
-      <button type="submit">{en.setHours}</button>
-    </form>
-    <button onClick={handlers.togglePause}>{status.pausedUntil ? en.resume : en.pause}</button>
-    <h3>{en.reports}</h3>
+      <label>{en.window} <input data-ask-part="night.enable" name="window" defaultValue={status.window} pattern={WINDOW.source} required /></label>
+      <button {...askAnchor("night", "night.enable")} data-admin-control="night.hours" type="submit">{status.enabled ? en.setHours : en.enableHours}</button>
+    </form> : <p>{status.window}</p>}
+    {(!controls || (status.pausedUntil ? controls.resume : controls.pause)) && <button {...(status.pausedUntil ? askAnchor("night", "night.resume") : askAnchor("night", "night.pause"))} data-admin-control="night.pause" onClick={handlers.togglePause}>{status.pausedUntil ? en.resume : en.pause}</button>}
+    <h2>{en.reports}</h2>
     {status.reports.length === 0 ? <p>{en.reportsEmpty}</p> : <ul>{status.reports.map(name => <li key={name}>
-      {name} <button onClick={() => handlers.readReport(name)}>{en.open}</button></li>)}</ul>}
+      {name} {(!controls || controls.report) && <button onClick={() => handlers.readReport(name)}>{en.open}</button>}</li>)}</ul>}
     {report !== undefined && <pre>{report}</pre>}
-    <h3>{en.results}</h3>
+    <h2>{en.results}</h2>
     {status.finished.length === 0 ? <p>{en.resultsEmpty}</p> : <ul>{status.finished.map(task => <li key={task.id}>
-      {task.text} ({task.status}){task.decision ? ` · ${en[task.decision]}` : <>
+      {task.text} ({task.status}){task.decision ? ` · ${en[task.decision]}` : (!controls || controls.decide) && <>
         <button onClick={() => handlers.decide(task.id, "taken")}>{en.take}</button>
         <button onClick={() => handlers.decide(task.id, "dropped")}>{en.drop}</button></>}
     </li>)}</ul>}
@@ -53,12 +53,12 @@ export function NightView({ status, order, node, message, report, confirm, handl
 }
 
 /** The stateful page; its state is a `NightController` bound to the target node. */
-export function NightPage({ api, node, nodeId }: { api: NightApi; node: string; nodeId: string }) {
+export function NightPage({ api, node, nodeId, offers }: { api: NightApi; node: string; nodeId: string; offers?(id: string): boolean }) {
   const [controller] = useState(() => new NightController(api, nodeId));
   controller.target(nodeId, api);
-  const state = useSyncExternalStore(controller.subscribe, controller.snapshot);
+  const state = useSyncExternalStore(controller.subscribe, controller.snapshot, controller.snapshot);
   useEffect(() => { void controller.load(); }, [controller, api, nodeId]);
-  if (!state.status) return <p>{state.message ?? "…"}</p>;
+  if (!state.status) return <p role="status">{state.message ?? en.loading}</p>;
   const handlers: NightHandlers = {
     moveTask: (index, by) => controller.moveTask(index, by),
     saveOrder: () => void controller.saveOrder(),
@@ -67,6 +67,7 @@ export function NightPage({ api, node, nodeId }: { api: NightApi; node: string; 
     readReport: name => void controller.readReport(name),
     decide: (id, decision) => void controller.decide(id, decision),
   };
-  return <NightView {...{ node, handlers }} status={state.status} order={state.order} message={state.message}
+  return <NightView {...{ node, handlers }} controls={offers && { order: !!api.reorder, report: !!api.report, decide: !!api.decide,
+    hours: offers("night.enable"), pause: offers("night.pause"), resume: offers("night.resume") }} status={state.status} order={state.order} message={state.message}
     report={state.report} confirm={state.confirm} />;
 }

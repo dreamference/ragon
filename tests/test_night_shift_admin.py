@@ -127,3 +127,36 @@ def test_the_shown_order_is_the_run_order_across_two_repositories(tmp_path):
     run = [t["id"] for t in NightShiftRunner.round_robin(NightShiftRunner.pending_tasks(tmp_path))]
     assert run == ["a", "b", "c", "d"]
     assert NightShiftAdmin.queue(tmp_path) == run
+
+
+def test_runner_night_status_projects_queued_work(tmp_path, monkeypatch):
+    from dreamference.admin.runner import AdminRunner
+    from dreamference.night_shift.night_shift_queue import NightShiftQueue
+    from dreamference.night_shift.night_shift_scheduler import NightShiftScheduler
+    from dreamference.vllm_server.model_gate import ModelGate
+
+    monkeypatch.setattr(ModelGate, "paused_until", staticmethod(lambda: None))
+    monkeypatch.setattr(NightShiftQueue, "night_dir", staticmethod(lambda: tmp_path))
+    monkeypatch.setattr(NightShiftScheduler, "is_enabled", staticmethod(lambda: True))
+    monkeypatch.setattr(
+        NightShiftScheduler, "configured_window", staticmethod(lambda: "22:00-06:00")
+    )
+    monkeypatch.setattr(
+        NightShiftQueue,
+        "tasks",
+        staticmethod(
+            lambda _: [
+                {
+                    "id": "queued-job",
+                    "status": "queued",
+                    "repo": "sample",
+                    "task": "Check the build",
+                }
+            ]
+        ),
+    )
+    answer = AdminRunner.run({"action": "night.status", "inputs": {}}, airgapped=False)
+    assert answer["ok"]
+    assert answer["fields"]["queue"] == [
+        {"id": "queued-job", "text": "Check the build", "status": "queued"}
+    ]

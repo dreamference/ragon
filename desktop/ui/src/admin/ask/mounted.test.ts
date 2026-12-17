@@ -51,6 +51,9 @@ function loadedFleet(): AdminTransport {
       destination: "this-node", fingerprint: "abcd1234abcd1234", timezone: "UTC", next: "", schedule: { every: "day", at: "02:30" },
       last: null, backups: [{ file: BACKUP, createdAt: "2026-12-01T02:30:00+00:00" }],
     } } as Result,
+    "storage.usage": { ok: true, summary: "", fields: {
+      kinds: { models: 1, caches: 1, logs: 1, indexes: 1, sessions: 1 }, freeBytes: 5e11, totalBytes: 1e12,
+    } } as Result,
     "backup.destinations": { ok: true, summary: "", fields: { items: ["this-node", "nas"] } } as Result,
   };
   return {
@@ -60,7 +63,9 @@ function loadedFleet(): AdminTransport {
       return [...own, ...[...presentedActions(), ...previewActions()].filter(action => !own.some(entry => entry.id === action.id))];
     },
     picks: (node, list) => list === "backup.list" ? [BACKUP] : developer.picks(node, list),
-    read: (node, action, args) => action in accounts ? Promise.resolve(accounts[action]) : developer.read(node, action, args),
+    read: (node, action, args) => action === "night.status" ? Promise.resolve({
+      enabled: true, window: "22:00-06:00", queue: [], finished: [], reports: [], ...(node === developer.primary ? {} : { pausedUntil: "1h" }),
+    }) : action in accounts ? Promise.resolve(accounts[action]) : developer.read(node, action, args),
     run: (request, token) => request.action in backups ? Promise.resolve(backups[request.action]) : developer.run(request, token),
   };
 }
