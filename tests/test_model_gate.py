@@ -1053,7 +1053,8 @@ def test_the_gate_forwards_the_auth_routes_to_the_accounts_service_even_while_a_
         {"client_id": "c", "grant_type": "refresh_token", "refresh_token": tokens["refresh_token"]}
     ).encode()
     with post(port, "/oauth/token", refresh) as response:
-        assert json.loads(response.read())["refresh_token"] == tokens["refresh_token"]
+        successor = json.loads(response.read())["refresh_token"]
+        assert successor and successor != tokens["refresh_token"]
     # The caller's Authorization reaches the accounts service as it was sent.
     me = urllib.request.Request(
         f"http://127.0.0.1:{port}/ragon/v1/users/me",

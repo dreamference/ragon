@@ -133,7 +133,7 @@ async fn run(which: &str, args: &[&str], stub: &Stub, home: &PathBuf, stdin: &st
     (outcome, String::from_utf8(out).unwrap())
 }
 
-#[tokio::test]
+#[test]
 async fn a_refresh_keeps_the_successor_the_primary_sends() {
     let (stub, home) = (stub(&[]), tempdir("rotation"));
     run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
