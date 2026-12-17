@@ -2,7 +2,7 @@ import { createElement as h } from "react";
 import { renderToStaticMarkup as render } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { AdminPreview, Confirmation, StepUpRefused, submit } from "./ActionForm";
-import { connectAdmin } from "./production";
+import { connectAdmin, webAdminMessage } from "./production";
 import { AdminAnswerError, type Action, type AdminTransport, type NodeInfo } from "./transport";
 
 const node: NodeInfo = { id: "primary", name: "Primary", state: "online" };
@@ -151,6 +151,40 @@ describe("destructive confirmation", () => {
     expect(failed).not.toBeInstanceOf(StepUpRefused);
     expect(failed).toBeInstanceOf(AdminAnswerError);
     expect(primary.calls).toContain("admin/run");
+  });
+
+  // The live v1 envelope through the real web transport: the code is in `error.code`, nothing at the top level.
+  it.each([
+    ["stepUp", 403, "no_password", "noPassword"],
+    ["run", 403, "no_password", "noPassword"],
+    ["run", 403, "node_name", "proof"],
+    ["run", 403, "step_up", "proof"],
+    ["run", 429, "step_up_locked", "locked"],
+    ["run", 403, "policy_refused", undefined],
+  ])("production transport, v1 envelope: a %s answer %s %s is read as %s", async (stage, status, code, reason) => {
+    const reply = (at: number, body: unknown) => new Response(JSON.stringify(body), { status: at, headers: { "content-type": "application/json" } });
+    const refusedReply = () => reply(status, { error: { code, message: "Refused.", requestId: "r1" } });
+    vi.stubGlobal("localStorage", { getItem: () => null });
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url.endsWith("/nodes")) return reply(200, { primary: "primary", nodes: [{ id: "primary", name: "Primary" }] });
+      if (url.endsWith("/catalogue")) return reply(200, { actions: { "node.user.purge": { risk: "danger" } } });
+      if (url.includes("step-up") || url.endsWith("/stepUp")) return stage === "stepUp" ? refusedReply() : reply(200, { token: "t" });
+      return refusedReply();
+    }));
+    try {
+      const transport = await connectAdmin(webAdminMessage, true);
+      const failed = await submit(transport, purgeRequest, "typed").catch(error => error);
+      if (reason) {
+        expect(failed).toBeInstanceOf(StepUpRefused);
+        expect(failed.reason).toBe(reason);
+      } else {
+        expect(failed).toBeInstanceOf(AdminAnswerError);
+      }
+      const asked = vi.mocked(fetch).mock.calls.map(call => String(call[0]));
+      expect(asked.some(url => url.startsWith("/api/admin/v1/"))).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("runs with the bound token after an accepted step-up", async () => {
