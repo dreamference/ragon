@@ -1,6 +1,5 @@
 import { askAnchor } from "../../ask/anchors";
 import { useCallback, useEffect, useState } from "react";
-import { askAnchor } from "../../ask/anchors";
 import { CheckStatus, useCheck } from "../../CheckStatus";
 import { Confirmation, submit } from "../../ActionForm";
 import type { Action, AdminTransport, NodeInfo, Request, Session } from "../../transport";
