@@ -1513,6 +1513,10 @@ Print what this node tells a paired node about a night task.
 |---|---|
 | `id` | The task's id. |
 
+#### `ragon-admin peer job-list`
+
+Print what this node tells a paired node about its jobs, one JSON line each.
+
 ### `ragon-admin images`
 
 Manage image search (the image_search tool and /images/).
