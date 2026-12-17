@@ -3329,16 +3329,27 @@ async fn x13_a_key_and_a_session_each_get_their_own_rate_limit_and_a_429_with_re
     assert_eq!(headers[header::RETRY_AFTER], "1");
     assert_eq!(json_of(&body)["error"]["code"], "rate_limited");
     assert!(last_audit(&env)["result"].as_str().unwrap().contains("rate_limited"));
-    // The session of the page is another credential: it still reads, and its writes have their own bucket.
+    // The session of the page is another credential. Its reads by POST (the page's polling and the
+    // read actions of `run`) are reads, however many writes it may make: ten of them pass the burst of 1.
     assert_eq!(send(&env, &Spec::get("v1/nodes")).await.0, StatusCode::OK);
-    let write = || Spec::post("run", run_body(N1, "status", json!({}), 31));
-    assert_ne!(send(&env, &write()).await.0, StatusCode::TOO_MANY_REQUESTS);
-    let (status, headers, _) = send_head(&env, &write()).await;
+    env.server.admin.set_rate_limits(Limits { reads: Bucket { per_minute: 60, burst: 100 }, writes: Bucket { per_minute: 6, burst: 1 } });
+    for n in 0..10u32 {
+        assert_eq!(send(&env, &Spec::post("catalogue", json!({}))).await.0, StatusCode::OK);
+        assert_eq!(send(&env, &Spec::post("nodes", json!({}))).await.0, StatusCode::OK);
+        assert_ne!(send(&env, &Spec::post("run", run_body(N1, "status", json!({}), 100 + n))).await.0, StatusCode::TOO_MANY_REQUESTS);
+    }
+    // Writes have their own bucket: the second changing action in the minute is refused.
+    let write = |n: u32| Spec::post("run", run_body(N1, "chat.stop", json!({}), 200 + n));
+    assert_ne!(send(&env, &write(0)).await.0, StatusCode::TOO_MANY_REQUESTS);
+    let (status, headers, _) = send_head(&env, &write(1)).await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(headers[header::RETRY_AFTER], "10");
+    // Another session of the same account has its own bucket.
+    env.users.lock().unwrap().insert(ANA_PHONE.into(), profile("u1", "ana", "admin"));
+    assert_ne!(send(&env, &write(2).as_token(ANA_PHONE)).await.0, StatusCode::TOO_MANY_REQUESTS);
     // A token comes back with time.
     env.server.admin.clock.advance(10);
-    assert_ne!(send(&env, &write()).await.0, StatusCode::TOO_MANY_REQUESTS);
+    assert_ne!(send(&env, &write(3)).await.0, StatusCode::TOO_MANY_REQUESTS);
     env.server.admin.clock.advance(1);
     assert_eq!(send(&env, &inventory).await.0, StatusCode::OK);
 }

@@ -1114,6 +1114,29 @@ async fn admit(server: &Arc<Server>, headers: &HeaderMap, reach: Reach, path: &s
     Ok(Caller { user_id: profile.user_id, username: profile.username, key: profile.key_name, key_hash, client: client_kind(headers, key), reach, owner: false, ask: None })
 }
 
+/// The credential a rate-limit bucket belongs to: a key's hash, or the hash of the session's bearer token
+/// (one browser session, not the whole account); the accounts-off owner has only the account.
+fn rate_credential(caller: &Caller, headers: &HeaderMap) -> String {
+    if caller.key.is_some() {
+        return caller.key_hash.clone();
+    }
+    match web_login::bearer(header_str(headers, header::AUTHORIZATION)) {
+        Some(token) => crate::auth::sha256_hex(token),
+        None => caller.user_id.clone(),
+    }
+}
+
+/// Takes a token from the caller's read or write bucket; `Some` is the 429 to send (audited).
+fn rate_limited(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, write: bool, action: &str) -> Option<Response> {
+    let credential = rate_credential(caller, headers);
+    let taken = server.admin.limiter.lock().unwrap_or_else(|e| e.into_inner()).take(&credential, write, server.admin.clock.now());
+    let wait = taken.err()?;
+    server.admin.write(caller, Record { node: "-", action, inputs: json!({}), risk: "read", step_up: false, result: "refused: rate_limited".to_string(), job: None });
+    let mut reply = failure(StatusCode::TOO_MANY_REQUESTS, text::RATE_LIMITED, json!({ "refused": "rate_limited", "retryAfter": wait }));
+    reply.headers_mut().insert(header::RETRY_AFTER, wait.into());
+    Some(reply)
+}
+
 /// Whether the JWT `token` is addressed to `ragon web` alone: its `aud` claim is `ragon-web` (a
 /// string, or an array holding only that). Anything that is not a readable JWT, or names another
 /// audience, is no.
@@ -1221,16 +1244,16 @@ async fn dispatch_request(State(server): State<Arc<Server>>, request: Request) -
     if !origin_ok {
         return refuse(StatusCode::FORBIDDEN, text::WRONG_ORIGIN, "origin");
     }
-    // The rate limit (row X13), for every admitted caller of either route: one bucket per key or session.
-    {
-        let credential = if caller.key.is_some() { caller.key_hash.as_str() } else { caller.user_id.as_str() };
-        let write = !matches!(method, Method::GET | Method::HEAD);
-        let taken = server.admin.limiter.lock().unwrap_or_else(|e| e.into_inner()).take(credential, write, server.admin.clock.now());
-        if let Err(wait) = taken {
-            server.admin.write(&caller, Record { node: "-", action: audit_action, inputs: json!({}), risk: "read", step_up: false, result: "refused: rate_limited".to_string(), job: None });
-            let mut reply = failure(StatusCode::TOO_MANY_REQUESTS, text::RATE_LIMITED, json!({ "refused": "rate_limited", "retryAfter": wait }));
-            reply.headers_mut().insert(header::RETRY_AFTER, wait.into());
-            return reply;
+    // The rate limit (row X13). Catalogue actions (legacy `run` and every v1 command) are charged in
+    // `run`, by the resolved action's risk; the rest here: a read unless it is a changing resource call.
+    let by_action = command.is_some() || (method == Method::POST && rest == "run");
+    if !by_action {
+        let read_post = method == Method::POST
+            && (matches!(rest.as_str(), "catalogue" | "nodes" | "pick" | "jobs" | "job")
+                || resource.is_some_and(|op| matches!(op.id.as_str(), "nodes" | "session" | "capabilities" | "choices")));
+        let write = !matches!(method, Method::GET | Method::HEAD) && !read_post;
+        if let Some(refused) = rate_limited(&server, &caller, &headers, write, audit_action) {
+            return refused;
         }
     }
     let now = server.admin.clock.now();
@@ -2901,6 +2924,12 @@ async fn run(
         && let Some(cached) = durable_claim.as_ref().and_then(|c| c.answer.clone())
     {
         claimed = lock::Claim::Answered(cached);
+    }
+    // The rate limit (row X13): by the resolved action's risk, never the HTTP method; a replay of an
+    // answered request only reads its stored answer.
+    let replay = matches!(claimed, lock::Claim::Answered(_));
+    if let Some(refused) = rate_limited(server, caller, headers, risk != "read" && !replay, &action) {
+        return refused;
     }
     match claimed {
         lock::Claim::Answered(mut first) => {
