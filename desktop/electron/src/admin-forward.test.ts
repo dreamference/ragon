@@ -80,6 +80,31 @@ describe("the forwarder checks in the main process", () => {
     expect(seen[0].url).toBe("https://primary.example:3100/api/admin/audit?days=7");
   });
 
+  it("lists a node's operations and cancels one on the v1 routes, the cancel with its request key", async () => {
+    const { seen, forwarder } = recorder();
+    await forwarder.forward({ type: "admin/v1/operations", node: NODE });
+    await forwarder.forward({ type: "admin/v1/operations", node: NODE, state: "running", pageToken: "more" });
+    await forwarder.forward({ type: "admin/v1/cancel", node: NODE, job: "0123456789abcdef", nonce: NONCE });
+    expect(seen.map(request => [request.method, request.url])).toEqual([
+      ["GET", `https://primary.example:3100/api/admin/v1/nodes/${NODE}/operations?pageSize=200`],
+      ["GET", `https://primary.example:3100/api/admin/v1/nodes/${NODE}/operations?pageSize=200&state=running&pageToken=more`],
+      ["POST", `https://primary.example:3100/api/admin/v1/nodes/${NODE}/operations/0123456789abcdef:cancel`],
+    ]);
+    expect(seen[2].headers["Idempotency-Key"]).toBe(NONCE);
+    expect(seen[2].body).toBe("{}");
+    await expect(forwarder.forward({ type: "admin/v1/cancel", node: NODE, job: "0123456789abcdef" })).rejects.toThrow();
+  });
+
+  it("reads an operation's log on the v1 route, from the last line held", async () => {
+    const { seen, forwarder } = recorder();
+    await forwarder.forward({ type: "admin/v1/operationLog", node: NODE, job: "0123456789abcdef" });
+    await forwarder.forward({ type: "admin/v1/operationLog", node: NODE, job: "0123456789abcdef", after: "200" });
+    expect(seen.map(request => [request.method, request.url])).toEqual([
+      ["GET", `https://primary.example:3100/api/admin/v1/nodes/${NODE}/operations/0123456789abcdef/log?pageSize=200`],
+      ["GET", `https://primary.example:3100/api/admin/v1/nodes/${NODE}/operations/0123456789abcdef/log?pageSize=200&after=200`],
+    ]);
+  });
+
   it("forwards the Ask box's review, cancel, step-up and confirmed named v1 action, and refuses a proposal naming its own risk", async () => {
     const { seen, forwarder } = recorder();
     const ticket = "7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
