@@ -27,6 +27,7 @@ pub mod key_actions;
 pub mod keys;
 mod lock;
 pub mod openapi;
+mod operations;
 pub mod placement;
 pub mod registry;
 mod rest_adapters;
@@ -954,6 +955,27 @@ fn is_json(headers: &HeaderMap) -> bool {
         .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/json"))
 }
 
+/// The one credential a request came with.
+fn credential_id(caller: &Caller, session: &str) -> String {
+    if caller.owner {
+        format!("owner:{session}")
+    } else if caller.key.is_some() {
+        format!("key:{}", caller.key_hash)
+    } else {
+        format!("session:{session}")
+    }
+}
+
+/// Whose request IDs these are on the v1 routes: one administrator's one credential, on one node.
+fn v1_actor(caller: &Caller, session: &str, node: &str) -> String {
+    crate::auth::sha256_hex(&json!(["admin-actor-v1", caller.user_id, credential_id(caller, session), node]).to_string())
+}
+
+/// The durable key of one request ID of `actor`, on the board's receipts and the intent store.
+fn v1_request_key(actor: &str, nonce: &str) -> String {
+    crate::auth::sha256_hex(&json!(["admin-durable-v1", actor, nonce]).to_string())
+}
+
 fn client_kind(headers: &HeaderMap, key: bool) -> &'static str {
     if key {
         return "api";
@@ -1247,6 +1269,12 @@ async fn dispatch_request(State(server): State<Arc<Server>>, request: Request) -
         && matches!(op.id.as_str(), "nodes" | "session" | "capabilities" | "choices")
     {
         return discovery::read(&server, &caller, &headers, &head.uri, op, params, key_record.as_ref()).await;
+    }
+    if let Some((op, params)) = &fixed
+        && operations::handles(&op.id)
+    {
+        let node = params.node.unwrap_or_default();
+        return operations::serve(&server, &caller, key_record.as_ref(), &headers, &head.uri, &op.id, node, params.id, body).await;
     }
     if let Some((op, params)) = &fixed
         && surfaces::is_node_resource(&op.id)
@@ -2702,17 +2730,10 @@ async fn run(
     // comparing the stored canonical intent before any durable receipt replay or runner dispatch.
     let canonical = rest::canonical_inputs(catalogue, &action, &inputs);
     let remember = submission.is_none_or(|s| s.operation.method != "GET") || ask_id.is_some();
-    let credential_id = if caller.owner {
-        format!("owner:{session}")
-    } else if caller.key.is_some() {
-        format!("key:{}", caller.key_hash)
-    } else {
-        format!("session:{session}")
-    };
     let receipt_actor = if submission.is_some() {
-        crate::auth::sha256_hex(&json!(["admin-actor-v1", caller.user_id, credential_id, target_node]).to_string())
+        v1_actor(caller, &session, &target_node)
     } else {
-        crate::auth::sha256_hex(&json!(["admin-actor-legacy", caller.user_id, credential_id]).to_string())
+        crate::auth::sha256_hex(&json!(["admin-actor-legacy", caller.user_id, credential_id(caller, &session)]).to_string())
     };
     let confirm_meta = submission.and_then(|s| s.confirmation_tuple());
     let route_kind = if submission.is_some() { "v1" } else { "legacy" };
@@ -2732,7 +2753,7 @@ async fn run(
         rest::intent_digest(&action, &intent_payload)
     };
     let request_key = if submission.is_some() {
-        crate::auth::sha256_hex(&json!(["admin-durable-v1", receipt_actor, nonce]).to_string())
+        v1_request_key(&receipt_actor, &nonce)
     } else {
         caller.request_key(&nonce)
     };
