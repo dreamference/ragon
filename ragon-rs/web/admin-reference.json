@@ -1707,6 +1707,44 @@
    "perNode": false
   },
   {
+   "page": "nodes",
+   "id": "node.drain",
+   "kind": "action",
+   "action": "node.drain",
+   "perNode": false,
+   "perRow": true
+  },
+  {
+   "page": "nodes",
+   "id": "node.primary",
+   "kind": "action",
+   "action": "node.primary",
+   "perNode": false
+  },
+  {
+   "page": "nodes",
+   "id": "node.undrain",
+   "kind": "action",
+   "action": "node.undrain",
+   "perNode": false,
+   "perRow": true
+  },
+  {
+   "page": "nodes",
+   "id": "placement.set",
+   "kind": "action",
+   "action": "placement.set",
+   "perNode": false,
+   "perRow": true
+  },
+  {
+   "page": "nodes",
+   "id": "placement.show",
+   "kind": "action",
+   "action": "placement.show",
+   "perNode": false
+  },
+  {
    "page": "server",
    "id": "server.start",
    "kind": "action",
@@ -4120,8 +4158,12 @@
     "network": false,
     "root": "none"
    },
-   "pages": [],
-   "controls": [],
+   "pages": [
+    "nodes"
+   ],
+   "controls": [
+    "nodes/node.primary"
+   ],
    "confirm": {
     "kind": "typed",
     "effect": "page",
@@ -4134,7 +4176,7 @@
     }
    },
    "undo": null,
-   "proposable": false,
+   "proposable": true,
    "helpKey": "node.primary",
    "oneOf": [
     [
@@ -4143,8 +4185,7 @@
     [
      "self"
     ]
-   ],
-   "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
+   ]
   },
   {
    "id": "node.migrate",
@@ -4377,15 +4418,27 @@
     "network": false,
     "root": "none"
    },
-   "pages": [],
-   "controls": [],
+   "pages": [
+    "nodes"
+   ],
+   "controls": [
+    "nodes/node.drain"
+   ],
    "confirm": {
     "kind": "click",
     "effect": "page",
     "cancel": true,
     "destructive": false
    },
-   "undo": null,
+   "undo": {
+    "action": "node.undrain",
+    "carries": [
+     "name"
+    ],
+    "controls": [
+     "nodes/node.undrain"
+    ]
+   },
    "proposable": false,
    "helpKey": "node.drain",
    "planned": "SINGLE_ENDPOINT",
@@ -4420,15 +4473,27 @@
     "network": false,
     "root": "none"
    },
-   "pages": [],
-   "controls": [],
+   "pages": [
+    "nodes"
+   ],
+   "controls": [
+    "nodes/node.undrain"
+   ],
    "confirm": {
     "kind": "click",
     "effect": "page",
     "cancel": true,
     "destructive": false
    },
-   "undo": null,
+   "undo": {
+    "action": "node.drain",
+    "carries": [
+     "name"
+    ],
+    "controls": [
+     "nodes/node.drain"
+    ]
+   },
    "proposable": false,
    "helpKey": "node.undrain",
    "planned": "SINGLE_ENDPOINT",
@@ -12867,8 +12932,12 @@
     "network": false,
     "root": "none"
    },
-   "pages": [],
-   "controls": [],
+   "pages": [
+    "nodes"
+   ],
+   "controls": [
+    "nodes/placement.show"
+   ],
    "confirm": {
     "kind": "none"
    },
@@ -12927,8 +12996,12 @@
     "network": false,
     "root": "none"
    },
-   "pages": [],
-   "controls": [],
+   "pages": [
+    "nodes"
+   ],
+   "controls": [
+    "nodes/placement.set"
+   ],
    "confirm": {
     "kind": "click",
     "effect": "page",
@@ -12936,15 +13009,14 @@
     "destructive": false
    },
    "undo": null,
-   "proposable": false,
+   "proposable": true,
    "helpKey": "placement.set",
    "atMostOne": [
     [
      "reservedGroup",
      "reservedUser"
     ]
-   ],
-   "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
+   ]
   },
   {
    "id": "maintenance.on",
