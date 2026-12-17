@@ -69,9 +69,7 @@
     },
     "admin/v1/operations": {
       "node": "nodeId",
-      "state": [
-        "running"
-      ],
+      "state": "name?",
       "pageToken": "text:512?"
     }
   },
