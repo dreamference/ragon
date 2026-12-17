@@ -747,14 +747,14 @@ class AccountsOauth:
         wait = self.limiter.code_wait(source, DEVICE)
         if wait:
             return self.limits.after(unknown, wait)
-        if fields.get("decision") == DECISION_DENY:
-            if not self.device.deny(user_code.strip()):
-                self.limiter.code_failed(source, DEVICE)
-                return unknown
-            return 200, {}, {"approved": False, "denied": True}
-        if not self.device.approve(user_code.strip(), user["user_id"]):
+        denied = fields.get("decision") == DECISION_DENY
+        code = user_code.strip()
+        decided = self.device.deny(code) if denied else self.device.approve(code, user["user_id"])
+        if not decided:
             self.limiter.code_failed(source, DEVICE)
             return unknown
+        if denied:
+            return 200, {}, {"approved": False, "denied": True}
         return 200, {}, {"approved": True}
 
     # ----- /ragon/v1/users ----------------------------------------------------------------
