@@ -64,6 +64,7 @@ Risk is the class before any `when` rule raises it. Inputs show the field kinds 
 | `node.list` | read | yes | none |
 | `node.status` | read | yes | `name`: `pick:node.list?` |
 | `node.id` | read | yes | none |
+| `peer.info` | read | yes | none |
 | `node.enable` | risky | yes | `noWeb`: `bool`; `noForge`: `bool` |
 | `node.disable` | danger | no (danger) | none |
 | `node.join-code` | danger | no (`noKey`) | `ttl`: `duration:1h`; `model`: `pick:model.list?` |
