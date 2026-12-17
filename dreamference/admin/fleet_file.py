@@ -23,7 +23,9 @@ VERSION: Final[int] = 1
 MAX_BYTES: Final[int] = 16 * 1024 * 1024
 SALT_BYTES: Final[int] = 16
 NONCE_BYTES: Final[int] = 12
-SCRYPT_N: Final[int] = 2**17
+MIN_SCRYPT_N: Final[int] = 2**15
+SCRYPT_N: Final[int] = 2**15
+MAX_SCRYPT_N: Final[int] = 2**17
 SCRYPT_R: Final[int] = 8
 SCRYPT_P: Final[int] = 1
 MIN_PASSPHRASE: Final[int] = 8
@@ -154,12 +156,21 @@ class FleetFile:
             raise ValueError(MESSAGES["fleet.file.not_a_fleet_file"]) from exc
         if version != VERSION or header["kdf"] != KDF:
             raise ValueError(MESSAGES["fleet.file.version"])
-        # The cost parameters come from the file: pin them so a crafted file cannot ask for a huge one.
-        if (header["n"], header["r"], header["p"]) != (SCRYPT_N, SCRYPT_R, SCRYPT_P):
+        # Bound cost parameters from the file header (`MIN_SCRYPT_N..MAX_SCRYPT_N`, power of two).
+        n_cost, r_cost, p_cost = header["n"], header["r"], header["p"]
+        if not all(
+            isinstance(v, int) and not isinstance(v, bool) for v in (n_cost, r_cost, p_cost)
+        ):
+            raise ValueError(MESSAGES["fleet.file.not_a_fleet_file"])
+        if (
+            not (MIN_SCRYPT_N <= n_cost <= MAX_SCRYPT_N)
+            or (n_cost & (n_cost - 1)) != 0
+            or (r_cost, p_cost) != (SCRYPT_R, SCRYPT_P)
+        ):
             raise ValueError(MESSAGES["fleet.file.not_a_fleet_file"])
         if len(salt) != SALT_BYTES or len(nonce) != NONCE_BYTES:
             raise ValueError(MESSAGES["fleet.file.not_a_fleet_file"])
-        key = cls._key(passphrase, salt, SCRYPT_N, SCRYPT_R, SCRYPT_P)
+        key = cls._key(passphrase, salt, n_cost, r_cost, p_cost)
         try:
             plain = AESGCM(key).decrypt(nonce, body, cls._aad(header))
             sections = json.loads(plain)["sections"]

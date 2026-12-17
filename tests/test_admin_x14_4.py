@@ -192,3 +192,52 @@ def test_fleet_run_export_and_import_round_trip(
     by_id = {row["id"]: row for row in shown["fields"]["nodes"]}
     assert by_id[LOCAL_NODE]["accepts"] is False
     assert any(r["node"] == MEMBER_NODE for r in NodePairing.paired())
+
+    # Also verify `fleet.import` opens a v0.9.9.2 fleet file explicitly sealed with `n = 2**15`.
+    import base64
+    import json
+    import os
+    from datetime import UTC, datetime
+
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
+
+    salt, nonce = os.urandom(16), os.urandom(12)
+    header = {
+        "format": "ragon-fleet",
+        "version": 1,
+        "kdf": "scrypt",
+        "n": 2**15,
+        "r": 8,
+        "p": 1,
+        "salt": base64.b64encode(salt).decode("ascii"),
+        "nonce": base64.b64encode(nonce).decode("ascii"),
+    }
+    aad = json.dumps(header, sort_keys=True, separators=(",", ":")).encode("ascii")
+    plain = json.dumps(
+        {
+            "createdAt": datetime.now(UTC).isoformat(),
+            "sections": {
+                "settings": {},
+                "nodes": [{"node": MEMBER_NODE, "name": "worker-2"}],
+                "placement": {"rules": {LOCAL_NODE: {"accepts": True}}},
+            },
+        },
+        sort_keys=True,
+    ).encode("utf-8")
+    key = Scrypt(salt=salt, length=32, n=2**15, r=8, p=1).derive(PASSPHRASE.encode("utf-8"))
+    body = AESGCM(key).encrypt(nonce, plain, aad)
+    legacy_blob = json.dumps({**header, "data": base64.b64encode(body).decode("ascii")}).encode(
+        "ascii"
+    )
+    legacy_upload = {
+        "name": "ragon-fleet-v0992.json",
+        "type": "json",
+        "size": len(legacy_blob),
+        "data": base64.b64encode(legacy_blob).decode("ascii"),
+    }
+    legacy_imp = _run("fleet.import", {"file": legacy_upload, "passphrase": PASSPHRASE})
+    assert legacy_imp["ok"] is True
+    shown_after = _run("placement.show", {})
+    by_id_after = {row["id"]: row for row in shown_after["fields"]["nodes"]}
+    assert by_id_after[LOCAL_NODE]["accepts"] is True
