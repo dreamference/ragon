@@ -1750,6 +1750,7 @@ class AdminJobs:
         Returns:
             int: 0 when the job is done, 1 otherwise.
         """
+        NativeJobUnits.limit_run_time()
         with cls.worker_lock(job_id) as held:
             if not held:
                 return 1

@@ -6,13 +6,16 @@ The manager's own behaviour is proved on a Mac and a Windows box, not here.
 import os
 import plistlib
 import subprocess
-import time
+import threading
 from pathlib import Path
 
 import pytest
 
 from dreamference.admin.job_units import NativeJobUnits
 from dreamference.admin.jobs import AdminJobs
+from dreamference.admin.runner import AdminRunner
+from dreamference.node.node_identity import NodeIdentity
+from dreamference.node.node_serve import NodeServe
 
 JOB = "0123456789abcdef"
 UNIT = f"ragon-admin-job@{JOB}.service"
@@ -77,15 +80,74 @@ def test_launchd_starts_stops_and_reads_a_job(monkeypatch, manager):
     assert calls == [["launchctl", "bootout", f"user/501/ai.ragon.admin-job.{JOB}"]]
 
 
-def test_a_launchd_job_past_the_run_time_limit_is_removed(monkeypatch, manager):
+def test_a_launchd_job_ends_itself_at_the_run_time_limit(monkeypatch):
+    armed: list[tuple] = []
+
+    class Timer:
+        def __init__(self, seconds, function, args):
+            armed.append((seconds, function, args))
+
+        def start(self):
+            pass
+
+    monkeypatch.setattr(threading, "Timer", Timer)
+    for platform in ("linux", "win32", "darwin"):
+        monkeypatch.setattr(NativeJobUnits, "platform", classmethod(lambda cls, p=platform: p))
+        NativeJobUnits.limit_run_time()
+    assert armed == [(28800, os._exit, (1,))]
+
+
+@pytest.mark.parametrize(
+    ("platform", "ended", "answer"),
+    [
+        ("darwin", "print", "\tstate = not running\n\tlast exit code = 0\n"),
+        ("win32", "powershell", "Ready 0"),
+    ],
+)
+def test_the_next_start_removes_what_ended_jobs_left(monkeypatch, manager, platform, ended, answer):
     calls, answers = manager
-    _on(monkeypatch, "darwin")
+    _on(monkeypatch, platform)
     AdminJobs.systemctl(["start", UNIT])
-    old = time.time() - 28801
-    os.utime(AdminJobs.job_dir(JOB) / "launchd.plist", (old, old))
-    answers["print"] = (0, "\tstate = running\n")
-    assert _state("failed", "darwin") == "failed"
-    assert calls[-2][1] == "print" and calls[-1][1] == "bootout"
+    answers[ended] = (0, answer)
+    calls.clear()
+    second = "fedcba9876543210"
+    AdminJobs.job_dir(second).mkdir(parents=True, exist_ok=True)
+    AdminJobs.systemctl(["start", f"ragon-admin-job@{second}.service"])
+    removed = "bootout" if platform == "darwin" else "/Delete"
+    assert any(call[1] == removed and JOB in " ".join(call) for call in calls)
+    assert not list(AdminJobs.job_dir(JOB).glob("*.plist")) + list(
+        AdminJobs.job_dir(JOB).glob("task.xml")
+    )
+
+
+@pytest.mark.parametrize(("platform", "registers"), [("darwin", "bootstrap"), ("win32", "/Create")])
+def test_a_job_start_reaches_the_platform_manager(monkeypatch, manager, platform, registers):
+    """The path behind the node's "long actions need Linux" gate, which stays until a box proof."""
+    calls, _ = manager
+    refused = AdminRunner.run(
+        {"op": "job.start", "node": "n", "action": "storage.clean"}, platform=platform
+    )
+    assert refused["ok"] is False
+    monkeypatch.setattr(NodeServe, "admin_jobs_supported", classmethod(lambda cls, given: True))
+    node = "11111111-1111-4111-8111-111111111111"
+    monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda cls: node))
+    monkeypatch.setattr(NodeServe, "admin_executable", classmethod(lambda cls: "/opt/ragon-admin"))
+    monkeypatch.setattr(NativeJobUnits, "platform", classmethod(lambda cls: platform))
+    answer = AdminRunner.run(
+        {
+            "op": "job.start",
+            "node": node,
+            "requestKey": "a" * 64,
+            "action": "storage.clean",
+            "inputs": {"node": node, "kind": "caches"},
+            "admin": {"id": "u1", "username": "admin"},
+        },
+        platform=platform,
+        airgapped=False,
+    )
+    assert answer["ok"] is True, answer
+    assert answer["record"]["state"] == "queued"
+    assert registers in [call[1] for call in calls]
 
 
 def test_task_scheduler_starts_stops_and_reads_a_job(monkeypatch, manager):

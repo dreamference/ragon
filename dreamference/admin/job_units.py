@@ -9,7 +9,7 @@ import os
 import plistlib
 import subprocess
 import sys
-import time
+import threading
 from collections.abc import Sequence
 from pathlib import Path
 from typing import ClassVar, Final
@@ -27,6 +27,8 @@ TASK_PREFIX: Final[str] = "RagonAdminJob-"
 RELOAD: Final[str] = "daemon-reload"
 START: Final[str] = "start"
 STOP: Final[str] = "stop"
+IS_ACTIVE: Final[str] = "is-active"
+ENDED: Final[tuple[str, ...]] = ("inactive", "failed")
 RUNNING: Final[str] = "running"
 CLEAN_EXIT: Final[str] = "0"
 TASK_ABSENT: Final[str] = "Absent"
@@ -108,9 +110,39 @@ class NativeJobUnits:
         job = arguments[-1].partition("@")[2].removesuffix(".service")
         if not job.isalnum():
             return cls._answer(1, error=f"not a job unit: {arguments[-1]!r}")
+        if verb == START:
+            cls._sweep(jobs_dir, job)
+        return cls._ask(verb, job, jobs_dir)
+
+    @classmethod
+    def _ask(cls, verb: str, job: str, jobs_dir: Path) -> subprocess.CompletedProcess:
         if cls.platform() == MACOS:
             return cls._launchd(verb, job, jobs_dir / job / PLIST_FILE)
         return cls._task(verb, job, jobs_dir / job / TASK_FILE)
+
+    @classmethod
+    def _sweep(cls, jobs_dir: Path, starting: str) -> None:
+        """Removes the services and tasks of jobs that ended: nothing asks about those again."""
+        definition = PLIST_FILE if cls.platform() == MACOS else TASK_FILE
+        for path in jobs_dir.glob(f"*/{definition}"):
+            job = path.parent.name
+            if job == starting or not job.isalnum():
+                continue
+            # `inactive` and `failed` have just removed it; no answer keeps it for the next time.
+            if cls._ask(IS_ACTIVE, job, jobs_dir).stdout in ENDED:
+                path.unlink(missing_ok=True)
+
+    @classmethod
+    def limit_run_time(cls) -> None:
+        """Ends this job process after the run time limit, where the manager has none (launchd).
+
+        launchd then ends the rest of the job's process group, and reports the job failed.
+        """
+        if cls.platform() != MACOS:
+            return
+        timer = threading.Timer(RUNTIME_MAX_SECONDS, os._exit, (1,))
+        timer.daemon = True
+        timer.start()
 
     @staticmethod
     def _answer(code: int, output: str = "", error: str = "") -> subprocess.CompletedProcess:
@@ -149,20 +181,10 @@ class NativeJobUnits:
                 fields.setdefault(name, value)
         ended = fields.get("last exit code", "(never exited)")
         if fields.get("state") == RUNNING or ended.startswith("("):
-            # launchd has no run time limit of its own.
-            if time.time() - cls._written(definition) < RUNTIME_MAX_SECONDS:
-                return cls._answer(0, "active")
-            ended = "timed out"
+            return cls._answer(0, "active")
         # An ended service stays loaded until it is removed.
         cls.run(["launchctl", "bootout", service])
         return cls._answer(3, "inactive" if ended == CLEAN_EXIT else "failed")
-
-    @staticmethod
-    def _written(definition: Path) -> float:
-        try:
-            return definition.stat().st_mtime
-        except OSError:
-            return time.time()
 
     @classmethod
     def _task(cls, verb: str, job: str, definition: Path) -> subprocess.CompletedProcess:
