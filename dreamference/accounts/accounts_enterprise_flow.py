@@ -18,6 +18,7 @@ import time
 from collections.abc import Callable
 from typing import Any, Final
 
+from dreamference.accounts.accounts_enterprise_assignment import MISSING, EnterpriseAssignment
 from dreamference.accounts.accounts_enterprise_error import EnterpriseError
 from dreamference.accounts.accounts_enterprise_http import BUDGET_S, EnterpriseHttp
 from dreamference.accounts.accounts_enterprise_identity import EnterpriseIdentity
@@ -75,6 +76,7 @@ class AccountsEnterpriseFlow:
         self.provider = provider or EnterpriseProvider(EnterpriseHttp(self.airgapped))
         self.identity = identity or EnterpriseIdentity()
         self.limiter = limiter or EnterpriseLimiter()
+        self.assignment = EnterpriseAssignment(state)
 
     @classmethod
     def airgapped(cls) -> bool:
@@ -255,8 +257,22 @@ class AccountsEnterpriseFlow:
         )
         refresh = tokens.get("refresh_token")
         refresh = refresh if isinstance(refresh, str) and refresh else ""
+        found = EnterpriseAssignment.judge(
+            self.assignment.setting(),
+            self.provider,
+            config,
+            claims,
+            tokens.get("access_token"),
+            deadline,
+        )
         if purpose == PURPOSE_TEST:
-            return self.finish_test(config, secret, claims, refresh, deadline)
+            result = self.finish_test(config, secret, claims, refresh, deadline)
+            result["identity"]["assignment"] = found
+            return result
+        if found == MISSING:
+            raise EnterpriseError(
+                "unassigned", "This company account is not assigned to Ragon at the provider."
+            )
         return self.finish_signin(transaction, claims, refresh, handle)
 
     def finish_test(

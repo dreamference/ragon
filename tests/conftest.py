@@ -418,7 +418,7 @@ def _throwaway_keycloak(request, argv) -> bool:
     ):
         return False
     words = [str(w) for w in argv]
-    return words[1:2] in (["run"], ["rm"], ["logs"]) and any(
+    return words[1:2] in (["run"], ["rm"], ["logs"], ["stop"]) and any(
         w.startswith(THROWAWAY_KEYCLOAK_PREFIX) for w in words
     )
 
