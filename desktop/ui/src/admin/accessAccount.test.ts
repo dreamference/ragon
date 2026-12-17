@@ -5,7 +5,13 @@ import ACCOUNT_JS from "../../../../ragon-rs/web/static/account.js?raw";
 
 describe("account page tables", () => {
   it("has no header cell without a name", () => {
-    expect(ACCOUNT_HTML).not.toMatch(/<th>\s*<\/th>/);
+    // An empty header cell is a plain cell to a screen reader, but stays a `th` so it is drawn
+    // like its neighbours: `.account-page td` rules a line under a `td`.
+    expect(ACCOUNT_HTML).not.toMatch(/<th(?![^>]*\brole="cell")[^>]*>\s*<\/th>/);
+    for (const head of ACCOUNT_HTML.match(/<thead>[\s\S]*?<\/thead>/g) ?? [""]) {
+      expect(head).toMatch(/<th[\s>]/);
+      expect(head).not.toMatch(/<td[\s>]/);
+    }
   });
 });
 
