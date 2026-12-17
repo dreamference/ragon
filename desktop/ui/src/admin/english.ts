@@ -333,6 +333,7 @@ export const unavailableArea = {
   reconnect: "Bring the node back online or select another target to continue.",
   dashboard: ["Fleet checks are unavailable.", "Reconnect to the primary and reopen Dashboard."],
   jobs: ["Job history is unavailable.", "Check the primary connection and reopen Jobs."],
+  usage: ["Usage figures are unavailable on this node.", "Select the primary to read the fleet usage."],
   server: ["Server controls are unavailable on this node.", "Choose the node that runs the model server."],
   models: ["Model management is unavailable in this Admin view.", "Run ragon-admin model list on the model host to inspect installed models."],
   nodes: ["This Admin view does not offer fleet membership controls.", "Run ragon-admin node list to inspect the available nodes."],

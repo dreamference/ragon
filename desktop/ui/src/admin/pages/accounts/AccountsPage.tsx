@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { copyText } from "../../../clipboard";
 import { CheckStatus, useCheck } from "../../CheckStatus";
 import { Confirmation, Dialog, OnceValueRow, StepUpRefused, submit, type CopyOutcome, type Refusal } from "../../ActionForm";
 import { askAnchor, askRow } from "../../ask/anchors";
