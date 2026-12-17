@@ -36,11 +36,12 @@ pub struct FirewallRule {
     pub profiles: &'static [&'static str],
 }
 
-/// The rules the node needs: the model server and mDNS, never on a Public network.
-pub fn firewall_rules() -> [FirewallRule; 2] {
-    use ragon_supervisor::firewall::{MDNS_PORT, PROFILES};
+/// The rules the node needs: the model server, the web UI and mDNS, never on a Public network.
+pub fn firewall_rules() -> [FirewallRule; 3] {
+    use ragon_supervisor::firewall::{MDNS_PORT, PROFILES, WEB_PORT};
     [
         FirewallRule { protocol: "TCP", port: ragon_supervisor::cli::DEFAULT_PORT, profiles: PROFILES },
+        FirewallRule { protocol: "TCP", port: WEB_PORT, profiles: PROFILES },
         FirewallRule { protocol: "UDP", port: MDNS_PORT, profiles: PROFILES },
     ]
 }
@@ -179,10 +180,11 @@ mod tests {
     }
 
     #[test]
-    fn the_firewall_rules_are_the_model_port_and_mdns_on_private_and_domain_only() {
+    fn the_firewall_rules_are_the_model_port_the_web_ui_and_mdns_on_private_and_domain_only() {
         let rules = firewall_rules();
         assert_eq!((rules[0].protocol, rules[0].port), ("TCP", 8000));
-        assert_eq!((rules[1].protocol, rules[1].port), ("UDP", 5353));
+        assert_eq!((rules[1].protocol, rules[1].port), ("TCP", ragon_web_server::server::DEFAULT_PORT));
+        assert_eq!((rules[2].protocol, rules[2].port), ("UDP", 5353));
         for rule in rules {
             assert_eq!(rule.profiles, ["Private", "Domain"]);
         }

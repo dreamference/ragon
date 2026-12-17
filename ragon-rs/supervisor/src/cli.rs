@@ -903,8 +903,8 @@ fn install(opts: &Options) -> i32 {
             }
             println!("performance counters: {account} is a member of Performance Monitor Users (the engine's memory check reads the GPU's)");
         }
-        // An advertising node is reached from the LAN: the model server's port and mDNS, for
-        // their own programs, on Private and Domain networks only (WINDOWS_NODE §7).
+        // An advertising node is reached from the LAN: the model server's port, the web UI's and
+        // mDNS, for their own programs, on Private and Domain networks only (WINDOWS_NODE §7).
         if opts.advertise.is_some() {
             let engine = opts.engine.first().map(String::as_str).unwrap_or_default();
             if let Err(e) = crate::firewall::apply(&opts.name, &exe.display().to_string(), engine, opts.port) {
@@ -915,8 +915,9 @@ fn install(opts: &Options) -> i32 {
                 let _ = crate::windows_service::uninstall(&opts.name);
                 return 1;
             }
-            println!("firewall: {} (UDP 5353, ragon) and {} (TCP {}, the engine), Private and Domain only",
-                crate::firewall::mdns_rule_name(&opts.name), crate::firewall::tcp_rule_name(&opts.name), opts.port);
+            println!("firewall: {} (UDP 5353, ragon), {} (TCP {}, ragon web) and {} (TCP {}, the engine), Private and Domain only",
+                crate::firewall::mdns_rule_name(&opts.name), crate::firewall::web_rule_name(&opts.name), crate::firewall::WEB_PORT,
+                crate::firewall::tcp_rule_name(&opts.name), opts.port);
         }
         0
     }
@@ -1410,6 +1411,7 @@ mod tests {
         let s = crate::firewall::install_script("ragon-node", r"C:\R\bin\ragon.exe", r"C:\R\engine\ragon-serve.exe", 8123);
         assert!(s.contains(r"-Protocol TCP -LocalPort 8123 -Program 'C:\R\engine\ragon-serve.exe' -Profile Private,Domain"));
         assert!(s.contains(r"-Protocol UDP -LocalPort 5353 -Program 'C:\R\bin\ragon.exe' -Profile Private,Domain"));
+        assert!(s.contains(r"-Protocol TCP -LocalPort 3100 -Program 'C:\R\bin\ragon.exe' -Profile Private,Domain"));
         assert!(!s.contains("Public") && !s.contains("Ragon-mDNS-"));
     }
 
