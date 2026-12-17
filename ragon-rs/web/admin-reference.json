@@ -15007,6 +15007,18 @@
    "action": "node.user.usage"
   },
   {
+   "path": "node user legacy-sessions",
+   "help": "Sessions whose client never stores the refresh token it is sent (not rotated)",
+   "options": [
+    {
+     "name": "--end",
+     "dest": "end",
+     "help": "Sign every one of them out"
+    }
+   ],
+   "action": null
+  },
+  {
    "path": "node user export",
    "help": "Print users, roles and key hashes as JSON (never tokens)",
    "options": [],
