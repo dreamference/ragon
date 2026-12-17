@@ -635,7 +635,7 @@ def post_json_from(oauth, path, fields, extra):
 
 def test_the_setup_route_says_whether_the_first_account_is_still_to_make(oauth, store):
     status, _, body = oauth.handle("GET", "/ragon/v1/setup", {}, b"")
-    assert (status, body) == (200, {"setup": True, "local": False, "node": "box"})
+    assert (status, body) == (200, {"setup": True, "local": False, "node": "box", "company": False})
     assert oauth.handle("GET", "/ragon/v1/setup", LOCAL, b"")[2]["local"] is True
     store.ensure_service_account("node-1")  # `node migrate` alone leaves the first account to make
     assert oauth.handle("GET", "/ragon/v1/setup", {}, b"")[2]["setup"] is True

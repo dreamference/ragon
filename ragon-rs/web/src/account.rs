@@ -87,7 +87,7 @@ pub(crate) async fn forward(
     accept: Option<&axum::http::HeaderValue>,
     peer: Option<SocketAddr>,
     bytes: axum::body::Bytes,
-) -> Result<(StatusCode, Option<axum::http::HeaderValue>, Option<axum::http::HeaderValue>, axum::body::Bytes), Response> {
+) -> Result<(StatusCode, Option<axum::http::HeaderValue>, Option<axum::http::HeaderValue>, Option<axum::http::HeaderValue>, axum::body::Bytes), Response> {
     let effective_url = server.config.accounts_url.clone().or_else(|| {
         if server.config.accounts_addr == crate::web_login::ACCOUNTS_OFF {
             Some(crate::web_login::ACCOUNTS_OFF.to_string())
@@ -129,10 +129,11 @@ pub(crate) async fn forward(
             let status = response.status();
             let resp_ct = response.headers().get(header::CONTENT_TYPE).cloned();
             let resp_cd = response.headers().get(header::CONTENT_DISPOSITION).cloned();
+            let wait = response.headers().get(header::RETRY_AFTER).cloned();
             let Ok(collected) = axum::body::to_bytes(Body::new(response.into_body()), MAX_ANSWER).await else {
                 return Err(failure(StatusCode::BAD_GATEWAY, "The accounts service's answer could not be read."));
             };
-            Ok((status, resp_ct, resp_cd, collected))
+            Ok((status, resp_ct, resp_cd, wait, collected))
         }
     }
 }
@@ -147,6 +148,8 @@ pub async fn proxy(State(server): State<Arc<Server>>, request: Request) -> Respo
     };
     let target = parts.uri.path_and_query().map(|value| value.as_str().to_string()).unwrap_or_else(|| parts.uri.path().to_string());
     let peer = parts.extensions.get::<ConnectInfo<SocketAddr>>().map(|info| info.0);
+    // Behind a proxy on this node the browser is the one it names, so its attempts are not the node's own.
+    let peer = server.relay_addr(peer, &parts.headers);
     match forward(
         &server,
         parts.method,
@@ -160,11 +163,14 @@ pub async fn proxy(State(server): State<Arc<Server>>, request: Request) -> Respo
     .await
     {
         Err(err) => err,
-        Ok((status, content_type, resp_cd, collected)) => {
+        Ok((status, content_type, resp_cd, wait, collected)) => {
             let attachment = resp_cd.filter(|_| disposition);
             let mut answer = (status, collected).into_response();
             if let Some(value) = content_type {
                 answer.headers_mut().insert(header::CONTENT_TYPE, value);
+            }
+            if let Some(value) = wait {
+                answer.headers_mut().insert(header::RETRY_AFTER, value);
             }
             if let Some(value) = attachment {
                 answer.headers_mut().insert(header::CONTENT_DISPOSITION, value);

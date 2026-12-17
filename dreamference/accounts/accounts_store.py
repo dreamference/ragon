@@ -32,6 +32,14 @@ from dreamference.accounts.accounts_forgejo_client import AccountsForgejoClient
 PASSWORD_OK: Final[str] = "ok"
 PASSWORD_WRONG: Final[str] = "wrong"
 PASSWORD_EMPTY: Final[str] = "empty"
+PASSWORD_NONE: Final[str] = "none"
+# "No password credential" (a person who signs in only with the company account): not a hash, so
+# no password verifies against it, the empty one included.
+NO_PASSWORD_HASH: Final[str] = "!"
+NO_CREDENTIAL: Final[str] = (
+    "{name} has no password: an admin sets a temporary one with"
+    " `ragon-admin node sso temp-password`."
+)
 ROLE_ADMIN: Final[str] = "admin"
 ROLE_USER: Final[str] = "user"
 USERNAME_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9._-]{1,32}$")
@@ -336,8 +344,9 @@ class AccountsStore:
             password: The password typed again.
 
         Returns:
-            str: `empty` when the account has no password (a step-up then proves nothing, so even
-                a typed empty string is not accepted), `ok` when it matches, otherwise `wrong`.
+            str: `none` when the account has no password credential, `empty` when its password is
+                the empty one (a step-up then proves nothing, so even a typed empty string is not
+                accepted), `ok` when it matches, otherwise `wrong`.
         """
         row = self.db.execute(
             "SELECT password_hash, service FROM users WHERE username_lower = ? AND removed IS NULL",
@@ -345,6 +354,8 @@ class AccountsStore:
         ).fetchone()
         if row is None or row["service"]:
             return PASSWORD_WRONG
+        if row["password_hash"] == NO_PASSWORD_HASH:
+            return PASSWORD_NONE
         try:
             self._hasher.verify(row["password_hash"], "")
             return PASSWORD_EMPTY
@@ -357,9 +368,16 @@ class AccountsStore:
         return PASSWORD_OK
 
     def set_password(self, name: str, password: str) -> None:
-        """Sets a new password and clears the must-change flag."""
+        """Sets a new password and clears the must-change flag.
+
+        Raises:
+            AccountsError: Also for an account with no password credential: only
+                `reset_password(..., first=True)` gives one.
+        """
         self.check_password(password)
         row = self._row(name)
+        if row["password_hash"] == NO_PASSWORD_HASH:
+            raise AccountsError(NO_CREDENTIAL.format(name=row["username"]))
         self.db.execute(
             "UPDATE users SET password_hash = ?, must_change = 0 WHERE user_id = ?",
             (self._hasher.hash(password), row["user_id"]),
@@ -367,16 +385,20 @@ class AccountsStore:
         self.db.commit()
         self.audit("password", row["username"], "user", "ok")
 
-    def reset_password(self, name: str) -> str:
+    def reset_password(self, name: str, first: bool = False) -> str:
         """Sets a random one-time password, requires a change, revokes the refresh tokens.
 
         Args:
             name: The user.
+            first: Also for an account with no password credential (the audited temporary
+                password, which the second step guards).
 
         Returns:
             str: The one-time password, returned once and kept nowhere.
         """
         row = self._row(name)
+        if row["password_hash"] == NO_PASSWORD_HASH and not first:
+            raise AccountsError(NO_CREDENTIAL.format(name=row["username"]))
         one_time = secrets.token_urlsafe(12)
         self.db.execute(
             "UPDATE users SET password_hash = ?, must_change = 1 WHERE user_id = ?",
@@ -420,6 +442,8 @@ class AccountsStore:
             AccountsError: When demoting the last admin.
         """
         row = self._row(name)
+        if role == ROLE_ADMIN and row["password_hash"] == NO_PASSWORD_HASH:
+            raise AccountsError(NO_CREDENTIAL.format(name=row["username"]))
         if role != ROLE_ADMIN and row["role"] == ROLE_ADMIN and self._admins() <= 1:
             raise AccountsError(f"{row['username']} is the last admin of {self.primary_name}.")
         self.db.execute("UPDATE users SET role = ? WHERE user_id = ?", (role, row["user_id"]))

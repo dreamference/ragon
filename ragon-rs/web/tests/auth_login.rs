@@ -102,7 +102,11 @@ async fn accounts() -> String {
                     // Another account's JWT.
                     (200, json!({ "username": "bea", "user_id": 8, "role": "user", "binding_verified": false }))
                 } else if first.starts_with("POST /oauth/device/approve") && bearer_ok {
-                    (200, json!({ "approved": body.contains("ABCD1234") }))
+                    if body.contains("\"deny\"") {
+                        (200, json!({ "approved": false, "denied": true }))
+                    } else {
+                        (200, json!({ "approved": body.contains("ABCD1234") }))
+                    }
                 } else {
                     (401, json!({ "error": "invalid_token" }))
                 };
@@ -712,6 +716,30 @@ async fn signin_script_and_v1_access_routes_sign_in_refresh_attach_and_approve_d
     .await;
     assert_eq!(st_dev, StatusCode::OK, "{body_dev}");
     assert_eq!(serde_json::from_str::<Value>(&body_dev).unwrap()["state"], "approved");
+
+    // The page's Deny posts the same route with a decision; it is passed on, not rejected.
+    let (st_deny, body_deny) = call(
+        &server,
+        post_json(
+            "/api/admin/v1/access/device-approvals",
+            Some("at1"),
+            json!({ "user_code": "ABCD1234", "decision": "deny" }),
+        ),
+    )
+    .await;
+    assert_eq!(st_deny, StatusCode::OK, "{body_deny}");
+    let denied: Value = serde_json::from_str(&body_deny).unwrap();
+    assert_eq!((denied["state"].as_str(), denied["approved"].as_bool()), (Some("denied"), Some(false)));
+    let (st_bad, _) = call(
+        &server,
+        post_json(
+            "/api/admin/v1/access/device-approvals",
+            Some("at1"),
+            json!({ "user_code": "ABCD1234", "decision": "maybe" }),
+        ),
+    )
+    .await;
+    assert_eq!(st_bad, StatusCode::BAD_REQUEST);
 
     let del_req = req("DELETE", "/api/admin/v1/access/session")
         .header(header::AUTHORIZATION, "Bearer at1")

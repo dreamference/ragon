@@ -65,6 +65,10 @@ fn get(path: &str, cookie: &str) -> Request<Body> {
 /// A stand-in accounts service: answers every request with 201 and a fixed body, and records each
 /// request's head and body.
 async fn stand_in() -> (String, Arc<Mutex<Vec<String>>>) {
+    stand_in_answering("201 Created", "", r#"{"key":"sk-ragon-test"}"#).await
+}
+
+async fn stand_in_answering(status: &'static str, extra: &'static str, body: &'static str) -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -94,8 +98,7 @@ async fn stand_in() -> (String, Arc<Mutex<Vec<String>>>) {
                         }
                     }
                 }
-                let body = r#"{"key":"sk-ragon-test"}"#;
-                let answer = format!("HTTP/1.1 201 Created\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+                let answer = format!("HTTP/1.1 {status}\r\n{extra}content-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
                 let _ = stream.write_all(answer.as_bytes()).await;
             });
         }
@@ -181,6 +184,106 @@ async fn the_proxy_names_the_browser_for_the_gate_and_never_passes_a_mark_the_br
         assert!(sent.contains(named), "{sent}");
         assert_eq!(sent.matches("x-ragon-peer").count(), 1, "{sent}");
         assert!(!sent.contains("x-ragon-local"), "{sent}");
+    }
+}
+
+#[tokio::test]
+async fn a_password_sign_in_names_the_browser_or_the_proxys_client() {
+    let scratch = scratch("signin-peer");
+    let (url, seen) = stand_in().await;
+    let mut built = config(&scratch.0, Some(url.clone()));
+    built.accounts_addr = url.trim_start_matches("http://").to_string();
+    let server = Arc::new(Server::new(built).unwrap());
+    let cookie = cookie(&server).await;
+    let phone: std::net::SocketAddr = "192.168.1.30:50000".parse().unwrap();
+    let front: std::net::SocketAddr = "127.0.0.1:50000".parse().unwrap();
+    for (peer, forwarded, named) in [
+        (Some(phone), Some("203.0.113.9"), "x-ragon-peer: 192.168.1.30"),
+        (Some(front), None, "x-ragon-peer: 127.0.0.1"),
+        (Some(front), Some("198.51.100.1, 203.0.113.9"), "x-ragon-peer: 203.0.113.9"),
+        (Some(front), Some("nonsense"), "x-ragon-peer: unknown"),
+        (None, None, "x-ragon-peer: unknown"),
+    ] {
+        let mut request = Request::builder()
+            .method("POST")
+            .uri("/api/auth/login")
+            .header(header::HOST, HOST)
+            .header(header::ORIGIN, ORIGIN)
+            .header(header::COOKIE, &cookie)
+            .header(header::CONTENT_TYPE, "application/json");
+        if let Some(value) = forwarded {
+            request = request.header("x-forwarded-for", value);
+        }
+        let mut request = request.body(Body::from(r#"{"username":"t-alice","password":""}"#)).unwrap();
+        if let Some(address) = peer {
+            request.extensions_mut().insert(axum::extract::ConnectInfo(address));
+        }
+        call(&server, request).await;
+        let sent = seen.lock().unwrap().pop().unwrap().to_ascii_lowercase();
+        assert!(sent.starts_with("post /oauth/token") && sent.contains(named), "{sent}");
+    }
+}
+
+/// Every route that reaches a limited entry point of the accounts service, through a local
+/// reverse proxy: the service must be told the proxy's client, and the browser how long to wait.
+#[tokio::test]
+async fn every_password_and_device_code_route_names_the_browser_and_keeps_retry_after() {
+    let scratch = scratch("limited");
+    let (url, seen) = stand_in_answering("400 Bad Request", "retry-after: 900\r\n", r#"{"error":"invalid_grant"}"#).await;
+    let mut built = config(&scratch.0, Some(url.clone()));
+    built.accounts_addr = url.trim_start_matches("http://").to_string();
+    let server = Arc::new(Server::new(built).unwrap());
+    let cookie = cookie(&server).await;
+    let front: std::net::SocketAddr = "127.0.0.1:50000".parse().unwrap();
+    let sign_in = r#"{"username":"t-alice","password":"x"}"#;
+    let code = r#"{"user_code":"AAAA-AAAA"}"#;
+    let grant = r#"{"grant_type":"password","username":"t-alice","password":"x"}"#;
+    let mut wrong = Vec::new();
+    for (uri, body) in [
+        ("/api/auth/login", sign_in),
+        ("/api/auth/device", code),
+        ("/api/admin/v1/access/logins", sign_in),
+        ("/api/admin/v1/access/device-approvals", code),
+        ("/api/admin/v1/account/token", grant),
+        ("/oauth/token", grant),
+    ] {
+        let mut request = Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header(header::HOST, HOST)
+            .header(header::ORIGIN, ORIGIN)
+            .header(header::COOKIE, &cookie)
+            .header(header::AUTHORIZATION, "Bearer abc")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("x-forwarded-for", "203.0.113.9")
+            .body(Body::from(body))
+            .unwrap();
+        request.extensions_mut().insert(axum::extract::ConnectInfo(front));
+        let (status, headers, _) = call(&server, request).await;
+        let sent = seen.lock().unwrap().pop().unwrap_or_default().to_ascii_lowercase();
+        if !sent.contains("x-ragon-peer: 203.0.113.9") || headers.get(header::RETRY_AFTER).map(|value| value.as_bytes()) != Some(b"900") {
+            wrong.push(format!("{uri} {status} peer={} retry={:?}", sent.lines().find(|line| line.starts_with("x-ragon-peer")).unwrap_or("none"), headers.get(header::RETRY_AFTER)));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[tokio::test]
+async fn a_proxied_browser_is_the_last_forwarded_address_and_never_the_node_itself() {
+    let scratch = scratch("forwarded");
+    let server = Arc::new(Server::new(config(&scratch.0, None)).unwrap());
+    let front = Some("127.0.0.1".parse().unwrap());
+    let named = |values: &[&str]| {
+        let mut headers = axum::http::HeaderMap::new();
+        for value in values {
+            headers.append("x-forwarded-for", value.parse().unwrap());
+        }
+        server.sign_in_peer(front, &headers)
+    };
+    assert_eq!(named(&["127.0.0.1", "203.0.113.9"]), "203.0.113.9", "the proxy's own line is the last");
+    assert_eq!(named(&["198.51.100.1, 203.0.113.9"]), "203.0.113.9");
+    for claimed in ["127.0.0.1", "::1", "::ffff:127.0.0.1"] {
+        assert_eq!(named(&[claimed]), "unknown", "{claimed}");
     }
 }
 

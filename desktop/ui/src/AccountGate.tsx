@@ -8,10 +8,51 @@ import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 
 
 import {
   checkForm, chipText, dismissible, nodeName, refusalText, say,
-  type AccountState, type AccountView, type FieldName, type FormFields, type FormMode, type SignInAnswer,
+  type AccountState, type AccountView, type CompanyStartAnswer, type FieldName, type FormFields, type FormMode, type SignInAnswer,
 } from "./account";
 
 export type Submit = (mode: FormMode, username: string, password: string) => Promise<SignInAnswer>;
+
+/** The company-account choice: the main process starts the server's device-code login and opens the page. */
+export interface Company {
+  start: () => Promise<CompanyStartAnswer>;
+  cancel: () => Promise<unknown>;
+}
+
+/** Where the company sign-in is: not started, waiting with the code to compare, or ended with a word. */
+export interface CompanyStatus {
+  code: string | null;
+  error: string | null;
+  busy: boolean;
+  /** The server's id of the login this code belongs to: only its own completion ends the wait. */
+  loginId?: string | null;
+}
+
+export const COMPANY_IDLE: CompanyStatus = { code: null, error: null, busy: false };
+
+/** The server's `account/login/completed`, as the window saw it. */
+export interface CompanyEnded {
+  seq: number;
+  success: boolean;
+  loginId: string | null;
+}
+
+/** Whether a completion is the one of the login now waiting: a cancelled earlier login's is not. */
+export function endsThisLogin(status: CompanyStatus, ended: CompanyEnded): boolean {
+  return status.loginId != null && ended.loginId === status.loginId;
+}
+
+/** One press of the company button: the code to compare, or the reason it did not start. */
+export async function pressCompany(text: Record<string, string>, company: Company): Promise<{ status: CompanyStatus; timeoutMs: number }> {
+  let answer: CompanyStartAnswer;
+  try {
+    answer = await company.start();
+  } catch (error) {
+    answer = { ok: false, message: error instanceof Error ? error.message : String(error) };
+  }
+  if (answer.ok) return { status: { code: answer.userCode, error: null, busy: false, loginId: answer.loginId }, timeoutMs: answer.timeoutMs };
+  return { status: { code: null, error: answer.message || say(text, "CompanyDenied"), busy: false }, timeoutMs: 0 };
+}
 
 /** What the dialog shows besides its fields: an error at a field, or the empty-password question. */
 export interface FormStatus {
@@ -65,8 +106,13 @@ export function AccountGate(props: {
   onSignedIn: () => void;
   onRetry: () => void;
   onDismiss: () => void;
+  /** The company-account choice; absent in a browser and an editor. */
+  company?: Company;
+  /** The server's `account/login/completed`, as the window saw it: a number that changes and whether it worked. */
+  companyEnded?: CompanyEnded | null;
   /** For the test renderer: the status to draw first. */
   initial?: Partial<FormStatus>;
+  initialCompany?: Partial<CompanyStatus>;
 }) {
   const { state, view } = props;
   const text = state.text;
@@ -74,6 +120,9 @@ export function AccountGate(props: {
   const [status, setStatus] = useState<FormStatus>({ mode: firstMode(view), error: null, field: null, askEmpty: false, busy: false, ...props.initial });
   const [fields, setFields] = useState<FormFields>({ username: "", password: "", confirm: "" });
   const inputs = { username: useRef<HTMLInputElement>(null), password: useRef<HTMLInputElement>(null), confirm: useRef<HTMLInputElement>(null) };
+  const [companyStatus, setCompanyStatus] = useState<CompanyStatus>({ ...COMPANY_IDLE, ...props.initialCompany });
+  const companyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const companyButton = useRef<HTMLButtonElement>(null);
   const askButton = useRef<HTMLButtonElement>(null);
   const note = useRef<HTMLButtonElement>(null);
   // The focus follows the dialog: to the field an error names, to the question, else the first field.
@@ -82,6 +131,38 @@ export function AccountGate(props: {
     if (status.askEmpty) askButton.current?.focus();
     else (inputs[status.field ?? "username"].current ?? note.current)?.focus();
   }, [status.askEmpty, status.field, status.mode, status.busy, status.error]);
+
+  const stopTimer = () => {
+    if (companyTimer.current) clearTimeout(companyTimer.current);
+    companyTimer.current = null;
+  };
+  useEffect(() => stopTimer, []);
+  // The server said the login is over: a failure ends the wait with a word; a success is the account's own update.
+  useEffect(() => {
+    const ended = props.companyEnded;
+    if (!ended || !endsThisLogin(companyStatus, ended)) return;
+    stopTimer();
+    setCompanyStatus({ code: null, error: ended.success ? null : say(text, "CompanyDenied"), busy: false });
+  }, [props.companyEnded?.seq]);
+  const startCompany = async () => {
+    if (!props.company || companyStatus.busy || companyStatus.code) return;
+    setCompanyStatus({ ...COMPANY_IDLE, busy: true });
+    const next = await pressCompany(text, props.company);
+    setCompanyStatus(next.status);
+    if (next.status.code && next.timeoutMs > 0) {
+      stopTimer();
+      companyTimer.current = setTimeout(() => {
+        void props.company?.cancel();
+        setCompanyStatus({ code: null, error: say(text, "CompanyTimedOut"), busy: false });
+      }, next.timeoutMs);
+    }
+  };
+  const cancelCompany = () => {
+    stopTimer();
+    void props.company?.cancel();
+    setCompanyStatus(COMPANY_IDLE);
+    companyButton.current?.focus();
+  };
 
   const close = dismissible(view) ? props.onDismiss : null;
   const keys = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -96,7 +177,8 @@ export function AccountGate(props: {
     }
     if (event.key !== "Escape") return;
     event.preventDefault();
-    if (status.askEmpty) setStatus({ ...status, askEmpty: false, field: "password" });
+    if (companyStatus.code) cancelCompany();
+    else if (status.askEmpty) setStatus({ ...status, askEmpty: false, field: "password" });
     else if (view.kind === "signIn" && status.mode === "create") switchMode("signIn");
     else close?.();
   };
@@ -135,6 +217,7 @@ export function AccountGate(props: {
 
   const create = status.mode === "create";
   const first = view.kind === "createFirst";
+  const companyOffered = Boolean(props.company) && state.company === true && view.kind === "signIn" && !create;
   const title = first ? say(text, "CreateFirstTitle", node) : create ? say(text, "CreateTitle", node) : say(text, "SignInTitle", node);
   const hint = first ? say(text, "CreateFirstHint", node) : create ? say(text, "CreateHint") : say(text, "SignInHint");
   const invalid = (field: FieldName) => (status.error && status.field === field ? true : undefined);
@@ -178,6 +261,24 @@ export function AccountGate(props: {
             </div>
           </form>
         )}
+        {companyOffered && !status.askEmpty ? (
+          <div className="account-company">
+            {companyStatus.code ? (
+              <>
+                <p className="account-code" role="status" aria-live="polite">{say(text, "CompanyCode", companyStatus.code)}</p>
+                <p className="dialog-note">{say(text, "CompanyWaiting")}</p>
+                <div className="buttons dialog-buttons"><button type="button" onClick={cancelCompany}>{say(text, "CompanyCancel")}</button></div>
+              </>
+            ) : (
+              <>
+                {companyStatus.error ? <p className="account-error" role="alert">{companyStatus.error}</p> : null}
+                <div className="buttons dialog-buttons">
+                  <button ref={companyButton} type="button" disabled={status.busy || companyStatus.busy} onClick={() => void startCompany()}>{say(text, "CompanySignIn")}</button>
+                </div>
+              </>
+            )}
+          </div>
+        ) : null}
       </section>
     </div>
   );

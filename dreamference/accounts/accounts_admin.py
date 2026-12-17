@@ -25,6 +25,7 @@ from dreamference.accounts.accounts_store import (
     AccountsStore,
 )
 from dreamference.accounts.accounts_thread_move import AccountsThreadMove
+from dreamference.accounts.accounts_unlocks import AccountsUnlocks
 from dreamference.accounts.accounts_usage import AccountsUsage
 from dreamference.accounts.refresh_rotation import RefreshRotation
 from dreamference.config.ports import DEFAULT_MODEL_PORT
@@ -133,6 +134,36 @@ class AccountsAdmin:
         legacy.add_argument("--end", action="store_true", help="Sign every one of them out")
         sub.add_parser("export", help="Print users, roles and key hashes as JSON (never tokens)")
         sub.add_parser("import", help="Import an export").add_argument("file")
+
+    @classmethod
+    def add_unlock_parser(
+        cls, subparsers: "argparse._SubParsersAction[argparse.ArgumentParser]"
+    ) -> None:
+        """Adds `ragon-admin accounts unlock <user>`."""
+        accounts = subparsers.add_parser("accounts", help="Sign-in locks of the accounts")
+        sub = accounts.add_subparsers(dest="accounts_command", required=True)
+        unlock = sub.add_parser("unlock", help="Clear an account's sign-in lock")
+        unlock.add_argument("name", help="The person's account")
+
+    @classmethod
+    def run_unlock(cls, args: argparse.Namespace, store: AccountsStore | None = None) -> int:
+        """Clears one account's sign-in lock, on the primary."""
+        from dreamference.node.node_settings import NodeSettings
+
+        pinned = NodeSettings.pinned_primary()
+        if pinned:
+            cls._say(
+                f"❌ This node is a secondary of {pinned}: it keeps no accounts. Run"
+                " `ragon-admin accounts unlock` on the primary."
+            )
+            return 1
+        store = store or AccountsStore()
+        if args.name.lower() not in {user["username"].lower() for user in store.list_users()}:
+            cls._say(f"❌ No account named {args.name}.")
+            return 1
+        AccountsUnlocks(store).record(args.name)
+        cls._say(f"✅ {args.name} may sign in again.")
+        return 0
 
     @classmethod
     def _add_move_parser(cls, sub: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:

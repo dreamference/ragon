@@ -15,8 +15,14 @@ import { nodeScript } from "./test-ragon";
 
 const STATE = {
   lang: "de", text: { SignInAction: "Anmelden", CreateFirstTitle: "Das erste Konto auf {0} anlegen" }, reachable: true, accounts: true,
-  setup: true, local: true, node: "box", primary: "box", signedIn: false, user: null, role: null, apiKey: false, error: null,
+  setup: true, local: true, node: "box", primary: "box", company: false, signedIn: false, user: null, role: null, apiKey: false, error: null,
 };
+
+it("reads the company flag of the status and defaults it to false", () => {
+  const line = (extra: object) => JSON.stringify({ lang: "en", text: {}, reachable: true, accounts: true, ...extra });
+  expect(parseState(line({ company: true })).company).toBe(true);
+  expect(parseState(line({})).company).toBe(false);
+});
 
 describe("the window's account state", () => {
   it("reads the last JSON line and keeps only what it knows", () => {

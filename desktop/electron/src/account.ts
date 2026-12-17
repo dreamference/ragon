@@ -28,6 +28,8 @@ export interface AccountState {
   local: boolean;
   node: string | null;
   primary: string | null;
+  /** Company sign-in can be started on this node. */
+  company: boolean;
   signedIn: boolean;
   user: string | null;
   role: string | null;
@@ -60,6 +62,7 @@ export function parseState(stdout: string): AccountState {
     local: value.local === true,
     node: str(value.node),
     primary: str(value.primary),
+    company: value.company === true,
     signedIn: value.signedIn === true,
     user: str(value.user),
     role: str(value.role),

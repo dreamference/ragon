@@ -12,7 +12,7 @@ import {
   accountView, checkForm, dismissible, ENGLISH, isGate, refusalText, say, validUsername,
   type AccountState, type AccountView, type SignInAnswer,
 } from "./account";
-import { AccountChip, AccountGate, pressSend, wrapFocus, type FormStatus, type Submit } from "./AccountGate";
+import { AccountChip, AccountGate, COMPANY_IDLE, endsThisLogin, pressCompany, pressSend, wrapFocus, type FormStatus, type Submit } from "./AccountGate";
 import gateSource from "./AccountGate.tsx?raw";
 import accountSource from "./account.ts?raw";
 import tableText from "../../../ragon-rs/tests/fixtures/account-text.json?raw";
@@ -243,5 +243,43 @@ describe("the faces as drawn", () => {
     };
     for (const [name, body] of Object.entries(faces)) fs.writeFileSync(`${dir}/${name}.html`, page(body));
     expect(fs.readdirSync(dir).filter((file) => file.endsWith(".html"))).toHaveLength(5);
+  });
+});
+
+describe("company-account sign-in", () => {
+  const signedOut = state({ reachable: true, accounts: true });
+  const noop = async () => ({ ok: true });
+
+  it("shows the code the main process returns, and the reason when it cannot start", async () => {
+    const ok = await pressCompany({}, { start: async () => ({ ok: true, loginId: "L1", userCode: "ABCD-EFGH", timeoutMs: 900_000 }), cancel: noop });
+    expect(ok).toEqual({ status: { code: "ABCD-EFGH", error: null, busy: false, loginId: "L1" }, timeoutMs: 900_000 });
+    const refused = await pressCompany({}, { start: async () => ({ ok: false, message: "no provider" }), cancel: noop });
+    expect(refused.status).toEqual({ code: null, error: "no provider", busy: false });
+    const thrown = await pressCompany({}, { start: async () => { throw new Error("gone"); }, cancel: noop });
+    expect(thrown.status.error).toBe("gone");
+  });
+
+  it("only the completion of the login now waiting ends the wait, not a cancelled earlier one's", () => {
+    const waiting = { code: "ABCD-EFGH", error: null, busy: false, loginId: "L2" };
+    expect(endsThisLogin(waiting, { seq: 1, success: false, loginId: "L1" })).toBe(false);
+    expect(endsThisLogin(waiting, { seq: 2, success: false, loginId: null })).toBe(false);
+    expect(endsThisLogin(waiting, { seq: 3, success: true, loginId: "L2" })).toBe(true);
+    expect(endsThisLogin(COMPANY_IDLE, { seq: 4, success: false, loginId: "L1" })).toBe(false);
+  });
+
+  it("offers the button only when the node says company sign-in can start", () => {
+    const view = { kind: "signIn" } as const;
+    const draw = (state: AccountState) => renderToStaticMarkup(createElement(AccountGate, { state, view, submit: vi.fn() as unknown as Submit, onSignedIn() {}, onRetry() {}, onDismiss() {}, company: { start: vi.fn(), cancel: vi.fn() } }));
+    expect(draw(signedOut)).not.toContain("Sign in with company account");
+    expect(draw({ ...signedOut, company: true })).toContain("Sign in with company account");
+    expect(draw(state({ reachable: true, accounts: true, company: true }, "de"))).toContain("Mit dem Firmenkonto anmelden");
+  });
+
+  it("while waiting it shows the code, the wait and Cancel, in the user's language", () => {
+    const fr = state({ reachable: true, accounts: true, company: true }, "fr");
+    const html = renderToStaticMarkup(createElement(AccountGate, { state: fr, view: { kind: "signIn" }, submit: vi.fn() as unknown as Submit, onSignedIn() {}, onRetry() {}, onDismiss() {}, company: { start: vi.fn(), cancel: vi.fn() }, initialCompany: { ...COMPANY_IDLE, code: "ABCD-EFGH" } }));
+    expect(html).toContain("ABCD-EFGH");
+    expect(html).toContain("Annuler");
+    expect(html).not.toContain("Se connecter avec le compte d'entreprise");
   });
 });

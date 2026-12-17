@@ -41,6 +41,7 @@ import { monitorChip } from "./monitor";
 import { addRepeating, addTask, dropRepeating, dropTask, listRepeating, nightStatus, readReport, readReports, readTasks, runNow, taskDetails } from "./night";
 import { applyTask, taskNote } from "./night";
 import { accountState, signOut } from "./account";
+import { CompanyLogin } from "./company-login";
 import { POLICY, vetDesktopAccount } from "../../shared/policy";
 import { ARCHIVE, nightUnread, searchArchive } from "./nightinbox";
 import { writeWorkAttachment } from "./attachments";
@@ -151,8 +152,13 @@ export async function main(options: MainOptions): Promise<void> {
     const list = terminals.list();
     for (const target of windows()) send(target, { channel: "terminals", payload: list });
   };
+  // The company-account sign-in (company-login.ts): the server's device-code login, its page in the system browser.
+  const companyLogin = new CompanyLogin((url) => shell.openExternal(url));
   const deliver = (message: ForView) => {
     if (message.channel === "work://message") {
+      // The server ended a login on its own: this process forgets it (a cancelled one is already forgotten).
+      const ended = message.payload as { method?: unknown; params?: { loginId?: unknown } } | null;
+      if (ended?.method === "account/login/completed" && typeof ended.params?.loginId === "string") companyLogin.finished(ended.params.loginId);
       // A finished turn, an approval or a question waiting: a notification, as Settings › Notifications says;
       // a click shows the thread.
       const notice = notices.take(message.payload, () => prefs.read());
@@ -793,8 +799,14 @@ export async function main(options: MainOptions): Promise<void> {
       }
       case "account/signIn":
         return adminSession.signIn(server, message.mode, message.username, message.password);
+      case "account/companyStart":
+        return companyLogin.start(server);
+      case "account/companyCancel":
+        await companyLogin.cancel(server);
+        return { ok: true };
       case "account/signOut":
         adminSession.clear();
+        await companyLogin.cancel(server);
         return signOut(server, findRagon(resourcesPath()));
       case "work/stop":
         server.stop();

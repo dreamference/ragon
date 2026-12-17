@@ -43,6 +43,12 @@ PRIMARY = {
 PEMS: dict[str, bytes] = {}
 
 
+@pytest.fixture(autouse=True)
+def _no_key_registration(monkeypatch):
+    """Pinning asks the primary for the node's key (test_accounts_limiter covers it)."""
+    monkeypatch.setattr(AccountsSecondary, "ask", lambda *_a, **_k: (200, {}))
+
+
 @pytest.fixture(scope="module", autouse=True)
 def _cas(tmp_path_factory):
     """Two real CA certificates: the primary's and an impostor's (the fingerprint parses them)."""
