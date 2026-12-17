@@ -19,7 +19,7 @@ import socket
 import subprocess
 import sys
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import (
@@ -584,25 +584,51 @@ class NodeServe:
 
         NodeJob.prune()
         for record in NodeJob.records():
-            settled = NodeJob.reconcile(record["id"]) or record
-            listed = {
-                key: settled.get(key)
-                for key in (
-                    "id",
-                    "status",
-                    "command",
-                    "branch",
-                    "submitted",
-                    "finished",
-                    "exit_code",
-                    "note",
-                    "fetched",
-                    "out_files",
-                )
-            }
-            listed["prune_after"] = NodeJob.prune_after(settled)
-            _say(json.dumps(listed))
+            _say(json.dumps(cls.job_row(NodeJob.reconcile(record["id"]) or record)))
         return 0
+
+    @classmethod
+    def job_rows(cls) -> list[dict[str, Any]]:
+        """What `job-list` tells, read without pruning or writing anything.
+
+        A job past its keep is still listed, and a dead job is told as failed at the time of
+        asking; its record is left for the `job-list` verb to settle.
+
+        Returns:
+            List[Dict[str, Any]]: One row for each job, oldest first.
+        """
+        from dreamference.node.node_job import NodeJob
+
+        return [
+            cls.job_row(NodeJob.settle(record["id"])[0] or record) for record in NodeJob.records()
+        ]
+
+    @classmethod
+    def job_row(cls, record: dict[str, Any]) -> dict[str, Any]:
+        """Args: record: A job's record.
+
+        Returns:
+            Dict[str, Any]: The fields of it a sender is told.
+        """
+        from dreamference.node.node_job import NodeJob
+
+        listed = {
+            key: record.get(key)
+            for key in (
+                "id",
+                "status",
+                "command",
+                "branch",
+                "submitted",
+                "finished",
+                "exit_code",
+                "note",
+                "fetched",
+                "out_files",
+            )
+        }
+        listed["prune_after"] = NodeJob.prune_after(record)
+        return listed
 
     @classmethod
     def job_by_id(cls, operation: str, arguments: list[str]) -> int | None:

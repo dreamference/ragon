@@ -7,6 +7,7 @@ from typing import Final
 PEER_COMMAND: Final[str] = "peer"
 INFO: Final[str] = "info"
 NIGHT_STATUS: Final[str] = "night-status"
+JOB_LIST: Final[str] = "job-list"
 USAGE_EXIT: Final[int] = 2
 
 
@@ -32,6 +33,10 @@ class PeerCommand:
             NIGHT_STATUS, help="Print what this node tells a paired node about a night task"
         )
         status.add_argument("id", help="The task's id")
+        commands.add_parser(
+            JOB_LIST,
+            help="Print what this node tells a paired node about its jobs, one JSON line each",
+        )
         return parser
 
     @classmethod
@@ -49,8 +54,14 @@ class PeerCommand:
             from dreamference.night_shift.night_shift_remote import NightShiftRemote
 
             return NightShiftRemote.serve(NIGHT_STATUS, [args.id])
+        if command == JOB_LIST:
+            from dreamference.node.node_serve import NodeServe
+
+            for row in NodeServe.job_rows():
+                print(json.dumps(row))
+            return 0
         if command != INFO:
-            print("usage: ragon-admin peer {info,night-status <id>}")
+            print("usage: ragon-admin peer {info,night-status <id>,job-list}")
             return USAGE_EXIT
         from dreamference.node.node_serve import NodeServe
 
