@@ -1040,10 +1040,12 @@ LINUX_ONLY_TESTS = {
             "test_the_lan_copy_key_only_reads_the_folder_and_only_from_the_lan",
             "test_the_lan_copy_leaves_the_donors_own_key_when_its_file_has_no_final_newline",
         ),
+        "darwin",
     ),
     "test_accounts_thread_move.py": (
         "the open-database check scans /proc/*/fd (accounts_thread_move.py _refuse_open)",
         ("test_dry_run_changes_nothing_and_an_open_database_refuses_the_move",),
+        "darwin",
     ),
     "test_node_pairing.py": (
         "the paired model-probe trust is Linux-only (node_model_probe.py PairedModelTrust.current)",
