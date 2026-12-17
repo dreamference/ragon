@@ -214,6 +214,51 @@
   },
   {
    "page": "accounts",
+   "id": "node.signing-key.auto",
+   "kind": "action",
+   "action": "node.signing-key.auto",
+   "perNode": false
+  },
+  {
+   "page": "accounts",
+   "id": "node.signing-key.auto.days",
+   "kind": "field",
+   "action": "node.signing-key.auto",
+   "field": "days",
+   "perNode": false
+  },
+  {
+   "page": "accounts",
+   "id": "node.signing-key.auto.reason",
+   "kind": "field",
+   "action": "node.signing-key.auto",
+   "field": "reason",
+   "perNode": false
+  },
+  {
+   "page": "accounts",
+   "id": "node.signing-key.rotate",
+   "kind": "action",
+   "action": "node.signing-key.rotate",
+   "perNode": false
+  },
+  {
+   "page": "accounts",
+   "id": "node.signing-key.rotate-and-retire",
+   "kind": "action",
+   "action": "node.signing-key.rotate-and-retire",
+   "perNode": false
+  },
+  {
+   "page": "accounts",
+   "id": "node.signing-key.rotate.acknowledgeOldMembers",
+   "kind": "field",
+   "action": "node.signing-key.rotate",
+   "field": "acknowledgeOldMembers",
+   "perNode": false
+  },
+  {
+   "page": "accounts",
    "id": "node.sso.approve",
    "kind": "action",
    "action": "node.sso.approve",
@@ -263,6 +308,72 @@
    "kind": "field",
    "action": "node.sso.mode",
    "field": "mode",
+   "perNode": false
+  },
+  {
+   "page": "accounts",
+   "id": "node.sso.recheck.confirm",
+   "kind": "action",
+   "action": "node.sso.recheck.confirm",
+   "perNode": false
+  },
+  {
+   "page": "accounts",
+   "id": "node.sso.recheck.interval",
+   "kind": "action",
+   "action": "node.sso.recheck.interval",
+   "perNode": false
+  },
+  {
+   "page": "accounts",
+   "id": "node.sso.recheck.interval.hours",
+   "kind": "field",
+   "action": "node.sso.recheck.interval",
+   "field": "hours",
+   "perNode": false
+  },
+  {
+   "page": "accounts",
+   "id": "node.sso.recheck.now",
+   "kind": "action",
+   "action": "node.sso.recheck.now",
+   "perNode": false
+  },
+  {
+   "page": "accounts",
+   "id": "node.sso.recheck.now.name",
+   "kind": "field",
+   "action": "node.sso.recheck.now",
+   "field": "name",
+   "perNode": false
+  },
+  {
+   "page": "accounts",
+   "id": "node.sso.recheck.off",
+   "kind": "action",
+   "action": "node.sso.recheck.off",
+   "perNode": false
+  },
+  {
+   "page": "accounts",
+   "id": "node.sso.recheck.off.reason",
+   "kind": "field",
+   "action": "node.sso.recheck.off",
+   "field": "reason",
+   "perNode": false
+  },
+  {
+   "page": "accounts",
+   "id": "node.sso.recheck.on",
+   "kind": "action",
+   "action": "node.sso.recheck.on",
+   "perNode": false
+  },
+  {
+   "page": "accounts",
+   "id": "node.sso.recheck.release",
+   "kind": "action",
+   "action": "node.sso.recheck.release",
    "perNode": false
   },
   {
@@ -14332,6 +14443,551 @@
    "proposable": false,
    "helpKey": "fleet.import",
    "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
+  },
+  {
+   "id": "node.sso.recheck.status",
+   "cli": "ragon-admin node sso recheck status",
+   "help": "Interval, last round, red and amber lines",
+   "route": {
+    "operationId": "node.sso.recheck.status",
+    "method": "GET",
+    "path": "/api/admin/v1/nodes/{nodeId}/enterprise-sign-in/recheck",
+    "scope": "read",
+    "authority": "Admin"
+   },
+   "risk": "read",
+   "when": [],
+   "inputs": {},
+   "scope": "node",
+   "flags": {
+    "long": false,
+    "cuts": false,
+    "network": false,
+    "root": "none"
+   },
+   "pages": [],
+   "controls": [],
+   "confirm": {
+    "kind": "none"
+   },
+   "undo": null,
+   "proposable": false,
+   "helpKey": "node.sso.recheck.status",
+   "notProposable": "read-only: the box explains or links, there is nothing to confirm"
+  },
+  {
+   "id": "node.sso.recheck.now",
+   "cli": "ragon-admin node sso recheck now",
+   "help": "Check one person, or everyone, as soon as possible",
+   "route": {
+    "operationId": "node.sso.recheck.now",
+    "method": "POST",
+    "path": "/api/admin/v1/nodes/{nodeId}/enterprise-sign-in/recheck:now",
+    "scope": "admin",
+    "authority": "Admin"
+   },
+   "risk": "danger",
+   "when": [],
+   "inputs": {
+    "name": {
+     "kind": "pick:node.user.list",
+     "optional": true,
+     "pageOnly": false,
+     "help": "The person; leave out for everyone",
+     "helpKey": "node.sso.recheck.now.name"
+    }
+   },
+   "scope": "node",
+   "flags": {
+    "long": false,
+    "cuts": false,
+    "network": false,
+    "root": "none"
+   },
+   "pages": [
+    "accounts"
+   ],
+   "controls": [
+    "accounts/node.sso.recheck.now",
+    "accounts/node.sso.recheck.now.name"
+   ],
+   "confirm": {
+    "kind": "typed",
+    "effect": "page",
+    "cancel": true,
+    "destructive": true,
+    "typed": {
+     "accountsOn": "stepUpPassword",
+     "accountsOff": "nodeName",
+     "object": "node"
+    }
+   },
+   "undo": null,
+   "proposable": true,
+   "helpKey": "node.sso.recheck.now"
+  },
+  {
+   "id": "node.sso.recheck.interval",
+   "cli": "ragon-admin node sso recheck interval",
+   "help": "Hours between checks, 1..24",
+   "route": {
+    "operationId": "node.sso.recheck.interval",
+    "method": "POST",
+    "path": "/api/admin/v1/nodes/{nodeId}/enterprise-sign-in/recheck:interval",
+    "scope": "admin",
+    "authority": "Admin"
+   },
+   "risk": "danger",
+   "when": [],
+   "inputs": {
+    "hours": {
+     "kind": "int:1..24",
+     "optional": false,
+     "pageOnly": false,
+     "help": "",
+     "helpKey": "node.sso.recheck.interval.hours"
+    }
+   },
+   "scope": "node",
+   "flags": {
+    "long": false,
+    "cuts": false,
+    "network": false,
+    "root": "none"
+   },
+   "pages": [
+    "accounts"
+   ],
+   "controls": [
+    "accounts/node.sso.recheck.interval",
+    "accounts/node.sso.recheck.interval.hours"
+   ],
+   "confirm": {
+    "kind": "typed",
+    "effect": "page",
+    "cancel": true,
+    "destructive": true,
+    "typed": {
+     "accountsOn": "stepUpPassword",
+     "accountsOff": "nodeName",
+     "object": "node"
+    }
+   },
+   "undo": null,
+   "proposable": true,
+   "helpKey": "node.sso.recheck.interval"
+  },
+  {
+   "id": "node.sso.recheck.confirm",
+   "cli": "ragon-admin node sso recheck confirm",
+   "help": "End the people a held round refused",
+   "route": {
+    "operationId": "node.sso.recheck.confirm",
+    "method": "POST",
+    "path": "/api/admin/v1/nodes/{nodeId}/enterprise-sign-in/recheck:confirm",
+    "scope": "admin",
+    "authority": "Admin"
+   },
+   "risk": "danger",
+   "when": [],
+   "inputs": {},
+   "scope": "node",
+   "flags": {
+    "long": false,
+    "cuts": false,
+    "network": false,
+    "root": "none"
+   },
+   "pages": [
+    "accounts"
+   ],
+   "controls": [
+    "accounts/node.sso.recheck.confirm"
+   ],
+   "confirm": {
+    "kind": "typed",
+    "effect": "page",
+    "cancel": true,
+    "destructive": true,
+    "typed": {
+     "accountsOn": "stepUpPassword",
+     "accountsOff": "nodeName",
+     "object": "node"
+    }
+   },
+   "undo": null,
+   "proposable": true,
+   "helpKey": "node.sso.recheck.confirm"
+  },
+  {
+   "id": "node.sso.recheck.release",
+   "cli": "ragon-admin node sso recheck release",
+   "help": "Drop a held round: nobody is ended",
+   "route": {
+    "operationId": "node.sso.recheck.release",
+    "method": "POST",
+    "path": "/api/admin/v1/nodes/{nodeId}/enterprise-sign-in/recheck:release",
+    "scope": "admin",
+    "authority": "Admin"
+   },
+   "risk": "danger",
+   "when": [],
+   "inputs": {},
+   "scope": "node",
+   "flags": {
+    "long": false,
+    "cuts": false,
+    "network": false,
+    "root": "none"
+   },
+   "pages": [
+    "accounts"
+   ],
+   "controls": [
+    "accounts/node.sso.recheck.release"
+   ],
+   "confirm": {
+    "kind": "typed",
+    "effect": "page",
+    "cancel": true,
+    "destructive": true,
+    "typed": {
+     "accountsOn": "stepUpPassword",
+     "accountsOff": "nodeName",
+     "object": "node"
+    }
+   },
+   "undo": null,
+   "proposable": true,
+   "helpKey": "node.sso.recheck.release"
+  },
+  {
+   "id": "node.sso.recheck.on",
+   "cli": "ragon-admin node sso recheck on",
+   "help": "Switch the re-check on again",
+   "route": {
+    "operationId": "node.sso.recheck.on",
+    "method": "POST",
+    "path": "/api/admin/v1/nodes/{nodeId}/enterprise-sign-in/recheck:on",
+    "scope": "admin",
+    "authority": "Admin"
+   },
+   "risk": "danger",
+   "when": [],
+   "inputs": {},
+   "scope": "node",
+   "flags": {
+    "long": false,
+    "cuts": false,
+    "network": false,
+    "root": "none"
+   },
+   "pages": [
+    "accounts"
+   ],
+   "controls": [
+    "accounts/node.sso.recheck.on"
+   ],
+   "confirm": {
+    "kind": "typed",
+    "effect": "page",
+    "cancel": true,
+    "destructive": true,
+    "typed": {
+     "accountsOn": "stepUpPassword",
+     "accountsOff": "nodeName",
+     "object": "node"
+    }
+   },
+   "undo": {
+    "action": "node.sso.recheck.off",
+    "carries": [],
+    "controls": [
+     "accounts/node.sso.recheck.off",
+     "accounts/node.sso.recheck.off.reason"
+    ]
+   },
+   "proposable": true,
+   "helpKey": "node.sso.recheck.on"
+  },
+  {
+   "id": "node.sso.recheck.off",
+   "cli": "ragon-admin node sso recheck off",
+   "help": "Switch the re-check off (permanent amber line)",
+   "route": {
+    "operationId": "node.sso.recheck.off",
+    "method": "POST",
+    "path": "/api/admin/v1/nodes/{nodeId}/enterprise-sign-in/recheck:off",
+    "scope": "admin",
+    "authority": "Admin"
+   },
+   "risk": "danger",
+   "when": [],
+   "inputs": {
+    "reason": {
+     "kind": "text",
+     "optional": false,
+     "pageOnly": false,
+     "help": "Why; it is audited",
+     "helpKey": "node.sso.recheck.off.reason"
+    }
+   },
+   "scope": "node",
+   "flags": {
+    "long": false,
+    "cuts": false,
+    "network": false,
+    "root": "none"
+   },
+   "pages": [
+    "accounts"
+   ],
+   "controls": [
+    "accounts/node.sso.recheck.off",
+    "accounts/node.sso.recheck.off.reason"
+   ],
+   "confirm": {
+    "kind": "typed",
+    "effect": "page",
+    "cancel": true,
+    "destructive": true,
+    "typed": {
+     "accountsOn": "stepUpPassword",
+     "accountsOff": "nodeName",
+     "object": "node"
+    }
+   },
+   "undo": {
+    "action": "node.sso.recheck.on",
+    "carries": [],
+    "controls": [
+     "accounts/node.sso.recheck.on"
+    ]
+   },
+   "proposable": true,
+   "helpKey": "node.sso.recheck.off"
+  },
+  {
+   "id": "node.sso.password-policy",
+   "cli": "ragon-admin node sso password-policy",
+   "help": "Accounts with an empty or below-policy password (names and counts only)",
+   "route": {
+    "operationId": "node.sso.password-policy",
+    "method": "GET",
+    "path": "/api/admin/v1/nodes/{nodeId}/enterprise-sign-in/password-policy",
+    "scope": "read",
+    "authority": "Admin"
+   },
+   "risk": "read",
+   "when": [],
+   "inputs": {},
+   "scope": "node",
+   "flags": {
+    "long": false,
+    "cuts": false,
+    "network": false,
+    "root": "none"
+   },
+   "pages": [],
+   "controls": [],
+   "confirm": {
+    "kind": "none"
+   },
+   "undo": null,
+   "proposable": false,
+   "helpKey": "node.sso.password-policy",
+   "notProposable": "read-only: the box explains or links, there is nothing to confirm"
+  },
+  {
+   "id": "node.signing-key.status",
+   "cli": "ragon-admin node signing-key status",
+   "help": "Current, next and retiring key ids and times",
+   "route": {
+    "operationId": "node.signing-key.status",
+    "method": "GET",
+    "path": "/api/admin/v1/nodes/{nodeId}/signing-key",
+    "scope": "read",
+    "authority": "Admin"
+   },
+   "risk": "read",
+   "when": [],
+   "inputs": {},
+   "scope": "node",
+   "flags": {
+    "long": false,
+    "cuts": false,
+    "network": false,
+    "root": "none"
+   },
+   "pages": [],
+   "controls": [],
+   "confirm": {
+    "kind": "none"
+   },
+   "undo": null,
+   "proposable": false,
+   "helpKey": "node.signing-key.status",
+   "notProposable": "read-only: the box explains or links, there is nothing to confirm"
+  },
+  {
+   "id": "node.signing-key.rotate",
+   "cli": "ragon-admin node signing-key rotate",
+   "help": "Rotate now: list a new key; it signs an hour later (no waiting is skipped)",
+   "route": {
+    "operationId": "node.signing-key.rotate",
+    "method": "POST",
+    "path": "/api/admin/v1/nodes/{nodeId}/signing-key:rotate",
+    "scope": "admin",
+    "authority": "Admin"
+   },
+   "risk": "danger",
+   "when": [],
+   "inputs": {
+    "acknowledgeOldMembers": {
+     "kind": "bool",
+     "optional": true,
+     "pageOnly": false,
+     "help": "Go on although a paired member may not re-read the key set",
+     "helpKey": "node.signing-key.rotate.acknowledgeOldMembers"
+    }
+   },
+   "scope": "node",
+   "flags": {
+    "long": false,
+    "cuts": false,
+    "network": false,
+    "root": "none"
+   },
+   "pages": [
+    "accounts"
+   ],
+   "controls": [
+    "accounts/node.signing-key.rotate",
+    "accounts/node.signing-key.rotate.acknowledgeOldMembers"
+   ],
+   "confirm": {
+    "kind": "typed",
+    "effect": "page",
+    "cancel": true,
+    "destructive": true,
+    "typed": {
+     "accountsOn": "stepUpPassword",
+     "accountsOff": "nodeName",
+     "object": "node"
+    }
+   },
+   "undo": null,
+   "proposable": true,
+   "helpKey": "node.signing-key.rotate"
+  },
+  {
+   "id": "node.signing-key.rotate-and-retire",
+   "cli": "ragon-admin node signing-key rotate-and-retire",
+   "help": "Suspected compromise: a new key signs at once and every old key leaves the JWKS",
+   "route": {
+    "operationId": "node.signing-key.rotate-and-retire",
+    "method": "POST",
+    "path": "/api/admin/v1/nodes/{nodeId}/signing-key:rotate-and-retire",
+    "scope": "admin",
+    "authority": "Admin"
+   },
+   "risk": "danger",
+   "when": [],
+   "inputs": {
+    "acknowledgeOldMembers": {
+     "kind": "bool",
+     "optional": true,
+     "pageOnly": false,
+     "help": "Go on although a paired member may not re-read the key set",
+     "helpKey": "node.signing-key.rotate-and-retire.acknowledgeOldMembers"
+    }
+   },
+   "scope": "node",
+   "flags": {
+    "long": false,
+    "cuts": false,
+    "network": false,
+    "root": "none"
+   },
+   "pages": [
+    "accounts"
+   ],
+   "controls": [
+    "accounts/node.signing-key.rotate-and-retire"
+   ],
+   "confirm": {
+    "kind": "typed",
+    "effect": "page",
+    "cancel": true,
+    "destructive": true,
+    "typed": {
+     "accountsOn": "stepUpPassword",
+     "accountsOff": "nodeName",
+     "object": "node"
+    }
+   },
+   "undo": null,
+   "proposable": true,
+   "helpKey": "node.signing-key.rotate-and-retire"
+  },
+  {
+   "id": "node.signing-key.auto",
+   "cli": "ragon-admin node signing-key auto",
+   "help": "The automatic rollover interval, 30 to 365 days, or off",
+   "route": {
+    "operationId": "node.signing-key.auto",
+    "method": "POST",
+    "path": "/api/admin/v1/nodes/{nodeId}/signing-key:auto",
+    "scope": "admin",
+    "authority": "Admin"
+   },
+   "risk": "danger",
+   "when": [],
+   "inputs": {
+    "days": {
+     "kind": "text",
+     "optional": false,
+     "pageOnly": false,
+     "help": "30..365, or `off`",
+     "helpKey": "node.signing-key.auto.days"
+    },
+    "reason": {
+     "kind": "text",
+     "optional": true,
+     "pageOnly": false,
+     "help": "Why, when it is switched off (audited)",
+     "helpKey": "node.signing-key.auto.reason"
+    }
+   },
+   "scope": "node",
+   "flags": {
+    "long": false,
+    "cuts": false,
+    "network": false,
+    "root": "none"
+   },
+   "pages": [
+    "accounts"
+   ],
+   "controls": [
+    "accounts/node.signing-key.auto",
+    "accounts/node.signing-key.auto.days",
+    "accounts/node.signing-key.auto.reason"
+   ],
+   "confirm": {
+    "kind": "typed",
+    "effect": "page",
+    "cancel": true,
+    "destructive": true,
+    "typed": {
+     "accountsOn": "stepUpPassword",
+     "accountsOff": "nodeName",
+     "object": "node"
+    }
+   },
+   "undo": null,
+   "proposable": true,
+   "helpKey": "node.signing-key.auto"
   }
  ],
  "cli": [
@@ -15959,7 +16615,7 @@
      "help": "Print one JSON document"
     }
    ],
-   "action": null
+   "action": "node.signing-key.status"
   },
   {
    "path": "node signing-key rotate",
@@ -15976,7 +16632,7 @@
      "help": "Print one JSON document"
     }
    ],
-   "action": null
+   "action": "node.signing-key.rotate"
   },
   {
    "path": "node signing-key rotate-and-retire",
@@ -15993,7 +16649,7 @@
      "help": "Print one JSON document"
     }
    ],
-   "action": null
+   "action": "node.signing-key.rotate-and-retire"
   },
   {
    "path": "node signing-key auto",
@@ -16015,7 +16671,7 @@
      "help": "Print one JSON document"
     }
    ],
-   "action": null
+   "action": "node.signing-key.auto"
   },
   {
    "path": "node sso",
@@ -16187,7 +16843,7 @@
    "path": "node sso password-policy",
    "help": "Accounts with an empty or below-policy password (names and counts only)",
    "options": [],
-   "action": null
+   "action": "node.sso.password-policy"
   },
   {
    "path": "node sso clear-deny",
@@ -16233,7 +16889,7 @@
    "path": "node sso recheck status",
    "help": "Interval, last round, red and amber lines",
    "options": [],
-   "action": null
+   "action": "node.sso.recheck.status"
   },
   {
    "path": "node sso recheck now",
@@ -16250,7 +16906,7 @@
      "help": "Everyone"
     }
    ],
-   "action": null
+   "action": "node.sso.recheck.now"
   },
   {
    "path": "node sso recheck interval",
@@ -16267,7 +16923,7 @@
      "help": "Your admin account: second step"
     }
    ],
-   "action": null
+   "action": "node.sso.recheck.interval"
   },
   {
    "path": "node sso recheck confirm",
@@ -16279,7 +16935,7 @@
      "help": "Your admin account: second step"
     }
    ],
-   "action": null
+   "action": "node.sso.recheck.confirm"
   },
   {
    "path": "node sso recheck release",
@@ -16291,7 +16947,7 @@
      "help": "Your admin account: second step"
     }
    ],
-   "action": null
+   "action": "node.sso.recheck.release"
   },
   {
    "path": "node sso recheck off",
@@ -16308,7 +16964,7 @@
      "help": "Your admin account: second step"
     }
    ],
-   "action": null
+   "action": "node.sso.recheck.off"
   },
   {
    "path": "node sso recheck on",
@@ -16320,7 +16976,7 @@
      "help": "Your admin account: second step"
     }
    ],
-   "action": null
+   "action": "node.sso.recheck.on"
   },
   {
    "path": "node sso assignment",
