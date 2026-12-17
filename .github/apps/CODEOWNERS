@@ -355,8 +355,10 @@
 /dreamference/accounts/                          @dreamference/nodes @dreamference/security
 /dreamference/accounts/accounts_remote_policy.py @dreamference/nodes @dreamference/security
 /dreamference/admin/__init__.py                  @dreamference/nodes
+/dreamference/admin/job_units.py                 @dreamference/nodes
 /dreamference/admin/jobs.py                      @dreamference/nodes
 /dreamference/admin/units/                       @dreamference/nodes
+/tests/test_admin_job_units.py                  @dreamference/nodes
 /tests/test_admin_jobs.py                       @dreamference/nodes
 /tests/test_service_key_callers.py             @dreamference/nodes
 /tests/test_accounts_limiter.py               @dreamference/nodes @dreamference/security
