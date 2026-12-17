@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ragon — 前沿 AI，运行在你自己的硬件上</title>
-<meta name="description" content="与 Claude 和 OpenAI 完全兼容。Ragon 是在你自己的 DGX Spark 以及（0.9.10 新增）搭载 AMD Ryzen AI Max 的 Linux（Apple silicon Mac 与 Windows 11 自 0.9.10.1 起）上运行的编程智能体、聊天助手与桌面应用。不向云端发送任何内容：无需云账户、无按词元计费、无追踪。">
+<meta name="description" content="与 Claude 和 OpenAI 完全兼容。Ragon 是在你自己的 DGX Spark、AMD Ryzen AI Max（Linux 或 Windows 11）或 Apple silicon Mac 上运行的编程智能体、聊天助手与桌面应用。不向云端发送任何内容：无需云账户、无按词元计费、无追踪。">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <link rel="canonical" href="https://ragon.dreamference.ai/zh/">
@@ -36,7 +36,7 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Ragon">
 <meta property="og:title" content="Ragon — 前沿 AI，运行在你自己的硬件上。与 Claude 和 OpenAI 完全兼容。">
-<meta property="og:description" content="与 Claude 和 OpenAI 完全兼容。Ragon 是在你自己的 DGX Spark 以及（0.9.10 新增）搭载 AMD Ryzen AI Max 的 Linux（Apple silicon Mac 与 Windows 11 自 0.9.10.1 起）上运行的编程智能体、聊天助手与桌面应用。不向云端发送任何内容：无需云账户、无按词元计费、无追踪。">
+<meta property="og:description" content="与 Claude 和 OpenAI 完全兼容。Ragon 是在你自己的 DGX Spark、AMD Ryzen AI Max（Linux 或 Windows 11）或 Apple silicon Mac 上运行的编程智能体、聊天助手与桌面应用。不向云端发送任何内容：无需云账户、无按词元计费、无追踪。">
 <meta property="og:url" content="https://ragon.dreamference.ai/zh/">
 <meta property="og:locale" content="zh_CN">
 <meta property="og:image" content="https://ragon.dreamference.ai/assets/og.png">
@@ -70,7 +70,7 @@
 <img alt="Ragon" class="logo logo-light" height="181" src="/assets/ragon-logo-light.svg" width="300"/>
 <img alt="Ragon" class="logo logo-dark" height="181" src="/assets/ragon-logo-dark.svg" width="300"/>
 <h1>前沿 AI，运行在你自己的硬件上。与 Claude 和 OpenAI 完全兼容。</h1>
-<p class="lede">Ragon 是在你自己的 DGX Spark（或兼容机器）以及 — 0.9.10 新增 — 搭载 AMD Ryzen AI Max 的 Linux（Apple silicon Mac 与搭载 AMD Ryzen AI Max 的 Windows 11 自 0.9.10.1 起）上运行的编程助手、聊天助手与桌面应用。不向云端发送任何数据：无需云账户、无按次账单、无追踪。</p>
+<p class="lede">Ragon 是在你自己的 DGX Spark（或兼容机器）、AMD Ryzen AI Max（Linux 或 Windows 11）或 Apple silicon Mac 上运行的编程助手、聊天助手与桌面应用。不向云端发送任何数据：无需云账户、无按次账单、无追踪。</p>
 <div class="buttons hero-btns">
 <a class="btn primary" href="/docs/get-started/installation/">安装</a>
 <a class="btn ghost" href="/docs/get-started/installation/">文档</a>
@@ -160,7 +160,7 @@
 <pre><span class="p">$ </span>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash</pre></div>
 <div class="cmd"><pre><span class="p">$ </span>ragon-admin server start      <span class="c"># 模型只下载一次（约 20 GB），随后即开始提供服务</span>
 <span class="p">$ </span>cd ~/your-project &amp;&amp; ragon    <span class="c"># 就这么简单</span></pre></div>
-<p class="note">0.9.10.1 已于 2026 年 12 月发布，安装脚本将安装该版本。它支持 NVIDIA DGX Spark 与兼容机器，0.9.10 起还支持 Linux 上的 AMD Ryzen AI Max 系统（64 GB 入门，128 GB 完整；Apple silicon Mac 与 Windows 11 自 0.9.10.1 起）。脚本会校验每次下载的校验和，并在执行前显示每条 <code>sudo</code> 命令。你可以<a href="https://github.com/dreamference/ragon/blob/main/install.sh">先阅读安装脚本</a>。</p>
+<p class="note">它支持 NVIDIA DGX Spark 与兼容机器、运行 Linux 或 Windows 11 的 AMD Ryzen AI Max 系统（64 GB 入门，128 GB 完整）以及 Apple silicon Mac。脚本会校验每次下载的校验和，并在执行前显示每条 <code>sudo</code> 命令。你可以<a href="https://github.com/dreamference/ragon/blob/main/install.sh">先阅读安装脚本</a>。</p>
 <div class="clients">
 <div class="client">
 <h3>Mac 和 Linux 客户端</h3>
@@ -182,12 +182,12 @@
 </details>
 </div>
 <div class="machines-block" id="machines">
-<h3>支持 DGX Spark，外加（0.9.10 新增）Linux 上的 AMD Ryzen AI Max</h3>
+<h3>支持 DGX Spark、AMD Ryzen AI Max 与 Apple silicon Mac</h3>
 <ul class="machines">
 <li>NVIDIA DGX Spark</li><li>Acer Veriton GN100</li><li>ASUS Ascent GX10</li><li>Dell Pro Max with NVIDIA Grace Blackwell</li>
 <li>Gigabyte TOP ATOM</li><li>HP ZGX Nano</li><li>Lenovo ThinkStation PGX</li><li>MSI EdgeXpert</li>
 </ul>
-<p class="sub flush">DGX Spark 与兼容机器共享 128 GB 统一内存与 DGX OS 7。0.9.10 新增（0.9.10 已于 2026 年 12 月发布）：Ragon 还可作为节点运行在搭载 AMD Ryzen AI Max 的 Linux 上（64 GB 入门，128 GB 完整；32 GB 机器以 GiB 提示拒绝；AMD 版本在 0.9.10 中拒绝图片输入）。Apple silicon Mac（M5 Max 与 M5 Pro）节点和搭载 AMD Ryzen AI Max 的 Windows 11 节点自 0.9.10.1（2026 年 12 月）起提供，Mac 图片输入将于 0.9.11 提供。</p>
+<p class="sub flush">DGX Spark 与兼容机器共享 128 GB 统一内存与 DGX OS 7。Ragon 还可作为节点运行在搭载 AMD Ryzen AI Max 的 Linux 与 Windows 11（64 GB 入门，128 GB 完整；32 GB 机器以 GiB 提示拒绝）以及 Apple silicon Mac（M5 Max 与 M5 Pro）上；AMD 与 Mac 节点暂不支持图片输入。</p>
 </div>
 </div>
 </section>
@@ -369,15 +369,15 @@ Networked git commands: none</pre></div>
 <div class="wrap">
 <h2>常见问题</h2>
 <details><summary>我必须有 DGX Spark 吗？</summary>
-<p>由 DGX Spark 运行模型。0.9.10 新增（已于 2026 年 12 月发布）：Ragon 还完整支持在搭载 AMD Ryzen AI Max 的 Linux（64 GB 或 128 GB）上运行模型；Apple silicon Mac（M5 Max 与 M5 Pro，64 GB 或 128 GB）和搭载 AMD Ryzen AI Max 的 Windows 11 自 0.9.10.1（2026 年 12 月）起获得支持。任何 Linux、macOS 或 Windows 11 电脑都可作为客户端连接（Windows 使用<a href="#install">PowerShell 命令</a>）。</p></details>
+<p>由 DGX Spark 运行模型。Ragon 还完整支持在搭载 AMD Ryzen AI Max 的 Linux（64 GB 或 128 GB）上运行模型；Apple silicon Mac（M5 Max 与 M5 Pro，64 GB 或 128 GB）和搭载 AMD Ryzen AI Max 的 Windows 11 获得支持。任何 Linux、macOS 或 Windows 11 电脑都可作为客户端连接（Windows 使用<a href="#install">PowerShell 命令</a>）。</p></details>
 <details><summary>真的免费吗？</summary>
 <p>是的。Ragon 以 AGPL 开源，模型权重也是免费的。你唯一的运行成本是电费。</p></details>
 <details><summary>除了这台机器，我还需要什么？</summary>
-<p>在 DGX Spark 上需要 DGX OS 7 或 Ubuntu 24.04、带 NVIDIA Container Toolkit 的 Docker、Python 3 与 Git。0.9.10 新增：AMD Ryzen AI Max 的 Linux 需要配置好固件 GPU 划分的 Ubuntu 24.04 与 Docker；Apple silicon Mac 需要 macOS 27.2+；AMD Ryzen AI Max 的 Windows 11 需要 PowerShell。<code>ragon-admin host check</code> 会提示缺少项。</p></details>
+<p>在 DGX Spark 上需要 DGX OS 7 或 Ubuntu 24.04、带 NVIDIA Container Toolkit 的 Docker、Python 3 与 Git。AMD Ryzen AI Max 的 Linux 需要配置好固件 GPU 划分的 Ubuntu 24.04 与 Docker；Apple silicon Mac 需要 macOS 27.2+；AMD Ryzen AI Max 的 Windows 11 需要 PowerShell。<code>ragon-admin host check</code> 会提示缺少项。</p></details>
 <details><summary>会有东西连到互联网吗？</summary>
 <p>只有你或智能体要求的内容，例如经由你自己机器上的 SearXNG 进行的网页搜索，以及首次下载。<code>/airgapped on</code> 会把这一切全部关闭。</p></details>
 <details><summary>它运行哪个模型？</summary>
-<p>运行 Qwen3.8-27B，由自研引擎 ragon-serve 配合小型预测助手 drafter 提供服务（DGX Spark 采用 NVFP4；0.9.10 新增：AMD Ryzen AI Max 采用 HIP，Apple silicon 采用默认启用 Q4 投影与 Neural Engine 的 Metal；0.9.x 期间 SGLang 在 DGX Spark 上保留为备用引擎）。0.9.10 新增：内置分页 KV、真实分叉与结构化输出，且 --auto-prefix 默认关闭。</p></details>
+<p>运行 Qwen3.8-27B，由自研引擎 ragon-serve 配合小型预测助手 drafter 提供服务（DGX Spark 采用 NVFP4；AMD Ryzen AI Max 采用 HIP，Apple silicon 采用默认启用 Q4 投影与 Neural Engine 的 Metal；SGLang 在 DGX Spark 上保留为备用引擎）。内置分页 KV、真实分叉与结构化输出，且 --auto-prefix 默认关闭。</p></details>
 </div>
 </section>
 <section class="cta">
@@ -410,7 +410,7 @@ Networked git commands: none</pre></div>
 <li><a href="#new">桌面应用</a></li>
 <li><a href="#workflows">先试试这些</a></li>
 <li><a href="#surfaces">你能得到什么</a></li>
-<li><a href="#machines">支持 DGX Spark，外加（0.9.10 新增）Linux 上的 AMD Ryzen AI Max</a></li>
+<li><a href="#machines">支持 DGX Spark、AMD Ryzen AI Max 与 Apple silicon Mac</a></li>
 </ul>
 </div>
 <div class="footer-col">

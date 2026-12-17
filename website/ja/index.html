@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ragon — 最先端の AI を、自分のハードウェアで</title>
-<meta name="description" content="Claude と OpenAI に完全対応。Ragon は自分の DGX Spark や（0.9.10 の新機能）AMD Ryzen AI Max 搭載 Linux（Apple silicon Mac と Windows 11 は 0.9.10.1 から）で動くコーディングエージェント・チャット・デスクトップアプリです。クラウド送信なし、クラウドアカウント不要、従量課金なし、追跡なし。">
+<meta name="description" content="Claude と OpenAI に完全対応。Ragon は自分の DGX Spark、AMD Ryzen AI Max（Linux または Windows 11）、Apple silicon Mac で動くコーディングエージェント・チャット・デスクトップアプリです。クラウド送信なし、クラウドアカウント不要、従量課金なし、追跡なし。">
 <link rel="canonical" href="https://ragon.dreamference.ai/ja/">
 <meta property="og:image" content="https://ragon.dreamference.ai/assets/og/main.png">
 <meta property="og:image:width" content="1200">
@@ -38,8 +38,8 @@
 <body>
 <a class="skip-link" href="#main">本文へスキップ</a>
 <header id="top" class="top"><a class="top-logo" href="/"><img alt="" height="22" src="/assets/svg/bird.svg" width="36">Ragon</a><nav class="top-nav" aria-label="上部">
-<details class="top-menu"><summary class="top-btn">機能</summary><div class="top-menu-list top-panel"><a class="top-item" href="/docs/models/overview/"><svg class="top-item-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 3 14h9l-1 8 10-12h-9z"/></svg><span class="top-item-text"><span class="top-item-name">速く、レート制限なし、課金なし</span><span class="top-item-desc">4 つのエージェントを同時実行。0.9.10 の新機能：ページング KV が真のフォークと JSON-schema 構造化出力を備え最大 10 セッションを保持します。</span></span></a><a class="top-item" href="/docs/reference/privacy/"><svg class="top-item-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span class="top-item-text"><span class="top-item-name">何もマシンの外に出ない</span><span class="top-item-desc">コードはノード内に留まります。</span></span></a><a class="top-item" href="/docs/night-shift/overview/"><svg class="top-item-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z"/></svg><span class="top-item-text"><span class="top-item-name">Night Shift</span><span class="top-item-desc">寝る前にタスクを登録します。</span></span></a><a class="top-item" href="/docs/apps/web/"><svg class="top-item-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15 15 0 0 1 0 20M12 2a15 15 0 0 0 0 20"/></svg><span class="top-item-text"><span class="top-item-name">Web 検索と取得</span><span class="top-item-desc">ウェブを検索して結果を開きます。</span></span></a><a class="top-item" href="/docs/terminal/overview/"><svg class="top-item-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg><span class="top-item-text"><span class="top-item-name">コードインデックス</span><span class="top-item-desc">作業ツリーからシンボルを検索します。</span></span></a><a class="top-item" href="/docs/apps/desktop/use/"><svg class="top-item-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/></svg><span class="top-item-text"><span class="top-item-name">デスクトップアプリ</span><span class="top-item-desc">独立ウィンドウで同じ Ask and Work を利用し、承認、差分確認、取り消しに対応。0.9.10 の新機能：Admin モード、Work のドキュメントスキルとファイル添付。</span></span></a><a class="top-item" href="/docs/terminal/overview/"><svg class="top-item-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 17 6-6-6-6M12 19h8"/></svg><span class="top-item-text"><span class="top-item-name">ターミナルエージェント</span><span class="top-item-desc">リポジトリへの変更を依頼し、差分を確認します。</span></span></a><a class="top-item" href="/docs/apps/web/"><svg class="top-item-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M7 5v.01M10 5v.01"/></svg><span class="top-item-text"><span class="top-item-name">ウェブ画面</span><span class="top-item-desc">ブラウザで Ask and Work を使います。このマシン上のみです。</span></span></a><a class="top-item" href="/docs/apps/messengers/overview/"><svg class="top-item-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></svg><span class="top-item-text"><span class="top-item-name">電話からのメッセージ</span><span class="top-item-desc">質問して、マシンからステータス行を受け取ります。</span></span></a><a class="top-item" href="/docs/nodes/remote/"><svg class="top-item-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="5" width="16" height="11" rx="1"/><path d="M2 20h20"/></svg><span class="top-item-text"><span class="top-item-name">別のコンピュータ</span><span class="top-item-desc">Linux、macOS、Windows 11 の別マシンから、ローカルネットワーク上の DGX Spark、または（0.9.10 の新機能）Linux 上の AMD Ryzen AI Max ノードのモデルを利用できます。</span></span></a><a class="top-item" href="#editor"><svg class="top-item-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m16 18 6-6-6-6M8 6l-6 6 6 6"/></svg><span class="top-item-text"><span class="top-item-name">お使いのエディタから使う</span><span class="top-item-desc">Ragon は、いつものエディタでそのまま動きます。</span></span></a></div></details>
-<details class="top-menu"><summary class="top-btn">プラットフォーム</summary><div class="top-menu-list top-panel top-panel-platforms"><a class="top-item" href="/docs/get-started/installation/"><svg class="top-item-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h.01M7 17.5h.01"/></svg><span class="top-item-text"><span class="top-item-name">NVIDIA DGX Spark ノード</span><span class="top-item-desc">DGX Spark でモデルを実行、または（0.9.10 の新機能）Linux 上の AMD Ryzen AI Max で実行。</span></span></a><a class="top-item" href="#platforms"><svg class="top-item-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 17 6-6-6-6M12 19h8"/></svg><span class="top-item-text"><span class="top-item-name">Linux クライアント · AMD ノード（0.9.10 の新機能）</span><span class="top-item-desc">任意の Linux PC から接続、または Linux AMD Ryzen AI Max ノードを実行（0.9.10 の新機能）。</span></span></a><a class="top-item" href="#platforms"><svg class="top-item-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 7c-1-2-4-2-5 0-2 3 0 9 2 11 1 1 2 1 3 0 1 1 2 1 3 0 2-2 4-8 2-11-1-2-4-2-5 0zM12 7c0-2 1-4 3-4"/></svg><span class="top-item-text"><span class="top-item-name">Mac クライアント · Mac ノード（0.9.10.1）</span><span class="top-item-desc">macOS のクライアントとデスクトップアプリ。Apple silicon ノードは 0.9.10.1 で新たに対応。</span></span></a><a class="top-item" href="#platforms"><svg class="top-item-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg><span class="top-item-text"><span class="top-item-name">Windows 11 クライアント · AMD ノード（0.9.10.1）</span><span class="top-item-desc">Windows 11 のクライアントとデスクトップアプリ。AMD Ryzen AI Max ノードは 0.9.10.1 で新たに対応。</span></span></a><a class="top-item" href="/docs/apps/messengers/overview/"><svg class="top-item-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></svg><span class="top-item-text"><span class="top-item-name">電話からのメッセージ</span><span class="top-item-desc">メッセンジャーアプリからノードとチャットします。</span></span></a><a class="top-item" href="#platforms"><svg class="top-item-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 21h16"/></svg><span class="top-item-text"><span class="top-item-name">インストール</span><span class="top-item-desc">プラットフォームごとに1つのコマンド。インストールのセクションにあります。</span></span></a></div></details>
+<details class="top-menu"><summary class="top-btn">機能</summary><div class="top-menu-list top-panel"><a class="top-item" href="/docs/models/overview/"><svg class="top-item-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 3 14h9l-1 8 10-12h-9z"/></svg><span class="top-item-text"><span class="top-item-name">速く、レート制限なし、課金なし</span><span class="top-item-desc">4 つのエージェントを同時実行。ページング KV が真のフォークと JSON-schema 構造化出力を備え最大 10 セッションを保持します。</span></span></a><a class="top-item" href="/docs/reference/privacy/"><svg class="top-item-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span class="top-item-text"><span class="top-item-name">何もマシンの外に出ない</span><span class="top-item-desc">コードはノード内に留まります。</span></span></a><a class="top-item" href="/docs/night-shift/overview/"><svg class="top-item-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z"/></svg><span class="top-item-text"><span class="top-item-name">Night Shift</span><span class="top-item-desc">寝る前にタスクを登録します。</span></span></a><a class="top-item" href="/docs/apps/web/"><svg class="top-item-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15 15 0 0 1 0 20M12 2a15 15 0 0 0 0 20"/></svg><span class="top-item-text"><span class="top-item-name">Web 検索と取得</span><span class="top-item-desc">ウェブを検索して結果を開きます。</span></span></a><a class="top-item" href="/docs/terminal/overview/"><svg class="top-item-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg><span class="top-item-text"><span class="top-item-name">コードインデックス</span><span class="top-item-desc">作業ツリーからシンボルを検索します。</span></span></a><a class="top-item" href="/docs/apps/desktop/use/"><svg class="top-item-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/></svg><span class="top-item-text"><span class="top-item-name">デスクトップアプリ</span><span class="top-item-desc">独立ウィンドウで同じ Ask and Work を利用し、承認、差分確認、取り消しに対応。Admin モード、Work のドキュメントスキルとファイル添付。</span></span></a><a class="top-item" href="/docs/terminal/overview/"><svg class="top-item-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 17 6-6-6-6M12 19h8"/></svg><span class="top-item-text"><span class="top-item-name">ターミナルエージェント</span><span class="top-item-desc">リポジトリへの変更を依頼し、差分を確認します。</span></span></a><a class="top-item" href="/docs/apps/web/"><svg class="top-item-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M7 5v.01M10 5v.01"/></svg><span class="top-item-text"><span class="top-item-name">ウェブ画面</span><span class="top-item-desc">ブラウザで Ask and Work を使います。このマシン上のみです。</span></span></a><a class="top-item" href="/docs/apps/messengers/overview/"><svg class="top-item-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></svg><span class="top-item-text"><span class="top-item-name">電話からのメッセージ</span><span class="top-item-desc">質問して、マシンからステータス行を受け取ります。</span></span></a><a class="top-item" href="/docs/nodes/remote/"><svg class="top-item-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="5" width="16" height="11" rx="1"/><path d="M2 20h20"/></svg><span class="top-item-text"><span class="top-item-name">別のコンピュータ</span><span class="top-item-desc">Linux、macOS、Windows 11 の別マシンから、ローカルネットワーク上の DGX Spark、AMD Ryzen AI Max（Linux または Windows 11）、Apple silicon Mac ノードのモデルを利用できます。</span></span></a><a class="top-item" href="#editor"><svg class="top-item-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m16 18 6-6-6-6M8 6l-6 6 6 6"/></svg><span class="top-item-text"><span class="top-item-name">お使いのエディタから使う</span><span class="top-item-desc">Ragon は、いつものエディタでそのまま動きます。</span></span></a></div></details>
+<details class="top-menu"><summary class="top-btn">プラットフォーム</summary><div class="top-menu-list top-panel top-panel-platforms"><a class="top-item" href="/docs/get-started/installation/"><svg class="top-item-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h.01M7 17.5h.01"/></svg><span class="top-item-text"><span class="top-item-name">NVIDIA DGX Spark ノード</span><span class="top-item-desc">DGX Spark、AMD Ryzen AI Max（Linux または Windows 11）、Apple silicon Mac でモデルを実行。</span></span></a><a class="top-item" href="#platforms"><svg class="top-item-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 17 6-6-6-6M12 19h8"/></svg><span class="top-item-text"><span class="top-item-name">Linux クライアント · AMD ノード</span><span class="top-item-desc">任意の Linux PC から接続、または Linux AMD Ryzen AI Max ノードを実行。</span></span></a><a class="top-item" href="#platforms"><svg class="top-item-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 7c-1-2-4-2-5 0-2 3 0 9 2 11 1 1 2 1 3 0 1 1 2 1 3 0 2-2 4-8 2-11-1-2-4-2-5 0zM12 7c0-2 1-4 3-4"/></svg><span class="top-item-text"><span class="top-item-name">Mac クライアント · Mac ノード</span><span class="top-item-desc">macOS のクライアント、デスクトップアプリ、Apple silicon ノード。</span></span></a><a class="top-item" href="#platforms"><svg class="top-item-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg><span class="top-item-text"><span class="top-item-name">Windows 11 クライアント · AMD ノード</span><span class="top-item-desc">Windows 11 のクライアント、デスクトップアプリ、AMD Ryzen AI Max ノード。</span></span></a><a class="top-item" href="/docs/apps/messengers/overview/"><svg class="top-item-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></svg><span class="top-item-text"><span class="top-item-name">電話からのメッセージ</span><span class="top-item-desc">メッセンジャーアプリからノードとチャットします。</span></span></a><a class="top-item" href="#platforms"><svg class="top-item-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 21h16"/></svg><span class="top-item-text"><span class="top-item-name">インストール</span><span class="top-item-desc">プラットフォームごとに1つのコマンド。インストールのセクションにあります。</span></span></a></div></details>
 <details class="top-menu"><summary class="top-btn">リソース</summary><div class="top-menu-list top-panel top-panel-resources"><a class="top-item" href="/docs/"><svg class="top-item-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5z"/><path d="M4 19.5V22h16"/></svg><span class="top-item-text"><span class="top-item-name">ドキュメント</span><span class="top-item-desc">Ragon のインストール、使い方、運用のガイド。</span></span></a><a class="top-item" href="/docs/get-started/installation/"><svg class="top-item-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m10 8 6 4-6 4z"/></svg><span class="top-item-text"><span class="top-item-name">はじめに</span><span class="top-item-desc">インストールから最初の回答まで。</span></span></a><a class="top-item" href="https://github.com/dreamference/ragon/releases"><svg class="top-item-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L2 12V2h10l8.6 8.6a2 2 0 0 1 0 2.8z"/><path d="M7 7h.01"/></svg><span class="top-item-text"><span class="top-item-name">リリース</span><span class="top-item-desc">各リリースのノートとダウンロード。</span></span></a><a class="top-item" href="https://github.com/dreamference/ragon"><svg class="top-item-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3v12M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM18 9a9 9 0 0 1-9 9"/></svg><span class="top-item-text"><span class="top-item-name">ソースツリー</span><span class="top-item-desc">読んでビルドできる Ragon のコード。</span></span></a><a class="top-item" href="/docs/community/roadmap/"><svg class="top-item-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 4-6 2v14l6-2 6 2 6-2V4l-6 2zM9 4v14M15 6v14"/></svg><span class="top-item-text"><span class="top-item-name">ロードマップ</span><span class="top-item-desc">完了したことと、これから先のこと。</span></span></a><a class="top-item" href="/docs/reference/privacy/"><svg class="top-item-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg><span class="top-item-text"><span class="top-item-name">プライバシーとセキュリティ</span><span class="top-item-desc">マシンに残るものと、その確認方法。</span></span></a><a class="top-item" href="/docs/reference/benchmarks/"><svg class="top-item-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v18h18M7 15l4-4 3 3 5-6"/></svg><span class="top-item-text"><span class="top-item-name">ベンチマーク</span><span class="top-item-desc">計測した速度と SWE-bench の結果。</span></span></a><a class="top-item" href="/docs/reference/architecture/"><svg class="top-item-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 2 10 5-10 5L2 7zM2 17l10 5 10-5M2 12l10 5 10-5"/></svg><span class="top-item-text"><span class="top-item-name">アーキテクチャ</span><span class="top-item-desc">ノード、エージェント、クライアントのつながり方。</span></span></a><a class="top-item" href="#faq"><svg class="top-item-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3M12 17h.01"/></svg><span class="top-item-text"><span class="top-item-name">よくある質問</span><span class="top-item-desc">よくある質問への短い回答。</span></span></a><a class="top-item" href="#proof"><svg class="top-item-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span class="top-item-text"><span class="top-item-name">証明</span><span class="top-item-desc">数値と、それぞれの出典。</span></span></a></div></details>
 <a class="top-btn top-plain" href="#benchmarks">ベンチマーク</a>
 <details class="top-menu"><summary class="top-btn">コミュニティ</summary><div class="top-menu-list top-panel"><a class="top-item" href="https://github.com/dreamference/ragon/issues"><svg class="top-item-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 8v4"/><path d="M12 16h.01"/></svg><span class="top-item-text"><span class="top-item-name">課題トラッカー</span><span class="top-item-desc">バグの報告や機能のリクエスト。</span></span></a><a class="top-item" href="https://github.com/dreamference/ragon/discussions"><svg class="top-item-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/></svg><span class="top-item-text"><span class="top-item-name">ディスカッション</span><span class="top-item-desc">質問したり、Ragon の使い方を共有したりできます。</span></span></a></div></details>
@@ -55,7 +55,7 @@
   </div>
   <div class="hero-actions">
     <p class="lede">Ragon は、クラウドアカウントなしで、あなた自身のマシン上で AI を動かします。</p>
-    <p class="hero-hardware">DGX Spark で動作し、（0.9.10 の新機能）AMD Ryzen AI Max 搭載 Linux でも動作します。Apple silicon Mac と Windows 11 のノードは 0.9.10.1 で新たに対応。Mac、Windows、Linux から接続可能。</p>
+    <p class="hero-hardware">DGX Spark、AMD Ryzen AI Max 搭載の Linux と Windows 11、Apple silicon Mac で動作します。Mac、Windows、Linux から接続可能。</p>
     <div class="hero-buttons">
       <a class="hero-install-btn" id="install" href="/docs/get-started/installation/">インストール</a>
       <a class="hero-requirements-btn" href="/docs/get-started/system-requirements/">お使いのマシンで Ragon を実行できるか確認する</a>
@@ -63,7 +63,7 @@
     <a class="hero-demo-link" href="#hero-demo">ライブデモ</a>
   </div>
 </section>
-<section id="hero-machines" aria-label="DGX Spark で動作し、（0.9.10 の新機能）AMD Ryzen AI Max 搭載 Linux でも動作します。Apple silicon Mac と Windows 11 のノードは 0.9.10.1 で新たに対応。Mac、Windows、Linux から接続可能。">
+<section id="hero-machines" aria-label="DGX Spark、AMD Ryzen AI Max 搭載の Linux と Windows 11、Apple silicon Mac で動作します。Mac、Windows、Linux から接続可能。">
   <ul class="machines-logos">
 <li class="maker"><img class="maker-logo" src="/assets/brands/nvidia/nvidia-logo-horz.svg" alt="NVIDIA" width="137" height="26"></li>
 <li class="maker"><img class="maker-logo" src="/assets/brands/asus/asus-logo-grey-260.png" alt="ASUS" width="106" height="22"></li>
@@ -78,7 +78,7 @@
 <div class="fit-scroll">
 <table class="fit-table" aria-label="自分のマシンで動きますか？">
 <thead><tr><th scope="col">チップとメモリ</th><th scope="col">区分</th><th scope="col">読み取り</th><th scope="col">書き出し</th><th scope="col">同時会話数</th><th scope="col">計測日</th></tr></thead>
-<tbody><tr><th scope="row"><span class="fit-chip">NVIDIA DGX Spark</span><span class="fit-meta">128 GB &middot; Linux</span></th><td class="fit-tier">フルノード</td><td><span class="fit-val">2190 tok/s</span> <span class="fit-kind">実測</span></td><td><span class="fit-val">68.2 tok/s</span> <span class="fit-kind">実測</span></td><td><span class="fit-val">10</span> <span class="fit-kind">実測</span></td><td class="fit-source">2026-11-21, 2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M5</span><span class="fit-meta">128 GB &middot; macOS 27.2+</span><p class="fit-note">0.9.10 の新機能：既定で有効な Q4 射影により短文応答の書込が 103.1 tok/s に到達（2026 年 12 月 6 日計測、高速化移植は最終テスト中）。0.9.10 では画像入力非対応（0.9.11 で対応予定）。</p></th><td class="fit-tier">フルノード</td><td><span class="fit-val">934 tok/s</span> <span class="fit-kind">実測</span></td><td><span class="fit-val">80.6 tok/s</span> <span class="fit-kind">実測</span></td><td><span class="fit-val">14</span> <span class="fit-kind fit-est">推定</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M5</span><span class="fit-meta">64 GB &middot; macOS 27.2+</span></th><td class="fit-tier">エントリーノード</td><td><span class="fit-val">434 tok/s</span> <span class="fit-kind">実測</span></td><td><span class="fit-val">45.6 tok/s</span> <span class="fit-kind">実測</span></td><td><span class="fit-val">4</span> <span class="fit-kind fit-est">推定</span></td><td class="fit-source">2026-11-23</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">128 GB &middot; Windows</span><p class="fit-note">0.9.10 の新機能（エンジン。Windows ノードは 0.9.10.1 で新たに対応）：同一マシン上の一般的なローカル実行環境と比べて読込・書込が 1.6〜2.0 倍高速。ウォームロード 5.63 s、32K 待機メモリ 24.74 GiB（2026 年 12 月 6 日計測、耐久試験は最終テスト中）。</p></th><td class="fit-tier">フルノード</td><td><span class="fit-val">508 tok/s</span> <span class="fit-kind">実測</span></td><td><span class="fit-val">38 tok/s</span> <span class="fit-kind">実測</span></td><td><span class="fit-na">未計測</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">128 GB &middot; Linux</span></th><td class="fit-tier">フルノード</td><td><span class="fit-val">450 tok/s</span> <span class="fit-kind">実測</span></td><td><span class="fit-val">38.1 tok/s</span> <span class="fit-kind">実測</span></td><td><span class="fit-val">3</span> <span class="fit-kind fit-est">推定</span></td><td class="fit-source">2026-12-04</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">64 GB &middot; Linux</span></th><td class="fit-tier">エントリーノード</td><td><span class="fit-na">未計測</span></td><td><span class="fit-na">未計測</span></td><td><span class="fit-na">未計測</span></td><td class="fit-source">2026-12-04</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">64 GB &middot; Windows</span></th><td class="fit-tier">エントリーノード</td><td><span class="fit-val">508 tok/s</span> <span class="fit-kind fit-est">推定</span></td><td><span class="fit-val">38 tok/s</span> <span class="fit-kind fit-est">推定</span></td><td><span class="fit-val">2</span> <span class="fit-kind fit-est">推定</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M2</span><span class="fit-meta">128 GB &middot; macOS</span></th><td class="fit-tier">クライアント専用</td><td>&mdash;</td><td>&mdash;</td><td>&mdash;</td><td class="fit-source">2026-11-30</td></tr></tbody>
+<tbody><tr><th scope="row"><span class="fit-chip">NVIDIA DGX Spark</span><span class="fit-meta">128 GB &middot; Linux</span></th><td class="fit-tier">フルノード</td><td><span class="fit-val">2190 tok/s</span> <span class="fit-kind">実測</span></td><td><span class="fit-val">68.2 tok/s</span> <span class="fit-kind">実測</span></td><td><span class="fit-val">10</span> <span class="fit-kind">実測</span></td><td class="fit-source">2026-11-21, 2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M5</span><span class="fit-meta">128 GB &middot; macOS 27.2+</span><p class="fit-note">既定で有効な Q4 射影により短文応答の書込が 103.1 tok/s に到達（2026 年 12 月 6 日計測、高速化移植は最終テスト中）。画像入力にはまだ対応していません。</p></th><td class="fit-tier">フルノード</td><td><span class="fit-val">934 tok/s</span> <span class="fit-kind">実測</span></td><td><span class="fit-val">80.6 tok/s</span> <span class="fit-kind">実測</span></td><td><span class="fit-val">14</span> <span class="fit-kind fit-est">推定</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M5</span><span class="fit-meta">64 GB &middot; macOS 27.2+</span></th><td class="fit-tier">エントリーノード</td><td><span class="fit-val">434 tok/s</span> <span class="fit-kind">実測</span></td><td><span class="fit-val">45.6 tok/s</span> <span class="fit-kind">実測</span></td><td><span class="fit-val">4</span> <span class="fit-kind fit-est">推定</span></td><td class="fit-source">2026-11-23</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">128 GB &middot; Windows</span><p class="fit-note">同一マシン上の一般的なローカル実行環境と比べて読込・書込が 1.6〜2.0 倍高速。ウォームロード 5.63 s、32K 待機メモリ 24.74 GiB（2026 年 12 月 6 日計測、耐久試験は最終テスト中）。</p></th><td class="fit-tier">フルノード</td><td><span class="fit-val">508 tok/s</span> <span class="fit-kind">実測</span></td><td><span class="fit-val">38 tok/s</span> <span class="fit-kind">実測</span></td><td><span class="fit-na">未計測</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">128 GB &middot; Linux</span></th><td class="fit-tier">フルノード</td><td><span class="fit-val">450 tok/s</span> <span class="fit-kind">実測</span></td><td><span class="fit-val">38.1 tok/s</span> <span class="fit-kind">実測</span></td><td><span class="fit-val">3</span> <span class="fit-kind fit-est">推定</span></td><td class="fit-source">2026-12-04</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">64 GB &middot; Linux</span></th><td class="fit-tier">エントリーノード</td><td><span class="fit-na">未計測</span></td><td><span class="fit-na">未計測</span></td><td><span class="fit-na">未計測</span></td><td class="fit-source">2026-12-04</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">64 GB &middot; Windows</span></th><td class="fit-tier">エントリーノード</td><td><span class="fit-val">508 tok/s</span> <span class="fit-kind fit-est">推定</span></td><td><span class="fit-val">38 tok/s</span> <span class="fit-kind fit-est">推定</span></td><td><span class="fit-val">2</span> <span class="fit-kind fit-est">推定</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M2</span><span class="fit-meta">128 GB &middot; macOS</span></th><td class="fit-tier">クライアント専用</td><td>&mdash;</td><td>&mdash;</td><td>&mdash;</td><td class="fit-source">2026-11-30</td></tr></tbody>
 </table>
 </div>
 </section>
@@ -92,63 +92,64 @@
 <th scope="row">DGX Spark</th>
 <td data-p="速度（毎秒トークン数）">
 <div class="bbs">
-<div class="bb" style="--w:86.4%"><span class="bnm">4 ストリーム (0.9.10)</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">89.1 tok/s</span></div>
+<div class="bb" style="--w:86.4%"><span class="bnm">4 ストリーム</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">89.1 tok/s</span></div>
 <div class="bb" style="--w:53.0%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">54.6 tok/s</span></div>
 <div class="bb" style="--w:42.8%"><span class="bnm">SGLang</span><span class="bt"><span class="bf"></span></span><span class="bv">44.1 tok/s</span></div>
 </div>
-<p class="bench-note">0.9.10 の新機能：4 並列ストリームで 89.1 tok/s、最大 10 セッションのページング KV、100K 待機復帰 0.24 s、10K での 8 分岐フォーク 0.483 s（2026 年 12 月 6 日計測）。単一ストリームのウォームデコード：54.6 対 44.1 tok/s（リリース 0.9.7、2026-11-17）。 <a href="/docs/reference/benchmarks/">方法</a></p>
+<p class="bench-note">4 並列ストリームで 89.1 tok/s、最大 10 セッションのページング KV、100K 待機復帰 0.24 s、10K での 8 分岐フォーク 0.483 s（2026 年 12 月 6 日計測）。 <a href="/docs/reference/benchmarks/">方法</a></p>
+<p class="bench-note">単一ストリームのウォームデコード：54.6 対 44.1 tok/s（2026-11-17）。 <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">方法</a></p>
 </td>
 <td data-p="解決したコーディングタスク">
 <div class="bbs">
 <div class="bb" style="--w:67.5%"><span class="bt"><span class="bf bfr"></span></span><span class="bv">241 / 357</span></div>
 </div>
-<p class="bench-note">SWE-bench Verified、4 分割 357 タスク、リリース 0.9.7（2026-11-17、幅 232〜248）。0.9.10 のペア 2 回目計測は最終テスト中です。同一マシン上の構成比較でありリーダーボード記録ではありません。 <a href="/docs/reference/swe-bench-history/">方法</a></p>
+<p class="bench-note">SWE-bench Verified、4 分割 357 タスク（2026-11-17、幅 232〜248）。同一マシン上の構成比較でありリーダーボード記録ではありません。 <a href="/docs/reference/swe-bench-history/">方法</a></p>
 </td>
 </tr>
 <tr>
-<th scope="row">AMD Ryzen AI Max (Strix Halo) 上の Linux · 0.9.10 の新機能</th>
+<th scope="row">AMD Ryzen AI Max (Strix Halo) 上の Linux</th>
 <td data-p="速度（毎秒トークン数）">
 <div class="bbs">
 <div class="bb" style="--w:44.4%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">45.8 tok/s</span></div>
 </div>
-<p class="bench-note">0.9.10 の新機能：128 GB Ubuntu 24.04 でデコード 45.8 tok/s、32K 読込 450 tok/s、ウォームロード 1.95 s、32K 待機メモリ 24.1 GiB（2026 年 12 月 6 日計測）。 <a href="/docs/nodes/amd-linux/">方法</a></p>
+<p class="bench-note">128 GB Ubuntu 24.04 でデコード 45.8 tok/s、32K 読込 450 tok/s、ウォームロード 1.95 s、32K 待機メモリ 24.1 GiB（2026 年 12 月 6 日計測）。 <a href="/docs/nodes/amd-linux/">方法</a></p>
 </td>
 <td data-p="解決したコーディングタスク">
 <p class="bench-note">コーディングタスク計測と実機ノード全体確認は最終テスト中です。 <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-12-04-amd-ryzen-ai-max-395-linux.md">方法</a></p>
 </td>
 </tr>
 <tr>
-<th scope="row">AMD Ryzen AI Max (Strix Halo) 上の Windows 11 · エンジンは 0.9.10 の新機能、ノードは 0.9.10.1</th>
+<th scope="row">AMD Ryzen AI Max (Strix Halo) 上の Windows 11</th>
 <td data-p="速度（毎秒トークン数）">
 <div class="bbs">
 <div class="bb" style="--w:40.6%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">41.9 tok/s</span></div>
 </div>
-<p class="bench-note">0.9.10 の新機能：128 GB で単一ストリーム 41.9 tok/s（400 トークン書込 37.9 tok/s、2 ストリーム 58.4 tok/s）、32K 読込 507 tok/s、ウォームロード 5.63 s、32K 待機メモリ 24.74 GiB（2026 年 12 月 6 日計測）。 <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md">方法</a></p>
+<p class="bench-note">128 GB で単一ストリーム 41.9 tok/s（400 トークン書込 37.9 tok/s、2 ストリーム 58.4 tok/s）、32K 読込 507 tok/s、ウォームロード 5.63 s、32K 待機メモリ 24.74 GiB（2026 年 12 月 6 日計測）。 <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md">方法</a></p>
 </td>
 <td data-p="解決したコーディングタスク">
 <p class="bench-note">同一マシン上の一般的なローカル実行環境の 1.6〜2.0 倍の読込・書込速度。夜間耐久試験とメモリ再確認は最終テスト中です。 <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md">方法</a></p>
 </td>
 </tr>
 <tr>
-<th scope="row">Apple silicon Mac (M5 Max / M5 Pro) · ノードは 0.9.10.1</th>
+<th scope="row">Apple silicon Mac (M5 Max と M5 Pro)</th>
 <td data-p="速度（毎秒トークン数）">
 <div class="bbs">
 <div class="bb" style="--w:100%"><span class="bnm">M5 Max、128 GB メモリ</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">103.1 tok/s</span></div>
 <div class="bb" style="--w:62.0%"><span class="bnm">M5 Pro、64 GB メモリ</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">63.9 tok/s</span></div>
 </div>
-<p class="bench-note">0.9.10.1 の新機能：既定で有効な Q4 射影と Neural Engine により macOS 27.2+ を完全サポート。短文書込は上記、M5 Max の 32K 読込 934 tok/s、M5 Pro の 4 ストリーム初回トークン 0.691 s（2026 年 12 月 6 日計測、高速化と最終再計測は最終テスト中）。 <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-apple-m5-max-128.md">方法</a></p>
+<p class="bench-note">既定で有効な Q4 射影と Neural Engine により macOS 27.2+ を完全サポート。短文書込は上記、M5 Max の 32K 読込 934 tok/s、M5 Pro の 4 ストリーム初回トークン 0.691 s（2026 年 12 月 6 日計測、高速化と最終再計測は最終テスト中）。 <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-apple-m5-max-128.md">方法</a></p>
 </td>
 <td data-p="解決したコーディングタスク">
 <div class="bbs">
 <div class="bb" style="--w:71.8%"><span class="bt"><span class="bf bfr"></span></span><span class="bv">28 / 39</span></div>
 </div>
-<p class="bench-note">M5 Max での Q4 品質確認（2026 年 12 月 6 日計測）。Metal の構造化出力は最終テスト中です。0.9.10 は画像入力非対応（0.9.11 で対応予定）。 <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-apple-m5-max-128.md">方法</a></p>
+<p class="bench-note">M5 Max での Q4 品質確認（2026 年 12 月 6 日計測）。Metal の構造化出力は最終テスト中です。画像入力にはまだ対応していません。 <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-apple-m5-max-128.md">方法</a></p>
 </td>
 </tr>
 </tbody>
 </table>
 </div>
-<p class="bench-note bench-foot">0.9.10 は 2026 年 12 月に公開されました。--auto-prefix は既定でオフのままです。0.9.7 の DGX Spark では 4 ストリーム初回トークンとウォームターン数で SGLang が先行していました。 <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">方法</a></p>
+<p class="bench-note bench-foot">--auto-prefix は既定でオフです。</p>
 </section>
 <section id="hero-demo" aria-label="インタラクティブな Ragon ワークスペース">
 <div class="demo-window" data-product-view="workspace">
@@ -263,7 +264,7 @@ FAILED test_blank_line</pre>
 <div class="feature-cards">
 <article class="feature-card" id="feature-1">
 <h3>速く、レート制限なし、課金なし</h3>
-<p>4 つのエージェントを同時実行。0.9.10 の新機能：ページング KV が真のフォークと JSON-schema 構造化出力を備え最大 10 セッションを保持します。</p>
+<p>4 つのエージェントを同時実行。ページング KV が真のフォークと JSON-schema 構造化出力を備え最大 10 セッションを保持します。</p>
 <p>それぞれ独立したセッションで動きます。</p>
 <a href="/docs/models/overview/">ドキュメント: モデル</a>
 <div class="demo-window live-window" data-product-view="agents">
@@ -276,8 +277,8 @@ FAILED test_blank_line</pre>
 <li><code dir="ltr"><b>03</b> · $ ragon exec "test export"</code><span dir="ltr"><b data-tick>0:00</b></span></li>
 <li><code dir="ltr"><b>04</b> · $ ragon exec "test cli"</code><span dir="ltr"><b data-tick>0:00</b></span></li>
 </ul>
-<!-- 89.1 tok/s: 4 concurrent warm streams pooled on one DGX Spark, ragon-serve, 0.9.10 (measured 6 December 2026). -->
-<p class="live-note" dir="ltr"><b>89.1</b> tok/s · DGX Spark 上の 4 並列ストリーム、0.9.10 の新機能（2026 年 12 月 6 日計測）</p>
+<!-- 89.1 tok/s: 4 concurrent warm streams pooled on one DGX Spark, ragon-serve (measured 6 December 2026). -->
+<p class="live-note" dir="ltr"><b>89.1</b> tok/s · DGX Spark 上の 4 並列ストリーム（2026 年 12 月 6 日計測）</p>
 <button type="button" data-clock data-play="再生" data-pause="一時停止">一時停止</button>
 </div>
 </div>
@@ -302,7 +303,7 @@ FAILED test_blank_line</pre>
 <article class="feature-card" id="feature-3">
 <h3>Night Shift</h3>
 <p>寝る前にタスクを登録します。</p>
-<p>翌朝に各ブランチを確認。0.9.10 の新機能：スケジュール自動実行も個別ブランチで定期タスクを処理します。</p>
+<p>翌朝に各ブランチを確認。スケジュール自動実行も個別ブランチで定期タスクを処理します。</p>
 <a href="/docs/night-shift/overview/">ドキュメント: Night Shift</a>
 <div class="demo-window live-window" data-product-view="night">
 <div class="demo-titlebar"><code dir="auto">/night report</code></div>
@@ -330,7 +331,7 @@ FAILED test_blank_line</pre>
 <label class="live-query"><code dir="ltr">$ ragon-search</code><input type="search" data-query aria-label="Web 検索と取得" value="Ragon Night Shift" dir="ltr"></label>
 <p data-empty hidden role="status">該当なし</p>
 <div data-hit="Ragon Night Shift report"><button type="button" aria-expanded="true" aria-controls="fetch-1" data-disclose>Night Shift</button>
-<div id="fetch-1" class="live-detail"><pre dir="ltr">$ ragon-fetch https://ragon.dreamference.ai/docs/night-shift/</pre><p>寝る前にタスクを登録します。 翌朝に各ブランチを確認。0.9.10 の新機能：スケジュール自動実行も個別ブランチで定期タスクを処理します。</p></div></div>
+<div id="fetch-1" class="live-detail"><pre dir="ltr">$ ragon-fetch https://ragon.dreamference.ai/docs/night-shift/</pre><p>寝る前にタスクを登録します。 翌朝に各ブランチを確認。スケジュール自動実行も個別ブランチで定期タスクを処理します。</p></div></div>
 <div data-hit="Ragon Night Shift terminal agent"><button type="button" aria-expanded="false" aria-controls="fetch-2" data-disclose>ターミナルエージェント</button>
 <div id="fetch-2" class="live-detail" hidden><pre dir="ltr">$ ragon-fetch https://ragon.dreamference.ai/docs/ragon/</pre><p>ragon はコードを読み、コマンドとテストを実行し、リポジトリに変更を加えます。危険な操作の前には必ず確認します。モデルはお使いのマシン上で動きます。</p></div></div>
 </div><div data-net-on hidden><pre dir="ltr">ragon-search · ragon-fetch</pre><p>このセッションではウェブアクセスが無効です（/airgapped on）。/airgapped で変更できるのは利用者だけです。</p></div>
@@ -361,7 +362,7 @@ FAILED test_blank_line</pre>
 <article class="feature-card" id="feature-6">
 <h3>デスクトップアプリ</h3>
 <p>ファイルの変更案を確認します。</p>
-<p>承認前に差分を確認。0.9.10 の新機能：Admin モードがノード、モデル、アカウント、エアギャップを管理します。</p>
+<p>承認前に差分を確認。Admin モードがノード、モデル、アカウント、エアギャップを管理します。</p>
 <a href="/docs/apps/desktop/use/">ドキュメント: デスクトップ</a>
 <div class="demo-window live-window" data-product-view="approval">
 <div class="demo-titlebar"><code dir="auto">Work · parser-kit</code></div>
@@ -471,7 +472,7 @@ FAILED test_blank_line</pre>
 <div id="surface-web" class="live-detail"><p>パーサーは各行の前後の空白を取り除きます。文字が残っている行だけをレコードとして追加します。</p></div>
 </div>
 </div>
-<div class="surface-text"><h3>ウェブ画面</h3><p>ragon web でブラウザから Ask and Work：ウェブ検索、画像検索、音声入力付きの質問とプロジェクト上のエージェントセッションに同じローカルモデルが応答します。0.9.10 の新機能：Admin モードでノード、モデル、アカウント、エアギャップを管理。</p></div>
+<div class="surface-text"><h3>ウェブ画面</h3><p>ragon web でブラウザから Ask and Work：ウェブ検索、画像検索、音声入力付きの質問とプロジェクト上のエージェントセッションに同じローカルモデルが応答します。Admin モードでノード、モデル、アカウント、エアギャップを管理。</p></div>
 </div>
 <div class="surface-row" data-side="left">
 <div class="demo-window live-window" data-product-view="desktop">
@@ -482,7 +483,7 @@ FAILED test_blank_line</pre>
 + retry = 3</pre></div>
 </div>
 </div>
-<div class="surface-text"><h3>デスクトップアプリ</h3><p>独立ウィンドウで同じ Ask and Work を利用し、承認、差分確認、取り消しに対応。0.9.10 の新機能：Admin モード、Work のドキュメントスキルとファイル添付。</p></div>
+<div class="surface-text"><h3>デスクトップアプリ</h3><p>独立ウィンドウで同じ Ask and Work を利用し、承認、差分確認、取り消しに対応。Admin モード、Work のドキュメントスキルとファイル添付。</p></div>
 </div>
 <div class="surface-row" data-side="right">
 <div class="demo-window live-window" data-product-view="phone">
@@ -494,7 +495,7 @@ Answering: yes
 Air gap: off</pre></div>
 </div>
 </div>
-<div class="surface-text"><h3>電話からのメッセージ</h3><p>アカウントごとにペアリングした自分で有効化するメッセンジャー経由でスマートフォンから質問を送信。0.9.10 の新機能：Admin がブリッジとノードの通知を表示します。各メッセンジャーは設定するまでオフです。</p></div>
+<div class="surface-text"><h3>電話からのメッセージ</h3><p>アカウントごとにペアリングした自分で有効化するメッセンジャー経由でスマートフォンから質問を送信。Admin がブリッジとノードの通知を表示します。各メッセンジャーは設定するまでオフです。</p></div>
 </div>
 <div class="surface-row" data-side="left">
 <div class="demo-window live-window" data-product-view="remote">
@@ -504,7 +505,7 @@ Air gap: off</pre></div>
 <div id="surface-remote" class="live-detail"><pre dir="ltr">こんにちは！</pre></div>
 </div>
 </div>
-<div class="surface-text"><h3>別のコンピュータ</h3><p>Linux、macOS、Windows 11 の別マシンから、ローカルネットワーク上の DGX Spark、または（0.9.10 の新機能）Linux 上の AMD Ryzen AI Max ノードのモデルを利用できます。</p></div>
+<div class="surface-text"><h3>別のコンピュータ</h3><p>Linux、macOS、Windows 11 の別マシンから、ローカルネットワーク上の DGX Spark、AMD Ryzen AI Max（Linux または Windows 11）、Apple silicon Mac ノードのモデルを利用できます。</p></div>
 </div>
 </div>
 </section>
@@ -520,35 +521,35 @@ Air gap: off</pre></div>
 <pre class="editor-snippet"><code>cd ~/my-project
 ragon</code></pre>
 <p>VS Code と JetBrains の拡張機能は、このマシン上の Ragon と連携します。プロジェクトのフォルダで Ragon を起動してください。エージェントは作業ツリーを直接編集するので、エディタにすべての変更がすぐ表示されます。</p>
-<p>0.9.10 の新機能：VS Code 用 Ragon 拡張機能がエディタに Ragon パネルを追加し、スレッド、差分の承認・却下、承認操作を行えます。Open VSX から、または GitHub リリースの .vsix ファイルからオフラインで導入可能。導入済みの ragon を使い、テレメトリ送信なしで自分のマシンとノードのみに接続します。</p>
+<p>VS Code 用 Ragon 拡張機能がエディタに Ragon パネルを追加し、スレッド、差分の承認・却下、承認操作を行えます。Open VSX から、または GitHub リリースの .vsix ファイルからオフラインで導入可能。導入済みの ragon を使い、テレメトリ送信なしで自分のマシンとノードのみに接続します。</p>
 <p><a href="/docs/ide/">VS Code 拡張機能をインストール</a></p>
 </section>
 <section id="platforms">
 <h2>お使いのプラットフォームにインストール</h2>
-<p>0.9.10.1 は 2026 年 12 月に公開されました。インストーラは 0.9.10.1 を導入します。インストールページには各プラットフォームのコマンド、その後の動作、最初に実行するコマンドが記載されています。</p>
+<p>インストールページには各プラットフォームのコマンド、その後の動作、最初に実行するコマンドが記載されています。</p>
 <ul class="platform-tiles">
 <li class="platform-tile">
 <h3>NVIDIA DGX Spark ノード</h3>
 <a class="platform-install" href="/docs/get-started/installation/#install-node">インストール</a>
 </li>
 <li class="platform-tile">
-<h3>Linux クライアント · AMD ノード（0.9.10 の新機能）</h3>
+<h3>Linux クライアント · AMD ノード</h3>
 <a class="platform-install" href="/docs/get-started/installation/#install-linux">インストール</a>
 </li>
 <li class="platform-tile">
-<h3>Mac クライアント · Mac ノード（0.9.10.1）</h3>
+<h3>Mac クライアント · Mac ノード</h3>
 <a class="platform-install" href="/docs/get-started/installation/#install-macos">インストール</a>
 </li>
 <li class="platform-tile">
-<h3>Windows 11 クライアント · AMD ノード（0.9.10.1）</h3>
+<h3>Windows 11 クライアント · AMD ノード</h3>
 <a class="platform-install" href="/docs/get-started/installation/#install-windows">インストール</a>
 </li>
 </ul>
-<div class="hardware-list"><h3>4 つのノードプラットフォーム</h3><p>64 GB 統合メモリでエントリーノード、128 GB でフルノードが動作します。物理 32 GB のマシンは起動時に GiB 単位の平易な案内を出して拒否されます（クライアントモードを利用してください）。AMD と Apple silicon のノードはテキストとコードのみを扱い画像入力を拒否します（Mac の画像入力は 0.9.11 で対応予定）。</p><ul>
+<div class="hardware-list"><h3>4 つのノードプラットフォーム</h3><p>64 GB 統合メモリでエントリーノード、128 GB でフルノードが動作します。物理 32 GB のマシンは起動時に GiB 単位の平易な案内を出して拒否されます（クライアントモードを利用してください）。AMD と Apple silicon のノードはテキストとコードのみを扱い画像入力を拒否します。</p><ul>
 <li>NVIDIA DGX Spark（128 GB 統合メモリ、Linux、テキスト・画像入力）</li>
-<li>0.9.10.1 の新機能：Apple silicon Mac（M5 Max / M5 Pro、64 GB または 128 GB、macOS 27.2+）</li>
-<li>0.9.10.1 の新機能：AMD Ryzen AI Max 上の Windows 11（Strix Halo、64 GB または 128 GB）</li>
-<li>0.9.10 の新機能：AMD Ryzen AI Max 上の Linux（Strix Halo、64 GB または 128 GB、Ubuntu 24.04）</li>
+<li>Apple silicon Mac（M5 Max / M5 Pro、64 GB または 128 GB、macOS 27.2+）</li>
+<li>AMD Ryzen AI Max 上の Windows 11（Strix Halo、64 GB または 128 GB）</li>
+<li>AMD Ryzen AI Max 上の Linux（Strix Halo、64 GB または 128 GB、Ubuntu 24.04）</li>
 </ul></div>
 <div class="hardware-list"><h3>DGX Spark と互換マシン</h3><p>これらのマシンは DGX Spark と同じ設計です。同じチップと 128 GB のユニファイドメモリを備えています。</p><ul>
 <li>NVIDIA DGX Spark</li>
@@ -571,7 +572,7 @@ ragon</code></pre>
 <p class="rbrb-week">直近で締めた週: 2026-W47</p>
 </div>
 <figure class="rbrb-figure">
-<table class="rbrb-table" aria-label="ISO 週ごとの、開発トークンに占める Ragon の割合"><tbody><tr><th scope="row">2026-W45</th><td>0.00 %</td></tr><tr><th scope="row">2026-W46</th><td>11.72 %</td></tr><tr><th scope="row">2026-W47</th><td>10.15 %</td></tr><tr><th scope="row">2026-W48 ○</th><td>14.49 %</td></tr><tr><th scope="row">2026-W49 ○</th><td>0.81 %</td></tr><tr><th scope="row">2026-W50 ○</th><td>0.01 %</td></tr><tr><th scope="row">2026-W51 ○</th><td>2.15 %</td></tr></tbody></table>
+<table class="rbrb-table" aria-label="ISO 週ごとの、開発トークンに占める Ragon の割合"><tbody><tr><th scope="row">2026-W45</th><td>0.00 %</td></tr><tr><th scope="row">2026-W46</th><td>11.72 %</td></tr><tr><th scope="row">2026-W47</th><td>10.15 %</td></tr><tr><th scope="row">2026-W48 ○</th><td>14.49 %</td></tr><tr><th scope="row">2026-W49 ○</th><td>0.81 %</td></tr><tr><th scope="row">2026-W50 ○</th><td>0.01 %</td></tr><tr><th scope="row">2026-W51 ○</th><td>2.17 %</td></tr></tbody></table>
 <figcaption class="rbrb-caption">ISO 週ごとに、Ragon が生成した開発トークンの割合です。空の点は、まだ進行中の週を示します。</figcaption>
 </figure>
 </section>
@@ -596,7 +597,7 @@ ragon</code></pre>
 <tr><th scope="row">費用の形態</th><td>トークンごとの課金はありません。費用はマシンとその電力です。</td><td>APIトークンの消費量に応じて課金されます。サブスクリプションプランは出典に記載があります。 <a href="https://code.claude.com/docs/en/costs">出典</a></td><td>ChatGPTのプランに含まれます。APIキーを使う場合はAPI料金です。出典を参照してください。 <a href="https://developers.openai.com/codex/pricing">出典</a></td></tr>
 <tr><th scope="row">オフラインでの動作</th><td>はい。すべてお使いのマシン上で動作します。</td><td>いいえ。インターネット接続が必要です。 <a href="https://code.claude.com/docs/en/setup">出典</a></td><td>出典を参照。 <a href="https://developers.openai.com/codex/cli">出典</a></td></tr>
 <tr><th scope="row">オープンソース</th><td>はい。GNU Affero General Public License v3 以降です。 <a href="https://github.com/dreamference/ragon/blob/main/LICENSE">出典</a></td><td>出典を参照。 <a href="https://github.com/anthropics/claude-code">出典</a></td><td>リポジトリはApache-2.0でライセンスされています。 <a href="https://github.com/openai/codex">出典</a></td></tr>
-<tr><th scope="row">プラットフォーム</th><td>DGX Spark に加え、（0.9.10 の新機能）Linux 上の AMD Ryzen AI Max、および（0.9.10.1）Apple silicon Mac と AMD Ryzen AI Max 上の Windows 11。クライアントは Linux、Mac、Windows 11。</td><td>macOS 13.0+, Windows 10 1809+, Ubuntu 20.04+, Debian 10+, Alpine 3.19+. <a href="https://code.claude.com/docs/en/setup">出典</a></td><td>macOS、Linux、Windows向けのインストール手順があります。 <a href="https://developers.openai.com/codex/cli">出典</a></td></tr>
+<tr><th scope="row">プラットフォーム</th><td>DGX Spark、Linux 上の AMD Ryzen AI Max、Apple silicon Mac と AMD Ryzen AI Max 上の Windows 11。クライアントは Linux、Mac、Windows 11。</td><td>macOS 13.0+, Windows 10 1809+, Ubuntu 20.04+, Debian 10+, Alpine 3.19+. <a href="https://code.claude.com/docs/en/setup">出典</a></td><td>macOS、Linux、Windows向けのインストール手順があります。 <a href="https://developers.openai.com/codex/cli">出典</a></td></tr>
 </tbody>
 </table>
 </div>
@@ -604,16 +605,16 @@ ragon</code></pre>
 <section id="faq">
 <h2>よくある質問</h2>
 <div class="faq-list">
-<details class="faq-item"><summary>DGX Spark は必要ですか？</summary><p>DGX Spark がモデルを実行します。0.9.10 の新機能（0.9.10 は 2026 年 12 月に公開されました）：Ragon は AMD Ryzen AI Max 搭載 Linux（64 GB または 128 GB）でもモデルを実行します。物理 32 GB マシンは GiB 表示で拒否されます。Apple silicon Mac（M5 Max / M5 Pro、64 GB または 128 GB）と AMD Ryzen AI Max 搭載 Windows 11（Strix Halo、64 GB または 128 GB）は 0.9.10.1（2026 年 12 月）からサポートされています。任意の Linux、macOS、Windows 11 PC からクライアント接続できます（Windows は <a href="https://github.com/dreamference/ragon/blob/main/install.ps1">PowerShell インストールスクリプト</a>を使用）。</p></details>
+<details class="faq-item"><summary>DGX Spark は必要ですか？</summary><p>DGX Spark がモデルを実行します。Ragon は AMD Ryzen AI Max 搭載 Linux（64 GB または 128 GB）でもモデルを実行します。物理 32 GB マシンは GiB 表示で拒否されます。Apple silicon Mac（M5 Max / M5 Pro、64 GB または 128 GB）と AMD Ryzen AI Max 搭載 Windows 11（Strix Halo、64 GB または 128 GB）はサポートされています。任意の Linux、macOS、Windows 11 PC からクライアント接続できます（Windows は <a href="https://github.com/dreamference/ragon/blob/main/install.ps1">PowerShell インストールスクリプト</a>を使用）。</p></details>
 <details class="faq-item"><summary>本当に費用はかからないのですか？</summary><p>プログラムもモデルの重みも無料です。Ragon は AGPL のもとでオープンソースです（<a href="https://github.com/dreamference/ragon/blob/main/LICENSE">GitHub で LICENSE を読む</a>）。費用はマシンと、その消費電力だけです。</p></details>
-<details class="faq-item"><summary>マシン以外に何が必要ですか？</summary><p>DGX Spark では DGX OS 7 または Ubuntu 24.04、NVIDIA Container Toolkit 付き Docker、Python 3、Git。0.9.10 の新機能：AMD Ryzen AI Max の Linux ではファームウェア GPU メモリ確保済みの Ubuntu 24.04 と Docker。0.9.10.1 以降：Apple silicon Mac では macOS 27.2 以降、AMD Ryzen AI Max の Windows 11 では PowerShell（Docker 不要）。不足項目は <code>ragon-admin host check</code> で確認できます。</p></details>
+<details class="faq-item"><summary>マシン以外に何が必要ですか？</summary><p>DGX Spark では DGX OS 7 または Ubuntu 24.04、NVIDIA Container Toolkit 付き Docker、Python 3、Git。AMD Ryzen AI Max の Linux ではファームウェア GPU メモリ確保済みの Ubuntu 24.04 と Docker。Apple silicon Mac では macOS 27.2 以降、AMD Ryzen AI Max の Windows 11 では PowerShell（Docker 不要）。不足項目は <code>ragon-admin host check</code> で確認できます。</p></details>
 <details class="faq-item"><summary>インターネットに何か送信されますか？</summary><p>あなたやアシスタントが要求したものだけです。マシン上で動くプライベート検索サービスを経由した Web 検索と、初回利用時のダウンロードです。<code>/airgapped on</code> にすると、これらはすべて止まります。</p></details>
-<details class="faq-item"><summary>どのモデルが動きますか？</summary><p>自社エンジン ragon-serve と小さな予測補助 drafter で Qwen3.8-27B を動かします（DGX Spark は NVFP4、0.9.10 の新機能として AMD Ryzen AI Max は HIP、0.9.10.1 以降は Apple silicon で既定有効の Q4 射影と Neural Engine 付き Metal）。0.9.10 の新機能：ページング KV、真のフォーク、JSON-schema 構造化出力を内蔵し（Metal 構造化出力は最終テスト中）、<code>--auto-prefix</code> は既定でオフです。AMD と Apple silicon のノードは画像入力を拒否します（Mac の画像入力は 0.9.11 で対応予定）。</p></details>
-<details class="faq-item"><summary>ノートパソコンをクライアントとして使えますか？</summary><p>はい。DGX Spark — または（0.9.10 の新機能）Linux 上の AMD Ryzen AI Max マシン — でノードを有効化し、ノート PC にクライアントを入れてローカルネットワーク上でペアリングします。</p></details>
-<details class="faq-item"><summary>ブラウザから Ragon を使えますか？</summary><p>マシン上で <code>ragon web start</code> と <code>ragon web open</code> を実行するとブラウザで Ask and Work が開きます。0.9.10 の新機能：ノード管理者向けに同じブラウザ画面に Admin モードが備わります。</p></details>
-<details class="faq-item"><summary>Ask and Work はどう違いますか？</summary><p>質問には Ask を使います。プロジェクトでエージェントを動かし変更確認や承認を行うには Work を使います（0.9.10 の新機能：Work にドキュメントスキルとファイル添付が加わり、Admin がノード・モデル・アカウント・バックアップを管理します）。</p></details>
-<details class="faq-item"><summary>夜間の変更はどうなりますか？</summary><p>Night Shift は別ブランチで作業します。翌朝 <code>/night report</code> を開いて結果を確認し適用するか選べます。0.9.10 の新機能：スケジュール自動実行（<code>ragon automations</code>）もマージやプッシュを行わず専用ブランチで定期タスクを実行します。</p></details>
-<details class="faq-item"><summary>セッションをオフラインのまま使えますか？</summary><p><code>/airgapped on</code>（または Admin のエアギャップスイッチ、0.9.10 の新機能）を有効にすると、サンドボックス内コマンドの通信を遮断し内蔵ウェブツールをオフにします。</p></details>
+<details class="faq-item"><summary>どのモデルが動きますか？</summary><p>自社エンジン ragon-serve と小さな予測補助 drafter で Qwen3.8-27B を動かします（DGX Spark は NVFP4、AMD Ryzen AI Max は HIP、Apple silicon で既定有効の Q4 射影と Neural Engine 付き Metal）。ページング KV、真のフォーク、JSON-schema 構造化出力を内蔵し（Metal 構造化出力は最終テスト中）、<code>--auto-prefix</code> は既定でオフです。AMD と Apple silicon のノードは画像入力を拒否します。</p></details>
+<details class="faq-item"><summary>ノートパソコンをクライアントとして使えますか？</summary><p>はい。DGX Spark、AMD Ryzen AI Max（Linux または Windows 11）、Apple silicon Mac でノードを有効化し、ノート PC にクライアントを入れてローカルネットワーク上でペアリングします。</p></details>
+<details class="faq-item"><summary>ブラウザから Ragon を使えますか？</summary><p>マシン上で <code>ragon web start</code> と <code>ragon web open</code> を実行するとブラウザで Ask and Work が開きます。ノード管理者向けに同じブラウザ画面に Admin モードが備わります。</p></details>
+<details class="faq-item"><summary>Ask and Work はどう違いますか？</summary><p>質問には Ask を使います。プロジェクトでエージェントを動かし変更確認や承認を行うには Work を使います（Work にドキュメントスキルとファイル添付が加わり、Admin がノード・モデル・アカウント・バックアップを管理します）。</p></details>
+<details class="faq-item"><summary>夜間の変更はどうなりますか？</summary><p>Night Shift は別ブランチで作業します。翌朝 <code>/night report</code> を開いて結果を確認し適用するか選べます。スケジュール自動実行（<code>ragon automations</code>）もマージやプッシュを行わず専用ブランチで定期タスクを実行します。</p></details>
+<details class="faq-item"><summary>セッションをオフラインのまま使えますか？</summary><p><code>/airgapped on</code>（または Admin のエアギャップスイッチ）を有効にすると、サンドボックス内コマンドの通信を遮断し内蔵ウェブツールをオフにします。</p></details>
 <details class="faq-item"><summary>ソースコードはどこで確認できますか？</summary><p>ランチャー、エージェントのツール、デスクトップのインターフェースは <a href="https://github.com/dreamference/ragon">Ragon リポジトリ</a>にあります。</p></details>
 </div>
 </section>

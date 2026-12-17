@@ -1,0 +1,368 @@
+"""Rules 18 and 19 on the product site: no update framing ('New in <version>') and no version history."""
+
+from __future__ import annotations
+
+import html
+import json
+import re
+from html.parser import HTMLParser
+from pathlib import Path
+from typing import Final
+
+import pytest
+
+ROOT: Final[Path] = Path(__file__).resolve().parent.parent
+WEBSITE: Final[Path] = ROOT / "website"
+LANGUAGES: Final[tuple[str, ...]] = tuple(
+    entry["code"]
+    for entry in json.loads((WEBSITE / "src" / "languages.json").read_text(encoding="utf-8"))
+)
+
+# Allowed exception for a '0.9.x' version string on a live built page:
+# 1. The hero release badge (<a class="release-badge" href=".../releases/tag/vX.Y.Z">vX.Y.Z</a>)
+#    populated from website/src/release.txt and checked by tests/test_site_release_badge.py.
+# (The footer's release link uses 'Latest release' -> /releases/latest, and install/fit commands
+# use /releases/latest/download/..., so neither carries a '0.9.' string.)
+RELEASE_BADGE_RE: Final[re.Pattern[str]] = re.compile(
+    r'<a class="release-badge" href="https://github\.com/dreamference/ragon/releases/tag/'
+    r'v\d+\.\d+\.\d+(?:\.\d+)?">v\d+\.\d+\.\d+(?:\.\d+)?</a>'
+)
+
+# Version-novelty ('New in <version>', 'comes in <version>') and historic-perspective patterns
+# across all 20 site languages (Rules 18 and 19 of RULES-site.md).
+NOVELTY_AND_HISTORY_PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
+    (
+        "en-novelty-or-history",
+        re.compile(
+            r"\b(?:new in|comes in|coming in|since|node in|release)\s+v?\d+\.\d+"
+            r"|\bfrom\s+v?\d+\.\d+\.\d+"
+            r"|\b(?:formerly|previously)\b"
+            r"|\bwas released in\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "zh-novelty-or-history",
+        re.compile(r"\d+\.\d+(?:\.\d+)*\s*(?:新增|版)|(?:将于|将在|自)\s*\d+\.\d+"),
+    ),
+    (
+        "hi-novelty-or-history",
+        re.compile(r"\d+\.\d+(?:\.\d+)*\s*में\s*(?:नया|आएगा)|रिलीज़\s*\d+\.\d+"),
+    ),
+    (
+        "es-novelty-or-history",
+        re.compile(
+            r"\b(?:novedad en|nuevo en|llega en|versión)\s*\d+\.\d+|\bdesde\s+\d+\.\d+\.\d+",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "ar-novelty-or-history",
+        re.compile(r"(?:جديد|جديدة|قادم)\s+في\s*\d+\.\d+|الإصدار\s*\d+\.\d+"),
+    ),
+    (
+        "fr-novelty-or-history",
+        re.compile(
+            r"\b(?:nouveau(?:x)? dans|prévue? dans|arrive dans|version)\s*\d+\.\d+"
+            r"|\b(?:depuis|à partir de)\s+\d+\.\d+\.\d+",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "bn-novelty-or-history",
+        re.compile(r"\d+\.\d+(?:\.\d+)*-এ\s*নতুন|আস(?:ছে|বে)\s*\d+\.\d+|রিলিজ\s*\d+\.\d+"),
+    ),
+    (
+        "pt-novelty-or-history",
+        re.compile(
+            r"\b(?:nov[oa]s? n[ao]|chega n[ao]|versão)\s*\d+\.\d+"
+            r"|\b(?:desde a|a partir da)\s+\d+\.\d+",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "id-novelty-or-history",
+        re.compile(
+            r"\b(?:baru di|hadir di|sejak|rilis)\s*\d+\.\d+|\bmulai\s+\d+\.\d+\.\d+",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "ur-novelty-or-history",
+        re.compile(r"\d+\.\d+(?:\.\d+)*\s*میں\s*(?:نیا|نئے|آئے گا)|ریلیز\s*\d+\.\d+"),
+    ),
+    (
+        "ru-novelty-or-history",
+        re.compile(
+            "\\b(?:новое в|добавлены? в|появится в|начиная \u0441|релиз)\\s*\\d+\\.\\d+",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "de-novelty-or-history",
+        re.compile(
+            r"\b(?:neu in|folgt in|seit|release)\s*\d+\.\d+|\bab\s+\d+\.\d+\.\d+",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "ja-novelty-or-history",
+        re.compile(
+            r"\d+\.\d+(?:\.\d+)*\s*(?:の新機能|で新たに対応|で対応予定)|リリース\s*\d+\.\d+"
+        ),
+    ),
+    (
+        "pcm-novelty-or-history",
+        re.compile(r"\b(?:new (?:for|wey dey)|dey come for)\s*\d+\.\d+", re.IGNORECASE),
+    ),
+    (
+        "mr-novelty-or-history",
+        re.compile(r"\d+\.\d+(?:\.\d+)*\s*मध्ये\s*(?:नवीन|येईल)|रिलीझ\s*\d+\.\d+"),
+    ),
+    (
+        "vi-novelty-or-history",
+        re.compile(r"\b(?:(?:điểm )?mới trong|sẽ có ở|bản)\s*\d+\.\d+", re.IGNORECASE),
+    ),
+    (
+        "te-novelty-or-history",
+        re.compile(r"\d+\.\d+(?:\.\d+)*లో\s*(?:కొత్త(?:ది|వి)|వస్తుంది)|రిలీజ్\s*\d+\.\d+"),
+    ),
+    (
+        "sw-novelty-or-history",
+        re.compile(
+            r"\b(?:mpya katika|(?:una|zina)kuja katika|toleo)\s*\d+\.\d+",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "ha-novelty-or-history",
+        re.compile(
+            r"\b(?:sabo(?:n|bbi ne)? a|za[it] zo a|fitowa)\s*\d+\.\d+",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "tr-novelty-or-history",
+        re.compile(
+            r"\d+\.\d+(?:\.\d+)*'(?:da|de)\s*(?:yeni|gelir)|\bsürüm\s*\d+\.\d+",
+            re.IGNORECASE,
+        ),
+    ),
+)
+
+VERSION_0_9_RE: Final[re.Pattern[str]] = re.compile(r"\bv?0\.9\.\d+(?:\.\d+|\.x)?\b")
+
+EXPECTED_BENCHMARK_METHOD_LINKS: Final[tuple[str, ...]] = (
+    "/docs/reference/benchmarks/",
+    "https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md",
+    "/docs/reference/swe-bench-history/",
+    "/docs/nodes/amd-linux/",
+    "https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-12-04-amd-ryzen-ai-max-395-linux.md",
+    "https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md",
+    "https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md",
+    "https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-apple-m5-max-128.md",
+    "https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-apple-m5-max-128.md",
+)
+
+EXPECTED_BENCHMARK_FIGURES: Final[tuple[str, ...]] = (
+    "89.1",
+    "54.6",
+    "44.1",
+    "241 / 357",
+    "2026-11-17",
+    "232",
+    "248",
+    "45.8",
+    "450",
+    "1.95",
+    "24.1",
+    "41.9",
+    "37.9",
+    "58.4",
+    "507",
+    "5.63",
+    "24.74",
+    "103.1",
+    "63.9",
+    "934",
+    "0.691",
+    "28 / 39",
+    "1.6",
+    "2.0",
+)
+
+
+class _VisibleCopyParser(HTMLParser):
+    """Extract visible text plus meta description/title attributes from a built HTML page."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._skip_depth = 0
+        self.chunks: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in {"script", "style"}:
+            self._skip_depth += 1
+            return
+        attr_map = dict(attrs)
+        if tag == "meta" and attr_map.get("name") in {"description", "og:description"}:
+            content = attr_map.get("content")
+            if content:
+                self.chunks.append(content)
+        if tag == "meta" and attr_map.get("property") in {"og:description", "og:title"}:
+            content = attr_map.get("content")
+            if content:
+                self.chunks.append(content)
+        for attr_name in ("aria-label", "alt", "title"):
+            val = attr_map.get(attr_name)
+            if val:
+                self.chunks.append(val)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in {"script", "style"} and self._skip_depth > 0:
+            self._skip_depth -= 1
+
+    def handle_data(self, data: str) -> None:
+        if self._skip_depth == 0 and data.strip():
+            self.chunks.append(data)
+
+
+def _extract_page_copy_without_release_badge(page_html: str) -> str:
+    stripped = RELEASE_BADGE_RE.sub("", page_html, count=1)
+    parser = _VisibleCopyParser()
+    parser.feed(stripped)
+    return "\n".join(parser.chunks)
+
+
+def _find_violations(text: str) -> list[str]:
+    hits: list[str] = []
+    for label, pattern in NOVELTY_AND_HISTORY_PATTERNS:
+        match = pattern.search(text)
+        if match:
+            hits.append(f"{label}: {match.group(0)!r}")
+    ver = VERSION_0_9_RE.search(text)
+    if ver:
+        hits.append(f"0.9.x: {ver.group(0)!r}")
+    return hits
+
+
+def _live_built_pages() -> list[Path]:
+    pages = [WEBSITE / "index.html"]
+    for code in LANGUAGES:
+        pages.append(WEBSITE / code / "index.html")
+        pages.append(WEBSITE / code / "privacy" / "index.html")
+    return pages
+
+
+def test_no_novelty_or_history_remarks_in_any_i18n_file() -> None:
+    assert len(LANGUAGES) == 20
+    json_files = sorted([*WEBSITE.glob("i18n/*.json"), *WEBSITE.glob("i18n/next/*/*.json")])
+    assert json_files
+    problems: list[str] = []
+    for path in json_files:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        rel = path.relative_to(ROOT).as_posix()
+        for key, value in data.items():
+            plain = html.unescape(re.sub(r"<[^>]+>", " ", value))
+            for hit in _find_violations(plain):
+                problems.append(f"{rel}:{key} -> {hit}")
+    assert not problems, "\n".join(problems[:40])
+
+
+def test_no_0_9_version_or_novelty_remarks_on_any_live_built_page() -> None:
+    pages = _live_built_pages()
+    assert len(pages) == 41
+    problems: list[str] = []
+    for page in pages:
+        raw = page.read_text(encoding="utf-8")
+        if page.parent.name != "privacy":
+            # Front pages carry exactly one release-badge in #hero (the sole allowed exception).
+            assert len(RELEASE_BADGE_RE.findall(raw)) == 1, page.as_posix()
+        copy_text = _extract_page_copy_without_release_badge(raw)
+        rel = page.relative_to(ROOT).as_posix()
+        for hit in _find_violations(copy_text):
+            problems.append(f"{rel} -> {hit}")
+    assert not problems, "\n".join(problems[:40])
+
+
+def test_platform_and_machine_labels_are_plain_supported_names() -> None:
+    bench_en = json.loads(
+        (WEBSITE / "i18n" / "next" / "benchmarks" / "en.json").read_text(encoding="utf-8")
+    )
+    assert bench_en["benchmarks.machine.spark"] == "DGX Spark"
+    assert bench_en["benchmarks.row.linux_amd"] == "Linux on AMD Ryzen AI Max (Strix Halo)"
+    assert bench_en["benchmarks.row.windows"] == "Windows 11 on AMD Ryzen AI Max (Strix Halo)"
+    assert bench_en["benchmarks.row.mac"] == "Apple silicon Mac (M5 Max and M5 Pro)"
+    assert bench_en["benchmarks.spark.four"] == "4 streams"
+
+    plat_en = json.loads(
+        (WEBSITE / "i18n" / "next" / "platforms" / "en.json").read_text(encoding="utf-8")
+    )
+    assert plat_en["platforms.type1"] == (
+        "Apple silicon Mac (M5 Max and M5 Pro, 64 GB or 128 GB, macOS 27.2+)"
+    )
+    assert plat_en["platforms.type2"] == (
+        "Windows 11 on AMD Ryzen AI Max (Strix Halo, 64 GB or 128 GB)"
+    )
+    assert plat_en["platforms.type3"] == (
+        "Linux on AMD Ryzen AI Max (Strix Halo, 64 GB or 128 GB, Ubuntu 24.04)"
+    )
+
+    for code in LANGUAGES:
+        bench = json.loads(
+            (WEBSITE / "i18n" / "next" / "benchmarks" / f"{code}.json").read_text(encoding="utf-8")
+        )
+        for row_key in (
+            "benchmarks.machine.spark",
+            "benchmarks.row.linux_amd",
+            "benchmarks.row.windows",
+            "benchmarks.row.mac",
+            "benchmarks.spark.four",
+        ):
+            assert "·" not in bench[row_key], f"{code}:{row_key}={bench[row_key]!r}"
+            assert not re.search(r"0\.9\.", bench[row_key]), f"{code}:{row_key}"
+
+
+def test_benchmark_figures_dates_and_method_links_stay_intact_across_all_languages() -> None:
+    for code in LANGUAGES:
+        page = (WEBSITE / code / "index.html").read_text(encoding="utf-8")
+        match = re.search(r'<section id="benchmarks"[^>]*>(.*?)</section>', page, re.DOTALL)
+        assert match is not None, f"{code}: missing #benchmarks section"
+        section = match.group(1)
+        links = re.findall(r'<a href="([^"]+)">[^<]+</a>', section)
+        assert tuple(links) == EXPECTED_BENCHMARK_METHOD_LINKS, (code, links)
+        for figure in EXPECTED_BENCHMARK_FIGURES:
+            assert figure in section, f"{code}: missing benchmark figure/date {figure!r}"
+        # Fit table source dates stay present in #fit.
+        fit_match = re.search(r'<section id="fit"[^>]*>(.*?)</section>', page, re.DOTALL)
+        assert fit_match is not None, f"{code}: missing #fit section"
+        fit_section = fit_match.group(1)
+        for fit_date in ("2026-11-21", "2026-11-23", "2026-11-30", "2026-12-04"):
+            assert fit_date in fit_section, f"{code}: missing fit source date {fit_date!r}"
+
+
+@pytest.mark.parametrize(
+    "sample",
+    [
+        "New in 0.9.10: paged KV holds up to 10 sessions.",
+        "New in 1.0.0: faster startup.",
+        "No image input in 0.9.10 (comes in 0.9.11).",
+        "Single-stream warm decode: 54.6 vs 44.1 tok/s (release 0.9.7, 2026-11-17).",
+        "4 streams (0.9.10)",
+        "Apple silicon Mac (M5 Max and M5 Pro) · node in 0.9.10.1",
+        "Supported since 0.9.10.",
+        "Formerly called Ask.",
+        "Previously 44.1 tok/s.",
+        "1.0.0 新增\uff1a分页 KV。",
+        "Neu in 1.0.0: volle Unterstützung.",
+        "Novedad en 1.0.0: soporte completo.",
+        "Nouveau dans 1.0.0 : prise en charge.",
+        "جديد في 1.0.0: دعم كامل.",
+        "1.0.0 の新機能\uff1a完全サポート。",
+        "Новое в 1.0.0: полная поддержка.",
+        "1.0.0 में नया: पूर्ण समर्थन।",
+        "1.0.0'da yeni: tam destek.",
+    ],
+)
+def test_detector_catches_planted_novelty_and_history_remarks(sample: str) -> None:
+    assert _find_violations(sample), f"expected violation for {sample!r}"
