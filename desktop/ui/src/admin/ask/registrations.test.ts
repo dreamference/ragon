@@ -24,6 +24,8 @@ const SHELL_CONTROLS: [string, string][] = [
   ["../AdminShell.tsx", "value={node.id}"],
   ["../ActionForm.tsx", "value={proof}"],
   ["../ActionForm.tsx", "value={typed}"],
+  // The read-only field shows a one-time value for a hand copy after the clipboard refused it.
+  ["../ActionForm.tsx", "aria-label={en.manualCopyLabel(label)}"],
 ];
 
 describe("the Ask reference's page side", () => {
