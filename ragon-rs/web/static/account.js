@@ -35,13 +35,10 @@
     passwordChanged: t("access.js.passwordChanged", "Password changed."),
     confirmUsername: t("access.js.typeUsername", "Type your username to confirm."),
     pairingStarted: t("access.js.pairingStarted", "Pairing started."),
-    unknownMachine: "Unknown machine",
-    sessionClient: "session",
-    revokeNoList: "No active sessions were listed. Revoking all sessions will end every active session on your account, including this browser if signed in with a session.",
-    revokeIncludesCurrentOne: "This signs out 1 active session, including this browser. You will need to sign in again here.",
-    revokeIncludesCurrentMany: " active sessions, including this browser. You will need to sign in again here.",
-    revokeExcludesCurrentMany: " active sessions. This browser is not using one of the listed sessions.",
-    revokePrefix: "This signs out all "
+    unknownMachine: t("access.js.unknownMachine", "Unknown machine"),
+    sessionClient: t("access.js.sessionClient", "session"),
+    revokeNoList: t("access.js.revokeNoList", "No active sessions were listed. Revoking all sessions will end every active session on your account, including this browser if signed in with a session."),
+    revokeIncludesCurrentOne: t("access.js.revokeIncludesCurrentOne", "This signs out 1 active session, including this browser. You will need to sign in again here.")
   };
   var $ = function (id) { return document.getElementById(id); };
   var me = null;
@@ -119,8 +116,8 @@
         if (!r.ok) {
           var error = data && data.error;
           var detail = (data && data.error_description) || (error && typeof error === "object" ? (error.message || error.code) : error);
-          var text = t("access.js.requestFailed", "Request failed ({status}).", { status: r.status });
-          var err = new Error(typeof detail === "string" && detail ? text + " (" + detail + ")" : text);
+          if (detail) console.warn("Ragon account API " + r.status + ": " + detail);
+          var err = new Error(t("access.js.requestFailed", "Request failed ({status}).", { status: r.status }));
           err.status = r.status;
           throw err;
         }
@@ -226,9 +223,9 @@
       } else if (hasCurrent && currentSessions.length === 1) {
         summary.textContent = TEXT.revokeIncludesCurrentOne;
       } else if (hasCurrent) {
-        summary.textContent = TEXT.revokePrefix + currentSessions.length + TEXT.revokeIncludesCurrentMany;
+        summary.textContent = t("access.js.revokeIncludesCurrentMany", "This signs out all {count} active sessions, including this browser. You will need to sign in again here.", { count: currentSessions.length });
       } else {
-        summary.textContent = TEXT.revokePrefix + currentSessions.length + TEXT.revokeExcludesCurrentMany;
+        summary.textContent = t("access.js.revokeExcludesCurrentMany", "This signs out all {count} active sessions. This browser is not using one of the listed sessions.", { count: currentSessions.length });
       }
     }
     fill("revoke-all-list", currentSessions.map(function (s) {
@@ -348,7 +345,7 @@
       if (e && e.status === 401) {
         showSignedOut();
       } else {
-        say(e ? e.message : "Request failed.", true);
+        say(e ? e.message : t("access.js.requestFailedPlain", "Request failed."), true);
       }
     });
   }

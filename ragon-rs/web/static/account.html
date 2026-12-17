@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Account - Ragon</title>
+<title data-i18n="access.account.pageTitle">Account - Ragon</title>
 <link rel="stylesheet" href="/pair.css">
 <link rel="icon" href="/ragon-app-icon.png" type="image/png">
 </head>
@@ -22,8 +22,8 @@
 
   <div id="signed-in" hidden>
     <section id="personal-account" aria-labelledby="personal-heading">
-      <h2 id="personal-heading">Your account</h2>
-      <p class="muted">Personal sessions, API keys, bindings, and password for your own account.</p>
+      <h2 id="personal-heading" data-i18n="access.account.personalHeading">Your account</h2>
+      <p class="muted" data-i18n="access.account.personalNote">Personal sessions, API keys, bindings, and password for your own account.</p>
 
       <section id="identity">
         <h3 data-i18n="access.account.you">You</h3>
@@ -36,11 +36,11 @@
         <table><thead><tr><th data-i18n="access.account.machine">Machine</th><th data-i18n="access.account.client">Client</th><th data-i18n="access.account.lastUse">Last use</th><th role="cell"></th></tr></thead><tbody id="sessions"></tbody></table>
         <p><button class="danger-button" id="revoke-all" type="button" data-admin-control="account-revoke-all-open" data-i18n="access.account.revokeAll">Revoke all sessions</button></p>
         <dialog class="dialog" id="revoke-all-dialog" aria-labelledby="revoke-all-title" hidden>
-          <h4 id="revoke-all-title">Revoke all sessions?</h4>
+          <h4 id="revoke-all-title" data-i18n="access.account.revokeAllTitle">Revoke all sessions?</h4>
           <p id="revoke-all-summary"></p>
           <ul id="revoke-all-list"></ul>
           <p>
-            <button id="revoke-all-cancel" type="button" data-admin-control="account-revoke-all-cancel">Cancel</button>
+            <button id="revoke-all-cancel" type="button" data-admin-control="account-revoke-all-cancel" data-i18n="access.account.cancel">Cancel</button>
             <button class="danger-button" id="revoke-all-confirm" type="button" data-admin-control="account-revoke-all-confirm" data-i18n="access.account.revokeAll">Revoke all sessions</button>
           </p>
         </dialog>
@@ -84,8 +84,8 @@
     </section>
 
     <section id="whole-account" aria-labelledby="whole-account-heading">
-      <h2 id="whole-account-heading">Whole-account actions</h2>
-      <p class="muted">Affects your entire account across every device, API key, and messenger binding. To end only this browser session, use Sign out under Your account.</p>
+      <h2 id="whole-account-heading" data-i18n="access.account.wholeHeading">Whole-account actions</h2>
+      <p class="muted" data-i18n="access.account.wholeNote">Affects your entire account across every device, API key, and messenger binding. To end only this browser session, use Sign out under Your account.</p>
       <section id="delete-account">
         <h3 data-i18n="access.account.deleteHeading">Delete account</h3>
         <form id="delete-form">
@@ -96,8 +96,8 @@
     </section>
 
     <section id="admin" aria-labelledby="admin-heading" hidden>
-      <h2 id="admin-heading">Administration</h2>
-      <p class="muted">Administrator boundary — lists all accounts on this primary node. To manage invites, roles, limits, or account removal, open <a href="/" data-admin-control="account-open-admin">Ragon home</a> and choose Admin, then Accounts.</p>
+      <h2 id="admin-heading" data-i18n="access.account.adminHeading">Administration</h2>
+      <p class="muted" data-i18n="access.account.adminNote">Administrator boundary — lists all accounts on this primary node. To manage invites, roles, limits, or account removal, open <a href="/" data-admin-control="account-open-admin">Ragon home</a> and choose Admin, then Accounts.</p>
       <h3 data-i18n="access.account.users">Users</h3>
       <table><thead><tr><th data-i18n="access.account.user">User</th><th data-i18n="access.account.role">Role</th></tr></thead><tbody id="users"></tbody></table>
     </section>

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sign in - Ragon</title>
+<title data-i18n="access.login.pageTitle">Sign in - Ragon</title>
 <link rel="stylesheet" href="/pair.css">
 <link rel="icon" href="/ragon-app-icon.png" type="image/png">
 </head>
@@ -18,7 +18,7 @@
 <input id="username" name="username" autocomplete="username">
 <label for="password" data-i18n="access.login.password">Password</label>
 <input id="password" name="password" type="password" autocomplete="current-password">
-<label id="new-password-row" hidden>New password <input id="new-password" type="password" autocomplete="new-password"></label>
+<label id="new-password-row" hidden><span data-i18n="access.login.newPassword">New password</span> <input id="new-password" type="password" autocomplete="new-password"></label>
 <button class="primary" id="do-signin" type="submit" data-admin-control="access-signin" data-i18n="access.login.signIn">Sign in</button>
 <button class="secondary" id="do-create" type="button" data-admin-control="access-create-account" data-i18n="access.login.create">Create an account</button>
 </form>
@@ -29,7 +29,7 @@
 <p><a id="home-open" href="#" target="_blank" rel="noopener noreferrer">Open page</a></p>
 <button id="home-cancel" type="button">Cancel</button>
 </div>
-<p><a href="/">Back to Ragon</a></p>
+<p><a href="/" data-i18n="access.devices.back">Back to Ragon</a></p>
 </section>
 <section id="first" hidden>
 <p id="first-intro">Your company account is new here. Choose a name for your account on this node.</p>
@@ -38,18 +38,18 @@
 </section>
 <section id="device" hidden>
 <form id="device-form" method="post">
-<p id="device-lead">Enter the eight-character code shown on the device you want to sign in. A code works once, for 15 minutes.</p>
+<p id="device-lead" data-i18n="access.login.deviceIntro">Enter the eight-character code shown on the device you want to sign in. A code works once, for 15 minutes.</p>
 <label for="user-code" data-i18n="access.login.code">Code</label>
 <input id="user-code" name="user_code" autocomplete="off" maxlength="9">
 <p id="request-info" role="status"></p>
-<button class="primary" id="do-approve" type="submit" data-admin-control="access-approve-device">Approve device</button>
+<button class="primary" id="do-approve" type="submit" data-admin-control="access-approve-device" data-i18n="access.login.approve">Approve device</button>
 <button class="secondary" id="do-deny" type="button">Deny</button>
 </form>
 <p><a href="/" data-i18n="access.devices.back">Back to Ragon</a> · <button class="link-button" id="do-device-logout" type="button" data-admin-control="access-device-signout" data-i18n="access.login.signOut">Sign out</button></p>
 </section>
 <section id="authorize" hidden>
-<p id="authorize-detail">An application asks to sign in with your Ragon account. Continue only if you started this sign-in yourself.</p>
-<p><button class="primary" id="do-allow" type="button" data-admin-control="access-allow-application">Allow application</button> <a href="/">Cancel</a></p>
+<p id="authorize-detail" data-i18n="access.login.authorizeIntro">An application asks to sign in with your Ragon account. Continue only if you started this sign-in yourself.</p>
+<p><button class="primary" id="do-allow" type="button" data-admin-control="access-allow-application" data-i18n="access.login.allow">Allow application</button> <a href="/" data-i18n="access.account.cancel">Cancel</a></p>
 <p><button class="link-button" id="do-authorize-logout" type="button" data-admin-control="access-authorize-signout" data-i18n="access.login.signOut">Sign out</button></p>
 </section>
 <section id="done" hidden>

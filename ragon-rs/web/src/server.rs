@@ -806,7 +806,7 @@ pub(crate) fn page_refusal(status: StatusCode, headers: &HeaderMap, path: &str, 
         ("Request refused", home_links)
     };
     let title = if path == "/pair" && status != StatusCode::MISDIRECTED_REQUEST {
-        access_i18n::text("access.pair.pageTitle", language).to_string()
+        access_i18n::text("access.pair.heading", language).to_string()
     } else if localized && status != StatusCode::MISDIRECTED_REQUEST {
         access_i18n::text("access.devices.title", language).to_string()
     } else {
