@@ -105,6 +105,12 @@ class ServiceKey:
         with contextlib.suppress(AccountsError):
             store.revoke_key(name, KEY_NAME)
         key = store.mint_key(name, KEY_NAME)
+        cls.write(key)
+        return True
+
+    @classmethod
+    def write(cls, key: str) -> None:
+        """Puts `key` in the key file, private to its owner."""
         path = cls.path()
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary = path.with_name(path.name + ".tmp")
@@ -112,4 +118,3 @@ class ServiceKey:
         with os.fdopen(descriptor, "w") as handle:
             handle.write(key + "\n")
         temporary.replace(path)
-        return True

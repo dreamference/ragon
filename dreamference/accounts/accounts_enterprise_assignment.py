@@ -65,6 +65,13 @@ class EnterpriseAssignment:
         return isinstance(found, str) and found == value
 
     @classmethod
+    def judge_claims(cls, wanted: tuple[str, str] | None, claims: Mapping[str, Any]) -> str:
+        """`off`, `present` or `missing` from claims already in hand."""
+        if wanted is None:
+            return OFF
+        return PRESENT if cls.carries(claims, *wanted) else MISSING
+
+    @classmethod
     def judge(
         cls,
         wanted: tuple[str, str] | None,
@@ -77,13 +84,13 @@ class EnterpriseAssignment:
         """`off`, `present` or `missing`: the ID token first, then userinfo.
 
         Raises:
-            EnterpriseError: When userinfo is needed and fails.
+            EnterpriseError: When userinfo is needed and it cannot be asked or does not answer
+                for the same subject; a failure is never `missing`.
         """
-        if wanted is None:
-            return OFF
-        if cls.carries(claims, *wanted):
-            return PRESENT
+        found = cls.judge_claims(wanted, claims)
+        if found != MISSING:
+            return found
         if not isinstance(access, str) or not access:
-            return MISSING
-        info = provider.userinfo_claims(config, access, deadline)
-        return PRESENT if info is not None and cls.carries(info, *wanted) else MISSING
+            raise EnterpriseError("no-access-token", "The answer had no access token for userinfo.")
+        info = provider.userinfo_claims(config, access, deadline, claims.get("sub"))
+        return cls.judge_claims(wanted, info)

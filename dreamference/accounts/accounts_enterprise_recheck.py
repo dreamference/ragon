@@ -67,6 +67,7 @@ STEPS: Final[dict[str, str]] = {
     "provider-timeout": "connect",
     "bad-url": "configuration",
     "air-gapped": "configuration",
+    "airgapped": "configuration",
     "provider-answer": "answer",
     "token-refused": "token-endpoint",
     "invalid_client": "client-credential",
@@ -77,6 +78,18 @@ STEPS: Final[dict[str, str]] = {
     "secret": "client-credential",
     "secret-key": "client-credential",
     "no-id-token": "id-token",
+    "jwks": "id-token",
+    "signature": "id-token",
+    "wrong-issuer": "id-token",
+    "wrong-audience": "id-token",
+    "wrong-authorized-party": "id-token",
+    "no-subject": "id-token",
+    "wrong-nonce": "id-token",
+    "no-exp": "id-token",
+    "no-iat": "id-token",
+    "no-nbf": "id-token",
+    "expired": "id-token",
+    "not-yet-valid": "id-token",
     "userinfo": "userinfo",
     "no-access-token": "userinfo",
     "internal": "internal",
@@ -206,9 +219,17 @@ class AccountsEnterpriseRecheck:
         """Whether a successful grant still names the linked person."""
         try:
             subject, issuer, claims = self.named(answer, config, deadline)
-            found = EnterpriseAssignment.judge(
-                self.required, self.provider, config, claims, answer.get("access_token"), deadline
-            )
+            if ID_TOKEN in answer:
+                found = EnterpriseAssignment.judge(
+                    self.required,
+                    self.provider,
+                    config,
+                    claims,
+                    answer.get("access_token"),
+                    deadline,
+                )
+            else:
+                found = EnterpriseAssignment.judge_claims(self.required, claims)
         except EnterpriseError as error:
             return Probe(UNKNOWN, error.code, kept)
         except Exception:  # noqa: BLE001
@@ -230,10 +251,7 @@ class AccountsEnterpriseRecheck:
         if not isinstance(access, str) or not access:
             raise EnterpriseError("no-access-token", "The refresh answer had no access token.")
         info = self.provider.userinfo_claims(config, access, deadline)
-        subject = info.get("sub") if info else None
-        if not isinstance(subject, str) or not subject:
-            raise EnterpriseError("userinfo", "Userinfo named no subject.")
-        return subject, config["issuer"], info or {}
+        return info["sub"], config["issuer"], info
 
     # ----- rounds ------------------------------------------------------------------------
 
@@ -457,13 +475,15 @@ class AccountsEnterpriseRecheck:
             "ended": 0,
         }
         self.audit("-", "-", f"round-yes-{len(yes)}-no-{len(refused)}-unknown-{len(unknown)}")
-        held_now = self.guard_trips(len(refused), len(counted)) or self.held_users()
+        trips = self.guard_trips(len(refused), len(counted))
         with self.links.writing() as db:
             for row in yes:
                 db.execute(
                     "DELETE FROM enterprise_recheck_held WHERE user_id = ?", (row["user_id"],)
                 )
             db.execute("DELETE FROM enterprise_recheck_round")
+        # Only after the recovered people left the hold: a hold nobody is in holds no one.
+        held_now = trips or bool(self.held_users())
         if held_now:
             self.hold([row["user_id"] for row in refused], now, len(refused), len(counted))
             summary["held"] = len(self.held_users())

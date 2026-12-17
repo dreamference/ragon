@@ -435,6 +435,9 @@ def test_adapters_reject_failed_refused_unwired_and_unavailable_envelopes(
     assert cert_exc.value.code == "certificates_unavailable"
     assert cert_exc.value.status == 503
 
+
+def test_unavailable_keys_conditional_scopes_and_cross_platform_runner() -> None:
+    ctx = AdaptContext(node_id="node-a", node_name="Primary")
     with pytest.raises(AdminAdapterError) as keys_exc:
         AdminResultAdapters.adapt(
             "Keys",

@@ -38,6 +38,7 @@ from dreamference.accounts.accounts_step_up import LOCKED, NO_PASSWORD, OK, Acco
 
 PURPOSE_LINK: Final[str] = "link"
 FIRST_PATH: Final[str] = "/internal/enterprise/first"
+MODE_PATH: Final[str] = "/internal/enterprise/mode"
 METHODS_PATH: Final[str] = "/ragon/v1/users/me/sign-in-methods"
 # Where `ragon web` sends a browser whose first sign-in waits for a username.
 FIRST_RETURN: Final[str] = "/signin?company=new"
@@ -208,6 +209,24 @@ class AccountsEnterpriseMemberFlow(AccountsEnterpriseFlow):
         if user is None:
             return 400, {"error": "invalid_grant", "error_description": "Sign in again."}
         return 200, self.company_session(user)
+
+    def company_on(self) -> bool:
+        """Whether a person may start a company sign-in now: the mode is on and the provider set up."""
+        try:
+            if self.state.mode() == MODE_OFF:
+                return False
+            self.usable(SLOT_ACTIVE)
+        except EnterpriseError:
+            return False
+        return True
+
+    def mode_route(self, headers: dict[str, str], fields: dict[str, Any]) -> tuple[int, dict]:
+        """`POST /internal/enterprise/mode`: whether the login page shows the company button.
+
+        It says nothing else about the configuration.
+        """
+        del headers, fields
+        return 200, {"enabled": self.company_on()}
 
     # ----- first sign-in ---------------------------------------------------------------------
 

@@ -139,6 +139,19 @@ pub fn form_encode(fields: &[(&str, &str)]) -> String {
 
 /// One HTTP request to the service at `addr`; the status and the JSON body (Null when empty).
 pub async fn call(addr: &str, method: &str, path: &str, headers: &[(&str, &str)], body: Option<(&str, &str)>) -> Result<(u16, Value), String> {
+    let raw = exchange(addr, method, path, headers, body).await?;
+    let (status, body) = crate::sidecars::parse_response(&raw)?;
+    Ok((status, serde_json::from_slice(&body).unwrap_or(Value::Null)))
+}
+
+/// The `Retry-After` of a raw answer: the seconds a sign-in limit asks the caller to wait.
+pub fn retry_after(raw: &[u8]) -> Option<String> {
+    let head = String::from_utf8_lossy(raw.windows(4).position(|window| window == b"\r\n\r\n").map_or(raw, |end| &raw[..end])).into_owned();
+    head.lines().filter_map(|line| line.split_once(':')).find(|(name, _)| name.trim().eq_ignore_ascii_case("retry-after")).map(|(_, value)| value.trim().to_string()).filter(|value| !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+/// One request to the service; the answer as it came.
+async fn exchange(addr: &str, method: &str, path: &str, headers: &[(&str, &str)], body: Option<(&str, &str)>) -> Result<Vec<u8>, String> {
     if addr == ACCOUNTS_OFF {
         return Err("the accounts service is not reachable".to_string());
     }
@@ -158,19 +171,17 @@ pub async fn call(addr: &str, method: &str, path: &str, headers: &[(&str, &str)]
         head.push_str(&format!("Content-Type: {content_type}\r\n"));
     }
     head.push_str(&format!("Content-Length: {}\r\n\r\n", payload.len()));
-    let exchange = async {
+    let sent = async {
         stream.write_all(head.as_bytes()).await?;
         stream.write_all(payload.as_bytes()).await?;
         let mut raw = Vec::new();
         (&mut stream).take(MAX_ANSWER_BYTES).read_to_end(&mut raw).await?;
         Ok::<_, std::io::Error>(raw)
     };
-    let raw = match tokio::time::timeout(ANSWER_TIMEOUT, exchange).await {
-        Ok(Ok(raw)) => raw,
-        _ => return Err("the accounts service did not answer".to_string()),
-    };
-    let (status, body) = crate::sidecars::parse_response(&raw)?;
-    Ok((status, serde_json::from_slice(&body).unwrap_or(Value::Null)))
+    match tokio::time::timeout(ANSWER_TIMEOUT, sent).await {
+        Ok(Ok(raw)) => Ok(raw),
+        _ => Err("the accounts service did not answer".to_string()),
+    }
 }
 
 impl Login {
@@ -190,6 +201,25 @@ impl Login {
         let mut headers = vec![("X-Ragon-Peer", peer)];
         headers.extend(bearer.map(|bearer| ("Authorization", bearer)));
         call(&self.addr, "POST", &path, &headers, Some(("application/json", &body.to_string()))).await
+    }
+
+    /// A browser's own grant: the service counts wrong passwords by `peer`, the browser's
+    /// address (`X-Ragon-Peer`), and a limited answer comes back with its `Retry-After`.
+    pub async fn token_from(&self, peer: &str, fields: &[(&str, &str)]) -> Result<(u16, Value, Option<String>), String> {
+        let raw = exchange(&self.addr, "POST", "/oauth/token", &[(crate::account::RELAY_HEADER, peer)], Some(("application/x-www-form-urlencoded", &form_encode(fields)))).await?;
+        let (status, body) = crate::sidecars::parse_response(&raw)?;
+        Ok((status, serde_json::from_slice(&body).unwrap_or(Value::Null), retry_after(&raw)))
+    }
+
+    /// `as_user` for a browser's device code: counted by `peer` (`X-Ragon-Peer`), answered with
+    /// the `Retry-After` of a limit.
+    pub async fn as_user_from(&self, peer: &str, method: &str, path: &str, token: &str, body: Option<&Value>) -> Result<(u16, Value, Option<String>), String> {
+        let bearer = format!("Bearer {token}");
+        let text = body.map(Value::to_string);
+        let headers = [("Authorization", bearer.as_str()), (crate::account::RELAY_HEADER, peer)];
+        let raw = exchange(&self.addr, method, path, &headers, text.as_deref().map(|text| ("application/json", text))).await?;
+        let (status, body) = crate::sidecars::parse_response(&raw)?;
+        Ok((status, serde_json::from_slice(&body).unwrap_or(Value::Null), retry_after(&raw)))
     }
 
     /// A call to the service on behalf of the signed-in user.
@@ -327,6 +357,13 @@ mod tests {
         assert_eq!(bearer(Some("Bearer ")), None);
         assert_eq!(bearer(Some("Basic abc")), None);
         assert_eq!(bearer(None), None);
+    }
+
+    #[test]
+    fn only_a_number_of_seconds_in_the_head_is_a_retry_after() {
+        assert_eq!(retry_after(b"HTTP/1.1 400 x\r\nRetry-After: 900\r\n\r\n{}").as_deref(), Some("900"));
+        assert_eq!(retry_after(b"HTTP/1.1 400 x\r\n\r\nRetry-After: 900\r\n"), None);
+        assert_eq!(retry_after(b"HTTP/1.1 400 x\r\nRetry-After: soon\r\n\r\n"), None);
     }
 
     #[test]

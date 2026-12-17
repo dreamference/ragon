@@ -13,6 +13,7 @@ import time
 from typing import Any, Final
 
 from dreamference.accounts.accounts_error import AccountsError
+from dreamference.accounts.accounts_limiter import ATTEMPTS_PER_REQUEST, LOCKED, PAIRING
 from dreamference.accounts.accounts_store import AccountsStore
 
 CODE_LENGTH: Final[int] = 6
@@ -61,6 +62,8 @@ class AccountsBindings:
             store: The account store.
         """
         self.store = store
+        # Wrong redemptions of each live pairing code; the fifth burns it (spec §6.1).
+        self.wrong: dict[str, int] = {}
         store.db.executescript(CREDENTIAL_SCHEMA)
 
     @classmethod
@@ -124,6 +127,31 @@ class AccountsBindings:
         Raises:
             AccountsError: When the code is unknown, used, expired or for another chat kind.
         """
+        try:
+            return self._redeem(code, kind, identity)
+        except AccountsError:
+            self.wrong_attempt(self.normalize(code))
+            raise
+
+    def wrong_attempt(self, code: str) -> None:
+        """Counts a failed redemption against a live code and burns it at the limit."""
+        live = self.store.db.execute(
+            "SELECT 1 FROM pairing_codes WHERE code = ? AND consumed = 0 AND expires >= ?",
+            (code, time.time()),
+        ).fetchone()
+        if live is None:
+            self.wrong.pop(code, None)
+            return
+        self.wrong[code] = self.wrong.get(code, 0) + 1
+        if self.wrong[code] >= ATTEMPTS_PER_REQUEST:
+            del self.wrong[code]
+            with self.store.db:
+                self.store.db.execute(
+                    "UPDATE pairing_codes SET consumed = 1 WHERE code = ?", (code,)
+                )
+            self.store.audit(PAIRING, "-", "-", LOCKED)
+
+    def _redeem(self, code: str, kind: str, identity: str) -> dict[str, Any]:
         kind = self.check_kind(kind)
         if not identity or len(identity) > MAX_IDENTITY:
             raise AccountsError("The chat identity is missing or too long.")

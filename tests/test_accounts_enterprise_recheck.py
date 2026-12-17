@@ -51,8 +51,12 @@ class Many(FakeProvider):
         self.grants: list[str] = []
         self.claims_by_sub: dict[str, dict] = {}
         self.userinfo_extra: dict[str, dict] = {}
+        self.userinfo_trouble: tuple[int, dict] | None = None
 
     def __call__(self, method, url, headers, body, ca_pem, deadline):
+        if url.endswith("/userinfo") and self.userinfo_trouble:
+            status, document = self.userinfo_trouble
+            return status, json.dumps(document).encode()
         if url.endswith("/userinfo") and self.fail != "userinfo":
             self.calls.append((method, url))
             token = headers.get("Authorization", "")
@@ -1012,6 +1016,63 @@ def test_a_userinfo_failure_while_checking_the_claim_is_unknown(rig):
 
     assert (summary["unknown"], summary["no"]) == (1, 0)
     assert not ended(rig, "alice")
+
+
+@pytest.mark.parametrize(
+    "trouble",
+    [
+        (503, {"error": "temporarily_unavailable"}),
+        (500, {"error": "server_error"}),
+        (429, {"error": "rate_limit_exceeded"}),
+        (401, {"error": "invalid_token"}),
+        (200, {"roles": []}),
+        (200, {"sub": "someone-else", "roles": ["assigned"]}),
+    ],
+)
+def test_userinfo_trouble_while_checking_the_claim_is_unknown_never_a_no(rig, trouble):
+    rig.person("alice")
+    rig.recheck.assignment.configure("roles", "assigned")
+    rig.provider.userinfo_trouble = trouble
+
+    summary = rig.round()
+
+    assert (summary["unknown"], summary["no"]) == (1, 0)
+    assert rig.link("alice")["check_result"] == "unknown"
+    assert not ended(rig, "alice")
+
+
+def test_no_access_token_for_userinfo_is_unknown_never_a_no(rig):
+    rig.person("alice")
+    rig.recheck.assignment.configure("roles", "assigned")
+    original = rig.provider.refresh
+
+    def refresh(token):
+        status, answer = original(token)
+        answer.pop("access_token", None)
+        return status, answer
+
+    rig.provider.refresh = refresh
+
+    summary = rig.round()
+
+    assert (summary["unknown"], summary["no"]) == (1, 0)
+    assert not ended(rig, "alice")
+
+
+def test_a_recovered_hold_does_not_hold_one_genuine_leaver(rig):
+    crowd(rig, 10)
+    rig.provider.refused.update({"sub-user00", "sub-user01", "sub-user02"})
+    rig.round()
+    assert len(rig.recheck.held_users()) == 3
+    rig.provider.refused.clear()
+    rig.provider.refused.add("sub-user05")
+    rig.clock.now += 5 * 3600
+
+    summary = rig.round()
+
+    assert (summary["no"], summary["held"], summary["ended"]) == (1, 0, 1)
+    assert ended(rig, "user05") and not ended(rig, "user00")
+    assert rig.recheck.held_users() == []
 
 
 def test_a_misconfigured_claim_ends_nobody_the_guard_holds_the_round(rig):

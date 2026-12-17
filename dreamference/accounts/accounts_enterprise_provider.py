@@ -196,9 +196,19 @@ class EnterpriseProvider:
         return answer.get("sub") if status == HTTP_OK else None
 
     def userinfo_claims(
-        self, settings: dict[str, Any], access_token: str, deadline: float
-    ) -> dict[str, Any] | None:
-        """What the userinfo endpoint says about an access token, or None when it refuses."""
+        self,
+        settings: dict[str, Any],
+        access_token: str,
+        deadline: float,
+        expected_sub: str | None = None,
+    ) -> dict[str, Any]:
+        """What the userinfo endpoint says about an access token.
+
+        Raises:
+            EnterpriseError: On any answer but a 200 with a `sub`, or when `expected_sub` is
+                given and the `sub` differs (OIDC Core 5.3.2): that is the provider's trouble,
+                never a verdict on the person.
+        """
         status, answer = self.call(
             "GET",
             settings["endpoints"]["userinfo_endpoint"],
@@ -206,7 +216,12 @@ class EnterpriseProvider:
             deadline,
             {"Authorization": f"Bearer {access_token}"},
         )
-        return answer if status == HTTP_OK else None
+        subject = answer.get("sub")
+        if status != HTTP_OK or not isinstance(subject, str) or not subject:
+            raise EnterpriseError("userinfo", "Userinfo did not answer with a subject.")
+        if expected_sub is not None and subject != expected_sub:
+            raise EnterpriseError("userinfo", "Userinfo named another subject than the ID token.")
+        return answer
 
     def keys(
         self, settings: dict[str, Any], deadline: float, wanted: str | None

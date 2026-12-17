@@ -15,7 +15,8 @@ def _references() -> dict[str, int]:
     for folder in FOLDERS:
         for path in (ROOT / folder).rglob("*.ts*"):
             skipped = ".test." in path.name or "generated" in path.parts
-            if skipped or path.name == "restRequest.ts":
+            # v1Send names the page's messages to translate them; it sends none of them itself.
+            if skipped or path.name in ("restRequest.ts", "v1Send.ts"):
                 continue
             count = len(LEGACY.findall(path.read_text(encoding="utf-8")))
             if count:

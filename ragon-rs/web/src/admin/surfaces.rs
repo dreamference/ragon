@@ -364,7 +364,7 @@ async fn call_accounts(
     peer: Option<SocketAddr>,
     bytes: Bytes,
 ) -> Result<(StatusCode, Value), Response> {
-    let (status, _, _, raw) = account::forward(
+    let (status, _, _, wait, raw) = account::forward(
         server,
         method,
         path_and_query,
@@ -381,9 +381,28 @@ async fn call_accounts(
         serde_json::from_slice(&raw).unwrap_or_else(|_| json!({}))
     };
     if !status.is_success() {
-        return Err(upstream_error_response(status, parsed));
+        let mut refused = upstream_error_response(status, parsed);
+        if let Some(value) = wait {
+            refused.headers_mut().insert(header::RETRY_AFTER, value);
+        }
+        return Err(refused);
     }
     Ok((status, parsed))
+}
+
+/// The Ask box keeps a conversation and its pending review for one Admin session only (ADMIN_UI
+/// 18.2): signing out ends this session's; clearing every session or deleting the account ends all
+/// of this administrator's. Done before the accounts service is asked, while the token still names
+/// its user, so a refused or failed revocation never leaves a conversation behind.
+async fn end_ask_conversations(server: &Arc<Server>, headers: &HeaderMap, every_session: bool) {
+    server.admin.conversations.end_session(&super::ask::session_of(headers));
+    if every_session {
+        if let Some(token) = web_login::bearer(header_str(headers, header::AUTHORIZATION)) {
+            if let Some(identity) = server.login.verify(token).await {
+                server.admin.conversations.clear_user(&identity.user_id);
+            }
+        }
+    }
 }
 
 pub(super) async fn pre_admit(
@@ -414,6 +433,8 @@ pub(super) async fn pre_admit(
         .extensions
         .get::<ConnectInfo<SocketAddr>>()
         .map(|info| info.0);
+    // Every accounts call below is made for this browser, not for the proxy in front of it.
+    let peer = server.relay_addr(peer, &head.headers);
     let now = server.admin.clock.now();
 
     match op.id.as_str() {
@@ -571,6 +592,8 @@ pub(super) async fn pre_admit(
             ))
         }
         "signOut" => {
+            // Whatever the accounts service answers, this session's Ask conversation ends here.
+            end_ask_conversations(server, &head.headers, false).await;
             if head.uri.query().is_some() {
                 return err(
                     StatusCode::BAD_REQUEST,
@@ -605,10 +628,24 @@ pub(super) async fn pre_admit(
                 );
             };
             let fields =
-                match parse_json_only(&head.headers, &head.uri, body, &["user_code"]).await {
+                match parse_json_only(&head.headers, &head.uri, body, &["user_code", "decision"])
+                    .await
+                {
                     Ok(f) => f,
                     Err(r) => return r,
                 };
+            let deny = match fields.get("decision") {
+                None => false,
+                Some(Value::String(d)) if d == "approve" => false,
+                Some(Value::String(d)) if d == "deny" => true,
+                Some(_) => {
+                    return err(
+                        StatusCode::BAD_REQUEST,
+                        "invalid_request",
+                        "decision must be approve or deny.",
+                    );
+                }
+            };
             let Some(code) = fields
                 .get("user_code")
                 .and_then(Value::as_str)
@@ -620,28 +657,34 @@ pub(super) async fn pre_admit(
                     "user_code is required.",
                 );
             };
+            let named = server.sign_in_peer(peer.map(|peer| peer.ip()), &head.headers);
+            let body = if deny {
+                json!({ "user_code": code, "decision": "deny" })
+            } else {
+                json!({ "user_code": code })
+            };
             match server
                 .login
-                .as_user(
-                    "POST",
-                    "/oauth/device/approve",
-                    token,
-                    Some(&json!({ "user_code": code })),
-                )
+                .as_user_from(&named, "POST", "/oauth/device/approve", token, Some(&body))
                 .await
             {
-                Ok((st, mut upstream)) => {
+                Ok((st, mut upstream, wait)) => {
                     let status = StatusCode::from_u16(st).unwrap_or(StatusCode::BAD_GATEWAY);
                     if !status.is_success() {
-                        return upstream_error_response(status, upstream);
+                        let mut refused = upstream_error_response(status, upstream);
+                        if let Some(value) = wait.and_then(|wait| HeaderValue::from_str(&wait).ok()) {
+                            refused.headers_mut().insert(header::RETRY_AFTER, value);
+                        }
+                        return refused;
                     }
+                    let state = if deny { "denied" } else { "approved" };
                     if let Some(m) = upstream.as_object_mut() {
-                        m.entry("state").or_insert_with(|| json!("approved"));
+                        m.entry("state").or_insert_with(|| json!(state));
                         no_store(answer(StatusCode::OK, Value::Object(m.clone())))
                     } else {
                         no_store(answer(
                             StatusCode::OK,
-                            json!({ "state": "approved", "approved": true }),
+                            json!({ "state": state, "approved": !deny }),
                         ))
                     }
                 }
@@ -1366,6 +1409,7 @@ async fn account_bearer_surface(
                     "Admin-Confirm-Target must match your username.",
                 );
             }
+            end_ask_conversations(server, &head.headers, true).await;
             match call_accounts(
                 server,
                 Method::DELETE,
@@ -1469,6 +1513,7 @@ async fn account_bearer_surface(
                     );
                 }
             }
+            end_ask_conversations(server, &head.headers, true).await;
             match call_accounts(
                 server,
                 Method::DELETE,
@@ -1858,6 +1903,7 @@ pub(super) async fn node_resource(
     let Some(node) = params.node else {
         return super::not_found();
     };
+    let peer = server.relay_addr(peer, headers);
     let parts = server.admin.parts();
     if !parts.fleet.nodes().iter().any(|n| n.id == node) {
         return super::not_found();
