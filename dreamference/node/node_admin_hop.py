@@ -362,7 +362,7 @@ class NodeAdminHop:
         try:
             with AdminJobs.request_receipts() as db:
                 if AdminJobs.has_job_claim(db, key):
-                    return cls.hop_refused("changed")
+                    return cls.hop_refused("intent_changed")
         except (OSError, ValueError, sqlite3.Error):
             return cls.hop_refused("receipt_unavailable")
         return None

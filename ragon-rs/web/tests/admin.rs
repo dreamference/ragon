@@ -2399,6 +2399,58 @@ async fn rest_key(env: &Env, scope: &str, actions: &[&str], id: u32) -> &'static
 }
 
 #[tokio::test]
+async fn rest_a_request_id_the_receipt_holds_for_other_input_is_a_conflict() {
+    let env = env("rest-intent-changed", true, &[]).await;
+    // What the node's command says once the web's own memory of the first send is gone.
+    *env.answer.lock().unwrap() = RunAnswer::Done {
+        result: json!({ "ok": false, "refused": "intent_changed", "summary": "This request id was already used for different inputs." }),
+    };
+    let (status, body) = send(&env, &rest_post(N1, "server:stop", json!({}), 912)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(json_of(&body)["error"]["code"], json!("intent_changed"));
+
+    // The refusal is not remembered under the ID: the first inputs still get through.
+    *env.answer.lock().unwrap() = RunAnswer::Started { job: "job-stop-1".into(), member: false };
+    let (status, body) = send(&env, &rest_post(N1, "server:stop", json!({}), 912)).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+}
+
+/// A primary whose receipts hold the request ID for something else.
+struct ReusedId;
+
+impl Runner for ReusedId {
+    fn checked_receipt(&self, _request: &RunRequest) -> ragon_web_server::admin::Boxed<ragon_web_server::admin::Receipt> {
+        Box::pin(async { ragon_web_server::admin::Receipt::IntentChanged })
+    }
+    fn durable_receipt(&self, _request: &RunRequest) -> ragon_web_server::admin::Boxed<ragon_web_server::admin::DurableReceipt> {
+        Box::pin(async { ragon_web_server::admin::DurableReceipt::Conflict })
+    }
+    fn run(&self, _request: RunRequest) -> ragon_web_server::admin::Boxed<RunAnswer> {
+        panic!("a reused request ID runs nothing")
+    }
+}
+
+#[tokio::test]
+async fn rest_a_reused_job_request_id_is_refused_before_the_step_up_is_spent() {
+    let env = env("rest-reused-id", true, &[]).await;
+    env.server.admin.set_parts(|parts| parts.runner = Arc::new(ReusedId));
+    let body = json!({ "node": N1, "kind": "caches", "confirm": { "action": "storage.clean", "nodeId": N1, "target": N1 } });
+    let mut request = rest_post(N1, "storage:clean", body, 940);
+    request.headers.push(("admin-step-up", "good"));
+    let (status, body) = send(&env, &request).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(json_of(&body)["error"]["code"], json!("conflict"));
+    assert!(env.tokens.asked.lock().unwrap().is_empty(), "the proof is still good for the next request");
+
+    // The page's own route says which it is, and spends no proof either.
+    let mut page = Spec::post("run", run_body(N1, "storage.clean", json!({ "node": N1, "kind": "caches" }), 941));
+    page.body.as_mut().unwrap()["stepUp"] = json!("good");
+    let (status, body) = send(&env, &page).await;
+    assert_eq!((status, json_of(&body)["refused"].as_str()), (StatusCode::CONFLICT, Some("intent_changed")), "{body}");
+    assert!(env.tokens.asked.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn rest_browser_session_reads_without_origin() {
     let env = env("rest-browser-read", true, &[]).await;
     for path in ["v1/session", "v1/nodes", &format!("v1/nodes/{N1}/server/logs?lines=20")] {

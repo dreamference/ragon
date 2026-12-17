@@ -82,6 +82,7 @@ pub use lock::Clock;
 pub use seams::Boxed;
 pub use seams::Directory;
 pub use seams::DurableReceipt;
+pub use seams::Receipt;
 pub use seams::Fleet;
 pub use seams::Keys;
 pub use seams::NodeInfo;
@@ -1010,6 +1011,17 @@ impl Drop for UnansweredNonce<'_> {
     fn drop(&mut self) {
         self.admin.state().forget_unanswered(&self.actor, &self.nonce);
     }
+}
+
+const INTENT_CHANGED_REASON: &str = "This request id was already used for different inputs.";
+
+/// The 409 for a request ID that already names something else; the page reads `error`.
+fn intent_changed(reason: Value, page: bool) -> Response {
+    let mut body = json!({ "ok": false, "refused": "intent_changed", "error_description": reason });
+    if page {
+        body["error"] = reason;
+    }
+    answer(StatusCode::CONFLICT, body)
 }
 
 /// One audit line.
@@ -3001,8 +3013,17 @@ async fn run(
                 }
                 seams::DurableReceipt::None => {}
             }
-        } else if let Some(job) = parts.runner.local_receipt(&request).await {
-            return answer(StatusCode::OK, json!({ "ok": true, "job": job, "risk": risk }));
+        } else {
+            match parts.runner.checked_receipt(&request).await {
+                seams::Receipt::IntentChanged => {
+                    admin.write(caller, Record { node: &node, action: &action, inputs: shown, risk: &risk, step_up: false, result: "refused: intent changed".into(), job: None });
+                    return intent_changed(json!(INTENT_CHANGED_REASON), true);
+                }
+                seams::Receipt::Job(job) => {
+                    return answer(StatusCode::OK, json!({ "ok": true, "job": job, "risk": risk }));
+                }
+                seams::Receipt::Miss => {}
+            }
         }
     }
     if ask.as_ref().is_some_and(|(_, ticket)| ticket.used.is_some()) {
@@ -3271,6 +3292,19 @@ async fn run(
                     StatusCode::FORBIDDEN,
                     json!({ "ok": false, "refused": "no_source", "error": reason }),
                 );
+            }
+            // Nothing ran. Kept out of the retry memory: the first inputs must still find their receipt.
+            if !ok && result.get("refused").and_then(Value::as_str) == Some("intent_changed") {
+                if remember {
+                    admin.state().forget(&receipt_actor, &nonce);
+                }
+                settle(ClaimPhase::Retryable, None, None);
+                if let Some((id, _)) = &ask {
+                    let summary = result.get("summary").and_then(Value::as_str).unwrap_or(INTENT_CHANGED_REASON);
+                    admin.ask().finish(&caller.user_id, id, &nonce, ask_actions::TicketOutcome::Failed { summary: summary.to_string() });
+                }
+                write("refused: intent changed", None);
+                return intent_changed(result["summary"].clone(), submission.is_none());
             }
             let summary_text = result.get("summary").and_then(Value::as_str).unwrap_or_default().to_string();
             if let Some((id, _)) = &ask {
