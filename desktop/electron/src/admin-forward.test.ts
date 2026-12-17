@@ -680,14 +680,24 @@ describe("the transport (a loopback server with its own certificate)", () => {
       async () => ({ url: "https://primary.example:3100", nodeId: NODE, token: "jwt-admin" }),
       async (request) => {
         seen.push(request);
+        if (listOf(request.url) === "node.user.list") {
+          return { status: 200, body: JSON.stringify({ items: [{ id: "boss" }] }) };
+        }
         return { status: 200, body: JSON.stringify({ ok: true, result: {} }) };
       },
       async () => CA,
     );
     const nonce = "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f";
+    await forwarder.forward({ type: "admin/pick", node: NODE, list: "node.user.list" });
     await forwarder.forward({ type: "admin/run", node: NODE, action: "backup.restore", inputs: { backup: "b1" }, nonce });
-    const sent = seen.find(request => request.url.endsWith("/api/admin/run"));
-    expect(sent && JSON.parse(sent.body ?? "{}").confirm).toEqual({ action: "backup.restore", nodeId: NODE, target: "b1" });
+    await forwarder.forward({ type: "admin/run", node: NODE, action: "signal.pair-code", inputs: { user: "boss", ttl: "1h" }, nonce });
+    await forwarder.forward({ type: "admin/run", node: NODE, action: "chat.pair-code", inputs: { user: "boss", ttl: "1h" }, nonce });
+    const runs = seen.filter(request => request.url.endsWith("/api/admin/run")).map(request => JSON.parse(request.body ?? "{}").confirm);
+    expect(runs).toEqual([
+      { action: "backup.restore", nodeId: NODE, target: "b1" },
+      { action: "signal.pair-code", nodeId: NODE, target: NODE },
+      { action: "chat.pair-code", nodeId: NODE, target: NODE },
+    ]);
   });
 
   it("vets A53 cert.list, key pickers, and key revocations while refusing unpicked or malformed targets", async () => {

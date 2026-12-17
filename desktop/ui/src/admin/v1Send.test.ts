@@ -158,6 +158,14 @@ describe("legacyConfirm", () => {
     expect(legacyConfirm(run("node.migrate", { secondary: ["c", "b"] }))).toEqual({ action: "node.migrate", nodeId: node, target: "b,c" });
   });
 
+  it("sends the node confirm on pair-code messages that the primary may promote to danger", () => {
+    for (const action of ["signal.pair-code", "chat.pair-code"]) {
+      const msg = run(action, { user: "boss", ttl: "1h" });
+      expect(legacyConfirm(msg)).toEqual({ action, nodeId: node, target: node });
+      expect(withLegacyConfirm(msg)).toEqual({ ...msg, confirm: { action, nodeId: node, target: node } });
+    }
+  });
+
   it("adds nothing to a safe message, an unknown one or one that has its own confirm", () => {
     expect(legacyConfirm(run("server.start"))).toBeUndefined();
     expect(legacyConfirm(run("no.such"))).toBeUndefined();
