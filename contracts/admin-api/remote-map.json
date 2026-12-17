@@ -243,6 +243,7 @@
    "node.user.unbind": "local",
    "node.user.usage": "local",
    "peer.info": "local",
+   "peer.night-status": "local",
    "placement.set": "no-cli",
    "quiet-hours.set": "no-cli",
    "services.restart": "no-cli",
@@ -695,12 +696,14 @@
   },
   {
    "verb": "night-status",
-   "class": "peer",
+   "class": "action",
    "scope": "read",
    "cli": [
     "night run"
    ],
-   "actions": [],
+   "actions": [
+    "peer.night-status"
+   ],
    "note": "",
    "served_by": [
     "python",
