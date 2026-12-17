@@ -213,6 +213,8 @@
   "host.root-helper.remove",
   "host.setup",
   "admin.key.revoke",
+  "keys.filter-scope",
+  "keys.filter-status",
   "node.user.stop",
   "labs.set",
   "chat.group.allow",
