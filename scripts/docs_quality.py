@@ -224,6 +224,18 @@ def check_one(
         if scheme == "dark":
             # The docs are light by default whatever the system prefers (owner ruling 2026-12-17); the dark
             # scheme is reached through the palette switch, as a visitor does.
+            first = chrome.send(
+                "Runtime.evaluate",
+                {
+                    "expression": "document.body.getAttribute('data-md-color-scheme')",
+                    "returnByValue": True,
+                },
+                session=session,
+            )
+            if first.get("result", {}).get("value") != "default":
+                errors.append(
+                    "a dark system without a stored choice did not get the light docs scheme"
+                )
             chrome.send(
                 "Runtime.evaluate",
                 {"expression": DARK_JS, "returnByValue": True},

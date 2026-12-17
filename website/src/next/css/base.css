@@ -77,7 +77,7 @@ pre {
   padding: 8px 16px;
   border-radius: var(--radius-button);
   background: var(--color-accent);
-  color: var(--color-bg);
+  color: #0a0a0a;
   font-weight: 600;
   text-decoration: none;
   transform: translateY(-200%);
