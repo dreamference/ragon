@@ -17,16 +17,18 @@ export interface MoveResult {
   steps: { step: string; ok: boolean; summary: string }[];
   manual: string[];
 }
+/**
+ * The move's job as v1 answers it (an Operation). v1 declares only a summary on a finished
+ * operation, so the move's own answer (primary, steps, manual commands) is not in it: an end
+ * shows the job's state and nothing more.
+ */
 export function readMoveJob(raw: unknown, node: string, id: string): Awaited<ReturnType<MoveTransport["job"]>> {
-  const job = raw as { id?: string; node?: string; action?: string; state?: string; result?: { fields?: Partial<MoveResult> } };
+  const job = raw as { id?: string; node?: string; action?: string; state?: string };
   if (!job || job.id !== id || job.node !== node || job.action !== "node.primary") throw Error();
-  if (job.state === "queued" || job.state === "running") return { state: "running" };
-  if (job.state !== "done" && job.state !== "failed" && job.state !== "cancelled") throw Error();
-  const r = job.result?.fields;
-  if (!r || typeof r.ok !== "boolean" || typeof r.primary !== "string" || typeof r.summary !== "string" ||
-      !Array.isArray(r.manual) || !r.manual.every(line => typeof line === "string") ||
-      !Array.isArray(r.steps) || !r.steps.every(s => s && typeof s.step === "string" && typeof s.summary === "string" && typeof s.ok === "boolean")) return { state: job.state };
-  return { state: job.state, result: { ok: r.ok, primary: r.primary, summary: r.summary, manual: r.manual, steps: r.steps } };
+  if (job.state === "queued" || job.state === "running" || job.state === "cancelling") return { state: "running" };
+  if (job.state === "succeeded") return { state: "done" };
+  if (job.state !== "failed" && job.state !== "cancelled") throw Error();
+  return { state: job.state };
 }
 export type MoveState =
   | { phase: "choose"; candidates: string[]; blocked: string | null }
