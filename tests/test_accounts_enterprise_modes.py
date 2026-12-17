@@ -15,6 +15,7 @@ import urllib.parse
 
 import pytest
 from test_accounts_enterprise import Node, parse
+from test_accounts_enterprise_clients import APPROVE, as_json
 from test_accounts_enterprise_links import PASSWORD, Primary
 
 from dreamference.accounts import AccountsAdmin
@@ -25,9 +26,11 @@ from dreamference.accounts.accounts_enterprise_enforcement import (
     AccountsEnterpriseEnforcement,
 )
 from dreamference.accounts.accounts_enterprise_error import EnterpriseError
+from dreamference.accounts.accounts_enterprise_home import HOME_START_PATH, HOME_TAKE_PATH
 from dreamference.accounts.accounts_enterprise_mode_change import AccountsEnterpriseModeChange
 from dreamference.accounts.accounts_enterprise_preview import AccountsEnterprisePreview
 from dreamference.accounts.accounts_error import AccountsError
+from dreamference.accounts.accounts_password_policy import AccountsPasswordPolicy
 from dreamference.accounts.accounts_step_up import OK, AccountsStepUp
 from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.accounts.invites import AccountsInvites
@@ -439,7 +442,12 @@ def test_the_cli_preview_prints_one_document(p, capsys):
 def test_the_preview_names_members_anonymous_use_and_the_admins_verdicts(p):
     p.first("dana")
     linked_with_password(p, "lee")
+    # An account from before company sign-in: the password policy refuses an empty one now.
+    with p.store.db:
+        p.store.db.execute("UPDATE enterprise_state SET value = 'off' WHERE name = 'mode'")
     p.store.create_user("emma", "")
+    with p.store.db:
+        p.store.db.execute("UPDATE enterprise_state SET value = 'optional' WHERE name = 'mode'")
     p.store.db.execute(
         "CREATE TABLE IF NOT EXISTS unauthenticated_usage (day TEXT, node_id TEXT,"
         " client_kind TEXT, source TEXT, requests INTEGER)"
@@ -465,7 +473,17 @@ def test_the_preview_names_members_anonymous_use_and_the_admins_verdicts(p):
     assert "old (0.9.10)" in found["blockers"][1]["text"]
 
 
-def test_the_preview_without_a_password_policy_cannot_vouch_for_an_admin(p):
+def test_the_preview_cannot_vouch_for_an_admin_the_password_policy_has_not_seen(p):
+    found = AccountsEnterprisePreview(p.state, members=list).preview()
+    assert found["admins"] == [{"username": "root", "policy": "ok"}]
+    with p.store.db:  # a password set while Off: the policy dropped its verdict
+        p.store.db.execute("DELETE FROM password_checks")
+    found = AccountsEnterprisePreview(p.state, members=list).preview()
+    assert found["belowPolicy"] == []
+    assert found["admins"] == [{"username": "root", "policy": "unchecked"}]
+    assert "no-admin-password" in [b["code"] for b in found["blockers"]]
+    with p.store.db:  # a store without the policy's table
+        p.store.db.execute("DROP TABLE password_checks")
     found = AccountsEnterprisePreview(p.state, members=list).preview()
     assert found["belowPolicy"] is None
     assert found["admins"] == [{"username": "root", "policy": "unknown"}]
@@ -552,17 +570,71 @@ def test_required_keeps_a_returning_company_sign_in_and_its_approvals(p):
 
 
 def test_the_cli_switches_to_required_once_the_password_policy_vouches_for_an_admin(p, monkeypatch):
-    """The default verdict seam: the password policy's own table (row h4)."""
+    """The default verdict seam: the password policy's own table (row h4).
+
+    The second step is a password sign-in, so the policy checks the acting admin's password again:
+    an earlier verdict below policy is replaced by the one the step itself gives.
+    """
     p.first("dana")
-    monkeypatch.setattr("sys.stdin", io.StringIO(PASSWORD + "\n"))
-    assert AccountsEnterpriseAdmin.run(parse("mode", "required", "--admin", "root"), p.store) == 1
-    assert p.state.mode() == "optional"
-    p.store.db.execute(
-        "CREATE TABLE IF NOT EXISTS password_checks (user_id TEXT PRIMARY KEY, below_policy INTEGER)"
-    )
-    p.store.db.execute("INSERT INTO password_checks VALUES (?, 0)", (p.admin["user_id"],))
-    p.store.db.commit()
+    AccountsPasswordPolicy(p.store).record(p.admin["user_id"], True)
+    preview = AccountsEnterprisePreview(p.state, members=list).preview()
+    assert preview["admins"] == [{"username": "root", "policy": "below"}]
+    assert "no-admin-password" in [b["code"] for b in preview["blockers"]]
     monkeypatch.setattr("sys.stdin", io.StringIO(PASSWORD + "\n"))
     assert AccountsEnterpriseAdmin.run(parse("mode", "required", "--admin", "root"), p.store) == 0
     assert p.state.mode() == "required"
+    preview = AccountsEnterprisePreview(p.state, members=list).preview()
+    assert preview["admins"] == [{"username": "root", "policy": "ok"}]
     assert grant(p, "ann", USER_PW)[1]["error_description"] == USE_COMPANY
+
+
+# ----- a step back and the per-account homes (row l3b) -----------------------------------------
+
+HOME_ORIGIN = "https://home.test:3101"
+
+
+def home(p, path, **fields):
+    """A loopback call of a home's server to the primary's home transaction."""
+    status, _h, answer = p.oauth.handle(
+        "POST",
+        path,
+        {"content-type": "application/json", "x-ragon-peer": "192.0.2.9"},
+        json.dumps(fields).encode(),
+    )
+    return status, answer
+
+
+def approved_home(p, tokens) -> str:
+    """Opens a home transaction and approves it in the primary's browser; returns its handle."""
+    handle = secrets.token_urlsafe(24)
+    status, started = home(p, HOME_START_PATH, handle=handle, origin=HOME_ORIGIN)
+    assert status == 200, started
+    status, _h, ok = as_json(
+        p, APPROVE, {"user_code": started["user_code"]}, tokens["access_token"]
+    )
+    assert (status, ok) == (200, {"approved": True})
+    return handle
+
+
+@pytest.mark.parametrize("to", ["optional", "off"])
+def test_a_step_back_cancels_the_home_sign_ins_under_way(p, to):
+    p.oauth.device.clock = p.clock
+    tokens = p.first("dana")
+    AccountsEnterpriseModeChange(p.state, ready(p)).change("required", "root", False, "cli")
+    handle = approved_home(p, tokens)
+    p.clock.now += 1
+    AccountsEnterpriseModeChange(p.state, ready(p)).change(to, "root", True, "cli")
+    status, answer = home(p, HOME_TAKE_PATH, handle=handle, origin=HOME_ORIGIN)
+    assert (status, answer["error"]) == (400, "invalid_grant")
+
+
+def test_a_home_sign_in_after_a_step_back_to_optional_goes_through(p):
+    p.oauth.device.clock = p.clock
+    tokens = p.first("dana")
+    AccountsEnterpriseModeChange(p.state, ready(p)).change("required", "root", False, "cli")
+    AccountsEnterpriseModeChange(p.state, ready(p)).change("optional", "root", True, "cli")
+    p.clock.now += 1
+    handle = approved_home(p, tokens)
+    status, session = home(p, HOME_TAKE_PATH, handle=handle, origin=HOME_ORIGIN)
+    assert status == 200, session
+    assert "refresh_token" in session

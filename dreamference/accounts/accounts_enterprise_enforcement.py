@@ -25,6 +25,8 @@ USE_COMPANY_TO_APPROVE: Final[str] = "Use company sign-in to approve."
 CREATION_REFUSED_CODE: Final[str] = "company_sign_in_required"
 APPROVAL_REFUSED_CODE: Final[str] = "access_denied"
 AUDIT_EVENT: Final[str] = "oidc-required"
+# The `enterprise_state` row with the time of the last step back (seconds since the epoch).
+STEPPED_BACK_AT: Final[str] = "stepped_back_at"
 
 
 class AccountsEnterpriseEnforcement:
@@ -151,3 +153,22 @@ class AccountsEnterpriseEnforcement:
         if cls.exempt(user) or not cls.required(store) or cls.company_session(store, session_id):
             return False
         return cls.refuse(store, point, str(user.get("username") or "-"), "web")
+
+    @classmethod
+    def stepped_back_at(cls, store: AccountsStore) -> float:
+        """When the mode last stepped back (Required to Optional or Off, Optional to Off); 0 if never."""
+        try:
+            row = store.db.execute(
+                "SELECT value FROM enterprise_state WHERE name = ?", (STEPPED_BACK_AT,)
+            ).fetchone()
+            return float(row[0]) if row else 0.0
+        except (sqlite3.OperationalError, ValueError):
+            return 0.0
+
+    @classmethod
+    def home_cancelled(cls, store: AccountsStore, started_at: float) -> bool:
+        """Whether a home's company sign-in, opened at that time, may no longer mint a session.
+
+        Off stops company sign-in; a step back cancels the transactions opened before it (§5).
+        """
+        return cls.mode(store) == MODE_OFF or started_at <= cls.stepped_back_at(store)

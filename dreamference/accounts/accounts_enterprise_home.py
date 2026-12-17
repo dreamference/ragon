@@ -15,7 +15,8 @@ The routes are loopback-only like the rest of `/internal/enterprise/`.
 import hashlib
 from typing import Any, Final
 
-from dreamference.accounts.accounts_device import POLL_INTERVAL_S, AccountsDevice
+from dreamference.accounts.accounts_device import HOME_LIFETIME_S, POLL_INTERVAL_S, AccountsDevice
+from dreamference.accounts.accounts_enterprise_enforcement import AccountsEnterpriseEnforcement
 from dreamference.accounts.accounts_enterprise_error import EnterpriseError
 from dreamference.accounts.accounts_enterprise_flow import PEER_HEADER, RATE_LIMITED
 from dreamference.accounts.accounts_enterprise_limiter import LIMIT_HOME_TAKE, LIMIT_START
@@ -70,6 +71,10 @@ class AccountsEnterpriseHome:
         except EnterpriseError as error:
             return self.refusal(error)
         word, entry = self.device.take_home(self.digest(handle), origin)
+        if entry is not None and AccountsEnterpriseEnforcement.home_cancelled(
+            self.flow.state.accounts, entry.expires_at - HOME_LIFETIME_S
+        ):
+            word, entry = "invalid_grant", None  # Off, or opened before a step back (§5)
         if entry is None or entry.user is None:
             return 400, {"error": word, "error_description": f"The home sign-in answered {word}."}
         user = self.flow.state.accounts.user_by_id(entry.user)

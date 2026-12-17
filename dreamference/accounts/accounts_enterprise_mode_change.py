@@ -14,7 +14,10 @@ The mode, the revision and the cancellation are written in one transaction.
 
 from typing import Any, Final
 
-from dreamference.accounts.accounts_enterprise_enforcement import AccountsEnterpriseEnforcement
+from dreamference.accounts.accounts_enterprise_enforcement import (
+    STEPPED_BACK_AT,
+    AccountsEnterpriseEnforcement,
+)
 from dreamference.accounts.accounts_enterprise_error import EnterpriseError
 from dreamference.accounts.accounts_enterprise_preview import AccountsEnterprisePreview
 from dreamference.accounts.accounts_enterprise_store import (
@@ -112,6 +115,11 @@ class AccountsEnterpriseModeChange:
             )
             for statement in cancels:
                 cancelled += db.execute(statement).rowcount
+            if stepping_down:  # the home transactions live in the service's memory: it reads this
+                db.execute(
+                    "INSERT OR REPLACE INTO enterprise_state VALUES (?, ?)",
+                    (STEPPED_BACK_AT, repr(self.state.clock())),
+                )
         self.state.accounts.audit(
             AUDIT_EVENT,
             admin,
