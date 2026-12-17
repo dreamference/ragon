@@ -786,16 +786,6 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
       };
     },
     read,
-    async runningJobs(node) {
-      known(node);
-      const body = successful(await send({ type: "admin/jobs", node, state: "running" }));
-      if (!Array.isArray(body.jobs)) throw Error(en.failed);
-      return body.jobs.map(value => {
-        const job = object(value);
-        if (job.node !== node || typeof job.id !== "string") throw Error(en.failed);
-        return { id: job.id, node, state: "running", label: String(job.action ?? ""), log: [] };
-      });
-    },
     jobs: node => [...jobs.values()].filter(job => job.node === node),
     cancel(id) {
       const job = jobs.get(id);
