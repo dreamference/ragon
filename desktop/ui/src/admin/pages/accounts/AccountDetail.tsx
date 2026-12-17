@@ -22,8 +22,8 @@ export function AccountDetail({ account, link, keys, canUnlock, busy, unlock }: 
         : text.notApplicable}</dd>
       <dt>{text.roleAndGroup}</dt><dd>{account.role} · {account.group ?? text.noGroup}</dd>
       <dt>{text.lastSignIn}</dt><dd>{formatEpochUtc(account.lastUse, text.never)}</dd>
-      <dt>{text.lockState}</dt><dd>{text.lockFromCli}
-        {canUnlock && <button type="button" disabled={busy} {...askRow("accounts", "node.user.unlock", account.username)} onClick={unlock}>
+      <dt>{text.lockState}</dt><dd>{account.lockedFor === null ? text.lockUnknown : account.lockedFor > 0 ? text.lockedFor(Math.max(1, Math.ceil(account.lockedFor / 60))) : text.notLocked}
+        {canUnlock && (account.lockedFor ?? 1) > 0 && <button type="button" disabled={busy} {...askRow("accounts", "node.user.unlock", account.username)} onClick={unlock}>
           {text.unlock}</button>}</dd>
       <dt>{text.keyInventory}</dt><dd>{own.length ? own.map(key => key.name).join(", ") : text.none}</dd>
       <dt>{text.bindingInventory}</dt><dd>{account.channels.length ? account.channels.map(channel => channel.kind).join(", ") : text.none}</dd>
