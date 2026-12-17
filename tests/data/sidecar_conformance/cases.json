@@ -2,9 +2,31 @@
   "sidecars": {
     "search": {
       "port": 8888,
+      "shapes": {
+        "web": {"query": "str", "unresponsive_engines": {"$list": ["str"]}, "answers": "list", "corrections": "list",
+                "suggestions": {"$list": "str"},
+                "results": {"$list": {"url": "str", "title": "str", "content": "str", "engine": "str",
+                                      "engines": {"$list": "str"}, "publishedDate": "str?"}},
+                "infoboxes": {"$list": {"infobox": "str", "id": "str", "engine": "str", "engines": {"$list": "str"},
+                                        "content": "str", "urls": {"$list": {"url": "str"}}}}},
+        "images": {"query": "str", "unresponsive_engines": {"$list": ["str"]},
+                   "results": {"$list": {"url": "str", "title": "str", "img_src": "str", "thumbnail_src?": "str?"}}}
+      },
       "cases": [
-        {"name": "search json", "method": "GET", "path": "/search?q=conformance&format=json", "status": 200,
-         "shape": {"query": "str", "results": [{"url": "str", "title": "str", "content": "str"}]}}
+        {"name": "search json", "method": "GET", "path": "/search?q=conformance&format=json", "status": 200, "timeout": 30, "shape": {"query": "str", "results": "list"}, "properties": ["results_or_failures", "query_echoed", "failure_pairs"]},
+        {"name": "client general", "method": "GET", "path": "/search?q=lisbon&format=json&categories=general&language=auto", "status": 200, "timeout": 30, "shape": "#web", "properties": ["results_or_failures", "query_echoed", "http_urls", "engine_in_engines", "failure_pairs"]},
+        {"name": "client time range", "method": "GET", "path": "/search?q=lisbon&format=json&categories=news&language=auto&time_range=week", "status": 200, "timeout": 30, "shape": "#web", "properties": ["results_or_failures", "query_echoed", "http_urls", "engine_in_engines", "failure_pairs"]},
+        {"name": "client language", "method": "GET", "path": "/search?q=lisbon&format=json&categories=general&language=pt", "status": 200, "timeout": 30, "shape": "#web", "properties": ["results_or_failures", "query_echoed", "http_urls", "engine_in_engines", "failure_pairs"]},
+        {"name": "client social media", "method": "GET", "path": "/search?q=lisbon&format=json&categories=social+media&language=auto", "status": 200, "timeout": 30, "shape": "#web", "properties": ["results_or_failures", "query_echoed", "http_urls", "engine_in_engines", "failure_pairs"]},
+        {"name": "image service", "method": "GET", "path": "/search?q=lisbon&categories=images&format=json", "status": 200, "timeout": 30, "shape": "#images", "properties": ["results_or_failures", "query_echoed", "image_sources", "failure_pairs"]},
+        {"name": "node probe", "method": "GET", "path": "/search?q=ragon&format=json", "status": 200, "timeout": 30, "shape": {"query": "str", "results": "list"}, "properties": ["results_or_failures", "query_echoed"]},
+        {"name": "no query", "method": "GET", "path": "/search?format=json", "status": 400, "shape": {"error": "str"}},
+        {"name": "empty query", "method": "GET", "path": "/search?q=&format=json", "status": 400, "shape": {"error": "str"}},
+        {"name": "bad language", "method": "GET", "path": "/search?q=lisbon&format=json&language=xx-invalid", "status": 400, "shape": {"error": "str"}},
+        {"name": "bad time range", "method": "GET", "path": "/search?q=lisbon&format=json&time_range=bogus", "status": 400, "shape": {"error": "str"}},
+        {"name": "bad page", "method": "GET", "path": "/search?q=lisbon&format=json&pageno=0", "status": 400, "shape": {"error": "str"}},
+        {"name": "format not served", "method": "GET", "path": "/search?q=lisbon&format=csv", "status": 403, "json": false},
+        {"name": "health", "method": "GET", "path": "/healthz", "status": 200, "json": false, "text": "OK"}
       ]
     },
     "image": {
@@ -39,9 +61,60 @@
       "port": 3200,
       "extra_ports": [2222],
       "cases": [
-        {"name": "version", "method": "GET", "path": "/api/v1/version", "status": 200, "shape": {"version": "str"}}
+        {"name": "health", "method": "GET", "path": "/api/healthz", "status": 200,
+         "response_headers": {"content-type": "application/json"},
+         "shape": {"status": "str", "description": "str", "checks": "dict"},
+         "equals_at": {"status": "pass", "description": "Ragon forge"}},
+        {"name": "api needs sign-in", "method": "GET", "path": "/api/v1/version", "status": 403,
+         "shape": {"message": "str"}},
+        {"name": "api needs sign-in (settings)", "method": "GET", "path": "/api/v1/settings/api", "status": 403,
+         "shape": {"message": "str"}},
+        {"name": "api needs sign-in (search)", "method": "GET", "path": "/api/v1/repos/search", "status": 403,
+         "shape": {"message": "str"}},
+        {"name": "api needs sign-in (forgejo path)", "method": "GET", "path": "/api/forgejo/v1/version", "status": 403,
+         "shape": {"message": "str"}},
+        {"name": "bad token", "method": "GET", "path": "/api/v1/user", "status": 401,
+         "headers": {"Authorization": "token not-a-token"}, "shape": {"message": "str"}},
+        {"name": "same version as the other nodes", "method": "GET", "path": "/swagger.v1.json", "status": 200,
+         "equals_at": {"info.version": "15.0.11+gitea-1.22.0", "basePath": "/forge/api/v1"}},
+        {"name": "login page", "method": "GET", "path": "/user/login", "status": 200, "json": false,
+         "response_headers": {"content-type": "text/html"}},
+        {"name": "explore sends to sign-in", "method": "GET", "path": "/explore/repos", "status": 303, "json": false,
+         "response_headers": {"location": "/forge/user/login"}},
+        {"name": "unknown path sends to sign-in", "method": "GET", "path": "/nobody/nothing", "status": 303, "json": false,
+         "response_headers": {"location": "/forge/user/login"}},
+        {"name": "federation is off", "method": "GET", "path": "/.well-known/nodeinfo", "status": 404, "json": false},
+        {"name": "git fetch needs credentials", "method": "GET", "path": "/nobody/nothing.git/info/refs?service=git-upload-pack",
+         "status": 401, "json": false, "response_headers": {"content-type": "text/plain"}},
+        {"name": "git push needs credentials", "method": "GET", "path": "/nobody/nothing.git/info/refs?service=git-receive-pack",
+         "status": 401, "json": false, "response_headers": {"content-type": "text/plain"}}
       ]
     }
+  },
+  "ssh": {"forge": {"port": 2222, "banner_prefix": "SSH-2.0-"}},
+  "web": {
+    "port": 3100,
+    "env": "RAGON_SIDECAR_WEB_URL",
+    "note": "ragon web, signed out (no pairing cookie): sign-in required on every route, the routes to the sidecars included, and a request from another origin is refused first",
+    "cases": [
+      {"name": "front page asks to pair", "method": "GET", "path": "/", "status": 401, "json": false,
+       "response_headers": {"content-type": "text/html", "x-content-type-options": "nosniff", "x-frame-options": "DENY", "cache-control": "no-store"},
+       "text_has": ["data-unpaired=\"1\""]},
+      {"name": "api needs sign-in", "method": "GET", "path": "/api/health", "status": 401, "json": false,
+       "text": "Sign in first: `ragon web open` on this machine, or pair this device."},
+      {"name": "unknown api route needs sign-in", "method": "GET", "path": "/api/nonexistent", "status": 401, "json": false,
+       "text": "Sign in first: `ragon web open` on this machine, or pair this device."},
+      {"name": "forge route needs sign-in", "method": "GET", "path": "/forge/", "status": 401, "json": false,
+       "text": "Sign in first: `ragon web open` on this machine, or pair this device."},
+      {"name": "forge login route needs sign-in", "method": "GET", "path": "/forge/user/login", "status": 401, "json": false,
+       "text": "Sign in first: `ragon web open` on this machine, or pair this device."},
+      {"name": "image route needs sign-in", "method": "GET", "path": "/api/images/x", "status": 401, "json": false,
+       "text": "Sign in first: `ragon web open` on this machine, or pair this device."},
+      {"name": "voice route refuses another origin", "method": "POST", "path": "/api/transcribe", "raw_body": "", "status": 403, "json": false,
+       "text": "Requests from other sites are refused."},
+      {"name": "search route refuses another origin", "method": "POST", "path": "/api/search", "raw_body": "", "status": 403, "json": false,
+       "text": "Requests from other sites are refused."}
+    ]
   },
   "registry": {
     "linux": {"search": 1024, "image": 2048, "speech": 2048, "forge": 1024},
