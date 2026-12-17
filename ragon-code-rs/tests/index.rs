@@ -1113,3 +1113,34 @@ fn queries_run_inside_the_read_only_sandbox() {
         index_before
     );
 }
+
+#[test]
+#[cfg(not(target_os = "linux"))]
+fn non_linux_refuses_index_and_session_while_queries_pass() {
+    let f = common::fixture();
+    for args in [&["index"][..], &["session"][..]] {
+        let (code, out) = f.run(args);
+        assert_ne!(code, 0, "{args:?}: {out}");
+        assert!(
+            out.contains("indexing runs on Linux only for now"),
+            "{args:?}: {out}"
+        );
+    }
+    assert!(!f.repo.state_dir().join("code_index.requests").exists());
+    let (code, def_out) = f.run(&["def", "make_circle"]);
+    assert_eq!(code, 0, "{def_out}");
+    assert!(
+        def_out.contains("exact shapes/geometry.py:26  shapes.geometry.make_circle"),
+        "{def_out}"
+    );
+    let (code, refs_out) = f.run(&["refs", "make_circle"]);
+    assert_eq!(code, 0, "{refs_out}");
+    assert!(refs_out.contains("exact shapes/cli.py:9"), "{refs_out}");
+    let (code, status_out) = f.run(&["status"]);
+    assert_eq!(code, 0, "{status_out}");
+    assert!(
+        status_out.contains("universal: codebase-memory")
+            && !status_out.contains("`ragon-code index`"),
+        "{status_out}"
+    );
+}
