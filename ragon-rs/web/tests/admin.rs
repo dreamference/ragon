@@ -1387,6 +1387,27 @@ async fn admin_locks_after_thirty_minutes_without_activity_and_unlocks_with_the_
 }
 
 #[tokio::test]
+async fn the_idle_lock_opens_on_the_v1_session_unlock_route_with_the_password() {
+    let env = env("t23-idle-v1", true, &[]).await;
+    assert_eq!(send(&env, &Spec::post("run", run_body(N1, "dashboard.summary", json!({}), 1))).await.0, StatusCode::OK);
+    env.server.admin.clock.advance(31 * 60);
+    assert_eq!(send(&env, &Spec::get("nodes")).await.0, StatusCode::LOCKED);
+    // A wrong password keeps it locked and the route takes the password and nothing else.
+    let (status, body) = send(&env, &Spec::post("v1/session:unlock", json!({ "password": "wrong" }))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    // The page shows this sentence, so the refusal is v1's envelope with a code and a message.
+    let refusal = json_of(&body);
+    assert!(refusal["error"]["code"].as_str().is_some_and(|code| !code.is_empty()), "{refusal}");
+    assert!(refusal["error"]["message"].as_str().is_some_and(|message| !message.is_empty()), "{refusal}");
+    assert_eq!(send(&env, &Spec::post("v1/session:unlock", json!({ "password": "pw", "extra": true }))).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(send(&env, &Spec::get("nodes")).await.0, StatusCode::LOCKED);
+    let (status, body) = send(&env, &Spec::post("v1/session:unlock", json!({ "password": "pw" }))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json_of(&body)["ok"], true);
+    assert_eq!(send(&env, &Spec::get("nodes")).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
 async fn reading_the_lists_a_page_polls_is_no_activity_and_ask_and_work_are_untouched() {
     let env = env("t23-poll", true, &[]).await;
     assert_eq!(send(&env, &Spec::post("run", run_body(N1, "dashboard.summary", json!({}), 1))).await.0, StatusCode::OK);
