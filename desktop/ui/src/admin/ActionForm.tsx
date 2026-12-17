@@ -54,12 +54,25 @@ export function Confirmation({ action, inputs, node, accounts, stepUp, confirm, 
   });
   const ready = !busy && filled && (!danger || (accounts ? proof.length > 0 : proof === node.name)) && (!askPhrase || typed === phrase.phrase);
   const dismiss = () => { if (!busy) close(); };
+  // Ask Ragon box: what the conformance driver reads before typing (rel11-ask-conf): the phrase to type, whether a
+  // typed field exists and is still empty, whether the password step-up is shown or the node asked for it, and
+  // whether Confirm is enabled. Only the trusted page's own values; nothing the administrator types is echoed.
+  const typedPhrase = askPhrase ? phrase.phrase : danger && !accounts ? node.name : undefined;
+  const typedEmpty = (askPhrase ? typed === "" : true) && (danger && !accounts ? proof === "" : true);
+  const driverState = {
+    "data-testid": "ask-confirm-form",
+    "data-phrase": typedPhrase,
+    "data-typed": typedPhrase === undefined ? "none" : typedEmpty ? "empty" : "filled",
+    "data-step-up": danger && accounts ? "shown" : "none",
+    "data-step-needed": stepUp === true ? "yes" : "no",
+    "data-ready": ready ? "yes" : "no",
+  };
   return <Dialog title={action.label} close={dismiss}>
     <button type="button" onClick={dismiss} disabled={busy} data-testid={box ? "ask-confirm-cancel" : undefined}>{en.cancel}</button>
     <p>{action.effect(node.name, inputs)}</p>
-    {stepUp && <p role="status">{en.stepNeeded}</p>}
+    {stepUp && <p role="status" data-testid={box ? "ask-step-needed" : undefined}>{en.stepNeeded}</p>}
     {action.cuts && <p>{en.disconnect(node.name)}</p>}
-    <form aria-busy={busy || undefined} onSubmit={event => {
+    <form aria-busy={busy || undefined} {...(box && driverState)} onSubmit={event => {
       event.preventDefault();
       if (ready) confirm(proof, askPhrase ? typed : danger && !accounts ? proof : undefined, own.length ? collected : undefined);
     }}>
@@ -71,8 +84,8 @@ export function Confirmation({ action, inputs, node, accounts, stepUp, confirm, 
         })} />)}
       {danger && <label>{accounts ? en.password : en.nameCheck(node.name)}
         <input required type={accounts ? "password" : "text"} value={proof} autoComplete="off"
-          data-testid={box ? !accounts && !askPhrase ? "ask-confirm-typed" : "ask-step-up" : undefined}
-          data-phrase={box && !accounts && !askPhrase ? node.name : undefined}
+          data-testid={box ? accounts ? "ask-step-up" : askPhrase ? "ask-confirm-name" : "ask-confirm-typed" : undefined}
+          data-phrase={box && !accounts ? node.name : undefined}
           onChange={event => setProof(event.target.value)} /></label>}
       {askPhrase && <label>{phrase.label}
         <input required type="text" value={typed} autoComplete="off" spellCheck={false} data-testid="ask-confirm-typed" data-phrase={phrase.phrase}

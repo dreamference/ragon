@@ -336,7 +336,8 @@ function AskPanelBody({ store, text, phone, area, node, model, field, row, close
       {snap.turns.map(turn => <li key={turn.id} className="ask-turn" data-testid="ask-turn" data-turn={turn.id}>
         <p className="ask-q"><span className="ask-who">{t("admin.ask.you")}</span> <span dir="auto">{turn.words}</span></p>
         {turn.reply && <div className="ask-a" data-testid="ask-reply"
-          data-kind={replyCase(turn, resolve, transport)} data-reply={turn.reply.kind}>
+          data-kind={replyCase(turn, resolve, transport)} data-reply={turn.reply.kind}
+          {...turn.reply.kind === "proposal" && { "data-review": turn.id, "data-review-state": turn.proposal ?? "discarded" }}>
           <span className="ask-who">{t("admin.ask.answer")}</span>
           <Reply {...{ turn, t, resolve, go, send, transport, session, actions, openJob, openArea, store, node }} />
         </div>}
@@ -348,7 +349,7 @@ function AskPanelBody({ store, text, phone, area, node, model, field, row, close
       data-notice={snap.notice.kind}>{noticeText(t, snap.notice)}</p>}
     <form className="ask-form" onSubmit={event => { event.preventDefault(); if (!over) send(draft); }}>
       <label htmlFor="ask-input">{t("admin.ask.input")}</label>
-      <textarea id="ask-input" ref={input} data-testid="ask-input" rows={3} dir="auto" value={draft}
+      <textarea id="ask-input" ref={input} data-testid="ask-input" data-empty={draft === "" ? "yes" : "no"} rows={3} dir="auto" value={draft}
         aria-describedby="ask-bytes" aria-invalid={over || undefined} autoComplete="off" spellCheck
         onChange={event => { setDraft(event.target.value); store.dismissNotice(); }}
         onKeyDown={event => {
