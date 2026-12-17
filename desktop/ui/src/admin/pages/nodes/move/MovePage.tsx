@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
+import { askAnchor } from "../../../ask/anchors";
 import type { NodeInfo } from "../../../transport";
 import { choose, confirm, follow, followDelay, moveRequest, start, stepLines, type MoveState, type MoveTransport } from "./moveFlow";
 import { moveText as t } from "./text";
 
 /** The view of one wizard page, with no hooks: the page and the tests share it. */
-export function MoveBody({ state, primary, onPick, onStart, onBack, onProof }: {
-  state: MoveState; primary: string; onPick(target: string): void; onStart(): void; onBack(): void; onProof(password: string): void;
+export function MoveBody({ state, primary, accounts = true, onPick, onStart, onBack, onProof }: {
+  state: MoveState; primary: string; accounts?: boolean; onPick(target: string): void; onStart(): void; onBack(): void; onProof(password: string): void;
 }) {
   return <section className="admin-move">
     <h2>{t.title}</h2>
@@ -13,19 +14,21 @@ export function MoveBody({ state, primary, onPick, onStart, onBack, onProof }: {
       <p>{t.intro(primary)}</p>
       {state.blocked && <p role="alert">{state.blocked}</p>}
       <label>{t.choose}{" "}
-        <select disabled={!!state.blocked} defaultValue="" onChange={e => onPick(e.target.value)}>
+        <select {...askAnchor("nodes", "node.primary")} data-admin-control="nodes.move-target" disabled={!!state.blocked} defaultValue="" onChange={e => onPick(e.target.value)}>
           <option value="" disabled />
           {state.candidates.map(id => <option key={id} value={id}>{id}</option>)}
         </select></label>
     </>}
     {state.phase === "confirm" && <>
       {state.lines.map((line, i) => i === 0 ? <h3 key={i}>{line}</h3> : <p key={i}>{line}</p>)}
-      <button type="button" onClick={onBack}>{t.back}</button>
-      <button type="button" className="danger" onClick={onStart}>{t.start}</button>
+      <button type="button" data-admin-control="nodes.move-back" onClick={onBack}>{t.back}</button>
+      <button type="button" data-admin-control="nodes.move-start" className="danger" onClick={onStart}>{t.start}</button>
     </>}
-    {state.phase === "step-up" && <form onSubmit={e => { e.preventDefault(); onProof(String(new FormData(e.currentTarget).get("password") ?? "")); }}>
-      <label>{t.stepUp} <input name="password" type="password" autoComplete="current-password" /></label>
-      <button type="submit">{t.start}</button>
+    {state.phase === "step-up" && <form onSubmit={e => { e.preventDefault();
+      const proof = String(new FormData(e.currentTarget).get("password") ?? "");
+      if (proof && (accounts || proof === primary)) onProof(proof); }}>
+      <label>{accounts ? t.stepUp : t.localConfirm(primary)} <input name="password" required type={accounts ? "password" : "text"} autoComplete={accounts ? "current-password" : "off"} /></label>
+      <button data-admin-control="nodes.move-confirm" type="submit">{t.start}</button>
     </form>}
     {state.phase === "running" && <p role="status">{t.running(state.target)}</p>}
     {state.phase === "moved" && <p role="status">{state.line}</p>}
@@ -40,7 +43,7 @@ export function MoveBody({ state, primary, onPick, onStart, onBack, onProof }: {
 }
 
 /** The move-primary wizard on the primary: choose, confirm (with the password), then follow the job to its end. */
-export function MovePage({ nodes, primary, transport }: { nodes: NodeInfo[]; primary: string; transport: MoveTransport }) {
+export function MovePage({ nodes, primary, transport, accounts = true }: { nodes: NodeInfo[]; primary: string; accounts?: boolean; transport: MoveTransport }) {
   const [state, setState] = useState<MoveState>(() => choose(nodes, primary));
   const [tick, setTick] = useState(0);
   // While the job runs the job is read again every few seconds; while the primary is out of reach
@@ -54,10 +57,10 @@ export function MovePage({ nodes, primary, transport }: { nodes: NodeInfo[]; pri
     return () => clearTimeout(timer);
   }, [state, tick, transport, primary]);
   const target = "target" in state ? state.target : "";
-  return <MoveBody state={state} primary={primary}
+  return <MoveBody state={state} primary={nodes.find(n => n.id === primary)?.name ?? primary} accounts={accounts}
     onPick={id => setState(confirm(nodes, primary, id))}
     onBack={() => setState(choose(nodes, primary))}
-    onStart={() => { void start(transport, primary, target).then(setState); }}
+    onStart={() => setState({ phase: "step-up", target })}
     onProof={password => {
       void transport.stepUp(moveRequest(primary, target), password)
         .then(token => start(transport, primary, target, token), () => ({ phase: "failed", line: t.failed }) as MoveState)

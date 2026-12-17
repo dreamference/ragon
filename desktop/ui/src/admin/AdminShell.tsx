@@ -3,6 +3,8 @@ import { NightPage } from "./pages/night/NightPage";
 import { transportNight } from "./pages/night/api";
 import { StoragePage } from "./pages/storage/StoragePage";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { NodePlacement } from "./pages/placement/Placement";
+import { MovePage } from "./pages/nodes/move/MovePage";
 import { adminLocaleAttributes, resolveAdminLocale } from "../i18n";
 import { Icon, type IconName } from "../icons";
 import { ActionForm, Dialog } from "./ActionForm";
@@ -152,6 +154,9 @@ export function AdminPage({
   const additional = mixedArea ? offered.filter(action => action.catalogueForm) : [];
   const actions = mixedArea ? offered.filter(action => !action.catalogueForm) : offered;
   const night = useMemo(() => transportNight(transport, node.id), [transport, node.id]);
+  const fleetActions = area === "nodes" ? transport.catalogue(transport.primary) : [];
+  const hasPlacement = fleetActions.some(action => action.id === "placement.show");
+  const canMove = fleetActions.some(action => action.id === "node.primary");
   const labs = useMemo(() => transportLabs(transport, node.id), [transport, node.id]);
   const sourceCap = nodeSourceCapability(transport, node);
   const nodeHasSource = sourceCap?.hasSource === true;
@@ -171,6 +176,15 @@ export function AdminPage({
     : area === "audit" ? <AuditPage key={transport.primary} source={transportAudit(transport, transport.primary)} save={save} />
     : area === "usage" ? (session.accounts && transport.catalogue(transport.primary).some(action => action.id === "node.user.usage")
       ? <UsagePage transport={transport} node={transport.primary} download={save} /> : <p>{en.unavailable}</p>)
+    : area === "nodes" && (hasPlacement || canMove) ? <>
+        {hasPlacement && <NodePlacement {...{ session, transport }} />}
+        {canMove && transport.moveJob &&
+          <MovePage nodes={transport.nodes} primary={transport.primary} accounts={session.accounts}
+            transport={{ call: transport.run, stepUp: transport.stepUp, job: transport.moveJob }} />}
+        {node.state === "offline" ? <p>{en.away}</p> : actions.filter(action =>
+          !["placement.show", "placement.set", "node.drain", "node.undrain", "node.primary"].includes(action.id)).map(action =>
+          <ActionForm key={action.id} {...{ action, node, session, transport, openJob }} />)}
+      </>
     : node.state === "offline" ? <p>{en.away}</p>
     : area === "backups" ? actions.some(action => action.id === "backup.status")
       && actions.some(action => action.id === "backup.destinations")

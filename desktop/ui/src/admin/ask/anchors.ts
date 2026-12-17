@@ -33,6 +33,7 @@ export const rowKinds: Readonly<Record<string, AskRowKind>> = {
   "node.sso.temp-password": "account", "node.sso.approve-link": "account", "node.sso.clear-deny": "account",
   "node.user.unlock": "account", "node.user.restore": "removedAccount", "node.user.purge": "removedAccount",
   "fleet.tag.remove": "tag", "node.user.stop": "userKey", "admin.key.revoke": "adminKey",
+  "placement.set": "node", "node.drain": "node", "node.undrain": "node",
 };
 
 const rowValue = /^[^\u0000-\u001f\u007f]{1,256}$/;
