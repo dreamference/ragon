@@ -558,12 +558,12 @@ pub(super) async fn respond(future: impl Future<Output = Response>) -> Response 
         StatusCode::GATEWAY_TIMEOUT => "gateway_timeout",
         _ => "unavailable",
     };
-    let code = body["error"]["code"]
-        .as_str()
-        .or_else(|| body["error"].as_str())
-        .or_else(|| body["code"].as_str())
-        .or_else(|| body["refused"].as_str())
-        .filter(|s| s.len() <= 64 && s.bytes().all(|c| c.is_ascii_lowercase() || c == b'_'))
+    // Each candidate is checked on its own: a handler's `error` is often the sentence for the
+    // person, and it must not hide the code in `refused`.
+    let code = [&body["error"]["code"], &body["error"], &body["code"], &body["refused"]]
+        .into_iter()
+        .filter_map(Value::as_str)
+        .find(|s| !s.is_empty() && s.len() <= 64 && s.bytes().all(|c| c.is_ascii_lowercase() || c == b'_'))
         .unwrap_or(fallback)
         .to_owned();
     let message = body["error"]["message"]
