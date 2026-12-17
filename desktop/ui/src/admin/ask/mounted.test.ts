@@ -94,7 +94,7 @@ function problemFleet(): AdminTransport {
 }
 
 /** The row controls of the open person's details: one button each, no list to fall back to. */
-const SELECTED_PERSON = new Set(["node.user.promote", "node.user.demote", "node.user.remove"]);
+const SELECTED_PERSON = new Set(["node.user.promote", "node.user.demote", "node.user.remove", "node.user.unlock"]);
 
 /** A person's controls are on the page only after the administrator opens that person's details. */
 async function openPerson(container: HTMLElement, name: string) {
