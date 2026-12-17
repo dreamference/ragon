@@ -12,7 +12,7 @@ import tls from "node:tls";
 import adminRestFile from "../../../ragon-rs/web/admin-rest.json";
 import policyFile from "../../../ragon-rs/web/policy.json";
 import { AdminRefusal, vetAdminMessage } from "../../shared/policy";
-import { sendOnV1 } from "../../ui/src/admin/v1Send";
+import { sendOnV1, withLegacyConfirm } from "../../ui/src/admin/v1Send";
 import { ADMIN_TEXT } from "./admin-text";
 
 /** Where the primary is and what to present to it: its node id names the pinned CA that its certificate must chain to. */
@@ -346,7 +346,7 @@ export class AdminForwarder {
             if (value !== undefined && value !== null) base.searchParams.set(name, typeof value === "string" ? value : JSON.stringify(value));
           }
         } else {
-          body = JSON.stringify(fields);
+          body = JSON.stringify(route.path === "run" ? withLegacyConfirm(fields) : fields);
         }
       }
 
