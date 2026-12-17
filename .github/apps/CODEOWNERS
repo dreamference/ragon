@@ -40,6 +40,7 @@
 /docs/reference/admin-client.py                         @dreamference/docs
 /docs/reference/admin-rest.md                           @dreamference/docs
 /docs/reference/admin-rest-v1.openapi.json              @dreamference/docs
+/docs/reference/admin-rest-browser.md                   @dreamference/docs
 /specs/DREAMFERENCE_RAGON_BRIDGES_ON_PRIMARY.md  @dreamference/docs
 /website/                                       @dreamference/docs
 /images/                                        @dreamference/docs
@@ -70,6 +71,7 @@
 /release/fit-measurements/2026-12-04-amd-ryzen-ai-max-395-linux.md @dreamference/release
 /tests/test_desk_tasks.py                       @dreamference/quality
 /tests/test_admin_ts_routes.py                   @dreamference/quality
+/tests/test_admin_browser_docs.py                @dreamference/quality
 /tests/test_admin_ui_calls.py                    @dreamference/quality
 /scripts/gen_admin_rest_ts.py                    @dreamference/quality
 /tests/test_admin_remote_map.py                  @dreamference/quality
@@ -349,8 +351,12 @@
 /dreamference/node/node_admin_runtime.py         @dreamference/nodes
 /tests/test_node_serve_admin.py                  @dreamference/nodes
 /tests/test_node_api_route.py                  @dreamference/nodes
+/tests/test_node_api_command.py                @dreamference/nodes
 /dreamference/accounts/                          @dreamference/nodes @dreamference/security
 /dreamference/accounts/accounts_remote_policy.py @dreamference/nodes @dreamference/security
+# The 100,000 most common passwords (SecLists Pwdb_top-100000, MIT licence), lower-cased, offline.
+/dreamference/accounts/data/common_passwords.txt.gz @dreamference/nodes @dreamference/security
+/dreamference/accounts/data/common_passwords.LICENSE.txt @dreamference/nodes @dreamference/security
 /dreamference/admin/__init__.py                  @dreamference/nodes
 /dreamference/admin/jobs.py                      @dreamference/nodes
 /dreamference/admin/units/                       @dreamference/nodes
@@ -362,9 +368,17 @@
 /tests/enterprise_fake_provider.py                 @dreamference/nodes @dreamference/security
 /tests/test_accounts_enterprise.py                 @dreamference/nodes @dreamference/security
 /tests/test_accounts_enterprise_keycloak.py      @dreamference/nodes @dreamference/security
+/tests/enterprise_images.py                       @dreamference/nodes @dreamference/security
+/tests/test_enterprise_images.py                  @dreamference/nodes @dreamference/security
+/tests/enterprise_keycloak_stack.py               @dreamference/nodes @dreamference/security
+/tests/test_accounts_enterprise_brokers.py        @dreamference/nodes @dreamference/security
+/tests/fixtures/enterprise_auth/                  @dreamference/nodes @dreamference/security
+/scripts/enterprise_auth_images.py                @dreamference/nodes @dreamference/security
 /tests/test_accounts_enterprise_http.py            @dreamference/nodes @dreamference/security
 /tests/test_accounts_enterprise_links.py           @dreamference/nodes @dreamference/security
 /tests/test_accounts_enterprise_clients.py         @dreamference/nodes @dreamference/security
+/tests/test_accounts_enterprise_home.py            @dreamference/nodes @dreamference/security
+/tests/test_accounts_enterprise_recheck.py        @dreamference/nodes @dreamference/security
 /tests/test_account_invites.py                   @dreamference/nodes @dreamference/security
 /scripts/mac_node_gate.sh                       @dreamference/nodes
 /scripts/mac_node_gate_client.sh                @dreamference/nodes
@@ -601,3 +615,5 @@
 /tests/data/sidecar_conformance/w3/w3_corpus.py @dreamference/quality
 /tests/test_w3_corpus.py @dreamference/quality
 /conformance/admin-api/                          @dreamference/quality
+/tests/test_accounts_key_set.py                  @dreamference/nodes @dreamference/security
+/tests/test_accounts_envelope_jwt.py             @dreamference/nodes @dreamference/security

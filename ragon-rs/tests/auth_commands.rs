@@ -79,6 +79,9 @@ fn stub(taken: &'static [&'static str]) -> Stub {
             let (status, answer) = match (method.as_str(), path.as_str()) {
                 ("GET", "/ragon/v1/info") => (200, json!({"node_id": "n1", "node_name": "box", "primary_id": "p1", "primary_name": "main-box", "accounts": true})),
                 ("POST", "/oauth/token") if parsed["refresh_token"] == "down" => (503, json!({"error": {"message": "authentication server unreachable", "type": "invalid_request_error", "param": null, "code": "accounts_unavailable"}})),
+                ("POST", "/oauth/token") if parsed["grant_type"] == "refresh_token" && parsed["refresh_token"] == "rt-old" => {
+                    (200, json!({"id_token": jwt("ann", "user"), "access_token": "at", "refresh_token": "rt-new"}))
+                }
                 ("POST", "/oauth/token") if parsed["grant_type"] == "refresh_token" && parsed["refresh_token"] == "rt" => {
                     (200, json!({"id_token": jwt("ann", "user"), "access_token": "at", "refresh_token": "rt"}))
                 }
@@ -128,6 +131,17 @@ async fn run(which: &str, args: &[&str], stub: &Stub, home: &PathBuf, stdin: &st
         commands::run(which, &args, &stub.gate, home, &mut io).await.unwrap()
     };
     (outcome, String::from_utf8(out).unwrap())
+}
+
+#[test]
+async fn a_refresh_keeps_the_successor_the_primary_sends() {
+    let (stub, home) = (stub(&[]), tempdir("rotation"));
+    run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
+    edit_tokens(&home, json!({"account_id": "uid-ann", "access_token": "dead", "refresh_token": "rt-old"}));
+    let (status, line) = run("sessions", &[], &stub, &home, "").await;
+    assert_eq!(status.code, 0, "{line}");
+    let tokens = switcher::read_state(&home).unwrap().entries["p1"]["tokens"].clone();
+    assert_eq!(tokens["refresh_token"], "rt-new");
 }
 
 #[test]

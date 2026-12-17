@@ -50,6 +50,7 @@ pub const READ_CAP: usize = 16 << 20;
 
 pub fn routes() -> Router<Arc<Server>> {
     Router::new()
+        .route("/api/sync", get(probe))
         .route("/api/sync/status", get(status))
         .route("/api/sync/pair", post(pair))
         .route("/api/sync/manifest", get(manifest))
@@ -120,6 +121,12 @@ fn local_device(server: &Server) -> Option<String> {
     let text = std::fs::read_to_string(server.config.codex_home.join("sync").join("device.toml")).ok()?;
     let table: toml::Table = toml::from_str(&text).ok()?;
     table.get("device")?.as_str().map(str::to_string)
+}
+
+async fn probe(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {
+    let Some(_) = caller(&server, &headers) else { return not_found() };
+    let enabled = crate::sync_store::enabled(&server.config.codex_home);
+    json_response(StatusCode::OK, json!({ "enabled": enabled }))
 }
 
 async fn status(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {

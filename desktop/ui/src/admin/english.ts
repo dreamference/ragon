@@ -12,6 +12,8 @@ export const en = {
   primary: "Primary", member: "Member", online: "Online", offline: "Offline", unknown: "Unknown",
   preview: "Preview with sample nodes. Actions only change sample data.",
   unavailable: "This node offers no actions in this area.", away: "This node is offline.",
+  fleetOverview: "Fleet overview", fleetAudit: "Fleet audit log",
+  connectionHeading: "Primary unreachable", connectionFailed: "Admin could not connect to the primary.", connecting: "Connecting to Admin…",
   page: (area: string, node: string) => `${area} on ${node}`,
   command: "Show command", cancel: "Cancel", close: "Close", copy: "Copy", copied: "Copied",
   once: "Shown once", onceHint: "Copy this value before closing.", password: "Enter a sample password",

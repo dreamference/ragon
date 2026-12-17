@@ -215,10 +215,19 @@ fn issue_code(dir: &Path, code: &str, lifetime: Duration) -> std::io::Result<()>
     write_private(&dir.join(sha256_hex(code)), &json!({ "expires": now_secs() + lifetime.as_secs() }).to_string())
 }
 
-/// Takes a code: true when it existed and had not expired. It is deleted either way (one use).
-fn take_code(dir: &Path, code: &str) -> bool {
+/// What happened when a one-time code was checked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CodeOutcome {
+    Valid,
+    Expired,
+    Unknown,
+}
+
+/// Takes a code: [`CodeOutcome::Valid`] when it existed and had not expired, [`CodeOutcome::Expired`]
+/// when it existed past its deadline, and [`CodeOutcome::Unknown`] otherwise. Deleted on first check.
+fn take_code_outcome(dir: &Path, code: &str) -> CodeOutcome {
     if code.is_empty() || !code.chars().all(|c| c.is_ascii_alphanumeric()) {
-        return false;
+        return CodeOutcome::Unknown;
     }
     let path = dir.join(sha256_hex(code));
     // Several requests may each delete the same file (a Windows delete only marks it, and APFS lets
@@ -227,19 +236,30 @@ fn take_code(dir: &Path, code: &str) -> bool {
     let path = {
         let claimed = path.with_extension(format!("taken-{}", random_hex(8)));
         if std::fs::rename(&path, &claimed).is_err() {
-            return false;
+            return CodeOutcome::Unknown;
         }
         claimed
     };
-    let Ok(text) = std::fs::read_to_string(&path) else { return false };
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        let _ = std::fs::remove_file(&path);
+        return CodeOutcome::Unknown;
+    };
     // Removing the file is what takes the code: of requests that read it at once, one removes it.
     if std::fs::remove_file(&path).is_err() {
-        return false;
+        return CodeOutcome::Unknown;
     }
-    serde_json::from_str::<Value>(&text)
+    match serde_json::from_str::<Value>(&text)
         .ok()
         .and_then(|value| value.get("expires").and_then(Value::as_u64))
-        .is_some_and(|expires| now_secs() <= expires)
+    {
+        Some(expires) if now_secs() <= expires => CodeOutcome::Valid,
+        Some(_) => CodeOutcome::Expired,
+        None => CodeOutcome::Unknown,
+    }
+}
+
+fn take_code(dir: &Path, code: &str) -> bool {
+    take_code_outcome(dir, code) == CodeOutcome::Valid
 }
 
 /// `ragon web open`: a fresh one-time login code.
@@ -260,8 +280,16 @@ pub fn issue_pairing_code(state: &Path) -> std::io::Result<String> {
     Ok(code)
 }
 
+pub fn take_pairing_code_outcome(state: &Path, code: &str) -> CodeOutcome {
+    if code.len() == 8 && code.chars().all(|c| c.is_ascii_digit()) {
+        take_code_outcome(&state.join("pairing"), code)
+    } else {
+        CodeOutcome::Unknown
+    }
+}
+
 pub fn take_pairing_code(state: &Path, code: &str) -> bool {
-    code.len() == 8 && code.chars().all(|c| c.is_ascii_digit()) && take_code(&state.join("pairing"), code)
+    take_pairing_code_outcome(state, code) == CodeOutcome::Valid
 }
 
 /// Withdraws every pending pairing code: what too many wrong guesses lead to.

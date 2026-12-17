@@ -136,6 +136,9 @@ mod tests {
         assert_eq!(start(Some("0")), "dial");
     }
 
+    // A Linux unit's command with Linux paths: built with the host's separators, so it holds on
+    // Unix only; Windows has its own test below (the system's client, no ssh configuration).
+    #[cfg(unix)]
     #[test]
     fn linux_runs_the_units_exact_command() {
         let dirs = RemoteDirs::unix(Path::new("/srv/node-a"));

@@ -26,6 +26,10 @@ OK: Final[str] = "ok"
 WRONG: Final[str] = "wrong"
 LOCKED: Final[str] = "locked"
 NO_PASSWORD: Final[str] = "no_password"
+MUST_CHANGE: Final[str] = "must_change"
+CHANGE_TEXT: Final[str] = (
+    "Your password is below the policy: sign in again and choose a new one before Admin opens."
+)
 
 # The words shown to a person; kept in one place so the translation table can take them in one step.
 TEXT: Final[dict[str, str]] = {
@@ -96,6 +100,8 @@ class AccountsStepUp:
         if state in (PASSWORD_EMPTY, PASSWORD_NONE):
             return NO_PASSWORD
         if state == PASSWORD_OK and password:
+            if self.store.policy.admin_must_change(username, password):
+                return MUST_CHANGE
             self.failures.pop(key, None)
             self.store.audit("stepup", username, "ragon", "ok")
             return OK

@@ -15,6 +15,8 @@ use super::{ENROL_PATH, client_proof, lan_enrolment_address, same, server_mac};
 const WRONG_ATTEMPTS: u8 = 10;
 pub(super) const CODE_LIFETIME: Duration = Duration::from_secs(600);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a refused peer's request is read before the 403 (see `serve`).
+const REFUSAL_READ: Duration = Duration::from_secs(1);
 const MAX_BODY: usize = 4096;
 const MAX_HEADER: usize = 8192;
 
@@ -127,6 +129,12 @@ pub(super) fn serve(
         let denied = !allowed(peer.ip()) || !profile_allowed();
         let mut spent = false;
         let (status, body) = if denied {
+            // Read the request before refusing it: a socket closed with unread bytes is reset on
+            // Windows, and the joiner then sees a connection aborted (10053) instead of this 403
+            // and its reason. At most REFUSAL_READ, so a silent refused peer holds the one-at-a-time
+            // listener no longer than that.
+            let drain = request_deadline.min(Instant::now() + REFUSAL_READ);
+            let _ = runtime.block_on(timeout_at(drain, read_request(&mut stream)));
             (
                 "403 Forbidden",
                 json!({"error":"enrolment is on the node's local network only"}),

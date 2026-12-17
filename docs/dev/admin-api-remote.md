@@ -61,7 +61,7 @@ SSH stays on the receiving side: an older sender keeps working against a new nod
 
 ## What the sender has today
 
-`dreamference/node/node_api_route.py` settles the transport by the table above. It reads the node key from `<pairing record>.api.json` (owner-only; `node`, `url`, `ca`, `key`), asks the target's `capabilities` list what it offers, and answers `api`, `ssh` or `stop`. It is not wired into any command yet: nothing on `next/0.9.11` or an `rel11/api-*` branch mints or verifies the specification's node-to-node Admin key, and the delegated actor it must carry has no wire form yet, so the file and bearer header here are provisional, so every command still goes over SSH.
+`dreamference/node/node_api_route.py` settles the transport by the table above. It reads the node key from `<pairing record>.api.json` (owner-only; `node`, `url`, `ca`, `key`), asks the target's `capabilities` list what it offers, and answers `api`, `ssh` or `stop`. `ragon-admin node status` uses it, sending over the API through `node_api_command.py` and printing the typed `Server` fields rather than the text SSH streams. `start` and `stop` stay on SSH because the node serves no operation to follow, so their exit status would be lost; `set-model` stays because over SSH it also starts the model, which `main-model.set` does not. No node mints or accepts the specification's node-to-node Admin key yet, and the delegated actor has no wire form, so the key file and bearer header are provisional and every command goes over SSH.
 
 The server side still needs:
 

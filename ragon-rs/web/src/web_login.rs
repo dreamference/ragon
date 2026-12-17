@@ -97,6 +97,9 @@ pub struct LiveBridgeBinding {
 struct Handoff {
     access_token: String,
     refresh_token: String,
+    /// The refresh token the browser holds: the last one it gave or was answered with. The
+    /// app-server's own refreshes rotate `refresh_token` past it.
+    browser_refresh: String,
     identity: Identity,
 }
 
@@ -282,7 +285,7 @@ impl Login {
     /// Returns how many connections were told.
     pub fn set_session(&self, access_token: &str, refresh_token: &str, identity: Identity) -> usize {
         *self.handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
-            Some(Handoff { access_token: access_token.to_string(), refresh_token: refresh_token.to_string(), identity: identity.clone() });
+            Some(Handoff { access_token: access_token.to_string(), refresh_token: refresh_token.to_string(), browser_refresh: refresh_token.to_string(), identity: identity.clone() });
         let mut told = 0;
         for tx in self.upstreams.lock().unwrap_or_else(std::sync::PoisonError::into_inner).values() {
             if tx.send(UpstreamMessage::text(self.login_request(access_token, &identity).to_string())).is_ok() {
@@ -290,6 +293,32 @@ impl Login {
             }
         }
         told
+    }
+
+    /// The refresh token to send for a browser's refresh. Refresh tokens rotate on use: when the
+    /// app-server's refresh already moved the session past the token the browser holds, the
+    /// session's current one goes instead. Only the exact token the browser was last given is
+    /// replaced; any other (an old or stolen one) goes through as it is, so the accounts service
+    /// applies its reuse rule to it.
+    pub fn current_refresh(&self, presented: &str) -> String {
+        let held = self.handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        match held.as_ref() {
+            Some(held) if held.browser_refresh == presented => held.refresh_token.clone(),
+            _ => presented.to_string(),
+        }
+    }
+
+    /// Notes the refresh token a browser was just answered with (what it holds from now on), when
+    /// `presented` was the one it held.
+    pub fn browser_answered(&self, presented: &str, answer: &Value) {
+        let Some(new) = answer.get("refresh_token").and_then(Value::as_str).filter(|t| !t.is_empty()) else { return };
+        let mut held = self.handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(held) = held.as_mut()
+            && held.browser_refresh == presented
+        {
+            held.browser_refresh = new.to_string();
+            held.refresh_token = new.to_string();
+        }
     }
 
     /// Forgets the session at logout.
@@ -338,7 +367,12 @@ impl Login {
         };
         let refresh = set.get("refresh_token").and_then(Value::as_str).unwrap_or(&held.refresh_token);
         *self.handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
-            Some(Handoff { access_token: access.to_string(), refresh_token: refresh.to_string(), identity: held.identity.clone() });
+            Some(Handoff {
+                access_token: access.to_string(),
+                refresh_token: refresh.to_string(),
+                browser_refresh: held.browser_refresh.clone(),
+                identity: held.identity.clone(),
+            });
         json!({
             "jsonrpc": "2.0",
             "id": id,

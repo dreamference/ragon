@@ -1,0 +1,12 @@
+{
+  "keycloak": {
+    "ref": "quay.io/keycloak/keycloak:26.8.3@sha256:d4b6ba7b426d96b94d4b47d631d6eaa435c86a4857785491522aec92c51bc222",
+    "digest": "sha256:d4b6ba7b426d96b94d4b47d631d6eaa435c86a4857785491522aec92c51bc222",
+    "licence": "Apache-2.0"
+  },
+  "openldap": {
+    "ref": "docker.io/osixia/openldap:1.5.0@sha256:18742e9c449c9c1afe129d3f2f3ee15fb34cc43e5f940a20f3399728f41d7c28",
+    "digest": "sha256:18742e9c449c9c1afe129d3f2f3ee15fb34cc43e5f940a20f3399728f41d7c28",
+    "licence": "MIT (image); OpenLDAP Public License 2.8 (slapd)"
+  }
+}

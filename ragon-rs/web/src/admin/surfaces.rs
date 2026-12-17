@@ -443,7 +443,7 @@ pub(super) async fn pre_admit(
                 &head.headers,
                 &head.uri,
                 body,
-                &["username", "password", "create"],
+                &["username", "password", "create", "new_password"],
             )
             .await
             {
@@ -480,6 +480,10 @@ pub(super) async fn pre_admit(
             if create {
                 form.push(("create", "true"));
             }
+            // The password a sign-in must replace (a temporary or below-policy one).
+            if let Some(new_password) = fields.get("new_password").and_then(Value::as_str) {
+                form.push(("new_password", new_password));
+            }
             let encoded = web_login::form_encode(&form);
             let ct = HeaderValue::from_static("application/x-www-form-urlencoded");
             match call_accounts(
@@ -514,9 +518,10 @@ pub(super) async fn pre_admit(
                     "refresh_token is required.",
                 );
             };
+            let sent = server.login.current_refresh(refresh);
             let encoded = web_login::form_encode(&[
                 ("grant_type", "refresh_token"),
-                ("refresh_token", refresh),
+                ("refresh_token", sent.as_str()),
                 ("client_id", web_login::CLIENT_ID),
             ]);
             let ct = HeaderValue::from_static("application/x-www-form-urlencoded");
@@ -531,7 +536,10 @@ pub(super) async fn pre_admit(
             )
             .await
             {
-                Ok((_, upstream)) => no_store(answer(StatusCode::OK, credential_set(&upstream))),
+                Ok((_, upstream)) => {
+                    server.login.browser_answered(refresh, &upstream);
+                    no_store(answer(StatusCode::OK, credential_set(&upstream)))
+                }
                 Err(r) => r,
             }
         }
@@ -634,15 +642,20 @@ pub(super) async fn pre_admit(
                     Ok(f) => f,
                     Err(r) => return r,
                 };
+            let mut check = false;
             let deny = match fields.get("decision") {
                 None => false,
                 Some(Value::String(d)) if d == "approve" => false,
                 Some(Value::String(d)) if d == "deny" => true,
+                Some(Value::String(d)) if d == "check" => {
+                    check = true;
+                    false
+                }
                 Some(_) => {
                     return err(
                         StatusCode::BAD_REQUEST,
                         "invalid_request",
-                        "decision must be approve or deny.",
+                        "decision must be approve, deny or check.",
                     );
                 }
             };
@@ -658,6 +671,8 @@ pub(super) async fn pre_admit(
                 );
             };
             let named = server.sign_in_peer(peer.map(|peer| peer.ip()), &head.headers);
+            // A check is read only: who asks, from where and since when, for the person to compare.
+            let path = if check { "/oauth/device/lookup" } else { "/oauth/device/approve" };
             let body = if deny {
                 json!({ "user_code": code, "decision": "deny" })
             } else {
@@ -665,7 +680,7 @@ pub(super) async fn pre_admit(
             };
             match server
                 .login
-                .as_user_from(&named, "POST", "/oauth/device/approve", token, Some(&body))
+                .as_user_from(&named, "POST", path, token, Some(&body))
                 .await
             {
                 Ok((st, mut upstream, wait)) => {
@@ -677,7 +692,7 @@ pub(super) async fn pre_admit(
                         }
                         return refused;
                     }
-                    let state = if deny { "denied" } else { "approved" };
+                    let state = if check { "checked" } else if deny { "denied" } else { "approved" };
                     if let Some(m) = upstream.as_object_mut() {
                         m.entry("state").or_insert_with(|| json!(state));
                         no_store(answer(StatusCode::OK, Value::Object(m.clone())))
@@ -1202,6 +1217,7 @@ async fn account_surface(
                     "grant_type is required.",
                 );
             };
+            let mut presented: Option<String> = None;
             let encoded = match grant_type {
                 "password" => {
                     let (Some(u), Some(p)) = (
@@ -1233,9 +1249,10 @@ async fn account_surface(
                             "refresh_token is required.",
                         );
                     };
+                    presented = Some(rt.to_string());
                     web_login::form_encode(&[
                         ("grant_type", "refresh_token"),
-                        ("refresh_token", rt),
+                        ("refresh_token", server.login.current_refresh(rt).as_str()),
                         ("client_id", web_login::CLIENT_ID),
                     ])
                 }
@@ -1259,7 +1276,12 @@ async fn account_surface(
             )
             .await
             {
-                Ok((_, upstream)) => no_store(answer(StatusCode::OK, credential_set(&upstream))),
+                Ok((_, upstream)) => {
+                    if let Some(presented) = &presented {
+                        server.login.browser_answered(presented, &upstream);
+                    }
+                    no_store(answer(StatusCode::OK, credential_set(&upstream)))
+                }
                 Err(r) => r,
             }
         }

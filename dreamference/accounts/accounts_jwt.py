@@ -1,26 +1,26 @@
 """The primary's token signer (specs/DREAMFERENCE_AUTH.md §5.2, §5.3, §9).
 
-One RS256 key pair per primary, a PEM file mode 0600 beside the account store, created on first
-use and never rotated. The access token and the id token carry the same claims, under the names
+RS256 keys, PEM files mode 0600 beside the account store (`AccountsKeySet`: current, next and
+retiring), the first created on first use. The access token and the id token carry the same claims, under the names
 Codex reads (`login/src/token_data.rs`). Nothing here ever logs a key or a token.
 """
 
 import base64
-import hashlib
 import json
-import os
 import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Final
 
 from cryptography.exceptions import InvalidSignature
-from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
+from dreamference.accounts.accounts_key_set import KEY_BITS as KEY_BITS
+from dreamference.accounts.accounts_key_set import KEY_MODE as KEY_MODE
+from dreamference.accounts.accounts_key_set import AccountsKeySet
+
 ACCESS_LIFETIME_S: Final[int] = 3600
-KEY_MODE: Final[int] = 0o600
-KEY_BITS: Final[int] = 2048
 KEY_FILE: Final[str] = "signing-key.pem"
 ALGORITHM: Final[str] = "RS256"
 OPENAI_AUTH_CLAIM: Final[str] = "https://api.openai.com/auth"
@@ -32,49 +32,52 @@ CRITICAL_HEADER: Final[str] = "crit"
 class AccountsJwt:
     """Signs and checks the primary's JWTs and publishes its key as a JWKS."""
 
+    # False for the Admin envelope signer (`AccountsEnvelopeJwt`): its key never rolls over.
+    ROLLING = True
+
     def __init__(
-        self, key_path: Path, issuer: str, node_id: str = "", primary_name: str = ""
+        self,
+        key_path: Path,
+        issuer: str,
+        node_id: str = "",
+        primary_name: str = "",
+        clock: Callable[[], float] = time.time,
+        journal: Callable[[str], None] | None = None,
     ) -> None:
-        """Loads the signing key, creating it (mode 0600) when it does not exist yet.
+        """Loads the key set, creating the first key (mode 0600) when there is none yet.
 
         Args:
-            key_path: The PEM file of the private key.
+            key_path: The PEM file of the current private key; the next and retiring keys and the
+                timetable sit beside it (`AccountsKeySet`).
             issuer: The primary's issuer URL, `https://<primary>.local:8000`.
             node_id: The primary's node id (the `org` claim).
             primary_name: The primary's name.
+            clock: Seconds since the epoch, for the rollover's timetable.
+            journal: Receives the rollover's audit lines.
         """
         self.key_path = key_path
         self.issuer = issuer
         self.node_id = node_id
         self.primary_name = primary_name
-        self.key = self._load_or_create(key_path)
-        public = self.key.public_key()
-        der = public.public_bytes(
-            serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
-        )
-        self.kid = self.b64url(hashlib.sha256(der).digest()[:12])
-        self.public = public
+        self.keyset = AccountsKeySet(key_path, clock, journal, rolling=self.ROLLING)
 
-    @classmethod
-    def _load_or_create(cls, path: Path) -> rsa.RSAPrivateKey:
-        """Reads the PEM key, or writes a new one with mode 0600 from its first byte."""
-        if path.exists():
-            path.chmod(KEY_MODE)
-            loaded = serialization.load_pem_private_key(path.read_bytes(), password=None)
-            if not isinstance(loaded, rsa.RSAPrivateKey):
-                raise ValueError(f"{path} is not an RSA key.")
-            return loaded
-        key = rsa.generate_private_key(public_exponent=65537, key_size=KEY_BITS)
-        pem = key.private_bytes(
-            serialization.Encoding.PEM,
-            serialization.PrivateFormat.PKCS8,
-            serialization.NoEncryption(),
-        )
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, KEY_MODE)
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(pem)
-        return key
+    @property
+    def key(self) -> rsa.RSAPrivateKey:
+        """The private key that signs now."""
+        private = self.keyset.signing().private
+        if private is None:
+            raise ValueError("The signing key has no private part.")
+        return private
+
+    @property
+    def public(self) -> rsa.RSAPublicKey:
+        """The public half of the key that signs now."""
+        return self.keyset.signing().public
+
+    @property
+    def kid(self) -> str:
+        """The key id of the key that signs now."""
+        return self.keyset.signing().kid
 
     @staticmethod
     def b64url(data: bytes) -> str:
@@ -133,12 +136,17 @@ class AccountsJwt:
 
     def sign(self, claims: dict[str, Any]) -> str:
         """Signs the claims as a compact RS256 JWT."""
-        header = {"alg": ALGORITHM, "typ": "JWT", "kid": self.kid}
+        current = self.keyset.signing()
+        header = {"alg": ALGORITHM, "typ": "JWT", "kid": current.kid}
         signing_input = ".".join(
             self.b64url(json.dumps(part, separators=(",", ":")).encode())
             for part in (header, claims)
         )
-        signature = self.key.sign(signing_input.encode(), padding.PKCS1v15(), hashes.SHA256())
+        if current.private is None:
+            raise ValueError("The signing key has no private part.")
+        signature = current.private.sign(
+            signing_input.encode(), padding.PKCS1v15(), hashes.SHA256()
+        )
         return f"{signing_input}.{self.b64url(signature)}"
 
     def verify(self, token: str, now: int | None = None) -> dict[str, Any] | None:
@@ -151,7 +159,7 @@ class AccountsJwt:
         Returns:
             dict[str, Any] | None: Its claims, or None for anything not valid now.
         """
-        claims = self.verified_claims(token, lambda _header: self.public)
+        claims = self.verified_claims(token, self.listed_key)
         if claims is None or claims.get("iss") != self.issuer:
             return None
         clock = int(time.time()) if now is None else now
@@ -202,22 +210,34 @@ class AccountsJwt:
             return None
         return claims if isinstance(claims, dict) else None
 
+    def listed_key(self, header: dict[str, Any]) -> rsa.RSAPublicKey | None:
+        """The listed key (current, next or retiring) a token's `kid` names.
+
+        A token with no `kid` gets the current key; an unknown `kid` gets None.
+        """
+        kid = header.get("kid")
+        for listed in self.keyset.listed():
+            if listed.kid == kid or (kid is None and listed.kid == self.keyset.current_kid):
+                return listed.public
+        return None
+
     def jwks(self) -> dict[str, Any]:
-        """Returns the public key as a JWK Set, for `/.well-known/jwks.json`."""
-        numbers = self.public.public_numbers()
+        """Returns the listed public keys as a JWK Set, for `/.well-known/jwks.json`."""
 
         def as_b64(value: int) -> str:
             return self.b64url(value.to_bytes((value.bit_length() + 7) // 8, "big"))
 
-        return {
-            "keys": [
+        keys = []
+        for listed in self.keyset.listed():
+            numbers = listed.public.public_numbers()
+            keys.append(
                 {
                     "kty": "RSA",
                     "use": "sig",
                     "alg": ALGORITHM,
-                    "kid": self.kid,
+                    "kid": listed.kid,
                     "n": as_b64(numbers.n),
                     "e": as_b64(numbers.e),
                 }
-            ]
-        }
+            )
+        return {"keys": keys}
