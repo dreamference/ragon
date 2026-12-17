@@ -18,6 +18,7 @@ pub const NO_SUCH_JOB: &str = "admin.noSuchJob";
 pub const JOB_UNREADABLE: &str = "admin.jobUnreadable";
 pub const LOCKED_IDLE: &str = "admin.lockedIdle";
 pub const WRONG_PASSWORD: &str = "admin.wrongPassword";
+pub const RATE_LIMITED: &str = "admin.rateLimited";
 pub const ASK_RATE: &str = "admin.askRate";
 pub const ASK_BUSY: &str = "admin.askBusy";
 pub const ASK_CREDENTIAL: &str = "admin.askCredential";
@@ -49,6 +50,7 @@ pub fn english(key: &str) -> &'static str {
         JOB_UNREADABLE => "The job could not be read now: its node may be off the network.",
         LOCKED_IDLE => "Admin mode locked after 30 minutes without activity. Type your password to continue.",
         WRONG_PASSWORD => "The password is wrong.",
+        RATE_LIMITED => "Too many requests from this credential. Try again after the wait in Retry-After.",
         ASK_RATE => "The box has asked for too many actions in the last minute. Try again shortly.",
         ASK_BUSY => "The box is already carrying out an action. Wait for it to finish.",
         ASK_CREDENTIAL => "That request looks like it holds a password, key or code, so it was not kept. Enter secrets only in the page's own masked field.",

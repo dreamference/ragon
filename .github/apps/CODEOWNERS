@@ -206,6 +206,7 @@
 /ragon-rs/web/src/admin/surfaces.rs               @dreamference/web
 /ragon-rs/web/src/admin/operations.rs             @dreamference/web
 /ragon-rs/web/src/admin/emergency.rs              @dreamference/security @dreamference/web
+/ragon-rs/web/src/admin/ratelimit.rs            @dreamference/web
 /sidecars/voice/ARCHIVE.md                      @dreamference/web
 /sidecars/voice/checks/Cargo.toml               @dreamference/web
 /sidecars/voice/checks/admission.rs             @dreamference/web
