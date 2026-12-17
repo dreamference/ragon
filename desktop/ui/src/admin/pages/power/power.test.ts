@@ -75,3 +75,32 @@ describe("the running-jobs read of the power page", () => {
     expect(seen[0].headers.Authorization).toBe("Bearer tok");
   });
 });
+
+describe("work that blocks an unforced power cut", () => {
+  // The server's list: a state it is asked for is matched exactly.
+  const connect = async (state: string) => {
+    const { connectAdmin } = await import("../../production");
+    return connectAdmin(async message => {
+      if (message.type === "admin/nodes") return { status: 200, body: { primary: "n1", nodes: [{ id: "n1", name: "n1", state: "online" }] } };
+      if (message.type === "admin/v1/operations") {
+        const items = [{ id: "j1", node: "n1", action: "host.update", state }];
+        return { status: 200, body: { items: items.filter(item => message.state === undefined || item.state === message.state) } };
+      }
+      return { status: 200, body: { actions: {} } };
+    }, true);
+  };
+
+  it.each(["queued", "running", "cancelling"])("a %s operation refuses a reboot and a shutdown", async state => {
+    const transport = await connect(state);
+    for (const verb of ["reboot", "shutdown"] as const) {
+      const t = { ...mockPower(), jobs: (node: string) => transport.runningJobs!(node) };
+      expect(await requestPower(t, "n1", verb)).toMatchObject({ phase: "refused", running: ["j1"] });
+      expect(t.calls).toEqual([]);
+    }
+  });
+
+  it.each(["succeeded", "failed", "cancelled"])("a %s operation does not", async state => {
+    const transport = await connect(state);
+    expect(await transport.runningJobs!("n1")).toEqual([]);
+  });
+});
