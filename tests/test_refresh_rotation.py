@@ -1,4 +1,7 @@
-"""Refresh-token rotation on use (enterprise sign-in spec 6.2)."""
+"""Refresh-token rotation on use (enterprise sign-in spec 6.2).
+
+One test per row of the token state machine (R1..R16) in the module's docstring.
+"""
 
 import json
 import urllib.parse
@@ -6,7 +9,8 @@ import urllib.parse
 import pytest
 
 from dreamference.accounts import AccountsJwt, AccountsOauth, AccountsService, AccountsStore
-from dreamference.accounts.refresh_rotation import GRACE_S, OFFERED_KEPT
+from dreamference.accounts.accounts_jwt import RAGON_AUTH_CLAIM
+from dreamference.accounts.refresh_rotation import GRACE_S
 
 PASSWORD = "rotation-pass-1"
 
@@ -71,79 +75,281 @@ def strict_session(oauth):
     return first, answer["refresh_token"]
 
 
-def test_every_refresh_answers_a_new_token_and_retires_the_presented_one(oauth, clock):
+def live(store):
+    return store.db.execute("SELECT COUNT(*) FROM tokens WHERE revoked IS NULL").fetchone()[0]
+
+
+def reused(lines):
+    return any("event=refresh-reuse" in line for line in lines)
+
+
+def revoke(oauth, token):
+    fields = {"token": token, "token_type_hint": "refresh_token"}
+    status, _, _ = oauth.handle(
+        "POST", "/oauth/revoke", {"content-type": "application/json"}, json.dumps(fields).encode()
+    )
+    assert status == 200
+
+
+# ----- LEGACY: the first token, its one offer -------------------------------------------------
+
+
+def test_r1_a_legacy_refresh_offers_a_successor_and_keeps_the_first_token(oauth, store, clock):
+    first = sign_in(oauth)
+    status, answer = refresh(oauth, first)
+    assert status == 200 and answer["refresh_token"] not in ("", first)
+    clock.now += GRACE_S + 1
+    status, again = refresh(oauth, first)  # an old client keeps sending the first token
+    assert status == 200 and again["refresh_token"] not in (first, answer["refresh_token"])
+    assert store.refresh_token_valid(first)
+
+
+def test_r2_a_concurrent_legacy_refresh_gets_the_same_offer_even_after_a_restart(
+    oauth, store, clock, tmp_path, lines
+):
+    first = sign_in(oauth)
+    offered = refresh(oauth, first)[1]["refresh_token"]
+    clock.now += GRACE_S - 1
+    assert refresh(oauth, first)[1]["refresh_token"] == offered
+    signer = AccountsJwt(tmp_path / "key.pem", AccountsService.issuer("box"), "node-1", "box")
+    restarted = AccountsOauth(store, signer, log=lines.append)  # a new service process
+    restarted.rotation.clock = clock
+    assert refresh(restarted, first)[1]["refresh_token"] == offered
+    assert refresh(restarted, offered)[0] == 200
+
+
+def test_r3_redeeming_the_offer_turns_the_session_strict(oauth, store, clock, lines):
+    first = sign_in(oauth)
+    offered = refresh(oauth, first)[1]["refresh_token"]
+    clock.now += 3600
+    status, answer = refresh(oauth, offered)
+    assert status == 200 and answer["refresh_token"] not in (first, offered)
+    assert oauth.rotation.legacy_sessions() == []
+    # The first token was last used an hour ago: its grace is long over, not restarted now.
+    assert refresh(oauth, first)[0] == 400
+    assert reused(lines) and live(store) == 0
+
+
+def test_r4_a_superseded_offer_is_a_reuse_at_once(oauth, store, clock, lines):
+    # A 0.9.11 client stores its offer; a thief replays the first token past the grace.
+    first = sign_in(oauth)
+    legit = refresh(oauth, first)[1]["refresh_token"]
+    clock.now += GRACE_S + 1
+    assert refresh(oauth, first)[0] == 200
+    status, answer = refresh(oauth, legit)  # within seconds: no grace for a never-used offer
+    assert (status, answer["error"]) == (400, "invalid_grant")
+    assert reused(lines) and live(store) == 0
+    assert refresh(oauth, first)[0] == 400
+
+
+def test_r4_many_replays_cannot_push_the_offer_out_silently(oauth, store, clock, lines):
+    first = sign_in(oauth)
+    legit = refresh(oauth, first)[1]["refresh_token"]
+    for _ in range(40):
+        clock.now += GRACE_S + 1
+        assert refresh(oauth, first)[0] == 200
+    assert refresh(oauth, legit)[0] == 400
+    assert reused(lines) and live(store) == 0
+
+
+def test_r4_a_superseded_offer_after_the_session_turned_strict_is_a_reuse(
+    oauth, store, clock, lines
+):
+    first = sign_in(oauth)
+    older = refresh(oauth, first)[1]["refresh_token"]
+    clock.now += 60
+    newer = refresh(oauth, first)[1]["refresh_token"]
+    assert refresh(oauth, newer)[0] == 200
+    assert refresh(oauth, older)[0] == 400
+    assert reused(lines) and live(store) == 0
+
+
+# ----- STRICT ---------------------------------------------------------------------------------
+
+
+def test_r5_every_strict_refresh_answers_a_new_token_and_keeps_the_session_id(oauth, store):
     first, current = strict_session(oauth)
-    assert current != first
     status, answer = refresh(oauth, current)
     assert status == 200 and answer["refresh_token"] not in (first, current)
-    # The session id (the company-session note keys on it) does not change.
-    assert (
-        oauth.store.sessions(oauth.store.verify_password("t-rot", PASSWORD)["user_id"])[0]["id"]
-        == 1
-    )
+    assert refresh(oauth, answer["refresh_token"])[0] == 200
+    user_id = store.verify_password("t-rot", PASSWORD)["user_id"]
+    assert [row["id"] for row in store.sessions(user_id)] == [1]
 
 
-def test_tokens_are_stored_hashed_only(oauth, store):
-    _, current = strict_session(oauth)
+def test_r5_tokens_are_stored_hashed_only(oauth, store, clock):
+    first = sign_in(oauth)
+    offered = refresh(oauth, first)[1]["refresh_token"]
+    current = refresh(oauth, offered)[1]["refresh_token"]
+    tables = [r[0] for r in store.db.execute("SELECT name FROM sqlite_master WHERE type='table'")]
     dump = json.dumps(
-        [list(map(str, r)) for r in store.db.execute("SELECT * FROM tokens").fetchall()]
+        [[str(v) for v in r] for t in tables for r in store.db.execute(f"SELECT * FROM {t}")]
     )
-    dump += json.dumps(
-        [list(map(str, r)) for r in store.db.execute("SELECT * FROM token_retired").fetchall()]
-    )
-    assert current not in dump
+    assert first not in dump and offered not in dump and current not in dump
 
 
-def test_a_concurrent_refresh_inside_the_grace_gets_the_same_successor(oauth, clock):
+def test_r6_a_concurrent_strict_refresh_gets_the_same_successor_even_after_a_restart(
+    oauth, store, clock, tmp_path, lines
+):
     _, current = strict_session(oauth)
+    clock.now += 600
     one = refresh(oauth, current)[1]["refresh_token"]
     clock.now += GRACE_S - 1
-    status, two = refresh(oauth, current)
+    signer = AccountsJwt(tmp_path / "key.pem", AccountsService.issuer("box"), "node-1", "box")
+    restarted = AccountsOauth(store, signer, log=lines.append)
+    restarted.rotation.clock = clock
+    status, two = refresh(restarted, current)
     assert status == 200 and two["refresh_token"] == one
-    # The successor is the live token.
-    assert refresh(oauth, one)[0] == 200
+    assert refresh(restarted, one)[0] == 200
+    assert not reused(lines)
 
 
-def test_a_used_token_after_the_grace_revokes_the_session(oauth, clock, lines, store):
+def test_r7_a_used_token_whose_successor_was_already_used_is_a_reuse(oauth, store, clock, lines):
+    _, current = strict_session(oauth)
+    clock.now += 600
+    one = refresh(oauth, current)[1]["refresh_token"]
+    clock.now += 5
+    assert refresh(oauth, one)[0] == 200  # someone moved on from the successor
+    clock.now += 5
+    status, _ = refresh(oauth, current)  # inside its grace, but its successor is spent
+    assert status == 400
+    assert reused(lines) and live(store) == 0
+
+
+def test_r7_a_thief_promoting_the_first_token_quickly_is_caught(oauth, store, clock, lines):
+    first = sign_in(oauth)
+    offered = refresh(oauth, first)[1]["refresh_token"]  # the thief
+    clock.now += 1
+    stolen = refresh(oauth, offered)[1]["refresh_token"]
+    clock.now += 1
+    assert refresh(oauth, stolen)[0] == 200
+    clock.now += 10
+    assert refresh(oauth, first)[0] == 400  # the victim, inside the first token's grace
+    assert reused(lines) and live(store) == 0
+
+
+def test_r8_a_used_token_after_the_grace_revokes_the_session(oauth, store, clock, lines):
     _, current = strict_session(oauth)
     successor = refresh(oauth, current)[1]["refresh_token"]
     clock.now += GRACE_S + 1
     status, answer = refresh(oauth, current)
     assert (status, answer["error"]) == (400, "invalid_grant")
-    assert any("event=refresh-reuse" in line for line in lines)
+    assert reused(lines)
     assert refresh(oauth, successor)[0] == 400
-    assert store.db.execute("SELECT COUNT(*) FROM tokens WHERE revoked IS NULL").fetchone()[0] == 0
+    assert live(store) == 0
 
 
-def test_the_grace_without_the_remembered_successor_refuses_but_keeps_the_session(oauth, clock):
+def test_r8_the_first_token_after_a_thief_promoted_it_revokes_the_session(
+    oauth, store, clock, lines
+):
+    first = sign_in(oauth)
+    clock.now += 100
+    offered = refresh(oauth, first)[1]["refresh_token"]  # the thief
+    clock.now += 3485
+    stolen = refresh(oauth, offered)[1]["refresh_token"]
+    clock.now += 15
+    assert refresh(oauth, first)[0] == 400  # the victim's hourly refresh
+    assert reused(lines) and live(store) == 0
+    assert refresh(oauth, stolen)[0] == 400
+
+
+# ----- REVOKED, unknown, refused client ---------------------------------------------------------
+
+
+@pytest.mark.parametrize("which", ["first", "offered", "used", "current", "superseded"])
+def test_r9_no_token_of_a_revoked_session_yields_a_token_set(oauth, store, clock, which):
+    first = sign_in(oauth)
+    superseded = refresh(oauth, first)[1]["refresh_token"]
+    clock.now += GRACE_S + 1
+    offered = refresh(oauth, first)[1]["refresh_token"]
+    tokens = {"first": first, "offered": offered, "superseded": superseded}
+    if which in ("used", "current"):
+        current = refresh(oauth, offered)[1]["refresh_token"]
+        tokens.update(used=offered, current=current)
+    user_id = store.verify_password("t-rot", PASSWORD)["user_id"]
+    assert store.revoke_sessions(user_id) == 1
+    clock.now += 1
+    assert refresh(oauth, tokens[which])[0] == 400
+
+
+def test_r10_an_unknown_token_changes_nothing(oauth, store, lines):
     _, current = strict_session(oauth)
-    successor = refresh(oauth, current)[1]["refresh_token"]
-    oauth.rotation.recent.clear()  # a restart inside the window
-    assert refresh(oauth, current)[0] == 400
-    assert refresh(oauth, successor)[0] == 200
+    assert refresh(oauth, "not-a-token")[0] == 400
+    assert not reused(lines) and live(store) == 1
+    assert refresh(oauth, current)[0] == 200
 
 
-def test_a_legacy_session_keeps_a_reusable_token(oauth, store):
+def test_r11_a_refused_client_does_not_spend_the_token(oauth, store, clock, lines):
+    _, current = strict_session(oauth)
+    fields = {"grant_type": "refresh_token", "refresh_token": current, "client_id": "ragon-web"}
+    status, _, _ = oauth.handle(
+        "POST", "/oauth/token", {"content-type": "application/json"}, json.dumps(fields).encode()
+    )
+    assert status == 400
+    clock.now += GRACE_S + 1
+    assert refresh(oauth, current)[0] == 200
+    assert not reused(lines)
+
+
+# ----- logout, session revoke, legacy sessions ------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "which", ["first", "offered", "superseded", "used-in-grace", "used-late", "current"]
+)
+def test_r12_logout_with_any_token_of_the_session_revokes_it(oauth, store, clock, which):
+    first = sign_in(oauth)
+    superseded = refresh(oauth, first)[1]["refresh_token"]
+    clock.now += GRACE_S + 1
+    offered = refresh(oauth, first)[1]["refresh_token"]
+    tokens = {"first": first, "offered": offered, "superseded": superseded}
+    if which in ("used-in-grace", "used-late", "current"):
+        current = refresh(oauth, offered)[1]["refresh_token"]
+        tokens.update({"used-in-grace": offered, "used-late": first, "current": current})
+    revoke(oauth, tokens[which])
+    assert live(store) == 0
+    assert refresh(oauth, tokens.get("current", first))[0] == 400
+
+
+def test_r12_logout_ends_the_access_tokens_of_the_session(oauth, store):
+    first = sign_in(oauth)
+    answer = refresh(oauth, first)[1]
+    claims = oauth.signer.verify(answer["access_token"])
+    sid, user_id = claims[RAGON_AUTH_CLAIM]["sid"], str(claims["sub"])
+    assert store.session_alive(sid, user_id)
+    revoke(oauth, answer["refresh_token"])
+    assert not store.session_alive(sid, user_id)
+
+
+def test_r13_logout_with_an_unknown_token_changes_nothing(oauth, store):
+    sign_in(oauth)
+    revoke(oauth, "not-a-token")
+    assert live(store) == 1
+
+
+def test_r15_a_legacy_session_keeps_a_reusable_token(oauth, store, clock):
     first = sign_in(oauth)
     for _ in range(3):  # an old client never stores the successor
+        clock.now += 3600
         status, answer = refresh(oauth, first)
         assert status == 200 and answer["refresh_token"]
-    assert [row["machine"] for row in oauth.rotation.legacy_sessions()] != []
+    assert len(oauth.rotation.legacy_sessions()) == 1
     assert store.refresh_token_valid(first)
 
 
-def test_a_session_created_before_the_upgrade_is_legacy(tmp_path, lines, clock):
+def test_r15_a_session_created_before_the_upgrade_is_legacy(tmp_path, lines, clock):
     store = AccountsStore(tmp_path / "old.db", primary_name="box", audit_sink=lines.append)
     store.create_user("t-rot", PASSWORD)
     token, _ = store.open_session("t-rot", "c", "m")
     signer = AccountsJwt(tmp_path / "key.pem", AccountsService.issuer("box"), "node-1", "box")
     oauth = AccountsOauth(store, signer, log=lines.append)
+    oauth.rotation.clock = clock
     assert refresh(oauth, token)[0] == 200
+    clock.now += 3600
     assert refresh(oauth, token)[0] == 200
     assert len(oauth.rotation.legacy_sessions()) == 1
 
 
-def test_legacy_sessions_are_counted_and_can_be_ended(oauth, store):
+def test_r15_legacy_sessions_are_counted_and_can_be_ended(oauth, store):
     first = sign_in(oauth)
     strict_session(oauth)
     assert len(oauth.rotation.legacy_sessions()) == 1
@@ -152,7 +358,7 @@ def test_legacy_sessions_are_counted_and_can_be_ended(oauth, store):
     assert oauth.rotation.legacy_sessions() == []
 
 
-def test_the_admin_command_lists_and_ends_legacy_sessions(oauth, store, capsys):
+def test_r15_the_admin_command_lists_and_ends_legacy_sessions(oauth, store, capsys):
     import argparse
 
     from dreamference.accounts.accounts_admin import AccountsAdmin
@@ -164,67 +370,14 @@ def test_the_admin_command_lists_and_ends_legacy_sessions(oauth, store, capsys):
     assert "Ended 1" in capsys.readouterr().out
 
 
-def revoke(oauth, token):
-    fields = {"token": token, "token_type_hint": "refresh_token"}
-    status, _, _ = oauth.handle(
-        "POST", "/oauth/revoke", {"content-type": "application/json"}, json.dumps(fields).encode()
-    )
-    assert status == 200
-
-
-def test_a_first_token_used_after_the_successor_was_offered_makes_the_successor_a_reuse(
-    oauth, clock, lines, store
-):
+def test_r16_a_client_upgraded_in_place_keeps_its_session(oauth, store, clock, lines):
     first = sign_in(oauth)
-    offered = refresh(oauth, first)[1]["refresh_token"]
-    clock.now += GRACE_S + 1
-    assert refresh(oauth, first)[0] == 200  # a second holder of the first token, still legacy
-    status, _ = refresh(oauth, offered)  # the client that stores successors: two holders
-    assert status == 400
-    assert any("event=refresh-reuse" in line for line in lines)
-    assert store.db.execute("SELECT COUNT(*) FROM tokens WHERE revoked IS NULL").fetchone()[0] == 0
-
-
-def test_a_client_upgraded_in_place_keeps_its_session(oauth, clock):
-    first = sign_in(oauth)
-    refresh(oauth, first)  # the old launcher discards the offer
-    clock.now += 600
+    for _ in range(3):  # the old launcher discards every offer
+        clock.now += 3600
+        refresh(oauth, first)
+    clock.now += 3600
     offered = refresh(oauth, first)[1]["refresh_token"]  # the new launcher stores this one
-    assert refresh(oauth, offered)[0] == 200
-
-
-def test_the_offers_beyond_the_kept_ones_are_retired_not_forgotten(oauth, clock, lines):
-    first = sign_in(oauth)
-    legit = refresh(oauth, first)[1]["refresh_token"]
-    for _ in range(OFFERED_KEPT + 1):  # a thief replays the first token, spaced past the grace
-        clock.now += GRACE_S + 1
-        assert refresh(oauth, first)[0] == 200
-    assert refresh(oauth, legit)[0] == 400
-    assert any("event=refresh-reuse" in line for line in lines)
-    assert refresh(oauth, first)[0] == 400
-
-
-def test_turning_strict_retires_the_other_offers(oauth, clock, lines):
-    first = sign_in(oauth)
-    older = refresh(oauth, first)[1]["refresh_token"]
-    clock.now += 60
-    newer = refresh(oauth, first)[1]["refresh_token"]
-    assert refresh(oauth, newer)[0] == 200
-    assert refresh(oauth, older)[0] == 400  # in the grace: refused, session kept
-    clock.now += GRACE_S + 1
-    assert refresh(oauth, older)[0] == 400
-    assert any("event=refresh-reuse" in line for line in lines)
-
-
-@pytest.mark.parametrize("which", ["offered", "retired", "current"])
-def test_logout_revokes_the_session_whichever_token_the_client_holds(oauth, store, which):
-    first = sign_in(oauth)
-    offered = refresh(oauth, first)[1]["refresh_token"]
-    if which == "offered":
-        held = offered  # a client that stored the successor but never used it
-    else:
-        current = refresh(oauth, offered)[1]["refresh_token"]
-        held = offered if which == "retired" else current
-    revoke(oauth, held)
-    assert store.db.execute("SELECT COUNT(*) FROM tokens WHERE revoked IS NULL").fetchone()[0] == 0
-    assert refresh(oauth, first)[0] == 400
+    clock.now += 3600
+    status, answer = refresh(oauth, offered)
+    assert status == 200 and refresh(oauth, answer["refresh_token"])[0] == 200
+    assert not reused(lines) and live(store) == 1
