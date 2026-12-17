@@ -61,11 +61,6 @@ function sourceSnapshotKey(transport: AdminTransport, node: NodeInfo): string {
   return `${cap.hasSource ? 1 : 0}:${cap.codex ? 1 : 0}:${cap.desktop ? 1 : 0}`;
 }
 
-export function AdminConnection({ failed }: { failed: boolean }) {
-  return <section><h1>{failed ? en.connectionHeading : en.admin}</h1>
-    <p role="status">{failed ? en.connectionFailed : en.connecting}</p></section>;
-}
-
 function CatalogueForms({ actions, node, session, transport, openJob }: {
   actions: ReturnType<AdminTransport["catalogue"]>; node: NodeInfo; session: Session;
   transport: AdminTransport; openJob(id: string): void;
@@ -128,6 +123,11 @@ function IdleUnlockDialog({ transport, state }: { transport: AdminTransport; sta
       </div>
     </form>
   </Dialog>;
+}
+
+export function AdminConnection({ failed }: { failed: boolean }) {
+  return <section><h1>{failed ? en.connectionHeading : en.admin}</h1>
+    <p role="status">{failed ? en.connectionFailed : en.connecting}</p></section>;
 }
 
 export function AdminPage({
