@@ -48,9 +48,9 @@ def guard(home: Path) -> None:
         raise PermissionError("the run needs a throwaway home, not the account's own")
     if (home / MARKER).is_file():
         return
-    for used in (".local/share/dreamference", ".local/state/dreamference"):
-        if (home / used).exists():
-            raise PermissionError(f"{used} already exists and no seed made it")
+    # A marked home is one the run may remove, so only an empty directory is ever marked.
+    if home.exists() and any(home.iterdir()):
+        raise PermissionError("the home is not empty and no seed made it")
     home.mkdir(parents=True, exist_ok=True)
     (home / MARKER).write_text("made for the Ask conformance run\n", encoding="utf-8")
 
