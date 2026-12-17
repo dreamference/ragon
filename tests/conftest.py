@@ -1039,10 +1039,12 @@ LINUX_ONLY_TESTS = {
             "test_the_lan_copy_key_only_reads_the_folder_and_only_from_the_lan",
             "test_the_lan_copy_leaves_the_donors_own_key_when_its_file_has_no_final_newline",
         ),
+        "darwin",
     ),
     "test_accounts_thread_move.py": (
         "the open-database check scans /proc/*/fd (accounts_thread_move.py _refuse_open)",
         ("test_dry_run_changes_nothing_and_an_open_database_refuses_the_move",),
+        "darwin",
     ),
     "test_node_pairing.py": (
         "the paired model-probe trust is Linux-only (node_model_probe.py PairedModelTrust.current)",
@@ -1100,13 +1102,16 @@ LINUX_ONLY_TESTS = {
 
 
 def pytest_collection_modifyitems(config, items):
-    """Skips the Linux-only tests (LINUX_ONLY_TESTS) when the suite runs on another platform."""
+    """Skips the Linux-only tests (LINUX_ONLY_TESTS) when the suite runs on another platform.
+
+    An entry may name further platforms after its tests; there they run.
+    """
     _skip_windows_posix_tests(items)
     if sys.platform == "linux":
         return
     for item in items:
         entry = LINUX_ONLY_TESTS.get(item.path.name)
-        if entry and item.originalname in entry[1]:
+        if entry and item.originalname in entry[1] and sys.platform not in entry[2:]:
             item.add_marker(pytest.mark.skip(reason=f"Linux only: {entry[0]}"))
 
 
