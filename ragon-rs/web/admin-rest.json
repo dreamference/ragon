@@ -19,6 +19,7 @@
   {"id":"node.status","method":"GET","path":"/nodes/{nodeId}/membership/status","binding":"catalogue","authority":"Admin","scope":"read","success":{"200":{"media":"application/json","schema":"Report"}}},
   {"id":"node.id","method":"GET","path":"/nodes/{nodeId}/membership/id","binding":"catalogue","authority":"Admin","scope":"read","success":{"200":{"media":"application/json","schema":"Report"}}},
   {"id":"peer.info","method":"GET","path":"/nodes/{nodeId}/peer/info","binding":"catalogue","authority":"Admin","scope":"read","success":{"200":{"media":"application/json","schema":"PeerInfo"}}},
+  {"id":"peer.night-status","method":"GET","path":"/nodes/{nodeId}/peer/night-status","binding":"catalogue","authority":"Admin","scope":"read","success":{"200":{"media":"application/json","schema":"PeerNightStatus"}}},
   {"id":"node.enable","method":"POST","path":"/nodes/{nodeId}/membership:enable","binding":"catalogue","authority":"Admin","success":{"202":{"media":"application/json","schema":"Operation"}}},
   {"id":"node.disable","method":"POST","path":"/nodes/{nodeId}/membership:disable","binding":"catalogue","authority":"Admin","success":{"202":{"media":"application/json","schema":"Operation"}}},
   {"id":"node.join-code","method":"POST","path":"/nodes/{nodeId}/membership:join-code","binding":"catalogue","authority":"Admin","success":{"200":{"media":"application/json","schema":"Outcome"}}},

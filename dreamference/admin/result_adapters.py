@@ -94,6 +94,7 @@ PEER_INFO_FIELDS: Final[tuple[str, ...]] = (
 REQUIRED_SCHEMA_FIELDS: Final[dict[str, tuple[str, ...]]] = {
     "Server": ("health", "port", "sessions"),
     "PeerInfo": ("version",),
+    "PeerNightStatus": ("status",),
     "Log": ("items", "events", "lines"),
     "Nodes": ("nodes", "items"),
     "Accounts": ("users", "items"),
@@ -277,6 +278,7 @@ class AdminResultAdapters:
             "Report": cls._report,
             "Server": cls._server,
             "PeerInfo": cls._peer_info,
+            "PeerNightStatus": cls._peer_night_status,
             "Log": cls._log,
             "Nodes": cls._nodes,
             "Accounts": cls._accounts,
@@ -772,6 +774,12 @@ class AdminResultAdapters:
         del ctx
         fields = cls._fields(envelope)
         return {key: fields.get(key) for key in PEER_INFO_FIELDS}
+
+    @classmethod
+    def _peer_night_status(cls, envelope: Mapping[str, Any], ctx: AdaptContext) -> dict[str, Any]:
+        del ctx
+        fields = cls._fields(envelope)
+        return {key: fields.get(key) for key in ("status", "result", "attempts")}
 
     @classmethod
     def _host_check(cls, envelope: Mapping[str, Any], ctx: AdaptContext) -> dict[str, Any]:

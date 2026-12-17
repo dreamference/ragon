@@ -121,6 +121,7 @@ ENERGY: Final[str] = "energy.show"
 QUIET_HOURS: Final[str] = "quiet-hours.set"
 HOST_CHECK: Final[str] = "host.check"
 PEER_INFO: Final[str] = "peer.info"
+PEER_NIGHT_STATUS: Final[str] = "peer.night-status"
 HOST_SETUP: Final[str] = "host.setup"
 HOST_HELPER_STATUS: Final[str] = "host.root-helper.status"
 HOST_HELPER_INSTALL: Final[str] = "host.root-helper.install"
@@ -470,6 +471,7 @@ class AdminRunner:
                 SWE_BENCH_STATUS: cls.swe_bench_status,
                 HOST_CHECK: cls.host_check,
                 PEER_INFO: cls.peer_info,
+                PEER_NIGHT_STATUS: cls.peer_night_status,
                 HOST_SETUP: cls.host_setup,
                 HOST_HELPER_STATUS: cls.host_root_helper_status,
                 HOST_HELPER_INSTALL: cls.host_root_helper_install,
@@ -3204,6 +3206,16 @@ class AdminRunner:
         from dreamference.node.node_serve import NodeServe
 
         return {"summary": "This node's description.", "fields": NodeServe.info()}
+
+    @classmethod
+    def peer_night_status(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`peer.night-status`: the `night-status` verb's answer, from the same function."""
+        from dreamference.night_shift.night_shift_remote import NO_SUCH_TASK, NightShiftRemote
+
+        status = NightShiftRemote.status(str(inputs["id"]))
+        if status is None:
+            return cls._refused(NO_SUCH_TASK, refused=REFUSED_NO_JOB)
+        return {"summary": "A task from another node.", "fields": status}
 
     @classmethod
     def host_setup(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
