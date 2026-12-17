@@ -130,6 +130,8 @@ import { DOCS_URL } from "./docslink";
 import { ActivitySidebar, AvatarMenu, ModeSwitch as AskWorkSwitch, SearchPalette, SidebarFoot, SpaceRail, TipButton, type Space } from "./SidebarParts";
 import { AdminConnection, AdminShell, ModeSwitch } from "./admin/AdminShell";
 import { connectAdmin, webAdminMessage } from "./admin/production";
+import { connectAsk } from "./admin/ask/connect";
+import type { AskPorts } from "./admin/ask/port";
 import { canAdmin, mockPrimary, webSession, type AdminTransport, type Session } from "./admin/transport";
 import { AskFiles } from "./AskFiles";
 import { BrowserCard } from "./BrowserCard";
@@ -272,15 +274,19 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const allowed = !POPOUT && canAdmin(adminSession);
   const principal = allowed ? JSON.stringify([adminSession.accounts, adminSession.user]) : null;
   const previewTransport = useMemo(() => adminPreview && principal ? mockPrimary() : null, [adminPreview, principal]);
-  const [connectedAdmin, setConnectedAdmin] = useState<{ principal: string; transport: AdminTransport | null }>();
+  const [connectedAdmin, setConnectedAdmin] = useState<{ principal: string; transport: AdminTransport | null; ask?: AskPorts }>();
   const adminTransport = previewTransport ?? (connectedAdmin?.principal === principal ? connectedAdmin?.transport : undefined);
+  // The Ask ports are built once per connection, beside the transport: a new object per render would
+  // restart the box's session. The preview's mock ports come from the shell itself.
+  const adminAsk = previewTransport ? undefined : connectedAdmin?.principal === principal ? connectedAdmin?.ask : undefined;
   const adminAccounts = adminSession?.accounts;
   useEffect(() => {
     if (!adminOpen || !principal || adminPreview) return;
     let active = true;
     setConnectedAdmin(undefined);
     void connectAdmin(HOST === "electron" ? bridge.adminMessage : webAdminMessage, adminAccounts === true)
-      .then(transport => { if (active) setConnectedAdmin({ principal, transport }); })
+      // The desktop host forwards no Ask answers yet, so the box opens on the web page only.
+      .then(transport => { if (active) setConnectedAdmin({ principal, transport, ask: HOST === "electron" ? undefined : connectAsk(webAdminMessage, transport) }); })
       .catch(() => { if (active) setConnectedAdmin({ principal, transport: null }); });
     return () => { active = false; };
   }, [adminOpen, principal, adminAccounts, adminPreview]);
@@ -3037,7 +3043,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     if (!adminTransport) {
       return <main className="admin-shell"><aside>{modes}</aside><AdminConnection failed={adminTransport === null} /></main>;
     }
-    return <AdminShell key={principal} session={adminSession} transport={adminTransport} modes={modes} />;
+    return <AdminShell key={principal} session={adminSession} transport={adminTransport} modes={modes} ask={adminAsk} />;
   }
 
   if (state.server !== "ready" && !lost) {
