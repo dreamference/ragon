@@ -79,6 +79,7 @@ function refusal(error: unknown, exchange: boolean): Refusal | undefined {
   if (!exchange) {
     // A refused run is a refused proof only when the primary says so; a policy or role 403 stays an ordinary failure.
     if (answer?.refused === "step_up_locked") return "locked";
+    if (answer?.refused === "no_password") return "noPassword";
     if (answer?.refused === "step_up" || answer?.refused === "node_name") return "proof";
     return undefined;
   }
