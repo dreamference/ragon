@@ -183,6 +183,8 @@ class AdminSignalServerActions:
     @classmethod
     def settings_get(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
         """`settings.get`: safe ranges, help, values and secret-free raw view for one section."""
+        from dreamference.hardware.support_bundle import SupportBundle
+
         section = str(inputs.get("section") or "").strip()
         got = AdminSettings.get(section, ConfigPathResolver.user_path())
         if ERROR_KEY in got:
@@ -197,7 +199,7 @@ class AdminSignalServerActions:
                 "section": section,
                 "fields": fields_list,
                 "items": fields_list,
-                "raw": str(got["raw"]),
+                "raw": SupportBundle.scrub_toml_text(str(got["raw"]))[0],
                 "note": note,
             },
         }
