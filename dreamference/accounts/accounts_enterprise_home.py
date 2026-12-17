@@ -17,7 +17,7 @@ from typing import Any, Final
 
 from dreamference.accounts.accounts_device import POLL_INTERVAL_S, AccountsDevice
 from dreamference.accounts.accounts_enterprise_error import EnterpriseError
-from dreamference.accounts.accounts_enterprise_flow import PEER_HEADER, RATE_LIMITED
+from dreamference.accounts.accounts_enterprise_flow import RATE_LIMITED
 from dreamference.accounts.accounts_enterprise_limiter import LIMIT_HOME_TAKE, LIMIT_START
 from dreamference.accounts.accounts_enterprise_member_flow import AccountsEnterpriseMemberFlow
 
@@ -40,15 +40,14 @@ class AccountsEnterpriseHome:
         return hashlib.sha256(handle.encode()).hexdigest()
 
     def refusal(self, error: EnterpriseError) -> tuple[int, dict[str, Any]]:
-        """The answer for a refusal; a rate limit is 429."""
-        status = 429 if error.code == RATE_LIMITED else 400
-        return status, {"error": error.code, "error_description": str(error)}
+        """The answer for a refusal; a rate limit is 429 and says when to try again."""
+        return self.flow.refusal(429 if error.code == RATE_LIMITED else 400, error)
 
     def start_route(self, headers: dict[str, str], fields: dict[str, Any]) -> tuple[int, dict]:
         """`POST /internal/enterprise/home/start {handle, origin}` -> the code to enter at the primary."""
         handle, origin = self.flow.text(fields, "handle"), self.flow.text(fields, "origin")
         try:
-            self.flow.limited(LIMIT_START, headers.get(PEER_HEADER, ""))
+            self.flow.limited(LIMIT_START, self.flow.source_of(headers))
             self.flow.require_on()
             if len(handle) < MIN_HANDLE or not origin:
                 raise EnterpriseError("invalid", "A home needs its handle and origin.")
@@ -66,7 +65,7 @@ class AccountsEnterpriseHome:
         """`POST /internal/enterprise/home/take {handle, origin}`: pending, refused, or the token set once."""
         handle, origin = self.flow.text(fields, "handle"), self.flow.text(fields, "origin")
         try:
-            self.flow.limited(LIMIT_HOME_TAKE, headers.get(PEER_HEADER, ""))
+            self.flow.limited(LIMIT_HOME_TAKE, self.flow.source_of(headers))
         except EnterpriseError as error:
             return self.refusal(error)
         word, entry = self.device.take_home(self.digest(handle), origin)
