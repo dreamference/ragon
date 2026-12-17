@@ -258,6 +258,7 @@
    "node.user.stop": "no-cli",
    "node.user.unbind": "local",
    "node.user.usage": "local",
+   "peer.info": "local",
    "placement.set": "no-cli",
    "quiet-hours.set": "no-cli",
    "services.restart": "no-cli",
@@ -507,7 +508,7 @@
   },
   {
    "verb": "info",
-   "class": "peer",
+   "class": "action",
    "scope": "read",
    "cli": [
     "node add",
@@ -518,7 +519,9 @@
     "night run",
     "swe-bench run"
    ],
-   "actions": [],
+   "actions": [
+    "peer.info"
+   ],
    "note": "Id, version, memory, model port, certificate, runner.",
    "served_by": [
     "python",
