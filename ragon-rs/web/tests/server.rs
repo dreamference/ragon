@@ -2451,3 +2451,60 @@ async fn status_page_names_the_node_offers_retry_and_way_back_without_scripts() 
     assert!(loopback_page.contains(&machine_host), "expected machine host {machine_host}: {loopback_page}");
     assert!(!loopback_page.contains("127.0.0.1"), "must not fall back to request Host 127.0.0.1: {loopback_page}");
 }
+
+#[tokio::test]
+async fn a_lan_server_accepts_bonjour_local_hosts_to_auth_and_refuses_foreign_hosts() {
+    let scratch = scratch("lan-bonjour-host");
+    let mut configured = ragon_web_server::cli::lan_names();
+    configured.push("mac-node".to_string());
+    configured.push("mac-node.local".to_string());
+    configured.sort();
+    configured.dedup();
+    let server = Server::new(config(&scratch.dir, 3100, configured.clone())).unwrap();
+
+    // Configured Bonjour `.local` and short host headers (case-insensitive) pass the 421 Host
+    // gate and reach credential checks (401 on protected routes, 200 on `/pair`).
+    let mut allowed_hosts = vec![
+        "mac-node.local:3100".to_string(),
+        "MAC-NODE.LOCAL:3100".to_string(),
+        "mac-node:3100".to_string(),
+    ];
+    for name in configured.iter().filter(|n| n.ends_with(".local")) {
+        allowed_hosts.push(format!("{name}:3100"));
+    }
+    for host in &allowed_hosts {
+        for uri in ["/", "/healthz", "/api/apps"] {
+            let req = Request::builder().method("GET").uri(uri).header(header::HOST, host).body(Body::empty()).unwrap();
+            let (status, _, _) = call(&server, req).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "GET {uri} with Host: {host} must reach auth (401), never 421");
+        }
+        let pair_req = Request::builder().method("GET").uri("/pair").header(header::HOST, host).body(Body::empty()).unwrap();
+        assert_eq!(call(&server, pair_req).await.0, StatusCode::OK, "GET /pair with Host: {host}");
+
+        let origin = format!("http://{}", host.to_ascii_lowercase());
+        let post_req = Request::builder()
+            .method("POST")
+            .uri("/devices/pair")
+            .header(header::HOST, host)
+            .header(header::ORIGIN, &origin)
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(call(&server, post_req).await.0, StatusCode::UNAUTHORIZED, "POST with matching .local Host/Origin");
+    }
+
+    // Foreign, unconfigured, wrong-port, or domain-spoofed Host headers still get 421.
+    for foreign in [
+        "foreign-box.local:3100",
+        "mac-node.local.evil.example:3100",
+        "sub.mac-node.local:3100",
+        "mac-node.local:9999",
+        "mac-node.local",
+        "evil.example:3100",
+    ] {
+        for uri in ["/", "/pair", "/healthz"] {
+            let req = Request::builder().method("GET").uri(uri).header(header::HOST, foreign).body(Body::empty()).unwrap();
+            let (status, _, _) = call(&server, req).await;
+            assert_eq!(status, StatusCode::MISDIRECTED_REQUEST, "GET {uri} with foreign Host: {foreign}");
+        }
+    }
+}
