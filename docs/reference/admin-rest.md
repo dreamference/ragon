@@ -40,7 +40,7 @@ curl --silent --show-error --fail-with-body \
   "$RAGON_ADMIN_URL/api/admin/v1/nodes/$NODE_ID/backups:now"
 ```
 
-HTTP 202 returns an operation with `id`, `state` and `cancellable`. The `Location` header identifies its resource. If the connection drops, repeat the curl command with the saved request ID and identical input. The node returns the original receipt. Changing the input under the same ID returns 409. A missing destination or a policy refusal supplies an error code and a request ID.
+HTTP 202 returns an operation with `id`, `state` and `cancellable`. The `Location` header identifies its resource. If the connection drops, repeat the curl command with the saved request ID and identical input. The node returns the original receipt. Changing the input under the same ID returns 409 with the error code `conflict`. A missing destination or a policy refusal supplies an error code and a request ID.
 
 ### 3. Follow or cancel that backup
 

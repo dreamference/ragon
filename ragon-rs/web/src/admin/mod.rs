@@ -1028,12 +1028,14 @@ impl Drop for UnansweredNonce<'_> {
 
 const INTENT_CHANGED_REASON: &str = "This request id was already used for different inputs.";
 
-/// The 409 for a request ID that already names something else; the page reads `error`.
+/// The 409 for a request ID that already names something else. The v1 routes have one code for it,
+/// `conflict`, whichever store found it; the page's `run` reads `refused` and `error`.
 fn intent_changed(reason: Value, page: bool) -> Response {
-    let mut body = json!({ "ok": false, "refused": "intent_changed", "error_description": reason });
-    if page {
-        body["error"] = reason;
-    }
+    let body = if page {
+        json!({ "ok": false, "refused": "intent_changed", "error": reason, "error_description": reason })
+    } else {
+        json!({ "error": { "code": "conflict", "message": reason } })
+    };
     answer(StatusCode::CONFLICT, body)
 }
 
