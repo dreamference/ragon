@@ -1,6 +1,7 @@
 import { createElement as h } from "react";
 import { renderToStaticMarkup as render } from "react-dom/server";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi, beforeAll } from "vitest";
+import { loadAdminLocale } from "../../i18n";
 import english from "../../../i18n/en.json";
 import { Confirmation } from "../ActionForm";
 import { AdminLayout } from "../AdminShell";
@@ -346,6 +347,7 @@ describe("The trusted review card", () => {
 });
 
 describe("Box strings and header (18.1)", () => {
+  beforeAll(() => Promise.all((["ar", "ur"] as const).map(loadAdminLocale)).then(() => undefined));
   it("has every admin.ask key in English, rendered right-to-left in Arabic and Urdu", () => {
     const keys = Object.keys(english).filter(key => key.startsWith("admin.ask."));
     expect(keys.length).toBeGreaterThanOrEqual(49);

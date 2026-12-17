@@ -11,7 +11,7 @@ type Answer = [status: number, body: unknown];
 const NOT_JSON = Symbol("not JSON");
 type Fake = {
   id: string; textContent: string; value: string; hidden: boolean; className: string;
-  children: Fake[]; firstChild: Fake | null; on: Record<string, (event?: unknown) => void>;
+  children: Fake[]; firstChild: Fake | null; previousSibling: { textContent: string }; on: Record<string, (event?: unknown) => void>;
   addEventListener(type: string, listener: (event?: unknown) => void): void;
   appendChild(child: Fake): Fake; removeChild(child: Fake): Fake;
 };
@@ -27,6 +27,7 @@ function element(id = ""): Fake {
   const fake: Fake = {
     id, textContent: "", value: "", hidden: false, className: "", children: [], on: {},
     get firstChild() { return fake.children[0] ?? null; },
+    previousSibling: { textContent: "" },
     addEventListener(type, listener) { fake.on[type] = listener; },
     appendChild(child) { fake.children.push(child); return child; },
     removeChild(child) { fake.children.splice(fake.children.indexOf(child), 1); return child; },
@@ -69,7 +70,7 @@ const settle = async () => { for (let i = 0; i < 10; i++) await new Promise(reso
 
 describe("public sign-in in French (finding 3)", () => {
   it("says a refused sign-in in French, never the server's English", async () => {
-    const { byId } = page(loginJs, "/login", url => url === "/api/auth/login"
+    const { byId } = page(loginJs, "/login", url => url === "/api/admin/v1/access/logins"
       ? [401, { error: "invalid_grant", error_description: "Invalid username or password." }] : [404, {}]);
     await settle();
     byId("do-signin").on.click();
@@ -82,7 +83,7 @@ describe("public sign-in in French (finding 3)", () => {
 
   it("says an unknown sign-in failure generically, its code and words only in the console", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const { byId } = page(loginJs, "/login", url => url === "/api/auth/login"
+    const { byId } = page(loginJs, "/login", url => url === "/api/admin/v1/access/logins"
       ? [502, { error: "server_error", error_description: "fixture backend diagnostic" }] : [404, {}]);
     await settle();
     byId("do-signin").on.click();
@@ -93,7 +94,7 @@ describe("public sign-in in French (finding 3)", () => {
 
   it("shows the node's own first-account sentence as it is: it names the node and the command", async () => {
     const sentence = "studio has no accounts yet. Its first account is made on studio itself: run ragon in a terminal there.";
-    const { byId } = page(loginJs, "/login", url => url === "/api/auth/login"
+    const { byId } = page(loginJs, "/login", url => url === "/api/admin/v1/access/logins"
       ? [403, { error: "first_account_on_node", error_description: sentence }] : [404, {}]);
     await settle();
     byId("do-create").on.click();
@@ -103,12 +104,12 @@ describe("public sign-in in French (finding 3)", () => {
 
   const create = async (status: number, body: unknown, username = "sample-account") => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
-    const { byId, requests } = page(loginJs, "/login", url => url === "/api/auth/login" ? [status, body] : [404, {}]);
+    const { byId, requests } = page(loginJs, "/login", url => url === "/api/admin/v1/access/logins" ? [status, body] : [404, {}]);
     await settle();
     byId("username").value = username;
     byId("do-create").on.click();
     await settle();
-    expect(requests).toContain("/api/auth/login");
+    expect(requests).toContain("/api/admin/v1/access/logins");
     return byId("message");
   };
 
@@ -140,7 +141,7 @@ describe("public sign-in in French (finding 3)", () => {
   it("says a refused sign-in with a null or non-JSON body generically, without an error", async () => {
     for (const body of [null, NOT_JSON]) {
       vi.spyOn(console, "warn").mockImplementation(() => {});
-      const { byId } = page(loginJs, "/login", url => url === "/api/auth/login" ? [500, body] : [404, {}]);
+      const { byId } = page(loginJs, "/login", url => url === "/api/admin/v1/access/logins" ? [500, body] : [404, {}]);
       await settle();
       byId("do-signin").on.click();
       await settle();
@@ -167,9 +168,9 @@ describe("public sign-in in French (finding 3)", () => {
     const session = JSON.stringify({ access_token: "sample-access", refresh_token: "sample-refresh" });
     let answer: [number, unknown] = [400, { error: { code: "invalid_grant", message: "The code is unknown or has expired." } }];
     const { byId } = page(loginJs, "/device", url => {
-      if (url === "/api/auth/refresh") return [200, { access_token: "sample-access", refresh_token: "sample-refresh" }];
-      if (url === "/api/auth/session") return [200, {}];
-      if (url === "/api/auth/device") return answer;
+      if (url === "/api/admin/v1/access/refresh") return [200, { access_token: "sample-access", refresh_token: "sample-refresh" }];
+      if (url === "/api/admin/v1/access/session") return [200, {}];
+      if (url === "/api/admin/v1/access/device-approvals") return answer;
       return [404, {}];
     }, { "ragon.session": session });
     await settle();
@@ -186,16 +187,16 @@ describe("public sign-in in French (finding 3)", () => {
   it("says an empty device approval was refused in French", async () => {
     const session = JSON.stringify({ access_token: "sample-access", refresh_token: "sample-refresh" });
     const { byId, requests } = page(loginJs, "/device", url => {
-      if (url === "/api/auth/refresh") return [200, { access_token: "sample-access", refresh_token: "sample-refresh" }];
-      if (url === "/api/auth/session") return [200, {}];
-      if (url === "/api/auth/device") return [400, { error: "invalid_request", error_description: "user_code is required." }];
+      if (url === "/api/admin/v1/access/refresh") return [200, { access_token: "sample-access", refresh_token: "sample-refresh" }];
+      if (url === "/api/admin/v1/access/session") return [200, {}];
+      if (url === "/api/admin/v1/access/device-approvals") return [400, { error: "invalid_request", error_description: "user_code is required." }];
       return [404, {}];
     }, { "ragon.session": session });
     await settle();
     expect(byId("device").hidden).toBe(false);
     byId("do-approve").on.click();
     await settle();
-    expect(requests).toContain("/api/auth/device");
+    expect(requests).toContain("/api/admin/v1/access/device-approvals");
     expect(byId("message").textContent).toBe(fr("access.js.codeRejected"));
   });
 });
@@ -222,7 +223,7 @@ describe("public Account page in French (findings 1 and 3)", () => {
 
   it.each(["store_unavailable", "toString", "__proto__", "constructor"])("says an API failure with code %s in French and keeps the service's words in the console only", async code => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const { byId } = page(accountJs, "/account", url => url === "/ragon/v1/users/me"
+    const { byId } = page(accountJs, "/account", url => url === "/api/admin/v1/account"
       ? [500, { error: { code, message: "fixture backend diagnostic" } }] : [404, {}], { "ragon.account.token": "sample-token" });
     await settle();
     expect(byId("status").textContent).toBe(fr("access.js.requestFailed").replace("{status}", "500"));
@@ -232,14 +233,14 @@ describe("public Account page in French (findings 1 and 3)", () => {
   });
 
   it.each([
-    ["the current password is wrong", "/ragon/v1/users/me/password", "password-form", [403, { error: { code: "invalid_password", message: "The current password is wrong." } }], "access.js.currentPasswordWrong"],
-    ["a new password breaks the rule", "/ragon/v1/users/me/password", "password-form", [400, { error: { code: "invalid_request", message: "Password is longer than 256 characters." } }], "access.js.passwordRule"],
-    ["the last admin cannot be deleted", "/ragon/v1/users/me", "delete-form", [409, { error: { code: "last_admin", message: "Cannot delete the last admin." } }], "access.js.lastAdmin"],
+    ["the current password is wrong", "/api/admin/v1/account/password", "password-form", [403, { error: { code: "invalid_password", message: "The current password is wrong." } }], "access.js.currentPasswordWrong"],
+    ["a new password breaks the rule", "/api/admin/v1/account/password", "password-form", [400, { error: { code: "invalid_request", message: "Password is longer than 256 characters." } }], "access.js.passwordRule"],
+    ["the last admin cannot be deleted", "/api/admin/v1/account", "delete-form", [409, { error: { code: "last_admin", message: "Cannot delete the last admin." } }], "access.js.lastAdmin"],
   ] as const)("says in French what to change when %s", async (_case, path, form, answer, key) => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     let submitted = false;
     const { byId } = page(accountJs, "/account", url => submitted && url === path ? [answer[0], answer[1]]
-      : url === "/ragon/v1/users/me" ? [200, { username: "sample-user", role: "admin" }] : [200, []],
+      : url === "/api/admin/v1/account" ? [200, { username: "sample-user", role: "admin" }] : [200, []],
       { "ragon.account.token": "sample-token" });
     await settle();
     byId("delete-confirm").value = "sample-user";
@@ -252,9 +253,9 @@ describe("public Account page in French (findings 1 and 3)", () => {
   it("writes session dates in the page's language", async () => {
     const lastUse = 1_765_000_000;
     const { byId } = page(accountJs, "/account", url => {
-      if (url === "/ragon/v1/users/me") return [200, { username: "sample-account", role: "user" }];
-      if (url === "/ragon/v1/users/me/sessions") return [200, { sessions: [{ id: "s1", machine: "m", client_id: "web", last_use: lastUse }] }];
-      if (url === "/ragon/v1/users/me/keys") return [200, { keys: [] }];
+      if (url === "/api/admin/v1/account") return [200, { username: "sample-account", role: "user" }];
+      if (url === "/api/admin/v1/account/sessions") return [200, { sessions: [{ id: "s1", machine: "m", client_id: "web", last_use: lastUse }] }];
+      if (url === "/api/admin/v1/account/keys") return [200, { keys: [] }];
       return [200, {}];
     }, { "ragon.account.token": "sample-token" });
     await settle();
