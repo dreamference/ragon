@@ -204,6 +204,21 @@ try {
     Check "the sshd block is in the config" ([IO.File]::ReadAllText($Sshd).Contains("BEGIN ragon-node")) $true
     Throws "a second install is refused" { Install-RagonNode $P "v0.9.10" $Binaries $Zip $Tools $Hooks @() @() "" 8000 1 (Expect $Zip) } "already installed"
 
+    # --- the user's node choice (ragon web --lan reads it) ---
+    Check "no choice file is written unless a path for it is given" (Get-Content $P.Record | Where-Object { $_ -like "choice=*" }) $null
+    $PC = New-Prefix "choice"
+    $PC.Choice = Join-Path $Temp "choice\home\.config\dreamference\node-advertise.json"
+    Install-RagonNode $PC "v0.9.10" $Binaries $Zip $Tools $Hooks @() @() "" 8000 5 (Expect $Zip) | Out-Null
+    Check "an advertising node's install writes the user's choice, without a byte-order mark" ([IO.File]::ReadAllBytes($PC.Choice)[0]) ([byte][char]"{")
+    Check "advertised and sharing its web UI" ((Get-Content -Raw $PC.Choice).Trim()) '{"advertise": true, "web": true}'
+    Check "the record names it" (@(Get-Content $PC.Record | Where-Object { $_ -eq "choice=$($PC.Choice)" }).Count) 1
+    Uninstall-RagonNode $PC $Tools $Hooks "" $true | Out-Null
+    Check "uninstall removes the file it wrote" (Test-Path $PC.Choice) $false
+    [IO.File]::WriteAllText($PC.Choice, '{"advertise": true, "web": false}')
+    Install-RagonNode $PC "v0.9.10" $Binaries $Zip $Tools $Hooks @() @() "" 8000 5 (Expect $Zip) | Out-Null
+    Uninstall-RagonNode $PC $Tools $Hooks "" $true | Out-Null
+    Check "the user's own choice is neither rewritten nor removed" (Get-Content -Raw $PC.Choice).Trim() '{"advertise": true, "web": false}'
+
     # --- a tool that writes to stderr is not an error (Windows PowerShell 5.1 under Stop) ---
     $env:FAKE_STDERR = "1"
     $PS = New-Prefix "stderr"
