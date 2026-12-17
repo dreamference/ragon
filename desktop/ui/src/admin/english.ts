@@ -229,7 +229,6 @@ export const en = {
   sortDescending: (column: string) => `Sort by ${column} descending`,
   sortedAscMark: " ▲", sortedDescMark: " ▼",
   once: "Shown once", onceHint: "Copy this value before closing.", password: "Enter a sample password",
-  accountPassword: "Your account password",
   stepRefused: "Nothing was changed: the password was not accepted. Check it and try again.",
   nameRefused: "Nothing was changed: the node's name did not match. If the node was renamed, reload this page and try again.",
   refusal: {
