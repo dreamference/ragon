@@ -19,7 +19,7 @@
  "install.button03": "Kwafa",
  "install.span04": "# yana sauke samfurin sau ɗaya (~20 GB), sannan ya fara bayar da shi",
  "install.span05": "# shi ke nan",
- "install.p06": "An fitar da 0.9.10 a watan Disamba 2026. Mai shigarwa yana shigar da shi. Yana aiki a NVIDIA DGX Spark da na'urori masu dacewa, kuma tun daga 0.9.10 yana aiki a tsarin AMD Ryzen AI Max a Linux (64 GB farko, 128 GB cikakke; Mac masu Apple silicon da Windows 11 daga 0.9.10.1). Rubutun yana gwada kowane saukewa da lambar tabbatarwa kuma yana nuna kowane umarnin <code>sudo</code> kafin ya gudanar da shi. Za ka iya <a href=\"https://github.com/dreamference/ragon/blob/main/install.sh\">karanta rubutun da farko</a>.",
+ "install.p06": "An fitar da 0.9.10.1 a watan Disamba 2026. Mai shigarwa yana shigar da shi. Yana aiki a NVIDIA DGX Spark da na'urori masu dacewa, kuma tun daga 0.9.10 yana aiki a tsarin AMD Ryzen AI Max a Linux (64 GB farko, 128 GB cikakke; Mac masu Apple silicon da Windows 11 daga 0.9.10.1). Rubutun yana gwada kowane saukewa da lambar tabbatarwa kuma yana nuna kowane umarnin <code>sudo</code> kafin ya gudanar da shi. Za ka iya <a href=\"https://github.com/dreamference/ragon/blob/main/install.sh\">karanta rubutun da farko</a>.",
  "install.h307": "Clients na Mac da Linux",
  "install.p08": "Sauran kwamfutocinka suna amfani da samfurin DGX Spark ta hanyar cibiyar sadarwa ta gida. A kan Mac ko wata na'urar Linux, umarnin da ke sama iri ɗaya yana shigar da client ɗin <code>ragon</code>; yana gano DGX Spark da kansa.",
  "install.h310": "Client na Windows <span class=\"tag\">samfoti</span>",

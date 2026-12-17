@@ -19,7 +19,7 @@
  "install.button03": "Salin",
  "install.span04": "# mengunduh model sekali (~20 GB), lalu menjalankannya",
  "install.span05": "# selesai, itu saja",
- "install.p06": "0.9.10 dirilis pada Desember 2026. Penginstal memasangnya. Ini berjalan di NVIDIA DGX Spark dan mesin kompatibel, dan sejak 0.9.10 juga di sistem AMD Ryzen AI Max di Linux (64 GB pemula, 128 GB penuh; Mac Apple silicon dan Windows 11 mulai 0.9.10.1). Skrip memeriksa tiap unduhan terhadap checksum rilis dan menampilkan setiap perintah <code>sudo</code> sebelum dijalankan. Anda dapat <a href=\"https://github.com/dreamference/ragon/blob/main/install.sh\">membaca skripnya terlebih dahulu</a>.",
+ "install.p06": "0.9.10.1 dirilis pada Desember 2026. Penginstal memasangnya. Ini berjalan di NVIDIA DGX Spark dan mesin kompatibel, dan sejak 0.9.10 juga di sistem AMD Ryzen AI Max di Linux (64 GB pemula, 128 GB penuh; Mac Apple silicon dan Windows 11 mulai 0.9.10.1). Skrip memeriksa tiap unduhan terhadap checksum rilis dan menampilkan setiap perintah <code>sudo</code> sebelum dijalankan. Anda dapat <a href=\"https://github.com/dreamference/ragon/blob/main/install.sh\">membaca skripnya terlebih dahulu</a>.",
  "install.h307": "Klien Mac dan Linux",
  "install.p08": "Komputer Anda yang lain memakai model di DGX Spark lewat jaringan lokal. Di Mac atau mesin Linux lain, perintah yang sama di atas memasang klien <code>ragon</code>; klien ini menemukan DGX Spark secara otomatis.",
  "install.h310": "Klien Windows <span class=\"tag\">pratinjau</span>",

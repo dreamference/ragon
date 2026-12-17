@@ -3,7 +3,7 @@
 A **node** is a machine that serves Ragon's model. Every other computer that uses it is a **client**.
 
 !!! note "Node platforms in 0.9.9.2 and 0.9.10"
-    0.9.10 was released in December 2026, and the release installer installs it. A node is an **NVIDIA DGX Spark** (or a compatible 128 GB machine). <span class="new-0910">New in 0.9.10</span> adds full node support on **Linux on AMD Ryzen AI Max** (64 GB+, in final testing). The **Apple silicon Mac node** (M5 Max and M5 Pro, 64 GB+) and the **Windows 11 node on AMD Ryzen AI Max** (64 GB+) are available from 0.9.10.1 (December 2026); the macOS and Windows clients ship in 0.9.10. Machines with **32 GiB** of memory are client-only and are refused in plain words if `ragon-serve` is started on them.
+    0.9.10.1 was released in December 2026, and the release installer installs it. A node is an **NVIDIA DGX Spark** (or a compatible 128 GB machine). <span class="new-0910">New in 0.9.10</span> adds full node support on **Linux on AMD Ryzen AI Max** (64 GB+, in final testing). The **Apple silicon Mac node** (M5 Max and M5 Pro, 64 GB+) and the **Windows 11 node on AMD Ryzen AI Max** (64 GB+) are available from 0.9.10.1 (December 2026); the macOS and Windows clients ship in 0.9.10. Machines with **32 GiB** of memory are client-only and are refused in plain words if `ragon-serve` is started on them.
 
 | Node platform | Memory tiers | Engine & capabilities | Status |
 | --- | --- | --- | --- |

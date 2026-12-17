@@ -19,7 +19,7 @@
  "install.button03": "Copy",
  "install.span04": "# e go download di model once (~20 GB), then e go start serve am",
  "install.span05": "# na so e be",
- "install.p06": "0.9.10 don release for December 2026. Di installer dey put am. E dey work for NVIDIA DGX Spark and compatible machine, and since 0.9.10 e dey run for AMD Ryzen AI Max system for Linux too (64 GB entry, 128 GB full; Apple silicon Mac and Windows 11 dey come from 0.9.10.1). Di script dey check every download against release checksum, and e dey show each <code>sudo</code> command before e run am. You fit <a href=\"https://github.com/dreamference/ragon/blob/main/install.sh\">read di script first</a>.",
+ "install.p06": "0.9.10.1 don release for December 2026. Di installer dey put am. E dey work for NVIDIA DGX Spark and compatible machine, and since 0.9.10 e dey run for AMD Ryzen AI Max system for Linux too (64 GB entry, 128 GB full; Apple silicon Mac and Windows 11 from 0.9.10.1). Di script dey check every download against release checksum, and e dey show each <code>sudo</code> command before e run am. You fit <a href=\"https://github.com/dreamference/ragon/blob/main/install.sh\">read di script first</a>.",
  "install.h307": "Mac and Linux clients",
  "install.p08": "Your oda computers dey use di DGX Spark model through di local network. For Mac or any oda Linux machine, di same command wey dey up go install di <code>ragon</code> client; e go find di DGX Spark by itself.",
  "install.h310": "Windows client <span class=\"tag\">preview</span>",

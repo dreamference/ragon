@@ -1,6 +1,6 @@
 {
   "platforms.heading": "Install on your platform",
-  "platforms.lead": "0.9.10 was released in December 2026, and the installer installs it. Each platform has its own section on the install page, with the command, what happens next and the first command to run.",
+  "platforms.lead": "0.9.10.1 was released in December 2026, and the installer installs it. Each platform has its own section on the install page, with the command, what happens next and the first command to run.",
   "platforms.tile_node": "NVIDIA DGX Spark node",
   "platforms.tile_linux": "Linux client · AMD node (New in 0.9.10)",
   "platforms.tile_mac": "Mac client · Mac node (0.9.10.1)",

@@ -32,7 +32,7 @@ Night Shift never starts or loads the model server.
 
 ## Scheduled Automations
 
-<strong class="new-0910">New in 0.9.10</strong> 0.9.10 was released in December 2026 and the release installer installs it.
+<strong class="new-0910">New in 0.9.10</strong> 0.9.10 was released in December 2026; the release installer installs 0.9.10.1.
 
 In 0.9.10, Night Shift shares one scheduler and **Scheduled** inbox with `ragon automations`: recurring tasks use RFC 5545 `RRULE` rules, and Night Shift tasks run as the `night` automation kind inside the overnight window. Existing Night Shift timers and `night every` templates keep working; convert them into scheduled automations when ready (and revert with `--undo` if needed):
 

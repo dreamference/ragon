@@ -19,7 +19,7 @@
  "install.button03": "Copier",
  "install.span04": "# télécharge le modèle une seule fois (~20 Go), puis le sert",
  "install.span05": "# c'est tout",
- "install.p06": "La version 0.9.10 est sortie en décembre 2026. L'installateur l'installe. Il fonctionne sur NVIDIA DGX Spark et machines compatibles, et depuis 0.9.10 également sur systèmes AMD Ryzen AI Max sous Linux (64 GB entrée, 128 GB complet ; Mac Apple silicon et Windows 11 à partir de 0.9.10.1). Le script vérifie chaque téléchargement via les sommes de contrôle et affiche chaque commande <code>sudo</code> avant exécution. Vous pouvez <a href=\"https://github.com/dreamference/ragon/blob/main/install.sh\">lire d'abord le script</a>.",
+ "install.p06": "La version 0.9.10.1 est sortie en décembre 2026. L'installateur l'installe. Il fonctionne sur NVIDIA DGX Spark et machines compatibles, et depuis 0.9.10 également sur systèmes AMD Ryzen AI Max sous Linux (64 GB entrée, 128 GB complet ; Mac Apple silicon et Windows 11 à partir de 0.9.10.1). Le script vérifie chaque téléchargement via les sommes de contrôle et affiche chaque commande <code>sudo</code> avant exécution. Vous pouvez <a href=\"https://github.com/dreamference/ragon/blob/main/install.sh\">lire d'abord le script</a>.",
  "install.h307": "Clients Mac et Linux",
  "install.p08": "Vos autres ordinateurs utilisent le modèle du DGX Spark via le réseau local. Sur un Mac ou une autre machine Linux, la même commande ci-dessus installe le client <code>ragon</code>, qui trouve le DGX Spark tout seul.",
  "install.h310": "Client Windows <span class=\"tag\">preview</span>",

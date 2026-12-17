@@ -19,7 +19,7 @@
  "install.button03": "Kopyala",
  "install.span04": "# modeli bir kez indirir (~20 GB), sonra sunar",
  "install.span05": "# hepsi bu",
- "install.p06": "0.9.10 sürümü Aralık 2026'da yayınlandı. Yükleyici onu kurar. NVIDIA DGX Spark ve uyumlu makinelerde, 0.9.10'dan beri ise Linux'taki AMD Ryzen AI Max sistemlerinde (64 GB giriş, 128 GB tam; Apple silicon Mac ve Windows 11 0.9.10.1'den itibaren) çalışır. Betik her indirmeyi sağlama toplamlarıyla doğrular ve çalıştırmadan önce her <code>sudo</code> komutunu gösterir. <a href=\"https://github.com/dreamference/ragon/blob/main/install.sh\">Önce betiği okuyabilirsiniz</a>.",
+ "install.p06": "0.9.10.1 sürümü Aralık 2026'da yayınlandı. Yükleyici onu kurar. NVIDIA DGX Spark ve uyumlu makinelerde, 0.9.10'dan beri ise Linux'taki AMD Ryzen AI Max sistemlerinde (64 GB giriş, 128 GB tam; Apple silicon Mac ve Windows 11 0.9.10.1'den itibaren) çalışır. Betik her indirmeyi sağlama toplamlarıyla doğrular ve çalıştırmadan önce her <code>sudo</code> komutunu gösterir. <a href=\"https://github.com/dreamference/ragon/blob/main/install.sh\">Önce betiği okuyabilirsiniz</a>.",
  "install.h307": "Mac ve Linux istemcileri",
  "install.p08": "Diğer bilgisayarların DGX Spark'un modelini yerel ağ üzerinden kullanır. Bir Mac'te ya da başka bir Linux makinesinde yukarıdaki aynı komut <code>ragon</code> istemcisini kurar; DGX Spark'u kendisi bulur.",
  "install.h310": "Windows istemcisi <span class=\"tag\">önizleme</span>",

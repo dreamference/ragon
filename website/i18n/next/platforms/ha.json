@@ -1,6 +1,6 @@
 {
   "platforms.heading": "Shigar a dandalinka",
-  "platforms.lead": "An fitar da 0.9.10 a watan Disamba 2026, kuma mai shigarwa yana shigar da shi. Kowane dandamali yana da sashensa a shafin shigarwa mai ɗauke da umarni, abin da ke biyo baya da umarnin farko.",
+  "platforms.lead": "An fitar da 0.9.10.1 a watan Disamba 2026, kuma mai shigarwa yana shigar da shi. Kowane dandamali yana da sashensa a shafin shigarwa mai ɗauke da umarni, abin da ke biyo baya da umarnin farko.",
   "platforms.tile_node": "Nodin NVIDIA DGX Spark",
   "platforms.tile_linux": "Abokin ciniki na Linux · kumburin AMD (Sabon a 0.9.10)",
   "platforms.tile_mac": "Abokin ciniki na Mac · kumburin Mac (0.9.10.1)",
