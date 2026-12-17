@@ -258,6 +258,7 @@ def test_quiet_hours_load_and_clear_with_telemetry_unavailable(
         assert answer["fields"] == {
             "quiet_hours": {"from": "22:00", "to": "06:00"},
             "telemetry_unavailable": True,
+            "telemetry_reason_code": "no_telemetry",
         }
         answer = AdminRunner.run(clear, airgapped=False)
         assert answer["ok"] and "To undo, set 22:00-06:00 UTC" in answer["summary"]
