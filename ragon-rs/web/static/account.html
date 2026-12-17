@@ -10,26 +10,36 @@
 <body>
 <main class="account-page">
   <h1>Account</h1>
+  <p><a href="/">Back to Ragon</a></p>
   <p id="status" role="status"></p>
 
   <form id="signin" hidden>
     <h2>Sign in</h2>
     <label>Username <input id="username" autocomplete="username"></label>
     <label>Password <input id="password" type="password" autocomplete="current-password"></label>
-    <button class="primary" type="submit">Sign in</button>
+    <button class="primary" type="submit" data-admin-control="account-signin">Sign in</button>
   </form>
 
   <div id="signed-in" hidden>
     <section id="identity">
       <h2>You</h2>
       <table><tbody id="identity-rows"></tbody></table>
-      <p><button id="signout" type="button">Sign out</button></p>
+      <p><button id="signout" type="button" data-admin-control="account-signout">Sign out</button></p>
     </section>
 
     <section>
       <h2>Sessions</h2>
       <table><thead><tr><th>Machine</th><th>Client</th><th>Last use</th><th></th></tr></thead><tbody id="sessions"></tbody></table>
-      <p><button class="danger-button" id="revoke-all" type="button">Revoke all sessions</button></p>
+      <p><button class="danger-button" id="revoke-all" type="button" data-admin-control="account-revoke-all-open">Revoke all sessions</button></p>
+      <dialog class="dialog" id="revoke-all-dialog" aria-labelledby="revoke-all-title" hidden>
+        <h3 id="revoke-all-title">Revoke all sessions?</h3>
+        <p id="revoke-all-summary"></p>
+        <ul id="revoke-all-list"></ul>
+        <p>
+          <button id="revoke-all-cancel" type="button" data-admin-control="account-revoke-all-cancel">Cancel</button>
+          <button class="danger-button" id="revoke-all-confirm" type="button" data-admin-control="account-revoke-all-confirm">Revoke all sessions</button>
+        </p>
+      </dialog>
     </section>
 
     <section>
