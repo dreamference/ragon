@@ -40,6 +40,23 @@ pub(super) fn handles(operation: &str) -> bool {
     matches!(operation, "operations" | "cancelOperation" | "operationLog" | "operationArtifact")
 }
 
+/// Whether this caller may know of the job: its node, and for a key its starter and action.
+/// `getOperation` asks this too.
+pub(super) fn sees(server: &Server, caller: &Caller, key: Option<&KeyRecord>, node: &str, job: &Value) -> bool {
+    if job["node"] != node {
+        return false;
+    }
+    let Some(key) = key else {
+        return caller.key.is_none();
+    };
+    job["admin"]["id"] == caller.user_id.as_str()
+        && OPERATIONS.iter().any(|op| {
+            op.binding == Binding::Catalogue
+                && job["action"] == op.id.as_str()
+                && key.permits(&server.policy.admin_actions, op)
+        })
+}
+
 struct Request<'a> {
     server: &'a Arc<Server>,
     caller: &'a Caller,
@@ -58,26 +75,10 @@ impl Request<'_> {
         super::not_found()
     }
 
-    /// Whether this caller may know of the job: its node, and for a key its starter and action.
-    fn sees(&self, job: &Value) -> bool {
-        if job["node"] != self.node {
-            return false;
-        }
-        let Some(key) = self.key else {
-            return self.caller.key.is_none();
-        };
-        job["admin"]["id"] == self.caller.user_id.as_str()
-            && OPERATIONS.iter().any(|op| {
-                op.binding == Binding::Catalogue
-                    && job["action"] == op.id.as_str()
-                    && key.permits(&self.server.policy.admin_actions, op)
-            })
-    }
-
     /// The job `id` as this caller may see it, or the answer that stands for it.
     async fn job(&self, id: &str) -> Result<Value, Response> {
         match self.server.admin.jobs.read_one_for_rest(self.server, id, self.caller).await {
-            Ok(record) if self.sees(&record) => {
+            Ok(record) if sees(self.server, self.caller, self.key, self.node, &record) => {
                 jobs::release_ended(self.server, std::slice::from_ref(&record));
                 Ok(record)
             }
@@ -162,7 +163,7 @@ async fn list(request: &Request<'_>, uri: &Uri) -> Response {
     let action = given.get("action").map(String::as_str);
     let mut rows: Vec<Value> = entries
         .iter()
-        .filter(|job| request.sees(job) && action.is_none_or(|a| job["action"] == a))
+        .filter(|job| sees(request.server, request.caller, request.key, request.node, job) && action.is_none_or(|a| job["action"] == a))
         .map(|job| project(job, request.node, now))
         .filter(|row| wanted.is_none_or(|w| row["state"] == w))
         .collect();
