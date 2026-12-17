@@ -19,11 +19,21 @@ export interface AskProposal {
 export interface AskPair { words: string; reply: string }
 
 /** What the answering path sees: ids of the visible page, never page text, form values or secrets. */
+/**
+ * The row the administrator selected on the page (spec rows that say "this group", "this account"): the row
+ * control they last focused or pressed. `kind` names the list (anchors.ts `rowKinds`), `id` the object the row
+ * stands for (its `data-ask-row`), `node` the node of a per-node row. Page text: an untrusted hint the node
+ * resolves and re-checks; it never widens what the box may propose.
+ */
+export interface AskRow { kind: AskRowKind; id: string; node?: string }
+export type AskRowKind = "account" | "invitation" | "group" | "removedAccount" | "tag" | "userKey" | "adminKey";
+
 export interface AskContext {
   area: Area;
   node: string;
   nodeName: string;
   field?: string;
+  row?: AskRow;
   locale: AdminLocale;
   history: readonly AskPair[];
 }
