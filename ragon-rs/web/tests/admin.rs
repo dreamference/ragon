@@ -403,11 +403,12 @@ fn uuid(n: u32) -> String {
     format!("00000000-0000-4000-8000-{n:012}")
 }
 
-/// A legacy-route body. A destructive action (registry flag or catalogue risk danger, the server's
-/// own predicate) carries the confirm object v1 takes, naming its target; `bare_run_body` omits it.
+/// A legacy-route body. A destructive action (registry flag, catalogue risk danger including
+/// `when` rules, or primary-resolved danger, the server's own predicate) carries the confirm
+/// object v1 takes, naming its target; `bare_run_body` omits it.
 fn run_body(node: &str, action: &str, inputs: Value, nonce: u32) -> Value {
     let mut body = bare_run_body(node, action, inputs.clone(), nonce);
-    if is_destructive_action(action) {
+    if is_destructive_action(action, &inputs) {
         body["confirm"] = confirm_for(node, action, &inputs);
     }
     body
@@ -417,16 +418,16 @@ fn bare_run_body(node: &str, action: &str, inputs: Value, nonce: u32) -> Value {
     json!({ "node": node, "action": action, "inputs": inputs, "nonce": uuid(nonce) })
 }
 
-fn is_destructive_action(action: &str) -> bool {
+fn is_destructive_action(action: &str, inputs: &Value) -> bool {
     use ragon_web_server::admin::registry;
-    static DANGER: std::sync::OnceLock<std::collections::BTreeSet<String>> = std::sync::OnceLock::new();
-    let danger = DANGER.get_or_init(|| {
-        let policy: Value = serde_json::from_str(include_str!("../policy.json")).unwrap();
-        let actions = &policy["adminActions"];
-        let actions = actions.get("actions").unwrap_or(actions);
-        actions.as_object().unwrap().iter().filter(|(_, v)| v["risk"] == "danger").map(|(k, _)| k.clone()).collect()
-    });
-    danger.contains(action) || registry::OPERATIONS.iter().any(|op| op.binding == registry::Binding::Catalogue && op.destructive && op.id == action)
+    use ragon_web_server::policy::Policy;
+    static POLICY: std::sync::OnceLock<Policy> = std::sync::OnceLock::new();
+    let policy = POLICY.get_or_init(Policy::embedded);
+    let pair_danger = matches!(action, "signal.pair-code" | "chat.pair-code")
+        && Roles.role_of(inputs["user"].as_str().unwrap_or_default()).as_deref() != Some("user");
+    pair_danger
+        || (policy.admin_actions.actions().contains_key(action) && policy.admin_actions.effective(action, inputs).risk == "danger")
+        || registry::OPERATIONS.iter().any(|op| op.binding == registry::Binding::Catalogue && op.destructive && op.id == action)
 }
 
 /// The confirm object of `action` on `node`: the target is the operation's target field, else the node.
@@ -911,18 +912,25 @@ async fn a_risky_action_asks_for_step_up_only_over_the_overlay() {
 #[tokio::test]
 async fn danger_asks_for_step_up_everywhere_and_the_primary_resolves_the_risk() {
     let env = env("t7-danger", true, &[]).await;
+    let asked_step_up = |(status, body): (StatusCode, String), label: &str| {
+        let reply = json_of(&body);
+        assert_eq!(
+            (status, reply["stepUp"].as_str(), reply["risk"].as_str()),
+            (StatusCode::PRECONDITION_REQUIRED, Some("required"), Some("danger")),
+            "{label}: {body}"
+        );
+    };
     for peer in ["127.0.0.1", "192.168.1.9", "100.100.100.100"] {
-        let (status, body) = send(&env, &Spec::post("run", run_body(N1, "node.disable", json!({}), 1)).from(peer)).await;
-        assert_eq!((status, json_of(&body)["risk"].as_str().unwrap_or("")), (StatusCode::PRECONDITION_REQUIRED, "danger"), "{peer}");
+        asked_step_up(send(&env, &Spec::post("run", run_body(N1, "node.disable", json!({}), 1)).from(peer)).await, peer);
     }
     // A `when` rule of the catalogue: an invite for an admin is danger, for a user it needs no password.
     let invite = |role: &str, nonce: u32| Spec::post("run", run_body(N1, "node.user.invite", json!({ "role": role, "expires": "1d" }), nonce));
-    assert_eq!(send(&env, &invite("admin", 2)).await.0, StatusCode::PRECONDITION_REQUIRED);
+    asked_step_up(send(&env, &invite("admin", 2)).await, "invite admin");
     assert_eq!(send(&env, &invite("user", 3)).await.0, StatusCode::OK);
     // The primary's own rule: a pair code for an admin, or for a person it cannot name, is danger.
     let code = |user: &str, nonce: u32| Spec::post("run", run_body(N1, "signal.pair-code", json!({ "user": user, "ttl": "1h" }), nonce));
-    assert_eq!(send(&env, &code("boss", 4)).await.0, StatusCode::PRECONDITION_REQUIRED);
-    assert_eq!(send(&env, &code("nobody", 5)).await.0, StatusCode::PRECONDITION_REQUIRED);
+    asked_step_up(send(&env, &code("boss", 4)).await, "pair-code boss");
+    asked_step_up(send(&env, &code("nobody", 5)).await, "pair-code nobody");
     assert_eq!(send(&env, &code("ana", 6)).await.0, StatusCode::OK);
 }
 
@@ -1346,11 +1354,13 @@ async fn the_unversioned_route_refuses_a_confirm_naming_another_target() {
     other_node["nodeId"] = json!(N2);
     let mut other_target = right.clone();
     other_target["target"] = json!(N2);
+    let mut padded_target = right.clone();
+    padded_target["target"] = json!(format!(" {N1} "));
     let mut other_action = right.clone();
     other_action["action"] = json!("node.remove");
     let mut extra = right.clone();
     extra["stray"] = json!(1);
-    for bad in [other_node, other_target, other_action, extra] {
+    for bad in [other_node, other_target, padded_target, other_action, extra] {
         body["confirm"] = bad.clone();
         let (status, text) = send(&env, &Spec::post("run", body.clone())).await;
         assert_eq!((status, json_of(&text)["code"].clone()), (StatusCode::BAD_REQUEST, json!("invalid_confirmation")), "{bad} {text}");
@@ -1370,16 +1380,77 @@ async fn the_unversioned_route_holds_a_registry_flagged_action_to_its_confirm() 
     let missing = bare_run_body(N1, "node.group.remove", inputs.clone(), 1);
     let (status, text) = send(&env, &Spec::post("run", missing)).await;
     assert_eq!((status, json_of(&text)["code"].clone()), (StatusCode::PRECONDITION_REQUIRED, json!("confirmation_required")), "{text}");
-    let mut wrong = bare_run_body(N1, "node.group.remove", inputs.clone(), 2);
-    wrong["confirm"] = json!({ "action": "node.group.remove", "nodeId": N1, "target": "Alpha" });
-    let (status, text) = send(&env, &Spec::post("run", wrong)).await;
-    assert_eq!((status, json_of(&text)["code"].clone()), (StatusCode::BAD_REQUEST, json!("invalid_confirmation")), "{text}");
+    for (nonce, bad_target) in [(2, "Alpha"), (3, "beta"), (4, "BETA"), (5, " Beta"), (6, "Beta "), (7, " Beta ")] {
+        let mut wrong = bare_run_body(N1, "node.group.remove", inputs.clone(), nonce);
+        wrong["confirm"] = json!({ "action": "node.group.remove", "nodeId": N1, "target": bad_target });
+        let (status, text) = send(&env, &Spec::post("run", wrong)).await;
+        assert_eq!((status, json_of(&text)["code"].clone()), (StatusCode::BAD_REQUEST, json!("invalid_confirmation")), "{bad_target:?}: {text}");
+    }
     // Named right, it goes on to the step-up the route already asks for.
-    let right = run_body(N1, "node.group.remove", inputs, 3);
+    let right = run_body(N1, "node.group.remove", inputs, 8);
     assert_eq!(right["confirm"]["target"], "Beta");
     let (status, text) = send(&env, &Spec::post("run", right)).await;
     assert_eq!((status, json_of(&text)["stepUp"].clone()), (StatusCode::PRECONDITION_REQUIRED, json!("required")), "{text}");
     assert_eq!(runs(&env), 0);
+}
+
+/// Pair codes stay on `/api/admin/run` because only the primary knows whether `inputs.user` is an
+/// admin: without `confirm` an admin target is refused 428 `confirmation_required`; with `{ action,
+/// nodeId: node, target: node }` it reaches step-up (and runs once stepped up), and a regular user
+/// target accepts the same confirm without needing step-up.
+#[tokio::test]
+async fn the_unversioned_route_requires_and_accepts_confirm_on_pair_codes() {
+    let env = env("x12-pair-code", true, &[]).await;
+    real_step_up(&env);
+    let mut nonce = 1;
+    for action in ["signal.pair-code", "chat.pair-code"] {
+        let admin_inputs = json!({ "user": "boss", "ttl": "1h" });
+        let confirm = json!({ "action": action, "nodeId": N1, "target": N1 });
+
+        // Without confirm, an admin target fails 428 confirmation_required before step-up.
+        let missing = bare_run_body(N1, action, admin_inputs.clone(), nonce);
+        nonce += 1;
+        let (status, text) = send(&env, &Spec::post("run", missing)).await;
+        assert_eq!(
+            (status, json_of(&text)["code"].as_str(), json_of(&text)["stepUp"].as_str()),
+            (StatusCode::PRECONDITION_REQUIRED, Some("confirmation_required"), None),
+            "{action}: {text}"
+        );
+
+        // With confirm, it reaches step-up instead of confirmation_required.
+        let mut with_confirm = bare_run_body(N1, action, admin_inputs.clone(), nonce);
+        nonce += 1;
+        with_confirm["confirm"] = confirm.clone();
+        let (status, text) = send(&env, &Spec::post("run", with_confirm)).await;
+        assert_eq!(
+            (status, json_of(&text)["stepUp"].as_str(), json_of(&text)["risk"].as_str(), json_of(&text)["code"].as_str()),
+            (StatusCode::PRECONDITION_REQUIRED, Some("required"), Some("danger"), None),
+            "{action}: {text}"
+        );
+
+        // With confirm and step-up token, it runs (not 428); without confirm, the token is not spent.
+        let token = token_for(&env, action, N1, &admin_inputs).await;
+        let mut unconfirmed_with_token = bare_run_body(N1, action, admin_inputs.clone(), nonce);
+        nonce += 1;
+        unconfirmed_with_token["stepUp"] = json!(token);
+        let (status, text) = send(&env, &Spec::post("run", unconfirmed_with_token)).await;
+        assert_eq!((status, json_of(&text)["code"].as_str()), (StatusCode::PRECONDITION_REQUIRED, Some("confirmation_required")), "{action}: {text}");
+
+        let mut confirmed_with_token = bare_run_body(N1, action, admin_inputs, nonce);
+        nonce += 1;
+        confirmed_with_token["confirm"] = confirm.clone();
+        confirmed_with_token["stepUp"] = json!(token);
+        let (status, text) = send(&env, &Spec::post("run", confirmed_with_token)).await;
+        assert_eq!(status, StatusCode::OK, "{action}: {text}");
+
+        // For a non-admin user, the server accepts the same confirm even though it resolves risky.
+        let mut regular = bare_run_body(N1, action, json!({ "user": "ana", "ttl": "1h" }), nonce);
+        nonce += 1;
+        regular["confirm"] = confirm;
+        let (status, text) = send(&env, &Spec::post("run", regular)).await;
+        assert_eq!(status, StatusCode::OK, "{action} regular user: {text}");
+    }
+    assert_eq!(runs(&env), 4);
 }
 
 /// Every action the Admin REST register marks destructive asks for step-up on `/api/admin/run`
