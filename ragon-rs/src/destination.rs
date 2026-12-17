@@ -362,14 +362,24 @@ fn bind(
     name: &str,
     addresses: &[SocketAddr],
 ) -> reqwest::ClientBuilder {
-    let dns: Vec<_> = reachable_first(addresses)
+    let dns: Vec<_> = dial_order(addresses, cfg!(target_os = "macos"))
         .into_iter()
         .map(|a| SocketAddr::new(a.ip(), 0))
         .collect();
     builder.resolve_to_addrs(name, &dns)
 }
 
-/// The addresses a client should try, in order. A `.local` name resolves to an IPv6 link-local
+/// The addresses a client should try, in order: on macOS the reachable ones first, elsewhere as the
+/// resolver gave them. The platform is an argument so that a test on any platform covers both.
+fn dial_order(addresses: &[SocketAddr], macos: bool) -> Vec<SocketAddr> {
+    if macos {
+        reachable_first(addresses)
+    } else {
+        addresses.to_vec()
+    }
+}
+
+/// The macOS order. A `.local` name resolves to an IPv6 link-local
 /// address (`fe80::/10`) ahead of the IPv4 one on macOS; the binding drops the interface scope, so
 /// that address cannot be reached ("No route to host", os error 65). Link-local IPv6 addresses go
 /// last, and are dropped when any other address exists.
@@ -490,6 +500,15 @@ mod tests {
         assert_eq!(reachable_first(&[ll, global, v4]), vec![v4, global]);
         assert_eq!(reachable_first(&[ll, v4]), vec![v4]);
         assert_eq!(reachable_first(&[ll]), vec![ll]);
+    }
+
+    #[test]
+    fn only_macos_changes_the_order_of_the_addresses() {
+        let ll: SocketAddr = "[fe80::1]:8000".parse().unwrap();
+        let global: SocketAddr = "[2001:db8::1]:8000".parse().unwrap();
+        let v4: SocketAddr = "192.0.2.7:8000".parse().unwrap();
+        assert_eq!(dial_order(&[ll, global, v4], false), vec![ll, global, v4]);
+        assert_eq!(dial_order(&[ll, global, v4], true), vec![v4, global]);
     }
 
     thread_local! {
