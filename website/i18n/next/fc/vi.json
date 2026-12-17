@@ -1,9 +1,9 @@
 {
   "fc.heading": "Máy của tôi có chạy được không?",
-  "fc.lead": "Mới trong 0.9.10: mỗi dòng ứng với một dòng chip và dung lượng bộ nhớ từ phép đo thẻ tương thích (đọc 32K token và ghi 400 token), kèm lệnh kiểm tra chỉ đọc; tốc độ mặc định của 0.9.10 đo ngày 6 tháng 12 năm 2026 nằm ở bảng hiệu năng bên dưới. Máy vật lý 32 GB bị từ chối kèm thông báo GiB. Trang này không đọc gì từ trình duyệt và không gửi đi bất cứ thứ gì.",
-  "fc.cmd.availability": "Các lệnh này sẽ chạy được khi bản phát hành mới nhất đã công bố có cả fit.sh và fit.ps1 để tải xuống.",
   "fc.cmd.unix_label": "macOS và Linux",
   "fc.cmd.windows_label": "Windows qua PowerShell",
+  "fc.cmd.copy": "Sao chép",
+  "fc.cmd.copied": "Đã sao chép",
   "fc.col.machine": "Chip và bộ nhớ",
   "fc.col.tier": "Mức",
   "fc.col.reading": "Đọc",

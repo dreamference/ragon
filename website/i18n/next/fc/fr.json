@@ -1,9 +1,9 @@
 {
   "fc.heading": "Fonctionnera-t-il sur ma machine ?",
-  "fc.lead": "Nouveau dans 0.9.10 : une ligne par famille de puce et taille mémoire issue des mesures d'aptitude (lecture 32K jetons et écriture 400 jetons), accompagnée d'une commande de vérification en lecture seule ; les débits par défaut de 0.9.10 mesurés le 6 décembre 2026 figurent dans le tableau ci-dessous. Les machines physiques de 32 GB sont refusées avec un message clair en GiB. Cette page ne lit rien dans votre navigateur et n'envoie rien.",
-  "fc.cmd.availability": "Ces commandes fonctionneront dès que la dernière version publiée proposera fit.sh et fit.ps1 en téléchargement.",
   "fc.cmd.unix_label": "macOS et Linux",
   "fc.cmd.windows_label": "Windows avec PowerShell",
+  "fc.cmd.copy": "Copier",
+  "fc.cmd.copied": "Copié",
   "fc.col.machine": "Puce et mémoire",
   "fc.col.tier": "Niveau",
   "fc.col.reading": "Lecture",

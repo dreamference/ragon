@@ -1,9 +1,9 @@
 {
   "fc.heading": "E go fit run for my machine?",
-  "fc.lead": "New for 0.9.10: one row for each chip family and memory size from di fit-card check (32K-token read and 400-token write), plus read-only check command; 0.9.10 default speed wey dem measure 6 December 2026 dey di benchmark table for down. Physical 32 GB machine no go gree start with plain GiB message. Dis page no dey read anything from your browser and e no dey send anything.",
-  "fc.cmd.availability": "Dis commands go work when di latest release wey dem don publish get fit.sh and fit.ps1 for download.",
   "fc.cmd.unix_label": "macOS wit Linux",
   "fc.cmd.windows_label": "Windows wit PowerShell",
+  "fc.cmd.copy": "Copy am",
+  "fc.cmd.copied": "Don copy",
   "fc.col.machine": "Chip wit memory",
   "fc.col.tier": "Level wey e dey",
   "fc.col.reading": "How e dey read",

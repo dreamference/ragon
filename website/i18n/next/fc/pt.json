@@ -1,9 +1,9 @@
 {
   "fc.heading": "Vai rodar na minha máquina?",
-  "fc.lead": "Novo na 0.9.10: uma linha por família de processador e tamanho de memória das medições de adequação (leitura de 32K tokens e escrita de 400 tokens), mais um comando de verificação só de leitura; as velocidades predefinidas da 0.9.10 medidas a 6 de dezembro de 2026 estão na tabela abaixo. Máquinas físicas de 32 GB são recusadas com mensagem em GiB. Esta página nada lê do navegador nem envia nada.",
-  "fc.cmd.availability": "Estes comandos funcionarão quando a versão publicada mais recente disponibilizar fit.sh e fit.ps1 para download.",
   "fc.cmd.unix_label": "macOS e Linux",
   "fc.cmd.windows_label": "Windows pelo PowerShell",
+  "fc.cmd.copy": "Copiar",
+  "fc.cmd.copied": "Copiado",
   "fc.col.machine": "Chip e memória",
   "fc.col.tier": "Nível",
   "fc.col.reading": "Leitura",

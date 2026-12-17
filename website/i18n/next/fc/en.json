@@ -1,9 +1,9 @@
 {
   "fc.heading": "Will it run on my machine?",
-  "fc.lead": "New in 0.9.10: one row per chip family and memory size from the fit-card measurements (32K-token read and 400-token write), plus a read-only check command; 0.9.10 default speeds measured 6 December 2026 are in the benchmark table below. Physical 32 GB machines are refused with a plain message in GiB. This page reads nothing from your browser and sends nothing.",
-  "fc.cmd.availability": "These commands work once the latest published release includes both fit.sh and fit.ps1 as downloads.",
   "fc.cmd.unix_label": "macOS and Linux",
   "fc.cmd.windows_label": "Windows via PowerShell",
+  "fc.cmd.copy": "Copy",
+  "fc.cmd.copied": "Copied",
   "fc.col.machine": "Chip and memory",
   "fc.col.tier": "Tier",
   "fc.col.reading": "Reading",

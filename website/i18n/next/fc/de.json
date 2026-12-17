@@ -1,9 +1,9 @@
 {
   "fc.heading": "Läuft es auf meinem Rechner?",
-  "fc.lead": "Neu in 0.9.10: eine Zeile pro Chipfamilie und Speichergröße aus den Fit-Card-Messungen (32K-Token-Lesen und 400-Token-Schreiben) samt schreibgeschütztem Prüfbefehl; die am 6. Dezember 2026 gemessenen Standardgeschwindigkeiten von 0.9.10 stehen unten in der Benchmark-Tabelle. Physische 32-GB-Rechner werden mit klarer GiB-Meldung abgelehnt. Diese Seite liest nichts aus deinem Browser und sendet nichts.",
-  "fc.cmd.availability": "Diese Befehle funktionieren, sobald die neueste veröffentlichte Version fit.sh und fit.ps1 zum Download anbietet.",
   "fc.cmd.unix_label": "macOS und Linux",
   "fc.cmd.windows_label": "Windows über PowerShell",
+  "fc.cmd.copy": "Kopieren",
+  "fc.cmd.copied": "Kopiert",
   "fc.col.machine": "Chip und Speicher",
   "fc.col.tier": "Stufe",
   "fc.col.reading": "Lesen",

@@ -1,9 +1,9 @@
 {
   "fc.heading": "自分のマシンで動きますか？",
-  "fc.lead": "0.9.10 の新機能：適合カード計測（32K トークン読込・400 トークン書込）に基づくチップ系統・メモリ容量ごとの一覧と読み取り専用の確認コマンドです。2026 年 12 月 6 日計測の 0.9.10 既定速度は下のベンチマーク表にあります。物理 32 GB マシンは GiB 表示で拒否されます。このページはブラウザから何も読み取らず送信もしません。",
-  "fc.cmd.availability": "これらのコマンドは、公開済みの最新リリースで fit.sh と fit.ps1 の両方をダウンロードできるようになると使えます。",
   "fc.cmd.unix_label": "macOS と Linux",
   "fc.cmd.windows_label": "Windows（PowerShell 経由）",
+  "fc.cmd.copy": "コピー",
+  "fc.cmd.copied": "コピーしました",
   "fc.col.machine": "チップとメモリ",
   "fc.col.tier": "区分",
   "fc.col.reading": "読み取り",
