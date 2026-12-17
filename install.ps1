@@ -557,7 +557,8 @@ function Save-NodeRecord($Paths, [string]$Tag, [string[]]$Created, [int]$Port, [
 }
 
 # Installs the node. $Tools: Ragon (the placed ragon.exe), Sc, Icacls, Sshd (paths of executables).
-# $Hooks: UserExists, NewUser, RemoveUser, AddPath, RemovePath, RestartSshd, OwnerSid, RevokeCounters (scriptblocks).
+# $Hooks: UserExists, NewUser, RemoveUser, AddPath, RemovePath, RestartSshd, OwnerSid, RevokeCounters,
+# RemoveFirewall (scriptblocks).
 # Called only after every download has been checked. $ClientBinaries are the unpacked executables
 # to place next to ragon.exe; $Expect holds the SHA-256 each was checked with (Binaries, by file
 # name) and the engine zip's (Engine): both are checked again once copied where users cannot write.
@@ -719,11 +720,7 @@ function Uninstall-RagonNode($Paths, $Tools, $Hooks, [string]$SshdConfig, [bool]
         Start-Sleep -Seconds 2
         Invoke-NodeNative $Tools.Sc @("delete", $NodeServiceName) | Out-Null
         # The supervisor's firewall rules, by their names (never the client's Ragon-mDNS-* rules).
-        if (Get-Command Get-NetFirewallRule -ErrorAction SilentlyContinue) {
-            try {
-                Get-NetFirewallRule -Name "Ragon-Node-$NodeServiceName-mDNS", "Ragon-Node-$NodeServiceName-Web", "Ragon-Node-$NodeServiceName-TCP" -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
-            } catch { }
-        }
+        & $Hooks.RemoveFirewall @("Ragon-Node-$NodeServiceName-mDNS", "Ragon-Node-$NodeServiceName-Web", "Ragon-Node-$NodeServiceName-TCP")
         & $Hooks.RevokeCounters $NodeServiceName
     }
     $Removed += "service"
@@ -1069,6 +1066,14 @@ try {
                     -AccountNeverExpires -Description "Ragon node jobs" | Out-Null
             }
             RemoveUser = { param($Name) Remove-LocalUser -Name $Name -ErrorAction SilentlyContinue }
+            RemoveFirewall = {
+                param([string[]]$Names)
+                if (Get-Command Get-NetFirewallRule -ErrorAction SilentlyContinue) {
+                    try {
+                        Get-NetFirewallRule -Name $Names -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+                    } catch { }
+                }
+            }
             # The machine PATH, so the job account (which has no profile of its own) finds `ragon`.
             AddPath = {
                 param($Dir)
