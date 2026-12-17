@@ -3718,3 +3718,64 @@ async fn x13_a_key_and_a_session_each_get_their_own_rate_limit_and_a_429_with_re
     env.server.admin.clock.advance(1);
     assert_eq!(send(&env, &inventory).await.0, StatusCode::OK);
 }
+
+fn x13_small() -> ragon_web_server::admin::ratelimit::Limits {
+    use ragon_web_server::admin::ratelimit::{Bucket, Limits};
+    Limits { reads: Bucket { per_minute: 60, burst: 3 }, writes: Bucket { per_minute: 6, burst: 1 } }
+}
+
+#[tokio::test]
+async fn x13_refusals_unknown_routes_downloads_and_replays_are_charged_as_they_should_be() {
+    let env = env("x13-charge", true, &[]).await;
+    let store = Arc::new(KeyStore::new(env.server.admin.clock.clone(), None));
+    env.server.admin.set_parts(move |parts| parts.keys = store);
+    let read = rest_key(&env, "read", &["status"], 1).await;
+    env.server.admin.set_rate_limits(x13_small());
+    // An out-of-scope command (403) holds a read token: a flood of refusals ends in 429.
+    let mut codes = Vec::new();
+    for n in 0..6u32 {
+        let mut change = rest_post(N1, "messengers/chat:stop", json!({}), 40 + n).as_token(read);
+        change.origin = None;
+        codes.push(send(&env, &change).await.0);
+    }
+    assert_eq!(&codes[..3], &[StatusCode::FORBIDDEN; 3]);
+    assert_eq!(codes[5], StatusCode::TOO_MANY_REQUESTS);
+    env.server.admin.set_rate_limits(x13_small());
+    // Unknown and human-only routes keep answering the key's hidden 404, however often.
+    for n in 0..8u32 {
+        let mut hidden = Spec::post("v1/session/unlock", json!({"password": "x"})).as_token(read);
+        hidden.origin = None;
+        assert_eq!(send(&env, &hidden).await.0, StatusCode::NOT_FOUND, "{n}");
+        assert_eq!(send(&env, &Spec::post("no-such-route", json!({}))).await.0, StatusCode::NOT_FOUND, "{n}");
+    }
+    // The page's POST download of a job is a read: it never meets the one-token write bucket.
+    env.server.admin.set_rate_limits(ragon_web_server::admin::ratelimit::Limits { reads: ragon_web_server::admin::ratelimit::Bucket { per_minute: 60, burst: 50 }, writes: x13_small().writes });
+    for _ in 0..8 {
+        assert_ne!(send(&env, &Spec::post("jobs/j1/download", json!({}))).await.0, StatusCode::TOO_MANY_REQUESTS);
+    }
+    // A replay of an answered write reads the stored answer: it never takes a write token.
+    let first = Spec::post("run", run_body(N1, "chat.stop", json!({}), 300));
+    assert_ne!(send(&env, &first).await.0, StatusCode::TOO_MANY_REQUESTS);
+    for _ in 0..6 {
+        assert_ne!(send(&env, &first).await.0, StatusCode::TOO_MANY_REQUESTS);
+    }
+}
+
+#[tokio::test]
+async fn x13_the_accounts_off_owner_is_one_credential_whatever_header_it_adds() {
+    let env = env("x13-owner", false, &[]).await;
+    env.server.admin.set_rate_limits(x13_small());
+    let code = auth::issue_login_code(&env.server.config.state_dir).unwrap();
+    let login = Request::builder().uri(format!("/login?code={code}")).header(header::HOST, HOST).body(Body::empty()).unwrap();
+    let response = server::router(env.server.clone()).oneshot(login).await.unwrap();
+    let cookie: &'static str = Box::leak(response.headers().get(header::SET_COOKIE).unwrap().to_str().unwrap().split(';').next().unwrap().to_string().into_boxed_str());
+    let mut last = StatusCode::OK;
+    for n in 0..8u32 {
+        let fresh: &'static str = Box::leak(format!("e30.eyJhdWQiOiJyYWdvbi13ZWIifQ.fresh{n}").into_boxed_str());
+        let mut spec = Spec::get("nodes");
+        spec.token = Some(fresh);
+        spec.headers.push(("cookie", cookie));
+        last = send(&env, &spec).await.0;
+    }
+    assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
+}
