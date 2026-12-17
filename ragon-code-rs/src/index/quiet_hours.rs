@@ -5,6 +5,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const BLOCKED: &str = "no index start inside background quiet hours (UTC)";
+const PAUSED: &str = "indexing is paused on this node";
 const UNREADABLE: &str = "background quiet hours could not be read: no index start";
 
 fn minutes(value: &str) -> Option<u64> {
@@ -49,7 +50,11 @@ pub(crate) fn refusal_with_clock(
     home: &Path,
     now: impl FnOnce() -> SystemTime,
 ) -> Option<&'static str> {
-    let path = home.join(".config/dreamference/config.toml");
+    let dir = home.join(".config/dreamference");
+    if dir.join("index-paused").exists() {
+        return Some(PAUSED);
+    }
+    let path = dir.join("config.toml");
     let document = match std::fs::read_to_string(path) {
         Ok(document) => document,
         Err(error) if error.kind() == ErrorKind::NotFound => return None,

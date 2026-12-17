@@ -43,6 +43,7 @@ from pathlib import Path
 from typing import Any, Final
 
 PLACEMENT_FILE: Final[str] = "placement.json"
+MAINTENANCE_FILE: Final[str] = "maintenance.json"
 MODELS_FILE: Final[str] = "account-models.json"
 LAST_FILE: Final[str] = "placement-last.json"
 PLACE_PATH: Final[str] = "/ragon/v1/sessions/place"
@@ -121,6 +122,7 @@ class Config:
     key: bytes = b""
     primary: Target | None = None
     peers: dict[str, Peer] = field(default_factory=dict)
+    rules: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 @dataclass
@@ -378,6 +380,66 @@ class GatePlacement:
         return json.loads(raw)
 
     @classmethod
+    def rules_of(cls, value: Any) -> dict[str, dict[str, Any]]:  # noqa: ANN401
+        """Optional per-node placement rules (`accepts`, `reservedUser`, `reservedGroup`)."""
+        if not isinstance(value, dict):
+            return {}
+        parsed: dict[str, dict[str, Any]] = {}
+        for nid, raw in value.items():
+            if not isinstance(nid, str) or not nid or not isinstance(raw, dict):
+                continue
+            accepts = raw.get("accepts", True)
+            res_user = raw.get("reservedUser")
+            res_group = raw.get("reservedGroup")
+            parsed[nid] = {
+                "accepts": accepts is not False,
+                "reservedUser": res_user if isinstance(res_user, str) and res_user else None,
+                "reservedGroup": res_group if isinstance(res_group, str) and res_group else None,
+            }
+        return parsed
+
+    def check_maintenance(self) -> Decision | None:
+        """Returns a 503 `maintenance` refusal when an unexpired `maintenance.json` is active."""
+        path = self.state_dir / MAINTENANCE_FILE
+        try:
+            data = self.read_state(path)
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError, RecursionError):
+            return Decision(
+                REFUSE,
+                status=HTTP_UNAVAILABLE,
+                message="Node is under maintenance.",
+                code="maintenance",
+            )
+        if not isinstance(data, dict) or data.get("active") is not True:
+            return None
+        expires = data.get("expiresAt")
+        if (
+            isinstance(expires, int | float)
+            and not isinstance(expires, bool)
+            and self.clock() >= float(expires)
+        ):
+            return None
+        msg = data.get("message")
+        text = msg.strip() if isinstance(msg, str) and msg.strip() else "Node is under maintenance."
+        return Decision(REFUSE, status=HTTP_UNAVAILABLE, message=text, code="maintenance")
+
+    @staticmethod
+    def node_allows_user(config: Config, node_id: str, user: str, groups: list[str]) -> bool:
+        """Whether `config.rules` permits `user` (with `groups`) to attach to `node_id`."""
+        rule = config.rules.get(node_id)
+        if rule is None:
+            return True
+        if rule.get("accepts") is False:
+            return False
+        res_user = rule.get("reservedUser")
+        if isinstance(res_user, str) and res_user and user != res_user:
+            return False
+        res_group = rule.get("reservedGroup")
+        return not (isinstance(res_group, str) and res_group and res_group not in groups)
+
+    @classmethod
     def parse(cls, data: dict[str, Any]) -> Config | None:
         """A `Config` from the file's object; None when it is unusable (then nothing is placed)."""
         node_id, role = data.get("node_id"), data.get("role")
@@ -386,7 +448,13 @@ class GatePlacement:
             return None
         if not isinstance(capacity, int) or isinstance(capacity, bool) or capacity < 1:
             return None
-        config = Config(node_id, role, capacity, cls.models_of(data.get("models")))
+        config = Config(
+            node_id,
+            role,
+            capacity,
+            cls.models_of(data.get("models")),
+            rules=cls.rules_of(data.get("rules")),
+        )
         if role == SECONDARY:
             key = cls.key_of(data.get("key"))
             primary = cls.target_of(data.get("primary"))
@@ -560,15 +628,32 @@ class GatePlacement:
             hint: What the client or secondary asked for; only `model` is read.
             via: The secondary that asked, or None for an attach at the primary.
         """
+        maint = self.check_maintenance()
+        if maint is not None:
+            return maint
         try:
             model = self.account_model(user) or hint.get("model")
         except (OSError, ValueError, RecursionError):
             return self.refusal(503, "Account model unavailable.", "no_node")
-        chosen = Rule.choose(self.last_table().get(user), await self.views(config), model)
+        raw_groups = hint.get("groups")
+        groups = (
+            [g for g in raw_groups if isinstance(g, str)] if isinstance(raw_groups, list) else []
+        )
+        eligible = [
+            v
+            for v in await self.views(config)
+            if self.node_allows_user(config, v.node_id, user, groups)
+        ]
+        chosen = Rule.choose(self.last_table().get(user), eligible, model)
         if chosen is None or not self.room(self.issued):
             return Decision(
                 REFUSE, status=503, message="No node can take the session now.", code="no_node"
             )
+        return self._dispatch_chosen(config, chosen, user, via)
+
+    def _dispatch_chosen(
+        self, config: Config, chosen: View, user: str, via: str | None
+    ) -> Decision:
         if via is None:
             if chosen.primary:
                 return Decision(LOCAL)

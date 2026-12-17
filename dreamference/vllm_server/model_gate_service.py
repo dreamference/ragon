@@ -1325,6 +1325,9 @@ class ModelGateService:
         Without `placement.json` it is always here. A secondary asks the primary with the user's
         own bearer and serves here only when the primary cannot be reached at all.
         """
+        maint = self.placement.check_maintenance()
+        if maint is not None:
+            return maint
         local = gate_placement.Decision(gate_placement.LOCAL)
         if config is None:
             return local
