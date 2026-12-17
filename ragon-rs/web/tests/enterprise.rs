@@ -50,7 +50,12 @@ async fn accounts(seen: Seen) -> String {
             let peer = head.lines().find_map(|l| l.strip_prefix("X-Ragon-Peer: ")).unwrap_or_default().to_string();
             let body: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
             seen.lock().unwrap().push((first.clone(), peer, body.clone()));
-            let (status, answer) = if first.contains("/internal/enterprise/start") {
+            let slow = json!({ "error": "rate-limited", "error_description": "Too many attempts.", "retry_after": 17 });
+            let (status, answer) = if body["purpose"] == "busy" || body["username"] == "busy" {
+                (429, slow)
+            } else if body["code"] == "busy" {
+                (200, json!({ "ok": false, "purpose": "signin", "reason": "rate-limited", "message": "Too many attempts.", "retry_after": 17 }))
+            } else if first.contains("/internal/enterprise/start") {
                 (200, json!({ "authorization_url": "https://idp.test/auth?state=s1", "handle": "handle-1", "max_age": 300 }))
             } else if first.contains("/internal/enterprise/callback") {
                 match body["code"].as_str() {
@@ -232,4 +237,51 @@ fn the_login_script_calls_the_mode_route_with_get_and_keeps_its_return_and_no_st
     assert!(script.contains(r#"firstReturn === "/device?company=1""#));
     assert!(script.contains("firstReturn = r.body.return_to"));
     assert!(!script.contains("r.ok ? store(r.body) : fresh()"));
+}
+
+#[tokio::test]
+async fn a_limited_call_says_when_to_retry_and_keeps_the_browser_cookie() {
+    let seen = Seen::default();
+    let (server, dir) = web(seen.clone()).await;
+    let origin = "http://127.0.0.1:3100";
+    let cookie = "ragon_enterprise=handle-1";
+
+    let start = send(&server, post("/auth/enterprise/start", origin, "", json!({ "purpose": "busy" }))).await;
+    let first = send(&server, post("/auth/enterprise/first", origin, cookie, json!({ "username": "busy" }))).await;
+    for limited in [start, first] {
+        assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(limited.headers()[header::RETRY_AFTER], "17");
+        assert!(limited.headers().get(header::SET_COOKIE).is_none());
+    }
+    let back = send(&server, get("/auth/enterprise/callback?state=s1&code=busy", cookie)).await;
+    assert_eq!(back.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(back.headers()[header::RETRY_AFTER], "17");
+    assert!(back.headers().get(header::SET_COOKIE).is_none(), "the sign-in can still be finished");
+    assert!(text(back).await.contains("Too many attempts."));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Behind the node's own reverse proxy the browser is the last forwarded address, not the proxy.
+#[tokio::test]
+async fn every_enterprise_call_names_the_browser_behind_a_proxy() {
+    let seen = Seen::default();
+    let (server, dir) = web(seen.clone()).await;
+    let origin = "http://127.0.0.1:3100";
+    let cookie = "ragon_enterprise=handle-1";
+
+    for request in [
+        post("/auth/enterprise/start", origin, "", json!({})),
+        get("/auth/enterprise/callback?state=s1&code=signin", cookie),
+        post("/auth/enterprise/session", origin, cookie, json!({})),
+        post("/auth/enterprise/first", origin, cookie, json!({})),
+        get("/auth/enterprise/mode", ""),
+    ] {
+        let mut request = request;
+        request.headers_mut().insert("x-forwarded-for", "198.51.100.1, 203.0.113.9".parse().unwrap());
+        request.extensions_mut().insert(axum::extract::ConnectInfo(std::net::SocketAddr::from(([127, 0, 0, 1], 40000))));
+        send(&server, request).await;
+    }
+    let peers: Vec<String> = seen.lock().unwrap().iter().map(|call| call.1.clone()).collect();
+    assert_eq!(peers, vec!["203.0.113.9"; 5]);
+    let _ = std::fs::remove_dir_all(dir);
 }
