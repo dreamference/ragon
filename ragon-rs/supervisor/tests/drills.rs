@@ -319,6 +319,8 @@ fn the_canary_passes_against_the_stand_in_and_fails_where_nothing_answers() {
 /// A model copy received by the forced command's code is taken in by the supervising service:
 /// copied into `models` beside the state directory while the engine serves, then swapped in with
 /// the engine stopped, after which the engine serves again (src/model_inbox.rs).
+// The model inbox rides the jobs folder, which the Mac node refuses until its job runner exists.
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn a_model_copy_goes_in_place_and_the_engine_serves_again() {
     use ragon_supervisor::model_inbox::{self, Wanted};
