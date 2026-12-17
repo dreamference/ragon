@@ -2786,6 +2786,12 @@ def strix_machine(home, **facts):
     }
 
 
+POWER_HINT = (
+    'for the node to return after a power loss, set "Restore on AC power loss" / '
+    '"Power on after power failure" in the PC\'s firmware; Ragon cannot set it'
+)
+
+
 def run_strix(
     home, release_server, *args, kernel="7.0.0-43-generic", env=None, machine=None, **kwargs
 ):
@@ -2823,6 +2829,8 @@ def test_a_strix_halo_is_a_node_by_default_and_prints_its_facts(tmp_path, releas
     admin = logged(tmp_path, "admin.log")
     assert "host setup" in admin and "model download" in admin and "server start" in admin
     assert admin.index("host setup") < admin.index("model download") < admin.index("server start")
+    # An AMD node is told once what its firmware needs after a power cut.
+    assert out.count(POWER_HINT) == 1
 
 
 def test_a_strix_halo_user_outside_the_gpu_groups_is_offered_usermod(tmp_path, release_server):
