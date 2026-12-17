@@ -88,6 +88,7 @@ describe("A56 energy", () => {
     }), "node-beta", "24h");
     expect(memberUnavailable).toEqual({
       telemetry: null,
+      telemetryUnavailable: true,
       quietHours: null,
       unavailableReason: expectedReason,
       quietHoursUnavailable: true,
