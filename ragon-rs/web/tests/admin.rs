@@ -903,6 +903,7 @@ async fn an_account_with_no_password_cannot_use_what_needs_step_up() {
     let (status, body) = send(&env, &Spec::post("run", run_body(N1, "node.disable", json!({}), 1))).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(json_of(&body)["needsPassword"], true);
+    assert_eq!(json_of(&body)["refused"], "no_password");
     assert_eq!(runs(&env), 0);
     // A read and a risky action at the node still work.
     assert_eq!(send(&env, &Spec::post("run", run_body(N1, "dashboard.summary", json!({}), 2))).await.0, StatusCode::OK);
@@ -1327,7 +1328,7 @@ async fn the_step_up_route_says_why_a_password_was_not_accepted_and_mints_nothin
     let env = env("t7-password", true, &[]).await;
     real_step_up(&env);
     let inputs = json!({});
-    for (typed, status, refused) in [("wrong", StatusCode::FORBIDDEN, json!("password")), ("nopass", StatusCode::FORBIDDEN, Value::Null), ("locked", StatusCode::TOO_MANY_REQUESTS, json!("step_up_locked")), ("", StatusCode::FORBIDDEN, json!("password"))] {
+    for (typed, status, refused) in [("wrong", StatusCode::FORBIDDEN, json!("password")), ("nopass", StatusCode::FORBIDDEN, json!("no_password")), ("locked", StatusCode::TOO_MANY_REQUESTS, json!("step_up_locked")), ("", StatusCode::FORBIDDEN, json!("password"))] {
         let (got, body) = send(&env, &Spec::post("stepUp", step_body("node.disable", N1, &inputs, typed))).await;
         assert_eq!(got, status, "{typed}");
         assert!(json_of(&body)["token"].is_null());
@@ -1335,6 +1336,13 @@ async fn the_step_up_route_says_why_a_password_was_not_accepted_and_mints_nothin
     }
     let (_, body) = send(&env, &Spec::post("stepUp", step_body("node.disable", N1, &inputs, "nopass"))).await;
     assert_eq!(json_of(&body)["needsPassword"], true);
+    // The v1 envelope drops the top-level fields, so its code has to say it.
+    let (status, body) = send(&env, &Spec::post("v1/session/step-ups", step_body("node.disable", N1, &inputs, "nopass"))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(json_of(&body)["error"]["code"], "no_password");
+    let (status, body) = send(&env, &Spec::post("v1/session/step-ups", step_body("node.disable", N1, &inputs, "locked"))).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(json_of(&body)["error"]["code"], "step_up_locked");
     // The lock is written to the audit.
     send(&env, &Spec::post("stepUp", step_body("node.disable", N1, &inputs, "locked"))).await;
     assert_eq!(last_audit(&env)["result"], "refused: step-up locked");
