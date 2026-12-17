@@ -15,7 +15,7 @@ The routes are loopback-only like the rest of `/internal/enterprise/`.
 import hashlib
 from typing import Any, Final
 
-from dreamference.accounts.accounts_device import HOME_LIFETIME_S, POLL_INTERVAL_S, AccountsDevice
+from dreamference.accounts.accounts_device import POLL_INTERVAL_S, AccountsDevice
 from dreamference.accounts.accounts_enterprise_enforcement import AccountsEnterpriseEnforcement
 from dreamference.accounts.accounts_enterprise_error import EnterpriseError
 from dreamference.accounts.accounts_enterprise_flow import PEER_HEADER, RATE_LIMITED
@@ -72,7 +72,7 @@ class AccountsEnterpriseHome:
             return self.refusal(error)
         word, entry = self.device.take_home(self.digest(handle), origin)
         if entry is not None and AccountsEnterpriseEnforcement.home_cancelled(
-            self.flow.state.accounts, entry.expires_at - HOME_LIFETIME_S
+            self.flow.state.accounts, entry.created_at
         ):
             word, entry = "invalid_grant", None  # Off, or opened before a step back (§5)
         if entry is None or entry.user is None:
@@ -80,5 +80,8 @@ class AccountsEnterpriseHome:
         user = self.flow.state.accounts.user_by_id(entry.user)
         if user is None or user.get("service"):
             return 400, {"error": "invalid_grant", "error_description": "Sign in again."}
-        # Recorded as a company session, so an unlink ends it like any other.
-        return 200, self.flow.company_session(user)
+        # Approved from a company session: recorded as one, so an unlink ends it like any other.
+        # Approved from a password session (Optional, or an admin): a password session (§5).
+        return 200, (
+            self.flow.company_session(user) if entry.company else self.flow.open_session(user)
+        )

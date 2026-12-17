@@ -604,14 +604,20 @@ def home(p, path, **fields):
     return status, answer
 
 
-def approved_home(p, tokens) -> str:
-    """Opens a home transaction and approves it in the primary's browser; returns its handle."""
+def home_approval(p, tokens) -> tuple[str, int, dict]:
+    """Opens a home transaction and answers it in the primary's browser: handle, status, answer."""
     handle = secrets.token_urlsafe(24)
     status, started = home(p, HOME_START_PATH, handle=handle, origin=HOME_ORIGIN)
     assert status == 200, started
-    status, _h, ok = as_json(
+    status, _h, answer = as_json(
         p, APPROVE, {"user_code": started["user_code"]}, tokens["access_token"]
     )
+    return handle, status, answer
+
+
+def approved_home(p, tokens) -> str:
+    """Opens a home transaction and approves it in the primary's browser; returns its handle."""
+    handle, status, ok = home_approval(p, tokens)
     assert (status, ok) == (200, {"approved": True})
     return handle
 
@@ -638,3 +644,39 @@ def test_a_home_sign_in_after_a_step_back_to_optional_goes_through(p):
     status, session = home(p, HOME_TAKE_PATH, handle=handle, origin=HOME_ORIGIN)
     assert status == 200, session
     assert "refresh_token" in session
+
+
+def test_under_required_a_password_session_cannot_approve_a_home_and_an_admin_can(p):
+    p.oauth.device.clock = p.clock
+    p.first("dana")
+    ann, root = p.session("ann", USER_PW), p.session("root", PASSWORD)
+    required(p)
+    _handle, status, answer = home_approval(p, ann)
+    assert (status, answer["error"]["message"]) == (403, USE_COMPANY_TO_APPROVE)
+    _handle, status, answer = home_approval(p, root)  # ruling 7
+    assert (status, answer) == (200, {"approved": True})
+
+
+def test_a_home_a_password_session_approved_is_no_company_session_after_the_switch(p):
+    """Optional lets a password session approve a home; the home's session stays a password one."""
+    p.oauth.device.clock = p.clock
+    p.first("dana")
+    ann = p.session("ann", USER_PW)
+    status, session = home(p, HOME_TAKE_PATH, handle=approved_home(p, ann), origin=HOME_ORIGIN)
+    assert status == 200, session
+    required(p)
+    assert device_approve(p, ann)[0] == 403
+    assert device_approve(p, session)[0] == 403
+
+
+def test_the_cli_refuses_required_while_the_acting_admins_password_is_below_policy(p, monkeypatch):
+    p.first("dana")
+    weak = "password"  # on the policy's list of common passwords
+    with p.store.db:  # a password set before company sign-in was switched on
+        p.store.db.execute("UPDATE enterprise_state SET value = 'off' WHERE name = 'mode'")
+    p.store.set_password("root", weak)
+    with p.store.db:
+        p.store.db.execute("UPDATE enterprise_state SET value = 'optional' WHERE name = 'mode'")
+    monkeypatch.setattr("sys.stdin", io.StringIO(weak + "\n"))
+    assert AccountsEnterpriseAdmin.run(parse("mode", "required", "--admin", "root"), p.store) == 1
+    assert p.state.mode() == "optional"

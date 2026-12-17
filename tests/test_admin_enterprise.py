@@ -139,3 +139,15 @@ def test_unlock_and_the_deny_records(env):
     cleared = env.run("node.sso.clear-deny", {"name": "ana"}, step_up=True)
     assert cleared["ok"] is False and "No deny record" in cleared["summary"]
     assert env.run("node.sso.denied")["fields"]["records"] == []
+
+
+def test_the_preview_reads_the_admins_verdict_the_password_policy_gave(env):
+    """No injected verdicts: a password check while company sign-in is on is what vouches (§6.3)."""
+    state = state_of(env)
+    state.set_state("mode", "optional")
+    admins = env.run("node.sso.preview")["fields"]["admins"]
+    assert admins == [{"username": "root", "policy": "unchecked"}]
+    assert env.open_store().verify_password("root", "strong-admin-pass") is not None
+    preview = env.run("node.sso.preview")["fields"]
+    assert preview["admins"] == [{"username": "root", "policy": "ok"}]
+    assert "no-admin-password" not in [b["code"] for b in preview["blockers"]]

@@ -811,9 +811,9 @@ class AccountsOauth:
 
     def device_approve(self, headers: dict[str, str], body: bytes) -> Answer:
         """`POST /oauth/device/approve`: the signed-in user approves a device code."""
-        user = self.signed_in_person(headers)
+        user, session = self.signed_in_person(headers), self.session_of(headers)
         refused = user is not None and Enforcement.approval_refused(
-            self.store, user, self.session_of(headers), "device"
+            self.store, user, session, "device"
         )
         if user is None or refused:
             return (
@@ -832,7 +832,12 @@ class AccountsOauth:
             return self.limits.after(unknown, wait)
         denied = fields.get("decision") == DECISION_DENY
         code = user_code.strip()
-        decided = self.device.deny(code) if denied else self.device.approve(code, user["user_id"])
+        company = Enforcement.company_session(self.store, session)
+        decided = (
+            self.device.deny(code)
+            if denied
+            else self.device.approve(code, user["user_id"], company=company)
+        )
         if not decided:
             self.limiter.code_failed(source, DEVICE)
             return unknown
