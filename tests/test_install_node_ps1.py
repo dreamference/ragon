@@ -150,3 +150,16 @@ def test_uninstall_removes_firewall_rules_only_through_a_hook() -> None:
     body = body[: body.index("\n}\n")]
     assert "& $Hooks.RemoveFirewall" in body
     assert "Remove-NetFirewallRule" not in body
+
+
+def test_the_phone_hint_names_a_real_command_on_the_nodes_own_copy() -> None:
+    # `ragon web --lan` is not a command (the web CLI wants start or serve), and the ragon on the
+    # installer shell's PATH is the client copy, which the program-scoped TCP 3100 rule does not
+    # admit: the hint names `web start --lan` on $NodeTools.Ragon, the copy the rule names.
+    hint = next(
+        line for line in INSTALL.splitlines() if "A phone or browser on this network" in line
+    )
+    assert "& '$($NodeTools.Ragon)' web start --lan" in hint
+    assert not [
+        line for line in INSTALL.splitlines() if "Say " in line and "ragon web --lan" in line
+    ]
