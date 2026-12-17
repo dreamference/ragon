@@ -2096,7 +2096,7 @@ async fn pair(State(server): State<Arc<Server>>, headers: HeaderMap, Form(form):
     tokio::time::sleep(Duration::from_millis(500)).await;
     let language = access_i18n::locale(&headers);
     let message = match outcome {
-        auth::CodeOutcome::Expired => "That pairing code has expired. Run `ragon web pair` for a new one.".to_string(),
+        auth::CodeOutcome::Expired => access_i18n::text("access.pair.expiredCode", language).to_string(),
         _ => access_i18n::text("access.pair.wrongCode", language).to_string(),
     };
     html_localized(StatusCode::UNAUTHORIZED, &assets::pair_page(Some(&message), None, &headers))
