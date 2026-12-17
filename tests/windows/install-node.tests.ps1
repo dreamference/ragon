@@ -64,6 +64,8 @@ try {
         RemovePath = { param($Dir) [void]$Calls.Add("removepath $Dir") }.GetNewClosure()
         RestartSshd = { [void]$Calls.Add("restartsshd") }.GetNewClosure()
         RevokeCounters = { param($Service) [void]$Calls.Add("revokecounters $Service") }.GetNewClosure()
+        # Never the machine's own firewall: a real node's rules carry the same names.
+        RemoveFirewall = { param($Names) [void]$Calls.Add("removefirewall $($Names -join ',')") }.GetNewClosure()
         # Everything is owned by Administrators, except paths matching a pattern in $Foreign.
         # Every folder has the node's closed access list, except paths matching a pattern in $Loose
         # (inherited, Authenticated Users modify: what a folder made by hand under C:\ gets).
@@ -429,6 +431,7 @@ try {
     Uninstall-RagonNode $P6 $Tools $Hooks "" $true | Out-Null
     Remove-Item Env:\FAKE_RAGON_EXIT
     Check "the fallback uninstall revokes the service's Performance Monitor Users membership" ($Calls -contains "revokecounters ragon-node") $true
+    Check "and removes the three firewall rules through the hook, not the machine's" ($Calls -contains "removefirewall Ragon-Node-ragon-node-mDNS,Ragon-Node-ragon-node-Web,Ragon-Node-ragon-node-TCP") $true
     Reset-Log
     Check "the service SID is the one Windows computes" (Get-NodeServiceSid "ragon-node") "S-1-5-80-3518135819-602812445-1188497144-4013863811-1379065690"
     $env:FAKE_ICACLS_EXIT = "5"
