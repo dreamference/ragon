@@ -12,6 +12,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 REGISTRY = ROOT / "ragon-rs/web/admin-rest.json"
 OUTPUT = ROOT / "desktop/ui/src/admin/generated/routes.ts"
+POLICY = ROOT / "ragon-rs/web/policy.json"
+DANGER = "danger"
+LIST = "list:"
+BOOL = "bool"
 CHECK = "--check"
 CONFIRM_HEADER = "Admin-Confirm-Target"
 IN_HEADER = "header"
@@ -29,11 +33,38 @@ export interface AdminRoute {
   destructive?: boolean;
   /** The confirmation is the named target in the Admin-Confirm-Target header. */
   confirmHeader?: boolean;
+  /** Inputs the node reads as false when absent: sent as false, so a step-up proof matches. */
+  bools?: readonly string[];
+  /** The policy calls this action dangerous, always or for some inputs. */
+  danger?: boolean;
+  dangerWhen?: readonly { field: string; equals?: string | boolean; present?: boolean }[];
+  /** The input a confirmation would name is a list, which v1 cannot confirm. */
+  listTarget?: boolean;
+  /** The success body says what the command did (outcome) or names its job (operation). */
+  answers?: "outcome" | "operation";
 }
 """
 
 
-def render(operations: list[dict]) -> str:
+def policy_facts(action: dict) -> dict:
+    """What a client must know of one catalogue action's policy entry."""
+    facts: dict = {}
+    bools = [name for name, spec in action.get("inputs", {}).items() if spec == BOOL]
+    if bools:
+        facts["bools"] = bools
+    if action.get("risk") == DANGER:
+        facts["danger"] = True
+    when = [
+        {key: rule[key] for key in ("field", "equals", "present") if key in rule}
+        for rule in action.get("when", [])
+        if rule.get("risk") == DANGER
+    ]
+    if when:
+        facts["dangerWhen"] = when
+    return facts
+
+
+def render(operations: list[dict], actions: dict) -> str:
     """The TypeScript module for the registry's operations."""
     rows = []
     for operation in operations:
@@ -43,6 +74,16 @@ def render(operations: list[dict]) -> str:
             for parameter in operation.get("parameters", [])
         ):
             entry["confirmHeader"] = True
+        schemas = [body.get("schema") for _, body in sorted(operation.get("success", {}).items())]
+        if schemas in (["Outcome"], ["Operation"]):
+            entry["answers"] = schemas[0].lower()
+        if operation["id"] in actions:
+            entry.update(policy_facts(actions[operation["id"]]))
+            target = (
+                actions[operation["id"]].get("inputs", {}).get(operation.get("targetField"), "")
+            )
+            if target.startswith(LIST):
+                entry["listTarget"] = True
         rows.append(f"  {json.dumps(operation['id'])}: {json.dumps(entry)},")
     return "\n".join(
         [
@@ -59,7 +100,10 @@ def render(operations: list[dict]) -> str:
 
 def main(argv: list[str]) -> int:
     """Writes the module, or with --check says whether it is stale."""
-    text = render(json.loads(REGISTRY.read_text(encoding="utf-8")))
+    policy = json.loads(POLICY.read_text(encoding="utf-8"))
+    text = render(
+        json.loads(REGISTRY.read_text(encoding="utf-8")), policy["adminActions"]["actions"]
+    )
     if CHECK in argv:
         current = OUTPUT.read_text(encoding="utf-8") if OUTPUT.is_file() else ""
         if current != text:

@@ -2,7 +2,7 @@
 
 use axum::body::Body;
 use axum::extract::Query;
-use axum::http::{HeaderMap, Method, StatusCode, Uri};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::Response;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -335,7 +335,7 @@ pub(super) async fn command(
             server.admin.clock.now(),
             cancellable,
         );
-        return answer(StatusCode::ACCEPTED, projected);
+        return accepted(node, projected);
     }
     if let Some(rep) = operation
         .success
@@ -372,6 +372,19 @@ pub(super) fn tagged(mut line: Value) -> Value {
 
 /// Give admitted failures a stable machine code and the node's audit ID. Preserve the
 /// indistinguishable hidden response for callers that did not pass admission.
+/// A handler's `fields` list kept through `respond`: at most 8 entries of a short id-like field name
+/// and reason, nothing else.
+fn error_fields(fields: &Value) -> Option<Value> {
+    let short = |text: &Value| text.as_str().filter(|s| !s.is_empty() && s.len() <= 64 && s.bytes().all(|c| c.is_ascii_alphanumeric() || b"._- ".contains(&c))).map(str::to_string);
+    let list: Vec<Value> = fields
+        .as_array()?
+        .iter()
+        .take(8)
+        .filter_map(|item| Some(json!({ "field": short(&item["field"])?, "reason": short(&item["reason"])? })))
+        .collect();
+    (!list.is_empty()).then(|| Value::Array(list))
+}
+
 pub(super) async fn respond(future: impl std::future::Future<Output = Response>) -> Response {
     let id = super::hop::fresh_nonce();
     let response = REQUEST_ID.scope(id.clone(), future).await;
@@ -379,6 +392,10 @@ pub(super) async fn respond(future: impl std::future::Future<Output = Response>)
     if status.is_success() || status.is_redirection() || status == StatusCode::NOT_FOUND {
         return response;
     }
+    // A handler's own Retry-After (a busy model, a rate window) survives the rewrite.
+    let retry_after = response.headers().get(axum::http::header::RETRY_AFTER).cloned();
+    // A sign-in limit's wait survives the envelope, whatever the status.
+    let wait = response.headers().get(axum::http::header::RETRY_AFTER).cloned();
     let bytes = axum::body::to_bytes(response.into_body(), 65536)
         .await
         .unwrap_or_default();
@@ -412,17 +429,53 @@ pub(super) async fn respond(future: impl std::future::Future<Output = Response>)
     let mut detail = json!({"code":code,"message":message,"requestId":id});
     if matches!(code, "confirmation_required" | "invalid_confirmation") {
         detail["fields"] = json!([{"field":"confirm.target","reason":if code=="confirmation_required" {"required"}else{"mismatch"}}]);
+    } else if let Some(fields) = error_fields(&body["error"]["fields"]) {
+        // The fields at fault, as the handler named them (a field name and a short reason, no values).
+        detail["fields"] = fields;
     }
     let mut envelope = json!({"error":detail});
     if let Some(desc) = body["error_description"].as_str() {
         envelope["error_description"] = json!(desc);
     }
     let mut reply = answer(status, envelope);
-    if status == StatusCode::TOO_MANY_REQUESTS {
+    if let Some(value) = retry_after.filter(|_| matches!(status, StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE)) {
+        reply.headers_mut().insert(axum::http::header::RETRY_AFTER, value);
+    } else if status == StatusCode::TOO_MANY_REQUESTS {
         let delay = body["retryAfter"].as_u64().unwrap_or(1);
         reply
             .headers_mut()
             .insert(axum::http::header::RETRY_AFTER, delay.into());
     }
+    if let Some(value) = wait {
+        reply.headers_mut().insert(axum::http::header::RETRY_AFTER, value);
+    }
     reply
+}
+
+/// A started command: the Operation, and in `Location` the resource the published reference
+/// says it names.
+fn accepted(node: &str, operation: Value) -> Response {
+    let location = operation["id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .and_then(|id| HeaderValue::from_str(&format!("/api/admin/v1/nodes/{node}/operations/{id}")).ok());
+    let mut response = answer(StatusCode::ACCEPTED, operation);
+    if let Some(location) = location {
+        response.headers_mut().insert(header::LOCATION, location);
+    }
+    response
+}
+
+#[cfg(test)]
+mod accepted_tests {
+    use super::*;
+
+    #[test]
+    fn a_started_command_names_its_operation_in_location() {
+        let response = accepted("node-1", json!({ "id": "job-1", "state": "queued" }));
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        assert_eq!(response.headers()[header::LOCATION], "/api/admin/v1/nodes/node-1/operations/job-1");
+        // Nothing to name: no header is better than one that leads nowhere.
+        assert!(!accepted("node-1", json!({ "state": "queued" })).headers().contains_key(header::LOCATION));
+    }
 }

@@ -1135,8 +1135,8 @@ def test_the_gate_marks_a_loopback_caller_and_drops_a_forged_mark():
     assert remote.endswith(b"Content-Length: 2\r\n\r\n")
     local = ModelGateService.mark_local(head, True)
     assert local.lower().count(b"x-ragon-local") == 1
-    assert local.endswith(b"X-Ragon-Local: 1\r\n\r\n")
-    assert local.startswith(b"POST /ragon/v1/users HTTP/1.1\r\nHost: box\r\n")
+    # The gate's own mark comes first: nothing a client sends can hide it.
+    assert local.startswith(b"POST /ragon/v1/users HTTP/1.1\r\nX-Ragon-Local: 1\r\nHost: box\r\n")
     for peer in ("127.0.0.1", "::1", "::ffff:127.0.0.1", "127.0.0.2"):
         assert ModelGateService.is_loopback(peer), peer
     for peer in ("192.168.1.20", "10.0.0.3", "fe80::1%eth0", "", "not-an-address"):
@@ -1178,7 +1178,12 @@ def test_a_browser_that_ragon_web_relays_is_on_the_node_only_when_it_is():
 def test_through_the_gate_the_setup_route_sees_a_caller_on_the_node(accounts_live):
     url = f"http://127.0.0.1:{accounts_live['port']}/ragon/v1/setup"
     with urllib.request.urlopen(url, timeout=10) as response:
-        assert json.loads(response.read()) == {"setup": True, "local": True, "node": "box"}
+        assert json.loads(response.read()) == {
+            "setup": True,
+            "local": True,
+            "node": "box",
+            "company": False,
+        }
 
 
 def accounts_unit(monkeypatch, tmp_path, codes=None):
