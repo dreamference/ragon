@@ -17,6 +17,10 @@ from collections.abc import Callable
 from typing import Any, Final
 
 from dreamference.accounts.accounts_bindings import AccountsBindings
+from dreamference.accounts.accounts_enterprise_enforcement import USE_COMPANY
+from dreamference.accounts.accounts_enterprise_enforcement import (
+    AccountsEnterpriseEnforcement as Enforcement,
+)
 from dreamference.accounts.accounts_error import AccountsError
 from dreamference.accounts.accounts_store import (
     NO_CREDENTIAL,
@@ -261,6 +265,9 @@ class AccountsInvites:
             # The first account would become admin and could not be demoted: refuse now.
             self._give_back(row)
             raise AccountsError(TEXT["invite.no_admin"])
+        if Enforcement.invite_refused(self.store, str(row["role"]), username):
+            self._give_back(row)
+            raise AccountsError(USE_COMPANY)
         try:
             user = self.store.create_user(username, password)
         except AccountsError:
@@ -382,6 +389,9 @@ class AccountsInvites:
         user = self.store.user_by_id(row["user_id"])
         if user is None:
             raise AccountsError(TEXT["invite.invalid"])
+        if Enforcement.reset_refused(self.store, user):
+            self._give_back(row)
+            raise AccountsError(USE_COMPANY)
         try:
             self.store.set_password(user["username"], password)
         except AccountsError:
