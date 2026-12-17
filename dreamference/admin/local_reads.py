@@ -691,7 +691,24 @@ class AdminLocalReads:
         from dreamference.node.node_identity import NodeIdentity
 
         node_id = NodeIdentity.read() or ""
+        stored_alerts = _read_json_dict(_state_dir() / "admin-alerts.json")
         channels = dict.fromkeys(ALERT_FIELD_TO_KIND.values(), "dashboard")
+        raw_channels = stored_alerts.get("channels")
+        if isinstance(raw_channels, Mapping):
+            for kind in channels:
+                val = raw_channels.get(kind)
+                if val in ("dashboard", "dashboardAndPhone"):
+                    channels[kind] = str(val)
+        quiet_from = (
+            str(stored_alerts["quietFrom"])
+            if isinstance(stored_alerts.get("quietFrom"), str) and stored_alerts["quietFrom"]
+            else None
+        )
+        quiet_to = (
+            str(stored_alerts["quietTo"])
+            if isinstance(stored_alerts.get("quietTo"), str) and stored_alerts["quietTo"]
+            else None
+        )
         problems: list[dict[str, Any]] = []
         with contextlib.suppress(OSError, ValueError):
             summary = AdminRunner.dashboard_summary({})
@@ -715,10 +732,16 @@ class AdminLocalReads:
                 "alerts": alerts,
                 "items": alerts,
                 "channels": channels,
-                "quietFrom": None,
-                "quietTo": None,
+                "quietFrom": quiet_from,
+                "quietTo": quiet_to,
             },
         }
+
+    @staticmethod
+    def _index_dirs_choices() -> list[str]:
+        from dreamference.admin.cluster_index_actions import AdminClusterIndexActions
+
+        return AdminClusterIndexActions.index_dirs()
 
     @staticmethod
     def _placement_capacities(stored: Mapping[str, Any]) -> dict[str, int | None]:
@@ -742,25 +765,46 @@ class AdminLocalReads:
         del inputs
         if not AdminAccounts().owns_primary():
             return cls._refused("Placement rules live on the primary node only.", code="ownership")
-        capacities = cls._placement_capacities(
-            _read_json_dict(_state_dir() / PLACEMENT_RUNTIME_FILE)
-        )
+        stored_doc = _read_json_dict(_state_dir() / PLACEMENT_RUNTIME_FILE)
+        capacities = cls._placement_capacities(stored_doc)
+        raw_rules = stored_doc.get("rules")
+        rules: Mapping[str, Any] = raw_rules if isinstance(raw_rules, Mapping) else {}
         node_ids = list(cls.known_node_ids())
-        for pid in capacities:
-            if pid not in node_ids:
+        for pid in (*capacities, *rules):
+            if isinstance(pid, str) and pid and pid not in node_ids:
                 node_ids.append(pid)
-        nodes_out = [
-            {
-                "id": nid,
-                "node": nid,
-                "accepts": capacities.get(nid) != 0,
-                "reservedFor": None,
-                "reservedUser": None,
-                "reservedGroup": None,
-                "drained": False,
-            }
-            for nid in node_ids
-        ]
+        nodes_out = []
+        for nid in node_ids:
+            rule_obj = rules.get(nid)
+            rule = rule_obj if isinstance(rule_obj, Mapping) else {}
+            res_user = (
+                str(rule["reservedUser"])
+                if isinstance(rule.get("reservedUser"), str) and rule["reservedUser"]
+                else None
+            )
+            res_group = (
+                str(rule["reservedGroup"])
+                if isinstance(rule.get("reservedGroup"), str) and rule["reservedGroup"]
+                else None
+            )
+            reserved_for: dict[str, str] | None = (
+                {"kind": "user", "name": res_user}
+                if res_user
+                else {"kind": "group", "name": res_group}
+                if res_group
+                else None
+            )
+            nodes_out.append(
+                {
+                    "id": nid,
+                    "node": nid,
+                    "accepts": capacities.get(nid) != 0 and rule.get("accepts") is not False,
+                    "reservedFor": reserved_for,
+                    "reservedUser": res_user,
+                    "reservedGroup": res_group,
+                    "drained": False,
+                }
+            )
         return {
             "summary": f"{len(nodes_out)} placement rule(s)",
             "fields": {"nodes": nodes_out, "recent": [], "items": nodes_out},
@@ -777,6 +821,7 @@ class AdminLocalReads:
                 str(m) for m in (cls.model_list({})["fields"].get("models") or [])
             ],
             LIST_LABS_SWITCHES: lambda: [s.name for s in SWITCHES],
+            "index.dirs": cls._index_dirs_choices,
             LIST_CERT: lambda: [
                 str(c.get("service"))
                 for c in (AdminRunner.cert_list({})["fields"].get("certificates") or [])

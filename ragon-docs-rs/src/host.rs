@@ -51,6 +51,20 @@ pub trait Host {
     fn stop(&self, unit: &str) -> Result<()>;
     /// Where the host-wide locks live.
     fn lock_dir(&self) -> PathBuf;
+    /// Optional user-level control directory holding `config.toml` and `index-paused`.
+    fn index_control_dir(&self) -> Option<PathBuf> {
+        None
+    }
+}
+
+fn node_memory_ceiling(host: &dyn Host) -> Option<u64> {
+    let path = host.index_control_dir()?.join("config.toml");
+    let table = std::fs::read_to_string(path)
+        .ok()?
+        .parse::<toml::Table>()
+        .ok()?;
+    let mb = u64::try_from(table.get("code_index_memory_ceiling_mb")?.as_integer()?).ok()?;
+    Some(mb.saturating_mul(1024 * 1024))
 }
 
 /// The real host: `/proc`, `/sys/fs/cgroup` and `systemctl --user`.
@@ -225,6 +239,10 @@ impl Host for SystemdHost {
     fn lock_dir(&self) -> PathBuf {
         crate::config::runtime_dir().join("ragon-index")
     }
+
+    fn index_control_dir(&self) -> Option<PathBuf> {
+        Some(crate::config::user_home().join(".config/dreamference"))
+    }
 }
 
 /// The kinds of run, which set the ceiling and the first-run floor.
@@ -394,6 +412,7 @@ pub fn admit(
     std::fs::create_dir_all(&dir)?;
     let lock = File::create(dir.join("admission.lock"))?;
     flock(&lock, true)?;
+    let ceiling = ceiling.min(node_memory_ceiling(host).unwrap_or(u64::MAX));
     let scopes = host.live_scopes();
     let promised: u64 = scopes
         .iter()

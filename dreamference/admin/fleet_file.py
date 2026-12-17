@@ -13,6 +13,7 @@ translation table in one step).
 import base64
 import json
 import os
+import unicodedata
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from typing import Any, Final
@@ -22,7 +23,7 @@ VERSION: Final[int] = 1
 MAX_BYTES: Final[int] = 16 * 1024 * 1024
 SALT_BYTES: Final[int] = 16
 NONCE_BYTES: Final[int] = 12
-SCRYPT_N: Final[int] = 2**15
+SCRYPT_N: Final[int] = 2**17
 SCRYPT_R: Final[int] = 8
 SCRYPT_P: Final[int] = 1
 MIN_PASSPHRASE: Final[int] = 8
@@ -39,7 +40,7 @@ MESSAGES: Final[dict[str, str]] = {
     "fleet.file.version": "This fleet file has a version this primary cannot read.",
     "fleet.file.wrong_passphrase": "The passphrase is wrong or the file was changed.",
     "fleet.file.unknown_section": "The file holds a section this primary does not know.",
-    "fleet.file.no_accounts": "The file holds no accounts.",
+    "fleet.file.cannot_apply": "This primary cannot rebuild every section of the file; nothing was changed.",
 }
 
 Collector = Callable[[], Any]
@@ -65,7 +66,8 @@ class FleetFile:
         """
         from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
-        return Scrypt(salt=salt, length=32, n=n, r=r, p=p).derive(passphrase.encode("utf-8"))
+        typed = unicodedata.normalize("NFC", passphrase)
+        return Scrypt(salt=salt, length=32, n=n, r=r, p=p).derive(typed.encode("utf-8"))
 
     @classmethod
     def _header(cls, salt: bytes, nonce: bytes) -> dict[str, Any]:
@@ -100,7 +102,7 @@ class FleetFile:
         """
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-        if len(passphrase) < MIN_PASSPHRASE:
+        if len(unicodedata.normalize("NFC", passphrase)) < MIN_PASSPHRASE:
             raise ValueError(MESSAGES["fleet.file.passphrase_short"])
         if set(sections) - set(APPLY_ORDER):
             raise ValueError(MESSAGES["fleet.file.unknown_section"])
@@ -148,7 +150,7 @@ class FleetFile:
             salt = base64.b64decode(doc["salt"], validate=True)
             nonce = base64.b64decode(doc["nonce"], validate=True)
             body = base64.b64decode(doc["data"], validate=True)
-        except (ValueError, KeyError, TypeError) as exc:
+        except (ValueError, KeyError, TypeError, RecursionError) as exc:
             raise ValueError(MESSAGES["fleet.file.not_a_fleet_file"]) from exc
         if version != VERSION or header["kdf"] != KDF:
             raise ValueError(MESSAGES["fleet.file.version"])
@@ -185,6 +187,8 @@ class FleetFile:
         Returns:
             The encrypted file's bytes.
         """
+        if len(unicodedata.normalize("NFC", passphrase)) < MIN_PASSPHRASE:
+            raise ValueError(MESSAGES["fleet.file.passphrase_short"])
         names = list(SECTIONS) + ([ACCOUNTS] if accounts else [])
         return cls.seal({name: collectors[name]() for name in names}, passphrase)
 
@@ -209,6 +213,8 @@ class FleetFile:
             The sections applied, in order.
         """
         sections = cls.open(blob, passphrase)
+        if set(sections) - set(appliers):
+            raise ValueError(MESSAGES["fleet.file.cannot_apply"])
         done: list[str] = []
         for name in APPLY_ORDER:
             if name in sections:

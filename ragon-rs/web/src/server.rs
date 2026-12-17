@@ -890,7 +890,22 @@ async fn read_monitor_notices(server: &Server, after: i64, recipient: String) ->
         ragon_node_monitor::store::Store::read_recipient_notices(&path, after, &recipient)
     });
     match read.await {
-        Ok(Ok((batch, last_sample))) => {
+        Ok(Ok((mut batch, last_sample))) => {
+            let alert_home = server
+                .config
+                .user_config
+                .as_deref()
+                .and_then(|p| p.parent()?.parent()?.parent())
+                .or_else(|| server.config.codex_home.parent());
+            if let Some(alert_settings) = alert_home.and_then(crate::admin::alerts::Settings::load_from_home) {
+                let now_min = ((now_secs() / 60) % 1440) as u32;
+                batch.notices.retain(|notice| {
+                    notice
+                        .events
+                        .iter()
+                        .any(|ev| alert_settings.allows_component(&ev.component, now_min))
+                });
+            }
             let heartbeat_age_secs = last_sample.map(|ts| now_secs().saturating_sub(ts));
             json_response(StatusCode::OK, json!({
                 "notices": batch.notices,

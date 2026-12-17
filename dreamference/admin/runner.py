@@ -485,6 +485,7 @@ class AdminRunner:
             or AdminBackups.runner_handlers().get(action)
             or AdminAccounts.runner_handlers().get(action)
             or AdminLocalReads.runner_handlers().get(action)
+            or cls._cluster_index_handlers().get(action)
         )
 
     @classmethod
@@ -1171,6 +1172,7 @@ class AdminRunner:
         if action.startswith(SWE_BENCH_PREFIX):
             for key, items in cls._swe_bench_lists().items():
                 resolved.setdefault(key, items)
+        cls._apply_cluster_index_lists(action, lists, resolved)
         return resolved
 
     @staticmethod
@@ -4624,3 +4626,17 @@ class AdminRunner:
         sink.write(json.dumps(answer, ensure_ascii=False) + "\n")
         sink.flush()
         return 0
+
+    @staticmethod
+    def _cluster_index_handlers() -> dict[str, Handler]:
+        from dreamference.admin.cluster_index_actions import AdminClusterIndexActions
+
+        return AdminClusterIndexActions.runner_handlers()
+
+    @staticmethod
+    def _apply_cluster_index_lists(
+        action: str, lists: Mapping[str, Any] | None, resolved: dict[str, Any]
+    ) -> None:
+        from dreamference.admin.cluster_index_actions import AdminClusterIndexActions
+
+        AdminClusterIndexActions.apply_picker_lists(action, lists, resolved)
