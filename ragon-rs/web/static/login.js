@@ -131,6 +131,7 @@
       // and the command to run there, which no table can say for it.
       // A refusal may come with no JSON or with a JSON null: it then reads as the page's generic text.
       var own = r.body && (r.body.error_description || (r.body.error && r.body.error.message));
+      if (!r.ok && code === "first_account_on_node" && r.body.error_description) { say(r.body.error_description, true); return; }
       if (!r.ok && code === "first_account_on_node" && own) { say(own, true); return; }
       if (!r.ok) { say(refusal(r.body, signInRefusal(r.body, create)), true); return; }
       store(r.body).then(function () { say("", false); afterSignIn(); });
