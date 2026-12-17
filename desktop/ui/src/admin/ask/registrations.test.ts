@@ -32,6 +32,9 @@ const SHELL_CONTROLS: [string, string][] = [
   // The idle lock's unlock password is a proof field, like the confirmation's.
   ["../AdminShell.tsx", 'data-admin-control="idle-unlock-password"'],
   ["../pages/nodes/move/MovePage.tsx", 'name="password"'],
+  // The menu's area filter and the command palette find pages; neither is a control of a page.
+  ["../AdminShell.tsx", 'data-admin-control="areas-filter"'],
+  ["../palette/Palette.tsx", 'data-admin-control="palette-query"'],
 ];
 
 describe("the Ask reference's page side", () => {

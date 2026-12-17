@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
 import { askAnchor } from "../../ask/anchors";
+import { useCallback, useEffect, useState } from "react";
+import { CheckStatus, useCheck } from "../../CheckStatus";
 import { Confirmation, submit } from "../../ActionForm";
 import type { Action, AdminTransport, NodeInfo, Request, Session } from "../../transport";
 import { backupsText as text } from "./english";
@@ -104,9 +105,7 @@ export type BackupTarget = "node" | "fleet";
 type Pending = { request: Request; action: Action; target?: BackupTarget };
 
 export function BackupsPage({ node, session, transport }: { node: NodeInfo; session: Session; transport: AdminTransport }) {
-  const [status, setStatus] = useState<BackupStatus | undefined | null>(null);
-  const [places, setPlaces] = useState<string[]>([]);
-  const [entries, setEntries] = useState<BackupEntry[]>([]);
+  const { check, run: runCheck } = useCheck<{ status: BackupStatus; places: string[]; entries: BackupEntry[] }>("pending");
   const [pending, setPending] = useState<Pending>();
   const [required, setRequired] = useState(false);
   const [message, setMessage] = useState("");
@@ -115,21 +114,18 @@ export function BackupsPage({ node, session, transport }: { node: NodeInfo; sess
   const [problem, setProblem] = useState("");
   const catalogue = transport.catalogue(node.id);
   const find = (id: string) => catalogue.find(entry => entry.id === id);
-  async function load() {
-    const next = await readStatus(transport, node.id);
-    const names = transport.fetchPicks
+  const load = useCallback(() => runCheck(async () => {
+    const status = await readStatus(transport, node.id);
+    if (!status) throw new Error(text.unreadable);
+    const places = transport.fetchPicks
       ? await transport.fetchPicks(node.id, "backup.destinations")
       : parseNames(await transport.run(destinationsRequest(node.id)));
-    setPlaces(names ?? []);
-    setEntries(resolvePickerEntries(next, transport.picks(node.id, "backup.list")));
-    setStatus(next);
-  }
-  useEffect(() => {
-    let live = true;
-    setStatus(null);
-    load().catch(() => { if (live) setStatus(undefined); });
-    return () => { live = false; };
-  }, [transport, node.id]);
+    if (!places) throw new Error(text.unreadable);
+    return { status, places, entries: resolvePickerEntries(status, transport.picks(node.id, "backup.list")) };
+  }), [runCheck, transport, node.id]);
+  useEffect(() => { void load(); }, [load]);
+  const checkStatus = <CheckStatus id="backups" check={check} retry={load} failure={text.unreadable} pending={text.loading} stale />;
+
   async function run(item: Pending, proof?: string) {
     setPending(undefined);
     setRequired(false);
@@ -156,11 +152,12 @@ export function BackupsPage({ node, session, transport }: { node: NodeInfo; sess
     if (action.risk === "danger" || action.risk === "risky") setPending({ request, action, target });
     else void run({ request, action, target });
   }
-  if (status === null) return <p>{text.loading}</p>;
-  if (!status) return <p>{text.unreadable}</p>;
+  if (!check.value) return checkStatus;
+  const { status, places, entries } = check.value;
   const form = (id: string) => find(id) !== undefined;
   const files = entries.map(entry => entry.file);
   return <>
+    {checkStatus}
     <BackupsView status={status} />
     {message && <p role="status">{message}</p>}
     {problem && <p role="alert">{problem}</p>}

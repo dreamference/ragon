@@ -13,6 +13,7 @@ export interface EnergyReadings {
 }
 export interface EnergyView {
   telemetry: EnergyReadings | null;
+  telemetryUnavailable?: true;
   quietHours: QuietHours | null;
   unavailableReason?: string | null;
   quietHoursUnavailable?: boolean;
@@ -70,13 +71,13 @@ export function parseEnergy(fields: Record<string, unknown> | undefined): Energy
   return {
     telemetry,
     quietHours,
+    ...(explicitUnavailable ? { telemetryUnavailable: true as const } : {}),
     ...(unavailableReason ? { unavailableReason, quietHoursUnavailable } : {}),
   };
 }
 
 function parseTelemetry(fields: Record<string, unknown>): EnergyReadings | null {
-  if (fields.telemetry_unavailable === true ||
-      !Array.isArray(fields.series) || !Array.isArray(fields.energy_per_day)) return null;
+  if (!Array.isArray(fields.series) || !Array.isArray(fields.energy_per_day)) return null;
   try {
     return {
       readings: fields.series.map(reading),

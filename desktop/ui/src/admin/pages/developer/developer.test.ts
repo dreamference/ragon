@@ -48,12 +48,12 @@ describe("A55 Developer area, Settings switch, and source-capability gate", () =
   it("keeps the Developer area off by default and hides Settings switch, nav, and actions without source or when unknown", () => {
     const withSource = mockPrimary();
     const defaultShell = render(h(AdminLayout, { session: admin, modes: null, transport: withSource, phone: false }));
-    expect(defaultShell).not.toContain(">Developer</button>");
+    expect(defaultShell).not.toContain(">Developer</a>");
 
     const enabledShell = render(
       h(AdminLayout, { session: admin, modes: null, transport: withSource, phone: false, initialDeveloper: true }),
     );
-    expect(enabledShell).toContain(">Developer</button>");
+    expect(enabledShell).toContain(">Developer</a>");
 
     const sourceless = mockPrimary({
       developer: { primary: { hasSource: false }, member: { hasSource: null } },
@@ -70,7 +70,7 @@ describe("A55 Developer area, Settings switch, and source-capability gate", () =
           initialArea: "developer",
         }),
       );
-      expect(shell).not.toContain(">Developer</button>");
+      expect(shell).not.toContain(">Developer</a>");
       expect(shell).toContain("Fleet overview");
 
       const settingsHtml = render(
@@ -84,7 +84,7 @@ describe("A55 Developer area, Settings switch, and source-capability gate", () =
         }),
       );
       expect(settingsHtml).not.toContain("Enable Developer area");
-      expect(settingsHtml).toContain("This node offers no actions in this area.");
+      expect(settingsHtml).toContain("Area unavailable");
 
       const devHtml = render(
         h(AdminPage, {
@@ -96,7 +96,7 @@ describe("A55 Developer area, Settings switch, and source-capability gate", () =
           developerEnabled: true,
         }),
       );
-      expect(devHtml).toContain("This node offers no actions in this area.");
+      expect(devHtml).toContain("Area unavailable");
       expect(sourceless.catalogue(target).filter(action => action.area === "developer")).toEqual([]);
     }
   });

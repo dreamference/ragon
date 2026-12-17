@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { askAnchor } from "../../ask/anchors";
+import { CheckStatus, useCheck } from "../../CheckStatus";
 import {
   compareNullableNumber,
   compareText,
@@ -13,7 +14,7 @@ import {
 } from "../../TableToolbar";
 import type { AdminTransport } from "../../transport";
 import { energyText as t } from "./text";
-import { loadEnergy, periods, saveQuietHours, validQuietHours, type EnergyReadings, type Period, type QuietHours } from "./energy";
+import { loadEnergy, periods, saveQuietHours, validQuietHours, type EnergyReadings, type EnergyView, type Period, type QuietHours } from "./energy";
 
 const label: Record<Period, string> = { "24h": t.day, "7d": t.week, "30d": t.month };
 const utc = (seconds: number) => new Date(seconds * 1000).toISOString();
@@ -180,7 +181,7 @@ export function EnergyTables({ view, pageSize = ENERGY_PAGE_SIZE }: { view: Ener
 /** The long part: readings of the period and the daily estimates. */
 export function EnergyHistory({ view, pageSize = ENERGY_PAGE_SIZE }: { view: EnergyReadings; pageSize?: number }) {
   return <div>
-    {!view.readings.length && !view.perDay.length && <p>{t.none}</p>}
+    {!view.readings.length && !view.perDay.length && <p data-admin-state="empty">{t.none}</p>}
     {!!view.readings.length && <EnergyReadingsSection readings={view.readings} pageSize={pageSize} />}
     {!!view.perDay.length && <EnergyDailySection perDay={view.perDay} pageSize={pageSize} />}
   </div>;
@@ -188,7 +189,7 @@ export function EnergyHistory({ view, pageSize = ENERGY_PAGE_SIZE }: { view: Ene
 
 export function EnergyStatusNotice({ unavailableReason, error }: { unavailableReason: string; error: string }) {
   if (error) return <p role="alert">{error}</p>;
-  if (unavailableReason) return <p role="status" data-admin-control="energy-unavailable">{unavailableReason}</p>;
+  if (unavailableReason) return <p role="status" data-admin-control="energy-unavailable" data-admin-state="unavailable">{unavailableReason}</p>;
   return null;
 }
 
@@ -224,48 +225,33 @@ export function EnergyPage(props: Props) {
 
 function NodeEnergy({ transport, node }: Props) {
   const [period, setPeriod] = useState<Period>("24h");
-  const [refresh, setRefresh] = useState(0);
-  const [view, setView] = useState<EnergyReadings | null>(null);
-  const [unavailableReason, setUnavailableReason] = useState("");
-  const [quietUnavailable, setQuietUnavailable] = useState(false);
-  const [error, setError] = useState("");
+  const { check, run } = useCheck<EnergyView & { period: Period }>("pending");
+  const report = check.value?.period === period ? check.value : undefined;
+  const view = report?.telemetry ?? null;
+  const unavailableReason = report?.unavailableReason ?? "";
+  const quietUnavailable = report?.quietHoursUnavailable === true;
   const [savedSpan, setSavedSpan] = useState<QuietHours | null>();
   const [draft, setDraft] = useState<QuietHours | null>(null);
   const [note, setNote] = useState("");
   const [saving, setSaving] = useState(false);
   const savingRequest = useRef<AbortController | null>(null);
   const revision = useRef(0);
+  const readRevision = useRef(0);
 
   useEffect(() => {
     setSaving(false);
     return () => savingRequest.current?.abort();
   }, [transport]);
 
-  useEffect(() => {
-    let active = true;
+  const refresh = useCallback(() => run(async () => {
+    const requestedRead = ++readRevision.current;
     const requestedRevision = revision.current;
-    setError("");
-    setUnavailableReason("");
-    setQuietUnavailable(false);
-    setView(null);
-    loadEnergy(transport, node, period).then(
-      report => {
-        if (!active) return;
-        setView(report.telemetry);
-        if (!report.telemetry) {
-          if (report.unavailableReason) {
-            setUnavailableReason(report.unavailableReason);
-            setQuietUnavailable(report.quietHoursUnavailable === true);
-          } else {
-            setError(t.failed);
-          }
-        }
-        if (revision.current === requestedRevision) setSavedSpan(report.quietHours);
-      },
-      () => { if (active) setError(t.failed); },
-    );
-    return () => { active = false; };
-  }, [transport, node, period, refresh]);
+    const report = await loadEnergy(transport, node, period);
+    if (readRevision.current === requestedRead && revision.current === requestedRevision) setSavedSpan(report.quietHours);
+    if (!report.telemetry && !report.telemetryUnavailable && !report.unavailableReason) throw new Error(t.failed);
+    return { ...report, period };
+  }), [run, node, period, transport]);
+  useEffect(() => { void refresh(); return () => { readRevision.current++; }; }, [refresh]);
 
   const save = async (span: QuietHours | null) => {
     const request = new AbortController();
@@ -289,10 +275,12 @@ function NodeEnergy({ transport, node }: Props) {
   const span = draft ?? savedSpan ?? empty;
   const valid = validQuietHours(span.from, span.to);
   return <section aria-label={t.title}>
-    <EnergyLayout view={view} error={error} unavailableReason={unavailableReason} controls={<>
+    <EnergyLayout view={view} error="" unavailableReason={unavailableReason} controls={<>
       <label>{t.period} <select {...askAnchor("energy", "energy.show.period")} value={period} onChange={e => setPeriod(e.target.value as Period)}>
         {periods.map(p => <option key={p} value={p}>{label[p]}</option>)}</select></label>
-      <button onClick={() => setRefresh(count => count + 1)}>{t.refresh}</button>
+      {check.phase !== "failed" && <button type="button" data-admin-control="refresh-energy" disabled={check.phase === "pending"}
+        onClick={() => void refresh()}>{t.refresh}</button>}
+      <CheckStatus id="energy" check={check} retry={() => void refresh()} failure={t.failed} stale={Boolean(report)} />
     </>} quiet={<QuietHoursSection saved={savedSpan} unavailable={quietUnavailable}>
     <fieldset disabled={savedSpan === undefined || saving || quietUnavailable}>
       <legend>{t.quietUtc}</legend>

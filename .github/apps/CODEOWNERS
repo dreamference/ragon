@@ -294,6 +294,10 @@
 
 # Desktop
 /desktop/                                       @dreamference/desktop
+/desktop/ui/src/admin/CheckStatus.test.ts        @dreamference/desktop
+/desktop/ui/src/admin/CheckStatus.tsx            @dreamference/desktop
+/desktop/ui/src/admin/navigation.test.ts        @dreamference/desktop
+/desktop/ui/src/admin/navigation.ts             @dreamference/desktop
 /desktop/ui/src/admin/production.ts               @dreamference/desktop
 /desktop/ui/src/admin/accessSignin.test.ts        @dreamference/desktop
 /desktop/ui/src/DeskView.tsx                    @dreamference/desktop
