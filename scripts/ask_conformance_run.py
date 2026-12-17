@@ -14,7 +14,9 @@ The row that takes that role away is not driven when the two are the same.
 What follows `--` goes to the page driver. The node must send its model requests to the proxy
 address printed at the start. A row this run cannot stage is written as not driven, so it
 fails; it is never half-run. `--reset CMD` rebuilds the node after a row changed it and prints
-the new values as JSON; without it the run drives no further row.
+the new values as JSON; without it the run drives no further row. Without `--values` the run
+starts with it. It is given the model proxy's address as `RAGON_ASK_MODEL_URL`;
+`scripts/ask_conformance_node.py` is such a command.
 """
 
 from __future__ import annotations
@@ -165,6 +167,15 @@ def tail(path: Path, start: int) -> str:
         return handle.read().decode("utf-8", "replace")
 
 
+def rebuilt(reset: str, proxy: evidence.RecordingProxy | None) -> dict[str, Any]:
+    """Run the reset command; what it prints is the new node's values."""
+    # Windows splits its own command line; splitting it here would eat the backslashes.
+    command = reset if os.name == WINDOWS else shlex.split(reset)
+    env = dict(os.environ, RAGON_ASK_MODEL_URL=proxy.url) if proxy else None
+    done = subprocess.run(command, check=True, capture_output=True, text=True, env=env)
+    return json.loads(done.stdout)
+
+
 class Run:
     """One surface's pass over the cases."""
 
@@ -255,10 +266,7 @@ class Run:
         """Rebuild the node after a row changed it; False when there is no way to."""
         if not self.options.reset:
             return False
-        # Windows splits its own command line; splitting it here would eat the backslashes.
-        command = self.options.reset if os.name == WINDOWS else shlex.split(self.options.reset)
-        done = subprocess.run(command, check=True, capture_output=True, text=True)
-        self.use(json.loads(done.stdout))
+        self.use(rebuilt(self.options.reset, self.proxy))
         self.stale = None
         return True
 
@@ -306,8 +314,9 @@ class Run:
 def arguments(argv: list[str]) -> argparse.Namespace:
     """The command line; what follows `--` is the page driver's."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    for name in ("--home", "--values", "--log", "--out"):
+    for name in ("--home", "--log", "--out"):
         parser.add_argument(name, type=Path, required=True)
+    parser.add_argument("--values", type=Path)
     parser.add_argument("--url", required=True)
     parser.add_argument("--platform", choices=conformance.PLATFORMS, required=True)
     parser.add_argument("--surface", choices=("browser", "phone"), required=True)
@@ -315,6 +324,8 @@ def arguments(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--reset")
     cut = argv.index(TO_DRIVER) if TO_DRIVER in argv else len(argv)
     options = parser.parse_args(argv[:cut])
+    if not (options.values or options.reset):
+        parser.error("--values, or --reset to start the node and make them")
     options.driver, options.driver_args = DRIVER, argv[cut + 1 :]
     return options
 
@@ -345,10 +356,14 @@ def main(argv: list[str] | None = None) -> int:
     options = arguments(sys.argv[1:] if argv is None else argv)
     evidence.guard(options.home)
     options.home = options.home.resolve()
-    values = json.loads(options.values.read_text(encoding="utf-8"))
     # The model log lives outside the home, which a reset may wipe.
     with tempfile.TemporaryDirectory(prefix="ask-conformance-") as scratch:
         proxy = start_proxy(options.model_upstream, Path(scratch))
+        values = (
+            json.loads(options.values.read_text(encoding="utf-8"))
+            if options.values
+            else rebuilt(options.reset, proxy)
+        )
         run = Run(options, values, proxy)
         try:
             write_rows(run, options.out)
