@@ -107,5 +107,8 @@ it("mounts both fleet workflows from the primary catalogue and checks move job i
   expect(page).toContain("Move the primary");
   const record = { id: "job", node: "p", action: "node.primary", state: "queued" };
   expect(readMoveJob(record, "p", "job")).toEqual({ state: "running" });
+  expect(readMoveJob({ ...record, state: "succeeded" }, "p", "job")).toEqual({ state: "done" });
+  expect(readMoveJob({ ...record, state: "failed" }, "p", "job")).toEqual({ state: "failed" });
+  expect(() => readMoveJob({ ...record, state: "done" }, "p", "job")).toThrow();
   expect(() => readMoveJob(record, "other", "job")).toThrow();
 });

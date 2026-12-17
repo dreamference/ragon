@@ -1374,8 +1374,8 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
     },
     async moveJob(node, id) {
       if (node !== primary || !JOB_ID_RE.test(id)) throw Error(en.failed);
-      const body = successful(await send({ type: "admin/job", job: id }));
-      return readMoveJob(body.job, node, id);
+      // v1's operation read: a job the caller may not see answers 404, which ends in the same refusal.
+      return readMoveJob(successful(await send({ type: "admin/v1/operation", node, job: id })), node, id);
     },
     async jobStatus(id: string): Promise<BundleJobStatus | null> {
       if (!JOB_ID_RE.test(id)) throw new Error(en.failed);
