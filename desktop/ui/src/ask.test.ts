@@ -42,6 +42,10 @@ describe("Ask threads", () => {
     expect(isAskThread(thread("b", `${share}\\q-00ff`, 1), String.raw`\\?\UNC\host\home\.ragon\ask`)).toBe(true);
     // Still under the root only.
     expect(isAskThread(thread("c", String.raw`C:\tmp\ask\q-00ff`, 1), String.raw`\\?\C:\Users\u\.ragon\ask`)).toBe(false);
+    // The prefix is stripped once: a UNC-looking path that hides a drive path is not under the root.
+    const hidden = String.raw`\\?\UNC\?\C:\Users\u\.ragon\ask\q-00ff`;
+    expect(isAskThread(thread("d", hidden, 1), String.raw`\\?\C:\Users\u\.ragon\ask`)).toBe(false);
+    expect(isAskThread(thread("e", hidden, 1), String.raw`C:\Users\u\.ragon\ask`)).toBe(false);
   });
 
   it("are listed newest first, without subagents, and kept out of Work's projects", () => {

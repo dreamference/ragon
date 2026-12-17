@@ -14,9 +14,10 @@ export const ASK_PROMPT = "ask";
 const SCRATCH_FOLDER = /[\\/]ask[\\/](q|chat)-[0-9a-f]+$/;
 
 /** A path without Windows' verbatim prefix (`\\?\C:\...`, `\\?\UNC\...`): a host that names its
- * Ask root that way still names the same folder as a thread's plain `cwd`. */
+ * Ask root that way still names the same folder as a thread's plain `cwd`. One strip only: a second
+ * pass would turn `\\?\UNC\?\C:\...`, which is not a drive path, into one. */
 function plainPath(path: string): string {
-  return path.replace(/^\\\\\?\\UNC\\/, "\\\\").replace(/^\\\\\?\\(?=[A-Za-z]:)/, "");
+  return path.replace(/^\\\\\?\\(UNC\\|(?=[A-Za-z]:))/, (_prefix, unc: string) => (unc ? "\\\\" : ""));
 }
 
 /** Whether a thread works in an Ask scratch folder: under the host's Ask root when it named one. */
