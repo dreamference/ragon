@@ -501,18 +501,24 @@ class AccountsOauth:
         values = self.text_fields(fields, "refresh_token")
         if values is None or not values[0]:
             return self.oauth_error(400, "invalid_request", "refresh_token is required.")
-        session = self.rotation.redeem(values[0])
+        client_id = fields.get("client_id")
+
+        def client_of(session_client: str) -> str:
+            return client_id if isinstance(client_id, str) and client_id else session_client
+
+        def accept(session_client: str) -> bool:
+            # Only ragon web's own password grant opens a ragon-web session. Checked before the
+            # token rotates, so a refused refresh does not spend it.
+            client = client_of(session_client)
+            return not reserved_lookalike(client) and not (
+                client == RESERVED_CLIENT and session_client != RESERVED_CLIENT
+            )
+
+        session = self.rotation.redeem(values[0], accept)
         if session is None:
             self.store.audit("refresh", "-", "ragon", "invalid_grant")
             return self.oauth_error(400, "invalid_grant", "The refresh token is not valid.")
-        client_id = fields.get("client_id")
-        client = client_id if isinstance(client_id, str) and client_id else session["client_id"]
-        if reserved_lookalike(client) or (
-            client == RESERVED_CLIENT and session["client_id"] != RESERVED_CLIENT
-        ):
-            # Only ragon web's own password grant opens a ragon-web session.
-            self.store.audit("refresh", "-", "ragon", "invalid_grant")
-            return self.oauth_error(400, "invalid_grant", "The refresh token is not valid.")
+        client = client_of(session["client_id"])
         answer = self.token_set(
             session["user"],
             client,

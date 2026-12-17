@@ -1,21 +1,34 @@
 """Refresh-token rotation on use (enterprise sign-in spec 6.2).
 
-Each refresh answers a new opaque refresh token. The session keeps its id (the `tokens` row id):
-the row's hash moves to the successor and the presented hash is retired. A retired token is
-accepted for `GRACE_S` seconds and answers the same successor (one client refreshing twice at
-once); after that its use is a reuse and the whole session is revoked.
+The session keeps its id (the `tokens` row id) for its whole life; only the hash in that row
+moves. Every token of a session is in exactly one state:
 
-A session starts as a *legacy* session: an old client discards the successor and keeps sending
-its first token, so that token stays reusable. The session turns strict the first time a refresh
-carries the successor that was offered, which proves the client stores successors. From then on
-every earlier token is retired. Only hashes are stored; the successor is kept in memory for the
-grace window so a concurrent refresh can be answered with the same token.
+- *first* (legacy current): every session starts *legacy*. Its token stays reusable, because a
+  client older than 0.9.11 never stores the successor. Each refresh with it answers the
+  session's one *offer*: the same offer while the refresh is within `GRACE_S` of the time the
+  offer was issued, a new one after that. The offer it replaces becomes *superseded*.
+- *offer*: one per legacy session. Redeeming it proves the client stores successors: the session
+  turns *strict*, the first token is *used* at the time it was last answered (the offer's issue
+  time) and the offer is *used* now.
+- *current* (strict): a refresh marks it *used* now and answers a new current token.
+- *used* at `u`: within `GRACE_S` of `u` it answers the same successor, as long as that successor
+  is still the current token (two concurrent refreshes of one client). Otherwise, and always after
+  the grace, it is a reuse: the session is revoked and `refresh-reuse` audited.
+- *superseded*: an offer replaced before anybody redeemed it. Its holder and the holder of the
+  first token are two parties, so presenting it is a reuse at once.
+
+A token of a revoked session never yields a token set, and logout with any token of a session
+ends it. Successors are derived, `HMAC(session salt, token | time used)`, so the same successor
+is answered again within the grace without keeping tokens in memory, also after a restart; the
+store keeps hashes only. The service answers one request at a time, so concurrent refreshes
+reach these rules one after the other.
 """
 
 from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import secrets
 import sqlite3
 import time
@@ -26,20 +39,16 @@ if TYPE_CHECKING:
     from dreamference.accounts.accounts_store import AccountsStore
 
 GRACE_S: Final[float] = 30.0
-OFFERED_KEPT: Final[int] = 16  # successors offered to a legacy session and still redeemable
 AUDIT_REUSE: Final[str] = "refresh-reuse"
-LEGACY_USE: Final[str] = "legacy_use"
 
 SCHEMA: Final[str] = """
-CREATE TABLE IF NOT EXISTS token_rotation (
-    session_id INTEGER PRIMARY KEY, strict INTEGER NOT NULL DEFAULT 0, legacy_use REAL
+CREATE TABLE IF NOT EXISTS refresh_chain (
+    session_id INTEGER PRIMARY KEY, salt TEXT NOT NULL, strict INTEGER NOT NULL DEFAULT 0,
+    offer_hash TEXT, offer_issued REAL
 );
-CREATE TABLE IF NOT EXISTS token_offered (
-    token_hash TEXT PRIMARY KEY, session_id INTEGER NOT NULL, offered REAL NOT NULL
-);
-CREATE INDEX IF NOT EXISTS token_offered_session ON token_offered(session_id);
-CREATE TABLE IF NOT EXISTS token_retired (
-    token_hash TEXT PRIMARY KEY, session_id INTEGER NOT NULL, retired REAL NOT NULL
+CREATE UNIQUE INDEX IF NOT EXISTS refresh_chain_offer ON refresh_chain(offer_hash);
+CREATE TABLE IF NOT EXISTS refresh_used (
+    token_hash TEXT PRIMARY KEY, session_id INTEGER NOT NULL, used REAL
 );
 """
 
@@ -66,15 +75,18 @@ class RefreshRotation:
         """
         self.store = store
         self.clock = clock
-        self.recent: dict[str, tuple[str, float]] = {}
         store.db.executescript(SCHEMA)
-        columns = [row[1] for row in store.db.execute("PRAGMA table_info(token_rotation)")]
-        if LEGACY_USE not in columns:  # a store of an earlier build of this change
-            store.db.execute("ALTER TABLE token_rotation ADD COLUMN legacy_use REAL")
         store.db.commit()
 
-    def redeem(self, token: str) -> dict[str, Any] | None:
+    def redeem(
+        self, token: str, accept: Callable[[str], bool] | None = None
+    ) -> dict[str, Any] | None:
         """Exchanges a presented refresh token.
+
+        Args:
+            token: The refresh token presented.
+            accept: Called with the session's client id before anything changes; False refuses
+                the refresh and leaves every token as it was. A reuse is revoked regardless.
 
         Returns:
             dict[str, Any] | None: `session_id`, `client_id`, `machine`, `user` and
@@ -82,147 +94,123 @@ class RefreshRotation:
                 revokes the session).
         """
         now = self.clock()
-        self._forget(now)
         digest = _hash(token)
         row = self._live(digest, "t.token_hash = ?")
         if row is not None:
-            return self._current(row, token, digest, now)
+            chain = self._chain(row["session_id"])
+            if chain["strict"]:
+                return self._rotate(row, chain, token, digest, now, accept)
+            return self._offer(row, chain, token, now, accept)
         row = self._live(
-            digest, "t.rowid IN (SELECT session_id FROM token_offered WHERE token_hash = ?)"
+            digest, "t.rowid IN (SELECT session_id FROM refresh_chain WHERE offer_hash = ?)"
         )
         if row is not None:
-            if self._two_holders(row, digest):
-                self._revoke_for_reuse(row)
-                return None
-            self._make_strict(row, digest, now)
-            return self._rotate(row, digest, now, token)
-        return self._retired(digest, now)
+            return self._make_strict(row, token, digest, now, accept)
+        return self._used(token, digest, now, accept)
 
-    # ----- the three ways a token can match -----------------------------------------------
+    # ----- the states a presented token can be in ---------------------------------------------
 
-    def _current(self, row: sqlite3.Row, token: str, digest: str, now: float) -> dict[str, Any]:
-        if self._strict(row["session_id"]):
-            return self._rotate(row, digest, now, token)
-        # Legacy: the token stays valid; offer a successor and see whether it comes back.
-        cached = self.recent.get(digest)
-        if cached is not None and cached[1] > now:
-            successor = cached[0]
-        else:
-            successor = self._mint()
-            self.recent[digest] = (successor, now + GRACE_S)
+    def _offer(
+        self,
+        row: sqlite3.Row,
+        chain: sqlite3.Row,
+        token: str,
+        now: float,
+        accept: Callable[[str], bool] | None,
+    ) -> dict[str, Any] | None:
+        """The first token of a legacy session: answers the session's one offer."""
+        if accept is not None and not accept(row["client_id"]):
+            return None
+        issued = chain["offer_issued"]
+        if issued is not None and now - issued <= GRACE_S:
+            self._touch(row, now)
+            return self._answer(row, self._successor(chain, token, issued))
+        offer = self._successor(chain, token, now)
         with self.store.db:
+            if chain["offer_hash"] is not None:
+                self.store.db.execute(
+                    "INSERT OR REPLACE INTO refresh_used (token_hash, session_id, used)"
+                    " VALUES (?, ?, NULL)",
+                    (chain["offer_hash"], row["session_id"]),
+                )
             self.store.db.execute(
-                "INSERT OR IGNORE INTO token_offered (token_hash, session_id, offered) VALUES (?, ?, ?)",
-                (_hash(successor), row["session_id"], now),
-            )
-            kept = (
-                "SELECT token_hash FROM token_offered WHERE session_id = ?"
-                " ORDER BY offered DESC, rowid DESC LIMIT ?"
-            )
-            # An offer pushed out is a used token, never a forgotten one: if its holder comes
-            # back, that is a reuse.
-            self.store.db.execute(
-                "INSERT OR REPLACE INTO token_retired (token_hash, session_id, retired)"
-                f" SELECT token_hash, session_id, ? FROM token_offered WHERE session_id = ?"
-                f" AND token_hash NOT IN ({kept})",
-                (now, row["session_id"], row["session_id"], OFFERED_KEPT),
+                "UPDATE refresh_chain SET offer_hash = ?, offer_issued = ? WHERE session_id = ?",
+                (_hash(offer), now, row["session_id"]),
             )
             self.store.db.execute(
-                f"DELETE FROM token_offered WHERE session_id = ? AND token_hash NOT IN ({kept})",
-                (row["session_id"], row["session_id"], OFFERED_KEPT),
+                "UPDATE tokens SET last_use = ? WHERE rowid = ?", (now, row["session_id"])
             )
-            self.store.db.execute(
-                "INSERT INTO token_rotation (session_id, strict, legacy_use) VALUES (?, 0, ?)"
-                " ON CONFLICT(session_id) DO UPDATE SET legacy_use = excluded.legacy_use",
-                (row["session_id"], now),
-            )
-        self._touch(row, now)
-        return self._answer(row, successor)
+        return self._answer(row, offer)
 
-    def _two_holders(self, row: sqlite3.Row, digest: str) -> bool:
-        """True when the first token was used after this offer was out for more than the grace.
-
-        A client that stores successors never presents the token it replaced once it holds the
-        offer, so a later use of that token came from a second holder.
-        """
-        found = self.store.db.execute(
-            "SELECT o.offered, r.legacy_use FROM token_offered o"
-            " LEFT JOIN token_rotation r ON r.session_id = o.session_id WHERE o.token_hash = ?",
-            (digest,),
-        ).fetchone()
-        return (
-            found is not None
-            and found["legacy_use"] is not None
-            and found["legacy_use"] > found["offered"] + GRACE_S
-        )
-
-    def _revoke_for_reuse(self, row: sqlite3.Row) -> None:
-        self.store.revoke_sessions(row["user_id"], row["session_id"])
-        self.store.audit(AUDIT_REUSE, row["username"], "ragon", "revoked")
-
-    def _make_strict(self, row: sqlite3.Row, digest: str, now: float) -> None:
-        """Turns the session strict: the client sent back an offered successor.
-
-        The token it replaced and the other offers are retired, so a replayed first token cannot
-        take the session over from here on.
-        """
-        session_id = row["session_id"]
+    def _make_strict(
+        self,
+        row: sqlite3.Row,
+        token: str,
+        digest: str,
+        now: float,
+        accept: Callable[[str], bool] | None,
+    ) -> dict[str, Any] | None:
+        """The offer came back: the client stores successors, so the session turns strict."""
+        if accept is not None and not accept(row["client_id"]):
+            return None
+        chain = self._chain(row["session_id"])
+        successor = self._successor(chain, token, now)
         with self.store.db:
-            self.store.db.execute(
-                "INSERT OR REPLACE INTO token_retired (token_hash, session_id, retired)"
-                " SELECT token_hash, session_id, ? FROM token_offered WHERE session_id = ?"
-                " AND token_hash <> ?",
-                (now, session_id, digest),
-            )
-            self.store.db.execute(
-                "INSERT OR REPLACE INTO token_retired (token_hash, session_id, retired) VALUES (?, ?, ?)",
-                (row["token_hash"], session_id, now),
-            )
-            self.store.db.execute(
-                "UPDATE tokens SET token_hash = ? WHERE rowid = ?", (digest, session_id)
-            )
-            self.store.db.execute("DELETE FROM token_offered WHERE session_id = ?", (session_id,))
-            self.store.db.execute(
-                "INSERT INTO token_rotation (session_id, strict) VALUES (?, 1)"
-                " ON CONFLICT(session_id) DO UPDATE SET strict = 1",
-                (session_id,),
-            )
-
-    def _rotate(self, row: sqlite3.Row, digest: str, now: float, token: str) -> dict[str, Any]:
-        """Moves the session to a fresh token; `digest` is the hash being presented."""
-        successor = self._mint()
-        with self.store.db:
-            self.store.db.execute(
-                "INSERT OR REPLACE INTO token_retired (token_hash, session_id, retired) VALUES (?, ?, ?)",
-                (digest, row["session_id"], now),
-            )
+            # The first token was last answered with this offer, at its issue time.
+            self._mark_used(row["token_hash"], row["session_id"], chain["offer_issued"])
+            self._mark_used(digest, row["session_id"], now)
             self.store.db.execute(
                 "UPDATE tokens SET token_hash = ?, last_use = ? WHERE rowid = ?",
                 (_hash(successor), now, row["session_id"]),
             )
             self.store.db.execute(
-                "INSERT INTO token_rotation (session_id, strict) VALUES (?, 1)"
-                " ON CONFLICT(session_id) DO UPDATE SET strict = 1",
+                "UPDATE refresh_chain SET strict = 1, offer_hash = NULL, offer_issued = NULL"
+                " WHERE session_id = ?",
                 (row["session_id"],),
             )
-        self.recent[digest] = (successor, now + GRACE_S)
         return self._answer(row, successor)
 
-    def _retired(self, digest: str, now: float) -> dict[str, Any] | None:
-        old = self.store.db.execute(
-            "SELECT session_id, retired FROM token_retired WHERE token_hash = ?", (digest,)
+    def _rotate(
+        self,
+        row: sqlite3.Row,
+        chain: sqlite3.Row,
+        token: str,
+        digest: str,
+        now: float,
+        accept: Callable[[str], bool] | None,
+    ) -> dict[str, Any] | None:
+        """The current token of a strict session: used now, a new current token answered."""
+        if accept is not None and not accept(row["client_id"]):
+            return None
+        successor = self._successor(chain, token, now)
+        with self.store.db:
+            self._mark_used(digest, row["session_id"], now)
+            self.store.db.execute(
+                "UPDATE tokens SET token_hash = ?, last_use = ? WHERE rowid = ?",
+                (_hash(successor), now, row["session_id"]),
+            )
+        return self._answer(row, successor)
+
+    def _used(
+        self, token: str, digest: str, now: float, accept: Callable[[str], bool] | None
+    ) -> dict[str, Any] | None:
+        """A used or superseded token: the same successor within the grace, else a reuse."""
+        found = self.store.db.execute(
+            "SELECT session_id, used FROM refresh_used WHERE token_hash = ?", (digest,)
         ).fetchone()
-        if old is None:
-            return None
-        row = self._live(old["session_id"], "t.rowid = ?")
-        if row is None:
-            return None
-        cached = self.recent.get(digest)
-        if now - old["retired"] <= GRACE_S:
-            # Concurrent refresh of one client: the same successor. After a restart within the
-            # window the successor is no longer known: refused, session kept.
-            return None if cached is None else self._answer(row, cached[0])
-        self._revoke_for_reuse(row)
+        row = None if found is None else self._live(found["session_id"], "t.rowid = ?")
+        if found is None or row is None:
+            return None  # unknown, or its session already ended
+        used = found["used"]
+        if used is not None and now - used <= GRACE_S:
+            successor = self._successor(self._chain(row["session_id"]), token, used)
+            if _hash(successor) == row["token_hash"]:
+                if accept is not None and not accept(row["client_id"]):
+                    return None
+                self._touch(row, now)
+                return self._answer(row, successor)
+        self.store.revoke_sessions(row["user_id"], row["session_id"])
+        self.store.audit(AUDIT_REUSE, row["username"], "ragon", "revoked")
         return None
 
     # ----- helpers ------------------------------------------------------------------------
@@ -230,11 +218,28 @@ class RefreshRotation:
     def _live(self, key: str | int, where: str) -> sqlite3.Row | None:
         return self.store.db.execute(LIVE_SESSION.format(where=where), (key,)).fetchone()
 
-    def _strict(self, session_id: int) -> bool:
-        row = self.store.db.execute(
-            "SELECT strict FROM token_rotation WHERE session_id = ?", (session_id,)
+    def _chain(self, session_id: int) -> sqlite3.Row:
+        """The session's rotation row; a session without one (any made before) is legacy."""
+        self.store.db.execute(
+            "INSERT OR IGNORE INTO refresh_chain (session_id, salt) VALUES (?, ?)",
+            (session_id, secrets.token_hex(32)),
+        )
+        self.store.db.commit()
+        row: sqlite3.Row = self.store.db.execute(
+            "SELECT * FROM refresh_chain WHERE session_id = ?", (session_id,)
         ).fetchone()
-        return row is not None and bool(row["strict"])
+        return row
+
+    def _mark_used(self, digest: str, session_id: int, used: float | None) -> None:
+        self.store.db.execute(
+            "INSERT OR REPLACE INTO refresh_used (token_hash, session_id, used) VALUES (?, ?, ?)",
+            (digest, session_id, used),
+        )
+
+    @staticmethod
+    def _successor(chain: sqlite3.Row, token: str, used: float) -> str:
+        mac = hmac.new(bytes.fromhex(chain["salt"]), f"{token}|{used!r}".encode(), "sha256")
+        return base64.urlsafe_b64encode(mac.digest()).decode().rstrip("=")
 
     def _touch(self, row: sqlite3.Row, now: float) -> None:
         self.store.db.execute(
@@ -251,16 +256,8 @@ class RefreshRotation:
             "refresh_token": successor,
         }
 
-    def _forget(self, now: float) -> None:
-        for key in [key for key, (_, until) in self.recent.items() if until <= now]:
-            del self.recent[key]
-
-    @staticmethod
-    def _mint() -> str:
-        return base64.urlsafe_b64encode(secrets.token_bytes(32)).decode().rstrip("=")
-
     def revoke(self, token: str) -> bool:
-        """Ends the session a refresh token belongs to: its current, offered or retired token.
+        """Ends the session of a refresh token in any state: first, offer, current, used.
 
         Returns:
             bool: True when a live session was revoked; an unknown token is not an error.
@@ -268,8 +265,8 @@ class RefreshRotation:
         digest = _hash(token)
         cursor = self.store.db.execute(
             "UPDATE tokens SET revoked = ? WHERE revoked IS NULL AND (token_hash = ?"
-            " OR rowid IN (SELECT session_id FROM token_offered WHERE token_hash = ?)"
-            " OR rowid IN (SELECT session_id FROM token_retired WHERE token_hash = ?))",
+            " OR rowid IN (SELECT session_id FROM refresh_chain WHERE offer_hash = ?)"
+            " OR rowid IN (SELECT session_id FROM refresh_used WHERE token_hash = ?))",
             (self.clock(), digest, digest, digest),
         )
         self.store.db.commit()
@@ -283,7 +280,7 @@ class RefreshRotation:
             "SELECT t.rowid AS id, u.username, t.client_id, t.machine, t.created, t.last_use"
             " FROM tokens t JOIN users u ON u.user_id = t.user_id"
             " WHERE t.revoked IS NULL AND u.removed IS NULL"
-            " AND t.rowid NOT IN (SELECT session_id FROM token_rotation WHERE strict = 1)"
+            " AND t.rowid NOT IN (SELECT session_id FROM refresh_chain WHERE strict = 1)"
             " ORDER BY t.rowid"
         ).fetchall()
         return [dict(row) for row in rows]
@@ -292,7 +289,7 @@ class RefreshRotation:
         """Revokes every legacy session; returns how many."""
         cursor = self.store.db.execute(
             "UPDATE tokens SET revoked = ? WHERE revoked IS NULL"
-            " AND rowid NOT IN (SELECT session_id FROM token_rotation WHERE strict = 1)",
+            " AND rowid NOT IN (SELECT session_id FROM refresh_chain WHERE strict = 1)",
             (self.clock(),),
         )
         self.store.db.commit()
