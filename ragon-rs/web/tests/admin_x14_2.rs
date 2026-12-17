@@ -299,19 +299,24 @@ async fn x14_batch2_chat_read_and_operate_scopes() {
         1,
     )
     .await;
-    let op_key = mint_key(
+    let op_key_a = mint_key(
         &env,
-        "operator",
+        "operator-a",
+        "operate",
+        &["chat.start", "chat.stop", "chat.telegram.setup"],
+        2,
+    )
+    .await;
+    let op_key_b = mint_key(
+        &env,
+        "operator-b",
         "operate",
         &[
-            "chat.start",
-            "chat.stop",
-            "chat.telegram.setup",
             "chat.telegram.off",
             "chat.discord.setup",
             "chat.discord.off",
         ],
-        2,
+        3,
     )
     .await;
 
@@ -342,26 +347,47 @@ async fn x14_batch2_chat_read_and_operate_scopes() {
     *env.answer.lock().unwrap() = RunAnswer::Done {
         result: json!({ "ok": true, "summary": "updated", "fields": { "changed": true } }),
     };
-    for (idx, (subpath, body, expected)) in [
-        ("messengers/chat:start", json!({}), "chat.start"),
-        ("messengers/chat:stop", json!({}), "chat.stop"),
+    for (idx, (key, subpath, body, expected)) in [
+        (&op_key_a, "messengers/chat:start", json!({}), "chat.start"),
+        (&op_key_a, "messengers/chat:stop", json!({}), "chat.stop"),
         (
+            &op_key_a,
             "messengers/telegram:setup",
             json!({ "botToken": "123456:ABCDEF" }),
             "chat.telegram.setup",
         ),
-        ("messengers/telegram:off", json!({}), "chat.telegram.off"),
         (
+            &op_key_b,
+            "messengers/telegram:off",
+            json!({}),
+            "chat.telegram.off",
+        ),
+        (
+            &op_key_b,
             "messengers/discord:setup",
             json!({ "botToken": "MTIzNDU2Nzg5MDEyMzQ1Njc4.GhIjKl.MnOpQrStUvWxYz123456" }),
             "chat.discord.setup",
         ),
-        ("messengers/discord:off", json!({}), "chat.discord.off"),
+        (
+            &op_key_b,
+            "messengers/discord:off",
+            json!({}),
+            "chat.discord.off",
+        ),
     ]
     .into_iter()
     .enumerate()
     {
-        let (st, resp) = call(&env, "POST", subpath, &op_key, Some(body), Some(20 + idx as u32), false).await;
+        let (st, resp) = call(
+            &env,
+            "POST",
+            subpath,
+            key,
+            Some(body),
+            Some(20 + idx as u32),
+            false,
+        )
+        .await;
         assert_eq!(st, StatusCode::OK, "{subpath}: {resp}");
         assert_eq!(env.runs.lock().unwrap().last().unwrap().action, expected);
     }
