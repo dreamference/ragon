@@ -96,8 +96,7 @@
 <div class="bb" style="--w:53.0%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">54.6 tok/s</span></div>
 <div class="bb" style="--w:42.8%"><span class="bnm">SGLang</span><span class="bt"><span class="bf"></span></span><span class="bv">44.1 tok/s</span></div>
 </div>
-<p class="bench-note">89.1 tok/s sur 4 flux simultanés, KV paginé jusqu'à 10 sessions, reprise au repos à 100K en 0.24 s et bifurcation par 8 à 10K en 0.483 s (mesuré le 6 décembre 2026). <a href="/docs/reference/benchmarks/">Méthode</a></p>
-<p class="bench-note">Décodage à chaud sur un flux : 54.6 contre 44.1 tok/s (2026-11-17). <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">Méthode</a></p>
+<p class="bench-note">89.1 tok/s sur 4 flux simultanés, KV paginé jusqu'à 10 sessions, reprise au repos à 100K en 0.24 s et bifurcation par 8 à 10K en 0.483 s (mesuré le 6 décembre 2026). Décodage à chaud sur un flux : 54.6 contre 44.1 tok/s (2026-11-17). <a href="/docs/reference/benchmarks/">Méthode</a></p>
 </td>
 <td data-p="Tâches de programmation résolues">
 <div class="bbs">
@@ -149,7 +148,7 @@
 </tbody>
 </table>
 </div>
-<p class="bench-note bench-foot">--auto-prefix est désactivé par défaut.</p>
+<p class="bench-note bench-foot">--auto-prefix est désactivé par défaut. Sur DGX Spark, SGLang est devant sur le premier jeton à 4 flux et les tours servis à chaud (2026-11-17). <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">Méthode</a></p>
 </section>
 <section id="hero-demo" aria-label="Espace de travail interactif Ragon">
 <div class="demo-window" data-product-view="workspace">

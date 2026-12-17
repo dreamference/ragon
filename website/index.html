@@ -96,8 +96,7 @@
 <div class="bb" style="--w:53.0%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">54.6 tok/s</span></div>
 <div class="bb" style="--w:42.8%"><span class="bnm">SGLang</span><span class="bt"><span class="bf"></span></span><span class="bv">44.1 tok/s</span></div>
 </div>
-<p class="bench-note">89.1 tok/s across 4 concurrent streams, paged KV up to 10 sessions, 0.24 s 100K idle return and 0.483 s 8-way fork at 10K (measured 6 December 2026). <a href="/docs/reference/benchmarks/">Method</a></p>
-<p class="bench-note">Single-stream warm decode: 54.6 vs 44.1 tok/s (2026-11-17). <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">Method</a></p>
+<p class="bench-note">89.1 tok/s across 4 concurrent streams, paged KV up to 10 sessions, 0.24 s 100K idle return and 0.483 s 8-way fork at 10K (measured 6 December 2026). Single-stream warm decode: 54.6 vs 44.1 tok/s (2026-11-17). <a href="/docs/reference/benchmarks/">Method</a></p>
 </td>
 <td data-p="Coding tasks resolved">
 <div class="bbs">
@@ -149,7 +148,7 @@
 </tbody>
 </table>
 </div>
-<p class="bench-note bench-foot">--auto-prefix is off by default.</p>
+<p class="bench-note bench-foot">--auto-prefix is off by default. On DGX Spark, SGLang is ahead on 4-stream first token and warm turns served (2026-11-17). <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">Method</a></p>
 </section>
 <section id="hero-demo" aria-label="Interactive Ragon workspace">
 <div class="demo-window" data-product-view="workspace">

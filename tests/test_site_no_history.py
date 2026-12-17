@@ -154,7 +154,6 @@ VERSION_0_9_RE: Final[re.Pattern[str]] = re.compile(r"\bv?0\.9\.\d+(?:\.\d+|\.x)
 
 EXPECTED_BENCHMARK_METHOD_LINKS: Final[tuple[str, ...]] = (
     "/docs/reference/benchmarks/",
-    "https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md",
     "/docs/reference/swe-bench-history/",
     "/docs/nodes/amd-linux/",
     "https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-12-04-amd-ryzen-ai-max-395-linux.md",
@@ -162,6 +161,7 @@ EXPECTED_BENCHMARK_METHOD_LINKS: Final[tuple[str, ...]] = (
     "https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md",
     "https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-apple-m5-max-128.md",
     "https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-apple-m5-max-128.md",
+    "https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md",
 )
 
 EXPECTED_BENCHMARK_FIGURES: Final[tuple[str, ...]] = (
@@ -333,6 +333,17 @@ def test_benchmark_figures_dates_and_method_links_stay_intact_across_all_languag
         assert tuple(links) == EXPECTED_BENCHMARK_METHOD_LINKS, (code, links)
         for figure in EXPECTED_BENCHMARK_FIGURES:
             assert figure in section, f"{code}: missing benchmark figure/date {figure!r}"
+        # Both SGLang comparisons survive in every language: the 44.1 tok/s bar and the
+        # 4-stream first-token / warm-turns caveat footnote dated 2026-11-17.
+        assert section.count("SGLang") >= 2, f"{code}: SGLang comparison dropped from #benchmarks"
+        bench_i18n = json.loads(
+            (WEBSITE / "i18n" / "next" / "benchmarks" / f"{code}.json").read_text(encoding="utf-8")
+        )
+        more_note = bench_i18n["benchmarks.more.note"]
+        for required_token in ("--auto-prefix", "DGX Spark", "SGLang", "4", "2026-11-17"):
+            assert required_token in more_note, (
+                f"{code}: benchmarks.more.note missing {required_token!r}: {more_note!r}"
+            )
         # Fit table source dates stay present in #fit.
         fit_match = re.search(r'<section id="fit"[^>]*>(.*?)</section>', page, re.DOTALL)
         assert fit_match is not None, f"{code}: missing #fit section"

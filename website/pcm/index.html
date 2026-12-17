@@ -96,8 +96,7 @@
 <div class="bb" style="--w:53.0%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">54.6 tok/s</span></div>
 <div class="bb" style="--w:42.8%"><span class="bnm">SGLang</span><span class="bt"><span class="bf"></span></span><span class="bv">44.1 tok/s</span></div>
 </div>
-<p class="bench-note">89.1 tok/s across 4 stream together, paged KV reach 10 session, 0.24 s 100K idle return and 0.483 s 8-way fork at 10K (dem measure am 6 December 2026). <a href="/docs/reference/benchmarks/">Di method</a></p>
-<p class="bench-note">One-stream warm decode: 54.6 vs 44.1 tok/s (dem measure am 2026-11-17). <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">Di method</a></p>
+<p class="bench-note">89.1 tok/s across 4 stream together, paged KV reach 10 session, 0.24 s 100K idle return and 0.483 s 8-way fork at 10K (dem measure am 6 December 2026). One-stream warm decode: 54.6 vs 44.1 tok/s (2026-11-17). <a href="/docs/reference/benchmarks/">Di method</a></p>
 </td>
 <td data-p="Coding tasks wey e solve">
 <div class="bbs">
@@ -149,7 +148,7 @@
 </tbody>
 </table>
 </div>
-<p class="bench-note bench-foot">--auto-prefix dey off by default.</p>
+<p class="bench-note bench-foot">--auto-prefix dey off by default. For DGX Spark, SGLang dey lead for 4-stream first token and warm turn dem (2026-11-17). <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">Di method</a></p>
 </section>
 <section id="hero-demo" aria-label="Ragon workspace wey you fit use">
 <div class="demo-window" data-product-view="workspace">

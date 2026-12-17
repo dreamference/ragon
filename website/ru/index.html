@@ -96,8 +96,7 @@
 <div class="bb" style="--w:53.0%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">54.6 tok/s</span></div>
 <div class="bb" style="--w:42.8%"><span class="bnm">SGLang</span><span class="bt"><span class="bf"></span></span><span class="bv">44.1 tok/s</span></div>
 </div>
-<p class="bench-note">89.1 tok/s в 4 параллельных потоках, страничный KV до 10 сессий, возврат из простоя на 100K за 0.24 с и 8-кратный форк на 10K за 0.483 с (измерено 6 декабря 2026). <a href="/docs/reference/benchmarks/">Метод</a></p>
-<p class="bench-note">Один поток, тёплый декод: 54.6 против 44.1 tok/s (2026-11-17). <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">Метод</a></p>
+<p class="bench-note">89.1 tok/s в 4 параллельных потоках, страничный KV до 10 сессий, возврат из простоя на 100K за 0.24 с и 8-кратный форк на 10K за 0.483 с (измерено 6 декабря 2026). Один поток, тёплый декод: 54.6 против 44.1 tok/s (2026-11-17). <a href="/docs/reference/benchmarks/">Метод</a></p>
 </td>
 <td data-p="Решённые задачи программирования">
 <div class="bbs">
@@ -149,7 +148,7 @@
 </tbody>
 </table>
 </div>
-<p class="bench-note bench-foot">--auto-prefix выключен по умолчанию.</p>
+<p class="bench-note bench-foot">--auto-prefix выключен по умолчанию. На DGX Spark SGLang впереди по первому токену в 4 потоках и тёплым ходам (2026-11-17). <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">Метод</a></p>
 </section>
 <section id="hero-demo" aria-label="Интерактивное рабочее пространство Ragon">
 <div class="demo-window" data-product-view="workspace">

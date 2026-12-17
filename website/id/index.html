@@ -96,8 +96,7 @@
 <div class="bb" style="--w:53.0%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">54.6 tok/s</span></div>
 <div class="bb" style="--w:42.8%"><span class="bnm">SGLang</span><span class="bt"><span class="bf"></span></span><span class="bv">44.1 tok/s</span></div>
 </div>
-<p class="bench-note">89.1 tok/s pada 4 aliran serentak, KV berhalaman hingga 10 sesi, kembali diam 100K dalam 0.24 s, dan fork 8 arah di 10K dalam 0.483 s (diukur 6 Desember 2026). <a href="/docs/reference/benchmarks/">Metode</a></p>
-<p class="bench-note">Dekode hangat satu aliran: 54.6 vs 44.1 tok/s (2026-11-17). <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">Metode</a></p>
+<p class="bench-note">89.1 tok/s pada 4 aliran serentak, KV berhalaman hingga 10 sesi, kembali diam 100K dalam 0.24 s, dan fork 8 arah di 10K dalam 0.483 s (diukur 6 Desember 2026). Dekode hangat satu aliran: 54.6 vs 44.1 tok/s (2026-11-17). <a href="/docs/reference/benchmarks/">Metode</a></p>
 </td>
 <td data-p="Tugas pemrograman yang diselesaikan">
 <div class="bbs">
@@ -149,7 +148,7 @@
 </tbody>
 </table>
 </div>
-<p class="bench-note bench-foot">--auto-prefix nonaktif secara bawaan.</p>
+<p class="bench-note bench-foot">--auto-prefix nonaktif secara bawaan. Pada DGX Spark, SGLang unggul pada token pertama 4 aliran dan giliran hangat (2026-11-17). <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">Metode</a></p>
 </section>
 <section id="hero-demo" aria-label="Ruang kerja Ragon interaktif">
 <div class="demo-window" data-product-view="workspace">

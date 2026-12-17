@@ -96,8 +96,7 @@
 <div class="bb" style="--w:53.0%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">54.6 tok/s</span></div>
 <div class="bb" style="--w:42.8%"><span class="bnm">SGLang</span><span class="bt"><span class="bf"></span></span><span class="bv">44.1 tok/s</span></div>
 </div>
-<p class="bench-note">4 路并发流达 89.1 tok/s，分页 KV 最多 10 个会话，100K 空闲返回 0.24 s，10K 下 8 路分叉 0.483 s（2026 年 12 月 6 日实测）。 <a href="/docs/reference/benchmarks/">方法</a></p>
-<p class="bench-note">单流热解码：54.6 对比 44.1 tok/s（2026-11-17）。 <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">方法</a></p>
+<p class="bench-note">4 路并发流达 89.1 tok/s，分页 KV 最多 10 个会话，100K 空闲返回 0.24 s，10K 下 8 路分叉 0.483 s（2026 年 12 月 6 日实测）。单流热解码：54.6 对比 44.1 tok/s（2026-11-17）。 <a href="/docs/reference/benchmarks/">方法</a></p>
 </td>
 <td data-p="已解决的编程任务">
 <div class="bbs">
@@ -149,7 +148,7 @@
 </tbody>
 </table>
 </div>
-<p class="bench-note bench-foot">--auto-prefix 默认关闭。</p>
+<p class="bench-note bench-foot">--auto-prefix 默认关闭。在 DGX Spark 上，SGLang 在 4 路流首词元时间与热轮次上领先（2026-11-17）。 <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">方法</a></p>
 </section>
 <section id="hero-demo" aria-label="交互式 Ragon 工作区">
 <div class="demo-window" data-product-view="workspace">

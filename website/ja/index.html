@@ -96,8 +96,7 @@
 <div class="bb" style="--w:53.0%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">54.6 tok/s</span></div>
 <div class="bb" style="--w:42.8%"><span class="bnm">SGLang</span><span class="bt"><span class="bf"></span></span><span class="bv">44.1 tok/s</span></div>
 </div>
-<p class="bench-note">4 並列ストリームで 89.1 tok/s、最大 10 セッションのページング KV、100K 待機復帰 0.24 s、10K での 8 分岐フォーク 0.483 s（2026 年 12 月 6 日計測）。 <a href="/docs/reference/benchmarks/">方法</a></p>
-<p class="bench-note">単一ストリームのウォームデコード：54.6 対 44.1 tok/s（2026-11-17）。 <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">方法</a></p>
+<p class="bench-note">4 並列ストリームで 89.1 tok/s、最大 10 セッションのページング KV、100K 待機復帰 0.24 s、10K での 8 分岐フォーク 0.483 s（2026 年 12 月 6 日計測）。単一ストリームのウォームデコード：54.6 対 44.1 tok/s（2026-11-17）。 <a href="/docs/reference/benchmarks/">方法</a></p>
 </td>
 <td data-p="解決したコーディングタスク">
 <div class="bbs">
@@ -149,7 +148,7 @@
 </tbody>
 </table>
 </div>
-<p class="bench-note bench-foot">--auto-prefix は既定でオフです。</p>
+<p class="bench-note bench-foot">--auto-prefix は既定でオフです。DGX Spark では 4 ストリーム初回トークンとウォームターン数で SGLang が先行しています（2026-11-17）。 <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">方法</a></p>
 </section>
 <section id="hero-demo" aria-label="インタラクティブな Ragon ワークスペース">
 <div class="demo-window" data-product-view="workspace">

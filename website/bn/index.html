@@ -96,8 +96,7 @@
 <div class="bb" style="--w:53.0%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">54.6 tok/s</span></div>
 <div class="bb" style="--w:42.8%"><span class="bnm">SGLang</span><span class="bt"><span class="bf"></span></span><span class="bv">44.1 tok/s</span></div>
 </div>
-<p class="bench-note">4টি সমান্তরাল স্ট্রিমে 89.1 tok/s, সর্বোচ্চ 10 সেশন পর্যন্ত পেজড KV, 0.24 সেকেন্ডে 100K আইডল রিটার্ন এবং 10K-তে 0.483 সেকেন্ডে 8-মুখী ফর্ক (পরিমাপ 6 ডিসেম্বর 2026)। <a href="/docs/reference/benchmarks/">পদ্ধতি</a></p>
-<p class="bench-note">একক স্ট্রিম ওয়ার্ম ডিকোড: 54.6 বনাম 44.1 tok/s (2026-11-17)। <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">পদ্ধতি</a></p>
+<p class="bench-note">4টি সমান্তরাল স্ট্রিমে 89.1 tok/s, সর্বোচ্চ 10 সেশন পর্যন্ত পেজড KV, 0.24 সেকেন্ডে 100K আইডল রিটার্ন এবং 10K-তে 0.483 সেকেন্ডে 8-মুখী ফর্ক (পরিমাপ 6 ডিসেম্বর 2026)। একক স্ট্রিম ওয়ার্ম ডিকোড: 54.6 বনাম 44.1 tok/s (2026-11-17)। <a href="/docs/reference/benchmarks/">পদ্ধতি</a></p>
 </td>
 <td data-p="সমাধান করা কোডিং কাজ">
 <div class="bbs">
@@ -149,7 +148,7 @@
 </tbody>
 </table>
 </div>
-<p class="bench-note bench-foot">--auto-prefix ডিফল্টভাবে বন্ধ থাকে।</p>
+<p class="bench-note bench-foot">--auto-prefix ডিফল্টভাবে বন্ধ থাকে। DGX Spark-এ 4-স্ট্রিম প্রথম টোকেন ও ওয়ার্ম টার্নে SGLang এগিয়ে আছে (2026-11-17)। <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">পদ্ধতি</a></p>
 </section>
 <section id="hero-demo" aria-label="ইন্টারঅ্যাক্টিভ Ragon ওয়ার্কস্পেস">
 <div class="demo-window" data-product-view="workspace">
