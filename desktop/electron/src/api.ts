@@ -257,6 +257,8 @@ export type ForView =
 
 export interface Started {
   served_model: string | null;
+  /** The node's Slower mode label (older Mac), when the launcher left one. */
+  slower_mode?: string | null;
   started: boolean;
   /** The folder Ask threads' scratch folders live in, canonical, as `ragon web` answers it too. */
   ask_root: string | null;
