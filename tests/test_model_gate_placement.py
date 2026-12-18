@@ -122,6 +122,8 @@ def test_a_status_report_carries_admitting_and_memory_and_an_older_one_admits_wi
     assert old["admitting"] is True and old["memory_available_mb"] is None
     new = read({"sessions": 1, "capacity": 4, "admitting": False, "memory_available_mb": 8000})
     assert new["admitting"] is False and new["memory_available_mb"] == 8000
+    assert old["model_up"] is True and new["model_up"] is True
+    assert read({"sessions": 0, "capacity": 1, "model_up": False})["model_up"] is False
     for memory in (-1, True, "8000", 1.5):
         report = read({"sessions": 0, "capacity": 1, "memory_available_mb": memory})
         assert report["memory_available_mb"] is None
@@ -146,6 +148,55 @@ def test_the_status_document_says_whether_the_node_admits_sessions(tmp_path):
     held["open"] = True
     (tmp_path / mgp.MAINTENANCE_FILE).write_text(json.dumps({"active": True}))
     assert placement.status_document(config)["admitting"] is False
+
+
+def test_the_status_document_says_whether_the_model_is_up_and_a_down_model_does_not_admit(tmp_path):
+    config = mgp.Config("S", mgp.SECONDARY, capacity=3)
+    placement = mgp.GatePlacement(str(tmp_path))
+    assert placement.status_document(config)["model_up"] is True
+    down = placement.status_document(config, model_up=False)
+    assert down["model_up"] is False and down["admitting"] is False
+
+
+def test_the_model_probe_counts_a_silent_engine_as_down_and_a_broken_probe_as_up(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(mgp, "MODEL_PROBE_TIMEOUT_S", 0.05)
+    config = mgp.Config("S", mgp.SECONDARY)
+
+    async def up():
+        return True
+
+    async def down():
+        return False
+
+    async def silent():
+        await asyncio.sleep(5)
+        return True
+
+    async def broken():
+        raise RuntimeError("probe bug")
+
+    def status(probe):
+        placement = mgp.GatePlacement(str(tmp_path), model_up=probe)
+        return asyncio.run(placement.status_now(config))
+
+    assert status(None)["model_up"] is True
+    assert status(up)["model_up"] is True
+    assert status(down)["model_up"] is False and status(down)["admitting"] is False
+    assert status(silent)["model_up"] is False
+    assert status(broken)["model_up"] is True
+
+
+def test_the_gate_counts_its_model_up_only_while_its_engine_lists_one(tmp_path):
+    service = ModelGateService(("127.0.0.1", 0), ("127.0.0.1", 9), str(tmp_path))
+    assert asyncio.run(service.placement.model_is_up()) is False  # nothing listens on port 9
+
+    async def listed():
+        return ["qwen"]
+
+    service.served_ids = listed
+    assert asyncio.run(service.placement.model_is_up()) is True
 
 
 def test_a_closed_gate_does_not_admit_sessions_and_a_paused_one_does(tmp_path):
@@ -294,6 +345,20 @@ class Cluster:
         self.nodes: dict[str, dict] = {}
         self.closers: list = []
         self.cas: dict[str, str] = {}
+        # Whether each node's stand-in engine lists its model (row 5: a node whose model is down
+        # does not admit sessions).
+        self.model_up = {"P": True, "S": True}
+
+    def engine(self, name):
+        """A stand-in engine for node `name`: its model list, empty while its model is down."""
+
+        def answer(method, path, headers):
+            if path != "/v1/models":
+                return 404, {}, {}
+            data = [{"id": "qwen", "object": "model"}] if self.model_up[name] else []
+            return 200, {}, {"object": "list", "data": data}
+
+        return answer
 
     async def start(self):
         secondary_accounts = AccountsSecondary(
@@ -325,9 +390,11 @@ class Cluster:
             )
             app = AppServer(self.sock_dir / f"{name}.sock")
             await app.start()
+            engine, engine_port = await serve_accounts(self.engine(name))
+            self.closers.append(engine.close)
             gate = ModelGateService(
                 ("127.0.0.1", 0),
-                ("127.0.0.1", 9),
+                ("127.0.0.1", engine_port),
                 str(state),
                 accounts=("127.0.0.1", accounts_port),
                 tls_dir=str(gate_dir / "tls"),
@@ -477,6 +544,42 @@ def test_a_primary_whose_gate_a_run_holds_closed_places_on_the_secondary(tmp_pat
     assert head.startswith(b"HTTP/1.1 101 ") and echoed == (TEXT, b"to S")
     assert primary == [] and secondary == [(TEXT, b"to S")]
     assert "session placed user=alice node=S reason=least_loaded" in quiet
+
+
+def test_a_node_whose_model_is_down_is_not_chosen_even_as_the_last_node(tmp_path, quiet):
+    async def go():
+        async with cluster(tmp_path) as c:
+            (c.nodes["P"]["state"] / mgp.LAST_FILE).write_text(json.dumps({"alice": "S"}))
+            c.nodes["P"]["gate"].placement.last = None
+            c.model_up["S"] = False
+            reader, writer, head = await attach_at(c.nodes["P"], ALICE)
+            echoed = await say(reader, writer, b"to P")
+            writer.close()
+            status = await c.nodes["S"]["gate"].placement.status_now(mgp.Config("S", mgp.SECONDARY))
+            return head, echoed, c.frames("P"), c.frames("S"), status
+
+    head, echoed, primary, secondary, status = run(go())
+    assert head.startswith(b"HTTP/1.1 101 ") and echoed == (TEXT, b"to P")
+    assert primary == [(TEXT, b"to P")] and secondary == []
+    assert f"session placed user=alice node=P reason={mgp.LEAST_LOADED}" in quiet
+    assert status["model_up"] is False and status["admitting"] is False
+
+
+def test_when_no_model_is_up_the_last_node_still_takes_the_session_as_busy(tmp_path, quiet):
+    async def go():
+        async with cluster(tmp_path) as c:
+            (c.nodes["P"]["state"] / mgp.LAST_FILE).write_text(json.dumps({"alice": "S"}))
+            c.nodes["P"]["gate"].placement.last = None
+            c.model_up["P"] = c.model_up["S"] = False
+            reader, writer, head = await attach_at(c.nodes["P"], ALICE)
+            echoed = await say(reader, writer, b"to S")
+            writer.close()
+            return head, echoed, c.frames("S")
+
+    head, echoed, secondary = run(go())
+    assert head.startswith(b"HTTP/1.1 101 ") and echoed == (TEXT, b"to S")
+    assert secondary == [(TEXT, b"to S")]
+    assert f"session placed user=alice node=S reason={mgp.LAST}{mgp.BUSY}" in quiet
 
 
 def test_an_attach_at_the_secondary_logs_where_the_primary_placed_it_and_why(tmp_path, quiet):
