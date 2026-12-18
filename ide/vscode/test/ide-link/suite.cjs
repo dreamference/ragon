@@ -1,0 +1,128 @@
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const http = require("node:http");
+const path = require("node:path");
+const { randomUUID } = require("node:crypto");
+const vscode = require("vscode");
+
+function deadline(promise, message, ms = 20000) {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(message)), ms); }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+// The loopback fixture observes the prompt after the TUI has decoded and formatted editor context.
+async function drive(workspace, enabled, filename, selected) {
+  const modules = path.join(vscode.env.appRoot, "node_modules");
+  const pty = require(path.join(modules, "node-pty"));
+  const { Terminal } = require(path.join(modules, "@xterm/headless"));
+  let received, failed;
+  const request = new Promise((resolve, reject) => { received = resolve; failed = reject; });
+  const provider = http.createServer((req, res) => {
+    if (req.method === "GET" && req.url === "/v1/models") {
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify({ data: [{ id: "fixture", owned_by: "vllm", max_model_len: 65536 }] }));
+      return;
+    }
+    if (req.method !== "POST" || !req.url.endsWith("/responses")) {
+      res.writeHead(404).end();
+      return;
+    }
+    const parts = [];
+    let size = 0;
+    req.on("error", failed);
+    req.on("data", chunk => {
+      size += chunk.length;
+      if (size > 1024 * 1024) { failed(new Error("oversized fixture request")); req.destroy(); }
+      else parts.push(chunk);
+    });
+    req.on("end", () => {
+      res.writeHead(400).end();
+      try { received(JSON.parse(Buffer.concat(parts))); } catch (error) { failed(error); }
+    });
+  });
+  await new Promise((resolve, reject) => provider.once("error", reject).listen(0, "localhost", resolve));
+  const screen = new Terminal({ cols: 120, rows: 35, scrollback: 100, allowProposedApi: true });
+  const prompt = "Check the selected passage.";
+  const home = process.env.CODEX_HOME;
+  const config = [
+    'model_provider = "fixture"', 'model = "fixture"', 'check_for_update_on_startup = false',
+    'disable_paste_burst = true', 'approval_policy = "never"', 'sandbox_mode = "read-only"',
+    '[model_providers.fixture]', 'name = "fixture"', 'wire_api = "responses"',
+    'base_url = "http://localhost:' + provider.address().port + '/v1"',
+    '[projects.' + JSON.stringify(workspace) + ']', 'trust_level = "trusted"',
+  ].join("\n");
+  let child;
+  try {
+    fs.writeFileSync(path.join(home, "config.toml"), config);
+    child = pty.spawn(process.env.RAGON_IE8_TUI, ["--no-alt-screen", "-c", 'model_provider="fixture"', "--model", "fixture"], {
+      cwd: workspace, cols: 120, rows: 35, name: "xterm-256color",
+      env: { PATH: process.env.PATH, ...(process.env.SystemRoot && { SystemRoot: process.env.SystemRoot }),
+        DREAMFERENCE_VLLM_HOST: "http://localhost:" + provider.address().port, RAGON_API_KEY: "fixture", TERM: "xterm-256color",
+        HOME: home, USERPROFILE: home, CODEX_HOME: home, TMPDIR: home, TEMP: home, TMP: home },
+    });
+    const text = () => {
+      const buf = screen.buffer.active;
+      return Array.from({ length: buf.length }, (_, i) => buf.getLine(i).translateToString(true)).join("\n");
+    };
+    screen.onData(data => child.write(data));
+    let bytes = 0;
+    child.onData(data => {
+      bytes += Buffer.byteLength(data);
+      if (bytes > 4 * 1024 * 1024) child.kill();
+      else screen.write(data);
+    });
+    const exited = new Promise((_, reject) => child.onExit(e => reject(new Error("TUI exited " + e.exitCode))));
+    // Race each wait against early TUI exit, including a failure before it paints its prompt.
+    async function until(pattern) {
+      let listener;
+      try {
+        await deadline(Promise.race([exited, new Promise(resolve => {
+          const check = () => { if (pattern.test(text())) resolve(); };
+          listener = screen.onWriteParsed(check);
+          check();
+        })]), "TUI did not show " + pattern);
+      } catch (error) {
+        throw new Error(error.message + "\n" + text().slice(-2000));
+      } finally { listener?.dispose(); }
+    }
+    await until(/Ask Ragon|context left|shortcuts|for commands/i);
+    child.write(enabled ? "/ide on\r" : "/ide off\r");
+    await until(enabled ? /IDE context is on\./ : /IDE context is off\./);
+    child.write(prompt + "\r");
+    const body = await deadline(Promise.race([request, exited]), "TUI sent no turn to the fixture");
+    const user = body.input.filter(item => item.role === "user").flatMap(item =>
+      Array.isArray(item.content) ? item.content.map(part => part.text || "") : [item.content]
+    ).find(text => text.includes(prompt));
+    assert.ok(user, "the submitted turn reached the fixture");
+    if (enabled) {
+      assert.ok(user.includes("## Active file: " + filename), "TUI received the open file");
+      assert.ok(user.includes("## Active selection of the file:\n" + selected + "\n"), "TUI received the selection");
+    } else {
+      assert.ok(!user.includes(filename) && !user.includes(selected), "disabled context stayed private");
+    }
+  } finally {
+    child?.kill();
+    screen.dispose();
+    provider.closeAllConnections();
+    await new Promise(resolve => provider.close(resolve));
+  }
+}
+
+exports.run = async function () {
+  const workspace = vscode.workspace.workspaceFolders[0].uri.fsPath;
+  const filename = "sample-" + randomUUID() + ".txt";
+  const selected = "selected-" + randomUUID();
+  const file = vscode.Uri.joinPath(vscode.workspace.workspaceFolders[0].uri, filename);
+  await vscode.workspace.fs.writeFile(file, Buffer.from("outside\n" + selected + "\noutside\n"));
+  const editor = await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(file));
+  editor.selection = new vscode.Selection(1, 0, 1, selected.length);
+  const extension = vscode.extensions.getExtension("dreamference.ragon");
+  assert.ok(extension);
+  await extension.activate();
+  await drive(workspace, true, filename, selected);
+  await drive(workspace, false, filename, selected);
+  fs.writeFileSync(path.join(process.env.CODEX_HOME, "passed"), "IE-8", { flag: "wx" });
+};

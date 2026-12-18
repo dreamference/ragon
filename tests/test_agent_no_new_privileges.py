@@ -40,7 +40,7 @@ def sudo_in_container(argv: list[str], image: str) -> subprocess.CompletedProces
     return subprocess.CompletedProcess(argv, 0, "", "")
 
 
-NO_AGENT_SUBCOMMANDS = ("web", "doctor", "airgapped")
+NO_AGENT_SUBCOMMANDS = ("web", "doctor", "airgapped", "ide")
 
 
 def sudo_under_launcher(argv: list[str]) -> subprocess.CompletedProcess:
@@ -130,6 +130,7 @@ def test_work_mode_launch_forwards_the_agent_as_the_executable(monkeypatch):
     # Review round 2, finding 2: the mocked `sudo -n` on the real Work-mode argv.
     assert sudo_under_launcher(seen[0]).returncode != 0
     assert sudo_under_launcher(["/opt/ragon", "web"]).returncode == 0  # negative control
+    assert sudo_under_launcher(["/opt/ragon", "ide", "install"]).returncode == 0  # negative control
 
 
 def test_the_launcher_sets_the_flag_before_anything_else_and_refuses_on_failure():
@@ -146,3 +147,6 @@ def test_the_launcher_sets_the_flag_before_anything_else_and_refuses_on_failure(
     assert "fn a_child_spawned_from_a_runtime_worker_thread_has_the_flag" in flag
     assert "PR_SET_NO_NEW_PRIVS" in flag and "return Err" not in flag.split("pub fn set")[0]
     assert "if rc != 0" in flag
+    rust_list = re.search(r"NO_AGENT_SUBCOMMANDS:\s*\[&str;\s*\d+\]\s*=\s*\[([^\]]+)\]", flag)
+    assert rust_list is not None
+    assert tuple(re.findall(r'"([^"]+)"', rust_list.group(1))) == NO_AGENT_SUBCOMMANDS
