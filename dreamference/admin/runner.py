@@ -474,10 +474,6 @@ class AdminRunner:
         }.get(action)
         if node_report is not None:
             return node_report
-        if action == ENERGY:
-            return cls.energy_show
-        if action == QUIET_HOURS:
-            return cls.quiet_hours_set
         return (
             cls.HANDLERS.get(action)
             or {
@@ -510,10 +506,11 @@ class AdminRunner:
                 "remote.status": cls.remote_status_report,
                 "remote.peers": cls.remote_peers_report,
                 "matrix.status": cls.matrix_status_report,
-                "night.status": cls.night_status_report,
                 "night.every.list": cls.night_every_list_report,
                 "monitor.status": cls.monitor_status_report,
                 "monitor.history": cls.monitor_history_report,
+                ENERGY: cls.energy_show,
+                QUIET_HOURS: cls.quiet_hours_set,
                 AIRGAP_STATUS: cls.airgap_status,
                 AIRGAP_SET: cls.airgap_set,
                 SEARXNG_STATUS: cls.searxng_status,
@@ -599,36 +596,10 @@ class AdminRunner:
             "fields": cls._group_report_fields(action, inputs, text) if ok else {},
         }
 
-    @staticmethod
-    def night_status(_inputs: Mapping[str, Any]) -> dict[str, Any]:
+    @classmethod
+    def night_status(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
         """Project the node's schedule, waiting tasks, results and available report names."""
-        from datetime import UTC, datetime
-
-        from dreamference.night_shift.night_shift_admin import NightShiftAdmin
-        from dreamference.night_shift.night_shift_queue import FINAL_STATUSES, NightShiftQueue
-        from dreamference.night_shift.night_shift_scheduler import NightShiftScheduler
-        from dreamference.vllm_server.model_gate import ModelGate
-
-        directory = NightShiftQueue.night_dir()
-        tasks = NightShiftQueue.tasks(directory)
-        until = ModelGate.paused_until()
-
-        def describe(task: Mapping[str, Any]) -> dict[str, Any]:
-            result = {"id": task["id"], "status": task["status"], "text": task.get("task", "")}
-            if task.get("decision") in {"taken", "dropped"}:
-                result["decision"] = task["decision"]
-            return result
-
-        fields = {
-            "enabled": NightShiftScheduler.is_enabled(),
-            "window": NightShiftScheduler.configured_window(),
-            "queue": [describe(task) for task in NightShiftAdmin.ordered(tasks)],
-            "finished": [describe(task) for task in tasks if task.get("status") in FINAL_STATUSES],
-            "reports": NightShiftAdmin.reports(directory),
-        }
-        if until:
-            fields["pausedUntil"] = datetime.fromtimestamp(until, UTC).isoformat()
-        return {"fields": fields}
+        return cls.night_status_report(inputs)
 
     @staticmethod
     def settings_write(inputs: Mapping[str, Any]) -> dict[str, Any]:
