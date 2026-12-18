@@ -111,12 +111,11 @@ filter = """
 | (binary_id(codex-tui) & test(=chatwidget::tests::slash_commands::slash_pets_with_arg_selects_named_pet))
 """
 
-# cli-refused: 2 tests
+# cli-cloud-auth: 1 test
 [[test]]
-reason = """`ragon cloud` is refused before Codex parses its arguments (the launcher's REMOVED_COMMANDS, with patch 0006): Ragon has no cloud account. These tests run that command."""
+reason = """Patch 0049 allows `ragon cloud` against the user's primary gate (HTTPS or loopback HTTP) and refuses vendor hosts; upstream's test asserts the opposite (refusing loopback and allowing vendor staging)."""
 filter = """
   (binary_id(codex-cli::cloud_auth) & test(=cloud_list_only_allows_trusted_credential_destinations))
-| (binary_id(codex-cli::features) & test(=strict_config_is_not_supported_for_cloud_command))
 """
 
 # cli-update: 1 tests

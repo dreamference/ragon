@@ -1,0 +1,75 @@
+diff --git a/codex-rs/cloud-tasks/Cargo.toml b/codex-rs/cloud-tasks/Cargo.toml
+--- a/codex-rs/cloud-tasks/Cargo.toml
++++ b/codex-rs/cloud-tasks/Cargo.toml
+@@ -25,2 +25,3 @@ codex-git-utils = { workspace = true }
+ codex-login = { path = "../login" }
++ragon-airgapped = { path = "../ragon/airgapped" }
+ codex-model-provider = { workspace = true }
+diff --git a/codex-rs/cloud-tasks/src/lib.rs b/codex-rs/cloud-tasks/src/lib.rs
+--- a/codex-rs/cloud-tasks/src/lib.rs
++++ b/codex-rs/cloud-tasks/src/lib.rs
+@@ -54,3 +54,3 @@ async fn init_backend(user_agent_suffix: &str) -> anyhow::Result<BackendContext>
+     let base_url = std::env::var("CODEX_CLOUD_TASKS_BASE_URL")
+-        .unwrap_or_else(|_| "https://chatgpt.com/backend-api".to_string());
++        .unwrap_or_else(|_| "http://127.0.0.1:8000/backend-api".to_string());
+     let base_url = util::validate_chatgpt_base_url(&base_url)?;
+diff --git a/codex-rs/cloud-tasks/src/util.rs b/codex-rs/cloud-tasks/src/util.rs
+--- a/codex-rs/cloud-tasks/src/util.rs
++++ b/codex-rs/cloud-tasks/src/util.rs
+@@ -33,48 +33,7 @@ pub fn append_error_log(message: impl AsRef<str>) {
+ pub fn normalize_base_url(input: &str) -> String {
+-    let mut base_url = input.to_string();
+-    while base_url.ends_with('/') {
+-        base_url.pop();
+-    }
+-    if (base_url.starts_with("https://chatgpt.com")
+-        || base_url.starts_with("https://chat.openai.com"))
+-        && !base_url.contains("/backend-api")
+-    {
+-        base_url = format!("{base_url}/backend-api");
+-    }
+-    base_url
++    ragon_airgapped::normalize_cloud_tasks_base_url(input)
+ }
+ 
+-/// Validate the destination before loading saved ChatGPT credentials, including in mock mode:
+-/// environment discovery still makes authenticated HTTP requests when the task backend is mocked.
+ pub(crate) fn validate_chatgpt_base_url(input: &str) -> anyhow::Result<String> {
+-    let invalid_url = || {
+-        anyhow::anyhow!(
+-            "CODEX_CLOUD_TASKS_BASE_URL must use a trusted HTTPS origin on port 443, without user information, a query, or a fragment; custom backends cannot use saved ChatGPT credentials"
+-        )
+-    };
+-    let uri = input.parse::<http::Uri>().map_err(|_| invalid_url())?;
+-    let authority = uri
+-        .authority()
+-        .ok_or_else(invalid_url)?
+-        .as_str()
+-        .to_ascii_lowercase();
+-    if uri.scheme_str() != Some("https")
+-        || !matches!(
+-            authority.as_str(),
+-            "chatgpt.com"
+-                | "chatgpt.com:443"
+-                | "chat.openai.com"
+-                | "chat.openai.com:443"
+-                | "chatgpt-staging.com"
+-                | "chatgpt-staging.com:443"
+-        )
+-        || uri.query().is_some()
+-        || input.contains('#')
+-    {
+-        return Err(invalid_url());
+-    }
+-    Ok(normalize_base_url(&format!(
+-        "https://{authority}{}",
+-        uri.path()
+-    )))
++    ragon_airgapped::validate_cloud_tasks_base_url(input).map_err(anyhow::Error::msg)
+ }
+@@ -126,3 +85,4 @@ pub async fn build_chatgpt_headers() -> HeaderMap {
+     );
+-    if let Some(am) = load_auth_manager(/*chatgpt_base_url*/ None).await.0
++    let base = std::env::var("CODEX_CLOUD_TASKS_BASE_URL").ok().and_then(|u| validate_chatgpt_base_url(&u).ok());
++    if let Some(am) = load_auth_manager(base).await.0
+         && let Some(auth) = am.auth().await

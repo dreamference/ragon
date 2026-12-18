@@ -2791,6 +2791,7 @@ dependencies = [
  "insta",
  "owo-colors",
  "pretty_assertions",
+ "ragon-airgapped",
  "ratatui",
  "serde",
  "serde_json",

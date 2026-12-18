@@ -476,12 +476,14 @@ def test_the_patches_stay_small():
     # builder, 4,036 bytes; the owner approved the patch 2026-12-01 20:05Z); 129,237 after.
     # Raised to 129,700 for row A68 (0014 sets no-new-privileges in main() before Codex builds its
     # runtime, RQ-9.2; 224 bytes); 129,461 after.
+    # Raised to 132,500 for 0049 (cloud-tasks accepts the primary's host via ragon-airgapped, 3,345
+    # bytes, 0006 removed) on top of 0007's re-pointing (129,686 before it); 132,485 after.
     # A24-F1 explicitly adds 832 bytes to 0042 for the sign-in issuer and verified node id.
     # Keep the allowance specific to 0042 so it gives the rest of the series no extra room.
     sizes = {Path(p).name: Path(p).stat().st_size for p in CodexBrandedBuilder.patches()}
     sign_in_growth = max(0, sizes["0042-ragon-account-signin-rpc.patch"] - 33_677)
     assert sign_in_growth <= 832
-    assert sum(sizes.values()) - sign_in_growth < 129_700
+    assert sum(sizes.values()) - sign_in_growth < 132_500
 
 
 def test_remote_control_is_shown_and_its_host_check_takes_only_the_pinned_primary():
