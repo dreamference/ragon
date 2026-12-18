@@ -5,11 +5,20 @@
 //! * **relay-forward** lets an unmodified Codex host use `codex remote-control`: its host check takes
 //!   only the vendor's hosts and loopback, so it is given `chatgpt_base_url =
 //!   "http://127.0.0.1:<port>/backend-api/"` and this listener carries the HTTP requests and the
-//!   WebSocket upgrade to the primary, bytes unchanged. Ragon's own build reaches the primary
-//!   directly (patch 0007).
+//!   WebSocket upgrade to the primary. Ragon's own build reaches the primary directly (patch 0007).
 //! * **--watch** names the relayed host a session watches: the launcher points Codex's `--remote` at
 //!   a loopback listener of the same kind that adds `Ragon-Watch: <host id>` to the session's
-//!   upgrade request and copies everything else unchanged, so no Codex patch carries it.
+//!   upgrade request, so no Codex patch carries it. Codex's reconnect hint at exit names the address
+//!   typed and the flag, not that listener ([`reconnect_hint`], one line in patch 0008).
+//!
+//! Every request head is rewritten on its way: `Host` names the primary (`<host>:<port>`), not the
+//! loopback listener, and `--watch` adds its header; bodies, the upgrade's frames and every answer
+//! go through unchanged. A request whose body has no `Content-Length` (chunked) is the connection's
+//! last: it is sent with `Connection: close`, as nothing after it is parsed.
+//!
+//! The primary may be named by its overlay name: it is then proven as the launcher's own session
+//! proves it (`node::overlay_host_session`, REMOTE_ACCESS §16.4.1) and must be the primary whose CA
+//! is pinned here.
 //!
 //! The TLS handshake with the primary completes before a byte of the client is read, so a server
 //! under another CA or name sees nothing. Connections are bounded ([`MAX_CONNECTIONS`]); one over the
@@ -17,7 +26,7 @@
 
 use std::ffi::OsString;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -35,7 +44,12 @@ pub const WATCH_HEADER: &str = "Ragon-Watch";
 const WATCH_FLAG: &str = "--watch";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const HEAD_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a kept-alive connection may wait for its next request.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_HEAD: usize = 16 * 1024;
+
+/// The `--remote` address typed and the host id of this process's `--watch`, for the reconnect hint.
+static WATCHED: Mutex<Option<(String, String)>> = Mutex::new(None);
 
 /// Where every connection goes.
 #[derive(Clone)]
@@ -45,6 +59,15 @@ pub struct Upstream {
     pub addresses: Vec<SocketAddr>,
     /// The pin's configuration; `None` only for a loopback `ws://` target of `--watch`.
     pub tls: Option<Arc<rustls::ClientConfig>>,
+}
+
+impl Upstream {
+    /// The `Host` every forwarded request carries: the name the certificate carries and the port.
+    #[must_use]
+    pub fn authority(&self) -> String {
+        let port = self.addresses.first().map_or(443, SocketAddr::port);
+        if self.host.contains(':') { format!("[{}]:{port}", self.host) } else { format!("{}:{port}", self.host) }
+    }
 }
 
 /// A client TLS configuration that trusts `ca_pem` alone, never the system roots.
@@ -80,61 +103,157 @@ fn timed_out(_: tokio::time::error::Elapsed) -> std::io::Error {
 
 async fn forward(client: TcpStream, upstream: &Upstream, watch: Option<&str>) -> std::io::Result<()> {
     let tcp = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(&upstream.addresses[..])).await.map_err(timed_out)??;
+    let host = upstream.authority();
     match &upstream.tls {
         Some(config) => {
             let name = rustls::pki_types::ServerName::try_from(upstream.host.clone())
                 .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
             let connector = tokio_rustls::TlsConnector::from(config.clone());
             let tls = tokio::time::timeout(CONNECT_TIMEOUT, connector.connect(name, tcp)).await.map_err(timed_out)??;
-            pipe(client, tls, watch).await
+            pipe(client, tls, &host, watch).await
         }
-        None => pipe(client, tcp, watch).await,
+        None => pipe(client, tcp, &host, watch).await,
     }
 }
 
-async fn pipe<S: AsyncRead + AsyncWrite + Unpin>(mut client: TcpStream, mut upstream: S, watch: Option<&str>) -> std::io::Result<()> {
-    if let Some(id) = watch {
-        let (head, rest) = tokio::time::timeout(HEAD_TIMEOUT, read_head(&mut client)).await.map_err(timed_out)??;
-        upstream.write_all(&with_watch_header(&head, id)).await?;
-        upstream.write_all(&rest).await?;
-    }
-    tokio::io::copy_bidirectional(&mut client, &mut upstream).await.map(|_| ())
+/// Requests go up head by head (each rewritten), answers come back unchanged; each side's end is
+/// passed on as a write shutdown, as `copy_bidirectional` does.
+async fn pipe<S: AsyncRead + AsyncWrite + Unpin>(client: TcpStream, upstream: S, host: &str, watch: Option<&str>) -> std::io::Result<()> {
+    let (mut client_read, mut client_write) = client.into_split();
+    let (mut upstream_read, mut upstream_write) = tokio::io::split(upstream);
+    let up = async {
+        requests(&mut client_read, &mut upstream_write, host, watch).await?;
+        upstream_write.shutdown().await
+    };
+    let down = async {
+        tokio::io::copy(&mut upstream_read, &mut client_write).await?;
+        client_write.shutdown().await
+    };
+    tokio::try_join!(up, down).map(|_| ())
 }
 
-/// The request head up to and including its blank line, and the bytes read after it.
-async fn read_head(stream: &mut TcpStream) -> std::io::Result<(Vec<u8>, Vec<u8>)> {
-    let mut buffer = Vec::with_capacity(2048);
-    let mut chunk = [0u8; 2048];
+/// How the bytes after a request head are carried.
+#[derive(Debug, PartialEq, Eq)]
+enum Body {
+    /// This many bytes, then the next request's head.
+    Length(u64),
+    /// Everything to the end, unparsed: the upgrade's frames, or a chunked body (sent with
+    /// `Connection: close`, so no request follows it on this connection).
+    Rest { close: bool },
+}
+
+fn header<'a>(head: &'a [u8], wanted: &str) -> Option<&'a [u8]> {
+    head.split(|&b| b == b'\n').skip(1).find_map(|line| {
+        let colon = line.iter().position(|&b| b == b':')?;
+        line[..colon].trim_ascii().eq_ignore_ascii_case(wanted.as_bytes()).then(|| line[colon + 1..].trim_ascii())
+    })
+}
+
+fn body_of(head: &[u8]) -> std::io::Result<Body> {
+    if header(head, "upgrade").is_some() || head.starts_with(b"CONNECT ") {
+        return Ok(Body::Rest { close: false });
+    }
+    if header(head, "transfer-encoding").is_some() {
+        return Ok(Body::Rest { close: true });
+    }
+    match header(head, "content-length") {
+        None => Ok(Body::Length(0)),
+        Some(value) => std::str::from_utf8(value)
+            .ok()
+            .and_then(|text| text.parse::<u64>().ok())
+            .map(Body::Length)
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "bad Content-Length")),
+    }
+}
+
+async fn requests<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(client: &mut R, upstream: &mut W, host: &str, watch: Option<&str>) -> std::io::Result<()> {
+    let mut buffer = Vec::with_capacity(4096);
+    let mut wait = HEAD_TIMEOUT;
+    loop {
+        let Some(head) = tokio::time::timeout(wait, read_head(client, &mut buffer)).await.map_err(timed_out)?? else {
+            return Ok(());
+        };
+        let body = body_of(&head)?;
+        upstream.write_all(&rewrite_head(&head, host, watch, matches!(body, Body::Rest { close: true }))).await?;
+        match body {
+            Body::Length(length) => {
+                let held = usize::try_from(length).unwrap_or(usize::MAX).min(buffer.len());
+                upstream.write_all(&buffer[..held]).await?;
+                buffer.drain(..held);
+                let owed = length - held as u64;
+                if owed > 0 && tokio::io::copy(&mut (&mut *client).take(owed), upstream).await? < owed {
+                    return Err(std::io::ErrorKind::UnexpectedEof.into());
+                }
+            }
+            Body::Rest { .. } => {
+                upstream.write_all(&buffer).await?;
+                tokio::io::copy(client, upstream).await?;
+                return Ok(());
+            }
+        }
+        wait = IDLE_TIMEOUT;
+    }
+}
+
+/// The next request head from `buffer` and `stream`, up to and including its blank line; what was
+/// read after it stays in `buffer`. `None` when the client closed between requests.
+async fn read_head<R: AsyncRead + Unpin>(stream: &mut R, buffer: &mut Vec<u8>) -> std::io::Result<Option<Vec<u8>>> {
+    let mut chunk = [0u8; 4096];
     loop {
         if let Some(end) = buffer.windows(4).position(|w| w == b"\r\n\r\n") {
             let rest = buffer.split_off(end + 4);
-            return Ok((buffer, rest));
+            return Ok(Some(std::mem::replace(buffer, rest)));
         }
         if buffer.len() > MAX_HEAD {
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "request head too large"));
         }
         let n = stream.read(&mut chunk).await?;
         if n == 0 {
-            return Err(std::io::ErrorKind::UnexpectedEof.into());
+            return if buffer.is_empty() { Ok(None) } else { Err(std::io::ErrorKind::UnexpectedEof.into()) };
         }
         buffer.extend_from_slice(&chunk[..n]);
     }
 }
 
-/// `head` (ending in its blank line) with any `Ragon-Watch` line replaced by one naming `id`.
-pub fn with_watch_header(head: &[u8], id: &str) -> Vec<u8> {
+/// `head` (ending in its blank line) with `Host` naming `host` (second line), any `Ragon-Watch`
+/// replaced by one naming `watch` when given, and `Connection: close` when `close`; every other line
+/// kept in its order.
+pub fn rewrite_head(head: &[u8], host: &str, watch: Option<&str>, close: bool) -> Vec<u8> {
     let body = head.strip_suffix(b"\r\n\r\n").unwrap_or(head);
-    let mut out = Vec::with_capacity(head.len() + 64);
+    let mut out = Vec::with_capacity(head.len() + 96);
     for (index, line) in body.split(|&b| b == b'\n').enumerate() {
-        let name = line.split(|&b| b == b':').next().unwrap_or_default();
-        if index > 0 && name.trim_ascii().eq_ignore_ascii_case(WATCH_HEADER.as_bytes()) {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        let name = line.split(|&b| b == b':').next().unwrap_or_default().trim_ascii();
+        let dropped = |wanted: &str| name.eq_ignore_ascii_case(wanted.as_bytes());
+        if index > 0 && (dropped("host") || (watch.is_some() && dropped(WATCH_HEADER)) || (close && dropped("connection"))) {
             continue;
         }
-        out.extend_from_slice(line.strip_suffix(b"\r").unwrap_or(line));
+        out.extend_from_slice(line);
         out.extend_from_slice(b"\r\n");
+        if index == 0 {
+            out.extend_from_slice(format!("Host: {host}\r\n").as_bytes());
+        }
     }
-    out.extend_from_slice(format!("{WATCH_HEADER}: {id}\r\n\r\n").as_bytes());
+    if let Some(id) = watch {
+        out.extend_from_slice(format!("{WATCH_HEADER}: {id}\r\n").as_bytes());
+    }
+    if close {
+        out.extend_from_slice(b"Connection: close\r\n");
+    }
+    out.extend_from_slice(b"\r\n");
     out
+}
+
+/// Codex's reconnect hint under `--watch` (`DisconnectInfo::command`, called from patch 0008):
+/// `--remote` names the address typed and `--watch` the host, not this process's loopback
+/// listener, which ends with the process. Left alone without `--watch`.
+pub fn reconnect_hint(command: &mut Vec<String>) {
+    let Some((typed, id)) = WATCHED.lock().ok().and_then(|slot| slot.clone()) else { return };
+    if let Some(index) = command.iter().position(|word| word == "--remote")
+        && index + 1 < command.len()
+    {
+        command.splice(index + 1..=index + 1, [typed, WATCH_FLAG.to_string(), id]);
+    }
 }
 
 /// A host id as the header may carry it: 1 to 128 letters, digits, `.`, `_` or `-`.
@@ -181,11 +300,30 @@ async fn addresses(host: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
         return Ok(bound.addresses.iter().map(|address| SocketAddr::new(address.ip(), port)).collect());
     }
     if crate::proxy::is_overlay_host(&url) {
-        // Only `relay-forward` without `--to` proves the node first (in `resolve_host`).
-        return Err(format!("{host} is an overlay name: run relay-forward without --to; --watch over the overlay is not supported yet."));
+        return proven_overlay(host, &url, port).await;
     }
     let found: Vec<SocketAddr> = tokio::net::lookup_host((host, port)).await.map_err(|error| format!("cannot resolve {host}: {error}"))?.collect();
     if found.is_empty() { Err(format!("cannot resolve {host}")) } else { Ok(found) }
+}
+
+/// The addresses of the primary at its overlay name, proven as the launcher's own session proves it
+/// (`node::overlay_host_session`, REMOTE_ACCESS §16.4.1): the remembered node's own overlay name
+/// only, NetBird's network checked, the node's info read under its pin at the addresses NetBird gave.
+/// The node proven must be the primary pinned here, whose CA the forwarder trusts. The process's
+/// overlay binding is left as it was: only the addresses are kept.
+async fn proven_overlay(host: &str, url: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
+    let before = crate::proxy::overlay_binding();
+    let home = ragon_node_locator::codex_home();
+    let proven = crate::node::overlay_host_session(&crate::auth::system_resolver, home.as_deref(), url, ragon_node_locator::remembered().as_ref()).await;
+    let bound = crate::proxy::overlay_binding();
+    crate::proxy::bind_overlay(before);
+    proven.map_err(|error| error.to_string())?;
+    let bound = bound.ok_or_else(|| format!("{host} was not proven"))?;
+    let primary = home.as_deref().and_then(crate::remote_join::pinned_primary).map(|(id, _)| id);
+    if primary.as_deref() != Some(bound.node_id.as_str()) {
+        return Err(format!("{host} is node {}, not the primary whose CA is pinned here.", bound.node_id));
+    }
+    Ok(bound.addresses.iter().map(|address| SocketAddr::new(address.ip(), port)).collect())
 }
 
 /// The pinned primary's CA as a TLS configuration (`<ragon home>/nodes/<id>/ca.pem`, read by
@@ -222,6 +360,9 @@ pub async fn watch_through_loopback(mut args: Vec<OsString>, id: &str) -> Result
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.map_err(|error| error.to_string())?;
     let port = listener.local_addr().map_err(|error| error.to_string())?.port();
     tokio::spawn(serve(listener, Arc::new(upstream), Some(id.to_string()), MAX_CONNECTIONS));
+    if let Ok(mut slot) = WATCHED.lock() {
+        *slot = Some((address.clone(), id.to_string()));
+    }
     let local = format!("ws://127.0.0.1:{port}/");
     let value = if args[index].to_string_lossy().starts_with("--remote=") { format!("--remote={local}") } else { local };
     args[index] = value.into();
@@ -307,10 +448,35 @@ mod tests {
     }
 
     #[test]
-    fn the_header_replaces_any_the_client_sent_and_keeps_every_other_line() {
+    fn the_head_names_the_primary_replaces_the_watch_header_and_keeps_every_other_line() {
         let head = b"GET / HTTP/1.1\r\nHost: 127.0.0.1:1\r\nragon-watch: other\r\nUpgrade: websocket\r\n\r\n";
-        let out = String::from_utf8(with_watch_header(head, "h1")).unwrap();
-        assert_eq!(out, "GET / HTTP/1.1\r\nHost: 127.0.0.1:1\r\nUpgrade: websocket\r\nRagon-Watch: h1\r\n\r\n");
+        let out = String::from_utf8(rewrite_head(head, "box.example:8000", Some("h1"), false)).unwrap();
+        assert_eq!(out, "GET / HTTP/1.1\r\nHost: box.example:8000\r\nUpgrade: websocket\r\nRagon-Watch: h1\r\n\r\n");
+        // Without --watch a client's own header is passed on; a chunked request closes the connection.
+        let head = b"POST /x HTTP/1.1\r\nhost: 127.0.0.1:1\r\nRagon-Watch: x\r\nConnection: keep-alive\r\nTransfer-Encoding: chunked\r\n\r\n";
+        let out = String::from_utf8(rewrite_head(head, "[2001:db8::1]:8000", None, true)).unwrap();
+        assert_eq!(out, "POST /x HTTP/1.1\r\nHost: [2001:db8::1]:8000\r\nRagon-Watch: x\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n");
+    }
+
+    #[test]
+    fn the_body_decides_what_follows_a_head() {
+        assert_eq!(body_of(b"GET / HTTP/1.1\r\nUpgrade: websocket\r\n\r\n").unwrap(), Body::Rest { close: false });
+        assert_eq!(body_of(b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n").unwrap(), Body::Rest { close: true });
+        assert_eq!(body_of(b"POST / HTTP/1.1\r\nContent-Length: 12\r\n\r\n").unwrap(), Body::Length(12));
+        assert_eq!(body_of(b"GET / HTTP/1.1\r\nX-Upgrade-Note: 1\r\n\r\n").unwrap(), Body::Length(0));
+        assert!(body_of(b"POST / HTTP/1.1\r\nContent-Length: -1\r\n\r\n").is_err());
+    }
+
+    #[test]
+    fn the_reconnect_hint_names_the_typed_address_and_the_watch() {
+        *WATCHED.lock().unwrap() = Some(("wss://box.example:8000/".into(), "h-2".into()));
+        let mut command: Vec<String> = ["codex", "--remote", "ws://127.0.0.1:41000/"].map(String::from).to_vec();
+        reconnect_hint(&mut command);
+        assert_eq!(command, ["codex", "--remote", "wss://box.example:8000/", "--watch", "h-2"]);
+        *WATCHED.lock().unwrap() = None;
+        let mut command: Vec<String> = ["codex", "--remote", "ws://127.0.0.1:41000/"].map(String::from).to_vec();
+        reconnect_hint(&mut command);
+        assert_eq!(command, ["codex", "--remote", "ws://127.0.0.1:41000/"]);
     }
 
     #[test]
