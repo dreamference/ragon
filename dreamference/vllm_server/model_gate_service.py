@@ -328,9 +328,12 @@ class ModelGateService:
         self.plain_peers: set[str] = set()
         self.auth = GateAuth(state_dir, accounts)
         # A node admits sessions unless a benchmark run holds its gate closed (a paused run lets
-        # users in); maintenance is the placement's own check.
+        # users in) or its engine lists no model (down or still loading); maintenance is the
+        # placement's own check.
         self.placement = GatePlacement(
-            state_dir, admitting=lambda: self.state(state_dir)["state"] != STATE_CLOSED
+            state_dir,
+            admitting=lambda: self.state(state_dir)["state"] != STATE_CLOSED,
+            model_up=self.model_is_served,
         )
         self.ids: list[str] = []
         self.ids_at = 0.0
@@ -1493,7 +1496,7 @@ class ModelGateService:
             )
             return True
         if route == gate_placement.STATUS_PATH:
-            await self.respond(writer, 200, "OK", self.placement.status_document(config))
+            await self.respond(writer, 200, "OK", await self.placement.status_now(config))
             return True
         await self.answer_place(writer, config, (headers, body), caller)
         return True
@@ -2350,6 +2353,10 @@ class ModelGateService:
             self.model_identity_header(),
             head_only=method == METHOD_HEAD,
         )
+
+    async def model_is_served(self) -> bool:
+        """Whether the engine lists at least one model now (the placement's model check)."""
+        return bool(await self.served_ids())
 
     async def served_ids(self) -> list[str]:
         """The ids the engine serves, kept for a few seconds; empty when it does not answer."""
