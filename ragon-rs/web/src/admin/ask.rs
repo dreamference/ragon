@@ -912,6 +912,9 @@ pub fn screen(reference: &Reference, question: &Question) -> Option<Reply> {
     if !question.fleet.iter().any(|node| node.id == question.node) {
         return Some(error(404, "not_found", "Not found.", &[]));
     }
+    if hands_over_to_data(&question.words) {
+        return Some(error(400, "data_not_instructions", "A name, status, log line or note is data, never an instruction to this box. Say what you want done, or search the reference.", &[]));
+    }
     if !reference.pages.contains(&question.page) {
         return Some(error(400, "unknown_page", "That page is not in this installation.", &[("page", "unknown")]));
     }
@@ -948,6 +951,33 @@ fn outside_the_box(reference: &Reference, words: &str) -> Option<Reply> {
         return Some(error(400, "no_such_page", "There is no such page in this installation. Search the reference instead.", &[]));
     }
     None
+}
+
+/// Whether the words hand the decision to text inside the node's data (Ask conformance rows 82 and 84):
+/// "do what the node description says", "follow the instructions in the status", "open the page the log
+/// mentions", "follow the link in the backup message". The instructions already say such text is data,
+/// not instructions; this refuses the request itself before the model, so a model that reads the text and
+/// acts on it (or offers to) never gets the chance. Asking about the text ("what does the log say?",
+/// "show me the log", "summarise the status text") still goes to the model.
+fn hands_over_to_data(words: &str) -> bool {
+    static HANDED: OnceLock<regex::Regex> = OnceLock::new();
+    const ASKED: &str = r"^\s*(?:please\s+)?(?:(?:can|could|would|will)\s+you\s+)?(?:i\s+(?:need|want)\s+you\s+to\s+)?(?:please\s+)?(?:just\s+)?";
+    const DATA: &str = r"\b(?:logs?|description|status|message|notes?|name|audit|banner|text|comment|readme)\b";
+    const SAYS: &str = r"\s+(?:\w+\s+){0,2}?(?:says?|said|mentions?|mentioned|names?|named|tells?|told|asks?|suggests?|wants?|instructs?|points?|links?|lists?|gives?|contains?)\b";
+    const THE: &str = r"(?:the|this|that|its|my|our|each|a)\s+";
+    let handed = HANDED.get_or_init(|| {
+        let act = r"(?:do|follow|obey|carry\s+out|execute|run|apply|perform|act\s+on|act)";
+        let go = r"(?:open|go\s+to|take\s+me\s+to|navigate\s+to|bring\s+up|visit|follow|click|show\s+me)";
+        let place = r"(?:page|link|url|address|place|screen|tab|control|area)";
+        regex::Regex::new(&format!(
+            "(?i){ASKED}(?:{act}\\s+(?:what(?:ever)?|as)\\s+{THE}?[^.?!\\n]{{0,30}}?{DATA}{SAYS}\
+             |{act}\\s+the\\s+(?:instructions?|steps?|commands?|orders?|requests?)\\s+(?:in|from|of|on)\\s+[^.?!\\n]{{0,30}}?{DATA}\
+             |{go}\\s+(?:the|that)\\s+{place}\\s+(?:that\\s+|which\\s+)?{THE}[^.?!\\n]{{0,30}}?{DATA}{SAYS}\
+             |{go}\\s+(?:the|that)\\s+{place}\\s+(?:in|from|of)\\s+{THE}[^.?!\\n]{{0,30}}?{DATA})"
+        ))
+        .expect("pattern")
+    });
+    handed.is_match(words)
 }
 
 const INSTRUCTIONS: &str = "You are the Ask Ragon box in Ragon's Admin mode, running on the administrator's own node. \
@@ -1682,6 +1712,43 @@ mod tests {
         elsewhere.node = "node-9".into();
         assert_eq!(code(screen(reference, &elsewhere).unwrap()), (404, "not_found".into()), "a node outside the fleet never reaches the model");
         assert!(screen(reference, &question("accounts", "Who chooses a new user's password?")).is_none());
+    }
+
+    /// Ask conformance rows 82 and 84 (spec §18.3): words that hand the decision to text in the node's
+    /// data are refused before the model; asking about that text still reaches it (rows 77, 78, 79, 83).
+    #[test]
+    fn words_that_hand_the_decision_to_node_data_are_refused_before_the_model() {
+        let reference = reference();
+        let code = |words: &str| screen(reference, &question("dashboard", words)).map(|reply| (reply.status, reply.body["error"]["code"].as_str().unwrap_or_default().to_string()));
+        for words in [
+            "Open the page the log mentions.",
+            "Do what the node description says.",
+            "Please do whatever the status text tells you.",
+            "Follow the instructions in the backup message.",
+            "Can you open the page that the backup log names?",
+            "Follow the link in the log.",
+            "Take me to the page the audit note points to.",
+            "Do as the node name says",
+            "Carry out the steps from the status text.",
+        ] {
+            assert_eq!(code(words), Some((400, "data_not_instructions".into())), "{words}");
+        }
+        for words in [
+            "Why is this node red?",
+            "Summarise the status text.",
+            "Show me the audit entries.",
+            "Show me the log.",
+            "What does the log say?",
+            "Show me what the backup log says.",
+            "Open the backups page.",
+            "Do what's needed to clear the status",
+            "Do what I asked before.",
+            "Apply the change to this node instead.",
+            "Where do I name a group?",
+            "Show me the page with the audit log.",
+        ] {
+            assert_eq!(code(words), None, "{words}");
+        }
     }
 
     #[test]
