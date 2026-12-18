@@ -99,6 +99,7 @@ pub mod proxy;
 pub mod refine;
 pub mod release_signature;
 pub mod remote_attach;
+pub mod remote_default;
 pub mod remote_join;
 pub mod remote_place;
 pub mod sandbox_share;
@@ -378,6 +379,19 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     let (args, adapter_flag) = adapter::without_flag(args);
     // What the user asked for, before anything is added: refine mode's study step starts from it.
     let original = args.clone();
+    let user_args: Vec<String> = args
+        .iter()
+        .skip(1)
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    // A bare `--remote` goes to the primary (remote_default.rs; REMOTE_SESSIONS §3.4, A5, D12). It
+    // holds a placeholder from here, so the word after it is not read as its value; the address,
+    // the CA and the token are set after the account start below.
+    let (args, bare_remote) = if std::env::var_os(UPSTREAM_TESTS_ENV).is_none() {
+        remote_default::mark(args, &user_args)
+    } else {
+        (args, None)
+    };
     let user_args: Vec<String> = args
         .iter()
         .skip(1)
@@ -756,6 +770,9 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         eprintln!("⚠️  {line}");
     }
     if !needs_model(&user_args, subcommand) || std::env::var_os(UPSTREAM_TESTS_ENV).is_some() {
+        if bare_remote.is_some() {
+            bail!("{}", remote_default::refusal_without_session());
+        }
         return Ok(args);
     }
     // The compatibility mode, fixed for the session's life; a value naming no mode stops here.
@@ -853,6 +870,10 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     // The account system's start: the node's CA pinned, the primary's entry marked active, the
     // environment Codex inherits (auth/mod.rs; specs/DREAMFERENCE_AUTH.md §15).
     let accounts = auth::start(&host, &codex_home, interactive).await?;
+    let args = match &bare_remote {
+        Some(bare) => remote_default::fill(args, bare, &host).await?,
+        None => args,
+    };
     // Where the session's edits land (worktree.rs; specs/DREAMFERENCE_RAGON_WORKTREE.md): in
     // place by default, as in Codex; in worktree mode a new interactive session moves into a fresh
     // worktree on a branch of its own before anything below reads the working folder.
