@@ -40,7 +40,6 @@ use serde_json::json;
 
 use super::Caller;
 use super::Fleet;
-use super::Reach;
 use super::Record;
 use super::answer;
 use super::audit;
@@ -800,7 +799,7 @@ pub(super) fn review(server: &Server, caller: &Caller, headers: &HeaderMap, byte
     };
     let target_name = nodes.iter().find(|known| known.id == target).map(|known| known.name.clone()).unwrap_or_default();
     let confirm = confirmation(catalogue, &action, &inputs, &risk, &target_name);
-    let step_up = risk == "danger" || (risk == "risky" && caller.reach == Reach::Overlay);
+    let step_up = super::needs_step_up(&action, &risk, caller.reach);
     let id = new_ticket_id();
     let target_card = if action == "fleet.run" {
         json!({
