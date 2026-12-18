@@ -286,7 +286,7 @@ class NativeJobUnits:
             bool: True when the manager holds nothing of the job any more.
         """
         if cls.platform() == MACOS:
-            service = f"user/{os.getuid()}/{LAUNCHD_PREFIX}{job}"
+            service = f"{cls._launchd_domain()}/{LAUNCHD_PREFIX}{job}"
             if cls.run(["launchctl", "bootout", service]).returncode == 0:
                 return True
             return cls.run(["launchctl", "print", service]).returncode == LAUNCHD_ABSENT
@@ -391,9 +391,22 @@ class NativeJobUnits:
     # -- launchd -----------------------------------------------------------------------------
 
     @classmethod
+    def _launchd_domain(cls) -> str:
+        """The launchd domain a non-root caller may bootstrap an agent into.
+
+        macOS refuses `bootstrap user/<uid>` to a non-root caller (rc 5 on macOS 12 to 27), but
+        accepts `gui/<uid>` from any session of that user, SSH included, while the user is logged
+        in at the console. Without a login there is no gui domain: `user/<uid>` is the fallback
+        (it works for root, and its failure is then reported as the job's own).
+        """
+        uid = os.getuid()
+        if cls.run(["launchctl", "print", f"gui/{uid}"]).returncode == 0:
+            return f"gui/{uid}"
+        return f"user/{uid}"
+
+    @classmethod
     def _launchd(cls, verb: str, job: str, definition: Path) -> subprocess.CompletedProcess:
-        # The user domain exists without a graphical login, so a node reached over SSH has it too.
-        domain = f"user/{os.getuid()}"
+        domain = cls._launchd_domain()
         label = LAUNCHD_PREFIX + job
         service = f"{domain}/{label}"
         if verb == START:
