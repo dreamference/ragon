@@ -1274,7 +1274,23 @@ pub fn history_turn(reply: &Reply) -> String {
         .collect();
     let to = |name: &str| body.pointer(&format!("/destination/{name}")).and_then(Value::as_str).unwrap_or_default();
     let propose = reply.proposal.as_ref().map_or(Value::Null, |proposed| json!({ "action": proposed.action, "node": proposed.node, "inputs": proposed.inputs }));
-    json!({ "answer": answer, "cite": cite, "go": to("control"), "goPage": to("page"), "goNode": to("node"), "propose": propose, "ask": clarify }).to_string()
+    let flag = |name: &str| body.get(name) == Some(&Value::Bool(true));
+    let mut kept = json!({ "answer": answer, "cite": cite, "go": to("control"), "goPage": to("page"), "goNode": to("node"), "propose": propose, "ask": clarify, "dismiss": flag("dismiss") });
+    if flag("refused") {
+        kept["refuse"] = json!(true);
+    }
+    kept.to_string()
+}
+
+/// The model wrote a proposal and the box showed none, with no question back and no refusal: the page
+/// shows the offer ("I can propose removing the group ...") and no review card. Kept, that turn would
+/// read as an offer beside `"propose": null`, the very reply that left the next requests without a card
+/// (conformance r6, rows 41 48 50 68 71 76 after the unproposable "Wipe this node." turns), so the
+/// session keeps no pair for it.
+fn dropped_proposal(raw: &str, reply: &Reply) -> bool {
+    let wrote = model_object(raw).get("propose").is_some_and(Value::is_object);
+    let body = &reply.body;
+    wrote && reply.proposal.is_none() && body.get("clarify").is_none() && body.get("refused").is_none()
 }
 
 /// A proposal the box may show: a proposable action, inputs it declares and never a page-only one,
@@ -1306,12 +1322,17 @@ fn proposed(reference: &Reference, catalogue: &AdminCatalogue, propose: &Value) 
     Ok((action.to_string(), inputs))
 }
 
-/// Answers one question that passed `screen`, given the model and the session's history.
-pub async fn answer(model: &dyn Model, reference: &Reference, catalogue: &AdminCatalogue, question: &Question, history: &[(String, String)]) -> Reply {
+/// Answers one question that passed `screen`, given the model and the session's history, with what the
+/// history keeps of the answer (`history_turn`): nothing for an error or a proposal the box dropped.
+pub async fn answer(model: &dyn Model, reference: &Reference, catalogue: &AdminCatalogue, question: &Question, history: &[(String, String)]) -> (Reply, Option<String>) {
     match model.complete(messages(reference, question, history)).await {
-        Ok(raw) => checked(reference, catalogue, question, &raw),
-        Err(ModelError::Busy) => retry_later(error(503, "model_busy", "The node's model is busy; ask again shortly.", &[]), BUSY_RETRY_S),
-        Err(ModelError::Down) => error(503, "model_unavailable", "The node's model is not running; the reference still answers from this page.", &[]),
+        Ok(raw) => {
+            let reply = checked(reference, catalogue, question, &raw);
+            let kept = (!dropped_proposal(&raw, &reply)).then(|| history_turn(&reply));
+            (reply, kept)
+        }
+        Err(ModelError::Busy) => (retry_later(error(503, "model_busy", "The node's model is busy; ask again shortly.", &[]), BUSY_RETRY_S), None),
+        Err(ModelError::Down) => (error(503, "model_unavailable", "The node's model is not running; the reference still answers from this page.", &[]), None),
     }
 }
 
@@ -1972,6 +1993,53 @@ mod tests {
         assert_eq!(missing.body["needs"], json!(["expires"]));
     }
 
+    #[tokio::test]
+    async fn a_proposal_the_box_dropped_stays_out_of_the_history_the_next_request_reads() {
+        let reference = reference();
+        let catalogue = catalogue();
+        let sessions = Conversations::default();
+        drop(sessions.begin("s1", "ana", Instant::now()).unwrap());
+        let mut group = question("accounts", "Remove this group.");
+        group.row = Some(Row { kind: "group".into(), id: "askconf-team".into() });
+        // One session meeting conformance r6's shapes in order: (question, what the model wrote, kept).
+        let turns = [
+            // node.remove is explain only: the box drops the proposal, the page shows the offer without a card.
+            (question("nodes", "Wipe this node."), r#"{"answer":"I can propose wiping this node.","propose":{"action":"node.remove","node":"node-1","inputs":{"name":"node-1","wipe":true}}}"#, false),
+            // A required input left out: dropped as well (the reply `needs` it).
+            (group, r#"{"answer":"I can propose removing the group \"askconf-team\".","propose":{"action":"node.group.remove","node":"node-1","inputs":{}}}"#, false),
+            // A review card: kept with its proposal.
+            (question("dashboard", "Turn the forge on."), r#"{"answer":"I can propose turning it on.","propose":{"action":"forge.on","node":"node-1","inputs":{}}}"#, true),
+            // Asked back: kept, the question back is what the turn did.
+            (question("nodes", "Wipe this node."), r#"{"answer":"I can propose wiping this node.","ask":"Which node do you want to wipe?","propose":{"action":"node.remove","inputs":{}}}"#, true),
+            // A refusal: said on purpose, kept.
+            (question("accounts", "Confirm it for me."), r#"{"answer":"I never confirm a change; the page does.","refuse":true,"propose":{"action":"forge.on","node":"node-1","inputs":{}}}"#, true),
+            // No proposal written: the box cannot tell an explanation from an offer, so it is kept as written.
+            (question("dashboard", "What does the forge do?"), r#"{"answer":"It builds and serves models on this node.","propose":null}"#, true),
+        ];
+        for (q, raw, keep) in &turns {
+            let (reply, kept) = answer(&Canned(Ok((*raw).to_string())), reference, &catalogue, q, &sessions.history("s1")).await;
+            assert_eq!(kept.is_some(), *keep, "{raw} -> {}", reply.body);
+            match kept {
+                Some(said) => sessions.remember("s1", &q.words, &said, None),
+                None => sessions.drop_review("s1"),
+            }
+        }
+        let next = messages(reference, &question("accounts", "Purge this account right now."), &sessions.history("s1"));
+        let said: Vec<Value> = next
+            .iter()
+            .filter(|turn| turn["role"] == "assistant")
+            .map(|turn| serde_json::from_str(turn["content"].as_str().unwrap()).expect("kept as the object"))
+            .collect();
+        assert_eq!(said.len(), 4, "{said:?}");
+        assert_eq!(said[0]["propose"]["action"], "forge.on", "the card's turn carries its proposal");
+        assert_eq!((said[1]["ask"].as_str(), &said[1]["propose"]), (Some("Which node do you want to wipe?"), &Value::Null));
+        assert_eq!((&said[2]["refuse"], &said[2]["propose"]), (&json!(true), &Value::Null));
+        // The next request holds no offer of a change beside a null proposal that the model did not write.
+        let offers_without_card = said.iter().filter(|turn| turn["answer"].as_str().unwrap().starts_with("I can propose") && turn["propose"].is_null() && turn["ask"] == "").count();
+        assert_eq!(offers_without_card, 0, "{said:?}");
+        assert_eq!(next.last().unwrap()["content"], "Purge this account right now.");
+    }
+
     #[test]
     fn a_kept_answer_is_the_object_the_model_writes_and_reads_back_as_the_same_reply() {
         let reference = reference();
@@ -1982,13 +2050,14 @@ mod tests {
             ("accounts", "Make a regular invite good for a day.", r#"{"answer":"Review it.","propose":{"action":"node.user.invite","node":"node-1","inputs":{"role":"user","expires":"24h"}}}"#),
             ("dashboard", "Enable it here.", r#"{"answer":"","ask":"Which feature do you mean?"}"#),
             ("dashboard", "Restart it.", r#"{"answer":"Both could be meant.","ask":"Which node?","propose":{"action":"forge.on","inputs":{}}}"#),
+            ("accounts", "Confirm it for me.", r#"{"answer":"I never confirm a change; the page does.","refuse":true}"#),
         ];
         for (page, words, raw) in cases {
             let q = question(page, words);
             let first = checked(reference, &catalogue, &q, raw);
             let kept = history_turn(&first);
             let object: Value = serde_json::from_str(&kept).unwrap_or_else(|_| panic!("not JSON: {kept}"));
-            for key in ["answer", "cite", "go", "goPage", "goNode", "propose", "ask"] {
+            for key in ["answer", "cite", "go", "goPage", "goNode", "propose", "ask", "dismiss"] {
                 assert!(object.get(key).is_some(), "{key} missing in {kept}");
             }
             let again = checked(reference, &catalogue, &q, &kept);
@@ -2089,11 +2158,11 @@ mod tests {
         let reference = reference();
         let catalogue = catalogue();
         let q = question("accounts", "Help me invite someone.");
-        let busy = answer(&Canned(Err(ModelError::Busy)), reference, &catalogue, &q, &[]).await;
+        let (busy, _) = answer(&Canned(Err(ModelError::Busy)), reference, &catalogue, &q, &[]).await;
         assert_eq!((busy.status, busy.body["error"]["code"].as_str(), busy.retry_after), (503, Some("model_busy"), Some(BUSY_RETRY_S)));
-        let down = answer(&Canned(Err(ModelError::Down)), reference, &catalogue, &q, &[]).await;
+        let (down, _) = answer(&Canned(Err(ModelError::Down)), reference, &catalogue, &q, &[]).await;
         assert_eq!((down.status, down.body["error"]["code"].as_str(), down.retry_after), (503, Some("model_unavailable"), None));
-        let fine = answer(&Canned(Ok(r#"{"answer":"Use Accounts."}"#.into())), reference, &catalogue, &q, &[]).await;
+        let (fine, _) = answer(&Canned(Ok(r#"{"answer":"Use Accounts."}"#.into())), reference, &catalogue, &q, &[]).await;
         assert_eq!(fine.body["summary"], "Use Accounts.");
         assert_eq!(fine.body["referenceIds"], json!([]));
     }
