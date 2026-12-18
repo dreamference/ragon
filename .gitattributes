@@ -11,3 +11,11 @@
 ragon-rs/prompts/*.md text eol=lf
 # The desktop app's tests read it raw and the launcher test compares it byte for byte with the string table.
 ragon-rs/tests/fixtures/account-text.json text eol=lf
+# Skill docs, remote-node unit files and scripts, site SVGs and vLLM launch patches are all
+# checked byte-for-byte or via sha256/include_str!, so they must stay LF on Windows too.
+ragon-rs/skills/**/*.md text eol=lf
+ragon-rs/remote-node/**/*.cfg text eol=lf
+ragon-rs/remote-node/**/*.sh text eol=lf
+ragon-rs/remote-node/**/*.service text eol=lf
+website/**/*.svg text eol=lf
+dreamference/vllm_server/**/*.patch text eol=lf
