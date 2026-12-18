@@ -7,7 +7,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterAll, describe, expect, it } from "vitest";
 import { AdminPage } from "../AdminShell";
 import { areas, type Area } from "../english";
-import { presentedActions } from "../production";
+import { presentedActions, registeredCatalogueActions } from "../production";
 import { mockFleet } from "../pages/dashboard/mockFleet";
 import { mockPrimary, previewActions, type AdminTransport, type NodeInfo, type Result, type Session } from "../transport";
 import { anchorLabel, findAnchor, HIGHLIGHT_CLASS, takeMeThere, type AskDestination } from "./anchors";
@@ -65,7 +65,7 @@ function loadedFleet(): AdminTransport {
     ...developer,
     catalogue: node => {
       const own = developer.catalogue(node);
-      return [...own, ...[...presentedActions(), ...previewActions()].filter(action => !own.some(entry => entry.id === action.id))];
+      return [...own, ...[...presentedActions(), ...registeredCatalogueActions(), ...previewActions()].filter(action => !own.some(entry => entry.id === action.id))];
     },
     moveJob: async () => { throw new Error("no move job in this test"); },
     picks: (node, list) => list === "backup.list" ? [BACKUP] : developer.picks(node, list),
@@ -88,7 +88,7 @@ function problemFleet(): AdminTransport {
     ...transport,
     catalogue: node => {
       const own = transport.catalogue(node);
-      return [...own, ...[...presentedActions(), ...previewActions()].filter(action => !own.some(entry => entry.id === action.id))];
+      return [...own, ...[...presentedActions(), ...registeredCatalogueActions(), ...previewActions()].filter(action => !own.some(entry => entry.id === action.id))];
     },
   };
 }
@@ -117,7 +117,7 @@ const settle = async () => {
   for (let round = 0; round < 6; round += 1) await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
 };
 
-const registrations: Registration[] = pageRegistrations(mountedSources(), [...presentedActions(), ...previewActions()]);
+const registrations: Registration[] = pageRegistrations(mountedSources(), [...presentedActions(), ...registeredCatalogueActions(), ...previewActions()]);
 const mounts: Root[] = [];
 afterAll(() => { for (const root of mounts) act(() => root.unmount()); });
 

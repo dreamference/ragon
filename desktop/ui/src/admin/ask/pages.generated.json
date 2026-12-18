@@ -1829,6 +1829,103 @@
     "perNode": false
   },
   {
+    "page": "models",
+    "id": "clear.model-cache",
+    "kind": "action",
+    "action": "clear.model-cache",
+    "perNode": false
+  },
+  {
+    "page": "models",
+    "id": "clear.tensorize-cache",
+    "kind": "action",
+    "action": "clear.tensorize-cache",
+    "perNode": false
+  },
+  {
+    "page": "models",
+    "id": "diffusion-model.set",
+    "kind": "action",
+    "action": "diffusion-model.set",
+    "perNode": false
+  },
+  {
+    "page": "models",
+    "id": "diffusion-model.set.name",
+    "kind": "field",
+    "action": "diffusion-model.set",
+    "field": "name",
+    "perNode": false
+  },
+  {
+    "page": "models",
+    "id": "main-model.inspect",
+    "kind": "action",
+    "action": "main-model.inspect",
+    "perNode": false
+  },
+  {
+    "page": "models",
+    "id": "main-model.inspect.deep",
+    "kind": "field",
+    "action": "main-model.inspect",
+    "field": "deep",
+    "perNode": false
+  },
+  {
+    "page": "models",
+    "id": "main-model.set",
+    "kind": "action",
+    "action": "main-model.set",
+    "perNode": false
+  },
+  {
+    "page": "models",
+    "id": "main-model.set.modelName",
+    "kind": "field",
+    "action": "main-model.set",
+    "field": "modelName",
+    "perNode": false
+  },
+  {
+    "page": "models",
+    "id": "model.download",
+    "kind": "action",
+    "action": "model.download",
+    "perNode": false
+  },
+  {
+    "page": "models",
+    "id": "model.download.all",
+    "kind": "field",
+    "action": "model.download",
+    "field": "all",
+    "perNode": false
+  },
+  {
+    "page": "models",
+    "id": "model.download.model",
+    "kind": "field",
+    "action": "model.download",
+    "field": "model",
+    "perNode": false
+  },
+  {
+    "page": "models",
+    "id": "model.download.tensorize",
+    "kind": "field",
+    "action": "model.download",
+    "field": "tensorize",
+    "perNode": false
+  },
+  {
+    "page": "models",
+    "id": "model.list",
+    "kind": "action",
+    "action": "model.list",
+    "perNode": false
+  },
+  {
     "page": "night",
     "id": "night.enable",
     "kind": "action",

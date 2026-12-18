@@ -7,12 +7,12 @@ import { describe, expect, it } from "vitest";
 import reference from "../../../../../ragon-rs/web/admin-reference.json";
 import { AdminPage } from "../AdminShell";
 import { areas, type Area } from "../english";
-import { presentedActions } from "../production";
+import { catalogueForms, presentedActions, registeredCatalogueActions } from "../production";
 import { mockPrimary, previewActions, type Session } from "../transport";
 import { mounted, mountedSources, sources, unregisteredControls } from "./mountedSources";
-import { classify, CUSTOM_FORMS, literalAnchors, pageRegistrations } from "./registrations";
+import { CATALOGUE_FORM_AREAS, classify, CUSTOM_FORMS, literalAnchors, pageRegistrations } from "./registrations";
 
-const registrations = pageRegistrations(mountedSources(), [...presentedActions(), ...previewActions()]);
+const registrations = pageRegistrations(mountedSources(), [...presentedActions(), ...registeredCatalogueActions(), ...previewActions()]);
 const registered = new Set(registrations.map(item => `${item.page}/${item.id}`));
 const admin: Session = { reachable: true, accounts: true, local: false, signedIn: true, user: "sample-account", role: "admin", apiKey: false };
 
@@ -128,6 +128,41 @@ describe("the Ask reference's page side", () => {
       const pageSource = Object.entries(sources).filter(([path]) => path.startsWith(`../pages/${page}/`)).map(([, text]) => text).join("\n");
       for (const id of ids!) expect(pageSource, `${page} shows ${id} as a form`).toContain(`"${id}"`);
     }
+  });
+
+  it("registers every catalogue card of the models area and keeps unregistered catalogue areas out", () => {
+    expect(CATALOGUE_FORM_AREAS.has("models")).toBe(true);
+    const allCards = catalogueForms();
+    expect(allCards.length).toBeGreaterThan(50);
+    for (const area of CATALOGUE_FORM_AREAS) {
+      const cards = allCards.filter(action => action.area === area);
+      expect(cards.length, area).toBeGreaterThan(0);
+      for (const card of cards) {
+        expect(registered.has(`${area}/${card.id}`), `${area}/${card.id}`).toBe(true);
+        for (const field of Object.keys(card.inputs)) {
+          expect(registered.has(`${area}/${card.id}.${field}`), `${area}/${card.id}.${field}`).toBe(true);
+        }
+      }
+      const base = mockPrimary();
+      const transport = { ...base, catalogue: (node: string) => [...base.catalogue(node), ...cards] };
+      const html = render(h(AdminPage, { area, node: transport.nodes[0], session: admin, transport, openJob: () => {} }));
+      const anchored = Array.from(html.matchAll(/<[a-z]+\b([^>]*data-ask-id="[^"]*"[^>]*)>/g), ([, attrs]) => ({
+        id: /data-ask-id="([^"]*)"/.exec(attrs)![1],
+        page: /data-ask-page="([^"]*)"/.exec(attrs)?.[1],
+      }));
+      expect(anchored.length, area).toBeGreaterThan(0);
+      for (const item of anchored) {
+        expect(item.page, item.id).toBe(area);
+        expect(registered.has(`${item.page}/${item.id}`), `${item.page}/${item.id}`).toBe(true);
+      }
+    }
+    for (const card of allCards.filter(action => !CATALOGUE_FORM_AREAS.has(action.area))) {
+      expect(registered.has(`${card.area}/${card.id}`), `${card.area}/${card.id}`).toBe(false);
+      for (const field of Object.keys(card.inputs)) {
+        expect(registered.has(`${card.area}/${card.id}.${field}`), `${card.area}/${card.id}.${field}`).toBe(false);
+      }
+    }
+    expect(pageRegistrations(mountedSources(), [...presentedActions(), ...allCards, ...previewActions()])).toEqual(registrations);
   });
 
   it("anchors the dashboard's one-click fix of every problem kind that has one", () => {

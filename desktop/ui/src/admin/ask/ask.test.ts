@@ -4,7 +4,8 @@ import { describe, expect, it, vi, beforeAll } from "vitest";
 import { loadAdminLocale } from "../../i18n";
 import english from "../../../i18n/en.json";
 import { Confirmation } from "../ActionForm";
-import { AdminLayout } from "../AdminShell";
+import { AdminLayout, AdminPage } from "../AdminShell";
+import { catalogueForms } from "../production";
 import { mockPrimary, type Action, type AdminTransport, type Session } from "../transport";
 import { askReply, createAskAnswerPort, questionMax, referenceEntry, routeQuestion, type AskCall } from "./answer";
 import { AskReview, TargetLine } from "./AskReview";
@@ -282,17 +283,30 @@ describe("Trusted resolution (18.2: the click owns the change)", () => {
   });
 
   it("labels a destination from the catalogue, never from the model", () => {
+    const withCatalogue: AdminTransport = { ...transport, catalogue: node => [...transport.catalogue(node), ...catalogueForms()] };
     expect(resolveTarget(transport, { area: "accounts", control: "node.user.invite.role" }, primary))
       .toMatchObject({ area: "accounts", place: "Accounts → Role", control: "node.user.invite.role" });
     expect(resolveTarget(transport, { area: "server", control: "server.stop" }, primary)).toMatchObject({ place: "Server → Stop server" });
     expect(resolveTarget(transport, { area: "accounts" }, primary)).toEqual({ area: "accounts", node: primary, place: "Accounts" });
+    expect(resolveTarget(withCatalogue, { area: "models", control: "main-model.set.modelName" }, primary))
+      .toMatchObject({ area: "models", place: "Models → Model name", control: "main-model.set.modelName" });
+    expect(resolveTarget(withCatalogue, { area: "models", control: "main-model.set" }, primary))
+      .toMatchObject({ area: "models", place: "Models → Set the main model", control: "main-model.set" });
+    const modelsHtml = render(h(AdminPage, { area: "models", node: primary, session: admin, transport: withCatalogue, openJob: () => {} }));
+    expect(modelsHtml).toContain('data-ask-id="main-model.set.modelName" data-ask-page="models"');
+    expect(modelsHtml).toContain('data-ask-id="main-model.set" data-ask-page="models"');
+    expect(modelsHtml).not.toContain('data-ask-page="developer"');
   });
 
   it("fails closed on a control that does not exist there (rows 34, 63, 64)", () => {
-    // Fabricated, absent on this page, absent on this node's catalogue, or malformed: unavailable, never "the page instead".
+    // Fabricated, absent on this page, absent on this node's catalogue, unregistered catalogue area, or malformed: unavailable, never "the page instead".
+    const withCatalogue: AdminTransport = { ...transport, catalogue: node => [...transport.catalogue(node), ...catalogueForms()] };
+    const knownModels = (area: string, control: string) => area === "models" && control === "main-model.set.modelName" ? "Model name" : undefined;
     expect(resolveTarget(transport, { area: "accounts", control: "made.up" }, primary)).toBeNull();
     expect(resolveTarget(transport, { area: "accounts", control: "master.override" }, primary)).toBeNull();
-    expect(resolveTarget(transport, { area: "models", control: "main-model.set.modelName" }, primary)).toBeNull();
+    expect(resolveTarget(withCatalogue, { area: "adapters", control: "adapter.install.name" }, primary)).toBeNull();
+    expect(resolveTarget(withCatalogue, { area: "remote", control: "remote.setup" }, primary)).toBeNull();
+    expect(resolveTarget(transport, { area: "models", control: "main-model.set.modelName" }, primary, knownModels)).toBeNull();
     expect(resolveTarget(transport, { area: "server", control: "node.user.invite.role" }, primary)).toBeNull();
     expect(resolveTarget(transport, { area: "accounts", control: "\"><img src=x>" }, primary)).toBeNull();
     // An installed reference entry on that page counts; the same id on another page does not.

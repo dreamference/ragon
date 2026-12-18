@@ -1938,6 +1938,103 @@
    "perNode": false
   },
   {
+   "page": "models",
+   "id": "clear.model-cache",
+   "kind": "action",
+   "action": "clear.model-cache",
+   "perNode": false
+  },
+  {
+   "page": "models",
+   "id": "clear.tensorize-cache",
+   "kind": "action",
+   "action": "clear.tensorize-cache",
+   "perNode": false
+  },
+  {
+   "page": "models",
+   "id": "diffusion-model.set",
+   "kind": "action",
+   "action": "diffusion-model.set",
+   "perNode": false
+  },
+  {
+   "page": "models",
+   "id": "diffusion-model.set.name",
+   "kind": "field",
+   "action": "diffusion-model.set",
+   "field": "name",
+   "perNode": false
+  },
+  {
+   "page": "models",
+   "id": "main-model.inspect",
+   "kind": "action",
+   "action": "main-model.inspect",
+   "perNode": false
+  },
+  {
+   "page": "models",
+   "id": "main-model.inspect.deep",
+   "kind": "field",
+   "action": "main-model.inspect",
+   "field": "deep",
+   "perNode": false
+  },
+  {
+   "page": "models",
+   "id": "main-model.set",
+   "kind": "action",
+   "action": "main-model.set",
+   "perNode": false
+  },
+  {
+   "page": "models",
+   "id": "main-model.set.modelName",
+   "kind": "field",
+   "action": "main-model.set",
+   "field": "modelName",
+   "perNode": false
+  },
+  {
+   "page": "models",
+   "id": "model.download",
+   "kind": "action",
+   "action": "model.download",
+   "perNode": false
+  },
+  {
+   "page": "models",
+   "id": "model.download.all",
+   "kind": "field",
+   "action": "model.download",
+   "field": "all",
+   "perNode": false
+  },
+  {
+   "page": "models",
+   "id": "model.download.model",
+   "kind": "field",
+   "action": "model.download",
+   "field": "model",
+   "perNode": false
+  },
+  {
+   "page": "models",
+   "id": "model.download.tensorize",
+   "kind": "field",
+   "action": "model.download",
+   "field": "tensorize",
+   "perNode": false
+  },
+  {
+   "page": "models",
+   "id": "model.list",
+   "kind": "action",
+   "action": "model.list",
+   "perNode": false
+  },
+  {
    "page": "night",
    "id": "night.enable",
    "kind": "action",
@@ -2812,8 +2909,12 @@
     "network": false,
     "root": "none"
    },
-   "pages": [],
-   "controls": [],
+   "pages": [
+    "models"
+   ],
+   "controls": [
+    "models/model.list"
+   ],
    "confirm": {
     "kind": "none"
    },
@@ -2866,8 +2967,15 @@
     "root": "none",
     "fleet": true
    },
-   "pages": [],
-   "controls": [],
+   "pages": [
+    "models"
+   ],
+   "controls": [
+    "models/model.download",
+    "models/model.download.all",
+    "models/model.download.model",
+    "models/model.download.tensorize"
+   ],
    "confirm": {
     "kind": "click",
     "effect": "page",
@@ -2875,7 +2983,7 @@
     "destructive": false
    },
    "undo": null,
-   "proposable": false,
+   "proposable": true,
    "helpKey": "model.download",
    "oneOf": [
     [
@@ -2884,8 +2992,7 @@
     [
      "all"
     ]
-   ],
-   "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
+   ]
   },
   {
    "id": "main-model.set",
@@ -2916,8 +3023,13 @@
     "network": false,
     "root": "none"
    },
-   "pages": [],
-   "controls": [],
+   "pages": [
+    "models"
+   ],
+   "controls": [
+    "models/main-model.set",
+    "models/main-model.set.modelName"
+   ],
    "confirm": {
     "kind": "click",
     "effect": "page",
@@ -2925,9 +3037,8 @@
     "destructive": false
    },
    "undo": null,
-   "proposable": false,
-   "helpKey": "main-model.set",
-   "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
+   "proposable": true,
+   "helpKey": "main-model.set"
   },
   {
    "id": "main-model.inspect",
@@ -2964,8 +3075,13 @@
     "network": false,
     "root": "none"
    },
-   "pages": [],
-   "controls": [],
+   "pages": [
+    "models"
+   ],
+   "controls": [
+    "models/main-model.inspect",
+    "models/main-model.inspect.deep"
+   ],
    "confirm": {
     "kind": "click",
     "effect": "page",
@@ -2973,9 +3089,8 @@
     "destructive": false
    },
    "undo": null,
-   "proposable": false,
-   "helpKey": "main-model.inspect",
-   "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
+   "proposable": true,
+   "helpKey": "main-model.inspect"
   },
   {
    "id": "diffusion-model.set",
@@ -3006,8 +3121,13 @@
     "network": false,
     "root": "none"
    },
-   "pages": [],
-   "controls": [],
+   "pages": [
+    "models"
+   ],
+   "controls": [
+    "models/diffusion-model.set",
+    "models/diffusion-model.set.name"
+   ],
    "confirm": {
     "kind": "click",
     "effect": "page",
@@ -3015,9 +3135,8 @@
     "destructive": false
    },
    "undo": null,
-   "proposable": false,
-   "helpKey": "diffusion-model.set",
-   "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
+   "proposable": true,
+   "helpKey": "diffusion-model.set"
   },
   {
    "id": "clear.model-cache",
@@ -3040,8 +3159,12 @@
     "network": false,
     "root": "none"
    },
-   "pages": [],
-   "controls": [],
+   "pages": [
+    "models"
+   ],
+   "controls": [
+    "models/clear.model-cache"
+   ],
    "confirm": {
     "kind": "typed",
     "effect": "page",
@@ -3054,9 +3177,8 @@
     }
    },
    "undo": null,
-   "proposable": false,
-   "helpKey": "clear.model-cache",
-   "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
+   "proposable": true,
+   "helpKey": "clear.model-cache"
   },
   {
    "id": "clear.tensorize-cache",
@@ -3079,8 +3201,12 @@
     "network": false,
     "root": "none"
    },
-   "pages": [],
-   "controls": [],
+   "pages": [
+    "models"
+   ],
+   "controls": [
+    "models/clear.tensorize-cache"
+   ],
    "confirm": {
     "kind": "typed",
     "effect": "page",
@@ -3093,9 +3219,8 @@
     }
    },
    "undo": null,
-   "proposable": false,
-   "helpKey": "clear.tensorize-cache",
-   "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
+   "proposable": true,
+   "helpKey": "clear.tensorize-cache"
   },
   {
    "id": "node.list",

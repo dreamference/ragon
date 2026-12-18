@@ -51,6 +51,7 @@ import {
 } from "./pages/jobs/jobs";
 import type { Action, AdminOperationState, AdminOperationStatus, AdminTransport, AskCancelReceipt, AskCancelResult, AskCancelState, AskFleetMember, AskPageInput, AskRefusal, AskReview, AskReviewRequest, IdleLockState, Inputs, Job, JobState, NodeInfo, Request, Result, StepUpRequired } from "./transport";
 import { AdminAnswerError } from "./transport";
+import { CATALOGUE_FORM_AREAS } from "./ask/registrations";
 import { sendOnV1, stepUpRequest, withBools, withLegacyConfirm } from "./v1Send";
 
 registerSidecarsHelp(helpEn);
@@ -733,7 +734,11 @@ function formatChoices(value: string | string[], choiceLabel = (item: string) =>
   return Array.isArray(value) ? value.map(choiceLabel).join(", ") : choiceLabel(value);
 }
 
-function catalogueForms(offered: ObjectValue, presented: Action[], nodes: NodeInfo[]): Action[] {
+export function catalogueForms(
+  offered: ObjectValue = POLICY_ACTIONS,
+  presented: Action[] = presentedActions(),
+  nodes: NodeInfo[] = [],
+): Action[] {
   const nodeNames = new Map(nodes.map(node => [node.id, node.name]));
   const nodeLabel = (id: string) => nodeNames.get(id) ?? id;
   const existing = new Set(presented.map(action => action.id));
@@ -798,6 +803,10 @@ function catalogueForms(offered: ObjectValue, presented: Action[], nodes: NodeIn
   }
   return result;
 }
+
+/** The runtime catalogue cards registered as Ask targets (`CATALOGUE_FORM_AREAS`, models area first). */
+export const registeredCatalogueActions = (): Action[] =>
+  catalogueForms().filter(action => CATALOGUE_FORM_AREAS.has(action.area));
 
 // Reads a locked page parks once however often they are asked; a change or a password is never merged.
 const PARKED_READ = /^admin\/(?:v1\/operations?|nodes|catalogue|pick)$/;

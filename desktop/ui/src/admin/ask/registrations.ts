@@ -1,7 +1,8 @@
 // The page side of the Ask Ragon reference (spec §18.2): every control the Admin pages register, read from the
 // pages themselves. Two sources, nothing typed by hand:
-//  - the actions the shell presents (production.ts `presentedActions`): the action's own button and one control
-//    per input (`<action>.<field>`), on the action's area; ActionForm and the Developer page anchor these;
+//  - the actions the shell presents (production.ts `presentedActions` and `registeredCatalogueActions`): the action's
+//    own button and one control per input (`<action>.<field>`), on the action's area; ActionForm, CatalogueForms and
+//    the Developer page anchor these;
 //  - every `askAnchor("<page>", "<id>"...)` call with literal arguments in the Admin sources.
 // registrations.test.ts writes the result to pages.generated.json, which scripts/gen_admin_ask_reference.py joins
 // with the CLI parser and policy.json into ragon-rs/web/admin-reference.json.
@@ -68,6 +69,9 @@ export const CUSTOM_FORMS: Readonly<Partial<Record<Area, readonly string[]>>> = 
   forge: ["forge.on", "forge.off"],
 };
 
+/** The areas whose runtime catalogue cards (`catalogueForms`) are registered as Ask targets. */
+export const CATALOGUE_FORM_AREAS: ReadonlySet<Area> = new Set<Area>(["models"]);
+
 /** Actions of a form page that the page drives with its own controls instead: literal anchors, no form fields. */
 export const OWN_CONTROLS: ReadonlySet<string> = new Set([
   "services.restart", "night.status", "night.enable", "night.pause", "night.resume", "node.reboot", "node.shutdown",
@@ -77,14 +81,16 @@ export const OWN_CONTROLS: ReadonlySet<string> = new Set([
 
 /**
  * Whether the action reaches its page as a form whose button and inputs carry computed anchors: every action of a
- * form page (the generic pages, the dashboard's and the Developer page's cards) and the forms a custom page names.
+ * form page (the generic pages, the dashboard's and the Developer page's cards, and the registered catalogue-card
+ * areas) and the forms a custom page names.
  */
-export const presentedAsForm = (action: Pick<Action, "id" | "area">): boolean =>
-  !OWN_CONTROLS.has(action.id)
+export const presentedAsForm = (action: Pick<Action, "id" | "area" | "catalogueForm">): boolean =>
+  (!action.catalogueForm || CATALOGUE_FORM_AREAS.has(action.area))
+  && !OWN_CONTROLS.has(action.id)
   && (!CUSTOM_PAGES.has(action.area) || (CUSTOM_FORMS[action.area] ?? []).includes(action.id));
 
 /** The controls of the actions presented as forms: the action itself (its button) and each input. */
-export function presentedAnchors(actions: Pick<Action, "id" | "area" | "inputs">[]): Registration[] {
+export function presentedAnchors(actions: Pick<Action, "id" | "area" | "inputs" | "catalogueForm">[]): Registration[] {
   return actions.filter(presentedAsForm).flatMap(action => [
     { page: action.area, id: action.id, ...classify(action.id), perNode: false },
     ...Object.keys(action.inputs).map(field => ({ page: action.area, id: `${action.id}.${field}`, ...classify(`${action.id}.${field}`), perNode: false })),
@@ -94,7 +100,10 @@ export function presentedAnchors(actions: Pick<Action, "id" | "area" | "inputs">
 const key = (registration: Registration): string => `${registration.page}\u0000${registration.id}`;
 
 /** Every registration once, sorted by page then id; a control registered both per node and page-wide is refused. */
-export function pageRegistrations(sources: Record<string, string>, actions: Pick<Action, "id" | "area" | "inputs">[]): Registration[] {
+export function pageRegistrations(
+  sources: Record<string, string>,
+  actions: Pick<Action, "id" | "area" | "inputs" | "catalogueForm">[],
+): Registration[] {
   const byKey = new Map<string, Registration>();
   const all = [...presentedAnchors(actions), ...Object.keys(sources).sort().flatMap(path => literalAnchors(sources[path]))];
   for (const registration of all) {
