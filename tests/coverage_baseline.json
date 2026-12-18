@@ -11,10 +11,10 @@
        6
       ],
       "dreamference/release_signature.py": [
-       54,
-       60,
-       15,
-       18
+       64,
+       71,
+       16,
+       20
       ],
       "dreamference/web_canvas.py": [
        39,
@@ -33,40 +33,220 @@
        0
       ],
       "dreamference/accounts/accounts_admin.py": [
-       277,
-       286,
-       54,
-       60
+       313,
+       324,
+       63,
+       70
+      ],
+      "dreamference/accounts/accounts_attach_route.py": [
+       16,
+       16,
+       6,
+       6
       ],
       "dreamference/accounts/accounts_auth_code.py": [
-       9,
-       9,
+       10,
+       10,
        0,
        0
       ],
       "dreamference/accounts/accounts_bindings.py": [
-       102,
-       108,
-       24,
-       30
+       122,
+       127,
+       29,
+       34
       ],
       "dreamference/accounts/accounts_device.py": [
-       154,
-       161,
-       40,
-       46
+       212,
+       216,
+       65,
+       68
       ],
       "dreamference/accounts/accounts_device_entry.py": [
-       16,
-       16,
+       22,
+       22,
        0,
        0
+      ],
+      "dreamference/accounts/accounts_enterprise_admin.py": [
+       209,
+       224,
+       46,
+       56
+      ],
+      "dreamference/accounts/accounts_enterprise_assignment.py": [
+       49,
+       49,
+       14,
+       14
+      ],
+      "dreamference/accounts/accounts_enterprise_assignment_admin.py": [
+       37,
+       37,
+       6,
+       6
+      ],
+      "dreamference/accounts/accounts_enterprise_connection.py": [
+       18,
+       18,
+       2,
+       2
+      ],
+      "dreamference/accounts/accounts_enterprise_enforcement.py": [
+       76,
+       85,
+       13,
+       14
+      ],
+      "dreamference/accounts/accounts_enterprise_error.py": [
+       5,
+       5,
+       0,
+       0
+      ],
+      "dreamference/accounts/accounts_enterprise_flow.py": [
+       179,
+       189,
+       47,
+       52
+      ],
+      "dreamference/accounts/accounts_enterprise_home.py": [
+       45,
+       46,
+       7,
+       8
+      ],
+      "dreamference/accounts/accounts_enterprise_http.py": [
+       53,
+       55,
+       10,
+       10
+      ],
+      "dreamference/accounts/accounts_enterprise_identity.py": [
+       9,
+       9,
+       0,
+       0
+      ],
+      "dreamference/accounts/accounts_enterprise_limiter.py": [
+       8,
+       8,
+       0,
+       0
+      ],
+      "dreamference/accounts/accounts_enterprise_link_admin.py": [
+       97,
+       105,
+       18,
+       26
+      ],
+      "dreamference/accounts/accounts_enterprise_link_identity.py": [
+       20,
+       20,
+       2,
+       2
+      ],
+      "dreamference/accounts/accounts_enterprise_links.py": [
+       241,
+       259,
+       56,
+       72
+      ],
+      "dreamference/accounts/accounts_enterprise_member_flow.py": [
+       171,
+       176,
+       43,
+       46
+      ],
+      "dreamference/accounts/accounts_enterprise_mode_admin.py": [
+       39,
+       66,
+       3,
+       20
+      ],
+      "dreamference/accounts/accounts_enterprise_mode_change.py": [
+       43,
+       44,
+       15,
+       16
+      ],
+      "dreamference/accounts/accounts_enterprise_preview.py": [
+       114,
+       134,
+       25,
+       30
+      ],
+      "dreamference/accounts/accounts_enterprise_provider.py": [
+       162,
+       169,
+       50,
+       56
+      ],
+      "dreamference/accounts/accounts_enterprise_rate.py": [
+       14,
+       14,
+       4,
+       4
+      ],
+      "dreamference/accounts/accounts_enterprise_recheck.py": [
+       336,
+       352,
+       84,
+       94
+      ],
+      "dreamference/accounts/accounts_enterprise_recheck_admin.py": [
+       107,
+       113,
+       14,
+       20
+      ],
+      "dreamference/accounts/accounts_enterprise_recheck_probe.py": [
+       11,
+       11,
+       0,
+       0
+      ],
+      "dreamference/accounts/accounts_enterprise_recheck_runner.py": [
+       34,
+       34,
+       2,
+       2
+      ],
+      "dreamference/accounts/accounts_enterprise_refusal.py": [
+       5,
+       5,
+       0,
+       0
+      ],
+      "dreamference/accounts/accounts_enterprise_secret_box.py": [
+       39,
+       42,
+       3,
+       4
+      ],
+      "dreamference/accounts/accounts_enterprise_store.py": [
+       128,
+       131,
+       17,
+       20
+      ],
+      "dreamference/accounts/accounts_envelope_jwt.py": [
+       13,
+       13,
+       4,
+       4
       ],
       "dreamference/accounts/accounts_error.py": [
        1,
        1,
        0,
        0
+      ],
+      "dreamference/accounts/accounts_feedback_store.py": [
+       49,
+       49,
+       12,
+       12
       ],
       "dreamference/accounts/accounts_forgejo_client.py": [
        21,
@@ -81,52 +261,136 @@
        8
       ],
       "dreamference/accounts/accounts_jwt.py": [
-       84,
-       84,
-       12,
-       12
+       95,
+       97,
+       18,
+       20
+      ],
+      "dreamference/accounts/accounts_key_admin.py": [
+       56,
+       80,
+       10,
+       18
+      ],
+      "dreamference/accounts/accounts_key_set.py": [
+       290,
+       299,
+       63,
+       72
+      ],
+      "dreamference/accounts/accounts_key_set_error.py": [
+       1,
+       1,
+       0,
+       0
+      ],
+      "dreamference/accounts/accounts_limit_routes.py": [
+       60,
+       60,
+       16,
+       16
+      ],
+      "dreamference/accounts/accounts_limiter.py": [
+       150,
+       153,
+       41,
+       42
       ],
       "dreamference/accounts/accounts_migrate.py": [
-       188,
-       218,
-       42,
-       52
-      ],
-      "dreamference/accounts/accounts_oauth.py": [
-       607,
-       629,
-       193,
-       210
-      ],
-      "dreamference/accounts/accounts_secondary.py": [
-       160,
-       181,
-       35,
-       46
-      ],
-      "dreamference/accounts/accounts_service.py": [
-       153,
-       183,
-       21,
-       40
-      ],
-      "dreamference/accounts/accounts_step_up.py": [
-       51,
-       51,
-       12,
-       12
-      ],
-      "dreamference/accounts/accounts_store.py": [
-       356,
-       358,
-       54,
+       207,
+       237,
+       46,
        56
       ],
+      "dreamference/accounts/accounts_oauth.py": [
+       723,
+       743,
+       221,
+       238
+      ],
+      "dreamference/accounts/accounts_password_policy.py": [
+       87,
+       87,
+       32,
+       32
+      ],
+      "dreamference/accounts/accounts_remote_io.py": [
+       71,
+       71,
+       14,
+       14
+      ],
+      "dreamference/accounts/accounts_remote_policy.py": [
+       73,
+       78,
+       19,
+       24
+      ],
+      "dreamference/accounts/accounts_secondary.py": [
+       211,
+       235,
+       49,
+       62
+      ],
+      "dreamference/accounts/accounts_service.py": [
+       160,
+       191,
+       22,
+       42
+      ],
+      "dreamference/accounts/accounts_signing_key.py": [
+       7,
+       7,
+       0,
+       0
+      ],
+      "dreamference/accounts/accounts_site_registry.py": [
+       51,
+       54,
+       17,
+       20
+      ],
+      "dreamference/accounts/accounts_source.py": [
+       41,
+       41,
+       10,
+       10
+      ],
+      "dreamference/accounts/accounts_step_up.py": [
+       58,
+       58,
+       14,
+       14
+      ],
+      "dreamference/accounts/accounts_store.py": [
+       389,
+       391,
+       72,
+       74
+      ],
+      "dreamference/accounts/accounts_tally.py": [
+       9,
+       9,
+       0,
+       0
+      ],
       "dreamference/accounts/accounts_thread_move.py": [
-       493,
-       518,
-       183,
-       216
+       544,
+       625,
+       193,
+       242
+      ],
+      "dreamference/accounts/accounts_unlocks.py": [
+       32,
+       36,
+       2,
+       2
+      ],
+      "dreamference/accounts/accounts_update_switch.py": [
+       18,
+       18,
+       2,
+       2
       ],
       "dreamference/accounts/accounts_usage.py": [
        37,
@@ -141,16 +405,22 @@
        32
       ],
       "dreamference/accounts/invites.py": [
-       157,
-       159,
-       36,
-       38
+       171,
+       173,
+       42,
+       44
       ],
       "dreamference/accounts/lifecycle.py": [
        170,
        175,
        43,
        44
+      ],
+      "dreamference/accounts/refresh_rotation.py": [
+       126,
+       129,
+       24,
+       28
       ],
       "dreamference/accounts/usage.py": [
        137,
@@ -169,10 +439,16 @@
        0
       ],
       "dreamference/admin/accounts.py": [
-       372,
-       431,
-       89,
-       114
+       394,
+       445,
+       92,
+       116
+      ],
+      "dreamference/admin/availability.py": [
+       121,
+       124,
+       24,
+       26
       ],
       "dreamference/admin/backup_error.py": [
        1,
@@ -181,22 +457,52 @@
        0
       ],
       "dreamference/admin/backups.py": [
-       1028,
-       1165,
+       1031,
+       1166,
        239,
        312
       ],
       "dreamference/admin/catalogue.py": [
-       344,
-       353,
-       119,
-       128
+       347,
+       356,
+       121,
+       130
+      ],
+      "dreamference/admin/chat_actions.py": [
+       368,
+       437,
+       78,
+       108
+      ],
+      "dreamference/admin/cluster_index_actions.py": [
+       421,
+       520,
+       90,
+       156
+      ],
+      "dreamference/admin/enterprise.py": [
+       89,
+       92,
+       9,
+       10
+      ],
+      "dreamference/admin/enterprise_recheck.py": [
+       116,
+       123,
+       21,
+       24
+      ],
+      "dreamference/admin/enterprise_settings.py": [
+       116,
+       125,
+       6,
+       10
       ],
       "dreamference/admin/fleet.py": [
-       137,
-       139,
-       17,
-       20
+       150,
+       171,
+       18,
+       22
       ],
       "dreamference/admin/fleet_busy_error.py": [
        7,
@@ -205,10 +511,10 @@
        0
       ],
       "dreamference/admin/fleet_file.py": [
-       89,
-       94,
-       16,
-       22
+       98,
+       105,
+       21,
+       28
       ],
       "dreamference/admin/fleet_transport.py": [
        8,
@@ -216,17 +522,35 @@
        0,
        0
       ],
+      "dreamference/admin/job_units.py": [
+       356,
+       376,
+       104,
+       116
+      ],
       "dreamference/admin/jobs.py": [
-       1286,
-       1383,
-       372,
-       422
+       1477,
+       1577,
+       436,
+       494
+      ],
+      "dreamference/admin/local_reads.py": [
+       358,
+       480,
+       71,
+       134
+      ],
+      "dreamference/admin/result_adapters.py": [
+       511,
+       539,
+       119,
+       172
       ],
       "dreamference/admin/root_ticket.py": [
-       62,
-       63,
-       11,
-       12
+       70,
+       74,
+       12,
+       16
       ],
       "dreamference/admin/root_ticket_error.py": [
        7,
@@ -235,10 +559,22 @@
        0
       ],
       "dreamference/admin/runner.py": [
-       2046,
-       2347,
-       495,
-       680
+       2788,
+       3157,
+       645,
+       876
+      ],
+      "dreamference/admin/signal_server_actions.py": [
+       258,
+       286,
+       64,
+       82
+      ],
+      "dreamference/admin/update_power_actions.py": [
+       315,
+       404,
+       51,
+       78
       ]
      }
     },
@@ -251,10 +587,10 @@
        0
       ],
       "dreamference/audit/admin_audit.py": [
-       252,
-       262,
-       66,
-       70
+       273,
+       319,
+       68,
+       78
       ],
       "dreamference/audit/auth_trace.py": [
        93,
@@ -263,22 +599,22 @@
        20
       ],
       "dreamference/audit/compat_print_session.py": [
-       84,
-       84,
-       8,
-       8
+       87,
+       91,
+       9,
+       10
       ],
       "dreamference/audit/docs_egress_audit.py": [
-       164,
-       164,
-       30,
-       30
+       166,
+       168,
+       31,
+       32
       ],
       "dreamference/audit/egress_audit.py": [
-       639,
-       654,
-       196,
-       208
+       648,
+       687,
+       202,
+       224
       ],
       "dreamference/audit/egress_trace.py": [
        14,
@@ -293,10 +629,10 @@
        0
       ],
       "dreamference/audit/ide_editor_session.py": [
-       347,
-       380,
+       350,
+       391,
        98,
-       116
+       120
       ],
       "dreamference/audit/preview_page.py": [
        40,
@@ -311,16 +647,16 @@
        118
       ],
       "dreamference/audit/sync_egress_audit.py": [
-       180,
-       180,
+       184,
+       184,
        35,
        36
       ],
       "dreamference/audit/tui_session.py": [
-       114,
-       114,
-       30,
-       32
+       116,
+       117,
+       31,
+       34
       ]
      }
     },
@@ -345,10 +681,10 @@
        2
       ],
       "dreamference/chat/desktop_runner.py": [
-       281,
-       285,
-       76,
-       76
+       284,
+       290,
+       77,
+       78
       ],
       "dreamference/chat/docker_bridge.py": [
        28,
@@ -375,8 +711,8 @@
        218
       ],
       "dreamference/chat/google_service.py": [
-       127,
-       127,
+       129,
+       129,
        32,
        32
       ],
@@ -399,8 +735,8 @@
        134
       ],
       "dreamference/chat/image_search_sidecar.py": [
-       182,
-       182,
+       183,
+       183,
        34,
        34
       ],
@@ -423,8 +759,8 @@
        20
       ],
       "dreamference/chat/searxng_sidecar.py": [
-       74,
-       74,
+       75,
+       75,
        20,
        20
       ],
@@ -434,17 +770,113 @@
        30,
        30
       ],
+      "dreamference/chat/sidecar_http_server.py": [
+       39,
+       39,
+       2,
+       2
+      ],
       "dreamference/chat/sidecar_network.py": [
        20,
        20,
        2,
        2
       ],
+      "dreamference/chat/siglip_backend.py": [
+       5,
+       5,
+       0,
+       0
+      ],
+      "dreamference/chat/siglip_embedder_error.py": [
+       1,
+       1,
+       0,
+       0
+      ],
+      "dreamference/chat/siglip_onnx_backend.py": [
+       35,
+       35,
+       0,
+       0
+      ],
+      "dreamference/chat/siglip_onnx_server.py": [
+       78,
+       86,
+       23,
+       26
+      ],
+      "dreamference/chat/siglip_onnx_session.py": [
+       4,
+       4,
+       0,
+       0
+      ],
+      "dreamference/chat/siglip_preprocess.py": [
+       38,
+       38,
+       6,
+       6
+      ],
+      "dreamference/chat/siglip_stub_backend.py": [
+       13,
+       13,
+       0,
+       0
+      ],
+      "dreamference/chat/siglip_token_ids.py": [
+       3,
+       3,
+       0,
+       0
+      ],
+      "dreamference/chat/siglip_tokenizer_adapter.py": [
+       5,
+       6,
+       0,
+       0
+      ],
+      "dreamference/chat/speech_faster_whisper.py": [
+       52,
+       58,
+       14,
+       16
+      ],
+      "dreamference/chat/speech_native.py": [
+       114,
+       135,
+       31,
+       38
+      ],
       "dreamference/chat/speech_sidecar.py": [
        64,
        64,
        16,
        16
+      ],
+      "dreamference/chat/speech_stand_in.py": [
+       5,
+       5,
+       0,
+       0
+      ],
+      "dreamference/chat/speech_transcriber.py": [
+       3,
+       3,
+       0,
+       0
+      ],
+      "dreamference/chat/speech_unavailable.py": [
+       1,
+       1,
+       0,
+       0
+      ],
+      "dreamference/chat/telegram_bridge_sidecar.py": [
+       185,
+       222,
+       54,
+       84
       ]
      }
     },
@@ -463,16 +895,22 @@
        68
       ],
       "dreamference/cli/code_index_setup.py": [
-       225,
        227,
-       61,
-       62
+       231,
+       63,
+       66
       ],
       "dreamference/cli/dreamference_cli_controller.py": [
-       2217,
-       2290,
-       620,
-       684
+       2282,
+       2357,
+       636,
+       702
+      ],
+      "dreamference/cli/emergency_cmds.py": [
+       35,
+       35,
+       4,
+       4
       ],
       "dreamference/cli/first_run.py": [
        113,
@@ -504,6 +942,12 @@
        25,
        30
       ],
+      "dreamference/cli/peer_command.py": [
+       35,
+       35,
+       8,
+       8
+      ],
       "dreamference/cli/searxng_command.py": [
        30,
        30,
@@ -527,10 +971,10 @@
        0
       ],
       "dreamference/config/admin_settings.py": [
-       51,
-       53,
-       14,
-       16
+       56,
+       59,
+       19,
+       22
       ],
       "dreamference/config/airgapped_resolver.py": [
        43,
@@ -539,10 +983,10 @@
        10
       ],
       "dreamference/config/config_file_storage_manager.py": [
-       77,
-       77,
-       18,
-       18
+       78,
+       79,
+       19,
+       20
       ],
       "dreamference/config/config_generator.py": [
        6,
@@ -569,15 +1013,21 @@
        126
       ],
       "dreamference/config/file_lock.py": [
-       28,
+       32,
        34,
-       8,
+       10,
        10
       ],
+      "dreamference/config/host_mount_sources.py": [
+       89,
+       95,
+       32,
+       32
+      ],
       "dreamference/config/labs_registry.py": [
-       36,
        38,
-       2,
+       38,
+       4,
        4
       ],
       "dreamference/config/labs_switch.py": [
@@ -593,10 +1043,10 @@
        2
       ],
       "dreamference/config/log_file_sink.py": [
-       93,
-       95,
-       21,
-       22
+       103,
+       119,
+       22,
+       26
       ],
       "dreamference/config/log_level_spec.py": [
        31,
@@ -653,9 +1103,9 @@
        12
       ],
       "dreamference/config/setup_logging.py": [
-       50,
        58,
-       5,
+       58,
+       8,
        8
       ],
       "dreamference/config/unit_log_directives.py": [
@@ -733,8 +1183,8 @@
        28
       ],
       "dreamference/forge/forge_anonymity.py": [
-       153,
-       153,
+       156,
+       156,
        44,
        44
       ],
@@ -763,8 +1213,8 @@
        42
       ],
       "dreamference/forge/forge_container.py": [
-       109,
-       109,
+       110,
+       110,
        24,
        24
       ],
@@ -845,7 +1295,7 @@
        12
       ],
       "dreamference/hardware/adapter_catalog.py": [
-       25,
+       27,
        27,
        6,
        6
@@ -863,16 +1313,16 @@
        42
       ],
       "dreamference/hardware/adapter_signature.py": [
-       40,
-       40,
-       10,
-       10
+       53,
+       53,
+       13,
+       14
       ],
       "dreamference/hardware/adapter_store.py": [
-       84,
-       84,
-       8,
-       8
+       90,
+       101,
+       10,
+       16
       ],
       "dreamference/hardware/adapter_task_candidate.py": [
        10,
@@ -911,14 +1361,14 @@
        52
       ],
       "dreamference/hardware/gpu_platform.py": [
-       183,
-       192,
+       186,
+       197,
        55,
        56
       ],
       "dreamference/hardware/hardware_manager.py": [
-       170,
-       174,
+       171,
+       175,
        56,
        58
       ],
@@ -935,14 +1385,14 @@
        0
       ],
       "dreamference/hardware/metal_recipes.py": [
-       25,
-       25,
+       30,
+       30,
        4,
        4
       ],
       "dreamference/hardware/model_downloader.py": [
-       336,
-       343,
+       338,
+       345,
        125,
        130
       ],
@@ -971,9 +1421,9 @@
        20
       ],
       "dreamference/hardware/support_bundle.py": [
-       1048,
+       1049,
        1170,
-       332,
+       333,
        408
       ],
       "dreamference/hardware/support_bundle_error.py": [
@@ -993,10 +1443,10 @@
        0
       ],
       "dreamference/mcp_server/code_index_search.py": [
-       33,
-       33,
-       6,
-       6
+       42,
+       42,
+       12,
+       12
       ],
       "dreamference/mcp_server/deadline_adapter.py": [
        11,
@@ -1013,14 +1463,14 @@
       "dreamference/mcp_server/ide_state.py": [
        23,
        23,
-       1,
+       2,
        2
       ],
       "dreamference/mcp_server/mcp_server.py": [
-       131,
-       133,
-       36,
-       36
+       141,
+       158,
+       37,
+       40
       ],
       "dreamference/mcp_server/mcp_tool_registry.py": [
        5,
@@ -1029,10 +1479,10 @@
        0
       ],
       "dreamference/mcp_server/request_deadline.py": [
-       58,
-       58,
-       11,
-       12
+       63,
+       67,
+       12,
+       14
       ],
       "dreamference/mcp_server/web_session.py": [
        19,
@@ -1041,10 +1491,10 @@
        4
       ],
       "dreamference/mcp_server/web_tools.py": [
-       67,
-       69,
+       68,
+       73,
        21,
-       22
+       24
       ]
      }
     },
@@ -1069,10 +1519,10 @@
        0
       ],
       "dreamference/night_shift/background_quiet_hours.py": [
-       67,
-       72,
-       17,
-       20
+       71,
+       76,
+       19,
+       22
       ],
       "dreamference/night_shift/chooser_candidate.py": [
        11,
@@ -1101,7 +1551,7 @@
       "dreamference/night_shift/night_shift_automations.py": [
        534,
        628,
-       133,
+       134,
        204
       ],
       "dreamference/night_shift/night_shift_best_of_n.py": [
@@ -1117,46 +1567,46 @@
        44
       ],
       "dreamference/night_shift/night_shift_compaction_audit.py": [
-       241,
-       241,
+       242,
+       242,
        64,
        66
       ],
       "dreamference/night_shift/night_shift_host.py": [
-       233,
-       233,
+       237,
+       239,
        67,
        68
       ],
       "dreamference/night_shift/night_shift_index.py": [
-       66,
-       66,
-       14,
-       14
+       72,
+       83,
+       16,
+       22
       ],
       "dreamference/night_shift/night_shift_migrate.py": [
-       473,
-       527,
-       120,
-       162
+       482,
+       553,
+       126,
+       170
       ],
       "dreamference/night_shift/night_shift_queue.py": [
-       122,
-       122,
+       127,
+       136,
        20,
-       20
+       22
       ],
       "dreamference/night_shift/night_shift_recurring.py": [
-       184,
-       184,
-       64,
-       64
+       197,
+       201,
+       70,
+       72
       ],
       "dreamference/night_shift/night_shift_remote.py": [
-       278,
-       279,
-       91,
-       96
+       307,
+       308,
+       103,
+       108
       ],
       "dreamference/night_shift/night_shift_report.py": [
        168,
@@ -1173,7 +1623,7 @@
       "dreamference/night_shift/night_shift_scheduler.py": [
        248,
        285,
-       63,
+       64,
        86
       ],
       "dreamference/night_shift/night_shift_settings.py": [
@@ -1183,10 +1633,10 @@
        12
       ],
       "dreamference/night_shift/night_shift_task_run.py": [
-       556,
-       565,
-       164,
-       176
+       570,
+       596,
+       167,
+       188
       ],
       "dreamference/night_shift/refine_prompt.py": [
        51,
@@ -1210,11 +1660,17 @@
        0,
        0
       ],
+      "dreamference/node/emergency.py": [
+       258,
+       292,
+       60,
+       64
+      ],
       "dreamference/node/fleet_askpass.py": [
-       88,
-       88,
-       16,
-       18
+       110,
+       119,
+       21,
+       26
       ],
       "dreamference/node/fleet_bundle.py": [
        180,
@@ -1295,10 +1751,10 @@
        8
       ],
       "dreamference/node/join_code.py": [
-       180,
-       187,
-       32,
-       34
+       193,
+       219,
+       33,
+       36
       ],
       "dreamference/node/join_transport.py": [
        7,
@@ -1313,10 +1769,10 @@
        0
       ],
       "dreamference/node/move_primary.py": [
-       698,
-       747,
-       179,
-       206
+       702,
+       751,
+       180,
+       208
       ],
       "dreamference/node/node_adapter_sync.py": [
        115,
@@ -1325,22 +1781,40 @@
        24
       ],
       "dreamference/node/node_admin_hop.py": [
-       346,
-       359,
-       95,
-       104
+       354,
+       367,
+       99,
+       108
       ],
       "dreamference/node/node_admin_runtime.py": [
-       141,
-       157,
+       142,
+       158,
        40,
        50
       ],
       "dreamference/node/node_advertiser.py": [
-       252,
-       260,
-       52,
-       54
+       277,
+       285,
+       60,
+       64
+      ],
+      "dreamference/node/node_api_command.py": [
+       37,
+       39,
+       5,
+       6
+      ],
+      "dreamference/node/node_api_fallback.py": [
+       16,
+       16,
+       2,
+       2
+      ],
+      "dreamference/node/node_api_route.py": [
+       106,
+       119,
+       22,
+       26
       ],
       "dreamference/node/node_browser.py": [
        96,
@@ -1355,16 +1829,16 @@
        2
       ],
       "dreamference/node/node_job.py": [
-       543,
-       543,
-       167,
-       168
+       550,
+       550,
+       169,
+       170
       ],
       "dreamference/node/node_job_sender.py": [
-       241,
-       241,
-       57,
-       64
+       245,
+       247,
+       58,
+       66
       ],
       "dreamference/node/node_lanes.py": [
        89,
@@ -1379,10 +1853,10 @@
        26
       ],
       "dreamference/node/node_model_sync.py": [
-       207,
-       207,
-       63,
-       66
+       305,
+       351,
+       96,
+       120
       ],
       "dreamference/node/node_monitor_service.py": [
        41,
@@ -1397,10 +1871,10 @@
        110
       ],
       "dreamference/node/node_pairing.py": [
-       459,
-       489,
-       129,
-       148
+       477,
+       507,
+       135,
+       156
       ],
       "dreamference/node/node_power_cycle.py": [
        128,
@@ -1433,10 +1907,10 @@
        6
       ],
       "dreamference/node/node_remote.py": [
-       84,
-       84,
-       24,
-       24
+       102,
+       104,
+       33,
+       34
       ],
       "dreamference/node/node_remove.py": [
        120,
@@ -1451,10 +1925,10 @@
        100
       ],
       "dreamference/node/node_serve.py": [
-       360,
-       364,
-       91,
-       96
+       376,
+       382,
+       94,
+       100
       ],
       "dreamference/node/node_service_file.py": [
        106,
@@ -1475,26 +1949,74 @@
        16
       ],
       "dreamference/node/service_key.py": [
-       55,
-       55,
-       8,
-       8
+       92,
+       199,
+       10,
+       40
       ]
      }
     },
     "dreamference/remote": {
      "files": {
       "dreamference/remote/__init__.py": [
-       12,
-       12,
+       15,
+       15,
        0,
        0
       ],
+      "dreamference/remote/cloud_node_job.py": [
+       85,
+       87,
+       36,
+       38
+      ],
+      "dreamference/remote/cloud_task_isolation.py": [
+       58,
+       68,
+       9,
+       12
+      ],
+      "dreamference/remote/cloud_task_outcome.py": [
+       10,
+       10,
+       0,
+       0
+      ],
+      "dreamference/remote/cloud_task_result.py": [
+       6,
+       6,
+       0,
+       0
+      ],
+      "dreamference/remote/cloud_task_rules.py": [
+       29,
+       31,
+       6,
+       6
+      ],
+      "dreamference/remote/cloud_task_sandbox.py": [
+       18,
+       19,
+       1,
+       2
+      ],
+      "dreamference/remote/cloud_task_space.py": [
+       9,
+       9,
+       0,
+       0
+      ],
+      "dreamference/remote/hooks_certificate.py": [
+       60,
+       67,
+       26,
+       34
+      ],
       "dreamference/remote/remote_access.py": [
-       718,
-       721,
-       254,
-       256
+       723,
+       726,
+       258,
+       260
       ],
       "dreamference/remote/remote_box.py": [
        204,
@@ -1532,6 +2054,12 @@
        24,
        24
       ],
+      "dreamference/remote/remote_hooks.py": [
+       264,
+       346,
+       61,
+       84
+      ],
       "dreamference/remote/remote_join_script.py": [
        21,
        21,
@@ -1544,11 +2072,29 @@
        12,
        12
       ],
+      "dreamference/remote/remote_proxy_header.py": [
+       8,
+       8,
+       0,
+       0
+      ],
       "dreamference/remote/remote_public_certificate.py": [
-       324,
-       326,
-       82,
-       82
+       339,
+       341,
+       84,
+       84
+      ],
+      "dreamference/remote/remote_public_route.py": [
+       228,
+       242,
+       52,
+       56
+      ],
+      "dreamference/remote/remote_public_route_error.py": [
+       2,
+       2,
+       0,
+       0
       ],
       "dreamference/remote/remote_relay_certificate.py": [
        122,
@@ -1557,24 +2103,42 @@
        38
       ],
       "dreamference/remote/remote_settings.py": [
-       136,
-       137,
-       5,
-       6
+       141,
+       143,
+       6,
+       8
       ],
       "dreamference/remote/remote_tunnel.py": [
-       76,
-       76,
-       8,
-       8
+       82,
+       82,
+       12,
+       12
+      ],
+      "dreamference/remote/remote_windows_service.py": [
+       160,
+       162,
+       56,
+       58
+      ],
+      "dreamference/remote/remote_windows_service_error.py": [
+       2,
+       2,
+       0,
+       0
+      ],
+      "dreamference/remote/remote_windows_socket.py": [
+       6,
+       6,
+       0,
+       0
       ]
      }
     },
     "dreamference/runner": {
      "files": {
       "dreamference/runner/__init__.py": [
-       12,
-       12,
+       13,
+       13,
        0,
        0
       ],
@@ -1583,6 +2147,12 @@
        8,
        0,
        0
+      ],
+      "dreamference/runner/clean_browser_installer.py": [
+       560,
+       731,
+       147,
+       236
       ],
       "dreamference/runner/cline_installer.py": [
        50,
@@ -1597,10 +2167,10 @@
        10
       ],
       "dreamference/runner/codex_branded_builder.py": [
-       617,
-       628,
-       176,
-       188
+       648,
+       660,
+       177,
+       190
       ],
       "dreamference/runner/codex_installer.py": [
        26,
@@ -1615,10 +2185,10 @@
        10
       ],
       "dreamference/runner/codex_test_runner.py": [
-       348,
-       348,
-       103,
-       104
+       367,
+       367,
+       107,
+       108
       ],
       "dreamference/runner/continue_installer.py": [
        54,
@@ -1645,8 +2215,8 @@
        8
       ],
       "dreamference/runner/openhands_runner.py": [
-       46,
-       46,
+       47,
+       47,
        6,
        6
       ],
@@ -1757,10 +2327,10 @@
        166
       ],
       "dreamference/swe_bench/swe_bench_issue_gate.py": [
-       340,
-       341,
-       124,
-       130
+       355,
+       362,
+       126,
+       134
       ],
       "dreamference/swe_bench/swe_bench_issue_targets.py": [
        256,
@@ -1811,10 +2381,10 @@
        22
       ],
       "dreamference/swe_bench/swe_bench_scratch.py": [
-       90,
-       90,
-       12,
-       12
+       119,
+       213,
+       18,
+       60
       ],
       "dreamference/swe_bench/swe_bench_settings.py": [
        81,
@@ -1845,8 +2415,8 @@
        0
       ],
       "dreamference/vllm_server/adapter_serving.py": [
-       187,
-       187,
+       189,
+       189,
        41,
        42
       ],
@@ -1887,14 +2457,14 @@
        0
       ],
       "dreamference/vllm_server/host_safety_setup.py": [
-       458,
-       479,
+       463,
+       484,
        141,
        154
       ],
       "dreamference/vllm_server/model_gate.py": [
-       309,
-       333,
+       312,
+       337,
        43,
        52
       ],
@@ -1905,10 +2475,16 @@
        88
       ],
       "dreamference/vllm_server/model_gate_auth.py": [
-       237,
-       250,
-       68,
-       76
+       264,
+       277,
+       75,
+       82
+      ],
+      "dreamference/vllm_server/model_gate_cloud.py": [
+       321,
+       331,
+       89,
+       100
       ],
       "dreamference/vllm_server/model_gate_compat.py": [
        174,
@@ -1923,20 +2499,32 @@
        14
       ],
       "dreamference/vllm_server/model_gate_listener.py": [
-       64,
+       67,
        79,
-       4,
+       5,
        8
       ],
+      "dreamference/vllm_server/model_gate_placement.py": [
+       542,
+       568,
+       134,
+       154
+      ],
+      "dreamference/vllm_server/model_gate_router.py": [
+       850,
+       888,
+       310,
+       348
+      ],
       "dreamference/vllm_server/model_gate_service.py": [
-       851,
-       885,
-       243,
-       250
+       1034,
+       1086,
+       312,
+       322
       ],
       "dreamference/vllm_server/model_gate_tls.py": [
-       164,
-       168,
+       166,
+       173,
        15,
        16
       ],
@@ -1959,10 +2547,10 @@
        0
       ],
       "dreamference/vllm_server/psi_watchdog.py": [
-       209,
-       221,
-       70,
-       74
+       211,
+       224,
+       71,
+       76
       ],
       "dreamference/vllm_server/ragon_serve_launch_builder.py": [
        97,
@@ -2007,8 +2595,8 @@
        8
       ],
       "dreamference/vllm_server/vllm_server_manager.py": [
-       938,
-       943,
+       942,
+       947,
        315,
        324
       ],
@@ -2057,8 +2645,8 @@
        0
       ],
       "ragon-code-rs/src/index/host.rs": [
-       290,
-       452,
+       301,
+       464,
        0,
        0
       ],
@@ -2069,7 +2657,7 @@
        0
       ],
       "ragon-code-rs/src/index/plan.rs": [
-       1606,
+       1610,
        1731,
        0,
        0
@@ -2081,8 +2669,8 @@
        0
       ],
       "ragon-code-rs/src/index/quiet_hours.rs": [
-       58,
-       66,
+       61,
+       70,
        0,
        0
       ],
@@ -2099,8 +2687,8 @@
        0
       ],
       "ragon-code-rs/src/index/supervisor.rs": [
-       626,
-       649,
+       621,
+       644,
        0,
        0
       ],
@@ -2123,8 +2711,8 @@
        0
       ],
       "ragon-code-rs/src/output.rs": [
-       242,
-       332,
+       270,
+       360,
        0,
        0
       ],
@@ -2187,8 +2775,8 @@
     "ragon-docs-rs": {
      "files": {
       "ragon-docs-rs/src/../../ragon-code-rs/src/index/quiet_hours.rs": [
-       56,
-       66,
+       59,
+       70,
        0,
        0
       ],
@@ -2199,8 +2787,8 @@
        0
       ],
       "ragon-docs-rs/src/collections.rs": [
-       641,
-       658,
+       638,
+       655,
        0,
        0
       ],
@@ -2211,14 +2799,14 @@
        0
       ],
       "ragon-docs-rs/src/discover.rs": [
-       688,
-       705,
+       689,
+       706,
        0,
        0
       ],
       "ragon-docs-rs/src/embed.rs": [
-       102,
-       232,
+       103,
+       233,
        0,
        0
       ],
@@ -2277,14 +2865,14 @@
        0
       ],
       "ragon-docs-rs/src/host.rs": [
-       295,
-       520,
+       305,
+       540,
        0,
        0
       ],
       "ragon-docs-rs/src/index.rs": [
-       1558,
-       1863,
+       1594,
+       1900,
        0,
        0
       ],
@@ -2301,8 +2889,8 @@
        0
       ],
       "ragon-docs-rs/src/mcp.rs": [
-       236,
-       311,
+       239,
+       314,
        0,
        0
       ],
@@ -2332,7 +2920,7 @@
       ],
       "ragon-docs-rs/src/ocr/osd.rs": [
        36,
-       155,
+       156,
        0,
        0
       ],
@@ -2343,8 +2931,8 @@
        0
       ],
       "ragon-docs-rs/src/pdf_search.rs": [
-       395,
-       685,
+       398,
+       691,
        0,
        0
       ],
@@ -2379,8 +2967,8 @@
        0
       ],
       "ragon-docs-rs/src/session.rs": [
-       77,
-       134,
+       80,
+       137,
        0,
        0
       ],
@@ -2413,8 +3001,8 @@
        0
       ],
       "ragon-rs/src/airgapped.rs": [
-       920,
-       1080,
+       930,
+       1083,
        0,
        0
       ],
@@ -2437,8 +3025,8 @@
        0
       ],
       "ragon-rs/src/auth/commands.rs": [
-       564,
-       682,
+       634,
+       770,
        0,
        0
       ],
@@ -2449,8 +3037,8 @@
        0
       ],
       "ragon-rs/src/auth/mod.rs": [
-       494,
-       624,
+       496,
+       626,
        0,
        0
       ],
@@ -2503,8 +3091,8 @@
        0
       ],
       "ragon-rs/src/chat.rs": [
-       206,
-       295,
+       390,
+       506,
        0,
        0
       ],
@@ -2521,7 +3109,7 @@
        0
       ],
       "ragon-rs/src/compat.rs": [
-       286,
+       291,
        506,
        0,
        0
@@ -2539,8 +3127,8 @@
        0
       ],
       "ragon-rs/src/compat_hooks.rs": [
-       595,
-       689,
+       795,
+       892,
        0,
        0
       ],
@@ -2575,7 +3163,7 @@
        0
       ],
       "ragon-rs/src/compat_tui.rs": [
-       212,
+       211,
        228,
        0,
        0
@@ -2587,8 +3175,8 @@
        0
       ],
       "ragon-rs/src/destination.rs": [
-       475,
-       558,
+       507,
+       590,
        0,
        0
       ],
@@ -2623,8 +3211,8 @@
        0
       ],
       "ragon-rs/src/home.rs": [
-       139,
-       173,
+       167,
+       188,
        0,
        0
       ],
@@ -2635,8 +3223,8 @@
        0
       ],
       "ragon-rs/src/images.rs": [
-       139,
-       144,
+       221,
+       232,
        0,
        0
       ],
@@ -2647,8 +3235,8 @@
        0
       ],
       "ragon-rs/src/lib.rs": [
-       1935,
-       2341,
+       2209,
+       2654,
        0,
        0
       ],
@@ -2661,6 +3249,12 @@
       "ragon-rs/src/loop_guard.rs": [
        825,
        917,
+       0,
+       0
+      ],
+      "ragon-rs/src/mac_engine.rs": [
+       199,
+       207,
        0,
        0
       ],
@@ -2677,14 +3271,14 @@
        0
       ],
       "ragon-rs/src/metal_recipe.rs": [
-       31,
-       31,
+       98,
+       98,
        0,
        0
       ],
       "ragon-rs/src/model_registry.rs": [
-       47,
-       48,
+       86,
+       89,
        0,
        0
       ],
@@ -2695,14 +3289,32 @@
        0
       ],
       "ragon-rs/src/night.rs": [
-       1370,
-       1499,
+       1452,
+       1630,
+       0,
+       0
+      ],
+      "ragon-rs/src/night_node.rs": [
+       397,
+       542,
        0,
        0
       ],
       "ragon-rs/src/night_run.rs": [
-       878,
-       1085,
+       933,
+       1140,
+       0,
+       0
+      ],
+      "ragon-rs/src/night_send.rs": [
+       348,
+       530,
+       0,
+       0
+      ],
+      "ragon-rs/src/night_timer.rs": [
+       0,
+       92,
        0,
        0
       ],
@@ -2713,8 +3325,8 @@
        0
       ],
       "ragon-rs/src/node.rs": [
-       1585,
-       1966,
+       1604,
+       1992,
        0,
        0
       ],
@@ -2725,8 +3337,8 @@
        0
       ],
       "ragon-rs/src/node_advertise_windows.rs": [
-       127,
-       142,
+       227,
+       252,
        0,
        0
       ],
@@ -2736,15 +3348,21 @@
        0,
        0
       ],
+      "ragon-rs/src/node_model_transfer.rs": [
+       7,
+       167,
+       0,
+       0
+      ],
       "ragon-rs/src/node_pairing.rs": [
-       374,
-       391,
+       421,
+       632,
        0,
        0
       ],
       "ragon-rs/src/node_update.rs": [
-       333,
-       483,
+       1067,
+       1229,
        0,
        0
       ],
@@ -2760,6 +3378,12 @@
        0,
        0
       ],
+      "ragon-rs/src/power_hint.rs": [
+       52,
+       56,
+       0,
+       0
+      ],
       "ragon-rs/src/prompt.rs": [
        578,
        704,
@@ -2767,26 +3391,50 @@
        0
       ],
       "ragon-rs/src/proxy.rs": [
-       173,
+       186,
        202,
        0,
        0
       ],
       "ragon-rs/src/refine.rs": [
-       658,
+       665,
        896,
        0,
        0
       ],
       "ragon-rs/src/release_signature.rs": [
-       357,
-       364,
+       396,
+       405,
+       0,
+       0
+      ],
+      "ragon-rs/src/remote_attach.rs": [
+       293,
+       313,
+       0,
+       0
+      ],
+      "ragon-rs/src/remote_enrol.rs": [
+       235,
+       273,
        0,
        0
       ],
       "ragon-rs/src/remote_join.rs": [
-       1262,
-       1500,
+       2003,
+       2391,
+       0,
+       0
+      ],
+      "ragon-rs/src/remote_node_peer.rs": [
+       130,
+       173,
+       0,
+       0
+      ],
+      "ragon-rs/src/remote_primary.rs": [
+       161,
+       378,
        0,
        0
       ],
@@ -2803,14 +3451,14 @@
        0
       ],
       "ragon-rs/src/signal.rs": [
-       18,
-       27,
+       33,
+       42,
        0,
        0
       ],
       "ragon-rs/src/skills.rs": [
        696,
-       801,
+       802,
        0,
        0
       ],
@@ -2820,9 +3468,15 @@
        0,
        0
       ],
+      "ragon-rs/src/supervisor_macos.rs": [
+       80,
+       80,
+       0,
+       0
+      ],
       "ragon-rs/src/supervisor_windows.rs": [
-       8,
-       8,
+       186,
+       191,
        0,
        0
       ],
@@ -2845,8 +3499,8 @@
        0
       ],
       "ragon-rs/src/update.rs": [
-       1849,
-       2258,
+       1914,
+       2330,
        0,
        0
       ],
@@ -2869,8 +3523,8 @@
        0
       ],
       "ragon-rs/src/web.rs": [
-       11,
-       42,
+       80,
+       134,
        0,
        0
       ],
@@ -2913,7 +3567,7 @@
        0
       ],
       "ragon-rs/apps/src/lib.rs": [
-       182,
+       189,
        219,
        0,
        0
@@ -3049,8 +3703,8 @@
        0
       ],
       "ragon-rs/automations-sched/src/host.rs": [
-       227,
-       413,
+       256,
+       442,
        0,
        0
       ],
@@ -3070,39 +3724,75 @@
     },
     "ragon-rs/browser": {
      "files": {
+      "ragon-rs/browser/src/act_tools.rs": [
+       4679,
+       5132,
+       0,
+       0
+      ],
       "ragon-rs/browser/src/clean.rs": [
-       623,
-       707,
+       626,
+       715,
        0,
        0
       ],
       "ragon-rs/browser/src/config.rs": [
-       298,
-       303,
+       335,
+       339,
        0,
        0
       ],
       "ragon-rs/browser/src/devtools.rs": [
-       488,
-       533,
+       500,
+       545,
+       0,
+       0
+      ],
+      "ragon-rs/browser/src/downloads.rs": [
+       610,
+       648,
        0,
        0
       ],
       "ragon-rs/browser/src/elicit.rs": [
-       1111,
-       1258,
+       1270,
+       1380,
        0,
        0
       ],
       "ragon-rs/browser/src/mcp.rs": [
-       610,
-       737,
+       648,
+       801,
+       0,
+       0
+      ],
+      "ragon-rs/browser/src/mutations.rs": [
+       272,
+       312,
+       0,
+       0
+      ],
+      "ragon-rs/browser/src/origins.rs": [
+       1207,
+       1463,
+       0,
+       0
+      ],
+      "ragon-rs/browser/src/policy.rs": [
+       203,
+       215,
+       0,
+       0
+      ],
+      "ragon-rs/browser/src/read_tools.rs": [
+       4676,
+       5650,
        0,
        0
       ],
       "ragon-rs/browser/src/snapshot.rs": [
-       919,
-       963,
+       1142,
+       1222,
        0,
        0
       ],
@@ -3112,8 +3802,14 @@
        0,
        0
       ],
+      "ragon-rs/browser/src/triggers.rs": [
+       438,
+       456,
+       0,
+       0
+      ],
       "ragon-rs/browser/src/turn.rs": [
-       121,
+       131,
        153,
        0,
        0
@@ -3123,7 +3819,7 @@
     "ragon-rs/chat": {
      "files": {
       "ragon-rs/chat/src/agent.rs": [
-       247,
+       248,
        333,
        0,
        0
@@ -3135,8 +3831,8 @@
        0
       ],
       "ragon-rs/chat/src/bindings.rs": [
-       287,
-       311,
+       407,
+       441,
        0,
        0
       ],
@@ -3147,8 +3843,8 @@
        0
       ],
       "ragon-rs/chat/src/cli.rs": [
-       432,
-       786,
+       977,
+       1278,
        0,
        0
       ],
@@ -3164,9 +3860,21 @@
        0,
        0
       ],
+      "ragon-rs/chat/src/groups.rs": [
+       451,
+       470,
+       0,
+       0
+      ],
+      "ragon-rs/chat/src/hooks.rs": [
+       218,
+       224,
+       0,
+       0
+      ],
       "ragon-rs/chat/src/hub.rs": [
-       1938,
-       2134,
+       2193,
+       2441,
        0,
        0
       ],
@@ -3176,9 +3884,27 @@
        0,
        0
       ],
+      "ragon-rs/chat/src/lines.rs": [
+       56,
+       56,
+       0,
+       0
+      ],
       "ragon-rs/chat/src/matrix.rs": [
-       407,
-       499,
+       463,
+       541,
+       0,
+       0
+      ],
+      "ragon-rs/chat/src/matrix_node.rs": [
+       617,
+       656,
+       0,
+       0
+      ],
+      "ragon-rs/chat/src/matrix_sidecar.rs": [
+       147,
+       158,
        0,
        0
       ],
@@ -3194,15 +3920,21 @@
        0,
        0
       ],
+      "ragon-rs/chat/src/sidecar.rs": [
+       634,
+       739,
+       0,
+       0
+      ],
       "ragon-rs/chat/src/store.rs": [
-       447,
-       454,
+       571,
+       577,
        0,
        0
       ],
       "ragon-rs/chat/src/telegram.rs": [
-       780,
-       849,
+       932,
+       1054,
        0,
        0
       ]
@@ -3275,26 +4007,38 @@
     "ragon-rs/desk": {
      "files": {
       "ragon-rs/desk/src/lib.rs": [
-       119,
-       153,
+       122,
+       156,
+       0,
+       0
+      ],
+      "ragon-rs/desk/src/look.rs": [
+       481,
+       506,
+       0,
+       0
+      ],
+      "ragon-rs/desk/src/snapshot.rs": [
+       584,
+       638,
        0,
        0
       ],
       "ragon-rs/desk/src/undo/git_store.rs": [
-       549,
+       553,
        723,
        0,
        0
       ],
       "ragon-rs/desk/src/undo/mod.rs": [
-       690,
-       834,
+       729,
+       867,
        0,
        0
       ],
       "ragon-rs/desk/src/undo/workspace.rs": [
-       648,
-       690,
+       657,
+       699,
        0,
        0
       ],
@@ -3346,6 +4090,76 @@
       ]
      }
     },
+    "ragon-rs/image-search": {
+     "files": {
+      "ragon-rs/image-search/src/config.rs": [
+       151,
+       170,
+       0,
+       0
+      ],
+      "ragon-rs/image-search/src/fetch.rs": [
+       139,
+       189,
+       0,
+       0
+      ],
+      "ragon-rs/image-search/src/funnel.rs": [
+       91,
+       221,
+       0,
+       0
+      ],
+      "ragon-rs/image-search/src/http.rs": [
+       68,
+       108,
+       0,
+       0
+      ],
+      "ragon-rs/image-search/src/lib.rs": [
+       30,
+       30,
+       0,
+       0
+      ],
+      "ragon-rs/image-search/src/main.rs": [
+       0,
+       76,
+       0,
+       0
+      ],
+      "ragon-rs/image-search/src/mcp.rs": [
+       260,
+       311,
+       0,
+       0
+      ],
+      "ragon-rs/image-search/src/phash.rs": [
+       70,
+       70,
+       0,
+       0
+      ],
+      "ragon-rs/image-search/src/service.rs": [
+       74,
+       136,
+       0,
+       0
+      ],
+      "ragon-rs/image-search/src/store.rs": [
+       143,
+       146,
+       0,
+       0
+      ],
+      "ragon-rs/image-search/src/upstream.rs": [
+       203,
+       257,
+       0,
+       0
+      ]
+     }
+    },
     "ragon-rs/log": {
      "files": {
       "ragon-rs/log/src/format.rs": [
@@ -3367,7 +4181,7 @@
        0
       ],
       "ragon-rs/log/src/redact.rs": [
-       341,
+       344,
        361,
        0,
        0
@@ -3425,6 +4239,22 @@
       "ragon-rs/masking/src/window.rs": [
        127,
        145,
+       0,
+       0
+      ]
+     }
+    },
+    "ragon-rs/model-transfer": {
+     "files": {
+      "ragon-rs/model-transfer/src/hub.rs": [
+       120,
+       163,
+       0,
+       0
+      ],
+      "ragon-rs/model-transfer/src/lib.rs": [
+       359,
+       445,
        0,
        0
       ]
@@ -3494,11 +4324,69 @@
       ]
      }
     },
+    "ragon-rs/names": {
+     "files": {
+      "ragon-rs/names/src/client.rs": [
+       155,
+       179,
+       0,
+       0
+      ],
+      "ragon-rs/names/src/dns.rs": [
+       48,
+       61,
+       0,
+       0
+      ],
+      "ragon-rs/names/src/http.rs": [
+       214,
+       234,
+       0,
+       0
+      ],
+      "ragon-rs/names/src/limits.rs": [
+       40,
+       44,
+       0,
+       0
+      ],
+      "ragon-rs/names/src/main.rs": [
+       0,
+       35,
+       0,
+       0
+      ],
+      "ragon-rs/names/src/rules.rs": [
+       55,
+       55,
+       0,
+       0
+      ],
+      "ragon-rs/names/src/service.rs": [
+       186,
+       207,
+       0,
+       0
+      ],
+      "ragon-rs/names/src/store.rs": [
+       76,
+       90,
+       0,
+       0
+      ],
+      "ragon-rs/names/src/wire.rs": [
+       25,
+       28,
+       0,
+       0
+      ]
+     }
+    },
     "ragon-rs/node-locator": {
      "files": {
       "ragon-rs/node-locator/src/lib.rs": [
-       1369,
-       1478,
+       1379,
+       1487,
        0,
        0
       ]
@@ -3513,8 +4401,8 @@
        0
       ],
       "ragon-rs/node-monitor/src/backup.rs": [
-       979,
-       1006,
+       980,
+       1007,
        0,
        0
       ],
@@ -3567,8 +4455,8 @@
        0
       ],
       "ragon-rs/node-monitor/src/host.rs": [
-       301,
-       532,
+       302,
+       533,
        0,
        0
       ],
@@ -3585,8 +4473,8 @@
        0
       ],
       "ragon-rs/node-monitor/src/main.rs": [
-       101,
-       332,
+       106,
+       337,
        0,
        0
       ],
@@ -3664,10 +4552,62 @@
       ]
      }
     },
+    "ragon-rs/node-package": {
+     "files": {
+      "ragon-rs/node-package/src/archive.rs": [
+       316,
+       337,
+       0,
+       0
+      ],
+      "ragon-rs/node-package/src/cli.rs": [
+       181,
+       193,
+       0,
+       0
+      ],
+      "ragon-rs/node-package/src/health.rs": [
+       182,
+       202,
+       0,
+       0
+      ],
+      "ragon-rs/node-package/src/lib.rs": [
+       47,
+       47,
+       0,
+       0
+      ],
+      "ragon-rs/node-package/src/main.rs": [
+       0,
+       6,
+       0,
+       0
+      ],
+      "ragon-rs/node-package/src/manifest.rs": [
+       169,
+       178,
+       0,
+       0
+      ],
+      "ragon-rs/node-package/src/models.rs": [
+       144,
+       157,
+       0,
+       0
+      ],
+      "ragon-rs/node-package/src/pack.rs": [
+       147,
+       164,
+       0,
+       0
+      ]
+     }
+    },
     "ragon-rs/profile": {
      "files": {
       "ragon-rs/profile/src/cli.rs": [
-       69,
+       71,
        101,
        0,
        0
@@ -3679,7 +4619,7 @@
        0
       ],
       "ragon-rs/profile/src/figures.rs": [
-       104,
+       103,
        109,
        0,
        0
@@ -3691,13 +4631,13 @@
        0
       ],
       "ragon-rs/profile/src/http.rs": [
-       126,
+       127,
        151,
        0,
        0
       ],
       "ragon-rs/profile/src/machine.rs": [
-       135,
+       111,
        138,
        0,
        0
@@ -3727,7 +4667,7 @@
        0
       ],
       "ragon-rs/profile/src/run.rs": [
-       561,
+       567,
        621,
        0,
        0
@@ -3752,6 +4692,100 @@
       ]
      }
     },
+    "ragon-rs/remote-node": {
+     "files": {
+      "ragon-rs/remote-node/src/box_deploy.rs": [
+       288,
+       347,
+       0,
+       0
+      ],
+      "ragon-rs/remote-node/src/ca.rs": [
+       305,
+       334,
+       0,
+       0
+      ],
+      "ragon-rs/remote-node/src/confine.rs": [
+       38,
+       46,
+       0,
+       0
+      ],
+      "ragon-rs/remote-node/src/control_plane.rs": [
+       178,
+       178,
+       0,
+       0
+      ],
+      "ragon-rs/remote-node/src/inventory.rs": [
+       248,
+       263,
+       0,
+       0
+      ],
+      "ragon-rs/remote-node/src/management.rs": [
+       257,
+       260,
+       0,
+       0
+      ],
+      "ragon-rs/remote-node/src/paths.rs": [
+       62,
+       67,
+       0,
+       0
+      ],
+      "ragon-rs/remote-node/src/peer.rs": [
+       96,
+       96,
+       0,
+       0
+      ],
+      "ragon-rs/remote-node/src/public_cert.rs": [
+       407,
+       433,
+       0,
+       0
+      ],
+      "ragon-rs/remote-node/src/public_cert_task.rs": [
+       93,
+       94,
+       0,
+       0
+      ],
+      "ragon-rs/remote-node/src/setup.rs": [
+       152,
+       174,
+       0,
+       0
+      ],
+      "ragon-rs/remote-node/src/tunnel.rs": [
+       103,
+       105,
+       0,
+       0
+      ],
+      "ragon-rs/remote-node/src/tunnel_key.rs": [
+       133,
+       140,
+       0,
+       0
+      ],
+      "ragon-rs/remote-node/src/tunnel_run.rs": [
+       109,
+       111,
+       0,
+       0
+      ],
+      "ragon-rs/remote-node/src/watch.rs": [
+       189,
+       210,
+       0,
+       0
+      ]
+     }
+    },
     "ragon-rs/safegit": {
      "files": {
       "ragon-rs/safegit/src/lib.rs": [
@@ -3762,23 +4796,249 @@
       ]
      }
     },
+    "ragon-rs/search-service": {
+     "files": {
+      "ragon-rs/search-service/src/core/context.rs": [
+       203,
+       247,
+       0,
+       0
+      ],
+      "ragon-rs/search-service/src/core/gate.rs": [
+       53,
+       65,
+       0,
+       0
+      ],
+      "ragon-rs/search-service/src/core/query.rs": [
+       67,
+       92,
+       0,
+       0
+      ],
+      "ragon-rs/search-service/src/core/rank.rs": [
+       99,
+       105,
+       0,
+       0
+      ],
+      "ragon-rs/search-service/src/core/service.rs": [
+       161,
+       254,
+       0,
+       0
+      ],
+      "ragon-rs/search-service/src/core/settings.rs": [
+       94,
+       151,
+       0,
+       0
+      ],
+      "ragon-rs/search-service/src/engines/code/community.rs": [
+       96,
+       144,
+       0,
+       0
+      ],
+      "ragon-rs/search-service/src/engines/code/documentation.rs": [
+       81,
+       118,
+       0,
+       0
+      ],
+      "ragon-rs/search-service/src/engines/code/hosted/forges.rs": [
+       40,
+       62,
+       0,
+       0
+      ],
+      "ragon-rs/search-service/src/engines/code/hosted/mod.rs": [
+       107,
+       125,
+       0,
+       0
+      ],
+      "ragon-rs/search-service/src/engines/code/mod.rs": [
+       92,
+       129,
+       0,
+       0
+      ],
+      "ragon-rs/search-service/src/engines/code/packages.rs": [
+       64,
+       95,
+       0,
+       0
+      ],
+      "ragon-rs/search-service/src/engines/code/questions.rs": [
+       53,
+       74,
+       0,
+       0
+      ],
+      "ragon-rs/search-service/src/engines/code/registries.rs": [
+       127,
+       150,
+       0,
+       0
+      ],
+      "ragon-rs/search-service/src/engines/general/definitions.rs": [
+       59,
+       73,
+       0,
+       0
+      ],
+      "ragon-rs/search-service/src/engines/general/google.rs": [
+       83,
+       103,
+       0,
+       0
+      ],
+      "ragon-rs/search-service/src/engines/general/keyed.rs": [
+       147,
+       162,
+       0,
+       0
+      ],
+      "ragon-rs/search-service/src/engines/general/mod.rs": [
+       52,
+       62,
+       0,
+       0
+      ],
+      "ragon-rs/search-service/src/engines/general/open.rs": [
+       163,
+       182,
+       0,
+       0
+      ],
+      "ragon-rs/search-service/src/engines/general/refusal_replay.rs": [
+       68,
+       68,
+       0,
+       0
+      ],
+      "ragon-rs/search-service/src/engines/media/api_news.rs": [
+       336,
+       354,
+       0,
+       0
+      ],
+      "ragon-rs/search-service/src/engines/media/keyed_images.rs": [
+       485,
+       536,
+       0,
+       0
+      ],
+      "ragon-rs/search-service/src/engines/media/mod.rs": [
+       306,
+       337,
+       0,
+       0
+      ],
+      "ragon-rs/search-service/src/engines/media/open_images.rs": [
+       622,
+       682,
+       0,
+       0
+      ],
+      "ragon-rs/search-service/src/engines/media/rss_news.rs": [
+       346,
+       386,
+       0,
+       0
+      ],
+      "ragon-rs/search-service/src/engines/media/web_images.rs": [
+       231,
+       241,
+       0,
+       0
+      ],
+      "ragon-rs/search-service/src/engines/mod.rs": [
+       15,
+       25,
+       0,
+       0
+      ],
+      "ragon-rs/search-service/src/engines/science/arxiv.rs": [
+       180,
+       194,
+       0,
+       0
+      ],
+      "ragon-rs/search-service/src/engines/science/crossref.rs": [
+       218,
+       262,
+       0,
+       0
+      ],
+      "ragon-rs/search-service/src/engines/science/mod.rs": [
+       456,
+       512,
+       0,
+       0
+      ],
+      "ragon-rs/search-service/src/engines/science/openalex.rs": [
+       170,
+       202,
+       0,
+       0
+      ],
+      "ragon-rs/search-service/src/engines/science/pubmed.rs": [
+       582,
+       675,
+       0,
+       0
+      ],
+      "ragon-rs/search-service/src/engines/science/semantic_scholar.rs": [
+       162,
+       199,
+       0,
+       0
+      ],
+      "ragon-rs/search-service/src/engines/science/xml.rs": [
+       177,
+       214,
+       0,
+       0
+      ],
+      "ragon-rs/search-service/src/lib.rs": [
+       20,
+       20,
+       0,
+       0
+      ],
+      "ragon-rs/search-service/src/main.rs": [
+       0,
+       11,
+       0,
+       0
+      ]
+     }
+    },
     "ragon-rs/signal": {
      "files": {
       "ragon-rs/signal/src/agent.rs": [
-       418,
-       584,
+       437,
+       616,
+       0,
+       0
+      ],
+      "ragon-rs/signal/src/automation_tool.rs": [
+       913,
+       1048,
        0,
        0
       ],
       "ragon-rs/signal/src/bridge.rs": [
-       1741,
-       1836,
+       1985,
+       2101,
        0,
        0
       ],
       "ragon-rs/signal/src/cli.rs": [
-       729,
-       1497,
+       733,
+       1511,
        0,
        0
       ],
@@ -3789,8 +5049,8 @@
        0
       ],
       "ragon-rs/signal/src/envelope.rs": [
-       175,
-       175,
+       191,
+       194,
        0,
        0
       ],
@@ -3831,26 +5091,32 @@
        0
       ],
       "ragon-rs/signal/src/rpc.rs": [
-       241,
-       265,
+       240,
+       264,
        0,
        0
       ],
       "ragon-rs/signal/src/serve.rs": [
-       583,
-       898,
+       599,
+       932,
        0,
        0
       ],
       "ragon-rs/signal/src/setup.rs": [
-       696,
-       696,
+       695,
+       695,
+       0,
+       0
+      ],
+      "ragon-rs/signal/src/sidecar.rs": [
+       75,
+       89,
        0,
        0
       ],
       "ragon-rs/signal/src/state.rs": [
-       261,
-       277,
+       271,
+       287,
        0,
        0
       ],
@@ -3876,9 +5142,15 @@
        0,
        0
       ],
+      "ragon-rs/skills/src/builtin.rs": [
+       44,
+       45,
+       0,
+       0
+      ],
       "ragon-rs/skills/src/catalog.rs": [
-       698,
-       703,
+       780,
+       786,
        0,
        0
       ],
@@ -3907,8 +5179,8 @@
        0
       ],
       "ragon-rs/skills/src/lib.rs": [
-       403,
-       440,
+       407,
+       445,
        0,
        0
       ],
@@ -3925,8 +5197,8 @@
        0
       ],
       "ragon-rs/skills/src/report.rs": [
-       331,
-       381,
+       403,
+       449,
        0,
        0
       ],
@@ -3953,32 +5225,74 @@
        0
       ],
       "ragon-rs/supervisor/src/bin/ragon-standin-engine.rs": [
-       16,
-       53,
+       62,
+       85,
+       0,
+       0
+      ],
+      "ragon-rs/supervisor/src/canary.rs": [
+       287,
+       298,
        0,
        0
       ],
       "ragon-rs/supervisor/src/cli.rs": [
-       410,
-       475,
+       671,
+       779,
+       0,
+       0
+      ],
+      "ragon-rs/supervisor/src/confine.rs": [
+       191,
+       193,
        0,
        0
       ],
       "ragon-rs/supervisor/src/core.rs": [
-       367,
-       378,
+       373,
+       383,
+       0,
+       0
+      ],
+      "ragon-rs/supervisor/src/counters.rs": [
+       28,
+       28,
+       0,
+       0
+      ],
+      "ragon-rs/supervisor/src/firewall.rs": [
+       149,
+       150,
+       0,
+       0
+      ],
+      "ragon-rs/supervisor/src/fleet.rs": [
+       823,
+       854,
+       0,
+       0
+      ],
+      "ragon-rs/supervisor/src/host.rs": [
+       13,
+       15,
+       0,
+       0
+      ],
+      "ragon-rs/supervisor/src/host_watch.rs": [
+       357,
+       374,
        0,
        0
       ],
       "ragon-rs/supervisor/src/job_cli.rs": [
-       270,
-       366,
+       307,
+       410,
        0,
        0
       ],
       "ragon-rs/supervisor/src/job_exec.rs": [
-       360,
-       438,
+       362,
+       440,
        0,
        0
       ],
@@ -3989,32 +5303,68 @@
        0
       ],
       "ragon-rs/supervisor/src/jobs.rs": [
-       609,
+       622,
        646,
        0,
        0
       ],
       "ragon-rs/supervisor/src/json.rs": [
-       276,
+       280,
        320,
        0,
        0
       ],
+      "ragon-rs/supervisor/src/macos_launchd.rs": [
+       382,
+       387,
+       0,
+       0
+      ],
+      "ragon-rs/supervisor/src/macos_power.rs": [
+       177,
+       180,
+       0,
+       0
+      ],
       "ragon-rs/supervisor/src/main.rs": [
-       6,
-       6,
+       11,
+       15,
+       0,
+       0
+      ],
+      "ragon-rs/supervisor/src/model_inbox.rs": [
+       1126,
+       1205,
        0,
        0
       ],
       "ragon-rs/supervisor/src/probe.rs": [
-       62,
+       63,
        64,
        0,
        0
       ],
       "ragon-rs/supervisor/src/process.rs": [
-       42,
-       46,
+       119,
+       124,
+       0,
+       0
+      ],
+      "ragon-rs/supervisor/src/sidecar.rs": [
+       705,
+       741,
+       0,
+       0
+      ],
+      "ragon-rs/supervisor/src/sidecar_log.rs": [
+       196,
+       204,
+       0,
+       0
+      ],
+      "ragon-rs/supervisor/src/sidecar_run.rs": [
+       978,
+       1050,
        0,
        0
       ]
@@ -4094,15 +5444,27 @@
     },
     "ragon-rs/web": {
      "files": {
+      "ragon-rs/web/src/access_i18n.rs": [
+       348,
+       355,
+       0,
+       0
+      ],
       "ragon-rs/web/src/account.rs": [
-       96,
-       106,
+       146,
+       160,
+       0,
+       0
+      ],
+      "ragon-rs/web/src/accounts_forward.rs": [
+       370,
+       382,
        0,
        0
       ],
       "ragon-rs/web/src/admin/alerts.rs": [
-       189,
-       190,
+       226,
+       237,
        0,
        0
       ],
@@ -4112,45 +5474,81 @@
        0,
        0
       ],
+      "ragon-rs/web/src/admin/ask.rs": [
+       1387,
+       1411,
+       0,
+       0
+      ],
+      "ragon-rs/web/src/admin/ask_actions.rs": [
+       719,
+       770,
+       0,
+       0
+      ],
       "ragon-rs/web/src/admin/audit.rs": [
-       69,
-       90,
+       112,
+       139,
        0,
        0
       ],
-      "ragon-rs/web/src/admin/hop.rs": [
-       286,
-       290,
-       0,
-       0
-      ],
-      "ragon-rs/web/src/admin/jobs.rs": [
-       454,
-       534,
-       0,
-       0
-      ],
-      "ragon-rs/web/src/admin/key_actions.rs": [
-       141,
+      "ragon-rs/web/src/admin/discovery.rs": [
+       120,
        165,
        0,
        0
       ],
+      "ragon-rs/web/src/admin/emergency.rs": [
+       164,
+       204,
+       0,
+       0
+      ],
+      "ragon-rs/web/src/admin/hop.rs": [
+       296,
+       300,
+       0,
+       0
+      ],
+      "ragon-rs/web/src/admin/jobs.rs": [
+       511,
+       592,
+       0,
+       0
+      ],
+      "ragon-rs/web/src/admin/key_actions.rs": [
+       147,
+       171,
+       0,
+       0
+      ],
       "ragon-rs/web/src/admin/keys.rs": [
-       268,
-       290,
+       335,
+       369,
        0,
        0
       ],
       "ragon-rs/web/src/admin/lock.rs": [
-       179,
-       182,
+       192,
+       194,
        0,
        0
       ],
       "ragon-rs/web/src/admin/mod.rs": [
-       1259,
-       1478,
+       2547,
+       2900,
+       0,
+       0
+      ],
+      "ragon-rs/web/src/admin/openapi.rs": [
+       133,
+       133,
+       0,
+       0
+      ],
+      "ragon-rs/web/src/admin/operations.rs": [
+       236,
+       271,
        0,
        0
       ],
@@ -4160,21 +5558,63 @@
        0,
        0
       ],
+      "ragon-rs/web/src/admin/ratelimit.rs": [
+       84,
+       86,
+       0,
+       0
+      ],
+      "ragon-rs/web/src/admin/registry.rs": [
+       136,
+       157,
+       0,
+       0
+      ],
+      "ragon-rs/web/src/admin/rest.rs": [
+       487,
+       543,
+       0,
+       0
+      ],
+      "ragon-rs/web/src/admin/rest_adapters.rs": [
+       496,
+       1115,
+       0,
+       0
+      ],
       "ragon-rs/web/src/admin/runtime.rs": [
-       1253,
-       1406,
+       1718,
+       1964,
        0,
        0
       ],
       "ragon-rs/web/src/admin/seams.rs": [
-       13,
-       51,
+       32,
+       78,
+       0,
+       0
+      ],
+      "ragon-rs/web/src/admin/surfaces.rs": [
+       815,
+       1754,
        0,
        0
       ],
       "ragon-rs/web/src/admin/text.rs": [
-       27,
-       28,
+       38,
+       39,
+       0,
+       0
+      ],
+      "ragon-rs/web/src/admin/warm_worker.rs": [
+       391,
+       430,
+       0,
+       0
+      ],
+      "ragon-rs/web/src/admin/wire_json.rs": [
+       30,
+       48,
        0,
        0
       ],
@@ -4185,20 +5625,20 @@
        0
       ],
       "ragon-rs/web/src/app_server.rs": [
-       398,
-       421,
+       455,
+       477,
        0,
        0
       ],
       "ragon-rs/web/src/ask.rs": [
-       402,
-       419,
+       475,
+       490,
        0,
        0
       ],
       "ragon-rs/web/src/ask_client.rs": [
-       203,
-       320,
+       204,
+       321,
        0,
        0
       ],
@@ -4209,26 +5649,32 @@
        0
       ],
       "ragon-rs/web/src/assets.rs": [
-       59,
-       81,
+       159,
+       199,
        0,
        0
       ],
       "ragon-rs/web/src/auth.rs": [
-       614,
-       622,
+       651,
+       663,
+       0,
+       0
+      ],
+      "ragon-rs/web/src/automation_tool.rs": [
+       904,
+       1048,
        0,
        0
       ],
       "ragon-rs/web/src/automations.rs": [
-       1050,
-       1349,
+       1087,
+       1393,
        0,
        0
       ],
       "ragon-rs/web/src/chat_repos.rs": [
-       7831,
-       8604,
+       7830,
+       8603,
        0,
        0
       ],
@@ -4239,14 +5685,14 @@
        0
       ],
       "ragon-rs/web/src/cli.rs": [
-       657,
-       1059,
+       1048,
+       1449,
        0,
        0
       ],
       "ragon-rs/web/src/devices.rs": [
-       197,
-       203,
+       262,
+       283,
        0,
        0
       ],
@@ -4256,9 +5702,21 @@
        0,
        0
       ],
+      "ragon-rs/web/src/enterprise.rs": [
+       229,
+       242,
+       0,
+       0
+      ],
       "ragon-rs/web/src/forge.rs": [
-       493,
+       495,
        538,
+       0,
+       0
+      ],
+      "ragon-rs/web/src/ide_bridge.rs": [
+       519,
+       650,
        0,
        0
       ],
@@ -4269,14 +5727,26 @@
        0
       ],
       "ragon-rs/web/src/monitor_status.rs": [
-       123,
-       130,
+       144,
+       160,
        0,
        0
       ],
       "ragon-rs/web/src/night_phone.rs": [
        196,
        204,
+       0,
+       0
+      ],
+      "ragon-rs/web/src/node_sidecars.rs": [
+       172,
+       174,
+       0,
+       0
+      ],
+      "ragon-rs/web/src/node_tls.rs": [
+       204,
+       215,
        0,
        0
       ],
@@ -4287,14 +5757,26 @@
        0
       ],
       "ragon-rs/web/src/policy.rs": [
-       1389,
-       1469,
+       1506,
+       1595,
        0,
        0
       ],
       "ragon-rs/web/src/prompts.rs": [
        21,
        27,
+       0,
+       0
+      ],
+      "ragon-rs/web/src/public.rs": [
+       294,
+       310,
+       0,
+       0
+      ],
+      "ragon-rs/web/src/public_limits.rs": [
+       1072,
+       1099,
        0,
        0
       ],
@@ -4305,8 +5787,8 @@
        0
       ],
       "ragon-rs/web/src/relay.rs": [
-       562,
-       712,
+       644,
+       797,
        0,
        0
       ],
@@ -4317,8 +5799,8 @@
        0
       ],
       "ragon-rs/web/src/server.rs": [
-       1529,
-       1662,
+       1784,
+       1948,
        0,
        0
       ],
@@ -4329,8 +5811,8 @@
        0
       ],
       "ragon-rs/web/src/sync_hub.rs": [
-       377,
-       403,
+       384,
+       410,
        0,
        0
       ],
@@ -4365,8 +5847,8 @@
        0
       ],
       "ragon-rs/web/src/web_login.rs": [
-       220,
-       229,
+       287,
+       298,
        0,
        0
       ]
@@ -4417,8 +5899,8 @@
        0
       ],
       "ragon-web-rs/src/node_locator.rs": [
-       1352,
-       1478,
+       1361,
+       1487,
        0,
        0
       ],
@@ -4467,10 +5949,10 @@
        104
       ],
       "desktop/electron/src/admin-forward.ts": [
-       130,
-       148,
-       92,
-       129
+       222,
+       248,
+       209,
+       293
       ],
       "desktop/electron/src/admin-text.ts": [
        1,
@@ -4510,15 +5992,21 @@
       ],
       "desktop/electron/src/ask.ts": [
        124,
-       130,
+       148,
        82,
-       95
+       119
       ],
       "desktop/electron/src/attachments.ts": [
        26,
        26,
        19,
        23
+      ],
+      "desktop/electron/src/automations.ts": [
+       542,
+       638,
+       548,
+       814
       ],
       "desktop/electron/src/board.ts": [
        28,
@@ -4543,6 +6031,12 @@
        19,
        38,
        38
+      ],
+      "desktop/electron/src/company-login.ts": [
+       40,
+       42,
+       28,
+       35
       ],
       "desktop/electron/src/data-folder.ts": [
        11,
@@ -4612,9 +6106,9 @@
       ],
       "desktop/electron/src/main.ts": [
        0,
-       699,
+       709,
        0,
-       732
+       741
       ],
       "desktop/electron/src/mcpb.ts": [
        271,
@@ -4725,10 +6219,10 @@
        2
       ],
       "desktop/electron/src/server.ts": [
-       135,
+       134,
        140,
-       96,
-       113
+       100,
+       121
       ],
       "desktop/electron/src/shell.ts": [
        18,
@@ -4815,32 +6309,32 @@
        16
       ],
       "desktop/electron/src/worktree.ts": [
-       153,
-       164,
+       155,
+       168,
        90,
-       112
+       114
       ]
      }
     },
     "desktop/ui": {
      "files": {
       "desktop/ui/src/AccountGate.tsx": [
-       44,
-       79,
-       69,
-       112
+       60,
+       116,
+       88,
+       153
       ],
       "desktop/ui/src/ActivityView.tsx": [
+       4,
+       54,
        0,
-       0,
-       0,
-       0
+       57
       ],
       "desktop/ui/src/App.tsx": [
-       0,
-       0,
-       0,
-       0
+       11,
+       2389,
+       9,
+       2993
       ],
       "desktop/ui/src/ApprovalStrip.tsx": [
        34,
@@ -4860,35 +6354,47 @@
        4,
        12
       ],
+      "desktop/ui/src/AutomationCreateCard.tsx": [
+       11,
+       26,
+       12,
+       30
+      ],
       "desktop/ui/src/BottomPanel.tsx": [
        1,
        48,
        0,
        75
       ],
+      "desktop/ui/src/BrowserCard.tsx": [
+       15,
+       27,
+       51,
+       82
+      ],
       "desktop/ui/src/ChatMenu.tsx": [
        0,
+       38,
        0,
-       0,
-       0
+       40
       ],
       "desktop/ui/src/CommandMenu.tsx": [
        0,
+       25,
        0,
-       0,
-       0
+       26
       ],
       "desktop/ui/src/ComposerView.tsx": [
-       15,
-       181,
-       31,
-       252
+       41,
+       186,
+       61,
+       256
       ],
       "desktop/ui/src/ContinueDialog.tsx": [
        0,
+       15,
        0,
-       0,
-       0
+       8
       ],
       "desktop/ui/src/DeskView.tsx": [
        19,
@@ -4897,16 +6403,16 @@
        93
       ],
       "desktop/ui/src/ElicitationCard.tsx": [
-       0,
-       0,
-       0,
-       0
+       23,
+       37,
+       25,
+       58
       ],
       "desktop/ui/src/ExportDialog.tsx": [
        0,
+       38,
        0,
-       0,
-       0
+       24
       ],
       "desktop/ui/src/ExtensionsView.tsx": [
        11,
@@ -4916,9 +6422,9 @@
       ],
       "desktop/ui/src/FileSearch.tsx": [
        0,
+       42,
        0,
-       0,
-       0
+       42
       ],
       "desktop/ui/src/FileTree.tsx": [
        19,
@@ -4970,9 +6476,9 @@
       ],
       "desktop/ui/src/MessageBoardView.tsx": [
        0,
+       21,
        0,
-       0,
-       0
+       28
       ],
       "desktop/ui/src/NightArchive.tsx": [
        1,
@@ -4981,10 +6487,10 @@
        32
       ],
       "desktop/ui/src/NightCards.tsx": [
+       1,
+       29,
        0,
-       0,
-       0,
-       0
+       38
       ],
       "desktop/ui/src/NightRunDetails.tsx": [
        0,
@@ -5011,9 +6517,9 @@
        72
       ],
       "desktop/ui/src/PlanChecklist.tsx": [
-       3,
        9,
-       0,
+       9,
+       8,
        8
       ],
       "desktop/ui/src/PluginsTab.tsx": [
@@ -5024,9 +6530,9 @@
       ],
       "desktop/ui/src/PositionRail.tsx": [
        0,
+       16,
        0,
-       0,
-       0
+       8
       ],
       "desktop/ui/src/PreviewTab.tsx": [
        17,
@@ -5036,9 +6542,9 @@
       ],
       "desktop/ui/src/ProjectDialog.tsx": [
        0,
+       42,
        0,
-       0,
-       0
+       50
       ],
       "desktop/ui/src/ProjectPage.tsx": [
        4,
@@ -5053,10 +6559,10 @@
        164
       ],
       "desktop/ui/src/QuestionCard.tsx": [
-       0,
-       0,
-       0,
-       0
+       13,
+       13,
+       21,
+       22
       ],
       "desktop/ui/src/QuickView.tsx": [
        7,
@@ -5083,15 +6589,15 @@
        142
       ],
       "desktop/ui/src/SelectionBar.tsx": [
-       0,
-       0,
-       0,
-       0
+       6,
+       6,
+       7,
+       7
       ],
       "desktop/ui/src/SettingRow.tsx": [
-       0,
        4,
-       0,
+       4,
+       10,
        10
       ],
       "desktop/ui/src/SettingsDialog.tsx": [
@@ -5102,15 +6608,15 @@
       ],
       "desktop/ui/src/SideChat.tsx": [
        0,
+       20,
        0,
-       0,
-       0
+       17
       ],
       "desktop/ui/src/SidebarParts.tsx": [
+       2,
+       70,
        0,
-       0,
-       0,
-       0
+       98
       ],
       "desktop/ui/src/StartRow.tsx": [
        9,
@@ -5126,21 +6632,21 @@
       ],
       "desktop/ui/src/SubagentsPanel.tsx": [
        0,
+       7,
        0,
-       0,
-       0
+       14
       ],
       "desktop/ui/src/SyncedView.tsx": [
+       3,
+       208,
        0,
-       0,
-       0,
-       0
+       193
       ],
       "desktop/ui/src/TabArea.tsx": [
        0,
+       21,
        0,
-       0,
-       0
+       49
       ],
       "desktop/ui/src/TerminalView.tsx": [
        0,
@@ -5173,16 +6679,34 @@
        57
       ],
       "desktop/ui/src/admin/ActionForm.tsx": [
-       30,
-       84,
-       37,
-       114
+       150,
+       248,
+       283,
+       385
       ],
       "desktop/ui/src/admin/AdminShell.tsx": [
-       42,
-       63,
-       101,
-       124
+       162,
+       225,
+       261,
+       345
+      ],
+      "desktop/ui/src/admin/CheckStatus.tsx": [
+       23,
+       24,
+       35,
+       37
+      ],
+      "desktop/ui/src/admin/LanguageSettings.tsx": [
+       4,
+       10,
+       2,
+       7
+      ],
+      "desktop/ui/src/admin/TableToolbar.tsx": [
+       36,
+       40,
+       59,
+       63
       ],
       "desktop/ui/src/admin/admin.css": [
        0,
@@ -5190,16 +6714,136 @@
        0,
        0
       ],
-      "desktop/ui/src/admin/english.ts": [
+      "desktop/ui/src/admin/ask/AskBox.tsx": [
+       107,
+       224,
+       86,
+       280
+      ],
+      "desktop/ui/src/admin/ask/AskReview.tsx": [
+       44,
+       131,
+       49,
+       138
+      ],
+      "desktop/ui/src/admin/ask/ReferenceSearch.tsx": [
+       13,
+       27,
        15,
-       26,
+       30
+      ],
+      "desktop/ui/src/admin/ask/anchors.ts": [
+       46,
+       48,
+       47,
+       60
+      ],
+      "desktop/ui/src/admin/ask/answer.ts": [
+       115,
+       116,
+       177,
+       186
+      ],
+      "desktop/ui/src/admin/ask/ask.css": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "desktop/ui/src/admin/ask/ask.e2e.mjs": [
+       0,
+       371,
+       0,
+       58
+      ],
+      "desktop/ui/src/admin/ask/connect.ts": [
+       2,
+       2,
+       0,
+       0
+      ],
+      "desktop/ui/src/admin/ask/mountedSources.ts": [
+       28,
+       28,
+       23,
+       23
+      ],
+      "desktop/ui/src/admin/ask/pages.generated.json": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "desktop/ui/src/admin/ask/port.ts": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "desktop/ui/src/admin/ask/preview.ts": [
+       70,
+       81,
+       50,
+       89
+      ],
+      "desktop/ui/src/admin/ask/registrations.ts": [
+       33,
+       33,
+       34,
+       35
+      ],
+      "desktop/ui/src/admin/ask/resolve.ts": [
+       59,
+       60,
+       94,
+       103
+      ],
+      "desktop/ui/src/admin/ask/session.ts": [
+       123,
+       128,
+       96,
+       108
+      ],
+      "desktop/ui/src/admin/ask/text.ts": [
+       7,
+       7,
+       6,
+       7
+      ],
+      "desktop/ui/src/admin/askActions/AskConfirm.tsx": [
+       23,
+       41,
+       30,
+       58
+      ],
+      "desktop/ui/src/admin/askActions/askActions.ts": [
+       237,
+       278,
+       263,
+       351
+      ],
+      "desktop/ui/src/admin/askActions/english.ts": [
+       9,
+       11,
+       0,
+       0
+      ],
+      "desktop/ui/src/admin/english.ts": [
+       44,
+       54,
        1,
        10
+      ],
+      "desktop/ui/src/admin/generated/routes.ts": [
+       1,
+       1,
+       0,
+       0
       ],
       "desktop/ui/src/admin/help/Help.tsx": [
        4,
        4,
-       2,
+       4,
        4
       ],
       "desktop/ui/src/admin/help/helpText.ts": [
@@ -5210,39 +6854,57 @@
       ],
       "desktop/ui/src/admin/hosts.e2e.mjs": [
        0,
-       1346,
+       1479,
        0,
-       698
+       810
+      ],
+      "desktop/ui/src/admin/locale.e2e.mjs": [
+       0,
+       83,
+       0,
+       46
+      ],
+      "desktop/ui/src/admin/navigation.ts": [
+       28,
+       29,
+       17,
+       21
+      ],
+      "desktop/ui/src/admin/pages/accounts/AccountDetail.tsx": [
+       6,
+       6,
+       34,
+       37
       ],
       "desktop/ui/src/admin/pages/accounts/AccountsPage.tsx": [
-       35,
-       157,
-       23,
-       163
+       130,
+       267,
+       184,
+       291
       ],
       "desktop/ui/src/admin/pages/accounts/accounts.ts": [
-       99,
-       136,
-       126,
-       204
+       127,
+       160,
+       160,
+       238
       ],
       "desktop/ui/src/admin/pages/accounts/english.ts": [
-       2,
-       17,
-       0,
-       2
+       21,
+       39,
+       5,
+       10
       ],
       "desktop/ui/src/admin/pages/audit/AuditPage.tsx": [
-       11,
-       21,
-       12,
-       22
+       28,
+       61,
+       30,
+       57
       ],
       "desktop/ui/src/admin/pages/audit/auditController.ts": [
-       8,
-       10,
-       2,
-       4
+       15,
+       15,
+       7,
+       8
       ],
       "desktop/ui/src/admin/pages/audit/auditSource.ts": [
        12,
@@ -5251,189 +6913,225 @@
        17
       ],
       "desktop/ui/src/admin/pages/audit/auditText.ts": [
-       3,
-       3,
-       1,
-       2
+       4,
+       5,
+       9,
+       11
       ],
       "desktop/ui/src/admin/pages/audit/auditTransport.ts": [
-       17,
        21,
-       12,
-       14
+       25,
+       23,
+       26
       ],
       "desktop/ui/src/admin/pages/backups/BackupsPage.tsx": [
-       10,
-       83,
-       18,
-       96
+       39,
+       85,
+       55,
+       100
       ],
       "desktop/ui/src/admin/pages/backups/backups.ts": [
-       61,
        62,
-       77,
+       62,
+       81,
        91
       ],
       "desktop/ui/src/admin/pages/backups/english.ts": [
-       3,
-       5,
+       8,
+       10,
        0,
        0
       ],
       "desktop/ui/src/admin/pages/dashboard/DashboardPage.tsx": [
-       48,
-       89,
-       88,
-       105
+       85,
+       155,
+       167,
+       219
       ],
       "desktop/ui/src/admin/pages/dashboard/Sparkline.tsx": [
        14,
        14,
-       8,
+       10,
        10
       ],
       "desktop/ui/src/admin/pages/dashboard/dashboardController.ts": [
-       232,
-       259,
-       148,
-       176
+       269,
+       312,
+       158,
+       196
       ],
       "desktop/ui/src/admin/pages/dashboard/dashboardModel.ts": [
-       156,
-       160,
-       221,
-       282
+       159,
+       163,
+       230,
+       291
       ],
       "desktop/ui/src/admin/pages/dashboard/dashboardText.ts": [
-       20,
-       23,
-       11,
-       14
+       40,
+       44,
+       31,
+       38
       ],
       "desktop/ui/src/admin/pages/dashboard/mockFleet.ts": [
-       117,
+       124,
        139,
-       138,
+       152,
        197
       ],
       "desktop/ui/src/admin/pages/developer/DeveloperPage.tsx": [
-       58,
-       150,
-       61,
-       160
+       90,
+       206,
+       111,
+       238
       ],
       "desktop/ui/src/admin/pages/developer/developer.ts": [
-       134,
-       173,
-       85,
+       236,
+       264,
+       104,
        148
       ],
       "desktop/ui/src/admin/pages/developer/english.ts": [
-       3,
+       4,
        19,
        0,
        14
       ],
       "desktop/ui/src/admin/pages/energy/EnergyPage.tsx": [
-       25,
-       57,
-       21,
-       45
+       66,
+       104,
+       60,
+       86
       ],
       "desktop/ui/src/admin/pages/energy/energy.ts": [
-       35,
-       35,
-       39,
-       43
+       44,
+       46,
+       51,
+       56
       ],
       "desktop/ui/src/admin/pages/energy/text.ts": [
-       1,
-       1,
-       0,
-       0
-      ],
-      "desktop/ui/src/admin/pages/forge/ForgePage.tsx": [
-       40,
-       63,
-       59,
-       108
-      ],
-      "desktop/ui/src/admin/pages/forge/english.ts": [
-       7,
-       12,
-       0,
-       2
-      ],
-      "desktop/ui/src/admin/pages/forge/forge.ts": [
-       84,
-       90,
-       113,
-       142
-      ],
-      "desktop/ui/src/admin/pages/host/HostPage.tsx": [
-       35,
-       179,
-       78,
-       230
-      ],
-      "desktop/ui/src/admin/pages/host/english.ts": [
        4,
+       4,
+       14,
+       22
+      ],
+      "desktop/ui/src/admin/pages/first-run/FirstRunWizard.tsx": [
+       24,
+       38,
+       35,
+       42
+      ],
+      "desktop/ui/src/admin/pages/first-run/english.ts": [
+       10,
        10,
        0,
        0
       ],
-      "desktop/ui/src/admin/pages/host/host.ts": [
-       52,
-       69,
-       85,
-       105
+      "desktop/ui/src/admin/pages/first-run/firstRun.ts": [
+       48,
+       50,
+       55,
+       56
       ],
-      "desktop/ui/src/admin/pages/keys/KeysPage.tsx": [
-       21,
-       98,
+      "desktop/ui/src/admin/pages/forge/ForgePage.tsx": [
+       54,
+       66,
+       77,
+       113
+      ],
+      "desktop/ui/src/admin/pages/forge/english.ts": [
+       15,
        17,
-       157
+       1,
+       2
       ],
-      "desktop/ui/src/admin/pages/keys/english.ts": [
-       3,
-       13,
+      "desktop/ui/src/admin/pages/forge/forge.ts": [
+       89,
+       92,
+       117,
+       144
+      ],
+      "desktop/ui/src/admin/pages/host/HostPage.tsx": [
+       60,
+       180,
+       85,
+       218
+      ],
+      "desktop/ui/src/admin/pages/host/english.ts": [
+       5,
+       12,
        0,
        0
       ],
+      "desktop/ui/src/admin/pages/host/host.ts": [
+       60,
+       76,
+       87,
+       109
+      ],
+      "desktop/ui/src/admin/pages/jobs/JobsPage.tsx": [
+       65,
+       149,
+       64,
+       175
+      ],
+      "desktop/ui/src/admin/pages/jobs/english.ts": [
+       3,
+       4,
+       0,
+       2
+      ],
+      "desktop/ui/src/admin/pages/jobs/jobs.ts": [
+       43,
+       65,
+       97,
+       181
+      ],
+      "desktop/ui/src/admin/pages/keys/KeysPage.tsx": [
+       79,
+       148,
+       109,
+       206
+      ],
+      "desktop/ui/src/admin/pages/keys/english.ts": [
+       16,
+       24,
+       7,
+       8
+      ],
       "desktop/ui/src/admin/pages/keys/keys.ts": [
-       128,
-       167,
-       141,
-       213
+       143,
+       178,
+       147,
+       215
       ],
       "desktop/ui/src/admin/pages/labs/LabsPage.tsx": [
-       7,
-       29,
-       3,
-       25
+       30,
+       43,
+       28,
+       46
       ],
       "desktop/ui/src/admin/pages/labs/labsSource.ts": [
-       18,
-       18,
-       14,
-       18
+       22,
+       22,
+       19,
+       22
       ],
       "desktop/ui/src/admin/pages/night/NightPage.tsx": [
-       5,
+       12,
        25,
-       19,
-       28
+       45,
+       55
       ],
       "desktop/ui/src/admin/pages/night/api.ts": [
-       22,
-       22,
-       16,
-       16
+       29,
+       35,
+       27,
+       38
       ],
       "desktop/ui/src/admin/pages/night/controller.ts": [
-       18,
+       21,
        27,
-       12,
+       17,
        22
       ],
       "desktop/ui/src/admin/pages/night/english.ts": [
@@ -5443,75 +7141,75 @@
        0
       ],
       "desktop/ui/src/admin/pages/nodes/move/MovePage.tsx": [
-       5,
-       22,
-       20,
-       30
+       11,
+       24,
+       25,
+       45
       ],
       "desktop/ui/src/admin/pages/nodes/move/moveFlow.ts": [
-       43,
-       44,
-       51,
-       56
+       49,
+       50,
+       68,
+       73
       ],
       "desktop/ui/src/admin/pages/nodes/move/text.ts": [
        12,
-       14,
+       15,
        0,
        0
       ],
       "desktop/ui/src/admin/pages/placement/Placement.tsx": [
-       0,
-       15,
-       0,
-       16
+       20,
+       45,
+       27,
+       55
       ],
       "desktop/ui/src/admin/pages/placement/placementFlow.ts": [
        20,
        20,
-       26,
-       26
+       27,
+       28
       ],
       "desktop/ui/src/admin/pages/placement/text.ts": [
        7,
-       8,
+       7,
        0,
        0
       ],
       "desktop/ui/src/admin/pages/power/PowerPage.tsx": [
-       2,
-       3,
-       4,
-       6
+       39,
+       77,
+       36,
+       84
       ],
       "desktop/ui/src/admin/pages/power/powerFlow.ts": [
-       24,
+       27,
+       28,
        25,
-       23,
-       24
+       26
       ],
       "desktop/ui/src/admin/pages/power/text.ts": [
        4,
-       4,
-       2,
-       4
+       6,
+       0,
+       2
       ],
       "desktop/ui/src/admin/pages/server/ServerPage.tsx": [
-       25,
-       41,
-       20,
-       70
+       45,
+       48,
+       68,
+       86
       ],
       "desktop/ui/src/admin/pages/settings/SettingsPage.tsx": [
-       5,
-       5,
-       10,
-       10
+       37,
+       52,
+       42,
+       65
       ],
       "desktop/ui/src/admin/pages/settings/model.ts": [
        17,
        17,
-       20,
+       22,
        22
       ],
       "desktop/ui/src/admin/pages/settings/strings.ts": [
@@ -5521,27 +7219,45 @@
        0
       ],
       "desktop/ui/src/admin/pages/sidecars/SidecarsPage.tsx": [
-       58,
-       160,
-       94,
-       228
+       100,
+       163,
+       113,
+       218
       ],
       "desktop/ui/src/admin/pages/sidecars/english.ts": [
-       5,
-       25,
+       17,
+       40,
        0,
-       2
+       0
       ],
       "desktop/ui/src/admin/pages/sidecars/sidecars.ts": [
-       92,
+       134,
+       155,
+       156,
+       195
+      ],
+      "desktop/ui/src/admin/pages/signin/SigninPage.tsx": [
+       38,
+       110,
+       108,
+       200
+      ],
+      "desktop/ui/src/admin/pages/signin/english.ts": [
+       17,
+       42,
+       2,
+       8
+      ],
+      "desktop/ui/src/admin/pages/signin/signin.ts": [
+       87,
+       95,
        132,
-       112,
-       205
+       165
       ],
       "desktop/ui/src/admin/pages/storage/StoragePage.tsx": [
-       6,
+       20,
        36,
-       6,
+       16,
        29
       ],
       "desktop/ui/src/admin/pages/storage/english.ts": [
@@ -5553,32 +7269,32 @@
       "desktop/ui/src/admin/pages/storage/usage.ts": [
        31,
        31,
-       30,
+       31,
        31
       ],
       "desktop/ui/src/admin/pages/usage/UsagePage.tsx": [
-       14,
-       20,
-       6,
-       11
+       15,
+       24,
+       10,
+       17
       ],
       "desktop/ui/src/admin/pages/usage/text.ts": [
        1,
-       1,
+       2,
        0,
        0
       ],
       "desktop/ui/src/admin/pages/usage/usage.ts": [
        25,
        25,
-       23,
-       26
+       30,
+       33
       ],
       "desktop/ui/src/admin/palette/Palette.tsx": [
-       8,
-       22,
-       6,
-       18
+       25,
+       42,
+       9,
+       33
       ],
       "desktop/ui/src/admin/palette/commands.ts": [
        23,
@@ -5595,14 +7311,20 @@
       "desktop/ui/src/admin/palette/strings.ts": [
        4,
        5,
-       1,
-       2
+       0,
+       0
       ],
       "desktop/ui/src/admin/production.ts": [
-       115,
-       211,
-       108,
-       236
+       566,
+       736,
+       699,
+       1021
+      ],
+      "desktop/ui/src/admin/restRequest.ts": [
+       49,
+       50,
+       74,
+       77
       ],
       "desktop/ui/src/admin/root/RootStep.tsx": [
        1,
@@ -5611,9 +7333,9 @@
        10
       ],
       "desktop/ui/src/admin/root/rootFlow.ts": [
-       22,
        25,
-       20,
+       25,
+       25,
        25
       ],
       "desktop/ui/src/admin/root/text.ts": [
@@ -5623,10 +7345,16 @@
        0
       ],
       "desktop/ui/src/admin/transport.ts": [
-       314,
-       424,
-       413,
-       656
+       334,
+       431,
+       468,
+       663
+      ],
+      "desktop/ui/src/admin/v1Send.ts": [
+       71,
+       71,
+       107,
+       114
       ],
       "desktop/ui/src/agentmarks.tsx": [
        9,
@@ -5647,10 +7375,10 @@
        116
       ],
       "desktop/ui/src/ask.ts": [
-       35,
-       40,
-       47,
-       57
+       37,
+       42,
+       49,
+       59
       ],
       "desktop/ui/src/attention.ts": [
        12,
@@ -5658,17 +7386,35 @@
        18,
        18
       ],
+      "desktop/ui/src/automationtool.ts": [
+       323,
+       415,
+       390,
+       588
+      ],
       "desktop/ui/src/board.ts": [
        13,
        13,
        13,
        14
       ],
+      "desktop/ui/src/boot.tsx": [
+       0,
+       0,
+       0,
+       0
+      ],
       "desktop/ui/src/bridge.ts": [
-       290,
-       325,
+       291,
+       335,
        210,
-       275
+       287
+      ],
+      "desktop/ui/src/browserCardModel.ts": [
+       389,
+       445,
+       395,
+       572
       ],
       "desktop/ui/src/cadence.ts": [
        10,
@@ -5689,16 +7435,22 @@
        15
       ],
       "desktop/ui/src/clipboard.ts": [
-       19,
        20,
-       6,
+       20,
+       7,
        11
       ],
       "desktop/ui/src/composer.ts": [
-       132,
        133,
+       134,
        147,
        166
+      ],
+      "desktop/ui/src/contextRing.ts": [
+       29,
+       32,
+       25,
+       27
       ],
       "desktop/ui/src/continueproject.ts": [
        9,
@@ -5707,10 +7459,10 @@
        6
       ],
       "desktop/ui/src/desk.ts": [
-       291,
-       367,
-       238,
-       428
+       271,
+       346,
+       221,
+       406
       ],
       "desktop/ui/src/diagrams.ts": [
        6,
@@ -5725,8 +7477,8 @@
        155
       ],
       "desktop/ui/src/docslink.ts": [
-       0,
-       0,
+       1,
+       1,
        0,
        0
       ],
@@ -5739,7 +7491,7 @@
       "desktop/ui/src/elicitation.ts": [
        54,
        54,
-       77,
+       81,
        93
       ],
       "desktop/ui/src/exportthread.ts": [
@@ -5755,9 +7507,9 @@
        42
       ],
       "desktop/ui/src/find.ts": [
-       4,
+       16,
        27,
-       2,
+       6,
        22
       ],
       "desktop/ui/src/findings.ts": [
@@ -5771,6 +7523,12 @@
        2,
        1,
        1
+      ],
+      "desktop/ui/src/fonts.css": [
+       0,
+       0,
+       0,
+       0
       ],
       "desktop/ui/src/fonts/OFL-AtkinsonHyperlegible.txt": [
        0,
@@ -5833,22 +7591,34 @@
        0
       ],
       "desktop/ui/src/i18n/check.ts": [
-       27,
-       27,
-       27,
-       27
+       53,
+       53,
+       44,
+       46
+      ],
+      "desktop/ui/src/i18n/format.ts": [
+       150,
+       153,
+       112,
+       131
       ],
       "desktop/ui/src/i18n/index.ts": [
-       16,
-       16,
-       23,
-       27
+       83,
+       85,
+       107,
+       113
       ],
       "desktop/ui/src/i18n/placeholders.ts": [
-       1,
+       0,
        1,
        0,
        0
+      ],
+      "desktop/ui/src/i18n/start.ts": [
+       0,
+       8,
+       0,
+       2
       ],
       "desktop/ui/src/icons.LICENSE.txt": [
        0,
@@ -5857,9 +7627,9 @@
        0
       ],
       "desktop/ui/src/icons.tsx": [
-       2,
        3,
-       2,
+       3,
+       3,
        3
       ],
       "desktop/ui/src/ideContext.ts": [
@@ -11317,10 +13087,10 @@
        22
       ],
       "desktop/ui/src/store.ts": [
-       159,
-       179,
-       164,
-       195
+       163,
+       183,
+       170,
+       201
       ],
       "desktop/ui/src/styles.css": [
        0,
@@ -11341,10 +13111,10 @@
        69
       ],
       "desktop/ui/src/sync.ts": [
-       146,
-       154,
-       147,
-       180
+       152,
+       160,
+       152,
+       186
       ],
       "desktop/ui/src/tabs.ts": [
        26,
@@ -11401,10 +13171,10 @@
        16
       ],
       "desktop/ui/src/windowtools.ts": [
-       22,
-       22,
-       21,
-       27
+       24,
+       24,
+       26,
+       32
       ],
       "desktop/ui/src/worktrees.ts": [
        23,
@@ -11417,8 +13187,8 @@
    }
   }
  },
- "commit": "f4c4dc03e",
- "date": "2026-12-07",
+ "commit": "f31cc6778",
+ "date": "2026-12-18",
  "history": [
   {
    "commit": "f4c4dc03e",
@@ -11427,6 +13197,33 @@
     "python": 96.52,
     "rust": 84.61,
     "typescript": 60.4
+   }
+  },
+  {
+   "commit": "f31cc6778",
+   "date": "2026-12-18",
+   "lines": {
+    "python": 94.7,
+    "rust": 85.16,
+    "typescript": 57.22
+   }
+  },
+  {
+   "commit": "f31cc6778",
+   "date": "2026-12-18",
+   "lines": {
+    "python": 94.7,
+    "rust": 85.06,
+    "typescript": 57.22
+   }
+  },
+  {
+   "commit": "f31cc6778",
+   "date": "2026-12-18",
+   "lines": {
+    "python": 94.7,
+    "rust": 85.06,
+    "typescript": 57.22
    }
   }
  ]

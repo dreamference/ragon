@@ -36,7 +36,7 @@ fi
 
 # Standalone crates: each in its own folder and target directory (web, code and docs have their own
 # lockfiles; the others are tested from a copy of their folder, AGENTS.md).
-for crate in ragon-web-rs ragon-code-rs ragon-docs-rs ragon-rs/automations ragon-rs/automations-cli ragon-rs/automations-runner ragon-rs/automations-sched ragon-rs/profile; do
+for crate in ragon-web-rs ragon-code-rs ragon-docs-rs ragon-rs/automations ragon-rs/automations-cli ragon-rs/automations-runner ragon-rs/automations-sched ragon-rs/profile ragon-rs/image-search ragon-rs/names ragon-rs/search-service; do
   name="${crate//\//-}"
   if [ -n "${COVERAGE_ONLY:-}" ] && [[ " $COVERAGE_ONLY " != *" $crate "* ]]; then continue; fi
   cd "$W/repo/$crate" || continue

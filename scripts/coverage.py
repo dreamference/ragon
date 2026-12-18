@@ -51,6 +51,9 @@ STANDALONE: Final[tuple[str, ...]] = (
     "ragon-rs/automations-runner",
     "ragon-rs/automations-sched",
     "ragon-rs/profile",
+    "ragon-rs/image-search",
+    "ragon-rs/names",
+    "ragon-rs/search-service",
 )
 """Crates that are not members of the exported Codex workspace: each is measured in its own folder."""
 UNMEASURED: Final[frozenset[str]] = frozenset()
@@ -60,6 +63,7 @@ RUST_PATH_DEPENDENCIES: Final[tuple[str, ...]] = (
     "ragon-rs/safegit",
     "ragon-rs/node-locator",
     "ragon-rs/vectors",
+    "ragon-rs/supervisor/sidecars",
 )
 """Folders the standalone crates build against or read test vectors from."""
 RUST_UNIT_BY_REPORT: Final[dict[str, str]] = {"rust-" + c.replace("/", "-"): c for c in STANDALONE}
