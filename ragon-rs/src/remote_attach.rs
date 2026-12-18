@@ -254,6 +254,21 @@ pub struct Plan {
     pub pin: Pin,
 }
 
+/// A client that trusts the plan's pinned CA and nothing else: no proxy, no system roots, no
+/// redirect, https only for a secure target, every call bounded.
+pub fn pinned_client(plan: &Plan) -> Result<reqwest::Client, Refusal> {
+    let certificate = reqwest::Certificate::from_pem(plan.pin.pem.as_bytes()).map_err(|_| Refusal::PinNotOneCertificate)?;
+    crate::destination::apply(reqwest::Client::builder())
+        .no_proxy()
+        .tls_built_in_root_certs(false)
+        .add_root_certificate(certificate)
+        .https_only(plan.target.secure)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|error| Refusal::Unreachable(error.to_string()))
+}
+
 /// Checks everything before anything leaves the machine. `presented` is a CA a node showed (for
 /// example fetched with the address); when given it must equal the pin. `bearer` is checked for its
 /// presence and the rule that it never goes over plain `ws://` to another machine.
@@ -437,16 +452,7 @@ mod websocket_accept_sha1 {
 /// no byte of it. Plain `ws://` is for this machine only (checked by [`parse_target`]).
 pub async fn probe(plan: &Plan, bearer: &str) -> Result<(), Refusal> {
     use reqwest::header::{AUTHORIZATION, CONNECTION, UPGRADE};
-    let certificate = reqwest::Certificate::from_pem(plan.pin.pem.as_bytes()).map_err(|_| Refusal::PinNotOneCertificate)?;
-    let client = crate::destination::apply(reqwest::Client::builder())
-        .no_proxy()
-        .tls_built_in_root_certs(false)
-        .add_root_certificate(certificate)
-        .https_only(plan.target.secure)
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(10))
-        .build()
-        .map_err(|error| Refusal::Unreachable(error.to_string()))?;
+    let client = pinned_client(plan)?;
     let key = base64::engine::general_purpose::STANDARD.encode(rand::random::<[u8; 16]>());
     let response = client
         .get(plan.target.http_url())
