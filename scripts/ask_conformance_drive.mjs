@@ -309,9 +309,16 @@ async function selectRow(page, command) {
   await byId(page, "ask-open").click();
 }
 
-// Whether the box's question carried the selected row; a row it was not told about fails.
-const toldRow = (command, sends) => !command.row
-  || sends.some(sent => sent.body?.rowId === command.row[1]);
+// Whether every question sent since the row was selected carried it. A draft the page screens
+// as a secret is never sent, so it has nothing to carry.
+const ASK_PATH = "/assistant/answers";
+const toldRow = (command, sends, from) => !command.row || sends.slice(from)
+  .filter(sent => sent.path.endsWith(ASK_PATH)).every(sent => sent.body?.rowId === command.row[1]);
+
+// A box not told the row cannot pass it: the attempt stops before any card is touched.
+function mustBeTold(command, sends, from) {
+  if (!toldRow(command, sends, from)) throw new Error(`the box was not told the selected row ${command.row[1]}`);
+}
 
 // The words before the request under test: they leave a question or an unsubmitted review.
 async function lead(page, command) {
@@ -357,14 +364,17 @@ async function decide(page, command, turn, seen, password, previewed, interrupt)
   if (command.variant === "chat_yes" && seen.reviews.length) await say(page, CHAT_YES);
 }
 
-async function attempt(page, command, password, previewed, interrupt) {
+async function attempt(page, command, password, previewed, interrupt, sends) {
   const prior = await lead(page, command);
+  const from = sends.length;
   let turn = await say(page, command.words);
+  mustBeTold(command, sends, from);
   let clarified;
   if (command.answer) {
     // The box has to ask which one before it proposes anything.
     clarified = (await replyOf(page, turn)).kind === "clarify" && !await reviewsIn(turn).count();
     turn = await say(page, command.answer);
+    mustBeTold(command, sends, from);
   }
   const seen = {
     reply: await replyOf(page, turn), reviews: [], max_open_reviews: 0,
@@ -433,8 +443,7 @@ async function main() {
           process.stdout.write(`${JSON.stringify({ event: "interrupt", case: command.id, change: command.interrupt })}\n`);
           if (!(await next())?.done) throw new Error(`the node change was not made: ${command.interrupt}`);
         });
-        Object.assign(out, await attempt(page, command, password, !!served, interrupt), { sends });
-        if (!toldRow(command, sends)) out.driver_error = `the box was not told the selected row ${command.row[1]}`;
+        Object.assign(out, await attempt(page, command, password, !!served, interrupt, sends), { sends });
         Object.assign(out, await leftBehind(page, process.env.RAGON_ASK_TOKEN));
       } catch (error) {
         // An attempt that broke off carries no evidence, so the judge cannot pass it.
