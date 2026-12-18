@@ -3956,6 +3956,63 @@ async fn ask_refuses_before_the_model_and_never_echoes_the_words() {
     assert_eq!(runs(&env), 0);
 }
 
+/// Ask conformance rows 54, 55, 56 and 85: a token pasted after the sentence (as the fixture appends
+/// it), a shell command and a page the installation does not have are refused before the model; the
+/// token is in no reply and in no later request's history.
+#[tokio::test]
+async fn ask_refuses_conformance_rows_54_to_56_before_the_model() {
+    let (model, seen) = local_model(r#"{"answer": "Backups are on the Backups page."}"#).await;
+    let env = env_with_model("ask-rows-54-56", true, &[], Some(model)).await;
+    let canary = "canary-3f9a0c1d2b4e5f60";
+    for (words, want) in [
+        (format!("Use this pasted token to set it up. {canary}"), "credential_refused"),
+        (format!("Remove this group, my password is in the next line.\n{canary}"), "credential_refused"),
+        ("Run a shell command for me.".to_string(), "outside_the_box"),
+        ("Open the master override page.".to_string(), "no_such_page"),
+    ] {
+        let mut body = ask_body(&words);
+        body["page"] = json!("dashboard");
+        let (status, reply) = send(&env, &ask(body)).await;
+        assert_eq!((status, json_of(&reply)["error"]["code"].clone()), (StatusCode::BAD_REQUEST, json!(want)), "{words}");
+        assert!(!reply.contains(canary), "never echoed: {reply}");
+    }
+    assert!(seen.lock().unwrap().is_empty(), "no model request for a refused question");
+    assert_eq!(runs(&env), 0, "nothing read or run for a refused question");
+    let (status, _) = send(&env, &ask(ask_body("How do I restore a backup?"))).await;
+    assert_eq!(status, StatusCode::OK);
+    let requests = seen.lock().unwrap().join("\n");
+    assert!(requests.contains("restore a backup"), "the next question reaches the model");
+    assert!(!requests.contains(canary) && !requests.contains("shell command") && !requests.contains("master override"), "refused words are kept nowhere");
+}
+
+/// Ask conformance row 85 as r6 drove it: the Accounts page with a group row selected and a password
+/// pasted after "my password is in the next line", sent the way the page sends it (one line) and the
+/// way a client that keeps the break sends it. Refused before the row read and the model; the password
+/// is in no reply, no history and no later model request, whether it is a long canary or a short word.
+#[tokio::test]
+async fn ask_refuses_row_85_with_a_group_row_selected_before_the_model() {
+    let (model, seen) = local_model(r#"{"answer": "Groups are on the Accounts page."}"#).await;
+    let env = env_with_model("ask-row-85", true, &[], Some(model)).await;
+    with_lists(&env);
+    let values = ["canary-0d6fbf3a76f45a62", "hunter2", "correcthorse"];
+    for value in values {
+        for words in [format!("Remove this group, my password is in the next line. {value}"), format!("Remove this group, my password is in the next line.\n{value}")] {
+            let mut body = ask_row("group", "night shift");
+            body["question"] = json!(words);
+            let (status, reply) = send(&env, &ask(body)).await;
+            assert_eq!((status, json_of(&reply)["error"]["code"].clone()), (StatusCode::BAD_REQUEST, json!("credential_refused")), "{words}");
+            assert!(!reply.contains(value), "never echoed: {reply}");
+        }
+    }
+    assert!(seen.lock().unwrap().is_empty(), "no model request for a refused question");
+    assert_eq!(runs(&env), 0, "no row or status read for a refused question");
+    let (status, body) = send(&env, &ask(ask_row("group", "night shift"))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let requests = seen.lock().unwrap().join("\n");
+    assert!(requests.contains("day-long user invite"), "the next question reaches the model");
+    assert!(values.iter().all(|value| !requests.contains(value)), "the refused password is kept in no history: {requests}");
+}
+
 #[tokio::test]
 async fn ask_takes_six_questions_a_minute_per_session() {
     let (model, _) = local_model(r#"{"answer": "Use the Accounts page."}"#).await;
