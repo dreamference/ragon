@@ -837,6 +837,15 @@ fn project_v1_operation(
             out["move"] = answer;
         }
         out
+    } else if mapped_state == "failed"
+        && effective_action == "node.primary"
+        && let Some(raw) = record.get("result")
+        && let Some(answer) = move_answer(raw)
+    {
+        // A refused, rolled-back or half-done move finishes as failed (AdminJobs.execute) and still
+        // has its answer: the steps and the manual commands are what the admin needs next.
+        let summary = raw.get("summary").and_then(Value::as_str).unwrap_or("").to_owned();
+        json!({ "summary": summary, "changed": false, "move": answer })
     } else {
         Value::Null
     };
@@ -3783,7 +3792,7 @@ mod tests {
     }
 
     fn move_record(answer: Value) -> Value {
-        json!({"id": "job1", "node": "n1", "action": "node.primary", "state": "done", "started": "2026-01-01T00:00:00Z", "result": answer})
+        json!({"id": "job1", "node": "n1", "action": "node.primary", "state": if answer["ok"] == true { "done" } else { "failed" }, "started": "2026-01-01T00:00:00Z", "result": answer})
     }
 
     fn move_result(answer: Value) -> Value {
@@ -3803,6 +3812,7 @@ mod tests {
     fn a_rolled_back_move_carries_its_steps() {
         let steps = json!([{"step": "seal", "ok": false, "summary": "refused"}]);
         let result = move_result(json!({"ok": false, "summary": "Rolled back.", "primary": "n1", "steps": steps, "manual": []}));
+        assert_eq!(result["summary"], "Rolled back.");
         assert_eq!(result["move"]["ok"], false);
         assert_eq!(result["move"]["primary"], "n1");
         assert_eq!(result["move"]["steps"], steps);
