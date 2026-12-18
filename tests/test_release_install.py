@@ -821,15 +821,15 @@ def test_an_unknown_argument_is_refused_before_anything_is_downloaded(tmp_path, 
 
 
 def _an_m2_mac(home):
-    """A stand-in sysctl for an Apple M2 Ultra, which the Mac node checks refuse on any host."""
+    """A stand-in sysctl for an Apple M2 Max with 32 GB, which the Mac node checks refuse on any host."""
     if os.name == "nt":
         pytest.skip("install.sh targets POSIX hosts (Linux/macOS); Windows uses install.ps1")
     fake_bin = Path(home) / "fakebin"
     fake_bin.mkdir(exist_ok=True)
     (fake_bin / "sysctl").write_text(
         "#!/bin/bash\n"
-        'case "$*" in *brand_string*) echo "Apple M2 Ultra";; *arm64*) echo 1;;'
-        " *memsize*) echo 137438953472;; *) exit 1;; esac\n"
+        'case "$*" in *brand_string*) echo "Apple M2 Max";; *arm64*) echo 1;;'
+        " *memsize*) echo 34359738368;; *) exit 1;; esac\n"
     )
     (fake_bin / "sysctl").chmod(0o755)
 
@@ -919,7 +919,7 @@ def test_a_mac_that_fails_the_node_checks_is_refused_before_the_release_is_asked
     server = release_server(binaries(target="aarch64-apple-darwin", node_fit=True))
     result = run_install(tmp_path, server, "--role", "node", uname_s="Darwin", uname_m="arm64")
     assert result.returncode == 1
-    assert "needs an Apple M5 or later" in result.stdout + result.stderr
+    assert "older Apple silicon needs at least 48 GB" in result.stdout + result.stderr
     assert "Nothing was installed." in result.stderr
     assert server.requested_assets() == []
 
