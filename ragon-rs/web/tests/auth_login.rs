@@ -901,3 +901,20 @@ async fn signin_routes_have_task_headings_session_gate_and_verified_authorize_in
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert!(expired_body.contains(">Link expired</h1>") && expired_body.contains("two minutes") && expired_body.contains("href=\"/pair\""), "{expired_body}");
 }
+
+#[tokio::test]
+async fn the_device_and_authorize_routes_say_why_when_the_accounts_service_is_down() {
+    let (_, dir) = server_for("down-v1").await;
+    let config = Config { accounts_addr: "127.0.0.1:9".to_string(), ..Config::for_test(&dir.0, dir.0.join("home"), 3100) };
+    let server = Server::new(config).unwrap();
+    for (uri, body) in [
+        ("/api/admin/v1/access/device-approvals", json!({ "user_code": "ABCD1234" })),
+        ("/api/admin/v1/access/authorizations", json!({ "client_id": "c", "redirect_uri": "http://127.0.0.1:1/cb" })),
+    ] {
+        let (status, text) = call(&server, post_json(uri, Some("at1"), body)).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{uri}: {text}");
+        let error = serde_json::from_str::<Value>(&text).unwrap()["error"].clone();
+        assert_eq!(error["code"], "accounts_unavailable", "{uri}: {text}");
+        assert_eq!(error["reason"], "unreachable", "{uri}: {text}");
+    }
+}

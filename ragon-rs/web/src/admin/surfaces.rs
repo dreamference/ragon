@@ -92,6 +92,15 @@ fn err(status: StatusCode, code: &str, message: &str) -> Response {
     ))
 }
 
+/// The accounts service could not be reached: the relay's refusal shape (`account.rs`), so the sign-in
+/// pages say why in the reader's language.
+fn accounts_unavailable(reason: &str) -> Response {
+    no_store(answer(
+        StatusCode::BAD_GATEWAY,
+        json!({ "error": { "code": "accounts_unavailable", "reason": "unreachable", "message": reason }, "error_description": reason }),
+    ))
+}
+
 fn is_form_urlencoded(headers: &HeaderMap) -> bool {
     header_str(headers, header::CONTENT_TYPE)
         .and_then(|ct| ct.split(';').next())
@@ -703,7 +712,7 @@ pub(super) async fn pre_admit(
                         ))
                     }
                 }
-                Err(reason) => err(StatusCode::BAD_GATEWAY, "target_unavailable", &reason),
+                Err(reason) => accounts_unavailable(&reason),
             }
         }
         "authorizeClient" => {
@@ -784,7 +793,7 @@ pub(super) async fn pre_admit(
                         ))
                     }
                 }
-                Err(reason) => err(StatusCode::BAD_GATEWAY, "target_unavailable", &reason),
+                Err(reason) => accounts_unavailable(&reason),
             }
         }
         "redeemLink" => {
