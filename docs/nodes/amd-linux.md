@@ -1,7 +1,5 @@
 # Linux on AMD Ryzen AI Max
 
-<p><strong class="new-0910">New in 0.9.10</strong> 0.9.10 was released in December 2026. The public <code>ragon-serve-hip</code> container image ships with the 0.9.10 release.</p>
-
 Ragon can run the model on a machine with an AMD Ryzen AI Max+ 395 processor and its Radeon 8060S graphics
 (`gfx1151`) under Ubuntu 24.04. This page covers what the machine needs, the graphics memory setting that
 decides how much of the model the GPU can hold, the checks, and the problems you may meet.
@@ -93,8 +91,6 @@ If `fit.sh` and the installer disagree with your firmware setting, the installer
 that count for the install.
 
 ## Capabilities, host-memory check and measured figures
-
-<p><strong class="new-0910">New in 0.9.10</strong></p>
 
 - **Structured output**: JSON schema and constrained output are built into `ragon-serve-hip` (live structured soak and full-stage gate in final testing).
 - **Image input**: refused in 0.9.10 with an HTTP 400 error (`"images are not supported on the HIP backend"`); text and structured requests are unaffected.
