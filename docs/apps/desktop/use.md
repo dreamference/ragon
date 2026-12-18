@@ -217,9 +217,7 @@ accent, background and text colours of the theme in front; each theme keeps its 
 Not there yet: choosing a model from the window (the model the node serves is shown).
 Night Shift holds back while a Work turn is running, and the machine stays awake until it ends.
 
-## New in 0.9.10: Admin mode, Automations, Desk work and Browser
-
-<strong class="new-0910">New in 0.9.10</strong> 0.9.10 was released in December 2026 and the release installer installs it.
+## Admin mode, Automations, Desk work and Browser
 
 - **Admin mode (`Ask / Work / Admin`)**: accounts with the `admin` role get the **Admin** switch in the top bar for fleet health cards and history charts, durable jobs, node and account management, model server controls, sidecars and the air-gap switch, TLS key and certificate inventory, and scrubbed support bundles. See [Admin mode](../admin.md).
 - **Scheduled Automations (`ragon automations`)**: recurring prompts and repository tasks scheduled with RFC 5545 `RRULE` recurrence rules under one **Scheduled** inbox. Night Shift runs as the `night` kind inside the same scheduler; `ragon-admin night migrate` converts existing Night Shift timers and repeating templates cleanly.
