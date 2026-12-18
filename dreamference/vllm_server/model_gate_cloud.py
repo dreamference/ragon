@@ -45,6 +45,9 @@ def bounded_text(value: str, limit: int) -> bool:
 
 CLOUD_FILE: Final[str] = "cloud.json"
 STATE_FILE: Final[str] = "cloud-state.json"
+NOTICES_FILE: Final[str] = "cloud-notices.json"
+NOTICES_MAX: Final[int] = 200
+NOTICES_LIMIT: Final[int] = 256 << 10
 PENDING: Final[str] = "pending"
 RUNNING: Final[str] = "in_progress"
 COMPLETED: Final[str] = "completed"
@@ -737,9 +740,59 @@ class CloudTasks:
         if checked is None:
             return self.bad("The report is malformed or too large.")
         status, turns, diff, error = checked
-        task.update(status=status, turns=turns, diff=diff, error=error, updated_at=self.clock())
+        now = self.clock()
+        task.update(status=status, turns=turns, diff=diff, error=error, updated_at=now)
         self.save(state)
+        self.record_notice(task, now)
         return HTTP_OK, {"ok": True}
+
+    def load_notices(self) -> dict[str, Any]:
+        """Read the bounded notice outbox; absent or unreadable starts fresh without failing a report."""
+        try:
+            doc = self.read_document(self.state_dir / NOTICES_FILE, NOTICES_LIMIT)
+        except (OSError, ValueError):
+            return {"seq": 0, "items": []}
+        seq = doc.get("seq") if isinstance(doc, dict) else None
+        items = doc.get("items") if isinstance(doc, dict) else None
+        if (
+            not isinstance(seq, int)
+            or isinstance(seq, bool)
+            or seq < 0
+            or not isinstance(items, list)
+        ):
+            return {"seq": 0, "items": []}
+        return {"seq": seq, "items": [item for item in items if isinstance(item, dict)]}
+
+    def record_notice(self, task: dict[str, Any], now: float) -> None:
+        """Append one bounded completion notice for `ragon web` and the messenger bridges (S24)."""
+        path = self.state_dir / NOTICES_FILE
+        with contextlib.suppress(OSError, ValueError):
+            if path.is_symlink():
+                return
+            outbox = self.load_notices()
+            seq = int(outbox["seq"]) + 1
+            items = list(outbox["items"])
+            items.append(
+                {
+                    "id": seq,
+                    "task_id": str(task["id"]),
+                    "node_id": str(task.get("node_id") or ""),
+                    "status": str(task["status"]),
+                    "environment_label": str(task.get("environment_label") or ""),
+                    "title": str(task.get("title") or ""),
+                    "at": now,
+                }
+            )
+            trimmed = items[-NOTICES_MAX:]
+            temp = path.with_name(f"{NOTICES_FILE}.{secrets.token_hex(4)}")
+            fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            try:
+                with os.fdopen(fd, "wb") as handle:
+                    handle.write(json.dumps({"seq": seq, "items": trimmed}).encode())
+                if not path.is_symlink():
+                    temp.replace(path)
+            finally:
+                temp.unlink(missing_ok=True)
 
     def report_call(self, caller: str, body: bytes) -> tuple[int, dict[str, Any]]:
         """A node's signed report call: `{"task_id", "secret", "report"}`; `caller` is verified."""

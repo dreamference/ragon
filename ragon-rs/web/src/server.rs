@@ -141,6 +141,8 @@ pub struct Server {
     /// Set by `serve` under a node's supervisor: its folder (`RAGON_NODE_DIR`), whose state file names
     /// the sidecars' ports and states at each request (node_sidecars.rs).
     node_dir: std::sync::OnceLock<PathBuf>,
+    /// Optional override for the primary gate's `cloud-notices.json` outbox.
+    cloud_notices_file: std::sync::OnceLock<PathBuf>,
 }
 
 impl Config {
@@ -202,6 +204,7 @@ impl Server {
             automations: crate::automations::Routes::default(),
             node_ca_dir: std::sync::OnceLock::new(),
             node_dir: std::sync::OnceLock::new(),
+            cloud_notices_file: std::sync::OnceLock::new(),
             config,
         }))
     }
@@ -235,6 +238,26 @@ impl Server {
         let _ = self.node_ca_dir.set(dir);
     }
 
+    /// Names the primary gate's `cloud-notices.json` outbox read by `/api/sync/notices`.
+    pub fn set_cloud_notices_file(&self, file: PathBuf) {
+        let _ = self.cloud_notices_file.set(file);
+    }
+
+    fn default_cloud_notices_file(&self) -> Option<PathBuf> {
+        if let Some(file) = self.cloud_notices_file.get() {
+            return Some(file.clone());
+        }
+        let home = self
+            .config
+            .user_config
+            .as_deref()
+            .and_then(|p| p.parent())
+            .and_then(|p| p.parent())
+            .and_then(|p| p.parent())
+            .or_else(|| self.config.codex_home.parent())?;
+        Some(home.join(".local/state/dreamference/model-gate/cloud-notices.json"))
+    }
+
     pub fn ask_root(&self) -> PathBuf {
         ask::root(&self.config.codex_home)
     }
@@ -262,7 +285,23 @@ impl Server {
             *cached = None;
             return None;
         }
-        Some(cached.get_or_insert_with(|| Arc::new(crate::sync_live::Live::new(crate::sync_store::hub_dir(&self.config.codex_home)))).clone())
+        let notices_file = self.default_cloud_notices_file();
+        let preview_cfg = self
+            .config
+            .user_config
+            .clone()
+            .or_else(|| Some(self.config.codex_home.join("config.toml")));
+        Some(
+            cached
+                .get_or_insert_with(|| {
+                    Arc::new(crate::sync_live::Live::with_cloud_notices(
+                        crate::sync_store::hub_dir(&self.config.codex_home),
+                        notices_file,
+                        preview_cfg,
+                    ))
+                })
+                .clone(),
+        )
     }
 
     /// A wrong pairing code; ten withdraw every pending one (shared by `/pair` and `/api/sync/pair`).
