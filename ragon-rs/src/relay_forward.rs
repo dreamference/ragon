@@ -244,6 +244,20 @@ pub fn rewrite_head(head: &[u8], host: &str, watch: Option<&str>, close: bool) -
     out
 }
 
+/// Neither the group nor others may write what this process creates from now on (umask gains
+/// 022). Codex's foreground `remote-control` creates its socket folder in `/tmp` under the umask and
+/// then checks that only its owner can write there (`unix_socket.rs`), so under a umask of 002
+/// `ragon remote-control` stopped before it linked.
+pub fn no_group_write() {
+    #[cfg(unix)]
+    // SAFETY: umask only swaps the process's file-creation mask; called before Codex starts threads
+    // that create files.
+    unsafe {
+        let mask = libc::umask(0o022);
+        libc::umask(mask | 0o022);
+    }
+}
+
 /// Codex's reconnect hint under `--watch` (`DisconnectInfo::command`, called from patch 0008):
 /// `--remote` names the address typed and `--watch` the host, not this process's loopback
 /// listener, which ends with the process. Left alone without `--watch`.
@@ -465,6 +479,16 @@ mod tests {
         assert_eq!(body_of(b"POST / HTTP/1.1\r\nContent-Length: 12\r\n\r\n").unwrap(), Body::Length(12));
         assert_eq!(body_of(b"GET / HTTP/1.1\r\nX-Upgrade-Note: 1\r\n\r\n").unwrap(), Body::Length(0));
         assert!(body_of(b"POST / HTTP/1.1\r\nContent-Length: -1\r\n\r\n").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remote_control_takes_group_and_other_write_out_of_the_umask() {
+        // SAFETY: the test reads and restores the mask; nothing else in this test creates files.
+        let before = unsafe { libc::umask(0o002) };
+        no_group_write();
+        let after = unsafe { libc::umask(before) };
+        assert_eq!(after, 0o022);
     }
 
     #[test]
