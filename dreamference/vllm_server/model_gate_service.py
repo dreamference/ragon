@@ -1630,7 +1630,7 @@ class ModelGateService:
         user = str(outcome["user"])
         try:
             document = json.loads(body or b"{}")
-        except ValueError:
+        except (ValueError, RecursionError):
             document = None
         hint = document.get("hint") if isinstance(document, dict) else None
         account = document.get("account") if isinstance(document, dict) else None
@@ -2390,7 +2390,7 @@ class ModelGateService:
         """Maps an alias to the served id, and refuses an unknown model (404 `model_not_found`)."""
         try:
             record = json.loads(body)
-        except ValueError:
+        except (ValueError, RecursionError):
             return None, body
         if not isinstance(record, dict):
             return None, body
