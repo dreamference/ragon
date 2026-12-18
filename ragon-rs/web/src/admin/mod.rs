@@ -1684,7 +1684,7 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
     let checking = async {
         let row = row.as_ref()?;
         let limit = deadline.min(tokio::time::Instant::now() + ask::READ_TIMEOUT);
-        Some(tokio::time::timeout_at(limit, row_list(server, caller, headers, row)).await.ok().flatten())
+        Some(tokio::time::timeout_at(limit, row_list(server, caller, headers, &question.node, row)).await.ok().flatten())
     };
     let (facts, known) = tokio::join!(status_facts(server, caller, &question), checking);
     question.facts = facts;
@@ -1729,7 +1729,7 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
 /// administrator on the primary as the page's pickers read them; admin keys as the Keys page lists them;
 /// a tag when a fleet node carries it. Accounts off (the owner) has none of the accounts' rows. `None`
 /// when the list could not be read.
-async fn row_list(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, row: &ask::Row) -> Option<Vec<String>> {
+async fn row_list(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, node: &str, row: &ask::Row) -> Option<Vec<String>> {
     let parts = server.admin.parts();
     let list = match row.kind.as_str() {
         "account" => "node.user.list",
@@ -1768,10 +1768,21 @@ async fn row_list(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, ro
         admin_id: caller.user_id.clone(),
         admin_name: caller.username.clone(),
     };
-    match parts.runner.run(request).await {
-        RunAnswer::Done { result } if result["ok"] == true => extract_accounts_pick(list, &result["fields"]),
-        _ => None,
+    let mut known = match parts.runner.run(request.clone()).await {
+        RunAnswer::Done { result } if result["ok"] == true => extract_accounts_pick(list, &result["fields"])?,
+        _ => return None,
+    };
+    // The Sign-in page's denied people are account rows too (`node.sso.clear-deny`), read on its node.
+    if row.kind == "account" && !known.contains(&row.id) {
+        let denied = RunRequest { node: node.to_string(), action: "node.sso.denied".to_string(), inputs: json!({}), ..request };
+        if let RunAnswer::Done { result } = parts.runner.run(denied).await
+            && result["ok"] == true
+        {
+            let records = result["fields"]["records"].as_array().into_iter().flatten();
+            known.extend(records.filter_map(|record| record["username"].as_str()).filter(|name| valid_pick_item(name)).map(str::to_string));
+        }
     }
+    Some(known)
 }
 
 /// The facts the box may cite, read on the node for this question through the ordinary runner as this
