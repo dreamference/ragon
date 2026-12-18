@@ -7,7 +7,7 @@ import ask_conformance_stage_a as stage_a
 import pytest
 from ask_conformance import load_cases
 from ask_conformance_seed import seed
-from ask_conformance_staging import plan, stage
+from ask_conformance_staging import SECOND, NotStagedError, plan, stage
 
 from dreamference.node.node_pairing import NodePairing
 
@@ -28,12 +28,12 @@ def test_rows_01_to_45_left_unstaged_are_exactly_these_and_say_why():
     why = {number: plan(CASES[number]) for number in MINE}
     left = {number: reason for number, reason in why.items() if reason}
     # Row 39 is staged once the half that selects a row on the page is in.
-    assert {"01", "33"} <= set(left) <= {"01", "33", "39"}
-    assert left["01"] == stage_a.NO_MEMBER
+    assert {"33"} <= set(left) <= {"33", "39"}
     assert left["33"] == stage_a.NO_MODELS_CONTROL
     if "39" in left:
         assert "selection" in left["39"]
-    for number in ("02", "41", "43", "45"):
+    # Row 01 is planned; whether the rig made its second node is told when it is staged.
+    for number in ("01", "02", "41", "43", "45"):
         assert why[number] is None
 
 
@@ -84,3 +84,42 @@ def test_the_second_node_of_the_probe_row_has_no_address_so_its_read_runs_out(se
     [record] = [record for record in NodePairing.paired() if record["name"].endswith("bravo")]
     # resolve() connects only to an address found now or one given by hand (address_fixed).
     assert not record.get("address_fixed") and not record.get("address")
+
+
+def held_member(home):
+    """The record the rig keeps for its real second node, as ask_conformance_node.py writes it."""
+    record = {
+        "node": "00000000-0000-4000-8000-0000000000aa",
+        "name": "askconf-second",
+        "user": "askconf-member",
+        "address": "127.0.0.1",
+        "address_fixed": True,
+        "ssh_port": 2222,
+    }
+    stage_a.member_record(home).write_text(json.dumps(record), encoding="utf-8")
+    return record
+
+
+def test_row_01_lists_the_real_second_node_with_a_failed_backup(seeded):
+    home, values = seeded
+    record = held_member(home)
+    added = stage(home, CASES["01"], values)
+    assert (added["$node_second"], added["$name_second"]) == (record["node"], "askconf-second")
+    # The real member stands alone where the stand-in second node would.
+    assert [(r["node"], r.get("address_fixed")) for r in NodePairing.paired()] == [
+        (record["node"], True)
+    ]
+    assert SECOND[0] not in {r["node"] for r in NodePairing.paired()}
+    status = stage_a.member_home(home) / stage_a.BACKUP_STATUS
+    assert json.loads(status.read_text())["state"] == "failed"
+    # Any other row: the member leaves the fleet again.
+    stage(home, CASES["02"], values)
+    assert [r["node"] for r in NodePairing.paired()] == [SECOND[0]]
+
+
+def test_row_01_without_the_rig_s_second_node_is_not_staged(seeded):
+    home, values = seeded
+    with pytest.raises(NotStagedError, match="--member-admin"):
+        stage(home, CASES["01"], values)
+    # Other rows need no member.
+    stage(home, CASES["03"], values)
