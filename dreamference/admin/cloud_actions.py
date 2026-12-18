@@ -2,7 +2,9 @@
 
 import json
 import os
+import plistlib
 import secrets
+import shutil
 import stat
 import subprocess
 import sys
@@ -33,6 +35,8 @@ TIMER_ON: Final[str] = "on"
 TIMER_OFF: Final[str] = "off"
 TIMER_FAILED: Final[str] = "failed"
 TIMER_MANUAL: Final[str] = "manual"  # no timer on this platform: `ragon-admin cloud tick` by hand
+CONSUMER_AGENT: Final[str] = "ai.ragon.cloud-consumer"  # the macOS launchd agent's label
+DARWIN: Final[str] = "darwin"
 PRIVATE_DIR: Final[int] = 0o700
 PRIVATE_FILE: Final[int] = 0o600
 
@@ -245,11 +249,12 @@ def consumer_tick(state_dir: Path | None = None) -> tuple[int, dict[str, Any]]:
 
 
 class ConsumerTimer:
-    """The node's user timer that runs `ragon-admin cloud tick` every few seconds (Linux).
+    """The node's user timer that runs `ragon-admin cloud tick` every few seconds.
 
     Without it a spooled job waits until someone runs the tick by hand. `ragon-admin cloud on`
-    writes and starts it and `cloud off` stops and removes it; a node without systemd reports
-    `manual`.
+    writes and starts it and `cloud off` stops and removes it: a systemd user timer on Linux, a
+    launchd agent in the user's domain on macOS (it exists without a graphical login, so a node
+    reached over SSH has it too); any other platform reports `manual`.
     """
 
     @staticmethod
@@ -302,6 +307,8 @@ class ConsumerTimer:
         Returns:
             str: `on`, `off`, `failed` (systemd refused a step) or `manual` (no timer here).
         """
+        if platform == DARWIN:
+            return cls.switch_agent(enabled)
         if not platform.startswith("linux"):
             return TIMER_MANUAL
         folder = cls.unit_dir()
@@ -322,3 +329,38 @@ class ConsumerTimer:
             ["systemctl", "--user", "enable", "--now", CONSUMER_TIMER],
         )
         return TIMER_ON if all(cls.run(step) == 0 for step in steps) else TIMER_FAILED
+
+    @classmethod
+    def agent_path(cls) -> Path:
+        """Returns: Path: The macOS agent's definition in the user's LaunchAgents folder."""
+        return Path.home() / "Library" / "LaunchAgents" / f"{CONSUMER_AGENT}.plist"
+
+    @classmethod
+    def switch_agent(cls, enabled: bool) -> str:
+        """Start or stop the macOS agent (launchd's StartInterval is the timer).
+
+        Returns:
+            str: `on`, `off` or `failed`.
+        """
+        domain = f"user/{os.getuid()}"
+        definition = cls.agent_path()
+        cls.run(["launchctl", "bootout", f"{domain}/{CONSUMER_AGENT}"])  # a stale one first
+        if not enabled:
+            definition.unlink(missing_ok=True)
+            return TIMER_OFF
+        admin = shutil.which("ragon-admin") or str(Path.home() / ".local" / "bin" / "ragon-admin")
+        agent = {
+            "Label": CONSUMER_AGENT,
+            "ProgramArguments": [admin, "cloud", "tick", "--json"],
+            "StartInterval": TICK_EVERY_S,
+            "RunAtLoad": True,
+            "Nice": 10,
+            "EnvironmentVariables": {"HOME": str(Path.home())},
+        }
+        try:
+            definition.parent.mkdir(parents=True, exist_ok=True)
+            definition.write_bytes(plistlib.dumps(agent))
+        except OSError:
+            return TIMER_FAILED
+        started = cls.run(["launchctl", "bootstrap", domain, str(definition)]) == 0
+        return TIMER_ON if started else TIMER_FAILED

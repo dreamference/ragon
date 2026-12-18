@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import plistlib
 import stat
 
 import pytest
@@ -101,7 +102,8 @@ def _record_systemctl(monkeypatch, tmp_path, codes=None):
 
     def run(argv):
         calls.append(argv)
-        return (codes or {}).get(argv[2], 0)
+        word = argv[1] if argv[0] == "launchctl" else argv[2]
+        return (codes or {}).get(word, 0)
 
     monkeypatch.setattr(cloud_actions.ConsumerTimer, "run", staticmethod(run))
     monkeypatch.setattr(cloud_actions.ConsumerTimer, "unit_dir", classmethod(lambda cls: tmp_path))
@@ -121,9 +123,25 @@ def test_cloud_on_starts_the_consumer_timer_and_off_removes_it(tmp_path, monkeyp
     assert not list(units.iterdir())
     assert ["systemctl", "--user", "disable", "--now", cloud_actions.CONSUMER_TIMER] in calls
     calls.clear()
-    assert cloud_actions.ConsumerTimer.switch(True, "darwin") == "manual" and calls == []
+    assert cloud_actions.ConsumerTimer.switch(True, "win32") == "manual" and calls == []
     _record_systemctl(monkeypatch, units, {"enable": 1})
     assert cloud_actions.ConsumerTimer.switch(True, "linux") == "failed"
+
+
+def test_cloud_on_on_a_mac_loads_a_launchd_agent_that_ticks(tmp_path, monkeypatch):
+    calls = _record_systemctl(monkeypatch, tmp_path / "units")
+    agent = tmp_path / "LaunchAgents" / "ai.ragon.cloud-consumer.plist"
+    monkeypatch.setattr(cloud_actions.ConsumerTimer, "agent_path", classmethod(lambda cls: agent))
+    assert cloud_actions.ConsumerTimer.switch(True, "darwin") == "on"
+    loaded = plistlib.loads(agent.read_bytes())
+    assert loaded["ProgramArguments"][1:] == ["cloud", "tick", "--json"]
+    assert loaded["StartInterval"] == 15 and loaded["Label"] == "ai.ragon.cloud-consumer"
+    assert calls[-1][:2] == ["launchctl", "bootstrap"] and calls[-1][-1] == str(agent)
+    assert cloud_actions.ConsumerTimer.switch(False, "darwin") == "off" and not agent.exists()
+    assert calls[-1][:2] == ["launchctl", "bootout"]
+    _record_systemctl(monkeypatch, tmp_path / "units", {"bootstrap": 1})
+    monkeypatch.setattr(cloud_actions.ConsumerTimer, "agent_path", classmethod(lambda cls: agent))
+    assert cloud_actions.ConsumerTimer.switch(True, "darwin") == "failed"
 
 
 def test_cli_cloud_on_reports_a_timer_that_did_not_start(tmp_path, monkeypatch, capsys):
