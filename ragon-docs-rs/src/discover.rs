@@ -392,6 +392,8 @@ pub fn walk_in(
                 .strip_prefix(&root)
                 .map(|p| p.to_string_lossy().into_owned())
                 .unwrap_or_else(|_| name.clone());
+            #[cfg(windows)]
+            let rel = rel.replace('\\', "/");
             if bad_exclude {
                 *out.skipped.entry("exclude glob not valid").or_default() += 1;
                 continue;
@@ -420,8 +422,17 @@ pub fn walk_in(
                 *out.skipped.entry("empty").or_default() += 1;
                 continue;
             }
-            use std::os::unix::fs::MetadataExt;
-            let mtime_ns = meta.mtime() * 1_000_000_000 + meta.mtime_nsec();
+            #[cfg(unix)]
+            let mtime_ns = {
+                use std::os::unix::fs::MetadataExt;
+                meta.mtime() * 1_000_000_000 + meta.mtime_nsec()
+            };
+            #[cfg(not(unix))]
+            let mtime_ns = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos() as i64);
             out.candidates.push(Candidate {
                 rel,
                 abs: path,
@@ -433,10 +444,9 @@ pub fn walk_in(
     }
     // Names that are not UTF-8 can read alike once made text: one of them, the same each scan, is
     // kept, as the index knows a file by that text.
-    use std::os::unix::ffi::OsStrExt;
     out.candidates.sort_by(|a, b| {
-        (a.rel.as_str(), a.abs.as_os_str().as_bytes())
-            .cmp(&(b.rel.as_str(), b.abs.as_os_str().as_bytes()))
+        (a.rel.as_str(), a.abs.as_os_str().as_encoded_bytes())
+            .cmp(&(b.rel.as_str(), b.abs.as_os_str().as_encoded_bytes()))
     });
     let before = out.candidates.len();
     out.candidates
@@ -561,6 +571,8 @@ mod tests {
         std::fs::write(path, bytes).unwrap();
     }
 
+    // Unprivileged POSIX symlink creation is Unix-only; Windows CI runners lack SeCreateSymbolicLinkPrivilege.
+    #[cfg(unix)]
     #[test]
     fn a_projects_knowledge_folder_is_walked_but_nothing_it_links_to_outside_it() {
         let home = tempfile::tempdir().unwrap();
@@ -627,12 +639,15 @@ mod tests {
         write(&root.join("empty.txt"), b"");
         // An unreadable file of a skipped type: the walk would fail if it opened it.
         write(&root.join("locked.zip"), b"x");
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(
-            root.join("locked.zip"),
-            std::fs::Permissions::from_mode(0o000),
-        )
-        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(
+                root.join("locked.zip"),
+                std::fs::Permissions::from_mode(0o000),
+            )
+            .unwrap();
+        }
         let collection = Collection::new("downloads", root.clone());
         let found = walk(&collection, &home, true);
         let rels: Vec<&str> = found.candidates.iter().map(|c| c.rel.as_str()).collect();
@@ -644,6 +659,8 @@ mod tests {
         assert_eq!(found.skipped["empty"], 1);
     }
 
+    // Unprivileged POSIX symlink creation is Unix-only; Windows CI runners lack SeCreateSymbolicLinkPrivilege.
+    #[cfg(unix)]
     #[test]
     fn symlinks_are_skipped_or_kept_inside_the_root() {
         let home = tempfile::tempdir().unwrap();
@@ -669,6 +686,7 @@ mod tests {
         assert_eq!(rels(&collection), ["alias.md", "in.md"]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_followed_link_is_judged_by_where_it_points_too() {
         // A link with a plain name to a hidden file, a hidden folder, a package folder or a file
@@ -699,6 +717,7 @@ mod tests {
         assert_eq!(rels, ["in.md"]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_followed_link_into_a_secret_folder_under_the_root_is_skipped() {
         // `snap/firefox` holds a browser profile: a plainly named link deep into it is skipped as
@@ -719,6 +738,7 @@ mod tests {
         assert_eq!(rels, ["in.md"]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_followed_link_to_a_file_inside_a_hidden_folder_is_skipped() {
         let home = tempfile::tempdir().unwrap();
@@ -737,6 +757,7 @@ mod tests {
         assert_eq!(rels, ["in.md"]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_followed_link_is_kept_out_by_a_ragonignore_naming_it_or_its_target() {
         let home = tempfile::tempdir().unwrap();
@@ -759,6 +780,7 @@ mod tests {
         assert_eq!(found.skipped.get(".ragonignore"), Some(&3));
     }
 
+    #[cfg(unix)]
     #[test]
     fn an_exclude_glob_keeps_out_a_link_to_what_it_excludes() {
         let home = tempfile::tempdir().unwrap();

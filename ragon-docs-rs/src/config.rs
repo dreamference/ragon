@@ -39,9 +39,19 @@ pub fn home() -> PathBuf {
 
 /// The user's home directory.
 pub fn user_home() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/"))
+    #[cfg(unix)]
+    {
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/"))
+    }
+    #[cfg(not(unix))]
+    {
+        std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/"))
+    }
 }
 
 /// Whether ragon-docs may add the default collections and index without being asked (§5.1, §9):
@@ -515,8 +525,13 @@ mod tests {
         let user = dir.path().join("user");
         std::fs::create_dir_all(user.join(".ragon")).unwrap();
         std::fs::create_dir_all(user.join("other")).unwrap();
-        std::os::unix::fs::symlink(user.join(".ragon"), dir.path().join("link")).unwrap();
-        assert!(indexes_unasked_for(&dir.path().join("link"), &user, None));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(user.join(".ragon"), dir.path().join("link")).unwrap();
+            assert!(indexes_unasked_for(&dir.path().join("link"), &user, None));
+        }
+        #[cfg(not(unix))]
+        assert!(indexes_unasked_for(&user.join(".ragon"), &user, None));
         assert!(!indexes_unasked_for(&user.join("other"), &user, None));
         assert!(!indexes_unasked_for(&user, &user, None));
     }

@@ -51,17 +51,31 @@ pub fn model_files_in(dir: &Path) -> Vec<PathBuf> {
 /// The files' sizes and modification times: when unchanged, the recorded hash still holds and the
 /// files are not read again (a reinstall of the same bytes changes this, not the hash).
 pub fn files_stat(files: &[PathBuf]) -> String {
-    use std::os::unix::fs::MetadataExt;
     files
         .iter()
         .map(|f| match std::fs::metadata(f) {
-            Ok(m) => format!(
-                "{}:{}:{}.{}",
-                f.file_name().unwrap_or_default().to_string_lossy(),
-                m.len(),
-                m.mtime(),
-                m.mtime_nsec()
-            ),
+            Ok(m) => {
+                #[cfg(unix)]
+                let (sec, nsec) = {
+                    use std::os::unix::fs::MetadataExt;
+                    (m.mtime(), m.mtime_nsec())
+                };
+                #[cfg(not(unix))]
+                let (sec, nsec) = m
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or((0, 0), |d| {
+                        (d.as_secs() as i64, i64::from(d.subsec_nanos()))
+                    });
+                format!(
+                    "{}:{}:{}.{}",
+                    f.file_name().unwrap_or_default().to_string_lossy(),
+                    m.len(),
+                    sec,
+                    nsec
+                )
+            }
             Err(_) => format!("{}:-", f.file_name().unwrap_or_default().to_string_lossy()),
         })
         .collect::<Vec<_>>()

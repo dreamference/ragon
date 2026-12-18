@@ -84,7 +84,10 @@ fn meminfo(key: &str) -> u64 {
 }
 
 fn slice_cgroup() -> PathBuf {
+    #[cfg(unix)]
     let uid = unsafe { libc::getuid() };
+    #[cfg(not(unix))]
+    let uid = 0;
     PathBuf::from(format!(
         "/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/ragon.slice/{SLICE}"
     ))
@@ -289,9 +292,12 @@ pub struct RlimitHost {
 impl RlimitHost {
     /// A host whose ledger lives in this process's temporary directory.
     pub fn in_temp() -> RlimitHost {
+        #[cfg(unix)]
+        let suffix = unsafe { libc::getuid() }.to_string();
+        #[cfg(not(unix))]
+        let suffix = std::env::var("USERNAME").unwrap_or_else(|_| "0".into());
         RlimitHost {
-            lock_dir: std::env::temp_dir()
-                .join(format!("ragon-docs-{}", unsafe { libc::getuid() })),
+            lock_dir: std::env::temp_dir().join(format!("ragon-docs-{suffix}")),
         }
     }
 }
@@ -436,10 +442,14 @@ pub fn admit(
 }
 
 /// `flock(LOCK_EX)`, blocking or not.
+/// An exclusive lock on `file`, blocking or not: `flock(LOCK_EX)` on Unix, `LockFileEx` on
+/// Windows, through the standard library.
 pub fn flock(file: &File, block: bool) -> Result<()> {
-    use std::os::unix::io::AsRawFd;
-    let flags = libc::LOCK_EX | if block { 0 } else { libc::LOCK_NB };
-    if unsafe { libc::flock(file.as_raw_fd(), flags) } != 0 {
+    if block {
+        if file.lock().is_err() {
+            bail!("lock is held");
+        }
+    } else if file.try_lock().is_err() {
         bail!("lock is held");
     }
     Ok(())
@@ -468,6 +478,14 @@ pub mod fake {
 
     impl FakeHost {
         pub fn new(dir: &Path, available_gib: u64) -> Self {
+            #[cfg(unix)]
+            let stand_in = vec!["true".to_string()];
+            #[cfg(not(unix))]
+            let stand_in = vec![
+                "cmd.exe".to_string(),
+                "/c".to_string(),
+                "exit 0".to_string(),
+            ];
             FakeHost {
                 available: available_gib * GIB,
                 total: 121 * GIB,
@@ -475,7 +493,7 @@ pub mod fake {
                 slice_max: Mutex::new(None),
                 started: Mutex::new(Vec::new()),
                 actions: Mutex::new(Vec::new()),
-                stand_in: vec!["true".to_string()],
+                stand_in,
                 dir: dir.to_path_buf(),
                 #[cfg(test)]
                 clock: None,
