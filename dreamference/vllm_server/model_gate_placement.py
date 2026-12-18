@@ -4,7 +4,7 @@ Executed inside the gate's container beside `model_gate_service.py`, so it uses 
 library only. Without `placement.json` in the gate's state folder none of it applies: every attach
 is served on the node itself, exactly as before.
 
-The primary decides where an attach goes (the rule of owner answer Q6, `choose`). A secondary that
+The primary decides where an attach goes (the rule of owner ruling S22, `choose`). A secondary that
 gets an attach asks the primary through `POST /ragon/v1/sessions/place`, with the user's own bearer
 (the primary checks it itself) and a node signature; the primary answers with a node and a short
 ticket. The node that holds the attach opens a TLS connection to the chosen node under that node's
@@ -14,6 +14,11 @@ The ticket and the node calls are keyed MACs, one key per primary-secondary pair
 only its own key, so it can mint a ticket for itself and for nobody else). A ticket names the
 account, the node that verifies it, a 30 s lifetime and a nonce that works once. Every failure
 refuses; the one fallback is to serve on this node when the primary cannot be reached at all.
+
+Load is each node's own status, read by the primary over `GET /ragon/v1/sessions/status`: its
+sessions and capacity, its free memory (`MemAvailable`, when the node can read it) and whether it
+admits sessions now (no benchmark run holds its gate closed, no maintenance). Placement happens once,
+at the upgrade; a running session is never moved (owner ruling S25).
 
 `placement.json`::
 
@@ -77,6 +82,15 @@ HTTP_UNAUTHORIZED: Final[int] = 401
 HTTP_BAD_GATEWAY: Final[int] = 502
 HTTP_UNAVAILABLE: Final[int] = 503
 MIN_KEY_BYTES: Final[int] = 16
+# A node with less free memory than this is "tight" and sorts after every node that is not.
+# Memory is a floor, not a fine ordering: MemAvailable moves by megabytes between two reads.
+MEMORY_FLOOR_MB: Final[int] = 4096
+MEMINFO: Final[str] = "/proc/meminfo"
+LAST: Final[str] = "last"
+LEAST_LOADED: Final[str] = "least_loaded"
+# Appended to the reason when no node admits sessions now (all gates held by runs or maintenance):
+# the attach still goes to the best node that is up, so a client can work with its threads.
+BUSY: Final[str] = "_busy"
 
 
 def derive(key: bytes, label: bytes) -> bytes:
@@ -135,6 +149,13 @@ class View:
     room: bool
     load: float
     models: list[str] | None
+    admitting: bool = True
+    memory_mb: int | None = None
+
+    @property
+    def tight(self) -> bool:
+        """True when the node reported less free memory than the floor (unknown is not tight)."""
+        return self.memory_mb is not None and self.memory_mb < MEMORY_FLOOR_MB
 
     def serves(self, model: str | None) -> bool:
         """True when the node serves the model (no model asked, or none listed, serves all)."""
@@ -152,6 +173,8 @@ class Decision:
     message: str = ""
     code: str = ""
     receipt: str | None = None
+    node: str = ""
+    reason: str = ""
 
 
 def b64(raw: bytes) -> str:
@@ -264,42 +287,58 @@ class NodeCall:
 
 
 class Rule:
-    """The placement rule (owner answer Q6)."""
+    """The placement rule (owner ruling S22: the last node used, else the least loaded)."""
 
     @classmethod
-    def choose(cls, last: str | None, nodes: list[View], model: str | None = None) -> View | None:
-        """The node an attach goes to; None when no node can take it.
+    def choose(
+        cls, last: str | None, nodes: list[View], model: str | None = None
+    ) -> tuple[View, str] | None:
+        """The node an attach goes to and why; None when no node can take it.
 
-        In order: (1) the node where the account last attached, if it is up and serves the model;
-        (2) the primary, if it is up, has room and serves the model; (3) the least-loaded
-        secondary that is up and serves the model (a full one still counts: the app-server then
-        answers with Codex's own overload error). "Room" is fewer sessions than the node's
-        capacity; "load" is sessions over capacity; "serves the model" is the model in the node's
-        list, or no list.
+        A node can take the session when it is up, has room (fewer sessions than its capacity)
+        and serves the model (the model in the node's list, or no list). Among those, the nodes
+        that admit sessions now are asked first: (1) the node where the account last attached;
+        (2) otherwise the least loaded: a node above the memory floor before a tight one, then the
+        lower sessions over capacity, then the node id. The primary is one node like the others.
+        When no node admits sessions, the same order runs over the nodes that can take it and the
+        reason says so (`BUSY`).
+
+        Returns:
+            tuple[View, str] | None: The node and `LAST` or `LEAST_LOADED` (with `BUSY` appended
+            when no node admitted sessions).
         """
-        by_id = {node.node_id: node for node in nodes}
-        previous = by_id.get(last or "")
-        if previous is not None and previous.up and previous.serves(model):
-            return previous
-        for node in nodes:
-            if node.primary and node.up and node.room and node.serves(model):
-                return node
-        able = [n for n in nodes if not n.primary and n.up and n.serves(model)]
-        return min(able, key=lambda n: (n.load, n.node_id)) if able else None
+        able = [n for n in nodes if n.up and n.room and n.serves(model)]
+        admitting = [n for n in able if n.admitting]
+        pool, suffix = (admitting, "") if admitting else (able, BUSY)
+        if not pool:
+            return None
+        previous = next((n for n in pool if n.node_id == (last or "")), None)
+        if previous is not None:
+            return previous, LAST + suffix
+        best = min(pool, key=lambda n: (n.tight, n.load, n.node_id))
+        return best, LEAST_LOADED + suffix
 
 
 class GatePlacement:
     """One gate's placement: its config, the primary's rule, tickets, and the node calls."""
 
-    def __init__(self, state_dir: str, clock: Any = time.time) -> None:  # noqa: ANN401
+    def __init__(
+        self,
+        state_dir: str,
+        clock: Any = time.time,  # noqa: ANN401
+        admitting: Any = None,  # noqa: ANN401
+    ) -> None:
         """Set up.
 
         Args:
             state_dir: The gate's state folder (`placement.json`, `placement-last.json`).
             clock: Wall-clock seconds.
+            admitting: Whether this node admits sessions now (the gate sets it from its own
+                state); None means always, as without a gate.
         """
         self.state_dir = Path(state_dir)
         self.clock = clock
+        self.admitting = admitting if admitting is not None else (lambda: True)
         self.sessions = 0
         self.forwarded: dict[str, int] = {}
         self.issued: dict[str, tuple[float, dict[str, Any]]] = {}
@@ -543,11 +582,36 @@ class GatePlacement:
             return None
         if capacity < 1 or sessions < 0:
             return None
+        # An older node sends neither field: it admits, with its memory unknown.
+        admitting = document.get("admitting", True)
+        memory = document.get("memory_available_mb")
+        if not isinstance(memory, int) or isinstance(memory, bool) or memory < 0:
+            memory = None
         return {
             "sessions": sessions,
             "capacity": capacity,
             "models": cls.models_of(document.get("models")),
+            "admitting": admitting is not False,
+            "memory_available_mb": memory,
         }
+
+    @classmethod
+    def memory_available_mb(cls, path: str = MEMINFO) -> int | None:
+        """This machine's MemAvailable in MiB; None where it cannot be read (macOS, Windows)."""
+        try:
+            lines = Path(path).read_text(encoding="ascii").splitlines()
+            found = [line.split() for line in lines if line.startswith("MemAvailable:")]
+            return int(found[0][1]) // 1024 if found else None
+        except (OSError, ValueError, IndexError, UnicodeDecodeError):
+            return None
+
+    def admits_now(self) -> bool:
+        """Whether this node admits sessions now: its own gate's answer and no maintenance."""
+        try:
+            open_now = bool(self.admitting())
+        except Exception:  # noqa: BLE001 - a broken probe must not stop placement
+            open_now = True
+        return open_now and self.check_maintenance() is None
 
     async def views(self, config: Config) -> list[View]:
         """Every node the primary knows, as the rule sees it."""
@@ -559,6 +623,8 @@ class GatePlacement:
                 self.sessions < config.capacity,
                 self.sessions / config.capacity,
                 config.models,
+                self.admits_now(),
+                self.memory_available_mb(),
             )
         ]
         peers = list(config.peers.values())
@@ -576,6 +642,8 @@ class GatePlacement:
                     held < report["capacity"],
                     held / report["capacity"],
                     peer.models if peer.models is not None else report["models"],
+                    report["admitting"],
+                    report["memory_available_mb"],
                 )
             )
         return nodes
@@ -644,12 +712,15 @@ class GatePlacement:
             for v in await self.views(config)
             if self.node_allows_user(config, v.node_id, user, groups)
         ]
-        chosen = Rule.choose(self.last_table().get(user), eligible, model)
-        if chosen is None or not self.room(self.issued):
+        picked = Rule.choose(self.last_table().get(user), eligible, model)
+        if picked is None or not self.room(self.issued):
             return Decision(
                 REFUSE, status=503, message="No node can take the session now.", code="no_node"
             )
-        return self._dispatch_chosen(config, chosen, user, via)
+        chosen, reason = picked
+        decision = self._dispatch_chosen(config, chosen, user, via)
+        decision.node, decision.reason = chosen.node_id, reason
+        return decision
 
     def _dispatch_chosen(
         self, config: Config, chosen: View, user: str, via: str | None
@@ -867,8 +938,15 @@ class GatePlacement:
         return caller
 
     def status_document(self, config: Config) -> dict[str, Any]:
-        """What a node tells the primary: its sessions, its capacity and its models."""
-        document: dict[str, Any] = {"sessions": self.sessions, "capacity": config.capacity}
+        """What a node tells the primary: sessions, capacity, admitting, free memory and models."""
+        document: dict[str, Any] = {
+            "sessions": self.sessions,
+            "capacity": config.capacity,
+            "admitting": self.admits_now(),
+        }
+        memory = self.memory_available_mb()
+        if memory is not None:
+            document["memory_available_mb"] = memory
         if config.models is not None:
             document["models"] = config.models
         return document
@@ -911,10 +989,14 @@ class GatePlacement:
             return self.refusal(HTTP_UNAUTHORIZED, "Incorrect API key provided.", "invalid_api_key")
         node = document.get("node") if isinstance(document, dict) and status == HTTP_OK else None
         ticket = document.get("ticket") if isinstance(document, dict) else None
+        placed = document.get("placed") if isinstance(document, dict) else None
+        reason = document.get("reason") if isinstance(document, dict) else None
+        placed = placed if isinstance(placed, str) else ""
+        reason = reason if isinstance(reason, str) else ""
         if node == config.node_id and isinstance(document.get("receipt"), str):
-            return Decision(LOCAL, receipt=document["receipt"])
+            return Decision(LOCAL, receipt=document["receipt"], node=placed, reason=reason)
         if isinstance(node, str) and isinstance(ticket, str) and ticket:
-            return Decision(FORWARD, primary, ticket)
+            return Decision(FORWARD, primary, ticket, node=placed, reason=reason)
         refused = status == HTTP_UNAVAILABLE
         return self.refusal(
             HTTP_UNAVAILABLE if refused else HTTP_BAD_GATEWAY,

@@ -41,40 +41,117 @@ def view(node_id, **kw):
     return mgp.View(node_id, **{**base, **kw})
 
 
-# -- the rule (owner Q6) ----------------------------------------------------------------------
+def pick(last, nodes, model=None):
+    chosen = mgp.Rule.choose(last, nodes, model)
+    return None if chosen is None else (chosen[0].node_id, chosen[1])
 
 
-def test_the_last_node_wins_when_it_is_up():
-    nodes = [view("P", primary=True), view("S1"), view("S2")]
-    assert mgp.Rule.choose("S2", nodes).node_id == "S2"
+# -- the rule (owner ruling S22: the last node used, else the least loaded) ----------------------
 
 
-def test_a_last_node_that_is_down_falls_to_the_primary_with_room():
-    nodes = [view("P", primary=True), view("S1", up=False)]
-    assert mgp.Rule.choose("S1", nodes).node_id == "P"
+def test_the_last_node_wins_when_it_can_take_the_session():
+    nodes = [view("P", primary=True), view("S1"), view("S2", load=0.9)]
+    assert pick("S2", nodes) == ("S2", mgp.LAST)
 
 
-def test_a_primary_without_room_falls_to_the_least_loaded_secondary():
+def test_the_primary_is_not_preferred_the_least_loaded_node_is():
+    nodes = [view("P", primary=True, load=0.5), view("S1", load=0.25), view("S2", load=0.75)]
+    assert pick(None, nodes) == ("S1", mgp.LEAST_LOADED)
+    # A last node that is down falls to the least loaded, the primary only by load.
+    nodes = [view("P", primary=True, load=0.5), view("S1", up=False), view("S2", load=0.1)]
+    assert pick("S1", nodes) == ("S2", mgp.LEAST_LOADED)
+
+
+def test_a_full_node_cannot_take_the_session_not_even_the_last_one():
     nodes = [
         view("P", primary=True, room=False, load=1.0),
-        view("S1", load=0.8),
-        view("S2", load=0.2),
+        view("S1", room=False, load=1.0),
+        view("S2", load=0.8),
         view("S3", load=0.1, up=False),
     ]
-    assert mgp.Rule.choose(None, nodes).node_id == "S2"
+    assert pick("S1", nodes) == ("S2", mgp.LEAST_LOADED)
+    assert mgp.Rule.choose(None, [view("P", primary=True, room=False)]) is None
 
 
-def test_a_secondary_must_serve_the_model_and_no_node_means_none():
+def test_a_node_must_serve_the_model_and_no_node_means_none():
     nodes = [
-        view("P", primary=True, room=False, models=["a"]),
+        view("P", primary=True, models=["a"], load=0.5),
         view("S1", models=["b"]),
         view("S2", models=["a", "c"], load=0.9),
     ]
-    assert mgp.Rule.choose(None, nodes, "a").node_id == "S2"
+    assert pick(None, nodes, "a") == ("P", mgp.LEAST_LOADED)
     assert mgp.Rule.choose(None, nodes, "zzz") is None
     # A last node that does not serve the model is passed over.
-    assert mgp.Rule.choose("S1", nodes, "a").node_id == "S2"
+    assert pick("S1", nodes, "a") == ("P", mgp.LEAST_LOADED)
     assert mgp.Rule.choose(None, [view("P", primary=True, up=False)]) is None
+
+
+def test_a_node_that_does_not_admit_sessions_is_passed_over_also_as_the_last_node():
+    nodes = [view("P", primary=True, load=0.5), view("S1", admitting=False), view("S2", load=0.9)]
+    assert pick("S1", nodes) == ("P", mgp.LEAST_LOADED)
+
+
+def test_when_no_node_admits_the_same_order_runs_and_the_reason_says_busy():
+    nodes = [view("P", primary=True, admitting=False), view("S1", admitting=False, load=0.5)]
+    assert pick("S1", nodes) == ("S1", mgp.LAST + mgp.BUSY)
+    assert pick(None, nodes) == ("P", mgp.LEAST_LOADED + mgp.BUSY)
+
+
+def test_a_node_below_the_memory_floor_sorts_after_one_above_it_and_unknown_is_not_tight():
+    floor = mgp.MEMORY_FLOOR_MB
+    nodes = [
+        view("A", memory_mb=floor - 1),
+        view("B", memory_mb=floor, load=0.5),
+        view("C", memory_mb=None, load=0.75),
+    ]
+    assert pick(None, nodes) == ("B", mgp.LEAST_LOADED)
+    # Above the floor, memory does not order nodes: load and then the id do.
+    nodes = [view("A", memory_mb=floor * 9, load=0.5), view("B", memory_mb=floor, load=0.25)]
+    assert pick(None, nodes) == ("B", mgp.LEAST_LOADED)
+    nodes = [view("B", memory_mb=floor * 9), view("A", memory_mb=None)]
+    assert pick(None, nodes) == ("A", mgp.LEAST_LOADED)
+
+
+def test_a_status_report_carries_admitting_and_memory_and_an_older_one_admits_with_unknown_memory():
+    read = mgp.GatePlacement.read_report
+    old = read({"sessions": 1, "capacity": 4})
+    assert old["admitting"] is True and old["memory_available_mb"] is None
+    new = read({"sessions": 1, "capacity": 4, "admitting": False, "memory_available_mb": 8000})
+    assert new["admitting"] is False and new["memory_available_mb"] == 8000
+    for memory in (-1, True, "8000", 1.5):
+        report = read({"sessions": 0, "capacity": 1, "memory_available_mb": memory})
+        assert report["memory_available_mb"] is None
+
+
+def test_free_memory_is_read_from_meminfo_and_is_unknown_where_it_cannot_be(tmp_path):
+    meminfo = tmp_path / "meminfo"
+    meminfo.write_text("MemTotal:  131072000 kB\nMemAvailable:   8388608 kB\n")
+    assert mgp.GatePlacement.memory_available_mb(str(meminfo)) == 8192
+    meminfo.write_text("MemTotal:  131072000 kB\n")
+    assert mgp.GatePlacement.memory_available_mb(str(meminfo)) is None
+    assert mgp.GatePlacement.memory_available_mb(str(tmp_path / "absent")) is None
+
+
+def test_the_status_document_says_whether_the_node_admits_sessions(tmp_path):
+    config = mgp.Config("S", mgp.SECONDARY, capacity=3)
+    held = {"open": True}
+    placement = mgp.GatePlacement(str(tmp_path), admitting=lambda: held["open"])
+    assert placement.status_document(config)["admitting"] is True
+    held["open"] = False
+    assert placement.status_document(config)["admitting"] is False
+    held["open"] = True
+    (tmp_path / mgp.MAINTENANCE_FILE).write_text(json.dumps({"active": True}))
+    assert placement.status_document(config)["admitting"] is False
+
+
+def test_a_closed_gate_does_not_admit_sessions_and_a_paused_one_does(tmp_path):
+    service = ModelGateService(("127.0.0.1", 0), ("127.0.0.1", 1), str(tmp_path))
+    assert service.placement.admits_now() is True
+    run_record = {"run": "r", "heartbeat": time.time(), "networks": ["10.0.0.0/8"]}
+    (tmp_path / "run.json").write_text(json.dumps(run_record))
+    assert service.placement.admits_now() is False
+    (tmp_path / "pause.json").write_text(json.dumps({"until": time.time() + 600}))
+    assert service.placement.admits_now() is True
 
 
 # -- the ticket ----------------------------------------------------------------------------------
@@ -352,7 +429,7 @@ def quiet(monkeypatch):
 # -- T13: attach at the primary -----------------------------------------------------------------
 
 
-def test_an_attach_at_the_primary_is_served_by_the_primary_when_it_has_room(tmp_path):
+def test_an_attach_at_the_primary_is_served_by_the_primary_when_it_has_room(tmp_path, quiet):
     async def go():
         async with cluster(tmp_path) as c:
             reader, writer, head = await attach_at(c.nodes["P"], ALICE)
@@ -363,6 +440,41 @@ def test_an_attach_at_the_primary_is_served_by_the_primary_when_it_has_room(tmp_
     head, echoed, primary, secondary = run(go())
     assert head.startswith(b"HTTP/1.1 101 ") and echoed == (TEXT, b"hello")
     assert primary == [(TEXT, b"hello")] and secondary == []
+    # Both nodes are empty: the least loaded by id, and the log says where and why.
+    assert "session placed user=alice node=P reason=least_loaded" in quiet
+
+
+def test_a_primary_whose_gate_a_run_holds_closed_places_on_the_secondary(tmp_path, quiet):
+    async def go():
+        async with cluster(tmp_path) as c:
+            run_record = {"run": "night", "heartbeat": time.time(), "networks": ["10.9.0.0/16"]}
+            (c.nodes["P"]["state"] / "run.json").write_text(json.dumps(run_record))
+            reader, writer, head = await attach_at(c.nodes["P"], ALICE)
+            echoed = await say(reader, writer, b"to S")
+            writer.close()
+            return head, echoed, c.frames("P"), c.frames("S")
+
+    head, echoed, primary, secondary = run(go())
+    assert head.startswith(b"HTTP/1.1 101 ") and echoed == (TEXT, b"to S")
+    assert primary == [] and secondary == [(TEXT, b"to S")]
+    assert "session placed user=alice node=S reason=least_loaded" in quiet
+
+
+def test_an_attach_at_the_secondary_logs_where_the_primary_placed_it_and_why(tmp_path, quiet):
+    async def go():
+        async with cluster(tmp_path) as c:
+            (c.nodes["P"]["state"] / mgp.LAST_FILE).write_text(json.dumps({"alice": "S"}))
+            c.nodes["P"]["gate"].placement.last = None
+            reader, writer, head = await attach_at(c.nodes["S"], ALICE)
+            echoed = await say(reader, writer, b"stay")
+            writer.close()
+            return head, echoed, c.frames("S")
+
+    head, echoed, secondary = run(go())
+    assert head.startswith(b"HTTP/1.1 101 ") and echoed == (TEXT, b"stay")
+    assert secondary == [(TEXT, b"stay")]
+    assert "session placed user=alice node=S reason=last via=S" in quiet  # the primary's line
+    assert "session placed user=alice node=S reason=last" in quiet  # the secondary's line
 
 
 def test_a_full_primary_forwards_to_the_secondary_which_gets_no_bearer(tmp_path):
@@ -492,7 +604,7 @@ def test_an_attach_at_the_secondary_stays_when_the_primary_places_it_there(tmp_p
 def test_an_attach_at_the_secondary_whose_last_node_is_the_primary_goes_to_the_primary(tmp_path):
 
     async def go():
-        async with cluster(tmp_path, capacity=1) as c:
+        async with cluster(tmp_path, capacity=2) as c:  # P keeps room: the last node needs it
             first = await attach_at(c.nodes["P"], ALICE)
             await say(first[0], first[1], b"hold")
             # The asker is S, but bob's last node is P: the primary places him on itself.
@@ -715,6 +827,7 @@ def test_the_place_call_names_a_node_from_the_registry_and_a_ticket_for_the_aske
     answer = run(go())
     document = json.loads(body(answer))
     assert status(answer) == 200 and document["node"] == "P"
+    assert document["placed"] == "P" and document["reason"] == mgp.LEAST_LOADED
     claims = mgp.Ticket.claims_of(document["ticket"])
     assert claims["aud"] == "P" and claims["iss"] == "S" and claims["sub"] == "alice"
     assert "host" not in document and "evil" not in json.dumps(document)
@@ -941,7 +1054,9 @@ def test_account_model_skips_incompatible_secondary(tmp_path, entry):
             data = json.loads(path.read_bytes())
             # Both peers have the same measured load. The first by ID is incompatible.
             data["peers"].append({**data["peers"][0], "node_id": "A", "models": ["other"]})
-            (path.parent / mgp.MODELS_FILE).write_text(json.dumps({"bob": "compatible"}))
+            # alice too: under S22 the primary is not preferred, so A ("A" < "P") would win her.
+            models = {"alice": "compatible", "bob": "compatible"}
+            (path.parent / mgp.MODELS_FILE).write_text(json.dumps(models))
             path.write_text(json.dumps(data))
             held = await attach_at(c.nodes["P"], ALICE)
             await say(held[0], held[1], b"hold")
