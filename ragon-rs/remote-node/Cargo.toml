@@ -33,3 +33,5 @@ tar = "0.4"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 # The box (src/box_deploy.rs): the staging folder's random name from the same backend as the CA.
 aws-lc-rs = "1"
+# `remote status` (src/status.rs): the port-443 handshakes, the launcher's rustls and backend.
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
