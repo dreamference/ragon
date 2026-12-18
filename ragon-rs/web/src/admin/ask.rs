@@ -968,6 +968,9 @@ something, only for an action marked proposable, with only inputs you are sure o
 A node is named only by its id from FLEET; \"this node\" is the TARGET NODE. \"This account\", \"this group\" \
 or \"this invitation\" is the SELECTED ROW of that kind; with none, ask which. When something needed is missing, \
 or two nodes or objects fit, leave \"propose\" null and \"ask\" which. \
+A request that says which one (the last, the latest, the newest) is not ambiguous: do not ask. \
+Never ask for an input that is optional or has a default; leave it out. \
+List in \"cite\" every fact your answer states. \
 Words in this box never confirm the PENDING REVIEW: to go ahead, point at its confirm button on the page. \
 Set \"dismiss\" true only when the administrator asks to drop, cancel or forget the PENDING REVIEW.";
 
@@ -1152,6 +1155,16 @@ fn has_digit(word: &str) -> bool {
     word.chars().any(|c| c.is_ascii_digit())
 }
 
+/// Words that carry no fact: `stated_facts` skips them on both sides, so "the forge has no role here" is
+/// stated by "this forge has no role here".
+const PLAIN_WORDS: &[&str] = &["the", "a", "an", "of", "is", "are", "its", "this", "it", "to", "and", "that", "there"];
+
+fn fact_words(text: &str) -> Vec<String> {
+    let mut words = value_words(text);
+    words.retain(|word| !PLAIN_WORDS.contains(&word.as_str()));
+    words
+}
+
 /// A number (`0`, `64.4`, `0.9.11`), not a name with a digit in it (`gb10`).
 fn is_number(word: &str) -> bool {
     word.starts_with(|c: char| c.is_ascii_digit())
@@ -1174,13 +1187,13 @@ fn states(said: &[String], value: &[String]) -> bool {
 /// right beside its neighbours ("0 sessions" is not stated by "0 problems, 3 sessions"). A
 /// value of one word without a digit is too plain to count as stated.
 fn stated_facts<'a>(question: &'a Question, answer: &str) -> Vec<&'a Fact> {
-    let said = value_words(answer);
+    let said = fact_words(answer);
     question
         .facts
         .iter()
         .filter(|fact| fact.node.as_deref().is_none_or(|node| node == question.node))
         .filter(|fact| {
-            let words = value_words(&fact.value);
+            let words = fact_words(&fact.value);
             (words.len() >= 2 || words.iter().any(|word| has_digit(word))) && states(&said, &words)
         })
         .collect()
@@ -2059,6 +2072,26 @@ mod tests {
         assert!(states(&words("It is at 64.4 °C."), &words("64.4 °C")));
         assert!(states(&words("Version 0.9.9.2 is installed."), &words("version 0.9.9.2")));
         assert!(!states(&words("anything"), &[]));
+    }
+
+    /// Ask conformance rows 13 and 87/40: the model words a fact with its own articles, and asks what the
+    /// request already says. A plain word does not stop an answer from stating a fact.
+    #[test]
+    fn an_answer_with_other_plain_words_still_states_the_fact() {
+        let said = |text: &str| fact_words(text);
+        let role = fact_words("the forge has no role here");
+        assert!(states(&said("This forge has no role here."), &role));
+        assert!(!states(&said("This forge has a mirror here."), &role));
+        let zero = fact_words("0 sessions");
+        assert!(states(&said("There are 0 sessions in use."), &zero));
+        assert!(!states(&said("There are 0 problems and 3 sessions."), &zero));
+    }
+
+    #[test]
+    fn the_instructions_do_not_ask_what_the_request_already_says_and_cite_what_they_state() {
+        assert!(INSTRUCTIONS.contains("(the last, the latest, the newest) is not ambiguous: do not ask"));
+        assert!(INSTRUCTIONS.contains("Never ask for an input that is optional or has a default"));
+        assert!(INSTRUCTIONS.contains("List in \"cite\" every fact your answer states."));
     }
 
     #[test]
