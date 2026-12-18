@@ -283,6 +283,76 @@ def test_older_apple_silicon_with_enough_memory_is_admitted_as_slower(tmp_path, 
     assert "❌" not in result.stdout
 
 
+def test_older_apple_silicon_installs_in_the_release_mode_and_says_the_slower_mode(
+    tmp_path, release_server
+):
+    # The release's mode for older chips is one line of install.sh, one of the modes it takes.
+    script = (REPO_ROOT / "install.sh").read_text()
+    older = re.search(r"^MAC_OLDER_MODE=(\S+)$", script, re.M).group(1)
+    modes = re.search(r'^MAC_MODES="([^"]+)"$', script, re.M).group(1).split()
+    assert older in modes and modes[:2] == ["standard", "slower"]
+    standard = dry_run(
+        tmp_path,
+        release_server,
+        FAKE_CHIP="Apple M2 Ultra",
+        FAKE_MEM_GB="192",
+        RAGON_MAC_MODE="standard",
+    )
+    assert standard.returncode == 0 and "Slower mode" not in standard.stdout, standard.stdout
+    slower = dry_run(
+        tmp_path,
+        release_server,
+        FAKE_CHIP="Apple M2 Ultra",
+        FAKE_MEM_GB="192",
+        RAGON_MAC_MODE="slower",
+    )
+    assert slower.returncode == 0, slower.stdout + slower.stderr
+    assert (
+        "⚠️  Slower mode: one conversation at a time (a second one waits for the first) (slower)"
+        in slower.stdout
+    )
+    assert "in the mode slower: Slower mode: one conversation at a time" in slower.stdout
+    bad = dry_run(
+        tmp_path,
+        release_server,
+        FAKE_CHIP="Apple M2 Ultra",
+        FAKE_MEM_GB="192",
+        RAGON_MAC_MODE="fast",
+    )
+    assert (
+        bad.returncode == 1
+        and "RAGON_MAC_MODE=fast: the node takes one of: standard slower slower-fp8" in bad.stdout
+    )
+    assert not (tmp_path / "sudo.log").exists()
+
+
+@pytest.mark.parametrize(
+    "mode, line",
+    [
+        ("standard", "bin/ragon server install"),
+        ("slower", "env RAGON_MAC_MODE=slower {ragon} server install"),
+        ("slower-fp8", "env RAGON_MAC_MODE=slower RAGON_METAL_PROJ=fp8 {ragon} server install"),
+    ],
+)
+def test_the_mode_reaches_the_service_through_sudo(tmp_path, release_server, mode, line):
+    # sudo passes no environment, so the mode goes on `ragon server install`'s own line.
+    result = installed(
+        tmp_path,
+        release_server,
+        "--no-model",
+        FAKE_CHIP="Apple M2 Ultra",
+        FAKE_MEM_GB="192",
+        RAGON_MAC_MODE=mode,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    ragon = tmp_path / "mac/lib/bin/ragon"
+    sudo = logged(tmp_path, "sudo.log")
+    assert line.format(ragon=ragon) in sudo
+    if mode == "standard":
+        assert "RAGON_MAC_MODE" not in sudo
+    assert f"(ragon server install, mode {mode})" in result.stdout
+
+
 def test_an_m5_is_full_speed(tmp_path, release_server):
     result = dry_run(tmp_path, release_server, FAKE_CHIP="Apple M5 Max")
     assert result.returncode == 0, result.stdout + result.stderr
