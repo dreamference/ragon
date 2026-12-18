@@ -2869,6 +2869,13 @@ fn is_destructive(action: &str, risk: &str) -> bool {
             .any(|op| op.binding == registry::Binding::Catalogue && op.destructive && op.id == action)
 }
 
+/// Whether the request needs the password again (step-up): every destructive action, and a risky
+/// one over the overlay. The run checks this and the Ask review card announces it, so the card never
+/// promises a confirmation that the node then refuses with `step-up required`.
+pub(crate) fn needs_step_up(action: &str, risk: &str, reach: Reach) -> bool {
+    is_destructive(action, risk) || (risk == "risky" && reach == Reach::Overlay)
+}
+
 /// `admin/run` and v1 named catalogue operations.
 async fn run(
     server: &Arc<Server>,
@@ -3025,7 +3032,7 @@ async fn run(
         }
     }
     let destructive = is_destructive(&action, &risk);
-    let needs_step_up = destructive || (risk == "risky" && caller.reach == Reach::Overlay);
+    let needs_step_up = needs_step_up(&action, &risk, caller.reach);
     let mut confirmed_key = false;
     if let Some(key) = caller.key.as_deref() {
         let scoped = submission.and_then(|_| parts.keys.scoped_grant(key, &caller.user_id, &caller.key_hash, &action));
