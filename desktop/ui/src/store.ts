@@ -53,6 +53,8 @@ export interface ThreadView {
   pause?: ThreadPause | null;
   /** The thread came back from systemError: what ran meanwhile never reached this window, so it is read again. */
   stale?: boolean;
+  /** The turn that was running here when the thread came back: the read settles it, and only it. */
+  lostTurnId?: string | null;
 }
 
 /**
@@ -241,7 +243,7 @@ function onNotification(state: WorkState, notification: ServerNotification): Wor
       return withThread(state, threadId, (view) => {
         const back = view.thread.status.type === "systemError" && status.type !== "systemError" && status.type !== "active";
         const changed = { ...view, thread: { ...view.thread, status }, pause: null };
-        return back ? { ...changed, activeTurnId: null, stale: true } : changed;
+        return back ? { ...changed, activeTurnId: null, stale: true, lostTurnId: view.activeTurnId } : changed;
       });
     }
     case "thread/name/updated": {
@@ -446,8 +448,9 @@ export function rowMark(view: ThreadView | undefined, listed: Thread): "paused" 
 
 /**
  * A thread as the server answered it, laid over what this window holds of it (`mergedTurns`). Read
- * again after a pause (`settled`), a turn the window still has running that the answer does not
- * list was lost with its node: it is shown interrupted, not running for ever.
+ * again after a pause (`settled`), the turn that was running when the thread came back
+ * (`lostTurnId`) and that the answer does not list was lost with its node: it is shown interrupted,
+ * not running for ever. A turn that started since (held input delivered on return) runs on.
  */
 function laidOver(state: WorkState, answered: Thread, settled = false): WorkState {
   const known = state.threads[answered.id];
@@ -455,7 +458,8 @@ function laidOver(state: WorkState, answered: Thread, settled = false): WorkStat
   const fresh = emptyView(thread);
   const merged = known ? mergedTurns(fresh.turns, known.turns) : fresh.turns;
   const listed = new Set(fresh.turns.map((turn) => turn.id));
-  const turns = settled ? merged.map((turn) => (listed.has(turn.id) || turn.status !== "inProgress" ? turn : { ...turn, status: "interrupted" as const })) : merged;
+  const lost = settled ? known?.lostTurnId : null;
+  const turns = lost ? merged.map((turn) => (turn.id === lost && !listed.has(turn.id) && turn.status === "inProgress" ? { ...turn, status: "interrupted" as const } : turn)) : merged;
   const view = { ...fresh, turns, activeTurnId: activeTurn(turns), usage: known?.usage ?? null, pause: known?.pause ?? null };
   return { ...state, threads: { ...state.threads, [thread.id]: view } };
 }
