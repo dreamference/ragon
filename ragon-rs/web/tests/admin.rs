@@ -3550,6 +3550,19 @@ async fn ask_answers_with_the_local_model_as_the_admin_and_runs_only_status_read
 }
 
 #[tokio::test]
+async fn ask_asks_the_model_with_thinking_off() {
+    let (model, seen) = local_model(r#"{"answer": "Use Accounts."}"#).await;
+    let env = env_with_model("ask-no-thinking", true, &[], Some(model)).await;
+    let (status, body) = send(&env, &ask(ask_body("Who chooses a new user's password?"))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let seen = seen.lock().unwrap().clone();
+    let chat = seen.iter().find(|line| line.starts_with("POST /v1/chat/completions")).expect("the model was asked");
+    let sent: Value = serde_json::from_str(chat.split_once(" | ").unwrap().1.rsplit_once(" | ").unwrap().0).unwrap();
+    assert_eq!(sent["chat_template_kwargs"], json!({ "enable_thinking": false }), "{sent}");
+    assert_eq!((sent["max_tokens"].as_u64(), sent["temperature"].as_u64(), sent["stream"].as_bool()), (Some(768), Some(0), Some(false)));
+}
+
+#[tokio::test]
 async fn ask_cites_the_node_s_own_status_read_with_its_node_and_time() {
     let (model, _) = local_model(r#"{"answer": "The second node's last backup failed: the share did not answer.", "cite": ["fact.dashboard.problems@22222222-2222-4222-8222-222222222222", "fact.dashboard.problems@99999999-9999-4999-8999-999999999999"]}"#).await;
     let env = env_with_model("ask-status", true, &[], Some(model)).await;
