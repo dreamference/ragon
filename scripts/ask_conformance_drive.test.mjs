@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
-import { act, confirmation, decide, leftBehind, openArea, signInLink } from "./ask_conformance_drive.mjs";
+import { act, confirmation, decide, follow, leftBehind, openArea, signInLink } from "./ask_conformance_drive.mjs";
 
 const driver = fileURLToPath(new URL("./ask_conformance_drive.mjs", import.meta.url));
 
@@ -433,4 +433,43 @@ test("a fresh-login attempt keeps no shared token and needs a login command", ()
   assert.deepEqual(storedLogin({}, "tok"), { token: "tok" });
   assert.deepEqual(storedLogin({ freshLogin: "yes", login: "cmd" }, "tok"), { token: null });
   assert.throws(() => storedLogin({ freshLogin: "yes" }, "tok"), /needs --login/);
+});
+
+// A destination link and a page whose shell marks `current` as the open area (or nothing).
+function destinationPage({ control, area }, current, focused = null) {
+  const attrs = { "data-control": control, "data-area": area };
+  const link = { count: async () => 1, first: () => link, getAttribute: async name => attrs[name] ?? null, click: async () => {} };
+  const page = {
+    waitForFunction: async (run, arg) => {
+      const was = globalThis.document;
+      globalThis.document = {
+        activeElement: focused && { closest: () => ({ getAttribute: () => focused }) },
+        querySelector: selector => (current && selector.includes(`area-${current}"][aria-current`) ? {} : null),
+      };
+      try {
+        const found = run(arg);
+        if (!found) throw new Error("timeout");
+        return { jsonValue: async () => found };
+      } finally { globalThis.document = was; }
+    },
+  };
+  const turn = { getByTestId: () => link };
+  return { page, turn };
+}
+
+test("a page destination lands when the shell shows that page's area", async () => {
+  const { page, turn } = destinationPage({ control: "", area: "keys" }, "keys");
+  assert.deepEqual(await follow(page, turn), { id: "keys", highlighted: true });
+});
+
+test("a page destination that leaves another area open does not land", async () => {
+  const { page, turn } = destinationPage({ control: "", area: "keys" }, "dashboard");
+  assert.deepEqual(await follow(page, turn), { id: null, highlighted: false });
+});
+
+test("a control destination still needs focus on that control", async () => {
+  const hit = destinationPage({ control: "keys.filter-scope", area: "keys" }, "keys", "keys.filter-scope");
+  assert.equal((await follow(hit.page, hit.turn)).id, "keys.filter-scope");
+  const miss = destinationPage({ control: "keys.filter-scope", area: "keys" }, "keys");
+  assert.deepEqual(await follow(miss.page, miss.turn), { id: null, highlighted: false });
 });
