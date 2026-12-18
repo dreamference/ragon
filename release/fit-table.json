@@ -45,7 +45,7 @@
       "id": "apple-m5",
       "match": {
         "os": "macos",
-        "cpu_brand_re": "^Apple M5"
+        "cpu_brand_re": "^Apple M([5-9]|[1-9][0-9])"
       },
       "engine": true,
       "min_os": "27.2",

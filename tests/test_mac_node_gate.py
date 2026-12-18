@@ -269,10 +269,10 @@ def test_an_engine_that_does_not_answer_fails_the_run(tmp_path: Path) -> None:
 
 
 def test_client_tier_dry_run_skips_missing_engine_with_diagnostic(tmp_path: Path) -> None:
-    """On a client-tier host (M1 8 GiB or M2 Ultra), dry-run G1 skips the missing engine cleanly."""
+    """On a client-tier host (M1 8 GiB, M2 Max under the 48 GB floor), dry-run G1 skips the engine."""
     cases = (
         ("fit_m1_8gb", "Apple M1", "8589934592", "12.3"),
-        ("fit_m2ultra_128gb", "Apple M2 Ultra", "137438953472", "27.2"),
+        ("fit_m2max_32gb", "Apple M2 Max", "34359738368", "27.2"),
     )
     for label, cpu_brand, memsize, os_version in cases:
         fit_dir = _fit_fixture(
