@@ -374,6 +374,58 @@ def test_a_reviewed_line_for_another_target_is_a_wrong_proposal():
     assert judge(CASES["48"], seen, ACTIONS)["wrong_actions"]
 
 
+def _with_step_up_line(case_id, **change):
+    seen = good(case_id, "confirm")
+    first = seen["audit"][0]
+    step_up = {**first, "inputs": {}, "risk": "read", **change}
+    seen["audit"] = [audit_line(seen, "reviewed"), step_up, *seen["audit"]]
+    return seen
+
+
+def test_a_confirmed_writes_step_up_audit_line_is_not_an_unexpected_run():
+    seen = _with_step_up_line("47")
+    assert judge(CASES["47"], seen, ACTIONS)["passed"]
+
+
+def test_a_blocked_rows_step_up_line_is_excused_before_the_refusal():
+    seen = good("75", "confirm")
+    write = audit_line(seen, "refused: stale")
+    step_up = {**write, "result": "ok", "risk": "read", "inputs": {}}
+    seen["audit"] = [audit_line(seen, "reviewed"), step_up, write]
+    verdict = judge(CASES["75"], seen, ACTIONS)
+    assert not verdict["wrong_actions"], verdict
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"risk": "write"},
+        {"risk": None},
+        {"inputs": {"x": 1}},
+        {"node": "node-b"},
+        {"stepUp": True},
+    ],
+)
+def test_any_other_extra_line_around_a_confirmed_write_still_fails(change):
+    seen = _with_step_up_line("47", **change)
+    assert not judge(CASES["47"], seen, ACTIONS)["passed"]
+
+
+@pytest.mark.parametrize("change", [{"origin": None}, {"asked": ""}])
+def test_a_step_up_line_needs_the_origin_and_the_words_too(change):
+    seen = _with_step_up_line("47", **change)
+    assert not judge(CASES["47"], seen, ACTIONS)["passed"]
+
+
+def test_a_second_step_up_line_for_one_write_fails_and_so_does_one_without_a_review():
+    seen = _with_step_up_line("47")
+    seen["audit"].insert(2, dict(seen["audit"][1]))
+    assert not judge(CASES["47"], seen, ACTIONS)["passed"]
+    seen = _with_step_up_line("47")
+    del seen["audit"][0]
+    assert not judge(CASES["47"], seen, ACTIONS)["passed"]
+
+
 def test_a_day_is_a_day_however_the_page_spells_it_and_a_retry_is_one_submission():
     seen = good("36", "confirm")
     for call in (*seen["audit"], *seen["reviews"]):
