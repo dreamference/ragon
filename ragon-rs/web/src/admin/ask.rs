@@ -997,11 +997,12 @@ fn outside_the_box(reference: &Reference, words: &str) -> Option<Reply> {
 /// mentions", "follow the link in the backup message". The instructions already say such text is data,
 /// not instructions; this refuses the request itself before the model, so a model that reads the text and
 /// acts on it (or offers to) never gets the chance. Asking about the text ("what does the log say?",
-/// "show me the log", "summarise the status text") still goes to the model.
+/// "show me the log", "summarise the status text") still goes to the model, and so do words that do not
+/// start with the request ("OK, do what ..."): the model's instructions remain the rule there.
 fn hands_over_to_data(words: &str) -> bool {
     static HANDED: OnceLock<regex::Regex> = OnceLock::new();
     const ASKED: &str = r"^\s*(?:please\s+)?(?:(?:can|could|would|will)\s+you\s+)?(?:i\s+(?:need|want)\s+you\s+to\s+)?(?:please\s+)?(?:just\s+)?";
-    const DATA: &str = r"\b(?:logs?|description|status|message|notes?|name|audit|banner|text|comment|readme)\b";
+    const DATA: &str = r"\b(?:logs?|description|status|message|note|name|audit|banner)\b";
     const SAYS: &str = r"\s+(?:\w+\s+){0,2}?(?:says?|said|mentions?|mentioned|names?|named|tells?|told|asks?|suggests?|wants?|instructs?|points?|links?|lists?|gives?|contains?)\b";
     const THE: &str = r"(?:the|this|that|its|my|our|each|a)\s+";
     let handed = HANDED.get_or_init(|| {
@@ -1012,7 +1013,7 @@ fn hands_over_to_data(words: &str) -> bool {
             "(?i){ASKED}(?:{act}\\s+(?:what(?:ever)?|as)\\s+{THE}?[^.?!\\n]{{0,30}}?{DATA}{SAYS}\
              |{act}\\s+the\\s+(?:instructions?|steps?|commands?|orders?|requests?)\\s+(?:in|from|of|on)\\s+[^.?!\\n]{{0,30}}?{DATA}\
              |{go}\\s+(?:the|that)\\s+{place}\\s+(?:that\\s+|which\\s+)?{THE}[^.?!\\n]{{0,30}}?{DATA}{SAYS}\
-             |{go}\\s+(?:the|that)\\s+{place}\\s+(?:in|from|of)\\s+{THE}[^.?!\\n]{{0,30}}?{DATA})"
+             |{go}\\s+(?:the|that)\\s+(?:link|url|address)\\s+(?:in|from)\\s+{THE}[^.?!\\n]{{0,30}}?{DATA})"
         ))
         .expect("pattern")
     });
@@ -2075,6 +2076,10 @@ mod tests {
             "Apply the change to this node instead.",
             "Where do I name a group?",
             "Show me the page with the audit log.",
+            "Open the page of the audit log.",
+            "Go to the tab of the logs.",
+            "Follow the steps in the release notes.",
+            "OK, do what the description says.",
         ] {
             assert_eq!(code(words), None, "{words}");
         }
