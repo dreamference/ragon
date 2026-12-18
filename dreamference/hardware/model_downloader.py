@@ -95,7 +95,7 @@ class ModelDownloader:
         home = cls.get_hf_home().absolute()
         hub = cls.get_hf_cache_dir().absolute()
         for path in (home, hub):
-            if VOLUME_SEPARATOR in str(path):
+            if VOLUME_SEPARATOR in str(path)[len(path.drive) :]:
                 raise ValueError(f"{path} cannot be mounted into the container: rename it")
         # As the user: Docker would create a missing source as root (HostMountSources). Imported
         # here: dreamference.config imports this package, so a top-level import is a cycle.
