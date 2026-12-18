@@ -85,7 +85,7 @@ curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/instal
 What you see:
 
 - **The installer** prints `⚠️  Older-Mac mode: this Mac is older Apple silicon, so conversations are limited to 64K tokens of context (older)` in its checks (the `slower` modes add ", and it serves one conversation at a time (a second one waits for the first)"), and names the mode in the node daemon's line.
-- **`ragon`** on any computer that uses the node prints, when a session starts: `Older-Mac mode: this Mac is older Apple silicon, so answers come more slowly than on an M5, so conversations are limited to 64K tokens of context.` (the cap is the engine's reported `max_context`; in the `slower` mode the line continues ", and it serves one conversation at a time (a second one waits for the first)."). The label comes from what the node's engine reports it runs (`gpu_path` `fallback` in its `/model_info`), never from the chip's name, so an engine that does not report it shows no label.
+- **`ragon`** on any computer that uses the node prints, when a session starts: `Older-Mac mode: the node's Mac is older Apple silicon, so conversations are limited to 64K tokens of context and answers come more slowly than on an M5.` (the cap is the engine's reported `max_context`; in the `slower` mode the line continues ", and it serves one conversation at a time (a second one waits for the first)."). The label comes from what the node's engine reports it runs (`gpu_path` `fallback` in its `/model_info`), never from the chip's name, so an engine that does not report it shows no label.
 
 ## Where it is slower today
 
