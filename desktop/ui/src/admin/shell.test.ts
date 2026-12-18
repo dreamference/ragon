@@ -615,6 +615,8 @@ it("labels single and multiple node choices while preserving their catalogue IDs
   const view = render(h(AdminPage, { area: "nodes", node, transport, session: { ...admin, accounts: false }, openJob: noop }));
   expect(view).toContain(`<option value="${memberId}">East</option>`);
   expect(view).toContain(`value="${otherId}"/> West</label>`);
+});
+
 it("shows the serving certificate warning across admin pages and drops an oversized value", async () => {
   for (const warning of ["Certificate expired", "x".repeat(1025), null]) {
     const transport = await connectAdmin(async ({ type }) => type === "admin/nodes"
