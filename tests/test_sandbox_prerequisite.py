@@ -46,6 +46,15 @@ def machine(monkeypatch, tmp_path):
 
     monkeypatch.setattr(HostSafetySetup, "_run_as_root", classmethod(run_as_root))
     monkeypatch.setattr(sandbox_prerequisite.shutil, "which", lambda name: "/usr/bin/" + name)
+    if sandbox_prerequisite.os.name == "nt":
+        real_realpath = sandbox_prerequisite.os.path.realpath
+        monkeypatch.setattr(
+            sandbox_prerequisite.os.path,
+            "realpath",
+            lambda path, **kw: (
+                str(path) if str(path).startswith("/") else real_realpath(path, **kw)
+            ),
+        )
     monkeypatch.setattr(
         NightShiftScheduler,
         "systemctl",
