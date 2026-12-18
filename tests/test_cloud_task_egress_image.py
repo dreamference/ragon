@@ -13,7 +13,14 @@ from pathlib import Path
 import pytest
 
 from dreamference.remote import cloud_task_image as image
-from dreamference.remote.cloud_task_egress import FORWARD_FILE, SLOTS, TaskEgress, subprocess_runner
+from dreamference.remote.cloud_task_egress import (
+    FORWARD_FILE,
+    SLOT_TRIES,
+    SLOTS,
+    TaskEgress,
+    ipv6_file,
+    subprocess_runner,
+)
 from dreamference.remote.cloud_task_isolation import Isolation
 from dreamference.remote.cloud_task_rules import IMAGE
 from dreamference.remote.cloud_task_sandbox import Sandbox
@@ -24,12 +31,13 @@ PRIMARY, PORT = "10.20.30.40", 8000
 class Kernel:
     """Records every command, keeps the rules a command applied, and can fail one on demand."""
 
-    def __init__(self, fail_on=None, forward="1", hide_rules=False):
+    def __init__(self, fail_on=None, forward="1", hide_rules=False, ipv6_off="1"):
         self.log: list[list[str]] = []
         self.inside: dict[str, str] = {}
         self.host: dict[str, str] = {}
         self.fail_on = fail_on
         self.forward = forward
+        self.ipv6_off = ipv6_off
         self.hide_rules = hide_rules
         self.existing: set[str] = (
             set()
@@ -87,8 +95,8 @@ class Kernel:
             return 0, "" if self.hide_rules else self.inside.get(argv[3], "")
         elif argv[-4:-1] == ["list", "table", "ip"]:
             return 0, "" if self.hide_rules else self.host.get(argv[-1].rsplit("_", 1)[1], "")
-        elif argv == ["cat", FORWARD_FILE]:
-            return 0, self.forward + "\n"
+        elif argv[0] == "cat":  # the forwarding switch, or the veth's IPv6 switch
+            return 0, (self.forward if argv == ["cat", FORWARD_FILE] else self.ipv6_off) + "\n"
         elif argv[:3] == ["ip", "netns", "delete"]:
             self.inside.pop(argv[3], None)
         return self.probe(argv)
@@ -113,9 +121,9 @@ class Kernel:
         return 0, ""
 
 
-def egress(kernel=None, primary=PRIMARY, port=PORT):
+def egress(kernel=None, primary=PRIMARY, port=PORT, tries=SLOT_TRIES):
     kernel = kernel or Kernel()
-    return TaskEgress(primary, port, kernel), kernel
+    return TaskEgress(primary, port, kernel, tries), kernel
 
 
 # -- the rules say one destination ------------------------------------------------------------------
@@ -198,7 +206,7 @@ def test_every_failing_command_removes_only_what_it_made():
     node, _ = egress()
     steps = [argv for argv, _ in node.setup_commands("ragon-task-x", 0)]
     for index, step in enumerate(steps):
-        node, kernel = egress(Kernel(fail_on=" ".join(step)))
+        node, kernel = egress(Kernel(fail_on=" ".join(step)), tries=1)
         assert node.make("ragon-task-x") is False
         assert node.slots == {}
         assert kernel.owned == set()  # everything this call created is gone again
@@ -216,7 +224,7 @@ def test_every_failing_command_removes_only_what_it_made():
 def test_a_resource_that_already_exists_survives_a_failed_make(taken):
     kernel = Kernel()
     kernel.existing.add(taken)
-    node, _ = egress(kernel)
+    node, _ = egress(kernel, tries=1)
     assert node.make("ragon-task-x") is False and node.slots == {}
     assert taken not in kernel.deleted
     assert kernel.owned == set()
@@ -225,11 +233,47 @@ def test_a_resource_that_already_exists_survives_a_failed_make(taken):
 def test_the_second_worker_on_the_same_slot_is_refused_and_leaves_the_first_alone():
     kernel = Kernel()
     first, _ = egress(kernel)
-    second, _ = egress(kernel)
+    second, _ = egress(kernel, tries=1)
     assert first.make("ragon-task-a")
     assert second.make("ragon-task-b") is False  # same slot 0: the table claim collides
     assert {"table:ragon_task_0", "netns:ragon-task-a", "link:rth0"} <= kernel.owned
     assert "ragon_task_0" in kernel.host["0"] and "ragon-task-a" in kernel.inside
+
+
+def test_a_taken_or_stale_table_moves_the_task_to_the_next_slot_and_is_left_alone():
+    kernel = Kernel()
+    kernel.existing |= {"table:ragon_task_0", "table:ragon_task_1"}  # a dead worker's leftovers
+    node, _ = egress(kernel)
+    assert node.make("ragon-task-x") and node.slots == {"ragon-task-x": 2}
+    assert not kernel.deleted and "ragon_task_2" in kernel.host["2"]
+    second, _ = egress(kernel)  # another worker process: slot 2 is held by its table now
+    assert second.make("ragon-task-y") and second.slots == {"ragon-task-y": 3}
+
+
+def test_slot_probing_is_bounded_and_a_later_failure_does_not_probe_on():
+    kernel = Kernel()
+    kernel.existing |= {f"table:ragon_task_{n}" for n in range(SLOT_TRIES)}
+    node, _ = egress(kernel)
+    assert node.make("ragon-task-x") is False and node.slots == {}
+    creates = [c for c in kernel.log if c[:3] == ["nft", "create", "table"]]
+    assert len(creates) == SLOT_TRIES and not kernel.deleted
+    node, kernel = egress(Kernel(fail_on="ip netns add"))
+    assert node.make("ragon-task-x") is False
+    assert [c for c in kernel.log if c[:3] == ["nft", "create", "table"]] == [
+        ["nft", "create", "table", "ip", "ragon_task_0"]
+    ]
+
+
+def test_the_host_side_of_the_veth_has_ipv6_off_before_it_comes_up_and_is_read_back():
+    node, kernel = egress()
+    assert node.make("ragon-task-a")
+    flat = [" ".join(c) for c in kernel.log]
+    off = flat.index("sysctl -q -w net.ipv6.conf.rth0.disable_ipv6=1")
+    assert off < flat.index("ip link set rth0 up")
+    assert f"cat {ipv6_file('rth0')}" in flat
+    node, kernel = egress(Kernel(ipv6_off="0"))
+    assert node.make("ragon-task-a") is False and node.slots == {}
+    assert ["ip", "netns", "delete", "ragon-task-a"] in kernel.log
 
 
 @pytest.mark.parametrize("what", ["rules_missing", "no_forwarding"])
@@ -670,7 +714,7 @@ def test_the_table_reservation_outlives_the_link_and_namespace_removal():
 def test_an_overlapping_worker_cannot_take_the_slot_while_the_first_is_dropping():
     kernel = Kernel()
     first, _ = egress(kernel)
-    second, _ = egress(kernel)
+    second, _ = egress(kernel, tries=1)
     assert first.make("ragon-task-a")
     seen = {}
     original = kernel.__call__
@@ -692,7 +736,7 @@ def test_an_overlapping_worker_cannot_take_the_slot_while_the_first_is_dropping(
 def test_a_failed_removal_keeps_ownership_and_the_reservation_then_retries():
     kernel = Kernel()
     node, _ = egress(kernel)
-    other, _ = egress(kernel)
+    other, _ = egress(kernel, tries=1)
     assert node.make("ragon-task-a")
     kernel.stuck.add("ip netns delete ragon-task-a")
     node.drop("ragon-task-a")
@@ -752,7 +796,7 @@ def test_failed_removal_requires_a_complete_inventory(resource, delete, inventor
     node.drop("ragon-task-a")
     assert resource in kernel.owned and "table:ragon_task_0" in kernel.owned
     assert node.slots == {"ragon-task-a": 0}
-    assert not egress(kernel)[0].make("ragon-task-b")
+    assert not egress(kernel, tries=1)[0].make("ragon-task-b")
     kernel.stuck.clear()
     node.run = kernel
     node.drop("ragon-task-a")
@@ -782,7 +826,7 @@ def test_failed_setup_keeps_only_the_acquired_resources_until_retry(failure, stu
     assert node.slots == {"ragon-task-a": 0}
     assert "table:ragon_task_0" in kernel.owned
     kernel.fail_on = None
-    assert not egress(kernel)[0].make("ragon-task-b")
+    assert not egress(kernel, tries=1)[0].make("ragon-task-b")
     kernel.stuck.clear()
     node.drop("ragon-task-a")
     assert not node.slots and not kernel.owned
@@ -803,7 +847,7 @@ def test_retry_does_not_remove_a_resource_again_after_confirming_its_deletion():
 
 def test_lost_table_delete_reply_cannot_release_another_workers_reservation():
     first, kernel = egress()
-    second, _ = egress(kernel)
+    second, _ = egress(kernel, tries=1)
     assert first.make("ragon-task-a")
 
     def lost_reply(argv, stdin=""):
@@ -830,7 +874,7 @@ def test_runner_rejects_excess_output_before_accepting_a_successful_inventory():
 
 def test_colliding_workspace_and_stale_release_preserve_the_live_task(tmp_path):
     first, kernel = egress()
-    second, _ = egress(kernel)
+    second, _ = egress(kernel, tries=1)
     root = str(tmp_path / "jobs")
     left = Isolation(root, first.make, first.drop)
     right = Isolation(root, second.make, second.drop)
@@ -892,7 +936,7 @@ def _contend_for_slot(peer):
         return peer.recv()
 
     with peer:
-        contender = TaskEgress(PRIMARY, PORT, run)
+        contender = TaskEgress(PRIMARY, PORT, run, tries=1)
         peer.send(("result", contender.make("ragon-task-b"), contender.slots))
 
 

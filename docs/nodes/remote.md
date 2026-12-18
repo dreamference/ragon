@@ -225,6 +225,11 @@ ragon apply <task_id>
 When a messenger bridge is enabled (`sync_notices_to`), a short notice arrives when the task
 finishes.
 
+On a Linux node each task gets a network namespace whose only way out is the primary's gate. The
+node needs IPv4 forwarding on (`net.ipv4.ip_forward = 1`, which the node install sets) and IPv6
+available in the kernel: the host side of each task's link has IPv6 switched off, and a node where
+either switch cannot be set or read back refuses the task rather than running it unfenced.
+
 ## What does this change about privacy?
 
 The relay box sees that devices connect and, when it carries traffic, how much, but not the
