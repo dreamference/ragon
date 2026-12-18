@@ -330,12 +330,15 @@ MAC_FULL_SPEED_CHIP=5   # Apple M5 or later runs at full speed; older Apple sili
 MAC_SLOWER_MIN_GB=48    # older Apple silicon needs this much for the full context (the fit table's min_memory_gb)
 MAC_SUPPORT_NOTE="M5: full speed; older Apple silicon with enough memory: supported, slower (proven on M2 Ultra; other chips expected, not proven)"
 # The node's mode on older Apple silicon (owner ruling S29; docs/nodes/mac.md "Slower mode"):
-# standard serves the memory's recipe; slower serves one conversation at a time (RAGON_MAC_MODE=slower);
+# standard serves the memory's recipe; older caps the context at 64K tokens (RAGON_MAC_MODE=older: the
+# largest size whose whole timing-table row passes the bar on older chips; the M5 class keeps its
+# context); slower is older with one conversation at a time (RAGON_MAC_MODE=slower);
 # slower-fp8 is slower with the projections as shipped (RAGON_METAL_PROJ=fp8). This one line switches
 # it for every older chip; RAGON_MAC_MODE in the installer's environment overrides it on any chip.
-MAC_OLDER_MODE=standard
-MAC_MODES="standard slower slower-fp8"
-MAC_SLOWER_LABEL="Slower mode: one conversation at a time (a second one waits for the first)"
+MAC_OLDER_MODE=older
+MAC_MODES="standard older slower slower-fp8"
+MAC_OLDER_LABEL="Older-Mac mode: this Mac is older Apple silicon, so conversations are limited to 64K tokens of context"
+MAC_SLOWER_LABEL="$MAC_OLDER_LABEL, and it serves one conversation at a time (a second one waits for the first)"
 MAC_MIN_MACOS=27.2      # the engine release's floor (the fit table's min_os)
 MAC_SMALL_BELOW_GB=36   # below this the Mac starts with the warning (recipes: small_memory_below_gb)
 MAC_SMALL_WARNING="This Mac has less memory than the model is sized for (36 GB). It starts, but expect one short conversation at a time and refused requests while other apps use memory."
@@ -381,7 +384,7 @@ mac_node_checks() {
     if [ "$MAC_SLOWER" = 1 ]; then MAC_MODE="$MAC_OLDER_MODE"; fi
     MAC_MODE="${RAGON_MAC_MODE:-$MAC_MODE}"
     case " $MAC_MODES " in
-        *" $MAC_MODE "*) [ "$MAC_MODE" = standard ] || say "  ⚠️  $MAC_SLOWER_LABEL ($MAC_MODE)" ;;
+        *" $MAC_MODE "*) mac_mode_label ;;
         *) refuse_mac "RAGON_MAC_MODE=$MAC_MODE: the node takes one of: $MAC_MODES" ;;
     esac
 
@@ -486,7 +489,7 @@ mac_plan() {
     fi
     say "  8. run \`ragon server install\`: the LaunchDaemon $MAC_LABEL, started at every boot as $MAC_ROLE_USER;"
     say "     the model listens on port 8000 on the local network"
-    [ "$MAC_MODE" = standard ] || say "     in the mode $MAC_MODE: $MAC_SLOWER_LABEL"
+    [ "$MAC_MODE" = standard ] || say "     in the mode $MAC_MODE: $(mac_label_text)"
     say "  (no egress audit on a Mac yet: \`ragon audit egress\` is the Windows one, strace is Linux's)"
     say ""
     say "Nothing was changed."
@@ -539,10 +542,14 @@ mac_account() {
 
 # Every change outside the home folder goes through "$SUDO" (asked for once), logged.
 mac_root() { $SUDO "$@" >> "$LOG" 2>&1 < /dev/null; }
+# The label of the node's mode: the cap, and the one-conversation clause only in the slower modes.
+mac_label_text() { case "$MAC_MODE" in older) echo "$MAC_OLDER_LABEL" ;; *) echo "$MAC_SLOWER_LABEL" ;; esac; }
+mac_mode_label() { [ "$MAC_MODE" = standard ] || say "  ⚠️  $(mac_label_text) ($MAC_MODE)"; }
 # The mode's settings for `ragon server install` (sudo passes no environment, so they go on its line;
 # the service keeps them in its command line): nothing for standard.
 mac_mode_env() {
     case "$MAC_MODE" in
+        older) echo "RAGON_MAC_MODE=older" ;;
         slower) echo "RAGON_MAC_MODE=slower" ;;
         slower-fp8) echo "RAGON_MAC_MODE=slower RAGON_METAL_PROJ=fp8" ;;
     esac
