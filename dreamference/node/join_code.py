@@ -20,6 +20,7 @@ Everything the steps need from the world (the primary, the pairing, the settings
 sync, the check) arrives through `Any`, so tests need no ssh, mDNS or network.
 """
 
+import contextlib
 import hashlib
 import hmac
 import json
@@ -27,6 +28,7 @@ import os
 import secrets
 import socket
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -36,6 +38,10 @@ from typing import Any, Final, TypeVar
 from dreamference.node.join_transport import JoinTransport
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import NODE_ID
+
+WINDOWS_OS: Final[str] = "nt"
+LOCK_RETRY_S: Final[float] = 0.005
+_WINDOWS_LOCK: Final[threading.Lock] = threading.Lock()
 
 T = TypeVar("T")
 MAX_TTL_S: Final[int] = 3600
@@ -74,6 +80,37 @@ class JoinCode:
         base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
         return base / "dreamference" / "join-codes.json"
 
+    @staticmethod
+    def _acquire_windows_lock(fd: int) -> None:
+        import msvcrt
+
+        while True:
+            os.lseek(fd, 0, os.SEEK_SET)
+            try:
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)  # type: ignore[attr-defined]
+            except OSError:
+                time.sleep(LOCK_RETRY_S)
+            else:
+                return
+
+    @staticmethod
+    def _release_windows_lock(fd: int) -> None:
+        import msvcrt
+
+        os.lseek(fd, 0, os.SEEK_SET)
+        with contextlib.suppress(OSError):
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)  # type: ignore[attr-defined]
+
+    @classmethod
+    @contextmanager
+    def _windows_locked(cls, fd: int) -> Iterator[None]:
+        with _WINDOWS_LOCK:
+            cls._acquire_windows_lock(fd)
+            try:
+                yield
+            finally:
+                cls._release_windows_lock(fd)
+
     @classmethod
     @contextmanager
     def _locked(cls) -> Iterator[None]:
@@ -82,10 +119,14 @@ class JoinCode:
         path.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(path.with_name(path.name + ".lock"), os.O_RDWR | os.O_CREAT, 0o600)
         try:
-            import fcntl  # POSIX only; imported here so the module also loads on Windows
+            if os.name == WINDOWS_OS:
+                with cls._windows_locked(fd):
+                    yield
+            else:
+                import fcntl  # POSIX only; imported here so the module also loads on Windows
 
-            fcntl.flock(fd, fcntl.LOCK_EX)
-            yield
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                yield
         finally:
             os.close(fd)
 
