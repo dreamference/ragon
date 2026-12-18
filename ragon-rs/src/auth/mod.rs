@@ -988,13 +988,13 @@ mod codex_env_tests {
 
     #[test]
     fn only_a_pinned_https_gate_names_the_primary_host_for_remote_control() {
-        let ca = Path::new("/home/u/.ragon/nodes/n/ca.pem");
+        let ca = Path::new("/x/nodes/n/ca.pem");
         let host = |gate: &str, ca: Option<&Path>| -> Vec<String> {
             codex_env(gate, ca, None, None).into_iter().filter(|(n, _)| *n == PRIMARY_HOST_ENV).map(|(_, v)| v).collect()
         };
         assert_eq!(host("https://Box.Local:8000/", Some(ca)), vec!["box.local"]);
-        assert_eq!(host("https://[fd00::1]:8000", Some(ca)), vec!["[fd00::1]"]);
-        assert_eq!(host("https://10.0.0.5:8000", Some(ca)), vec!["10.0.0.5"]);
+        assert_eq!(host("https://[2001:db8::1]:8000", Some(ca)), vec!["[2001:db8::1]"]);
+        assert_eq!(host("https://192.0.2.5:8000", Some(ca)), vec!["192.0.2.5"]);
         // No pin, or plain http to another machine: nothing beyond Codex's own rule.
         assert!(host("https://box.local:8000", None).is_empty());
         assert!(host("http://box.local:8000", Some(ca)).is_empty());
