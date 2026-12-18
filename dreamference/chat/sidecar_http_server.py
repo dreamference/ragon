@@ -27,6 +27,9 @@ class SidecarHTTPServer(ThreadingHTTPServer):
     ) -> None:
         """Install the admission lock before binding the listener."""
         self._active = threading.Lock()
+        # An IPv6 loopback literal needs an IPv6 listener; the default family is IPv4.
+        if ":" in address[0]:
+            self.address_family = socket.AF_INET6
         super().__init__(address, handler)
 
     def process_request(
