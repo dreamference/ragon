@@ -6,8 +6,10 @@ enabling Codex, JetBrains, and VS Code companion tools.
 
 import asyncio
 import json
+import os
 import sys
-from typing import TYPE_CHECKING, Any, Final
+import threading
+from typing import IO, TYPE_CHECKING, Any, Final
 
 if TYPE_CHECKING:
     from dreamference.context_engine import ContextEngine
@@ -21,6 +23,32 @@ global_ide_state: Final[IDEState] = IDEState()
 # The longest request line read from stdin. asyncio's default is 64 KiB, and a longer line (a diff
 # for `ide_apply_diff` easily is one) used to raise out of the loop and end the server.
 LINE_LIMIT: Final[int] = 16 * 1024 * 1024
+WINDOWS_OS_NAME: Final[str] = "nt"
+STDIN_CHUNK_BYTES: Final[int] = 4096
+
+
+def _pump_stdin_to_reader(
+    raw_in: IO[bytes] | IO[str],
+    loop: asyncio.AbstractEventLoop,
+    reader: asyncio.StreamReader,
+) -> None:
+    """Feeds chunks from a synchronous Windows stdin pipe into `reader` until EOF."""
+    read_chunk = getattr(raw_in, "read1", raw_in.read)
+    try:
+        while True:
+            try:
+                chunk = read_chunk(STDIN_CHUNK_BYTES)
+            except (OSError, ValueError):
+                break
+            if not chunk:
+                break
+            data = (
+                chunk.encode("utf-8", errors="surrogateescape") if isinstance(chunk, str) else chunk
+            )
+            loop.call_soon_threadsafe(reader.feed_data, data)
+    finally:
+        loop.call_soon_threadsafe(reader.feed_eof)
+
 
 # The JSON-RPC methods and tool names the server dispatches on.
 INITIALIZE: Final[str] = "initialize"
@@ -230,12 +258,27 @@ class MCPServer:
         """Synchronous wrapper around execute_tool_async."""
         return asyncio.run(self.execute_tool_async(tool_name, args))
 
+    @staticmethod
+    async def _connect_stdin_reader(loop: asyncio.AbstractEventLoop) -> asyncio.StreamReader:
+        """Attaches an async `StreamReader` to `sys.stdin` across POSIX and Windows pipes."""
+        reader = asyncio.StreamReader(limit=LINE_LIMIT)
+        if os.name == WINDOWS_OS_NAME:
+            raw_in = getattr(sys.stdin, "buffer", sys.stdin)
+            threading.Thread(
+                target=_pump_stdin_to_reader,
+                args=(raw_in, loop, reader),
+                name="mcp-stdin-reader",
+                daemon=True,
+            ).start()
+            return reader
+        protocol = asyncio.StreamReaderProtocol(reader)
+        await loop.connect_read_pipe(lambda: protocol, sys.stdin)
+        return reader
+
     async def run_stdio_async(self) -> None:
         """Runs non-blocking JSON-RPC stdio event loop reading stdin and writing responses to stdout."""
         loop = asyncio.get_running_loop()
-        reader = asyncio.StreamReader(limit=LINE_LIMIT)
-        protocol = asyncio.StreamReaderProtocol(reader)
-        await loop.connect_read_pipe(lambda: protocol, sys.stdin)
+        reader = await self._connect_stdin_reader(loop)
 
         while True:
             try:
