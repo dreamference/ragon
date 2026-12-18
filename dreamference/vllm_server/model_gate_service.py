@@ -1533,7 +1533,7 @@ class ModelGateService:
         sent: Any
         try:
             sent = json.loads(body or b"") if body is not None else None
-        except ValueError:
+        except (ValueError, RecursionError):
             sent = None
         if not isinstance(sent, dict) or gate_placement.CHOICE_KEY not in sent:
             message = {"message": "Send a JSON object with a node.", "code": "bad_request"}
