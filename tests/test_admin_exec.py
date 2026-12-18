@@ -393,6 +393,7 @@ def test_windows_without_fcntl_imports_runner_and_answers_actions(tmp_path):
     env = {
         **os.environ,
         "HOME": str(win_home),
+        "USERPROFILE": str(win_home),
         "PYTHONPATH": os.pathsep.join(filter(None, [repo, os.environ.get("PYTHONPATH", "")])),
     }
     subprocess.run([sys.executable, "-B", "-c", script], env=env, check=True)
