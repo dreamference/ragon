@@ -30,12 +30,16 @@ import subprocess
 import sys
 import tarfile
 from pathlib import Path
+from typing import Final
 
 ROOT = Path(__file__).resolve().parent.parent
 PIN = ROOT / ".github" / "release-engine-macos.json"
 SERVE = "bin/ragon-serve"
 HEX64 = re.compile(r"[0-9a-f]{64}")
 HEX40 = re.compile(r"[0-9a-f]{40}")
+PER_PAGE: Final[int] = 100
+ONE: Final[int] = 1
+COMMANDS: Final[tuple[str, ...]] = ("decide", "fetch")
 KEYS = (
     "version",
     "engine_commit",
@@ -49,6 +53,7 @@ KEYS = (
 
 
 def load_pin(path: Path = PIN) -> dict:
+    """Read the pin and SystemExit when a key is missing or malformed."""
     pin = json.loads(path.read_text())
     missing = [k for k in KEYS if not pin.get(k)]
     if missing:
@@ -78,6 +83,7 @@ def staged(pin: dict, version: str, engine_ref: str = "", submodule: str = "") -
 
 
 def sha256(data: bytes) -> str:
+    """The SHA-256 of data, lowercase hex."""
     return hashlib.sha256(data).hexdigest()
 
 
@@ -100,6 +106,7 @@ def check(tarball: Path, pin: dict) -> None:
 
 
 def gh_api(path: str, *headers: str) -> bytes:
+    """The body of a `gh api` GET, with one `-H` header each."""
     cmd = ["gh", "api", path]
     for h in headers:
         cmd += ["-H", h]
@@ -107,12 +114,13 @@ def gh_api(path: str, *headers: str) -> bytes:
 
 
 def fetch(pin: dict, repo: str, out: Path) -> Path:
-    releases = json.loads(gh_api(f"repos/{repo}/releases?per_page=100"))
+    """Download the staged tarball the pin names into out and check it against the pin."""
+    releases = json.loads(gh_api(f"repos/{repo}/releases?per_page={PER_PAGE}"))
     stage = [r for r in releases if r.get("draft") and r.get("name") == pin["staged_release"]]
-    if len(stage) != 1:
+    if len(stage) != ONE:
         raise SystemExit(f"{len(stage)} draft releases named {pin['staged_release']} in {repo}")
     assets = [a for a in stage[0]["assets"] if a["name"] == pin["asset"]]
-    if len(assets) != 1:
+    if len(assets) != ONE:
         raise SystemExit(f"{pin['staged_release']} has no asset {pin['asset']}")
     out.mkdir(parents=True, exist_ok=True)
     tarball = out / pin["asset"]
@@ -130,6 +138,7 @@ def fetch(pin: dict, repo: str, out: Path) -> Path:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """decide/fetch/check against the pin, for the workflows."""
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--pin", type=Path, default=PIN)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -145,20 +154,21 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("tarball", type=Path)
     args = ap.parse_args(argv)
     pin = load_pin(args.pin)
-    if args.cmd == "decide":
-        print(
-            f"staged={'true' if staged(pin, args.version, args.engine_ref, args.submodule) else 'false'}"
+    if args.cmd == COMMANDS[0]:
+        sys.stdout.write(
+            f"staged={'true' if staged(pin, args.version, args.engine_ref, args.submodule) else 'false'}\n"
         )
-    elif args.cmd == "fetch":
+    elif args.cmd == COMMANDS[1]:
         if not staged(pin, args.version):
             raise SystemExit(f"{args.pin.name} pins {pin['version']}, not {args.version}")
         tarball = fetch(pin, args.repo, args.out)
-        print(
-            f"{tarball.name} sha256 {pin['tarball_sha256']} (ragon-serve {pin['ragon_serve_sha256']}): the staged tarball"
+        sys.stdout.write(
+            f"{tarball.name} sha256 {pin['tarball_sha256']} (ragon-serve "
+            f"{pin['ragon_serve_sha256']}): the staged tarball\n"
         )
     else:
         check(args.tarball, pin)
-        print(f"{args.tarball.name}: the pinned tarball")
+        sys.stdout.write(f"{args.tarball.name}: the pinned tarball\n")
     return 0
 
 
