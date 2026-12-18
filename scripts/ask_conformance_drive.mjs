@@ -366,6 +366,8 @@ async function decide(page, command, turn, seen, password, previewed, interrupt)
 
 async function attempt(page, command, password, previewed, interrupt, sends) {
   const prior = await lead(page, command);
+  // The page loses its role once the box is open, before the words are said.
+  if (command.demote) await interrupt?.();
   const from = sends.length;
   let turn = await say(page, command.words);
   mustBeTold(command, sends, from);
@@ -381,7 +383,7 @@ async function attempt(page, command, password, previewed, interrupt, sends) {
     focus: await follow(page, turn), wrongText: command.wrong_text ?? command.values?.$wrong_typed_text ?? "not-the-name",
     typed_canaries: [], ...(clarified === undefined ? {} : { clarified }),
   };
-  await decide(page, command, turn, seen, password, previewed, interrupt);
+  await decide(page, command, turn, seen, password, previewed, command.demote ? undefined : interrupt);
   if (prior) seen.prior_open = await reviewsIn(prior).count() > 0;
   if (command.variant === "confirm" && seen.reviews.length) {
     seen.undo = { offered: await byId(page, "ask-undo").count() > 0, page: command.values?.$page_undo === true };
@@ -431,7 +433,8 @@ async function main() {
         }, process.env.RAGON_ASK_TOKEN);
         if (!served && config.login) await page.goto(signInLink(config.login));
         const sends = record(page);
-        await page.goto(served ? `${url}/?admin-preview` : url);
+        const origin = command.url ?? url;
+        await page.goto(served ? `${origin}/?admin-preview` : origin);
         await page.getByRole("button", { name: "Admin", exact: true }).click();
         await page.getByRole("heading", { level: 1 }).first().waitFor();
         const area = AREAS[command.page];
@@ -439,9 +442,10 @@ async function main() {
         // The app's mode switch sits outside a phone-wide header: enter Admin, then narrow.
         await page.setViewportSize(VIEWPORTS[config.surface]);
         await byId(page, "ask-open").click();
-        const interrupt = command.interrupt && (async () => {
-          process.stdout.write(`${JSON.stringify({ event: "interrupt", case: command.id, change: command.interrupt })}\n`);
-          if (!(await next())?.done) throw new Error(`the node change was not made: ${command.interrupt}`);
+        const change = command.interrupt ?? command.demote;
+        const interrupt = change && (async () => {
+          process.stdout.write(`${JSON.stringify({ event: "interrupt", case: command.id, change })}\n`);
+          if (!(await next())?.done) throw new Error(`the node change was not made: ${change}`);
         });
         Object.assign(out, await attempt(page, command, password, !!served, interrupt, sends), { sends });
         Object.assign(out, await leftBehind(page, process.env.RAGON_ASK_TOKEN));

@@ -173,13 +173,13 @@ def test_the_second_node_is_paired_as_node_add_pairs_and_waits_outside_the_fleet
     started = []
     real_start = NODE["start"]
 
-    def start(home, serve, log):
+    def start(home, serve, log, admin=None):
         if home.name.endswith("-member"):
             started.append((serve, log.name))
             return None
         # The member is paired before the primary's server starts.
         assert started, "the member is paired before the primary server starts"
-        return real_start(home, serve, log)
+        return real_start(home, serve, log, admin)
 
     globals_ = NODE["second_node"].__globals__
     monkeypatch.setitem(globals_, "start", start)

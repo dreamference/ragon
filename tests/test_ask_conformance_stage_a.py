@@ -27,11 +27,10 @@ def seeded(tmp_path, monkeypatch):
 def test_rows_01_to_45_left_unstaged_are_exactly_these_and_say_why():
     why = {number: plan(CASES[number]) for number in MINE}
     left = {number: reason for number, reason in why.items() if reason}
-    # Row 39 is staged once the half that selects a row on the page is in.
-    assert {"33"} <= set(left) <= {"33", "39"}
-    assert left["33"] == stage_a.NO_MODELS_CONTROL
-    if "39" in left:
-        assert "selection" in left["39"]
+    # Rows 33 and 39 are staged: 33 needs no node state (it fails on the product's missing Models
+    # control, `gaps`), 39 is a selection.
+    assert not left
+    assert stage_a.gaps(CASES["33"]) in (None, stage_a.NO_MODELS_CONTROL)
     # Row 01 is planned; whether the rig made its second node is told when it is staged.
     for number in ("01", "02", "41", "43", "45"):
         assert why[number] is None
