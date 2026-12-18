@@ -18,6 +18,8 @@ path = "src/lib.rs"
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 aes = "0.8"
+rand = "0.9"
+tempfile = "3"
 futures = { version = "0.3", default-features = false, features = ["std"] }
 md-5 = "0.10"
 ragon-airgapped = { path = "../airgapped" }
@@ -39,6 +41,5 @@ windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_System_
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
-tempfile = "3"
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json", "query", "ws"] }

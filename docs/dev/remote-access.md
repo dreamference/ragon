@@ -40,6 +40,16 @@ Release 0.9.10 (spec §16): the client finds its node over the overlay with no c
 
 Cloudflare's proxy must stay off: it would terminate TLS (the node's CA would never be seen) and it does not carry 33080 or UDP. No second name is needed while the relay is on its own port; `relay.remote.dreamference.ai` would only matter if the relay ever moved to 443 under a name of its own. The address must be a **reserved static** address at the provider, or a stop and start of the VM moves it and the record points nowhere (an ephemeral address can be promoted to static in place, keeping its value).
 
+## The hooks name for KakaoTalk (`ragon-admin remote hooks`)
+
+KakaoTalk reaches the node through a second public name, `hooks.<the box's parent domain>`, on its own certificate and its own tunnel port; the node's chat bridge (`ragon chat serve`) listens there and answers only the KakaoTalk adapter's requests.
+
+- `ragon-admin remote hooks on [--name <name>] [--staging]` makes the DNS record, the certificate, the box's haproxy rule and the tunnel's second port. `--staging` tests against Let's Encrypt's staging CA and serves nothing.
+- `ragon-admin remote hooks off` closes the name: the box and tunnel first, then the records and certificate.
+- `ragon-admin remote hooks status` says whether the name is open and presents this node's current certificate.
+
+Without `hooks on` the bridge opens no socket; `ragon chat kakao setup` says so and no Kakao request can arrive.
+
 ## Hard limits
 
 - No agent changes the box or the node's networking without the owner's go. On the box, services that are not remote access's are never touched; remote access owns only `/opt/ragon-relay`, `ragon-relay.service`, haproxy's configuration (and the package if its manifest says it installed it), the sshd drop-in and the account `ragon-tunnel`.

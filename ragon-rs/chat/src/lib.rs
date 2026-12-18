@@ -1,12 +1,12 @@
 //! `ragon chat`: Ragon from a phone messenger (specs/DREAMFERENCE_RAGON_CHAT.md).
 //!
-//! One bridge, three adapters. The Matrix adapter talks to the user's own homeserver on this machine
+//! One bridge, four adapters (the KakaoTalk adapter, `kakao`, answers the hooks listener's requests). The Matrix adapter talks to the user's own homeserver on this machine
 //! (private: reached from the phone over the overlay); the Telegram adapter long-polls Telegram's Bot
 //! API (less private: the user typed `yes` to that); the Discord adapter holds one outbound Gateway
 //! connection (least private, specs/DREAMFERENCE_RAGON_DISCORD.md). All hand messages to the hub, which owns the
 //! conversation model, and the hub reaches the agent only through `ragon web`, so every chat is an
-//! Ask thread under the same bridge policy as a browser tab. Normal chat can open the configured
-//! loopback hooks listener. Supervised Matrix serves its own loopback health and status routes.
+//! Ask thread under the same bridge policy as a browser tab. The bridge opens no port, except the hooks listener (`hooks`, spec KAKAO_WECHAT §4) on the loopback
+//! when `ragon-admin remote hooks on` has set it up.
 
 pub mod agent;
 pub mod attachments;
@@ -18,6 +18,7 @@ pub mod discord_gateway;
 pub mod hooks;
 pub mod groups;
 pub mod hub;
+pub mod kakao;
 pub mod limits;
 pub mod lines;
 pub mod matrix;
