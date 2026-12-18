@@ -141,7 +141,7 @@ def test_scip_python_installs_from_the_lockfile_without_scripts(tmp_path, monkey
     assert command[1:3] == ["ci", "--ignore-scripts"]
     assert cwd == str(tmp_path / "indexers")
     assert (tmp_path / "indexers" / "package-lock.json").is_file()
-    assert str(Path(tmp_path / "indexers" / "node").readlink()) == str(node)
+    assert str(Path(tmp_path / "indexers" / "node").readlink()).removeprefix("\\\\?\\") == str(node)
 
 
 def test_no_node_keeps_python_on_the_universal_layer(tmp_path, monkeypatch):
@@ -185,7 +185,7 @@ def test_code_index_setup_install_npm_indexers_removes_a_stale_staging_link(tmp_
     indexers.mkdir()
     Path(indexers / "node.new").symlink_to(tmp_path / "old-node")
     assert CodeIndexSetup.install_npm_indexers() is True
-    assert str(Path(indexers / "node").readlink()) == str(node)
+    assert str(Path(indexers / "node").readlink()).removeprefix("\\\\?\\") == str(node)
     assert not os.path.lexists(indexers / "node.new")
 
 
@@ -347,7 +347,7 @@ def test_toolchains_are_found_once_and_only_when_new_enough(tmp_path, monkeypatc
 
     monkeypatch.setattr(code_setup, "INDEXERS_DIR", str(tmp_path / "indexers"))
     CodeIndexSetup.record_toolchains({"go": str(goroot), "java": str(jdk)})
-    assert str(Path(tmp_path / "indexers" / "go").readlink()) == str(goroot)
+    assert str(Path(tmp_path / "indexers" / "go").readlink()).removeprefix("\\\\?\\") == str(goroot)
     # A toolchain no longer found loses its link, so ragon-code never runs a stale path.
     CodeIndexSetup.record_toolchains({"go": str(goroot)})
     assert not os.path.lexists(tmp_path / "indexers" / "java")
@@ -371,7 +371,9 @@ def test_maven_and_gradle_are_recorded_by_their_homes(tmp_path, monkeypatch):
 
     monkeypatch.setattr(code_setup, "INDEXERS_DIR", str(tmp_path / "indexers"))
     CodeIndexSetup.record_toolchains({"maven": str(maven)})
-    assert str(Path(tmp_path / "indexers" / "maven").readlink()) == str(maven)
+    assert str(Path(tmp_path / "indexers" / "maven").readlink()).removeprefix("\\\\?\\") == str(
+        maven
+    )
     CodeIndexSetup.record_toolchains({})
     assert not os.path.lexists(tmp_path / "indexers" / "maven")
 
@@ -384,7 +386,7 @@ def test_code_index_setup_record_toolchains_replaces_a_stale_staging_link(tmp_pa
     old, new = tmp_path / "old-go", tmp_path / "new-go"
     Path(indexers / "go.new").symlink_to(old)
     CodeIndexSetup.record_toolchains({"go": str(new)})
-    assert str(Path(indexers / "go").readlink()) == str(new)
+    assert str(Path(indexers / "go").readlink()).removeprefix("\\\\?\\") == str(new)
     assert not os.path.lexists(indexers / "go.new")
 
 

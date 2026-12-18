@@ -571,10 +571,12 @@ def test_a_model_finding_never_alerts_but_a_bridge_failure_does(tmp_path):
 
 
 def test_the_nightly_units_run_the_checkout_at_six_utc():
+    from pathlib import PurePosixPath
+
     sys.path.insert(0, str(SUITE))
     import run as runner
 
-    units = runner.unit_files(Path("/srv/checkout/scripts/messenger_live/run.sh"))
+    units = runner.unit_files(PurePosixPath("/srv/checkout/scripts/messenger_live/run.sh"))
     assert (
         "ExecStart=/srv/checkout/scripts/messenger_live/run.sh --notify"
         in units["ragon-messenger-live.service"]

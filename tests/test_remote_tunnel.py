@@ -125,5 +125,8 @@ def test_the_tunnel_unit_quotes_a_path_with_a_space_or_a_percent_sign(monkeypatc
     unit = RemoteTunnel.render_unit("remote.example.org")
 
     line = next(ln for ln in unit.splitlines() if ln.startswith("ExecStart="))
-    assert f'"{home}/tunnel key"'.replace("%", "%%") in line
-    assert f'"UserKnownHostsFile={home}/known_hosts"'.replace("%", "%%") in line
+    assert f'"{home / "tunnel key"}"'.replace("\\", "\\\\").replace("%", "%%") in line
+    assert (
+        f'"UserKnownHostsFile={home / "known_hosts"}"'.replace("\\", "\\\\").replace("%", "%%")
+        in line
+    )

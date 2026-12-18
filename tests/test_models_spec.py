@@ -1,6 +1,7 @@
 """specs/DREAMFERENCE_MODELS.md, checked against the registry, the launch manager and detection."""
 
 import inspect
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -114,10 +115,18 @@ def _write(path: Path, text: str) -> None:
     path.write_text(text)
 
 
-def test_a_gb10_on_the_bus_without_a_driver_is_named_as_the_spec_says(no_driver):
+def test_a_gb10_on_the_bus_without_a_driver_is_named_as_the_spec_says(no_driver, monkeypatch):
     # §4: the GPU is then reported as "NVIDIA GB10 (no driver answering: ...)".
-    _write(no_driver / "pci/000f:01:00.0/vendor", "0x10de\n")
-    _write(no_driver / "pci/000f:01:00.0/device", "0x2e12\n")
+    if not hasattr(os, "uname"):
+        monkeypatch.setattr(
+            os,
+            "uname",
+            lambda: type("U", (), {"machine": "aarch64", "release": "6.8.0", "sysname": "Linux"})(),
+            raising=False,
+        )
+    slot = "000f-01-00.0" if os.name == "nt" else "000f:01:00.0"
+    _write(no_driver / f"pci/{slot}/vendor", "0x10de\n")
+    _write(no_driver / f"pci/{slot}/device", "0x2e12\n")
     hw = HardwareManager.detect_gb10_hardware()
     assert hw.is_gb10 is True
     assert hw.gpu_name == "NVIDIA GB10 (no driver answering: nvidia-smi is missing or failed)"

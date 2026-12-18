@@ -305,7 +305,7 @@ class NodeJob:
             ValueError: If a path is malformed, missing, or outside every allowed root.
         """
         if not isinstance(binds, list) or not all(
-            isinstance(path, str) and path.startswith("/") for path in binds
+            isinstance(path, str) and Path(path).is_absolute() for path in binds
         ):
             raise ValueError("--bind names absolute paths on the node")
         if len(binds) > MAX_BINDS:
@@ -314,7 +314,7 @@ class NodeJob:
         resolved = []
         for path in binds:
             real = os.path.realpath(path)
-            if not any(real == root or real.startswith(root.rstrip("/") + "/") for root in roots):
+            if not any(Path(real).is_relative_to(Path(root)) for root in roots):
                 allowed = (
                     ", ".join(roots) or "nothing ([node] bindable in its config.toml is empty)"
                 )

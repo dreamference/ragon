@@ -499,6 +499,8 @@ def test_log_file_sink_rotate_aborts_when_the_file_is_smaller_or_gone(tmp_path, 
     assert sink._fd is not None and sink.path.stat().st_size == len(line) + 1
 
     now[0] += 2
+    if os.name == "nt":
+        sink.close()
     sink.path.unlink()  # the file is gone: stat() fails under the lock
     assert sink.rotate() is False
     assert sink.path.exists() and sink.path.stat().st_size == 0  # _open() recreated it

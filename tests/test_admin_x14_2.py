@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -40,7 +41,10 @@ def chat_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     codex = home / ".ragon"
     codex.mkdir(parents=True)
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setenv("CODEX_HOME", str(codex))
+    if not hasattr(os, "fchmod"):
+        monkeypatch.setattr(os, "fchmod", lambda _fd, _mode: None, raising=False)
     monkeypatch.delenv("RAGON_NODE_DIR", raising=False)
     monkeypatch.setattr(AdminChatActions, "TELEGRAM_GET_ME", None)
     monkeypatch.setattr(AdminChatActions, "DISCORD_REQUEST", None)

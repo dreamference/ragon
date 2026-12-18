@@ -368,8 +368,10 @@ def test_an_archive_is_private_before_its_history_is_pushed(tmp_path, monkeypatc
 
 def test_forge_accounts_show_password_once_prints_on_a_terminal_and_elsewhere(monkeypatch, capsys):
     # The generated password is shown once on a terminal, or only named as kept, elsewhere.
+    from pathlib import PurePosixPath
+
     monkeypatch.setattr(
-        ForgeSettings, "secret_path", classmethod(lambda cls, name: Path("/tmp") / name)
+        ForgeSettings, "secret_path", classmethod(lambda cls, name: PurePosixPath("/tmp") / name)
     )
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
     ForgeAccounts.show_password_once("Abc123Abc123Abc123Abc123")

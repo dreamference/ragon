@@ -36,6 +36,7 @@ def _seed_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[Path, s
         encoding="utf-8",
     )
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
     return home, node_id
 
 
@@ -172,6 +173,7 @@ def test_node_id_reads_uuid_without_mutating_uninitialized_home(
     empty_home = tmp_path / "empty"
     empty_home.mkdir()
     monkeypatch.setenv("HOME", str(empty_home))
+    monkeypatch.setenv("USERPROFILE", str(empty_home))
     absent = AdminRunner.run({"action": "node.id", "inputs": {}}, platform="linux", airgapped=False)
     assert absent["ok"] is True
     assert absent["fields"]["present"] is False

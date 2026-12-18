@@ -385,6 +385,8 @@ def run_install(
     stand-in root tools above, and no controlling terminal (its own session), unless
     `terminal_input` is given: then standard input is a pseudo-terminal that is fed that text.
     """
+    if os.name == "nt":
+        pytest.skip("install.sh targets POSIX hosts (Linux/macOS); Windows uses install.ps1")
     fake_bin = Path(home) / "fakebin"
     fake_bin.mkdir(exist_ok=True)
     # Without a driver nvidia-smi fails; it is never left out of the fake bin, where the real one
@@ -816,6 +818,8 @@ def test_an_unknown_argument_is_refused_before_anything_is_downloaded(tmp_path, 
 
 def _an_m2_mac(home):
     """A stand-in sysctl for an Apple M2 Ultra, which the Mac node checks refuse on any host."""
+    if os.name == "nt":
+        pytest.skip("install.sh targets POSIX hosts (Linux/macOS); Windows uses install.ps1")
     fake_bin = Path(home) / "fakebin"
     fake_bin.mkdir(exist_ok=True)
     (fake_bin / "sysctl").write_text(
@@ -2498,6 +2502,8 @@ def test_a_new_key_that_endorses_itself_is_refused(tmp_path, release_server):
 def test_without_ssh_keygen_a_signed_release_stops_and_names_the_package(tmp_path, release_server):
     # No opt-out (§3): a machine without OpenSSH's client is told what to install, never let past
     # the check. Include /bin because macOS keeps bash and other required tools there.
+    if os.name == "nt":
+        pytest.skip("install.sh targets POSIX hosts (Linux/macOS); Windows uses install.ps1")
     tools = tmp_path / "tools-without-ssh-keygen"
     tools.mkdir()
     for directory in (Path("/usr/bin"), Path("/bin")):

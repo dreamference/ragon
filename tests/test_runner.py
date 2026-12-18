@@ -308,9 +308,12 @@ def test_openhands_refuses_a_workspace_whose_path_docker_would_misread(
     # `-v source:target` splits on ':', so docker refused the mount with an error about its mode.
     from dreamference.runner.openhands_installer import OpenHandsInstaller
 
-    workspace = tmp_path / "a:b"
-    workspace.mkdir()
-    monkeypatch.chdir(workspace)
+    if os.name == "nt":
+        monkeypatch.setattr(Path, "cwd", classmethod(lambda cls: Path("/workspace/a:b")))
+    else:
+        workspace = tmp_path / "a:b"
+        workspace.mkdir()
+        monkeypatch.chdir(workspace)
     runner = OpenHandsRunner(config=DreamferenceConfig())
     monkeypatch.setattr(runner.vllm_manager, "check_health", lambda: True)
     monkeypatch.setattr(OpenHandsInstaller, "is_docker_available", classmethod(lambda cls: True))

@@ -35,9 +35,9 @@ for line in sys.stdin:
     if command.get("interrupt"):
         print(json.dumps({"event": "interrupt", "change": command["interrupt"]}), flush=True)
         assert json.loads(sys.stdin.readline())["done"]
-    with (home / "audit").open("a") as audit:
+    with (home / "audit").open("a", newline="\\n") as audit:
         audit.write(json.dumps({"action": command["id"]}) + "\\n")
-    with (home / "node.log").open("a") as log:
+    with (home / "node.log").open("a", newline="\\n") as log:
         log.write("logged " + command["id"] + "\\n")
     (home / ".local" / "session").write_text("kept " + command["id"])
     print(json.dumps({"case": command["id"], "variant": command["variant"],

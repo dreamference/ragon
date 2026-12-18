@@ -202,7 +202,7 @@ class AdminJobs:
         Returns:
             int: A descriptor; a file it creates is 0600 whatever the umask.
         """
-        return os.open(path, flags, PRIVATE_MODE)
+        return os.open(path, flags | getattr(os, "O_BINARY", 0), PRIVATE_MODE)
 
     @classmethod
     def job_dir(cls, job_id: object) -> Path:
@@ -1295,7 +1295,9 @@ class AdminJobs:
         flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
         path = cls.job_dir(job_id) / LOG_FILE
         with cls.locked(job_id):
-            with os.fdopen(cls.private_open(path, flags), "a", encoding="utf-8") as handle:
+            with os.fdopen(
+                cls.private_open(path, flags), "a", encoding="utf-8", newline="\n"
+            ) as handle:
                 handle.write(payload)
             cls._cap_log_unlocked(path, LOG_CAP_BYTES)
 

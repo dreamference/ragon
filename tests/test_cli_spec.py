@@ -9,6 +9,7 @@ import argparse
 import json
 import socket
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -482,7 +483,7 @@ def test_profile_forwards_its_arguments_to_the_ragon_profile_binary(monkeypatch)
         DreamferenceCLIController.run_cli(["profile", "run", "--shape", "one-stream", "--help"])
     assert info.value.code == 3
     assert calls == [[binary, "run", "--shape", "one-stream", "--help"]]
-    assert binary.endswith("/bin/ragon-profile")
+    assert Path(binary).as_posix().endswith("/bin/ragon-profile")
 
 
 def test_profile_says_so_when_the_binary_is_not_built(monkeypatch, capsys):

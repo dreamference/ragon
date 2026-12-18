@@ -317,7 +317,7 @@ def test_pairing_through_a_browse_offers_the_key_ssh_config_gives_the_name_typed
     calls = []
     monkeypatch.setattr(subprocess, "run", lambda argv, **_: calls.append(argv) or answer(0))
     assert NodePairing.add("spark-1")
-    assert calls[0][calls[0].index("-i") + 1] == "/keys/spark"
+    assert calls[0][calls[0].index("-i") + 1] == str(Path("/keys/spark"))
     assert "owner@192.0.2.7" in calls[0]
 
 
@@ -388,7 +388,7 @@ def test_ssh_config_that_times_out_gives_no_user_and_the_default_key(monkeypatch
 
     monkeypatch.setattr(subprocess, "run", slow)
     user, identity = NodePairing.ssh_config("spark-1")
-    assert user is None and str(identity).endswith(".ssh/id_ed25519")
+    assert user is None and identity.as_posix().endswith(".ssh/id_ed25519")
 
 
 def test_authorising_on_the_node_fails_cleanly_when_ssh_cannot_start(monkeypatch):
