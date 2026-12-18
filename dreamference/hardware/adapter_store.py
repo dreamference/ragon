@@ -112,17 +112,35 @@ class AdapterStore:
         Yields:
             None: While the lock is held.
         """
-        import fcntl
+        try:
+            import fcntl
+        except ModuleNotFoundError:
+            fcntl = None
+
+        try:
+            import msvcrt
+        except ModuleNotFoundError:
+            msvcrt = None
 
         folder = cls.folder()
         folder.mkdir(parents=True, exist_ok=True)
         descriptor = os.open(folder / LOCK_FILE, os.O_WRONLY | os.O_CREAT, FILE_MODE)
         with os.fdopen(descriptor, "w") as handle:
-            fcntl.flock(handle, fcntl.LOCK_EX)
+            if fcntl is not None:
+                fcntl.flock(handle, fcntl.LOCK_EX)
+            else:
+                handle.seek(0)
+                if handle.tell() == 0:
+                    handle.write("\0")
+                    handle.flush()
+                msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
             try:
                 yield
             finally:
-                fcntl.flock(handle, fcntl.LOCK_UN)
+                if fcntl is not None:
+                    fcntl.flock(handle, fcntl.LOCK_UN)
+                else:
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
 
     @classmethod
     def _entries_to_change(cls) -> dict[str, dict[str, object]]:
