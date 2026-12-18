@@ -654,8 +654,9 @@ def every_text(home):
         try:
             chunks.append(path.read_bytes().decode("utf-8", "replace"))
         except PermissionError:
-            # Windows refuses a read of a file another handle holds a byte-range lock on (a job lock).
-            if sys.platform != "win32":
+            # Windows refuses a read of a lock sentinel another handle holds a byte-range lock on;
+            # those files are empty. Any other unreadable file must still fail the check.
+            if sys.platform != "win32" or not path.name.endswith(".lock"):
                 raise
     return "".join(chunks)
 
@@ -1398,10 +1399,14 @@ def test_index_lock_enforces_private_parent_permissions(existing):
 def test_records_and_the_index_survive_a_restart_of_the_web_server(manager):
     record = start()
     AdminJobs.index_record(record)
-    reloaded = importlib.reload(jobs_module).AdminJobs
-    assert reloaded.read(record["id"])["action"] == "models.download"
-    assert [entry["id"] for entry in reloaded.index_list()] == [record["id"]]
-    importlib.reload(jobs_module)
+    original = jobs_module.AdminJobs
+    try:
+        reloaded = importlib.reload(jobs_module).AdminJobs
+        assert reloaded.read(record["id"])["action"] == "models.download"
+        assert [entry["id"] for entry in reloaded.index_list()] == [record["id"]]
+    finally:
+        # A reload makes a second class; the importers keep the first, so put it back.
+        jobs_module.AdminJobs = original
 
 
 def test_the_index_lists_running_jobs_first_and_filters(manager, clock):
