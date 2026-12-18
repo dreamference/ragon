@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import os
 from collections.abc import Iterator, Mapping
 from hashlib import sha256
 from pathlib import Path
@@ -54,7 +55,10 @@ def cluster_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     codex.mkdir(parents=True)
     cfg.parent.mkdir(parents=True)
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setenv("CODEX_HOME", str(codex))
+    if not hasattr(os, "fchmod"):
+        monkeypatch.setattr(os, "fchmod", lambda _fd, _mode: None, raising=False)
     monkeypatch.setattr(
         "dreamference.config.config_path_resolver.ConfigPathResolver.user_path",
         classmethod(lambda _cls: cfg),

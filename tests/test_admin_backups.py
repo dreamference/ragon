@@ -28,7 +28,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     (roots / "nas").mkdir(parents=True)
     (home / ".config" / "dreamference").mkdir(parents=True)
     (home / ".config" / "dreamference" / "config.toml").write_text(
-        f'[admin]\nbackup_roots = ["{roots}"]\nsecret_setting = "hunter2-setting"\n',
+        f'[admin]\nbackup_roots = [{json.dumps(str(roots))}]\nsecret_setting = "hunter2-setting"\n',
         encoding="utf-8",
     )
     db = home / ".local" / "share" / "dreamference" / "accounts" / "accounts.db"
@@ -103,7 +103,8 @@ def test_the_file_on_the_share_is_encrypted(world):
         PASS.encode(),
     ):
         assert word not in blob
-    assert oct(file.stat().st_mode & 0o777) == "0o600"
+    if os.name != "nt":
+        assert oct(file.stat().st_mode & 0o777) == "0o600"
     doc = json.loads(blob)
     assert doc["format"] == "ragon-backup"
     assert doc["file"] == file.name and doc["createdAt"] == "2026-12-04T10:00:00Z"
@@ -113,7 +114,8 @@ def test_the_key_file_is_private_and_holds_no_passphrase(world):
     backups, _roots, _mounted, _sources, _calls, _now, _db = world
     out = backups.set_destination("nas", PASS)
     key = backups._key_path
-    assert oct(key.stat().st_mode & 0o777) == "0o600"
+    if os.name != "nt":
+        assert oct(key.stat().st_mode & 0o777) == "0o600"
     assert PASS not in key.read_text() and out["fields"]["fingerprint"] in key.read_text()
     assert PASS not in json.dumps(out) and PASS not in backups._state_path.read_text()
 
@@ -138,7 +140,8 @@ def test_restore_keeps_accounts_inode_so_an_open_connection_sees_restored_rows(w
         assert result["fields"]["createdAt"] == "2026-12-04T10:00:00Z"
         assert "2026-12-04T10:00:00Z" in result["summary"]
         assert db.stat().st_ino == inode_before
-        assert oct(db.stat().st_mode & 0o777) == "0o600"
+        if os.name != "nt":
+            assert oct(db.stat().st_mode & 0o777) == "0o600"
         rows = live.execute("select name, hash from users").fetchall()
         assert rows == [("alice-the-admin", "pbkdf2$hash-xyz")]
     finally:
@@ -168,7 +171,7 @@ def test_restore_on_a_new_node_needs_passphrase_keeps_derived_key_and_allows_nex
     fresh_home = tmp_path / "fresh"
     (fresh_home / ".config" / "dreamference").mkdir(parents=True)
     (fresh_home / ".config" / "dreamference" / "config.toml").write_text(
-        f'[admin]\nbackup_roots = ["{roots}"]\n', encoding="utf-8"
+        f"[admin]\nbackup_roots = [{json.dumps(str(roots))}]\n", encoding="utf-8"
     )
     fresh = AdminBackups(
         fresh_home,
@@ -260,7 +263,8 @@ def test_a_replaced_share_or_shadowed_backup_root_is_refused(world, tmp_path):
     early = tmp_path / "early-shares"
     early.mkdir()
     backups.settings_path.write_text(
-        f'[admin]\nbackup_roots = ["{early}", "{roots}"]\n', encoding="utf-8"
+        f"[admin]\nbackup_roots = [{json.dumps(str(early))}, {json.dumps(str(roots))}]\n",
+        encoding="utf-8",
     )
     backups.set_destination("nas", PASS)
 
@@ -330,7 +334,7 @@ def _make_shared_node(
     (home / ".config" / "dreamference").mkdir(parents=True)
     (home / ".config" / "dreamference" / "node-id").write_text(f"{label}\n", encoding="utf-8")
     (home / ".config" / "dreamference" / "config.toml").write_text(
-        f'[admin]\nbackup_roots = ["{shares}"]\nnode_marker = "{label}-setting"\n',
+        f'[admin]\nbackup_roots = [{json.dumps(str(shares))}]\nnode_marker = "{label}-setting"\n',
         encoding="utf-8",
     )
     db = home / ".local" / "share" / "dreamference" / "accounts" / "accounts.db"
@@ -676,7 +680,7 @@ def test_picker_keeps_prior_passphrase_and_large_backups_and_authenticates_befor
     # A backup larger than MAX_LIST_VERIFY_BYTES (and > 16 KiB header scan) but <= MAX_BYTES
     # stays selectable as unverified (needsPassphrase=False under held key) and authenticates on restore.
     backups.settings_path.write_text(
-        f'[admin]\nbackup_roots = ["{roots}"]\npadding = "{"x" * 24000}"\n',
+        f'[admin]\nbackup_roots = [{json.dumps(str(roots))}]\npadding = "{"x" * 24000}"\n',
         encoding="utf-8",
     )
     now_box[0] = NOW + timedelta(minutes=10)
@@ -746,6 +750,7 @@ def test_runner_main_reaches_backup_actions_and_feeds_lists_without_monkeypatchi
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.setattr(AdminBackups, "run_systemctl", classmethod(lambda _cls, _args: 0))
 
     def call_main(payload: dict) -> dict:
@@ -844,7 +849,7 @@ def _build_paired_backup_fleet(
         f"{primary_id}\n", encoding="utf-8"
     )
     (primary_home / ".config" / "dreamference" / "config.toml").write_text(
-        f'[admin]\nbackup_roots = ["{primary_share.parent}"]\n', encoding="utf-8"
+        f"[admin]\nbackup_roots = [{json.dumps(str(primary_share.parent))}]\n", encoding="utf-8"
     )
     from dreamference.accounts.accounts_store import AccountsStore
 
@@ -877,22 +882,25 @@ def _build_paired_backup_fleet(
         NodeAdminRuntime.pin_bytes(primary_id, public_pem)
     )
     (member_home / ".config" / "dreamference" / "config.toml").write_text(
-        f'[admin]\nbackup_roots = ["{member_share.parent}"]\n', encoding="utf-8"
+        f"[admin]\nbackup_roots = [{json.dumps(str(member_share.parent))}]\n", encoding="utf-8"
     )
     return primary_home, member_home, primary_share, member_share
 
 
 @contextlib.contextmanager
 def _as_home(target_home: Path):
-    prev = os.environ.get("HOME")
+    prev_home = os.environ.get("HOME")
+    prev_profile = os.environ.get("USERPROFILE")
     os.environ["HOME"] = str(target_home)
+    os.environ["USERPROFILE"] = str(target_home)
     try:
         yield
     finally:
-        if prev is None:
-            os.environ.pop("HOME", None)
-        else:
-            os.environ["HOME"] = prev
+        for key, prev in (("HOME", prev_home), ("USERPROFILE", prev_profile)):
+            if prev is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = prev
 
 
 def _call_runner_at(home_dir: Path, payload: dict) -> dict:
@@ -1150,7 +1158,8 @@ def test_runner_executes_paired_member_destinations_and_fleet_backups_over_signe
     shared_nas.mkdir(parents=True)
     for home_dir, local_share in ((primary_home, primary_share), (member_home, member_share)):
         (home_dir / ".config" / "dreamference" / "config.toml").write_text(
-            f'[admin]\nbackup_roots = ["{local_share.parent}", "{shared_nas.parent}"]\n',
+            f"[admin]\nbackup_roots = [{json.dumps(str(local_share.parent))}, "
+            f"{json.dumps(str(shared_nas.parent))}]\n",
             encoding="utf-8",
         )
     mounted = {
@@ -1225,7 +1234,7 @@ def test_runner_executes_paired_member_destinations_and_fleet_backups_over_signe
     check_home = tmp_path / "fleet-restore-check"
     (check_home / ".config" / "dreamference").mkdir(parents=True)
     (check_home / ".config" / "dreamference" / "config.toml").write_text(
-        f'[admin]\nbackup_roots = ["{shared_nas.parent}"]\n', encoding="utf-8"
+        f"[admin]\nbackup_roots = [{json.dumps(str(shared_nas.parent))}]\n", encoding="utf-8"
     )
     checker = AdminBackups(check_home, is_mount=lambda p: str(Path(p).resolve()) in mounted)
     checker.set_destination("nas-shared", "checker separate passphrase")
@@ -1316,6 +1325,7 @@ print(json.dumps({
     env = dict(
         os.environ,
         HOME=str(win_home),
+        USERPROFILE=str(win_home),
         PYTHONPATH=f"{repo_root}{os.pathsep}{existing_pp}" if existing_pp else repo_root,
     )
     proc = sp.run(
