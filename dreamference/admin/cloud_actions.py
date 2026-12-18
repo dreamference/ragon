@@ -4,9 +4,12 @@ import json
 import os
 import secrets
 import stat
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any, Final
 
+from dreamference.config.unit_log_directives import UnitLogDirectives
 from dreamference.remote.cloud_job_consumer import REPORTS_DIR, CloudJobConsumer
 from dreamference.vllm_server import model_gate
 from dreamference.vllm_server.model_gate_cloud import (
@@ -22,6 +25,14 @@ from dreamference.vllm_server.model_gate_cloud import (
 from dreamference.vllm_server.model_gate_placement import GatePlacement
 
 JSON_SUFFIX: Final[str] = ".json"
+CONSUMER_SERVICE: Final[str] = "ragon-cloud-consumer.service"
+CONSUMER_TIMER: Final[str] = "ragon-cloud-consumer.timer"
+TICK_EVERY_S: Final[int] = 15
+SYSTEMCTL_TIMEOUT_S: Final[int] = 60
+TIMER_ON: Final[str] = "on"
+TIMER_OFF: Final[str] = "off"
+TIMER_FAILED: Final[str] = "failed"
+TIMER_MANUAL: Final[str] = "manual"  # no timer on this platform: `ragon-admin cloud tick` by hand
 PRIVATE_DIR: Final[int] = 0o700
 PRIVATE_FILE: Final[int] = 0o600
 
@@ -231,3 +242,83 @@ def consumer_tick(state_dir: Path | None = None) -> tuple[int, dict[str, Any]]:
     root = _target_dir(state_dir)
     counts = CloudJobConsumer(root).tick()
     return 0, {"ok": True, **counts}
+
+
+class ConsumerTimer:
+    """The node's user timer that runs `ragon-admin cloud tick` every few seconds (Linux).
+
+    Without it a spooled job waits until someone runs the tick by hand. `ragon-admin cloud on`
+    writes and starts it and `cloud off` stops and removes it; a node without systemd reports
+    `manual`.
+    """
+
+    @staticmethod
+    def run(argv: list[str]) -> int:
+        """Run one `systemctl --user` step; its exit code (the tests replace this)."""
+        try:
+            return subprocess.run(
+                argv, capture_output=True, timeout=SYSTEMCTL_TIMEOUT_S, check=False
+            ).returncode
+        except (OSError, subprocess.TimeoutExpired):
+            return 1
+
+    @classmethod
+    def unit_dir(cls) -> Path:
+        """Returns: Path: The user's systemd unit folder."""
+        return Path.home() / ".config" / "systemd" / "user"
+
+    @classmethod
+    def units(cls) -> dict[str, str]:
+        """The service and its timer: one tick at a time, in the batch slice.
+
+        Returns:
+            dict[str, str]: Unit file name -> text.
+        """
+        header = "# Written by `ragon-admin cloud on` (cloud tasks, spec 7.5).\n"
+        service = (
+            header
+            + "[Unit]\nDescription=Ragon cloud tasks: claim spooled jobs, retry held reports\n\n"
+            + "[Service]\n"
+            + UnitLogDirectives.block("remote")
+            + "Type=oneshot\nSlice=ragon-batch.slice\nNice=10\n"
+            + "ExecStart=%h/.local/bin/ragon-admin cloud tick --json\n"
+        )
+        timer = (
+            header
+            + "[Unit]\nDescription=Ragon cloud tasks: tick the job consumer\n\n"
+            + f"[Timer]\nOnBootSec={TICK_EVERY_S}s\nOnUnitActiveSec={TICK_EVERY_S}s\n"
+            + "AccuracySec=1s\n\n[Install]\nWantedBy=timers.target\n"
+        )
+        return {CONSUMER_SERVICE: service, CONSUMER_TIMER: timer}
+
+    @classmethod
+    def switch(cls, enabled: bool, platform: str = sys.platform) -> str:
+        """Start or stop the timer.
+
+        Args:
+            enabled: True for `cloud on`, False for `cloud off`.
+            platform: `sys.platform`; only Linux has the timer.
+
+        Returns:
+            str: `on`, `off`, `failed` (systemd refused a step) or `manual` (no timer here).
+        """
+        if not platform.startswith("linux"):
+            return TIMER_MANUAL
+        folder = cls.unit_dir()
+        if not enabled:
+            cls.run(["systemctl", "--user", "disable", "--now", CONSUMER_TIMER])
+            for name in cls.units():
+                (folder / name).unlink(missing_ok=True)
+            cls.run(["systemctl", "--user", "daemon-reload"])
+            return TIMER_OFF
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            for name, text in cls.units().items():
+                (folder / name).write_text(text, encoding="utf-8")
+        except OSError:
+            return TIMER_FAILED
+        steps = (
+            ["systemctl", "--user", "daemon-reload"],
+            ["systemctl", "--user", "enable", "--now", CONSUMER_TIMER],
+        )
+        return TIMER_ON if all(cls.run(step) == 0 for step in steps) else TIMER_FAILED

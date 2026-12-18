@@ -96,9 +96,51 @@ def test_environment_add_list_remove_and_active_task_guard(tmp_path):
     assert cloud_actions.environment_list(gate_dir)[1]["environments"] == []
 
 
+def _record_systemctl(monkeypatch, tmp_path, codes=None):
+    calls = []
+
+    def run(argv):
+        calls.append(argv)
+        return (codes or {}).get(argv[2], 0)
+
+    monkeypatch.setattr(cloud_actions.ConsumerTimer, "run", staticmethod(run))
+    monkeypatch.setattr(cloud_actions.ConsumerTimer, "unit_dir", classmethod(lambda cls: tmp_path))
+    return calls
+
+
+def test_cloud_on_starts_the_consumer_timer_and_off_removes_it(tmp_path, monkeypatch):
+    units = tmp_path / "units"
+    calls = _record_systemctl(monkeypatch, units)
+    assert cloud_actions.ConsumerTimer.switch(True, "linux") == "on"
+    service = (units / cloud_actions.CONSUMER_SERVICE).read_text()
+    timer = (units / cloud_actions.CONSUMER_TIMER).read_text()
+    assert "ExecStart=%h/.local/bin/ragon-admin cloud tick --json" in service
+    assert "Type=oneshot" in service and "OnUnitActiveSec=15s" in timer
+    assert calls[-1] == ["systemctl", "--user", "enable", "--now", cloud_actions.CONSUMER_TIMER]
+    assert cloud_actions.ConsumerTimer.switch(False, "linux") == "off"
+    assert not list(units.iterdir())
+    assert ["systemctl", "--user", "disable", "--now", cloud_actions.CONSUMER_TIMER] in calls
+    calls.clear()
+    assert cloud_actions.ConsumerTimer.switch(True, "darwin") == "manual" and calls == []
+    _record_systemctl(monkeypatch, units, {"enable": 1})
+    assert cloud_actions.ConsumerTimer.switch(True, "linux") == "failed"
+
+
+def test_cli_cloud_on_reports_a_timer_that_did_not_start(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(model_gate, "GATE_DIR", tmp_path / "gate")
+    monkeypatch.setattr(
+        cloud_actions.ConsumerTimer, "switch", classmethod(lambda cls, on: "failed")
+    )
+    with pytest.raises(SystemExit) as exc:
+        DreamferenceCLIController.run_cli(["cloud", "on", "--json"])
+    doc = json.loads(capsys.readouterr().out)
+    assert exc.value.code == 1 and doc["ok"] is False and doc["consumer_timer"] == "failed"
+
+
 def test_cli_controller_cloud_commands_and_symlink_refusal(tmp_path, monkeypatch, capsys):
     gate_dir = tmp_path / "cli-gate"
     monkeypatch.setattr(model_gate, "GATE_DIR", gate_dir)
+    _record_systemctl(monkeypatch, tmp_path / "units")
 
     with pytest.raises(SystemExit) as exc:
         DreamferenceCLIController.run_cli(["cloud", "on", "--json"])
