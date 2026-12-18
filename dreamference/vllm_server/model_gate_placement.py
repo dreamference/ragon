@@ -751,6 +751,27 @@ class GatePlacement:
             self.choices.pop(user, None)  # a choice is spent by the placement it made
         return decision
 
+    def chosen_view(self, eligible: list[View], choice: str, model: str | None) -> View | Decision:
+        """The node the account chose, or the refusal saying why it cannot take the session."""
+        view = next((v for v in eligible if v.node_id == choice), None)
+        if view is None or not (view.up and view.room):
+            why = f"The node you chose ({choice}) cannot take a session now."
+        elif not view.serves(model):
+            return self.refusal(
+                HTTP_UNAVAILABLE,
+                f"The node you chose ({choice}) does not serve your model.",
+                "chosen_node_unavailable",
+            )
+        elif not view.model_up:
+            why = f"The model of the node you chose ({choice}) is not up."
+        else:
+            return view
+        return self.refusal(
+            HTTP_UNAVAILABLE,
+            f"{why} Choose another node, or let Ragon choose: ragon node remote place --auto.",
+            "chosen_node_unavailable",
+        )
+
     async def decide(
         self, config: Config, user: str, hint: dict[str, Any]
     ) -> tuple[tuple[View, str], list[View]] | Decision:
@@ -776,21 +797,11 @@ class GatePlacement:
         ]
         choice = self.choice_of(user)
         if choice is not None and choice != AUTO:
-            view = next((v for v in eligible if v.node_id == choice), None)
-            if view is None or not (view.up and view.room):
-                return self.refusal(
-                    HTTP_UNAVAILABLE,
-                    f"The node you chose ({choice}) cannot take a session now. Choose another"
-                    " node, or let Ragon choose: ragon node remote place --auto.",
-                    "chosen_node_unavailable",
-                )
-            if not view.serves(model):
-                return self.refusal(
-                    HTTP_UNAVAILABLE,
-                    f"The node you chose ({choice}) does not serve your model.",
-                    "chosen_node_unavailable",
-                )
-            # A node a run holds busy is still honoured when chosen; the reason says so.
+            view = self.chosen_view(eligible, choice, model)
+            if isinstance(view, Decision):
+                return view
+            # A node a run holds busy is still honoured when chosen; the reason says so (a node
+            # whose model is down is not: it could not serve the session).
             return (view, CHOSEN + ("" if view.admitting else BUSY)), eligible
         last = None if choice == AUTO else self.last_table().get(user)
         picked = Rule.choose(last, eligible, model)
