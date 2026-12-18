@@ -485,6 +485,36 @@ impl Fleet {
         }
     }
 
+    /// The settings switched a sidecar on or off since the fleet was planned (`ragon node remote
+    /// setup` and `remove`, which then leave a start or stop request): `fresh` is its plan from the
+    /// settings as they are now. None when its switch did not change. Only the switch is taken: a
+    /// plan that differs in anything else (a moved port, another share) is refused and waits for the
+    /// node's next start, as a changed port always does (Q83). Switched on, an `always` sidecar
+    /// starts at once and an on-demand one waits for its start request; switched off, it stops.
+    pub fn switch(&mut self, fresh: &Plan) -> Option<Answer> {
+        let m = self.members.iter_mut().find(|m| m.plan.id == fresh.id)?;
+        if fresh.enabled == (m.hold != Hold::Off) {
+            return None;
+        }
+        let mut same = fresh.clone();
+        same.enabled = m.plan.enabled;
+        if same != m.plan {
+            return Some(Answer::Refused(format!(
+                "{}: its settings changed beyond on or off; they are taken at the node's next start",
+                fresh.id
+            )));
+        }
+        m.plan.enabled = fresh.enabled;
+        if !fresh.enabled {
+            m.hold_with(Hold::Off);
+        } else if m.plan.start == StartMode::OnDemand {
+            m.hold = Hold::Demand;
+        } else {
+            m.release();
+        }
+        Some(Answer::Done)
+    }
+
     /// A stop request: stopped until the next start request.
     pub fn request_stop(&mut self, id: &str) -> Answer {
         match self.members.iter_mut().find(|m| m.plan.id == id) {
@@ -1081,6 +1111,41 @@ mod tests {
         f.tick(now + PORT_RECHECK * 2);
         assert_eq!(f.member("voice").unwrap().hold(), &Hold::Demand);
         assert!(f.member("images").unwrap().running() && voice.0.lock().unwrap().starts == 0);
+    }
+
+    #[test]
+    fn the_settings_switch_a_sidecar_on_and_off_without_a_restart() {
+        let off = plan("images", 8768, Tier::Large, r#"{"images": {"enabled": false}}"#);
+        let on = plan("images", 8768, Tier::Large, r#"{"images": {"enabled": true}}"#);
+        let mut f = fleet(vec![off.clone()], &[healthy_script()], Arc::default());
+        let now = Instant::now();
+        f.tick(now);
+        assert_eq!(f.switch(&off), None, "nothing switched");
+        assert_eq!(f.switch(&on), Some(Answer::Done));
+        assert_eq!(f.request_start("images"), Answer::Done);
+        f.tick(now);
+        f.tick(now + Duration::from_secs(1));
+        assert!(f.status_lines(now)[0].starts_with("L-images (images): running"), "{:?}", f.status_lines(now));
+        assert_eq!(f.switch(&on), None, "already on");
+        assert_eq!(f.switch(&off), Some(Answer::Done));
+        assert_eq!(f.status_lines(now)[0], "L-images (images): off (switched off in the settings)");
+        assert_eq!(f.request_start("images"), Answer::Refused("images is switched off in the settings".into()));
+    }
+
+    #[test]
+    fn a_switch_takes_nothing_but_the_switch() {
+        let off = plan("images", 8768, Tier::Large, r#"{"images": {"enabled": false}}"#);
+        let moved = plan("images", 8768, Tier::Large, r#"{"images": {"enabled": true, "ports": {"http": 8770}}}"#);
+        let mut f = fleet(vec![off], &[healthy_script()], Arc::default());
+        let now = Instant::now();
+        f.tick(now);
+        assert_eq!(
+            f.switch(&moved),
+            Some(Answer::Refused("images: its settings changed beyond on or off; they are taken at the node's next start".into()))
+        );
+        assert_eq!(f.status_lines(now)[0], "L-images (images): off (switched off in the settings)");
+        let stranger = plan("voice", 8769, Tier::Large, "");
+        assert_eq!(f.switch(&stranger), None, "a sidecar the fleet does not hold");
     }
 
     #[test]
