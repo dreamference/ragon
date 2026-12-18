@@ -233,6 +233,7 @@ mod tests {
         std::fs::remove_file(state.join("sidecar-start-netbird-server")).unwrap();
         assert_eq!(stop(&state, TUNNEL_SIDECAR, Duration::from_millis(500)), Ok(Stopped::NoSupervisor));
         assert!(!state.join("sidecar-stop-netbird-tunnel").exists(), "taken back");
+        std::fs::write(root.join(SETTINGS_FILE), "{}").unwrap();
         let none = start(&state, TUNNEL_SIDECAR, Duration::from_millis(500)).unwrap_err();
         assert!(none.contains("did not take the start request"), "{none}");
         assert!(!state.join("sidecar-start-netbird-tunnel").exists(), "taken back");
