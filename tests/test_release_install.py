@@ -3409,3 +3409,51 @@ def test_a_release_without_signed_fit_sh_refuses_node_install(tmp_path, release_
     assert logged(tmp_path, "sudo.log") == ""
     assert logged(tmp_path, "apt.log") == ""
     assert nothing_installed(tmp_path)
+
+
+def test_the_plugin_mirror_is_checked_against_sha256sums_and_installed(tmp_path, release_server):
+    assets = binaries(signed=False)
+    assets["plugins-mirror.tar.zst"] = b"zstd-plugin-mirror-payload"
+    result = run_install(tmp_path, release_server(sign(assets)), "--role", "client")
+    assert result.returncode == 0, result.stdout + result.stderr
+    mirror = tmp_path / ".local/share/dreamference/ragon/plugins-mirror.tar.zst"
+    assert mirror.read_bytes() == b"zstd-plugin-mirror-payload"
+    expected_mode = 0o644
+    mode_mask = 0o777
+    assert (mirror.stat().st_mode & mode_mask) == expected_mode
+
+
+def test_a_corrupt_plugin_mirror_stops_the_install_before_anything_is_placed(
+    tmp_path, release_server
+):
+    assets = binaries(signed=False)
+    assets["plugins-mirror.tar.zst"] = b"good-mirror"
+    signed = sign(assets)
+    signed["plugins-mirror.tar.zst"] = b"tampered-mirror"
+    result = run_install(tmp_path, release_server(signed), "--role", "client")
+    assert result.returncode == 1
+    assert "plugins-mirror.tar.zst does not match its checksum in SHA256SUMS" in result.stderr
+    assert nothing_installed(tmp_path)
+    assert not (tmp_path / ".local/share/dreamference/ragon/plugins-mirror.tar.zst").exists()
+
+
+def test_a_plugin_mirror_listed_in_sha256sums_but_missing_from_the_release_stops_the_install(
+    tmp_path, release_server
+):
+    assets = binaries(signed=False)
+    assets["plugins-mirror.tar.zst"] = b"good-mirror"
+    signed = sign(assets)
+    del signed["plugins-mirror.tar.zst"]
+    result = run_install(tmp_path, release_server(signed), "--role", "client")
+    assert result.returncode == 1
+    assert "SHA256SUMS lists plugins-mirror.tar.zst, but release" in result.stderr
+    assert nothing_installed(tmp_path)
+
+
+def test_an_unlisted_plugin_mirror_on_a_signed_release_stops_the_install(tmp_path, release_server):
+    signed = binaries()
+    signed["plugins-mirror.tar.zst"] = b"unlisted-mirror"
+    result = run_install(tmp_path, release_server(signed), "--role", "client")
+    assert result.returncode == 1
+    assert "SHA256SUMS has no checksum for plugins-mirror.tar.zst" in result.stderr
+    assert nothing_installed(tmp_path)
