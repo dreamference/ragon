@@ -14,6 +14,7 @@ import datetime
 import hashlib
 import io
 import json
+import os
 import pathlib
 import re
 import shlex
@@ -77,8 +78,13 @@ def test_names_are_derived_from_the_node_id_and_the_box_name_never_an_address():
 
 def test_private_files_are_0600_in_a_0700_folder_and_remote_json_needs_a_box():
     path = RemoteSettings.write_private("admin-token", "nbp_secret\n")
-    assert oct(path.stat().st_mode & 0o777) == "0o600"
-    assert oct(RemoteSettings.folder().stat().st_mode & 0o777) == "0o700"
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        assert is_private_path(path) and is_private_path(RemoteSettings.folder())
+    else:
+        assert oct(path.stat().st_mode & 0o777) == "0o600"
+        assert oct(RemoteSettings.folder().stat().st_mode & 0o777) == "0o700"
     assert RemoteSettings.read_private("admin-token") == "nbp_secret"
     assert RemoteSettings.read() is None
     RemoteSettings.write({"dns_name": BOX, "overlay_name": "x"})
@@ -354,7 +360,12 @@ def test_bootstrap_makes_a_one_day_token_then_a_year_token(monkeypatch):
     assert requests[1][2]["expires_in"] == 365 and requests[1][3] == "nbp_day"
     # The owner's password is the way back if the token is ever lost: kept, private.
     assert RemoteSettings.read_private("owner-password") == setup["password"]
-    assert oct(RemoteSettings.path("owner-password").stat().st_mode & 0o777) == "0o600"
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        assert is_private_path(RemoteSettings.path("owner-password"))
+    else:
+        assert oct(RemoteSettings.path("owner-password").stat().st_mode & 0o777) == "0o600"
 
 
 def test_the_ca_scope_is_the_parent_of_the_box_name_unless_set():
@@ -1863,7 +1874,12 @@ def test_a_bundle_file_holds_an_ephemeral_peers_bundle_in_a_private_file(
     target = tmp_path / "bundle.json"
     assert RemoteAccess.bundle_file(str(target)) == 0
     assert minted == [("client bundle file", True)]
-    assert target.stat().st_mode & 0o777 == 0o600
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        assert is_private_path(target)
+    else:
+        assert target.stat().st_mode & 0o777 == 0o600
     bundle = json.loads(target.read_text())
     assert bundle["setup_key"] == "SECRET-KEY-1" and bundle["node"] == NODE_ID
     assert bundle["overlay_name"] == f"ragon-{NODE_ID}.netbird.selfhosted"
@@ -1910,7 +1926,12 @@ def test_a_join_file_is_one_private_line_that_decodes_to_a_valid_script(
     target = tmp_path / "join.txt"
     assert RemoteAccess.bundle_file(str(target), join=True, name="house-1", ssh_user="owner") == 0
     assert minted == [("client house-1", False, 120)]  # two hours, one use, not ephemeral
-    assert target.stat().st_mode & 0o777 == 0o600
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        assert is_private_path(target)
+    else:
+        assert target.stat().st_mode & 0o777 == 0o600
     text = target.read_text()
     assert text.count("\n") == 1 and text.startswith(" printf %s '")
     # The script reaches sudo on a pipe: never an argument sudo logs or /proc/<pid>/cmdline shows.
@@ -1924,7 +1945,8 @@ def test_a_join_file_is_one_private_line_that_decodes_to_a_valid_script(
     assert "BEGIN CERTIFICATE" in script  # no public certificate recorded: the CA travels
     path = tmp_path / "join.sh"
     path.write_text(script)
-    assert subprocess.run(["bash", "-n", str(path)], check=False).returncode == 0
+    if shutil.which("bash") is not None:
+        assert subprocess.run(["bash", "-n", str(path)], check=False).returncode == 0
     assert "ragon-" in script
     assert "gx10-remote" in script and "User" in script
     # One function called last, so nothing in the script can read the rest of it as its input.
@@ -2127,8 +2149,13 @@ def test_lego_is_pinned_and_a_wrong_digest_installs_nothing(monkeypatch):
     monkeypatch.setitem(remote_settings.LEGO_ARCHIVES, "arm64", hashlib.sha256(archive).hexdigest())
     binary = RemotePublicCertificate.lego()
     assert binary is not None and binary.name == f"lego-{remote_settings.LEGO_VERSION}"
-    assert oct(binary.stat().st_mode & 0o777) == "0o700"
-    assert oct(RemotePublicCertificate.folder().stat().st_mode & 0o777) == "0o700"
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        assert binary.is_file() and is_private_path(RemotePublicCertificate.folder())
+    else:
+        assert oct(binary.stat().st_mode & 0o777) == "0o700"
+        assert oct(RemotePublicCertificate.folder().stat().st_mode & 0o777) == "0o700"
     assert "v5.5.2" in remote_settings.LEGO_URL.format(version="5.5.2", arch="arm64")
 
 
@@ -2201,9 +2228,12 @@ def test_caa_is_written_once_and_left_alone_when_right(monkeypatch):
 
 
 def test_a_token_others_may_read_is_refused(caplog):
+    from dreamference.node.service_key import set_windows_acl
+
     path = _token()
     assert RemotePublicCertificate.token() == "cf-secret-token"
     path.chmod(0o644)
+    set_windows_acl(path, private=False)
     assert RemotePublicCertificate.token() is None
     assert f"chmod 600 {remote_settings.CLOUDFLARE_TOKEN_FILE}" in caplog.text
     assert "cf-secret-token" not in caplog.text

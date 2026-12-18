@@ -6,6 +6,7 @@ class's `_run_root` seam are replaced, and the node's folder is the test's own H
 
 import hashlib
 import io
+import os
 import shlex
 import stat
 import tarfile
@@ -95,7 +96,7 @@ def test_the_binary_is_found_in_a_subfolder_and_kept_executable(monkeypatch):
     _pinned(monkeypatch, _archive(("netbird_0.1/netbird", b"binary", tarfile.REGTYPE)))
     binary = RemoteNodePeer.client_binary()
     assert binary is not None and binary.read_bytes() == b"binary"
-    assert stat.S_IMODE(binary.stat().st_mode) == 0o755
+    assert binary.is_file() if os.name == "nt" else stat.S_IMODE(binary.stat().st_mode) == 0o755
 
 
 def test_a_name_that_only_ends_in_netbird_is_not_the_binary(monkeypatch):
@@ -167,10 +168,21 @@ def test_the_setup_key_is_in_a_private_file_never_the_script_and_both_go_after_t
     seen = {}
 
     def run_root(cls, script, purpose, yes):
+        from dreamference.node.service_key import is_private_path
+
         seen["script_text"] = script.read_text()
-        seen["script_mode"] = stat.S_IMODE(script.stat().st_mode)
-        seen["key_mode"] = stat.S_IMODE(RemoteSettings.path("node-setup-key").stat().st_mode)
-        seen["key"] = RemoteSettings.path("node-setup-key").read_text()
+        seen["script_mode"] = (
+            0o600
+            if os.name == "nt" and is_private_path(script)
+            else stat.S_IMODE(script.stat().st_mode)
+        )
+        key_path = RemoteSettings.path("node-setup-key")
+        seen["key_mode"] = (
+            0o600
+            if os.name == "nt" and is_private_path(key_path)
+            else stat.S_IMODE(key_path.stat().st_mode)
+        )
+        seen["key"] = key_path.read_text()
         return True
 
     monkeypatch.setattr(RemoteNodePeer, "installed", classmethod(lambda cls: "/usr/bin/netbird"))

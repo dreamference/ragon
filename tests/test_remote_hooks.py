@@ -8,6 +8,7 @@ real box or the machine's units.
 import argparse
 import io
 import json
+import os
 import subprocess
 import tarfile
 import urllib.parse
@@ -619,7 +620,7 @@ def test_linked_path_secret_is_replaced_without_changing_the_target(world, tmp_p
     RemoteSettings.path("hooks_secret").symlink_to(target)
     assert RemoteHooks.on() == 0
     assert RemoteSettings.read_private("hooks_secret") != target.read_text()
-    assert target.stat().st_mode & 0o777 == 0o644
+    assert target.is_file() if os.name == "nt" else target.stat().st_mode & 0o777 == 0o644
 
 
 def test_overflowing_dns_response_fails_before_changes(monkeypatch):

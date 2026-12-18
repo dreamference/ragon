@@ -155,9 +155,16 @@ def test_the_ca_is_made_once_with_private_keys(tmp_path):
         "server.key",
         "server.pem",
     ]
-    for secret in ("ca.key", "server.key"):
-        assert (folder / secret).stat().st_mode & 0o777 == 0o600
-    assert folder.stat().st_mode & 0o777 == 0o700
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        for secret in ("ca.key", "server.key"):
+            assert is_private_path(folder / secret)
+        assert is_private_path(folder)
+    else:
+        for secret in ("ca.key", "server.key"):
+            assert (folder / secret).stat().st_mode & 0o777 == 0o600
+        assert folder.stat().st_mode & 0o777 == 0o700
     ca_key, ca_pem = (folder / "ca.key").read_bytes(), (folder / "ca.pem").read_bytes()
     server = (folder / "server.pem").read_bytes()
     ModelGateTls.ensure(folder, NAMES)
@@ -174,7 +181,12 @@ def test_the_ca_is_made_once_with_private_keys(tmp_path):
 def test_staging_never_copies_the_cas_key(certificates):
     staged = certificates["gate"] / "tls"
     assert sorted(path.name for path in staged.iterdir()) == ["ca.pem", "server.key", "server.pem"]
-    assert (staged / "server.key").stat().st_mode & 0o777 == 0o600
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        assert is_private_path(staged / "server.key")
+    else:
+        assert (staged / "server.key").stat().st_mode & 0o777 == 0o600
     (certificates["folder"] / "server.key").unlink()
     assert not ModelGateTls.stage(certificates["folder"], certificates["gate"])
     assert not staged.exists()  # an incomplete set is not served

@@ -310,8 +310,15 @@ def test_a_set_keeps_its_refs_and_private_secrets_bundles_small_repositories_and
     assert manifest["refs"] == refs and manifest["node"] == "node-1"
     assert (folder / "dump.tar.gz").read_bytes() == b"dump"
     secrets = folder / "secrets.json"
-    assert stat.S_IMODE(secrets.stat().st_mode) == 0o600
-    assert stat.S_IMODE(local.stat().st_mode) == 0o700
+    import os
+
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        assert is_private_path(secrets) and is_private_path(local)
+    else:
+        assert stat.S_IMODE(secrets.stat().st_mode) == 0o600
+        assert stat.S_IMODE(local.stat().st_mode) == 0o700
     assert forge_backup.DENYLIST_KEY not in json.loads(secrets.read_text()), (
         "an empty value is left out"
     )

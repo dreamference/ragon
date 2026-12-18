@@ -56,10 +56,15 @@ def test_the_session_offers_only_the_keys_named_for_the_host_never_the_whole_age
 def test_session_options_keep_the_socket_private_and_forward_nothing(tmp_path):
     run_dir = FleetSession.new_run_dir()
     try:
-        assert stat.S_IMODE(Path(run_dir).stat().st_mode) == 0o700
+        if os.name == "nt":
+            from dreamference.node.service_key import is_private_path
+
+            assert is_private_path(Path(run_dir))
+        else:
+            assert stat.S_IMODE(Path(run_dir).stat().st_mode) == 0o700
         session = FleetSession("spark-1a2b", "owner", run_dir)
         first, later = session.options(first_contact=True), session.options()
-        assert f"ControlPath={run_dir}/cm-spark-1a2b" in first
+        assert f"ControlPath={Path(run_dir) / 'cm-spark-1a2b'}" in first
         assert "StrictHostKeyChecking=accept-new" in first and "StrictHostKeyChecking=yes" in later
         assert "ControlMaster=yes" in first and "ControlMaster=no" in later
         for options in (first, later):
@@ -247,7 +252,11 @@ def test_the_real_steps_never_touch_ssh_the_network_accounts_or_apt(monkeypatch)
     from dreamference.vllm_server.sandbox_prerequisite import SandboxPrerequisite
 
     monkeypatch.setattr(NodePrepare, "_host_steps", classmethod(lambda cls: []))
-    monkeypatch.setattr(node_prepare.grp, "getgrnam", lambda name: type("G", (), {"gr_mem": []})())
+    monkeypatch.setattr(
+        node_prepare,
+        "grp",
+        type("Grp", (), {"getgrnam": staticmethod(lambda name: type("G", (), {"gr_mem": []})())})(),
+    )
     monkeypatch.setattr(NodePrepare, "_primary_group", classmethod(lambda cls, user: "owner"))
     monkeypatch.setattr(NodePrepare, "_systemctl", classmethod(lambda cls, verb, unit: "enabled"))
     monkeypatch.setattr(NodePrepare, "_profile_loaded", classmethod(lambda cls: False))
@@ -262,7 +271,17 @@ def test_the_real_steps_never_touch_ssh_the_network_accounts_or_apt(monkeypatch)
         ),
     )
     monkeypatch.setattr(
-        node_prepare.pwd, "getpwnam", lambda name: type("P", (), {"pw_uid": 4242, "pw_gid": 4242})()
+        node_prepare,
+        "pwd",
+        type(
+            "Pwd",
+            (),
+            {
+                "getpwnam": staticmethod(
+                    lambda name: type("P", (), {"pw_uid": 4242, "pw_gid": 4242})()
+                )
+            },
+        )(),
     )
     steps = NodePrepare.steps("owner")
     names = [step["name"] for step in steps]

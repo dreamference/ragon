@@ -5,6 +5,7 @@ homeserver replaced: `_run` and `_http` are the module's only ways out, and both
 """
 
 import json
+import os
 import pathlib
 import subprocess
 from typing import Any
@@ -167,8 +168,14 @@ def test_start_builds_a_homeserver_with_no_route_out_and_a_bot_account(machine, 
         "server_name": "node.tail1234.ts.net",
         "allowed": [],
     }
-    assert pathlib.Path(MatrixHomeserver._path("matrix.json")).stat().st_mode & 0o777 == 0o600
-    assert pathlib.Path(MatrixHomeserver.chat_dir()).stat().st_mode & 0o777 == 0o700
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        assert is_private_path(pathlib.Path(MatrixHomeserver._path("matrix.json")))
+        assert is_private_path(pathlib.Path(MatrixHomeserver.chat_dir()))
+    else:
+        assert pathlib.Path(MatrixHomeserver._path("matrix.json")).stat().st_mode & 0o777 == 0o600
+        assert pathlib.Path(MatrixHomeserver.chat_dir()).stat().st_mode & 0o777 == 0o700
     assert "add-user" in capsys.readouterr().out
 
 

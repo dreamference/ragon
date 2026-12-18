@@ -2,6 +2,7 @@
 
 import hashlib
 import io
+import os
 import stat
 import subprocess
 import zipfile
@@ -517,7 +518,9 @@ def test_macos_framework_chained_relative_symlinks_inside_top_dir_succeed(
         )
         is True
     )
-    unpacked_fw = CleanBrowserInstaller.bin_dir(codex_home) / fw_base
+    unpacked_fw = CleanBrowserInstaller._win_io_path(
+        CleanBrowserInstaller.bin_dir(codex_home) / fw_base
+    )
     assert (unpacked_fw / "Versions/Current").is_symlink()
     assert (unpacked_fw / "Resources").is_symlink()
     assert (unpacked_fw / "Resources/Info.plist").read_bytes() == b"<plist/>"
@@ -695,6 +698,10 @@ def _install_fake_linux_browser(
     return home, exe
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="Linux AppArmor profile and POSIX uid/mode ancestry check",
+)
 def test_host_safety_setup_stages_and_loads_apparmor_profile_for_clean_browser(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -759,6 +766,10 @@ def test_host_safety_setup_stages_and_loads_apparmor_profile_for_clean_browser(
     capsys.readouterr()
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="Linux AppArmor profile and POSIX uid/mode ancestry check",
+)
 def test_apparmor_step_refuses_symlinks_untrusted_paths_and_handles_conflicting_profiles(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

@@ -1144,14 +1144,22 @@ def test_authorising_adds_one_restricted_line_and_unpairing_removes_only_it(caps
     assert len(lines) == 2 and lines[0] == "ssh-rsa AAAAB3own the-users-own-key"
     tag = NodeServe.key_tag(PUBLIC_KEY)
     assert f'node serve-job --key {tag}"' in lines[1] and "no-pty" in lines[1]
-    assert oct(path.stat().st_mode & 0o777) == "0o600"
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        assert is_private_path(path)
+    else:
+        assert oct(path.stat().st_mode & 0o777) == "0o600"
     assert NodeIdentity.read() is not None  # a machine that accepts pairing is a node
     assert NodeServe.authorize("garbage") is False
     assert NodeServe.unauthorize("0" * 16) is False
     assert NodeServe.unauthorize("not-a-tag") is False
     assert NodeServe.unauthorize(tag) is True
     assert path.read_text() == "ssh-rsa AAAAB3own the-users-own-key\n"
-    assert oct(path.stat().st_mode & 0o777) == "0o600"  # the rewritten file is as private
+    if os.name == "nt":
+        assert is_private_path(path)
+    else:
+        assert oct(path.stat().st_mode & 0o777) == "0o600"  # the rewritten file is as private
 
 
 def test_serve_job_refuses_everything_that_is_not_an_operation(monkeypatch, capsys):
@@ -1470,7 +1478,12 @@ def test_pairing_checks_that_the_machine_that_answered_is_the_advertised_node(mo
     )
     assert NodePairing.add("spark-2", user="owner") is True
     assert sent[0].startswith("ssh-ed25519 ") and NodePairing.key_path().is_file()
-    assert oct(NodePairing.key_path().stat().st_mode & 0o777) == "0o600"
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        assert is_private_path(NodePairing.key_path())
+    else:
+        assert oct(NodePairing.key_path().stat().st_mode & 0o777) == "0o600"
     assert NodePairing.paired()[0]["node"] == "2222-bbbb"
     assert "loginctl enable-linger" in capsys.readouterr().out  # a job would die with its sender
     # Another machine answering at that address: refused, and nothing is left paired.

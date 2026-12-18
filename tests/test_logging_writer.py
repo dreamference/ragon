@@ -421,9 +421,14 @@ def test_the_directory_and_file_modes_are_private(tmp_path):
     logs = tmp_path / "logs"
     sink = LogFileSink(logs, "web")
     sink.write("x")
-    assert (logs.stat().st_mode & 0o777) == 0o700 and (
-        (logs / "web.log").stat().st_mode & 0o777
-    ) == 0o600
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        assert is_private_path(logs) and is_private_path(logs / "web.log")
+    else:
+        assert (logs.stat().st_mode & 0o777) == 0o700 and (
+            (logs / "web.log").stat().st_mode & 0o777
+        ) == 0o600
 
 
 def test_setup_logging_writes_a_start_line_under_the_temporary_home(tmp_path, monkeypatch):

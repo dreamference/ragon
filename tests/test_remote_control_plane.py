@@ -316,7 +316,14 @@ def test_a_refused_first_setup_gives_no_token_and_the_password_stays_private(mon
     _api(monkeypatch, (403, {"error": "setup done"}))
     assert RemoteControlPlane.bootstrap(BOX, "node1") is None
     password = RemoteSettings.path("owner-password")
-    assert stat.S_IMODE(password.stat().st_mode) == 0o600
+    import os
+
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        assert is_private_path(password)
+    else:
+        assert stat.S_IMODE(password.stat().st_mode) == 0o600
 
 
 def test_a_setup_reply_without_a_token_is_refused(monkeypatch):

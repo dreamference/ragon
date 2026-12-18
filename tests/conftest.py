@@ -732,6 +732,12 @@ def _isolate_home(tmp_path_factory, monkeypatch):
     home = tmp_path_factory.mktemp("home")
     monkeypatch.setenv("HOME", str(home))
     if sys.platform == "win32":
+        from dreamference.node.service_key import is_private_path, set_windows_acl
+
+        basetemp = tmp_path_factory.getbasetemp()
+        if not is_private_path(basetemp):
+            set_windows_acl(basetemp, private=True)
+            set_windows_acl(home, private=True)
         # Windows expands `~` from USERPROFILE (then HOMEDRIVE/HOMEPATH), not HOME, and keeps its
         # per-user state under APPDATA/LOCALAPPDATA: point all of them into the test's home.
         monkeypatch.setenv("USERPROFILE", str(home))
