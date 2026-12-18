@@ -18,7 +18,7 @@ import re
 import secrets
 import subprocess
 from collections.abc import Callable
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Final
 
@@ -178,12 +178,32 @@ class NightShiftRecurring:
             "days": days,
             "every": every,
             "day": day,
-            "created": datetime.now().astimezone().isoformat(timespec="microseconds"),
+            "created": cls._created(night_dir),
             "last_queued": None,
             "last_error": None,
         }
         cls._write(night_dir, template)
         return template
+
+    @classmethod
+    def _created(cls, night_dir: Path) -> str:
+        """An ISO timestamp strictly after any existing template's ``created`` stamp."""
+        now = datetime.now().astimezone()
+        for entry in cls.templates(night_dir):
+            raw = entry.get("created")
+            if not isinstance(raw, str) or not raw:
+                continue
+            try:
+                previous = datetime.fromisoformat(raw)
+            except ValueError:
+                continue
+            if previous.tzinfo is None:
+                previous = previous.replace(tzinfo=now.tzinfo)
+            else:
+                previous = previous.astimezone(now.tzinfo)
+            if now <= previous:
+                now = previous + timedelta(microseconds=1)
+        return now.isoformat(timespec="microseconds")
 
     @classmethod
     def templates(cls, night_dir: Path) -> list[dict[str, Any]]:
