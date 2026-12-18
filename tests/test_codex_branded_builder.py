@@ -825,6 +825,13 @@ def test_ragon_admin_and_the_web_commands_are_linked_onto_path_for_the_models_sh
 
     from dreamference.runner import codex_branded_builder as builder
 
+    venv_bin = tmp_path / "venv" / "bin"
+    venv_bin.mkdir(parents=True)
+    fake_admin = venv_bin / "ragon-admin"
+    fake_admin.write_text("#!/bin/sh\n")
+    fake_admin.chmod(0o755)
+    monkeypatch.setattr(builder.sys, "executable", str(venv_bin / "python"))
+
     binary = tmp_path / "ragon"
     binary.write_text("#!/bin/sh\n")
     monkeypatch.setattr(
@@ -832,7 +839,7 @@ def test_ragon_admin_and_the_web_commands_are_linked_onto_path_for_the_models_sh
     )
     monkeypatch.setattr(builder, "INSTALL_DIR", str(tmp_path / "install"))
     admin = builder.CodexBrandedBuilder.console_script_path("ragon-admin")
-    assert admin and admin.endswith("ragon-admin")
+    assert admin == str(fake_admin)
 
     # A web command is linked only once its binary exists: never a dangling link.
     builder.CodexBrandedBuilder.link_onto_path()
