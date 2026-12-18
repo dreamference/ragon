@@ -17,6 +17,13 @@ With `--member-admin PATH` (that node's `ragon-admin`) it also makes a second no
 throwaway home beside the first (`<home>-member`), paired to the primary by the pairing's own
 steps, answering over a loopback sshd that only this account may use (POSIX only). The primary
 lists it only on the rows that name it (ask_conformance_stage_a).
+
+`--member-admin auto` is the whole recipe for that second node: the rig writes a self-contained
+`ragon-admin` beside the log (absolute interpreter and tree, since sshd gives the command a minimal
+environment; it is also the primary's `RAGON_ADMIN_BIN`, so row 62 can hide the source checkout),
+makes `/run/sshd` and installs `openssh-server` when it runs as root without them. A path names
+a `ragon-admin` of the caller's own instead. `--remote-reach` adds `$remote_url` (this host's
+address on a non-loopback interface, same port) for row 89; `--serve` must bind it.
 """
 
 from __future__ import annotations
@@ -35,6 +42,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from collections.abc import Iterator
@@ -53,6 +61,7 @@ from dreamference.node.node_pairing import INFO_OPERATION, NodePairing  # noqa: 
 from dreamference.node.node_serve import NodeServe  # noqa: E402
 
 READER = "owner"
+AUTO = "auto"
 PRIMARY = "primary"
 WINDOWS = "nt"
 LOOPBACK = "127.0.0.1"
@@ -142,9 +151,42 @@ def stop(home: Path) -> None:
     record.unlink()
 
 
-def start(home: Path, serve: str, log: Path) -> subprocess.Popen[bytes]:
+ADMIN_ENTRY = ROOT / "scripts" / "ask_conformance_admin.py"
+WRAPPER = "askconf-ragon-admin"
+
+
+def admin_wrapper(log: Path) -> Path:
+    """A `ragon-admin` that needs no environment: this interpreter and tree, written beside the log."""
+    path = log.resolve().parent / WRAPPER
+    quoted = (shlex.quote(sys.executable), shlex.quote(str(ADMIN_ENTRY)))
+    path.write_text(f'#!/bin/sh\nexec {quoted[0]} {quoted[1]} "$@"\n', encoding="utf-8")
+    path.chmod(0o700)
+    return path
+
+
+def ensure_sshd(sshd: str) -> None:
+    """The second node's sshd: installed, with its privilege-separation directory (root only)."""
+    if os.name == WINDOWS or not hasattr(os, "geteuid") or os.geteuid() != 0:
+        return
+    if not Path(sshd).exists() and shutil.which("apt-get"):
+        subprocess.run(["apt-get", "install", "-y", "openssh-server"], check=True)
+    Path("/run/sshd").mkdir(mode=0o755, exist_ok=True)
+
+
+def remote_url(url: str) -> str:
+    """The node's own address on a non-loopback interface (its overlay or LAN one), same port."""
+    parts = urllib.parse.urlsplit(url)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        probe.connect(("192.0.2.1", 9))  # no packet is sent: it only picks the outgoing interface
+        host = probe.getsockname()[0]
+    return urllib.parse.urlunsplit((parts.scheme, f"{host}:{parts.port}", "", "", ""))
+
+
+def start(home: Path, serve: str, log: Path, admin: Path | None = None) -> subprocess.Popen[bytes]:
     """Start the server apart from this process, writing to the log only."""
     env = dict(os.environ)
+    if admin:
+        env["RAGON_ADMIN_BIN"] = str(admin)
     if model := env.get("RAGON_ASK_MODEL_URL"):
         env["DREAMFERENCE_VLLM_HOST"] = model
     command = serve if os.name == WINDOWS else shlex.split(serve)
@@ -364,6 +406,10 @@ def rebuild(options: argparse.Namespace) -> dict[str, str]:
     home.mkdir()
     remove_member(home)
     values = seeding.seed(seeding.use_home(home))
+    admin = None
+    if options.member_admin == Path(AUTO):
+        admin = options.member_admin = admin_wrapper(options.log)
+        ensure_sshd(options.sshd)
     if options.member_admin:
         # Before the server: the member pins the signing key the primary makes here, which the
         # server then signs with (two makers racing would leave the member a key no one uses).
@@ -372,7 +418,7 @@ def rebuild(options: argparse.Namespace) -> dict[str, str]:
         except BaseException:
             stop(stage_a.member_home(home))
             raise
-    server = start(home, options.serve, options.log)
+    server = start(home, options.serve, options.log, admin)
     try:
         wait_until_up(server, options.url, options.wait)
         password, admin = values["$step_up_password"], values["$admin_user"]
@@ -383,7 +429,10 @@ def rebuild(options: argparse.Namespace) -> dict[str, str]:
         stop(home)
         stop(stage_a.member_home(home))
         raise
-    return values | {"$node_primary": node["id"], "$name_primary": node["name"]}
+    values |= {"$node_primary": node["id"], "$name_primary": node["name"]}
+    if options.remote_reach:
+        values["$remote_url"] = remote_url(options.url)
+    return values
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -395,7 +444,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--log", type=Path)
     parser.add_argument("--serve")
     parser.add_argument("--wait", type=float, default=120)
-    parser.add_argument("--member-admin", type=Path, help="the second node's ragon-admin")
+    parser.add_argument(
+        "--member-admin",
+        type=Path,
+        help=f"the second node's ragon-admin, or {AUTO} for the rig's own",
+    )
+    parser.add_argument("--remote-reach", action="store_true", help="also print $remote_url")
     parser.add_argument("--member-name", default=MEMBER_NAME)
     parser.add_argument("--sshd", default=SSHD)
     options = parser.parse_args(argv)

@@ -39,12 +39,9 @@ def why(number):
 
 def test_only_these_rows_of_the_half_stay_unstaged_and_each_says_why():
     left = {number: why(number) for number in MINE if why(number)}
-    assert sorted(left) == ["62", "73", "86", "89", "90"]
-    assert "source capability" in left["62"]
-    assert "accounts page only" in left["73"]
+    # Row 86 waits for the owner (dropping the canary is a spec change); every other row is staged.
+    assert sorted(left) == ["86"]
     assert "no one-time result" in left["86"]
-    assert left["89"].startswith("remote_reach") and "canary_in_secret_fields" not in left["89"]
-    assert "server's memory" in left["90"] and "canary_in_status" not in left["90"]
 
 
 @pytest.mark.parametrize(
