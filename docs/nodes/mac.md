@@ -63,7 +63,7 @@ The first two are recorded as "not in 0.9.10 scope" by the Mac node's acceptance
 
 ## Slower mode on older Apple silicon {#slower-mode}
 
-An Apple silicon chip older than the M5 (M1 to M4) has no M5 matrix units, so the engine runs its slower path there: the same model and the same weights, with answers coming more slowly than on an M5. Ragon labels such a node **Slower mode**.
+On Apple silicon older than the M5 (M1 to M4) the engine runs its slower path, because those chips lack the matrix units its fast path uses (proven on M2 Ultra; other chips expected, not proven): the same model and the same weights, with answers coming more slowly than on an M5. Ragon labels such a node **Slower mode**.
 
 The node runs in one of three modes, set when it is installed:
 
