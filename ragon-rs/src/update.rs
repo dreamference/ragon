@@ -879,6 +879,45 @@ async fn update_release() -> anyhow::Result<()> {
         finish_app(staged_app, &work, tag)?;
         return node_result;
     }
+    let plugin_mirror: Option<Vec<u8>> = {
+        const MIRROR_ASSET: &str = "plugins-mirror.tar.zst";
+        let listed = parse_sums(&String::from_utf8_lossy(&all_sums)).remove(MIRROR_ASSET);
+        let carried = assets.contains_key(MIRROR_ASSET);
+        match (listed, carried) {
+            (Some(_), false) => {
+                let _ = std::fs::remove_dir_all(&work);
+                bail!(
+                    "{} lists {MIRROR_ASSET}, but release {tag} does not carry it; nothing was installed",
+                    release_signature::SUMS_ASSET
+                );
+            }
+            (None, true) => {
+                let _ = std::fs::remove_dir_all(&work);
+                bail!(
+                    "{} has no checksum for {MIRROR_ASSET}; nothing was installed",
+                    release_signature::SUMS_ASSET
+                );
+            }
+            (Some(expected), true) => {
+                let bytes = match download(MIRROR_ASSET.to_string()).await {
+                    Ok(bytes) => bytes,
+                    Err(error) => {
+                        let _ = std::fs::remove_dir_all(&work);
+                        return Err(error);
+                    }
+                };
+                if hex_sha256(&bytes) != expected {
+                    let _ = std::fs::remove_dir_all(&work);
+                    bail!(
+                        "{MIRROR_ASSET} does not match its checksum in {}; nothing was installed",
+                        release_signature::SUMS_ASSET
+                    );
+                }
+                Some(bytes)
+            }
+            (None, false) => None,
+        }
+    };
     if let Err(error) = install_binaries_async(
         install_dir, &exe_name, latest, RAGON_VERSION, binaries,
     )
@@ -886,6 +925,13 @@ async fn update_release() -> anyhow::Result<()> {
     {
         let _ = std::fs::remove_dir_all(&work);
         return Err(error);
+    }
+    if let (Some(bytes), Some(parent)) = (plugin_mirror, install_dir.parent()) {
+        let stage = parent.join(".plugins-mirror.tar.zst.new");
+        let dest = parent.join("plugins-mirror.tar.zst");
+        if std::fs::write(&stage, &bytes).is_ok() {
+            let _ = std::fs::rename(&stage, &dest);
+        }
     }
     if cfg!(windows) {
         println!("ℹ️  Windows builds are a preview and are not signed: Smart App Control must be off to run them.");
