@@ -4,6 +4,7 @@ use ragon_node_monitor::{
 };
 use std::ffi::OsStr;
 use std::io;
+#[cfg(unix)]
 use std::os::unix::net::UnixDatagram;
 use std::path::PathBuf;
 
@@ -180,7 +181,18 @@ fn usage() -> i32 {
     2
 }
 
-fn connect_notifier(name: &OsStr) -> io::Result<UnixDatagram> {
+#[cfg(unix)]
+struct Notifier(UnixDatagram);
+
+#[cfg(unix)]
+impl Notifier {
+    fn send(&self, buf: &[u8]) -> io::Result<usize> {
+        self.0.send(buf)
+    }
+}
+
+#[cfg(unix)]
+fn connect_notifier(name: &OsStr) -> io::Result<Notifier> {
     let socket = UnixDatagram::unbound()?;
     socket.set_nonblocking(true)?;
     #[cfg(target_os = "linux")]
@@ -189,11 +201,29 @@ fn connect_notifier(name: &OsStr) -> io::Result<UnixDatagram> {
         use std::os::unix::net::SocketAddr;
         if let Some(abstract_name) = name.as_encoded_bytes().strip_prefix(b"@") {
             socket.connect_addr(&SocketAddr::from_abstract_name(abstract_name)?)?;
-            return Ok(socket);
+            return Ok(Notifier(socket));
         }
     }
     socket.connect(name)?;
-    Ok(socket)
+    Ok(Notifier(socket))
+}
+
+#[cfg(not(unix))]
+struct Notifier;
+
+#[cfg(not(unix))]
+impl Notifier {
+    fn send(&self, _buf: &[u8]) -> io::Result<usize> {
+        Ok(0)
+    }
+}
+
+#[cfg(not(unix))]
+fn connect_notifier(_name: &OsStr) -> io::Result<Notifier> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "systemd NOTIFY_SOCKET is Unix-only",
+    ))
 }
 
 /// `run`: samples at the intervals of section 3 into the store until killed.
@@ -372,15 +402,22 @@ fn now() -> i64 {
 
 /// `~/.local/share/dreamference/monitor/node/monitor.sqlite` (section 5.2).
 fn default_db() -> Option<PathBuf> {
+    #[cfg(unix)]
     let home = std::env::var_os("HOME")?;
+    #[cfg(not(unix))]
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
     Some(PathBuf::from(home).join(ragon_node_monitor::store::DB_PATH))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{UnixDatagram, check_fleet_worker, connect_notifier, parse_window};
+    #[cfg(unix)]
+    use super::UnixDatagram;
+    use super::{check_fleet_worker, connect_notifier, parse_window};
     use std::io;
 
+    // systemd NOTIFY_SOCKET uses AF_UNIX datagram sockets (Unix-only).
+    #[cfg(unix)]
     #[test]
     fn connects_to_the_service_manager_notification_socket() {
         let temp = tempfile::tempdir().unwrap();
@@ -398,13 +435,19 @@ mod tests {
 
     #[test]
     fn stopped_fleet_worker_exits_sampler_before_watchdog_heartbeat() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("notify");
-        let listener = UnixDatagram::bind(&path).unwrap();
-        listener
-            .set_read_timeout(Some(std::time::Duration::from_millis(50)))
-            .unwrap();
-        let socket = connect_notifier(path.as_os_str()).unwrap();
+        #[cfg(unix)]
+        let (listener, _socket, _temp) = {
+            let temp = tempfile::tempdir().unwrap();
+            let path = temp.path().join("notify");
+            let listener = UnixDatagram::bind(&path).unwrap();
+            listener
+                .set_read_timeout(Some(std::time::Duration::from_millis(50)))
+                .unwrap();
+            let socket = connect_notifier(path.as_os_str()).unwrap();
+            (listener, socket, temp)
+        };
+        #[cfg(not(unix))]
+        assert!(connect_notifier(std::ffi::OsStr::new("notify")).is_err());
         let mut worker = Some(std::thread::spawn(|| -> io::Result<()> {
             Err(io::Error::other("persistent checkpoint failure"))
         }));
@@ -412,9 +455,11 @@ mod tests {
             std::thread::yield_now();
         }
         assert_eq!(check_fleet_worker(&mut worker), Some(1));
-        let mut bytes = [0; 32];
-        assert!(listener.recv(&mut bytes).is_err());
-        let _ = socket;
+        #[cfg(unix)]
+        {
+            let mut bytes = [0; 32];
+            assert!(listener.recv(&mut bytes).is_err());
+        }
     }
 
     #[test]
