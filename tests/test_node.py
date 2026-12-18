@@ -9,6 +9,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import uuid
 from pathlib import Path
 
@@ -1032,12 +1033,16 @@ def test_a_night_task_names_its_model_server_to_ragon(tmp_path, monkeypatch):
         deadline=time.time() + 30,
         model_host="http://localhost:8000",
     )
-    assert (
-        run._run_capped(
-            ["bash", "-c", "echo host=$DREAMFERENCE_VLLM_HOST"], tmp_path, output, timeout=20
-        )
-        == 0
+    host_cmd = (
+        [
+            sys.executable,
+            "-c",
+            "import os; print('host=' + os.environ.get('DREAMFERENCE_VLLM_HOST', ''))",
+        ]
+        if sys.platform == "win32"
+        else ["bash", "-c", "echo host=$DREAMFERENCE_VLLM_HOST"]
     )
+    assert run._run_capped(host_cmd, tmp_path, output, timeout=20) == 0
     assert output.read_text().strip() == "host=http://localhost:8000"
 
 
@@ -3085,6 +3090,7 @@ def test_node_id_prints_the_id_and_writes_it_once(monkeypatch, capsys):
     assert first == second == NodeIdentity.read()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="install.sh is a Linux/macOS bash installer")
 def test_the_installer_makes_a_gb10_a_node_and_offers_it_to_the_network():
     # §9: a GB10 gets both halves, its node id, and `node enable`, with no question asked (the user
     # decided: advertising starts by itself); --no-advertise is the opt-out. The runs

@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -46,6 +47,8 @@ def helper(script: Path) -> str:
 
 
 def shows(script: Path, line: str, want: str) -> bool:
+    if sys.platform == "win32":
+        pytest.skip("macos_qa.sh and desktop_linux_qa.sh are Linux/macOS bash QA scripts")
     run = subprocess.run(
         ["bash", "-c", helper(script) + '\nshows_version "$1" "$2"', "_", line, want],
         capture_output=True,
@@ -127,6 +130,10 @@ PREVIOUS = [
 ]
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="macos_qa.sh and desktop_linux_qa.sh are Linux/macOS bash QA scripts",
+)
 def test_the_previous_release_skips_the_candidates_above_the_latest_one():
     script = SCRIPTS[0]
     pattern = r"^previous_release\(\) \{.*?^\}"

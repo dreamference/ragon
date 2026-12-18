@@ -8,6 +8,7 @@ The GB10 scripts run `ragon-admin` in the guide's order with the guide's flags, 
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -23,6 +24,8 @@ def run_script(tmp_path, name, *args, host_setup_fails=False):
 
     Returns the result and the calls, one `tool args` line each, in order.
     """
+    if sys.platform == "win32":
+        pytest.skip("GB10 setup scripts (install_gb10.sh, run_vllm_gb10.sh) are Linux bash scripts")
     (tmp_path / "scripts").mkdir()
     shutil.copy(REPO / "scripts" / name, tmp_path / "scripts" / name)
     fake_bin = tmp_path / "fakebin"

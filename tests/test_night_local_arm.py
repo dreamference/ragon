@@ -9,6 +9,7 @@ installed `ragon-admin`. No container is started and no port is opened.
 import os
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -107,6 +108,8 @@ def executable(path: Path, body: str) -> Path:
 @pytest.fixture
 def machine(tmp_path):
     """A machine of stand-ins; returns a function that runs the helper and its state folder."""
+    if sys.platform == "win32":
+        pytest.skip("scripts/night_local_arm.sh is a Linux bash/Docker model-server switcher")
     state = tmp_path / "state"
     state.mkdir()
     bindir = tmp_path / "bin"

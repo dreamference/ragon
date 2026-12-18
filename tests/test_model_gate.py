@@ -1361,6 +1361,10 @@ def test_vllm_server_manager_start_server_hands_the_guard_to_the_psi_unit(monkey
     assert mgr.psi_guard_running is False
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="executes /ragon/v1/install.sh updater route through POSIX /bin/sh -s",
+)
 def test_the_install_script_runs_ragon_update_and_nothing_else(live, tmp_path):
     # Spec A9 (owner Q3): patch 0045 points the managed daemon's updater at this route, which it
     # pipes to `/bin/sh -s`; the script updates through `ragon update` only.

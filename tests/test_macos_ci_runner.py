@@ -10,6 +10,7 @@ macos-15 when the variable is unset or `macos_runner` is `github`.
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -74,6 +75,8 @@ def start(
     Returns:
         subprocess.CompletedProcess: The job-started hook's result.
     """
+    if sys.platform == "win32":
+        pytest.skip("scripts/macos/ci-runner/*.sh are macOS POSIX bash runner hooks")
     event_path = tmp_path / "event.json"
     event_path.write_text(json.dumps(payload or {"ref": ref}))
     environment = {

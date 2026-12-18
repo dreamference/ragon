@@ -9,6 +9,7 @@ import hashlib
 import os
 import stat
 import subprocess
+import sys
 import threading
 from pathlib import Path
 
@@ -300,6 +301,9 @@ def test_the_probe_reads_and_never_writes():
     assert "model:models--a--b" in script and "image:dreamference-vllm:1" in script
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="FleetProbe.script generates a POSIX sh probe for Linux SSH"
+)
 def test_a_folder_or_image_name_with_shell_characters_is_only_a_name(tmp_path):
     folder, image = "m; touch PWN #", "i$(touch PWN)"
     body = FleetProbe.script([folder], [image])
@@ -921,6 +925,8 @@ def make_bundle(folder, corrupt=None):
 
 
 def run_install_from(home, bundle):
+    if sys.platform == "win32":
+        pytest.skip("install.sh --from is the Linux/macOS POSIX shell bundle installer")
     fake_bin = Path(home) / "fakebin"
     fake_bin.mkdir(exist_ok=True)
     for name, script in (
@@ -983,6 +989,9 @@ def test_a_from_that_is_not_a_folder_is_named(tmp_path):
     )
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="install.sh is the Linux/macOS POSIX shell installer"
+)
 def test_install_help_documents_from_and_no_host_setup():
     result = subprocess.run(
         ["bash", str(ROOT / "install.sh"), "--help"], capture_output=True, text=True, check=False

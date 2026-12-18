@@ -20,6 +20,7 @@ import shutil
 import socket
 import ssl
 import subprocess
+import sys
 import tarfile
 import threading
 import time
@@ -464,6 +465,9 @@ def test_haproxy_passes_only_the_boxs_own_name_to_the_tunnel():
     )
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="Linux relay box scripts are validated with POSIX bash -n"
+)
 @pytest.mark.parametrize("script", ["install", "remove"])
 def test_the_box_scripts_are_valid_bash(script, tmp_path):
     text = (
@@ -492,6 +496,9 @@ def test_the_install_script_checks_the_binary_and_records_what_it_added():
     assert "docker" not in text
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="executes Linux relay box POSIX sh install snippet"
+)
 def test_a_rerun_keeps_haproxy_recorded_as_installed_by_us(tmp_path):
     """Found on the real box.
 
@@ -2034,6 +2041,8 @@ def test_no_databases_after_the_wait_is_a_failed_start(monkeypatch):
 
 def _run_node_peer_script(tmp_path, monkeypatch, store_text: str) -> list[str]:
     """Runs the node's root script against stand-ins for every command; returns their calls."""
+    if sys.platform == "win32":
+        pytest.skip("remote_node_peer root script is a Linux bash script")
     import subprocess
 
     from dreamference.remote import remote_node_peer
@@ -2507,6 +2516,9 @@ def test_status_names_the_public_certificate_and_its_timer(monkeypatch, capsys):
     assert RemoteAccess.status() == 1, "nothing renews it"
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="RemoteJoinScript generates a Linux bash join script"
+)
 def test_the_join_script_runs_against_stand_in_commands_and_never_shows_the_key(tmp_path):
     """The script as root on a bare machine, with every command it calls replaced by a stub."""
     bin_dir = tmp_path / "bin"
@@ -2744,6 +2756,9 @@ def test_a_code_ends_with_a_status_and_a_word_for_every_outcome(
     assert words in capsys.readouterr().out
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="RemoteJoinScript generates a Linux bash join script"
+)
 def test_a_value_that_holds_another_placeholder_stays_inside_its_quotes(tmp_path):
     bundle = {
         "management_url": "https://remote.example.org:443",

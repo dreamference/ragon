@@ -11,6 +11,7 @@ import io
 import os
 import pathlib
 import re
+import sys
 import tarfile
 import warnings
 import zipfile
@@ -504,6 +505,9 @@ def test_every_setting_ragon_docs_reads_reaches_its_mcp_server():
     assert read <= forwarded, sorted(read - forwarded)
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="strace-based egress audit is Linux-only by design"
+)
 def test_the_docs_audit_leaves_nothing_running_after_a_step_runs_out_of_time(tmp_path, monkeypatch):
     # strace was killed alone at the timeout, so the ragon-docs it traced went on, untraced.
     import stat

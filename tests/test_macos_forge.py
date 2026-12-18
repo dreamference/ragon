@@ -15,6 +15,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import sys
 import tarfile
 from pathlib import Path
 
@@ -48,6 +49,7 @@ def pin(path: Path, **override: str) -> dict[str, str]:
     return {"RAGON_FORGE_PIN": str(path)}
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="macOS forge build scripts are POSIX bash")
 @pytest.mark.parametrize("script", SCRIPTS, ids=lambda p: p.name)
 def test_every_script_parses(script: Path) -> None:
     run(["bash", "-n", str(script)])
@@ -55,6 +57,7 @@ def test_every_script_parses(script: Path) -> None:
         assert os.access(script, os.X_OK)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="macOS forge common.sh requires POSIX bash")
 def test_the_pin_is_complete() -> None:
     run(["bash", "-c", f". {FORGE}/common.sh; refuse_unpinned"])
     text = (FORGE / "forge.pin").read_text()
@@ -410,6 +413,9 @@ def test_the_workflow_signs_only_when_the_gate_says_so_and_cleans_up() -> None:
     assert workflow()["permissions"] == {"contents": "read"}  # type: ignore[comparison-overlap]
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="macOS forge workflow run: blocks are validated with bash -n"
+)
 def test_the_workflow_run_blocks_parse_and_its_scripts_exist() -> None:
     job = workflow()["jobs"]["build"]  # type: ignore[index]
     for step in job["steps"]:

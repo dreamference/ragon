@@ -1467,6 +1467,9 @@ def test_binary_files_are_left_out_of_the_patch_and_named(bench):
     assert store.state("acme__widget-1")["binary_files"] == ["__pycache__/widget.cpython-39.pyc"]
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="executes SWE-bench Linux container bash scripts"
+)
 def test_the_collected_patch_applies_to_a_fresh_checkout(tmp_path):
     # The real scripts, against a real repository: what the runner collects must be what
     # `git apply` in the harness's container accepts.
@@ -3277,6 +3280,9 @@ def test_the_dataset_file_resets_each_test_file_on_its_own(tmp_path):
     )
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="executes SWE-bench Linux container bash reset script"
+)
 def test_the_per_file_reset_restores_edited_tests_and_removes_added_ones_where_the_upstream_one_does_not(
     tmp_path,
 ):
@@ -4688,6 +4694,9 @@ def test_swe_bench_issue_targets_examples_skip_a_block_in_another_language():
     assert SweBenchIssueTargets.examples("```yaml\nkey: run(1)\nother: go(2)\n```") == []
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="executes SWE-bench Linux container bash target resolver"
+)
 def test_the_light_index_runs_against_the_repository(tmp_path):
     git(tmp_path, "init", "-q")
     (tmp_path / "pkg").mkdir()

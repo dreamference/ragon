@@ -6,12 +6,17 @@ redirect points at /releases.
 
 import re
 import subprocess
+import sys
 from pathlib import Path
+
+import pytest
 
 SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "qa" / "desktop_linux_qa.sh"
 
 
 def tag(url: str) -> str:
+    if sys.platform == "win32":
+        pytest.skip("scripts/qa/desktop_linux_qa.sh is a Linux bash QA script")
     # The script is piped to the desktop on standard input, so the function is cut out of it.
     func = re.search(r"^release_tag\(\) \{.*?^\}", SCRIPT.read_text(), re.S | re.M).group(0)
     out = subprocess.run(
@@ -39,6 +44,8 @@ def test_install_leg_skips_without_release():
 
 
 def _run_exec_leg(tmp_path: Path, ragon_body: str) -> tuple[dict, str]:
+    if sys.platform == "win32":
+        pytest.skip("scripts/qa/desktop_linux_qa.sh is a Linux bash QA script")
     import json
 
     text = SCRIPT.read_text()
