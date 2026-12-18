@@ -18,15 +18,21 @@ The rules (each one fails closed):
   the account is an administrator AND has written the audit start line (`Watch.run`). A failed or
   refused start is a refusal; no frame reaches the watcher before the start line exists.
 - A watcher's frames pass `WatchFilter`, an allow-list in both directions. Towards the host only
-  `initialize`, `initialized` and reading requests pass; `thread/resume` (which subscribes the
-  connection to a thread's live events) passes with nothing but its `threadId`, and only for a
-  thread the host already has loaded. Every other request is answered here with -32600 and never
-  reaches the host; a watcher's answer to a server request is dropped, so a watcher can never
-  send input, approvals, file writes or commands. Towards the watcher only the answers to its
-  own requests and an allow-list of thread, turn and item notifications pass; server requests
-  (approvals, user input, elicitations) never do.
-- A frame that is not one JSON-RPC object (a batch, a non-object, an id that is not a string or an
-  integer) closes the watch.
+  `initialize`, `initialized` and requests that read stored threads pass, each rebuilt from its
+  `id`, `method` and `params` alone. `initialize` is rewritten: the client name is pinned to
+  Codex's non-originating `codex-backend` (no process-global originator, user agent or sign-in
+  mode change on the host) and only the per-connection capabilities `experimentalApi` and
+  `optOutNotificationMethods` survive (no attestation, gateway sign-in, elicitation or extension
+  capability). Nothing that subscribes or loads passes: `thread/resume` would load a thread
+  (starting its MCP servers and hooks) or overwrite a live thread's client name and its MCP
+  elicitation setting, so a watcher never resumes; live events reach it as a copy of what the
+  host sends the owner's own connections (the controller side). Every other request is answered
+  here with -32600 and never reaches the host; a watcher's answer to a server request is dropped,
+  so a watcher can never send input, approvals, file writes or commands. Towards the watcher only
+  the answers to its own requests and an allow-list of thread, turn and item notifications pass;
+  server requests (approvals, user input, elicitations, attestation) never do.
+- A frame that is not one JSON-RPC object (a batch, a non-object, an id that is not a string of at
+  most 256 characters or a signed 64-bit integer, params that are not an object) closes the watch.
 - The end line is written in a `finally`, with the start line's id and the reason. A watch is
   re-checked every `RECHECK_S` seconds (the 60 s revocation window of AUTH §7): an account that is
   no longer an administrator ends the watch with the reason `revoked`.
@@ -44,7 +50,11 @@ REFUSE: Final[str] = "refuse"
 INVALID_REQUEST: Final[int] = -32600
 OVERLOADED: Final[int] = -32001
 MAX_PENDING: Final[int] = 1024
-MAX_LOADED: Final[int] = 65536
+MAX_ID_TEXT: Final[int] = 256
+ID_MIN: Final[int] = -(1 << 63)
+ID_MAX: Final[int] = (1 << 63) - 1
+MAX_OPT_OUT: Final[int] = 256
+MAX_METHOD_TEXT: Final[int] = 128
 RECHECK_S: Final[float] = 60.0
 END_TRIES: Final[int] = 3
 END_RETRY_S: Final[float] = 1.0
@@ -55,7 +65,10 @@ END_ERROR: Final[str] = "error"
 END_PROTOCOL: Final[str] = "protocol"
 READ_ONLY_MESSAGE: Final[str] = "This connection watches the session: {method} is not allowed."
 WATCHER_NOTIFICATIONS: Final[frozenset[str]] = frozenset({"initialized"})
-NOTIFICATION_KEYS: Final[frozenset[str]] = frozenset({"jsonrpc", "method", "params"})
+# Codex's names that never set the host's process-global originator or user agent
+# (app-server initialize_processor.rs NON_ORIGINATING_CLIENT_NAMES).
+WATCH_CLIENT_NAME: Final[str] = "codex-backend"
+WATCH_CLIENT_VERSION: Final[str] = "ragon-watch"
 WATCHER_REQUESTS: Final[frozenset[str]] = frozenset(
     {
         "initialize",
@@ -65,13 +78,8 @@ WATCHER_REQUESTS: Final[frozenset[str]] = frozenset(
         "thread/turns/list",
         "thread/items/list",
         "thread/goal/get",
-        "thread/resume",
-        "thread/unsubscribe",
     }
 )
-# The only parameter `thread/resume` may carry from a watcher: every other one (history, path,
-# model, cwd, sandbox, approval policy...) would change or redirect the thread.
-RESUME_PARAMS: Final[frozenset[str]] = frozenset({"threadId"})
 WATCHED_NOTIFICATIONS: Final[frozenset[str]] = frozenset(
     {
         "error",
@@ -161,45 +169,58 @@ class WatchFilter:
     """The read-only allow-list of one watcher's connection, in both directions.
 
     Attributes:
-        pending: The watcher's requests that went to the host and await an answer: id -> method.
-        loaded: The thread ids the host named in its answers to this watcher's
-            `thread/loaded/list`; only these may be resumed (subscribed to).
+        pending: The ids of the watcher's requests that went to the host and await an answer.
     """
 
-    pending: dict[Any, str] = field(default_factory=dict)
-    loaded: set[str] = field(default_factory=set)
+    pending: set[Any] = field(default_factory=set)
 
     @staticmethod
     def request_id(message: dict[str, Any]) -> tuple[bool, Any]:
-        """Whether the message has a usable id (a string or an integer, never a boolean), and it."""
+        """Whether the message has a usable id, and it.
+
+        Usable: a string of at most `MAX_ID_TEXT` characters or an integer in Codex's signed
+        64-bit range (`RequestId::Integer(i64)`), never a boolean.
+        """
         if "id" not in message:
             return False, None
         value = message["id"]
-        usable = isinstance(value, str) or (isinstance(value, int) and not isinstance(value, bool))
-        return usable, value
+        if isinstance(value, str):
+            return len(value) <= MAX_ID_TEXT, value
+        integer = isinstance(value, int) and not isinstance(value, bool)
+        return integer and ID_MIN <= value <= ID_MAX, value
 
     @classmethod
     def refusal(cls, request_id: Any, code: int, text: str) -> dict[str, Any]:  # noqa: ANN401
         """A JSON-RPC error answer made here."""
         return {"id": request_id, "error": {"code": code, "message": text}}
 
-    def allowed(self, method: str, params: Any) -> bool:  # noqa: ANN401
-        """Whether a watcher's request may reach the host.
+    @classmethod
+    def initialize_params(cls, params: dict[str, Any]) -> dict[str, Any]:
+        """The watcher's `initialize` params rewritten so they change nothing beyond the connection.
 
-        `thread/resume` passes with nothing but the `threadId` of a thread the host already has
-        loaded (named in this watcher's `thread/loaded/list` answers): resuming a thread that is
-        not loaded would start a session on the host (its MCP servers and hooks).
+        Args:
+            params: The watcher's params (an object).
+
+        Returns:
+            dict: `clientInfo` pinned to `codex-backend`, and of the capabilities only
+            `experimentalApi` (when true) and `optOutNotificationMethods` (strings, bounded).
         """
-        if method not in WATCHER_REQUESTS:
-            return False
-        if method != "thread/resume":
-            return True
-        return (
-            isinstance(params, dict)
-            and set(params) == RESUME_PARAMS
-            and isinstance(params.get("threadId"), str)
-            and params["threadId"] in self.loaded
-        )
+        capabilities = params.get("capabilities")
+        kept: dict[str, Any] = {}
+        if isinstance(capabilities, dict):
+            if capabilities.get("experimentalApi") is True:
+                kept["experimentalApi"] = True
+            methods = capabilities.get("optOutNotificationMethods")
+            if isinstance(methods, list):
+                kept["optOutNotificationMethods"] = [
+                    name
+                    for name in methods[:MAX_OPT_OUT]
+                    if isinstance(name, str) and 0 < len(name) <= MAX_METHOD_TEXT
+                ]
+        return {
+            "clientInfo": {"name": WATCH_CLIENT_NAME, "version": WATCH_CLIENT_VERSION},
+            "capabilities": kept,
+        }
 
     def from_watcher(self, message: Any) -> Verdict:  # noqa: ANN401
         """Decides one parsed frame from the watcher.
@@ -208,27 +229,29 @@ class WatchFilter:
             message: The parsed JSON value of the frame.
 
         Returns:
-            Verdict: Forward an allowed request or `initialized`; answer a refused request here;
-            drop the watcher's answers to server requests and any other notification; close on
-            anything that is not one JSON-RPC object with a usable id.
+            Verdict: Forward a rebuilt allowed request or `initialized`; answer a refused request
+            here; drop the watcher's answers to server requests and any other notification; close
+            on anything that is not one JSON-RPC object with a usable id and object params.
         """
         if not isinstance(message, dict):
             return Verdict(close=True)
         method = message.get("method")
         has_id, request_id = self.request_id(message)
-        if ("id" in message and not has_id) or not isinstance(method, (str, type(None))):
+        params = message.get("params")
+        malformed = ("id" in message and not has_id) or not isinstance(method, (str, type(None)))
+        if malformed or not isinstance(params, (dict, type(None))):
             return Verdict(close=True)
         if method is None:
             # An answer (to an approval or any server request): a watcher never answers.
             return Verdict()
         if not has_id:
-            keep = method in WATCHER_NOTIFICATIONS and set(message) <= NOTIFICATION_KEYS
-            return Verdict(forward=message if keep else None)
-        return self.admit(message, method, request_id)
+            keep = method in WATCHER_NOTIFICATIONS
+            return Verdict(forward={"method": method} if keep else None)
+        return self.admit(method, request_id, params)
 
-    def admit(self, message: dict[str, Any], method: str, request_id: Any) -> Verdict:  # noqa: ANN401
-        """Forwards an allowed request and remembers its id, else answers it here."""
-        if not self.allowed(method, message.get("params")):
+    def admit(self, method: str, request_id: Any, params: dict[str, Any] | None) -> Verdict:  # noqa: ANN401
+        """Forwards an allowed request, rebuilt from its id, method and params, else answers it."""
+        if method not in WATCHER_REQUESTS:
             text = READ_ONLY_MESSAGE.format(method=method)
             return Verdict(reply=self.refusal(request_id, INVALID_REQUEST, text))
         if request_id in self.pending:
@@ -236,19 +259,13 @@ class WatchFilter:
             return Verdict(reply=self.refusal(request_id, INVALID_REQUEST, text))
         if len(self.pending) >= MAX_PENDING:
             return Verdict(reply=self.refusal(request_id, OVERLOADED, "Too many requests waiting."))
-        self.pending[request_id] = method
-        return Verdict(forward=message)
-
-    def learn(self, method: str, result: Any) -> None:  # noqa: ANN401
-        """Remembers the loaded thread ids of a `thread/loaded/list` answer (bounded)."""
-        if method != "thread/loaded/list" or not isinstance(result, dict):
-            return
-        ids = result.get("data")
-        if not isinstance(ids, list):
-            return
-        for thread_id in ids:
-            if isinstance(thread_id, str) and thread_id and len(self.loaded) < MAX_LOADED:
-                self.loaded.add(thread_id)
+        if method == "initialize":
+            params = self.initialize_params(params or {})
+        rebuilt: dict[str, Any] = {"id": request_id, "method": method}
+        if params is not None:
+            rebuilt["params"] = params
+        self.pending.add(request_id)
+        return Verdict(forward=rebuilt)
 
     def to_watcher(self, message: Any) -> dict[str, Any] | None:  # noqa: ANN401
         """Decides one parsed message from the host to the watcher; None means it is dropped.
@@ -266,7 +283,7 @@ class WatchFilter:
         has_id, request_id = self.request_id(message)
         if method is None:
             if has_id and request_id in self.pending:
-                self.learn(self.pending.pop(request_id), message.get("result"))
+                self.pending.discard(request_id)
                 return message
             return None
         if "id" in message:
