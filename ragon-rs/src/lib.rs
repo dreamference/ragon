@@ -97,6 +97,7 @@ pub mod power_hint;
 pub mod prompt;
 pub mod proxy;
 pub mod refine;
+pub mod relay_forward;
 pub mod release_signature;
 pub mod remote_attach;
 pub mod remote_join;
@@ -162,14 +163,14 @@ pub const UPSTREAM_TESTS_ENV: &str = "RAGON_UPSTREAM_TESTS";
 const COMMANDS_WITHOUT_MODEL: &[&str] = &[
     "help", "completion", "apply", "a", "features", "doctor", "login", "logout", "sessions", "pair", "mcp", "plugin", "archive",
     "unarchive", "delete", "sandbox", "update", "node", "skill", "web", "chat", "signal", "sync", "desk", "automations", "monitor", "delegate", "threads",
-    "ide-bridge",
+    "ide-bridge", "relay-forward",
 ];
 
 /// The launcher's own subcommands, handled before Codex parses the command line.
 pub const LAUNCHER_SUBCOMMANDS: &[&str] = &[
     "app", "night", "airgapped", "node", "apps", "browser", "ledger", "notice", "skill", "audit", "docs", "prompt", "web", "chat", "threads",
     "ide-bridge", "signal", "refine", "compat", "loop-guard", "guard", "worktree", "sync", "desk", "automations", "monitor", "delegate",
-    "uninstall", "doctor", "login", "logout", "sessions", "pair", "server", "sidecars",
+    "uninstall", "doctor", "login", "logout", "sessions", "pair", "server", "sidecars", "relay-forward",
 ];
 
 /// Codex subcommands Ragon does not offer, each with the reason it gives. They are refused here,
@@ -375,6 +376,9 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     // `--adapter <name>` is Ragon's too (adapter.rs), taken out before the subcommand is found:
     // Codex does not know it, so its value would be taken for the subcommand.
     let (args, adapter_flag) = adapter::without_flag(args);
+    // `--watch <host id>` beside `--remote` is Ragon's (relay_forward.rs; REMOTE_SESSIONS §7.4):
+    // `--remote` goes through a loopback listener that names the watched host in the upgrade.
+    let args = relay_forward::with_watch(args).await.map_err(anyhow::Error::msg)?;
     // What the user asked for, before anything is added: refine mode's study step starts from it.
     let original = args.clone();
     let user_args: Vec<String> = args
@@ -691,6 +695,13 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         && user_args[index] == "compat"
     {
         std::process::exit(compat::run_cli(&user_args[index + 1..]));
+    }
+    // `relay-forward` carries an unmodified Codex host's `remote-control` to the primary over its
+    // pinned CA (relay_forward.rs; REMOTE_SESSIONS §7.4).
+    if let Some(index) = subcommand
+        && user_args[index] == "relay-forward"
+    {
+        std::process::exit(relay_forward::run_cli(&user_args[index + 1..]).await);
     }
     // `loop-guard` shows the loop guard's settings and what it has stopped (loop_guard.rs).
     if let Some(index) = subcommand
