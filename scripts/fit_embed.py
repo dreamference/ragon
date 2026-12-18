@@ -158,6 +158,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--table", type=Path, default=TABLE_PATH)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
+    for stream in (sys.stdout, sys.stderr):
+        # A Windows console or pipe defaults to cp1252, which has no emoji.
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
     try:
         paths = build_assets(args.table, args.release, args.out)
     except (ValueError, OSError, json.JSONDecodeError) as error:
