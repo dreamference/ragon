@@ -1,0 +1,327 @@
+"""Build the desk archives offline from synthetic fixtures and check the CI wiring."""
+
+import hashlib
+import importlib.util
+import io
+import json
+import shutil
+import subprocess
+import sys
+import tarfile
+import zipfile
+from pathlib import Path
+from types import ModuleType
+from typing import Final
+
+import pytest
+
+ROOT: Final[Path] = Path(__file__).resolve().parents[1]
+WORKFLOWS: Final[Path] = ROOT / ".github" / "workflows"
+REAL_PINS: Final[Path] = ROOT / "ragon-rs" / "desk-env" / "pins"
+NEEDS_ZSTD: Final = pytest.mark.skipif(shutil.which("zstd") is None, reason="zstd is not installed")
+
+
+def _load() -> ModuleType:
+    spec = importlib.util.spec_from_file_location(
+        "build_desk_bundle", ROOT / "scripts" / "build_desk_bundle.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["build_desk_bundle"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+B = _load()
+TARGETS: Final[tuple[str, ...]] = B.TARGETS
+
+
+def _sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _tar_gz(members: dict[str, bytes], links: dict[str, str] | None = None) -> bytes:
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+        for name, data in members.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            info.mode = 0o755 if "/bin/" in name else 0o644
+            archive.addfile(info, io.BytesIO(data))
+        for name, link in (links or {}).items():
+            info = tarfile.TarInfo(name)
+            info.type, info.linkname = tarfile.SYMTYPE, link
+            archive.addfile(info)
+    return buffer.getvalue()
+
+
+def _wheel(name: str) -> bytes:
+    buffer = io.BytesIO()
+    module = name.replace("-", "_")
+    with zipfile.ZipFile(buffer, "w") as bundle:
+        bundle.writestr(f"{module}/__init__.py", f"NAME = {name!r}\n")
+        bundle.writestr(f"{module}-1.0.dist-info/METADATA", f"Name: {name}\nVersion: 1.0\n")
+    return buffer.getvalue()
+
+
+def _mk(path: Path) -> Path:
+    path.mkdir()
+    return path
+
+
+def make_fixtures(tmp: Path, target: str) -> tuple[Path, Path]:
+    """Write synthetic pins and an offline directory for ``target``; return both."""
+    pins, offline = tmp / "pins", tmp / "offline"
+    pins.mkdir()
+    offline.mkdir()
+    windows = target == B.WINDOWS
+    stdlib = "python/Lib" if windows else "python/lib/python3.12"
+    python = {
+        f"{stdlib}/site-packages/pip/__init__.py": b"pip",
+        f"{stdlib}/site-packages/pip-24.0.dist-info/METADATA": b"pip",
+        f"{stdlib}/ensurepip/__init__.py": b"ensurepip",
+        f"{stdlib}/os.py": b"",
+        "python/LICENSE.txt": b"PSF licence text",
+        ("python/python.exe" if windows else "python/bin/python3"): b"python",
+    }
+    if not windows:
+        python["python/bin/pip3"] = b"pip3"
+    cpython = _tar_gz(python)
+    node_files = {"node-v24/LICENSE": b"Node licence text"}
+    node_files["node-v24/node.exe" if windows else "node-v24/bin/node"] = b"node"
+    if windows:
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as bundle:
+            for name, data in node_files.items():
+                bundle.writestr(name, data)
+        node = buffer.getvalue()
+    else:
+        node = _tar_gz(node_files)
+    for name, blob in (("cpython", cpython), ("node", node)):
+        (offline / _sha(blob)).write_bytes(blob)
+        entry = {"url": f"https://example.invalid/{name}", "sha256": _sha(blob)}
+        document = {"version": "1", "license": "PSF-2.0" if name == "cpython" else "MIT"}
+        document["archives"] = dict.fromkeys(TARGETS, entry)
+        (pins / f"{name}.json").write_text(json.dumps(document), encoding="utf-8")
+    lines, reviews, notices = [], {}, ["# Notices\n"]
+    for name in ("python-docx", "numpy", "reportlab"):
+        blob = _wheel(name)
+        digest = _sha(blob)
+        (offline / digest).write_bytes(blob)
+        lines.append(f"{name}==1.0 --hash=sha256:{digest} # license: MIT")
+        if name != "python-docx":
+            reviews[digest] = {
+                "distribution": name,
+                "release_status": "approved_exception",
+                "exception_notice": "x",
+            }
+            notices.append(f"{name} wheel {digest}\n")
+    (pins / f"python-{target}.txt").write_text(
+        "\n".join(["# wheels", *lines]) + "\n", encoding="utf-8"
+    )
+    (pins / "wheel-bundles.json").write_text(json.dumps(reviews), encoding="utf-8")
+    (pins / "THIRD_PARTY_NOTICES.md").write_text("".join(notices), encoding="utf-8")
+    (offline / "node_modules" / "jszip").mkdir(parents=True)
+    (offline / "node_modules" / "jszip" / "LICENSE.markdown").write_text(
+        "jszip MIT notice", encoding="utf-8"
+    )
+    (offline / "node_modules" / ".package-lock.json").write_text("{}", encoding="utf-8")
+    (offline / "desk-tool-win.exe").write_bytes(b"MZ-desk-tool")
+    return pins, offline
+
+
+def _stage(tmp: Path, target: str) -> Path:
+    pins, offline = make_fixtures(tmp, target)
+    source = B.Source(offline, tmp / "cache")
+    return B.stage_bundle(target, pins, source, tmp / "stage", "unused-cc")
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_real_pins_pass_the_gate(target: str) -> None:
+    """The committed pins hold 29 reviewed wheels for every target."""
+    assert len(B.check_gate(REAL_PINS, target)) == 29
+
+
+def test_cpython_pins_are_the_upstream_standalone_archives() -> None:
+    """One PSF-2.0 CPython 3.12 archive and SHA-256 per target, from the pinned release."""
+    runtime = json.loads((REAL_PINS / "cpython.json").read_text(encoding="utf-8"))
+    assert runtime["license"] == "PSF-2.0"
+    assert runtime["version"].startswith("3.12.")
+    assert set(runtime["archives"]) == set(TARGETS)
+    for target, entry in runtime["archives"].items():
+        assert entry["url"].startswith(
+            "https://github.com/astral-sh/python-build-standalone/releases/download/"
+        )
+        assert target in entry["url"] and runtime["release"] in entry["url"]
+        assert len(entry["sha256"]) == 64
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_stage_layout(tmp_path: Path, target: str) -> None:
+    """Every target gets the README layout, with pip and ensurepip removed and wheels installed."""
+    root = _stage(tmp_path, target)
+    posix = target != B.WINDOWS
+    assert (root / ".conversion.lock").read_bytes() == b""
+    assert (root / "extra").is_dir() and not list((root / "extra").iterdir())
+    assert (root / ("python/bin/python3" if posix else "python/python.exe")).is_file()
+    assert (root / ("node/bin/node" if posix else "node/node.exe")).is_file()
+    assert (root / "node/node_modules/jszip/LICENSE.markdown").is_file()
+    packages = B.site_packages(root / "python", target)
+    assert (packages / "numpy" / "__init__.py").is_file()
+    assert (packages / "numpy-1.0.dist-info" / "INSTALLER").read_text(
+        encoding="utf-8"
+    ) == "ragon-desk\n"
+    assert not (packages / "pip").exists() and not list(packages.glob("pip-*"))
+    assert not (packages.parent / "ensurepip").exists()
+    if posix:
+        assert not (root / "python/bin/pip3").exists()
+        assert (root / "bin/python3").is_symlink() and (
+            root / "bin/python3"
+        ).readlink().name == "desk-tool"
+        assert (root / "bin/desk-tool").stat().st_mode & 0o111
+        assert not (root / "bin/desk-tool-win.c").exists()
+    else:
+        names = sorted(p.name for p in (root / "bin").glob("*.exe"))
+        assert names == sorted(f"{c}.exe" for c in B.WINDOWS_COMMANDS)
+        assert (root / "bin/desk_tool.py").is_file() and (
+            root / "bin/node.exe"
+        ).read_bytes() == b"MZ-desk-tool"
+    notices = (root / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+    assert notices.startswith("# Notices") and "PSF licence text" in notices
+    assert "Node licence text" in notices and "jszip MIT notice" in notices
+    assert "MIT option" in notices
+
+
+def test_the_gate_rejects_tampered_or_pending_metadata(tmp_path: Path) -> None:
+    """A pending review, an unreviewed numpy, a copyleft licence or a bad digest stops the build."""
+    target = "x86_64-unknown-linux-gnu"
+    pins, _ = make_fixtures(tmp_path, target)
+    reviews = json.loads((pins / "wheel-bundles.json").read_text(encoding="utf-8"))
+    first = next(iter(reviews))
+    original = (pins / "wheel-bundles.json").read_text(encoding="utf-8")
+    reviews[first]["release_status"] = "pending"
+    (pins / "wheel-bundles.json").write_text(json.dumps(reviews), encoding="utf-8")
+    with pytest.raises(B.GateError, match="pending"):
+        B.check_gate(pins, target)
+    (pins / "wheel-bundles.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(B.GateError, match="no licence review"):
+        B.check_gate(pins, target)
+    (pins / "wheel-bundles.json").write_text(original, encoding="utf-8")
+    (pins / "THIRD_PARTY_NOTICES.md").write_text("nothing", encoding="utf-8")
+    with pytest.raises(B.GateError, match="not in the notices"):
+        B.check_gate(pins, target)
+    pins2, _ = make_fixtures(_mk(tmp_path / "two"), target)
+    path = pins2 / f"python-{target}.txt"
+    path.write_text(
+        path.read_text(encoding="utf-8").replace("# license: MIT", "# license: GPL-3.0-only", 1)
+    )
+    with pytest.raises(B.GateError, match="not permissive"):
+        B.check_gate(pins2, target)
+    path.write_text(path.read_text(encoding="utf-8").replace("sha256:", "sha256:zz", 1))
+    with pytest.raises(B.GateError, match="malformed"):
+        B.check_gate(pins2, target)
+
+
+def test_a_checksum_mismatch_is_refused(tmp_path: Path) -> None:
+    """A swapped runtime archive or wheel fails before anything is installed."""
+    target = "aarch64-apple-darwin"
+    pins, offline = make_fixtures(tmp_path, target)
+    runtime = json.loads((pins / "cpython.json").read_text(encoding="utf-8"))["archives"][target]
+    (offline / runtime["sha256"]).write_bytes(b"tampered")
+    with pytest.raises(B.GateError, match="checksum mismatch"):
+        B.stage_bundle(target, pins, B.Source(offline, tmp_path / "c"), tmp_path / "s", "cc")
+    pins2, offline2 = make_fixtures(_mk(tmp_path / "two"), target)
+    digest = next(d for d in json.loads((pins2 / "wheel-bundles.json").read_text(encoding="utf-8")))
+    (offline2 / digest).write_bytes(_wheel("other"))
+    with pytest.raises(B.GateError, match="missing or its hash differs"):
+        B.stage_bundle(target, pins2, B.Source(offline2, tmp_path / "c2"), tmp_path / "s2", "cc")
+
+
+def test_archive_members_cannot_escape(tmp_path: Path) -> None:
+    """Path traversal and absolute links in a runtime archive are refused."""
+    archive = tmp_path / "evil.tar.gz"
+    archive.write_bytes(_tar_gz({"top/../../escape": b"x"}))
+    with pytest.raises(B.GateError, match="leaves"):
+        B.extract_archive(archive, tmp_path / "out")
+    archive.write_bytes(_tar_gz({"top/a": b"x"}, {"top/link": "/etc/passwd"}))
+    with pytest.raises(B.GateError, match="unsafe link"):
+        B.extract_archive(archive, tmp_path / "out2")
+
+
+@NEEDS_ZSTD
+@pytest.mark.parametrize("target", TARGETS)
+def test_build_writes_a_deterministic_archive_and_checksum(tmp_path: Path, target: str) -> None:
+    """The .tar.zst round-trips, its checksum line is sha256sum's, and a rebuild is byte-identical."""
+    pins, offline = make_fixtures(tmp_path, target)
+    sums = tmp_path / f"ragon-{target}.sha256sums"
+    sums.write_text(f"{'0' * 64}  ragon-{target}.gz\n", encoding="utf-8")
+    first = B.build(target, tmp_path / "o1", pins, offline, "cc", sums)
+    second = B.build(target, tmp_path / "o2", pins, offline, "cc", None)
+    assert first.name == f"ragon-desk-{target}.tar.zst"
+    assert first.read_bytes() == second.read_bytes()
+    line = (tmp_path / "o1" / f"ragon-desk-{target}.sha256").read_text(encoding="utf-8")
+    assert line == f"{B.sha256_file(first)}  {first.name}\n"
+    assert sums.read_text(encoding="utf-8").splitlines() == [
+        f"{'0' * 64}  ragon-{target}.gz",
+        line.strip(),
+    ]
+    B.build(target, tmp_path / "o1", pins, offline, "cc", sums)
+    assert sums.read_text(encoding="utf-8").count(first.name) == 1
+    listing = subprocess.run(["zstd", "-dc", str(first)], check=True, capture_output=True).stdout
+    with tarfile.open(fileobj=io.BytesIO(listing)) as archive:
+        members = {m.name: m for m in archive}
+    assert (
+        ".conversion.lock" in members and "THIRD_PARTY_NOTICES.md" in members and "extra" in members
+    )
+    assert all(m.uid == 0 and m.gid == 0 and m.mtime == B.EPOCH for m in members.values())
+    assert list(members) == sorted(members)
+    if target != B.WINDOWS:
+        assert members["bin/python3"].issym() and members["bin/python3"].linkname == "desk-tool"
+        assert members["bin/desk-tool"].mode == 0o755
+
+
+def test_cli_gate_only_and_refusal(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """--gate-only passes on the real pins; a broken pins directory exits 1 with a message."""
+    assert (
+        B.main(["--target", "x86_64-pc-windows-msvc", "--out", str(tmp_path), "--gate-only"]) == 0
+    )
+    pins, _ = make_fixtures(tmp_path, "x86_64-pc-windows-msvc")
+    (pins / "node.json").unlink()
+    with pytest.raises(FileNotFoundError):
+        B.main(
+            [
+                "--target",
+                "x86_64-pc-windows-msvc",
+                "--out",
+                str(tmp_path),
+                "--pins",
+                str(pins),
+                "--gate-only",
+            ]
+        )
+    assert "gate passed" in capsys.readouterr().out
+
+
+def test_ci_builds_and_publishes_the_five_archives() -> None:
+    """desk-bundles.yml builds all targets and release.yml folds the line into each sums file."""
+    desk = (WORKFLOWS / "desk-bundles.yml").read_text(encoding="utf-8")
+    for target in TARGETS:
+        assert f"target: {target}" in desk
+    assert "scripts/build_desk_bundle.py" in desk
+    assert "--gate-only" in desk
+    assert "gcc-mingw-w64-x86-64" in desk and "zstd" in desk
+    assert "ragon-desk-${{ matrix.target }}" in desk
+    build = (WORKFLOWS / "release-build.yml").read_text(encoding="utf-8")
+    assert "uses: ./.github/workflows/desk-bundles.yml" in build and "build_desk" in build
+    release = (WORKFLOWS / "release.yml").read_text(encoding="utf-8")
+    assert "ragon-desk-" in release and ".sha256sums" in release
+    assert release.index("ragon-desk-") < release.index("Write and sign SHA256SUMS")
+    for name in ("release-build.yml", "release.yml", "release-dry-run.yml"):
+        assert "build_desk" in (WORKFLOWS / name).read_text(encoding="utf-8"), name
+    codeowners = (ROOT / ".github" / "apps" / "CODEOWNERS").read_text(encoding="utf-8")
+    for path in (
+        "/scripts/build_desk_bundle.py",
+        "/tests/test_desk_bundle_build.py",
+        "/.github/workflows/desk-bundles.yml",
+    ):
+        assert path in codeowners
