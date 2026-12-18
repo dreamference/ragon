@@ -457,7 +457,7 @@ pub fn log_panics_to(log: PathBuf) -> PanicLog {
             previous(info);
             let logs = PANIC_LOGS.lock().map(|l| l.clone()).unwrap_or_else(|e| e.into_inner().clone());
             let thread = std::thread::current().name().unwrap_or("unnamed").to_string();
-            let what = info.to_string().replace('\n', "; ");
+            let what = info.to_string().replace(":\n", ": ").replace('\n', "; ");
             for log in logs {
                 append_log(&log, &format!("panic in thread {thread}: {what}"));
             }

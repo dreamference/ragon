@@ -20,5 +20,31 @@ fn main() {
         });
         std::process::exit(code);
     }
+    #[cfg(feature = "drill-panic")]
+    if let Ok(opts) = ragon_supervisor::cli::parse(&args) {
+        std::process::exit(ragon_supervisor::cli::run_with_owned(&args, Box::new(drill::PanicOnFile(opts.state_dir))));
+    }
     std::process::exit(ragon_supervisor::cli::run(&args));
+}
+
+/// `--features drill-panic` (never in a release): the loop panics once `drill-panic` is in the state
+/// directory, and takes the file away first, so the service the service manager starts again runs on.
+#[cfg(feature = "drill-panic")]
+mod drill {
+    use std::time::Duration;
+
+    pub struct PanicOnFile(pub std::path::PathBuf);
+
+    impl ragon_supervisor::cli::NodeHooks for PanicOnFile {
+        fn recheck(&self) -> Option<Duration> {
+            Some(Duration::from_secs(1))
+        }
+        fn on_state(&mut self, _state: &str, _admitting: bool) {
+            let file = self.0.join("drill-panic");
+            if file.exists() {
+                let _ = std::fs::remove_file(&file);
+                panic!("drill: drill-panic found in the state directory");
+            }
+        }
+    }
 }
