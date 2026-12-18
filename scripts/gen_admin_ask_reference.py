@@ -250,8 +250,13 @@ def _undo(
     return None
 
 
+# Actions of the group's membership that run on the primary whichever node the page has selected; the node
+# they act on is their `name` input (removing a node unpairs it on both sides from the primary).
+PRIMARY_ACTIONS: Final[frozenset[str]] = frozenset({"node.remove"})
+
+
 def _scope(action: str) -> str:
-    if action.startswith(ACCOUNTS_PREFIXES):
+    if action.startswith(ACCOUNTS_PREFIXES) or action in PRIMARY_ACTIONS:
         return "primary"
     return "fleet" if action.startswith(FLEET_PREFIX) else "node"
 
