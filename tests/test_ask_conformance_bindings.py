@@ -29,9 +29,9 @@ def test_every_name_a_case_uses_is_bound_and_no_binding_is_left_over():
     assert used == set(BOUND)
 
 
-# The box lands on a control. These two name none in this reference, so their rows (33, 51) cannot
-# pass until it registers one: the Models page has no control, and Keys has no metadata control.
-NO_CONTROL = {"models.model-name": "actions", "keys.metadata": "pages"}
+# The box lands on a control. Keys still names none for its metadata row (51), so it binds to the page
+# until Keys registers a metadata control.
+NO_CONTROL = {"keys.metadata": "pages"}
 
 
 def test_every_binding_is_one_control_of_the_reference_but_the_two_it_lacks():

@@ -31,6 +31,6 @@
  "forge.role": "fact.forge.role",
  "forge.service-state": "fact.forge.service-state",
  "keys.metadata": "keys",
- "models.model-name": "main-model.set",
+ "models.model-name": "main-model.set.modelName",
  "sidecars.current-mode": "fact.sidecars.mode"
 }
