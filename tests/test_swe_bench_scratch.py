@@ -19,18 +19,20 @@ def plant(tmp_path):
     scratch = tmp_path / "scratch"
     scratch.mkdir()
     (scratch / "patch.diff").symlink_to("../outside/secret")
-    (scratch / "linked").symlink_to("../outside")
-    os.mkfifo(scratch / "fifo")
+    (scratch / "linked").symlink_to("../outside", target_is_directory=True)
+    if hasattr(os, "mkfifo"):
+        os.mkfifo(scratch / "fifo")
     return scratch, outside
 
 
 def test_a_read_never_follows_a_link_or_waits_on_a_fifo(tmp_path):
     scratch, _ = plant(tmp_path)
-    (scratch / "real.txt").write_text("mine\n")
+    (scratch / "real.txt").write_text("mine\n", newline="\n")
     assert SweBenchScratch.read_text(scratch, "real.txt") == "mine\n"
     assert SweBenchScratch.read_text(scratch, "patch.diff") == ""
     assert SweBenchScratch.read_text(scratch, "linked/secret") == ""
-    assert SweBenchScratch.read_text(scratch, "fifo") == ""
+    if hasattr(os, "mkfifo"):
+        assert SweBenchScratch.read_text(scratch, "fifo") == ""
     assert SweBenchScratch.read_text(scratch, "../outside/secret") == ""
     assert SweBenchScratch.read_text(scratch, "/etc/hostname") == ""
 
@@ -55,7 +57,7 @@ def test_a_listing_never_enters_a_linked_directory(tmp_path):
     sessions = scratch / "codex-home" / "sessions"
     (sessions / "2026").mkdir(parents=True)
     (sessions / "2026" / "rollout-a.jsonl").write_text("{}\n")
-    (sessions / "elsewhere").symlink_to(outside)
+    (sessions / "elsewhere").symlink_to(outside, target_is_directory=True)
     (sessions / "rollout-b.jsonl").symlink_to(outside / "rollout-x.jsonl")
     assert SweBenchScratch.files(
         scratch, "codex-home/sessions", "rollout*.jsonl", recursive=True
@@ -65,7 +67,7 @@ def test_a_listing_never_enters_a_linked_directory(tmp_path):
     ]
     # Listed (a link is a name in the directory) but never read through.
     assert SweBenchScratch.read_text(scratch, "codex-home/sessions/rollout-b.jsonl") == ""
-    (scratch / "codex-home" / "linked").symlink_to(sessions)
+    (scratch / "codex-home" / "linked").symlink_to(sessions, target_is_directory=True)
     assert SweBenchScratch.files(scratch, "codex-home/linked", "*") == []
 
 
@@ -96,7 +98,7 @@ def test_compactions_never_read_a_rollout_outside_the_scratch(tmp_path):
         json.dumps({"type": "compacted", "payload": {"message": "summary"}}) + "\n"
     )
     (sessions / "rollout-x.jsonl").symlink_to(tmp_path / "rollout-x.jsonl")
-    (sessions / "elsewhere").symlink_to(tmp_path)
+    (sessions / "elsewhere").symlink_to(tmp_path, target_is_directory=True)
     result = store.compactions("acme__widget-1")
     assert not result or not result.get("count")
 

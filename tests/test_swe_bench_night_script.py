@@ -1335,7 +1335,7 @@ def test_without_runtime_patches_the_sglang_arm_starts_as_before(remote, tmp_pat
 def test_the_disk_reserve_reaches_the_unit_so_its_disk_pause_matches_the_runner(tmp_path):
     # A night started with RESERVE_GB=150 writes that reserve for the runner; the unit's disk pause must
     # wait for the same reserve, not the default 100.
-    with pathlib.Path(SCRIPT).open() as script:
+    with pathlib.Path(SCRIPT).open(encoding="utf-8") as script:
         body = script.read()
     assert '--setenv=RESERVE_GB="$RESERVE_GB"' in body
     result, _recorded, _folder = disk_night(tmp_path, 140, RESERVE_GB="150")
