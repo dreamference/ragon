@@ -489,8 +489,6 @@ class AdminRunner:
                 SERVER_STATUS: cls.server_status,
                 SERVER_LOGS: cls.server_logs,
                 **cls._signal_server_handlers(),
-                "audit.search": cls.audit_rows,
-                "audit.export": cls.audit_rows,
                 "night.status": cls.night_status,
                 "settings.set": cls.settings_write,
                 LABS_LIST: cls.labs_list,

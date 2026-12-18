@@ -232,6 +232,17 @@ class AdminLocalReads:
             "via": via,
         }
 
+    @staticmethod
+    def _public_audit_row(item: Mapping[str, Any]) -> dict[str, str]:
+        return {
+            "when": str(item["when"]),
+            "what": str(item["what"]),
+            "who": str(item["who"]),
+            "node": str(item["node"]),
+            "result": str(item["result"]),
+            "via": str(item["via"]),
+        }
+
     @classmethod
     def audit_search(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
         """`audit.search`: queries this node's scrubbed Admin audit log (including key name)."""
@@ -250,9 +261,10 @@ class AdminLocalReads:
         if isinstance(who_filter, str) and who_filter:
             rows = [r for r in rows if who_filter in (r.get("user"), r.get("userId"), r.get("key"))]
         items = [cls._project_audit_row(row, idx) for idx, row in enumerate(rows)]
+        public_rows = [cls._public_audit_row(item) for item in items]
         return {
             "summary": f"{len(items)} audit line(s)",
-            "fields": {"items": items, "events": items, "lines": items},
+            "fields": {"rows": public_rows, "items": items, "events": items, "lines": items},
         }
 
     @classmethod
@@ -263,6 +275,7 @@ class AdminLocalReads:
         except AdminAuditError as error:
             return cls._refused(str(error))
         items = [cls._project_audit_row(row, idx) for idx, row in enumerate(rows)]
+        public_rows = [cls._public_audit_row(item) for item in items]
         export_rows = [
             {
                 "when": item["when"],
@@ -285,7 +298,7 @@ class AdminLocalReads:
         )
         return {
             "summary": f"{len(items)} audit line(s)",
-            "fields": {"items": items, "lines": items, "ndjson": ndjson},
+            "fields": {"rows": public_rows, "items": items, "lines": items, "ndjson": ndjson},
         }
 
     @staticmethod
