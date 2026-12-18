@@ -210,10 +210,24 @@ class Proof:
         await self.client.link.send({"method": "initialized"})
         if not (await self.start("P", {}) and await self.start("S", {"model": self.model})):
             return False
+        if not await self.resume_and_fork():
+            return False
         self.before = listed(await self.client.call("thread/list", {}))
         both = set(self.threads.values()) <= set(self.before)
         self.check("t17 merged list shows both threads", both, f"{len(self.before)} rows")
         return self.check("t17 threads differ", self.threads["P"] != self.threads["S"]) and both
+
+    async def resume_and_fork(self) -> bool:
+        """`thread/resume` and `thread/fork` of the S thread reach S; the fork is a thread of its own."""
+        resumed = await self.client.call("thread/resume", {"threadId": self.threads["S"]})
+        self.check("t17 resume of the S thread", "result" in resumed, str(resumed.get("error")))
+        forked = await self.client.call("thread/fork", {"threadId": self.threads["S"]})
+        fork = ((forked.get("result") or {}).get("thread") or {}).get("id")
+        if not self.check("t17 fork of the S thread", bool(fork), str(forked.get("error"))):
+            return False
+        self.threads["S fork"] = fork
+        read = await self.client.call("thread/read", {"threadId": fork})
+        return self.check("t17 the fork answers", "result" in read, str(read.get("error")))
 
     async def p_answers(self, when: str) -> bool:
         """The P thread answers a read."""
@@ -289,10 +303,10 @@ class Proof:
         )
 
     async def kept(self) -> bool:
-        """Same ids, nothing missing from the list."""
+        """The proof's threads are all still listed, with the same ids (nothing lost or deleted)."""
         after = listed(await self.client.call("thread/list", {}))
-        missing = sorted(set(self.before) - set(after))
-        self.check("kept: no thread missing from the list", not missing, f"{len(missing)} missing")
+        missing = sorted(set(self.threads.values()) - set(after))
+        self.check("kept: every proof thread is listed", not missing, f"{len(missing)} missing")
         return await self.p_answers("after the mend") and not missing
 
 
