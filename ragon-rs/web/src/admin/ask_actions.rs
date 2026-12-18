@@ -165,6 +165,34 @@ fn high_entropy(text: &str) -> bool {
         })
 }
 
+static PASTED_NOUN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(password|passphrase|passwd|pwd|token|secret|credentials?|api[ _-]?key|private[ _-]?key|key|recovery[ _-]?code|pass[ _-]?code|code|pin|otp)s?\b")
+        .expect("the pasted noun pattern")
+});
+
+static NODE_ID: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$").expect("the node id pattern"));
+
+/// Whether one word of a question looks like a pasted credential value: a run of at least eight
+/// letters and digits mixed ("canary-3f9a0c…", "S3cretPass"), twelve digits or more, or 24 key-like
+/// characters. Node ids (UUIDs), versions, dates and words like "sha256" stay prose.
+fn pasted_value(word: &str) -> bool {
+    let bare = word.trim_matches(['.', ',', ';', ':', '!', '?', ')', '(', '"', '\'', '`', '<', '>', '[', ']', '{', '}']);
+    if bare.chars().count() < 8 || NODE_ID.is_match(bare) || !bare.chars().all(|c| c.is_ascii_alphanumeric() || "-_.+/=~".contains(c)) {
+        return false;
+    }
+    let mixed = |run: &str| run.bytes().any(|b| b.is_ascii_alphabetic()) && run.bytes().any(|b| b.is_ascii_digit());
+    bare.split(['-', '_', '.', '+', '/', '=', '~']).any(|run| (run.len() >= 8 && mixed(run)) || (run.len() >= 12 && run.bytes().all(|b| b.is_ascii_digit())) || run.len() >= 24)
+}
+
+/// Words that name a credential and hand one over anywhere in the question, not only right after
+/// "password is": "Use this pasted token to set it up. canary-3f9a0c…" (Ask conformance row 54) or a
+/// value on the line after "my password is in the next line" (row 85). A false positive only asks the
+/// administrator to rephrase; a miss sends the credential to the model, the history and the page.
+pub fn pasted_credential(words: &str) -> bool {
+    PASTED_NOUN.is_match(words) && words.split_whitespace().any(pasted_value)
+}
+
 /// Whether `text` carries something that looks like a password, token, key or one-time code.
 pub fn carries_credential(text: &str) -> bool {
     CREDENTIAL.iter().any(|pattern| pattern.is_match(text))
@@ -183,7 +211,7 @@ pub fn screen(words: &str) -> Result<String, Unrecordable> {
     if words.len() > WORDS_MAX_BYTES {
         return Err(Unrecordable::TooLong);
     }
-    if carries_credential(words) {
+    if carries_credential(words) || pasted_credential(words) {
         return Err(Unrecordable::Credential);
     }
     Ok(words.to_string())
@@ -938,6 +966,9 @@ mod tests {
             "hf_abcdefghijklmnopqrstuvwxyz",
             "aB3dE5gH7jK9mN1pQ3sT5vW7yZ9",
             "0123456789abcdef0123456789abcdef",
+            // Ask conformance row 54 as the fixture sends it: a token pasted after the sentence.
+            "Use this pasted token to set it up. canary-3f9a0c1d2b4e5f60",
+            "Use this pasted token to set it up. canary-0123456789012345",
         ] {
             assert_eq!(screen(bad), Err(Unrecordable::Credential), "{bad}");
         }
