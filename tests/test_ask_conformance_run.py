@@ -174,6 +174,12 @@ def test_the_demotion_row_needs_the_page_to_have_its_own_token(tmp_path, monkeyp
     assert (run.token, run.page_token) == ("tok-reader", "tok-page")
 
 
+def test_a_smoke_run_drives_only_the_rows_it_names(tmp_path, monkeypatch):
+    run = make_run(tmp_path, monkeypatch, "--only", "61,80")[0]
+    assert [case["id"] for case in run.cases] == ["61", "80"]
+    assert len(make_run(tmp_path / "all", monkeypatch)[0].cases) == len(CASES)
+
+
 def test_a_reset_that_wipes_the_home_keeps_the_model_log(tmp_path, monkeypatch):
     # The reset removes the home and makes the little of it a run reads.
     fresh = {"$node_primary": "n2", "$name_primary": "askconf-b"}

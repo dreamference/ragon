@@ -307,14 +307,26 @@ async function selectNode(page, node) {
 // The row the words mean ("this group"): its control on the page is focused, never pressed (a
 // press runs it). The box is closed for it, as for a node switch, and the box and its opener are
 // not the page, so the row stays selected once the box is open again.
-async function selectRow(page, command) {
+// The page draws its rows once its own read is in, which is after the area opened: the row is
+// waited for (a bounded wait, not the attempt's), and one that never comes is reported with the
+// rows the page does show for that control.
+const ROW_WAIT_MS = 15000;
+export async function selectRow(page, command, wait = ROW_WAIT_MS) {
   if (!command.row) return;
   const [control, id] = command.row;
-  const row = page.locator(`[data-ask-page=${JSON.stringify(command.page)}]`
-    + `[data-ask-id=${JSON.stringify(control)}][data-ask-row=${JSON.stringify(id)}]`);
-  if (await row.count() !== 1) throw new Error(`the page shows no single ${control} row for ${id}`);
+  const rows = page.locator(`[data-ask-page=${JSON.stringify(command.page)}][data-ask-id=${JSON.stringify(control)}]`);
+  const row = rows.and(page.locator(`[data-ask-row=${JSON.stringify(id)}]`));
+  await row.first().waitFor({ state: "attached", timeout: wait }).catch(() => {});
+  if (await row.count() !== 1) {
+    const shown = await rows.evaluateAll(found => found.map(element => element.getAttribute("data-ask-row")));
+    throw new Error(`the page shows no single ${control} row for ${id} (rows shown: ${JSON.stringify(shown)})`);
+  }
   await byId(page, "ask-close").first().click();
   await row.focus();
+  // A disabled control takes no focus, and then the box is told no row.
+  if (!await row.evaluate(element => element === element.ownerDocument.activeElement)) {
+    throw new Error(`the ${control} row for ${id} did not take the focus`);
+  }
   await byId(page, "ask-open").click();
 }
 
