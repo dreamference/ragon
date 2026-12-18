@@ -716,6 +716,13 @@ pub fn plans(state_dir: &Path, dir: &Path) -> Result<Vec<Plan>, String> {
     sidecar::load(dir, &folders.data_root.join(sidecar::SETTINGS_FILE), tier, &folders).map(|l| l.plans)
 }
 
+/// One installed descriptor's plan from the settings as they are now, for [`crate::fleet::Fleet::switch`];
+/// None when there are no descriptors, the load fails or refuses it, or no descriptor has this id.
+pub fn fresh_plan(state_dir: &Path, sidecars: Option<&Path>, id: &str) -> Option<Plan> {
+    let dir = sidecars_dir(sidecars)?;
+    plans(state_dir, &dir).ok()?.into_iter().find(|plan| plan.id == id)
+}
+
 /// The folders and memory tier of this node: data root = the state folder's parent.
 fn here(state_dir: &Path) -> (Folders, Tier) {
     let data_root = state_dir.parent().map(Path::to_path_buf).unwrap_or_else(|| state_dir.to_path_buf());
@@ -1802,5 +1809,24 @@ mod tests {
         assert!(cards.contains("\"gpu\":\"granted\"") && cards.contains("\"gpu\":\"denied\""), "{cards}");
         fleet.stop_all();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remote_setup_switches_the_shipped_netbird_sidecars_on_in_the_settings() {
+        let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("sidecars");
+        let root = std::env::temp_dir().join(format!("sidecar-switch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let state = root.join("node");
+        std::fs::create_dir_all(&state).unwrap();
+        for id in ["netbird-server", "netbird-tunnel", "netbird"] {
+            let plan = fresh_plan(&state, Some(&shipped), id).unwrap_or_else(|| panic!("{id} is shipped"));
+            assert!(!plan.enabled, "{id} stays off until remote setup");
+        }
+        std::fs::write(root.join(sidecar::SETTINGS_FILE), r#"{"netbird-server": {"enabled": true}}"#).unwrap();
+        assert!(fresh_plan(&state, Some(&shipped), "netbird-server").unwrap().enabled);
+        assert!(!fresh_plan(&state, Some(&shipped), "netbird-tunnel").unwrap().enabled);
+        assert_eq!(fresh_plan(&state, Some(&shipped), "no-such-sidecar"), None);
+        assert_eq!(fresh_plan(&state, Some(&root.join("absent")), "netbird-server"), None);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

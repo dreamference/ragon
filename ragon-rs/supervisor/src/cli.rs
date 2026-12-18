@@ -523,6 +523,14 @@ fn supervise_engine(
         }
         let mut wait = sup.tick(Instant::now());
         for (start, id) in crate::sidecar_run::take_requests(&opts.state_dir) {
+            // The settings are read again for the sidecar asked for: `ragon node remote setup`
+            // switches its sidecars on in them and then asks for a start (remote access stays off
+            // until its owner sets it up, spec §0.6), `remove` switches them off and asks for a stop.
+            if let Some(fresh) = crate::sidecar_run::fresh_plan(&opts.state_dir, opts.sidecars_dir.as_deref(), &id) {
+                if let Some(crate::fleet::Answer::Refused(why)) = fleet.switch(&fresh) {
+                    say(&format!("sidecar switch refused: {why}"));
+                }
+            }
             let answer = if start { fleet.request_start(&id) } else { fleet.request_stop(&id) };
             if let crate::fleet::Answer::Refused(why) = answer {
                 say(&format!("sidecar request refused: {why}"));
