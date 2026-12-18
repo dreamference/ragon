@@ -187,6 +187,7 @@ class ModelGate:
             "-v",
             f"{GATE_DIR}:{CONTAINER_STATE_DIR}:ro",
             *AdapterServing.gate_mounts(),
+            *cls.cloud_mounts(),
             "--entrypoint",
             "python3",
             docker_image,
@@ -198,6 +199,32 @@ class ModelGate:
             "--state",
             CONTAINER_STATE_DIR,
         ]
+
+    @classmethod
+    def cloud_mounts(cls) -> list[str]:
+        """Writable sub-mounts for cloud task state and spool when `cloud.json` is enabled.
+
+        The gate root itself stays `:ro` so the container cannot modify its own service files.
+
+        Returns:
+            list[str]: Volume flags when cloud tasks are on, otherwise empty.
+        """
+        from dreamference.vllm_server.model_gate_cloud import SPOOL_DIR, STORE_DIR, CloudTasks
+
+        if not CloudTasks(str(GATE_DIR)).enabled():
+            return []
+        mounts: list[str] = []
+        for sub in (STORE_DIR, SPOOL_DIR):
+            host_dir = GATE_DIR / sub
+            try:
+                host_dir.mkdir(parents=True, mode=PRIVATE_DIR_MODE, exist_ok=True)
+                if host_dir.is_symlink() or not host_dir.is_dir():
+                    return []
+                host_dir.chmod(PRIVATE_DIR_MODE)
+            except OSError:
+                return []
+            mounts.extend(["-v", f"{host_dir}:{CONTAINER_STATE_DIR}/{sub}:rw"])
+        return mounts
 
     @classmethod
     def start(cls, port: int, docker_image: str) -> bool:

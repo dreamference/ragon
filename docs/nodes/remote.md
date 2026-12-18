@@ -201,6 +201,30 @@ still answers; `--force` overrides that. It checks the plug's state after each s
 cannot switch the plug back on, says so loudly so that you can do it by hand. The plug and node names
 are kept in `~/.config/dreamference/node-power.json`.
 
+## Cloud tasks on your nodes
+
+`ragon cloud` runs background coding tasks as isolated jobs on your own nodes rather than on a
+vendor's servers. Turn cloud tasks on and register an environment on the primary:
+
+```bash
+ragon-admin cloud on
+ragon-admin cloud environments add my-app https://forge.local/team/my-app.git
+ragon-admin cloud status
+```
+
+Turn cloud tasks on on each secondary node (`ragon-admin cloud on`) so its gate accepts jobs placed
+by the primary. From any signed-in client, submit a task, close the client, and inspect or apply
+the diff when you return:
+
+```bash
+ragon cloud exec "fix the flaky parser test"
+ragon cloud list
+ragon apply <task_id>
+```
+
+When a messenger bridge is enabled (`sync_notices_to`), a short notice arrives when the task
+finishes.
+
 ## What does this change about privacy?
 
 The relay box sees that devices connect and, when it carries traffic, how much, but not the
