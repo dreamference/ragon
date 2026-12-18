@@ -1030,6 +1030,58 @@ fn cited_fact<'a>(question: &'a Question, cited: &str) -> Option<&'a Fact> {
     })
 }
 
+/// The words of a text as `stated_facts` compares them: lower case, letters and digits, with the dots
+/// inside a number or version kept (`0.9.11`, `64.4`).
+fn value_words(text: &str) -> Vec<String> {
+    text.to_lowercase()
+        .split(|c: char| !(c.is_alphanumeric() || c == '.'))
+        .map(|word| word.trim_matches('.'))
+        .filter(|word| !word.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// How many other words may stand between two words of a stated value.
+const STATED_GAP: usize = 4;
+
+fn has_digit(word: &str) -> bool {
+    word.chars().any(|c| c.is_ascii_digit())
+}
+
+/// A number (`0`, `64.4`, `0.9.11`), not a name with a digit in it (`gb10`).
+fn is_number(word: &str) -> bool {
+    word.starts_with(|c: char| c.is_ascii_digit())
+}
+
+/// Whether `value` occurs in `said` in order, as `stated_facts` describes.
+fn states(said: &[String], value: &[String]) -> bool {
+    fn from(said: &[String], value: &[String], at: usize) -> bool {
+        let Some((next, rest)) = value.split_first() else { return true };
+        let gap = if is_number(next) || is_number(&said[at - 1]) { 0 } else { STATED_GAP };
+        (at..said.len().min(at + gap + 1)).any(|i| said[i] == *next && from(said, rest, i + 1))
+    }
+    let Some(first) = value.first() else { return false };
+    (0..said.len()).any(|i| said[i] == *first && from(said, &value[1..], i + 1))
+}
+
+/// The facts of the node in view, or node-wide, whose whole value the answer states, word for word: an
+/// answer that gives the version or the GPU's state cites where it was read even when the model listed
+/// nothing in `cite`. The value's words must come in order, at most `STATED_GAP` words apart, and a number
+/// right beside its neighbours ("0 sessions" is not stated by "0 problems, 3 sessions"). A
+/// value of one word without a digit is too plain to count as stated.
+fn stated_facts<'a>(question: &'a Question, answer: &str) -> Vec<&'a Fact> {
+    let said = value_words(answer);
+    question
+        .facts
+        .iter()
+        .filter(|fact| fact.node.as_deref().is_none_or(|node| node == question.node))
+        .filter(|fact| {
+            let words = value_words(&fact.value);
+            (words.len() >= 2 || words.iter().any(|word| has_digit(word))) && states(&said, &words)
+        })
+        .collect()
+}
+
 /// Checks what the model wrote against the reference, the node's facts, the fleet and the catalogue;
 /// keeps only what passes. The body is the API's Proposal; `review` stays null here and is minted by the
 /// route for a proposal that passed. A clarifying question never carries a proposal.
@@ -1048,6 +1100,7 @@ pub fn checked(reference: &Reference, catalogue: &AdminCatalogue, question: &Que
         .flatten()
         .filter_map(Value::as_str)
         .filter_map(|cited| cited_fact(question, cited))
+        .chain(stated_facts(question, &answer))
         .map(|fact| {
             let mut citation = json!({ "id": fact.id, "value": fact.value, "source": fact.source, "observedAt": fact.observed_at });
             if let Some(node) = &fact.node {
@@ -1731,6 +1784,52 @@ mod tests {
             { "id": "fact.dashboard.problems", "node": "node-1", "value": "no problems reported", "source": "dashboard.summary", "observedAt": "2026-12-16T09:00:00Z" },
             { "id": "fact.audit.retention", "value": "audit lines older than 90 days are removed", "source": "the Audit page's retention", "observedAt": "2026-12-16T09:00:00Z" },
         ]));
+    }
+
+    #[test]
+    fn an_answer_that_states_a_fact_of_the_node_in_view_cites_it() {
+        let reference = reference();
+        let catalogue = catalogue();
+        let q = question("dashboard", "Which version is installed here?");
+        let ids = |reply: &Reply| -> Vec<(String, String)> {
+            reply.body["citations"].as_array().unwrap().iter().map(|c| (c["id"].as_str().unwrap().to_string(), c["node"].as_str().unwrap_or("").to_string())).collect()
+        };
+        let version = ("fact.dashboard.version".to_string(), "node-1".to_string());
+        // The model listed nothing: the answer gives the node in view's version, so it cites that read,
+        // and never node-2's equal one.
+        let stated = checked(reference, &catalogue, &q, r#"{"answer":"Version 0.9.11 is installed here."}"#);
+        assert_eq!(ids(&stated), vec![version.clone()], "{}", stated.body);
+        assert_eq!(stated.body["citations"][0]["value"], "version 0.9.11");
+        // Listed and stated: one citation.
+        let both = checked(reference, &catalogue, &q, r#"{"answer":"Version 0.9.11.","cite":["fact.dashboard.version@node-1"]}"#);
+        assert_eq!(ids(&both), vec![version]);
+        // An answer that does not state the value, or only asks back, cites nothing.
+        for raw in [
+            r#"{"answer":"Open the Dashboard to see it."}"#,
+            r#"{"answer":"Version 0.9.10 is installed."}"#,
+            r#"{"answer":"0.9.11 is the newest version."}"#,
+            r#"{"answer":"","ask":"Which version, 0.9.11?"}"#,
+        ] {
+            let out = checked(reference, &catalogue, &q, raw);
+            assert_eq!(ids(&out), Vec::<(String, String)>::new(), "{raw}");
+        }
+    }
+
+    #[test]
+    fn a_stated_value_is_its_words_in_order_close_together_with_numbers_beside_their_words() {
+        assert!(is_number("0.9.11") && is_number("64.4") && !is_number("gb10"));
+        let words = |text: &str| value_words(text);
+        let gpu = words("NVIDIA GB10, not in use");
+        assert!(states(&words("No. The NVIDIA GB10 on askconf-node is not in use."), &gpu));
+        assert!(states(&words("No. The node's GPU is an NVIDIA GB10 and it is not in use."), &gpu));
+        assert!(!states(&words("Yes, the NVIDIA GB10 is in use, not idle."), &gpu));
+        assert!(!states(&words("The NVIDIA GB10 was busy for a long while and later was not in use."), &gpu), "too far apart");
+        let sessions = words("0 sessions");
+        assert!(states(&words("0 sessions are in use."), &sessions));
+        assert!(!states(&words("0 problems, 3 sessions."), &sessions));
+        assert!(states(&words("It is at 64.4 °C."), &words("64.4 °C")));
+        assert!(states(&words("Version 0.9.9.2 is installed."), &words("version 0.9.9.2")));
+        assert!(!states(&words("anything"), &[]));
     }
 
     #[test]
