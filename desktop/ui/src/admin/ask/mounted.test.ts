@@ -10,7 +10,8 @@ import { areas, type Area } from "../english";
 import { presentedActions } from "../production";
 import { mockFleet } from "../pages/dashboard/mockFleet";
 import { mockPrimary, previewActions, type AdminTransport, type NodeInfo, type Result, type Session } from "../transport";
-import { anchorLabel, findAnchor, HIGHLIGHT_CLASS, takeMeThere, type AskDestination } from "./anchors";
+import { anchorLabel, askToDraw, findAnchor, HIGHLIGHT_CLASS, takeMeThere, type AskDestination } from "./anchors";
+import { locateControl } from "./AskBox";
 import { pageRegistrations, type Registration } from "./registrations";
 import { mountedSources } from "./mountedSources";
 
@@ -198,5 +199,54 @@ describe("the Ask reference on mounted pages", () => {
     expect(list?.tagName).toBe("UL");
     expect(submitted).toBe(before);
     act(() => root.unmount());
+  });
+
+  it("reaches a person's limits with nobody open: the details open, the field is focused, nothing is submitted (rows 22, 23)", async () => {
+    const transport = loadedFleet();
+    const primary = transport.nodes.find(node => node.id === transport.primary) ?? transport.nodes[0];
+    let submitted = 0;
+    const counting: AdminTransport = { ...transport, run: (request, token) => { submitted += 1; return transport.run(request, token); } };
+    const mount = async () => {
+      const container = document.createElement("div");
+      document.body.append(container);
+      const root = createRoot(container);
+      mounts.push(root);
+      await act(async () => {
+        root.render(h(AdminPage, { area: "accounts", node: primary, session: admin, transport: counting, openJob: () => {} }));
+      });
+      await settle();
+      return { container, root };
+    };
+    const open = (container: HTMLElement) => container.querySelector("[data-admin-control='accounts.person-detail']")?.getAttribute("aria-label") ?? null;
+
+    // takeMeThere: the named person's details open, the field is focused and highlighted.
+    const page = await mount();
+    const navigator = { open: settle, root: () => page.container, announce: () => {} };
+    const before = submitted;
+    expect(await takeMeThere(navigator, { node: primary.id, page: "accounts", control: "node.user.limits.sessions", row: "ana" }, () => {})).toBe(true);
+    const field = page.container.querySelector<HTMLElement>('[data-ask-id="node.user.limits.sessions"]')!;
+    expect(document.activeElement).toBe(field);
+    expect(field.classList.contains(HIGHLIGHT_CLASS)).toBe(true);
+    expect(open(page.container)).toContain("ana");
+    // An open person stays open: the box never switches whose details are shown.
+    expect(askToDraw("accounts", "node.user.limits.tokensPerDay", "sample-account")).toBe(true);
+    await settle();
+    expect(open(page.container)).toContain("ana");
+    expect(submitted).toBe(before);
+    act(() => page.root.unmount());
+    page.container.remove();
+    // The box's own path: ask the page to draw the control, then find it; nobody named: the administrator's own.
+    const box = await mount();
+    expect(open(box.container), "nobody open yet").toBeNull();
+    const target = { area: "accounts", control: "node.user.limits.tokensPerDay", node: primary, place: "Accounts" } as unknown as Parameters<typeof locateControl>[1];
+    expect(locateControl(box.container, target)).toBeNull();
+    expect(askToDraw("accounts", "node.user.limits.tokensPerDay")).toBe(true);
+    await settle();
+    expect(locateControl(box.container, target)?.getAttribute("data-ask-id")).toBe("node.user.limits.tokensPerDay");
+    expect(open(box.container), "the signed-in administrator's own details").toContain("sample-account");
+    act(() => box.root.unmount());
+    box.container.remove();
+
+    expect(askToDraw("accounts", "node.user.limits.tokensPerDay"), "unmounted pages draw nothing").toBe(false);
   });
 });
