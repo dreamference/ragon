@@ -16,6 +16,7 @@ from http import HTTPStatus
 from typing import Any, Final
 
 from dreamference.accounts.accounts_bindings import AccountsBindings
+from dreamference.accounts.accounts_control_watch import AccountsControlWatch
 from dreamference.accounts.accounts_device import GRANT_AUTH_CODE, GRANT_DEVICE, AccountsDevice
 from dreamference.accounts.accounts_enterprise_enforcement import (
     APPROVAL_REFUSED_CODE,
@@ -232,6 +233,9 @@ class AccountsOauth:
             USAGE_PATH: ((GET,), self.usage_read),
             USAGE_PATH + "/unauthenticated": ((GET, POST), self.usage_unauthenticated),
         }
+        # An administrator's read-only watch of a remote-control host (ruling S23).
+        self.control_watch = AccountsControlWatch(self)
+        self.routes.update(self.control_watch.routes())
         # Company sign-in; `enterprise.identity` is where other work plugs in.
         self.enterprise = AccountsEnterpriseMemberFlow(
             AccountsEnterpriseStore(store),
