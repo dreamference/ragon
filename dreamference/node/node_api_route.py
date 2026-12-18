@@ -17,6 +17,7 @@ from typing import Any
 from urllib.parse import quote, urlsplit
 
 from dreamference.node.node_pairing import NodePairing
+from dreamference.node.service_key import is_private_path
 
 
 class NodeApiRoute:
@@ -49,6 +50,14 @@ class NodeApiRoute:
         return record.with_name(record.stem + cls.FILE_SUFFIX)
 
     @classmethod
+    def _trusted_status(cls, key_file: Path, status: os.stat_result) -> bool:
+        if not stat.S_ISREG(status.st_mode):
+            return False
+        if hasattr(os, "getuid"):
+            return status.st_uid == os.getuid() and not (status.st_mode & cls.OTHERS_MASK)
+        return is_private_path(key_file)
+
+    @classmethod
     def credential(cls, node_id: str) -> dict[str, str] | None:
         """The node key held for one target, with the address and CA it is good for.
 
@@ -59,15 +68,11 @@ class NodeApiRoute:
             Optional[Dict[str, str]]: `node`, `url`, `ca` and `key`; None when there is no file,
             it is readable by others or not this user's, or it does not name this node over HTTPS.
         """
+        key_file = cls.key_path(node_id)
         try:
-            handle = os.open(cls.key_path(node_id), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            handle = os.open(key_file, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
             with os.fdopen(handle, encoding="utf-8") as stream:
-                status = os.fstat(stream.fileno())
-                # Windows has no owner id or group and other bits; the profile folder's ACL guards it.
-                if not stat.S_ISREG(status.st_mode) or (
-                    hasattr(os, "getuid")
-                    and (status.st_uid != os.getuid() or status.st_mode & cls.OTHERS_MASK)
-                ):
+                if not cls._trusted_status(key_file, os.fstat(stream.fileno())):
                     return None
                 held = json.loads(stream.read(cls.REPLY_MAX))
         except (OSError, ValueError):

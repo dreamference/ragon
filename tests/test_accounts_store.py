@@ -40,7 +40,14 @@ def test_read_only_active_lookup_never_initializes_a_missing_store(store, tmp_pa
 
 
 def test_accounts_store_file_is_mode_0600(store):
-    assert stat.S_IMODE(store.path.stat().st_mode) == 0o600
+    import os
+
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        assert is_private_path(store.path)
+    else:
+        assert stat.S_IMODE(store.path.stat().st_mode) == 0o600
 
 
 @pytest.mark.parametrize("name", ["", "a" * 33, "has space", "ü", "a/b"])

@@ -31,12 +31,22 @@ def signer(tmp_path):
 def test_the_key_is_created_once_with_mode_0600_and_reused(tmp_path):
     first = signer(tmp_path)
     key = tmp_path / "state" / "signing-key.pem"
-    assert stat.S_IMODE(key.stat().st_mode) == 0o600
+    import os
+
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        assert is_private_path(key)
+    else:
+        assert stat.S_IMODE(key.stat().st_mode) == 0o600
     before = key.read_bytes()
     key.chmod(0o644)
     second = signer(tmp_path)
     assert second.kid == first.kid and key.read_bytes() == before
-    assert stat.S_IMODE(key.stat().st_mode) == 0o600
+    if os.name == "nt":
+        assert is_private_path(key)
+    else:
+        assert stat.S_IMODE(key.stat().st_mode) == 0o600
     # A token of the first load verifies with the second: one key pair, never rotated.
     assert second.verify(first.sign(first.claims(USER, "c", 1, "m"))) is not None
 

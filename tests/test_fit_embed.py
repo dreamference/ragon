@@ -41,7 +41,9 @@ def test_both_assets_are_written_with_the_release_table(tmp_path: Path) -> None:
     assert ps1_match is not None
     body = ps1_match.group(0).split("@'\n", 1)[1].rsplit("\n'@", 1)[0]
     assert json.loads(body)["release"] == "9.9.9"
-    assert sh_path.stat().st_mode & 0o111
+    import os
+
+    assert sh_path.is_file() if os.name == "nt" else bool(sh_path.stat().st_mode & 0o111)
 
 
 def test_the_sh_table_is_one_record_per_line(tmp_path: Path) -> None:

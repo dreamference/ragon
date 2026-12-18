@@ -1952,7 +1952,11 @@ def test_docker_access_is_read_from_the_socket_then_the_group(monkeypatch, tmp_p
     monkeypatch.setattr(HostSafetySetup, "_user", classmethod(lambda cls: "someone"))
     monkeypatch.setattr(host_safety_setup.os, "access", lambda path, mode: False)
     group = type("Group", (), {"gr_mem": ["other"]})
-    monkeypatch.setattr(host_safety_setup.grp, "getgrnam", lambda name: group)
+    monkeypatch.setattr(
+        host_safety_setup,
+        "grp",
+        type("Grp", (), {"getgrnam": staticmethod(lambda name: group)})(),
+    )
     assert HostSafetySetup._may_use_docker() is False
     group.gr_mem = ["other", "someone"]
     assert HostSafetySetup._may_use_docker() is True

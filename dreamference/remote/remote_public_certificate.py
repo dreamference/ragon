@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import IO, Any, Final
 
 from dreamference.config.unit_log_directives import UnitLogDirectives
+from dreamference.node.service_key import WINDOWS_OS_NAME, is_private_path
 from dreamference.remote.remote_control_plane import RemoteControlPlane
 from dreamference.remote.remote_settings import (
     ACME_PRODUCTION,
@@ -210,7 +211,13 @@ class RemotePublicCertificate:
         """
         path = Path(CLOUDFLARE_TOKEN_FILE).expanduser()
         try:
-            if path.stat().st_mode & 0o077:
+            info = path.stat()
+            untrusted = (
+                bool(info.st_mode & 0o077)
+                if os.name != WINDOWS_OS_NAME
+                else not is_private_path(path)
+            )
+            if untrusted:
                 LOG.error(
                     f"❌ {CLOUDFLARE_TOKEN_FILE} may be read by others: chmod 600 {CLOUDFLARE_TOKEN_FILE}"
                 )

@@ -201,7 +201,14 @@ def test_the_temporary_directory_name_has_no_path_separators_the_tests_decode(
     path = CodexTestRunner.make_temp_dir()
     assert str(pathlib.Path(path).parent) == str(tmp_path)
     assert re.fullmatch(r"pct[a-z0-9]{11}", pathlib.Path(path).name)
-    assert pathlib.Path(path).stat().st_mode & 0o777 == 0o700
+    import os
+
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        assert is_private_path(pathlib.Path(path))
+    else:
+        assert pathlib.Path(path).stat().st_mode & 0o777 == 0o700
 
 
 def test_a_nextest_download_that_fails_its_checksum_is_not_used(tmp_path, monkeypatch):

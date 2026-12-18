@@ -74,15 +74,15 @@ def test_a_machine_without_a_docker_group_gets_a_manual_step_and_no_command(monk
     def missing(name):
         raise KeyError(name)
 
-    monkeypatch.setattr(node_prepare.grp, "getgrnam", missing)
+    monkeypatch.setattr(node_prepare, "grp", SimpleNamespace(getgrnam=missing))
     step = NodePrepare._docker_step("owner")
     assert "manual" in step and "commands" not in step
 
 
 def test_a_user_in_the_docker_group_by_membership_or_primary_group_needs_nothing(monkeypatch):
-    monkeypatch.setattr(node_prepare.grp, "getgrnam", group(["owner"]))
+    monkeypatch.setattr(node_prepare, "grp", SimpleNamespace(getgrnam=group(["owner"])))
     assert NodePrepare._docker_step("owner") is None
-    monkeypatch.setattr(node_prepare.grp, "getgrnam", group([]))
+    monkeypatch.setattr(node_prepare, "grp", SimpleNamespace(getgrnam=group([])))
     monkeypatch.setattr(NodePrepare, "_primary_group", classmethod(lambda cls, user: "docker"))
     assert NodePrepare._docker_step("owner") is None
     monkeypatch.setattr(NodePrepare, "_primary_group", classmethod(lambda cls, user: "owner"))
@@ -93,7 +93,8 @@ def test_an_unknown_account_has_no_primary_group(monkeypatch):
     def missing(name):
         raise KeyError(name)
 
-    monkeypatch.setattr(node_prepare.pwd, "getpwnam", missing)
+    monkeypatch.setattr(node_prepare, "grp", SimpleNamespace(getgrgid=missing))
+    monkeypatch.setattr(node_prepare, "pwd", SimpleNamespace(getpwnam=missing))
     assert NodePrepare._primary_group("nobody-here") is None
 
 
@@ -258,7 +259,7 @@ def test_strix_halo_adds_video_and_render_group_steps(monkeypatch):
     monkeypatch.setattr(NodePrepare, "_is_strix_halo", classmethod(lambda cls: True))
     monkeypatch.setattr(NodePrepare, "_primary_group", classmethod(lambda cls, user: "owner"))
     groups = {"video": SimpleNamespace(gr_mem=["owner"]), "render": SimpleNamespace(gr_mem=[])}
-    monkeypatch.setattr(node_prepare.grp, "getgrnam", lambda name: groups[name])
+    monkeypatch.setattr(node_prepare, "grp", SimpleNamespace(getgrnam=lambda name: groups[name]))
     steps = NodePrepare._gpu_group_steps("owner")
     assert len(steps) == 1
     assert steps[0]["commands"] == [["usermod", "-aG", "render", "owner"]]

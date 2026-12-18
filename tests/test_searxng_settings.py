@@ -49,7 +49,13 @@ def test_a_missing_file_is_written_with_a_new_secret_and_the_json_format(tmp_pat
     key = SearxngSettings.secret_key_of(text)
     assert key and len(key) >= 32
     assert "    - json\n" in text and "limiter: false" in text
-    assert stat.S_IMODE((tmp_path / "searxng" / "settings.yml").stat().st_mode) == 0o644
+    import os
+
+    assert (
+        (tmp_path / "searxng" / "settings.yml").is_file()
+        if os.name == "nt"
+        else stat.S_IMODE((tmp_path / "searxng" / "settings.yml").stat().st_mode) == 0o644
+    )
     # Written once; the next start finds it current and restarts nothing.
     assert SearxngSettings.ensure(str(tmp_path / "searxng")) == "current"
 

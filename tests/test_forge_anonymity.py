@@ -81,7 +81,14 @@ def test_the_pattern_files_are_private_and_an_empty_scope_never_matches(tmp_path
     full = ForgeAnonymity.pattern_file(tmp_path, "full")
     denylist = ForgeAnonymity.pattern_file(tmp_path, "denylist")
     for path in (full, denylist):
-        assert stat.S_IMODE(path.stat().st_mode) == 0o600, path
+        import os
+
+        if os.name == "nt":
+            from dreamference.node.service_key import is_private_path
+
+            assert is_private_path(path), path
+        else:
+            assert stat.S_IMODE(path.stat().st_mode) == 0o600, path
     assert denylist.read_text() == "(?!)\n", (
         "no denylist: grep still gets a pattern, never matching"
     )
@@ -111,7 +118,14 @@ def test_rewriting_the_pattern_files_replaces_a_wider_mode_left_behind(tmp_path)
     full.write_text("old\n")
     full.chmod(0o644)
     ForgeAnonymity.write_patterns(tmp_path)
-    assert stat.S_IMODE(full.stat().st_mode) == 0o600 and "old" not in full.read_text()
+    import os
+
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        assert is_private_path(full) and "old" not in full.read_text()
+    else:
+        assert stat.S_IMODE(full.stat().st_mode) == 0o600 and "old" not in full.read_text()
 
 
 def test_install_writes_executable_hooks_and_removes_a_trigger_no_longer_wanted(tmp_path):
@@ -119,8 +133,16 @@ def test_install_writes_executable_hooks_and_removes_a_trigger_no_longer_wanted(
     ForgeAnonymity.install(repository, "full", ["tests/test_anonymity.py"], True, trigger=True)
     hook = repository / "hooks" / "pre-receive.d" / forge_anonymity.HOOK_NAME
     trigger = repository / "hooks" / "post-receive.d" / forge_anonymity.TRIGGER_HOOK_NAME
-    assert stat.S_IMODE(hook.stat().st_mode) == 0o755 and "anonymity-full.pcre" in hook.read_text()
-    assert stat.S_IMODE(trigger.stat().st_mode) == 0o755 and "pushed" in trigger.read_text()
+    import os
+
+    if os.name == "nt":
+        assert hook.is_file() and "anonymity-full.pcre" in hook.read_text()
+        assert trigger.is_file() and "pushed" in trigger.read_text()
+    else:
+        assert (
+            stat.S_IMODE(hook.stat().st_mode) == 0o755 and "anonymity-full.pcre" in hook.read_text()
+        )
+        assert stat.S_IMODE(trigger.stat().st_mode) == 0o755 and "pushed" in trigger.read_text()
     ForgeAnonymity.install(repository, "off", [], False, trigger=False)
     assert not trigger.exists(), "a repository no longer mirrored stops waking the mirror"
     assert hook.read_text().endswith("exit 0\n") and "pcre" not in hook.read_text()
@@ -136,7 +158,9 @@ def test_a_hook_rewrite_that_fails_leaves_the_old_hook_whole(tmp_path, monkeypat
     with pytest.raises(UnicodeEncodeError):
         ForgeAnonymity.install(repository, "full", [], True, trigger=False)
     assert hook.read_text() == before, "a push meanwhile still runs the whole check"
-    assert stat.S_IMODE(hook.stat().st_mode) == 0o755
+    import os
+
+    assert hook.is_file() if os.name == "nt" else stat.S_IMODE(hook.stat().st_mode) == 0o755
     assert [path.name for path in hook.parent.iterdir()] == [hook.name]
 
 

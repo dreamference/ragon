@@ -6,6 +6,7 @@ Deterministic clocks and keys, and an in-process provider (tests/enterprise_fake
 import argparse
 import io
 import json
+import os
 import secrets
 import time
 import urllib.parse
@@ -589,7 +590,12 @@ def test_no_secret_reaches_a_log_the_journal_an_answer_an_export_or_the_store(no
     for canary in [node.secret, *node.provider.refresh_tokens]:
         assert canary.encode() not in at_rest
     key = node.path.parent / "enterprise-secret.key"
-    assert key.stat().st_mode & 0o777 == 0o600
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        assert is_private_path(key)
+    else:
+        assert key.stat().st_mode & 0o777 == 0o600
     assert user["username"] in exported
 
 

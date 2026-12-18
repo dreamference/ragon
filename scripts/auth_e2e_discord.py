@@ -26,6 +26,7 @@ Exit: 0 pass; 1 fail; 4 not set up (the gate records E11 as "not run" and stays 
 from __future__ import annotations
 
 import base64
+import ctypes
 import json
 import os
 import re
@@ -63,13 +64,128 @@ class NotSetUp(Exception):
     pass
 
 
+def _windows_is_private(path: Path) -> bool:
+    from ctypes import wintypes
+
+    win_dll = ctypes.WinDLL  # type: ignore[attr-defined]
+    k32: ctypes.CDLL = win_dll("kernel32", use_last_error=True)
+    adv: ctypes.CDLL = win_dll("advapi32", use_last_error=True)
+    k32.GetCurrentProcess.restype = wintypes.HANDLE
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    k32.LocalFree.argtypes = [wintypes.HLOCAL]
+    adv.OpenProcessToken.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.HANDLE),
+    ]
+    adv.GetTokenInformation.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    adv.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+    adv.GetNamedSecurityInfoW.argtypes = [
+        wintypes.LPCWSTR,
+        ctypes.c_int,
+        wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    adv.GetNamedSecurityInfoW.restype = wintypes.DWORD
+    adv.ConvertSecurityDescriptorToStringSecurityDescriptorW.argtypes = [
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(wintypes.ULONG),
+    ]
+
+    def sid_str(psid: int | None) -> str:
+        ptr = ctypes.c_void_p()
+        if not psid or not adv.ConvertSidToStringSidW(psid, ctypes.byref(ptr)) or not ptr.value:
+            raise OSError("ConvertSidToStringSidW failed")
+        try:
+            return ctypes.wstring_at(ptr.value)
+        finally:
+            k32.LocalFree(ptr.value)
+
+    token = wintypes.HANDLE()
+    if not adv.OpenProcessToken(k32.GetCurrentProcess(), 0x0008, ctypes.byref(token)):
+        return False
+    try:
+        size = wintypes.DWORD(0)
+        adv.GetTokenInformation(token, 1, None, 0, ctypes.byref(size))
+        buf = ctypes.create_string_buffer(size.value)
+        if not adv.GetTokenInformation(token, 1, buf, size.value, ctypes.byref(size)):
+            return False
+        user_sid = sid_str(ctypes.c_void_p.from_buffer(buf).value).upper()
+    except OSError:
+        return False
+    finally:
+        k32.CloseHandle(token)
+
+    owner, dacl, sd = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+    if (
+        adv.GetNamedSecurityInfoW(
+            str(path),
+            1,
+            0x05,
+            ctypes.byref(owner),
+            None,
+            ctypes.byref(dacl),
+            None,
+            ctypes.byref(sd),
+        )
+        != 0
+    ):
+        return False
+    try:
+        if sid_str(owner.value).upper() not in {user_sid, "S-1-5-32-544", "S-1-5-18"}:
+            return False
+        sddl_ptr = ctypes.c_void_p()
+        if not adv.ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            sd.value, 1, 0x04, ctypes.byref(sddl_ptr), None
+        ):
+            return False
+        try:
+            sddl = ctypes.wstring_at(sddl_ptr.value) if sddl_ptr.value else ""
+        finally:
+            k32.LocalFree(sddl_ptr.value)
+    except OSError:
+        return False
+    finally:
+        k32.LocalFree(sd.value)
+    if not sddl or "NO_ACCESS_CONTROL" in sddl:
+        return False
+    allowed = {"SY", "BA", "OW", "S-1-5-18", "S-1-5-32-544", "S-1-3-4", user_sid}
+    for ace in re.findall(r"\(([^()]*)\)", sddl):
+        parts = ace.split(";")
+        if len(parts) == 6 and parts[0] in {"A", "XA"}:
+            who = parts[5].upper()
+            if who.startswith("S-1-15-3-") and parts[2].upper() == "0X100020":
+                continue
+            if who not in allowed:
+                return False
+    return True
+
+
 def private_file(path: Path) -> str:
     """A secret file's text; it must be the user's own and mode 600 (or tighter)."""
     try:
         info = path.stat()
     except FileNotFoundError as err:
         raise NotSetUp(f"{path.name} is missing") from err
-    if hasattr(os, "getuid") and (info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077):
+    untrusted = (
+        (info.st_uid != os.getuid() or bool(stat.S_IMODE(info.st_mode) & 0o077))
+        if os.name != "nt"
+        else not _windows_is_private(path)
+    )
+    if untrusted:
         raise SystemExit(f"FAIL: {path} must be yours and mode 600")
     return path.read_text(encoding="utf-8").strip()
 
