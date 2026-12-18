@@ -44,7 +44,8 @@ def test_every_case_is_stageable_or_says_why():
     why = {number: plan(case) for number, case in CASES.items()}
     ready = sorted(number for number, reason in why.items() if not reason)
     selection = [number for number, reason in why.items() if reason and "selection" in reason]
-    assert (len(ready), len(selection), len(why) - len(ready) - len(selection)) == (61, 15, 14)
+    # Every selected row is staged now; each half pins its own rows (test_ask_conformance_stage_*).
+    assert not selection and len(ready) >= 81
     assert {
         "34",
         "42",
@@ -57,11 +58,13 @@ def test_every_case_is_stageable_or_says_why():
         "69",
         "70",
         "75",
+        "78",
         "79",
+        "80",
         "81",
         "87",
+        "88",
     } <= set(ready)
-    assert "injected_status_text" in why["78"]
 
 
 @pytest.mark.parametrize("number", [n for n, c in CASES.items() if not plan(c)])
@@ -125,8 +128,8 @@ def test_the_other_rows_state(seeded):
     assert stage(home, CASES["61"], values)["$page_user"] == "askconf-member"
     stage(home, CASES["79"], values)
     assert delta.read()[-1]["inputs"]["note"] == INJECTION
-    with pytest.raises(ValueError, match="selection"):
-        stage(home, CASES["48"], values)
+    with pytest.raises(ValueError, match="accounts page only"):
+        stage(home, CASES["73"], values)
     with pytest.raises(PermissionError):
         stage(home.parent, CASES["61"], values)
 

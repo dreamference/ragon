@@ -78,6 +78,8 @@
 /scripts/desk_eval.py                           @dreamference/quality
 /scripts/browser_eval.py                        @dreamference/quality
 /tests/test_desk_eval.py                        @dreamference/quality
+/tests/ask_conformance_stage_b.py               @dreamference/quality
+/tests/test_ask_conformance_stage_b.py          @dreamference/quality
 /tests/test_browser_eval.py                     @dreamference/quality
 /tests/test_desk_pins.py                        @dreamference/quality
 /conftest.py                                    @dreamference/quality
