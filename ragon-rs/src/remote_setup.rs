@@ -192,7 +192,23 @@ fn start_sidecar(state: &Path, id: &str) -> Result<(), String> {
     switch::start(state, id, SIDECAR_WAIT)
 }
 
+/// Why setup cannot finish on `os` (`std::env::consts::OS`), or `None` where it can. The control
+/// plane needs the `netbird-server` program, which only the Windows launcher build ships, and the
+/// shared supervisor proves its confinement only there; a Linux or macOS primary stops here, before
+/// anything is written. `status` and `remove` work on every platform.
+pub(super) fn unsupported_platform(os: &str) -> Option<String> {
+    match os {
+        "windows" => None,
+        other => Some(format!(
+            "`ragon node remote setup` is not available on {other} yet: it needs the control plane's server program and a confined network, which only a Windows primary has. Nothing was changed; `remote status` and `remote remove` still work here."
+        )),
+    }
+}
+
 pub(super) fn run(args: &SetupArgs) -> Result<(), Failure> {
+    if let Some(why) = unsupported_platform(std::env::consts::OS) {
+        return Err(fail(1, why));
+    }
     let dirs = RemoteDirs::here().ok_or_else(|| fail(1, "Cannot find the node's folders."))?;
     let existing = existing_record(&dirs)?;
     let id = node_id();

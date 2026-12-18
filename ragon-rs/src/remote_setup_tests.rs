@@ -340,3 +340,12 @@ fn the_node_peer_prefixes_are_the_locators() {
     locator.extend(ragon_node_locator::LEGACY_OVERLAY_PREFIXES.iter().copied());
     assert_eq!(setup_run::NODE_PEER_PREFIXES.to_vec(), locator);
 }
+
+#[test]
+fn setup_refuses_up_front_where_it_cannot_finish() {
+    assert_eq!(unsupported_platform("windows"), None);
+    for os in ["linux", "macos"] {
+        let why = unsupported_platform(os).unwrap();
+        assert!(why.contains(os) && why.contains("Nothing was changed"), "{why}");
+    }
+}
