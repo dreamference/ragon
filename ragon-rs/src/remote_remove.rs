@@ -291,7 +291,23 @@ fn must_leave(undo: &Undo, ca_present: bool) -> bool {
     undo.enrolled || ca_present
 }
 
+/// Why the native removal does not run on `os` (`std::env::consts::OS`), or `None` where it does.
+/// It undoes what the native (Windows, supervised) setup made; a Linux or macOS primary was set up
+/// by `ragon-admin remote setup` (its own container, units and CA anchor), which only its own
+/// `remove` undoes completely. Checked first, before anything is read or changed.
+pub(super) fn unsupported_platform(os: &str) -> Option<String> {
+    match os {
+        "windows" => None,
+        other => Some(format!(
+            "`ragon node remote remove` is not available on {other}: a primary here is set up and removed by `ragon-admin remote`. Nothing was changed; run `ragon-admin remote remove`."
+        )),
+    }
+}
+
 pub(super) fn run(args: &RemoveArgs) -> Result<(), Failure> {
+    if let Some(why) = unsupported_platform(std::env::consts::OS) {
+        return Err((1, format!("❌ {why}")));
+    }
     let dirs = RemoteDirs::here().ok_or_else(|| (1, "❌ Cannot find the node's folders.".to_string()))?;
     // An unreadable record must not block a purge: what it would have named is left, and said so.
     let record = super::setup::existing_record(&dirs).unwrap_or_else(|_| {
