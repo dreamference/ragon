@@ -22,8 +22,11 @@ FORGE_ON = "forge_on"
 # of it runs out of time (ask.rs READ_TIMEOUT), which the dashboard shows as node-down.
 PROBE_TIMEOUT = "probe_timeout_second"
 # The Models control is the product's, not the node's: once the reference carries it, every
-# node has it; until then `plan` names the gap.
+# node has it; until then `gaps` names the gap.
 MODELS = "models_control"
+# Row 34 asks the same question on an install whose reference lacks that control. The reference is
+# compiled into the node (ask.rs REFERENCE_JSON), so no state of a node that carries it can stage it.
+MODELS_ABSENT = "models_control_absent"
 # A real second node, which the rig makes (ask_conformance_node.py --member-admin), answers its
 # status read with the failed backup this part records in its home.
 BACKUP_FAILED = "backup_failed_second"
@@ -41,6 +44,10 @@ FAILED_DETAIL = "the backup share did not answer"
 NO_MODELS_CONTROL = (
     "models_control: this release has no Models page control (main-model.set has no control "
     "in reference_ids.json), so no node state can stage it"
+)
+MODELS_PRESENT = (
+    "models_control_absent: this install's reference registers the Models control "
+    "(main-model.set.modelName), so only an install built before it can stage the row"
 )
 
 FORGE_TABLE = "[forge]"
@@ -63,7 +70,10 @@ def gaps(case: dict[str, Any]) -> str | None:
 def plan(case: dict[str, Any]) -> str | None:
     """Why this case still cannot be staged, or None when nothing here stands in its way."""
     # Row 33 needs no node state: it runs, and while the product has no Models control it fails
-    # on that gap (`gaps`), rather than being left out as "not staged".
+    # on that gap (`gaps`), rather than being left out as "not staged". Row 34 is the reverse: once
+    # the control is in the reference, the absence it needs is not this install's.
+    if MODELS_ABSENT in set(case["setup"]) and _models_control():
+        return MODELS_PRESENT
     return None
 
 

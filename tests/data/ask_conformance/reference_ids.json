@@ -275,6 +275,8 @@
   "chat.group.member-remove.group",
   "chat.group.member-remove.messenger",
   "chat.group.member-remove.user",
+  "main-model.set",
+  "main-model.set.modelName",
   "night.enable",
   "night.pause",
   "night.resume",
