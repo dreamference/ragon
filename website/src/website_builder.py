@@ -489,15 +489,17 @@ class WebsiteBuilder:
         cls.check_front_styles(out_dir, fresh, css_text, js_text)
         next_dir.mkdir(parents=True, exist_ok=True)
         css, js = next_dir / "next.css", next_dir / "next.js"
-        css.write_text(css_text, encoding="utf-8")
-        js.write_text(js_text, encoding="utf-8")
+        css.write_text(css_text, encoding="utf-8", newline="\n")
+        js.write_text(js_text, encoding="utf-8", newline="\n")
         written = [css, js]
         for path, text in [*fresh, *old]:
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text, encoding="utf-8")
+            path.write_text(text, encoding="utf-8", newline="\n")
             written.append(path)
-        (out_dir / "sitemap.xml").write_text(cls.sitemap(languages, privacy=True), encoding="utf-8")
-        (out_dir / "robots.txt").write_text(cls.robots(), encoding="utf-8")
+        (out_dir / "sitemap.xml").write_text(
+            cls.sitemap(languages, privacy=True), encoding="utf-8", newline="\n"
+        )
+        (out_dir / "robots.txt").write_text(cls.robots(), encoding="utf-8", newline="\n")
         return [*written, out_dir / "sitemap.xml", out_dir / "robots.txt"]
 
     @classmethod
@@ -977,11 +979,11 @@ class WebsiteBuilder:
             )
         for path, text in pages:
             cls.check_size_budget(path, text, out_dir, shared=(css_text, js_text))
-        css.write_text(css_text, encoding="utf-8")
-        js.write_text(js_text, encoding="utf-8")
+        css.write_text(css_text, encoding="utf-8", newline="\n")
+        js.write_text(js_text, encoding="utf-8", newline="\n")
         for path, text in pages:
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text, encoding="utf-8")
+            path.write_text(text, encoding="utf-8", newline="\n")
             written.append(path)
         return written
 
@@ -1016,7 +1018,7 @@ class WebsiteBuilder:
                 size += asset.stat().st_size
         if size > SIZE_BUDGET_BYTES:
             raise ValueError(
-                f"{path.relative_to(out_dir)} with its assets is {size} bytes "
+                f"{path.relative_to(out_dir).as_posix()} with its assets is {size} bytes "
                 f"({size / 1024:.1f} KB), over the {SIZE_BUDGET_BYTES}-byte budget ({SIZE_BUDGET_BYTES // 1024} KB)"
             )
 
@@ -1060,10 +1062,12 @@ class WebsiteBuilder:
                 targets.append((out_dir / "index.html", True))
             for path, is_root in targets:
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(cls.render(language, languages, is_root), encoding="utf-8")
+                path.write_text(
+                    cls.render(language, languages, is_root), encoding="utf-8", newline="\n"
+                )
                 written.append(path)
-        (out_dir / "sitemap.xml").write_text(cls.sitemap(languages), encoding="utf-8")
-        (out_dir / "robots.txt").write_text(cls.robots(), encoding="utf-8")
+        (out_dir / "sitemap.xml").write_text(cls.sitemap(languages), encoding="utf-8", newline="\n")
+        (out_dir / "robots.txt").write_text(cls.robots(), encoding="utf-8", newline="\n")
         if cls.next_enabled():
             written.extend(cls.build_next(out_dir))
         return [*written, out_dir / "sitemap.xml", out_dir / "robots.txt"]
@@ -1122,7 +1126,7 @@ class WebsiteBuilder:
         """
         if not BUILD_NAME.fullmatch(build):
             raise ValueError(f"build name {build!r} must be letters, digits, '.', '_' or '-'")
-        (site / BUILD_FILE).write_text(f"{build}\n", encoding="utf-8")
+        (site / BUILD_FILE).write_text(f"{build}\n", encoding="utf-8", newline="\n")
         meta = f'<meta name="build" content="{build}">'
         stamped = []
         for page in sorted(site.rglob("*.html")):
@@ -1130,7 +1134,9 @@ class WebsiteBuilder:
             head = re.search(r"<head(?:\s[^>]*)?>", text, re.I)
             if head is None or BUILD_META.search(text):
                 continue
-            page.write_text(text[: head.end()] + meta + text[head.end() :], encoding="utf-8")
+            page.write_text(
+                text[: head.end()] + meta + text[head.end() :], encoding="utf-8", newline="\n"
+            )
             stamped.append(page)
         return stamped
 

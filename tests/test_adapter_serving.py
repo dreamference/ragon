@@ -359,7 +359,7 @@ def image_file(monkeypatch):
             stdout = "container-id\n"
 
         if command[1] == "cp":
-            with pathlib.Path(command[3]).open("w", encoding="utf-8") as handle:
+            with pathlib.Path(command[3]).open("w", encoding="utf-8", newline="\n") as handle:
                 handle.write(ORIGINAL)
         return Done()
 

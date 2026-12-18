@@ -146,7 +146,7 @@ class SGLangRuntimePatcher:
             try:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 staging = target.with_name(f".{target.name}.tmp")
-                staging.write_text(patched, encoding="utf-8")
+                staging.write_text(patched, encoding="utf-8", newline="\n")
                 staging.replace(target)
             except OSError as error:
                 return f"could not write {target} ({error})"
