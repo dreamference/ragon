@@ -1649,7 +1649,7 @@ async fn assistant(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, o
 /// confirms it with its own typed confirmation. Nothing runs here.
 async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: &[u8]) -> ask::Reply {
     let deadline = tokio::time::Instant::now() + ask::ANSWER_BUDGET;
-    let (node, page, control, words) = match ask::question_of(bytes) {
+    let ask::Asked { node, page, focus: control, row, words } = match ask::question_of(bytes) {
         Ok(fields) => fields,
         Err(refused) => return refused,
     };
@@ -1661,7 +1661,8 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
         .into_iter()
         .map(|info| ask::FleetNode { primary: primary.as_deref() == Some(info.id.as_str()), id: info.id, name: info.name })
         .collect();
-    let mut question = ask::Question { node, page, control, words, fleet, facts: Vec::new() };
+    // The page's row stays out until the node finds it in its own list (below).
+    let mut question = ask::Question { node, page, control, row: None, words, fleet, facts: Vec::new() };
     let reference = ask::Reference::installed();
     if let Some(refused) = ask::screen(reference, &question) {
         return refused;
@@ -1680,7 +1681,21 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
             return throttled;
         }
     };
-    question.facts = status_facts(server, caller, &question).await;
+    let checking = async {
+        let row = row.as_ref()?;
+        let limit = deadline.min(tokio::time::Instant::now() + ask::READ_TIMEOUT);
+        Some(tokio::time::timeout_at(limit, row_list(server, caller, headers, row)).await.ok().flatten())
+    };
+    let (facts, known) = tokio::join!(status_facts(server, caller, &question), checking);
+    question.facts = facts;
+    if let (Some(row), Some(known)) = (row, known) {
+        match ask::row_checked(known.as_deref(), &row.id) {
+            ask::RowCheck::Found => question.row = Some(row),
+            // Deleted since the page drew it, another kind's id, or made up: never a target, never asked.
+            ask::RowCheck::Unknown => return ask::no_such_row(),
+            ask::RowCheck::Unread => {}
+        }
+    }
     let history = server.admin.conversations.history(&session);
     // The node's own model through its gate on loopback, as this administrator: their quotas apply,
     // nothing leaves the node. Never `accounts_url`: on a Windows node that is the forwarder to the primary.
@@ -1707,6 +1722,56 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
         server.admin.conversations.remember(&session, &question.words, &shown, review);
     }
     reply
+}
+
+/// The node's own list for the kind of row the page named (`askAdmin` `rowKind`/`rowId`), with the ids
+/// the page's rows carry: accounts, invitations, groups, removed accounts and user keys read as this
+/// administrator on the primary as the page's pickers read them; admin keys as the Keys page lists them;
+/// a tag when a fleet node carries it. Accounts off (the owner) has none of the accounts' rows. `None`
+/// when the list could not be read.
+async fn row_list(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, row: &ask::Row) -> Option<Vec<String>> {
+    let parts = server.admin.parts();
+    let list = match row.kind.as_str() {
+        "account" => "node.user.list",
+        "invitation" => "node.user.invites",
+        "group" => "node.group.list",
+        "removedAccount" => "node.user.removed",
+        "userKey" => "node.user.keys",
+        "adminKey" => {
+            let (keys, unavailable) = key_actions::inventory_for_admin(server, caller, headers).await;
+            return (!unavailable).then(|| keys.iter().filter_map(|key| key["id"].as_str().map(str::to_string)).collect());
+        }
+        "tag" => {
+            let holders = ask_actions::tag_holders(server, parts.fleet.as_ref(), &row.id)?;
+            let known = parts.fleet.nodes();
+            let carried = holders.iter().any(|holder| known.iter().any(|node| &node.id == holder));
+            return Some(if carried { vec![row.id.clone()] } else { Vec::new() });
+        }
+        _ => return None,
+    };
+    if caller.owner {
+        return Some(Vec::new());
+    }
+    let primary = authoritative_primary(parts.fleet.as_ref())?;
+    let (action, inputs) = match list {
+        "node.user.invites" | "node.group.list" => (list, json!({})),
+        _ => ("node.user.list", json!({ "sessions": true })),
+    };
+    let request = RunRequest {
+        node: primary,
+        action: action.to_string(),
+        inputs,
+        risk: "read".to_string(),
+        job: false,
+        step_up: false,
+        request_key: String::new(),
+        admin_id: caller.user_id.clone(),
+        admin_name: caller.username.clone(),
+    };
+    match parts.runner.run(request).await {
+        RunAnswer::Done { result } if result["ok"] == true => extract_accounts_pick(list, &result["fields"]),
+        _ => None,
+    }
 }
 
 /// The facts the box may cite, read on the node for this question through the ordinary runner as this
