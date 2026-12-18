@@ -165,6 +165,13 @@ fn authoritative_primary(fleet: &dyn Fleet) -> Option<String> {
     fleet.nodes().into_iter().any(|known| known.id == primary).then_some(primary)
 }
 
+/// A value the node offered for a catalogue picker: a folder or repository may carry `/`, but
+/// never a control character, and it is bounded like every other pick value.
+fn picker_choice_ok(value: &str) -> bool {
+    (1..=256).contains(&value.chars().count())
+        && !value.chars().any(|ch| matches!(ch as u32, 0x00..=0x1f | 0x7f..=0x9f))
+}
+
 fn valid_pick_item(value: &str) -> bool {
     let chars = value.chars().count();
     (1..=256).contains(&chars)
@@ -2666,7 +2673,19 @@ async fn pick(server: &Server, caller: &Caller, headers: &HeaderMap, Picker { no
     }
     let (collection, key) = match list.as_str() {
         "labs.list" => ("switches", "name"),
-        _ => return failure(StatusCode::NOT_IMPLEMENTED, text::NOT_READY, json!({})),
+        // Every other catalogue picker: the node's own `choices` operation. A source this node
+        // does not hold (a member, or a list it has no values for) is a structured empty list.
+        _ => {
+            let items: Vec<String> = parts
+                .runner
+                .choices(node, list)
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|item| picker_choice_ok(item))
+                .collect();
+            return answer(StatusCode::OK, json!({ "items": items }));
+        }
     };
     let inputs = json!({});
     if catalogue.vet_inputs(&list, &inputs, &AdminLists::new()).is_err() {
