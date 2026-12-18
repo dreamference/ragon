@@ -390,7 +390,7 @@ class MemoryPressureWatchdog:
             signalled = False
             for pid in pids:
                 try:
-                    os.kill(pid, signal.SIGKILL)
+                    os.kill(pid, getattr(signal, "SIGKILL", signal.SIGTERM))
                     signalled = True
                 except PermissionError:
                     # Permission was probed while healthy, so this means it changed underneath us.
@@ -472,8 +472,12 @@ class MemoryPressureWatchdog:
             headers += f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n"
         request = f"{headers}Connection: close\r\n\r\n".encode() + body
 
+        af_unix = getattr(socket, "AF_UNIX", None)
+        if af_unix is None:
+            return False
+
         try:
-            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            with socket.socket(af_unix, socket.SOCK_STREAM) as sock:
                 sock.settimeout(DOCKER_KILL_TIMEOUT_S)
                 sock.connect(sock_path)
                 sock.sendall(request)
