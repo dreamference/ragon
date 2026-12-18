@@ -246,8 +246,14 @@ def test_a_mac_node_installs_without_a_preview_variable(tmp_path, release_server
 @pytest.mark.parametrize(
     ("env", "reason"),
     [
-        ({"FAKE_CHIP": "Apple M1", "FAKE_MEM_GB": "16"}, "older Apple silicon needs at least 48 GB"),
-        ({"FAKE_CHIP": "Apple M2 Ultra", "FAKE_MEM_GB": "32"}, "older Apple silicon needs at least 48 GB"),
+        (
+            {"FAKE_CHIP": "Apple M1", "FAKE_MEM_GB": "16"},
+            "older Apple silicon needs at least 48 GB",
+        ),
+        (
+            {"FAKE_CHIP": "Apple M2 Ultra", "FAKE_MEM_GB": "32"},
+            "older Apple silicon needs at least 48 GB",
+        ),
         ({"FAKE_CHIP": "Intel(R) Core(TM) i9"}, "the chip is unknown"),
         ({"FAKE_CHIP": "Apple"}, "the chip is unknown"),
         ({"FAKE_ARM": "0"}, "not Apple silicon"),
@@ -504,6 +510,15 @@ def test_the_constants_equal_the_recipes_the_fit_table_and_the_registry():
     fit = (REPO_ROOT / "scripts/fit/fit.sh").read_text()
     min_os = re.search(r'"id": "apple-m5".*?"min_os": "(\d+\.\d+)"', fit).group(1)
     assert value("MAC_MIN_MACOS") == min_os
+    older = re.search(
+        r'"id": "apple-silicon".*?"min_os": "(\d+\.\d+)".*?"min_memory_gb": (\d+)', fit
+    )
+    assert older.group(1) == min_os
+    assert int(older.group(2)) == int(value("MAC_SLOWER_MIN_GB"))
+    table = json.loads((REPO_ROOT / "release/fit-table.json").read_text())
+    family = next(f for f in table["families"] if f["id"] == "apple-silicon")
+    assert family["min_os"] == value("MAC_MIN_MACOS")
+    assert family["min_memory_gb"] == int(value("MAC_SLOWER_MIN_GB"))
 
     from dreamference.hardware import model_matrix_registry as registry
 
