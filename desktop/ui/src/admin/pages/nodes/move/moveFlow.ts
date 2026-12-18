@@ -22,11 +22,16 @@ export interface MoveResult {
  * (primary, steps, manual commands) in `result.move`; one without it ends with no answer.
  */
 export function readMoveJob(raw: unknown, node: string, id: string): Awaited<ReturnType<MoveTransport["job"]>> {
-  const job = raw as { id?: string; node?: string; action?: string; state?: string; result?: { move?: MoveResult } | null };
+  const job = raw as { id?: string; node?: string; action?: string; state?: string; result?: { summary?: string; move?: Omit<MoveResult, "summary"> } | null };
   if (!job || job.id !== id || job.node !== node || job.action !== "node.primary") throw Error();
   if (job.state === "queued" || job.state === "running" || job.state === "cancelling") return { state: "running" };
-  if (job.state === "succeeded") return job.result?.move ? { state: "done", result: job.result.move } : { state: "done" };
-  if (job.state !== "failed" && job.state !== "cancelled") throw Error();
+  const move = job.result?.move;
+  // The summary rides on the Outcome, the rest of the answer on `move`.
+  const answer = move ? { ...move, summary: job.result?.summary ?? "" } : undefined;
+  if (job.state === "succeeded") return answer ? { state: "done", result: answer } : { state: "done" };
+  // A refused, rolled-back or half-done move finishes as failed and still carries its answer.
+  if (job.state === "failed") return answer ? { state: "failed", result: answer } : { state: "failed" };
+  if (job.state !== "cancelled") throw Error();
   return { state: job.state };
 }
 export type MoveState =
