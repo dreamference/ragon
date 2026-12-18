@@ -73,7 +73,11 @@ class WebTools:
         if found:
             return found
         for directory in BINARY_DIRS:
-            candidate = Path(directory).expanduser() / name
+            expanded = Path(directory).expanduser()
+            in_dir = shutil.which(name, path=str(expanded))
+            if in_dir:
+                return in_dir
+            candidate = expanded / name
             if candidate.is_file():
                 return str(candidate)
         return None
