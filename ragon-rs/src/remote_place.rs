@@ -15,7 +15,9 @@
 //! account's own bearer (the same checks as `attach-check`, [`crate::remote_attach::prepare`]).
 //! Without `--address` the primary's address is the node this client remembers
 //! (`$CODEX_HOME/node.json`, written when the launcher found the node) when that node is the
-//! primary the account signed in to; the launcher never dials a `.local` name.
+//! primary the account signed in to, dialled by the name its certificate covers (`<name>.local`
+//! for a node remembered by address, spec A5), never the bare address, which the certificate
+//! does not name.
 
 use serde_json::Value;
 
@@ -77,11 +79,11 @@ impl Place {
 }
 
 /// The primary's session address from the node this client remembers, when that node is the
-/// primary (`primary` is its id); None otherwise.
+/// primary (`primary` is its id); None otherwise. Dialled by the name its certificate covers
+/// (`<name>.local` for a node remembered by address), never the bare address.
 pub fn remembered_address(primary: &str, remembered: Option<&ragon_node_locator::Node>) -> Option<String> {
     let node = remembered.filter(|node| node.node == primary && !node.address.is_empty())?;
-    let host = if node.address.contains(':') { format!("[{}]", node.address) } else { node.address.clone() };
-    Some(format!("wss://{host}:{}/", node.model_port))
+    crate::remote_default::node_address(node)
 }
 
 /// A placement reason in words.
@@ -94,7 +96,7 @@ pub fn reason_words(reason: &str) -> String {
         other => other,
     };
     match base {
-        Some(_) => format!("{words}; every node is busy with a run now"),
+        Some(_) => format!("{words}; no node admits sessions now (a run, maintenance or a model down)"),
         None => words.to_string(),
     }
 }
@@ -114,6 +116,9 @@ pub fn render_view(view: &Value) -> Vec<String> {
     for node in view["nodes"].as_array().into_iter().flatten() {
         let state = if node["up"] != Value::Bool(true) {
             "down"
+        } else if node["model_up"] == Value::Bool(false) {
+            // Sent by a gate that checks its engine (placement row 5); an older one sends nothing.
+            "its model is not up"
         } else if node["admitting"] != Value::Bool(true) {
             "busy with a run"
         } else if node["room"] != Value::Bool(true) {
@@ -160,10 +165,11 @@ pub fn error_line(status: u16, document: &Value) -> String {
     }
 }
 
-/// One call to the placement route at `base` (`https://host:port/`) and the lines to print.
-pub async fn call(client: &reqwest::Client, base: &str, bearer: &str, place: &Place) -> Result<Vec<String>, String> {
+/// One call to the placement route at `base` (`https://host:port/`): a GET without `body`, else a
+/// POST of it. The answer's document, or the refusal in one sentence.
+pub async fn send(client: &reqwest::Client, base: &str, bearer: &str, body: Option<&Value>) -> Result<Value, String> {
     let url = format!("{base}{PATH}");
-    let request = match place.body() {
+    let request = match body {
         None => client.get(&url),
         Some(body) => client.post(&url).header(reqwest::header::CONTENT_TYPE, "application/json").body(body.to_string()),
     };
@@ -178,10 +184,31 @@ pub async fn call(client: &reqwest::Client, base: &str, bearer: &str, place: &Pl
     if status != 200 {
         return Err(error_line(status, &document));
     }
-    Ok(match place.body() {
+    Ok(document)
+}
+
+/// One call to the placement route at `base` and the lines to print.
+pub async fn call(client: &reqwest::Client, base: &str, bearer: &str, place: &Place) -> Result<Vec<String>, String> {
+    let body = place.body();
+    let document = send(client, base, bearer, body.as_ref()).await?;
+    Ok(match body {
         None => render_view(&document),
         Some(_) => vec![render_set(&document)],
     })
+}
+
+/// The one line before a `ragon --remote` session (row 3b): where the primary sends it and why,
+/// and how to choose another node. The primary places the session when it attaches; this is
+/// what it would choose now.
+pub fn session_notice(view: &Value) -> String {
+    let next = &view["next"];
+    match next["node"].as_str() {
+        Some(node) => format!(
+            "Session on {node} ({}). Another node: ragon --remote --node <node>, or ragon node remote place to see them.",
+            reason_words(next["reason"].as_str().unwrap_or_default())
+        ),
+        None => format!("No node can take your session now: {}", next["message"].as_str().unwrap_or("every node is down or full.")),
+    }
 }
 
 /// `ragon node remote place ...` for the primary this account signed in to.
@@ -211,6 +238,19 @@ mod tests {
     }
 
     #[test]
+    fn the_session_notice_names_the_node_and_why() {
+        let view = serde_json::json!({ "next": { "node": "spark-2", "reason": "last" } });
+        assert_eq!(
+            session_notice(&view),
+            "Session on spark-2 (the node you used last). Another node: ragon --remote --node <node>, or ragon node remote place to see them."
+        );
+        let busy = serde_json::json!({ "next": { "node": "spark-1", "reason": "least_loaded_busy" } });
+        assert!(session_notice(&busy).contains("no node admits sessions now (a run, maintenance or a model down)"));
+        let none = serde_json::json!({ "next": { "node": null, "message": "spark-1 is down." } });
+        assert_eq!(session_notice(&none), "No node can take your session now: spark-1 is down.");
+    }
+
+    #[test]
     fn the_arguments_name_one_choice_and_at_most_one_address() {
         let place = |list: &[&str]| Place::from_args(&args(list));
         assert_eq!(place(&[]), Some(Place { choice: Choice::Show, address: None }));
@@ -236,9 +276,11 @@ mod tests {
 
     #[test]
     fn the_address_is_the_remembered_node_only_when_it_is_the_primary() {
-        let node = |id: &str, address: &str| ragon_node_locator::Node { node: id.into(), address: address.into(), model_port: 8000, ..Default::default() };
-        assert_eq!(remembered_address("P", Some(&node("P", "10.1.2.3"))).as_deref(), Some("wss://10.1.2.3:8000/"));
-        assert_eq!(remembered_address("P", Some(&node("P", "fd00::7"))).as_deref(), Some("wss://[fd00::7]:8000/"));
+        let node = |id: &str, address: &str| ragon_node_locator::Node { node: id.into(), name: "spark-1".into(), address: address.into(), model_port: 8000, ..Default::default() };
+        // The node's certificate names `<name>.local`, never an address.
+        assert_eq!(remembered_address("P", Some(&node("P", "10.1.2.3"))).as_deref(), Some("wss://spark-1.local:8000/"));
+        assert_eq!(remembered_address("P", Some(&node("P", "fd00::7"))).as_deref(), Some("wss://spark-1.local:8000/"));
+        assert_eq!(remembered_address("P", Some(&node("P", "primary.example"))).as_deref(), Some("wss://primary.example:8000/"));
         assert_eq!(remembered_address("P", Some(&node("S", "10.1.2.4"))), None);
         assert_eq!(remembered_address("P", Some(&node("P", ""))), None);
         assert_eq!(remembered_address("P", None), None);
@@ -252,7 +294,8 @@ mod tests {
             "nodes": [
                 {"node": "P", "primary": true, "up": true, "admitting": false, "room": true, "load": 0.25, "memory_available_mb": 8192},
                 {"node": "S", "primary": false, "up": true, "admitting": true, "room": true, "load": 0.0, "memory_available_mb": null},
-                {"node": "T", "primary": false, "up": false, "admitting": false, "room": false, "load": 1.0, "memory_available_mb": null}
+                {"node": "T", "primary": false, "up": false, "admitting": false, "room": false, "load": 1.0, "memory_available_mb": null},
+                {"node": "U", "primary": false, "up": true, "admitting": false, "model_up": false, "room": true, "load": 0.0, "memory_available_mb": null}
             ]
         });
         let lines = render_view(&view);
@@ -260,7 +303,8 @@ mod tests {
         assert_eq!(lines[1], "  P (primary): busy with a run, 25% of its sessions, 8.0 GiB free");
         assert_eq!(lines[2], "  S: ready, 0% of its sessions");
         assert_eq!(lines[3], "  T: down, 100% of its sessions");
-        assert!(lines[4].contains("ragon node remote place <node>"));
+        assert_eq!(lines[4], "  U: its model is not up, 0% of its sessions");
+        assert!(lines[5].contains("ragon node remote place <node>"));
         let refused = serde_json::json!({"next": {"refused": "chosen_node_unavailable", "message": "The node you chose (S) cannot take a session now."}, "choice": "S", "nodes": []});
         let lines = render_view(&refused);
         assert_eq!(lines[0], "No node can take your next session now: The node you chose (S) cannot take a session now.");
@@ -270,7 +314,7 @@ mod tests {
     #[test]
     fn reasons_and_refusals_read_as_sentences() {
         assert_eq!(reason_words("chosen"), "your choice");
-        assert_eq!(reason_words("least_loaded_busy"), "the least loaded node; every node is busy with a run now");
+        assert_eq!(reason_words("least_loaded_busy"), "the least loaded node; no node admits sessions now (a run, maintenance or a model down)");
         assert_eq!(render_set(&serde_json::json!({"choice": null})), "No choice pending: the primary places your next session.");
         assert_eq!(render_set(&serde_json::json!({"choice": "auto"})), "Your next session goes to the least loaded node.");
         assert!(render_set(&serde_json::json!({"choice": "S", "expires_in": 120})).starts_with("Your next session goes to S."));
