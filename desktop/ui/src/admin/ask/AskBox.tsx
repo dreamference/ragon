@@ -8,7 +8,7 @@ import { areas, en, type Area } from "../english";
 import type { AdminTransport, NodeInfo, Session } from "../transport";
 import { AskReview } from "./AskReview";
 import { knownControl, ReferenceSearch } from "./ReferenceSearch";
-import { selectedRow } from "./anchors";
+import { askToDraw, selectedRow } from "./anchors";
 import type { AskPorts, AskReferenceEntry, AskReply, AskRow, AskTarget, ModelState } from "./port";
 import { resolveProposal, resolveTarget, type ResolvedTarget } from "./resolve";
 import { AskSession, byteLength, limits, type Notice, type Turn } from "./session";
@@ -228,8 +228,11 @@ export function useAskBox(options: AskBoxOptions): AskBox {
     const main = document.querySelector(".admin-shell main");
     if (!main) return;
     let settled = false;
+    let drawn = false;
     const attempt = () => {
       const element = locateControl(main, target);
+      // A control the page draws only on demand (a person's limits): ask the page once it is mounted.
+      if (!element && !drawn && target.control) drawn = askToDraw(target.area, target.control);
       if (!element || settled) return;
       settled = true;
       observer.disconnect();
