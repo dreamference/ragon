@@ -34,6 +34,8 @@ def _key(command) -> str:
     for tool in ("powershell", "whoami"):
         if command[0].endswith(f"{tool}.exe"):
             return tool
+    if command[:2] == ["launchctl", "print"] and command[2].count("/") == 1:
+        return "domain"
     return command[1]
 
 
@@ -88,7 +90,10 @@ def test_launchd_starts_stops_and_reads_a_job(monkeypatch, manager):
     assert plistlib.loads(definition.read_bytes())["EnvironmentVariables"] == {
         "HOME": str(Path.home())
     }
-    assert calls == [["launchctl", "bootstrap", "user/501", str(definition)]]
+    assert calls == [
+        ["launchctl", "print", "gui/501"],
+        ["launchctl", "bootstrap", "gui/501", str(definition)],
+    ]
     for printed, answer in (
         ("\tstate = running\n\tlast exit code = (never exited)\n", "active"),
         ("\tstate = spawn scheduled\n\tlast exit code = (never exited)\n", "active"),
@@ -109,7 +114,18 @@ def test_launchd_starts_stops_and_reads_a_job(monkeypatch, manager):
     assert _state("", "darwin") == "unknown"
     calls.clear()
     AdminJobs.systemctl(["stop", "--no-block", UNIT])
-    assert calls == [["launchctl", "bootout", f"user/501/ai.ragon.admin-job.{JOB}"]]
+    assert calls[-1] == ["launchctl", "bootout", f"gui/501/ai.ragon.admin-job.{JOB}"]
+
+
+def test_launchd_falls_back_to_the_user_domain_without_a_login(monkeypatch, manager):
+    calls, answers = manager
+    _on(monkeypatch, "darwin")
+    answers["domain"] = (113, "")
+    AdminJobs.systemctl(["start", "--no-block", UNIT])
+    definition = AdminJobs.job_dir(JOB) / "launchd.plist"
+    assert calls[-1] == ["launchctl", "bootstrap", "user/501", str(definition)]
+    AdminJobs.systemctl(["stop", "--no-block", UNIT])
+    assert calls[-1] == ["launchctl", "bootout", f"user/501/ai.ragon.admin-job.{JOB}"]
 
 
 def test_a_launchd_job_ends_itself_at_the_run_time_limit(monkeypatch):
