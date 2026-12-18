@@ -9,6 +9,7 @@ the parent commit.
 
 import asyncio
 import base64
+import itertools
 import json
 
 import pytest
@@ -43,6 +44,7 @@ class Side:
     async def send(self, message):
         if self.closed:
             raise ConnectionError("closed")
+        await asyncio.sleep(0)  # a real socket yields: let other sends try to cut in
         await self.to_host.put(json.loads(json.dumps(message)))
 
     async def recv(self):
@@ -109,7 +111,7 @@ class World:
         side = Side()
         host = host or self.host
         task = asyncio.create_task(self.hub.serve_host(host, side, self.headers(enrolled, cursor)))
-        await asyncio.sleep(0)
+        await asyncio.sleep(0.01)
         side.task = task
         return side
 
@@ -443,6 +445,26 @@ def test_a_host_holds_a_bounded_number_of_bytes(monkeypatch):
             server_message(link.stream, 1, {"method": "m", "params": "x" * 200})
         )
         assert await recv(link) is None
+        await asyncio.sleep(0.01)
         assert [e["type"] for e in side.drained()] == ["ack", "client_closed"]
+
+    run(body)
+
+
+def test_concurrent_sends_and_a_replay_keep_each_stream_in_order():
+    async def body(w):
+        side = await w.link()
+        one = w.hub.open_stream(w.host, "u-ann", mgl.DRIVE)
+        two = w.hub.open_stream(w.host, "u-ann", mgl.DRIVE)
+        big = {"method": "turn/start", "params": {"text": "y" * 300_000}}
+        await asyncio.gather(one.send(big), two.send(big), one.send({"id": 3, "method": "small"}))
+        wire = [(e["stream_id"], e["seq_id"]) for e in side.drained()]
+        runs = [key for key, _ in itertools.groupby(wire)]
+        assert len(runs) == len(set(runs)) == 3
+        await side.close()
+        await side.task
+        again, _ = await asyncio.gather(w.link(cursor="1"), one.send({"id": 4, "method": "later"}))
+        seqs = [e["seq_id"] for e in again.drained() if e["stream_id"] == one.stream.stream_id]
+        assert seqs == sorted(set(seqs)) and seqs[-1] == 3
 
     run(body)

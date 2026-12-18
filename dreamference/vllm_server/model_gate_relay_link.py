@@ -168,6 +168,7 @@ class RelayHub:
         self.next_cursor: dict[str, int] = {}
         self.observers: list[Callable[[str, Stream, dict[str, Any]], None]] = []
         self.pending: set[asyncio.Task[Any]] = set()
+        self.locks: dict[str, asyncio.Lock] = {}
         hosts.revoke_listeners.append(self.on_revoke)
         hosts.gone_listeners.append(self.on_gone)
 
@@ -209,15 +210,17 @@ class RelayHub:
         """
         values = {name: value.decode("latin-1").strip() for name, value in headers}
         server_id = host.server_id
-        old = self.sockets.get(server_id)
-        self.sockets[server_id] = socket
-        self.down_since.pop(server_id, None)
-        if old is not None:
-            await old.close()
-        kind = values.get(b"x-codex-host-device-kind") or None
-        self.hosts.touch(server_id, connected=True, device_kind=kind)
         try:
-            await self.replay(server_id, socket, values.get(b"x-codex-subscribe-cursor"))
+            # Under the host's lock: no new message reaches the socket ahead of the replay.
+            async with self.lock(server_id):
+                old = self.sockets.get(server_id)
+                self.sockets[server_id] = socket
+                self.down_since.pop(server_id, None)
+                if old is not None:
+                    await old.close()
+                kind = values.get(b"x-codex-host-device-kind") or None
+                self.hosts.touch(server_id, connected=True, device_kind=kind)
+                await self.replay(server_id, socket, values.get(b"x-codex-subscribe-cursor"))
             while True:
                 try:
                     envelope = await socket.recv()
@@ -423,7 +426,15 @@ class RelayHub:
         return None
 
     async def to_host(self, stream: Stream, message: dict[str, Any]) -> None:
-        """Logs one message under a new cursor and sends it if the host is linked."""
+        """Logs one message under a new cursor and sends it if the host is linked.
+
+        The host's lock keeps seq ids, the log and the chunks of one message in order on the wire.
+        """
+        async with self.lock(stream.server_id):
+            await self.send_logged(stream, message)
+
+    async def send_logged(self, stream: Stream, message: dict[str, Any]) -> None:
+        """`to_host` under the lock; a socket that breaks midway leaves the message to replay."""
         if stream.closed:
             raise ConnectionError("stream closed")
         raw = json.dumps(message, separators=(",", ":")).encode()
@@ -455,8 +466,9 @@ class RelayHub:
         self.remember(stream.server_id, cursor, len(raw), envelopes)
         socket = self.sockets.get(stream.server_id)
         if socket is not None:
-            for envelope in envelopes:
-                await socket.send(envelope)
+            with contextlib.suppress(ConnectionError):
+                for envelope in envelopes:
+                    await socket.send(envelope)
 
     def remember(
         self, server_id: str, cursor: int, size: int, envelopes: list[dict[str, Any]]
@@ -484,9 +496,11 @@ class RelayHub:
             await self.tell_closed(stream)
 
     async def tell_closed(self, stream: Stream) -> None:
-        """Sends `client_closed` for a stream if its host is linked."""
-        socket = self.sockets.get(stream.server_id)
-        if socket is not None:
+        """Sends `client_closed` for a stream if its host is linked (after its last message)."""
+        async with self.lock(stream.server_id):
+            socket = self.sockets.get(stream.server_id)
+            if socket is None:
+                return
             envelope = {
                 "type": "client_closed",
                 "client_id": stream.client_id,
@@ -516,7 +530,7 @@ class RelayHub:
         if not self.streams.get(server_id):
             self.streams.pop(server_id, None)
             if gone:
-                self.log.pop(server_id, None)
+                self.forget(server_id)
 
     async def ping(self, server_id: str) -> None:
         """A `ping` envelope per open stream of a linked host."""
@@ -553,9 +567,18 @@ class RelayHub:
         for stream in list(self.streams.get(server_id, {}).values()):
             self.end(stream)
         socket = self.sockets.pop(server_id, None)
-        self.log.pop(server_id, None)
+        self.forget(server_id)
         if socket is not None:
             self.schedule(socket.close())
+
+    def lock(self, server_id: str) -> asyncio.Lock:
+        """The lock that orders one host's outgoing client messages."""
+        return self.locks.setdefault(server_id, asyncio.Lock())
+
+    def forget(self, server_id: str) -> None:
+        """Drops what the hub kept for a host that is gone."""
+        for kept in (self.log, self.down_since, self.next_cursor, self.locks):
+            kept.pop(server_id, None)
 
     def schedule(self, work: Any) -> None:  # noqa: ANN401
         """Runs a close from a synchronous listener: now on the running loop, else at once."""
