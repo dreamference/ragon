@@ -15,6 +15,7 @@ import re
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -69,23 +70,29 @@ def free_port() -> int:
 
 
 @contextlib.contextmanager
-def app_server(path: str, home: Path, *args: str, wait_for=None, timeout: float = 15):
+def app_server(
+    path: str, home: Path, *args: str, wait_for=None, timeout: float = 15, prefix: tuple = ()
+):
     """A running `app-server` with `args`; `wait_for()` returns true once it listens."""
+    log = tempfile.TemporaryFile()  # noqa: SIM115 (closed in the finally below)
     proc = subprocess.Popen(
-        [path, "app-server", *args],
+        [*prefix, path, "app-server", *args],
         env=environment(home),
         stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        stdout=log,
+        stderr=subprocess.STDOUT,
     )
     try:
         deadline = time.monotonic() + timeout
         while not wait_for():
             if proc.poll() is not None or time.monotonic() > deadline:
-                raise AssertionError(f"app-server did not come up (exit {proc.poll()})")
+                log.seek(0)
+                tail = log.read()[-400:].decode("utf-8", "replace")
+                raise AssertionError(f"app-server did not come up (exit {proc.poll()}): {tail}")
             time.sleep(0.05)
         yield proc
     finally:
+        log.close()
         proc.terminate()
         try:
             proc.wait(10)

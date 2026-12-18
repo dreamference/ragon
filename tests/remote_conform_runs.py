@@ -52,11 +52,14 @@ async def direct(codex, tmp_path, scenario, items=None, approval="never"):
         await model.stop()
 
 
-async def gated(codex, tmp_path, scenario, items=None, approval="never"):
+async def gated(codex, tmp_path, scenario, items=None, approval="never", prefix=()):
     home = tmp_path / "gated"
     model = await MockModel(items=items).start()
     prepare(home, model.port, approval)
-    sock = tmp_path / "gated.sock"
+    # Ragon's app-server wants a private parent folder for its socket (0700), as Codex's daemon does.
+    sock_dir = tmp_path / "s"
+    sock_dir.mkdir(mode=0o700, exist_ok=True)
+    sock = sock_dir / "g.sock"
     (tmp_path / "gate").mkdir(exist_ok=True)
     clients: list[Rpc] = []
 
@@ -69,7 +72,9 @@ async def gated(codex, tmp_path, scenario, items=None, approval="never"):
         return await scenario(attach, home, model)
 
     try:
-        with app_server(codex, home, "--listen", f"unix://{sock}", wait_for=sock.exists):
+        with app_server(
+            codex, home, "--listen", f"unix://{sock}", wait_for=sock.exists, prefix=prefix
+        ):
             return await with_gate(tmp_path / "gate", body, app_socket=str(sock))
     finally:
         for rpc in clients:
