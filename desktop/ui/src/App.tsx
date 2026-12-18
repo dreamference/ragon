@@ -627,6 +627,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       setSlowerMode(started.slower_mode ?? null);
       await client.request("initialize", { clientInfo: CLIENT_INFO, capabilities: { experimentalApi: true, requestAttestation: false } });
       await client.initialized();
+      // The launcher has written (or removed) the node's label by now; the answer to `start` came before.
+      bridge.startServer().then((again) => setSlowerMode(again.slower_mode ?? null)).catch(() => {});
       dispatch({ type: "server", status: "ready" });
       const [list, permissions, level, target, stored] = await Promise.all([
         client.request("thread/list", { limit: 200 }),

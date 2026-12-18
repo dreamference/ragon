@@ -17,7 +17,7 @@ import path from "node:path";
 
 import { airgapped, airgappedOn, countsAsOn } from "./airgapped";
 import { MessagePrompts, askRoot, canonicalRoot, composePrompt, forgetIncognito, isFolder, linkThread, markIncognito, sweepIncognito, writeUpload, type Upload } from "./ask";
-import { BusyTracker, busyMarker, classify, codexHome, findRagon, servedModel, slowerMode } from "./bridge";
+import { BusyTracker, busyMarker, classify, codexHome, findRagon, servedModel, slowerMode, clearSlowerMode } from "./bridge";
 import { ChildProcess } from "../../shared/server";
 import { POLICY, airgapThread, levelMatters, namedPrompt, threadPlace, vetOutgoing } from "../../shared/policy";
 import type { ForView, Started } from "./api";
@@ -84,6 +84,8 @@ export class AppServer {
     this.places.clear();
     this.initialized = false;
     this.busy = new BusyTracker();
+    // The launcher writes the label only after it has asked the node (later than this call returns): drop the last start's.
+    if (home) clearSlowerMode(home);
     child.start();
     this.marker = home && child.pid ? busyMarker(home, child.pid) : null;
     return { served_model: home ? servedModel(home) : null, slower_mode: home ? slowerMode(home) : null, started: true, ask_root: this.askRootFor(home) };
