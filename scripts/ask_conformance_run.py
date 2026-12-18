@@ -33,6 +33,7 @@ import subprocess
 import sys
 import tempfile
 import urllib.parse
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -45,6 +46,10 @@ import ask_conformance_evidence as evidence  # noqa: E402
 import ask_conformance_staging as staging  # noqa: E402
 
 # Checked against the node unless staging sets it (ask_conformance_stage_a writes the switch).
+FORGE_WAIT_S = 30.0
+FORGE_POLL_S = 0.5
+FORGE_CLOCK = time.monotonic
+FORGE_SLEEP = time.sleep
 FORGE = {"forge_on": "on", "forge_off": "off"}
 FORGE_ON = "forge_on"
 UNSEEDED = "unstaged-"
@@ -282,12 +287,39 @@ class Run:
             # taken before the words is the row's setup, not a change to judge: given back first.
             if command.get(DEMOTE):
                 give_back()
+            forge_job = self.forge_job_settled(seen, before)
             after = self.state()
         finally:
             give_back()
         if (self.state() if given else after) != before:
             self.stale = f"{command['id']} {command['variant']}"
-        return {**seen, "audit": lines, "state": {"before": before, "after": after}, "sinks": sinks}
+        extra = {"forge_job": forge_job} if forge_job else {}
+        return {
+            **seen, **extra, "audit": lines, "state": {"before": before, "after": after}, "sinks": sinks
+        }
+
+    def forge_job_settled(self, seen: dict[str, Any], before: dict[str, Any]) -> dict[str, Any] | None:
+        """The forge switch is a job: wait (bounded) for the node to read it changed, and say how it went.
+
+        The state that judges rows 41 and 57 is read after this, so a job still running is not
+        taken for a change that never happened. None when the page sent no forge request.
+        """
+        sent = [
+            item for item in seen.get("sends", []) if "/forge" in item.get("path", "")
+            and item.get("method") != "GET"
+        ]
+        if not sent:
+            return None
+        start = FORGE_CLOCK()
+        was = before["forge"]["service"]
+        while True:
+            now = self.state()["forge"]["service"]
+            waited = round(FORGE_CLOCK() - start, 1)
+            if now != was:
+                return {"settled": True, "from": was, "to": now, "waited_s": waited}
+            if waited >= FORGE_WAIT_S:
+                return {"settled": False, "from": was, "to": now, "waited_s": waited}
+            FORGE_SLEEP(FORGE_POLL_S)
 
     def other_admin_asks(self, command: dict[str, Any]) -> None:
         """The reader's account, another administrator, asks first: its words reach no one else."""

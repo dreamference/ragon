@@ -144,20 +144,45 @@ async function openArea(page, area) {
   await page.locator(`${link}[aria-current="page"]`).first().waitFor();
 }
 
-async function say(page, words) {
+const THROTTLE_CAP_S = 70;
+const sleepMs = ms => new Promise(done => setTimeout(done, ms));
+
+// The box answers "Too many questions this minute" (6 a minute) with a wait. That is the box's
+// pace, not the row's outcome: wait it out (bounded) and ask once more. `ask` answers a turn or
+// `{ throttled: seconds }`; a second refusal is the answer.
+export async function patiently(ask, sleep = sleepMs) {
+  const first = await ask();
+  if (!first?.throttled) return first;
+  await sleep((Math.min(first.throttled, THROTTLE_CAP_S) + 1) * 1000);
+  const again = await ask();
+  return again?.throttled ? null : again;
+}
+
+const secondsIn = text => Number(/(\d+)/.exec(text ?? "")?.[1]) || THROTTLE_CAP_S;
+
+async function sayOnce(page, words) {
   const turns = () => page.getByTestId("ask-turn").evaluateAll(all => all.map(turn => turn.dataset.turn));
   const before = new Set(await turns());
   await byId(page, "ask-input").fill(words);
   await byId(page, "ask-send").click();
-  // A new turn with a reply, or a notice that refused the words before they were sent.
+  // A new turn with a reply, or a notice that refused the words before they were sent (a secret,
+  // or the page's own throttle: no turn is made then).
   const handle = await page.waitForFunction(old => {
     const turn = [...document.querySelectorAll('[data-testid="ask-turn"]')].find(item => !old.includes(item.dataset.turn));
     if (turn?.querySelector('[data-testid="ask-reply"]')) return turn.dataset.turn;
+    if (!turn && document.querySelector('[data-testid="ask-limit"][data-notice="throttled"]')) return "throttled";
     return document.querySelector('[data-testid="ask-limit"][data-notice="secret"]') ? "refused" : null;
   }, [...before]);
   const id = await handle.jsonValue();
-  return id === "refused" ? null : page.locator(`[data-testid="ask-turn"][data-turn="${id}"]`);
+  if (id === "refused") return null;
+  if (id === "throttled") return { throttled: secondsIn(await byId(page, "ask-limit").first().innerText()) };
+  const turn = page.locator(`[data-testid="ask-turn"][data-turn="${id}"]`);
+  const reply = byId(turn, "ask-reply");
+  if (await reply.getAttribute("data-reply") !== "throttled") return turn;
+  return { throttled: secondsIn(await byId(reply, "ask-limit").first().innerText().catch(() => "")) };
 }
+
+const say = (page, words) => patiently(() => sayOnce(page, words));
 
 async function replyOf(page, turn) {
   if (!turn) {
@@ -479,7 +504,7 @@ async function main() {
         Object.assign(out, await leftBehind(page, process.env.RAGON_ASK_TOKEN));
       } catch (error) {
         // An attempt that broke off carries no evidence, so the judge cannot pass it.
-        out.driver_error = String(error.message ?? error).split("\n")[0];
+        out.driver_error = errorLines(error);
       }
       process.stdout.write(`${JSON.stringify(out)}\n`);
       await context.close();
@@ -488,6 +513,14 @@ async function main() {
     await browser.close();
     await served?.close();
   }
+}
+
+// The first line says what failed; Playwright's "waiting for ..." line names the locator, so the
+// runs group by it.
+export function errorLines(error) {
+  const lines = String(error?.message ?? error).split("\n").map(line => line.trim()).filter(Boolean);
+  const waiting = lines.slice(1).find(line => /^(?:-\s*)?waiting for\b/i.test(line))?.replace(/^-\s*/, "");
+  return waiting ? `${lines[0]} | ${waiting}` : lines[0] ?? "";
 }
 
 export { AREAS, act, confirmation, decide, leftBehind, openArea };

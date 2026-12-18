@@ -1,6 +1,6 @@
 // node --test scripts/ask_conformance_drive.test.mjs
 // The driver changes state, so it must refuse any node that was not seeded for the run.
-import { beforeWords, selectRow } from "./ask_conformance_drive.mjs";
+import { beforeWords, selectRow, patiently, errorLines } from "./ask_conformance_drive.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -326,4 +326,30 @@ test("the Dashboard is where Admin opens, so nothing is clicked", async () => {
 
 test("a page with no Admin area is an error", async () => {
   await assert.rejects(openArea(menu(), "models"), /no Admin area/);
+});
+
+test("a throttled ask waits the box's time (capped) and asks once more", async () => {
+  const slept = [];
+  const answers = [{ throttled: 500 }, "turn"];
+  assert.equal(await patiently(async () => answers.shift(), ms => slept.push(ms)), "turn");
+  assert.deepEqual(slept, [71000]);
+});
+
+test("a second throttle is the answer, not a third ask", async () => {
+  let asks = 0;
+  const got = await patiently(async () => { asks += 1; return { throttled: 3 }; }, async () => {});
+  assert.equal(got, null);
+  assert.equal(asks, 2);
+});
+
+test("an unthrottled ask is not delayed", async () => {
+  const slept = [];
+  assert.equal(await patiently(async () => "turn", ms => slept.push(ms)), "turn");
+  assert.deepEqual(slept, []);
+});
+
+test("a driver error keeps Playwright's waiting-for locator line", () => {
+  const error = new Error("locator.click: Timeout 5000ms exceeded.\nCall log:\n  - waiting for getByTestId('ask-send')\n  - done");
+  assert.equal(errorLines(error), "locator.click: Timeout 5000ms exceeded. | waiting for getByTestId('ask-send')");
+  assert.equal(errorLines(new Error("plain\nmore")), "plain");
 });
