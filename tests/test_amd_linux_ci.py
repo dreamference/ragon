@@ -10,7 +10,10 @@ import os
 import re
 import stat
 import subprocess
+import sys
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 INSTALL_SH = ROOT / "install.sh"
@@ -85,6 +88,10 @@ def test_release_build_archives_every_node_binary_for_either_linux_arch():
     assert sums == NODE_BINARIES
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="scripts/amd_linux_release_check.sh is a Linux bash script",
+)
 def test_release_check_script_is_valid_bash():
     result = subprocess.run(
         ["bash", "-n", str(RELEASE_CHECK)], capture_output=True, text=True, check=False
@@ -107,6 +114,8 @@ def test_platform_workflow_is_push_only_and_discovers_tests_by_name():
 
 
 def _run_check(*args: str, env: dict | None = None) -> subprocess.CompletedProcess:
+    if sys.platform == "win32":
+        pytest.skip("scripts/amd_linux_release_check.sh is a Linux bash script")
     full_env = {**os.environ, **(env or {})}
     return subprocess.run(
         ["bash", str(RELEASE_CHECK), *args],
