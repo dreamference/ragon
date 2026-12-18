@@ -8,6 +8,7 @@ SHA256SUMS checks install.sh makes. The build, the rewrite and the dyld check ru
 import hashlib
 import importlib.util
 import subprocess
+import sys
 import tarfile
 from pathlib import Path
 
@@ -137,6 +138,10 @@ def _stage(tmp_path):
     return stage
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="verifies macOS engine tarball against install.sh POSIX tar/grep pipeline",
+)
 def test_the_tarball_passes_install_shs_member_check(tmp_path):
     tarball = tmp_path / met.asset_name("0.9.10")
     assert tarball.name == "ragon-engine-macos-arm64-0.9.10.tar.gz"
@@ -175,6 +180,10 @@ def test_appledouble_files_are_refused(tmp_path):
         met.pack(stage, tmp_path / "e.tar.gz")
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="verifies macOS engine SHA256SUMS line against install.sh POSIX sh/awk",
+)
 def test_the_sums_line_is_what_install_shs_awk_reads(tmp_path):
     tarball = tmp_path / met.asset_name("0.9.10")
     met.pack(_stage(tmp_path), tarball)
@@ -227,6 +236,15 @@ def test_codesign_is_ad_hoc_by_default_and_hardened_with_an_identity(tmp_path):
 
 def test_a_failed_command_prints_its_output_before_raising(capsys):
     # A CI log shows only stderr: cmake's own error must reach it (the 12-15 proof run showed a bare traceback).
+    fail_cmd = (
+        [
+            sys.executable,
+            "-c",
+            "import sys; sys.stderr.write('configure-said-this\\n'); raise SystemExit(3)",
+        ]
+        if sys.platform == "win32"
+        else ["sh", "-c", "echo configure-said-this >&2; exit 3"]
+    )
     with pytest.raises(subprocess.CalledProcessError):
-        met.run(["sh", "-c", "echo configure-said-this >&2; exit 3"])
+        met.run(fail_cmd)
     assert "configure-said-this" in capsys.readouterr().err

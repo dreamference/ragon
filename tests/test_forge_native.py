@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -117,6 +118,9 @@ def test_the_windows_patches_only_add_windows_files_and_fence_the_unix_ones():
         assert "From: dgxcoder <dgxcoder@dreamference.ai>" in text
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="forge/native/build.sh is a POSIX bash release-build script"
+)
 def test_the_build_plan_checks_the_pin_and_applies_every_patch(tmp_path):
     result = subprocess.run(
         [
@@ -143,6 +147,9 @@ def test_the_build_plan_checks_the_pin_and_applies_every_patch(tmp_path):
     assert "forgejo-windows-amd64.exe" in plan
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="forge/native/build.sh is a POSIX bash release-build script"
+)
 def test_the_build_refuses_an_unknown_target(tmp_path):
     result = subprocess.run(
         ["bash", str(NATIVE / "build.sh"), "plan9-amd64", str(tmp_path), str(tmp_path)],
@@ -201,7 +208,10 @@ def test_pe_normalize_makes_the_stamps_depend_on_the_code_alone():
         module.normalize(b"not a pe file" * 10, 0)
 
 
-@pytest.mark.skipif(shutil.which("unzip") is None, reason="needs unzip")
+@pytest.mark.skipif(
+    sys.platform == "win32" or shutil.which("unzip") is None,
+    reason="forge/native/stage.sh requires POSIX bash and unzip",
+)
 def test_stage_lays_out_the_forge_with_busybox_as_sh_and_awk(tmp_path):
     import zipfile
 
