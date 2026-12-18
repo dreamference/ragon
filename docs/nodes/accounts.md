@@ -173,7 +173,7 @@ On the primary, `ragon-admin node user` manages accounts (the full list is in
 | `key <name>` | mints an API key for the user |
 | `export` / `import <file>` | moves users, roles and key hashes, never sessions |
 | `home <name> --port <n>` / `move-threads` | gives a second person on a shared node their own Linux user, folder and web page, and moves their bridge's threads there (in 0.9.9.2) |
-| `log [--admin]` | the audit lines (`--admin` filters to [Admin mode](../apps/admin.md) actions, <strong class="new-0910">New in 0.9.10</strong>) |
+| `log [--admin]` | the audit lines; `--admin` filters them to [Admin mode](../apps/admin.md) actions |
 | `usage [--days N]` | requests and tokens per user per day |
 
 Each node has one account of its own for the unattended jobs (Night Shift, the benchmark harness,
@@ -181,4 +181,4 @@ the egress audit); its key sits in a file under `~/.config/dreamference/`, reada
 and it cannot sign in at the screen. `ragon-admin node migrate` sets the accounts up on a node
 that is upgrading to 0.9.9.
 
-<strong class="new-0910">New in 0.9.10</strong> (released in December 2026): accounts with the `admin` role also unlock **Admin** (**Ask / Work / Admin**) in `ragon web` and the desktop app — see [Admin mode](../apps/admin.md).
+Accounts with the `admin` role also unlock **Admin** (**Ask / Work / Admin**) in `ragon web` and the desktop app — see [Admin mode](../apps/admin.md).
