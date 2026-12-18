@@ -116,7 +116,7 @@ int serve(const std::vector<std::string> &args) {
     });
     server.new_task_queue = [] { return new httplib::ThreadPool(3, 4); };
     server.set_read_timeout(10).set_write_timeout(10).set_keep_alive_max_count(1);
-    constexpr size_t form_limit = audio_limit + 65536;
+    static constexpr size_t form_limit = audio_limit + 65536;
     server.set_payload_max_length(form_limit);
     // Both clients send a known-length form. Check framing before the HTTP library reads it.
     server.set_pre_routing_handler([](const httplib::Request &req, httplib::Response &res) {
