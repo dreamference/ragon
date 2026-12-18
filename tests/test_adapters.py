@@ -405,7 +405,8 @@ def test_a_catalogued_adapter_installs_at_its_pinned_commit_with_exactly_its_fil
         f"models--dreamference--ragon-rust/snapshots/{COMMIT}",
     )
     assert AdapterStore.get("rust")["repo"] == ADAPTER_REPO
-    assert AdapterStore.path().stat().st_mode & 0o777 == 0o600
+    if os.name != "nt":
+        assert AdapterStore.path().stat().st_mode & 0o777 == 0o600
     assert AdapterInstaller.verify(AdapterStore.get("rust"), served(base_snapshot())) is None
 
 
@@ -839,6 +840,37 @@ def test_an_ssh_keygen_that_fails_to_run_or_times_out_refuses_the_signature(monk
     problem = AdapterSignature.problem(b"{}", b"signature")
     assert problem is not None
     assert "could not check" in problem
+
+
+def test_windows_keygen_prefers_git_openssh_and_passes_file_stdin(monkeypatch):
+    def fake_which(name):
+        if name == adapter_signature.GIT_OPENSSH_KEYGEN:
+            return adapter_signature.GIT_OPENSSH_KEYGEN
+        return r"C:\Windows\System32\OpenSSH\ssh-keygen.exe"
+
+    monkeypatch.setattr(adapter_signature.shutil, "which", fake_which)
+    with monkeypatch.context() as ctx:
+        ctx.setattr(adapter_signature.os, "name", "nt")
+        assert AdapterSignature.keygen_executable() == adapter_signature.GIT_OPENSSH_KEYGEN
+
+    seen = {}
+
+    def fake_run(argv, **kwargs):
+        seen["argv"] = argv
+        seen["input"] = kwargs.get("input")
+        seen["stdin_bytes"] = kwargs["stdin"].read()
+        return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+    monkeypatch.setattr(
+        AdapterSignature,
+        "keygen_executable",
+        staticmethod(lambda: adapter_signature.GIT_OPENSSH_KEYGEN),
+    )
+    monkeypatch.setattr(adapter_signature.subprocess, "run", fake_run)
+    assert AdapterSignature.problem(b'{"ok":true}', b"SSHSIG") is None
+    assert seen["argv"][0] == adapter_signature.GIT_OPENSSH_KEYGEN
+    assert seen["input"] is None
+    assert seen["stdin_bytes"] == b'{"ok":true}'
 
 
 def test_each_key_is_allowed_to_sign_in_the_adapter_namespace_only():

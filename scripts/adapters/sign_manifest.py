@@ -598,6 +598,40 @@ class ManifestSigner:
         finally:
             AdapterSignature.keys = saved
 
+    @staticmethod
+    def _check_key_permissions(key: Path) -> None:
+        """Refuses a private key file that is unreadable or open to other users.
+
+        Args:
+            key: Private key path.
+
+        Raises:
+            ValueError: When the key cannot be read or its permissions are too open.
+        """
+        try:
+            mode = stat.S_IMODE(key.stat().st_mode)
+        except OSError as error:
+            raise ValueError(f"the key file cannot be read ({error})") from error
+        if os.name == "nt":
+            acl = subprocess.run(
+                ["icacls", str(key)],
+                capture_output=True,
+                text=True,
+                timeout=SIGN_TIMEOUT_S,
+                check=False,
+            )
+            upper = acl.stdout.upper()
+            if (
+                acl.returncode != 0
+                or "(I)" in acl.stdout
+                or "EVERYONE:" in upper
+                or "BUILTIN\\USERS:" in upper
+            ):
+                raise ValueError("the key file is open to inherited or shared Windows ACL entries")
+            return
+        if mode & 0o077:
+            raise ValueError(f"the key file is mode {mode:o}; it must be {KEY_MODE:o}")
+
     @classmethod
     def sign(cls, data: bytes, key: Path, keys_file: Path) -> bytes:
         """Signs a manifest's bytes with `ssh-keygen -Y sign` and verifies the result at once.
@@ -614,19 +648,15 @@ class ManifestSigner:
             ValueError: When the key file is open to others, signing fails, or the signature
                 does not verify against the key list.
         """
-        try:
-            mode = stat.S_IMODE(key.stat().st_mode)
-        except OSError as error:
-            raise ValueError(f"the key file cannot be read ({error})") from error
-        if mode & 0o077:
-            raise ValueError(f"the key file is mode {mode:o}; it must be {KEY_MODE:o}")
+        cls._check_key_permissions(key)
+        tool = AdapterSignature.keygen_executable() or "ssh-keygen"
         with tempfile.TemporaryDirectory(prefix="adapter-sign-") as work:
             message = Path(work) / MANIFEST_FILE
             message.write_bytes(data)
             try:
                 result = subprocess.run(
                     [
-                        "ssh-keygen",
+                        tool,
                         "-q",
                         "-Y",
                         "sign",
