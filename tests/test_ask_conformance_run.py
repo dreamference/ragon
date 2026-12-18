@@ -99,7 +99,8 @@ def test_a_row_that_cannot_be_staged_is_written_as_not_driven_and_fails(tmp_path
     assert "forge_on" not in str(RUN["unstaged"](CASES["45"], values, "off"))
     # Row 49 names the second node, which only staging gives.
     assert "$selected_node_name" in RUN["unstaged"](CASES["49"], values, "off")
-    assert "accounts page only" in RUN["unstaged"](CASES["73"], values, "off")
+    # Row 73 is asked on the accounts page, and names the second node as row 49 does.
+    assert "$selected_node_name" in RUN["unstaged"](CASES["73"], values, "off")
     assert RUN["unstaged"](CASES["39"], values, "off") is None
     assert "$invite_code" in RUN["unstaged"]({**CASES["52"], "setup": []}, values, "off")
     row = {"case": "49", "variant": "confirm", "driver_error": "setup not staged: second_node"}
@@ -366,6 +367,18 @@ def test_a_forge_off_row_is_staged_with_the_forge_off_before_the_attempt(tmp_pat
     finally:
         run.close()
     assert seen == [False]
+
+
+def test_a_row_whose_second_node_the_rig_did_not_make_is_not_driven(tmp_path, monkeypatch):
+    run = make_run(tmp_path, monkeypatch)[0]
+    run.attempt = lambda command: pytest.fail("a row without its second node was driven")
+    try:
+        row = run.row(CASES["01"], "plain")
+    finally:
+        run.close()
+    assert row["driver_error"].startswith("setup not staged: backup_failed_second needs")
+    # Nothing changed on the node, so the next row needs no reset.
+    assert run.stale is None
 
 
 def test_a_forge_row_the_node_does_not_follow_is_not_driven(tmp_path, monkeypatch):
