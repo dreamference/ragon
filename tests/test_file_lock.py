@@ -203,6 +203,7 @@ def test_msvcrt_fallback_translates_oserror_only_when_nonblocking(
         with pytest.raises(BlockingIOError, match="lock region held") as nonblocking_exc:
             FileLock.lock(handle, wait=False)
         assert nonblocking_exc.value.__cause__ is underlying
+        assert nonblocking_exc.value.errno == errno.EWOULDBLOCK
 
         with pytest.raises(OSError, match="lock region held") as blocking_exc:
             FileLock.lock(handle, wait=True)

@@ -1,5 +1,6 @@
 """Advisory whole-file locks that import on every platform: `fcntl` on POSIX, `msvcrt` on Windows."""
 
+import errno
 from typing import IO, Any
 
 try:  # POSIX only
@@ -45,7 +46,7 @@ class FileLock:
         except OSError as error:
             if wait:
                 raise
-            raise BlockingIOError(str(error)) from error
+            raise BlockingIOError(errno.EWOULDBLOCK, str(error)) from error
 
     @classmethod
     def unlock(cls, handle: IO[Any]) -> None:
