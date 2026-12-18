@@ -797,11 +797,15 @@ def test_a_bound_identity_is_found_in_bindings_json(tmp_path):
 
 
 def test_the_login_file_must_be_private_and_hold_two_lines(tmp_path):
+    from dreamference.node.service_key import set_windows_acl
+
     path = tmp_path / "login"
     path.write_text("user\npass\n")
     path.chmod(0o644)
+    set_windows_acl(path, private=False)
     assert pairing.credentials(path) is None
     path.chmod(0o600)
+    set_windows_acl(path, private=True)
     assert pairing.credentials(path) == ("user", "pass")
     path.write_text("user\n")
     assert pairing.credentials(path) is None
@@ -888,6 +892,10 @@ def test_scratch_env_strips_api_keys_and_bridge_env_isolates_service_key(tmp_pat
     )
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="fake_ragon stand-in executes a POSIX #!/bin/sh script",
+)
 def test_service_key_never_fools_login_status_or_skips_writing_auth_json(tmp_path, monkeypatch):
     # Reproduces the real `ragon` CLI behaviour: with RAGON_API_KEY in the environment,
     # `ragon login status` exits 0 ("Using API key as ragon-node-...") even without auth.json,

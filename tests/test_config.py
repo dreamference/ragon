@@ -382,7 +382,14 @@ def test_saving_replaces_the_file_whole_through_a_link_and_keeps_its_mode(tmp_pa
     assert link.is_symlink() and storage.ConfigFileStorageManager.load_config_dict(real) == {
         "model": "y"
     }
-    assert real.stat().st_mode & 0o777 == 0o600
+    import os
+
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        assert is_private_path(real)
+    else:
+        assert real.stat().st_mode & 0o777 == 0o600
     assert sorted(entry.name for entry in real.parent.iterdir()) == ["config.toml"]
 
     def broken(data, handle):

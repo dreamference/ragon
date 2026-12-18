@@ -55,7 +55,14 @@ def test_rs4_feedback_is_kept_30_days_then_dropped(tmp_path):
 def test_rs4_feedback_file_is_private_and_input_is_bounded(tmp_path):
     store = FeedbackStore(tmp_path)
     store.submit("u2", "bob", "x")
-    assert stat.S_IMODE(store.path.stat().st_mode) == 0o600
+    import os
+
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        assert is_private_path(store.path)
+    else:
+        assert stat.S_IMODE(store.path.stat().st_mode) == 0o600
     with pytest.raises(AccountsError):
         store.submit("u2", "bob", "  ")
     with pytest.raises(AccountsError):
@@ -285,6 +292,7 @@ def test_policy_lock_uses_portable_backend(tmp_path, monkeypatch):
 
     calls = []
     monkeypatch.setattr(FileLock, "lock", lambda stream: calls.append(stream.fileno()))
+    monkeypatch.setattr(FileLock, "unlock", lambda stream: None)
     SiteRegistry(tmp_path).set_primary("acct", "primary")
     assert len(calls) == 1
 

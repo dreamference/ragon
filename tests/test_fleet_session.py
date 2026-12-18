@@ -48,7 +48,14 @@ def test_the_master_is_opened_without_stdin_when_the_run_answers_the_password(se
     assert seen["stdin"] == subprocess.DEVNULL and seen["env"]["SSH_ASKPASS_REQUIRE"] == "force"
     assert seen["command"][-3:] == ["-f", "-N", "owner@node-b"]
     assert session.last_error == "Warning: added host key\n"
-    assert (session.run_dir.stat().st_mode & 0o777) == 0o700
+    import os
+
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        assert is_private_path(session.run_dir)
+    else:
+        assert (session.run_dir.stat().st_mode & 0o777) == 0o700
 
 
 def test_a_key_login_without_a_key_is_never_tried(session, monkeypatch):
@@ -179,4 +186,11 @@ def test_a_new_run_dir_is_private_and_under_the_runtime_dir(tmp_path, monkeypatc
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
     run_dir = FleetSession.new_run_dir()
     assert run_dir.parent == tmp_path and run_dir.name.startswith("ragon-fleet-")
-    assert (run_dir.stat().st_mode & 0o777) == 0o700
+    import os
+
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        assert is_private_path(run_dir)
+    else:
+        assert (run_dir.stat().st_mode & 0o777) == 0o700

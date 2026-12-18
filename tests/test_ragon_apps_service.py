@@ -697,7 +697,14 @@ def test_the_shared_secret_is_created_once_and_kept_private(monkeypatch, tmp_pat
     assert first and GoogleService.secret() == first
     path = folder / "service-secret"
     assert path.read_text() == first
-    assert path.stat().st_mode & 0o777 == 0o600
+    import os
+
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        assert is_private_path(path)
+    else:
+        assert path.stat().st_mode & 0o777 == 0o600
 
 
 def test_an_empty_shared_secret_file_is_replaced_with_a_real_secret(monkeypatch, tmp_path):
@@ -740,8 +747,15 @@ def test_the_shared_secret_is_kept_where_only_its_owner_can_read_it(monkeypatch,
     monkeypatch.setattr(credentials, "CREDENTIALS_DIR", str(folder))
     value = GoogleService.secret()
     assert value
-    assert folder.stat().st_mode & 0o777 == 0o700
-    assert (folder / "service-secret").stat().st_mode & 0o777 == 0o600
+    import os
+
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        assert is_private_path(folder) and is_private_path(folder / "service-secret")
+    else:
+        assert folder.stat().st_mode & 0o777 == 0o700
+        assert (folder / "service-secret").stat().st_mode & 0o777 == 0o600
     assert GoogleService.secret() == value
 
 
@@ -779,8 +793,15 @@ def test_a_stopped_service_is_started_even_when_its_code_is_current(monkeypatch,
 
 
 def test_the_staging_folder_holding_the_tokens_is_private(tmp_path):
+    import os
+
     assert GoogleService.stage(str(tmp_path / "gmail"))
-    assert (tmp_path / "gmail").stat().st_mode & 0o777 == 0o700
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        assert is_private_path(tmp_path / "gmail")
+    else:
+        assert (tmp_path / "gmail").stat().st_mode & 0o777 == 0o700
 
 
 @pytest.mark.parametrize(
@@ -863,7 +884,14 @@ def test_the_credentials_folder_is_made_private_or_reported(monkeypatch, tmp_pat
     folder = tmp_path / "gmail"
     monkeypatch.setattr(credentials, "CREDENTIALS_DIR", str(folder))
     assert credentials.GmailCredentials.ensure_directory() is True
-    assert folder.stat().st_mode & 0o777 == 0o700
+    import os
+
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        assert is_private_path(folder)
+    else:
+        assert folder.stat().st_mode & 0o777 == 0o700
     blocked = tmp_path / "a-file"
     blocked.write_text("")
     monkeypatch.setattr(credentials, "CREDENTIALS_DIR", str(blocked / "gmail"))

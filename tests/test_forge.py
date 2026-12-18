@@ -142,7 +142,12 @@ def test_every_publish_names_an_address():
 def test_app_ini_is_lan_only_private_and_never_push_mirrors(tmp_path):
     path = ForgeAppIni.write(tmp_path, "gx10-1a2b", "record")
     text = path.read_text()
-    assert oct(path.stat().st_mode & 0o777) == "0o600"
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        assert is_private_path(path)
+    else:
+        assert oct(path.stat().st_mode & 0o777) == "0o600"
     for line in (
         "DISABLE_REGISTRATION = true",
         "REQUIRE_SIGNIN_VIEW = true",
@@ -296,7 +301,12 @@ def test_the_switch_is_written_once_into_the_forge_table_the_config_has(monkeypa
     text = path.read_text()
     assert tomllib.loads(text)["forge"]["enabled"] is False, text
     assert text.count("[forge]") == 1 and text.count("enabled") == 1, text
-    assert oct(path.stat().st_mode & 0o777) == "0o600", "the config keeps its mode"
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        assert is_private_path(path), "the config keeps its mode"
+    else:
+        assert oct(path.stat().st_mode & 0o777) == "0o600", "the config keeps its mode"
 
 
 def test_an_empty_secret_reads_as_none_and_an_odd_state_as_none_set_up():
@@ -323,8 +333,13 @@ def test_a_forge_systemd_would_not_stop_is_not_reported_off(monkeypatch, capsys)
 
 def test_secrets_are_private_and_the_role_is_kept():
     path = ForgeSettings.write_secret("owner-password", "x" * 24)
-    assert oct(path.stat().st_mode & 0o777) == "0o600"
-    assert oct(path.parent.stat().st_mode & 0o777) == "0o700"
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        assert is_private_path(path) and is_private_path(path.parent)
+    else:
+        assert oct(path.stat().st_mode & 0o777) == "0o600"
+        assert oct(path.parent.stat().st_mode & 0o777) == "0o700"
     assert ForgeSettings.role() is None
     ForgeSettings.update_state(role="mirror", record_node="abc")
     assert ForgeSettings.role() == "mirror" and ForgeSettings.state()["record_node"] == "abc"
@@ -1522,10 +1537,15 @@ def test_the_phone_account_gets_a_token_for_ragon_web_write_access_and_a_protect
     token = ForgePhone.token_path()
     assert token == tmp_path / "codex-home" / "web" / "forge-phone-token"
     assert token.read_text() == "p" * 40 + "\n"
-    assert (
-        oct(token.stat().st_mode & 0o777) == "0o600"
-        and oct(token.parent.stat().st_mode & 0o777) == "0o700"
-    )
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        assert is_private_path(token) and is_private_path(token.parent)
+    else:
+        assert (
+            oct(token.stat().st_mode & 0o777) == "0o600"
+            and oct(token.parent.stat().st_mode & 0o777) == "0o700"
+        )
     access = {path: body["permission"] for method, path, body in calls if method == "PUT"}
     assert access == {
         "/repos/dreamference/ragon/collaborators/ragon-phone": "write",

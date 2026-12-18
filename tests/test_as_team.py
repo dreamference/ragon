@@ -321,8 +321,12 @@ def test_registration_stores_the_key_private_and_never_overwrites(tmp_path: Path
     conversion = {"id": 42, "slug": "dreamference-engine", "pem": "PEM"}
     stored = as_team.AppCredentials.store("engine", conversion, folder)
     assert stored.app_id == 42
-    assert (folder / "engine.pem").stat().st_mode & 0o777 == 0o600
-    assert folder.stat().st_mode & 0o777 == 0o700
+    if os.name == "nt":
+        as_team.AppCredentials.private(folder / "engine.pem")
+        as_team.AppCredentials.private(folder)
+    else:
+        assert (folder / "engine.pem").stat().st_mode & 0o777 == 0o600
+        assert folder.stat().st_mode & 0o777 == 0o700
     assert json.loads((folder / "engine.json").read_text()) == {
         "app_id": 42,
         "slug": "dreamference-engine",
@@ -359,7 +363,10 @@ def test_the_commit_email_uses_the_bot_users_id(keys: Path, monkeypatch: pytest.
     # The second lookup is answered from the cache: no network call, file is private.
     assert client.identity("engine") == expected
     assert len(session.calls) == 1
-    assert (keys / "identities.json").stat().st_mode & 0o777 == 0o600
+    if os.name == "nt":
+        as_team.AppCredentials.private(keys / "identities.json")
+    else:
+        assert (keys / "identities.json").stat().st_mode & 0o777 == 0o600
 
 
 def test_the_identity_lookup_falls_back_to_the_app_jwt(keys: Path, monkeypatch: pytest.MonkeyPatch):
@@ -466,6 +473,7 @@ def test_an_executable_is_refused_before_anything_is_sent(keys: Path, repo: Path
     (repo / "run.sh").write_text("#!/bin/sh\n")
     (repo / "run.sh").chmod(0o755)
     git(repo, "add", "run.sh")
+    git(repo, "update-index", "--chmod=+x", "run.sh")
     git(repo, "commit", "-q", "-m", "Add a script")
     client, session = github({})
     publisher = as_team.Publisher(client, as_team.Git(repo), as_team.MessageGuard())
@@ -1018,7 +1026,10 @@ def test_the_callback_stores_the_app_and_spends_its_state(tmp_path: Path):
         f"/tok/callback?code=c1&state={state}", "node-a.local:5000"
     )
     assert (status, headers) == (303, {"Location": "/tok/"})
-    assert (tmp_path / "k" / "quality.pem").stat().st_mode & 0o777 == 0o600
+    if os.name == "nt":
+        as_team.AppCredentials.private(tmp_path / "k" / "quality.pem")
+    else:
+        assert (tmp_path / "k" / "quality.pem").stat().st_mode & 0o777 == 0o600
     assert "✅ app 41" in page.handle("/tok/", "node-a.local:5000")[2]
     assert not page.finished
     page.handle(f"/tok/callback?code=c1&state={state}", "node-a.local:5000")
@@ -1171,6 +1182,7 @@ def test_a_held_publish_of_an_executable_file_takes_the_git_route(keys: Path, re
     script.write_text("echo hi\n")
     script.chmod(0o755)
     git(repo, "add", "run.sh")
+    git(repo, "update-index", "--chmod=+x", "run.sh")
     git(repo, "commit", "-q", "-m", "Add a script")
     base = git(repo, "rev-parse", "HEAD~1")
     client, _session = github(

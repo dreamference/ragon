@@ -1160,7 +1160,7 @@ def test_two_fetches_of_one_release_asset_at_once_both_land_it(monkeypatch):
     assert ReleaseAssetDownloader._fetch(pin, blob) is True
     assert nested == [True]
     assert hashlib.sha256(blob.read_bytes()).hexdigest() == pin["sha256"]
-    assert stat.S_IMODE(blob.stat().st_mode) == 0o644
+    assert blob.is_file() if os.name == "nt" else stat.S_IMODE(blob.stat().st_mode) == 0o644
     assert not list(blob.parent.glob("*.incomplete"))
     assert ModelDownloader.get_hf_cache_dir() in blob.parents
 

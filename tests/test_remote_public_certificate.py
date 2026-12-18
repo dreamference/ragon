@@ -303,8 +303,15 @@ def test_lego_is_kept_private_and_executable_for_its_owner_only(monkeypatch):
     _pin(monkeypatch, _archive(("lego", b"#!/bin/sh\n")))
     binary = RemotePublicCertificate.lego()
     assert binary is not None and binary.read_bytes() == b"#!/bin/sh\n"
-    assert stat.S_IMODE(binary.stat().st_mode) == 0o700
-    assert stat.S_IMODE(binary.parent.stat().st_mode) == 0o700
+    import os
+
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        assert is_private_path(binary) and is_private_path(binary.parent)
+    else:
+        assert stat.S_IMODE(binary.stat().st_mode) == 0o700
+        assert stat.S_IMODE(binary.parent.stat().st_mode) == 0o700
     monkeypatch.setattr(
         RemotePublicCertificate, "_download", classmethod(lambda cls, url: pytest.fail("again"))
     )
@@ -520,7 +527,14 @@ def test_the_served_key_is_written_private_and_nothing_restarts_when_the_contain
     assert RemotePublicCertificate.serve(BOX, "crt", "key") is True
     crt, key = RemotePublicCertificate.served_files()
     assert (crt.read_text(), key.read_text()) == ("crt", "key")
-    assert stat.S_IMODE(key.stat().st_mode) == 0o600
+    import os
+
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        assert is_private_path(key)
+    else:
+        assert stat.S_IMODE(key.stat().st_mode) == 0o600
 
 
 def test_a_restart_docker_refuses_is_a_failed_serve(monkeypatch):

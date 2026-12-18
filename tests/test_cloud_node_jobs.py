@@ -100,7 +100,14 @@ def test_two_tasks_share_no_worktree_home_or_namespace(tmp_path):
             assert other.root not in mine.parents
             assert one.root in mine.parents
     assert first.work.parent != first.home.parent or first.work != first.home
-    assert stat.S_IMODE(first.work.stat().st_mode) == 0o700
+    import os
+
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        assert is_private_path(first.work)
+    else:
+        assert stat.S_IMODE(first.work.stat().st_mode) == 0o700
 
 
 def test_a_task_id_is_used_once_and_bad_ids_are_refused(tmp_path):

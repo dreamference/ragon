@@ -703,7 +703,14 @@ def test_saving_a_token_never_shows_another_thread_a_half_written_credentials_fi
     assert GmailSearchService.delete_token("b@example.com", directory)
     assert seen == [["a@example.com"], ["a@example.com", "b@example.com"]]
     assert sorted(GmailSearchService._raw(directory)["accounts"]) == ["a@example.com"]
-    assert (tmp_path / "credentials.json").stat().st_mode & 0o777 == 0o600
+    import os
+
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        assert is_private_path(tmp_path / "credentials.json")
+    else:
+        assert (tmp_path / "credentials.json").stat().st_mode & 0o777 == 0o600
     assert sorted(path.name for path in tmp_path.iterdir()) == [
         "credentials.json",
         "credentials.key",
@@ -922,7 +929,14 @@ def test_the_sealing_key_is_readable_by_its_owner_only(tmp_path):
 
     key = GmailSearchService._key(str(tmp_path))
     assert len(key) == 32
-    assert (tmp_path / "credentials.key").stat().st_mode & 0o777 == 0o600
+    import os
+
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        assert is_private_path(tmp_path / "credentials.key")
+    else:
+        assert (tmp_path / "credentials.key").stat().st_mode & 0o777 == 0o600
     assert GmailSearchService._key(str(tmp_path)) == key
 
 
@@ -960,7 +974,14 @@ def test_a_file_system_without_hard_links_still_gets_a_whole_key(tmp_path, monke
     monkeypatch.setattr(type(tmp_path), "hardlink_to", no_links)
     key = GmailSearchService._key(str(tmp_path))
     assert len(key) == 32 and (tmp_path / KEY_NAME).read_bytes() == key
-    assert (tmp_path / KEY_NAME).stat().st_mode & 0o777 == 0o600
+    import os
+
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        assert is_private_path(tmp_path / KEY_NAME)
+    else:
+        assert (tmp_path / KEY_NAME).stat().st_mode & 0o777 == 0o600
     assert [path.name for path in tmp_path.iterdir()] == [KEY_NAME]
 
 

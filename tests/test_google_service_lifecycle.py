@@ -78,7 +78,14 @@ def test_secret_is_created_once_private_and_reused(creds):
     assert first and GoogleService.secret() == first
     path = creds / module.SECRET_FILE_NAME
     assert path.read_text() == first
-    assert path.stat().st_mode & 0o777 == 0o600
+    import os
+
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        assert is_private_path(path)
+    else:
+        assert path.stat().st_mode & 0o777 == 0o600
     assert not list(creds.glob("*.tmp"))
 
 

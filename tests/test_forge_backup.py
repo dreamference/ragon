@@ -316,7 +316,14 @@ def test_a_restored_denylist_is_written_private_and_never_replaces_an_existing_o
     monkeypatch.setattr(forge_backup, "DENYLIST", str(target))
     (tmp_path / "secrets.json").write_text(json.dumps({"anonymity-denylist": "alpha\n"}))
     ForgeBackup.restore_secrets(tmp_path)
-    assert target.read_text() == "alpha\n" and (target.stat().st_mode & 0o777) == 0o600
+    import os
+
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        assert target.read_text() == "alpha\n" and is_private_path(target)
+    else:
+        assert target.read_text() == "alpha\n" and (target.stat().st_mode & 0o777) == 0o600
     (tmp_path / "secrets.json").write_text(json.dumps({"anonymity-denylist": "beta\n"}))
     ForgeBackup.restore_secrets(tmp_path)
     assert target.read_text() == "alpha\n", "this node's own list wins"

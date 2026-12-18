@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -85,8 +86,13 @@ def test_home_writes_the_files_and_runs_nothing(tmp_path, capsys):
     said = capsys.readouterr().out
     script = next(out.glob("home-*.sh"))
     assert f"sudo bash {script}" in said
-    assert (script.stat().st_mode & 0o777) == 0o700
-    assert (out.stat().st_mode & 0o777) == 0o700
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        assert script.is_file() and is_private_path(out)
+    else:
+        assert (script.stat().st_mode & 0o777) == 0o700
+        assert (out.stat().st_mode & 0o777) == 0o700
     served = json.loads((out / "served-account.json").read_text(encoding="utf-8"))
     assert served == {"user_id": str(store.user_by_name("dora")["user_id"]), "username": "dora"}
     text = script.read_text(encoding="utf-8")

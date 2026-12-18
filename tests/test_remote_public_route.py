@@ -601,8 +601,15 @@ def test_a_malformed_secret_makes_no_config(bad):
 def test_the_node_file_is_owner_only_and_replaced_atomically(_secret_file):
     assert RemotePublicRoute.write_route_secret(SECRET)
     assert _secret_file.read_text() == SECRET + "\n"
-    assert _secret_file.stat().st_mode & 0o777 == 0o600
-    assert _secret_file.parent.stat().st_mode & 0o777 == 0o700
+    import os
+
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        assert is_private_path(_secret_file) and is_private_path(_secret_file.parent)
+    else:
+        assert _secret_file.stat().st_mode & 0o777 == 0o600
+        assert _secret_file.parent.stat().st_mode & 0o777 == 0o700
     other = "f" * 64
     assert RemotePublicRoute.write_route_secret(other)
     assert _secret_file.read_text() == other + "\n"
@@ -621,7 +628,14 @@ def test_setup_puts_the_same_secret_on_the_box_and_in_the_node_file(monkeypatch,
         cfg = tar.extractfile("haproxy.cfg").read().decode()
     on_node = _secret_file.read_text().strip()
     assert len(on_node) == 64 and cfg.count(on_node) == 2
-    assert _secret_file.stat().st_mode & 0o777 == 0o600
+    import os
+
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        assert is_private_path(_secret_file)
+    else:
+        assert _secret_file.stat().st_mode & 0o777 == 0o600
 
 
 def test_setup_leaves_the_node_file_alone_when_the_box_fails(monkeypatch, _secret_file):

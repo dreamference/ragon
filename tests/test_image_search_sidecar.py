@@ -621,8 +621,15 @@ def test_an_existing_secret_is_read_and_no_new_one_made(monkeypatch, store):
 
 
 def test_a_new_secret_lives_in_a_private_folder_without_a_temporary_file(store):
+    import os
+
     assert ImageSearchSidecar.secret()
-    assert store.stat().st_mode & 0o777 == 0o700
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        assert is_private_path(store)
+    else:
+        assert store.stat().st_mode & 0o777 == 0o700
     assert sorted(path.name for path in store.iterdir()) == ["secret"]
 
 
