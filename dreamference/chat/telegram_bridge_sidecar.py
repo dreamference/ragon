@@ -400,7 +400,9 @@ class TelegramBridgeSidecar:
             supervised = cls.sidecar_running_in_state(state_dir, SIDECAR_ID)
             if supervised is not None:
                 return supervised
-        if plat.startswith(WINDOWS_PLATFORM_PREFIX) or os.name == WINDOWS_OS_NAME:
+        if plat.startswith(WINDOWS_PLATFORM_PREFIX) or (
+            not platform_name and os.name == WINDOWS_OS_NAME
+        ):
             return False
         if unit_checker is not None:
             return unit_checker(LINUX_CHAT_UNIT)
