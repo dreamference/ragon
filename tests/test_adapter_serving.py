@@ -145,7 +145,8 @@ def test_an_installed_adapter_turns_on_the_recipes_lora_flags_behind_the_gate(
         f"rust=/root/.cache/huggingface/hub/models--dreamference--ragon-rust/snapshots/{COMMIT}"
     )
     assert flag(cmd, "--api-key") == AdapterServing.engine_key()
-    assert (AdapterServing.gate_dir() / KEY_FILE).stat().st_mode & 0o777 == 0o600
+    if os.name != "nt":
+        assert (AdapterServing.gate_dir() / KEY_FILE).stat().st_mode & 0o777 == 0o600
     image = next(a for a in cmd if a.startswith("lmsysorg/sglang@sha256:"))
     mount = cmd[cmd.index(image) - 1]
     assert mount.endswith(
@@ -416,7 +417,8 @@ def test_prepare_writes_the_gates_list_or_removes_it(verified, monkeypatch):
     assert AdapterServing.gate_mounts() == []
     install()
     assert AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=True, engine=SGLANG) is True
-    assert (AdapterServing.gate_dir() / LIST_FILE).stat().st_mode & 0o777 == 0o600
+    if os.name != "nt":
+        assert (AdapterServing.gate_dir() / LIST_FILE).stat().st_mode & 0o777 == 0o600
     listing = json.loads((AdapterServing.gate_dir() / LIST_FILE).read_text())
     assert listing["base"] == BASE and listing["max_loaded"] == 8
     assert listing["adapters"]["rust"]["path"].startswith(

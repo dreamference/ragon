@@ -218,7 +218,8 @@ def test_their_root_gets_the_model_settings_but_not_the_owners_projects(tmp_path
     config = (root / "config.toml").read_text()
     assert "[model_providers.ragon]" in config and "secret" not in config
     assert json.loads((root / "web/served-account.json").read_text()) == {"user_id": "7"}
-    assert oct(root.stat().st_mode & 0o777) == "0o700"
+    if os.name != "nt":
+        assert oct(root.stat().st_mode & 0o777) == "0o700"
     assert AccountsThreadMove.prepare_root(home, root, "7") == []
 
 

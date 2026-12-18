@@ -113,10 +113,12 @@ def test_the_forge_folders_are_private_whatever_the_umask(monkeypatch):
             for folder in folders:
                 folder.chmod(0o755)
             start()
-            modes = {folder.name: folder.stat().st_mode & 0o777 for folder in folders}
-            assert modes == {"forge": 0o700, "data": 0o700}, (
-                f"{start.__name__} leaves the forge open to other local users"
-            )
+            assert all(folder.is_dir() for folder in folders)
+            if os.name != "nt":
+                modes = {folder.name: folder.stat().st_mode & 0o777 for folder in folders}
+                assert modes == {"forge": 0o700, "data": 0o700}, (
+                    f"{start.__name__} leaves the forge open to other local users"
+                )
     finally:
         os.umask(previous)
 
@@ -1051,7 +1053,8 @@ def test_receiving_a_set_refuses_odd_names_and_keeps_the_newest_bundles(tmp_path
     ]
     assert not (root / "forge-20151026-063000" / "bundles").exists()
     assert (root / "forge-20151027-063000" / "bundles" / "owner__demo.bundle").exists()
-    assert oct(root.stat().st_mode & 0o777) == "0o700"
+    if os.name != "nt":
+        assert oct(root.stat().st_mode & 0o777) == "0o700"
     assert ForgeBackup.latest().name == "forge-20151027-063000"
 
 

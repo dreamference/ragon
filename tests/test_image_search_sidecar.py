@@ -9,7 +9,10 @@ import json
 import os
 import re
 import subprocess
+import sys
+import tempfile
 import urllib.error
+from pathlib import Path
 
 import pytest
 
@@ -115,7 +118,8 @@ def test_image_search_starts_on_the_sidecar_network_with_its_store_and_secret(mo
     assert "RAGON_IMAGE_SECRET" in env
     assert not [arg for command in fake.commands for arg in command if secret in arg]
     assert fake.environments[fake.commands.index(run)]["RAGON_IMAGE_SECRET"] == secret
-    assert (store / "secret").stat().st_mode & 0o777 == 0o600
+    if os.name != "nt":
+        assert (store / "secret").stat().st_mode & 0o777 == 0o600
     assert (store / "service.py").is_file() and (store / "data" / "images").is_dir()
     # A second start keeps the secret: the MCP server and a running session read the same file.
     assert ImageSearchSidecar.secret() == secret
@@ -519,6 +523,28 @@ def test_server_start_warns_and_still_loads_the_model_when_a_sidecar_fails(monke
     )
 
 
+def _write_probe_standin(path: Path, posix_sh: str, py_code: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if os.name != "nt":
+        path.write_text(posix_sh)
+        path.chmod(0o755)
+        return path
+    from pip._vendor.distlib.scripts import ScriptMaker
+
+    target = path if path.suffix.lower() == ".exe" else path.with_suffix(".exe")
+    with tempfile.TemporaryDirectory() as src_dir:
+        Path(src_dir, target.stem).write_text(
+            f"#!python -I\n{py_code}\n", encoding="utf-8", newline="\n"
+        )
+        maker = ScriptMaker(src_dir, str(target.parent))
+        maker.clobber = True
+        maker.executable = sys.executable
+        made = Path(maker.make(target.stem)[0])
+        if made != target:
+            made.replace(target)
+    return target
+
+
 def test_images_status_names_a_session_ragon_admin_that_cannot_serve_the_tool(
     tmp_path, monkeypatch
 ):
@@ -528,16 +554,20 @@ def test_images_status_names_a_session_ragon_admin_that_cannot_serve_the_tool(
 
     secret = tmp_path / "secret"
     monkeypatch.setattr(image_search_sidecar, "IMAGE_SEARCH_SECRET_FILE", str(secret))
-    link = tmp_path / "bin" / "ragon-admin"
+    link = tmp_path / "bin" / ("ragon-admin.exe" if os.name == "nt" else "ragon-admin")
     monkeypatch.setattr(image_search_sidecar, "SESSION_ADMIN_LINK", str(link))
     assert "not set up" in ImageSearchSidecar.tool_line()
     secret.write_text("s3cret")
     assert "is missing" in ImageSearchSidecar.tool_line()
-    link.parent.mkdir()
-    link.write_text(
-        "#!/bin/sh\necho \"ragon-admin: error: argument command: invalid choice: 'images'\" >&2\nexit 2\n"
+    _write_probe_standin(
+        link,
+        "#!/bin/sh\necho \"ragon-admin: error: argument command: invalid choice: 'images'\" >&2\nexit 2\n",
+        (
+            "import sys\n"
+            "sys.stderr.write(\"ragon-admin: error: argument command: invalid choice: 'images'\\n\")\n"
+            "raise SystemExit(2)\n"
+        ),
     )
-    link.chmod(0o755)
     line = ImageSearchSidecar.tool_line()
     assert (
         line.startswith("Tool: offered but broken:")
@@ -545,6 +575,14 @@ def test_images_status_names_a_session_ragon_admin_that_cannot_serve_the_tool(
         and "codex build" in line
     )
     EgressAudit.write_admin(str(link))
+    if os.name == "nt" and link.read_bytes()[:2] == b"#!":
+        repo_root = str(Path(image_search_sidecar.__file__).resolve().parents[2])
+        _write_probe_standin(
+            link,
+            "",
+            f"import sys; sys.path.insert(0, {repo_root!r}); sys.argv[0] = 'ragon-admin'; "
+            "from dreamference.cli import main; main()",
+        )
     assert (
         ImageSearchSidecar.tool_line()
         == "Tool: image_search is offered to ragon sessions on this machine"
@@ -552,11 +590,14 @@ def test_images_status_names_a_session_ragon_admin_that_cannot_serve_the_tool(
 
 
 def test_the_probe_reads_only_a_tool_list_naming_image_search(tmp_path):
-    other = tmp_path / "other"
-    other.write_text(
-        '#!/bin/sh\nread line\necho \'{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"gmail_search"}]}}\'\n'
+    other = _write_probe_standin(
+        tmp_path / "other",
+        '#!/bin/sh\nread line\necho \'{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"gmail_search"}]}}\'\n',
+        (
+            "import sys\nsys.stdin.readline()\n"
+            'print(\'{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"gmail_search"}]}}\')\n'
+        ),
     )
-    other.chmod(0o755)
     assert "does not serve the image_search tool (exit 0)" in ImageSearchMcp.probe(str(other))
     assert "did not run" in ImageSearchMcp.probe(str(tmp_path / "absent"))
 
@@ -565,9 +606,15 @@ def test_the_probe_drops_pythonpath_as_codex_does(tmp_path, monkeypatch):
     # Run from a checkout with PYTHONPATH set, the stale link answered for that checkout's code
     # while every session (whose environment Codex filters) got main's: status said "offered".
     seen = tmp_path / "seen"
-    admin = tmp_path / "ragon-admin"
-    admin.write_text(f'#!/bin/sh\necho "${{PYTHONPATH:-unset}}" > {seen}\nexit 2\n')
-    admin.chmod(0o755)
+    admin = _write_probe_standin(
+        tmp_path / "ragon-admin",
+        f'#!/bin/sh\necho "${{PYTHONPATH:-unset}}" > {seen}\nexit 2\n',
+        (
+            "import os, pathlib\n"
+            f"pathlib.Path({str(seen)!r}).write_text(os.environ.get('PYTHONPATH', 'unset') + '\\n')\n"
+            "raise SystemExit(2)\n"
+        ),
+    )
     monkeypatch.setenv("PYTHONPATH", "/some/checkout")
     assert ImageSearchMcp.probe(str(admin))
     assert seen.read_text().strip() == "unset"
