@@ -5,18 +5,23 @@
 
 use crate::host::Host;
 use crate::{Item, State, Weight};
-use std::io::{self, Write};
+#[cfg(unix)]
+use std::io::Write;
+use std::io;
+#[cfg(unix)]
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::Path;
 
 pub const TRIGGER: &str = "some 150000 2000000";
 
 pub struct PsiTrigger {
+    #[cfg(unix)]
     file: std::fs::File,
 }
 
 impl PsiTrigger {
     /// Opens `path` and registers the trigger. Fails when the kernel has no PSI, or refuses.
+    #[cfg(unix)]
     pub fn arm(path: &Path) -> io::Result<PsiTrigger> {
         let mut file = std::fs::OpenOptions::new()
             .read(true)
@@ -27,7 +32,16 @@ impl PsiTrigger {
         Ok(PsiTrigger { file })
     }
 
+    #[cfg(not(unix))]
+    pub fn arm(_path: &Path) -> io::Result<PsiTrigger> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "kernel PSI trigger is Linux-only",
+        ))
+    }
+
     /// Waits up to `timeout_ms` for the trigger to fire. `Ok(false)` is a timeout.
+    #[cfg(unix)]
     pub fn wait(&self, timeout_ms: i32) -> io::Result<bool> {
         let mut fds = libc::pollfd {
             fd: self.file.as_raw_fd(),
@@ -45,6 +59,15 @@ impl PsiTrigger {
         Ok(fds.revents & libc::POLLPRI != 0)
     }
 
+    #[cfg(not(unix))]
+    pub fn wait(&self, _timeout_ms: i32) -> io::Result<bool> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "kernel PSI trigger is Linux-only",
+        ))
+    }
+
+    #[cfg(unix)]
     pub fn into_fd(self) -> OwnedFd {
         self.file.into()
     }
@@ -75,6 +98,8 @@ mod tests {
         assert_eq!(window % 2_000_000, 0);
     }
 
+    // Kernel PSI POLLPRI descriptor polling is Unix/Linux-only.
+    #[cfg(unix)]
     #[test]
     fn arming_writes_the_trigger_and_a_quiet_file_times_out() {
         let dir = std::env::temp_dir().join(format!("psi-trigger-{}", std::process::id()));

@@ -3,7 +3,7 @@ use ragon_node_monitor::{
     backup::{self, Origin, Source},
     child_probe::MountProbes,
     fleet_config::FleetConfig,
-    host::{Host, RealHost},
+    host::RealHost,
 };
 use std::fs;
 use std::path::Path;
@@ -13,13 +13,20 @@ fn fixture_host(root: &Path) -> RealHost {
         .with_backup_probe_exe(env!("CARGO_BIN_EXE_ragon-node-monitor").into())
 }
 
+fn escape_mountinfo(path: &Path) -> String {
+    path.display()
+        .to_string()
+        .replace('\\', r"\134")
+        .replace(' ', r"\040")
+}
+
 fn fixture_mount_table(root: &Path, extra: &str) {
     fs::create_dir_all(root.join("proc/self")).unwrap();
     fs::write(
         root.join("proc/self/mountinfo"),
         format!(
             "36 1 8:1 / / rw - ext4 /dev/sda1 rw\n40 36 0:40 / {} rw - ext4 /dev/sda1 rw\n{extra}",
-            root.display()
+            escape_mountinfo(root)
         ),
     )
     .unwrap();
@@ -78,6 +85,8 @@ fn an_oversized_worker_reply_is_inconclusive() {
     }
 }
 
+// Unprivileged POSIX symlink creation is Unix-only; Windows CI runners lack SeCreateSymbolicLinkPrivilege.
+#[cfg(unix)]
 #[test]
 fn worker_does_not_follow_a_parent_symlink_onto_another_mount() {
     let fixture = tempfile::tempdir().unwrap();
@@ -103,8 +112,11 @@ fn worker_does_not_follow_a_parent_symlink_onto_another_mount() {
     assert!(results[0].detail.contains("symbolic link"));
 }
 
+// Tests Linux openat2(RESOLVE_NO_XDEV) across the real /proc mount boundary.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_kernel_blocks_a_mount_crossing_even_without_a_mount_table_entry() {
+    use ragon_node_monitor::host::Host;
     let host = RealHost::new("/".into());
     let tree = host.open_backup_tree("/", "/").unwrap();
     // /proc is a real separate mount. The tree only has its root mount anchor.
