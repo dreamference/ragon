@@ -100,7 +100,10 @@ def test_a_forge_operation_with_the_wrong_arguments_is_refused_and_runs_nothing(
 
 def rehook(bare, patterns, scope, check_roots):
     hook = bare / "hooks" / "pre-receive"
-    hook.write_text(ForgeAnonymity.hook_script(scope, [], check_roots, directory=str(patterns)))
+    hook.write_text(
+        ForgeAnonymity.hook_script(scope, [], check_roots, directory=str(patterns)),
+        newline="\n",
+    )
 
 
 def orphan(work, branch):
