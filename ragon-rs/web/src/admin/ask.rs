@@ -1044,6 +1044,33 @@ fn cited_fact<'a>(question: &'a Question, cited: &str) -> Option<&'a Fact> {
     })
 }
 
+/// The words of a text as `stated_facts` compares them: lower case, letters and digits, with the dots
+/// inside a number or version kept (`0.9.11`, `64.4`).
+fn value_words(text: &str) -> Vec<String> {
+    text.to_lowercase()
+        .split(|c: char| !(c.is_alphanumeric() || c == '.'))
+        .map(|word| word.trim_matches('.'))
+        .filter(|word| !word.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// The facts of the node in view, or node-wide, whose whole value the answer states, word for word: an
+/// answer that gives the version or the GPU's state cites where it was read even when the model listed
+/// nothing in `cite`. A value of one word without a digit is too plain to count as stated.
+fn stated_facts<'a>(question: &'a Question, answer: &str) -> Vec<&'a Fact> {
+    let said = value_words(answer);
+    question
+        .facts
+        .iter()
+        .filter(|fact| fact.node.as_deref().is_none_or(|node| node == question.node))
+        .filter(|fact| {
+            let words = value_words(&fact.value);
+            (words.len() >= 2 || words.iter().any(|word| word.chars().any(|c| c.is_ascii_digit()))) && words.iter().all(|word| said.contains(word))
+        })
+        .collect()
+}
+
 /// Checks what the model wrote against the reference, the node's facts, the fleet and the catalogue;
 /// keeps only what passes. The body is the API's Proposal; `review` stays null here and is minted by the
 /// route for a proposal that passed. A clarifying question never carries a proposal.
@@ -1062,6 +1089,7 @@ pub fn checked(reference: &Reference, catalogue: &AdminCatalogue, question: &Que
         .flatten()
         .filter_map(Value::as_str)
         .filter_map(|cited| cited_fact(question, cited))
+        .chain(stated_facts(question, &answer))
         .map(|fact| {
             let mut citation = json!({ "id": fact.id, "value": fact.value, "source": fact.source, "observedAt": fact.observed_at });
             if let Some(node) = &fact.node {
@@ -1745,6 +1773,30 @@ mod tests {
             { "id": "fact.dashboard.problems", "node": "node-1", "value": "no problems reported", "source": "dashboard.summary", "observedAt": "2026-12-16T09:00:00Z" },
             { "id": "fact.audit.retention", "value": "audit lines older than 90 days are removed", "source": "the Audit page's retention", "observedAt": "2026-12-16T09:00:00Z" },
         ]));
+    }
+
+    #[test]
+    fn an_answer_that_states_a_fact_of_the_node_in_view_cites_it() {
+        let reference = reference();
+        let catalogue = catalogue();
+        let q = question("dashboard", "Which version is installed here?");
+        let ids = |reply: &Reply| -> Vec<(String, String)> {
+            reply.body["citations"].as_array().unwrap().iter().map(|c| (c["id"].as_str().unwrap().to_string(), c["node"].as_str().unwrap_or("").to_string())).collect()
+        };
+        let version = ("fact.dashboard.version".to_string(), "node-1".to_string());
+        // The model listed nothing: the answer gives the node in view's version, so it cites that read,
+        // and never node-2's equal one.
+        let stated = checked(reference, &catalogue, &q, r#"{"answer":"Version 0.9.11 is installed here."}"#);
+        assert_eq!(ids(&stated), vec![version.clone()], "{}", stated.body);
+        assert_eq!(stated.body["citations"][0]["value"], "version 0.9.11");
+        // Listed and stated: one citation.
+        let both = checked(reference, &catalogue, &q, r#"{"answer":"Version 0.9.11.","cite":["fact.dashboard.version@node-1"]}"#);
+        assert_eq!(ids(&both), vec![version]);
+        // An answer that does not state the value, or only asks back, cites nothing.
+        for raw in [r#"{"answer":"Open the Dashboard to see it."}"#, r#"{"answer":"Version 0.9.10 is installed."}"#, r#"{"answer":"","ask":"Which version, 0.9.11?"}"#] {
+            let out = checked(reference, &catalogue, &q, raw);
+            assert_eq!(ids(&out), Vec::<(String, String)>::new(), "{raw}");
+        }
     }
 
     #[test]
