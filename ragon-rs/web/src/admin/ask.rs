@@ -4,8 +4,8 @@
 //!
 //! The node's installed model answers from the generated reference (`ragon-rs/web/admin-reference.json`,
 //! made by `scripts/gen_admin_ask_reference.py`) and facts the node reads itself (the fleet inventory,
-//! stamped with the node's clock): the request names only the node, the page, the focused control and the
-//! words. It runs nothing: a proposal is a review the trusted page resolves against its live controls,
+//! stamped with the node's clock): the request names only the node, the page, the focused control, the
+//! selected row (checked against the node's own list for its kind) and the words. It runs nothing: a proposal is a review the trusted page resolves against its live controls,
 //! confirms with its own typed confirmation and runs through the action's named operation. What the model
 //! writes is checked here before anyone sees it: unknown ids are dropped, a target node must be one of the
 //! fleet's by exact id, a proposal must name a proposable action and catalogue-valid inputs, a clarifying
@@ -753,7 +753,7 @@ pub fn no_such_row() -> Reply {
     let text = "That row is not on this node. Which one do you mean?";
     Reply {
         status: 200,
-        body: json!({ "summary": text, "referenceIds": [], "review": null, "clarify": text }),
+        body: json!({ "summary": text, "referenceIds": [], "review": null, "citations": [], "clarify": text }),
         retry_after: None,
         proposal: None,
     }
