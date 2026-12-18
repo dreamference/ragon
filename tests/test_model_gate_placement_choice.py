@@ -63,7 +63,7 @@ def test_the_view_says_where_the_next_attach_goes_and_lists_the_nodes(tmp_path):
     assert code == 200 and view["primary"] == "P" and view["choice"] is None
     assert view["next"] == {"node": "P", "reason": mgp.LEAST_LOADED}
     assert [n["node"] for n in view["nodes"]] == ["P", "S"]
-    assert all(n["up"] and n["admitting"] and n["room"] for n in view["nodes"])
+    assert all(n["up"] and n["admitting"] and n["model_up"] and n["room"] for n in view["nodes"])
     assert "host" not in json.dumps(view) and "127.0.0.1" not in json.dumps(view)
 
 
@@ -120,6 +120,22 @@ def test_a_chosen_node_that_is_down_is_a_refusal_naming_it(tmp_path):
     view, refused, primary = run(go())
     assert view["next"]["refused"] == "chosen_node_unavailable" and "(S)" in view["next"]["message"]
     assert "ragon node remote place --auto" in view["next"]["message"]
+    assert status(refused) == 503 and b"chosen_node_unavailable" in body(refused)
+    assert primary == []  # never a silent move to another node
+
+
+def test_a_chosen_node_whose_model_is_down_is_a_refusal_not_busy(tmp_path):
+    async def go():
+        async with cluster(tmp_path) as c:
+            c.model_up["S"] = False
+            await ask(c, "P", "POST", {"node": "S"})
+            view = answer_of(await ask(c, "P", "GET"))[1]
+            refused = await refused_at(c.nodes["P"], ALICE)
+            return view, refused, c.frames("P")
+
+    view, refused, primary = run(go())
+    assert view["next"]["refused"] == "chosen_node_unavailable"
+    assert "model of the node you chose (S) is not up" in view["next"]["message"]
     assert status(refused) == 503 and b"chosen_node_unavailable" in body(refused)
     assert primary == []  # never a silent move to another node
 
