@@ -4176,6 +4176,31 @@ async fn x13_the_accounts_off_owner_is_one_credential_whatever_header_it_adds() 
 }
 
 #[tokio::test]
+async fn s06_any_read_on_an_unreachable_member_answers_structured_unavailable_not_502() {
+    let env = env("s06-any-read", true, &[]).await;
+    for (nonce, reason) in [
+        (1, "node-beta is off the network. The action was not sent."),
+        (2, "node-beta did not answer the action."),
+        (3, "Pair node-beta from the primary first: ragon-admin node add node-beta"),
+    ] {
+        *env.answer.lock().unwrap() = RunAnswer::Failed { reason: reason.into() };
+        let (status, body) = send(&env, &Spec::post("run", run_body(N2, "dashboard.summary", json!({}), nonce))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let parsed = json_of(&body);
+        assert_eq!(parsed["ok"], json!(false));
+        assert_eq!(parsed["result"]["greyed"], json!(true));
+        assert_eq!(parsed["result"]["reason"], json!(reason));
+    }
+    // A fault that is not "unavailable" stays a gateway error, and a change is never softened.
+    *env.answer.lock().unwrap() = RunAnswer::Failed { reason: "The action could not be signed.".into() };
+    let (status, _) = send(&env, &Spec::post("run", run_body(N2, "dashboard.summary", json!({}), 4))).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    *env.answer.lock().unwrap() = RunAnswer::Failed { reason: "node-beta did not answer the action.".into() };
+    let (status, _) = send(&env, &Spec::post("run", run_body(N2, "chat.start", json!({}), 5))).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+}
+
+#[tokio::test]
 async fn s06_unavailable_member_energy_read_and_swe_bench_pick_answer_structured_unavailable() {
     use ragon_web_server::admin::hop::{Clock as HopClock, Hop, Reply, Resolver, Signer, Transport};
     use std::sync::atomic::{AtomicU64, Ordering};
