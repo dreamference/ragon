@@ -240,6 +240,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// A supervisor without the live switch takes the start request and keeps the sidecar off:
+    /// the start says so instead of a bare timeout.
+    #[test]
+    fn a_start_the_supervisor_keeps_switched_off_says_so() {
+        let root = std::env::temp_dir().join(format!("ragon-switch-off-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let state = root.join("node");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(state.join(STATE_FILE), r#"[{"id": "netbird-server", "state": "stopped", "running": false, "enabled": false, "reason": "off (switched off in the settings)"}]"#).unwrap();
+        let taker = {
+            let state = state.clone();
+            std::thread::spawn(move || {
+                let request = state.join("sidecar-start-netbird-server");
+                for _ in 0..100 {
+                    if std::fs::remove_file(&request).is_ok() {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            })
+        };
+        let off = start(&state, SERVER_SIDECAR, Duration::from_millis(800)).unwrap_err();
+        taker.join().unwrap();
+        assert!(off.contains("keeps netbird-server switched off"), "{off}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn the_names_are_the_supervisors() {
         assert_eq!(SETTINGS_FILE, ragon_supervisor::sidecar::SETTINGS_FILE);
