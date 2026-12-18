@@ -17,6 +17,7 @@ from test_model_gate_placement import (
     attach_at,
     body,
     cluster,
+    fixed_memory,  # noqa: F401 - autouse: a fixed MemAvailable
     node_call,
     refused_at,
     run,
@@ -106,20 +107,61 @@ def test_auto_skips_the_last_node_and_takes_the_least_loaded(tmp_path):
     assert cleared == (200, {"choice": None})
 
 
-def test_a_chosen_node_that_cannot_take_the_session_is_a_refusal_naming_it(tmp_path):
+def test_a_chosen_node_that_is_down_is_a_refusal_naming_it(tmp_path):
+    async def go():
+        async with cluster(tmp_path) as c:
+            c.nodes["S"]["gate"].server.close()
+            await c.nodes["S"]["gate"].server.wait_closed()
+            await ask(c, "P", "POST", {"node": "S"})
+            view = answer_of(await ask(c, "P", "GET"))[1]
+            refused = await refused_at(c.nodes["P"], ALICE)
+            return view, refused, c.frames("P")
+
+    view, refused, primary = run(go())
+    assert view["next"]["refused"] == "chosen_node_unavailable" and "(S)" in view["next"]["message"]
+    assert "ragon node remote place --auto" in view["next"]["message"]
+    assert status(refused) == 503 and b"chosen_node_unavailable" in body(refused)
+    assert primary == []  # never a silent move to another node
+
+
+def test_a_chosen_node_a_run_holds_busy_is_honoured_and_says_busy(tmp_path, quiet):
     async def go():
         async with cluster(tmp_path) as c:
             run_record = {"run": "night", "heartbeat": time.time(), "networks": ["10.9.0.0/16"]}
             (c.nodes["S"]["state"] / "run.json").write_text(json.dumps(run_record))
             await ask(c, "P", "POST", {"node": "S"})
             view = answer_of(await ask(c, "P", "GET"))[1]
-            refused = await refused_at(c.nodes["P"], ALICE)
-            return view, refused, c.frames("P"), c.frames("S")
+            reader, writer, head = await attach_at(c.nodes["P"], ALICE)
+            echoed = await say(reader, writer, b"busy S")
+            writer.close()
+            return view, head, echoed, c.frames("S")
 
-    view, refused, primary, secondary = run(go())
-    assert view["next"]["refused"] == "chosen_node_unavailable" and "(S)" in view["next"]["message"]
-    assert status(refused) == 503 and b"chosen_node_unavailable" in body(refused)
-    assert primary == [] and secondary == []  # never a silent move to another node
+    view, head, echoed, secondary = run(go())
+    assert view["next"] == {"node": "S", "reason": mgp.CHOSEN + mgp.BUSY}
+    assert head.startswith(b"HTTP/1.1 101 ") and echoed == (TEXT, b"busy S")
+    assert secondary == [(TEXT, b"busy S")]
+    assert "session placed user=alice node=S reason=chosen_busy" in quiet
+
+
+def test_plain_http_from_another_machine_is_refused_before_the_bearer(tmp_path, monkeypatch):
+    monkeypatch.setattr(ModelGateService, "is_loopback", classmethod(lambda cls, peer: False))
+
+    async def go():
+        async with cluster(tmp_path) as c:
+            reader, writer = await asyncio.open_connection("127.0.0.1", c.nodes["P"]["port"])
+            data = json.dumps({"node": "S"}).encode()
+            head = (
+                f"POST {PATH} HTTP/1.1\r\nHost: p\r\nAuthorization: Bearer {ALICE}\r\n"
+                f"Content-Length: {len(data)}\r\nConnection: close\r\n\r\n"
+            )
+            writer.write(head.encode() + data)
+            await writer.drain()
+            answer = await asyncio.wait_for(reader.read(), 5)
+            writer.close()
+            return answer, c.nodes["P"]["gate"].placement.choices
+
+    answer, choices = run(go())
+    assert status(answer) == 403 and b"https_required" in body(answer) and choices == {}
 
 
 def test_an_unknown_node_and_a_node_the_account_may_not_use_answer_the_same(tmp_path):

@@ -727,8 +727,9 @@ class GatePlacement:
     ) -> tuple[tuple[View, str], list[View]] | Decision:
         """The node for the account's next attach and why, with the nodes it may see; or a refusal.
 
-        The account's one-shot choice comes first: a chosen node that cannot take the session now
-        is a refusal naming it (never a silent move elsewhere); `AUTO` skips the last node. Then
+        The account's one-shot choice comes first: a chosen node that is down, full or does not
+        serve the account's model is a refusal naming it (never a silent move elsewhere); one a
+        run holds busy is honoured with the reason `chosen_busy`; `AUTO` skips the last node. Then
         the rule (S22). Only nodes the per-node rules let this account use are considered.
         """
         try:
@@ -747,11 +748,11 @@ class GatePlacement:
         choice = self.choice_of(user)
         if choice is not None and choice != AUTO:
             view = next((v for v in eligible if v.node_id == choice), None)
-            if view is None or not (view.up and view.room and view.admitting):
+            if view is None or not (view.up and view.room):
                 return self.refusal(
                     HTTP_UNAVAILABLE,
                     f"The node you chose ({choice}) cannot take a session now. Choose another"
-                    " node, or let Ragon choose: ragon remote place --auto.",
+                    " node, or let Ragon choose: ragon node remote place --auto.",
                     "chosen_node_unavailable",
                 )
             if not view.serves(model):
@@ -760,7 +761,8 @@ class GatePlacement:
                     f"The node you chose ({choice}) does not serve your model.",
                     "chosen_node_unavailable",
                 )
-            return (view, CHOSEN), eligible
+            # A node a run holds busy is still honoured when chosen; the reason says so.
+            return (view, CHOSEN + ("" if view.admitting else BUSY)), eligible
         last = None if choice == AUTO else self.last_table().get(user)
         picked = Rule.choose(last, eligible, model)
         if picked is None:
