@@ -87,9 +87,7 @@ benchmark run, and stops for a model load.
 
 ## Creating and editing office files (Desk work)
 
-<strong class="new-0910">New in 0.9.10</strong> 0.9.10 was released in December 2026 and the release installer installs it.
-
-Alongside read-only indexing with `ragon-docs`, Ragon 0.9.10 adds offline **Desk work** (`ragon desk`) for creating and editing Word (`.docx`), Excel (`.xlsx`), PowerPoint (`.pptx`) and PDF files inside a workspace folder:
+Alongside read-only indexing with `ragon-docs`, Ragon includes offline **Desk work** (`ragon desk`) for creating and editing Word (`.docx`), Excel (`.xlsx`), PowerPoint (`.pptx`) and PDF files inside a workspace folder:
 
 - **Visual verification (`ragon desk check`)**: renders generated or edited pages offline so the agent inspects layout, page breaks and tables before finishing.
 - **Snapshot undo (`ragon desk undo`)**: keeps automatic workspace snapshots before mutations so changes to binary office files can be rolled back cleanly.
