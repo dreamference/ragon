@@ -15,6 +15,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -385,6 +386,10 @@ def run_install(
     stand-in root tools above, and no controlling terminal (its own session), unless
     `terminal_input` is given: then standard input is a pseudo-terminal that is fed that text.
     """
+    if sys.platform == "win32":
+        pytest.skip(
+            "install.sh is the Linux/macOS POSIX shell installer (Windows uses install.ps1)"
+        )
     fake_bin = Path(home) / "fakebin"
     fake_bin.mkdir(exist_ok=True)
     # Without a driver nvidia-smi fails; it is never left out of the fake bin, where the real one
@@ -1548,6 +1553,10 @@ def test_an_option_without_its_value_is_named(tmp_path, release_server):
         assert f"{option} needs a value" in result.stderr, result.stderr
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="install.sh is the Linux/macOS POSIX shell installer (Windows uses install.ps1)",
+)
 def test_help_under_a_pipe_says_where_the_help_is(tmp_path):
     # Under `curl … | bash -s -- --help` there is no file to read the header from: awk was given
     # `bash` and the script ended with awk's error and exit 2.
@@ -1565,6 +1574,10 @@ def test_help_under_a_pipe_says_where_the_help_is(tmp_path):
     assert "bash install.sh --help" in result.stdout and result.stderr == ""
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="install.sh is the Linux/macOS POSIX shell installer (Windows uses install.ps1)",
+)
 def test_help_from_the_file_prints_its_header(tmp_path):
     result = subprocess.run(
         ["bash", str(INSTALL_SH), "--help"],

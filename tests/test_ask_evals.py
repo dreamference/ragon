@@ -626,10 +626,22 @@ def test_a_thread_that_needs_faketime_is_skipped_without_it(tmp_path, monkeypatc
 def test_the_harness_cuts_a_silent_turn_and_one_past_its_limit(tmp_path):
     from askevals.session import run_turn
 
-    silent = run_turn(["sleep", "30"], dict(os.environ), tmp_path / "a.jsonl", 60, 0.3)
-    chatty = ["bash", "-c", "while true; do echo x; sleep 0.1; done"]
+    if sys.platform == "win32":
+        sleep_cmd = [sys.executable, "-c", "import time; time.sleep(30)"]
+        chatty = [
+            sys.executable,
+            "-u",
+            "-c",
+            "import time\nwhile True:\n    print('x', flush=True)\n    time.sleep(0.1)",
+        ]
+        echo_cmd = [sys.executable, "-c", "print('ok')"]
+    else:
+        sleep_cmd = ["sleep", "30"]
+        chatty = ["bash", "-c", "while true; do echo x; sleep 0.1; done"]
+        echo_cmd = ["echo", "ok"]
+    silent = run_turn(sleep_cmd, dict(os.environ), tmp_path / "a.jsonl", 60, 0.3)
     limit = run_turn(chatty, dict(os.environ), tmp_path / "b.jsonl", 0.6, 60)
-    done = run_turn(["echo", "ok"], dict(os.environ), tmp_path / "c.jsonl", 60, 60)
+    done = run_turn(echo_cmd, dict(os.environ), tmp_path / "c.jsonl", 60, 60)
     assert silent["cut"] == "silence" and silent["seconds"] < 5
     assert limit["cut"] == "limit" and (tmp_path / "b.jsonl").read_text().startswith("x")
     assert done == {"rc": 0, "seconds": done["seconds"], "cut": None}
@@ -746,6 +758,8 @@ def test_the_gate_hold_names_no_clients_network_and_opens_the_gate_after():
 
 def _night(tmp_path, **extra):
     """The night script's `run` step with a stand-in Python; returns the recorded calls in order."""
+    if sys.platform == "win32":
+        pytest.skip("scripts/swe_bench_ab.sh is a Linux bash/systemd night runner")
     calls = tmp_path / "calls.txt"
     fake = tmp_path / "python"
     fake.write_text(f'#!/bin/bash\necho "$*" >> "{calls}"\n')

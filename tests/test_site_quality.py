@@ -9,6 +9,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -185,6 +186,9 @@ def test_the_publish_workflow_gates_and_verifies() -> None:
     assert verify["permissions"] == {"contents": "read"}
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="scripts/site_rollback.sh is validated with POSIX bash -n"
+)
 def test_the_rollback_script_parses_and_never_pushes() -> None:
     script = ROOT / "scripts" / "site_rollback.sh"
     subprocess.run(["bash", "-n", str(script)], check=True)

@@ -22,6 +22,7 @@ import io
 import os
 import re
 import subprocess
+import sys
 
 import pytest
 
@@ -83,6 +84,10 @@ class XorShift64:
 # -- the join script -----------------------------------------------------------------------------
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="RemoteJoinScript.script generates a Linux bash join script",
+)
 @pytest.mark.parametrize("seed", SEEDS)
 def test_every_join_script_value_reaches_bash_as_the_text_it_was_given(seed, tmp_path):
     rng = XorShift64(seed)

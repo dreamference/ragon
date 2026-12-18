@@ -9,6 +9,7 @@ import json
 import re
 import shlex
 import subprocess
+import sys
 
 import pytest
 
@@ -374,6 +375,10 @@ def test_a_dry_run_names_the_key_it_would_make_and_makes_none(role_fleet, tmp_pa
     assert "would: make id_ed25519.pub on this machine" in capsys.readouterr().out
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="executes remote Linux SSH POSIX /bin/sh authorized_keys command",
+)
 def test_the_key_is_appended_on_a_line_of_its_own_when_the_file_has_no_final_newline(
     role_fleet, tmp_path
 ):

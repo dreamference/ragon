@@ -407,7 +407,12 @@ def test_a_command_never_waits_for_a_git_password_and_knows_it_is_the_night_run(
         setup["night"], record, NightShiftSettings({}), setup["ragon"], time.time() + 60
     )
     out = setup["night"] / "env.log"
-    assert run._run_capped(["env"], setup["repo"], out, 30) == 0
+    env_cmd = (
+        [sys.executable, "-c", "import os; [print(f'{k}={v}') for k, v in os.environ.items()]"]
+        if sys.platform == "win32"
+        else ["env"]
+    )
+    assert run._run_capped(env_cmd, setup["repo"], out, 30) == 0
     lines = out.read_text().splitlines()
     assert "GIT_TERMINAL_PROMPT=0" in lines and f"{NIGHT_RUN_ENV}=1" in lines
 
@@ -418,10 +423,15 @@ def test_a_commands_output_replaces_the_last_unless_appended(setup):
         setup["night"], record, NightShiftSettings({}), setup["ragon"], time.time() + 60
     )
     out = setup["night"] / "out.log"
-    run._run_capped(["echo", "one"], setup["repo"], out, 30)
-    run._run_capped(["echo", "two"], setup["repo"], out, 30, append=False)
+    say = (
+        (lambda word: [sys.executable, "-c", f"print({word!r})"])
+        if sys.platform == "win32"
+        else (lambda word: ["echo", word])
+    )
+    run._run_capped(say("one"), setup["repo"], out, 30)
+    run._run_capped(say("two"), setup["repo"], out, 30, append=False)
     assert out.read_text() == "two\n"
-    run._run_capped(["echo", "three"], setup["repo"], out, 30)
+    run._run_capped(say("three"), setup["repo"], out, 30)
     assert out.read_text() == "two\nthree\n"
 
 

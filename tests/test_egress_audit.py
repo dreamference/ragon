@@ -10,6 +10,7 @@ import json
 import os
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -304,6 +305,9 @@ def test_the_identity_names_the_traced_binary_and_credits_patches_only_to_a_matc
     )
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="strace-based egress audit is Linux-only by design"
+)
 def test_without_a_reply_the_audit_says_the_trace_failed(tmp_path, monkeypatch, capsys):
     strace = tmp_path / "bin" / "strace"
     strace.parent.mkdir()
@@ -1263,6 +1267,9 @@ def test_egress_audit_prepare_image_search_says_no_when_the_home_cannot_be_laid_
     assert EgressAudit.prepare_image_search(str(tmp_path / "other")) is False
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="strace-based egress audit is Linux-only by design"
+)
 def test_egress_audit_web_session_a_ask_that_never_completes_is_not_a_reply(
     tmp_path, monkeypatch, capsys
 ):

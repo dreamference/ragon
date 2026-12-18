@@ -6,6 +6,7 @@ Every ssh command, HTTP request and sleep is a stand-in.
 import io
 import json
 import subprocess
+import sys
 import urllib.request
 from types import SimpleNamespace
 
@@ -243,6 +244,10 @@ def test_a_failed_os_update_does_not_reboot(provisioner):
     assert provisioner.results["node-b"]["left"] == "ragon-admin node provision node-b --os-update"
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="executes Ubuntu apt-get/fwupdmgr provisioning shell line in POSIX /bin/sh",
+)
 @pytest.mark.parametrize("failing", ["apt-get", "fwupdmgr"])
 def test_the_os_update_line_fails_when_apt_fails_and_only_then(provisioner, tmp_path, failing):
     # The line runs in a shell whose PATH holds only stand-ins: an apt that fails must fail the

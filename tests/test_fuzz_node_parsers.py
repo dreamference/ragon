@@ -15,6 +15,7 @@ a long hunt is `RAGON_FUZZ_CASES=200000`. The properties:
 
 import os
 import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -223,6 +224,10 @@ def probe_names(rng: XorShift64, count: int) -> list[str]:
     return [name for name in names if name]
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="FleetProbe.script generates a POSIX sh probe for Linux SSH targets",
+)
 @pytest.mark.parametrize("seed", SEEDS)
 def test_the_probe_script_runs_a_folder_or_image_name_as_data(seed, tmp_path):
     rng = XorShift64(seed)

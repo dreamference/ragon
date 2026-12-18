@@ -9,6 +9,7 @@ import base64
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
@@ -373,6 +374,7 @@ def test_the_identity_lookup_falls_back_to_the_app_jwt(keys: Path, monkeypatch: 
     assert session.calls[0]["auth"] is not None
 
 
+@pytest.mark.skipif(shutil.which("openssl") is None, reason="JwtSigner shells out to openssl")
 def test_the_json_web_token_is_signed_with_the_apps_key(tmp_path: Path):
     key, public = tmp_path / "app.pem", tmp_path / "app.pub"
     subprocess.run(

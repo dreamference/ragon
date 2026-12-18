@@ -13,6 +13,7 @@ import plistlib
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -80,6 +81,9 @@ def step(name: str, title: str) -> dict[str, object]:
         "release-dry-run.yml",
     ],
 )
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="workflow run: blocks are validated with POSIX bash -n"
+)
 def test_every_run_block_parses_with_bash_n(tmp_path: Path, name: str) -> None:
     jobs = workflow(name)["jobs"]
     assert isinstance(jobs, dict)
@@ -92,6 +96,7 @@ def test_every_run_block_parses_with_bash_n(tmp_path: Path, name: str) -> None:
         assert result.returncode == 0, f"{name} block {number}: {result.stderr}"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="macOS signing scripts are POSIX bash")
 @pytest.mark.parametrize("script", sorted(MACOS.glob("*.sh")), ids=lambda p: p.name)
 def test_the_scripts_are_executable_and_parse(script: Path) -> None:
     assert os.access(script, os.X_OK)
@@ -236,6 +241,7 @@ def run_gate(tmp_path: Path, sign: str, secrets: tuple[str, ...]) -> tuple[int, 
     return result.returncode, output.read_text(), result.stdout
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="macOS signing gate script is POSIX bash")
 def test_the_gate_signs_only_when_asked_and_every_secret_is_set(tmp_path: Path) -> None:
     assert run_gate(tmp_path, "true", SECRETS)[:2] == (0, "sign=true\n")
     # Not asked (a push, a hand run): unsigned whatever is set.

@@ -211,6 +211,10 @@ def test_the_node_forwards_go_to_loopback_ports_only_and_not_to_the_lan_page():
 # -- the scripts --------------------------------------------------------------------------------------------
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Linux relay box setup/remove scripts are validated with bash -n",
+)
 @pytest.mark.parametrize("script", ["setup", "remove"])
 def test_the_box_scripts_are_valid_bash(script, tmp_path):
     text = (
