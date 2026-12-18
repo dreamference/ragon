@@ -3585,6 +3585,28 @@ async fn ask_cites_the_node_s_own_status_read_with_its_node_and_time() {
     assert_eq!(only_status_reads(&env).len(), 5);
 }
 
+#[tokio::test]
+async fn ask_keeps_an_earlier_answer_in_the_shape_the_model_writes() {
+    let (model, seen) = local_model(r#"{"answer": "Set it in the invite form.", "go": "node.user.invite.expires", "cite": ["fact.audit.retention"]}"#).await;
+    let env = env_with_model("ask-history-shape", true, &[], Some(model)).await;
+    for words in ["Where do I set how long an invitation lasts?", "Where can I attach a group to an invite?"] {
+        let (status, body) = send(&env, &ask(ask_body(words))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    let seen = seen.lock().unwrap().clone();
+    let chat = seen.iter().filter(|line| line.starts_with("POST /v1/chat/completions")).nth(1).expect("the model was asked twice");
+    let sent: Value = serde_json::from_str(chat.split_once(" | ").unwrap().1.rsplit_once(" | ").unwrap().0).unwrap();
+    let turns = sent["messages"].as_array().unwrap();
+    assert_eq!(turns.iter().map(|turn| turn["role"].as_str().unwrap()).collect::<Vec<_>>(), ["system", "user", "assistant", "user"]);
+    // The earlier answer is the object the instructions ask for, not its shown text: a conversation
+    // of plain-text answers taught the model to drop the citation, `go` and `propose`.
+    let earlier: Value = serde_json::from_str(turns[2]["content"].as_str().unwrap()).expect("the earlier answer is a JSON object");
+    assert_eq!(earlier["answer"], "Set it in the invite form.");
+    assert_eq!(earlier["cite"], json!(["fact.audit.retention"]));
+    assert_eq!((earlier["go"].as_str(), earlier["goPage"].as_str(), earlier["goNode"].as_str()), (Some("node.user.invite.expires"), Some("accounts"), Some(N1)));
+    assert_eq!((&earlier["propose"], earlier["ask"].as_str()), (&Value::Null, Some("")));
+}
+
 /// `askAdmin` on the Accounts page with a selected row.
 fn ask_row(kind: &str, id: &str) -> Value {
     json!({ "node": N1, "page": "accounts", "question": "Make a day-long user invite for this group.", "rowKind": kind, "rowId": id })

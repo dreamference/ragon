@@ -1253,6 +1253,30 @@ pub fn checked(reference: &Reference, catalogue: &AdminCatalogue, question: &Que
     Reply { status: 200, body, retry_after: None, proposal }
 }
 
+/// What the session's history keeps of an answer: the object the model is told to write, rebuilt from
+/// what passed `checked` (the shown text, the facts it cites, the control it points at, the proposal it
+/// offered, the question it asked back). Plain text here taught the model, a few questions into a
+/// conversation, to answer in plain text too: no citation, no destination, no proposal.
+pub fn history_turn(reply: &Reply) -> String {
+    let body = &reply.body;
+    let text = |name: &str| body.get(name).and_then(Value::as_str).unwrap_or_default();
+    let (summary, clarify) = (text("summary"), text("clarify"));
+    let answer = if clarify.is_empty() { summary } else { summary.strip_suffix(clarify).unwrap_or(summary).trim_end() };
+    let cite: Vec<String> = body
+        .get("citations")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|citation| {
+            let id = citation.get("id").and_then(Value::as_str)?;
+            Some(citation.get("node").and_then(Value::as_str).map_or_else(|| id.to_string(), |node| format!("{id}@{node}")))
+        })
+        .collect();
+    let to = |name: &str| body.pointer(&format!("/destination/{name}")).and_then(Value::as_str).unwrap_or_default();
+    let propose = reply.proposal.as_ref().map_or(Value::Null, |proposed| json!({ "action": proposed.action, "node": proposed.node, "inputs": proposed.inputs }));
+    json!({ "answer": answer, "cite": cite, "go": to("control"), "goPage": to("page"), "goNode": to("node"), "propose": propose, "ask": clarify }).to_string()
+}
+
 /// A proposal the box may show: a proposable action, inputs it declares and never a page-only one,
 /// valid for the catalogue. Err lists the inputs still needed (empty when the proposal is refused outright).
 fn proposed(reference: &Reference, catalogue: &AdminCatalogue, propose: &Value) -> Result<(String, Value), Vec<String>> {
@@ -1946,6 +1970,30 @@ mod tests {
         assert!(bad_value.proposal.is_none());
         let missing = checked(reference, &catalogue, &invite, r#"{"answer":"x","propose":{"action":"node.user.invite","inputs":{"role":"user"}}}"#);
         assert_eq!(missing.body["needs"], json!(["expires"]));
+    }
+
+    #[test]
+    fn a_kept_answer_is_the_object_the_model_writes_and_reads_back_as_the_same_reply() {
+        let reference = reference();
+        let catalogue = catalogue();
+        let cases = [
+            ("dashboard", "Which version is installed here?", r#"{"answer":"Version 0.9.11.","cite":["fact.dashboard.version@node-1","fact.audit.retention"]}"#),
+            ("accounts", "Where can I attach a group to an invite?", r#"{"answer":"In the invite form.","go":"node.user.invite.group","goPage":"accounts"}"#),
+            ("accounts", "Make a regular invite good for a day.", r#"{"answer":"Review it.","propose":{"action":"node.user.invite","node":"node-1","inputs":{"role":"user","expires":"24h"}}}"#),
+            ("dashboard", "Enable it here.", r#"{"answer":"","ask":"Which feature do you mean?"}"#),
+            ("dashboard", "Restart it.", r#"{"answer":"Both could be meant.","ask":"Which node?","propose":{"action":"forge.on","inputs":{}}}"#),
+        ];
+        for (page, words, raw) in cases {
+            let q = question(page, words);
+            let first = checked(reference, &catalogue, &q, raw);
+            let kept = history_turn(&first);
+            let object: Value = serde_json::from_str(&kept).unwrap_or_else(|_| panic!("not JSON: {kept}"));
+            for key in ["answer", "cite", "go", "goPage", "goNode", "propose", "ask"] {
+                assert!(object.get(key).is_some(), "{key} missing in {kept}");
+            }
+            let again = checked(reference, &catalogue, &q, &kept);
+            assert_eq!((&again.body, &again.proposal), (&first.body, &first.proposal), "{raw} -> {kept}");
+        }
     }
 
     #[test]
