@@ -311,7 +311,14 @@ def test_a_branch_name_is_checked_too(keys: Path):
 
 
 def test_a_key_others_can_read_is_refused(keys: Path):
-    (keys / "engine.pem").chmod(0o644)
+    if os.name == "nt":
+        subprocess.run(
+            ["icacls", str(keys / "engine.pem"), "/grant", "*S-1-1-0:(R)"],
+            check=True,
+            capture_output=True,
+        )
+    else:
+        (keys / "engine.pem").chmod(0o644)
     with pytest.raises(as_team.Refusal, match="chmod go="):
         as_team.AppCredentials.load("engine")
 
