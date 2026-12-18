@@ -506,6 +506,12 @@ def fixed_memory(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def fresh_stamps(monkeypatch):
+    """NodeCall remembers the stamps it gave out for the whole process; each test starts with none."""
+    monkeypatch.setattr(mgp.NodeCall, "stamped", set())
+
+
+@pytest.fixture(autouse=True)
 def quiet(monkeypatch):
     lines: list[str] = []
     monkeypatch.setattr(ModelGateService, "log", classmethod(lambda cls, line: lines.append(line)))
