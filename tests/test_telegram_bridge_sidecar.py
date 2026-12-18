@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import sys
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import pytest
@@ -196,6 +198,46 @@ def test_secret_store_and_supervisor_process_state_differences(tmp_path: Path) -
     def _record_unit(unit: str) -> bool:
         checked_units.append(unit)
         return True
+
+    assert TelegramBridgeSidecar.is_active(
+        data_dir=data_dir,
+        state_dir=empty_state,
+        secret_roots=(node_dir,),
+        platform_name="linux",
+        unit_checker=_record_unit,
+    )
+    assert checked_units == ["ragon-chat.service"]
+
+
+def test_is_active_honors_explicit_platform_name_when_os_name_is_nt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An explicit `platform_name='linux'` must not be overridden when `os.name == 'nt'`."""
+    node_dir = tmp_path / "node"
+    data_dir = node_dir / SIDECAR_ID
+    empty_state = node_dir / "state"
+    secret_file = node_dir / "secrets" / BOT_TOKEN_SECRET_NAME
+    data_dir.mkdir(parents=True)
+    empty_state.mkdir(parents=True)
+    secret_file.parent.mkdir(parents=True)
+    secret_file.write_text("123456789:ABCDEF_secret_token\n", encoding="utf-8")
+
+    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    checked_units: list[str] = []
+
+    def _record_unit(unit: str) -> bool:
+        checked_units.append(unit)
+        return True
+
+    assert not TelegramBridgeSidecar.is_active(
+        data_dir=data_dir,
+        state_dir=empty_state,
+        secret_roots=(node_dir,),
+        unit_checker=_record_unit,
+    )
+    assert checked_units == []
 
     assert TelegramBridgeSidecar.is_active(
         data_dir=data_dir,
