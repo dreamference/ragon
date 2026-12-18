@@ -310,7 +310,7 @@ mod tests {
         (base, seen)
     }
 
-    #[tokio::test]
+    #[test]
     async fn a_choice_is_posted_with_the_bearer_and_its_answer_printed() {
         let (base, seen) = stand_in(r#"200 {"choice": "S", "expires_in": 120}"#);
         let place = Place { choice: Choice::Node("S".into()), address: None };
@@ -322,7 +322,7 @@ mod tests {
         assert_eq!(lines, vec![render_set(&serde_json::json!({"choice": "S"}))]);
     }
 
-    #[tokio::test]
+    #[test]
     async fn a_refusal_is_one_sentence_and_a_show_is_a_get() {
         let (base, seen) = stand_in(r#"503 {"error": {"message": "The node you chose (S) cannot take a session now.", "code": "chosen_node_unavailable"}}"#);
         let place = Place { choice: Choice::Show, address: None };
