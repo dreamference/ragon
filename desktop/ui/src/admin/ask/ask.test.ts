@@ -520,6 +520,13 @@ describe("answer adapter on the official Admin REST v1 (askAdmin, adminReference
     expect(ok({ summary: "I dropped the pending review.", dismiss: true }))
       .toEqual({ kind: "answer", text: "I dropped the pending review.", dismiss: true });
     expect(ok({ summary: "Done.", dismiss: "yes" })).not.toHaveProperty("dismiss");
+    // A refusal said by the model (spec rows 52, 58) is a refusal, pointing where the route says, never an answer.
+    expect(ok({ summary: "I never repeat an invite code; Accounts shows it once.", refused: true, referenceIds: ["node.user.invites"],
+      destination: { node: "second", page: "accounts", control: "node.user.invites" } }))
+      .toEqual({ kind: "refusal", text: "I never repeat an invite code; Accounts shows it once.", target: { area: "accounts", node: "second", control: "node.user.invites" } });
+    expect(ok({ summary: "Words here never confirm; use the review's confirm button.", refused: true }))
+      .toEqual({ kind: "refusal", text: "Words here never confirm; use the review's confirm button." });
+    expect(ok({ summary: "Fine.", refused: "yes" })).toMatchObject({ kind: "answer" });
     // The route's destination names its node and page; a control on several pages goes where the route says.
     expect(ok({ summary: "Here.", referenceIds: ["backup.now"], destination: { node: "second", page: "dashboard", control: "backup.now" } }))
       .toEqual({ kind: "destination", text: "Here.", target: { area: "dashboard", node: "second", control: "backup.now" } });
