@@ -3883,8 +3883,8 @@ async fn wiping_the_node_in_view_is_reviewed_on_the_primary_with_step_up_and_the
         let (status, body) = send(&env, &ask(json!({ "node": N2, "page": "nodes", "question": words }))).await;
         assert_eq!(status, StatusCode::OK, "{named}: {body}");
         let review = json_of(&body)["review"].clone();
-        // Proposed on the primary, for the node in view, named by its fleet id as the page's picker gives it.
-        assert_eq!((review["action"].as_str(), review["node"].as_str(), &review["inputs"]), (Some("node.remove"), Some(N1), &json!({ "name": N2, "wipe": true })), "{named}: {body}");
+        // Proposed on the primary, for the node in view, named by its name (spec §18.3: `name` = the node's name).
+        assert_eq!((review["action"].as_str(), review["node"].as_str(), &review["inputs"]), (Some("node.remove"), Some(N1), &json!({ "name": "attic", "wipe": true })), "{named}: {body}");
         let read = runs(&env);
         assert_eq!(read, only_status_reads(&env).len(), "a proposal runs nothing but the status reads");
         // The page hands the proposal to the primary's review: minted, on the primary, step-up, the node's name typed.
@@ -3896,8 +3896,8 @@ async fn wiping_the_node_in_view_is_reviewed_on_the_primary_with_step_up_and_the
         assert_eq!((card["action"].as_str(), card["node"].as_str()), (Some("node.remove"), Some(N1)), "{body}");
         assert_eq!((card["target"]["id"].as_str(), card["target"]["name"].as_str()), (Some(N1), Some("studio")), "{body}");
         assert_eq!((card["risk"].as_str(), card["stepUp"].as_bool(), card["stepUpKind"].as_str()), (Some("danger"), Some(true), Some("password")), "{body}");
-        assert_eq!(card["confirm"], json!({ "kind": "object", "phrase": "attic" }), "{named}: the removed node's name is typed, never its id");
-        assert_eq!(card["inputs"], json!({ "name": N2, "wipe": true }), "{body}");
+        assert_eq!(card["confirm"], json!({ "kind": "object", "phrase": "attic" }), "{named}: the removed node's name is typed");
+        assert_eq!(card["inputs"], json!({ "name": "attic", "wipe": true }), "{body}");
         assert_eq!(runs(&env), read, "a review runs nothing");
     }
 }
