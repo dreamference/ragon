@@ -9,6 +9,7 @@ model after it (§10.1). The losses go into the morning report.
 """
 
 import json
+import math
 import re
 import time
 from collections.abc import Iterator
@@ -91,19 +92,19 @@ class NightShiftCompactionAudit:
         Returns:
             list[str]: The report's lines, empty when there was no compaction.
         """
-        now = time.time() if now is None else now
+        now = math.nextafter(time.time(), math.inf) if now is None else now
         since = cls._since(night_dir, now)
         findings = [
             finding
             for path in cls.rollouts(sessions_dir, since, now)
             for finding in cls.audit_rollout(path)
         ]
-        cls._save_state(night_dir, now)
+        cls._save_state(night_dir, max(math.nextafter(now, math.inf), since))
         return cls.render(findings, since)
 
     @classmethod
     def rollouts(cls, sessions_dir: Path, since: float, until: float) -> list[Path]:
-        """Rollout files last written in `[since, until)`, oldest first, capped at `MAX_ROLLOUTS`.
+        """Rollout files last written in `[since, until]`, oldest first, capped at `MAX_ROLLOUTS`.
 
         Args:
             sessions_dir: `$CODEX_HOME/sessions`.
@@ -121,7 +122,7 @@ class NightShiftCompactionAudit:
                 stat = path.stat()
             except OSError:
                 continue
-            if since <= stat.st_mtime < until and stat.st_size <= MAX_ROLLOUT_BYTES:
+            if since <= stat.st_mtime <= until and stat.st_size <= MAX_ROLLOUT_BYTES:
                 found.append((stat.st_mtime, path))
         return [path for _, path in sorted(found)[-MAX_ROLLOUTS:]]
 
