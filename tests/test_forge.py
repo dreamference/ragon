@@ -679,7 +679,8 @@ def hooked_repository(tmp_path):
     patterns = tmp_path / "ragon"
     patterns.mkdir()
     (patterns / "anonymity-full.pcre").write_text(
-        "\n".join(ForgeAnonymity.patterns("full", "node-q\n")) + "\n"
+        "\n".join(ForgeAnonymity.patterns("full", "node-q\n")) + "\n",
+        newline="\n",
     )
     bare = tmp_path / "forge.git"
     subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
@@ -687,7 +688,8 @@ def hooked_repository(tmp_path):
     hook.write_text(
         ForgeAnonymity.hook_script(
             "full", ["tests/test_anonymity.py"], True, directory=str(patterns)
-        )
+        ),
+        newline="\n",
     )
     hook.chmod(0o755)
     work = tmp_path / "work"
