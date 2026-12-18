@@ -1,6 +1,7 @@
 """Verification of the signed installer and fit companion for fleet node provisioning."""
 
 import hashlib
+import os
 import re
 import subprocess
 import tempfile
@@ -10,6 +11,8 @@ from typing import Final
 from dreamference.hardware.adapter_signature import RELEASE_KEYS
 
 KEY_TYPE: Final[str] = "ssh-ed25519"
+WINDOWS_OS: Final[str] = "nt"
+GIT_SSH_KEYGEN: Final[str] = r"C:\Program Files\Git\usr\bin\ssh-keygen.exe"
 KEY_FIELDS: Final[int] = 2
 PRINCIPAL: Final[str] = "ragon-release"
 MANIFEST: Final[str] = "SHA256SUMS"
@@ -76,27 +79,36 @@ class ReleaseSignature:
         return "".join(lines)
 
     @staticmethod
-    def _verify(data: bytes, signature: Path, signers: Path, namespace: str) -> None:
+    def _keygen_executable() -> str:
+        if os.name == WINDOWS_OS and Path(GIT_SSH_KEYGEN).is_file():
+            return GIT_SSH_KEYGEN
+        return "ssh-keygen"
+
+    @classmethod
+    def _verify(cls, data: bytes, signature: Path, signers: Path, namespace: str) -> None:
+        payload = signers.with_name("payload")
+        payload.write_bytes(data)
         try:
-            result = subprocess.run(
-                [
-                    "ssh-keygen",
-                    "-Y",
-                    "verify",
-                    "-f",
-                    str(signers),
-                    "-I",
-                    PRINCIPAL,
-                    "-n",
-                    namespace,
-                    "-s",
-                    str(signature),
-                ],
-                input=data,
-                capture_output=True,
-                timeout=30,
-                check=False,
-            )
+            with payload.open("rb") as handle:
+                result = subprocess.run(
+                    [
+                        cls._keygen_executable(),
+                        "-Y",
+                        "verify",
+                        "-f",
+                        str(signers),
+                        "-I",
+                        PRINCIPAL,
+                        "-n",
+                        namespace,
+                        "-s",
+                        str(signature),
+                    ],
+                    stdin=handle,
+                    capture_output=True,
+                    timeout=30,
+                    check=False,
+                )
         except FileNotFoundError as error:
             raise OSError("ssh-keygen (OpenSSH 8.1 or newer) is required") from error
         except subprocess.TimeoutExpired as error:
