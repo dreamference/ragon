@@ -8,6 +8,7 @@ import hashlib
 import io
 import json
 import re
+import sys
 import tarfile
 from pathlib import Path
 
@@ -28,6 +29,8 @@ ROLE_RECORD = "/" + "Users/_ragon"
 # The release tests' fixtures, registered here under their own names.
 release_keys = base.release_keys
 release_server = base.release_server
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="install.sh is a POSIX shell installer")
 
 MAC_TARGET = "aarch64-apple-darwin"
 ENGINE = "ragon-engine-macos-arm64-0.9.10.tar.gz"

@@ -39,6 +39,8 @@ from dreamference.vllm_server import (
 )
 
 INSTALL_SH = Path(__file__).resolve().parent.parent / "install.sh"
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="install.sh is a POSIX shell installer")
 TARGET = "aarch64-unknown-linux-gnu"
 
 
