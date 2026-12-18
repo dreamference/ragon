@@ -265,8 +265,13 @@ class DocsEgressAudit:
             stdout, stderr = process.communicate(timeout=RUN_TIMEOUT_S)
         except subprocess.TimeoutExpired:
             # The whole group: killing strace alone left the ragon-docs it traced running, untraced.
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(process.pid, signal.SIGKILL)
+            killpg = getattr(os, "killpg", None)
+            if killpg is not None:
+                with contextlib.suppress(ProcessLookupError):
+                    killpg(process.pid, getattr(signal, "SIGKILL", signal.SIGTERM))
+            else:
+                with contextlib.suppress(OSError):
+                    process.kill()
             with contextlib.suppress(subprocess.TimeoutExpired):
                 process.communicate(timeout=10)
             return f"did not finish within {RUN_TIMEOUT_S} s"
