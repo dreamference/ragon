@@ -10,6 +10,8 @@ All memory here is in GB (10^9 bytes), as the engine's plan is: a 64 GiB carve-o
 
 import contextlib
 import os
+import platform
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
@@ -38,6 +40,8 @@ PCI_DEVICES_DIR: Final[Path] = Path("/sys/bus/pci/devices")
 KFD_NODES_DIR: Final[Path] = Path("/sys/class/kfd/kfd/topology/nodes")
 DRM_ROOT: Final[Path] = Path("/sys/class/drm")
 MEMINFO_PATH: Final[Path] = Path("/proc/meminfo")
+# `sys.platform` of the box this runs on.
+SYS_PLATFORM_LINUX: Final[str] = "linux"
 
 # The memory rule of a Strix Halo node, in GB (10^9; a 64 GiB carve-out is 68.7 GB), from the
 # measurement amd-linux-gpu-memory-1 made: the reserved carve-out ("VRAM", mem_info_vram_total) is
@@ -157,7 +161,9 @@ def kfd_has_svm() -> bool | None:
 def detect_strix_halo() -> bool:
     """x86-64 Linux, 1002:1586 on the bus and a KFD node on gfx1151: from sysfs facts only."""
     return (
-        os.uname().machine in ("x86_64", "amd64")
+        sys.platform == SYS_PLATFORM_LINUX
+        and (os.uname().machine if hasattr(os, "uname") else platform.machine()).lower()
+        in ("x86_64", "amd64")
         and strix_halo_on_pci()
         and kfd_properties() is not None
     )
