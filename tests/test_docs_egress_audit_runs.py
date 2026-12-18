@@ -51,6 +51,10 @@ def test_a_ragon_docs_whose_trace_cannot_start_fails_the_trace_and_says_why(
     assert result["ragon_docs_sha256"] is None and result["destinations"] == {}
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Linux strace syscall egress audit is Linux-only",
+)
 def test_a_ragon_docs_run_that_connects_out_fails_and_names_where_it_went(
     tmp_path, monkeypatch, capsys
 ):

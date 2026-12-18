@@ -6,6 +6,7 @@ stand-in for `ragon` and for strace (nothing reaches a network).
 
 import os
 import stat
+import sys
 from unittest.mock import patch
 
 import pytest
@@ -16,6 +17,10 @@ from dreamference.audit.sync_egress_audit import EXEC_ID, THREAD_ID
 PORT = 41234
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Linux strace syscall egress audit is Linux-only",
+)
 @pytest.mark.parametrize(
     "files, published, exec_held",
     [

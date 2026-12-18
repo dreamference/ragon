@@ -10,6 +10,8 @@ import stat
 import sys
 from pathlib import Path
 
+import pytest
+
 from dreamference.audit import DocsEgressAudit, EgressAudit
 from dreamference.audit.egress_trace import EgressTrace
 from dreamference.audit.egress_verdict import FAIL, TRACE_FAILED, EgressVerdict
@@ -42,6 +44,10 @@ def test_the_loopback_allowlist_is_the_model_server_and_the_services_on_their_ow
 FIXTURES = Path(__file__).parent / "fixtures" / "egress"
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Linux strace syscall egress audit is Linux-only",
+)
 def test_the_app_may_reach_the_audits_own_preview_page(tmp_path, monkeypatch, capsys):
     # A stand-in for strace: plays back a passing trace plus a connect to the preview page's port,
     # and loads the page as the app's preview tab does.

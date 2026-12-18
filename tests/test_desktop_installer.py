@@ -5,7 +5,10 @@ real command or reads /etc.
 """
 
 import subprocess
+import sys
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 from dreamference.chat import desktop_installer
 from dreamference.chat.desktop_installer import DesktopInstaller
@@ -79,6 +82,10 @@ def test_cargo_is_found_in_the_rustup_folder_before_the_path(tmp_path):
         assert DesktopInstaller.cargo_path() == str(cargo)
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="POSIX execute-permission bit check on extensionless cargo binary is POSIX-only",
+)
 def test_a_non_executable_cargo_file_is_skipped_for_the_path_one(tmp_path):
     (tmp_path / "cargo").write_text("data")
     (tmp_path / "cargo").chmod(0o644)

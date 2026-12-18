@@ -71,7 +71,7 @@ def test_stop_returns_when_the_group_is_already_gone(monkeypatch, fast_clock):
     def gone(pid, sig):
         raise ProcessLookupError
 
-    monkeypatch.setattr(tui_session.os, "killpg", gone)
+    monkeypatch.setattr(tui_session.os, "killpg", gone, raising=False)
     child = FakeChild(alive_checks=1)
     TuiSession._stop(child)
     assert child.closed
@@ -79,19 +79,21 @@ def test_stop_returns_when_the_group_is_already_gone(monkeypatch, fast_clock):
 
 def test_stop_escalates_to_kill_when_term_is_ignored(monkeypatch, fast_clock):
     sent = []
-    monkeypatch.setattr(tui_session.os, "killpg", lambda pid, sig: sent.append(sig))
+    monkeypatch.setattr(tui_session.os, "killpg", lambda pid, sig: sent.append(sig), raising=False)
     clock = iter(range(0, 10_000, 5))
     monkeypatch.setattr(tui_session.time, "monotonic", lambda: next(clock))
     # alive for: the entry check, the term wait loop, then dead after SIGKILL.
     child = FakeChild(alive_checks=5)
     TuiSession._stop(child)
     assert sent[0] == signal.SIGTERM
-    assert signal.SIGKILL in sent
+    assert getattr(signal, "SIGKILL", signal.SIGTERM) in sent
     assert child.closed
 
 
 def test_stop_leaves_a_dead_child_alone(monkeypatch):
-    monkeypatch.setattr(tui_session.os, "killpg", lambda *a: pytest.fail("no kill expected"))
+    monkeypatch.setattr(
+        tui_session.os, "killpg", lambda *a: pytest.fail("no kill expected"), raising=False
+    )
     child = FakeChild(alive_checks=0)
     TuiSession._stop(child)
     assert child.closed

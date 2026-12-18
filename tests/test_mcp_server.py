@@ -1,4 +1,7 @@
 import json
+import os
+import shutil
+from pathlib import Path
 
 from dreamference.mcp_server import MCPServer
 
@@ -75,16 +78,37 @@ def test_stdio_loop_follows_json_rpc(tmp_path):
     assert replies[4]["error"]["code"] == -32700
 
 
+def _find_win_sh() -> str | None:
+    if os.name != "nt":
+        return None
+    found = shutil.which("sh")
+    if found:
+        return found
+    git_exe = shutil.which("git")
+    if not git_exe:
+        return None
+    cand = Path(git_exe).resolve().parents[1] / "bin" / "sh.exe"
+    return str(cand) if cand.is_file() else None
+
+
 def _fake_ragon_code(tmp_path, monkeypatch, script: str):
     """Installs a stand-in `ragon-code` where CodeIndexSearch looks for the real one."""
     from dreamference.mcp_server import code_index_search
 
     install = tmp_path / "install"
     (install / "bin").mkdir(parents=True)
+    monkeypatch.setattr(code_index_search, "INSTALL_DIR", str(install))
+    if os.name == "nt":
+        sh_exe = _find_win_sh()
+        assert sh_exe is not None, "Git for Windows sh.exe is required for stand-ins"
+        sh_path = install / "bin" / "ragon-code.sh"
+        sh_path.write_text("#!/bin/sh\n" + script)
+        cmd_path = install / "bin" / "ragon-code.cmd"
+        cmd_path.write_text(f'@"{sh_exe}" "{sh_path}" %*\r\n')
+        return cmd_path
     binary = install / "bin" / "ragon-code"
     binary.write_text("#!/bin/sh\n" + script)
     binary.chmod(0o755)
-    monkeypatch.setattr(code_index_search, "INSTALL_DIR", str(install))
     return binary
 
 
@@ -102,7 +126,9 @@ def test_code_search_is_answered_by_the_code_index_when_the_workspace_has_one(
     }
     calls = tmp_path / "calls"
     _fake_ragon_code(
-        tmp_path, monkeypatch, f"echo \"$@\" >> {calls}\ncat <<'JSON'\n{json.dumps(answer)}\nJSON\n"
+        tmp_path,
+        monkeypatch,
+        f"echo \"$@\" >> '{calls.as_posix()}'\ncat <<'JSON'\n{json.dumps(answer)}\nJSON\n",
     )
     server = MCPServer()
     monkeypatch.setattr(
@@ -137,7 +163,9 @@ def test_code_search_passes_words_that_look_like_options_as_words(tmp_path, monk
     from dreamference.mcp_server import CodeIndexSearch
 
     calls = tmp_path / "calls"
-    _fake_ragon_code(tmp_path, monkeypatch, f'echo "$@" >> {calls}\necho \'{{"rows": []}}\'\n')
+    _fake_ragon_code(
+        tmp_path, monkeypatch, f"echo \"$@\" >> '{calls.as_posix()}'\necho '{{\"rows\": []}}'\n"
+    )
     assert CodeIndexSearch.search("--path vendor -x") == []
     assert calls.read_text().strip() == "search --json --limit 5 -- --path vendor -x"
 
@@ -179,7 +207,10 @@ def test_web_search_hands_the_category_time_range_and_language_to_the_program():
 
     from dreamference.mcp_server.web_tools import WebTools
 
-    with patch.object(WebTools, "_run", return_value={}) as run:
+    with (
+        patch.object(WebTools, "airgapped_level", return_value="off"),
+        patch.object(WebTools, "_run", return_value={}) as run,
+    ):
         WebTools.search("climate summit", categories="social", time_range="week")
     name, arguments, echo = run.call_args.args
     assert name == "ragon-search" and echo == {"query": "climate summit"}
@@ -253,7 +284,9 @@ def test_code_search_asks_the_router_for_as_many_rows_as_top_k(tmp_path, monkeyp
     from dreamference.mcp_server import CodeIndexSearch
 
     calls = tmp_path / "calls"
-    _fake_ragon_code(tmp_path, monkeypatch, f'echo "$@" >> {calls}\necho \'{{"rows": []}}\'\n')
+    _fake_ragon_code(
+        tmp_path, monkeypatch, f"echo \"$@\" >> '{calls.as_posix()}'\necho '{{\"rows\": []}}'\n"
+    )
     CodeIndexSearch.search("loader", top_k=60)
     CodeIndexSearch.search("loader", top_k=500)
     assert calls.read_text().splitlines() == [

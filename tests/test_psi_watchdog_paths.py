@@ -393,6 +393,10 @@ def _serve_once(path, reply):
     return thread, received
 
 
+@pytest.mark.skipif(
+    not hasattr(socket, "AF_UNIX"),
+    reason="Linux dockerd AF_UNIX socket listener is unavailable on Windows",
+)
 @pytest.mark.parametrize(
     ("reply", "killed"),
     [
@@ -445,7 +449,7 @@ def fake_socket(monkeypatch):
         psi_watchdog,
         "socket",
         SimpleNamespace(
-            AF_UNIX=socket.AF_UNIX,
+            AF_UNIX=getattr(socket, "AF_UNIX", 1),
             SOCK_STREAM=socket.SOCK_STREAM,
             timeout=socket.timeout,
             socket=lambda *args: Conn(),
@@ -478,6 +482,10 @@ def _killed_directly(tmp_path, monkeypatch):
     return wd
 
 
+@pytest.mark.skipif(
+    not hasattr(socket, "AF_UNIX"),
+    reason="Linux dockerd AF_UNIX socket listener is unavailable on Windows",
+)
 def test_a_direct_kill_turns_off_the_restart_policy_over_the_socket(
     tmp_path, monkeypatch, docker_socket, no_docker_cli
 ):
