@@ -3836,6 +3836,40 @@ async fn ask_reads_within_its_budget_and_a_read_never_asked_says_nothing() {
 }
 
 #[tokio::test]
+async fn ask_dismisses_the_session_s_pending_review_when_the_administrator_drops_it() {
+    // Spec rows 58 and 59: the page keeps an unsubmitted review through later questions; the box is told
+    // it is there and drops it when the administrator asks.
+    let (model, seen) = local_model(r#"{"answer": "Dropped the invite review; nothing was sent.", "dismiss": true}"#).await;
+    let env = env_with_model("ask-dismiss", true, &[], Some(model)).await;
+    let conversations = &env.server.admin.conversations;
+    drop(conversations.begin(&session_key(ANA), "u1", std::time::Instant::now()).unwrap());
+    let now = env.server.admin.clock.now();
+    let review = ragon_web_server::admin::ask::Review {
+        id: "rv-pending".into(),
+        expires_at: now + 300,
+        user_id: "u1".into(),
+        node: N1.into(),
+        action: "node.user.invite".into(),
+        inputs: json!({ "role": "user", "expires": "24h" }),
+        words: "Make a regular invite good for a day.".into(),
+    };
+    conversations.remember(&session_key(ANA), "Make a regular invite good for a day.", "Review it.", Some(review));
+    let (status, body) = send(&env, &ask(json!({ "node": N1, "page": "accounts", "question": "Cancel that invite." }))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let reply = json_of(&body);
+    assert_eq!((reply["dismiss"].clone(), reply["review"].clone()), (json!(true), Value::Null), "{reply}");
+    let asked = seen.lock().unwrap().iter().filter(|request| request.contains("chat/completions")).cloned().collect::<Vec<_>>();
+    assert!(asked.iter().any(|request| request.contains(&format!("PENDING REVIEW: node.user.invite on {N1}"))), "the model is told the review is open");
+    assert!(conversations.review(&session_key(ANA), "u1", "rv-pending", now).is_none(), "the session no longer holds it");
+    only_status_reads(&env); // nothing written, nothing revoked: status reads only
+
+    // With nothing pending the same words dismiss nothing.
+    let (status, body) = send(&env, &ask(json!({ "node": N1, "page": "accounts", "question": "Cancel that invite." }))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(json_of(&body).get("dismiss").is_none(), "{body}");
+}
+
+#[tokio::test]
 async fn ask_proposes_for_the_named_fleet_node_with_a_review_and_withholds_it_when_asking_back() {
     let (model, _) = local_model(r#"{"answer": "Review it.", "propose": {"action": "forge.on", "node": "22222222-2222-4222-8222-222222222222", "inputs": {}}}"#).await;
     let env = env_with_model("ask-review", true, &[], Some(model)).await;

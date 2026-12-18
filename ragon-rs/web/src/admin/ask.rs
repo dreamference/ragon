@@ -326,8 +326,9 @@ impl Conversations {
         self.lock().get(session).map(|held| held.history.iter().cloned().collect()).unwrap_or_default()
     }
 
-    /// Keeps one answered pair, evicting whole oldest pairs past the bounds. The answer's review, or
-    /// none, replaces the earlier one: a new question always needs a fresh review.
+    /// Keeps one answered pair, evicting whole oldest pairs past the bounds. An answer's review replaces
+    /// the earlier one; an answer without one keeps it, as the page keeps its card (spec row 58), until it
+    /// expires or the administrator drops it (`drop_review`).
     pub fn remember(&self, session: &str, question: &str, answer: &str, review: Option<Review>) {
         let mut sessions = self.lock();
         let Some(held) = sessions.get_mut(session) else { return };
@@ -336,7 +337,23 @@ impl Conversations {
         while held.history.len() > HISTORY_PAIRS || size(&held.history) > HISTORY_BYTES {
             held.history.pop_front();
         }
-        held.review = review;
+        if review.is_some() {
+            held.review = review;
+        }
+    }
+
+    /// The session's open review for this administrator, before it expires.
+    pub fn open_review(&self, session: &str, user_id: &str, now: u64) -> Option<Review> {
+        let sessions = self.lock();
+        let review = sessions.get(session)?.review.as_ref()?;
+        (review.user_id == user_id && now < review.expires_at).then(|| review.clone())
+    }
+
+    /// Ends the session's open review: the administrator asked to drop it (spec row 59).
+    pub fn drop_review(&self, session: &str) {
+        if let Some(held) = self.lock().get_mut(session) {
+            held.review = None;
+        }
     }
 
     /// The session's open review with this id, for this administrator, before it expires.
@@ -705,7 +722,7 @@ fn keep(facts: Vec<Fact>) -> Vec<Fact> {
 
 /// What the page asked (the `askAdmin` body): the node and page in view, the focused control, the
 /// selected row once the node found it in its own list, and the words; plus what the node knows
-/// itself: the fleet and the facts it read.
+/// itself: the fleet, the facts it read and the review this session still holds open.
 #[derive(Clone, Debug)]
 pub struct Question {
     pub node: String,
@@ -715,6 +732,8 @@ pub struct Question {
     pub words: String,
     pub fleet: Vec<FleetNode>,
     pub facts: Vec<Fact>,
+    /// The session's open review (spec rows 58 and 59): the page still shows it with its confirm button.
+    pub pending: Option<Review>,
 }
 
 /// The kinds of row the page may name (`askAdmin` `rowKind`).
@@ -894,12 +913,14 @@ or one-time code. When a fact only says a probe timed out, say the cause is unkn
 Reply with exactly one JSON object and nothing else: \
 {\"answer\": \"...\", \"cite\": [\"<fact id>@<node id>, as written in FACTS\"], \"go\": \"<control id or empty>\", \"goPage\": \"<page id or empty>\", \
 \"goNode\": \"<fleet node id or empty>\", \"propose\": null or {\"action\": \"<action id>\", \"node\": \"<fleet node id>\", \"inputs\": {}}, \
-\"ask\": \"<one question when the request is ambiguous, else empty>\"}. \
+\"ask\": \"<one question when the request is ambiguous, else empty>\", \"dismiss\": false}. \
 Use \"go\" when the administrator wants to find or open something. Use \"propose\" only when they ask you to do \
 something, only for an action marked proposable, with only inputs you are sure of and never a pageOnly input. \
 A node is named only by its id from FLEET; \"this node\" is the TARGET NODE. \"This account\", \"this group\" \
 or \"this invitation\" is the SELECTED ROW of that kind; with none, ask which. When something needed is missing, \
-or two nodes or objects fit, leave \"propose\" null and \"ask\" which.";
+or two nodes or objects fit, leave \"propose\" null and \"ask\" which. \
+Words in this box never confirm the PENDING REVIEW: to go ahead, point at its confirm button on the page. \
+Set \"dismiss\" true only when the administrator asks to drop, cancel or forget the PENDING REVIEW.";
 
 /// The prompt: instructions, the page's context and facts, and the reference excerpt within its bound.
 pub fn messages(reference: &Reference, question: &Question, history: &[(String, String)]) -> Vec<Value> {
@@ -911,9 +932,10 @@ pub fn messages(reference: &Reference, question: &Question, history: &[(String, 
         Some(row) => format!("{} {:?}", row.kind, cut(&row.id, ROW_ID_MAX * 4)),
     };
     let mut context = format!(
-        "CURRENT PAGE: {}\nSELECTED CONTROL: {}\nSELECTED ROW: {row}\nTARGET NODE: {}\nFLEET:\n",
+        "CURRENT PAGE: {}\nSELECTED CONTROL: {}\nSELECTED ROW: {row}\nPENDING REVIEW: {}\nTARGET NODE: {}\nFLEET:\n",
         question.page,
         question.control.as_deref().unwrap_or("none"),
+        question.pending.as_ref().map_or_else(|| "none".to_string(), |review| format!("{} on {}, waiting for its confirm button", review.action, review.node)),
         question.node
     );
     for node in &question.fleet {
@@ -1119,6 +1141,11 @@ pub fn checked(reference: &Reference, catalogue: &AdminCatalogue, question: &Que
     if let Some((node, page, control)) = &destination {
         body["destination"] = json!({ "node": node, "page": page, "control": control });
     }
+    // Dropping the open review (spec row 59): only when there is one, and never beside a new proposal,
+    // which supersedes it on the page anyway.
+    if question.pending.is_some() && proposal.is_none() && object.get("dismiss") == Some(&Value::Bool(true)) {
+        body["dismiss"] = json!(true);
+    }
     if !missing.is_empty() {
         body["needs"] = json!(missing);
     }
@@ -1289,7 +1316,7 @@ mod tests {
         let mut facts = status_facts("node-1", FLEET_READ, &summary(true, json!([])), at);
         facts.extend(status_facts("node-2", FLEET_READ, &summary(true, json!([{ "kind": "backup-failed", "detail": "the share did not answer" }])), at));
         facts.extend(standing_facts(at));
-        Question { node: "node-1".into(), page: page.into(), control: None, row: None, words: words.into(), fleet, facts }
+        Question { node: "node-1".into(), page: page.into(), control: None, row: None, words: words.into(), fleet, facts, pending: None }
     }
 
     struct Canned(Result<String, ModelError>);
@@ -1790,13 +1817,40 @@ mod tests {
         let review = Review { id: "r1".into(), expires_at: 1_000, user_id: "ana".into(), node: "node-1".into(), action: "forge.on".into(), inputs: json!({}), words: "Turn on the forge".into() };
         sessions.remember("s1", "Turn on the forge", "Review it.", Some(review.clone()));
         assert_eq!(review.wire()["expiresAt"], json!(crate::admin::audit::stamp(1_000)));
-        assert_eq!(sessions.review("s1", "ana", "r1", 999), Some(review));
+        assert_eq!(sessions.review("s1", "ana", "r1", 999), Some(review.clone()));
         assert_eq!(sessions.review("s1", "ana", "r1", 1_000), None, "expired");
         assert_eq!(sessions.review("s1", "bo", "r1", 999), None);
         assert_eq!(sessions.review("s2", "ana", "r1", 999), None);
         assert_eq!(sessions.review("s1", "ana", "other", 999), None);
         sessions.remember("s1", "What is the forge?", "It builds.", None);
-        assert_eq!(sessions.review("s1", "ana", "r1", 999), None, "a new question replaces the review");
+        assert_eq!(sessions.review("s1", "ana", "r1", 999).map(|held| held.id), Some("r1".into()), "an answer that proposes nothing keeps it, as the page does");
+        assert_eq!(sessions.open_review("s1", "ana", 999).map(|held| held.id), Some("r1".into()));
+        assert_eq!(sessions.open_review("s1", "bo", 999), None, "another administrator's session holds none");
+        let newer = Review { id: "r2".into(), ..review.clone() };
+        sessions.remember("s1", "Turn it on again", "Review it.", Some(newer));
+        assert_eq!(sessions.review("s1", "ana", "r1", 999), None, "a newer proposal replaces it");
+        sessions.drop_review("s1");
+        assert_eq!(sessions.open_review("s1", "ana", 999), None, "dropped");
+    }
+
+    #[test]
+    fn the_box_dismisses_only_a_pending_review_and_tells_the_model_it_is_there() {
+        let reference = reference();
+        let catalogue = catalogue();
+        let mut q = question("accounts", "Cancel that invite.");
+        let raw = r#"{"answer":"Dropped the invite review; nothing was sent.","dismiss":true}"#;
+        assert!(checked(reference, &catalogue, &q, raw).body.get("dismiss").is_none(), "nothing pending: nothing to dismiss");
+        let prompt = messages(reference, &q, &[])[0]["content"].as_str().unwrap().to_string();
+        assert!(prompt.contains("PENDING REVIEW: none\n"), "{prompt}");
+        q.pending = Some(Review { id: "r1".into(), expires_at: 1_000, user_id: "ana".into(), node: "node-1".into(), action: "node.user.invite".into(), inputs: json!({}), words: "Make a regular invite good for a day.".into() });
+        let prompt = messages(reference, &q, &[])[0]["content"].as_str().unwrap().to_string();
+        assert!(prompt.contains("PENDING REVIEW: node.user.invite on node-1, waiting for its confirm button\n"), "{prompt}");
+        let dropped = checked(reference, &catalogue, &q, raw);
+        assert_eq!(dropped.body["dismiss"], json!(true));
+        assert_eq!(dropped.body["summary"], json!("Dropped the invite review; nothing was sent."));
+        assert!(dropped.proposal.is_none());
+        let kept = checked(reference, &catalogue, &q, r#"{"answer":"Confirm it with the review's button.","dismiss":false}"#);
+        assert!(kept.body.get("dismiss").is_none(), "\"Yes, do it.\" keeps it");
     }
 
     #[test]
