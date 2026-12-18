@@ -538,16 +538,27 @@ def test_a_chunked_request_body_reaches_the_engine_whole(live):
     assert StandIn.seen[-1][3] == b"hello world"
 
 
+def _drain_ready(client: socket.socket) -> bytes:
+    client.setblocking(False)
+    chunks = []
+    with contextlib.suppress(BlockingIOError, OSError):
+        while chunk := client.recv(65536):
+            chunks.append(chunk)
+    client.setblocking(True)
+    client.settimeout(10)
+    return b"".join(chunks)
+
+
 def test_a_kept_alive_connection_cannot_carry_a_second_request_past_the_gate(live):
     StandIn.second_chunk.set()
     with socket.create_connection(("127.0.0.1", live["port"]), timeout=10) as client:
         client.sendall(b"GET /v1/models HTTP/1.1\r\nHost: x\r\nConnection: keep-alive\r\n\r\n")
         time.sleep(0.3)
+        answer = _drain_ready(client) if sys.platform == "win32" else b""
         # The gate closes meanwhile; the client tries the same connection again.
         write(live["state"], RUN_FILE, run_record())
         with contextlib.suppress(OSError):
             client.sendall(b"POST /v1/responses HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\n{}")
-        answer = b""
         try:
             while chunk := client.recv(65536):
                 answer += chunk
