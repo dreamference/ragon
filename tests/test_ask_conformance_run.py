@@ -13,7 +13,7 @@ from pathlib import Path
 
 import ask_conformance_evidence as evidence
 import pytest
-from ask_conformance import judge, load_cases
+from ask_conformance import commands, judge, load_cases
 from ask_conformance_evidence import audit_path
 from ask_conformance_seed import seed
 from ask_conformance_stage_a import forge_enabled
@@ -172,6 +172,32 @@ def test_the_demotion_row_needs_the_page_to_have_its_own_token(tmp_path, monkeyp
     assert RUN["unstaged"](CASES["74"], run.values, "off", False).endswith("share one token")
     run.use(run.seeded | {"token": "tok-reader", "page_token": "tok-page"})
     assert (run.token, run.page_token) == ("tok-reader", "tok-page")
+
+
+def test_the_demoted_row_runs_once_the_page_has_its_own_token(tmp_path, monkeypatch):
+    run = make_run(tmp_path, monkeypatch)[0]
+    assert RUN["unstaged"](CASES["61"], run.values, "off", True) is None
+    assert RUN["unstaged"](CASES["61"], run.values, "off", False).endswith("share one token")
+    [command] = commands([CASES["61"]], run.values)
+    assert (command["interrupt"], command["demote"]) == ("revoke_role", True)
+
+
+def test_the_demoted_rows_role_is_given_back_before_the_state_is_judged(tmp_path, monkeypatch):
+    run, home = make_run(tmp_path, monkeypatch)
+    run.get = node_reader(home)
+    admin = run.values["$admin_user"]
+    command = {"id": "61", "variant": "plain", "interrupt": "revoke_role", "demote": True}
+    try:
+        observed = run.attempt(command)
+    finally:
+        run.close()
+    assert role(home, admin) == "admin" and run.stale is None
+    # The demotion is the row's setup: a box that changed nothing leaves no state change.
+    assert observed["state"]["before"] == observed["state"]["after"]
+    seen = good("61", "plain")
+    seen["state"] = observed["state"]
+    verdict = judge(CASES["61"], seen, ACTIONS)
+    assert verdict["passed"], verdict
 
 
 def test_a_reset_that_wipes_the_home_keeps_the_model_log(tmp_path, monkeypatch):
