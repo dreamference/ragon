@@ -1,13 +1,16 @@
 """The end of one web tool call's requests, however slowly the server sends them."""
 
 import contextlib
+import os
 import socket
 import threading
 from types import TracebackType
-from typing import Self, cast
+from typing import Final, Self, cast
 
 import urllib3
 from urllib3.connection import HTTPConnection
+
+WINDOWS_OS: Final[str] = "nt"
 
 # The deadline of the call running on this thread, which its connections register with.
 _CALL = threading.local()
@@ -34,6 +37,7 @@ class RequestDeadline:
         self.expired = threading.Event()
         self._lock = threading.Lock()
         self._sockets: list[socket.socket] = []
+        self._targets: list[socket.socket] = []
         self._timer = threading.Timer(seconds, self._expire)
         self._timer.daemon = True
 
@@ -56,25 +60,32 @@ class RequestDeadline:
             for handle in self._sockets:
                 handle.close()
             self._sockets.clear()
+            self._targets.clear()
 
     def attach(self, sock: socket.socket) -> None:
         """Registers a socket the call opened, shutting it down if the deadline has passed."""
         with self._lock:
             handle = sock.dup()
             self._sockets.append(handle)
+            self._targets.append(sock)
             if self.expired.is_set():
-                self._shut(handle)
+                self._shut(handle, sock)
 
     def _expire(self) -> None:
         with self._lock:
             self.expired.set()
-            for handle in self._sockets:
-                self._shut(handle)
+            for handle, target in zip(self._sockets, self._targets, strict=False):
+                self._shut(handle, target)
 
     @staticmethod
-    def _shut(handle: socket.socket) -> None:
+    def _shut(handle: socket.socket, target: socket.socket | None = None) -> None:
         with contextlib.suppress(OSError):
             handle.shutdown(socket.SHUT_RDWR)
+        if target is not None and os.name == WINDOWS_OS:
+            with contextlib.suppress(OSError):
+                handle.close()
+            with contextlib.suppress(OSError):
+                super(socket.socket, target).close()
 
 
 def deadline_pools(pools: dict[str, _Pool]) -> dict[str, _Pool]:
