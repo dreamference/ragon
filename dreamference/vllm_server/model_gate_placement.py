@@ -42,10 +42,11 @@ import socket
 import ssl
 import stat
 import tempfile
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, ClassVar, Final
 
 PLACEMENT_FILE: Final[str] = "placement.json"
 MAINTENANCE_FILE: Final[str] = "maintenance.json"
@@ -101,6 +102,13 @@ LEAST_LOADED: Final[str] = "least_loaded"
 # Appended to the reason when no node admits sessions now (all gates held by runs or maintenance):
 # the attach still goes to the best node that is up, so a client can work with its threads.
 BUSY: Final[str] = "_busy"
+ACCOUNT_TICKET_LIMIT: Final[int] = 16
+STAMP_DIGITS: Final[int] = 14
+# A receiver reads a stamp in milliseconds or in seconds; a sender still stamps in seconds, the
+# only form a node of 0.9.10 or older accepts (its check is `abs(now - int(stamp)) <= skew`).
+STAMP_PER_S: Final[int] = 1000
+SEEN_PER_CALLER: Final[int] = 1024
+NODE_NAME: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,63}")
 
 
 def derive(key: bytes, label: bytes) -> bytes:
@@ -228,7 +236,7 @@ class Ticket:
         """The claims inside a ticket, unchecked (only to find which key to check it with)."""
         try:
             payload = json.loads(unb64(token.split(".", 1)[0]))
-        except (ValueError, UnicodeError):
+        except (ValueError, UnicodeError, RecursionError):
             return None
         return payload if isinstance(payload, dict) else None
 
@@ -259,6 +267,9 @@ class Ticket:
 class NodeCall:
     """The signature on a call between two nodes (`ragon-node`, `-time`, `-mac`)."""
 
+    lock = threading.Lock()
+    stamped: ClassVar[set[tuple[str, int]]] = set()
+
     @classmethod
     def mac(cls, key: bytes, parts: tuple[str, str, str, str], body: bytes) -> str:
         """The MAC over method, path, time, caller and the body's digest."""
@@ -270,13 +281,38 @@ class NodeCall:
         cls, key: bytes, caller: str, method: str, path: str, body: bytes, now: float
     ) -> list[tuple[str, str]]:
         """The three headers a node adds to a call it makes."""
-        stamp = str(int(now))
+        # The stamp is in seconds, which every node accepts (a node of 0.9.10 or older refuses a
+        # stamp in milliseconds; a rolling upgrade has both). Two identical calls (same receiver,
+        # method, path, caller and body) must still not share a MAC, because the receiver refuses
+        # a MAC it has seen (replay): a repeat within one second takes the next free second. A
+        # place call carries its own nonce in the body (`place_body`), so only status reads
+        # repeat, and those are kept 5 s per peer: the shift stays far inside the skew.
+        parts = "\n".join((method, path, caller)).encode()
+        same = hashlib.sha256(hashlib.sha256(key).digest() + parts + b"\n" + body).hexdigest()
+        with cls.lock:
+            moment = int(now)
+            cls.stamped = {(k, m) for k, m in cls.stamped if abs(m - moment) <= CALL_SKEW_S}
+            while (same, moment) in cls.stamped:
+                moment += 1
+            cls.stamped.add((same, moment))
+            stamp = str(moment)
         mac = cls.mac(key, (method, path, stamp, caller), body)
         return [
             (NODE_HEADER.decode(), caller),
             (TIME_HEADER.decode(), stamp),
             (MAC_HEADER.decode(), mac),
         ]
+
+    @classmethod
+    def in_skew(cls, moment: int, now: float) -> bool:
+        """True when the stamp is within the skew of now.
+
+        A stamp is in seconds, as every node sends it in 0.9.11, or in milliseconds, a form a
+        later version may send once no node of 0.9.10 is left; the MAC covers the stamp as sent,
+        so either reading is safe.
+        """
+        window, here = CALL_SKEW_S * STAMP_PER_S, now * STAMP_PER_S
+        return abs(here - moment) <= window or abs(here - moment * STAMP_PER_S) <= window
 
     @classmethod
     def verify(
@@ -288,10 +324,11 @@ class NodeCall:
             caller = values[NODE_HEADER].decode("ascii")
             stamp = values[TIME_HEADER].decode("ascii")
             mac = values[MAC_HEADER].decode("ascii")
-            moment = int(stamp)
-        except (KeyError, ValueError, UnicodeError):
+        except (KeyError, UnicodeError):
             return False
-        if abs(now - moment) > CALL_SKEW_S:
+        # Digits only and short: a few hundred digits would overflow the float arithmetic below.
+        fresh = stamp.isascii() and stamp.isdigit() and len(stamp) <= STAMP_DIGITS
+        if not fresh or not cls.in_skew(int(stamp), now):
             return False
         want = cls.mac(key, (method, path, stamp, caller), body)
         return hmac.compare_digest(want.encode(), mac.encode("ascii", "replace"))
@@ -359,6 +396,7 @@ class GatePlacement:
         self.sessions = 0
         self.forwarded: dict[str, int] = {}
         self.issued: dict[str, tuple[float, dict[str, Any]]] = {}
+        self.seen: dict[str, tuple[float, str]] = {}
         self.unusable = False
         self.pending: dict[str, tuple[float, str, str]] = {}
         self.used: dict[str, float] = {}
@@ -376,7 +414,11 @@ class GatePlacement:
             return None
         node_id, host, port = record.get("node_id"), record.get("host"), record.get("port")
         ca_file = record.get("ca_file")
-        if not (isinstance(node_id, str) and node_id and isinstance(host, str) and host):
+        if not (
+            isinstance(node_id, str) and NODE_NAME.fullmatch(node_id) and isinstance(host, str)
+        ):
+            return None
+        if not host:
             return None
         if not isinstance(port, int) or isinstance(port, bool) or not 0 < port < 65536:  # noqa: PLR2004
             return None
@@ -502,7 +544,9 @@ class GatePlacement:
         """A `Config` from the file's object; None when it is unusable (then nothing is placed)."""
         node_id, role = data.get("node_id"), data.get("role")
         capacity = data.get("capacity", DEFAULT_CAPACITY)
-        if not isinstance(node_id, str) or not node_id or role not in (PRIMARY, SECONDARY):
+        if not isinstance(node_id, str) or not NODE_NAME.fullmatch(node_id):
+            return None
+        if role not in (PRIMARY, SECONDARY):
             return None
         if not isinstance(capacity, int) or isinstance(capacity, bool) or capacity < 1:
             return None
@@ -516,7 +560,7 @@ class GatePlacement:
         if role == SECONDARY:
             key = cls.key_of(data.get("key"))
             primary = cls.target_of(data.get("primary"))
-            if key is None or primary is None:
+            if key is None or primary is None or primary.node_id == node_id:
                 return None
             config.key, config.primary = key, primary
             return config
@@ -532,6 +576,9 @@ class GatePlacement:
             target = cls.target_of(record)
             key = cls.key_of(record.get("key") if isinstance(record, dict) else None)
             if target is None or key is None or target.node_id == config.node_id:
+                return None
+            # A peer id or a pair key named twice: which one is meant cannot be told.
+            if target.node_id in config.peers or any(p.key == key for p in config.peers.values()):
                 return None
             config.peers[target.node_id] = Peer(target, key, cls.models_of(record.get("models")))
         return config
@@ -694,8 +741,15 @@ class GatePlacement:
         ticket, nonce = Ticket.mint(key, claims, now)
         if claims.get("iss"):
             self.sweep(self.issued, now)
+            self.cap_account(str(claims.get("sub")))
             self.issued[nonce] = (now + TICKET_TTL_S, {**claims, "exp": int(now + TICKET_TTL_S)})
         return ticket
+
+    def cap_account(self, user: str) -> None:
+        """Keeps one account below its share of the nonce table: its oldest ticket makes way."""
+        mine = [n for n, (_, c) in self.issued.items() if c.get("sub") == user]
+        for nonce in mine[: max(0, len(mine) - ACCOUNT_TICKET_LIMIT + 1)]:
+            self.issued.pop(nonce)
 
     def sweep(self, table: dict[str, Any], now: float) -> None:
         """Drops what has expired; a table that is still full refuses the next entry (`room`)."""
@@ -1087,8 +1141,16 @@ class GatePlacement:
         else:
             primary = config.primary
             key = config.key if primary is not None and caller == primary.node_id else None
-        if key is None or not NodeCall.verify(key, request, values, self.clock()):
+        now = self.clock()
+        if key is None or not NodeCall.verify(key, request, values, now):
             return None
+        mac = values[MAC_HEADER].decode("ascii")
+        self.sweep(self.seen, now)
+        # Bounded per caller as well as overall: one node cannot fill the table for the others.
+        mine = sum(1 for _, who in self.seen.values() if who == caller)
+        if mac in self.seen or mine >= SEEN_PER_CALLER or len(self.seen) >= TABLE_LIMIT:
+            return None
+        self.seen[mac] = (now + 2 * CALL_SKEW_S, caller)
         return caller
 
     def status_document(self, config: Config, model_up: bool = True) -> dict[str, Any]:
@@ -1115,6 +1177,14 @@ class GatePlacement:
         """A refused attach."""
         return Decision(REFUSE, status=status, message=message, code=code)
 
+    @classmethod
+    def place_body(cls, hint: dict[str, Any]) -> bytes:
+        """A place call's body: the hint and a nonce, so no two place calls share a MAC.
+
+        A node of 0.9.10 or older reads only `hint` and ignores the nonce; the MAC covers both.
+        """
+        return json.dumps({"hint": hint, "call": secrets.token_hex(8)}).encode()
+
     async def ask_primary(
         self, config: Config, bearer: str, hint: dict[str, Any]
     ) -> Decision | None:
@@ -1128,7 +1198,7 @@ class GatePlacement:
         primary = config.primary
         if primary is None:
             return self.refusal(HTTP_BAD_GATEWAY, "Placement is not set up.", "no_placement")
-        body = json.dumps({"hint": hint}).encode()
+        body = self.place_body(hint)
         try:
             status, document = await self.call(
                 primary, "POST", PLACE_PATH, body, (config.key, config.node_id), bearer
