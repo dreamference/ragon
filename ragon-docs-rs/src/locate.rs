@@ -167,6 +167,7 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("ok.md"), b"# Title\nbody").unwrap();
         std::fs::write(&outside, b"secret").unwrap();
+        #[cfg(unix)]
         std::os::unix::fs::symlink(&outside, root.join("escape.md")).unwrap();
 
         let db = dir.path().join("db/docs.db");
