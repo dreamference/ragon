@@ -14,6 +14,7 @@ The audit reads; the one thing it writes outside its scratch directory is the `-
 under `$CODEX_HOME/audit/`.
 """
 
+import contextlib
 import datetime
 import hashlib
 import json
@@ -21,6 +22,7 @@ import os
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -182,6 +184,37 @@ MATRIX_PROXY_UNIT: Final[str] = "ragon-matrix-proxy.socket"
 
 # How long `ragon web serve` may take to listen.
 WEB_START_TIMEOUT_S: Final[int] = 30
+WINDOWS_OS_NAME: Final[str] = "nt"
+ADMIN_BIN_NAME: Final[str] = "ragon-admin.exe" if os.name == WINDOWS_OS_NAME else "ragon-admin"
+
+
+def _stop_session_process(process: subprocess.Popen, timeout: float) -> None:
+    """Stop a session process (and on POSIX its process group), escalating if needed."""
+    if os.name == WINDOWS_OS_NAME:
+        for action in (process.terminate, process.kill):
+            with contextlib.suppress(OSError):
+                action()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=timeout)
+                return
+        return
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(process.pid, sig)
+            process.wait(timeout=timeout)
+            break
+        except (ProcessLookupError, subprocess.TimeoutExpired):
+            continue
+
+
+def _remove_work_dir(path: str) -> None:
+    """Remove a throwaway scratch tree, clearing read-only git object bits on Windows."""
+    if os.name == WINDOWS_OS_NAME:
+        for root, _dirs, files in os.walk(path):
+            for name in files:
+                with contextlib.suppress(OSError):
+                    Path(root, name).chmod(stat.S_IWRITE)
+    shutil.rmtree(path, ignore_errors=True)
 
 
 class EgressAudit:
@@ -428,13 +461,7 @@ class EgressAudit:
             try:
                 exited = process.wait(timeout=SESSION_TIMEOUT_S)
             except subprocess.TimeoutExpired:
-                for sig in (signal.SIGTERM, signal.SIGKILL):
-                    try:
-                        os.killpg(process.pid, sig)
-                        process.wait(timeout=10)
-                        break
-                    except (ProcessLookupError, subprocess.TimeoutExpired):
-                        continue
+                _stop_session_process(process, 10)
         except OSError:
             pass
         if session == APP:
@@ -625,13 +652,7 @@ class EgressAudit:
                     cls.image_turn = cls._image_turn(ragon_bin, port, repo, env)
         finally:
             # SIGTERM first: the server stops the app-server it started and removes its marker.
-            for sig in (signal.SIGTERM, signal.SIGKILL):
-                try:
-                    os.killpg(server.pid, sig)
-                    server.wait(timeout=20)
-                    break
-                except (ProcessLookupError, subprocess.TimeoutExpired):
-                    continue
+            _stop_session_process(server, 20)
         return replied
 
     @classmethod
@@ -657,6 +678,23 @@ class EgressAudit:
             f"import sys; sys.path.insert(0, {root!r}); sys.argv[0] = 'ragon-admin'; "
             "from dreamference.cli import main; main()"
         )
+        if os.name == WINDOWS_OS_NAME:
+            from pip._vendor.distlib.scripts import ScriptMaker
+
+            target = Path(path)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory() as src_dir:
+                script_name = target.stem
+                Path(src_dir, script_name).write_text(
+                    f"#!python -I\n{code}\n", encoding="utf-8", newline="\n"
+                )
+                maker: Any = ScriptMaker(src_dir, str(target.parent))
+                maker.clobber = True
+                maker.executable = sys.executable
+                made = Path(maker.make(script_name)[0])
+                if made != target:
+                    made.replace(target)
+            return
         with Path(path).open("w") as handle:
             handle.write(
                 f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -I -c {shlex.quote(code)} "$@"\n'
@@ -694,7 +732,7 @@ class EgressAudit:
             with Path(str(Path(config, "node-id"))).open("w") as handle:
                 handle.write(f"{uuid.uuid4()}\n")
             Path(bin_dir).mkdir(exist_ok=True, parents=True)
-            cls.write_admin(str(Path(bin_dir, "ragon-admin")))
+            cls.write_admin(str(Path(bin_dir, ADMIN_BIN_NAME)))
         except OSError:
             return False
         return True
@@ -715,7 +753,7 @@ class EgressAudit:
         """
         from dreamference.chat.image_search_mcp import ImageSearchMcp
 
-        return ImageSearchMcp.probe(str(Path(user_home, ".local", "bin", "ragon-admin")), env)
+        return ImageSearchMcp.probe(str(Path(user_home, ".local", "bin", ADMIN_BIN_NAME)), env)
 
     @classmethod
     def stored_images(cls) -> set:
@@ -1334,7 +1372,7 @@ class EgressAudit:
             if page:
                 page.stop()
                 cls.preview_url = None
-            shutil.rmtree(work_dir, ignore_errors=True)
+            _remove_work_dir(work_dir)
         return verdict.exit_code
 
     @classmethod
@@ -1438,7 +1476,7 @@ class EgressAudit:
                 IdeEditorSession.annotate(path, node, outside)
                 _say(f"💡 Full result: {path}")
         finally:
-            shutil.rmtree(work_dir, ignore_errors=True)
+            _remove_work_dir(work_dir)
         return verdict.exit_code
 
     @classmethod
