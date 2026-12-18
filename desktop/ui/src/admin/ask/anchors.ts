@@ -95,6 +95,33 @@ export function findAnchor(root: ParentNode, destination: AskDestination & { con
   return element.closest("[hidden],[aria-hidden='true'],[inert]") ? null : element;
 }
 
+/** Draws a control a page shows only on demand; it is asked with the control's id and the destination's row. */
+export type AskDrawer = (control: string, row?: string) => void;
+
+const drawers = new Set<{ page: Area; prefix: string; draw: AskDrawer }>();
+
+/**
+ * Registers controls a page draws only on demand, by id prefix: the per-person limits live in a person's
+ * details, which are on the page only while a person is open (spec §18.3 rows 22 and 23). "Take me there"
+ * asks the page to draw such a control before it looks for it. Returns the unregistration.
+ */
+export function drawOnReach(page: Area, prefix: string, draw: AskDrawer): () => void {
+  const entry = { page, prefix, draw };
+  drawers.add(entry);
+  return () => { drawers.delete(entry); };
+}
+
+/** Asks the page in view to draw a destination's control it shows only on demand; false when none draws it. */
+export function askToDraw(page: Area, control: string, row?: string): boolean {
+  let asked = false;
+  for (const entry of drawers) {
+    if (entry.page !== page || (control !== entry.prefix && !control.startsWith(`${entry.prefix}.`))) continue;
+    entry.draw(control, row);
+    asked = true;
+  }
+  return asked;
+}
+
 /** What "take me there" needs from the shell: select the node and open the page, resolving once rendered. */
 export interface AskNavigator {
   open(page: Area, node: string): Promise<void>;
@@ -116,7 +143,10 @@ export async function takeMeThere(navigator: AskNavigator, destination: AskDesti
   later: (run: () => void, ms: number) => void = (run, ms) => { setTimeout(run, ms); }): Promise<boolean> {
   await navigator.open(destination.page, destination.node);
   if (destination.control === undefined) return true;
-  const element = findAnchor(navigator.root(), { ...destination, control: destination.control });
+  const named = { ...destination, control: destination.control };
+  // A control the page draws only on demand: ask for it, then let the page render it.
+  if (!findAnchor(navigator.root(), named) && askToDraw(destination.page, destination.control, destination.row)) await navigator.open(destination.page, destination.node);
+  const element = findAnchor(navigator.root(), named);
   if (!element) return false;
   for (let fold = element.closest("details"); fold; fold = fold.parentElement?.closest("details") ?? null) {
     (fold as HTMLDetailsElement).open = true;
