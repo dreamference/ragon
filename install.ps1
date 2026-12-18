@@ -1399,6 +1399,28 @@ try {
         }
     }
 
+    # The pinned plugin mirror (S26, V18): plugins-mirror.tar.zst, checked against SHA256SUMS
+    # before anything is placed, and installed beside the bin folder (and under the node root on
+    # a node install). Earlier releases without one install normally.
+    $PluginMirror = $null
+    $MirrorName = "plugins-mirror.tar.zst"
+    if ($null -ne $Signed -and $Signed.ContainsKey($MirrorName) -and -not $Assets.ContainsKey($MirrorName)) {
+        $Where = if ($Source) { "$Source does not hold it" } else { "release $Tag does not carry it" }
+        Fail "SHA256SUMS lists $MirrorName, but $Where; nothing was installed."
+    }
+    if ($Assets.ContainsKey($MirrorName)) {
+        if (-not $Assets.ContainsKey("SHA256SUMS")) {
+            Say "  release $Tag has no SHA256SUMS to check $MirrorName against; leaving the plugin mirror out"
+        } else {
+            $AllSums = $Signed
+            if ($null -eq $AllSums) { $AllSums = Read-Sums (Get-Asset "SHA256SUMS") }
+            if (-not $AllSums.ContainsKey($MirrorName)) { Fail "SHA256SUMS has no checksum for $MirrorName; nothing was installed." }
+            $PluginMirror = Get-Asset $MirrorName
+            $Actual = (Get-FileHash -Algorithm SHA256 -Path $PluginMirror).Hash.ToLower()
+            if ($Actual -ne $AllSums[$MirrorName]) { Fail "$MirrorName does not match its checksum in SHA256SUMS; nothing was installed." }
+        }
+    }
+
     # -- install ---------------------------------------------------------------------------------
 
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
@@ -1415,6 +1437,17 @@ try {
             Move-Item -Force -Path $Destination -Destination $Aside
         }
         Move-Item -Force -Path (Join-Path $Work "$Name.exe") -Destination $Destination
+    }
+
+    $PluginMirrorInstalled = $null
+    if ($PluginMirror) {
+        $MirrorParent = Split-Path -Parent $InstallDir
+        New-Item -ItemType Directory -Force -Path $MirrorParent | Out-Null
+        $MirrorStage = Join-Path $MirrorParent ".$MirrorName.new"
+        $MirrorDest = Join-Path $MirrorParent $MirrorName
+        Move-Item -Force -Path $PluginMirror -Destination $MirrorStage
+        Move-Item -Force -Path $MirrorStage -Destination $MirrorDest
+        $PluginMirrorInstalled = $MirrorDest
     }
 
     # The NSIS installer, silent (/S): no administrator, no window, and the app is not started.
@@ -1654,6 +1687,12 @@ if ($Role -eq "node") {
         $Binaries = @($Ready | ForEach-Object { Join-Path $InstallDir "$_.exe" })
         if ($EngineArgs.Count -eq 0) { $EngineArgs = Get-DefaultEngineArgs $NodePaths.Models $Port }
         $Healthy = Install-RagonNode $NodePaths $Tag $Binaries $NodeEngineZip $NodeTools $NodeHooks @() $EngineArgs $NodeSshdConfig $Port 60 $NodeExpect $NodeTrustedAlso $NodeWeb
+        if ($PluginMirrorInstalled -and (Test-Path -LiteralPath $NodePaths.Root)) {
+            $NodeMirrorStage = Join-Path $NodePaths.Root ".plugins-mirror.tar.zst.new"
+            $NodeMirrorDest = Join-Path $NodePaths.Root "plugins-mirror.tar.zst"
+            Copy-Item -Force -LiteralPath $PluginMirrorInstalled -Destination $NodeMirrorStage
+            Move-Item -Force -LiteralPath $NodeMirrorStage -Destination $NodeMirrorDest
+        }
     } finally {
         if ($NodeEngineZip) { Remove-Item -Force -Path $NodeEngineZip -ErrorAction SilentlyContinue }
         if ($NodeExpect.SidecarZip) { Remove-Item -Force -Path $NodeExpect.SidecarZip -ErrorAction SilentlyContinue }

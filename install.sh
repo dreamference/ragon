@@ -1124,6 +1124,32 @@ if [ "$APP" = 1 ] && [ "$os" = "unknown-linux-gnu" ]; then
     fi
 fi
 
+# The pinned plugin mirror (S26, V18): plugins-mirror.tar.zst, checked against the signed
+# SHA256SUMS before anything is placed, and installed at $INSTALL_DIR/plugins-mirror.tar.zst so
+# the primary serves it offline. Earlier releases without one install normally.
+PLUGIN_MIRROR=""
+MIRROR_ASSET="plugins-mirror.tar.zst"
+mirror_listed=""
+if [ -f "$WORK/SHA256SUMS" ]; then
+    mirror_listed="$(manifest_digest "$MIRROR_ASSET")"
+fi
+if [ -n "$mirror_listed" ] && [ -z "$(asset_url "$MIRROR_ASSET")" ]; then
+    fail "SHA256SUMS lists $MIRROR_ASSET, but release $TAG does not carry it; nothing was installed."
+fi
+if [ -n "$(asset_url "$MIRROR_ASSET")" ]; then
+    if ! { [ -f "$WORK/SHA256SUMS" ] || fetch SHA256SUMS; }; then
+        say "⚠️  Release $TAG has no SHA256SUMS to check $MIRROR_ASSET against; the plugin mirror is left out."
+    else
+        wanted="$(manifest_digest "$MIRROR_ASSET")"
+        [ -n "$wanted" ] || fail "SHA256SUMS has no checksum for $MIRROR_ASSET; nothing was installed."
+        say "📦 Downloading the plugin mirror ($MIRROR_ASSET) ..."
+        fetch "$MIRROR_ASSET" || fail "${FETCH_ERR:+$FETCH_ERR: }could not download $MIRROR_ASSET; nothing was installed."
+        [ "$(sha256 "$WORK/$MIRROR_ASSET")" = "$wanted" ] \
+            || fail "$MIRROR_ASSET does not match its checksum in SHA256SUMS; nothing was installed."
+        PLUGIN_MIRROR="$MIRROR_ASSET"
+    fi
+fi
+
 # Everything is checked before anything is placed. Each file is renamed over the old one, so a
 # running session keeps its binary and a new one never sees a half-written file.
 mkdir -p "$INSTALL_DIR/bin" "$LINK_DIR"
@@ -1142,6 +1168,10 @@ for name in $INSTALLED; do
     # `ragon-delegate` is linked: the delegation plugin runs it, and must not depend on which `ragon` is installed.
     case "$name" in ragon-automation-run-one|ragon-automations|codex-code-mode-host|ragon-signal) ;; *) link "$INSTALL_DIR/bin/$name" "$name" ;; esac
 done
+if [ -n "$PLUGIN_MIRROR" ]; then
+    install -m 0644 "$WORK/$PLUGIN_MIRROR" "$INSTALL_DIR/.$PLUGIN_MIRROR.new"
+    mv -f "$INSTALL_DIR/.$PLUGIN_MIRROR.new" "$INSTALL_DIR/$PLUGIN_MIRROR"
+fi
 # What was installed, for `node provision`'s state probe and drift report.
 printf '%s\n' "$TAG" > "$INSTALL_DIR/VERSION"
 say "✅ Installed$INSTALLED in $INSTALL_DIR/bin"
