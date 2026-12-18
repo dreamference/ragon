@@ -1053,6 +1053,40 @@ mod tests {
         assert!(!f.member("voice").unwrap().running() && !f.member("images").unwrap().running());
     }
 
+    /// W16 (12-18): images verified, then yielded to voice, which died of an access violation
+    /// (0xC0000005) during its first request. Voice is restarted after 1 s, the crash shows in its
+    /// line, and images keeps waiting for its next request.
+    #[test]
+    fn an_access_violation_during_an_on_demand_switch_restarts_that_sidecar_after_one_second() {
+        const ACCESS_VIOLATION: i32 = 0xC000_0005_u32 as i32;
+        let (images, voice) = (healthy_script(), healthy_script());
+        let mut f = fleet(vec![plan("images", 8768, Tier::Small, ""), plan("voice", 8100, Tier::Small, "")], &[images.clone(), voice.clone()], Arc::default());
+        let mut now = Instant::now();
+        f.tick(now);
+        f.request_start("images");
+        f.tick(now);
+        now += Duration::from_secs(1);
+        f.tick(now);
+        assert_eq!(f.member("images").unwrap().state(), State::Healthy);
+        f.request_start("voice");
+        f.tick(now);
+        now += Duration::from_secs(1);
+        f.tick(now);
+        assert_eq!(f.member("voice").unwrap().state(), State::Healthy);
+        let _ = f.changes(now);
+        voice.0.lock().unwrap().exit_next = Some(ACCESS_VIOLATION);
+        now += Duration::from_secs(2);
+        f.tick(now);
+        assert_eq!(f.changes(now), vec!["L-voice (voice): restarting in 1 s (exit -1073741819)".to_string()]);
+        let _ = (f.state(now), f.status_lines(now), f.advertised());
+        now += Duration::from_secs(1);
+        f.tick(now);
+        assert!(f.member("voice").unwrap().running(), "{:?}", f.status_lines(now));
+        assert_eq!(voice.0.lock().unwrap().starts, 2);
+        assert_eq!(f.member("images").unwrap().hold(), &Hold::Demand);
+        assert_eq!(images.0.lock().unwrap().starts, 1);
+    }
+
     #[test]
     fn on_the_small_tier_a_port_retry_never_starts_a_second_on_demand_sidecar() {
         let (images, voice) = (healthy_script(), healthy_script());

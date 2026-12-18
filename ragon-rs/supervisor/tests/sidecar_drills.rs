@@ -1,7 +1,8 @@
 //! Drills of the sidecar framework (src/fleet.rs, src/sidecar.rs) with the real binaries: the
 //! supervisor runs the stand-in engine as its engine and, from a descriptors' folder, the stand-in
 //! again as a sidecar (tests/sidecars/standin.json, the example a piece copies). They run on every
-//! platform `cargo test` runs on; on Windows they are the bar rows W9 and W11 drills.
+//! platform `cargo test` runs on; on Windows they are the bar rows W9 and W11 drills, and the W16
+//! access-violation restart on a node that runs jobs.
 
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -38,12 +39,17 @@ fn layout(name: &str, port: u16, descriptors: &[(&str, String)]) -> (PathBuf, Pa
 }
 
 fn run(state: &Path, dir: &Path) -> Child {
+    run_with(state, dir, &[])
+}
+
+fn run_with(state: &Path, dir: &Path, extra: &[&str]) -> Child {
     let engine_port = free_port();
     Command::new(SUPERVISOR)
         .args(["server", "run", "--state-dir"])
         .arg(state)
         .args(["--port", &engine_port.to_string(), "--sidecars-dir"])
         .arg(dir)
+        .args(extra)
         .args(["--", STANDIN, "--port", &engine_port.to_string()])
         .spawn()
         .unwrap()
@@ -147,5 +153,72 @@ fn a_sidecar_that_keeps_failing_is_stopped_after_five_and_the_engine_keeps_runni
     assert!(stopped.ends_with("`ragon server sidecar start flaky` tries again"), "{stopped}");
     let status = std::fs::read_to_string(state.join("status.txt")).unwrap();
     assert!(status.contains("state: healthy"), "{status}");
+    stop(sup, &state);
+}
+
+/// W16 (12-18): on a node that runs jobs, image search yielded to voice, which died of an access
+/// violation (0xC0000005) during its first request; the service's loop stopped there with every
+/// child gone. Voice is restarted after 1 s, its line says the exit, and status.txt stays fresh.
+#[test]
+fn an_access_violation_after_an_on_demand_switch_is_restarted_and_the_status_stays_fresh() {
+    const ACCESS_VIOLATION: i32 = 0xC000_0005_u32 as i32;
+    let (images_port, voice_port) = (free_port(), free_port());
+    let on_demand = |id: &str, extra: &str| {
+        DESCRIPTOR.replace("\"standin\"", &format!("\"{id}\"")).replace("\"{data}/pid\"", &format!("\"{{data}}/pid\"{extra}"))
+    };
+    let (state, dir) = layout(
+        "access-violation",
+        images_port,
+        &[("images", on_demand("images", "")), ("speech", on_demand("speech", &format!(", \"--exit-code\", \"{ACCESS_VIOLATION}\"")))],
+    );
+    let root = state.parent().unwrap().to_path_buf();
+    // Both on demand on every tier, each on its own port.
+    let policy = POLICY.replacen("\"sidecars\": {", "\"sidecars\": {\"images\": {\"share_mb\": 512, \"shed_rank\": 1, \"start\": {\"64\": \"on_demand\", \"128\": \"on_demand\"}}, \"speech\": {\"share_mb\": 512, \"shed_rank\": 2, \"start\": {\"64\": \"on_demand\", \"128\": \"on_demand\"}}, ", 1);
+    std::fs::write(dir.join("policy.json"), policy).unwrap();
+    std::fs::write(root.join("sidecars.json"), format!("{{\"images\": {{\"ports\": {{\"http\": {images_port}}}}}, \"speech\": {{\"ports\": {{\"http\": {voice_port}}}}}}}")).unwrap();
+    let jobs = root.join("jobs");
+    let sup = run_with(&state, &dir, &["--jobs-dir", &jobs.display().to_string()]);
+    let request = |id: &str| {
+        let out = Command::new(SUPERVISOR).args(["server", "sidecar", "start", id, "--state-dir"]).arg(&state).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    };
+    wait_for(&state, "speech", 30, "on demand: not running");
+    request("images");
+    wait_for(&state, "images", 30, "): running");
+    request("speech");
+    wait_for(&state, "speech", 30, "): running");
+    wait_for(&state, "images", 10, "on demand: not running");
+    let pid_file = root.join("speech").join("pid");
+    let first: u32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+    // Its first request ends it with the access violation's code.
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", voice_port)).unwrap();
+    use std::io::{Read, Write};
+    stream.write_all(b"GET /exit HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+    let _ = stream.read_to_end(&mut Vec::new());
+    let until = Instant::now() + Duration::from_secs(30);
+    loop {
+        let again = std::fs::read_to_string(&pid_file).ok().and_then(|p| p.trim().parse::<u32>().ok()).is_some_and(|p| p != first);
+        if again && line(&state, "speech").contains("): running") {
+            break;
+        }
+        assert!(Instant::now() < until, "speech not back: {}", line(&state, "speech"));
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let code = if cfg!(windows) { ACCESS_VIOLATION } else { ACCESS_VIOLATION & 0xff };
+    let log = std::fs::read_to_string(state.join("supervisor.log")).unwrap();
+    assert!(log.contains(&format!("Stand-in (speech): restarting in 1 s (exit {code})")), "{log}");
+    // The loop goes on: status.txt is written again with the supervisor's pid.
+    let updated = |key: &str| {
+        let text = std::fs::read_to_string(state.join("status.txt")).unwrap_or_default();
+        text.lines().find_map(|l| l.strip_prefix(&format!("{key}: ")).map(str::to_string)).unwrap_or_default()
+    };
+    let before = updated("updated");
+    let until = Instant::now() + Duration::from_secs(10);
+    while updated("updated") == before {
+        assert!(Instant::now() < until, "status.txt not written since {before}");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert_eq!(updated("supervisor_pid"), sup.id().to_string());
+    assert_eq!(updated("state"), "healthy");
     stop(sup, &state);
 }

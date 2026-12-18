@@ -36,6 +36,11 @@ path = "src/bin/ragon-standin-engine.rs"
 name = "ragon-job-standin"
 path = "src/bin/ragon-job-standin.rs"
 
+[features]
+# The drill binary only, never a release: `run` panics in its loop once a `drill-panic` file is in
+# the state directory, so a drill on Windows sees the service end and come back (src/main.rs).
+drill-panic = []
+
 [dependencies]
 # The Windows node's model receive (src/model_inbox.rs): the sender's tar stream and the blobs' hashes.
 sha1 = "0.10"
