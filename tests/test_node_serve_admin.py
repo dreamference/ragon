@@ -1332,8 +1332,15 @@ def test_job_start_binds_non_empty_admin_and_holds_change_lock_until_terminal(me
     assert allowed["ok"] is True
 
 
-def test_member_inline_receipt_answers_past_the_lock_and_holds_its_request_id(member, units):
+def test_member_inline_receipt_answers_past_the_lock_and_holds_its_request_id(
+    member, units, monkeypatch
+):
+    from dreamference.admin.job_units import NativeJobUnits
     from dreamference.admin.jobs import AdminJobs
+    from dreamference.admin.runner import AdminRunner
+
+    monkeypatch.setattr(AdminRunner, "platform_name", classmethod(lambda cls: "linux"))
+    monkeypatch.setattr(NativeJobUnits, "platform", classmethod(lambda cls: "linux"))
 
     key, inputs = "d" * 64, {"switch": "diffusion_sidecar", "on": True}
     kept = {"ok": True, "summary": "switched", "fields": {}, "log": [], "once": {}}
