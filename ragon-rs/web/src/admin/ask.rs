@@ -157,7 +157,10 @@ impl Reference {
         self.controls.iter().any(|control| control.page == page && control.id == id)
     }
 
-    /// The best entries for `query`, the current page and control first among equals.
+    /// The best entries for `query`, the current page and control first among equals, then every other
+    /// control of the current page: the box can point at any of them even when the words share none with
+    /// its id ("outstanding invitations" for `node.user.invites`, "failed actions" for
+    /// `audit.search.result`).
     fn search(&self, query: &str, page: Option<&str>, control: Option<&str>) -> Vec<&Doc> {
         let words = words(query);
         let mut scored: Vec<(usize, usize, &Doc)> = self
@@ -167,7 +170,7 @@ impl Reference {
             .filter_map(|(order, doc)| {
                 let hits = words.iter().filter(|word| doc.text.contains(word.as_str())).count();
                 let here = usize::from(doc.page.is_some() && doc.page.as_deref() == page) + 3 * usize::from(control.is_some_and(|id| doc.id == id));
-                (hits > 0 || here >= 3).then_some((hits * 4 + here, order, doc))
+                (hits > 0 || here > 0).then_some((hits * 4 + here, order, doc))
             })
             .collect();
         scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
@@ -1372,6 +1375,28 @@ mod tests {
         let ids: Vec<&str> = hits.iter().take(20).map(|doc| doc.id.as_str()).collect();
         assert!(ids.contains(&"node.user.invite.expires"), "{ids:?}");
         assert!(!reference().search("backup schedule time", None, None).is_empty());
+    }
+
+    #[test]
+    fn every_control_of_the_page_in_view_reaches_the_model_after_the_matching_ones() {
+        let reference = reference();
+        for (page, words, control) in [
+            ("accounts", "Show me outstanding invitations.", "node.user.invites"),
+            ("audit", "Where is the failed actions filter?", "audit.search.result"),
+        ] {
+            let prompt = messages(reference, &question(page, words), &[]);
+            let system = prompt[0]["content"].as_str().unwrap();
+            let excerpt = &system[system.find("REFERENCE:").unwrap()..];
+            assert!(excerpt.contains(&format!("control {control} on page {page} ")), "{control} for {words:?}:\n{excerpt}");
+            assert!(system.len() <= EXCERPT_MAX + INSTRUCTIONS.len() + 8, "{}", system.len());
+        }
+        // Matching entries still come first: the page's other controls only follow them.
+        let hits = reference.search("where do I set the invite expiry", Some("accounts"), None);
+        let expiry = hits.iter().position(|doc| doc.id == "node.user.invite.expires").unwrap();
+        let unmatched = hits.iter().position(|doc| doc.id == "node.user.invites").unwrap();
+        assert!(expiry < unmatched, "{expiry} {unmatched}");
+        // Another page's controls do not come along unmatched.
+        assert!(reference.search("zzzz", Some("accounts"), None).iter().all(|doc| doc.page.as_deref() == Some("accounts")));
     }
 
     #[test]
