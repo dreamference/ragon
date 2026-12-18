@@ -10,7 +10,7 @@ import re
 from pathlib import Path
 
 import pytest
-from conftest import REAL_AIRGAPPED_BINARY
+from conftest import REAL_AIRGAPPED_BINARY, write_python_standin
 
 import dreamference.config.airgapped_resolver as resolver_mod
 import dreamference.config.dreamference_config as cfg_mod
@@ -124,16 +124,18 @@ def test_only_on_is_described_as_having_no_network():
 def _answering(tmp_path, case) -> str:
     """A `ragon` that answers as the case says: its output and exit status, never, or not at all."""
     if case.get("timeout"):
-        text = "#!/bin/sh\nexec sleep 30\n"
+        body = "import time\ntime.sleep(30)\n"
     elif case["stdout"] is None:
         return str(tmp_path / "missing" / "ragon")
     else:
-        (tmp_path / "stdout").write_text(case["stdout"])
-        text = f"#!/bin/sh\ncat '{tmp_path / 'stdout'}'\nexit {case['status']}\n"
-    binary = tmp_path / "ragon"
-    binary.write_text(text)
-    binary.chmod(0o755)
-    return str(binary)
+        stdout_file = tmp_path / "stdout"
+        stdout_file.write_text(case["stdout"], encoding="utf-8")
+        body = (
+            "import pathlib, sys\n"
+            f"sys.stdout.write(pathlib.Path({str(stdout_file)!r}).read_text(encoding='utf-8'))\n"
+            f"raise SystemExit({int(case['status'])})\n"
+        )
+    return str(write_python_standin(tmp_path, "ragon", body))
 
 
 @pytest.mark.parametrize("case", CASES["answer"], ids=[case["name"] for case in CASES["answer"]])

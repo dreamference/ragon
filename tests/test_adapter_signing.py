@@ -9,6 +9,7 @@ import ast
 import hashlib
 import importlib.util
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -303,13 +304,35 @@ def step(name: str) -> dict[str, object]:
     return next(s for s in steps() if s.get("name") == name)
 
 
+def _bash_executable() -> str:
+    found = shutil.which("bash")
+    if found or os.name != "nt":
+        return found or "bash"
+    git_bin = shutil.which("git")
+    roots = [
+        *([Path(git_bin).resolve().parents[1]] if git_bin else []),
+        Path(os.environ.get("PROGRAMFILES", r"C:\Program Files")) / "Git",
+    ]
+    candidates = [
+        root.joinpath(*rel)
+        for root in roots
+        for rel in (("bin", "bash.exe"), ("usr", "bin", "bash.exe"))
+    ]
+    return next((str(c) for c in candidates if c.is_file()), "bash")
+
+
 def test_every_run_block_of_the_workflow_parses_with_bash_n(tmp_path: Path) -> None:
     blocks = [str(s["run"]) for s in steps() if "run" in s]
     assert len(blocks) >= 5
+    bash_bin = _bash_executable()
     for number, block in enumerate(blocks):
         script = tmp_path / f"run-{number}.sh"
-        script.write_text(re.sub(r"\$\{\{[^}]*\}\}", "placeholder", block))
-        result = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True)
+        script.write_text(
+            re.sub(r"\$\{\{[^}]*\}\}", "placeholder", block),
+            encoding="utf-8",
+            newline="\n",
+        )
+        result = subprocess.run([bash_bin, "-n", str(script)], capture_output=True, text=True)
         assert result.returncode == 0, f"block {number}: {result.stderr}"
 
 

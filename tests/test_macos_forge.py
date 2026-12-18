@@ -26,6 +26,13 @@ ROOT = Path(__file__).resolve().parent.parent
 FORGE = ROOT / "scripts" / "macos" / "forge"
 WORKFLOW = ROOT / ".github" / "workflows" / "forge-mac.yml"
 SCRIPTS = sorted(FORGE.glob("*.sh"))
+needs_macos_forge_bash = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason=(
+        "scripts/macos/forge/*.sh are macOS-only POSIX bash build, signing, "
+        "and LaunchDaemon scripts (Windows forge uses forge/windows/)"
+    ),
+)
 
 
 def run(
@@ -65,6 +72,7 @@ def test_the_pin_is_complete() -> None:
     assert re.search(r"^GO_DARWIN_ARM64_SHA256=[0-9a-f]{64}$", text, re.M)
 
 
+@needs_macos_forge_bash
 def test_an_unpinned_value_is_refused(tmp_path: Path) -> None:
     env = pin(tmp_path / "p", FORGE_COMMIT="UNSET")
     result = run(
@@ -76,6 +84,7 @@ def test_an_unpinned_value_is_refused(tmp_path: Path) -> None:
     assert "FORGE_COMMIT" in result.stdout + result.stderr
 
 
+@needs_macos_forge_bash
 def test_dry_run_prints_the_plan_and_creates_nothing(tmp_path: Path) -> None:
     work, out = tmp_path / "w", tmp_path / "o"
     for name in ("build.sh", "sign.sh", "test_upstream.sh"):
@@ -143,6 +152,7 @@ def stand_ins(tmp_path: Path, make_body: str = "") -> tuple[dict[str, str], Path
     return env, repo
 
 
+@needs_macos_forge_bash
 def test_two_builds_are_byte_identical_and_reproduce_passes(tmp_path: Path) -> None:
     env, _ = stand_ins(tmp_path)
     for tag in "ab":
@@ -156,6 +166,7 @@ def test_two_builds_are_byte_identical_and_reproduce_passes(tmp_path: Path) -> N
     assert "Reproducible" in done.stdout
 
 
+@needs_macos_forge_bash
 def test_reproduce_fails_on_a_difference_and_on_no_sum(tmp_path: Path) -> None:
     for name, body in (("a", "x"), ("b", "y")):
         (tmp_path / name).mkdir()
@@ -176,6 +187,7 @@ def test_reproduce_fails_on_a_difference_and_on_no_sum(tmp_path: Path) -> None:
     )
 
 
+@needs_macos_forge_bash
 def test_a_moved_tag_fails_the_build(tmp_path: Path) -> None:
     env, _ = stand_ins(tmp_path)
     env.update(pin(tmp_path / "pin2", **{**_read(env), "FORGE_COMMIT": "0" * 40}))
@@ -186,6 +198,7 @@ def test_a_moved_tag_fails_the_build(tmp_path: Path) -> None:
     assert not (tmp_path / "o" / "forgejo").exists()
 
 
+@needs_macos_forge_bash
 def test_a_wrong_go_sum_fails_the_build(tmp_path: Path) -> None:
     env, _ = stand_ins(tmp_path)
     env.update(pin(tmp_path / "pin2", **{**_read(env), "GO_DARWIN_ARM64_SHA256": "1" * 64}))
@@ -204,6 +217,7 @@ def _read(env: dict[str, str]) -> dict[str, str]:
     )
 
 
+@needs_macos_forge_bash
 def test_upstream_tests_run_the_sqlite_target_and_a_failure_fails(tmp_path: Path) -> None:
     env, _ = stand_ins(
         tmp_path, make_body='echo x > forgejo\necho "make $@" >> "$LOG"\nexit "${MAKE_EXIT:-0}"\n'
@@ -225,6 +239,7 @@ def test_upstream_tests_run_the_sqlite_target_and_a_failure_fails(tmp_path: Path
     assert bad.returncode == 2
 
 
+@needs_macos_forge_bash
 def test_sign_dry_run_signs_with_the_hardened_runtime_then_notarises(tmp_path: Path) -> None:
     plan = run([str(FORGE / "sign.sh"), str(tmp_path)], env={"DRY_RUN": "1"}).stdout
     lines = [line for line in plan.splitlines() if line.startswith("+")]
@@ -257,6 +272,7 @@ def install(tmp_path: Path, *extra: str) -> subprocess.CompletedProcess[str]:
     )  # fmt: skip
 
 
+@needs_macos_forge_bash
 def test_the_daemons_render_to_valid_plists_with_every_placeholder_filled(tmp_path: Path) -> None:
     done = install(tmp_path, "--root", str(tmp_path), "--dry-run")
     assert done.returncode == 0, done.stderr
@@ -277,6 +293,7 @@ def test_the_daemons_render_to_valid_plists_with_every_placeholder_filled(tmp_pa
     ]  # fmt: skip
 
 
+@needs_macos_forge_bash
 def test_the_installer_without_a_root_only_prints_and_refuses_bad_paths(tmp_path: Path) -> None:
     done = install(tmp_path, "--dry-run")
     assert "launchctl bootstrap system" in done.stdout and done.returncode == 0
@@ -332,6 +349,7 @@ def backup_stand_in(tmp_path: Path, dump_exit: int = 0) -> tuple[Path, Path, Pat
     return binary, data, tmp_path / "backups"
 
 
+@needs_macos_forge_bash
 @needs_sqlite3
 def test_the_backup_writes_a_set_with_a_consistent_snapshot_and_keeps_three(tmp_path: Path) -> None:
     binary, data, dest = backup_stand_in(tmp_path)
@@ -353,6 +371,7 @@ def test_the_backup_writes_a_set_with_a_consistent_snapshot_and_keeps_three(tmp_
     assert oct(newest.stat().st_mode & 0o777) == "0o700"
 
 
+@needs_macos_forge_bash
 def test_a_failed_dump_leaves_no_set(tmp_path: Path) -> None:
     binary, data, dest = backup_stand_in(tmp_path, dump_exit=1)
     result = run([str(FORGE / "backup.sh"), str(binary), str(data), str(dest)], check=False)
@@ -360,6 +379,7 @@ def test_a_failed_dump_leaves_no_set(tmp_path: Path) -> None:
     assert list(dest.iterdir()) == []
 
 
+@needs_macos_forge_bash
 def test_the_backup_dry_run_changes_nothing(tmp_path: Path) -> None:
     binary, data, dest = backup_stand_in(tmp_path)
     plan = run(
@@ -425,6 +445,7 @@ def test_the_workflow_run_blocks_parse_and_its_scripts_exist() -> None:
         assert (ROOT / path).exists(), path
 
 
+@needs_macos_forge_bash
 def test_published_digest_matches_signed_bytes(tmp_path: Path) -> None:
     scripts = tmp_path / "macos" / "forge"
     scripts.mkdir(parents=True)
@@ -462,6 +483,7 @@ def test_published_digest_matches_signed_bytes(tmp_path: Path) -> None:
     ]
 
 
+@needs_macos_forge_bash
 @needs_sqlite3
 def test_retention_ignores_unrelated_prefixed_entries(tmp_path: Path) -> None:
     binary, data, dest = backup_stand_in(tmp_path)
@@ -484,6 +506,7 @@ def test_retention_ignores_unrelated_prefixed_entries(tmp_path: Path) -> None:
     assert len(list(dest.glob("forge-*/dump.zip"))) == 2
 
 
+@needs_macos_forge_bash
 @needs_sqlite3
 def test_repeated_timestamp_preserves_the_published_set(tmp_path: Path) -> None:
     binary, data, dest = backup_stand_in(tmp_path)
@@ -500,6 +523,7 @@ def test_repeated_timestamp_preserves_the_published_set(tmp_path: Path) -> None:
     assert {p.name: p.read_bytes() for p in published.iterdir()} == expected
 
 
+@needs_macos_forge_bash
 @needs_sqlite3
 def test_simultaneous_publication_never_nests_or_replaces(tmp_path: Path) -> None:
     binary, data, dest = backup_stand_in(tmp_path)
@@ -558,6 +582,7 @@ def forge_signing(tmp_path: Path) -> tuple[list[str], Path, dict[str, str]]:
     return [str(tree / "forge" / "sign.sh"), str(out)], out, env
 
 
+@needs_macos_forge_bash
 @pytest.mark.parametrize("first_notary_exit", [0, 9])
 def test_sign_retry_keeps_build_sum_and_refreshes_shipped_sum(
     forge_signing: tuple[list[str], Path, dict[str, str]], first_notary_exit: int
@@ -577,6 +602,7 @@ def test_sign_retry_keeps_build_sum_and_refreshes_shipped_sum(
     assert (out / "forgejo.zip").read_bytes() == (out / "forgejo").read_bytes()
 
 
+@needs_macos_forge_bash
 @pytest.mark.parametrize("name", ["forgejo.sha256", "forgejo.unsigned.sha256"])
 def test_sign_refuses_linked_checksums(
     forge_signing: tuple[list[str], Path, dict[str, str]], name: str
@@ -595,6 +621,7 @@ def test_sign_refuses_linked_checksums(
     assert not (out / "forgejo.zip").exists()
 
 
+@needs_macos_forge_bash
 def test_sign_refuses_linked_binary(forge_signing: tuple[list[str], Path, dict[str, str]]) -> None:
     command, out, env = forge_signing
     binary = out / "forgejo"
@@ -607,6 +634,7 @@ def test_sign_refuses_linked_binary(forge_signing: tuple[list[str], Path, dict[s
     assert not (out / "forgejo.zip").exists()
 
 
+@needs_macos_forge_bash
 @pytest.mark.parametrize("name", ["forgejo.sha256", "forgejo.unsigned.sha256"])
 def test_sign_refuses_checksum_directories(
     forge_signing: tuple[list[str], Path, dict[str, str]], name: str
@@ -621,6 +649,7 @@ def test_sign_refuses_checksum_directories(
     assert not (out / "forgejo.zip").exists()
 
 
+@needs_macos_forge_bash
 @pytest.mark.parametrize(
     "contents", [b"", b"0" * 64 + b"  forgejo\n", b"x" * 8192], ids=["empty", "stale", "oversized"]
 )
@@ -636,6 +665,7 @@ def test_sign_refuses_invalid_build_sum(
     assert not (out / "forgejo.zip").exists()
 
 
+@needs_macos_forge_bash
 def test_failed_signed_sum_verification_keeps_previous_manifest(
     forge_signing: tuple[list[str], Path, dict[str, str]],
 ) -> None:

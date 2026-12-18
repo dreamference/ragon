@@ -1649,7 +1649,7 @@ def release_install(tmp_path, monkeypatch):
     def place(*names):
         (install_dir / "bin").mkdir(parents=True, exist_ok=True)
         for name in names:
-            path = install_dir / "bin" / name
+            path = install_dir / "bin" / (name + codex_branded_builder.EXE_SUFFIX)
             path.write_text("#!/bin/sh\n")
             path.chmod(0o755)
 
