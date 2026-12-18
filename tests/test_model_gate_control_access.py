@@ -93,8 +93,14 @@ def test_reading_requests_pass_with_their_params(method):
     assert verdict.reply is None
 
 
-def test_resume_subscribes_with_the_thread_id_only():
+def loaded(watch, *thread_ids, request_id="loaded-1"):
+    assert watch.from_watcher({"id": request_id, "method": "thread/loaded/list"}).forward
+    watch.to_watcher({"id": request_id, "result": {"data": list(thread_ids), "nextCursor": None}})
+
+
+def test_resume_subscribes_to_a_loaded_thread_with_the_thread_id_only():
     watch = mca.WatchFilter()
+    loaded(watch, "t1")
     ok = {"id": 1, "method": "thread/resume", "params": {"threadId": "t1"}}
     assert watch.from_watcher(ok).forward is ok
     for params in (
@@ -111,6 +117,21 @@ def test_resume_subscribes_with_the_thread_id_only():
         verdict = watch.from_watcher({"id": 2, "method": "thread/resume", "params": params})
         assert verdict.forward is None
         assert verdict.reply["error"]["code"] == mca.INVALID_REQUEST
+
+
+def test_resume_never_loads_a_thread_on_the_host():
+    watch = mca.WatchFilter()
+    resume = {"id": 1, "method": "thread/resume", "params": {"threadId": "t2"}}
+    assert watch.from_watcher(resume).forward is None
+    # Ids from other answers, from answers nobody asked for, or of other shapes teach nothing.
+    assert watch.from_watcher({"id": "l", "method": "thread/list"}).forward
+    watch.to_watcher({"id": "l", "result": {"data": ["t2"], "nextCursor": None}})
+    watch.to_watcher({"id": "never-asked", "result": {"data": ["t2"]}})
+    loaded(watch, None, 5, "", request_id="x")
+    assert watch.loaded == set()
+    assert watch.from_watcher(resume).forward is None
+    loaded(watch, "t2", request_id="y")
+    assert watch.from_watcher(resume).forward is resume
 
 
 def test_a_watcher_never_answers_a_server_request():
@@ -188,7 +209,7 @@ def test_answers_reach_the_watcher_once_and_only_for_its_own_requests():
     assert watch.to_watcher(answer) is None
     assert watch.to_watcher({"id": "b", "result": {}}) is None
     assert watch.to_watcher([answer]) is None
-    assert watch.pending == set()
+    assert watch.pending == {}
 
 
 @pytest.mark.parametrize("method", sorted(SERVER_NOTIFICATIONS))

@@ -19,11 +19,12 @@ The rules (each one fails closed):
   refused start is a refusal; no frame reaches the watcher before the start line exists.
 - A watcher's frames pass `WatchFilter`, an allow-list in both directions. Towards the host only
   `initialize`, `initialized` and reading requests pass; `thread/resume` (which subscribes the
-  connection to a thread's live events) passes with nothing but its `threadId`. Every other request
-  is answered here with -32600 and never reaches the host; a watcher's answer to a server request
-  is dropped, so a watcher can never send input, approvals, file writes or commands. Towards the
-  watcher only the answers to its own requests and an allow-list of thread, turn and item
-  notifications pass; server requests (approvals, user input, elicitations) never do.
+  connection to a thread's live events) passes with nothing but its `threadId`, and only for a
+  thread the host already has loaded. Every other request is answered here with -32600 and never
+  reaches the host; a watcher's answer to a server request is dropped, so a watcher can never
+  send input, approvals, file writes or commands. Towards the watcher only the answers to its
+  own requests and an allow-list of thread, turn and item notifications pass; server requests
+  (approvals, user input, elicitations) never do.
 - A frame that is not one JSON-RPC object (a batch, a non-object, an id that is not a string or an
   integer) closes the watch.
 - The end line is written in a `finally`, with the start line's id and the reason. A watch is
@@ -43,6 +44,7 @@ REFUSE: Final[str] = "refuse"
 INVALID_REQUEST: Final[int] = -32600
 OVERLOADED: Final[int] = -32001
 MAX_PENDING: Final[int] = 1024
+MAX_LOADED: Final[int] = 65536
 RECHECK_S: Final[float] = 60.0
 END_TRIES: Final[int] = 3
 END_RETRY_S: Final[float] = 1.0
@@ -159,10 +161,13 @@ class WatchFilter:
     """The read-only allow-list of one watcher's connection, in both directions.
 
     Attributes:
-        pending: The ids of the watcher's requests that went to the host and await an answer.
+        pending: The watcher's requests that went to the host and await an answer: id -> method.
+        loaded: The thread ids the host named in its answers to this watcher's
+            `thread/loaded/list`; only these may be resumed (subscribed to).
     """
 
-    pending: set[Any] = field(default_factory=set)
+    pending: dict[Any, str] = field(default_factory=dict)
+    loaded: set[str] = field(default_factory=set)
 
     @staticmethod
     def request_id(message: dict[str, Any]) -> tuple[bool, Any]:
@@ -178,9 +183,13 @@ class WatchFilter:
         """A JSON-RPC error answer made here."""
         return {"id": request_id, "error": {"code": code, "message": text}}
 
-    @classmethod
-    def allowed(cls, method: str, params: Any) -> bool:  # noqa: ANN401
-        """Whether a watcher's request may reach the host."""
+    def allowed(self, method: str, params: Any) -> bool:  # noqa: ANN401
+        """Whether a watcher's request may reach the host.
+
+        `thread/resume` passes with nothing but the `threadId` of a thread the host already has
+        loaded (named in this watcher's `thread/loaded/list` answers): resuming a thread that is
+        not loaded would start a session on the host (its MCP servers and hooks).
+        """
         if method not in WATCHER_REQUESTS:
             return False
         if method != "thread/resume":
@@ -189,7 +198,7 @@ class WatchFilter:
             isinstance(params, dict)
             and set(params) == RESUME_PARAMS
             and isinstance(params.get("threadId"), str)
-            and bool(params["threadId"])
+            and params["threadId"] in self.loaded
         )
 
     def from_watcher(self, message: Any) -> Verdict:  # noqa: ANN401
@@ -227,8 +236,19 @@ class WatchFilter:
             return Verdict(reply=self.refusal(request_id, INVALID_REQUEST, text))
         if len(self.pending) >= MAX_PENDING:
             return Verdict(reply=self.refusal(request_id, OVERLOADED, "Too many requests waiting."))
-        self.pending.add(request_id)
+        self.pending[request_id] = method
         return Verdict(forward=message)
+
+    def learn(self, method: str, result: Any) -> None:  # noqa: ANN401
+        """Remembers the loaded thread ids of a `thread/loaded/list` answer (bounded)."""
+        if method != "thread/loaded/list" or not isinstance(result, dict):
+            return
+        ids = result.get("data")
+        if not isinstance(ids, list):
+            return
+        for thread_id in ids:
+            if isinstance(thread_id, str) and thread_id and len(self.loaded) < MAX_LOADED:
+                self.loaded.add(thread_id)
 
     def to_watcher(self, message: Any) -> dict[str, Any] | None:  # noqa: ANN401
         """Decides one parsed message from the host to the watcher; None means it is dropped.
@@ -246,7 +266,7 @@ class WatchFilter:
         has_id, request_id = self.request_id(message)
         if method is None:
             if has_id and request_id in self.pending:
-                self.pending.discard(request_id)
+                self.learn(self.pending.pop(request_id), message.get("result"))
                 return message
             return None
         if "id" in message:
