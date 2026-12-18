@@ -621,7 +621,14 @@ async fn in_messages_delivery_the_answer_is_one_new_message_and_nothing_is_edite
     }
     tokio::time::sleep(Duration::from_secs(4)).await;
     let sent = requests(&log);
-    let sends: Vec<&Value> = sent.iter().filter(|r| r["method"] == "send").collect();
+    // The fixture delivers the question the moment signal-cli starts. On a loaded machine that can
+    // be before the bridge has connected to the fake web server, and the bridge then (correctly)
+    // acknowledges that it queued the question until the server answers. That notice is not a
+    // progress status line; what this test pins is the answer itself, sent once and never edited.
+    let sends: Vec<&Value> = sent
+        .iter()
+        .filter(|r| r["method"] == "send" && !r["params"]["message"].as_str().unwrap_or_default().contains("Queued; Ragon's web server isn't answering yet"))
+        .collect();
     assert_eq!(sends.len(), 1, "the whole answer, once, with no status line: {sends:?}");
     assert!(sends[0]["params"].get("editTimestamp").is_none(), "nothing is edited: {sends:?}");
     daemon.abort();
