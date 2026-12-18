@@ -703,6 +703,13 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     {
         std::process::exit(relay_forward::run_cli(&user_args[index + 1..]).await);
     }
+    // Codex's foreground `remote-control` makes its socket folder under the process's umask and then
+    // refuses that folder when the group may write to it; Ubuntu's default umask 002 failed it.
+    if let Some(index) = subcommand
+        && user_args[index] == "remote-control"
+    {
+        relay_forward::no_group_write();
+    }
     // `loop-guard` shows the loop guard's settings and what it has stopped (loop_guard.rs).
     if let Some(index) = subcommand
         && user_args[index] == "loop-guard"
