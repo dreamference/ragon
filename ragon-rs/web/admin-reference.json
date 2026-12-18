@@ -1982,6 +1982,29 @@
   },
   {
    "page": "nodes",
+   "id": "node.remove",
+   "kind": "action",
+   "action": "node.remove",
+   "perNode": false
+  },
+  {
+   "page": "nodes",
+   "id": "node.remove.name",
+   "kind": "field",
+   "action": "node.remove",
+   "field": "name",
+   "perNode": false
+  },
+  {
+   "page": "nodes",
+   "id": "node.remove.wipe",
+   "kind": "field",
+   "action": "node.remove",
+   "field": "wipe",
+   "perNode": false
+  },
+  {
+   "page": "nodes",
    "id": "node.undrain",
    "kind": "action",
    "action": "node.undrain",
@@ -3471,7 +3494,15 @@
     "cancel": true,
     "destructive": false
    },
-   "undo": null,
+   "undo": {
+    "action": "node.remove",
+    "carries": [],
+    "controls": [
+     "nodes/node.remove",
+     "nodes/node.remove.name",
+     "nodes/node.remove.wipe"
+    ]
+   },
    "proposable": false,
    "helpKey": "node.add",
    "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
@@ -3505,15 +3536,21 @@
      "helpKey": "node.remove.wipe"
     }
    },
-   "scope": "node",
+   "scope": "primary",
    "flags": {
     "long": true,
     "cuts": false,
     "network": false,
     "root": "none"
    },
-   "pages": [],
-   "controls": [],
+   "pages": [
+    "nodes"
+   ],
+   "controls": [
+    "nodes/node.remove",
+    "nodes/node.remove.name",
+    "nodes/node.remove.wipe"
+   ],
    "confirm": {
     "kind": "typed",
     "effect": "page",
@@ -3526,9 +3563,8 @@
     }
    },
    "undo": null,
-   "proposable": false,
-   "helpKey": "node.remove",
-   "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
+   "proposable": true,
+   "helpKey": "node.remove"
   },
   {
    "id": "node.reboot",
