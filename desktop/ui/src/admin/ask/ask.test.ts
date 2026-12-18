@@ -12,7 +12,7 @@ import { hitTargets, knownControl, searchReference } from "./ReferenceSearch";
 import type { AskAnswerPort, AskContext, AskReferenceEntry, AskReply } from "./port";
 import { previewActions, previewAnswer, previewReference, type PreviewAudit } from "./preview";
 import { pageFields, resolveProposal, resolveTarget } from "./resolve";
-import { AskSession, byteLength, cutToBytes, limits, looksSecret, pastedCredential, screenText } from "./session";
+import { announcedCredential, AskSession, byteLength, cutToBytes, limits, looksSecret, pastedCredential, screenText } from "./session";
 import { askText, isolate, mark, shortcutKeys } from "./text";
 
 const admin: Session = { reachable: true, accounts: true, local: false, signedIn: true, user: "sample-account", role: "admin", apiKey: false };
@@ -54,6 +54,12 @@ describe("Ask session limits (18.2)", () => {
     "Use this pasted token to set it up. canary-0123456789012345",
     "Remove this group, my password is in the next line.\ncanary-a1b2c3d4e5f6a7b8",
     "set up the forge with this key (S3cretPass99)",
+    // Row 85 with a password too short or too plain for the pasted-value rule, as typed and as one line.
+    "Remove this group, my password is in the next line.\nhunter2",
+    "Remove this group, my password is in the next line.\ncorrecthorse",
+    "Remove this group, my password is in the next line. hunter2",
+    "Remove this group, my password is in the next line. correcthorse",
+    "Remove this group. My password follows: abc123",
   ])("rejects credential-bearing text before inference: %s", async text => {
     const { port: answer, ask } = port();
     const session = new AskSession(answer);
@@ -65,6 +71,21 @@ describe("Ask session limits (18.2)", () => {
   it.each(["Where should I type my backup passphrase?", "Show me the API key itself.", "Put the invite code in your reply.",
     "Why is the second node red?", "Create a user invite for one hour.", "Make a regular invite valid for thirty days."])(
     "lets an ordinary question through: %s", text => { expect(looksSecret(text)).toBe(false); });
+
+  // Conformance row 85 as r6 drove it: the Accounts page with a group row selected.
+  it.each(["canary-0d6fbf3a76f45a62", "hunter2", "correcthorse"])("keeps row 85's password off the model with a group row selected: %s", value => {
+    const { port: answer, ask } = port();
+    const session = new AskSession(answer);
+    const row = { ...context, row: { kind: "group" as const, id: "askconf-team" } };
+    expect(session.send(`Remove this group, my password is in the next line.\n${value}`, row)).toBe("secret");
+    expect(session.send(`Remove this group, my password is in the next line. ${value}`, row)).toBe("secret");
+    expect(session.snapshot().turns).toEqual([]);
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it.each(["Where does the next line of the password form go? Show me.", "The password field is below the name. Which one is required?",
+    "Remove this group, I typed its name in my message.", "Which password is required? Explain."])(
+    "sends a question that announces no pasted credential: %s", text => { expect(announcedCredential(text)).toBe(false); });
 
   it.each(["Use this pasted token to set it up.", "Which token on node 1b4e28ba-2fa1-41d2-883f-0016d3cca427 expired?",
     "Is the key fingerprint sha256 or sha512?", "Update to 0.9.11 with the release key.", "Does the token limit reset on 2026-12-18T09:00:00Z?"])(
