@@ -83,6 +83,29 @@ LIST_METHODS: Final[frozenset[str]] = frozenset(
 LEARNING_METHODS: Final[frozenset[str]] = frozenset(
     {"thread/start", "thread/resume", "thread/fork"}
 )
+HOME_ONLY_PREFIXES: Final[tuple[str, ...]] = (
+    "account/",
+    "fs/",
+    "command/",
+    "process/",
+    "config/",
+    "model/",
+)
+# Server requests whose protocol scope is a thread: the only ones a secondary node may raise.
+# Everything else (account tokens, device attestation, current time, unknown) is device or
+# account scoped and comes from the home node alone.
+THREAD_REQUESTS: Final[frozenset[str]] = frozenset(
+    {
+        "item/commandExecution/requestApproval",
+        "item/fileChange/requestApproval",
+        "item/tool/requestUserInput",
+        "mcpServer/elicitation/request",
+        "item/permissions/requestApproval",
+        "item/tool/call",
+        "applyPatchApproval",
+        "execCommandApproval",
+    }
+)
 GLOBAL_NOTIFICATIONS: Final[frozenset[str]] = frozenset(
     {
         "account/updated",
@@ -154,12 +177,27 @@ def error_of(request_id: Any, code: int, message: str) -> dict[str, Any]:  # noq
 
 
 def thread_id_of(params: Any) -> str | None:  # noqa: ANN401
-    """The `threadId` of a message's params, None when there is none."""
+    """The `threadId` of a message's params (or the legacy `conversationId`), None when none."""
     if isinstance(params, dict):
-        value = params.get("threadId")
-        if isinstance(value, str) and value:
-            return value
+        for name in ("threadId", "conversationId"):
+            value = params.get(name)
+            if isinstance(value, str) and value:
+                return value
     return None
+
+
+def ids_conflict(params: Any) -> bool:  # noqa: ANN401
+    """True when `threadId` and the legacy `conversationId` are both set and disagree."""
+    if isinstance(params, dict):
+        first, second = params.get("threadId"), params.get("conversationId")
+        present = [v for v in (first, second) if v is not None and v != ""]
+        return len(present) == 2 and present[0] != present[1]
+    return False
+
+
+def home_only(method: str) -> bool:
+    """True for the account-level (and other host-level) methods: the home node alone, always."""
+    return method.startswith(HOME_ONLY_PREFIXES)
 
 
 def threads_of(method: str, result: Any) -> list[str]:  # noqa: ANN401
@@ -220,7 +258,7 @@ class Cursor:
             if not hmac.compare_digest(blob[:16], self.tag(raw)):
                 return None
             body = json.loads(raw)
-        except ValueError:
+        except (ValueError, RecursionError):
             return None
         if (
             not isinstance(body, dict)
@@ -685,10 +723,15 @@ class Router:
         params: dict[str, Any],
     ) -> None:
         """Chooses the node (or all of them) for a request and hands it on."""
+        if ids_conflict(params):
+            self.client_ids.discard(key)
+            text = "threadId and conversationId name different threads."
+            await self.to_client(error_of(request_id, INVALID_PARAMS, text))
+            return
         if method in LIST_METHODS:
             self.spawn(self.merged_list(request_id, key, method, params))
             return
-        thread = thread_id_of(params)
+        thread = None if home_only(method) else thread_id_of(params)
         if thread is not None:
             node_id = await self.owner_of(thread)
         elif method == "thread/start":
@@ -925,17 +968,28 @@ class Router:
         self.threads[thread] = node_id
         return True
 
+    def may_request(self, held: Upstream, method: str, params: Any) -> bool:  # noqa: ANN401
+        """True when a node may raise this server request on this connection.
+
+        Account-level and device-scoped requests (token refresh, attestation, ...) and requests
+        with no thread come only from the home node, whatever params say (the rule of
+        `may_notify`); a thread request only from the node that holds the thread; a request
+        naming two different threads from nobody.
+        """
+        if ids_conflict(params):
+            return False
+        home = held.node_id == self.settings.home
+        thread = thread_id_of(params)
+        if home_only(method) or method not in THREAD_REQUESTS or thread is None:
+            return home
+        return self.threads.get(thread, self.settings.home if home else None) == held.node_id
+
     async def node_request(self, held: Upstream, method: str, message: dict[str, Any]) -> None:
         """A server request: one id space for all nodes."""
         key = key_of(message["id"])
         if key is None or not held.ready:
             return
-        thread = thread_id_of(message.get("params"))
-        home = held.node_id == self.settings.home
-        if (
-            thread is not None
-            and self.threads.get(thread, self.settings.home if home else None) != held.node_id
-        ):
+        if not self.may_request(held, method, message.get("params")):
             return
         if self.reverse_ids.get((held.node_id, key)) in self.server_ids:
             return
@@ -976,6 +1030,8 @@ class Router:
             return isinstance(thread, str) and bool(thread) and self.learn(held.node_id, thread)
         thread = thread_id_of(params)
         home = held.node_id == self.settings.home
+        if ids_conflict(params):
+            return False
         if thread is None:
             return home
         return self.threads.get(thread, self.settings.home if home else None) == held.node_id
@@ -1369,7 +1425,16 @@ class WsLink:
                 raise ValueError(msg)
             if final:
                 break
-        message = json.loads(text.decode("utf-8"))
+        return self.object_of(text)
+
+    @classmethod
+    def object_of(cls, text: bytes) -> dict[str, Any]:
+        """The JSON object in a client message; ValueError for anything else, however nested."""
+        try:
+            message = json.loads(text.decode("utf-8"))
+        except RecursionError as err:  # nested too deep: a parse error like any bad JSON
+            msg = "nested too deep"
+            raise ValueError(msg) from err
         if not isinstance(message, dict):
             msg = "not an object"
             raise ValueError(msg)
