@@ -377,6 +377,7 @@
 /dreamference/accounts/accounts_enterprise_mode_change.py  @dreamference/nodes @dreamference/security
 /dreamference/accounts/accounts_enterprise_mode_admin.py   @dreamference/nodes @dreamference/security
 /dreamference/accounts/accounts_remote_policy.py @dreamference/nodes @dreamference/security
+/dreamference/accounts/accounts_control_watch.py @dreamference/nodes @dreamference/security
 # The 100,000 most common passwords (SecLists Pwdb_top-100000, MIT licence), lower-cased, offline.
 /dreamference/accounts/data/common_passwords.txt.gz @dreamference/nodes @dreamference/security
 /dreamference/accounts/data/common_passwords.LICENSE.txt @dreamference/nodes @dreamference/security
@@ -388,6 +389,7 @@
 /tests/test_admin_jobs.py                       @dreamference/nodes
 /tests/test_service_key_callers.py             @dreamference/nodes
 /tests/test_accounts_limiter.py               @dreamference/nodes @dreamference/security
+/tests/test_accounts_control_watch.py         @dreamference/nodes @dreamference/security
 /tests/test_accounts_service_start.py          @dreamference/nodes
 /tests/enterprise_certificates.py                  @dreamference/nodes @dreamference/security
 /tests/enterprise_fake_provider.py                 @dreamference/nodes @dreamference/security
