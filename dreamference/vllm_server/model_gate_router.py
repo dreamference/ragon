@@ -47,6 +47,7 @@ import secrets
 import struct
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Final, Protocol
 
 INVALID_REQUEST: Final[int] = -32600
@@ -1529,10 +1530,22 @@ class Dialer:
             raise ConnectionError(msg)
         return WsLink(reader, writer, server_side=False)
 
+    async def connect_local(self) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+        """This node's app-server: its unix socket, or on Windows the loopback port in that file."""
+        open_unix = getattr(asyncio, "open_unix_connection", None)
+        if open_unix is not None:
+            return await open_unix(str(self.socket_path), limit=HEAD_MAX)
+        try:
+            port = int(Path(str(self.socket_path)).read_text(encoding="utf-8").strip())
+        except ValueError as error:
+            msg = "invalid app-server endpoint port"
+            raise OSError(msg) from error
+        return await asyncio.open_connection("127.0.0.1", port, limit=HEAD_MAX)
+
     async def connect(self, node_id: str) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
         """The raw stream: the unix socket for this node, TLS under the node's pinned CA otherwise."""
         if node_id == self.local:
-            return await asyncio.open_unix_connection(str(self.socket_path), limit=HEAD_MAX)
+            return await self.connect_local()
         target = self.targets[node_id]
         return await asyncio.open_connection(
             target.host,

@@ -272,6 +272,109 @@ def test_a_thread_is_placed_by_the_rule_on_the_secondary_while_other_requests_st
     assert "thread/start" in secondary and "thread/start" not in primary
 
 
+def set_rules(c, rules, node="P"):
+    path = c.nodes[node]["state"] / mgp.PLACEMENT_FILE
+    document = json.loads(path.read_text())
+    document["rules"] = rules
+    path.write_text(json.dumps(document))
+
+
+@pytest.mark.parametrize(
+    "rule", [{"reservedUser": "bob"}, {"reservedGroup": "staff"}, {"accepts": False}]
+)
+def test_a_node_the_rules_keep_from_the_account_is_never_listed_placed_or_dialled(tmp_path, rule):
+    async def go():
+        async with cluster(tmp_path) as c:
+            set_router(c)
+            set_rules(c, {"S": rule})
+            reader, writer, _ = await routed(c)
+            c.nodes["P"]["gate"].placement.remember_last("alice", "S")  # the rule would pick S
+            started = await call(reader, writer, 2, "thread/start", {"model": None})
+            listing = await call(reader, writer, 3, "thread/list", {"limit": 10})
+            read = await call(reader, writer, 4, "thread/read", {"threadId": "S-old"})
+            result = (started, listing, read, c.nodes["S"]["app"].heads)
+            writer.close()
+            return result
+
+    started, listing, _read, heads = run(go())
+    assert started["result"]["thread"]["id"] == "P-t1"
+    assert [t["id"] for t in listing["result"]["data"]] == ["P-old"]
+    assert heads == []  # no ticket was minted for S and no dial reached it
+
+
+def test_the_routed_ticket_source_refuses_a_node_the_account_may_not_use(tmp_path):
+    async def go():
+        async with cluster(tmp_path) as c:
+            set_rules(c, {"S": {"reservedUser": "bob"}})
+            gate = c.nodes["P"]["gate"]
+            config = gate.placement.config()
+            only_home = gate.routed_tickets(config, "alice", ({}, frozenset({"P"})))
+            with_s = gate.routed_tickets(config, "bob", ({}, frozenset({"P", "S"})))
+            return only_home("S"), with_s("S")
+
+    refused, minted = run(go())
+    assert refused is None and isinstance(minted, str) and minted
+
+
+@pytest.mark.parametrize("state_file", ["models", "maintenance"])
+def test_an_unreadable_model_table_or_maintenance_keeps_a_new_thread_on_the_home_node(
+    tmp_path, state_file
+):
+    async def go():
+        async with cluster(tmp_path) as c:
+            set_router(c)
+            reader, writer, _ = await routed(c)
+            state = c.nodes["P"]["state"]
+            c.nodes["P"]["gate"].placement.remember_last("alice", "S")
+            if state_file == "models":
+                (state / mgp.MODELS_FILE).write_text("{not json")
+            else:
+                (state / mgp.MAINTENANCE_FILE).write_text(json.dumps({"active": True}))
+            started = await call(reader, writer, 2, "thread/start", {"model": None})
+            writer.close()
+            return started, c.nodes["S"]["app"].methods()
+
+    started, secondary = run(go())
+    assert started["result"]["thread"]["id"] == "P-t1"
+    assert "thread/start" not in secondary
+
+
+def test_the_thread_model_never_overrides_the_accounts_assigned_model(tmp_path, monkeypatch):
+    models = []
+    original = mgp.Rule.choose
+
+    def record(last, views, model):
+        models.append(model)
+        return original(last, views, model)
+
+    monkeypatch.setattr(mgp.Rule, "choose", staticmethod(record))
+
+    async def go():
+        async with cluster(tmp_path) as c:
+            gate = c.nodes["P"]["gate"]
+            (c.nodes["P"]["state"] / mgp.MODELS_FILE).write_text(json.dumps({"alice": "a"}))
+            place = gate.routed_place(gate.placement.config(), "alice")
+            await place({"model": "b"})
+            await gate.routed_place(gate.placement.config(), "bob")({"model": "b"})
+
+    run(go())
+    assert models == ["a", "b"]  # the assigned model wins; an account without one asks freely
+
+
+def test_a_router_attach_is_remembered_as_the_accounts_last_node(tmp_path):
+    async def go():
+        async with cluster(tmp_path) as c:
+            set_router(c)
+            gate = c.nodes["P"]["gate"]
+            before = gate.placement.last_table().get("alice")
+            _reader, writer, _ = await routed(c)
+            after = gate.placement.last_table().get("alice")
+            writer.close()
+            return before, after
+
+    assert run(go()) == (None, "P")
+
+
 def test_an_attach_the_primary_hands_to_a_secondary_has_that_node_as_home(tmp_path):
     async def go():
         async with cluster(tmp_path, capacity=1) as c:
@@ -426,6 +529,41 @@ def test_the_dialer_refuses_a_node_whose_answer_is_not_a_clean_101(tmp_path, scr
             server.close()
 
     run(go())
+
+
+def test_the_dialer_reaches_a_windows_app_server_on_the_port_its_endpoint_file_names(
+    tmp_path, monkeypatch
+):
+    async def go():
+        heads = []
+
+        async def serve(reader, writer):
+            head = await reader.readuntil(b"\r\n\r\n")
+            heads.append(head)
+            key = [v for v in head.split(b"\r\n") if v.lower().startswith(b"sec-websocket-key:")]
+            accept = accept_key(key[0].split(b":", 1)[1].strip())
+            writer.write(
+                b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
+                b"Connection: Upgrade\r\nSec-WebSocket-Accept: " + accept + b"\r\n\r\n"
+            )
+            await writer.drain()
+
+        server = await asyncio.start_server(serve, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        endpoint = tmp_path / "app-server.port"
+        endpoint.write_text(f"{port}\n")
+        monkeypatch.delattr(asyncio, "open_unix_connection", raising=False)
+        dialer = mgr.Dialer("P", str(endpoint), {}, lambda node: None)
+        link = await dialer.open("P")
+        await link.close()
+        endpoint.write_text("not a port")
+        with pytest.raises(ConnectionError):
+            await dialer.open("P")
+        server.close()
+        return heads
+
+    heads = run(go())
+    assert len(heads) == 1 and b"Host: localhost" in heads[0]
 
 
 def test_the_dialer_refuses_an_untrusted_certificate_a_wrong_name_no_ticket_and_unknown_nodes(

@@ -1395,7 +1395,14 @@ class ModelGateService:
         home = decision.target.node_id if decision.target is not None else config.node_id
         first = {home: decision.ticket} if decision.target is not None else {}
         targets = {peer_id: peer.target for peer_id, peer in config.peers.items()}
-        tickets = self.routed_tickets(config, user, first)
+        # Only the nodes the per-node rules let this account use (the home node passed them when
+        # it was placed): a thread, a list or a dial never reaches a node reserved for another.
+        allowed = frozenset(
+            node
+            for node in (config.node_id, *config.peers)
+            if node == home or self.placement.node_allows_user(config, node, user, [])
+        )
+        tickets = self.routed_tickets(config, user, (first, allowed))
         dialer = module.Dialer(config.node_id, self.app_server_socket, targets, tickets)
         try:
             spare = [await dialer.open(home)]
@@ -1409,7 +1416,7 @@ class ModelGateService:
 
         settings = module.Settings(
             home=home,
-            nodes=frozenset({config.node_id, *config.peers}),
+            nodes=allowed,
             opener=opener,
             place=self.routed_place(config, user),
         )
@@ -1418,6 +1425,7 @@ class ModelGateService:
         try:
             writer.write(accepted)
             await writer.drain()
+            self.placement.remember_last(user, home)
             self.log(f"session attached (router) user={user} from {peer_address}")
             self.count_session(decision.target, 1)
             counted = True
@@ -1431,15 +1439,23 @@ class ModelGateService:
             await client.close()
 
     def routed_tickets(
-        self, config: "Config", user: str, first: dict[str, str | None]
+        self, config: "Config", user: str, given: tuple[dict[str, str | None], frozenset[str]]
     ) -> Callable[[str], str | None]:
         """The ticket source of one routed connection.
 
         The placement's own ticket serves the first dial of the home node; every other dial gets a
-        fresh one (a ticket works once).
+        fresh one (a ticket works once), and only for a node the account may use.
+
+        Args:
+            config: The primary's config.
+            user: The account.
+            given: The placement's first ticket by node, and the nodes this account may use.
         """
+        first, allowed = given
 
         def ticket_for(node_id: str) -> str | None:
+            if node_id not in allowed:
+                return None
             if first.get(node_id):
                 return first.pop(node_id)
             minted = self.placement.forward_ticket(config, node_id, user)
@@ -1450,13 +1466,23 @@ class ModelGateService:
     def routed_place(
         self, config: "Config", user: str
     ) -> Callable[[dict[str, Any]], Awaitable[str | None]]:
-        """The per-thread placement of a routed connection: the §7.2 rule, no ticket issued."""
+        """The per-thread placement of a routed connection: the §7.2 rule, no ticket issued.
+
+        It is the attach's own decision: maintenance, the account's assigned model (which a
+        thread's `model` never overrides), the per-node rules, then the rule. A refusal (or an
+        unreadable model table) names no node, so the thread stays on the home node the attach
+        was admitted to.
+        """
 
         async def place(params: dict[str, Any]) -> str | None:
+            if self.placement.check_maintenance() is not None:
+                return None
             model = params.get("model") if isinstance(params.get("model"), str) else None
-            views = await self.placement.views(config)
-            chosen = gate_placement.Rule.choose(self.placement.last_table().get(user), views, model)
-            return chosen.node_id if chosen is not None else None
+            decided = await self.placement.decide(config, user, {"model": model} if model else {})
+            if isinstance(decided, gate_placement.Decision):
+                return None
+            (chosen, _reason), _nodes = decided
+            return chosen.node_id
 
         return place
 
