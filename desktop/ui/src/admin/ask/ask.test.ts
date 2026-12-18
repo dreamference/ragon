@@ -459,11 +459,21 @@ describe("answer adapter on the official Admin REST v1 (askAdmin, adminReference
       ? { status: 429, body: undefined } : { status: 200, body: { summary: "", items: installed, nextPageToken: "p2" } });
     await expect(broken.reference!()).rejects.toThrow("reference 429");
   });
-  it("keeps the selected row out of askAdmin until its schema names one (additionalProperties false)", async () => {
+  it("keeps a node row out of askAdmin: its schema names no node kind (additionalProperties false)", async () => {
     const calls: AskCall[] = [];
     const port = createAskAnswerPort(async call => { calls.push(call); return { status: 200, body: { summary: "ok", referenceIds: [], review: null } }; });
-    await port.ask("Who is in this group?", { ...context, history: [], row: { kind: "group", id: "eng" } }, new AbortController().signal);
-    expect(calls).toEqual([{ operation: "askAdmin", inputs: { node: "primary", page: "accounts", question: "Who is in this group?" } }]);
+    await port.ask("Drain this node.", { ...context, history: [], row: { kind: "node", id: "second" } }, new AbortController().signal);
+    expect(calls).toEqual([{ operation: "askAdmin", inputs: { node: "primary", page: "accounts", question: "Drain this node." } }]);
+  });
+  it("sends the selected row as askAdmin rowKind and rowId, and its node never", async () => {
+    const calls: AskCall[] = [];
+    const port = createAskAnswerPort(async call => { calls.push(call); return { status: 200, body: { summary: "ok", referenceIds: [], review: null } }; });
+    await port.ask("Who is in this group?", { ...context, history: [], row: { kind: "group", id: "night shift" } }, new AbortController().signal);
+    await port.ask("What is this tag for?", { ...context, history: [], row: { kind: "tag", id: "gpu", node: "second" } }, new AbortController().signal);
+    expect(calls).toEqual([
+      { operation: "askAdmin", inputs: { node: "primary", page: "accounts", question: "Who is in this group?", rowKind: "group", rowId: "night shift" } },
+      { operation: "askAdmin", inputs: { node: "primary", page: "accounts", question: "What is this tag for?", rowKind: "tag", rowId: "gpu" } },
+    ]);
   });
   it("reads the node route's checked fields beside Proposal (ask.rs): withheld, clarify, destination, citations", () => {
     const entries = installed.map(referenceEntry).filter(entry => entry !== undefined);
