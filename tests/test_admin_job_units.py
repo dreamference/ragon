@@ -10,6 +10,8 @@ import plistlib
 import subprocess
 import sys
 import threading
+import time
+import venv
 from pathlib import Path
 from xml.sax.saxutils import escape
 
@@ -455,7 +457,9 @@ def member(monkeypatch, manager):
 def test_a_member_job_is_a_detached_process(member):
     calls, process = member
     assert AdminJobs.systemctl(["start", "--no-block", UNIT]).returncode == 0
-    assert process["spawned"] == [["/opt/ragon/bin/ragon-admin", "admin-exec", "--job", JOB]]
+    assert process["spawned"] == [
+        [sys.executable, *job_units.TASK_FLAGS, "-c", job_units.TASK_BOOT, str(Path.home()), JOB]
+    ]
     definition = AdminJobs.job_dir(JOB) / "process.json"
     assert json.loads(definition.read_text()) == {"pid": 4242, "created": 777}
     assert not (AdminJobs.job_dir(JOB) / "task.xml").exists()
@@ -501,6 +505,92 @@ def test_a_member_job_that_ended_is_pruned_with_its_definition(member, monkeypat
     process["running"] = False
     assert AdminJobs.prune() == [job]
     assert not AdminJobs.job_dir(job).exists()
+
+
+def test_spawn_runs_the_interpreter_in_the_callers_home(monkeypatch):
+    popen_calls: list[tuple[list[str], dict]] = []
+
+    class _Child:
+        pid = 5150
+
+    def fake_popen(command, **kwargs):
+        popen_calls.append((list(command), kwargs))
+        return _Child()
+
+    _on(monkeypatch, "win32")
+    AdminJobs.install_unit(r"C:\Program Files\Ragon\venv\Scripts\ragon-admin.exe")
+    monkeypatch.setattr(NativeJobUnits, "service_identity", classmethod(lambda cls: False))
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(NativeJobUnits, "process_created", classmethod(lambda cls, pid: 999))
+    assert AdminJobs.systemctl(["start", UNIT]).returncode == 0
+    assert len(popen_calls) == 1
+    command, kwargs = popen_calls[0]
+    assert command == [
+        sys.executable,
+        *job_units.TASK_FLAGS,
+        "-c",
+        job_units.TASK_BOOT,
+        str(Path.home()),
+        JOB,
+    ]
+    assert kwargs["cwd"] == Path.home()
+    assert kwargs["close_fds"] is True
+    assert kwargs["creationflags"] == (
+        job_units.DETACHED_PROCESS
+        | job_units.CREATE_NEW_PROCESS_GROUP
+        | job_units.CREATE_BREAKAWAY_FROM_JOB
+    )
+
+
+def _write_windows_tree_stub(tmp_path: Path, ready: Path) -> Path:
+    stub = tmp_path / "stub" / "dreamference"
+    stub.mkdir(parents=True)
+    (stub / "__init__.py").write_text("", encoding="utf-8")
+    unit_file = Path(job_units.__file__).resolve()
+    (stub / "cli.py").write_text(
+        "import importlib.util, json, subprocess, sys, time\n"
+        f"spec = importlib.util.spec_from_file_location('real_ju', r'{unit_file}')\n"
+        "mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)\n"
+        "def main():\n"
+        "    assert mod.NativeJobUnits.contain_children() is True\n"
+        "    c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        "    created = mod.NativeJobUnits.process_created(c.pid)\n"
+        f"    open(r'{ready}', 'w', encoding='utf-8').write(json.dumps([c.pid, created]))\n"
+        "    time.sleep(60)\n",
+        encoding="utf-8",
+    )
+    return stub.parent
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows Job Object and process_stop")
+def test_windows_process_stop_ends_the_job_and_its_child_tree(monkeypatch, tmp_path):
+    venv_dir = tmp_path / "venv"
+    venv.create(venv_dir, with_pip=False)
+    ready = tmp_path / "ready.json"
+    stub_root = _write_windows_tree_stub(tmp_path, ready)
+    monkeypatch.setenv("PYTHONPATH", str(stub_root))
+    monkeypatch.setattr(sys, "executable", str(venv_dir / "Scripts" / "python.exe"))
+    monkeypatch.setattr(NativeJobUnits, "service_identity", classmethod(lambda cls: False))
+    AdminJobs.install_unit(str(venv_dir / "Scripts" / "ragon-admin.exe"))
+    AdminJobs.job_dir(JOB).mkdir(parents=True, exist_ok=True)
+    started = AdminJobs.systemctl(["start", UNIT])
+    if started.returncode != 0 and "Access is denied" in started.stderr:
+        # CI runners whose outer Job Object forbids breakaway still allow nested Job Objects.
+        monkeypatch.setattr(job_units, "CREATE_BREAKAWAY_FROM_JOB", 0)
+        started = AdminJobs.systemctl(["start", UNIT])
+    assert started.returncode == 0, started.stderr
+    try:
+        deadline = time.monotonic() + 10.0
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        child_pid, child_created = json.loads(ready.read_text(encoding="utf-8"))
+        assert AdminJobs.systemctl(["is-active", UNIT]).stdout == "active"
+        assert NativeJobUnits.process_running(child_pid, child_created) is True
+        assert AdminJobs.systemctl(["stop", UNIT]).returncode == 0
+        assert AdminJobs.systemctl(["is-active", UNIT]).stdout == "failed"
+        assert NativeJobUnits.process_running(child_pid, child_created) is False
+    finally:
+        AdminJobs.systemctl(["stop", UNIT])
 
 
 # -- kernel32: every call typed --------------------------------------------------------------
