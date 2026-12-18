@@ -434,23 +434,14 @@ jobs:
       - name: Build plugin mirror
         if: inputs.version != '0.9.10' && !startsWith(inputs.version, '0.9.10-')
         env:
-          PLUGIN_CATALOGUE_URL: ${{ vars.PLUGIN_CATALOGUE_URL }}
-          # The immutable snapshot: the catalogue's digest, its own date and the approved hosts.
-          PLUGIN_CATALOGUE_SHA256: ${{ vars.PLUGIN_CATALOGUE_SHA256 }}
-          PLUGIN_CATALOGUE_DATE: ${{ vars.PLUGIN_CATALOGUE_DATE }}
-          PLUGIN_ALLOWED_HOSTS: ${{ vars.PLUGIN_ALLOWED_HOSTS }}
+          PLUGIN_MIRROR_PINS: .github/release-plugins-mirror.json
         run: |
-          : "${PLUGIN_CATALOGUE_URL:?set PLUGIN_CATALOGUE_URL}" \
-            "${PLUGIN_CATALOGUE_SHA256:?set PLUGIN_CATALOGUE_SHA256}" \
-            "${PLUGIN_CATALOGUE_DATE:?set PLUGIN_CATALOGUE_DATE}" \
-            "${PLUGIN_ALLOWED_HOSTS:?set PLUGIN_ALLOWED_HOSTS}"
-          hosts=()
-          for h in ${PLUGIN_ALLOWED_HOSTS//,/ }; do hosts+=(--allowed-host "$h"); done
+          : "${PLUGIN_MIRROR_PINS:?set PLUGIN_MIRROR_PINS}"
+          test -s "$PLUGIN_MIRROR_PINS" || { echo "missing plugin mirror pins: $PLUGIN_MIRROR_PINS" >&2; exit 1; }
           # The egress notes stay on the build machine, outside the uploaded dist/.
           mkdir -p "$RUNNER_TEMP/plugin-egress"
-          python scripts/plugin_mirror.py build --catalogue-url "$PLUGIN_CATALOGUE_URL" \
-            --catalogue-sha256 "$PLUGIN_CATALOGUE_SHA256" --pinned-date "$PLUGIN_CATALOGUE_DATE" \
-            "${hosts[@]}" --out dist --notes-out "$RUNNER_TEMP/plugin-egress/plugins-mirror-egress.txt"
+          python scripts/plugin_mirror.py build --pins "$PLUGIN_MIRROR_PINS" \
+            --out dist --notes-out "$RUNNER_TEMP/plugin-egress/plugins-mirror-egress.txt"
           python scripts/plugin_mirror.py verify dist/plugins-mirror.tar.zst
       # Build-only egress notes (never part of the release assets).
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
