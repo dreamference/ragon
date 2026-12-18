@@ -119,6 +119,8 @@
   }
 
   function probeMe() {
+    // No stored token means signed out: do not ask the server (a 401 would be logged as a failed request).
+    if (!localStorage.getItem(TOKEN)) return Promise.resolve({ signedIn: false, profile: null });
     return fetch(V1 + "/account", { method: "GET", headers: authHeaders() }).then(function (r) {
       return r.text().then(function (raw) {
         var data = parseJson(raw);
