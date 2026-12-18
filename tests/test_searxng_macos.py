@@ -226,3 +226,19 @@ def test_uninstall_preserves_plist_when_bootout_is_refused(tmp_path):
     with pytest.raises(subprocess.CalledProcessError):
         SearxngMacDaemon.uninstall(path, run)
     assert run.loaded and path.read_bytes() == b"working"
+
+
+def test_uses_packed_runtime_handles_darwin_symlinks_and_refuses_swaps_or_relative_root(tmp_path):
+    real_root = tmp_path / "private" / "bundle"
+    make_bundle(real_root)
+    alias_root = tmp_path / "alias-bundle"
+    alias_root.symlink_to(real_root)
+    data = SearxngMacDaemon.plist(Layout(alias_root), data_dir=tmp_path / "data")
+    assert SearxngMacDaemon.uses_packed_runtime(data, Layout(real_root))
+    outside = tmp_path / "system-python"
+    outside.write_text("#!/bin/sh\n")
+    (real_root / "python" / "bin" / "python3").unlink()
+    (real_root / "python" / "bin" / "python3").symlink_to(outside)
+    assert not SearxngMacDaemon.uses_packed_runtime(data, Layout(alias_root))
+    with pytest.raises(LayoutError, match="absolute path"):
+        Layout(Path("relative/bundle")).check()
