@@ -363,6 +363,7 @@ class ModelGateService:
         self.pause_registry: Any = None  # the router's paused nodes (S25), loaded with the router
         self.couriers: dict[tuple[str, str], asyncio.Task] = {}
         self.cloud = GateCloud(state_dir)
+        self.cloud.note_restart()
         self.cloud_jobs: set[asyncio.Future[Any]] = set()
         self.ids: list[str] = []
         self.ids_at = 0.0
@@ -2367,6 +2368,7 @@ class ModelGateService:
                 await self.respond(writer, status, "Bad Request", document)
                 return
             data = taken
+        await self.sync_cloud_away()
         query = dict(urllib.parse.parse_qsl(path.partition("?")[2]))
         status, document = self.cloud.answer(user, method, tail, query, data)
         self.log(f"cloud {method} /backend-api/{tail} user={user} -> {status}")
@@ -2395,6 +2397,19 @@ class ModelGateService:
         self.cloud_jobs.add(future)
         future.add_done_callback(self.cloud_jobs.discard)
 
+    async def sync_cloud_away(self) -> None:
+        """Pause or resume running task clocks from the placed secondaries' reachability."""
+        running = self.cloud.running_nodes()
+        config = self.placement.config() if running else None
+        if not running or config is None or config.role != gate_placement.PRIMARY:
+            return
+        away: set[str] = set()
+        for node_id in running:
+            peer = config.peers.get(node_id)
+            if peer is None or await self.placement.report(config, peer) is None:
+                away.add(node_id)
+        self.cloud.sync_away(away)
+
     async def cloud_place(self, user: str) -> str | None:
         """A secondary that is up for a task; None when this gate is no primary or none can take it.
 
@@ -2405,7 +2420,7 @@ class ModelGateService:
         if not self.cloud.enabled() or config is None or config.role != gate_placement.PRIMARY:
             return None
         views = [view for view in await self.placement.views(config) if not view.primary]
-        chosen = gate_placement.Rule.choose(None, views)
+        chosen = gate_placement.Rule.choose(self.placement.last_table().get(user), views)
         return chosen[0].node_id if chosen is not None else None
 
     async def cloud_launch(self, node: str, job: dict[str, Any]) -> bool:

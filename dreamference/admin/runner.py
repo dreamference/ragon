@@ -1879,6 +1879,11 @@ class AdminRunner:
         """
         queued = AdminJobs.read(job_id) or {}
         action = queued.get("action")
+        internal = AdminJobs.internal_handler(action)
+        if internal is not None:
+            return cls._finish_executed_job(
+                job_id, cls.run_job(job_id, internal, private_output=True)
+            )
         raw_admin = queued.get("admin")
         admin_ctx = (
             {
@@ -1922,6 +1927,11 @@ class AdminRunner:
             or (cls.handler(action) is not None and not action.startswith(BACKUP_PREFIX))
         )
         status = cls.run_job(job_id, work, private_output=private_output)
+        return cls._finish_executed_job(job_id, status)
+
+    @classmethod
+    def _finish_executed_job(cls, job_id: str, status: int) -> int:
+        """Reconciles the local job record into the primary's index when present."""
         if AdminJobs.index_path().exists():
             settled = AdminJobs.read(job_id)
             if settled is not None:
