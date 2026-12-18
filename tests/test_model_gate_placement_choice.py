@@ -124,6 +124,22 @@ def test_a_chosen_node_that_is_down_is_a_refusal_naming_it(tmp_path):
     assert primary == []  # never a silent move to another node
 
 
+def test_a_chosen_node_whose_model_is_down_is_a_refusal_not_busy(tmp_path):
+    async def go():
+        async with cluster(tmp_path) as c:
+            c.model_up["S"] = False
+            await ask(c, "P", "POST", {"node": "S"})
+            view = answer_of(await ask(c, "P", "GET"))[1]
+            refused = await refused_at(c.nodes["P"], ALICE)
+            return view, refused, c.frames("P")
+
+    view, refused, primary = run(go())
+    assert view["next"]["refused"] == "chosen_node_unavailable"
+    assert "model of the node you chose (S) is not up" in view["next"]["message"]
+    assert status(refused) == 503 and b"chosen_node_unavailable" in body(refused)
+    assert primary == []  # never a silent move to another node
+
+
 def test_a_chosen_node_a_run_holds_busy_is_honoured_and_says_busy(tmp_path, quiet):
     async def go():
         async with cluster(tmp_path) as c:
