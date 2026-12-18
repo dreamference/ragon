@@ -13347,6 +13347,7 @@ dependencies = [
  "rand 0.9.3",
  "rcgen",
  "regex",
+ "rustix 1.1.4",
  "rustls",
  "serde",
  "serde_json",
