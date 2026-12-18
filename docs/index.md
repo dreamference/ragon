@@ -14,7 +14,7 @@ Ragon is an OpenAI Codex fork that runs entirely on a desk-side NVIDIA DGX Spark
 Your own AI coding agent. On your desk. Nothing leaves. Ragon turns a supported machine into a private AI that codes, searches and answers for you, with no cloud account, no API bill and no telemetry.
 
 !!! note "0.9.10 was released in December 2026"
-    The release installer installs **0.9.10.1** (DGX Spark and Linux on AMD Ryzen AI Max nodes, plus Linux, macOS and Windows clients, the Windows engine package, and from 0.9.10.1 the Apple silicon Mac and Windows 11 nodes). Everything new in 0.9.10 — Linux on AMD Ryzen AI Max nodes, the Windows client and engine package, Admin mode, the VS Code extension, Scheduled Automations and Desk work — carries a <span class="new-0910">New in 0.9.10</span> badge across these docs.
+    The release installer installs **0.9.10.1** (DGX Spark and Linux on AMD Ryzen AI Max nodes, plus Linux, macOS and Windows clients, the Windows engine package, and from 0.9.10.1 the Apple silicon Mac and Windows 11 nodes).
 
 ## Main paths { .visually-hidden }
 
@@ -43,7 +43,7 @@ Your own AI coding agent. On your desk. Nothing leaves. Ragon turns a supported 
 
     ---
 
-    Ask, Work and Admin (<span class="new-0910">New in 0.9.10</span>) in a browser (`ragon web`): questions with web search, image search and dictation, and
+    Ask, Work and Admin in a browser (`ragon web`): questions with web search, image search and dictation, and
     agent sessions on your projects, all answered by the same local model.
 
 -   <samp class="card-sample">ragon-app<br>Ask  ·  Work  ·  Admin</samp>
@@ -52,7 +52,7 @@ Your own AI coding agent. On your desk. Nothing leaves. Ragon turns a supported 
 
     ---
 
-    `ragon-app` shows the same views in a window of its own, with approvals, diffs and undo; <span class="new-0910">New in 0.9.10</span> adds the [VS Code extension](ide.md) and Desk work for Office and PDF files.
+    `ragon-app` shows the same views in a window of its own, with approvals, diffs and undo, plus the [VS Code extension](ide.md) and Desk work for Office and PDF files.
 
 -   <samp class="card-sample">/night list<br>ragon automations list</samp>
 
@@ -60,7 +60,7 @@ Your own AI coding agent. On your desk. Nothing leaves. Ragon turns a supported 
 
     ---
 
-    Queue tasks during the day or schedule recurring automations (<span class="new-0910">New in 0.9.10</span>); each runs in its own branch, and a report waits in the morning.
+    Queue tasks during the day or schedule recurring automations; each runs in its own branch, and a report waits in the morning.
 
 -   <samp class="card-sample">ragon-admin node list<br>ragon-admin node status</samp>
 
@@ -72,16 +72,16 @@ Your own AI coding agent. On your desk. Nothing leaves. Ragon turns a supported 
 
 </div>
 
-Ragon serves a strong open model on your own node — an NVIDIA DGX Spark today, joined in 0.9.10 (<span class="new-0910">New in 0.9.10</span>) by AMD Ryzen AI Max machines on Ubuntu 24.04 LTS (64 GB+), with Apple silicon Macs (M5 Max and M5 Pro, 64 GB+) and Windows 11 on AMD Ryzen AI Max from 0.9.10.1 — and puts its agent in front of it: in a terminal, in a browser, in a desktop window, in VS Code and on your phone.
+Ragon serves a strong open model on your own node — an NVIDIA DGX Spark, AMD Ryzen AI Max machines on Ubuntu 24.04 LTS (64 GB+), Apple silicon Macs (M5 Max and M5 Pro, 64 GB+) and Windows 11 on AMD Ryzen AI Max from 0.9.10.1 — and puts its agent in front of it: in a terminal, in a browser, in a desktop window, in VS Code and on your phone.
 
 ## Choose where to start
 
 | Path | Use it when | Where it runs |
 |---|---|---|
-| [Installation](get-started/installation.md) | You want to install Ragon on a node or client | DGX Spark today; Linux AMD nodes <span class="new-0910">New in 0.9.10</span>; Mac and Windows AMD nodes from 0.9.10.1 |
-| [Will it run on your machine?](get-started/will-it-run.md) | You want to check your chip, OS and memory before installing | `fit.sh` / `fit.ps1` (<span class="new-0910">New in 0.9.10</span>) or [System requirements](get-started/system-requirements.md) |
+| [Installation](get-started/installation.md) | You want to install Ragon on a node or client | DGX Spark, Linux AMD nodes; Mac and Windows AMD nodes from 0.9.10.1 |
+| [Will it run on your machine?](get-started/will-it-run.md) | You want to check your chip, OS and memory before installing | `fit.sh` / `fit.ps1` or [System requirements](get-started/system-requirements.md) |
 | [Terminal agent](terminal/overview.md) | You work in a repository from a shell | Any node, or a Linux, Mac or Windows client |
-| [Web UI](apps/web.md), [desktop app](apps/desktop/use.md) and [VS Code](ide.md) | You want Ask, Work and Admin in a window or editor | Browser, `ragon-app` on Linux/macOS/Windows, or VS Code (<span class="new-0910">New in 0.9.10</span>) |
+| [Web UI](apps/web.md), [desktop app](apps/desktop/use.md) and [VS Code](ide.md) | You want Ask, Work and Admin in a window or editor | Browser, `ragon-app` on Linux/macOS/Windows, or VS Code |
 | [Phone messengers](apps/messengers/overview.md) | You want to ask from your phone | Signal, Matrix, Telegram or Discord, answered by your node |
 | [Night Shift](night-shift/overview.md) | You want queued tasks or recurring schedules run unattended | Your node, while you are away |
 
