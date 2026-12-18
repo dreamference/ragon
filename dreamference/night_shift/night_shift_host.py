@@ -370,6 +370,13 @@ class NightShiftHost:
         except (OSError, ValueError, subprocess.SubprocessError):
             return 0
 
+    @staticmethod
+    def _proc_entries() -> list[Path]:
+        try:
+            return list(Path("/proc").iterdir())
+        except OSError:
+            return []
+
     @classmethod
     def interactive_ragon_pids(cls, ragon_bin: str) -> list[int]:
         """Finds `ragon` TUI sessions.
@@ -387,7 +394,7 @@ class NightShiftHost:
         """
         target = os.path.realpath(ragon_bin)
         pids = []
-        for entry in Path("/proc").iterdir():
+        for entry in cls._proc_entries():
             if not entry.name.isdigit():
                 continue
             try:
@@ -565,7 +572,7 @@ class NightShiftHost:
                     FileLock.unlock(handle)
                 except BlockingIOError:
                     found.append("a ragon build holds the build lock")
-        for entry in Path("/proc").iterdir():
+        for entry in cls._proc_entries():
             if not entry.name.isdigit():
                 continue
             try:
