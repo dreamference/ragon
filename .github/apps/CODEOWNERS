@@ -506,6 +506,7 @@
 /ragon-rs/tests/remote_attach.rs                 @dreamference/nodes @dreamference/security
 /ragon-rs/src/remote_join_box.rs                 @dreamference/nodes
 /scripts/remote_acceptance/                     @dreamference/nodes @dreamference/security
+/scripts/remote_control_box_proof.py              @dreamference/nodes @dreamference/security
 
 # Security & Egress: last, so its paths are never shadowed by the area that holds them.
 /SECURITY.md                                    @dreamference/security
