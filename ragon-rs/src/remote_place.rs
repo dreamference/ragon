@@ -13,7 +13,9 @@
 //!
 //! The call goes to the primary the account signed in to, under its pinned CA only, with the
 //! account's own bearer (the same checks as `attach-check`, [`crate::remote_attach::prepare`]).
-//! `--address` names the primary's session address when `wss://<primary>.local:8000/` is not it.
+//! Without `--address` the primary's address is the node this client remembers
+//! (`$CODEX_HOME/node.json`, written when the launcher found the node) when that node is the
+//! primary the account signed in to; the launcher never dials a `.local` name.
 
 use serde_json::Value;
 
@@ -74,9 +76,12 @@ impl Place {
     }
 }
 
-/// The primary's session address when none is given: the bare `--remote` default.
-pub fn default_address(primary: &str) -> String {
-    format!("wss://{primary}.local:8000/")
+/// The primary's session address from the node this client remembers, when that node is the
+/// primary (`primary` is its id); None otherwise.
+pub fn remembered_address(primary: &str, remembered: Option<&ragon_node_locator::Node>) -> Option<String> {
+    let node = remembered.filter(|node| node.node == primary && !node.address.is_empty())?;
+    let host = if node.address.contains(':') { format!("[{}]", node.address) } else { node.address.clone() };
+    Some(format!("wss://{host}:{}/", node.model_port))
 }
 
 /// A placement reason in words.
@@ -185,7 +190,12 @@ pub async fn run(place: &Place) -> Result<Vec<String>, String> {
     let home = crate::auth::local::ragon_home().ok_or_else(|| Refusal::NoBearer.to_string())?;
     let (id, _) = crate::remote_join::pinned_primary(&home).ok_or_else(|| Refusal::NotPinned("the primary".to_string()).to_string())?;
     let bearer = crate::auth::current_bearer();
-    let address = place.address.clone().unwrap_or_else(|| default_address(&id));
+    let address = match &place.address {
+        Some(address) => address.clone(),
+        None => remembered_address(&id, ragon_node_locator::remembered().as_ref()).ok_or_else(|| {
+            format!("This client does not remember the address of the primary {id}: run ragon once to find it, or pass --address wss://<primary>:8000/.")
+        })?,
+    };
     let plan = prepare(std::env::consts::OS, &home, &id, &address, bearer.as_deref(), None).map_err(|refusal| refusal.to_string())?;
     let client = pinned_client(&plan).map_err(|refusal| refusal.to_string())?;
     call(&client, &plan.target.http_url(), bearer.as_deref().unwrap_or_default(), place).await
@@ -222,7 +232,16 @@ mod tests {
         assert_eq!(body(Choice::Node("s".into())), Some(serde_json::json!({"node": "s"})));
         assert_eq!(body(Choice::Auto), Some(serde_json::json!({"node": "auto"})));
         assert_eq!(body(Choice::Clear), Some(serde_json::json!({"node": null})));
-        assert_eq!(default_address("spark-1"), "wss://spark-1.local:8000/");
+    }
+
+    #[test]
+    fn the_address_is_the_remembered_node_only_when_it_is_the_primary() {
+        let node = |id: &str, address: &str| ragon_node_locator::Node { node: id.into(), address: address.into(), model_port: 8000, ..Default::default() };
+        assert_eq!(remembered_address("P", Some(&node("P", "10.1.2.3"))).as_deref(), Some("wss://10.1.2.3:8000/"));
+        assert_eq!(remembered_address("P", Some(&node("P", "fd00::7"))).as_deref(), Some("wss://[fd00::7]:8000/"));
+        assert_eq!(remembered_address("P", Some(&node("S", "10.1.2.4"))), None);
+        assert_eq!(remembered_address("P", Some(&node("P", ""))), None);
+        assert_eq!(remembered_address("P", None), None);
     }
 
     #[test]
