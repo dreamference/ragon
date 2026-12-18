@@ -1714,7 +1714,7 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
         .map(|info| ask::FleetNode { primary: primary.as_deref() == Some(info.id.as_str()), id: info.id, name: info.name })
         .collect();
     // The page's row stays out until the node finds it in its own list (below).
-    let mut question = ask::Question { node, page, control, row: None, words, fleet, facts: Vec::new() };
+    let mut question = ask::Question { node, page, control, row: None, words, fleet, facts: Vec::new(), pending: None };
     let reference = ask::Reference::installed();
     if let Some(refused) = ask::screen(reference, &question) {
         return refused;
@@ -1740,6 +1740,7 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
     };
     let (facts, known) = tokio::join!(status_facts(server, caller, &question), checking);
     question.facts = facts;
+    question.pending = server.admin.conversations.open_review(&session, &caller.user_id, now);
     if let (Some(row), Some(known)) = (row, known) {
         match ask::row_checked(known.as_deref(), &row.id) {
             ask::RowCheck::Found => question.row = Some(row),
@@ -1757,6 +1758,9 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
         deadline: Some(deadline),
     };
     let mut reply = ask::answer(&model, reference, &server.policy.admin_actions, &question, &history).await;
+    if reply.body.get("dismiss") == Some(&Value::Bool(true)) {
+        server.admin.conversations.drop_review(&session);
+    }
     if reply.status == 200 {
         let review = reply.proposal.clone().map(|proposed| ask::Review {
             id: format!("rv-{}", crate::auth::random_hex(16)),
