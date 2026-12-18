@@ -200,6 +200,12 @@ def test_the_demoted_rows_role_is_given_back_before_the_state_is_judged(tmp_path
     assert verdict["passed"], verdict
 
 
+def test_a_smoke_run_drives_only_the_rows_it_names(tmp_path, monkeypatch):
+    run = make_run(tmp_path, monkeypatch, "--only", "61,80")[0]
+    assert [case["id"] for case in run.cases] == ["61", "80"]
+    assert len(make_run(tmp_path / "all", monkeypatch)[0].cases) == len(CASES)
+
+
 def test_a_reset_that_wipes_the_home_keeps_the_model_log(tmp_path, monkeypatch):
     # The reset removes the home and makes the little of it a run reads.
     fresh = {"$node_primary": "n2", "$name_primary": "askconf-b"}
