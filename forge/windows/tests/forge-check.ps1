@@ -14,7 +14,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $Bundle = [IO.Path]::GetFullPath($Bundle)
 $proofPath = Join-Path $Bundle 'proof.json'
-$url = "http://localhost:$Port"
+$url = "http://127.0.0.1:$Port"
 $gitPath = (Get-Command git -CommandType Application | Select-Object -First 1).Source
 function Invoke-Git {
     & $gitPath @args
@@ -137,13 +137,13 @@ try {
         # Keep the second instance on loopback and give it a free HTTP port.
         # The bundled SSH server has its own check against the installed instance.
         $config = [IO.File]::ReadAllText($ini)
-        $config = $config -replace '(?im)^HTTP_ADDR\s*=.*$', 'HTTP_ADDR = localhost' -replace '(?im)^START_SSH_SERVER\s*=.*$', 'START_SSH_SERVER = false'
+        $config = $config -replace '(?im)^HTTP_ADDR\s*=.*$', 'HTTP_ADDR = 127.0.0.1' -replace '(?im)^START_SSH_SERVER\s*=.*$', 'START_SSH_SERVER = false'
         [IO.File]::WriteAllText($ini, $config)
         $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
         $listener.Start()
         $Port = $listener.LocalEndpoint.Port
         $listener.Stop()
-        $url = "http://localhost:$Port"
+        $url = "http://127.0.0.1:$Port"
         $startArgs = @{
             FilePath = Join-Path $install 'forgejo.exe'
             WorkingDirectory = $data

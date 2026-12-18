@@ -180,6 +180,7 @@ pub fn serve(paths: &Paths, install: &Path, s: &Serve) -> i32 {
     std::thread::spawn(move || accounts_when_ready(&f, port, within));
     let status = child.wait();
     CHILD.store(0, Ordering::SeqCst);
+    let _ = crate::sqlite::checkpoint(&paths.database());
     exit_code(status)
 }
 
@@ -277,7 +278,7 @@ mod tests {
     fn the_web_command_runs_forgejo_web_against_the_node_config() {
         let f = Forgejo::new(&Paths::at("/f"), Path::new("/i/forge"));
         let cmd = web_command(&f);
-        let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().replace('\\', "/")).collect();
         assert_eq!(args, ["web", "--config", "/f/data/custom/conf/app.ini", "--work-path", "/f/data"]);
     }
 
