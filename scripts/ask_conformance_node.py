@@ -68,7 +68,22 @@ def group_gone(pid: int) -> bool:
         os.killpg(pid, 0)
     except ProcessLookupError:
         return True
+    except PermissionError:
+        # XNU answers EPERM, not ESRCH, for the group of a leader that has exited and is only a zombie.
+        return _only_zombies(pid)
     return False
+
+
+def _only_zombies(pgid: int) -> bool:
+    """Whether every process left in the group is a zombie (state Z), which is as good as gone."""
+    states = subprocess.run(
+        ["ps", "-A", "-o", "pgid=,stat="], capture_output=True, text=True, check=False
+    ).stdout.split("\n")
+    for line in states:
+        fields = line.split()
+        if len(fields) == 2 and fields[0] == str(pgid) and not fields[1].startswith("Z"):
+            return False
+    return True
 
 
 def end(pid: int, seconds: float = 20) -> None:
@@ -76,12 +91,13 @@ def end(pid: int, seconds: float = 20) -> None:
     if os.name == WINDOWS:
         subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True, check=False)
         return
-    with contextlib.suppress(ProcessLookupError):
+    with contextlib.suppress(ProcessLookupError, PermissionError):
         os.killpg(pid, signal.SIGTERM)
         limit = time.monotonic() + seconds
         while not group_gone(pid):
             if time.monotonic() > limit:
-                os.killpg(pid, signal.SIGKILL)
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(pid, signal.SIGKILL)
                 break
             time.sleep(0.1)
         group_gone(pid)
