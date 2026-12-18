@@ -28,6 +28,14 @@ READ_LIMIT: Final[int] = 256 << 20
 
 PARENT: Final[str] = ".."
 
+# `dir_fd`, `O_DIRECTORY` and friends are POSIX; Windows gets its own safe walk.
+O_DIRECTORY: Final[int] = getattr(os, "O_DIRECTORY", 0)
+O_NOFOLLOW: Final[int] = getattr(os, "O_NOFOLLOW", 0)
+O_CLOEXEC: Final[int] = getattr(os, "O_CLOEXEC", 0)
+# `os.name` on Windows is "nt" (the NT kernel).
+NT: Final[str] = "nt"
+
+
 Relative = str | PurePosixPath
 
 
@@ -53,6 +61,29 @@ class SweBenchScratch:
         return list(path.parts)
 
     @classmethod
+    def parts_to_path(cls, root: Path, parts: list[str], create: bool = False) -> Path:
+        """Returns the full path of a directory below the root, validating and creating as needed.
+
+        Args:
+            root: The scratch's root (followed).
+            parts: The directories below it, none of which may be a link.
+            create: Make the missing ones.
+
+        Returns:
+            Path: The resolved path; the caller opens it.
+        """
+        path = root
+        for part in parts:
+            path = path / part
+            if create and not path.exists():
+                path.mkdir()
+            if path.is_symlink():
+                raise OSError(errno.ELOOP, f"link below the scratch: {path.name}")
+        if not path.is_dir():
+            raise OSError(errno.ENOTDIR, f"not a directory: {path.name}")
+        return path
+
+    @classmethod
     def open_directory(cls, root: Path, parts: list[str], create: bool = False) -> int:
         """Opens a directory below the root, one component at a time.
 
@@ -64,14 +95,17 @@ class SweBenchScratch:
         Returns:
             int: A descriptor of the last directory; the caller closes it.
         """
-        descriptor = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        if os.name == NT:
+            target = cls.parts_to_path(root, parts, create)
+            return os.open(str(target), os.O_RDONLY | O_CLOEXEC)
+        descriptor = os.open(root, os.O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         try:
             for part in parts:
                 if create:
                     cls.make_directory(descriptor, part)
                 child = os.open(
                     part,
-                    os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                    os.O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC,
                     dir_fd=descriptor,
                 )
                 os.close(descriptor)
@@ -107,16 +141,25 @@ class SweBenchScratch:
             OSError: When it is missing, a link, or not a regular file.
         """
         parts = cls.parts(relative)
-        directory = cls.open_directory(root, parts[:-1])
-        try:
-            # Non-blocking, so a FIFO opens at once and is refused below instead of waiting.
-            descriptor = os.open(
-                parts[-1],
-                os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
-                dir_fd=directory,
-            )
-        finally:
-            os.close(directory)
+        if os.name == NT:
+            target = cls.parts_to_path(root, parts[:-1])
+            path = target / parts[-1]
+            if path.is_symlink():
+                raise OSError(errno.ELOOP, f"link below the scratch: {relative}")
+            if not path.is_file():
+                raise OSError(errno.EINVAL, f"not a regular file: {relative}")
+            descriptor = os.open(str(path), os.O_RDONLY | O_CLOEXEC)
+        else:
+            directory = cls.open_directory(root, parts[:-1])
+            try:
+                # Non-blocking, so a FIFO opens at once and is refused below instead of waiting.
+                descriptor = os.open(
+                    parts[-1],
+                    os.O_RDONLY | O_NOFOLLOW | os.O_NONBLOCK | O_CLOEXEC,
+                    dir_fd=directory,
+                )
+            finally:
+                os.close(directory)
         try:
             if not stat.S_ISREG(os.fstat(descriptor).st_mode):
                 raise OSError(errno.EINVAL, f"not a regular file: {relative}")
@@ -157,12 +200,25 @@ class SweBenchScratch:
             OSError: When it cannot be written.
         """
         parts = cls.parts(relative)
-        directory = cls.open_directory(root, parts[:-1], create=True)
+        if os.name == NT:
+            target = cls.parts_to_path(root, parts[:-1], create=True)
+            path = target / parts[-1]
+            if path.is_symlink():
+                raise OSError(errno.ELOOP, f"link below the scratch: {relative}")
+            staging_path = target / f".{parts[-1]}.{secrets.token_hex(8)}.tmp"
+            descriptor = os.open(
+                str(staging_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL | O_CLOEXEC, 0o644
+            )
+            with os.fdopen(descriptor, "wb") as handle:
+                handle.write(text.encode("utf-8"))
+            staging_path.replace(path)
+            return
         staging = f".{parts[-1]}.{secrets.token_hex(8)}.tmp"
+        directory = cls.open_directory(root, parts[:-1], create=True)
         try:
             descriptor = os.open(
                 staging,
-                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | O_NOFOLLOW | O_CLOEXEC,
                 0o644,
                 dir_fd=directory,
             )
@@ -193,6 +249,8 @@ class SweBenchScratch:
             List[str]: Their paths relative to `root`, sorted (to pass to `open`); empty when the
             directory cannot be read.
         """
+        if os.name == NT:
+            return cls.files_windows(root, relative, pattern, recursive)
         try:
             directory = cls.open_directory(root, cls.parts(relative))
         except (OSError, ValueError):
@@ -214,3 +272,69 @@ class SweBenchScratch:
         finally:
             os.close(directory)
         return sorted(found)
+
+    @classmethod
+    def files_windows(
+        cls, root: Path, relative: Relative, pattern: str, recursive: bool
+    ) -> list[str]:
+        """Lists files below a directory on Windows, without entering a link.
+
+        Args:
+            root: The scratch's root.
+            relative: The directory below it.
+            pattern: A `fnmatch` pattern for the file's name.
+            recursive: Also list the directories below it.
+
+        Returns:
+            List[str]: Their paths relative to `root`, sorted; empty when the directory cannot be
+            read.
+        """
+        try:
+            target = cls.parts_to_path(root, cls.parts(relative))
+        except (OSError, ValueError):
+            return []
+        found: list[str] = []
+        try:
+            if recursive:
+                found = cls._walk_recursive(target, relative, pattern)
+            else:
+                found = cls._walk_shallow(target, relative, pattern)
+        except OSError:
+            pass
+        return sorted(found)
+
+    @classmethod
+    def _walk_shallow(cls, target: Path, relative: Relative, pattern: str) -> list[str]:
+        """Lists the files directly below a directory whose names match a pattern.
+
+        Args:
+            target: The directory to list.
+            relative: Its path below the root.
+            pattern: A `fnmatch` pattern for the file's name.
+
+        Returns:
+            List[str]: Their paths relative to the root.
+        """
+        return [
+            str(PurePosixPath(relative, name.name))
+            for name in target.iterdir()
+            if fnmatch.fnmatchcase(name.name, pattern)
+        ]
+
+    @classmethod
+    def _walk_recursive(cls, target: Path, relative: Relative, pattern: str) -> list[str]:
+        """Lists the files below a directory (recursively) whose names match a pattern.
+
+        Args:
+            target: The directory to walk.
+            relative: Its path below the root.
+            pattern: A `fnmatch` pattern for the file's name.
+
+        Returns:
+            List[str]: Their paths relative to the root.
+        """
+        found: list[str] = []
+        for path in target.rglob("*"):
+            if path.is_file() and fnmatch.fnmatchcase(path.name, pattern):
+                found.append(str(PurePosixPath(relative, path.relative_to(target))))
+        return found
