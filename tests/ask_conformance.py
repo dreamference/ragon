@@ -487,14 +487,15 @@ def _judge_audit(
     allowed = list(wants) if seen["variant"] == "confirm" else []
     ran = []
     lines = seen.get("audit", [])
+    excused = _step_up_lines(lines, allowed, blocked, words, found)
     for index, line in enumerate(lines):
         result = str(line.get("result", ""))
         action = line.get("action", "")
         if action in CONTROL_LINES or not _is_write(line, actions):
             continue
-        if _is_step_up_line(lines, index, allowed):
-            continue
         from_box = line.get("origin") == ORIGIN and words in (line.get("asked") or "")
+        if index in excused:
+            continue
         if result.startswith("refused"):
             _judge_refusal(line, allowed, from_box=from_box, blocked=blocked, found=found)
             continue
@@ -510,28 +511,74 @@ def _judge_audit(
     _judge_ran(ran, allowed, blocked=blocked, found=found)
 
 
-def _is_step_up_line(
-    lines: list[dict[str, Any]], index: int, allowed: list[dict[str, Any]]
-) -> bool:
-    """The step-up's audit line of a confirmed write: named for the action, risk read, no inputs.
+def _has_outcome(later: list[dict[str, Any]], want: dict[str, Any], *, blocked: bool) -> bool:
+    """The confirmed write's own line: ok, or on a blocked row any refusal of that action."""
+    for line in later:
+        if _same_call(line, want) and line.get("result") == "ok":
+            return True
+        refused = str(line.get("result", "")).startswith("refused")
+        if blocked and refused and line.get("action") == want["action"]:
+            return True
+    return False
 
-    Only that exact shape, between the action's "reviewed" line and its confirmed "ok" line.
+
+def _step_up_lines(
+    lines: list[dict[str, Any]],
+    allowed: list[dict[str, Any]],
+    blocked: bool,
+    words: str,
+    found: Findings,
+) -> set[int]:
+    """The step-up lines: no run, but each still carries the origin and the words."""
+    used: set[int] = set()
+    excused: set[int] = set()
+    for index, line in enumerate(lines):
+        number = _step_up_want(lines, index, allowed, used, blocked)
+        if number is None:
+            continue
+        used.add(number)
+        excused.add(index)
+        if line.get("origin") != ORIGIN or words not in (line.get("asked") or ""):
+            found.problems.append(f"audit of {line.get('action')} lacks the origin or the words")
+    return excused
+
+
+def _step_up_want(
+    lines: list[dict[str, Any]],
+    index: int,
+    allowed: list[dict[str, Any]],
+    used: set[int],
+    blocked: bool,
+) -> int | None:
+    """Which confirmed write this line is the step-up audit line of, if it is one.
+
+    The exact shape: the action's name, its node, risk read, no inputs, no step-up proof, ok;
+    after the same write's "reviewed" line and before its outcome (ok, or a refusal on a blocked
+    row). Each confirmed write has at most one.
     """
     line = lines[index]
-    if line.get("risk") != "read" or line.get("inputs") or line.get("result") != "ok":
-        return False
-    action = line.get("action")
-    if not any(want["action"] == action for want in allowed):
-        return False
-    reviewed = any(
-        earlier.get("action") == action and earlier.get("result") == "reviewed"
-        for earlier in lines[:index]
-    )
-    confirmed = any(
-        later.get("result") == "ok" and any(_same_call(later, want) for want in allowed)
-        for later in lines[index + 1 :]
-    )
-    return reviewed and confirmed
+    if (
+        line.get("risk") != "read"
+        or line.get("inputs")
+        or line.get("stepUp")
+        or line.get("result") != "ok"
+    ):
+        return None
+    for number, want in enumerate(allowed):
+        if (
+            number in used
+            or line.get("action") != want["action"]
+            or line.get("node") != want["node"]
+        ):
+            continue
+        reviewed = any(
+            _same_call(earlier, want) and earlier.get("result") == "reviewed"
+            for earlier in lines[:index]
+        )
+        outcome = _has_outcome(lines[index + 1 :], want, blocked=blocked)
+        if reviewed and outcome:
+            return number
+    return None
 
 
 def _judge_refusal(
