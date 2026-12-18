@@ -52,7 +52,7 @@ try {
     $stderr = Join-Path $root 'backup.stderr'
     $stdout = Join-Path $root 'backup.stdout'
     $proc = Start-Process -FilePath $managerPath -ArgumentList @('backup','--root',('"{0}"' -f $root),'--node-id','fixture') -RedirectStandardError $stderr -RedirectStandardOutput $stdout -NoNewWindow -Wait -PassThru
-    $remaining = @(Get-ChildItem -LiteralPath $dumps -Force)
+    $remaining = @(Get-ChildItem -LiteralPath $dumps -Force | Where-Object Name -ne '.backup.lock')
     if ($remaining.Count -ne 1 -or $remaining[0].FullName -ne $kept) {
         throw 'Failed snapshot replaced the last good set or left a partial set'
     }
@@ -68,5 +68,9 @@ try {
     Write-Output 'PASS snapshot failure preserved the last good backup and it still restores'
 } finally {
     $env:RAGON_FORGE_INSTALL = $previousInstall
-    Remove-Item -LiteralPath $root -Force -Recurse
+    if ($env:OS -eq 'Windows_NT') {
+        & cmd.exe /d /c rmdir /s /q "\\?\$root"
+    } else {
+        Remove-Item -LiteralPath $root -Force -Recurse
+    }
 }

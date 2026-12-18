@@ -77,15 +77,53 @@ fn repository_dirs(root: &Path) -> Vec<PathBuf> {
     repos
 }
 
+fn git_command(git: &Path) -> Command {
+    let mut cmd = Command::new(git);
+    // `GIT_CONFIG_NOSYSTEM=1` drops MinGit's system `/etc/gitconfig`, where Windows `core.longpaths`
+    // normally lives; restore-check and retention paths easily exceed 260 characters (`MAX_PATH`).
+    cmd.args(["-c", "core.longpaths=true"]).env("GIT_CONFIG_NOSYSTEM", "1");
+    cmd
+}
+
+/// Removes a scratch or superseded folder tree, clearing read-only bits first so `0444` Git
+/// objects and packfiles do not block `remove_dir_all` on Windows NTFS.
+pub fn remove_tree(path: &Path) {
+    fn make_writable(entry: &Path) {
+        let Ok(meta) = fs::symlink_metadata(entry) else { return };
+        if meta.file_type().is_symlink() {
+            return;
+        }
+        let mut perms = meta.permissions();
+        if perms.readonly() {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = perms.mode();
+                perms.set_mode(mode | if meta.is_dir() { 0o700 } else { 0o200 });
+            }
+            #[cfg(not(unix))]
+            #[allow(clippy::permissions_set_readonly_false)]
+            perms.set_readonly(false);
+            let _ = fs::set_permissions(entry, perms);
+        }
+        if meta.is_dir() {
+            for child in fs::read_dir(entry).into_iter().flatten().flatten() {
+                make_writable(&child.path());
+            }
+        }
+    }
+    make_writable(path);
+    let _ = fs::remove_dir_all(path);
+}
+
 /// Every object every ref reaches is present and reads back to its id (`git fsck --full`, no
 /// dangling report): refs that match the manifest prove nothing about the blobs behind them.
 pub fn repositories_sound(root: &Path, git: &Path) -> Result<(), String> {
     for repo in repository_dirs(root) {
-        let out = Command::new(git)
+        let out = git_command(git)
             .arg("-C")
             .arg(&repo)
             .args(["fsck", "--full", "--no-dangling", "--no-progress"])
-            .env("GIT_CONFIG_NOSYSTEM", "1")
             .output()
             .map_err(|e| format!("git fsck did not run: {e}"))?;
         if !out.status.success() {
@@ -100,11 +138,10 @@ pub fn repositories_sound(root: &Path, git: &Path) -> Result<(), String> {
 pub fn repository_refs(root: &Path, git: &Path) -> Option<Refs> {
     let mut found = Refs::new();
     for repo in repository_dirs(root) {
-        let out = Command::new(git)
+        let out = git_command(git)
             .arg("-C")
             .arg(&repo)
             .args(["for-each-ref", "--format=%(refname) %(objectname)"])
-            .env("GIT_CONFIG_NOSYSTEM", "1")
             .output()
             .ok()?;
         if !out.status.success() {
@@ -203,13 +240,12 @@ pub fn take(forgejo: &Forgejo, git: &Path, node_id: &str) -> Result<PathBuf, Str
             let Some((owner, repo)) = full.split_once('/') else { continue };
             let dir = paths.repositories().join(owner).join(format!("{repo}.git"));
             if !repo_refs.is_empty() && size(&dir) < BUNDLE_LIMIT_BYTES {
-                let out = Command::new(git)
+                let out = git_command(git)
                     .arg("-C")
                     .arg(&dir)
                     .args(["bundle", "create", "--quiet"])
                     .arg(folder.join("bundles").join(format!("{owner}__{repo}.bundle")))
                     .arg("--all")
-                    .env("GIT_CONFIG_NOSYSTEM", "1")
                     .output()
                     .map_err(|e| format!("git bundle did not run: {e}"))?;
                 if !out.status.success() {
@@ -244,7 +280,7 @@ fn publish(
         if folder.exists() {
             return Err(format!("a set named {name} is already there"));
         }
-        let _ = fs::remove_dir_all(&partial);
+        remove_tree(&partial);
         fs::create_dir_all(partial.join("bundles")).map_err(|e| e.to_string())?;
         fs::rename(produced, partial.join("dump.tar.gz")).map_err(|e| e.to_string())?;
         sqlite::snapshot(database, &partial.join("forgejo.db"))
@@ -255,13 +291,13 @@ fn publish(
     })();
     if let Err(why) = built {
         let _ = fs::remove_file(produced);
-        let _ = fs::remove_dir_all(&partial);
+        remove_tree(&partial);
         return Err(format!("{why}; no set was kept and the previous set is unchanged"));
     }
     for older in fs::read_dir(dumps).into_iter().flatten().flatten() {
         let n = older.file_name().to_string_lossy().into_owned();
         if older.path().is_dir() && is_set_name(&n) && n.as_str() < name {
-            let _ = fs::remove_dir_all(older.path());
+            remove_tree(&older.path());
         }
     }
     Ok(folder)
@@ -361,7 +397,7 @@ pub fn unpack(set: &Path, target: &Path) -> Result<Value, String> {
         fs::copy(ini, &target_ini).map_err(|e| e.to_string())?;
         Ok(())
     })();
-    let _ = fs::remove_dir_all(&extract);
+    remove_tree(&extract);
     result.map(|()| manifest)
 }
 
@@ -385,7 +421,7 @@ pub fn check(set: &Path, scratch_parent: &Path, git: &Path) -> Result<(), String
         }
         repositories_sound(&target.join(REPOSITORIES_RELATIVE), git)
     })();
-    let _ = fs::remove_dir_all(&target);
+    remove_tree(&target);
     result
 }
 
@@ -397,7 +433,7 @@ pub fn install(set: &Path, forgejo: &Forgejo, host: &str, run_user: &str) -> Res
     let data = paths.data();
     let building = paths.root.join(format!("data.restoring-{}", now()));
     if let Err(e) = unpack(set, &building) {
-        let _ = fs::remove_dir_all(&building);
+        remove_tree(&building);
         return Err(format!("{} does not restore: {e}", set.file_name().unwrap_or_default().to_string_lossy()));
     }
     let aside = if data.exists() {
@@ -438,12 +474,11 @@ mod tests {
     }
 
     fn git(dir: &Path, args: &[&str]) {
-        let out = Command::new("git")
+        let out = git_command(Path::new("git"))
             .arg("-C")
             .arg(dir)
             .args(["-c", "user.name=t", "-c", "user.email=t@forge.invalid"])
             .args(args)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
             .output()
             .unwrap();
         assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
@@ -644,5 +679,39 @@ mod tests {
             move || lock(&dumps).is_ok()
         });
         assert!(again.join().unwrap());
+    }
+
+    #[test]
+    fn read_only_git_objects_and_long_paths_clean_up_and_pass_fsck() {
+        let dir = tempfile::tempdir().unwrap();
+        let deep = dir.path().join("a".repeat(40)).join("b".repeat(40));
+        fs::create_dir_all(&deep).unwrap();
+        let (db, repos) = forge(&deep);
+        git(&repos.join("forge-admin/p1.git"), &["commit-graph", "write", "--reachable"]);
+        repositories_sound(&repos, Path::new("git")).unwrap();
+        let refs = repository_refs(&repos, Path::new("git")).unwrap();
+
+        let dumps = deep.join("dumps");
+        let produced = deep.join("old.tar.gz");
+        dump(&produced, &repos);
+        publish(&dumps, OLD, &produced, &db, Path::new("git"), fill(refs)).unwrap();
+
+        // Read-only `0444` files inside a failed `.partial` tree are still removed cleanly.
+        dump(&produced, &repos);
+        let err = publish(&dumps, NEW, &produced, &db, Path::new("git"), |partial| {
+            let ro_dir = partial.join("objects").join("pack");
+            fs::create_dir_all(&ro_dir).unwrap();
+            let ro_file = ro_dir.join("pack-0000.idx");
+            fs::write(&ro_file, b"ro").unwrap();
+            let mut perms = fs::metadata(&ro_file).unwrap().permissions();
+            perms.set_readonly(true);
+            fs::set_permissions(&ro_file, perms).unwrap();
+            Err("simulated failure with read-only object".into())
+        })
+        .unwrap_err();
+        assert!(err.contains("simulated failure") && err.contains("previous set is unchanged"), "{err}");
+        only_old_left(&dumps);
+        remove_tree(&deep);
+        assert!(!deep.exists());
     }
 }

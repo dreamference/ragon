@@ -69,7 +69,7 @@ fn node_id(args: &[String]) -> String {
 }
 
 fn run_user() -> String {
-    std::env::var("USERNAME").or_else(|_| std::env::var("USER")).unwrap_or_default()
+    ragon_forge_native::settings::current_run_user()
 }
 
 fn git(install: &Path) -> PathBuf {
