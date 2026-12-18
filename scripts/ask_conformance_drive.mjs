@@ -13,7 +13,9 @@
 //
 // Against a node:  node scripts/ask_conformance_drive.mjs --url https://127.0.0.1:PORT \
 //                    --modules desktop/electron --surface browser|phone
-//                    [--login "COMMAND printing a one-time sign-in link"]
+//                    [--login "COMMAND printing a one-time sign-in link"] [--fresh-login yes]
+//   `--fresh-login yes` (needs --login): the page holds no token of its own, only the session its
+//   own sign-in link made, so every attempt starts a new Ask session with no conversation history.
 //   The session token is read from RAGON_ASK_TOKEN and the account password from
 //   RAGON_ASK_PASSWORD, never from the command line. Every node the API lists must be named
 //   "askconf-...": the run changes state and refuses a node that was not seeded for it.
@@ -42,6 +44,14 @@ export function signInLink(command) {
   const link = printed.split(/\r?\n/).map(line => line.trim()).find(line => /^https?:\/\//.test(line));
   if (!link) throw new Error("--login printed no link");
   return link;
+}
+
+// What the page's storage holds before it loads: the shared token, unless every attempt signs in
+// for itself (`--fresh-login`), in which case the sign-in link is the only way in.
+export function storedLogin(config, token) {
+  if (config.freshLogin === undefined) return { token };
+  if (!config.login) throw new Error("--fresh-login needs --login");
+  return { token: null };
 }
 
 function options(argv) {
@@ -518,9 +528,9 @@ async function main() {
         if (served) await mockHost(page, url);
         // A new home shows the welcome page over everything, so a real node starts as welcomed.
         else await page.addInitScript(token => {
-          localStorage.setItem("ragon.account.token", token);
+          if (token) localStorage.setItem("ragon.account.token", token);
           localStorage.setItem("ragon.prefs", JSON.stringify({ welcomed: true }));
-        }, process.env.RAGON_ASK_TOKEN);
+        }, storedLogin(config, process.env.RAGON_ASK_TOKEN).token);
         if (!served && config.login) await page.goto(signInLink(config.login));
         const sends = record(page);
         const origin = command.url ?? url;
