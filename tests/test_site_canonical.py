@@ -62,6 +62,8 @@ def test_built_docs_canonical_links_start_with_the_docs_path(built_docs: Path) -
     pages = [page for page in pages if page.name != "404.html"]  # the error page has no canonical
     # An old address is a redirect stub whose canonical is its new page, relative to it.
     pages = [page for page in pages if "<title>Redirecting...</title>" not in page.read_text()]
+    # A raw example page (an .html file under docs/) is copied as it is, with no theme and so no canonical link.
+    pages = [page for page in pages if not (ROOT / "docs" / page.relative_to(built_docs)).is_file()]
     assert len(pages) > 5
     for page in pages:
         found = re.findall(
