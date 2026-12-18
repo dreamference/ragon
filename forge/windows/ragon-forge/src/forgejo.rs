@@ -173,7 +173,7 @@ mod tests {
     fn every_command_names_the_config_and_work_path() {
         let f = Forgejo::new(&Paths::at("/f"), Path::new("/i/forge"));
         let cmd = f.command(&["dump"]);
-        let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().replace('\\', "/")).collect();
         assert_eq!(args, ["dump", "--config", "/f/data/custom/conf/app.ini", "--work-path", "/f/data"]);
         assert!(cmd.get_envs().any(|(k, v)| k == "GIT_CONFIG_NOSYSTEM" && v.is_some_and(|v| v == "1")));
     }

@@ -90,6 +90,19 @@ pub fn integrity(database: &Path) -> Result<String, String> {
     }
 }
 
+/// Folds the WAL back into `database` (`PRAGMA wal_checkpoint(TRUNCATE)`) after Forgejo stops, so
+/// closing the handle leaves no lingering `-wal` frames on disk.
+pub fn checkpoint(database: &Path) -> Result<(), String> {
+    if !database.is_file() {
+        return Ok(());
+    }
+    let db = open(database, ffi::SQLITE_OPEN_READWRITE)?;
+    let sql = c"PRAGMA busy_timeout=5000; PRAGMA wal_checkpoint(TRUNCATE);";
+    // SAFETY: open handle, valid C string, no callback.
+    let rc = unsafe { ffi::sqlite3_exec(db.0, sql.as_ptr(), None, ptr::null_mut(), ptr::null_mut()) };
+    if rc == ffi::SQLITE_OK { Ok(()) } else { Err(format!("SQLite error {rc}")) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -103,6 +116,33 @@ mod tests {
         snapshot(&live, &copy).unwrap();
         assert_eq!(integrity(&copy).unwrap(), "ok");
         execute(&copy, "INSERT INTO repository VALUES (3,'c')").unwrap();
+    }
+
+    #[test]
+    fn a_checkpoint_folds_an_unclosed_wal() {
+        let dir = tempfile::tempdir().unwrap();
+        let live = dir.path().join("live.db");
+        let held = open(&live, ffi::SQLITE_OPEN_READWRITE | ffi::SQLITE_OPEN_CREATE).unwrap();
+        let sql = c"PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE t(x INTEGER); INSERT INTO t VALUES (7),(8);";
+        let rc = unsafe { ffi::sqlite3_exec(held.0, sql.as_ptr(), None, ptr::null_mut(), ptr::null_mut()) };
+        assert_eq!(rc, ffi::SQLITE_OK);
+        let live_wal = dir.path().join("live.db-wal");
+        assert!(live_wal.metadata().unwrap().len() > 0, "frames sit in -wal while the handle is open");
+
+        // Simulate a process that exited without closing its last pool connection.
+        let stopped = dir.path().join("forgejo.db");
+        let stopped_wal = dir.path().join("forgejo.db-wal");
+        std::fs::copy(&live, &stopped).unwrap();
+        std::fs::copy(&live_wal, &stopped_wal).unwrap();
+        assert!(stopped_wal.metadata().unwrap().len() > 0);
+        drop(held);
+
+        checkpoint(&stopped).unwrap();
+        assert_eq!(stopped_wal.metadata().map_or(0, |m| m.len()), 0, "WAL is folded (absent or 0 bytes)");
+        assert_eq!(integrity(&stopped).unwrap(), "ok");
+        let copy = dir.path().join("verify.db");
+        snapshot(&stopped, &copy).unwrap();
+        assert_eq!(integrity(&copy).unwrap(), "ok");
     }
 
     #[test]

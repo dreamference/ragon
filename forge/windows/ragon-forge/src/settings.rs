@@ -164,6 +164,89 @@ fn close_to_others(root: &Path, account: &str) -> std::io::Result<()> {
     }
 }
 
+/// The OS account currently running this process, in the form Forgejo's `IsRunUserMatchCurrentUser`
+/// compares `RUN_USER` against (`os/user.Current().Username` in Go: `DOMAIN\account` from
+/// `LookupAccountSidW` on Windows, `USER` elsewhere).
+pub fn current_run_user() -> String {
+    #[cfg(windows)]
+    if let Some(user) = token_run_user() {
+        return user;
+    }
+    #[cfg(windows)]
+    if let (Ok(domain), Ok(user)) = (std::env::var("USERDOMAIN"), std::env::var("USERNAME"))
+        && !domain.is_empty()
+        && !user.is_empty()
+    {
+        return format!("{domain}\\{user}");
+    }
+    std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_default()
+}
+
+#[cfg(windows)]
+fn token_run_user() -> Option<String> {
+    use std::ptr;
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, LookupAccountSidW, SID_NAME_USE, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    // SAFETY: queries the current process token and looks up its user SID with bounded buffers.
+    unsafe {
+        let mut token: HANDLE = ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return None;
+        }
+        struct Guard(HANDLE);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                unsafe { CloseHandle(self.0) };
+            }
+        }
+        let _guard = Guard(token);
+        let mut needed: u32 = 0;
+        let _ = GetTokenInformation(token, TokenUser, ptr::null_mut(), 0, &mut needed);
+        if needed == 0 {
+            return None;
+        }
+        let mut buf = vec![0u64; (needed as usize).div_ceil(8)];
+        if GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), needed, &mut needed) == 0 {
+            return None;
+        }
+        let sid = (*buf.as_ptr().cast::<TOKEN_USER>()).User.Sid;
+        let (mut name_len, mut domain_len, mut kind): (u32, u32, SID_NAME_USE) = (0, 0, 0);
+        let _ = LookupAccountSidW(
+            ptr::null(),
+            sid,
+            ptr::null_mut(),
+            &mut name_len,
+            ptr::null_mut(),
+            &mut domain_len,
+            &mut kind,
+        );
+        if name_len == 0 {
+            return None;
+        }
+        let mut name = vec![0u16; name_len as usize];
+        let mut domain = vec![0u16; domain_len.max(1) as usize];
+        if LookupAccountSidW(
+            ptr::null(),
+            sid,
+            name.as_mut_ptr(),
+            &mut name_len,
+            domain.as_mut_ptr(),
+            &mut domain_len,
+            &mut kind,
+        ) == 0
+        {
+            return None;
+        }
+        let name = String::from_utf16_lossy(&name[..name_len as usize]);
+        let domain = String::from_utf16_lossy(&domain[..domain_len as usize]);
+        if domain.is_empty() { Some(name) } else { Some(format!("{domain}\\{name}")) }
+    }
+}
+
 /// Writes `text` to `path` through a staging file that is flushed first, mode 0600 where modes
 /// exist: an empty file after a power cut would read as no secrets.
 pub fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
@@ -238,5 +321,13 @@ mod tests {
         assert!(acl_args(Path::new("x"), " ").is_err() && acl_args(Path::new("x"), "BOX$").is_err());
         let serve = include_str!("serve.rs");
         assert!(!serve.contains("make_private") && !serve.contains("icacls"));
+    }
+
+    #[test]
+    fn current_run_user_matches_the_platform_form() {
+        let user = current_run_user();
+        assert!(!user.is_empty());
+        #[cfg(windows)]
+        assert!(user.contains('\\'), "Windows run user must carry DOMAIN\\account: {user}");
     }
 }
