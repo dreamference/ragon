@@ -1645,8 +1645,8 @@ class Router:
         account = self.settings.account
         whole = params.get("cursor") is None
         for name, page in fetched.items():
-            rows = (page["items"], whole and page["next"] is None)
-            self.registry.remember(account, name, digest, rows)
+            remembered = (page["items"], whole and page["next"] is None)
+            self.registry.remember(account, name, digest, remembered)
         for name, start in starts.items():
             since = self.paused.get(name, self.registry.since(name))
             if name in fetched or since is None:

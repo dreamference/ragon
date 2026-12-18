@@ -1458,19 +1458,26 @@ class ModelGateService:
         Only for a user who authenticated in this process (an attach starts it), on that user's
         own tickets; input left before a gate restart waits for its user's next attach.
         """
+        allowed = frozenset(
+            node
+            for node in (config.node_id, *config.peers)
+            if self.placement.node_allows_user(config, node, user, [])
+        )
         for pair in self.pause_registry.orphans(user):
+            conn, node_id = pair
             if pair in self.couriers or len(self.couriers) >= MAX_COURIERS:
                 continue
-            conn, node_id = pair
+            if node_id not in allowed:  # the rules no longer let this account use the node
+                continue
             dialer = module.Dialer(
                 config.node_id,
                 self.app_server_socket,
                 {peer_id: peer.target for peer_id, peer in config.peers.items()},
-                self.routed_tickets(config, user, {}),
+                self.routed_tickets(config, user, ({}, allowed)),
             )
             settings = module.Settings(
                 home=node_id,
-                nodes=frozenset({config.node_id, *config.peers}),
+                nodes=allowed,
                 opener=dialer.open,
                 registry=self.pause_registry,
                 account=user,
