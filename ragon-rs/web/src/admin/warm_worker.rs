@@ -439,6 +439,7 @@ async fn read_bounded_line(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     use serde_json::json;
@@ -487,6 +488,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn repeated_reads_reuse_one_worker_and_crash_replaces_only_after_exit() {
         let home = std::env::temp_dir().join(format!("ragon-warm-crash-{}", rand::random::<u64>()));
@@ -556,6 +558,7 @@ finally:
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn bounded_queue_rejects_excess_concurrent_reads() {
         let home = std::env::temp_dir().join(format!("ragon-warm-queue-{}", rand::random::<u64>()));
@@ -598,6 +601,7 @@ for raw in sys.stdin:
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn dropped_caller_future_never_leaks_unread_reply_to_next_caller() {
         let home = std::env::temp_dir().join(format!("ragon-warm-cancel-{}", rand::random::<u64>()));
@@ -676,6 +680,7 @@ finally:
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn mismatched_echoed_request_id_is_rejected_and_retried_cleanly() {
         let home = std::env::temp_dir().join(format!("ragon-warm-rid-{}", rand::random::<u64>()));
