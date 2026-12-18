@@ -338,6 +338,7 @@ class AccountsService:
                 cls.provision_service_key(store)
         if isinstance(oauth, AccountsOauth):
             AccountsEnterpriseRecheckRunner(oauth.store, cls.log).start()
+            oauth.control_watch.start_sweeper(cls.log)
         httpd = cls.server(oauth, args.port)
         cls.log(f"accounts service on {LISTEN_HOST}:{httpd.server_address[1]}")
         with contextlib.suppress(KeyboardInterrupt):
