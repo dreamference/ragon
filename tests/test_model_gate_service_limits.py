@@ -2,7 +2,8 @@
 
 A body larger than the gate reads is refused with a 413 before anything reaches the engine; a
 refused client that never finishes its body still gets the 503 once the drain gives up; a
-Content-Length the gate cannot read frames no body; and `main` turns the addresses it is given
+Content-Length the gate cannot read frames no body; deeply nested JSON from a signed-in user is a
+refusal, not a RecursionError; and `main` turns the addresses it is given
 into the ones it serves on.
 """
 
@@ -109,3 +110,28 @@ def test_main_serves_on_the_addresses_it_is_given_and_an_interrupt_ends_it_clean
     assert built == [
         (("0.0.0.0", 8000), ("127.0.0.1", 18000), str(tmp_path), str(tmp_path / "tls"))
     ]
+
+
+DEEP = b"[" * 100_000
+
+
+def test_a_model_request_of_deeply_nested_json_is_passed_on_not_raised(tmp_path):
+    service = ModelGateService(("127.0.0.1", 0), ("127.0.0.1", 1), str(tmp_path))
+    assert asyncio.run(service.resolve_model(DEEP)) == (None, DEEP)
+
+
+def test_a_place_call_of_deeply_nested_json_is_refused_not_raised(tmp_path, monkeypatch):
+    service = ModelGateService(("127.0.0.1", 0), ("127.0.0.1", 1), str(tmp_path))
+    answers = []
+
+    async def signed_in(_bearer, _headers):
+        return {"verdict": model_gate_service.gate_auth.SERVE, "user": "alice"}
+
+    async def respond(_writer, status, *_rest, **_named):
+        answers.append(status)
+
+    monkeypatch.setattr(service.auth, "credential", lambda _headers: "token")
+    monkeypatch.setattr(service.auth, "check_credential", signed_in)
+    monkeypatch.setattr(service, "respond", respond)
+    asyncio.run(service.answer_place(None, None, ([], DEEP), "S1"))
+    assert answers == [model_gate_service.FORBIDDEN]

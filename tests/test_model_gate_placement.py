@@ -1175,7 +1175,9 @@ def test_account_model_skips_incompatible_secondary(tmp_path, entry):
             path = c.nodes["P"]["state"] / mgp.PLACEMENT_FILE
             data = json.loads(path.read_bytes())
             # Both peers have the same measured load. The first by ID is incompatible.
-            data["peers"].append({**data["peers"][0], "node_id": "A", "models": ["other"]})
+            data["peers"].append(
+                {**data["peers"][0], "node_id": "A", "models": ["other"], "key": OTHER_KEY.hex()}
+            )
             # alice too: under S22 the primary is not preferred, so A ("A" < "P") would win her.
             models = {"alice": "compatible", "bob": "compatible"}
             (path.parent / mgp.MODELS_FILE).write_text(json.dumps(models))
@@ -1280,3 +1282,189 @@ def test_invalid_account_model_refuses_before_upgrade(tmp_path):
             assert not c.nodes["P"]["app"].heads and not c.nodes["S"]["app"].heads
 
     run(go())
+
+
+# -- red-team fixes (D3 D4 D5 D6) -------------------------------------------------------------
+
+
+def peers_config(**peers):
+    table = {
+        n: mgp.Peer(mgp.Target(n, "127.0.0.1", 1, "ca", "localhost"), k) for n, k in peers.items()
+    }
+    return mgp.Config("P", mgp.PRIMARY, peers=table)
+
+
+def test_one_account_cannot_exhaust_the_primarys_ticket_table_for_everybody(tmp_path):
+    placement = mgp.GatePlacement(str(tmp_path), clock=lambda: 5000.0)
+    config = peers_config(S1=KEY)
+
+    async def views(_config):
+        return [view("P", primary=True), view("S1")]
+
+    placement.views = views
+
+    async def go():
+        for _ in range(mgp.TABLE_LIMIT):
+            assert (await placement.place(config, "mallory", {}, "S1")).kind == mgp.FORWARD
+        assert len(placement.issued) <= mgp.ACCOUNT_TICKET_LIMIT
+        return await placement.place(config, "bob", {}, "S1")
+
+    assert run(go()).kind != mgp.REFUSE
+
+
+def test_an_evicted_ticket_of_the_flooding_account_no_longer_validates(tmp_path):
+    placement = mgp.GatePlacement(str(tmp_path), clock=lambda: 5000.0)
+    first = placement.issue(KEY, {"aud": "P", "sub": "mallory", "iss": "S1", "to": "S1"})
+    for _ in range(mgp.ACCOUNT_TICKET_LIMIT):
+        placement.issue(KEY, {"aud": "P", "sub": "mallory", "iss": "S1", "to": "S1"})
+    keep = placement.issue(KEY, {"aud": "P", "sub": "bob", "iss": "S1", "to": "S1"})
+    assert first and keep
+    assert (
+        sum(1 for _, c in placement.issued.values() if c["sub"] == "mallory")
+        == mgp.ACCOUNT_TICKET_LIMIT
+    )
+    assert sum(1 for _, c in placement.issued.values() if c["sub"] == "bob") == 1
+
+
+def signed(body=b'{"hint":{}}', now=10_000.0, caller="S1"):
+    headers = mgp.NodeCall.headers(KEY, caller, "POST", mgp.PLACE_PATH, body, now)
+    return ("POST", mgp.PLACE_PATH, body), {n.encode().lower(): v.encode() for n, v in headers}
+
+
+def test_a_node_call_time_of_hundreds_of_digits_is_refused_not_raised():
+    for digits in (13, 309, 400, 4000, 5000):
+        values = {mgp.NODE_HEADER: b"S1", mgp.TIME_HEADER: b"9" * digits, mgp.MAC_HEADER: b"00"}
+        assert not mgp.NodeCall.verify(KEY, ("POST", "/a", b""), values, 10_000.0)
+    for stamp in (
+        b"+10000",
+        b" 10000",
+        b"1_0000",
+        b"-1",
+        b"10000.0",
+        (chr(0x661) + chr(0x660)).encode(),
+    ):
+        values = {mgp.NODE_HEADER: b"S1", mgp.TIME_HEADER: stamp, mgp.MAC_HEADER: b"00"}
+        assert not mgp.NodeCall.verify(KEY, ("POST", "/a", b""), values, 10_000.0)
+
+
+def test_a_captured_node_call_does_not_verify_twice_inside_the_skew(tmp_path):
+    now = [10_000.0]
+    placement = mgp.GatePlacement(str(tmp_path), clock=lambda: now[0])
+    config = peers_config(S1=KEY)
+    request, values = signed(now=now[0])
+    assert placement.verify_call(config, request, values) == "S1"
+    now[0] += 1
+    assert placement.verify_call(config, request, values) is None
+    # the same body signed again (an honest second attach in the same second) still passes
+    again, fresh = signed(now=10_000.0)
+    assert placement.verify_call(config, again, fresh) == "S1"
+
+
+def test_the_seen_call_table_is_bounded_and_forgets_after_the_skew(tmp_path):
+    now = [10_000.0]
+    placement = mgp.GatePlacement(str(tmp_path), clock=lambda: now[0])
+    config = peers_config(S1=KEY)
+    request, values = signed(now=now[0])
+    assert placement.verify_call(config, request, values) == "S1"
+    now[0] += 2 * mgp.CALL_SKEW_S + 1
+    assert len(placement.seen) == 1
+    placement.sweep(placement.seen, now[0])
+    assert not placement.seen
+    # an old call is refused by the skew itself, not by the table
+    assert placement.verify_call(config, request, values) is None
+
+
+def test_the_parser_refuses_duplicate_peer_ids_shared_keys_and_odd_node_ids():
+    def rec(i, k):
+        return {"node_id": i, "host": "h", "port": 1, "ca_file": "c", "key": k.hex()}
+
+    def parse(peers, node_id="P"):
+        return mgp.GatePlacement.parse({"node_id": node_id, "role": "primary", "peers": peers})
+
+    assert parse([rec("a", KEY), rec("b", OTHER_KEY)]) is not None
+    assert parse([rec("a", KEY), rec("b", KEY)]) is None
+    assert parse([rec("a", KEY), rec("a", OTHER_KEY)]) is None
+    for bad in ("s1\n", "s\r\nx: y", "", "-a", "a b", "a" * 65, "a/b"):
+        assert parse([rec(bad, KEY)]) is None
+        assert parse([rec("a", KEY)], node_id=bad) is None
+
+
+def test_a_ticket_of_deeply_nested_json_is_refused_not_raised():
+    deep = mgp.b64(b"[" * 100_000) + ".x"
+    assert mgp.Ticket.claims_of(deep) is None
+
+
+def test_a_burst_of_honest_calls_with_one_body_all_verify_once(tmp_path):
+    now = 10_000.0
+    placement = mgp.GatePlacement(str(tmp_path), clock=lambda: now)
+    config = peers_config(S1=KEY)
+    for _ in range(300):
+        request, values = signed(now=now)
+        assert placement.verify_call(config, request, values) == "S1"
+    for _ in range(300):
+        request, values = signed(now=now)
+        assert mgp.NodeCall.verify(KEY, request, values, now)
+
+
+def test_one_caller_cannot_fill_the_seen_table_for_the_others(tmp_path):
+    now = 10_000.0
+    placement = mgp.GatePlacement(str(tmp_path), clock=lambda: now)
+    config = peers_config(S1=KEY, S2=OTHER_KEY)
+    taken = 0
+    for _ in range(mgp.SEEN_PER_CALLER + 50):
+        request, values = signed(now=now)
+        taken += placement.verify_call(config, request, values) == "S1"
+    assert taken == mgp.SEEN_PER_CALLER
+    headers = mgp.NodeCall.headers(OTHER_KEY, "S2", "POST", mgp.PLACE_PATH, b"{}", now)
+    values = {n.encode().lower(): v.encode() for n, v in headers}
+    assert placement.verify_call(config, ("POST", mgp.PLACE_PATH, b"{}"), values) == "S2"
+
+
+# -- cross-family review fixes (#247) ------------------------------------------------------------
+
+PEER = {"node_id": "S", "host": "h", "port": 1, "ca_file": "c", "key": KEY_HEX}
+
+
+@pytest.mark.parametrize("peers", [5, 1, True, False, 0, None, "S", {"S": PEER}, {}])
+def test_a_peers_value_that_is_not_a_list_makes_the_config_unusable(tmp_path, peers):
+    document = {"node_id": "P", "role": "primary", "peers": peers}
+    assert mgp.GatePlacement.parse(document) is None
+    placement = mgp.GatePlacement(str(tmp_path))
+    (tmp_path / mgp.PLACEMENT_FILE).write_text(json.dumps(document))
+    assert placement.config() is None and placement.unusable is True
+
+
+def test_a_primary_with_no_peers_field_or_a_list_of_peers_is_usable():
+    assert mgp.GatePlacement.parse({"node_id": "P", "role": "primary"}) is not None
+    assert mgp.GatePlacement.parse({"node_id": "P", "role": "primary", "peers": []}) is not None
+    assert mgp.GatePlacement.parse({"node_id": "P", "role": "primary", "peers": [PEER]}) is not None
+
+
+def test_a_secondary_whose_primary_has_its_own_node_id_is_unusable(tmp_path):
+    document = {
+        "node_id": "S",
+        "role": "secondary",
+        "key": KEY_HEX,
+        "primary": {"node_id": "S", "host": "h", "port": 8000, "ca_file": "/ca"},
+    }
+    assert mgp.GatePlacement.parse(document) is None
+    placement = mgp.GatePlacement(str(tmp_path))
+    (tmp_path / mgp.PLACEMENT_FILE).write_text(json.dumps(document))
+    assert placement.config() is None and placement.unusable is True
+    document["primary"]["node_id"] = "P"
+    assert mgp.GatePlacement.parse(document) is not None
+
+
+def test_a_call_stamped_in_seconds_by_an_older_node_verifies_once(tmp_path):
+    now = 10_000.0
+    placement = mgp.GatePlacement(str(tmp_path), clock=lambda: now)
+    config = peers_config(S1=KEY)
+    body = b'{"hint":{}}'
+    stamp = str(int(now))
+    mac = mgp.NodeCall.mac(KEY, ("POST", mgp.PLACE_PATH, stamp, "S1"), body)
+    values = {mgp.NODE_HEADER: b"S1", mgp.TIME_HEADER: stamp.encode(), mgp.MAC_HEADER: mac.encode()}
+    request = ("POST", mgp.PLACE_PATH, body)
+    assert placement.verify_call(config, request, values) == "S1"
+    assert placement.verify_call(config, request, values) is None
+    late = {**values, mgp.TIME_HEADER: str(int(now) - 31).encode()}
+    assert not mgp.NodeCall.verify(KEY, request, late, now)
