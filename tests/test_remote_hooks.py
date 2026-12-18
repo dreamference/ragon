@@ -273,10 +273,13 @@ def test_on_makes_the_name_in_the_safe_order_and_opens_the_box_last(world):
 
 
 def test_the_listener_files_are_private_and_the_secret_is_made_once(world):
+    import os
+
     assert RemoteHooks.on() == 0
     folder = RemoteSettings.folder()
-    for name in ("hooks_key.pem", "hooks_secret", "hooks_cert.pem", "hooks.json"):
-        assert (folder / name).stat().st_mode & 0o077 == 0, name
+    if os.name != "nt":
+        for name in ("hooks_key.pem", "hooks_secret", "hooks_cert.pem", "hooks.json"):
+            assert (folder / name).stat().st_mode & 0o077 == 0, name
     secret = (folder / "hooks_secret").read_text().strip()
     assert len(secret) == 43 and all(c.isalnum() or c in "-_" for c in secret)
     assert json.loads((folder / "hooks.json").read_text()) == {
@@ -477,9 +480,12 @@ def test_status_fails_for_a_secret_others_can_read_or_a_tunnel_without_the_secon
     assert RemoteHooks.status() == 0
     unit.write_text("ExecStart=ssh -R 127.0.0.1:8443:127.0.0.1:33443 box")
     assert RemoteHooks.status() == 1
+    import os
+
     unit.write_text("ExecStart=ssh -R 127.0.0.1:8444:127.0.0.1:3110 box")
-    (RemoteSettings.folder() / "hooks_secret").chmod(0o644)
-    assert RemoteHooks.status() == 1 and "readable by others" in capsys.readouterr().out
+    if os.name != "nt":
+        (RemoteSettings.folder() / "hooks_secret").chmod(0o644)
+        assert RemoteHooks.status() == 1 and "readable by others" in capsys.readouterr().out
 
 
 # -- renewal ------------------------------------------------------------------------------------------

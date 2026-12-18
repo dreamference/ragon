@@ -666,7 +666,7 @@ def overlay(machine, monkeypatch, tmp_path):
 
     def ensure(label, names, renew_before_days=60):
         issued.append((label, names))
-        return pathlib.Path("/c/matrix.crt"), pathlib.Path("/c/matrix.key")
+        return pathlib.PurePosixPath("/c/matrix.crt"), pathlib.PurePosixPath("/c/matrix.key")
 
     monkeypatch.setattr(
         RemoteCertificateAuthority,

@@ -118,9 +118,11 @@ def test_a_linked_cache_that_cannot_be_emptied_is_told_how_to_empty_it_not_unlin
     link.symlink_to(disk)
     monkeypatch.setattr(ModelDownloader, "_empty_dir", classmethod(lambda cls, path: False))
     assert ModelDownloader._remove_cache_dir(link) is False
+    import shlex
+
     advice = capsys.readouterr().out
     assert f"rm -rf {link}\n" not in advice
-    assert f"sudo find {link}/ -mindepth 1 -delete" in advice
+    assert f"sudo find {shlex.quote(f'{link}/')} -mindepth 1 -delete" in advice
 
 
 def test_the_removal_advice_for_a_path_with_a_space_names_that_path_alone(

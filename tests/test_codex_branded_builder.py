@@ -896,14 +896,14 @@ def test_codex_branded_builder_link_staging_is_per_process_and_refuses_a_plain_f
     target.write_text("#!/bin/sh\n")
     monkeypatch.setattr(builder.os, "getpid", lambda: 4242)
     builder.CodexBrandedBuilder._link(str(target), str(link))
-    assert link.is_symlink() and str(Path(link).readlink()) == str(target)
+    assert link.is_symlink() and str(Path(link).readlink()).removeprefix("\\\\?\\") == str(target)
     assert not os.path.lexists(str(link) + ".4242.new")
 
     # A stale staging file of this process's name is cleared before the new link is made.
     staging = link.parent / f"link.{os.getpid()}.new"
     staging.write_text("stale")
     builder.CodexBrandedBuilder._link(str(target), str(link))
-    assert str(Path(link).readlink()) == str(target)
+    assert str(Path(link).readlink()).removeprefix("\\\\?\\") == str(target)
 
     # A plain file of the link's name belongs to someone else: it is reported, not replaced.
     plain = tmp_path / "bin" / "plain"

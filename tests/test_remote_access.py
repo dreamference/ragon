@@ -16,6 +16,7 @@ import io
 import json
 import pathlib
 import re
+import shlex
 import shutil
 import socket
 import ssl
@@ -662,7 +663,7 @@ def test_the_tunnel_unit_checks_the_box_and_fails_loudly():
     assert "-R 127.0.0.1:8443:127.0.0.1:33443" in unit
     assert (
         "StrictHostKeyChecking=yes" in unit
-        and f"UserKnownHostsFile={RemoteTunnel.known_hosts()}" in unit
+        and f"UserKnownHostsFile={RemoteTunnel.known_hosts()}".replace("\\", "\\\\") in unit
     )
     assert "ExitOnForwardFailure=yes" in unit and "BatchMode=yes" in unit and "-F /dev/null" in unit
     assert f"ragon-tunnel@{BOX}" in unit and "Restart=always" in unit
@@ -729,7 +730,8 @@ def test_the_node_joins_under_its_own_name_with_the_ca_in_the_system_store(tmp_p
     )
     assert (
         "netbird up --management-url https://relay.example.org:443"
-        f" --setup-key-file {tmp_path / 'node-setup-key'} --hostname ragon-{NODE_ID}" in script
+        f" --setup-key-file {shlex.quote(str(tmp_path / 'node-setup-key'))}"
+        f" --hostname ragon-{NODE_ID}" in script
     )
     assert "--setup-key " not in script
 
@@ -2134,11 +2136,15 @@ def test_lego_gets_the_token_by_file_never_in_its_environment(monkeypatch):
     monkeypatch.setenv("CF_DNS_API_TOKEN", "leaked")
     env = RemotePublicCertificate.lego_env()
     assert "CF_DNS_API_TOKEN" not in env
-    assert env["CF_DNS_API_TOKEN_FILE"].endswith(".config/dreamference/cloudflare-token")
+    assert (
+        pathlib.Path(env["CF_DNS_API_TOKEN_FILE"])
+        .as_posix()
+        .endswith(".config/dreamference/cloudflare-token")
+    )
     argv = RemotePublicCertificate.lego_argv(pathlib.Path("/x/lego"), ["run"], staging=True)
-    assert argv[:2] == ["/x/lego", "run"]
+    assert argv[:2] == [str(pathlib.Path("/x/lego")), "run"]
     assert argv[argv.index("--server") + 1] == remote_settings.ACME_STAGING
-    assert argv[argv.index("--path") + 1].endswith("remote/acme-staging")
+    assert pathlib.Path(argv[argv.index("--path") + 1]).as_posix().endswith("remote/acme-staging")
     assert "--accept-tos" in argv and "--email" not in argv
 
 

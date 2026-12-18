@@ -157,6 +157,8 @@ def test_the_run_tests_the_export_and_never_the_submodule(tmp_path, monkeypatch)
         patch.object(CodexTestRunner, "apply_test_overlay", return_value=True) as overlay,
         patch("subprocess.call", side_effect=fake_call),
     ):
+        if os.name == "nt":
+            pytest.skip("CodexTestRunner.run uses POSIX fcntl flock on Linux build hosts")
         assert CodexTestRunner.run() == 100
     overlay.assert_called_once_with(str(tmp_path / "test-src"))
     assert len(calls) == 3
@@ -186,6 +188,8 @@ def test_a_run_without_room_for_the_build_does_not_start(tmp_path, monkeypatch):
         patch.object(CodexTestRunner, "has_disk_space", return_value=False),
         patch("subprocess.call") as call,
     ):
+        if os.name == "nt":
+            pytest.skip("CodexTestRunner.run uses POSIX fcntl flock on Linux build hosts")
         assert CodexTestRunner.run() == 1
     call.assert_not_called()
 
@@ -368,6 +372,10 @@ def test_project_markers_in_the_temporary_root_are_reported(tmp_path, monkeypatc
     assert CodexTestRunner.stray_project_markers() == [str(tmp_path / ".git")]
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="CodexTestRunner checks POSIX /tmp temporary root for Linux upstream test runs",
+)
 def test_a_temporary_root_other_than_tmp_is_named(tmp_path, monkeypatch):
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     assert CodexTestRunner.unusual_temp_root() == str(tmp_path)
@@ -586,7 +594,10 @@ def test_snapshot_hashes_and_accept_snapshots_classify_name_only_refused_and_pen
     bad_snap.write_text("---\nsource: tui\n---\nOpenAI Codex\n")
 
     before = CodexTestRunner.snapshot_hashes(str(ws))
-    assert set(before) == {"tui/snapshots/ok.snap", "tui/snapshots/bad.snap"}
+    assert {k.replace("\\", "/") for k in before} == {
+        "tui/snapshots/ok.snap",
+        "tui/snapshots/bad.snap",
+    }
 
     # Rewrite both snapshots: ok.snap changes only the name, bad.snap changes content.
     good_snap.write_text("---\nsource: tui\n---\nRagon\n")
@@ -613,9 +624,8 @@ def test_snapshot_hashes_and_accept_snapshots_classify_name_only_refused_and_pen
     # Without refused or pending snapshots, accept_snapshots returns 0.
     (ws / "tui" / "snapshots" / "inline.pending-snap").unlink()
     before_clean = dict(before)
-    before_clean["tui/snapshots/bad.snap"] = CodexTestRunner.snapshot_hashes(str(ws))[
-        "tui/snapshots/bad.snap"
-    ]
+    bad_key = next(k for k in before_clean if k.endswith("bad.snap"))
+    before_clean[bad_key] = CodexTestRunner.snapshot_hashes(str(ws))[bad_key]
     assert CodexTestRunner.accept_snapshots(before_clean) == 0
 
 
@@ -687,6 +697,10 @@ def test_lld_dir_test_targets_scoped_and_temp_dir_collision(tmp_path, monkeypatc
         Path(created).rmdir()
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="CodexTestRunner.run uses POSIX fcntl flock on Linux build hosts",
+)
 def test_run_guard_failures_and_build_abort(tmp_path, monkeypatch):
     import fcntl
     from collections import namedtuple
@@ -841,6 +855,8 @@ def test_codex_test_runner_run_warns_when_the_temporary_root_is_not_tmp(tmp_path
     monkeypatch.setattr(CodexTestRunner, "accept_snapshots", classmethod(lambda cls, before: 0))
 
     warnings = []
+    if os.name == "nt":
+        pytest.skip("CodexTestRunner.run uses POSIX fcntl flock on Linux build hosts")
     with patch.object(runner_module, "_say", lambda message: warnings.append(message)):
         status = CodexTestRunner.run()
     assert status == 0

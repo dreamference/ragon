@@ -4,6 +4,7 @@ import argparse
 import json
 import shutil
 import subprocess
+import sys
 
 import pytest
 
@@ -45,6 +46,10 @@ def test_the_layout_names_one_user_one_home_one_unit(tmp_path):
         AccountsHome.short_id("--")
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="AccountsHome generates Linux-only systemd system units and useradd scripts",
+)
 def test_the_unit_runs_as_the_account_with_the_owners_home_hidden(tmp_path):
     install = _install(tmp_path)
     unit = AccountsHome.unit_text(AccountsHome.layout(_user(), 3141, install))

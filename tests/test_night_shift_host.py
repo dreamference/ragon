@@ -185,7 +185,7 @@ def test_a_process_that_cannot_be_read_is_skipped_by_heavy_jobs(monkeypatch, tmp
     real_iterdir = pathlib.Path.iterdir
 
     def fake_iterdir(self):
-        if str(self) == "/proc":
+        if self.as_posix() == "/proc":
             return iter([UnreadableEntry()])
         return real_iterdir(self)
 
@@ -215,7 +215,7 @@ def test_a_running_ragon_admin_index_is_named_with_its_pid(monkeypatch, tmp_path
     real_iterdir = pathlib.Path.iterdir
 
     def fake_iterdir(self):
-        if str(self) == "/proc":
+        if self.as_posix() == "/proc":
             return iter([IndexEntry()])
         return real_iterdir(self)
 
