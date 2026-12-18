@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -24,6 +25,22 @@ from pathlib import Path
 from typing import Final
 
 DEFAULT_CACHE: Final[Path] = Path.home() / ".cache" / "dreamference" / "industry"
+WIN32: Final[str] = "win32"
+
+
+def _rmtree(path: Path) -> None:
+    if sys.platform == WIN32:
+        shutil.rmtree(path)
+    else:
+        subprocess.run(["rm", "-rf", str(path)], check=True)
+
+
+def _copytree(src: Path, dst: Path) -> None:
+    if sys.platform == WIN32:
+        shutil.copytree(src, dst, symlinks=True)
+    else:
+        subprocess.run(["cp", "-a", str(src), str(dst)], check=True)
+
 
 # IFEval: google-research's folder at the last commit that touched it (checked).
 IFEVAL_COMMIT: Final[str] = "e6890f85757dd84e27ca6df2dd30651dafad28e0"
@@ -220,7 +237,7 @@ def setup_ifeval(cache: Path, run=subprocess.run, download=fetch) -> dict:
     target = cache / "ifbench"
     if unpacked.exists():
         if target.exists():
-            subprocess.run(["rm", "-rf", str(target)], check=True)
+            _rmtree(target)
         unpacked.rename(target)
     tarball.unlink(missing_ok=True)
     if not venv_python(cache).exists():
@@ -272,26 +289,26 @@ def setup_polyglot(
     unpacked = cache / f"polyglot-benchmark-{POLYGLOT_COMMIT}"
     if unpacked.exists():
         if target.exists():
-            subprocess.run(["rm", "-rf", str(target)], check=True)
+            _rmtree(target)
         unpacked.rename(target)
     tarball.unlink(missing_ok=True)
     _manifest(cache, "polyglot")
     if build:
         context = cache / "polyglot-context"
         if context.exists():
-            subprocess.run(["rm", "-rf", str(context)], check=True)
+            _rmtree(context)
         context.mkdir(parents=True)
         for name in ("Dockerfile", "test-js.sh", "test-cpp.sh"):
             (context / name).write_bytes((HERE / "polyglot" / name).read_bytes())
             (context / name).chmod(0o755)
-        subprocess.run(["cp", "-a", str(target), str(context / "polyglot-benchmark")], check=True)
+        _copytree(target, context / "polyglot-benchmark")
         guard = guard or BuildGuard()
         refusal = guard.refusal(cache, need_gb=20)
         if refusal:
             raise SystemExit(f"❌ Not building the Polyglot image: {refusal}.")
         run(["docker", "build", "-t", POLYGLOT_IMAGE, str(context)], check=True)
         guard.prune_build_cache()
-        subprocess.run(["rm", "-rf", str(context)], check=True)
+        _rmtree(context)
         manifest = json.loads((cache / "manifest.json").read_text())
         manifest["polyglot"]["image_bytes"] = guard.image_bytes(POLYGLOT_IMAGE)
         (cache / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
