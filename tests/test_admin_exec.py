@@ -4,6 +4,7 @@ import argparse
 import io
 import json
 import shlex
+import shutil
 import sqlite3
 import sys
 import time
@@ -572,7 +573,7 @@ def test_a_child_process_writing_to_fd_1_is_captured_and_scrubbed(monkeypatch, c
     import subprocess
 
     def command(namespace):
-        subprocess.run(["echo", "token hf_CHILDSECRET_1"], check=False)
+        subprocess.run([sys.executable, "-c", "print('token hf_CHILDSECRET_1')"], check=False)
 
     monkeypatch.setattr(AdminRunner, "_call_command", command)
     out = AdminRunner.run(
@@ -3332,6 +3333,8 @@ def _setup_a53_node_fixture(tmp_path, monkeypatch):
     from dreamference.remote.remote_settings import RemoteSettings
     from dreamference.vllm_server.model_gate_tls import ModelGateTls
 
+    if shutil.which("openssl") is None:
+        pytest.skip("RemoteCertificateAuthority shells out to openssl, absent on this machine")
     node_uuid = "7bf13a7f-0d54-4e56-9c46-50be82abfb5b"
     box_host = "box.example.test"
     planted_secret = "SYNTHETIC-ISSUER-SSH-SECRET-9911"
