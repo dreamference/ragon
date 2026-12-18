@@ -45,7 +45,7 @@ import type { ThreadItem } from "./protocol/v2/ThreadItem";
 import type { UserInput } from "./protocol/v2/UserInput";
 import type { Project } from "./protocol/v2/Project";
 import {
-  contextUse, initialState, isWorking, permissionChoices, projects, reduce, SERVER_EXITED, subagents, workingCount,
+  contextUse, initialState, isWorking, pauseLine, permissionChoices, projects, reduce, rowMark, SERVER_EXITED, subagents, workingCount,
   type PendingRequest, type ThreadView, type TurnView,
 } from "./store";
 import { BottomPanel, EnvironmentEditor, appendOutput, type TaskView } from "./BottomPanel";
@@ -3181,7 +3181,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         {waiting.has(thread.id) ? <span className="attention" aria-label="waiting for you" title="An approval or a question is waiting">!</span> : null}
         {unread.has(thread.id) && !waiting.has(thread.id) ? <span className="unread-dot" aria-label="unread" /> : null}
         {subagents(state, thread.id).filter((agent) => isWorking(state, agent.id)).slice(0, 3).map((agent) => <AgentMark key={agent.id} id={agent.id} label={`Subagent ${agent.agentNickname || agent.name || ""} working`.replace("  ", " ")} />)}
-        {state.threads[thread.id]?.activeTurnId ? <span className="running" aria-label="running" /> : null}
+        <RowMark view={state.threads[thread.id]} listed={thread} />
         <span className="age" title={new Date(thread.updatedAt * 1000).toLocaleString()}>{age(thread.updatedAt)}</span>
         <span className="row-actions">
           <button className="icon" title={prefs.pinnedThreads.includes(thread.id) ? "Unpin" : "Pin"} aria-label={prefs.pinnedThreads.includes(thread.id) ? "Unpin" : "Pin"} onClick={() => pin(thread.id)}><Icon name="pin" size={14} /></button>
@@ -3644,6 +3644,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             <NightCards key={selected.thread.id} ids={tasksOf(prefs.nightThreads, selected.thread.id)} cwd={workFolder} notice={notice}
               onOpenResult={(id) => { setScheduledRun(id); setScheduledOpen(true); }} />
           ) : null}
+          <PauseLine view={selected ?? undefined} />
           {otherRequests > 0 ? <div className="notice">{otherRequests} other chat(s) are waiting for an answer.</div> : null}
         </div>
         {/* Approvals sit above the composer, outside the scrolling stream (spec R27), where the reader is looking. */}
@@ -4194,6 +4195,22 @@ function Turn(props: { turn: TurnView; plain?: boolean; last: boolean; onRevert:
 }
 
 /** A run of the agent's commands as one folded row; a click opens each command's own row (spec R24). */
+/** A thread list row's mark (store.ts `rowMark`): paused while its node is away, an error, or running. */
+function RowMark({ view, listed }: { view: ThreadView | undefined; listed: Thread }) {
+  const mark = rowMark(view, listed);
+  if (mark === "running") return <span className="running" aria-label="running" />;
+  if (mark === "paused") return <span className="stop-mark paused" aria-label="paused" title={pauseLine(view)?.message} />;
+  if (mark === "error") return <span className="stop-mark" aria-label="stopped on an error" title={pauseLine(view)?.message ?? "Stopped on an error"} />;
+  return null;
+}
+
+/** Under the open thread's turns: why it stands still (a paused session's reason and since when, S25). */
+function PauseLine({ view }: { view: ThreadView | undefined }) {
+  const line = pauseLine(view);
+  if (!line) return null;
+  return <div className={line.retrying ? "thread-paused" : "turn-error"} role="status">{line.message}</div>;
+}
+
 function Steps(props: { items: Extract<ThreadItem, { type: "commandExecution" }>[]; folded: boolean; onOpenOutput?: (itemId: string) => void }) {
   const [open, setOpen] = useState(false);
   const label = stepsLabel(props.items);
