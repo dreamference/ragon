@@ -132,7 +132,9 @@ DOCS_PATH_LINK: Final[str] = str(Path("~/.local/bin/ragon-docs").expanduser())
 # The two spellings of the things compared below: `os.name` on Windows and
 # `platform.system()` on macOS.
 WINDOWS_OS_NAME: Final[str] = "nt"
+WINDOWS_SYSTEM_NAME: Final[str] = "Windows"
 DARWIN_SYSTEM_NAME: Final[str] = "Darwin"
+WINDOWS_LONG_PATH_PREFIX: Final[str] = "\\\\?\\"
 IS_WINDOWS: Final[bool] = os.name == WINDOWS_OS_NAME
 EXE_SUFFIX: Final[str] = ".exe" if IS_WINDOWS else ""
 WINDOWS_SANDBOX_PACKAGE: Final[str] = "codex-windows-sandbox"
@@ -481,7 +483,7 @@ class CodexBrandedBuilder:
             _say("💡 Fetch it with: git submodule update --init codex")
             return False
 
-        shutil.rmtree(source_dir, ignore_errors=True)
+        shutil.rmtree(cls._long_path(source_dir), ignore_errors=True)
         Path(source_dir).mkdir(parents=True)
         # `core.autocrlf=false`: a Windows runner converts text to CRLF on the way out of git
         # otherwise, and the LF patches then fail to apply.
@@ -656,6 +658,13 @@ class CodexBrandedBuilder:
         return True
 
     @staticmethod
+    def _long_path(path: str) -> str:
+        """Adds the Win32 extended-length prefix when running on a Windows kernel."""
+        if os.name == WINDOWS_OS_NAME and not path.startswith(WINDOWS_LONG_PATH_PREFIX):
+            return f"{WINDOWS_LONG_PATH_PREFIX}{Path(path).resolve()}"
+        return path
+
+    @staticmethod
     def _extract_member(archive, member, destination: str) -> None:
         """Unpacks one archive member into `destination`, skipping the links Windows cannot make.
 
@@ -666,7 +675,7 @@ class CodexBrandedBuilder:
         """
         if IS_WINDOWS and (member.issym() or member.islnk()):
             return
-        archive.extract(member, destination, filter="fully_trusted")
+        archive.extract(member, CodexBrandedBuilder._long_path(destination), filter="fully_trusted")
 
     @classmethod
     def download(cls, url: str, path: str) -> None:
@@ -699,9 +708,9 @@ class CodexBrandedBuilder:
         """
         import platform
 
-        return cls.target_for(
-            platform.machine(), IS_WINDOWS, darwin=platform.system() == DARWIN_SYSTEM_NAME
-        )
+        system = platform.system()
+        windows = system == WINDOWS_SYSTEM_NAME if system else IS_WINDOWS
+        return cls.target_for(platform.machine(), windows, darwin=system == DARWIN_SYSTEM_NAME)
 
     @classmethod
     def target_for(cls, machine: str, windows: bool, darwin: bool = False) -> str:
@@ -1509,7 +1518,7 @@ class CodexBrandedBuilder:
         Returns:
             Optional[str]: Absolute path of the console script beside this interpreter, or None.
         """
-        candidate = str(Path(sys.executable).absolute().parent / name)
+        candidate = str(Path(sys.executable).absolute().parent / (name + EXE_SUFFIX))
         return candidate if Path(candidate).is_file() and os.access(candidate, os.X_OK) else None
 
     @classmethod
