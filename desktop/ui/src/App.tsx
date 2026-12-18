@@ -127,6 +127,7 @@ import { AccountGate } from "./AccountGate";
 import { usePromptEstimate } from "./contextRing";
 import { StatusButton, statusLines } from "./StatusButton";
 import { DOCS_URL } from "./docslink";
+import { slowerModeLabel } from "./slowerMode";
 import { ActivitySidebar, AvatarMenu, ModeSwitch as AskWorkSwitch, SearchPalette, SidebarFoot, SpaceRail, TipButton, type Space } from "./SidebarParts";
 import { AdminConnecting, AdminShell, ModeSwitch } from "./admin/AdminShell";
 import { adminLocation, navigateAdmin, principalChanged, readAdminRoute, watchAdminRoute } from "./admin/navigation";
@@ -226,6 +227,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     return threads;
   }, [client]);
   const [askRoot, setAskRoot] = useState<string | null>(null);
+  const [slowerMode, setSlowerMode] = useState<string | null>(null);
   const [profiles, setProfiles] = useState<PermissionProfileSummary[]>([]);
   const [profile, setProfile] = useState(":workspace");
   const [airgap, setAirgap] = useState<bridge.Airgapped | null>(null);
@@ -622,6 +624,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       const started = await bridge.startServer();
       setServedModel(started.served_model);
       setAskRoot(started.ask_root ?? null);
+      setSlowerMode(started.slower_mode ?? null);
       await client.request("initialize", { clientInfo: CLIENT_INFO, capabilities: { experimentalApi: true, requestAttestation: false } });
       await client.initialized();
       dispatch({ type: "server", status: "ready" });
@@ -3279,9 +3282,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   ];
   const nodeLine = (() => {
     const load = workingCount(state);
-    const parts = [monitor && monitor.state !== "unknown" && monitor.state !== "off" ? `Node ${monitor.state}` : null, servedModel, load ? `${load} working` : monitor || servedModel ? "idle" : null].filter((part): part is string => Boolean(part));
+    const slower = slowerModeLabel(slowerMode);
+    const parts = [monitor && monitor.state !== "unknown" && monitor.state !== "off" ? `Node ${monitor.state}` : null, servedModel, slower?.text ?? null, load ? `${load} working` : monitor || servedModel ? "idle" : null].filter((part): part is string => Boolean(part));
     if (!parts.length) return null;
-    return { text: parts.join(" · "), tone: (!monitor || monitor.state === "ok" || monitor.state === "unknown" || monitor.state === "off" ? "ok" : "warn") as "ok" | "warn", detail: monitor?.lines.join("\n") || "The node this window works with" };
+    return { text: parts.join(" · "), tone: (!monitor || monitor.state === "ok" || monitor.state === "unknown" || monitor.state === "off" ? "ok" : "warn") as "ok" | "warn", detail: [monitor?.lines.join("\n") || "The node this window works with", slower?.detail].filter(Boolean).join("\n") };
   })();
 
   /** A dialog over the whole window: a preview's view (drawn above the page) hides under it. */

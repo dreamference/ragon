@@ -85,6 +85,7 @@ What you see:
 
 - **The installer** prints `⚠️  Slower mode: one conversation at a time (a second one waits for the first) (slower)` in its checks, and names the mode in the node daemon's line.
 - **`ragon`** on any computer that uses the node prints, when a session starts: `Slower mode: the node's Mac is older Apple silicon, so answers come more slowly than on an M5, and it serves one conversation at a time (a second one waits for the first).` In the `standard` mode the line ends after "than on an M5." The label comes from what the node's engine reports it runs (`gpu_path` `fallback` in its `/model_info`), never from the chip's name, so an engine that does not report it shows no label.
+- **`ragon web` and the desktop app** show the same label beside the node's name ("Slower mode: older Mac, one conversation at a time", the full sentence on hover), from the file the launcher leaves at the start; nothing is shown on a node that does not report it.
 
 ## Where it is slower today
 

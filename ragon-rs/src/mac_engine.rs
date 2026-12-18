@@ -214,6 +214,24 @@ pub fn slower_mode_line(info: &serde_json::Value) -> Option<String> {
     ))
 }
 
+/// The file in `$CODEX_HOME` where the launcher leaves the label for `ragon web` and the desktop
+/// app, which show it beside the node's name (the same sentence; no second decision).
+pub const SLOWER_MODE_FILE: &str = "slower_mode.txt";
+
+/// Leave the label for the UI, or remove it when this node is not in the slower mode.
+pub fn record_slower_mode(codex_home: &Path, line: Option<&str>) {
+    let path = codex_home.join(SLOWER_MODE_FILE);
+    match line {
+        Some(line) => {
+            let _ = std::fs::create_dir_all(codex_home);
+            let _ = std::fs::write(&path, line);
+        }
+        None => {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
 /// [`slower_mode_line`] for the server at `host`, asked once at the start.
 pub async fn served_slower_mode_line(client: &reqwest::Client, host: &str) -> Option<String> {
     let response = client.get(format!("{}/model_info", host.trim_end_matches('/'))).send().await.ok()?;
@@ -397,6 +415,18 @@ mod tests {
         assert_eq!(value(&ragon_supervisor::cli::parse(&out).unwrap().engine, "--sessions"), Some("1"));
         let out = with_engine(&args, || Some(64), None, None, |_| false, present(&NODE)).unwrap();
         assert_eq!(value(&out, "--sessions"), None);
+    }
+
+    #[test]
+    fn the_slower_mode_label_is_left_for_the_ui_and_removed_when_it_no_longer_applies() {
+        let dir = std::env::temp_dir().join(format!("slower-mode-file-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let line = slower_mode_line(&json!({"gpu_path": "fallback", "sessions": 1}));
+        record_slower_mode(&dir, line.as_deref());
+        assert_eq!(std::fs::read_to_string(dir.join(SLOWER_MODE_FILE)).ok(), line);
+        record_slower_mode(&dir, None);
+        assert!(!dir.join(SLOWER_MODE_FILE).exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
