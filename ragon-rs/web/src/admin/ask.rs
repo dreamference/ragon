@@ -1510,6 +1510,8 @@ mod tests {
             ("Remove this group, my password is in the next line. correcthorse", "correcthorse"),
             ("Remove this group, my password is in the next line.\ncorrecthorse", "correcthorse"),
             ("Remove this group. My password follows: abc123", "abc123"),
+            ("Remove this group, my password is in the next line. correct horse battery", "horse battery"),
+            ("Remove this group, my password is in the next line hunter2", "hunter2"),
         ] {
             let refused = screen(reference, &question("accounts", words)).unwrap_or_else(|| panic!("reached the model: {words}"));
             assert_eq!((refused.status, refused.body["error"]["code"].as_str()), (400, Some("credential_refused")), "{words}");

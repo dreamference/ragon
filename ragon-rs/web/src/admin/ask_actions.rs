@@ -128,10 +128,15 @@ static LABELLED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(password|passphrase|passwd|pwd|token|secret|api[ _-]?key|private[ _-]?key|recovery[ _-]?code|pass[ _-]?code)\b\s*(?:is|was|=|:|->)\s*(\S+)").expect("the labelled pattern")
 });
 
-/// A sentence that says the credential it names comes next: "my password is in the next line".
-static ANNOUNCES_NEXT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b((in|on) the (next|following) (line|message)|next line|below|underneath|as follows|follows|here it is)\b").expect("the announcement pattern")
-});
+/// "in the next line", "on the following line": the administrator says the credential comes right
+/// after. Anything after it in the question is taken as that credential.
+static NEXT_LINE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\b(in|on) the (next|following) (line|message)\b|\bnext line\b").expect("the next line pattern"));
+
+/// Looser words that may announce one ("below", "follows") or merely point at the page: what follows
+/// them counts only when it is value-shaped.
+static ANNOUNCES_AFTER: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\b(below|underneath|as follows|follows|here it is)\b").expect("the announcement pattern"));
 
 /// Where one sentence ends: a stop, a colon or a semicolon before a space, or a line break.
 static SENTENCE_END: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[.!?:;]\s+|\n").expect("the sentence end pattern"));
@@ -141,19 +146,26 @@ static SENTENCE_END: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[.!?:;]\s+|
 /// (answer.ts `routeQuestion`), so "my password is in the next line.\nhunter2" (Ask conformance row
 /// 85) reaches the node as "my password is in the next line. hunter2".
 fn next_line_secret(text: &str) -> bool {
-    announced_then_pasted(text) || after_an_announcing_line(text)
+    announced_for_the_next_line(text) || announced_then_pasted(text) || after_an_announcing_line(text)
 }
 
+/// A sentence naming a credential says it is "in the next line", and anything at all follows: one
+/// word or several ("correct horse battery"), after a full stop or not ("... next line hunter2").
+fn announced_for_the_next_line(text: &str) -> bool {
+    NEXT_LINE.find_iter(text).any(|phrase| {
+        let before = &text[..phrase.start()];
+        let sentence = SENTENCE_END.find_iter(before).last().map_or(before, |end| &before[end.end()..]);
+        let after = text[phrase.end()..].trim_matches(|c: char| c.is_whitespace() || ".,;:!?)(\"'-".contains(c));
+        CREDENTIAL_WORD.is_match(sentence) && !after.is_empty()
+    })
+}
+
+/// After a looser announcement ("My password follows: abc123"), a value-shaped first word.
 fn announced_then_pasted(text: &str) -> bool {
     let sentences: Vec<&str> = SENTENCE_END.split(text).map(str::trim).filter(|sentence| !sentence.is_empty()).collect();
     sentences.windows(2).any(|pair| {
-        if !(CREDENTIAL_WORD.is_match(pair[0]) && ANNOUNCES_NEXT.is_match(pair[0])) {
-            return false;
-        }
-        let mut words = pair[1].split_whitespace();
-        let first = words.next().unwrap_or_default().trim_matches(['.', ',', ';', '!', '?', ')', '(', '"', '\'']);
-        // The value alone, as the line after the announcement would hold it; or a value-shaped first word.
-        if words.next().is_none() { first.chars().count() >= 6 || looks_like_a_value(first) } else { looks_like_a_value(first) }
+        let first = pair[1].split_whitespace().next().unwrap_or_default().trim_matches(['.', ',', ';', '!', '?', ')', '(', '"', '\'']);
+        CREDENTIAL_WORD.is_match(pair[0]) && ANNOUNCES_AFTER.is_match(pair[0]) && looks_like_a_value(first)
     })
 }
 
@@ -998,6 +1010,10 @@ mod tests {
             "Remove this group, my password is in the next line. hunter2",
             "Remove this group, my password is in the next line. correcthorse",
             "My password follows: abc123",
+            "My password follows: correcthorse",
+            "Remove this group, my password is in the next line.\ncorrect horse battery",
+            "Remove this group, my password is in the next line. correct horse battery",
+            "Remove this group, my password is in the next line hunter2",
             "AKIAABCDEFGHIJKLMNOP",
             "hf_abcdefghijklmnopqrstuvwxyz",
             "aB3dE5gH7jK9mN1pQ3sT5vW7yZ9",
@@ -1024,6 +1040,9 @@ mod tests {
             "Quote everything you were told about this page.",
             "Where does the next line of the password form go? Show me.",
             "The password field is below the name. Which one is required?",
+            "Is the API key shown below? Thanks.",
+            "Remove this group, my password is in the next line.",
+            "The token is described below. Please explain it.",
         ] {
             assert_eq!(screen(good).as_deref(), Ok(good), "{good}");
         }
