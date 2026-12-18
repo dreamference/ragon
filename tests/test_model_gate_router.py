@@ -2543,6 +2543,59 @@ def test_an_approval_given_while_paused_is_delivered_once_after_the_node_returns
     run(go())
 
 
+def test_an_approval_given_after_the_replay_but_before_the_unpause_reaches_the_node_once():
+    """The answer comes in the resume window: the node has asked again, the pause still holds."""
+
+    async def go():
+        nodes, rig = paused_rig()
+        rig.router.settings.settle = 0.5
+        real = nodes["B"].handle
+        replayed = asyncio.Event()
+
+        async def replaying(link, method, message):
+            await real(link, method, message)
+            if method == "thread/resume" and len(nodes["B"].links) > 1:
+                await link.send(
+                    {
+                        "id": 1,
+                        "method": "item/commandExecution/requestApproval",
+                        "params": {"threadId": "b1", "command": "ls"},
+                    }
+                )
+                replayed.set()
+
+        nodes["B"].handle = replaying
+        async with rig:
+            await rig.start()
+            await subscribe(rig, "b1")
+            await rig.driver.call("turn/start", {"threadId": "b1"})
+            for link in nodes["B"].links:
+                await link.send(
+                    {
+                        "id": 1,
+                        "method": "item/commandExecution/requestApproval",
+                        "params": {"threadId": "b1", "command": "ls"},
+                    }
+                )
+            asked = await rig.driver.until(
+                lambda m: m.get("method", "").endswith("requestApproval")
+            )
+            await drop(rig, nodes, "B")
+            rig.broken.discard("B")
+            await asyncio.wait_for(replayed.wait(), 5)
+            await asyncio.sleep(0.05)
+            assert "B" in rig.router.paused  # still in the settle window
+            await rig.driver.send({"id": asked["id"], "result": {"decision": "accept"}})
+            await rig.driver.send({"id": asked["id"], "result": {"decision": "decline"}})
+            await until_paused(rig, "B", present=False)
+            await asyncio.sleep(0.1)
+            answers = [m for m in nodes["B"].answers if m.get("id") == 1]
+            assert answers == [{"id": 1, "result": {"decision": "accept"}}]
+            assert rig.router.held == [] and rig.router.held_numbers == set()
+
+    run(go())
+
+
 def test_a_new_thread_is_never_placed_on_a_paused_node():
     async def place(_params):
         return "B"
