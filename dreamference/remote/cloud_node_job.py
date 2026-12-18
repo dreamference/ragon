@@ -74,8 +74,9 @@ class NodeJob:
         self, space: Space, command: list[str], stdin: str = "", *, sandboxed: bool = True
     ) -> Result:
         """Run one command with the scrubbed environment; a crash of the runner is a failed step."""
-        argv = self.sandbox.wrap(space, command) if sandboxed else command
         try:
+            # Wrapping is inside the try: a platform with no sandbox fails the step, it never runs bare.
+            argv = self.sandbox.wrap(space, command) if sandboxed else command
             return self.runner(
                 argv,
                 cwd=str(space.work),
@@ -97,9 +98,8 @@ class NodeJob:
             Outcome: What was reported (a failure outcome when the job was refused or a step failed).
         """
         reason = self.valid(job)
-        if reason is None and not self.sandbox.linux:
-            # Fail closed: only the Linux container isolates a task until the macOS and Windows
-            # sandboxes land (RS9); nothing runs unwrapped on the node's own folders.
+        if reason is None and not self.sandbox.ready():
+            # Fail closed before any clone: no sandbox here means no task on the node's folders.
             reason = "This node cannot isolate a task yet."
         document: dict[str, Any] = job if isinstance(job, dict) else {}
         outcome = Outcome(FAILED, error=reason) if reason else None
