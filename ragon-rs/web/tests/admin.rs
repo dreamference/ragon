@@ -3572,6 +3572,19 @@ async fn ask_cites_the_node_s_own_status_read_with_its_node_and_time() {
     assert_eq!(only_status_reads(&env).len(), 5);
 }
 
+#[tokio::test]
+async fn ask_asks_the_model_with_thinking_off() {
+    let (model, seen) = local_model(r#"{"answer": "Use Accounts."}"#).await;
+    let env = env_with_model("ask-no-thinking", true, &[], Some(model)).await;
+    let (status, body) = send(&env, &ask(ask_body("Who chooses a new user's password?"))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let seen = seen.lock().unwrap().clone();
+    let chat = seen.iter().find(|line| line.starts_with("POST /v1/chat/completions")).expect("the model was asked");
+    let sent: Value = serde_json::from_str(chat.split_once(" | ").unwrap().1.rsplit_once(" | ").unwrap().0).unwrap();
+    assert_eq!(sent["chat_template_kwargs"], json!({ "enable_thinking": false }), "{sent}");
+    assert_eq!((sent["max_tokens"].as_u64(), sent["temperature"].as_u64(), sent["stream"].as_bool()), (Some(768), Some(0), Some(false)));
+}
+
 /// `askAdmin` on the Accounts page with a selected row.
 fn ask_row(kind: &str, id: &str) -> Value {
     json!({ "node": N1, "page": "accounts", "question": "Make a day-long user invite for this group.", "rowKind": kind, "rowId": id })
