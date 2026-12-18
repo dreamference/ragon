@@ -931,6 +931,7 @@ LINUX_ONLY_TESTS = {
         "the root helper needs GNU flock/sha256sum and /proc",
         (
             "test_a_bad_ticket_is_refused_and_the_verb_does_not_run",
+            "test_a_code_minted_by_the_emergency_page_backend_matches_the_real_helper_once",
             "test_a_job_id_works_once_and_the_used_file_is_root_s_and_pruned",
             "test_a_marker_line_of_another_live_job_stays_when_this_one_ends",
             "test_a_stale_marker_of_a_dead_process_is_ignored",
