@@ -491,7 +491,12 @@ impl Fleet {
         if self.members[i].hold == Hold::Off {
             let off = format!("{id} is switched off in the settings");
             match self.switch_of.as_ref().map(|read| read(id)) {
-                None | Some(Ok(false)) => return Answer::Refused(off),
+                None => return Answer::Refused(off),
+                Some(Ok(false)) => {
+                    // Switched back off: an earlier refused switch-on is no longer the reason.
+                    self.members[i].switch_refused = None;
+                    return Answer::Refused(off);
+                }
                 Some(Err(e)) => return Answer::Refused(format!("{off}; they could not be read again: {e}")),
                 Some(Ok(true)) => {
                     if let Err(why) = self.switch_on(i) {
@@ -1304,6 +1309,13 @@ mod tests {
         assert_eq!(f.request_start("aaa"), Answer::Refused(why.into()));
         assert_eq!(f.member("aaa").unwrap().hold(), &Hold::Off);
         assert!(f.member("zzz").unwrap().running(), "the live one is left alone");
+        let line = |f: &Fleet| f.status_lines(now).into_iter().find(|l| l.contains("(aaa)")).unwrap();
+        assert_eq!(line(&f), format!("L-aaa (aaa): off (switched on in the settings, not started: {why})"));
+        // Switched back off in the settings: the status says so again, not the old refusal.
+        map.lock().unwrap().insert("aaa".into(), false);
+        assert_eq!(f.request_start("aaa"), Answer::Refused("aaa is switched off in the settings".into()));
+        assert_eq!(line(&f), "L-aaa (aaa): off (switched off in the settings)");
+        map.lock().unwrap().insert("aaa".into(), true);
         // A stopped one still holds its port (it may start again); one switched off does not.
         assert_eq!(f.request_stop("zzz"), Answer::Done);
         assert_eq!(f.request_start("aaa"), Answer::Refused(why.into()));
