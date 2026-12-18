@@ -1332,6 +1332,9 @@ class ModelGateService:
             return
         if decision.reason:
             self.log(f"session placed user={user} node={decision.node} reason={decision.reason}")
+        if config is not None and config.router:
+            await self.carry_routed(reader, writer, headers, (user, context[0]), (config, decision))
+            return
         await self.carry_session(
             reader,
             writer,
@@ -1340,6 +1343,148 @@ class ModelGateService:
             (decision.target, decision.ticket),
             (config, decision.receipt),
         )
+
+    @classmethod
+    def load_router(cls) -> Any:  # noqa: ANN401 - the module, loaded only for a primary that asks for the router
+        """The router module (§7.3), imported on first use so a gate without it still starts."""
+        try:
+            return importlib.import_module("dreamference.vllm_server.model_gate_router")
+        except ImportError:
+            return importlib.import_module("model_gate_router")
+
+    async def carry_routed(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        headers: list[tuple[bytes, bytes]],
+        who: tuple[str, str],
+        placed: tuple["Config", "Decision"],
+    ) -> None:
+        """Serves an admitted attach through the router (§7.3).
+
+        The primary keeps the client's WebSocket and opens one upstream per node, each under a
+        fresh ticket. Every step that can fail answers before the 101 (a bad handshake 400, the
+        home node not answering 502), so a client never sees a connection that opens and closes
+        with no reason.
+
+        Args:
+            reader: The client's stream.
+            writer: The client's writer.
+            headers: The client's upgrade headers.
+            who: The user's name and the client's address.
+            placed: The primary's config and the decision (the home node is where it placed it).
+        """
+        user, peer_address = who
+        config, decision = placed
+        try:
+            module = self.load_router()
+        except ImportError:
+            self.log(f"session refused (router module missing) user={user}")
+            await self.respond_session_unavailable(writer)
+            return
+        accepted = module.Handshake.answer(headers)
+        if accepted is None:
+            body = {"message": "Not a WebSocket upgrade.", "type": "invalid_request_error"}
+            await self.respond(
+                writer,
+                400,
+                "Bad Request",
+                {"error": {**body, "code": "bad_upgrade", "param": None}},
+            )
+            return
+        home = decision.target.node_id if decision.target is not None else config.node_id
+        first = {home: decision.ticket} if decision.target is not None else {}
+        targets = {peer_id: peer.target for peer_id, peer in config.peers.items()}
+        # Only the nodes the per-node rules let this account use (the home node passed them when
+        # it was placed): a thread, a list or a dial never reaches a node reserved for another.
+        allowed = frozenset(
+            node
+            for node in (config.node_id, *config.peers)
+            if node == home or self.placement.node_allows_user(config, node, user, [])
+        )
+        tickets = self.routed_tickets(config, user, (first, allowed))
+        dialer = module.Dialer(config.node_id, self.app_server_socket, targets, tickets)
+        try:
+            spare = [await dialer.open(home)]
+        except ConnectionError:
+            self.log(f"session for user={user} from {peer_address}: home node not answering")
+            await self.respond_session_unavailable(writer)
+            return
+
+        async def opener(node_id: str) -> Any:  # noqa: ANN401
+            return spare.pop() if node_id == home and spare else await dialer.open(node_id)
+
+        settings = module.Settings(
+            home=home,
+            nodes=allowed,
+            opener=opener,
+            place=self.routed_place(config, user),
+        )
+        client = module.WsLink(reader, writer, server_side=True)
+        counted = False
+        try:
+            writer.write(accepted)
+            await writer.drain()
+            self.placement.remember_last(user, home)
+            self.log(f"session attached (router) user={user} from {peer_address}")
+            self.count_session(decision.target, 1)
+            counted = True
+            await module.Router(client, settings).run()
+            self.log(f"session closed user={user} from {peer_address}")
+        finally:
+            if counted:
+                self.count_session(decision.target, -1)
+            for left in spare:
+                await left.close()
+            await client.close()
+
+    def routed_tickets(
+        self, config: "Config", user: str, given: tuple[dict[str, str | None], frozenset[str]]
+    ) -> Callable[[str], str | None]:
+        """The ticket source of one routed connection.
+
+        The placement's own ticket serves the first dial of the home node; every other dial gets a
+        fresh one (a ticket works once), and only for a node the account may use.
+
+        Args:
+            config: The primary's config.
+            user: The account.
+            given: The placement's first ticket by node, and the nodes this account may use.
+        """
+        first, allowed = given
+
+        def ticket_for(node_id: str) -> str | None:
+            if node_id not in allowed:
+                return None
+            if first.get(node_id):
+                return first.pop(node_id)
+            minted = self.placement.forward_ticket(config, node_id, user)
+            return minted[1] if minted is not None else None
+
+        return ticket_for
+
+    def routed_place(
+        self, config: "Config", user: str
+    ) -> Callable[[dict[str, Any]], Awaitable[str | None]]:
+        """The per-thread placement of a routed connection: the §7.2 rule, no ticket issued.
+
+        It is the attach's own decision: maintenance, the account's assigned model (which a
+        thread's `model` never overrides), the per-node rules, then the rule. A refusal (or an
+        unreadable model table) names no node, so the thread stays on the home node the attach
+        was admitted to.
+        """
+
+        async def place(params: dict[str, Any]) -> str | None:
+            if self.placement.check_maintenance() is not None:
+                return None
+            model = params.get("model") if isinstance(params.get("model"), str) else None
+            decided = await self.placement.decide(config, user, {"model": model} if model else {})
+            if isinstance(decided, gate_placement.Decision):
+                return None
+            (chosen, _reason), _nodes = decided
+            return chosen.node_id
+
+        return place
 
     async def decide_placement(
         self,
