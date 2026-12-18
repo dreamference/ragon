@@ -166,20 +166,59 @@ class FleetAskpass:
         path, host = os.environ.get(SOCKET_VARIABLE), os.environ.get(HOST_VARIABLE)
         if not path or not host:
             return 1
-        try:
-            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-                client.connect(path)
-                client.sendall(host.encode("utf-8"))
-                client.shutdown(socket.SHUT_WR)
-                chunks = []
-                while True:
-                    chunk = client.recv(4096)
-                    if not chunk:
-                        break
-                    chunks.append(chunk)
-        except OSError:
+        password = _fetch_password(path, host)
+        if password is None:
             return 1
-        if not chunks:
-            return 1
-        sys.stdout.write(b"".join(chunks).decode("utf-8") + "\n")
+        sys.stdout.write(password + "\n")
         return 0
+
+
+def _fetch_password(path: str, host: str) -> str | None:
+    """Reads the password held for the host off the run's socket.
+
+    Args:
+        path: The run's Unix socket.
+        host: The host name the password is held for.
+
+    Returns:
+        str | None: The password the run sent; None on any failed or empty read.
+    """
+    try:
+        client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    except OSError:
+        return None
+    with client:
+        try:
+            client.connect(path)
+        except OSError:
+            return None
+        password = _request_password(client, host)
+    if password is None:
+        return None
+    return password.decode("utf-8")
+
+
+def _request_password(client: socket.socket, host: str) -> bytes | None:
+    """Sends the host name and reads the reply, closing the sender half first.
+
+    Args:
+        client: A connected Unix socket.
+        host: The host name the password is held for.
+
+    Returns:
+        bytes | None: The bytes the run sent; None on any failed or empty read.
+    """
+    try:
+        client.sendall(host.encode("utf-8"))
+        client.shutdown(socket.SHUT_WR)
+        chunks = []
+        while True:
+            chunk = client.recv(4096)
+            if not chunk:
+                break
+            chunks.append(chunk)
+    except OSError:
+        return None
+    if not chunks:
+        return None
+    return b"".join(chunks)
