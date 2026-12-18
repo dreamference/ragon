@@ -6,6 +6,7 @@ that edits it. Another stand-in plays the upstream harness. Nothing here starts 
 pulls an image, installs a package or reaches the network.
 """
 
+import contextlib
 import hashlib
 import json
 import os
@@ -55,16 +56,20 @@ from dreamference.swe_bench import (
 from dreamference.swe_bench.swe_bench_evaluator import DROP_TEST_HUNKS
 from dreamference.swe_bench.swe_bench_harness import FORBIDDEN_FIELDS, NOOP_PATCH
 from dreamference.swe_bench.swe_bench_instance_run import (
+    CHANGED_SCRIPT,
     CODE_INDEX_HINT,
     COLLECT_SCRIPT,
     COMPLETION_NUDGE,
     NO_REFINED,
     PREPARE_SCRIPT,
     REFINE_CODE_INDEX_HINT,
+    RESET_SCRIPT,
     RESTART_DIFF,
     RESTART_PREAMBLE,
+    REVIEW_DIFF_SCRIPT,
     REVIEW_PROMPT,
     REVIEW_RULES,
+    REVIEW_SNAPSHOT_SCRIPT,
     SCRUB_SCRIPT,
     TASK_RULES,
 )
@@ -186,7 +191,9 @@ class FakeDocker:
             return done()
         if verb == "run":
             name = args[args.index("--name") + 1]
-            scratch = next(a.split(":")[0] for a in args if a.endswith(":/ragon-scratch"))
+            scratch = next(
+                a.removesuffix(":/ragon-scratch") for a in args if a.endswith(":/ragon-scratch")
+            )
             env = dict(a.split("=", 1) for i, a in enumerate(args) if i and args[i - 1] == "-e")
             repo = self.root / "containers" / name
             repo.mkdir(parents=True)
@@ -207,20 +214,7 @@ class FakeDocker:
             }
             return done()
         if verb == "exec" and "bash" in args:
-            at = args.index("bash")
-            box = self.containers[args[at - 1]]
-            environment = dict(
-                os.environ,
-                SCRATCH=str(box["scratch"]),
-                TESTBED=str(box["repo"]),
-                BASE_COMMIT=box["env"]["BASE_COMMIT"],
-            )
-            result = subprocess.run(
-                ["bash", "-c", args[at + 2]], capture_output=True, text=True, env=environment
-            )
-            return subprocess.CompletedProcess(
-                args, result.returncode, result.stdout, result.stderr
-            )
+            return self._exec_bash(args)
         if verb == "create":
             return done(0, f"copy-of-{args[1].split(':')[-1]}\n")
         if verb == "cp":
@@ -248,6 +242,207 @@ class FakeDocker:
                     self.removed[name] = box
             return done()
         return done()  # start, update, info
+
+    def _exec_bash(self, args) -> subprocess.CompletedProcess:
+        at = args.index("bash")
+        box = self.containers[args[at - 1]]
+        if sys.platform == "win32":
+            return self._run_container_script(args, args[at + 2], box)
+        environment = dict(
+            os.environ,
+            SCRATCH=str(box["scratch"]),
+            TESTBED=str(box["repo"]),
+            BASE_COMMIT=box["env"]["BASE_COMMIT"],
+        )
+        result = subprocess.run(
+            ["bash", "-c", args[at + 2]], capture_output=True, text=True, env=environment
+        )
+        return subprocess.CompletedProcess(args, result.returncode, result.stdout, result.stderr)
+
+    @staticmethod
+    def _clear_git_ref_path(target: Path) -> None:
+        if target.is_dir():
+            shutil.rmtree(target, ignore_errors=True)
+        elif target.exists():
+            with contextlib.suppress(OSError):
+                target.unlink()
+
+    @staticmethod
+    def _make_writable(path: Path) -> None:
+        if not path.is_symlink():
+            with contextlib.suppress(OSError):
+                path.chmod(0o666)
+
+    @classmethod
+    def _script_scrub(
+        cls, args, repo: Path, _scratch: Path, _base: str
+    ) -> subprocess.CompletedProcess:
+        branch = git(repo, "symbolic-ref", "-q", "HEAD").stdout.strip()
+        for ref in git(repo, "for-each-ref", "--format=%(refname)").stdout.splitlines():
+            if ref and ref != branch:
+                git(repo, "update-ref", "-d", ref)
+        for remote in git(repo, "remote").stdout.split():
+            git(repo, "remote", "remove", remote)
+        for rel in ("ORIG_HEAD", "FETCH_HEAD", "refs/remotes", "logs/refs/remotes"):
+            cls._clear_git_ref_path(repo / ".git" / rel)
+        git(repo, "reflog", "expire", "--expire=now", "--all")
+        gc = git(repo, "gc", "--prune=now", "--quiet")
+        notes = "note: git gc failed\n" if gc.returncode != 0 else ""
+        for p in repo.rglob("*"):
+            cls._make_writable(p)
+        refs = len(git(repo, "for-each-ref").stdout.splitlines())
+        return subprocess.CompletedProcess(args, 0, f"{notes}refs: {refs}\n", "")
+
+    @staticmethod
+    def _script_prepare(
+        args, repo: Path, scratch: Path, base_commit: str
+    ) -> subprocess.CompletedProcess:
+        out = []
+        if git(repo, "rev-parse", "-q", "--verify", f"{base_commit}^{{commit}}").returncode != 0:
+            out.append("note: base commit not in the object store\n")
+        diff_rc = git(repo, "diff", "--quiet", base_commit, "HEAD").returncode
+        out.append("tree: equal\n" if diff_rc == 0 else "tree: differs\n")
+        if git(repo, "add", "-A").returncode != 0:
+            return subprocess.CompletedProcess(args, 4, "".join(out), "")
+        wt = git(repo, "write-tree")
+        if wt.returncode != 0:
+            return subprocess.CompletedProcess(args, 5, "".join(out), wt.stderr)
+        (scratch / "base-tree").write_text(wt.stdout, newline="\n")
+        git(repo, "read-tree", "HEAD")
+        return subprocess.CompletedProcess(args, 0, "".join(out), "")
+
+    @staticmethod
+    def _script_changed(args, repo: Path, scratch: Path, _base: str) -> subprocess.CompletedProcess:
+        git(repo, "add", "-A")
+        tree = git(repo, "write-tree").stdout.strip()
+        git(repo, "read-tree", "HEAD")
+        base = (scratch / "base-tree").read_text().strip()
+        return subprocess.CompletedProcess(args, 0 if tree != base else 1, "", "")
+
+    @staticmethod
+    def _script_reset(args, repo: Path, scratch: Path, _base: str) -> subprocess.CompletedProcess:
+        base = (scratch / "base-tree").read_text().strip()
+        rt = git(repo, "read-tree", "-u", "--reset", base)
+        if rt.returncode != 0:
+            return subprocess.CompletedProcess(args, 4, "", rt.stderr)
+        cl = git(repo, "clean", "-fdq")
+        if cl.returncode != 0:
+            return subprocess.CompletedProcess(args, 5, "", cl.stderr)
+        git(repo, "read-tree", "HEAD")
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    @staticmethod
+    def _script_collect(args, repo: Path, scratch: Path, _base: str) -> subprocess.CompletedProcess:
+        base = (
+            (scratch / "base-tree").read_text().strip() if (scratch / "base-tree").is_file() else ""
+        )
+        if not base or git(repo, "cat-file", "-e", f"{base}^{{tree}}").returncode != 0:
+            base = "HEAD"
+        git(repo, "add", "-A")
+        numstat = git(
+            repo, "-c", "core.quotePath=false", "diff", "--cached", "--numstat", base
+        ).stdout
+        binaries = [
+            parts[2]
+            for line in numstat.splitlines()
+            if len(parts := line.split("\t")) >= 3 and parts[0] == "-" and parts[1] == "-"
+        ]
+        (scratch / "binary-files").write_text("".join(f"{b}\n" for b in binaries), newline="\n")
+        pathspecs = [".", *(f":(exclude,literal){b}" for b in binaries)]
+        diff = git(
+            repo,
+            "-c",
+            "core.fileMode=false",
+            "diff",
+            "--cached",
+            "--no-color",
+            "--no-ext-diff",
+            base,
+            "--",
+            *pathspecs,
+        )
+        (scratch / "patch.diff").write_text(diff.stdout, newline="\n")
+        git(repo, "read-tree", "HEAD")
+        return subprocess.CompletedProcess(args, diff.returncode, "", diff.stderr)
+
+    @staticmethod
+    def _script_review_snapshot(
+        args, repo: Path, scratch: Path, _base: str
+    ) -> subprocess.CompletedProcess:
+        git(repo, "add", "-A")
+        wt = git(repo, "write-tree")
+        if wt.returncode != 0:
+            return subprocess.CompletedProcess(args, 5, "", wt.stderr)
+        (scratch / "review-tree").write_text(wt.stdout, newline="\n")
+        git(repo, "read-tree", "HEAD")
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    @staticmethod
+    def _script_review_diff(
+        args, repo: Path, scratch: Path, _base: str
+    ) -> subprocess.CompletedProcess:
+        if not (scratch / "review-tree").is_file():
+            return subprocess.CompletedProcess(args, 4, "", "")
+        before = (scratch / "review-tree").read_text().strip()
+        git(repo, "add", "-A")
+        wt = git(repo, "write-tree")
+        if wt.returncode != 0:
+            return subprocess.CompletedProcess(args, 5, "", wt.stderr)
+        after = wt.stdout.strip()
+        git(repo, "read-tree", "HEAD")
+        ns = git(repo, "-c", "core.quotePath=false", "diff", "--numstat", before, after)
+        return subprocess.CompletedProcess(args, ns.returncode, ns.stdout, ns.stderr)
+
+    @staticmethod
+    def _script_resolve_targets(args, script: str, repo: Path) -> subprocess.CompletedProcess:
+        ls_out = git(repo, "-c", "core.quotePath=false", "ls-files").stdout
+        match = re.search(r"grep -n -I -E '([^']+)'", script)
+        grep_out = (
+            git(
+                repo,
+                "-c",
+                "core.quotePath=false",
+                "grep",
+                "-n",
+                "-I",
+                "-E",
+                match.group(1),
+                "--",
+                "*.py",
+            ).stdout
+            if match
+            else ""
+        )
+        return subprocess.CompletedProcess(
+            args, 0, f"{repo}\n{ls_out}@@definitions@@\n{grep_out}", ""
+        )
+
+    @classmethod
+    def _run_container_script(cls, args, script: str, box: dict) -> subprocess.CompletedProcess:
+        """Native Windows stand-in for the container bash git/scratch scripts."""
+        repo: Path = box["repo"]
+        if not repo.is_dir():
+            return subprocess.CompletedProcess(args, 3, "", "")
+        handlers = {
+            SCRUB_SCRIPT: cls._script_scrub,
+            PREPARE_SCRIPT: cls._script_prepare,
+            CHANGED_SCRIPT: cls._script_changed,
+            RESET_SCRIPT: cls._script_reset,
+            COLLECT_SCRIPT: cls._script_collect,
+            REVIEW_SNAPSHOT_SCRIPT: cls._script_review_snapshot,
+            REVIEW_DIFF_SCRIPT: cls._script_review_diff,
+        }
+        handler = handlers.get(script)
+        if handler is not None:
+            return handler(args, repo, box["scratch"], box["env"]["BASE_COMMIT"])
+        if 'echo "@@definitions@@"' in script:
+            return cls._script_resolve_targets(args, script, repo)
+        err_exit = re.fullmatch(r"echo '([^']*)' >&2;\s*exit (\d+)", script.strip())
+        if err_exit:
+            return subprocess.CompletedProcess(
+                args, int(err_exit.group(2)), "", err_exit.group(1) + "\n"
+            )
+        raise NotImplementedError(f"unhandled container script on Windows: {script!r}")
 
     def compact(self, box, count):
         """Records `count` compactions in the instance's rollout, as Codex writes them."""
@@ -345,7 +540,7 @@ class FakeDocker:
         stdout.flush()
 
         def say(text):
-            return (box["scratch"] / "last.txt").write_text(text)
+            return (box["scratch"] / "last.txt").write_text(text, newline="\n")
 
         if REVIEW_RULES in prompt:
             # The review turn: leaves the fix alone, edits it, or runs past the time limit.
@@ -397,7 +592,7 @@ class FakeDocker:
             # `refine_edits` also changes the tree it was told to leave alone.
             if mode != "refine_silent":
                 (box["scratch"] / "refined.md").write_text(
-                    f"1. Intent: widget() returns 2 ({instance}).\n"
+                    f"1. Intent: widget() returns 2 ({instance}).\n", newline="\n"
                 )
             self.compact(box, self.study_compactions)
             if mode == "refine_edits":
@@ -2218,7 +2413,7 @@ def test_with_the_code_index_the_repository_is_indexed_on_the_host_and_mounted_r
     order = [call[0] for call in docker.calls if call[0] in ("create", "cp", "run")]
     assert order == ["create", "cp", "run"]
     [(command, cwd, environment)] = [call for call in bench["index_calls"] if "index" in call[0]]
-    assert command[1:] == ["index", "--wait"] and cwd.endswith("/testbed")
+    assert command[1:] == ["index", "--wait"] and Path(cwd).as_posix().endswith("/testbed")
     directory = SweBenchCodeIndex.index_dir(row("acme__widget-1"))
     assert environment["RAGON_CODE_STATE_DIR"] == str(directory / "state")
     assert not (directory / "testbed").exists()  # the copy is not kept
@@ -2858,7 +3053,9 @@ def test_a_built_in_prompt_needs_no_file_and_two_prompts_are_told_apart(bench, m
 def test_the_built_in_prompts_are_the_launchers_and_offline_runs_without_a_file(bench, monkeypatch):
     # The launcher's built-ins (ragon-rs/src/prompt.rs, `name: "<x>".to_string()` in the constructors)
     # and the harness's list must agree, or an arm's prompt is looked for as a file and refused.
-    source = (Path(__file__).resolve().parent.parent / "ragon-rs" / "src" / "prompt.rs").read_text()
+    source = (Path(__file__).resolve().parent.parent / "ragon-rs" / "src" / "prompt.rs").read_text(
+        encoding="utf-8"
+    )
     built_in = re.findall(r'name: (?:"([a-z0-9-]+)"|DEFAULT_PROMPT)\.to_string\(\)', source)
     assert sorted(name or "default" for name in built_in) == sorted(BUILT_IN_PROMPTS)
     monkeypatch.delenv("DREAMFERENCE_RAGON_PROMPT", raising=False)
@@ -2883,11 +3080,13 @@ def test_a_custom_prompt_is_mounted_read_only_and_its_text_is_recorded(
     assert run(bench, instances=["acme__widget-1"], prompt="Mine") == 1, "not a prompt's name"
     (home / "system-prompts").mkdir(parents=True)
     text = "<!-- ragon: blocks=code -->\nFix it.\n"
-    (home / "system-prompts" / "mine.md").write_text(text)
+    (home / "system-prompts" / "mine.md").write_text(text, newline="\n")
     assert run(bench, instances=["acme__widget-1"], prompt="mine") == 0
     env, mounts = container_env(bench)
     assert env["DREAMFERENCE_RAGON_PROMPT"] == "mine"
-    expected = f"{home}/system-prompts/mine.md:/ragon-scratch/codex-home/system-prompts/mine.md:ro"
+    expected = (
+        f"{home / 'system-prompts' / 'mine.md'}:/ragon-scratch/codex-home/system-prompts/mine.md:ro"
+    )
     assert expected in mounts
     assert (
         SweBenchRunStore("r1").manifest()["prompt_sha256"]
@@ -3999,10 +4198,11 @@ def test_the_report_names_the_instances_that_ran_during_a_pause(bench):
 
     assert run(bench, instances=["acme__widget-1", "acme__widget-2"]) == 0
     store = SweBenchRunStore("r1")
+    base_ts = 1_700_000_000
     for offset, instance_id in enumerate(["acme__widget-1", "acme__widget-2"]):
         state = store.state(instance_id)
         state.update(
-            started=datetime.fromtimestamp(10_000 + offset * 1000)
+            started=datetime.fromtimestamp(base_ts + 10_000 + offset * 1000)
             .astimezone()
             .strftime("%Y-%m-%dT%H:%M:%S%z"),
             wall_s=100,
@@ -4011,8 +4211,15 @@ def test_the_report_names_the_instances_that_ran_during_a_pause(bench):
     (store.directory / "gate.json").write_text(
         json.dumps(
             {
-                "sessions": [{"start": 9_000, "end": 20_000, "gate": "in force", "ended": True}],
-                "pauses": [{"start": 10_050, "end": 10_500}],
+                "sessions": [
+                    {
+                        "start": base_ts + 9_000,
+                        "end": base_ts + 20_000,
+                        "gate": "in force",
+                        "ended": True,
+                    }
+                ],
+                "pauses": [{"start": base_ts + 10_050, "end": base_ts + 10_500}],
             }
         )
     )
@@ -6911,9 +7118,9 @@ def test_swe_bench_instance_run_run_collects_the_patch_and_writes_state_and_a_pr
         # The agent's outputs in the scratch: written after `_start_container` cleared it,
         # as the container writes them during the run.
         scratch = run_id.scratch
-        (scratch / "last.txt").write_text("The widget is fixed and its tests pass.")
-        (scratch / "patch.diff").write_text(patch)
-        (scratch / "binary-files").write_text("bin/blob\n")
+        (scratch / "last.txt").write_text("The widget is fixed and its tests pass.", newline="\n")
+        (scratch / "patch.diff").write_text(patch, newline="\n")
+        (scratch / "binary-files").write_text("bin/blob\n", newline="\n")
 
     calls = []
 
