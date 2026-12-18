@@ -808,7 +808,7 @@ async def node_call(c, to, method, path, doc=None, bearer=None, **how):
     key, caller, stamp = how.get("key", KEY), how.get("caller", "S"), how.get("stamp")
     sign = how.get("sign", True)
     node = c.nodes[to]
-    data = json.dumps(doc).encode() if doc is not None else b""
+    data = json.dumps(doc).encode() if doc is not None else how.get("raw", b"")
     lines = [f"{method} {path} HTTP/1.1", "Host: localhost"]
     if sign:
         headers = mgp.NodeCall.headers(key, caller, method, path, data, stamp or time.time())

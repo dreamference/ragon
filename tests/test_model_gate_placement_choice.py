@@ -233,6 +233,19 @@ def test_a_secondary_names_the_primary_and_a_bad_body_or_method_is_refused(tmp_p
     assert status(put) == 405
 
 
+def test_deeply_nested_json_is_a_bad_request_not_a_recursion_error(tmp_path, monkeypatch):
+    # The node body limit keeps such a body out today; the parse must not depend on it.
+    monkeypatch.setattr(mgp, "BODY_LIMIT", 1 << 20)
+
+    async def go():
+        async with cluster(tmp_path) as c:
+            return await node_call(
+                c, "P", "POST", PATH, None, ALICE, sign=False, raw=b"[" * 100_000
+            )
+
+    assert status(run(go())) == 400
+
+
 def test_without_placement_the_route_is_not_found(tmp_path):
     async def go():
         async with cluster(tmp_path) as c:
