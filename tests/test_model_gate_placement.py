@@ -62,14 +62,15 @@ def test_the_primary_is_not_preferred_the_least_loaded_node_is():
     assert pick("S1", nodes) == ("S2", mgp.LEAST_LOADED)
 
 
-def test_a_full_node_cannot_take_the_session_not_even_the_last_one():
+def test_a_full_node_is_never_the_least_loaded_pick_but_a_full_last_node_still_wins():
     nodes = [
         view("P", primary=True, room=False, load=1.0),
         view("S1", room=False, load=1.0),
         view("S2", load=0.8),
         view("S3", load=0.1, up=False),
     ]
-    assert pick("S1", nodes) == ("S2", mgp.LEAST_LOADED)
+    assert pick(None, nodes) == ("S2", mgp.LEAST_LOADED)
+    assert pick("S1", nodes) == ("S1", mgp.LAST)  # the account's threads are there
     assert mgp.Rule.choose(None, [view("P", primary=True, room=False)]) is None
 
 
@@ -417,6 +418,14 @@ async def refused_at(node, token=None, extra=b""):
     answer = await asyncio.wait_for(reader.read(), 5)
     writer.close()
     return answer
+
+
+@pytest.fixture(autouse=True)
+def fixed_memory(tmp_path_factory, monkeypatch):
+    """Every gate here reads the same free memory, above the floor, not the host's."""
+    meminfo = tmp_path_factory.mktemp("meminfo") / "meminfo"
+    meminfo.write_text(f"MemAvailable: {64 * 1024 * 1024} kB\n")
+    monkeypatch.setattr(mgp, "MEMINFO", str(meminfo))
 
 
 @pytest.fixture(autouse=True)

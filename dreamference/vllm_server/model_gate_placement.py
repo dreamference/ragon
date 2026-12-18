@@ -302,27 +302,29 @@ class Rule:
     ) -> tuple[View, str] | None:
         """The node an attach goes to and why; None when no node can take it.
 
-        A node can take the session when it is up, has room (fewer sessions than its capacity)
-        and serves the model (the model in the node's list, or no list). Among those, the nodes
-        that admit sessions now are asked first: (1) the node where the account last attached;
-        (2) otherwise the least loaded: a node above the memory floor before a tight one, then the
+        Only nodes that are up and serve the model count (the model in the node's list, or no
+        list). Among them, the nodes that admit sessions now are asked first: (1) the node where
+        the account last attached, also when it is full (its threads are there; its app-server
+        answers an overload itself); (2) otherwise the least loaded node with room (fewer
+        sessions than its capacity): a node above the memory floor before a tight one, then the
         lower sessions over capacity, then the node id. The primary is one node like the others.
-        When no node admits sessions, the same order runs over the nodes that can take it and the
+        When no node admits sessions, the same order runs over the nodes that are up and the
         reason says so (`BUSY`).
 
         Returns:
             tuple[View, str] | None: The node and `LAST` or `LEAST_LOADED` (with `BUSY` appended
             when no node admitted sessions).
         """
-        able = [n for n in nodes if n.up and n.room and n.serves(model)]
+        able = [n for n in nodes if n.up and n.serves(model)]
         admitting = [n for n in able if n.admitting]
         pool, suffix = (admitting, "") if admitting else (able, BUSY)
-        if not pool:
-            return None
         previous = next((n for n in pool if n.node_id == (last or "")), None)
         if previous is not None:
             return previous, LAST + suffix
-        best = min(pool, key=lambda n: (n.tight, n.load, n.node_id))
+        roomy = [n for n in pool if n.room]
+        if not roomy:
+            return None
+        best = min(roomy, key=lambda n: (n.tight, n.load, n.node_id))
         return best, LEAST_LOADED + suffix
 
 
@@ -605,10 +607,10 @@ class GatePlacement:
         }
 
     @classmethod
-    def memory_available_mb(cls, path: str = MEMINFO) -> int | None:
+    def memory_available_mb(cls, path: str | None = None) -> int | None:
         """This machine's MemAvailable in MiB; None where it cannot be read (macOS, Windows)."""
         try:
-            lines = Path(path).read_text(encoding="ascii").splitlines()
+            lines = Path(path or MEMINFO).read_text(encoding="ascii").splitlines()
             found = [line.split() for line in lines if line.startswith("MemAvailable:")]
             return int(found[0][1]) // 1024 if found else None
         except (OSError, ValueError, IndexError, UnicodeDecodeError):
