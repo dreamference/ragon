@@ -3382,8 +3382,14 @@ class DreamferenceCLIController:
                 timer = cloud_actions.ConsumerTimer.switch(verb == _CLOUD_ON)
                 doc["consumer_timer"] = timer
                 if timer == cloud_actions.TIMER_FAILED:
+                    # Nothing would claim the jobs: undo the switch instead of saying "on".
+                    cloud_actions.set_cloud_enabled(False)
                     code = 1
-                    doc.update(ok=False, error="The job consumer's timer did not start.")
+                    doc.update(
+                        ok=False,
+                        enabled=False,
+                        error="The job consumer's timer did not start; cloud tasks stay off.",
+                    )
         elif verb == _CLOUD_STATUS:
             code, doc = cloud_actions.cloud_status()
         elif verb == _CLOUD_TICK:

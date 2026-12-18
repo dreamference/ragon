@@ -107,6 +107,9 @@ def _record_systemctl(monkeypatch, tmp_path, codes=None):
 
     monkeypatch.setattr(cloud_actions.ConsumerTimer, "run", staticmethod(run))
     monkeypatch.setattr(cloud_actions.ConsumerTimer, "unit_dir", classmethod(lambda cls: tmp_path))
+    # On a Mac `switch` defaults to the launchd agent: keep its plist out of ~/Library too.
+    agent = tmp_path.parent / "agents" / f"{cloud_actions.CONSUMER_AGENT}.plist"
+    monkeypatch.setattr(cloud_actions.ConsumerTimer, "agent_path", classmethod(lambda cls: agent))
     return calls
 
 
@@ -153,6 +156,8 @@ def test_cli_cloud_on_reports_a_timer_that_did_not_start(tmp_path, monkeypatch, 
         DreamferenceCLIController.run_cli(["cloud", "on", "--json"])
     doc = json.loads(capsys.readouterr().out)
     assert exc.value.code == 1 and doc["ok"] is False and doc["consumer_timer"] == "failed"
+    assert doc["enabled"] is False and "stay off" in doc["error"]
+    assert cloud_actions.cloud_status()[1]["enabled"] is False
 
 
 def test_cli_controller_cloud_commands_and_symlink_refusal(tmp_path, monkeypatch, capsys):
