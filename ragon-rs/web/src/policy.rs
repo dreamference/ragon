@@ -1860,7 +1860,7 @@ mod tests {
     #[test]
     fn a_thread_opened_in_a_desk_folder_gets_the_path_override_and_the_page_cannot_name_one() {
         let policy = Policy::embedded();
-        let vet = |method: &str, params: Value| policy.vet_outgoing(&serde_json::json!({"id": 1, "method": method, "params": params}), &mut HashSet::new(), &Desk).unwrap();
+        let vet = |method: &str, params: Value| policy.vet_outgoing(&serde_json::json!({"id": 1, "method": method, "params": params}), &mut HashSet::new(), &DeskPath).unwrap();
         for method in ["thread/start", "thread/resume", "thread/fork"] {
             let out = vet(method, serde_json::json!({"threadId": "t1", "cwd": "/desk/budget"}));
             assert_eq!(out["params"]["config"][DESK_PATH_KEY], "/DESK/bin:/usr/bin", "{method}");
