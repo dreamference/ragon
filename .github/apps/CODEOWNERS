@@ -126,6 +126,7 @@
 /.github/ISSUE_TEMPLATE/                        @dreamference/docs
 /.github/release-engine-macos.json               @dreamference/release
 /.github/release-clients-macos.json              @dreamference/release
+/.github/release-plugins-mirror.json             @dreamference/release
 /install.sh                                     @dreamference/release
 /install.ps1                                    @dreamference/release
 /tests/windows/install-fit.tests.ps1             @dreamference/release

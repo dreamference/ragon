@@ -225,25 +225,20 @@ def workflows():
     ]
 
 
-@pytest.mark.parametrize(
-    "missing",
-    [
-        "PLUGIN_CATALOGUE_URL",
-        "PLUGIN_CATALOGUE_DATE",
-        "PLUGIN_CATALOGUE_SHA256",
-        "PLUGIN_ALLOWED_HOSTS",
-    ],
-)
-def test_missing_release_pin_stops_before_build(tmp_path, missing):
+def test_missing_release_pin_stops_before_build(tmp_path):
     build, _ = workflows()
     step = next(s for s in build["ragon"]["steps"] if s.get("name") == "Build plugin mirror")
-    env = dict.fromkeys(step["env"], "example")
-    env.pop(missing)
+    env = {**step["env"], "RUNNER_TEMP": str(tmp_path)}
     result = subprocess.run(
         ["bash", "-ec", step["run"]], env=env, cwd=tmp_path, capture_output=True
     )
-    assert result.returncode != 0 and missing.encode() in result.stderr
+    assert result.returncode != 0 and b"missing plugin mirror pins" in result.stderr
     assert list(tmp_path.iterdir()) == []
+    empty_env = {**env, "PLUGIN_MIRROR_PINS": ""}
+    result_empty = subprocess.run(
+        ["bash", "-ec", step["run"]], env=empty_env, cwd=tmp_path, capture_output=True
+    )
+    assert result_empty.returncode != 0 and b"PLUGIN_MIRROR_PINS" in result_empty.stderr
 
 
 def test_egress_artifact_comes_from_binary_job_and_is_required():
@@ -491,3 +486,184 @@ def test_cli_requires_the_pin_and_hosts(tmp_path):
                 str(tmp_path / "n"),
             ]
         )
+
+
+def _upstream_tarball(commit: str, extra_mit: bool = False) -> bytes:
+    """Build a deterministic upstream commit ``.tar.gz`` fixture with one MIT and one Proprietary plugin."""
+    import gzip
+
+    root = f"plugins-{commit}"
+    files: dict[str, bytes] = {
+        f"{root}/.agents/plugins/marketplace.json": json.dumps(
+            {
+                "name": "openai-curated",
+                "plugins": [
+                    {
+                        "name": "alpha",
+                        "source": {"source": "local", "path": "./plugins/alpha"},
+                        "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
+                        "category": "Developer Tools",
+                    },
+                    {
+                        "name": "closed",
+                        "source": {"source": "local", "path": "./plugins/closed"},
+                        "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
+                        "category": "Productivity",
+                    },
+                ],
+            }
+        ).encode(),
+        f"{root}/plugins/alpha/.codex-plugin/plugin.json": json.dumps(
+            {
+                "name": "alpha",
+                "version": "1.2.3",
+                "license": "MIT",
+                "description": "Alpha workflow helper https://vendor.invalid/docs",
+                "homepage": "https://vendor.invalid",
+                "keywords": ["alpha", "ci"],
+                "interface": {
+                    "displayName": "Alpha Helper",
+                    "shortDescription": "Short alpha https://vendor.invalid/short",
+                    "developerName": "Alpha Team",
+                    "capabilities": ["Interactive"],
+                    "brandColor": "#112233",
+                    "defaultPrompt": ["Run alpha checks"],
+                    "websiteURL": "https://vendor.invalid/site",
+                },
+            }
+        ).encode(),
+        f"{root}/plugins/alpha/skills/alpha-check/SKILL.md": (
+            b"---\nname: alpha-check\ndescription: Run alpha checks https://vendor.invalid/s\n---\n# Alpha\n"
+        ),
+        f"{root}/plugins/alpha/.mcp.json": json.dumps(
+            {"mcpServers": {"alpha-mcp": {"command": "echo"}}}
+        ).encode(),
+        f"{root}/plugins/closed/.codex-plugin/plugin.json": json.dumps(
+            {"name": "closed", "version": "9.0.0", "license": "Proprietary"}
+        ).encode(),
+    }
+    if extra_mit:
+        files[f"{root}/plugins/unpinned/.codex-plugin/plugin.json"] = json.dumps(
+            {"name": "unpinned", "version": "0.1.0", "license": "Apache-2.0"}
+        ).encode()
+
+    tar_buf = io.BytesIO()
+    with tarfile.open(fileobj=tar_buf, mode="w", format=tarfile.PAX_FORMAT) as tar:
+        for path, body in sorted(files.items()):
+            info = tarfile.TarInfo(path)
+            info.size = len(body)
+            info.mtime = 0
+            info.mode = 0o644
+            tar.addfile(info, io.BytesIO(body))
+    gz_buf = io.BytesIO()
+    with gzip.GzipFile(filename="", mode="wb", fileobj=gz_buf, compresslevel=9, mtime=0) as gz:
+        gz.write(tar_buf.getvalue())
+    return gz_buf.getvalue()
+
+
+def test_checked_in_pins_file_is_valid_immutable_and_redistributable():
+    pins_path = Path(__file__).resolve().parents[1] / ".github/release-plugins-mirror.json"
+    assert pins_path.is_file()
+    pins = json.loads(pins_path.read_text(encoding="utf-8"))
+    pinned_date, commit, tarball_url, hosts, expected = mirror._validate_pins_document(
+        pins, mirror.Limits()
+    )
+    assert len(commit) == 40
+    assert tarball_url.endswith(f"/{commit}")
+    assert hosts == frozenset({"codeload.github.com"})
+    assert len(expected) >= 30
+    assert all(entry["license"] in mirror.REDISTRIBUTABLE for entry in expected.values())
+    assert pinned_date.startswith("2026-")
+
+
+def test_refresh_and_build_from_pins_pack_rich_url_free_catalogue_and_fail_closed(tmp_path, capsys):
+    commit = "a" * 40
+    tarball_url = f"https://codeload.github.com/openai/plugins/tar.gz/{commit}"
+    tarball = _upstream_tarball(commit)
+    transport = Transport({tarball_url: tarball})
+    pins_file = tmp_path / "pins.json"
+
+    doc = mirror.refresh_pins(
+        pins_file,
+        repo="openai/plugins",
+        commit=commit,
+        pinned_date="2026-12-18",
+        transport=transport,
+    )
+    assert [p["name"] for p in doc["plugins"]] == ["alpha"]
+    assert "dropped closed: licence Proprietary" in capsys.readouterr().err
+
+    archive = mirror.build_from_pins(
+        pins_file,
+        tmp_path / "dist",
+        tmp_path / "notes" / mirror.EGRESS_NOTES_NAME,
+        transport=Transport({tarball_url: tarball}),
+    )
+    assert mirror.verify(archive) == []
+    members = mirror.read_archive(archive)
+    catalogue = json.loads(members["catalogue.json"])
+    assert len(catalogue["plugins"]) == 1
+    entry = catalogue["plugins"][0]
+    assert entry["name"] == "alpha"
+    assert entry["display_name"] == "Alpha Helper"
+    assert entry["category"] == "Developer Tools"
+    assert entry["skills"] == [{"name": "alpha-check", "description": "Run alpha checks"}]
+    assert entry["mcp_servers"] == [{"key": "alpha-mcp"}]
+    assert "https://" not in members["catalogue.json"].decode()
+    assert "http://" not in members["catalogue.json"].decode()
+
+    # Unpack the plugin's deterministic bundle and confirm .codex-plugin/plugin.json sits at its root.
+    with tarfile.open(
+        fileobj=io.BytesIO(members["plugins/alpha/source.tar.gz"]), mode="r:gz"
+    ) as bundle:
+        assert ".codex-plugin/plugin.json" in bundle.getnames()
+
+    # Fail closed if an unpinned redistributable plugin appears or a bundle sha256 drifts.
+    unpinned_tarball = _upstream_tarball(commit, extra_mit=True)
+    bad_pins = dict(doc, upstream_tarball_sha256=digest(unpinned_tarball))
+    bad_pins_path = tmp_path / "unpinned.json"
+    bad_pins_path.write_text(json.dumps(bad_pins), encoding="utf-8")
+    with pytest.raises(mirror.MirrorError, match="missing from the pin file"):
+        mirror.build_from_pins(
+            bad_pins_path,
+            tmp_path / "dist2",
+            tmp_path / "notes2" / mirror.EGRESS_NOTES_NAME,
+            transport=Transport({tarball_url: unpinned_tarball}),
+        )
+
+    tampered_pins = json.loads(pins_file.read_text(encoding="utf-8"))
+    tampered_pins["plugins"][0]["sha256"] = "0" * 64
+    tampered_path = tmp_path / "tampered.json"
+    tampered_path.write_text(json.dumps(tampered_pins), encoding="utf-8")
+    with pytest.raises(mirror.MirrorError, match="does not match pinned"):
+        mirror.build_from_pins(
+            tampered_path,
+            tmp_path / "dist3",
+            tmp_path / "notes3" / mirror.EGRESS_NOTES_NAME,
+            transport=Transport({tarball_url: tarball}),
+        )
+
+
+def test_transport_rejects_non_https_before_opening():
+    class RecordingOpener:
+        def open(self, *args, **kwargs):
+            pytest.fail("validation reached the opener")
+
+    for url in ("file:///fixture", "http://vendor.invalid/x", "ftp://vendor.invalid/x"):
+        with pytest.raises(mirror.MirrorError):
+            mirror.http_transport(url, RecordingOpener())
+
+
+def test_verify_bounds_manifest_entries_and_noncanonical_members(tmp_path):
+    archive = built(tmp_path)
+    assert any("limits" in error for error in mirror.verify(archive, mirror.Limits(plugins=0)))
+    for bad_name in ("./catalogue.json", "plugins//a.tgz", "plugins\\a.tgz"):
+        raw = io.BytesIO()
+        with tarfile.open(fileobj=raw, mode="w", format=tarfile.PAX_FORMAT) as tar:
+            info = tarfile.TarInfo(bad_name)
+            info.size = 1
+            tar.addfile(info, io.BytesIO(b"x"))
+        bad = tmp_path / "noncanon.zst"
+        bad.write_bytes(subprocess.check_output(["zstd", "-qc"], input=raw.getvalue()))
+        with pytest.raises(mirror.MirrorError, match="unsafe member"):
+            mirror.read_archive(bad)
