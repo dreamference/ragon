@@ -41,6 +41,8 @@ pub const DEFAULT_HOST: &str = "127.0.0.1";
 pub const DEFAULT_PORT: u16 = 8000;
 pub const STATUS_FILE: &str = "status.txt";
 pub const STOP_FILE: &str = "stop";
+/// The service's exit after a panic in its loop (the service manager restarts it).
+pub const EXIT_PANICKED: i32 = 70;
 pub const ENGINE_LOG: &str = "engine.log";
 pub const SUPERVISOR_LOG: &str = "supervisor.log";
 /// A status file older than this, from a supervisor that did not say it stopped, is stale.
@@ -295,7 +297,19 @@ pub fn run_args(opts: &Options, service: bool) -> Vec<String> {
 #[cfg(windows)]
 fn run_service(opts: &Options, mut hooks: Box<dyn NodeHooks + Send>) -> i32 {
     let owned = opts.clone();
-    let body = Box::new(move |stop: Arc<AtomicBool>| supervise_with(&owned, &stop, hooks.as_mut()));
+    let log = opts.state_dir.join(SUPERVISOR_LOG);
+    let body = Box::new(move |stop: Arc<AtomicBool>| {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| supervise_with(&owned, &stop, hooks.as_mut()))) {
+            Ok(code) => code,
+            // The children are gone with the loop's unwind. Ending the process without reporting
+            // SERVICE_STOPPED is a failure to the service manager, whose failure actions (install)
+            // start a fresh supervisor in 5 s; a service left RUNNING with no loop never comes back.
+            Err(_) => {
+                append_log(&log, "the supervision loop panicked (the line above says where); exiting so the service manager restarts the node");
+                std::process::exit(EXIT_PANICKED)
+            }
+        }
+    });
     match crate::windows_service::run_as_service(&opts.name, body) {
         Ok(code) => code,
         Err(e) => {
@@ -362,6 +376,7 @@ pub fn supervise(opts: &Options, stop: &AtomicBool) -> i32 {
 
 /// [`supervise`] with the processes and the state hook of [`NodeHooks`].
 pub fn supervise_with(opts: &Options, stop: &AtomicBool, hooks: &mut dyn NodeHooks) -> i32 {
+    let _panic_log = log_panics_to(opts.state_dir.join(SUPERVISOR_LOG));
     let Some(jobs_dir) = opts.jobs_dir.clone() else { return supervise_engine(opts, stop, hooks, None) };
     // The model adopter: not joined at exit, since a copy into `models` may take minutes; one cut
     // short leaves its staged copy ready, and the next start takes it in again.
@@ -383,9 +398,11 @@ pub fn supervise_with(opts: &Options, stop: &AtomicBool, hooks: &mut dyn NodeHoo
     let runner_stop = AtomicBool::new(false);
     std::thread::scope(|scope| {
         let runner = crate::job_cli::spawn_runner_thread(scope, jobs_dir, &runner_stop);
+        // Set on every way out, a panic too: the scope joins the runner before it lets a panic go
+        // on, and a runner never told to stop kept a dead loop's process alive (W16, 12-18).
+        let threads_stop = StopOnDrop([&runner_stop, &*adopter_stop]);
         let code = supervise_engine(opts, stop, hooks, Some(&swap_rx));
-        runner_stop.store(true, Ordering::SeqCst);
-        adopter_stop.store(true, Ordering::SeqCst);
+        drop(threads_stop);
         // A swap asked for as the loop ended is answered, so the adopter does not wait for it.
         while let Ok(req) = swap_rx.try_recv() {
             let _ = req.done.send(Err("the supervisor stopped".to_string()));
@@ -401,6 +418,52 @@ pub fn supervise_with(opts: &Options, stop: &AtomicBool, hooks: &mut dyn NodeHoo
 /// (`%ProgramData%\Ragon\models` on the Windows node).
 pub fn models_dir(opts: &Options) -> PathBuf {
     opts.state_dir.parent().map(|p| p.join("models")).unwrap_or_else(|| opts.state_dir.join("models"))
+}
+
+/// Sets its flags when dropped, on a return or a panic's unwind alike.
+struct StopOnDrop<'a, const N: usize>([&'a AtomicBool; N]);
+
+impl<const N: usize> Drop for StopOnDrop<'_, N> {
+    fn drop(&mut self) {
+        for flag in self.0 {
+            flag.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+/// The logs a panic in any thread is written to: those of the running `supervise_with` calls (one
+/// in a node; the drills run several in one process).
+static PANIC_LOGS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// While held, every panic is written to the log with its place in the code, as well as to stderr:
+/// a service's standard error goes nowhere, and a panic that ends the loop must say where it came from.
+pub struct PanicLog(PathBuf);
+
+impl Drop for PanicLog {
+    fn drop(&mut self) {
+        let mut logs = PANIC_LOGS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = logs.iter().position(|l| *l == self.0) {
+            logs.remove(i);
+        }
+    }
+}
+
+pub fn log_panics_to(log: PathBuf) -> PanicLog {
+    PANIC_LOGS.lock().unwrap_or_else(|e| e.into_inner()).push(log.clone());
+    static HOOK: std::sync::Once = std::sync::Once::new();
+    HOOK.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            previous(info);
+            let logs = PANIC_LOGS.lock().map(|l| l.clone()).unwrap_or_else(|e| e.into_inner().clone());
+            let thread = std::thread::current().name().unwrap_or("unnamed").to_string();
+            let what = info.to_string().replace('\n', "; ");
+            for log in logs {
+                append_log(&log, &format!("panic in thread {thread}: {what}"));
+            }
+        }));
+    });
+    PanicLog(log)
 }
 
 /// Appends one line to a log in the state directory: a service's standard error goes nowhere.
