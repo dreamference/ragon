@@ -147,6 +147,11 @@ export function askReply(response: AskResponse, context: AskContext, entries: re
   if (fields.dismiss === true) return { kind: "answer", text: summary, dismiss: true };
   const clarify = text(fields.clarify);
   if (clarify) return { kind: "question", text: summary || clarify };
+  // A refusal (spec rows 52, 58): said, never proposed; it may point at the page control that handles it.
+  if (fields.refused === true) {
+    const target = fields.destination === undefined ? undefined : destination(fields.destination, context.node);
+    return target ? { kind: "refusal", text: summary, target } : { kind: "refusal", text: summary };
+  }
   if (fields.destination !== undefined) {
     const target = destination(fields.destination, context.node);
     return target ? { kind: "destination", text: summary || undefined, target } : { kind: "refusal", text: summary };
