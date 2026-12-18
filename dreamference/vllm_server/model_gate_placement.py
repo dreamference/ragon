@@ -104,7 +104,9 @@ LEAST_LOADED: Final[str] = "least_loaded"
 BUSY: Final[str] = "_busy"
 ACCOUNT_TICKET_LIMIT: Final[int] = 16
 STAMP_DIGITS: Final[int] = 14
-STAMP_PER_S: Final[int] = 1000  # a call is stamped in milliseconds
+# A receiver reads a stamp in milliseconds or in seconds; a sender still stamps in seconds, the
+# only form a node of 0.9.10 or older accepts (its check is `abs(now - int(stamp)) <= skew`).
+STAMP_PER_S: Final[int] = 1000
 SEEN_PER_CALLER: Final[int] = 1024
 NODE_NAME: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,63}")
 
@@ -266,7 +268,7 @@ class NodeCall:
     """The signature on a call between two nodes (`ragon-node`, `-time`, `-mac`)."""
 
     lock = threading.Lock()
-    stamped: ClassVar[set[int]] = set()
+    stamped: ClassVar[set[tuple[str, int]]] = set()
 
     @classmethod
     def mac(cls, key: bytes, parts: tuple[str, str, str, str], body: bytes) -> str:
@@ -279,15 +281,18 @@ class NodeCall:
         cls, key: bytes, caller: str, method: str, path: str, body: bytes, now: float
     ) -> list[tuple[str, str]]:
         """The three headers a node adds to a call it makes."""
-        # One stamp (milliseconds) per call: two calls with one body must not share a MAC, because
-        # the receiver refuses a MAC it has seen (replay). A repeat within one millisecond moves
-        # up by one, so a burst stays far inside the skew.
+        # The stamp is in seconds, which every node accepts (a node of 0.9.10 or older refuses a
+        # stamp in milliseconds; a rolling upgrade has both). Two identical calls (same method,
+        # path, caller and body) must still not share a MAC, because the receiver refuses a MAC
+        # it has seen (replay): a repeat within one second takes the next free second. Status
+        # reads are kept 5 s, so repeats are rare and stay far inside the skew.
+        same = hashlib.sha256("\n".join((method, path, caller)).encode() + b"\n" + body).hexdigest()
         with cls.lock:
-            moment = int(now * STAMP_PER_S)
-            cls.stamped = {m for m in cls.stamped if abs(m - moment) <= CALL_SKEW_S * STAMP_PER_S}
-            while moment in cls.stamped:
+            moment = int(now)
+            cls.stamped = {(k, m) for k, m in cls.stamped if abs(m - moment) <= CALL_SKEW_S}
+            while (same, moment) in cls.stamped:
                 moment += 1
-            cls.stamped.add(moment)
+            cls.stamped.add((same, moment))
             stamp = str(moment)
         mac = cls.mac(key, (method, path, stamp, caller), body)
         return [
@@ -300,8 +305,9 @@ class NodeCall:
     def in_skew(cls, moment: int, now: float) -> bool:
         """True when the stamp is within the skew of now.
 
-        A stamp is in milliseconds, or in seconds as a node of 0.9.10 or older sends it; the MAC
-        covers the stamp as sent, so either reading is safe.
+        A stamp is in seconds, as every node sends it in 0.9.11, or in milliseconds, a form a
+        later version may send once no node of 0.9.10 is left; the MAC covers the stamp as sent,
+        so either reading is safe.
         """
         window, here = CALL_SKEW_S * STAMP_PER_S, now * STAMP_PER_S
         return abs(here - moment) <= window or abs(here - moment * STAMP_PER_S) <= window
