@@ -122,6 +122,13 @@ def _say(message: str) -> None:
 class CodexTestRunner:
     """Runs Codex's test suite on Ragon's patched tree, minus the tests that do not apply to it."""
 
+    @staticmethod
+    def _validate_skip_entry(path: str, kind: str, entry: dict, keys: tuple[str, ...]) -> None:
+        """Raise ValueError when a skip-list entry lacks a required key or reason."""
+        for key in (*keys, "reason"):
+            if not str(entry.get(key, "")).strip():
+                raise ValueError(f"{path}: a [[{kind}]] entry has no {key}: {entry}")
+
     @classmethod
     def load_skips(cls, path: str = SKIP_FILE) -> dict:
         """Reads the skip list.
@@ -142,9 +149,7 @@ class CodexTestRunner:
         for kind, keys in required.items():
             entries = data.get(kind, [])
             for entry in entries:
-                for key in (*keys, "reason"):
-                    if not str(entry.get(key, "")).strip():
-                        raise ValueError(f"{path}: a [[{kind}]] entry has no {key}: {entry}")
+                cls._validate_skip_entry(path, kind, entry, keys)
             skips[kind] = entries
         return skips
 
@@ -241,6 +246,25 @@ class CodexTestRunner:
         with pathlib.Path(manifest).open("w") as handle:
             handle.write(text)
 
+    @staticmethod
+    def _copy_snapshot_overlay(workspace_dir: str) -> bool:
+        """Copy Ragon's snapshot overlay files onto the exported workspace."""
+        if not pathlib.Path(SNAPSHOT_OVERLAY_DIR).is_dir():
+            return True
+        for root, _, files in os.walk(SNAPSHOT_OVERLAY_DIR):
+            for name in files:
+                relative = os.path.relpath(str(pathlib.Path(root, name)), SNAPSHOT_OVERLAY_DIR)
+                target = str(pathlib.Path(workspace_dir, relative))
+                if not pathlib.Path(target).is_file():
+                    # The test it belonged to was renamed or removed upstream.
+                    _say(f"❌ codex-tests/snapshots/{relative} replaces no upstream snapshot.")
+                    _say(
+                        "💡 Regenerate the overlay with `ragon-admin codex test --accept-snapshots`."
+                    )
+                    return False
+                shutil.copyfile(str(pathlib.Path(root, name)), target)
+        return True
+
     @classmethod
     def apply_test_overlay(cls, source_dir: str) -> bool:
         """Gives the test export Ragon's expectations for the renamed TUI.
@@ -255,19 +279,8 @@ class CodexTestRunner:
             bool: True if every overlay file had an original to replace and every diff applied.
         """
         workspace_dir = str(pathlib.Path(source_dir, "codex-rs"))
-        if pathlib.Path(SNAPSHOT_OVERLAY_DIR).is_dir():
-            for root, _, files in os.walk(SNAPSHOT_OVERLAY_DIR):
-                for name in files:
-                    relative = os.path.relpath(str(pathlib.Path(root, name)), SNAPSHOT_OVERLAY_DIR)
-                    target = str(pathlib.Path(workspace_dir, relative))
-                    if not pathlib.Path(target).is_file():
-                        # The test it belonged to was renamed or removed upstream.
-                        _say(f"❌ codex-tests/snapshots/{relative} replaces no upstream snapshot.")
-                        _say(
-                            "💡 Regenerate the overlay with `ragon-admin codex test --accept-snapshots`."
-                        )
-                        return False
-                    shutil.copyfile(str(pathlib.Path(root, name)), target)
+        if not cls._copy_snapshot_overlay(workspace_dir):
+            return False
         patches = (
             sorted(
                 str(pathlib.Path(TEST_PATCHES_DIR, name))
@@ -286,6 +299,12 @@ class CodexTestRunner:
             CodexBrandedBuilder.git_apply(source_dir, patch).check_returncode()
         return True
 
+    @staticmethod
+    def _hash_snapshot(path: pathlib.Path) -> str:
+        """Return the SHA-256 hex digest of one snapshot file."""
+        with path.open("rb") as handle:
+            return hashlib.sha256(handle.read()).hexdigest()
+
     @classmethod
     def snapshot_hashes(cls, workspace_dir: str) -> dict:
         """Hashes every insta snapshot file in the export.
@@ -301,11 +320,10 @@ class CodexTestRunner:
             dirs[:] = [d for d in dirs if d != CARGO_TARGET_DIR_NAME]
             for name in files:
                 if name.endswith(".snap"):
-                    path = str(pathlib.Path(root, name))
-                    with pathlib.Path(path).open("rb") as handle:
-                        hashes[os.path.relpath(path, workspace_dir)] = hashlib.sha256(
-                            handle.read()
-                        ).hexdigest()
+                    snap_path = pathlib.Path(root, name)
+                    hashes[os.path.relpath(str(snap_path), workspace_dir)] = cls._hash_snapshot(
+                        snap_path
+                    )
         return hashes
 
     @classmethod
@@ -732,6 +750,20 @@ class CodexTestRunner:
         return wrapped + command
 
     @classmethod
+    def _prepare_test_tree(cls) -> tuple[dict, str] | None:
+        """Prepare the exported Codex test tree and return `(rusty_v8, tools_dir)` when ready."""
+        if not CodexBrandedBuilder.prepare_source(TEST_SOURCE_DIR):
+            return None
+        cls.reset_workspace_version(TEST_SOURCE_DIR)
+        if not cls.apply_test_overlay(TEST_SOURCE_DIR):
+            return None
+        rusty_v8 = CodexBrandedBuilder.fetch_rusty_v8(TEST_SOURCE_DIR)
+        tools_dir = cls.ensure_nextest()
+        if rusty_v8 is None or tools_dir is None:
+            return None
+        return rusty_v8, tools_dir
+
+    @classmethod
     def run(
         cls,
         user_filter: str | None = None,
@@ -782,30 +814,22 @@ class CodexTestRunner:
             except BlockingIOError:
                 _say("❌ Another upstream test run is using the test tree.")
                 return 1
-            if not CodexBrandedBuilder.prepare_source(TEST_SOURCE_DIR):
+            prepared = cls._prepare_test_tree()
+            if prepared is None:
                 return 1
-            cls.reset_workspace_version(TEST_SOURCE_DIR)
-            if not cls.apply_test_overlay(TEST_SOURCE_DIR):
-                return 1
-            rusty_v8 = CodexBrandedBuilder.fetch_rusty_v8(TEST_SOURCE_DIR)
-            tools_dir = cls.ensure_nextest()
-            if rusty_v8 is None or tools_dir is None:
-                return 1
+            rusty_v8, tools_dir = prepared
             shutil.rmtree(TEST_HOME_DIR, ignore_errors=True)
             pathlib.Path(TEST_HOME_DIR).mkdir(parents=True)
             temp_dir = cls.make_temp_dir()
             try:
                 before = cls.snapshot_hashes(str(pathlib.Path(TEST_SOURCE_DIR, "codex-rs")))
+                environment = cls.environment(rusty_v8, tools_dir, jobs, temp_dir, accept_snapshots)
                 status = cls._run_commands(
                     skips,
-                    rusty_v8,
-                    tools_dir,
-                    jobs,
-                    temp_dir,
+                    environment,
                     user_filter,
                     test_threads,
                     memory_max,
-                    accept_snapshots,
                 )
                 status = cls.accept_snapshots(before) or status if accept_snapshots else status
                 for marker in sorted(set(cls.stray_project_markers()) - set(markers_before)):
@@ -818,21 +842,12 @@ class CodexTestRunner:
     def _run_commands(
         cls,
         skips: dict,
-        rusty_v8: dict,
-        tools_dir: str,
-        jobs: int,
-        temp_dir: str,
-        user_filter: str | None,
-        test_threads: int,
-        memory_max: str,
-        accept_snapshots: bool = False,
+        environment: dict,
+        user_filter: str | None = None,
+        test_threads: int = DEFAULT_TEST_THREADS,
+        memory_max: str = DEFAULT_MEMORY_MAX,
     ) -> int:
-        """Runs one test run's commands; `run()` holds the lock and owns the directories.
-
-        Returns:
-            int: 0 if every test that ran passed, non-zero otherwise.
-        """
-        environment = cls.environment(rusty_v8, tools_dir, jobs, temp_dir, accept_snapshots)
+        """Run one test run's commands while `run()` holds the lock and owns the directories."""
         workspace_dir = str(pathlib.Path(TEST_SOURCE_DIR, "codex-rs"))
         skipped = sum(len(skips[kind]) for kind in skips)
         _say(
