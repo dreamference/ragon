@@ -31,7 +31,7 @@ def test_a_pause_has_one_since_for_every_client_and_clears_when_the_node_answers
 
 def test_the_file_is_private_and_a_restart_keeps_the_pause_rows_and_held_input(tmp_path):
     registry = mgp.PauseRegistry(str(tmp_path))
-    registry.remember("u", "B", "q", [{"id": "b1"}, {"id": "b2"}])
+    registry.remember("u", "B", "q", ([{"id": "b1"}, {"id": "b2"}], True))
     registry.pause("B", 100.0, "unreachable")
     first = registry.hold(("u", "c1"), ("B", "turn/steer", steer("first")), INIT)
     second = registry.hold(("u", "c1"), ("B", "turn/steer", steer("second")), INIT)
@@ -51,11 +51,23 @@ def test_the_file_is_private_and_a_restart_keeps_the_pause_rows_and_held_input(t
 
 def test_rows_of_a_live_node_are_not_written(tmp_path):
     registry = mgp.PauseRegistry(str(tmp_path))
-    registry.remember("u", "A", "q", [{"id": "a1"}])
+    registry.remember("u", "A", "q", ([{"id": "a1"}], True))
     registry.pause("B", 100.0, "unreachable")
     written = json.loads((tmp_path / mgp.FILE_NAME).read_text())
     assert written["rows"] == []
     assert registry.rows_of("u", "A", "q") == [{"id": "a1"}]
+
+
+def test_rows_are_merged_by_id_and_a_whole_list_replaces_them():
+    registry = mgp.PauseRegistry(None)
+    registry.remember("u", "B", "q", ([{"id": "b1"}, {"id": "b2", "v": 1}], False))
+    registry.remember("u", "B", "q", ([{"id": "b2", "v": 2}, {"id": "b3"}], False))
+    assert registry.rows_of("u", "B", "q") == [{"id": "b2", "v": 2}, {"id": "b3"}, {"id": "b1"}]
+    registry.remember("u", "B", "q", ([{"id": "b3"}], True))
+    assert registry.rows_of("u", "B", "q") == [{"id": "b3"}]
+    registry.remember("u", "B", "l", (["b1"], False))
+    registry.remember("u", "B", "l", (["b2", "b1"], False))
+    assert registry.rows_of("u", "B", "l") == ["b2", "b1"]
 
 
 def test_a_delivery_takes_the_entry_off_the_disk_before_it_is_sent_and_a_failure_puts_it_back(

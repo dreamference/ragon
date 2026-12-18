@@ -78,15 +78,30 @@ class PauseRegistry:
 
     # -- list rows ---------------------------------------------------------------------------
 
-    def remember(self, account: str, node_id: str, query: str, items: list[Any]) -> None:
-        """Keeps the rows a node gave an account for a list query (the latest first page)."""
+    def remember(
+        self, account: str, node_id: str, query: str, page: tuple[list[Any], bool]
+    ) -> None:
+        """Keeps the rows a node gave an account for a list query, merged by thread id.
+
+        `page` is the rows and whether they are the node's whole list (a first page with no
+        next one): that replaces what was kept, any other page adds to it.
+        """
+        items, whole = page
         key = (account, node_id, query)
+        kept = [] if whole else self.rows.pop(key, [])
         self.rows.pop(key, None)
+        fresh = {self.identity(item) for item in items}
+        merged = [*items, *(item for item in kept if self.identity(item) not in fresh)]
         if len(self.rows) >= MAX_QUERIES:
             self.rows.pop(next(iter(self.rows)))
-        self.rows[key] = list(items[:MAX_ROWS])
+        self.rows[key] = merged[:MAX_ROWS]
         if node_id in self.nodes:
             self.save()
+
+    @staticmethod
+    def identity(item: Any) -> str:  # noqa: ANN401
+        """A row's thread id: the row itself in `thread/loaded/list`, its `id` in `thread/list`."""
+        return str(item.get("id")) if isinstance(item, dict) else str(item)
 
     def rows_of(self, account: str, node_id: str, query: str) -> list[Any]:
         """The rows an account last saw from a node for a list query."""

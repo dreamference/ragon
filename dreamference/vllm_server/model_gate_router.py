@@ -1277,6 +1277,11 @@ class Router:
             await self.to_client(retrying(thread, self.last_turn.get(thread, ""), text))
         self.spawn(self.redial(node_id))
 
+    async def unreachable(self, node_id: str) -> None:
+        """A dial failed: a node another client found paused is paused here too (no more waits)."""
+        if node_id not in self.paused and self.registry.since(node_id) is not None:
+            await self.pause(node_id)
+
     async def while_paused(
         self,
         node_id: str,
@@ -1638,9 +1643,10 @@ class Router:
         if method not in REMEMBERED_LISTS or Order.ranked(method, params):
             return
         account = self.settings.account
-        if params.get("cursor") is None:
-            for name, page in fetched.items():
-                self.registry.remember(account, name, digest, page["items"])
+        whole = params.get("cursor") is None
+        for name, page in fetched.items():
+            rows = (page["items"], whole and page["next"] is None)
+            self.registry.remember(account, name, digest, rows)
         for name, start in starts.items():
             since = self.paused.get(name, self.registry.since(name))
             if name in fetched or since is None:
@@ -1776,6 +1782,7 @@ class Router:
         try:
             held = await self.upstream(node_id)
         except NETWORK_ERRORS:
+            await self.unreachable(node_id)
             return None
         visited: set[str | None] = set()
         selected: list[Any] = []
