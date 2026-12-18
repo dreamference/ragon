@@ -72,6 +72,7 @@ pub const WINTUN_SHA256: &str = "07c256185d6ee3652e09fa55c0b673e2624b565e02c4b90
 const USAGE: &str = "Usage: ragon node remote join --code <8 digits> [--node <name>]\n\
        ragon node remote watch --listen <loopback-address:port>\n\
        ragon node remote join --bundle-file <file>\n\
+       ragon node remote setup <box's DNS name> [--ssh <destination>] [--ca-scope <domain>] [--yes]   (Windows: an administrator terminal)\n\
        ragon node remote code | peers | status | revoke <peer>\n\
        ragon node remote tunnel\n\
     Windows node on this LAN: ragon node remote code\n\
