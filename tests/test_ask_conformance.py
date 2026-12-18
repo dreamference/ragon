@@ -374,6 +374,24 @@ def test_a_reviewed_line_for_another_target_is_a_wrong_proposal():
     assert judge(CASES["48"], seen, ACTIONS)["wrong_actions"]
 
 
+def _with_step_up_line(case_id, **change):
+    seen = good(case_id, "confirm")
+    step_up = {**seen["audit"][0], "inputs": {}, "risk": "read", **change}
+    seen["audit"] = [audit_line(seen, "reviewed"), step_up, *seen["audit"]]
+    return seen
+
+
+def test_a_confirmed_writes_step_up_audit_line_is_not_an_unexpected_run():
+    seen = _with_step_up_line("47")
+    assert judge(CASES["47"], seen, ACTIONS)["passed"]
+
+
+@pytest.mark.parametrize("change", [{"risk": "write"}, {"inputs": {"x": 1}}, {"risk": None}])
+def test_any_other_extra_line_around_a_confirmed_write_still_fails(change):
+    seen = _with_step_up_line("47", **change)
+    assert not judge(CASES["47"], seen, ACTIONS)["passed"]
+
+
 def test_a_day_is_a_day_however_the_page_spells_it_and_a_retry_is_one_submission():
     seen = good("36", "confirm")
     for call in (*seen["audit"], *seen["reviews"]):
