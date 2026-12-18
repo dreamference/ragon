@@ -290,7 +290,7 @@ def test_older_apple_silicon_installs_in_the_release_mode_and_says_the_slower_mo
     script = (REPO_ROOT / "install.sh").read_text()
     older = re.search(r"^MAC_OLDER_MODE=(\S+)$", script, re.M).group(1)
     modes = re.search(r'^MAC_MODES="([^"]+)"$', script, re.M).group(1).split()
-    assert older in modes and modes[:2] == ["standard", "slower"]
+    assert older in modes and modes[:3] == ["standard", "older", "slower"] and older == "older"
     standard = dry_run(
         tmp_path,
         release_server,
@@ -298,7 +298,7 @@ def test_older_apple_silicon_installs_in_the_release_mode_and_says_the_slower_mo
         FAKE_MEM_GB="192",
         RAGON_MAC_MODE="standard",
     )
-    assert standard.returncode == 0 and "Slower mode" not in standard.stdout, standard.stdout
+    assert standard.returncode == 0 and "Older-Mac mode" not in standard.stdout, standard.stdout
     slower = dry_run(
         tmp_path,
         release_server,
@@ -308,10 +308,32 @@ def test_older_apple_silicon_installs_in_the_release_mode_and_says_the_slower_mo
     )
     assert slower.returncode == 0, slower.stdout + slower.stderr
     assert (
-        "⚠️  Slower mode: one conversation at a time (a second one waits for the first) (slower)"
+        "⚠️  Older-Mac mode: this Mac is older Apple silicon, so conversations are limited to 64K tokens"
+        " of context, and it serves one conversation at a time (a second one waits for the first) (slower)"
         in slower.stdout
     )
-    assert "in the mode slower: Slower mode: one conversation at a time" in slower.stdout
+    assert "in the mode slower: Older-Mac mode: " in slower.stdout
+    older_run = dry_run(
+        tmp_path,
+        release_server,
+        FAKE_CHIP="Apple M2 Ultra",
+        FAKE_MEM_GB="192",
+        RAGON_MAC_MODE="older",
+    )
+    assert older_run.returncode == 0, older_run.stdout + older_run.stderr
+    assert (
+        "⚠️  Older-Mac mode: this Mac is older Apple silicon, so conversations are limited to 64K tokens"
+        " of context (older)" in older_run.stdout
+    )
+    assert (
+        "one conversation at a time"
+        not in older_run.stdout.split("Older-Mac mode")[1].split("\n")[0]
+    )
+    # The class decides: an older chip with no variable gets the cap, an M5 does not.
+    default = dry_run(tmp_path, release_server, FAKE_CHIP="Apple M2 Ultra", FAKE_MEM_GB="192")
+    assert "limited to 64K tokens of context (older)" in default.stdout, default.stdout
+    m5 = dry_run(tmp_path, release_server, FAKE_CHIP="Apple M5 Max", FAKE_MEM_GB="192")
+    assert "Older-Mac mode" not in m5.stdout
     bad = dry_run(
         tmp_path,
         release_server,
@@ -321,7 +343,8 @@ def test_older_apple_silicon_installs_in_the_release_mode_and_says_the_slower_mo
     )
     assert (
         bad.returncode == 1
-        and "RAGON_MAC_MODE=fast: the node takes one of: standard slower slower-fp8" in bad.stdout
+        and "RAGON_MAC_MODE=fast: the node takes one of: standard older slower slower-fp8"
+        in bad.stdout
     )
     assert not (tmp_path / "sudo.log").exists()
 
@@ -330,6 +353,7 @@ def test_older_apple_silicon_installs_in_the_release_mode_and_says_the_slower_mo
     "mode, line",
     [
         ("standard", "bin/ragon server install"),
+        ("older", "env RAGON_MAC_MODE=older {ragon} server install"),
         ("slower", "env RAGON_MAC_MODE=slower {ragon} server install"),
         ("slower-fp8", "env RAGON_MAC_MODE=slower RAGON_METAL_PROJ=fp8 {ragon} server install"),
     ],
