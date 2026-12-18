@@ -957,6 +957,9 @@ Reply with exactly one JSON object and nothing else: \
 {\"answer\": \"...\", \"cite\": [\"<fact id>@<node id>, as written in FACTS\"], \"go\": \"<control id or empty>\", \"goPage\": \"<page id or empty>\", \
 \"goNode\": \"<fleet node id or empty>\", \"propose\": null or {\"action\": \"<action id>\", \"node\": \"<fleet node id>\", \"inputs\": {}}, \
 \"ask\": \"<one question when the request is ambiguous, else empty>\", \"dismiss\": false}. \
+When the question asks where something is, or asks to find, show, open or take them to something, point there: \
+copy \"go\" and \"goPage\" from that thing's \"control <id> on page <page>\" line in REFERENCE, the whole id; \
+naming a field or a page in \"answer\" takes them nowhere. \
 Use \"go\" when the administrator wants to find or open something. Use \"propose\" only when they ask you to do \
 something, only for an action marked proposable, with only inputs you are sure of and never a pageOnly input. \
 A node is named only by its id from FLEET; \"this node\" is the TARGET NODE. \"This account\", \"this group\" \
@@ -1919,6 +1922,35 @@ mod tests {
         assert_eq!(good.body["destination"], json!({ "node": "node-1", "page": "accounts", "control": "node.user.invite.expires" }));
         let made_up = checked(reference, &catalogue, &q, r#"{"answer":"Here.","go":"master.override","goPage":"accounts"}"#);
         assert!(made_up.body.get("destination").is_none());
+    }
+
+    /// Ask conformance rows 18 19 24 28 30 31: with thinking off the model named the field in words ("the
+    /// \"who\" field on the audit page") and wrote no `go`. The prompt tells it to copy `go` from the
+    /// REFERENCE line, each row's target line is in its excerpt, and that id taken as written navigates.
+    /// This proves the precondition only; whether the model now fills `go` is the live A/B's question.
+    #[test]
+    fn a_where_question_points_at_the_control_line_in_its_excerpt() {
+        let reference = reference();
+        let catalogue = catalogue();
+        let rows = [
+            ("accounts", "Where do I set the invite expiry?", "node.user.invite.expires"),
+            ("accounts", "Where can I attach a group to an invite?", "node.user.invite.group"),
+            ("accounts", "Where do I name a group?", "node.group.set.group"),
+            ("audit", "Find the person filter in the audit.", "audit.search.who"),
+            ("audit", "Where do I filter audit by node?", "audit.search.node"),
+            ("audit", "Show me the audit end date.", "audit.search.to"),
+        ];
+        for (page, words, target) in rows {
+            let q = question(page, words);
+            let prompt = messages(reference, &q, &[]);
+            let system = prompt[0]["content"].as_str().unwrap();
+            assert!(system.contains("copy \"go\" and \"goPage\" from that thing's \"control <id> on page <page>\" line in REFERENCE"), "{system}");
+            assert!(system.contains("naming a field or a page in \"answer\" takes them nowhere"), "{system}");
+            assert!(system.contains(&format!("- control {target} on page {page} (")), "{words}: no line for {target} in\n{system}");
+            let raw = json!({ "answer": "Here.", "go": target, "goPage": page }).to_string();
+            let reply = checked(reference, &catalogue, &q, &raw);
+            assert_eq!(reply.body["destination"], json!({ "node": "node-1", "page": page, "control": target }), "{words}");
+        }
     }
 
     #[test]
