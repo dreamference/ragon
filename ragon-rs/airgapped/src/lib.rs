@@ -1020,6 +1020,8 @@ pub fn normalize_cloud_tasks_base_url(input: &str) -> String {
 }
 
 fn is_vendor_cloud_host(host: &str) -> bool {
+    // A fully qualified name may end in dots (`chatgpt.com.`): it is the same host.
+    let host = host.trim_end_matches('.');
     ["chatgpt.com", "openai.com", "chatgpt-staging.com"]
         .iter()
         .any(|domain| host == *domain || host.ends_with(&format!(".{domain}")))
@@ -2014,6 +2016,8 @@ mod tests {
             "https://chat.openai.com/backend-api",
             "https://chatgpt-staging.com/backend-api",
             "https://api.openai.com/backend-api",
+            "https://chatgpt.com./backend-api",
+            "https://CHAT.OpenAI.com../backend-api",
             "http://10.0.0.5:8000/backend-api",
             "http://primary.node.internal:8000/backend-api",
             "https://user:pass@primary.node.internal:8000/backend-api",
