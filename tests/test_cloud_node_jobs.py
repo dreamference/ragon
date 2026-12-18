@@ -138,7 +138,9 @@ def test_the_container_gets_only_the_task_folders_and_its_own_namespace(tmp_path
     for argv in boxed:
         mounts = [argv[i + 1] for i, a in enumerate(argv) if a == "--volume"]
         assert len(mounts) == 2
-        assert all(str(jobs.isolation.root) in m.split(":")[0] for m in mounts)
+        assert all(
+            m.startswith((f"{jobs.isolation.root}/", f"{jobs.isolation.root}\\")) for m in mounts
+        )
         assert "--cap-drop=all" in argv and "--rm" in argv
         assert any(a.startswith("--network=ns:/run/netns/ragon-task-") for a in argv)
         assert "--privileged" not in argv and "--network=host" not in argv

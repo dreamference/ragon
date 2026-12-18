@@ -33,10 +33,8 @@ SVM = 0x08000000
 
 
 def _uname(machine: str, release: str):
-    real = os.uname()
-    return lambda: type(
-        "U", (), {"machine": machine, "release": release, "sysname": real.sysname}
-    )()
+    sysname = os.uname().sysname if hasattr(os, "uname") else "Linux"
+    return lambda: type("U", (), {"machine": machine, "release": release, "sysname": sysname})()
 
 
 MACHINE_DEFAULTS: dict[str, Any] = {
@@ -61,7 +59,7 @@ def fake_machine(root: Path, monkeypatch: pytest.MonkeyPatch, **changes: Any) ->
     shutil.rmtree(root, ignore_errors=True)
     (root / "pci").mkdir(parents=True)
     if pci:
-        slot = root / "pci" / "0000:c5:00.0"
+        slot = root / "pci" / ("0000-c5-00.0" if os.name == "nt" else "0000:c5:00.0")
         slot.mkdir()
         (slot / "vendor").write_text(pci[0] + "\n")
         (slot / "device").write_text(pci[1] + "\n")
@@ -92,7 +90,7 @@ def fake_machine(root: Path, monkeypatch: pytest.MonkeyPatch, **changes: Any) ->
     monkeypatch.setattr(gpu_platform, "KFD_NODES_DIR", root / "kfd")
     monkeypatch.setattr(gpu_platform, "DRM_ROOT", root / "drm")
     monkeypatch.setattr(gpu_platform, "MEMINFO_PATH", root / "meminfo")
-    monkeypatch.setattr(os, "uname", _uname(arch, kernel))
+    monkeypatch.setattr(os, "uname", _uname(arch, kernel), raising=False)
     monkeypatch.delenv(PLATFORM_ENV, raising=False)
     monkeypatch.setattr(
         HardwareManager, "_query_nvidia_smi", staticmethod(lambda: ("N/A", "N/A", 0.0))

@@ -187,7 +187,9 @@ def test_each_known_cgroup_layout_is_found(monkeypatch, layout):
         psi_watchdog.pathlib.Path,
         "exists",
         lambda self: (
-            str(self) == layout if str(self).startswith("/sys/fs/cgroup/") else exists(self)
+            self.as_posix() == layout
+            if self.as_posix().startswith("/sys/fs/cgroup/")
+            else exists(self)
         ),
     )
     monkeypatch.setattr(

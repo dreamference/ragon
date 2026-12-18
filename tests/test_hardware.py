@@ -1,3 +1,4 @@
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -347,12 +348,15 @@ def test_hardware_manager_gb10_on_pci_reports_a_missing_or_unreadable_bus(tmp_pa
     assert HardwareManager.gb10_on_pci() is False
     pci = tmp_path / "pci"
     pci.mkdir()
-    for entry in ("0000:00:00.0", "000f:01:00.0"):
+    slots = (
+        ("0000-00-00.0", "000f-01-00.0") if os.name == "nt" else ("0000:00:00.0", "000f:01:00.0")
+    )
+    for entry in slots:
         (pci / entry).mkdir()
         (pci / entry / "vendor").write_text("0x10de\n")
         (pci / entry / "device").write_text("0x22ce\n")  # a root port, not the GB10's GPU
     assert HardwareManager.gb10_on_pci() is False
-    (pci / "000f:01:00.0" / "device").write_text("0x2e12\n")
+    (pci / slots[1] / "device").write_text("0x2e12\n")
     assert HardwareManager.gb10_on_pci() is True
 
 

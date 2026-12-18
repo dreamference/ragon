@@ -966,7 +966,7 @@ def test_the_web_crates_locator_is_a_byte_identical_copy():
     text = leaf.read_text()
     assert f'pub const SERVICE_TYPE: &str = "{SERVICE_TYPE}.local.";' in text
     assert f"pub const PROTO: u32 = {PROTO};" in text
-    assert str(NodeIdentity.path()).endswith(".config/dreamference/node-id")
+    assert NodeIdentity.path().as_posix().endswith(".config/dreamference/node-id")
     assert 'join(".config").join("dreamference").join("node-id")' in text
 
 
@@ -2659,7 +2659,7 @@ def test_only_paths_the_node_allows_are_bound_and_only_read_only(job_node, tmp_p
     with pytest.raises(ValueError, match="allows nothing"):
         NodeJob.validate(job_request(binds=[str(data)]))
     config = tmp_path / "home-config.toml"
-    config.write_text(f'[node]\nbindable = ["{tmp_path / "datasets"}"]\n')
+    config.write_text(f"[node]\nbindable = [{json.dumps(str(tmp_path / 'datasets'))}]\n")
     monkeypatch.setattr(
         "os.path.expanduser",
         lambda path: (
@@ -2692,7 +2692,7 @@ def test_a_bind_is_allowed_only_inside_a_root_once_links_are_resolved(tmp_path, 
             str(config) if path.endswith("config.toml") else path.replace("~", os.environ["HOME"])
         ),
     )
-    config.write_text(f'[node]\nbindable = "{root}"\n')  # one root, not in a list
+    config.write_text(f"[node]\nbindable = {json.dumps(str(root))}\n")  # one root, not in a list
     assert NodeJob.allowed_binds([str(root), str(root / "imagenet")]) == [
         str(root),
         str(root / "imagenet"),
@@ -2715,7 +2715,7 @@ def test_a_job_binds_at_most_sixteen_paths(job_node, tmp_path, monkeypatch):
     for path in paths:
         Path(path).mkdir(parents=True)
     config = tmp_path / "home-config.toml"
-    config.write_text(f'[node]\nbindable = ["{root}"]\n')
+    config.write_text(f"[node]\nbindable = [{json.dumps(str(root))}]\n")
     monkeypatch.setattr(
         "os.path.expanduser",
         lambda path: (

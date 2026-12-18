@@ -136,7 +136,9 @@ def test_the_file_is_private(audit):
 
 
 def test_default_path_is_the_state_directory():
-    assert str(AdminAudit.default_path()).endswith(".local/state/dreamference/admin-audit.jsonl")
+    assert (
+        AdminAudit.default_path().as_posix().endswith(".local/state/dreamference/admin-audit.jsonl")
+    )
 
 
 def test_rotation_at_the_size_limit_keeps_every_line(tmp_path, clock):

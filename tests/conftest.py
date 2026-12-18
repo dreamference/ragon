@@ -458,11 +458,12 @@ def _installed_binary(program) -> str:
     text = str(program)
     if not text:
         return ""
-    located = text if os.sep in text else (shutil.which(text) or "")
+    separators = (os.sep, os.altsep) if os.altsep else (os.sep,)
+    located = text if any(sep in text for sep in separators) else (shutil.which(text) or "")
     if not located:
         return ""
     # `~` means the real home here, whatever HOME a test has set.
-    if located == "~" or located.startswith("~" + os.sep):
+    if located == "~" or any(located.startswith("~" + sep) for sep in separators):
         located = REAL_HOME + located[1:]
     for candidate in (os.path.abspath(located), os.path.realpath(located)):  # noqa: PTH100
         if any(candidate == d or candidate.startswith(d + os.sep) for d in INSTALLED_BINARY_DIRS):

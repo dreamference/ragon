@@ -394,7 +394,9 @@ def test_the_run_arguments_split_into_options_and_the_jobs_command(seed):
 
 def test_node_serve_admin_executable_prefers_the_linked_program(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
-    linked = tmp_path / ".local" / "bin" / "ragon-admin"
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    suffix = ".exe" if os.name == "nt" else ""
+    linked = tmp_path / ".local" / "bin" / f"ragon-admin{suffix}"
     linked.parent.mkdir(parents=True)
     linked.write_text("")
     assert NodeServe.admin_executable() == str(linked)

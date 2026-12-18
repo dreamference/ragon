@@ -24,7 +24,7 @@ def test_a_suite_outside_tests_runs_in_a_scratch_home(tmp_path):
                 """
             )
         )
-        env = dict(os.environ, HOME=str(tmp_path / "real"))
+        env = dict(os.environ, HOME=str(tmp_path / "real"), USERPROFILE=str(tmp_path / "real"))
         done = subprocess.run(
             [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", str(probe_dir)],
             cwd=CHECKOUT,

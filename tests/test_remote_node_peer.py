@@ -6,6 +6,7 @@ class's `_run_root` seam are replaced, and the node's folder is the test's own H
 
 import hashlib
 import io
+import shlex
 import stat
 import tarfile
 import urllib.error
@@ -141,7 +142,9 @@ def test_the_join_script_installs_the_checked_binary_when_given_one(tmp_path):
     script = RemoteNodePeer.script(
         tmp_path / "netbird", tmp_path / "ca.crt", "https://box.example.org", tmp_path / "k", "p"
     )
-    assert f"install -m 0755 {tmp_path / 'netbird'} /usr/local/bin/netbird" in script
+    assert (
+        f"install -m 0755 {shlex.quote(str(tmp_path / 'netbird'))} /usr/local/bin/netbird" in script
+    )
 
 
 # -- enrolling
