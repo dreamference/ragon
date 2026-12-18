@@ -90,6 +90,37 @@ fn kill_pid(pid: u32) {
     assert!(status.success(), "could not kill {pid}");
 }
 
+/// A stderr that refuses writes (here a pipe nobody reads; on Windows a service's stderr once the
+/// console of a sidecar it stopped is gone, the W16 soak) never ends the loop: the sidecar's lines
+/// still reach supervisor.log and a killed sidecar comes back, where `eprintln!` used to panic.
+#[test]
+fn a_stderr_that_refuses_writes_does_not_end_the_loop() {
+    let port = free_port();
+    let (state, dir) = layout("deadstderr", port, &[("standin", DESCRIPTOR.to_string())]);
+    let engine_port = free_port();
+    let mut sup = Command::new(SUPERVISOR)
+        .args(["server", "run", "--state-dir"])
+        .arg(&state)
+        .args(["--port", &engine_port.to_string(), "--sidecars-dir"])
+        .arg(&dir)
+        .args(["--", STANDIN, "--port", &engine_port.to_string()])
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(sup.stderr.take());
+    wait_for(&state, "standin", 30, "): running");
+    let pid_file = state.parent().unwrap().join("standin").join("pid");
+    let pid: u32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+    kill_pid(pid);
+    wait_for(&state, "standin", 20, "restarting");
+    wait_for(&state, "standin", 30, "): running");
+    assert!(sup.try_wait().unwrap().is_none(), "the supervisor ended with its stderr closed");
+    let log = std::fs::read_to_string(state.join("supervisor.log")).unwrap();
+    assert!(log.contains("server run: sidecar: Stand-in (standin): restarting in 1 s"), "{log}");
+    assert!(!log.contains("panic"), "{log}");
+    stop(sup, &state);
+}
+
 #[test]
 fn a_described_sidecar_runs_on_the_set_port_is_restarted_after_a_kill_and_obeys_requests() {
     let port = free_port();
