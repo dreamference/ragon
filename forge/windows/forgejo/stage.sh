@@ -61,5 +61,5 @@ fi
     echo "The patches and the build script are in the Ragon repository under forge/windows/forgejo/."
     echo "MinGit $MINGIT_VERSION ($MINGIT_TAG, $zip, sha-256 $sum), unmodified, GPL-2.0."
 } > "$out/forge/SOURCE.txt"
-(cd "$out" && { find forge -type f; [[ ! -f ragon-forge.exe ]] || echo ragon-forge.exe; } | LC_ALL=C sort | xargs -d '\n' sha256sum > SHA256SUMS)
+(cd "$out" && { find forge -type f; [[ ! -f ragon-forge.exe ]] || echo ragon-forge.exe; } | LC_ALL=C sort | while IFS= read -r file; do sha256sum "$file"; done > SHA256SUMS)
 echo "staged $target in $out ($(wc -l < "$out/SHA256SUMS") files)"
