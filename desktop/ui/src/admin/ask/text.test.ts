@@ -1,9 +1,12 @@
 import { createElement as h } from "react";
 import { renderToStaticMarkup as render } from "react-dom/server";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { loadAdminLocale } from "../../i18n";
 import { askText, isolate, mark, shortcutKeys, type AskKey, type AskT } from "./text";
 
 describe("askText", () => {
+  beforeAll(() => Promise.all((["ar", "fr"] as const).map(loadAdminLocale)).then(() => undefined));
+
   afterEach(() => {
     vi.unstubAllGlobals();
   });
