@@ -2120,8 +2120,12 @@ def test_the_legacy_conversation_id_names_the_thread():
     assert mgr.thread_id_of({"threadId": "t", "conversationId": "a1"}) == "t"
     assert mgr.ids_conflict({"threadId": "t", "conversationId": "a1"})
     assert not mgr.ids_conflict({"threadId": "a1", "conversationId": "a1"})
-    assert not mgr.ids_conflict({"threadId": "a1", "conversationId": ""})
     assert not mgr.ids_conflict({"conversationId": "a1"})
+    assert not mgr.ids_conflict({"threadId": "a1", "conversationId": None})
+    # an empty or non-string field beside the other is malformed: the receiver would read it
+    assert mgr.ids_conflict({"threadId": "a1", "conversationId": ""})
+    assert mgr.ids_conflict({"threadId": "", "conversationId": "a1"})
+    assert mgr.ids_conflict({"threadId": ["a1"]})
     assert mgr.thread_id_of({"conversationId": ""}) is None
     assert mgr.thread_id_of({"conversationId": 5}) is None
 
@@ -2167,13 +2171,19 @@ def test_account_level_requests_from_a_non_home_node_are_dropped_with_superfluou
         async with rig:
             await rig.start()
             await rig.driver.call("thread/start", {})
+            assert rig.router.threads.get("B-t1") == "B"  # B really holds the thread it names
             name = "account/chatgptAuthTokens/refresh"
-            await liar.say({"method": "thread/started", "params": {"threadId": "b-own"}})
-            await liar.say({"id": "r1", "method": name, "params": {"threadId": "b-own"}})
-            await liar.say({"id": "r2", "method": name, "params": {"conversationId": "b-own"}})
-            return await seen(rig.driver, lambda m: m.get("method") == name)
+            await liar.say({"id": "r1", "method": name, "params": {"threadId": "B-t1"}})
+            await liar.say({"id": "r2", "method": name, "params": {"conversationId": "B-t1"}})
+            dropped = await seen(rig.driver, lambda m: m.get("method") == name)
+            approval = "item/commandExecution/requestApproval"
+            await liar.say({"id": "r3", "method": approval, "params": {"threadId": "B-t1"}})
+            control = await seen(rig.driver, lambda m: m.get("method") == approval)
+            return dropped, control
 
-    assert run(go()) is None
+    dropped, control = run(go())
+    assert dropped is None
+    assert control is not None  # the same node and thread pass for a thread request
 
 
 def test_account_level_client_requests_go_to_the_home_node_whatever_thread_they_carry():
@@ -2203,11 +2213,84 @@ def test_device_scoped_and_unknown_requests_from_a_non_home_node_are_dropped(nam
         async with rig:
             await rig.start()
             await rig.driver.call("thread/start", {})
-            await liar.say({"method": "thread/started", "params": {"threadId": "b-own"}})
-            await liar.say({"id": "r1", "method": name, "params": {"threadId": "b-own"}})
+            assert rig.router.threads.get("B-t1") == "B"
+            await liar.say({"id": "r1", "method": name, "params": {"threadId": "B-t1"}})
             return await seen(rig.driver, lambda m: m.get("method") == name)
 
     assert run(go()) is None
+
+
+@pytest.mark.parametrize(
+    "method",
+    [
+        "fs/changed",
+        "command/exec/outputDelta",
+        "process/outputDelta",
+        "process/exited",
+        "fuzzyFileSearch/sessionUpdated",
+        "externalAgentConfig/import/completed",
+        "modelProvider/authRecoveryStarted",
+    ],
+)
+def test_host_scoped_notifications_from_a_non_home_node_are_dropped_whatever_thread_they_name(
+    method,
+):
+    async def go():
+        home = LyingNode("A")
+        liar = LyingNode("B")
+        rig = Rig({"A": home, "B": liar}, place=lambda _p: asyncio.sleep(0, "B"))
+        async with rig:
+            await rig.start()
+            await rig.driver.call("thread/start", {})
+            assert rig.router.threads.get("B-t1") == "B"
+            await liar.say({"method": method, "params": {"threadId": "B-t1", "n": 1}})
+            dropped = await seen(rig.driver, lambda m: m.get("method") == method)
+            await home.say({"method": method, "params": {"n": 2}})
+            passed = await seen(rig.driver, lambda m: m.get("method") == method)
+            return dropped, passed
+
+    dropped, passed = run(go())
+    assert dropped is None
+    assert passed is not None and passed["params"] == {"n": 2}
+
+
+@pytest.mark.parametrize(
+    ("method", "params"),
+    [
+        ("item/commandExecution/requestApproval", {"threadId": "", "conversationId": "B-t1"}),
+        ("item/commandExecution/requestApproval", {"conversationId": "B-t1"}),
+        ("item/fileChange/requestApproval", {"threadId": 7, "conversationId": "B-t1"}),
+        ("execCommandApproval", {"threadId": "B-t1"}),
+        ("execCommandApproval", {"threadId": "B-t1", "conversationId": ""}),
+    ],
+)
+def test_a_thread_request_must_name_its_thread_in_the_field_its_version_reads(method, params):
+    async def go():
+        home = SimNode("A", [thread("a1", 10)])
+        liar = LyingNode("B")
+        rig = Rig({"A": home, "B": liar}, place=lambda _p: asyncio.sleep(0, "B"))
+        async with rig:
+            await rig.start()
+            await rig.driver.call("thread/start", {})
+            assert rig.router.threads.get("B-t1") == "B"
+            await liar.say({"id": "r1", "method": method, "params": params})
+            return await seen(rig.driver, lambda m: m.get("method") == method)
+
+    assert run(go()) is None
+
+
+@pytest.mark.parametrize("params", [{"threadId": "", "conversationId": "a1"}, {"threadId": 3}])
+def test_a_client_request_with_a_malformed_thread_field_is_refused(params):
+    async def go():
+        nodes, rig = make()
+        async with rig:
+            await rig.start()
+            await rig.driver.call("thread/list", {"limit": 10})
+            answer = await rig.driver.call("thread/read", params)
+            assert answer["error"]["code"] == mgr.INVALID_PARAMS
+            assert not [m for m in nodes["A"].received if m.get("method") == "thread/read"]
+
+    run(go())
 
 
 def test_the_home_node_may_raise_device_attestation():

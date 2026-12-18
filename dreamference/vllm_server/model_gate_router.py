@@ -90,6 +90,9 @@ HOME_ONLY_PREFIXES: Final[tuple[str, ...]] = (
     "process/",
     "config/",
     "model/",
+    "fuzzyFileSearch/",
+    "externalAgentConfig/",
+    "modelProvider/",
 )
 # Server requests whose protocol scope is a thread: the only ones a secondary node may raise.
 # Everything else (account tokens, device attestation, current time, unknown) is device or
@@ -106,6 +109,8 @@ THREAD_REQUESTS: Final[frozenset[str]] = frozenset(
         "execCommandApproval",
     }
 )
+# The legacy (v1) server requests name their thread `conversationId`; every v2 one `threadId`.
+LEGACY_REQUESTS: Final[frozenset[str]] = frozenset({"applyPatchApproval", "execCommandApproval"})
 GLOBAL_NOTIFICATIONS: Final[frozenset[str]] = frozenset(
     {
         "account/updated",
@@ -187,12 +192,26 @@ def thread_id_of(params: Any) -> str | None:  # noqa: ANN401
 
 
 def ids_conflict(params: Any) -> bool:  # noqa: ANN401
-    """True when `threadId` and the legacy `conversationId` are both set and disagree."""
+    """True when `threadId` or the legacy `conversationId` is malformed, or the two disagree.
+
+    A field that is present (not null) must be a non-empty string: an empty or non-string one
+    beside the other would route by one field while the receiver reads the other.
+    """
     if isinstance(params, dict):
-        first, second = params.get("threadId"), params.get("conversationId")
-        present = [v for v in (first, second) if v is not None and v != ""]
+        present = [params.get(name) for name in ("threadId", "conversationId")]
+        present = [v for v in present if v is not None]
+        if any(not isinstance(v, str) or not v for v in present):
+            return True
         return len(present) == 2 and present[0] != present[1]
     return False
+
+
+def request_thread_of(method: str, params: Any) -> str | None:  # noqa: ANN401
+    """The thread of a server request, read from the one field its version deserializes."""
+    if not isinstance(params, dict):
+        return None
+    value = params.get("conversationId" if method in LEGACY_REQUESTS else "threadId")
+    return value if isinstance(value, str) and value else None
 
 
 def home_only(method: str) -> bool:
@@ -973,13 +992,14 @@ class Router:
 
         Account-level and device-scoped requests (token refresh, attestation, ...) and requests
         with no thread come only from the home node, whatever params say (the rule of
-        `may_notify`); a thread request only from the node that holds the thread; a request
-        naming two different threads from nobody.
+        `may_notify`); a thread request only from the node that holds the thread, named in the
+        field its version reads; a request naming two different threads (or a malformed one)
+        from nobody.
         """
         if ids_conflict(params):
             return False
         home = held.node_id == self.settings.home
-        thread = thread_id_of(params)
+        thread = request_thread_of(method, params)
         if home_only(method) or method not in THREAD_REQUESTS or thread is None:
             return home
         return self.threads.get(thread, self.settings.home if home else None) == held.node_id
@@ -1023,7 +1043,11 @@ class Router:
             await self.to_client(out)
 
     def may_notify(self, held: Upstream, method: str, params: Any) -> bool:  # noqa: ANN401
-        """True when this node may speak of the thread (or of nothing): its holder, or the home node."""
+        """True when this node may speak of the thread (or of nothing): its holder, or the home node.
+
+        A host-scoped notification (files, commands, processes, searches, ...) is the home node's
+        alone, whatever thread its params name.
+        """
         if method == "thread/started":
             nested = params.get("thread") if isinstance(params, dict) else None
             thread = nested.get("id") if isinstance(nested, dict) else None
@@ -1032,7 +1056,7 @@ class Router:
         home = held.node_id == self.settings.home
         if ids_conflict(params):
             return False
-        if thread is None:
+        if thread is None or home_only(method):
             return home
         return self.threads.get(thread, self.settings.home if home else None) == held.node_id
 
