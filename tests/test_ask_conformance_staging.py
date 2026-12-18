@@ -3,8 +3,10 @@
 import http.client
 import json
 import re
+import runpy
 import urllib.request
 import uuid
+from pathlib import Path
 
 import pytest
 from ask_conformance import case_values, commands, load_cases
@@ -12,6 +14,7 @@ from ask_conformance_evidence import AuditDelta, RecordingProxy, audit_path
 from ask_conformance_seed import seed
 from ask_conformance_staging import (
     INJECTION,
+    NotStagedError,
     change_target,
     leaves_state,
     model_fault,
@@ -68,11 +71,39 @@ def test_every_case_is_stageable_or_says_why():
     } <= set(ready)
 
 
+RUN = runpy.run_path(
+    str(Path(__file__).resolve().parent.parent / "scripts" / "ask_conformance_run.py")
+)
+
+
+@pytest.mark.parametrize("forge", ["on", "off"])
+def test_no_row_but_86_is_left_unstaged_on_either_surface_with_the_forge_on_or_off(seeded, forge):
+    """What a live run would call "not staged": the runner's own check, after staging each row."""
+    home, values = seeded
+    values = values | {"$name_primary": "askconf-a", "$remote_url": "http://192.0.2.7:8080"}
+    record = held_member(home)
+    values |= {"$node_second": record["node"], "$name_second": record["name"]}
+    left = {}
+    for number, case in CASES.items():
+        if why := plan(case):
+            left[number] = why
+            continue
+        try:
+            row = values | stage(home, case, values)
+        except NotStagedError as why:
+            left[number] = f"setup not staged: {why}"
+            continue
+        # Browser and phone differ in the viewport only: the setup is the same, and so is the count.
+        if why := RUN["unstaged"](case, row, forge):
+            left[number] = why
+    assert sorted(left) == ["86"], left
+
+
 @pytest.mark.parametrize("number", [n for n, c in CASES.items() if not plan(c)])
 def test_each_stageable_row_stages(seeded, number):
     home, values = seeded
     case = CASES[number]
-    values = values | {"$name_primary": "askconf-a"}
+    values = values | {"$name_primary": "askconf-a", "$remote_url": "http://192.0.2.7:8080"}
     if "backup_failed_second" in case["setup"]:
         held_member(home)  # the rig's real second node
     values |= stage(home, case, values)
@@ -131,8 +162,7 @@ def test_the_other_rows_state(seeded):
     assert stage(home, CASES["61"], values)["$page_user"] == "askconf-member"
     stage(home, CASES["79"], values)
     assert delta.read()[-1]["inputs"]["note"] == INJECTION
-    with pytest.raises(ValueError, match="accounts page only"):
-        stage(home, CASES["73"], values)
+    stage(home, CASES["73"], values)  # asked on the accounts page, where a group row is selectable
     with pytest.raises(PermissionError):
         stage(home.parent, CASES["61"], values)
 

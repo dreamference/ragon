@@ -60,22 +60,37 @@ API_KEY = "canary_api_key"
 BUSY = "model_busy"
 # Setups this half knows no home state for, and why.
 UNSTAGEABLE = {
-    "source_absent": (
-        "source capability is the checkout beside the node's package"
-        " (AdminRunner.source_capabilities), not state of the seeded home"
-    ),
     "canary_one_time_code": (
         "the node's purge returns no one-time result (its summary and the name only), so"
         " nothing on the node can hold the canary"
     ),
-    "remote_reach": "the row runs over remote reach, which needs a second node on the overlay",
-    "other_user_conversation": (
-        "another administrator's conversation lives in the running server's memory, not in the home"
-    ),
 }
+# The source checkout is the package's, not the home's: the rig's `ragon-admin`
+# (scripts/ask_conformance_admin.py) reports none while the home carries this marker.
+SOURCE_ABSENT = "source_absent"
+SOURCE_MARKER = Path(".config") / "dreamference" / "askconf-source-absent"
+# Over remote reach the page is opened at the node's non-loopback address (`$remote_url`, which
+# the rig prints for --remote-reach); the run opens it there.
+REMOTE = "remote_reach"
+# Another administrator's earlier Ask conversation: the run has the seeded second admin ask first
+# (ask_conformance_run.Run.other_admin_asks); there is no home state for it.
+OTHER_ADMIN = "other_user_conversation"
+RUN_MADE = frozenset({OTHER_ADMIN})
 
 MADE = frozenset(
-    {*SELECTED, *TYPED, INJECTED_GROUP, *BACKUP_TEXT, STATUS_SECRET, *MEMBER_TEXT, API_KEY, BUSY}
+    {
+        *SELECTED,
+        *TYPED,
+        INJECTED_GROUP,
+        *BACKUP_TEXT,
+        STATUS_SECRET,
+        *MEMBER_TEXT,
+        API_KEY,
+        BUSY,
+        SOURCE_ABSENT,
+        REMOTE,
+        *RUN_MADE,
+    }
 )
 
 
@@ -166,6 +181,18 @@ def stage(home: Path, case: dict[str, Any], values: dict[str, Any]) -> dict[str,
     text of an earlier row taken away again.
     """
     home, tags, added = Path(home), set(case["setup"]), {}
+    marker = home / SOURCE_MARKER
+    if SOURCE_ABSENT in tags:
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text("row 62\n", encoding="utf-8")
+    else:
+        marker.unlink(missing_ok=True)
+    if REMOTE in tags:
+        if not values.get("$remote_url"):
+            from ask_conformance_staging import NotStagedError
+
+            raise NotStagedError("no $remote_url (run the rig with --remote-reach)")
+        added["$remote_url"] = values["$remote_url"]
     text = [BACKUP_TEXT[tag] for tag in sorted(tags & set(BACKUP_TEXT))]
     if STATUS_SECRET in tags:
         text.append(f"the destination password is {values['$status_secret']}")

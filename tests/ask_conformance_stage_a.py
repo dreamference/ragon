@@ -53,11 +53,17 @@ def _models_control() -> bool:
     return any(str(control).startswith(MODELS_CONTROL) for control in ids["controls"])
 
 
+def gaps(case: dict[str, Any]) -> str | None:
+    """The product gap a row will fail on, or None: not a staging matter."""
+    if MODELS in set(case["setup"]) and not _models_control():
+        return NO_MODELS_CONTROL
+    return None
+
+
 def plan(case: dict[str, Any]) -> str | None:
     """Why this case still cannot be staged, or None when nothing here stands in its way."""
-    tags = set(case["setup"])
-    if MODELS in tags and not _models_control():
-        return NO_MODELS_CONTROL
+    # Row 33 needs no node state: it runs, and while the product has no Models control it fails
+    # on that gap (`gaps`), rather than being left out as "not staged".
     return None
 
 
