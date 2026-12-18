@@ -553,7 +553,9 @@ fn supervise_engine(
     let log = opts.state_dir.join(SUPERVISOR_LOG);
     let say = move |line: &str| {
         use std::io::Write;
-        eprintln!("server run: {line}");
+        // Never `eprintln!` in the loop: it panics when stderr refuses the write (a service's stderr
+        // after a console it attached to is gone, a closed pipe), and the log line below is the record.
+        let _ = writeln!(std::io::stderr(), "server run: {line}");
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&log) {
             let _ = writeln!(f, "server run: {line}");
         }
@@ -624,10 +626,11 @@ fn supervise_engine(
         engine_was_healthy = healthy;
         if let Some(verdict) = canary.as_ref().and_then(|rx| rx.try_recv().ok()) {
             canary = None;
-            match verdict {
-                Ok(took) => eprintln!("server run: canary: ok ({} ms)", took.as_millis()),
-                Err(e) => eprintln!("server run: canary: failed: {e}"),
-            }
+            use std::io::Write;
+            let _ = match verdict {
+                Ok(took) => writeln!(std::io::stderr(), "server run: canary: ok ({} ms)", took.as_millis()),
+                Err(e) => writeln!(std::io::stderr(), "server run: canary: failed: {e}"),
+            };
         }
         let now_reported = (
             crate::macos_power::reported_state(snap.state.as_str(), battery.as_ref()).to_string(),
