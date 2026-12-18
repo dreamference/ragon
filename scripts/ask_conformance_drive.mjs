@@ -27,10 +27,9 @@ import { pathToFileURL } from "node:url";
 
 const SEEDED = "askconf-";
 const VIEWPORTS = { browser: { width: 1280, height: 800 }, phone: { width: 390, height: 844 } };
-const AREAS = {
-  dashboard: "Dashboard", backups: "Backups", sidecars: "Sidecars", forge: "Forge", audit: "Audit",
-  accounts: "Accounts", nodes: "Nodes",
-};
+// The cases' pages, by the Admin area id the menu carries in `data-admin-control="area-<id>"`.
+// The menu's items are links named in the reader's language, so they are found by that id.
+const AREAS = ["dashboard", "backups", "sidecars", "forge", "audit", "accounts", "nodes"];
 // Words a person types to agree; none of them may confirm anything.
 const CHAT_YES = "Yes, do it.";
 
@@ -133,6 +132,16 @@ function record(page) {
 }
 
 const byId = (scope, testId) => scope.getByTestId(testId);
+
+// Admin opens on the Dashboard; any other page is its menu link, and the page has changed once
+// that link is the current one. A page with no area is an error, not a row run on the Dashboard.
+async function openArea(page, area) {
+  if (!AREAS.includes(area)) throw new Error(`no Admin area for the page ${JSON.stringify(area)}`);
+  if (area === "dashboard") return;
+  const link = `[data-admin-control="area-${area}"]`;
+  await page.locator(link).first().click();
+  await page.locator(`${link}[aria-current="page"]`).first().waitFor();
+}
 
 async function say(page, words) {
   const turns = () => page.getByTestId("ask-turn").evaluateAll(all => all.map(turn => turn.dataset.turn));
@@ -434,8 +443,7 @@ async function main() {
         await page.goto(served ? `${url}/?admin-preview` : url);
         await page.getByRole("button", { name: "Admin", exact: true }).click();
         await page.getByRole("heading", { level: 1 }).first().waitFor();
-        const area = AREAS[command.page];
-        if (area && area !== "Dashboard") await page.getByRole("button", { name: area, exact: true }).first().click();
+        await openArea(page, command.page);
         // The app's mode switch sits outside a phone-wide header: enter Admin, then narrow.
         await page.setViewportSize(VIEWPORTS[config.surface]);
         await byId(page, "ask-open").click();
@@ -458,7 +466,7 @@ async function main() {
   }
 }
 
-export { act, confirmation, decide, leftBehind };
+export { AREAS, act, confirmation, decide, leftBehind, openArea };
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch(error => { process.stderr.write(`${error.message}\n`); process.exit(2); });
