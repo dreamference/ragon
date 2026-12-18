@@ -89,7 +89,7 @@ export function DeveloperField({ actionId, fieldKey, label, kind, value, rawText
     return (
       <FieldFrame id={id} label={label} required={required} hint={hint} help={help} error={error}>
         <select
-          {...askAnchor("developer", `${actionId}.${fieldKey}`)}
+          {...askAnchor(area, `${actionId}.${fieldKey}`)}
           aria-label={label}
           required={required}
           {...aria}
@@ -107,7 +107,7 @@ export function DeveloperField({ actionId, fieldKey, label, kind, value, rawText
     return (
       <div className="admin-field" data-field={id}>
         <label>
-          <input {...askAnchor("developer", `${actionId}.${fieldKey}`)}
+          <input {...askAnchor(area, `${actionId}.${fieldKey}`)}
             type="checkbox"
             checked={value === true}
             onChange={event => update(event.target.checked)}
@@ -126,7 +126,7 @@ export function DeveloperField({ actionId, fieldKey, label, kind, value, rawText
       : base.slice("list:one:".length).split("|");
     const selected = Array.isArray(value) ? value : [];
     return (
-      <fieldset {...askAnchor("developer", `${actionId}.${fieldKey}`)} className="admin-list-field" data-field={id} aria-describedby={describedBy(id, undefined, error)}>
+      <fieldset {...askAnchor(area, `${actionId}.${fieldKey}`)} className="admin-list-field" data-field={id} aria-describedby={describedBy(id, undefined, error)}>
         <legend>{label}{required && <> <span className="admin-required" aria-hidden="true">{en.fieldRequired}</span></>}</legend>
         {choices.length === 0 ? (
           <p className="admin-help">{emptyChoices ?? text.noRuns}</p>
@@ -162,7 +162,7 @@ export function DeveloperField({ actionId, fieldKey, label, kind, value, rawText
     return (
       <FieldFrame id={id} label={label} required={required} help={help} error={error}>
         <input
-          {...askAnchor("developer", `${actionId}.${fieldKey}`)}
+          {...askAnchor(area, `${actionId}.${fieldKey}`)}
           type="text"
           aria-label={label}
           {...aria}
@@ -177,7 +177,7 @@ export function DeveloperField({ actionId, fieldKey, label, kind, value, rawText
   const range = base.match(/^int:(-?\d+)\.\.(-?\d+)$/)?.slice(1);
   return (
     <FieldFrame id={id} label={label} required={required} hint={hint} help={help} error={error}>
-      <input {...askAnchor("developer", `${actionId}.${fieldKey}`)}
+      <input {...askAnchor(area, `${actionId}.${fieldKey}`)}
         type={range ? "number" : base === "time" ? "time" : base === "secret" ? "password" : "text"}
         aria-label={label}
         min={range?.[0]}
@@ -412,7 +412,7 @@ export function TypedActionCard({ action, node, session, transport, picksOf, ope
             {advancedEntries.map(renderEntry)}
           </details>
         )}
-        <button {...askAnchor("developer", action.id)} data-admin-control={action.id} disabled={busy || greyed || !!unavailable}>{action.label}</button>
+        <button {...askAnchor(action.area, action.id)} data-admin-control={action.id} disabled={busy || greyed || !!unavailable}>{action.label}</button>
       </form>
       {unavailable && <p>{unavailable}</p>}
       {action.command(inputs) && <details>

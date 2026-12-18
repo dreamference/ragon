@@ -3,6 +3,7 @@
 // model's text. An id that does not resolve here gets the unavailable state, not a link or a card.
 import { areas, type Area } from "../english";
 import { inputRisk, type Action, type AdminTransport, type Inputs, type NodeInfo } from "../transport";
+import { CATALOGUE_FORM_AREAS, classify, OWN_CONTROLS } from "./registrations";
 import { byteLength } from "./session";
 import type { AskProposal, AskTarget } from "./port";
 
@@ -17,7 +18,8 @@ export interface ResolvedTarget {
 const isArea = (value: unknown): value is Area => typeof value === "string" && Object.hasOwn(areas, value);
 
 function controlLabel(transport: AdminTransport, node: NodeInfo, area: Area, control: string): string | undefined {
-  const actions = transport.catalogue(node.id).filter(action => action.area === area);
+  const actions = transport.catalogue(node.id).filter(action =>
+    action.area === area && (!action.catalogueForm || CATALOGUE_FORM_AREAS.has(area)));
   const whole = actions.find(action => action.id === control);
   if (whole) return whole.label;
   for (const action of actions) {
@@ -43,7 +45,9 @@ export function resolveTarget(transport: AdminTransport, target: AskTarget, curr
   if (target.control === undefined) return { area: target.area, node, place: areas[target.area] };
   const control = target.control;
   if (typeof control !== "string" || !/^[a-z0-9][a-z0-9._-]{0,127}$/i.test(control)) return null;
-  const label = controlLabel(transport, node, target.area, control) ?? known?.(target.area, control);
+  const action = classify(control).action;
+  const liveOnly = action !== undefined && CATALOGUE_FORM_AREAS.has(target.area) && !OWN_CONTROLS.has(action);
+  const label = controlLabel(transport, node, target.area, control) ?? (liveOnly ? undefined : known?.(target.area, control));
   if (!label) return null;
   return { area: target.area, node, control, place: `${areas[target.area]} → ${label}` };
 }
