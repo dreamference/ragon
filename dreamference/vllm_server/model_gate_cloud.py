@@ -18,6 +18,7 @@ Every refusal is closed:
 * sizes are capped (prompt, turns, diff) and over-size input is refused, not cut.
 """
 
+import contextlib
 import hashlib
 import hmac
 import json
@@ -27,10 +28,20 @@ import secrets
 import stat
 import time
 from collections.abc import Awaitable, Callable
+from itertools import islice
 from pathlib import Path
 from typing import Any, BinaryIO, Final
 
-from dreamference.remote.cloud_task_rules import bounded_text
+
+def bounded_text(value: str, limit: int) -> bool:
+    """Whether text is valid UTF-8 within a byte budget (this module runs alone in the gate image)."""
+    if len(value) > limit:
+        return False
+    try:
+        return len(value.encode()) <= limit
+    except UnicodeEncodeError:
+        return False
+
 
 CLOUD_FILE: Final[str] = "cloud.json"
 STATE_FILE: Final[str] = "cloud-state.json"
@@ -67,13 +78,29 @@ HTTP_BAD: Final[int] = 400
 HTTP_NOT_FOUND: Final[int] = 404
 HTTP_CONFLICT: Final[int] = 409
 HTTP_TOO_MANY: Final[int] = 429
-ID_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
-BRANCH_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
-SCP_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:[A-Za-z0-9._/~-]+$")
+ID_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9_-]{1,64}\Z")
+BRANCH_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}\Z")
+SCP_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:[A-Za-z0-9._/~-]+\Z")
 URL_RE: Final[re.Pattern[str]] = re.compile(
-    r"^(https|ssh|git)://[A-Za-z0-9._@:\[\]-]+(/[A-Za-z0-9._~%/+-]*)?$"
+    r"^(https|ssh|git)://[A-Za-z0-9._@:\[\]-]+(/[A-Za-z0-9._~%/+-]*)?\Z"
 )
 TAILS: Final[tuple[str, ...]] = ("wham/", "api/codex/")
+# The node-to-node routes (signed with the placement key, TLS only): a node reports a task to the
+# primary, and the primary hands a job to a secondary.
+REPORT_PATH: Final[str] = "/ragon/v1/cloud/report"
+JOB_PATH: Final[str] = "/ragon/v1/cloud/job"
+SPOOL_DIR: Final[str] = "cloud-jobs"
+SPOOL_MAX: Final[int] = 16
+SEEN: Final[str] = ".seen"
+SEEN_MAX: Final[int] = 4096
+CREATE_BODY_LIMIT: Final[int] = 256 * 1024
+JOB_BODY_LIMIT: Final[int] = 256 * 1024
+REPORT_BODY_LIMIT: Final[int] = 16 * 1024 * 1024
+SECRET_MIN: Final[int] = 20
+SECRET_MAX: Final[int] = 128
+JOB_KEYS: Final[frozenset[str]] = frozenset(
+    {"task_id", "repo_url", "branch", "setup_script", "prompt", "report_secret"}
+)
 
 Place = Callable[[str], Awaitable[str | None]]
 Launch = Callable[[str, dict[str, Any]], Awaitable[bool]]
@@ -93,7 +120,7 @@ def repo_url_ok(url: Any) -> bool:  # noqa: ANN401
         or any(c.isspace() or ord(c) < CONTROL for c in url)
     ):
         return False
-    return bool(URL_RE.match(url) or SCP_RE.match(url))
+    return bool(URL_RE.fullmatch(url) or SCP_RE.fullmatch(url))
 
 
 def digest(secret: str) -> str:
@@ -332,9 +359,11 @@ class CloudTasks:
         ):
             return self.bad("Unknown environment or bad branch.")
         prompt = self.prompt_of(items)
-        if not prompt or not bounded_text(prompt, PROMPT_LIMIT):
+        if not prompt.strip() or not bounded_text(prompt, PROMPT_LIMIT):
             return self.bad("The prompt is missing or too long.")
         mine = [t for t in state["tasks"].values() if t.get("user") == user]
+        if sum(t["status"] in (PENDING, RUNNING) for t in mine) < ACTIVE_PER_USER:
+            mine = self.make_room(user, state)  # only a request that can be taken drops history
         if (
             len(mine) >= TASKS_PER_USER
             or sum(t["status"] in (PENDING, RUNNING) for t in mine) >= ACTIVE_PER_USER
@@ -365,6 +394,23 @@ class CloudTasks:
         }
         self.save(state)
         return HTTP_OK, {"task": {"id": identifier}, "id": identifier}
+
+    @classmethod
+    def make_room(cls, user: str, state: dict[str, Any]) -> list[dict[str, Any]]:
+        """The user's tasks after the oldest finished ones make way for a new one.
+
+        The cap counted finished tasks for ever, so after `TASKS_PER_USER` a user could never
+        create another. A task that is still pending or running is never dropped.
+        """
+        tasks = state["tasks"]
+        mine = [(k, t) for k, t in tasks.items() if t.get("user") == user]
+        finished = sorted(
+            (kt for kt in mine if kt[1].get("status") not in (PENDING, RUNNING)),
+            key=lambda kt: kt[1].get("created_at", 0),
+        )
+        for key, _ in finished[: max(0, len(mine) - TASKS_PER_USER + 1)]:
+            tasks.pop(key, None)
+        return [t for t in tasks.values() if t.get("user") == user]
 
     @classmethod
     def prompt_of(cls, items: list[Any]) -> str:
@@ -573,7 +619,9 @@ class CloudTasks:
         if not (
             isinstance(node_id, str)
             and isinstance(secret, str)
-            and ID_RE.fullmatch(identifier or "")
+            and len(secret) <= SECRET_MAX
+            and isinstance(identifier, str)
+            and ID_RE.fullmatch(identifier)
         ):
             return self.not_found("report")
         try:
@@ -601,6 +649,131 @@ class CloudTasks:
         task.update(status=status, turns=turns, diff=diff, error=error, updated_at=self.clock())
         self.save(state)
         return HTTP_OK, {"ok": True}
+
+    def report_call(self, caller: str, body: bytes) -> tuple[int, dict[str, Any]]:
+        """A node's signed report call: `{"task_id", "secret", "report"}`; `caller` is verified."""
+        try:
+            document = json.loads(body)
+        except (ValueError, RecursionError):
+            return self.bad("The body is not JSON.")
+        if not isinstance(document, dict) or set(document) != {"task_id", "secret", "report"}:
+            return self.bad("Bad report call.")
+        return self.report(caller, document["task_id"], document["secret"], document["report"])
+
+    @classmethod
+    def job_ok(cls, job: object) -> bool:
+        """True for a well formed job document: exactly the six keys, every value checked."""
+        if not isinstance(job, dict) or set(job) != JOB_KEYS:
+            return False
+        secret, setup, prompt = job["report_secret"], job["setup_script"], job["prompt"]
+        branch = job["branch"]
+        return (
+            isinstance(job["task_id"], str)
+            and bool(ID_RE.fullmatch(job["task_id"]))
+            and repo_url_ok(job["repo_url"])
+            and isinstance(branch, str)
+            and bool(BRANCH_RE.fullmatch(branch))
+            and PARENT not in branch
+            and isinstance(prompt, str)
+            and bool(prompt)
+            and bounded_text(prompt, PROMPT_LIMIT)
+            and isinstance(setup, str)
+            and len(setup) <= SETUP_LIMIT
+            and isinstance(secret, str)
+            and SECRET_MIN <= len(secret) <= SECRET_MAX
+        )
+
+    def spool(self, job: object) -> bool:
+        """A secondary keeps a job the primary handed it, for the node's runner to pick up.
+
+        The job is one private file (0600) in a private folder of the gate's state; a task id that
+        is already there, a full spool, a folder that is not this user's own real directory, and a
+        malformed job all refuse (False), and nothing is written.
+        """
+        if not self.enabled() or not self.job_ok(job):
+            return False
+        assert isinstance(job, dict)
+        folder = self.state_dir / SPOOL_DIR
+        try:
+            import fcntl
+
+            folder.mkdir(mode=0o700, exist_ok=True)
+            directory = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            with contextlib.ExitStack() as stack:
+                stack.callback(os.close, directory)
+                info = os.fstat(directory)
+                if info.st_uid != os.geteuid() or info.st_mode & (stat.S_IRWXG | stat.S_IRWXO):
+                    return False
+                fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                if not self._store(directory, job):
+                    return False
+        except (ImportError, OSError):
+            return False
+        return True
+
+    def _store(self, directory: int, job: dict[str, Any]) -> bool:
+        """Marks the id, then publishes the job; a failed publication takes its marker back."""
+        if not self._room(directory) or not self._mark_spooled(directory, job["task_id"]):
+            return False
+        try:
+            self._publish_job(directory, job)
+        except OSError:
+            # nothing was spooled: the marker must not turn the honest retry away
+            with contextlib.suppress(OSError):
+                os.unlink(job["task_id"] + SEEN, dir_fd=directory)
+            raise
+        return True
+
+    def _room(self, directory: int) -> bool:
+        """Drops markers older than a task can live; True when the spool and marker counts have room.
+
+        The runner removes a job file when it takes it, so markers (not files) are what tell a
+        replayed signed call from a first one; they count apart from the jobs waiting.
+        """
+        now, jobs, markers = self.clock(), 0, 0
+        with os.scandir(directory) as entries:
+            for entry in islice(entries, 2 * (SEEN_MAX + SPOOL_MAX) + 1):
+                if not entry.name.endswith(SEEN):
+                    jobs += 1
+                elif not self._expired(directory, entry, now):
+                    markers += 1
+        return jobs < SPOOL_MAX and markers < SEEN_MAX
+
+    @staticmethod
+    def _expired(directory: int, entry: os.DirEntry[str], now: float) -> bool:
+        """Removes a marker older than a task can live; True when it is gone."""
+        try:
+            if now - entry.stat(follow_symlinks=False).st_mtime <= JOB_LIMIT_S:
+                return False
+            os.unlink(entry.name, dir_fd=directory)
+        except OSError:
+            return False
+        return True
+
+    @staticmethod
+    def _mark_spooled(directory: int, task_id: str) -> bool:
+        """Records that a task id was spooled; False on a repeat (or a marker that cannot be made)."""
+        flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW
+        try:
+            os.close(os.open(task_id + SEEN, flags, 0o600, dir_fd=directory))
+        except OSError:
+            return False
+        return True
+
+    @staticmethod
+    def _publish_job(directory: int, job: dict[str, Any]) -> None:
+        final = job["task_id"] + ".json"
+        temp = f".{secrets.token_hex(16)}.tmp"
+        flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW
+        fd = os.open(temp, flags, 0o600, dir_fd=directory)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(job, handle)
+            os.link(temp, final, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
+        finally:
+            # A failed cleanup cannot undo a successful link or turn a published job into a refusal.
+            with contextlib.suppress(OSError):
+                os.unlink(temp, dir_fd=directory)
 
     @classmethod
     def check_report(
