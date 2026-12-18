@@ -147,7 +147,7 @@ class ConfigFileStorageManager:
                 "w",
                 encoding="utf-8",
             ) as f:
-                if mode is not None:
+                if mode is not None and hasattr(os, "fchmod"):
                     os.fchmod(f.fileno(), mode)
                 if path.suffix == TOML_SUFFIX and (toml := optional_module("toml")):
                     toml.dump(data, f)
@@ -155,6 +155,8 @@ class ConfigFileStorageManager:
                     yaml.dump(data, f, default_flow_style=False)
                 else:
                     json.dump(data, f, indent=2)
+            if mode is not None and not hasattr(os, "fchmod"):
+                staging.chmod(mode)
             staging.replace(target)
         except BaseException:
             staging.unlink(missing_ok=True)
