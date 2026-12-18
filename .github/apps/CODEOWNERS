@@ -498,6 +498,8 @@
 /ragon-rs/src/remote_attach.rs                   @dreamference/nodes @dreamference/security
 /ragon-rs/tests/remote_attach.rs                 @dreamference/nodes @dreamference/security
 /ragon-rs/src/remote_join_box.rs                 @dreamference/nodes
+/ragon-rs/src/remote_setup.rs                    @dreamference/nodes @dreamference/security
+/ragon-rs/src/remote_setup_tests.rs              @dreamference/nodes @dreamference/security
 /scripts/remote_acceptance/                     @dreamference/nodes @dreamference/security
 
 # Security & Egress: last, so its paths are never shadowed by the area that holds them.
