@@ -61,7 +61,12 @@ def test_an_upgrade_copies_the_signing_key_so_every_existing_pin_verifies(folder
     pin = pin_of(der(old))
     envelope = AccountsEnvelopeJwt.open(folder, "")
     assert (folder / ENVELOPE_FILE).read_bytes() == (folder / KEY_FILE).read_bytes()
-    assert oct((folder / ENVELOPE_FILE).stat().st_mode & 0o777) == "0o600"
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        assert is_private_path(folder / ENVELOPE_FILE)
+    else:
+        assert oct((folder / ENVELOPE_FILE).stat().st_mode & 0o777) == "0o600"
     assert verifies(pin, envelope.sign(dict(CLAIMS)))
 
 

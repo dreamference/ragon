@@ -133,7 +133,12 @@ def test_every_key_file_is_0600_and_no_line_names_a_key(jwt, clock, lines, tmp_p
     clock.advance(NEXT_LEAD_S)
     jwt.kid  # noqa: B018 - promotes
     for path in (tmp_path / "state").glob("*.pem"):
-        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        if os.name == "nt":
+            from dreamference.node.service_key import is_private_path
+
+            assert is_private_path(path)
+        else:
+            assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert lines and not any("PRIVATE" in line for line in lines)
     assert [line.split()[1] for line in lines] == ["event=staged", "event=promoted"]
 

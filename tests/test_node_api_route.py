@@ -10,6 +10,7 @@ import pytest
 
 from dreamference.node.node_api_route import NodeApiRoute
 from dreamference.node.node_pairing import NodePairing
+from dreamference.node.service_key import set_windows_acl
 
 NODE = "22222222-2222-4222-8222-222222222222"
 
@@ -26,6 +27,7 @@ def held(tmp_path, monkeypatch):
         path = NodeApiRoute.key_path(NODE)
         path.write_text(json.dumps(fields | changes), encoding="utf-8")
         path.chmod(mode)
+        set_windows_acl(path, private=(mode & 0o077) == 0)
 
     return write
 
