@@ -25,8 +25,8 @@ ACCEPTED = [
 ]
 # Wrong types, refused by both with the same message.
 REFUSED = [
-    ["-c", "features.daemon_auto_start=maybe", "--strict-config"],
-    ["-c", "analytics.enabled=7", "--strict-config"],
+    ["-c", "features.daemon_auto_start=maybe"],
+    ["-c", "analytics.enabled=7"],
 ]
 
 
@@ -74,4 +74,6 @@ def test_t3_both_refuse_the_same_wrong_values(tmp_path, override):
         (tmp_path / sub).mkdir()
     want = run(codex, [*override, "features", "list"], tmp_path / "a")
     got = run(ragon, [*override, "features", "list"], tmp_path / "b")
+    assert want[0] != 0, want
+    assert "expected a boolean" in want[1], want
     assert got == want
