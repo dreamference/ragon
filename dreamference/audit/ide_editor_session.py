@@ -20,6 +20,7 @@ The headless run itself is row I12's runner script (`IDE_RUNNER`). The audit sta
 exists the audit says so and fails as unproven, never as a pass.
 """
 
+import contextlib
 import json
 import os
 import re
@@ -80,6 +81,8 @@ EDITOR_SETTINGS: Final[dict[str, Any]] = {
 
 # How long the headless run may take, start to close.
 IDE_SESSION_TIMEOUT_S: Final[int] = 300
+STOP_WAIT_TIMEOUT_S: Final[int] = 10
+WINDOWS_OS_NAME: Final[str] = "nt"
 
 URL_SCHEME_SEPARATOR: Final[str] = "://"
 HTTPS_SCHEME: Final[str] = "https"
@@ -816,6 +819,14 @@ class IdeEditorSession:
             return process.wait(timeout=IDE_SESSION_TIMEOUT_S)
         except subprocess.TimeoutExpired:
             pass
+        if os.name == WINDOWS_OS_NAME:
+            for action in (process.terminate, process.kill):
+                with contextlib.suppress(OSError):
+                    action()
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    process.wait(timeout=STOP_WAIT_TIMEOUT_S)
+                    return None
+            return None
         for sig in (signal.SIGTERM, signal.SIGKILL):
             try:
                 os.killpg(process.pid, sig)

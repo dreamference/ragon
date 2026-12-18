@@ -4,6 +4,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import tomllib
 from pathlib import Path
 from unittest.mock import patch
@@ -26,6 +27,27 @@ RUSTC_WORKS = (
     and subprocess.run(["rustc", "--version"], capture_output=True).returncode == 0
 )
 SUBMODULE_PRESENT = Path(CODEX_SUBMODULE_DIR, "codex-rs").is_dir()
+
+
+def _write_python_standin(directory: Path, name: str, body: str) -> Path:
+    """Writes a runnable cross-platform Python executable stand-in in `directory`."""
+    lines = body.splitlines(keepends=True)
+    if lines and lines[0].startswith("#!"):
+        body = "".join(lines[1:])
+    directory.mkdir(parents=True, exist_ok=True)
+    if os.name == "nt":
+        from pip._vendor.distlib.scripts import ScriptMaker
+
+        with tempfile.TemporaryDirectory() as src_dir:
+            Path(src_dir, name).write_text(f"#!python\n{body}", encoding="utf-8", newline="\n")
+            maker = ScriptMaker(src_dir, str(directory))
+            maker.clobber = True
+            maker.executable = sys.executable
+            return Path(maker.make(name)[0])
+    path = directory / name
+    path.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8", newline="\n")
+    path.chmod(0o755)
+    return path
 
 
 def test_the_patch_series_is_ordered_and_non_empty():
@@ -125,7 +147,7 @@ def test_the_daemons_install_url_refuses_an_issuer_without_transport_protection(
         + unit
         + "}\n"
     )
-    binary = tmp_path / "install_url_test"
+    binary = tmp_path / ("install_url_test" + builder_module.EXE_SUFFIX)
     build = subprocess.run(
         ["rustc", "--edition", "2024", "--test", str(source), "-o", str(binary)],
         capture_output=True,
@@ -151,7 +173,7 @@ def stand_in_codex(tmp_path, monkeypatch):
 
     submodule = tmp_path / "codex"
     (submodule / "codex-rs").mkdir(parents=True)
-    (submodule / "codex-rs" / "main.rs").write_text("codex\n")
+    (submodule / "codex-rs" / "main.rs").write_text("codex\n", newline="\n")
     git("init", "-q", cwd=submodule)
     git("add", "-A", cwd=submodule)
     git("commit", "-q", "-m", "pin", cwd=submodule)
@@ -161,7 +183,8 @@ def stand_in_codex(tmp_path, monkeypatch):
     patch_file = tmp_path / "0001-brand.patch"
     patch_file.write_text(
         "diff --git a/codex-rs/main.rs b/codex-rs/main.rs\n--- a/codex-rs/main.rs\n"
-        "+++ b/codex-rs/main.rs\n@@ -1 +1 @@\n-codex\n+ragon\n"
+        "+++ b/codex-rs/main.rs\n@@ -1 +1 @@\n-codex\n+ragon\n",
+        newline="\n",
     )
     crate = tmp_path / "ragon-rs"
     crate.mkdir()
@@ -710,6 +733,7 @@ def test_the_build_compiles_the_exported_copy_not_the_submodule(tmp_path):
 
 def test_on_linux_a_build_without_the_delegate_binary_is_not_current(tmp_path, monkeypatch):
     monkeypatch.setattr(builder_module, "INSTALL_DIR", str(tmp_path))
+    monkeypatch.setattr(builder_module, "EXE_SUFFIX", "")
     monkeypatch.setattr(builder_module, "BUILDS_SIGNAL", False)
     monkeypatch.setattr(builder_module, "BUILDS_DELEGATE", True)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_RUNNER", False)
@@ -730,6 +754,7 @@ def test_on_linux_a_build_without_the_delegate_binary_is_not_current(tmp_path, m
 
 def test_on_linux_a_build_without_the_automations_runner_is_not_current(tmp_path, monkeypatch):
     monkeypatch.setattr(builder_module, "INSTALL_DIR", str(tmp_path))
+    monkeypatch.setattr(builder_module, "EXE_SUFFIX", "")
     monkeypatch.setattr(builder_module, "BUILDS_SIGNAL", False)
     monkeypatch.setattr(builder_module, "BUILDS_DELEGATE", False)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_RUNNER", True)
@@ -750,6 +775,7 @@ def test_on_linux_a_build_without_the_automations_runner_is_not_current(tmp_path
 
 def test_on_linux_a_build_without_the_automations_cli_is_not_current(tmp_path, monkeypatch):
     monkeypatch.setattr(builder_module, "INSTALL_DIR", str(tmp_path))
+    monkeypatch.setattr(builder_module, "EXE_SUFFIX", "")
     monkeypatch.setattr(builder_module, "BUILDS_SIGNAL", False)
     monkeypatch.setattr(builder_module, "BUILDS_DELEGATE", False)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_RUNNER", False)
@@ -772,11 +798,12 @@ def test_the_delegate_binary_is_installed_beside_ragon_and_linked_onto_path():
     script = (Path(__file__).resolve().parent.parent / "install.sh").read_text()
     assert "ragon-signal ragon-delegate" in script
     assert "codex-code-mode-host|ragon-signal) ;;" in script
-    assert builder_module.DELEGATE_PATH_LINK.endswith("/.local/bin/ragon-delegate")
+    assert Path(builder_module.DELEGATE_PATH_LINK).as_posix().endswith("/.local/bin/ragon-delegate")
 
 
 def test_on_linux_a_build_without_the_signal_bridge_is_not_current(tmp_path, monkeypatch):
     monkeypatch.setattr(builder_module, "INSTALL_DIR", str(tmp_path))
+    monkeypatch.setattr(builder_module, "EXE_SUFFIX", "")
     monkeypatch.setattr(builder_module, "BUILDS_SIGNAL", True)
     monkeypatch.setattr(builder_module, "BUILDS_DELEGATE", False)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_RUNNER", False)
@@ -807,7 +834,7 @@ def test_the_runner_never_falls_back_to_an_upstream_codex(tmp_path):
 
 
 def test_the_runner_resolves_the_branded_executable(tmp_path):
-    binary = tmp_path / "bin" / "ragon"
+    binary = tmp_path / "bin" / ("ragon" + builder_module.EXE_SUFFIX)
     binary.parent.mkdir()
     binary.write_text("#!/bin/sh\n")
     binary.chmod(0o755)
@@ -837,14 +864,16 @@ def test_ragon_admin_and_the_web_commands_are_linked_onto_path_for_the_models_sh
     monkeypatch.setattr(
         builder.CodexBrandedBuilder, "executable_path", classmethod(lambda cls: str(binary))
     )
+    monkeypatch.setattr(builder, "IS_WINDOWS", False)
+    monkeypatch.setattr(builder, "EXE_SUFFIX", "")
     monkeypatch.setattr(builder, "INSTALL_DIR", str(tmp_path / "install"))
     admin = builder.CodexBrandedBuilder.console_script_path("ragon-admin")
     assert admin == str(fake_admin)
 
     # A web command is linked only once its binary exists: never a dangling link.
     builder.CodexBrandedBuilder.link_onto_path()
-    assert str(Path(builder.PATH_LINK).readlink()) == str(binary)
-    assert str(Path(builder.ADMIN_PATH_LINK).readlink()) == admin
+    assert str(Path(builder.PATH_LINK).readlink()).removeprefix("\\\\?\\") == str(binary)
+    assert str(Path(builder.ADMIN_PATH_LINK).readlink()).removeprefix("\\\\?\\") == admin
     assert not os.path.lexists(builder.SEARCH_PATH_LINK) and not os.path.lexists(
         builder.FETCH_PATH_LINK
     )
@@ -858,9 +887,18 @@ def test_ragon_admin_and_the_web_commands_are_linked_onto_path_for_the_models_sh
         installed[name] = str(path)
     builder.CodexBrandedBuilder.link_onto_path()
     # The Rust binaries, not a console script of this virtualenv.
-    assert str(Path(builder.SEARCH_PATH_LINK).readlink()) == installed["ragon-search"]
-    assert str(Path(builder.FETCH_PATH_LINK).readlink()) == installed["ragon-fetch"]
-    assert str(Path(builder.DELEGATE_PATH_LINK).readlink()) == installed["ragon-delegate"]
+    assert (
+        str(Path(builder.SEARCH_PATH_LINK).readlink()).removeprefix("\\\\?\\")
+        == installed["ragon-search"]
+    )
+    assert (
+        str(Path(builder.FETCH_PATH_LINK).readlink()).removeprefix("\\\\?\\")
+        == installed["ragon-fetch"]
+    )
+    assert (
+        str(Path(builder.DELEGATE_PATH_LINK).readlink()).removeprefix("\\\\?\\")
+        == installed["ragon-delegate"]
+    )
 
     # A real file of that name belongs to someone else and is left alone.
     Path(builder.ADMIN_PATH_LINK).unlink()
@@ -1193,11 +1231,9 @@ def test_the_remaining_codex_names_on_screen_say_ragon(tmp_path):
 def _sccache_on_path(tmp_path):
     """A stand-in sccache in a folder of its own, and an environment whose PATH finds it."""
     folder = tmp_path / "bin"
-    folder.mkdir()
-    sccache = folder / "sccache"
-    sccache.write_text("#!/bin/sh\nexit 0\n")
-    sccache.chmod(0o755)
-    return str(sccache), {"PATH": str(folder)}
+    sccache = _write_python_standin(folder, "sccache", "import sys\nsys.exit(0)\n")
+    found = shutil.which("sccache", path=str(folder)) or str(sccache)
+    return found, {"PATH": str(folder)}
 
 
 @pytest.fixture
@@ -1282,9 +1318,7 @@ def test_a_server_that_does_not_start_means_a_build_without_the_cache(
 def test_the_server_probe_answers_from_the_exit_status(tmp_path):
     sccache, environment = _sccache_on_path(tmp_path)
     assert CodexBrandedBuilder.sccache_server_ready(sccache, environment) is True
-    failing = tmp_path / "failing"
-    failing.write_text("#!/bin/sh\nexit 2\n")
-    failing.chmod(0o755)
+    failing = _write_python_standin(tmp_path, "failing", "import sys\nsys.exit(2)\n")
     assert CodexBrandedBuilder.sccache_server_ready(str(failing), environment) is False
     assert CodexBrandedBuilder.sccache_server_ready(str(tmp_path / "missing"), environment) is False
 
@@ -1463,7 +1497,7 @@ def _stand_in_export(tmp_path, monkeypatch, patch_text):
 
     submodule = tmp_path / "codex"
     (submodule / "codex-rs").mkdir(parents=True)
-    (submodule / "codex-rs" / "main.rs").write_text("codex\n")
+    (submodule / "codex-rs" / "main.rs").write_text("codex\n", newline="\n")
     git("init", "-q", cwd=submodule)
     git("add", "-A", cwd=submodule)
     git("commit", "-q", "-m", "pin", cwd=submodule)
@@ -1471,7 +1505,7 @@ def _stand_in_export(tmp_path, monkeypatch, patch_text):
         ["git", "rev-parse", "HEAD"], cwd=submodule, capture_output=True, text=True
     ).stdout.strip()
     patch_file = tmp_path / "0001-brand.patch"
-    patch_file.write_text(patch_text)
+    patch_file.write_text(patch_text, newline="\n")
     crate = tmp_path / "ragon-rs"
     (crate / "src").mkdir(parents=True)
     (crate / "src" / "lib.rs").write_text("// launcher\n")
@@ -1703,11 +1737,11 @@ def _installed_ragon(tmp_path, monkeypatch, key="k"):
     monkeypatch.setattr(CodexBrandedBuilder, "build_key", classmethod(lambda cls: key))
     (tmp_path / "build-key").write_text("k\n")
     for name in ("ragon", "codex-code-mode-host"):
-        path = tmp_path / "bin" / name
+        path = tmp_path / "bin" / (name + builder_module.EXE_SUFFIX)
         path.parent.mkdir(exist_ok=True)
         path.write_text("#!/bin/sh\n")
         path.chmod(0o755)
-    return tmp_path / "bin" / "codex-code-mode-host"
+    return tmp_path / "bin" / ("codex-code-mode-host" + builder_module.EXE_SUFFIX)
 
 
 def test_ragon_is_current_only_under_a_stamp_for_its_inputs(tmp_path, monkeypatch):
@@ -1721,6 +1755,8 @@ def test_ragon_is_current_only_under_a_stamp_for_its_inputs(tmp_path, monkeypatc
 
 @pytest.mark.parametrize("damage", ["missing", "not-executable"])
 def test_ragon_without_a_runnable_code_mode_host_is_not_current(tmp_path, monkeypatch, damage):
+    if damage == "not-executable" and builder_module.IS_WINDOWS:
+        pytest.skip("Windows NTFS has no POSIX execute permission bit")
     host = _installed_ragon(tmp_path, monkeypatch)
     if damage == "missing":
         host.unlink()
@@ -1736,11 +1772,13 @@ def test_a_release_install_is_current_only_with_both_binaries_runnable(tmp_path,
     assert CodexBrandedBuilder.is_current() is False
     (tmp_path / "bin").mkdir()
     for name in ("ragon", "codex-code-mode-host"):
-        (tmp_path / "bin" / name).write_text("#!/bin/sh\n")
-        (tmp_path / "bin" / name).chmod(0o755)
+        binary = tmp_path / "bin" / (name + builder_module.EXE_SUFFIX)
+        binary.write_text("#!/bin/sh\n")
+        binary.chmod(0o755)
         assert CodexBrandedBuilder.is_current() is (name == "codex-code-mode-host")
-    (tmp_path / "bin" / "codex-code-mode-host").chmod(0o644)
-    assert CodexBrandedBuilder.is_current() is False
+    if not builder_module.IS_WINDOWS:
+        (tmp_path / "bin" / "codex-code-mode-host").chmod(0o644)
+        assert CodexBrandedBuilder.is_current() is False
 
 
 def test_a_checkout_needs_both_the_patch_series_and_the_launcher_crate(tmp_path, monkeypatch):
@@ -2119,8 +2157,9 @@ def test_without_its_crate_a_crate_binary_is_current_only_if_installed(tmp_path,
     missing = str(tmp_path / "no-crate")
     assert CodexBrandedBuilder.crate_is_current(missing, "stamp", ("x",)) is False
     (tmp_path / "bin").mkdir()
-    (tmp_path / "bin" / "x").write_text("#!/bin/sh\n")
-    (tmp_path / "bin" / "x").chmod(0o755)
+    binary = tmp_path / "bin" / ("x" + builder_module.EXE_SUFFIX)
+    binary.write_text("#!/bin/sh\n")
+    binary.chmod(0o755)
     assert CodexBrandedBuilder.crate_is_current(missing, "stamp", ("x",)) is True
 
 
@@ -2174,11 +2213,16 @@ def test_a_staging_link_left_by_a_crashed_link_of_this_process_is_replaced(tmp_p
 
 def test_only_a_runnable_console_script_is_linked(tmp_path, monkeypatch):
     # A link to a script this virtualenv does not have would be a dangling ragon-admin.
-    monkeypatch.setattr(builder_module.sys, "executable", str(tmp_path / "python"))
+    monkeypatch.setattr(
+        builder_module.sys, "executable", str(tmp_path / ("python" + builder_module.EXE_SUFFIX))
+    )
     assert CodexBrandedBuilder.console_script_path("ragon-admin") is None
-    script = tmp_path / "ragon-admin"
-    script.write_text("#!/bin/sh\n")
+    bare = tmp_path / "ragon-admin"
+    bare.write_text("#!/bin/sh\n")
     assert CodexBrandedBuilder.console_script_path("ragon-admin") is None
+    script = tmp_path / ("ragon-admin" + builder_module.EXE_SUFFIX)
+    if script != bare:
+        script.write_text("#!/bin/sh\n")
     script.chmod(0o755)
     assert CodexBrandedBuilder.console_script_path("ragon-admin") == str(script)
 
