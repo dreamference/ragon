@@ -1538,6 +1538,24 @@ class GmailSearchService:
         return f"requests for {host} are not accepted"
 
     @classmethod
+    def _make_handler(cls, expected: str) -> type[BaseHTTPRequestHandler]:
+        """Builds a request-handler subclass bound to this service class and secret.
+
+        Args:
+            expected (str): Required value of the shared-secret header.
+
+        Returns:
+            type[BaseHTTPRequestHandler]: Handler class for ``ThreadingHTTPServer``.
+        """
+
+        class Handler(_RequestHandler):
+            pass
+
+        Handler.service = cls
+        Handler.expected = expected
+        return Handler
+
+    @classmethod
     def serve(cls, port: int = SERVICE_PORT, secret: str | None = None) -> None:
         """Runs the HTTP service until killed.
 
@@ -1547,277 +1565,291 @@ class GmailSearchService:
                 environment when not given.
         """
         expected = secret or os.environ.get("RAGON_GMAIL_SECRET", "")
+        ThreadingHTTPServer(("0.0.0.0", port), cls._make_handler(expected)).serve_forever()
 
-        class Handler(BaseHTTPRequestHandler):
-            def parse_request(self) -> bool:
-                # Every method is judged by its Host first (`host_refusal`).
-                if not super().parse_request():
-                    return False
-                refused = cls.host_refusal(self.headers.get("Host"))
+
+class _RequestHandler(BaseHTTPRequestHandler):
+    """The HTTP request handler; ``GmailSearchService.serve`` binds the service and secret."""
+
+    service: type[GmailSearchService] = GmailSearchService
+    expected: str = ""
+
+    def parse_request(self) -> bool:
+        """Judges every request by its ``Host`` header before any route runs.
+
+        Returns:
+            bool: True when the request is well-formed and its ``Host`` is local.
+        """
+        # Every method is judged by its Host first (`host_refusal`).
+        if not super().parse_request():
+            return False
+        refused = self.service.host_refusal(self.headers.get("Host"))
+        if refused:
+            # The body stays unread, so the connection must not carry another request.
+            self.close_connection = True
+            self._reply(403, {"error": refused})
+            return False
+        return True
+
+    def _reply(self, status: int, body: dict[str, Any]) -> None:
+        encoded = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(encoded)))
+        self.end_headers()
+        self.wfile.write(encoded)
+
+    def _reply_file(self, answer: dict[str, Any]) -> None:
+        """Answers with a file's bytes, or with the JSON error."""
+        data = answer.get("data")
+        if not isinstance(data, bytes):
+            self._reply(200, answer if KEY_ERROR in answer else {"error": "No file."})
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header(
+            "X-Ragon-File-Name", urllib.parse.quote(str(answer.get("name", "")), safe="")
+        )
+        file_type = str(answer.get("type", "")).replace("\r", "").replace("\n", "")
+        if not (file_type and file_type.isascii() and file_type.isprintable()):
+            file_type = "application/octet-stream"
+        self.send_header("X-Ragon-File-Type", file_type)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _redirect(self, location: str) -> None:
+        self.send_response(302)
+        self.send_header("Location", location)
+        self.end_headers()
+
+    def _html(self, inner: str) -> None:
+        # A page of its own, opened in the browser by `/apps`; it closes like any tab.
+        body = (
+            '<!doctype html><html><head><meta charset="utf-8">'
+            '<title>Ragon</title><meta name="viewport" '
+            'content="width=device-width,initial-scale=1">'
+            f"<style>{PAGE_STYLE}</style></head><body><main>"
+            f"{inner}"
+            "</main></body></html>"
+        ).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _page(self, message: str) -> None:
+        self._html(f"<h2>Ragon</h2><p>{message}</p>")
+
+    def _setup_page(self, app: str = "gmail") -> None:
+        """Serves the HTML for Ragon's own Google OAuth flow, for one app.
+
+        Args:
+            app (str): `gmail`, `drive` or `calendar`: which scope the consent asks for.
+        """
+        name = APP_NAMES[app]
+        full_access = (
+            ""
+            if app == SERVICE_GMAIL
+            else (
+                f'<p class="note">ⓘ Google will describe {name} access as full access ("see, edit, create and '
+                "delete\"): GNOME's client may ask for nothing narrower. Ragon only reads; it has no way to "
+                "change or delete anything.</p>"
+            )
+        )
+        self._html(
+            f"""
+            <h2>Connect {name}</h2>
+            <p>Ragon authenticates directly with Google. What it reads stays on this machine.</p>
+            <p class="note">ⓘ The consent screen will say <b style="display:inline">GNOME</b> —
+            Ragon authenticates through the GNOME desktop's Google integration.
+            No Ragon credentials are sent to Google.</p>
+            {full_access}
+            <button id="start-btn" class="btn-primary">Authorize with Google</button>
+            <div class="divider">
+              <p class="muted">If Google's page ends at an address that does not load (a browser on
+              another machine), paste that address here:</p>
+              <input type="text" id="pasted" placeholder="http://localhost:8767/?state=…&amp;code=…">
+              <button id="paste-btn" class="btn-secondary">Finish connecting</button>
+              <p id="paste-result" class="muted"></p>
+            </div>
+            <p class="muted">Then return to <code>ragon</code> and choose <b>I've connected it</b>.</p>
+            <script>
+                document.getElementById('start-btn').onclick = async () => {{
+                    const res = await fetch('/api/google/oauth/start?app={app}', {{ method: 'POST' }});
+                    const data = await res.json();
+                    if (data.auth_url) window.open(data.auth_url, '_blank');
+                }};
+                document.getElementById('paste-btn').onclick = async () => {{
+                    const url = document.getElementById('pasted').value;
+                    const res = await fetch('/api/google/oauth/complete', {{
+                        method: 'POST', body: JSON.stringify({{ url }}) }});
+                    const data = await res.json();
+                    document.getElementById('paste-result').textContent =
+                        data.email ? 'Connected ' + data.email + '.' : (data.error || 'That did not work.');
+                }};
+            </script>
+            """
+        )
+
+    def _body(self) -> str:
+        """Reads the request's body as text."""
+        content_length = int(self.headers.get("Content-Length", 0))
+        return self.rfile.read(content_length).decode("utf-8")
+
+    def _app_asked(self, query: dict[str, list[str]]) -> str:
+        """Names the app a request is for, Gmail unless it names another known one."""
+        app = (query.get("app") or ["gmail"])[0]
+        return app if app in APP_SCOPES else "gmail"
+
+    def _start_oauth(self, query: dict[str, list[str]]) -> None:
+        """Answers with the consent address for the app asked for."""
+        verifier = secrets.token_urlsafe(32)
+        challenge = (
+            base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest())
+            .decode("ascii")
+            .rstrip("=")
+        )
+        app = self._app_asked(query)
+        state = self.service.new_state(app, verifier)
+        self._reply(200, {"auth_url": self.service.auth_url(app, state, challenge)})
+
+    def _disconnect(self) -> None:
+        """Forgets the account the body names."""
+        post_data = self._body()
+        try:
+            address = json.loads(post_data).get("email")
+            if address:
+                success = self.service.delete_token(address)
+                self._reply(200, {"status": "ok", "deleted": success})
+                return
+        # A body that is not JSON, not an object, or names something that is no address.
+        except (OSError, ValueError, TypeError, AttributeError) as e:
+            self._reply(400, {"error": str(e)})
+            return
+        self._reply(400, {"error": "Invalid request"})
+
+    def _complete_oauth(self) -> None:
+        """Finishes a consent from the address its page ended at, pasted into the setup page."""
+        post_data = self._body()
+        try:
+            url = json.loads(post_data).get("url", "")
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+            finished = None
+            if KEY_CODE in q and KEY_STATE in q:
+                finished = self.service.finish_consent(q["code"][0], q["state"][0])
+            if finished:
+                app, tokens, address = finished
+                refused = self.service.accept_grant(app, tokens, address)
                 if refused:
-                    # The body stays unread, so the connection must not carry another request.
-                    self.close_connection = True
-                    self._reply(403, {"error": refused})
-                    return False
-                return True
+                    self._reply(400, {"error": refused})
+                else:
+                    self._reply(200, {"status": "ok", "email": address})
+                return
+        except GOOGLE_CALL_ERRORS as e:
+            self._reply(400, {"error": str(e)})
+            return
+        self._reply(400, {"error": "Invalid URL or exchange failed"})
 
-            def _reply(self, status: int, body: dict[str, Any]) -> None:
-                encoded = json.dumps(body).encode()
-                self.send_response(status)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(encoded)))
-                self.end_headers()
-                self.wfile.write(encoded)
+    def do_POST(self) -> None:
+        """Serves OAuth start, OAuth complete and account disconnect."""
+        parsed = urllib.parse.urlparse(self.path)
+        refused = self.service.post_refusal(self.headers.get("Origin"))
+        if refused:
+            self._reply(403, {"error": refused})
+        elif parsed.path == OAUTH_START_PATH:
+            self._start_oauth(urllib.parse.parse_qs(parsed.query))
+        elif parsed.path == DISCONNECT_PATH:
+            self._disconnect()
+        elif parsed.path == OAUTH_COMPLETE_PATH:
+            self._complete_oauth()
+        else:
+            self._reply(404, {"error": "not found"})
 
-            def _reply_file(self, answer: dict[str, Any]) -> None:
-                """Answers with a file's bytes, or with the JSON error."""
-                data = answer.get("data")
-                if not isinstance(data, bytes):
-                    self._reply(200, answer if KEY_ERROR in answer else {"error": "No file."})
-                    return
-                self.send_response(200)
-                self.send_header("Content-Type", "application/octet-stream")
-                self.send_header("Content-Length", str(len(data)))
-                self.send_header(
-                    "X-Ragon-File-Name", urllib.parse.quote(str(answer.get("name", "")), safe="")
-                )
-                file_type = str(answer.get("type", "")).replace("\r", "").replace("\n", "")
-                if not (file_type and file_type.isascii() and file_type.isprintable()):
-                    file_type = "application/octet-stream"
-                self.send_header("X-Ragon-File-Type", file_type)
-                self.end_headers()
-                self.wfile.write(data)
-
-            def _redirect(self, location: str) -> None:
-                self.send_response(302)
-                self.send_header("Location", location)
-                self.end_headers()
-
-            def _html(self, inner: str) -> None:
-                # A page of its own, opened in the browser by `/apps`; it closes like any tab.
-                body = (
-                    '<!doctype html><html><head><meta charset="utf-8">'
-                    '<title>Ragon</title><meta name="viewport" '
-                    'content="width=device-width,initial-scale=1">'
-                    f"<style>{PAGE_STYLE}</style></head><body><main>"
-                    f"{inner}"
-                    "</main></body></html>"
-                ).encode()
-                self.send_response(200)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-
-            def _page(self, message: str) -> None:
-                self._html(f"<h2>Ragon</h2><p>{message}</p>")
-
-            def _setup_page(self, app: str = "gmail") -> None:
-                """Serves the HTML for Ragon's own Google OAuth flow, for one app.
-
-                Args:
-                    app (str): `gmail`, `drive` or `calendar`: which scope the consent asks for.
-                """
-                name = APP_NAMES[app]
-                full_access = (
-                    ""
-                    if app == SERVICE_GMAIL
-                    else (
-                        f'<p class="note">ⓘ Google will describe {name} access as full access ("see, edit, create and '
-                        "delete\"): GNOME's client may ask for nothing narrower. Ragon only reads; it has no way to "
-                        "change or delete anything.</p>"
-                    )
-                )
+    def _oauth_redirect(self, code: str, state: str) -> None:
+        """Finishes a consent Google redirected the browser back from."""
+        try:
+            finished = self.service.finish_consent(code, state)
+            if finished:
+                app, tokens, address = finished
                 self._html(
-                    f"""
-                    <h2>Connect {name}</h2>
-                    <p>Ragon authenticates directly with Google. What it reads stays on this machine.</p>
-                    <p class="note">ⓘ The consent screen will say <b style="display:inline">GNOME</b> —
-                    Ragon authenticates through the GNOME desktop's Google integration.
-                    No Ragon credentials are sent to Google.</p>
-                    {full_access}
-                    <button id="start-btn" class="btn-primary">Authorize with Google</button>
-                    <div class="divider">
-                      <p class="muted">If Google's page ends at an address that does not load (a browser on
-                      another machine), paste that address here:</p>
-                      <input type="text" id="pasted" placeholder="http://localhost:8767/?state=…&amp;code=…">
-                      <button id="paste-btn" class="btn-secondary">Finish connecting</button>
-                      <p id="paste-result" class="muted"></p>
-                    </div>
-                    <p class="muted">Then return to <code>ragon</code> and choose <b>I've connected it</b>.</p>
-                    <script>
-                        document.getElementById('start-btn').onclick = async () => {{
-                            const res = await fetch('/api/google/oauth/start?app={app}', {{ method: 'POST' }});
-                            const data = await res.json();
-                            if (data.auth_url) window.open(data.auth_url, '_blank');
-                        }};
-                        document.getElementById('paste-btn').onclick = async () => {{
-                            const url = document.getElementById('pasted').value;
-                            const res = await fetch('/api/google/oauth/complete', {{
-                                method: 'POST', body: JSON.stringify({{ url }}) }});
-                            const data = await res.json();
-                            document.getElementById('paste-result').textContent =
-                                data.email ? 'Connected ' + data.email + '.' : (data.error || 'That did not work.');
-                        }};
-                    </script>
-                    """
+                    self.service.grant_page(app, self.service.accept_grant(app, tokens, address))
                 )
+                return
+        except GOOGLE_CALL_ERRORS as e:
+            self._html(f"<h2>Error</h2><p>{html.escape(str(e))}</p>")
+            return
+        self._html("<h2>Error</h2><p>Invalid state or token exchange failed.</p>")
 
-            def _body(self) -> str:
-                """Reads the request's body as text."""
-                content_length = int(self.headers.get("Content-Length", 0))
-                return self.rfile.read(content_length).decode("utf-8")
+    def _authorised(self) -> bool:
+        """Checks the shared secret, answering the request when it does not match."""
+        # Fails closed: started without a secret, it would otherwise serve mail to anyone.
+        if not self.expected:
+            self._reply(401, {"error": NO_SECRET_ERROR})
+            return False
+        if not hmac.compare_digest(
+            (self.headers.get(AUTH_HEADER) or "").encode(), self.expected.encode()
+        ):
+            self._reply(401, {"error": "unauthorised"})
+            return False
+        return True
 
-            def _app_asked(self, query: dict[str, list[str]]) -> str:
-                """Names the app a request is for, Gmail unless it names another known one."""
-                app = (query.get("app") or ["gmail"])[0]
-                return app if app in APP_SCOPES else "gmail"
+    def _search(self, query: dict[str, list[str]]) -> None:
+        """Answers a mailbox search."""
+        terms = (query.get("query") or [""])[0]
+        if not terms:
+            self._reply(400, {"error": "query is required"})
+            return
+        try:
+            limit = int((query.get("limit") or [str(DEFAULT_RESULT_LIMIT)])[0])
+        except ValueError:
+            limit = DEFAULT_RESULT_LIMIT
+        self._reply(200, self.service.search(terms, limit))
 
-            def _start_oauth(self, query: dict[str, list[str]]) -> None:
-                """Answers with the consent address for the app asked for."""
-                verifier = secrets.token_urlsafe(32)
-                challenge = (
-                    base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest())
-                    .decode("ascii")
-                    .rstrip("=")
-                )
-                app = self._app_asked(query)
-                state = cls.new_state(app, verifier)
-                self._reply(200, {"auth_url": cls.auth_url(app, state, challenge)})
+    def _read_for_a_client(self, path: str, query: dict[str, list[str]]) -> None:
+        """Answers the routes that read the user's data, behind the shared secret."""
+        if path == SEARCH_PATH:
+            self._search(query)
+        elif path.startswith("/drive/save/"):
+            self._reply_file(self.service.workspace(path, query))
+        elif path.startswith(("/drive/", "/calendar/")):
+            self._reply(200, self.service.workspace(path, query))
+        elif path.startswith("/message/") and ATTACHMENT_INFIX in path:
+            # `/message/<id>/attachment/<n>`: the file's bytes, for the launcher to save.
+            ident, _, number = path[len("/message/") :].partition(ATTACHMENT_INFIX)
+            self._reply_file(
+                self.service.message(urllib.parse.unquote(ident), int(number))
+                if number.isdigit()
+                else {"error": "The attachment number must be a number."}
+            )
+        elif path.startswith("/message/"):
+            # Decoded: a client may percent-encode the `@` and `|` in "<account>|<id>".
+            message_id = urllib.parse.unquote(path.rsplit("/", 1)[-1])
+            self._reply(200, self.service.message(message_id))
+        else:
+            self._reply(404, {"error": "not found"})
 
-            def _disconnect(self) -> None:
-                """Forgets the account the body names."""
-                post_data = self._body()
-                try:
-                    address = json.loads(post_data).get("email")
-                    if address:
-                        success = cls.delete_token(address)
-                        self._reply(200, {"status": "ok", "deleted": success})
-                        return
-                # A body that is not JSON, not an object, or names something that is no address.
-                except (OSError, ValueError, TypeError, AttributeError) as e:
-                    self._reply(400, {"error": str(e)})
-                    return
-                self._reply(400, {"error": "Invalid request"})
+    def do_GET(self) -> None:
+        """Serves OAuth redirect, status, setup page and authenticated read routes."""
+        parsed = urllib.parse.urlparse(self.path)
+        query = urllib.parse.parse_qs(parsed.query)
 
-            def _complete_oauth(self) -> None:
-                """Finishes a consent from the address its page ended at, pasted into the setup page."""
-                post_data = self._body()
-                try:
-                    url = json.loads(post_data).get("url", "")
-                    q = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
-                    finished = None
-                    if KEY_CODE in q and KEY_STATE in q:
-                        finished = cls.finish_consent(q["code"][0], q["state"][0])
-                    if finished:
-                        app, tokens, address = finished
-                        refused = cls.accept_grant(app, tokens, address)
-                        if refused:
-                            self._reply(400, {"error": refused})
-                        else:
-                            self._reply(200, {"status": "ok", "email": address})
-                        return
-                except GOOGLE_CALL_ERRORS as e:
-                    self._reply(400, {"error": str(e)})
-                    return
-                self._reply(400, {"error": "Invalid URL or exchange failed"})
+        if parsed.path == ROOT_PATH and KEY_CODE in query and KEY_STATE in query:
+            self._oauth_redirect(query["code"][0], query["state"][0])
+        # Read by `/apps` and `ragon-admin google status` to show what is connected. It
+        # exposes no mail and needs no secret.
+        elif parsed.path in ("/health", "/status"):
+            self._reply(200, self.service.status())
+        elif parsed.path == LEGACY_START_PATH:
+            self._redirect(CONNECT_PATH)
+        elif parsed.path == CONNECT_PATH:
+            self._setup_page(self._app_asked(query))
+        elif self._authorised():
+            self._read_for_a_client(parsed.path, query)
 
-            def do_POST(self) -> None:
-                parsed = urllib.parse.urlparse(self.path)
-                refused = cls.post_refusal(self.headers.get("Origin"))
-                if refused:
-                    self._reply(403, {"error": refused})
-                elif parsed.path == OAUTH_START_PATH:
-                    self._start_oauth(urllib.parse.parse_qs(parsed.query))
-                elif parsed.path == DISCONNECT_PATH:
-                    self._disconnect()
-                elif parsed.path == OAUTH_COMPLETE_PATH:
-                    self._complete_oauth()
-                else:
-                    self._reply(404, {"error": "not found"})
-
-            def _oauth_redirect(self, code: str, state: str) -> None:
-                """Finishes a consent Google redirected the browser back from."""
-                try:
-                    finished = cls.finish_consent(code, state)
-                    if finished:
-                        app, tokens, address = finished
-                        self._html(cls.grant_page(app, cls.accept_grant(app, tokens, address)))
-                        return
-                except GOOGLE_CALL_ERRORS as e:
-                    self._html(f"<h2>Error</h2><p>{html.escape(str(e))}</p>")
-                    return
-                self._html("<h2>Error</h2><p>Invalid state or token exchange failed.</p>")
-
-            def _authorised(self) -> bool:
-                """Checks the shared secret, answering the request when it does not match."""
-                # Fails closed: started without a secret, it would otherwise serve mail to anyone.
-                if not expected:
-                    self._reply(401, {"error": NO_SECRET_ERROR})
-                    return False
-                if not hmac.compare_digest(
-                    (self.headers.get(AUTH_HEADER) or "").encode(), expected.encode()
-                ):
-                    self._reply(401, {"error": "unauthorised"})
-                    return False
-                return True
-
-            def _search(self, query: dict[str, list[str]]) -> None:
-                """Answers a mailbox search."""
-                terms = (query.get("query") or [""])[0]
-                if not terms:
-                    self._reply(400, {"error": "query is required"})
-                    return
-                try:
-                    limit = int((query.get("limit") or [str(DEFAULT_RESULT_LIMIT)])[0])
-                except ValueError:
-                    limit = DEFAULT_RESULT_LIMIT
-                self._reply(200, cls.search(terms, limit))
-
-            def _read_for_a_client(self, path: str, query: dict[str, list[str]]) -> None:
-                """Answers the routes that read the user's data, behind the shared secret."""
-                if path == SEARCH_PATH:
-                    self._search(query)
-                elif path.startswith("/drive/save/"):
-                    self._reply_file(cls.workspace(path, query))
-                elif path.startswith(("/drive/", "/calendar/")):
-                    self._reply(200, cls.workspace(path, query))
-                elif path.startswith("/message/") and ATTACHMENT_INFIX in path:
-                    # `/message/<id>/attachment/<n>`: the file's bytes, for the launcher to save.
-                    ident, _, number = path[len("/message/") :].partition(ATTACHMENT_INFIX)
-                    self._reply_file(
-                        cls.message(urllib.parse.unquote(ident), int(number))
-                        if number.isdigit()
-                        else {"error": "The attachment number must be a number."}
-                    )
-                elif path.startswith("/message/"):
-                    # Decoded: a client may percent-encode the `@` and `|` in "<account>|<id>".
-                    message_id = urllib.parse.unquote(path.rsplit("/", 1)[-1])
-                    self._reply(200, cls.message(message_id))
-                else:
-                    self._reply(404, {"error": "not found"})
-
-            def do_GET(self) -> None:
-                parsed = urllib.parse.urlparse(self.path)
-                query = urllib.parse.parse_qs(parsed.query)
-
-                if parsed.path == ROOT_PATH and KEY_CODE in query and KEY_STATE in query:
-                    self._oauth_redirect(query["code"][0], query["state"][0])
-                # Read by `/apps` and `ragon-admin google status` to show what is connected. It
-                # exposes no mail and needs no secret.
-                elif parsed.path in ("/health", "/status"):
-                    self._reply(200, cls.status())
-                elif parsed.path == LEGACY_START_PATH:
-                    self._redirect(CONNECT_PATH)
-                elif parsed.path == CONNECT_PATH:
-                    self._setup_page(self._app_asked(query))
-                elif self._authorised():
-                    self._read_for_a_client(parsed.path, query)
-
-            def log_message(self, *args: object) -> None:
-                """Silenced: request logs would record the user's search terms."""
-
-        ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()
+    def log_message(self, *args: object) -> None:
+        """Silenced: request logs would record the user's search terms."""
 
 
 if __name__ == "__main__":
