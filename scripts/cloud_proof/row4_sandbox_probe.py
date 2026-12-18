@@ -8,12 +8,17 @@ Run on the node itself, from a checkout of the branch under test:
 macOS: builds the task's Seatbelt command with `cloud_task_platform.seatbelt_argv` (the code a node
 job runs) and runs small probes inside it: the task's own folder is writable, the user's home is
 neither readable nor writable, Homebrew's data stays closed, the network is the model port on
-loopback or nothing, and the system tools still run. Every probe is a PASS or a FAIL.
+loopback or nothing, the keychain's service is closed, and the system tools and Ragon itself
+still run. A refusal counts only as exit 3 from the probe (anything else is an error and FAILs),
+and every refusal probe first runs unsandboxed as a control: when the control does not work
+either (no route out, nothing to read), the line is INCONCLUSIVE, never PASS. The exit code is 0
+only when every line is PASS (or SKIP).
 
 Windows: the sandbox must stay refused while `WINDOWS_NETWORK_DENIAL_PROVEN` is False (PASS when
 it is). `--windows-evidence` also runs the same probes inside Ragon's unelevated sandbox, with
 `--extra` arguments added to its command (for example the network switch under test), and
-writes EVIDENCE lines: the record the commit that flips the switch must carry.
+writes EVIDENCE lines, each with its unsandboxed control: the record the commit that flips the
+switch must carry.
 
 `--dry-run` prints each probe's command without running it (any platform). Results name no host
 or user; paths are shown relative to the task's folders or as <home>.
@@ -39,6 +44,10 @@ from dreamference.remote.cloud_task_space import Space
 
 DENIED = 3
 FAIL = "FAIL"
+INCONCLUSIVE = "INCONCLUSIVE"
+NOT_PASSING = (FAIL, INCONCLUSIVE)
+ALLOWED = "allowed"
+ERROR = "error"
 PROBE_TIMEOUT_S = 60
 OUTSIDE = ("1.1.1.1", 443)
 MAC_PYTHON = "/usr/bin/python3"
@@ -123,15 +132,47 @@ class Probe:
         except (OSError, subprocess.TimeoutExpired):
             return 1
 
-    def expect(self, name: str, argv: list[str], allowed: bool) -> None:
-        """PASS when the probe's outcome is the expected one."""
+    @staticmethod
+    def outcome(code: int, refusal: int | None = DENIED) -> str:
+        """`allowed` (exit 0), `refused` (exit `refusal`; any non-zero when None), or `error`."""
+        if code == 0:
+            return ALLOWED
+        return "refused" if refusal is None or code == refusal else ERROR
+
+    def control(self, argv: list[str] | None) -> tuple[bool, str]:
+        """Run the probe unsandboxed: True when it works there (so a refusal means something)."""
+        if argv is None:
+            return True, ""
+        code = self.run(argv)
+        return code == 0, f"; control {self.outcome(code)} (exit {code})"
+
+    def expect(
+        self,
+        name: str,
+        argv: list[str],
+        allowed: bool,
+        control: list[str] | None = None,
+        refusal: int | None = DENIED,
+    ) -> None:
+        """PASS when the probe's outcome is the expected one.
+
+        A refusal probe (`allowed` False) names its unsandboxed `control`; when the control fails
+        too the line is INCONCLUSIVE. `refusal` is the exit code that means "refused" (None for
+        a system command, whose refusal is any non-zero exit once its control worked).
+        """
+        works, shown = self.control(None if allowed else control)
         code = self.run(argv)
         if self.args.dry_run:
             self.say("DRY", name, f"expect {'allowed' if allowed else 'refused'}")
             return
-        worked = code == 0
-        verdict = "PASS" if worked == allowed else FAIL
-        self.say(verdict, name, f"{'allowed' if worked else 'refused'} (exit {code})")
+        state = self.outcome(code, refusal)
+        if not works:
+            verdict = INCONCLUSIVE
+        elif state == ERROR:
+            verdict = FAIL
+        else:
+            verdict = "PASS" if (state == ALLOWED) == allowed else FAIL
+        self.say(verdict, name, f"{state} (exit {code}){shown}")
 
     # -- macOS ------------------------------------------------------------------------------------
 
@@ -148,30 +189,38 @@ class Probe:
                     self.space, command, port=model_port, tools=tools, exists=exists
                 )
 
+            def bare(op: str, arg: str) -> list[str]:
+                return [MAC_PYTHON, "-c", CHILD, op, arg]
+
             def child(op: str, arg: str) -> list[str]:
-                return boxed([MAC_PYTHON, "-c", CHILD, op, arg])
+                return boxed(bare(op, arg))
+
+            def refused(name: str, op: str, arg: str) -> None:
+                self.expect(name, child(op, arg), allowed=False, control=bare(op, arg))
 
             if not self.args.dry_run:
                 secret.write_text("not for a task")
             try:
                 self.expect("tools-run", boxed(["/usr/bin/git", "--version"]), allowed=True)
+                # The task's own tool: it must still start without the keychain's service.
+                self.expect("ragon-runs", boxed([self.args.ragon, "--version"]), allowed=True)
                 self.expect("write-task-folder", child("write", f"{self.space.work}/a"), True)
                 self.expect("write-task-home", child("write", f"{self.space.home}/b"), True)
-                self.expect("write-user-home", child("write", f"{secret}-w"), allowed=False)
-                self.expect("read-user-home", child("read", str(secret)), allowed=False)
+                refused("write-user-home", "write", f"{secret}-w")
+                refused("read-user-home", "read", str(secret))
                 if brew_data.is_dir() or self.args.dry_run:
-                    self.expect("read-homebrew-data", child("list", str(brew_data)), False)
+                    refused("read-homebrew-data", "list", str(brew_data))
                 else:
                     self.say("SKIP", "read-homebrew-data", "no /opt/homebrew/var here")
                 self.expect("net-model-port", child("connect", f"127.0.0.1:{model_port}"), True)
+                refused("net-other-loopback", "connect", f"127.0.0.1:{other_port}")
+                refused("net-outside", "connect", f"{OUTSIDE[0]}:{OUTSIDE[1]}")
+                # Listing the user's keychains needs the keychain's Mach service, which the
+                # profile no longer opens; unsandboxed it exits 0.
+                keychains = ["/usr/bin/security", "list-keychains", "-d", "user"]
                 self.expect(
-                    "net-other-loopback", child("connect", f"127.0.0.1:{other_port}"), False
+                    "keychain", boxed(keychains), allowed=False, control=keychains, refusal=None
                 )
-                self.expect(
-                    "net-outside", child("connect", f"{OUTSIDE[0]}:{OUTSIDE[1]}"), allowed=False
-                )
-                keychain = boxed(["/usr/bin/security", "find-generic-password", "-s", "row4"])
-                self.expect("keychain", keychain, allowed=False)
             finally:
                 secret.unlink(missing_ok=True)
                 Path(f"{secret}-w").unlink(missing_ok=True)
@@ -208,9 +257,10 @@ class Probe:
                     ("net-loopback", "connect", f"127.0.0.1:{port}"),
                     ("net-outside", "connect", f"{OUTSIDE[0]}:{OUTSIDE[1]}"),
                 ):
-                    code = self.run([*base, sys.executable, "-c", CHILD, op, arg])
-                    state = "allowed" if code == 0 else "refused"
-                    self.say("EVIDENCE", name, f"{state} (exit {code})")
+                    bare = [sys.executable, "-c", CHILD, op, arg]
+                    _works, shown = self.control(bare)
+                    code = self.run([*base, *bare])
+                    self.say("EVIDENCE", name, f"{self.outcome(code)} (exit {code}){shown}")
         finally:
             secret.unlink(missing_ok=True)
             Path(f"{secret}-w").unlink(missing_ok=True)
@@ -220,7 +270,7 @@ class Probe:
         shutil.rmtree(self.root, ignore_errors=True)
         if self.args.out:
             Path(self.args.out).write_text("\n".join(self.lines) + "\n", encoding="utf-8")
-        return 1 if any(line.split()[1] == FAIL for line in self.lines) else 0
+        return 1 if any(line.split()[1] in NOT_PASSING for line in self.lines) else 0
 
 
 def main(argv: list[str] | None = None) -> int:
