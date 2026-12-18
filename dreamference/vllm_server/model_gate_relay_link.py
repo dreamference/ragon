@@ -27,7 +27,9 @@ The rules (each one fails closed):
 - Every client message carries a cursor. A host that comes back with a cursor gets the messages
   after it again; one that comes back without (a new process) or with a cursor older than what
   is kept has lost its clients, so their streams close.
-- Revoking a client or dropping a host closes its streams (`client_closed` to the host). A stream
+- Revoking a client or dropping a host closes its streams (`client_closed` to the host; one owed
+  to a host whose socket is down is sent after the replay when it comes back, and a closed
+  stream's logged messages are never replayed). A stream
   the host answers `pong unknown` for is closed. A controller that went away (`detach`) gets its
   stream back within `DETACHED_S`; after that the host is told `client_closed`.
 - Streams per host, queued messages per stream, the replay log and message sizes are bounded.
@@ -165,6 +167,7 @@ class RelayHub:
         self.down_since: dict[str, float] = {}
         self.streams: dict[str, dict[tuple[str, str], Stream]] = {}
         self.log: dict[str, collections.deque[tuple[int, int, list[dict[str, Any]]]]] = {}
+        self.owed: dict[str, list[dict[str, Any]]] = {}
         self.next_cursor: dict[str, int] = {}
         self.observers: list[Callable[[str, Stream, dict[str, Any]], None]] = []
         self.pending: set[asyncio.Task[Any]] = set()
@@ -221,6 +224,10 @@ class RelayHub:
                 kind = values.get(b"x-codex-host-device-kind") or None
                 self.hosts.touch(server_id, connected=True, device_kind=kind)
                 await self.replay(server_id, socket, values.get(b"x-codex-subscribe-cursor"))
+                owed = self.owed.get(server_id, [])
+                while owed:  # an envelope stays owed until it was sent
+                    await socket.send(owed[0])
+                    owed.pop(0)
             while True:
                 try:
                     envelope = await socket.recv()
@@ -240,20 +247,23 @@ class RelayHub:
 
     async def replay(self, server_id: str, socket: Socket, cursor: str | None) -> None:
         """Sends the logged client messages after the host's cursor, or closes lost streams."""
-        log = self.log.get(server_id)
-        if not log:
-            return
+        log = self.log.setdefault(server_id, collections.deque())
         position = int(cursor) if cursor is not None and cursor.isdigit() else None
-        if position is None or position < log[0][0] - 1:
+        if position is None or (log and position < log[0][0] - 1):
+            # A new process, or one older than what is kept: its clients are gone.
             log.clear()
+            self.owed.pop(server_id, None)
             for stream in list(self.streams.get(server_id, {}).values()):
                 await self.close_stream(stream, tell_host=False)
             return
         while log and log[0][0] <= position:
             log.popleft()
+        open_streams = self.streams.get(server_id, {})
         for _, _, envelopes in list(log):
             for envelope in envelopes:
-                await socket.send(envelope)
+                # A stream closed meanwhile (revoked, closed) never gets its messages run.
+                if (envelope["client_id"], envelope["stream_id"]) in open_streams:
+                    await socket.send(envelope)
 
     async def from_host(self, server_id: str, socket: Socket, envelope: dict[str, Any]) -> None:
         """Handles one server envelope; anything malformed or foreign is dropped."""
@@ -496,16 +506,19 @@ class RelayHub:
             await self.tell_closed(stream)
 
     async def tell_closed(self, stream: Stream) -> None:
-        """Sends `client_closed` for a stream if its host is linked (after its last message)."""
+        """Sends `client_closed` for a stream (after its last message), or owes it to a host that is down."""
         async with self.lock(stream.server_id):
-            socket = self.sockets.get(stream.server_id)
-            if socket is None:
-                return
             envelope = {
                 "type": "client_closed",
                 "client_id": stream.client_id,
                 "stream_id": stream.stream_id,
             }
+            socket = self.sockets.get(stream.server_id)
+            if socket is None:
+                # Sent after the replay when the host comes back (`forget` drops it with the
+                # host); bounded by the host's streams, which only open while it is linked.
+                self.owed.setdefault(stream.server_id, []).append(envelope)
+                return
             with contextlib.suppress(ConnectionError):
                 await socket.send(envelope)
 
@@ -577,7 +590,7 @@ class RelayHub:
 
     def forget(self, server_id: str) -> None:
         """Drops what the hub kept for a host that is gone."""
-        for kept in (self.log, self.down_since, self.next_cursor, self.locks):
+        for kept in (self.log, self.owed, self.down_since, self.next_cursor, self.locks):
             kept.pop(server_id, None)
 
     def schedule(self, work: Any) -> None:  # noqa: ANN401
