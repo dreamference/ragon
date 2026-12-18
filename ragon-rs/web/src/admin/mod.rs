@@ -1757,7 +1757,7 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
         bearer: if caller.owner { None } else { web_login::bearer(header_str(headers, header::AUTHORIZATION)).map(str::to_string) },
         deadline: Some(deadline),
     };
-    let mut reply = ask::answer(&model, reference, &server.policy.admin_actions, &question, &history).await;
+    let (mut reply, kept) = ask::answer(&model, reference, &server.policy.admin_actions, &question, &history).await;
     if reply.body.get("dismiss") == Some(&Value::Bool(true)) {
         server.admin.conversations.drop_review(&session);
     }
@@ -1774,8 +1774,12 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
         if let Some(review) = &review {
             reply.body["review"] = review.wire();
         }
-        let shown = reply.body.get("summary").and_then(Value::as_str).unwrap_or_default().to_string();
-        server.admin.conversations.remember(&session, &question.words, &shown, review);
+        // Kept as the object the model writes, so later answers keep its shape (citations, `go`, `propose`).
+        // A proposal the box dropped keeps no pair; like any new question it still ends the earlier review.
+        match kept {
+            Some(said) => server.admin.conversations.remember(&session, &question.words, &said, review),
+            None => server.admin.conversations.drop_review(&session),
+        }
     }
     reply
 }
