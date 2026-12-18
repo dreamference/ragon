@@ -50,6 +50,16 @@ impl Host for LocalHost {
     ) -> anyhow::Result<Child> {
         self.started.lock().unwrap().push((unit.to_string(), cap));
         let log = std::fs::File::create(log)?;
+        #[cfg(windows)]
+        if argv[0].ends_with(".py") {
+            return Ok(Command::new("python")
+                .arg(&argv[0])
+                .args(&argv[1..])
+                .stdin(Stdio::null())
+                .stdout(log.try_clone()?)
+                .stderr(log)
+                .spawn()?);
+        }
         Ok(Command::new(&argv[0])
             .args(&argv[1..])
             .stdin(Stdio::null())
@@ -575,12 +585,15 @@ fn office_files_pages_mail_and_tables_are_indexed_searched_and_read() {
     let link = ragon_docs::locate::link(&hit.doc_id, None).unwrap();
     let located = ragon_docs::locate::locate(&collections, &link).unwrap();
     assert_eq!(located.path, root.join("design.docx"));
-    std::fs::rename(root.join("design.docx"), home.join("moved.docx")).unwrap();
-    std::os::unix::fs::symlink(home.join("moved.docx"), root.join("design.docx")).unwrap();
-    assert!(ragon_docs::locate::locate(&collections, &link)
-        .unwrap_err()
-        .to_string()
-        .contains("leads out"));
+    #[cfg(unix)]
+    {
+        std::fs::rename(root.join("design.docx"), home.join("moved.docx")).unwrap();
+        std::os::unix::fs::symlink(home.join("moved.docx"), root.join("design.docx")).unwrap();
+        assert!(ragon_docs::locate::locate(&collections, &link)
+            .unwrap_err()
+            .to_string()
+            .contains("leads out"));
+    }
     let hit = top("Gothenburg lease");
     assert_eq!(
         (hit.rel.as_str(), hit.loc.as_str()),
@@ -989,14 +1002,17 @@ fn scanned_pages_and_images_are_read_by_ocr_once_and_again_when_they_change() {
 /// A stand-in extractor: hangs on files named `hang*`, dies as the kernel's OOM kill would on
 /// `crash*`, and reads the rest with the real worker; every other command is the real binary.
 fn fake_worker(dir: &Path) -> PathBuf {
-    let script = dir.join("fake-ragon-docs");
+    let ext = if cfg!(windows) { ".py" } else { "" };
+    let script = dir.join(format!("fake-ragon-docs{ext}"));
     std::fs::write(
         &script,
         format!(
             r#"#!/usr/bin/env python3
-import json, os, sys, time
+import json, os, subprocess, sys, time
 real = {real:?}
 if sys.argv[1] != "extract-worker":
+    if os.name == "nt":
+        sys.exit(subprocess.call([real] + sys.argv[1:]))
     os.execv(real, [real] + sys.argv[1:])
 jobs, out = sys.argv[2], sys.argv[3]
 for line in open(jobs):
@@ -1015,8 +1031,11 @@ for line in open(jobs):
         ),
     )
     .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
     script
 }
 
@@ -1078,7 +1097,8 @@ fn a_file_that_hangs_or_kills_the_extractor_fails_alone() {
 /// the URL>` into the file, or fails as the real one does. Each run adds its URL to
 /// `<dir>/fetched.log`.
 fn fake_fetch(dir: &Path) -> PathBuf {
-    let script = dir.join("fake-ragon-fetch");
+    let ext = if cfg!(windows) { ".py" } else { "" };
+    let script = dir.join(format!("fake-ragon-fetch{ext}"));
     std::fs::write(
         &script,
         format!(
@@ -1101,10 +1121,19 @@ print(json.dumps({{"final_url": url, "status": 200, "content_type": "application
         ),
     )
     .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::create_dir_all(dir.join("web")).unwrap();
-    script
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        script
+    }
+    #[cfg(not(unix))]
+    {
+        let cmd = dir.join("fake-ragon-fetch.cmd");
+        std::fs::write(&cmd, format!("@python \"{}\" %*\r\n", script.display())).unwrap();
+        cmd
+    }
 }
 
 /// `ragon-docs mcp` in a scratch home, its runs as plain children, with `extra` in its environment.
@@ -1781,7 +1810,12 @@ fn a_scratch_agent_home_adds_no_collections_and_indexes_nothing() {
     let scratch = root.join("scratch/codexhome");
     std::fs::create_dir_all(&scratch).unwrap();
     // A parent that has exited: the session stops at its first look, after its setup.
-    let mut gone = Command::new("true").spawn().unwrap();
+    let mut gone = Command::new(exe())
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
     gone.wait().unwrap();
     let parent = gone.id().to_string();
 

@@ -82,7 +82,7 @@ pub fn run(parent: Option<i32>) -> Result<()> {
     let mut watched_stamp = None;
     loop {
         if let Some(pid) = parent {
-            if unsafe { libc::kill(pid, 0) } != 0 {
+            if !process_alive(pid) {
                 return Ok(());
             }
         }
@@ -128,7 +128,46 @@ pub fn run(parent: Option<i32>) -> Result<()> {
     }
 }
 
+#[cfg(unix)]
+fn process_alive(pid: i32) -> bool {
+    pid > 0 && unsafe { libc::kill(pid, 0) == 0 }
+}
+
+#[cfg(windows)]
+fn process_alive(pid: i32) -> bool {
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const STILL_ACTIVE: u32 = 259;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn OpenProcess(desired_access: u32, inherit_handle: i32, process_id: u32) -> isize;
+        fn GetExitCodeProcess(process: isize, exit_code: *mut u32) -> i32;
+        fn CloseHandle(object: isize) -> i32;
+    }
+
+    if pid <= 0 {
+        return false;
+    }
+    // SAFETY: queries only exit code of `pid` and closes the handle immediately.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid as u32) };
+    if handle == 0 {
+        return false;
+    }
+    let mut code = 0u32;
+    let alive = unsafe { GetExitCodeProcess(handle, &mut code) != 0 } && code == STILL_ACTIVE;
+    unsafe {
+        CloseHandle(handle);
+    }
+    alive
+}
+
+#[cfg(all(not(unix), not(windows)))]
+fn process_alive(_pid: i32) -> bool {
+    false
+}
+
 /// Starts `ragon-docs <args>` in a session of its own, so it outlives this one.
+#[cfg(unix)]
 pub fn spawn_detached(exe: &std::path::Path, args: &[String], log: File) -> Result<Child> {
     use std::os::unix::process::CommandExt;
     let child = unsafe {
@@ -143,6 +182,32 @@ pub fn spawn_detached(exe: &std::path::Path, args: &[String], log: File) -> Resu
             })
             .spawn()?
     };
+    Ok(child)
+}
+
+#[cfg(windows)]
+pub fn spawn_detached(exe: &std::path::Path, args: &[String], log: File) -> Result<Child> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let child = Command::new(exe)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(log.try_clone()?)
+        .stderr(log)
+        .creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW)
+        .spawn()?;
+    Ok(child)
+}
+
+#[cfg(all(not(unix), not(windows)))]
+pub fn spawn_detached(exe: &std::path::Path, args: &[String], log: File) -> Result<Child> {
+    let child = Command::new(exe)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(log.try_clone()?)
+        .stderr(log)
+        .spawn()?;
     Ok(child)
 }
 
