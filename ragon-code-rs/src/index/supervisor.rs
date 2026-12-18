@@ -550,7 +550,7 @@ mod tests {
     fn an_executing_run_is_frozen_while_the_model_works_and_thawed_after() {
         let dir = tempfile::tempdir().unwrap();
         let mut host = FakeHost::new(dir.path(), 100);
-        host.stand_in = vec!["sleep".into(), "1".into()];
+        host.stand_in = FakeHost::sleep_stand_in("1");
         let mut plan = repo_and_plan(dir.path(), Kind::Executing, 1);
         plan.runs[0].ceiling = 40 << 30;
         // Idle to start, then busy for three polls, then idle.
@@ -576,7 +576,7 @@ mod tests {
     fn a_short_run_is_never_frozen() {
         let dir = tempfile::tempdir().unwrap();
         let mut host = FakeHost::new(dir.path(), 100);
-        host.stand_in = vec!["sleep".into(), "0.5".into()];
+        host.stand_in = FakeHost::sleep_stand_in("0.5");
         let plan = repo_and_plan(dir.path(), Kind::Universal, 0);
         let probe = Script(std::cell::RefCell::new(vec![
             ModelState::Idle,
@@ -626,7 +626,7 @@ mod tests {
     fn a_kernel_kill_still_records_the_cap_as_the_peak() {
         let dir = tempfile::tempdir().unwrap();
         let mut host = FakeHost::new(dir.path(), 100);
-        host.stand_in = vec!["sh".into(), "-c".into(), "exit 137".into()];
+        host.stand_in = FakeHost::exit_stand_in(137);
         let mut plan = repo_and_plan(dir.path(), Kind::Static, 1);
         plan.runs[0].indexer = "scip-python".into();
         plan.runs[0].root = "pkg".into();
@@ -660,15 +660,8 @@ mod tests {
         plan.runs[0].indexer = "scip-python".into();
         plan.runs[0].root = "pkg".into();
         let peak_file = plan.runs[0].spec.scratch.join("peak");
-        host.stand_in = vec![
-            "sh".into(),
-            "-c".into(),
-            format!(
-                "echo {} > '{}'; exit 137",
-                100u64 << 20,
-                peak_file.display()
-            ),
-        ];
+        host.stand_in_write = Some((peak_file, format!("{}\n", 100u64 << 20)));
+        host.stand_in = FakeHost::exit_stand_in(137);
         let out = execute(
             &plan,
             &host,
@@ -726,11 +719,8 @@ mod tests {
             let mut host = FakeHost::new(dir.path(), 100);
             let plan = repo_and_plan(dir.path(), Kind::Universal, 0);
             let peak_file = plan.runs[0].spec.scratch.join("peak");
-            host.stand_in = vec![
-                "sh".into(),
-                "-c".into(),
-                format!("echo {} > '{}'", peak_mb << 20, peak_file.display()),
-            ];
+            host.stand_in_write = Some((peak_file, format!("{}\n", peak_mb << 20)));
+            host.stand_in = FakeHost::exit_stand_in(0);
             let out = execute(
                 &plan,
                 &host,
@@ -794,7 +784,7 @@ mod tests {
     fn a_run_in_flight_is_stopped_when_a_model_starts_loading() {
         let dir = tempfile::tempdir().unwrap();
         let mut host = FakeHost::new(dir.path(), 100);
-        host.stand_in = vec!["sleep".into(), "0.5".into()];
+        host.stand_in = FakeHost::sleep_stand_in("0.5");
         let plan = repo_and_plan(dir.path(), Kind::Executing, 1);
         let probe = Script(std::cell::RefCell::new(vec![
             ModelState::Idle,
