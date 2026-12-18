@@ -1,8 +1,5 @@
 # Ragon in VS Code
 
-!!! note "New in 0.9.10"
-    0.9.10 was released in December 2026. The Ragon extension for VS Code (`dreamference.ragon`) arrives in 0.9.10.
-
 The Ragon extension brings the same agent you run at a terminal into an editor window: a panel
 with your threads, plans, diffs, approvals and composer. This page covers installing it, what it
 does, how it finds `ragon`, remote windows and privacy.
