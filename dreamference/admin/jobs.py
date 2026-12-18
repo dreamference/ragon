@@ -36,7 +36,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager, redirect_stderr, redirect_stdout, suppress
 from datetime import UTC, datetime, timedelta
-from io import TextIOWrapper
+from io import IncrementalNewlineDecoder, TextIOWrapper
 from pathlib import Path
 from threading import Thread
 from typing import Any, ClassVar, Final, TypeGuard, TypeVar, cast
@@ -1483,14 +1483,13 @@ class AdminJobs:
                 reader.join()
             return
         compiled = cls._compile_needles(hidden)
-        incremental_utf8 = codecs.getincrementaldecoder("utf-8")
         selector = selectors.DefaultSelector()
         try:
             for read_fd in read_fds:
                 selector.register(
                     read_fd,
                     selectors.EVENT_READ,
-                    {"decoder": incremental_utf8("replace"), "scrubbed": "", "raw": ""},
+                    {"decoder": cls._unit_output_decoder(), "scrubbed": "", "raw": ""},
                 )
             while selector.get_map():
                 for key, _ in cls._ready(selector):
@@ -1500,6 +1499,16 @@ class AdminJobs:
                 with suppress(OSError):
                     os.close(int(key.fd))
             selector.close()
+
+    @staticmethod
+    def _unit_output_decoder() -> codecs.IncrementalDecoder:
+        """Returns: a UTF-8 decoder for unit output; on Windows it folds the CRLF a text-mode child writes."""
+        decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        if NativeJobUnits.platform() == WINDOWS:
+            return cast(
+                codecs.IncrementalDecoder, IncrementalNewlineDecoder(decoder, translate=True)
+            )
+        return decoder
 
     @staticmethod
     def _ready(selector: selectors.BaseSelector) -> list[tuple[selectors.SelectorKey, int]]:
@@ -1539,7 +1548,7 @@ class AdminJobs:
         """Wraps `write_fd` in a write-through UTF-8 text stream that owns the descriptor."""
         stream = cast(
             TextIOWrapper,
-            os.fdopen(write_fd, "w", encoding="utf-8", errors="replace", buffering=1),
+            os.fdopen(write_fd, "w", encoding="utf-8", errors="replace", buffering=1, newline="\n"),
         )
         stream.reconfigure(write_through=True)
         return stream

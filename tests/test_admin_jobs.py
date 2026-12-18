@@ -83,6 +83,10 @@ def test_the_store_lives_under_the_test_home():
     assert AdminJobs.jobs_dir() == Path("~/.local/state/dreamference/admin-jobs").expanduser()
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="the systemd template unit is Linux-only by design: its state path must not hold a backslash",
+)
 def test_start_writes_the_record_and_starts_the_template_unit(manager):
     record = start()
     assert len(record["id"]) == 16 and int(record["id"], 16) >= 0
@@ -104,6 +108,10 @@ def test_start_writes_the_record_and_starts_the_template_unit(manager):
     assert "{" not in template
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="the systemd template unit is Linux-only by design: its state path must not hold a backslash",
+)
 def test_the_template_is_written_once(manager):
     start()
     start()
@@ -639,11 +647,17 @@ def private_files(directory):
 
 def every_text(home):
     """Every byte written under the test home, as text, but the 0600 secrets kept until the start."""
-    return "".join(
-        path.read_bytes().decode("utf-8", "replace")
-        for path in home.rglob("*")
-        if path.is_file() and path.name != ".secrets.json"
-    )
+    chunks = []
+    for path in home.rglob("*"):
+        if not path.is_file() or path.name == ".secrets.json":
+            continue
+        try:
+            chunks.append(path.read_bytes().decode("utf-8", "replace"))
+        except PermissionError:
+            # Windows refuses a read of a file another handle holds a byte-range lock on (a job lock).
+            if sys.platform != "win32":
+                raise
+    return "".join(chunks)
 
 
 def test_t12_a_secret_in_an_exception_reaches_neither_the_log_nor_the_record(manager):
