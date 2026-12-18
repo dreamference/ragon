@@ -97,6 +97,12 @@ except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     gate_placement = importlib.import_module("model_gate_placement")
 GatePlacement = gate_placement.GatePlacement
+# Remote control through the primary (§7.4, S23): relayed hosts, controllers and watchers.
+try:
+    gate_control = importlib.import_module("dreamference.vllm_server.model_gate_control")
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    gate_control = importlib.import_module("model_gate_control")
 if TYPE_CHECKING:  # the names annotations use; the module itself is imported above
     from dreamference.vllm_server.model_gate_placement import Config, Decision, Target
 
@@ -334,6 +340,9 @@ class ModelGateService:
             state_dir,
             admitting=lambda: self.state(state_dir)["state"] != STATE_CLOSED,
             model_up=self.model_is_served,
+        )
+        self.control = gate_control.ModelGateControl(
+            accounts, self.auth.fetch, self.respond, self.log
         )
         self.ids: list[str] = []
         self.ids_at = 0.0
@@ -1132,11 +1141,12 @@ class ModelGateService:
                 writer, 200, "OK", self.probe_answer(state), head_only=method == METHOD_HEAD
             )
             return True
-        if await self.answer_node_route(writer, method, path):
-            return True
-        if await self.answer_choice_route(reader, writer, request):
-            return True
-        if await self.answer_placement_route(reader, writer, request, peer_address):
+        if (
+            await self.answer_node_route(writer, method, path)
+            or await self.answer_choice_route(reader, writer, request)
+            or await self.answer_placement_route(reader, writer, request, peer_address)
+            or await self.control.answer(reader, writer, request)
+        ):
             return True
         return await self.answer_front_door(reader, writer, request, (peer_address, head))
 
@@ -1311,6 +1321,9 @@ class ModelGateService:
             return
         user = await self.admit_session(writer, headers, context)
         if user is None:
+            return
+        kind = self.auth.client_kind(headers)
+        if await self.control.attach(reader, writer, headers, (kind, context[0])):
             return
         decision = await self.decide_placement(config, user, headers)
         if decision.kind == gate_placement.REFUSE:
@@ -2481,7 +2494,9 @@ class ModelGateService:
                 self.listen, self.handle, self.tls_context, HEAD_LIMIT
             )
             self.server = listener
+            self.control.begin()
             return int(listener.sockets[0].getsockname()[1])
+        self.control.begin()
         server = await asyncio.start_server(
             self.handle, self.listen[0], self.listen[1], limit=HEAD_LIMIT, reuse_address=True
         )
