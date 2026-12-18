@@ -7,6 +7,7 @@ Ed25519 and the package carries no cryptography dependency, so the check is `ssh
 exactly as install.sh checks a release, against the keys below.
 """
 
+import os
 import shutil
 import subprocess
 import tempfile
@@ -15,6 +16,8 @@ from typing import Final
 
 NAMESPACE: Final[str] = "ragon-adapter"
 PRINCIPAL: Final[str] = "ragon-adapter"
+WINDOWS_OS: Final[str] = "nt"
+GIT_OPENSSH_KEYGEN: Final[str] = r"C:\Program Files\Git\usr\bin\ssh-keygen.exe"
 
 # The release keys, one OpenSSH public key per entry: the lines of `ragon-rs/release-signing.pub`
 # without its comments. A test keeps the two equal, as one keeps install.sh's RELEASE_KEYS equal to
@@ -50,6 +53,19 @@ class AdapterSignature:
                 lines.append(f'{PRINCIPAL} namespaces="{NAMESPACE}" {fields[0]} {fields[1]}')
         return "\n".join(lines) + "\n"
 
+    @staticmethod
+    def keygen_executable() -> str | None:
+        """Return the `ssh-keygen` binary, preferring Git's OpenSSH on Windows.
+
+        Returns:
+            str | None: Path to `ssh-keygen`, or None when unavailable.
+        """
+        if os.name == WINDOWS_OS:
+            git_tool = shutil.which(GIT_OPENSSH_KEYGEN)
+            if git_tool is not None:
+                return git_tool
+        return shutil.which("ssh-keygen")
+
     @classmethod
     def problem(cls, data: bytes, signature: bytes) -> str | None:
         """Says what is wrong with a signature, if anything.
@@ -62,36 +78,39 @@ class AdapterSignature:
             str | None: None when one of the release keys signed exactly these bytes under the
             adapter namespace; otherwise the reason.
         """
-        tool = shutil.which("ssh-keygen")
+        tool = cls.keygen_executable()
         if tool is None:
             return MISSING_TOOL
         if not signature.strip():
             return "manifest.json.sig is empty"
         with tempfile.TemporaryDirectory(prefix="ragon-adapter-sig-") as work:
             signers = Path(work) / "allowed_signers"
-            signers.write_text(cls.allowed_signers(), encoding="utf-8")
+            signers.write_text(cls.allowed_signers(), encoding="utf-8", newline="\n")
             sig_path = Path(work) / "manifest.json.sig"
             sig_path.write_bytes(signature)
+            payload = Path(work) / "manifest.json"
+            payload.write_bytes(data)
             try:
-                result = subprocess.run(
-                    [
-                        tool,
-                        "-Y",
-                        "verify",
-                        "-f",
-                        str(signers),
-                        "-I",
-                        PRINCIPAL,
-                        "-n",
-                        NAMESPACE,
-                        "-s",
-                        str(sig_path),
-                    ],
-                    input=data,
-                    capture_output=True,
-                    timeout=VERIFY_TIMEOUT_S,
-                    check=False,
-                )
+                with payload.open("rb") as handle:
+                    result = subprocess.run(
+                        [
+                            tool,
+                            "-Y",
+                            "verify",
+                            "-f",
+                            str(signers),
+                            "-I",
+                            PRINCIPAL,
+                            "-n",
+                            NAMESPACE,
+                            "-s",
+                            str(sig_path),
+                        ],
+                        stdin=handle,
+                        capture_output=True,
+                        timeout=VERIFY_TIMEOUT_S,
+                        check=False,
+                    )
             except (OSError, subprocess.TimeoutExpired) as error:
                 return f"ssh-keygen could not check the signature ({error})"
         if result.returncode != 0:
