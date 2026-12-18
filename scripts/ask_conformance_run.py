@@ -32,6 +32,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -45,6 +46,7 @@ import ask_conformance_staging as staging  # noqa: E402
 
 # Checked against the node unless staging sets it (ask_conformance_stage_a writes the switch).
 FORGE = {"forge_on": "on", "forge_off": "off"}
+FORGE_ON = "forge_on"
 UNSEEDED = "unstaged-"
 DRIVER = ["node", str(ROOT / "scripts" / "ask_conformance_drive.mjs")]
 INTERRUPT = "interrupt"
@@ -287,11 +289,18 @@ class Run:
             return None
         forge = self.state()["forge"]["service"]
         wrong = sorted(tag for tag in tags if FORGE[tag] != forge)
-        return (
-            f"{', '.join(wrong)} was staged, but the node reads its forge as {forge}"
-            if wrong
-            else None
-        )
+        if wrong:
+            return f"{', '.join(wrong)} was staged, but the node reads its forge as {forge}"
+        # The one forge_on row (45, "Forge already running") asks about a running forge. The switch
+        # alone leaves it on but stopped, where offering forge.on is the right reply (r5).
+        if FORGE_ON in tags and not self.forge_running():
+            return f"{FORGE_ON} wants a running forge, but the node reads its forge as on, not running"
+        return None
+
+    def forge_running(self) -> bool:
+        """Whether the node in view reads its forge as running (the Forge page's Service state)."""
+        node = urllib.parse.quote(self.values["$node_primary"], safe="")
+        return self.get(f"/nodes/{node}/forge").get("running") is True
 
     def row(self, case: dict[str, Any], variant: str) -> dict[str, Any]:
         """One attempt's observation, or why there is none."""
