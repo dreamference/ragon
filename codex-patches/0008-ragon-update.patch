@@ -19,3 +19,6 @@ diff --git a/codex-rs/cli/src/main.rs b/codex-rs/cli/src/main.rs
          }
          Some(Subcommand::Doctor(doctor_cli)) => {
              reject_remote_mode_for_subcommand(
+@@ -2475 +2475,2 @@
++                if let Some(d) = &mut exit_info.disconnect_info { ragon_launcher::relay_forward::reconnect_hint(&mut d.command) }
+                 if let Some(disconnect) = &mut exit_info.disconnect_info
