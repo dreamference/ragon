@@ -7,21 +7,22 @@ calls these routes with the watcher's own bearer; the lines go to the Admin audi
 (`AdminAudit`, file and journal), the record the Admin Audit area reads.
 
 - `POST /ragon/v1/control/watch` starts a watch. Only an administrator's signed-in session may
-  (not an API key, not a service account): the same predicate as the admin key routes. The
-  watcher is the account the bearer names, never a body field. The start line is written before
-  the answer; a watch whose line could not be written gets no id (it never starts). A refused
-  start writes a `refused` line. The answer holds the watch's secret (what the gate sends back)
+  (not an API key, not a service account): the same predicate as the admin key routes, and like
+  them a refusal writes no line. The watcher is the account the bearer names, never a body
+  field. The start line is written before the answer; a watch whose line could not be written
+  gets no id (it never starts). The answer holds the watch's secret (what the gate sends back)
   and the public id the lines carry.
-- `POST .../check` is the re-check and the heartbeat (the gate calls it every 60 s). It answers
-  200 while the watcher is still an administrator with a live session. When the accounts store
-  says otherwise (demoted, removed, signed out) the service writes the end line itself with the
-  reason `revoked` and answers 403. An unknown or ended watch answers 404.
+- `POST .../check` is the re-check and the heartbeat (the gate calls it every 60 s). The secret
+  authorises it; it answers 200 while the store still has the watcher as an administrator with
+  the session that started the watch. When the store says otherwise (demoted, removed, signed
+  out) the service writes the end line itself with the reason `revoked` and answers 403. An
+  unknown or ended watch answers 404.
 - `POST .../end` writes the end line once, with the reason and the thread ids the watcher read.
   The secret alone authorises it, so a watcher who was just signed out still gets its line; a
   second end, or an end after the service ended the watch, answers `ended: false`.
 - A watch with no check for `LOST_AFTER_S` gets its end line from the sweeper (`lost`), so a
-  killed gate still leaves one. Open watches are kept in a file beside the store; one the service
-  finds there at start (it stopped mid-watch) is ended as `lost`.
+  killed gate still leaves one. Open watches are kept in a file beside the store, so a restarted
+  service keeps them; the sweeper ends those whose gate stopped checking.
 """
 
 import contextlib
@@ -128,7 +129,7 @@ class AccountsControlWatch:
         self.lock = threading.Lock()
         self.open: dict[str, AccountsControlWatch.Open] = {}
         self.stop = threading.Event()
-        self.recover()
+        self.load()
 
     def routes(self) -> dict[str, tuple[tuple[str, ...], Any]]:
         """The fixed routes this adds to the handler's table."""
@@ -154,6 +155,11 @@ class AccountsControlWatch:
         if isinstance(value, str) and value and len(value) <= MAX_ID_TEXT:
             return value
         return None
+
+    @staticmethod
+    def word(value: object, allowed: frozenset[str]) -> str | None:
+        """`value` when it is one of the `allowed` strings, else None."""
+        return value if isinstance(value, str) and value in allowed else None
 
     @staticmethod
     def threads(fields: dict[str, Any]) -> list[str]:
@@ -224,8 +230,12 @@ class AccountsControlWatch:
         self.save()
         return True
 
-    def recover(self) -> None:
-        """Ends, as `lost`, every watch the file still lists (the service stopped mid-watch)."""
+    def load(self) -> None:
+        """Reads the watches a previous run left open; the sweeper ends the stale ones as `lost`.
+
+        Only the service's own sweeper ends them: a handler built by another process over the
+        same store (a command, a test) reads the file and changes nothing.
+        """
         try:
             rows = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -236,9 +246,6 @@ class AccountsControlWatch:
             for key, row in rows.items():
                 with contextlib.suppress(TypeError):
                     self.open[str(key)] = self.Open(**row)
-            for key in list(self.open):
-                self.finish(key, REASON_LOST)
-            self.save()
 
     def still_admin(self, watch: "AccountsControlWatch.Open") -> bool:
         """Whether the store still has the watcher as an administrator with a live session."""
@@ -252,24 +259,6 @@ class AccountsControlWatch:
 
     # ---- routes --------------------------------------------------------------------------
 
-    def refuse(self, user: dict[str, Any], fields: tuple[str, str, str], reason: str) -> None:
-        """Writes the `refused` line of a start the predicate turned down."""
-        client, origin, owner = fields
-        event = AdminAudit.Event(
-            user=str(user["username"]),
-            user_id=str(user["user_id"]),
-            client=client,
-            origin=origin,
-            node=self.node(),
-            action=ACTION_START,
-            risk="read",
-            result="refused",
-            reason=reason,
-            inputs={"owner": owner},
-        )
-        with self.lock, contextlib.suppress(AdminAuditError, OSError):
-            self.audit.record(event)
-
     def start(self, headers: dict[str, str], body: bytes) -> "Answer":
         """`POST /ragon/v1/control/watch`: `{owner, host, session, client, from?}` -> the watch."""
         found = self.oauth.caller(headers)
@@ -278,20 +267,13 @@ class AccountsControlWatch:
         user, sid = found
         fields = self.oauth.parse_body(headers, body) or {}
         owner, host, session = (self.text(fields, name) for name in ("owner", "host", "session"))
-        client = fields.get("client")
-        origin = fields.get("from", DEFAULT_ORIGIN)
-        if (
-            owner is None
-            or host is None
-            or session is None
-            or client not in CLIENTS
-            or origin not in ORIGINS
-        ):
+        client = self.word(fields.get("client"), CLIENTS)
+        origin = self.word(fields.get("from", DEFAULT_ORIGIN), ORIGINS)
+        if owner is None or host is None or session is None or client is None or origin is None:
             return self.oauth.api_error(
                 400, "invalid_request", "owner, host, session and client are required."
             )
         if sid is None or user["service"] or user["role"] != ROLE_ADMIN:
-            self.refuse(user, (client, origin, owner), "not an administrator's signed-in session")
             return self.oauth.api_error(
                 403, "forbidden", "Only an administrator's session may watch."
             )
@@ -308,8 +290,8 @@ class AccountsControlWatch:
             owner_name=str(owner_user["username"]),
             host=host,
             session=session,
-            client=str(client),
-            origin=str(origin),
+            client=client,
+            origin=origin,
             last=self.now(),
         )
         with self.lock:
@@ -324,23 +306,25 @@ class AccountsControlWatch:
         return 200, {}, {"watch": secret, "id": watch.public}
 
     def check(self, headers: dict[str, str], body: bytes) -> "Answer":
-        """`POST .../check`: `{watch, threads?}` -> 200 while allowed, 403 (ended `revoked`), 404."""
+        """`POST .../check`: `{watch, threads?}` -> 200 while allowed, 403 (ended `revoked`), 404.
+
+        The secret authorises it and the store decides: the watcher's stored role and session,
+        not the bearer the gate holds (an access token expires within the hour, a watch need not).
+        """
         fields = self.oauth.parse_body(headers, body) or {}
         key = self.key(fields.get("watch"))
         with self.lock:
             watch = None if key is None else self.open.get(key)
         if key is None or watch is None:
             return self.oauth.api_error(404, "unknown_watch", "No such watch.")
-        if not self.still_admin(watch):
-            with self.lock:
-                watch.add_threads(self.threads(fields))
-                self.finish(key, REASON_REVOKED)
-            return self.oauth.api_error(403, "revoked", "The watch was revoked.")
-        found = self.oauth.caller(headers)
-        if found is None or str(found[0]["user_id"]) != watch.user_id:
-            return self.oauth.unauthorized()
+        allowed = self.still_admin(watch)
         with self.lock:
+            if self.open.get(key) is not watch:  # ended meanwhile by `/end` or the sweeper
+                return self.oauth.api_error(404, "unknown_watch", "No such watch.")
             watch.add_threads(self.threads(fields))
+            if not allowed:
+                self.finish(key, REASON_REVOKED)
+                return self.oauth.api_error(403, "revoked", "The watch was revoked.")
             watch.last = self.now()
             self.save()
         return 200, {}, {"ok": True}
@@ -349,14 +333,13 @@ class AccountsControlWatch:
         """`POST .../end`: `{watch, reason, threads?}` -> `{ended}`; the secret authorises it."""
         fields = self.oauth.parse_body(headers, body) or {}
         key = self.key(fields.get("watch"))
-        reason = fields.get("reason")
-        reason = reason if reason in REASONS else REASON_ERROR
+        reason = self.word(fields.get("reason"), REASONS) or REASON_ERROR
         with self.lock:
             watch = None if key is None else self.open.get(key)
             if key is None or watch is None:
                 return 200, {}, {"ended": False}
             watch.add_threads(self.threads(fields))
-            if not self.finish(key, str(reason)):
+            if not self.finish(key, reason):
                 return self.oauth.api_error(
                     503, "audit_unavailable", "The audit line could not be written."
                 )

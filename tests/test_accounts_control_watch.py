@@ -1,5 +1,6 @@
 """The audit routes of an administrator's read-only watch (ruling S23), over the real handler."""
 
+import csv
 import json
 import stat
 import urllib.parse
@@ -142,11 +143,10 @@ def test_no_credential_is_401_and_writes_nothing(oauth, store, tmp_path):
     assert lines(tmp_path) == []
 
 
-def test_a_user_is_refused_with_a_refused_line(oauth, store, tmp_path):
+def test_a_user_is_refused_and_like_the_admin_routes_writes_no_line(oauth, store, tmp_path):
     status, body = post(oauth, WATCH_PATH, watch_fields(store), token(oauth, "t-user", USER_PW))
     assert status == 403 and "watch" not in body
-    [line] = lines(tmp_path)
-    assert line["user"] == "t-user" and line["result"].startswith("refused:")
+    assert lines(tmp_path) == []
 
 
 def test_an_admin_api_key_may_not_watch(oauth, store, tmp_path):
@@ -167,7 +167,15 @@ def test_a_service_account_may_not_watch(oauth, store, tmp_path):
 
 @pytest.mark.parametrize(
     "over",
-    [{"client": "toaster"}, {"owner": ""}, {"host": "h" * 300}, {"from": "moon"}, {"session": 7}],
+    [
+        {"client": "toaster"},
+        {"client": ["cli"]},
+        {"owner": ""},
+        {"host": "h" * 300},
+        {"from": "moon"},
+        {"from": {"x": 1}},
+        {"session": 7},
+    ],
 )
 def test_a_bad_body_is_400_and_writes_nothing(oauth, store, tmp_path, over):
     status, _ = post(
@@ -215,6 +223,12 @@ def test_check_keeps_an_admin_watch_and_end_writes_one_end_line(oauth, started, 
 
 def test_an_unknown_end_reason_is_written_as_error(oauth, started, tmp_path):
     _, body = started
+    post(oauth, END_PATH, {"watch": body["watch"], "reason": ["closed"]})
+    assert lines(tmp_path)[-1]["inputs"]["reason"] == "error"
+
+
+def test_an_end_reason_that_is_not_a_known_word_is_written_as_error(oauth, started, tmp_path):
+    _, body = started
     post(oauth, END_PATH, {"watch": body["watch"], "reason": "because"})
     assert lines(tmp_path)[-1]["inputs"]["reason"] == "error"
 
@@ -243,12 +257,27 @@ def test_check_ends_a_revoked_watch_itself(oauth, store, started, tmp_path, chan
     assert sum(line["action"] == ACTION_END for line in lines(tmp_path)) == 1
 
 
-def test_another_account_cannot_check_or_revoke_a_live_watch(oauth, started, tmp_path):
+def test_the_secret_and_the_store_decide_a_check_not_the_bearer(oauth, started, tmp_path):
+    # The gate's copy of the watcher's access token expires within the hour; a watch may last
+    # longer, so neither a missing nor another account's bearer revokes or refuses a live watch.
     _, body = started
-    status, _ = post(oauth, CHECK_PATH, {"watch": body["watch"]}, token(oauth, "t-user", USER_PW))
-    assert status == 401
-    assert post(oauth, CHECK_PATH, {"watch": body["watch"]})[0] == 401
+    assert post(oauth, CHECK_PATH, {"watch": body["watch"]})[0] == 200
+    other = token(oauth, "t-user", USER_PW)
+    assert post(oauth, CHECK_PATH, {"watch": body["watch"]}, other)[0] == 200
     assert all(line["action"] != ACTION_END for line in lines(tmp_path))
+
+
+def test_a_check_racing_an_end_answers_404_not_200(oauth, started, monkeypatch):
+    _, body = started
+    watch = oauth.control_watch
+    real = watch.still_admin
+
+    def ended_meanwhile(open_watch):
+        post(oauth, END_PATH, {"watch": body["watch"], "reason": "closed"})
+        return real(open_watch)
+
+    monkeypatch.setattr(watch, "still_admin", ended_meanwhile)
+    assert post(oauth, CHECK_PATH, {"watch": body["watch"]})[0] == 404
 
 
 def test_an_unknown_watch_is_404_on_check_and_not_ended_on_end(oauth, started):
@@ -278,7 +307,7 @@ def test_the_sweeper_ends_a_watch_with_no_check_as_lost(oauth, started, clock, t
     assert post(oauth, CHECK_PATH, {"watch": body["watch"]}, admin)[0] == 404
 
 
-def test_a_restarted_service_ends_the_watches_it_left_open_as_lost(
+def test_a_restarted_service_keeps_open_watches_and_sweeps_the_stale_ones(
     oauth, started, tmp_path, journal, clock
 ):
     _, body = started
@@ -287,7 +316,12 @@ def test_a_restarted_service_ends_the_watches_it_left_open_as_lost(
     assert body["watch"] not in path.read_text()
     audit = AdminAudit(path=tmp_path / "audit.jsonl", journal=journal.append)
     again = AccountsControlWatch(oauth, audit=audit, now=clock)
-    assert again.open == {}
+    # Building a handler writes nothing: another process over the same store ends no watch.
+    assert len(again.open) == 1
+    assert [line["action"] for line in lines(tmp_path)] == [ACTION_START]
+    assert again.sweep() == 0
+    clock.t += LOST_AFTER_S + 1
+    assert again.sweep() == 1
     end = lines(tmp_path)[-1]
     assert (end["action"], end["inputs"]["reason"], end["inputs"]["watch"]) == (
         ACTION_END,
@@ -295,6 +329,22 @@ def test_a_restarted_service_ends_the_watches_it_left_open_as_lost(
         body["id"],
     )
     assert json.loads(path.read_text()) == {}
+
+
+def test_the_audit_readers_take_the_watch_lines(oauth, started, tmp_path):
+    _, body = started
+    post(oauth, END_PATH, {"watch": body["watch"], "reason": "closed", "threads": ["t1"]})
+    audit = oauth.control_watch.audit
+    [start] = audit.search(action=ACTION_START)
+    [end] = audit.search(who="t-admin", action=ACTION_END, result="ok")
+    assert end["inputs"]["threads"] == ["t1"]
+    assert ACTION_END in AdminAudit.format_line(end) and ACTION_START in AdminAudit.format_line(
+        start
+    )
+    target = tmp_path / "export.csv"
+    assert audit.export("2000-01-01", "2100-01-01", target, fmt="csv") == 2
+    rows = list(csv.DictReader(target.open()))
+    assert json.loads(rows[-1]["inputs"])["threads"] == ["t1"]
 
 
 def test_a_failed_end_line_keeps_the_watch_for_the_sweeper(oauth, started, clock, tmp_path):
