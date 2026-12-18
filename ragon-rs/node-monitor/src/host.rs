@@ -6,7 +6,9 @@ use crate::child_probe::{self, ProbeChild};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+#[cfg(target_os = "linux")]
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -271,6 +273,7 @@ impl RealHost {
 }
 
 impl RealHost {
+    #[cfg(unix)]
     pub(crate) fn run_model_resolver(
         &self,
         program: &str,
@@ -318,6 +321,85 @@ impl RealHost {
                             io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
                         ) => {}
                     Err(error) => return Err(error),
+                }
+                std::thread::sleep(left.min(Duration::from_millis(10)));
+            }
+        })();
+        if result.is_err() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        result
+    }
+
+    #[cfg(not(unix))]
+    #[allow(dead_code)]
+    pub(crate) fn run_model_resolver(
+        &self,
+        program: &str,
+        args: &[&str],
+        timeout: Duration,
+    ) -> io::Result<CmdOutput> {
+        use std::sync::{Arc, Mutex};
+
+        const MAX_OUTPUT: usize = 16 * 1024;
+        let deadline = Instant::now() + timeout;
+        let mut child = Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let mut stdout = child.stdout.take().expect("resolver stdout is piped");
+        let shared: Arc<Mutex<(Vec<u8>, Option<io::Error>)>> =
+            Arc::new(Mutex::new((Vec::new(), None)));
+        let writer = Arc::clone(&shared);
+        let reader = std::thread::spawn(move || {
+            let mut buffer = [0u8; 4096];
+            loop {
+                match stdout.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(read) => {
+                        let mut guard = writer.lock().unwrap_or_else(|e| e.into_inner());
+                        if guard.0.len() <= MAX_OUTPUT {
+                            let keep = read.min(MAX_OUTPUT + 1 - guard.0.len());
+                            guard.0.extend_from_slice(&buffer[..keep]);
+                        }
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(e) => {
+                        writer.lock().unwrap_or_else(|p| p.into_inner()).1 = Some(e);
+                        break;
+                    }
+                }
+            }
+        });
+        let result = (|| {
+            loop {
+                let left = time_left(deadline)?;
+                {
+                    let mut guard = shared.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(err) = guard.1.take() {
+                        return Err(err);
+                    }
+                    if guard.0.len() > MAX_OUTPUT {
+                        return Err(io::ErrorKind::InvalidData.into());
+                    }
+                }
+                if let Some(status) = child.try_wait()? {
+                    let _ = reader.join();
+                    let mut guard = shared.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(err) = guard.1.take() {
+                        return Err(err);
+                    }
+                    if guard.0.len() > MAX_OUTPUT {
+                        return Err(io::ErrorKind::InvalidData.into());
+                    }
+                    let raw = std::mem::take(&mut guard.0);
+                    return Ok(CmdOutput {
+                        success: status.success(),
+                        stdout: String::from_utf8(raw).map_err(io::Error::other)?,
+                    });
                 }
                 std::thread::sleep(left.min(Duration::from_millis(10)));
             }
@@ -437,12 +519,35 @@ impl Host for RealHost {
     }
 
     fn read_regular_file(&self, path: &str, max_bytes: usize) -> io::Result<String> {
+        let target = self.root.join(path.trim_start_matches('/'));
+        #[cfg(unix)]
         let file = File::options()
             .read(true)
             .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
-            .open(self.root.join(path.trim_start_matches('/')))?;
+            .open(&target)?;
+        #[cfg(windows)]
+        let file = {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+            let sym = std::fs::symlink_metadata(&target)?;
+            if sym.file_type().is_symlink() || !sym.is_file() || sym.len() > max_bytes as u64 {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            File::options()
+                .read(true)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(&target)?
+        };
+        #[cfg(all(not(unix), not(windows)))]
+        let file = {
+            let sym = std::fs::symlink_metadata(&target)?;
+            if sym.file_type().is_symlink() || !sym.is_file() {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            File::open(&target)?
+        };
         let metadata = file.metadata()?;
-        if !metadata.is_file() || metadata.len() > max_bytes as u64 {
+        if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() > max_bytes as u64 {
             return Err(io::ErrorKind::InvalidData.into());
         }
         let mut contents = String::new();
@@ -496,6 +601,7 @@ impl Host for RealHost {
         request(port, "POST", path, body, timeout)
     }
 
+    #[cfg(unix)]
     fn statvfs(&self, path: &str) -> io::Result<FsStat> {
         let c_path = std::ffi::CString::new(path)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "nul in path"))?;
@@ -515,14 +621,34 @@ impl Host for RealHost {
         })
     }
 
+    #[cfg(windows)]
+    fn statvfs(&self, path: &str) -> io::Result<FsStat> {
+        windows_statvfs(Path::new(path))
+    }
+
+    #[cfg(all(not(unix), not(windows)))]
+    fn statvfs(&self, _path: &str) -> io::Result<FsStat> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
     fn home(&self) -> Option<String> {
-        std::env::var("HOME").ok()
+        #[cfg(unix)]
+        {
+            std::env::var("HOME").ok()
+        }
+        #[cfg(not(unix))]
+        {
+            std::env::var("HOME")
+                .or_else(|_| std::env::var("USERPROFILE"))
+                .ok()
+        }
     }
 
     fn env(&self, name: &str) -> Option<String> {
         std::env::var(name).ok()
     }
 
+    #[cfg(target_os = "linux")]
     fn open_backup_tree(&self, mount: &str, path: &str) -> io::Result<Box<dyn BackupTree + '_>> {
         let relative = Path::new(path)
             .strip_prefix(mount)
@@ -535,6 +661,43 @@ impl Host for RealHost {
             libc::RESOLVE_BENEATH | libc::RESOLVE_NO_XDEV,
         )?;
         Ok(Box::new(RealBackupTree(dir)))
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn open_backup_tree(&self, mount: &str, path: &str) -> io::Result<Box<dyn BackupTree + '_>> {
+        let target = Path::new(path);
+        let (anchor, relative) = if let Ok(rel) = target.strip_prefix(mount) {
+            (PathBuf::from(mount), rel.to_path_buf())
+        } else if mount == "/" && target.is_absolute() {
+            let mut comps = target.components();
+            let mut root = PathBuf::new();
+            while let Some(c) = comps.next() {
+                match c {
+                    std::path::Component::Prefix(_) | std::path::Component::RootDir => {
+                        root.push(c.as_os_str());
+                        if matches!(c, std::path::Component::RootDir) {
+                            break;
+                        }
+                    }
+                    _ => return Err(io::ErrorKind::InvalidInput.into()),
+                }
+            }
+            (root, comps.as_path().to_path_buf())
+        } else {
+            return Err(io::ErrorKind::InvalidInput.into());
+        };
+        let pinned = resolve_no_symlinks(&anchor, &relative)?;
+        let meta = std::fs::symlink_metadata(&pinned)?;
+        if meta.file_type().is_symlink() {
+            return Err(io::Error::from_raw_os_error(libc::ELOOP));
+        }
+        if !meta.is_dir() {
+            return Err(io::Error::from_raw_os_error(libc::ENOTDIR));
+        }
+        Ok(Box::new(PortableBackupTree {
+            host: self,
+            root: pinned,
+        }))
     }
 
     fn read_head(&self, path: &str, n: usize) -> io::Result<(Vec<u8>, u64)> {
@@ -645,6 +808,7 @@ mod tests {
 
 // O_PATH pins a name without opening its data. Reject symlinks before following them, and
 // apply NO_XDEV below the mount anchor even if the mount table has changed since classification.
+#[cfg(target_os = "linux")]
 fn backup_open(parent: RawFd, path: &Path, flags: i32, resolve: u64) -> io::Result<File> {
     let path = if path.as_os_str().is_empty() {
         Path::new(".")
@@ -672,8 +836,10 @@ fn backup_open(parent: RawFd, path: &Path, flags: i32, resolve: u64) -> io::Resu
     Ok(unsafe { File::from_raw_fd(fd as RawFd) })
 }
 
+#[cfg(target_os = "linux")]
 struct RealBackupTree(File);
 
+#[cfg(target_os = "linux")]
 impl RealBackupTree {
     fn open(&self, path: &str, flags: i32) -> io::Result<File> {
         backup_open(
@@ -685,6 +851,7 @@ impl RealBackupTree {
     }
 }
 
+#[cfg(target_os = "linux")]
 impl BackupTree for RealBackupTree {
     fn stat(&self, path: &str) -> io::Result<Option<PathStat>> {
         let file = match self.open(path, libc::O_NOFOLLOW) {
@@ -730,4 +897,170 @@ impl BackupTree for RealBackupTree {
         }
         Ok(stat.f_bavail as u64 * stat.f_frsize as u64)
     }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn resolve_no_symlinks(anchor: &Path, relative: &Path) -> io::Result<PathBuf> {
+    let mut cur = anchor.to_path_buf();
+    let anchor_meta = std::fs::symlink_metadata(&cur)?;
+    if anchor_meta.file_type().is_symlink() {
+        return Err(io::Error::from_raw_os_error(libc::ELOOP));
+    }
+    for comp in relative.components() {
+        match comp {
+            std::path::Component::CurDir => {}
+            std::path::Component::Normal(part) => {
+                let cur_meta = std::fs::symlink_metadata(&cur)?;
+                if cur_meta.file_type().is_symlink() {
+                    return Err(io::Error::from_raw_os_error(libc::ELOOP));
+                }
+                if !cur_meta.is_dir() {
+                    return Err(io::Error::from_raw_os_error(libc::ENOTDIR));
+                }
+                cur.push(part);
+                let meta = std::fs::symlink_metadata(&cur)?;
+                if meta.file_type().is_symlink() {
+                    return Err(io::Error::from_raw_os_error(libc::ELOOP));
+                }
+            }
+            _ => return Err(io::ErrorKind::InvalidInput.into()),
+        }
+    }
+    Ok(cur)
+}
+
+#[cfg(not(target_os = "linux"))]
+struct PortableBackupTree<'a> {
+    host: &'a RealHost,
+    root: PathBuf,
+}
+
+#[cfg(not(target_os = "linux"))]
+impl BackupTree for PortableBackupTree<'_> {
+    fn stat(&self, path: &str) -> io::Result<Option<PathStat>> {
+        let target = resolve_no_symlinks(&self.root, Path::new(path))?;
+        let meta = std::fs::symlink_metadata(&target)?;
+        if meta.file_type().is_symlink() {
+            return Err(io::Error::from_raw_os_error(libc::ELOOP));
+        }
+        if !meta.is_file() && !meta.is_dir() {
+            return Ok(None);
+        }
+        let mtime = meta
+            .modified()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        Ok(Some(PathStat {
+            is_dir: meta.is_dir(),
+            size: meta.len(),
+            mtime,
+        }))
+    }
+
+    fn entries(&self, path: &str) -> io::Result<BackupEntries<'_>> {
+        let dir = resolve_no_symlinks(&self.root, Path::new(path))?;
+        let meta = std::fs::symlink_metadata(&dir)?;
+        if meta.file_type().is_symlink() {
+            return Err(io::Error::from_raw_os_error(libc::ELOOP));
+        }
+        if !meta.is_dir() {
+            return Err(io::Error::from_raw_os_error(libc::ENOTDIR));
+        }
+        let entries = std::fs::read_dir(dir)?.map(|entry| {
+            entry?.file_name().into_string().map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "directory entry name is not UTF-8",
+                )
+            })
+        });
+        Ok(Box::new(entries))
+    }
+
+    fn available(&self) -> io::Result<u64> {
+        let path = self
+            .root
+            .to_str()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "non-UTF-8 path"))?;
+        Ok(self.host.statvfs(path)?.avail)
+    }
+}
+
+#[cfg(windows)]
+fn windows_statvfs(path: &Path) -> io::Result<FsStat> {
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetDiskFreeSpaceExW(
+            directory_name: *const u16,
+            free_bytes_available_to_caller: *mut u64,
+            total_number_of_bytes: *mut u64,
+            total_number_of_free_bytes: *mut u64,
+        ) -> i32;
+        fn GetVolumePathNameW(
+            file_name: *const u16,
+            volume_path_name: *mut u16,
+            buffer_length: u32,
+        ) -> i32;
+        fn GetVolumeInformationW(
+            root_path_name: *const u16,
+            volume_name_buffer: *mut u16,
+            volume_name_size: u32,
+            volume_serial_number: *mut u32,
+            maximum_component_length: *mut u32,
+            file_system_flags: *mut u32,
+            file_system_name_buffer: *mut u16,
+            file_system_name_size: u32,
+        ) -> i32;
+    }
+
+    let _ = std::fs::metadata(path)?;
+    if path.as_os_str().encode_wide().any(|c| c == 0) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "nul in path"));
+    }
+    let dir = if path.is_dir() {
+        path
+    } else {
+        path.parent().unwrap_or(path)
+    };
+    let wide: Vec<u16> = dir.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut avail = 0u64;
+    let mut total = 0u64;
+    // SAFETY: `wide` is NUL-terminated UTF-16 and the out-pointers are valid u64s.
+    if unsafe {
+        GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut avail,
+            &mut total,
+            std::ptr::null_mut(),
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let mut vol_root = vec![0u16; wide.len() + 16];
+    let mut serial = 0u32;
+    // SAFETY: buffers are sized as passed to GetVolumePathNameW and GetVolumeInformationW.
+    if unsafe { GetVolumePathNameW(wide.as_ptr(), vol_root.as_mut_ptr(), vol_root.len() as u32) }
+        != 0
+    {
+        unsafe {
+            GetVolumeInformationW(
+                vol_root.as_ptr(),
+                std::ptr::null_mut(),
+                0,
+                &mut serial,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                0,
+            );
+        }
+    }
+    Ok(FsStat {
+        fs_id: u64::from(serial),
+        total,
+        avail,
+    })
 }
