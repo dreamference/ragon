@@ -15,6 +15,7 @@ import datetime
 import hashlib
 import ipaddress
 import os
+import select
 import shutil
 import socket
 import ssl
@@ -43,6 +44,7 @@ CA_NAME: Final[str] = "Ragon node CA"
 TLS_HANDSHAKE: Final[int] = 0x16
 SNIFF_TIMEOUT_S: Final[float] = 30.0
 HANDSHAKE_TIMEOUT_S: Final[float] = 30.0
+PEEK_POLL_S: Final[float] = 0.05
 ALPN: Final[tuple[str, ...]] = ("http/1.1",)
 
 
@@ -349,6 +351,21 @@ class ModelGateTls:
         return bool(first) and first[0] == TLS_HANDSHAKE
 
     @classmethod
+    async def _wait_readable(
+        cls, loop: asyncio.AbstractEventLoop, connection: socket.socket
+    ) -> None:
+        ready: asyncio.Future[None] = loop.create_future()
+        try:
+            loop.add_reader(connection.fileno(), cls.wake, ready)
+        except NotImplementedError:
+            await loop.run_in_executor(None, select.select, [connection], (), (), PEEK_POLL_S)
+            return
+        try:
+            await ready
+        finally:
+            loop.remove_reader(connection.fileno())
+
+    @classmethod
     async def peek(cls, connection: socket.socket) -> bytes:
         """The connection's first byte, left in place for whoever reads it next.
 
@@ -364,9 +381,4 @@ class ModelGateTls:
                 return connection.recv(1, socket.MSG_PEEK)
             except (BlockingIOError, InterruptedError):
                 pass
-            ready: asyncio.Future[None] = loop.create_future()
-            loop.add_reader(connection.fileno(), cls.wake, ready)
-            try:
-                await ready
-            finally:
-                loop.remove_reader(connection.fileno())
+            await cls._wait_readable(loop, connection)
