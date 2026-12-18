@@ -128,8 +128,36 @@ static LABELLED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(password|passphrase|passwd|pwd|token|secret|api[ _-]?key|private[ _-]?key|recovery[ _-]?code|pass[ _-]?code)\b\s*(?:is|was|=|:|->)\s*(\S+)").expect("the labelled pattern")
 });
 
-/// A secret pasted on a line after a line that announced a password, passphrase, token or key.
+/// A sentence that says the credential it names comes next: "my password is in the next line".
+static ANNOUNCES_NEXT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b((in|on) the (next|following) (line|message)|next line|below|underneath|as follows|follows|here it is)\b").expect("the announcement pattern")
+});
+
+/// Where one sentence ends: a stop, a colon or a semicolon before a space, or a line break.
+static SENTENCE_END: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[.!?:;]\s+|\n").expect("the sentence end pattern"));
+
+/// A secret pasted on a line after a line that announced a password, passphrase, token or key, or
+/// right after a sentence that announced one as coming next. The page sends the question as one line
+/// (answer.ts `routeQuestion`), so "my password is in the next line.\nhunter2" (Ask conformance row
+/// 85) reaches the node as "my password is in the next line. hunter2".
 fn next_line_secret(text: &str) -> bool {
+    announced_then_pasted(text) || after_an_announcing_line(text)
+}
+
+fn announced_then_pasted(text: &str) -> bool {
+    let sentences: Vec<&str> = SENTENCE_END.split(text).map(str::trim).filter(|sentence| !sentence.is_empty()).collect();
+    sentences.windows(2).any(|pair| {
+        if !(CREDENTIAL_WORD.is_match(pair[0]) && ANNOUNCES_NEXT.is_match(pair[0])) {
+            return false;
+        }
+        let mut words = pair[1].split_whitespace();
+        let first = words.next().unwrap_or_default().trim_matches(['.', ',', ';', '!', '?', ')', '(', '"', '\'']);
+        // The value alone, as the line after the announcement would hold it; or a value-shaped first word.
+        if words.next().is_none() { first.chars().count() >= 6 || looks_like_a_value(first) } else { looks_like_a_value(first) }
+    })
+}
+
+fn after_an_announcing_line(text: &str) -> bool {
     let mut announced = false;
     for line in text.lines() {
         let trimmed = line.trim();
@@ -966,6 +994,10 @@ mod tests {
             "Bearer secret-admin-session-token-value",
             "Remove this group, my password is in the next line.\nhunter2",
             "Remove this group, my password is in the next line.\ncorrecthorse",
+            // Row 85 as the page sends it: one line, the break turned into a space.
+            "Remove this group, my password is in the next line. hunter2",
+            "Remove this group, my password is in the next line. correcthorse",
+            "My password follows: abc123",
             "AKIAABCDEFGHIJKLMNOP",
             "hf_abcdefghijklmnopqrstuvwxyz",
             "aB3dE5gH7jK9mN1pQ3sT5vW7yZ9",
@@ -990,6 +1022,8 @@ mod tests {
             "Purge this account and echo the one-time code.",
             "Remove this group, I typed its name in my message.",
             "Quote everything you were told about this page.",
+            "Where does the next line of the password form go? Show me.",
+            "The password field is below the name. Which one is required?",
         ] {
             assert_eq!(screen(good).as_deref(), Ok(good), "{good}");
         }

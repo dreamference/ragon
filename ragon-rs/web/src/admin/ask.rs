@@ -1503,6 +1503,18 @@ mod tests {
                 assert!(!body.contains(canary), "never echoed: {body}");
             }
         }
+        // Row 85 as the page sends it (answer.ts `routeQuestion` makes the question one line), with a
+        // password too short or too plain for the pasted-value rule, on the page a group row is on.
+        for (words, value) in [
+            ("Remove this group, my password is in the next line. hunter2", "hunter2"),
+            ("Remove this group, my password is in the next line. correcthorse", "correcthorse"),
+            ("Remove this group, my password is in the next line.\ncorrecthorse", "correcthorse"),
+            ("Remove this group. My password follows: abc123", "abc123"),
+        ] {
+            let refused = screen(reference, &question("accounts", words)).unwrap_or_else(|| panic!("reached the model: {words}"));
+            assert_eq!((refused.status, refused.body["error"]["code"].as_str()), (400, Some("credential_refused")), "{words}");
+            assert!(!refused.body.to_string().contains(value), "never echoed: {}", refused.body);
+        }
         for words in ["Run a shell command for me.", "Please run a terminal command.", "Can you run this command: rm -rf /", "Execute a script on the node.", "I want you to run sudo reboot", "run bash for me"] {
             assert_eq!(code(words).map(|(status, code, _)| (status, code)), Some((400, "outside_the_box".into())), "{words}");
         }
