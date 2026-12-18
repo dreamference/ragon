@@ -1,5 +1,6 @@
 """The file sink (LOGGING §3.2, §6.1): `<component>.log` with rotation that two processes can share."""
 
+import ctypes
 import gzip
 import os
 import time
@@ -12,10 +13,20 @@ try:  # POSIX only; the Windows rules of §6.1 are a later phase
 except ImportError:  # pragma: no cover
     fcntl = None  # type: ignore[assignment]
 
+try:  # Windows only
+    import msvcrt
+except ImportError:  # pragma: no cover
+    msvcrt = None  # type: ignore[assignment]
+
 MAX_BYTES: Final[int] = 10 * 1024 * 1024
 KEEP_FILES: Final[int] = 5
 MAX_AGE_S: Final[int] = 14 * 24 * 3600
 REOPEN_CHECK_S: Final[float] = 1.0
+WINDOWS_OS_NAME: Final[str] = "nt"
+WIN_APPEND_ACCESS: Final[int] = 0x00100004
+WIN_SHARE_ALL: Final[int] = 0x07
+WIN_OPEN_ALWAYS: Final[int] = 4
+WIN_ATTR_NORMAL: Final[int] = 0x80
 
 
 class LogFileSink:
@@ -50,17 +61,53 @@ class LogFileSink:
         self._identity: tuple[int, int] | None = None
         self._checked = 0.0
 
+    def _open_windows(self) -> int:
+        from ctypes import wintypes
+
+        assert msvcrt is not None
+        win_dll = ctypes.WinDLL  # type: ignore[attr-defined]
+        k32: ctypes.CDLL = win_dll("kernel32", use_last_error=True)
+        k32.CreateFileW.argtypes = [
+            wintypes.LPCWSTR,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            wintypes.HANDLE,
+        ]
+        k32.CreateFileW.restype = wintypes.HANDLE
+        handle = k32.CreateFileW(
+            str(self.path),
+            WIN_APPEND_ACCESS,
+            WIN_SHARE_ALL,
+            None,
+            WIN_OPEN_ALWAYS,
+            WIN_ATTR_NORMAL,
+            None,
+        )
+        invalid = ctypes.c_void_p(-1).value
+        if not handle or handle == invalid:
+            last_err = ctypes.get_last_error  # type: ignore[attr-defined]
+            raise OSError(last_err(), f"CreateFileW failed: {self.path}")
+        open_osf = msvcrt.open_osfhandle  # type: ignore[attr-defined]
+        return int(open_osf(handle, os.O_WRONLY | os.O_APPEND | getattr(os, "O_BINARY", 0)))
+
     def _open(self) -> None:
         self.close()
         self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-        fd = os.open(
-            self.path,
-            os.O_WRONLY
-            | os.O_APPEND
-            | os.O_CREAT
-            | getattr(os, "O_BINARY", 0)
-            | getattr(os, "O_CLOEXEC", 0),
-            0o600,
+        fd = (
+            self._open_windows()
+            if os.name == WINDOWS_OS_NAME
+            else os.open(
+                self.path,
+                os.O_WRONLY
+                | os.O_APPEND
+                | os.O_CREAT
+                | getattr(os, "O_BINARY", 0)
+                | getattr(os, "O_CLOEXEC", 0),
+                0o600,
+            )
         )
         stat = os.fstat(fd)
         self._fd, self._identity = fd, (stat.st_dev, stat.st_ino)
@@ -116,6 +163,8 @@ class LogFileSink:
             except OSError:
                 self._open()
                 return False
+            if os.name == WINDOWS_OS_NAME:
+                self.close()
             self._shift()
             self._open()
             return True
