@@ -8,6 +8,8 @@
 //! - the node's hooks (Unix, in process): each state reported once, a killed sidecar restarted
 //!   without touching the engine, both stopped with the supervisor;
 //! - the tool-call canary passes against the stand-in's streamed call.
+//! - a panic in the loop of a node that runs jobs ends it (the job runner told to stop), the engine
+//!   stopped and the panic's place written to supervisor.log.
 //!
 //! Ports come from the OS (port 0), never the node's.
 
@@ -251,6 +253,55 @@ impl ragon_supervisor::cli::NodeHooks for Recorder {
     fn on_state(&mut self, state: &str, admitting: bool) {
         self.states.lock().unwrap().push((state.to_string(), admitting));
     }
+}
+
+/// Hooks that panic once the engine is healthy: a panic in the supervision loop, as the W16 soak's
+/// service hit after a sidecar's access violation (12-18).
+struct PanicsWhenHealthy;
+
+impl ragon_supervisor::cli::NodeHooks for PanicsWhenHealthy {
+    fn on_state(&mut self, state: &str, _admitting: bool) {
+        if state == "healthy" {
+            panic!("drill: the loop panics with the engine healthy");
+        }
+    }
+}
+
+/// A panic in the loop of a node that runs jobs ends `supervise_with` with the engine stopped and
+/// says where in supervisor.log. Before, the thread scope waited for the job runner, which nothing
+/// told to stop: the process lived on with every child gone and no status written (W16).
+#[test]
+fn a_panic_in_the_loop_ends_it_with_the_job_runner_and_is_logged() {
+    use std::sync::atomic::AtomicBool;
+    let root = state_dir("loop-panic");
+    let dir = root.join("node");
+    let port = free_port();
+    let mut args: Vec<String> = ["run", "--state-dir"].iter().map(|s| s.to_string()).collect();
+    args.push(dir.display().to_string());
+    args.extend(["--jobs-dir".to_string(), root.join("jobs").display().to_string(), "--port".to_string(), port.to_string()]);
+    args.extend(engine_args(port, &[]));
+    let opts = ragon_supervisor::cli::parse(&args).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let stop = AtomicBool::new(false);
+        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ragon_supervisor::cli::supervise_with(&opts, &stop, &mut PanicsWhenHealthy)
+        }));
+        let _ = tx.send(ended.is_err());
+    });
+    let panicked = rx.recv_timeout(Duration::from_secs(60)).expect("supervise_with came back after the panic, not hung");
+    assert!(panicked, "the panic reaches the caller (the service exits on it)");
+    assert!(field(&dir, "engine_pid").is_some_and(|p| p != "none"), "the engine ran");
+    let answers = || std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_millis(500)).is_ok();
+    wait_until(10, "the engine stopped with the loop", || !answers());
+    let log = std::fs::read_to_string(dir.join("supervisor.log")).unwrap_or_default();
+    assert!(
+        log.lines().any(|l| l.starts_with("server run: panic in thread ")
+            && l.contains("drill: the loop panics with the engine healthy")
+            && l.contains("drills.rs:")),
+        "{log}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[cfg(unix)]
