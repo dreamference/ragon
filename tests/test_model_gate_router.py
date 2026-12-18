@@ -923,14 +923,19 @@ def test_pending_requests_of_a_lost_node_are_answered_and_the_connection_goes_on
     run(go())
 
 
-def test_when_the_home_node_dies_the_client_is_closed():
+def test_when_the_home_node_dies_the_client_stays_and_home_requests_answer_the_pause():
     async def go():
         nodes, rig = make()
+        rig.router.settings.redial = (5.0,)
         async with rig:
             await rig.start()
+            rig.broken.add("A")
             await nodes["A"].links[0].close()
-            await asyncio.wait_for(rig.task, 5)
-            assert await rig.driver.get() is None
+            await until_paused(rig, "A")
+            answer = await rig.driver.call("fs/readFile", {"path": "x"})
+            assert answer["error"]["code"] == mgr.INTERNAL_ERROR
+            assert "Paused: node A is unreachable" in answer["error"]["message"]
+            assert not rig.task.done()
 
     run(go())
 
@@ -2358,3 +2363,241 @@ def test_a_node_request_naming_two_different_threads_is_not_forwarded(name):
             return await seen(rig.driver, lambda m: m.get("method") == name)
 
     assert run(go()) is None
+
+
+# -- S25: a node that drops out pauses its sessions -----------------------------------------------
+
+
+async def until_paused(rig, node, present=True):
+    for _ in range(200):
+        if (node in rig.router.paused) == present:
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError(f"pause of {node} never became {present}")
+
+
+async def subscribe(rig, thread_id):
+    if thread_id not in rig.router.threads:
+        await rig.driver.call("thread/list", {})  # the router learns where each thread lives
+    answer = await rig.driver.call("thread/resume", {"threadId": thread_id})
+    assert answer["result"]["thread"]["id"] == thread_id
+
+
+async def drop(rig, nodes, name):
+    rig.broken.add(name)
+    for link in list(nodes[name].links):
+        await link.close()
+    await until_paused(rig, name)
+
+
+def paused_rig(**kw):
+    nodes, rig = make(**kw)
+    rig.router.settings.redial = (0.02,)
+    rig.router.settings.clock = lambda: 14 * 3600 + 2 * 60
+    return nodes, rig
+
+
+def test_a_dropped_node_pauses_its_threads_with_state_reason_and_time():
+    async def go():
+        nodes, rig = paused_rig()
+        async with rig:
+            await rig.start()
+            await subscribe(rig, "b1")
+            await subscribe(rig, "a1")
+            await drop(rig, nodes, "B")
+            status = await rig.driver.until(lambda m: m.get("method") == "thread/status/changed")
+            assert status["params"] == {"threadId": "b1", "status": {"type": "systemError"}}
+            line = await rig.driver.until(lambda m: m.get("method") == "error")
+            assert line["params"]["willRetry"] is True
+            assert line["params"]["threadId"] == "b1"
+            text = line["params"]["error"]["message"]
+            assert "node B is unreachable since 14:02 UTC" in text
+            assert "Your input is kept" in text
+            # a1 lives on A and is not paused; the thread map still names b1's node.
+            rig.driver.drain()
+            assert not [
+                m for m in rig.driver.seen if (m.get("params") or {}).get("threadId") == "a1"
+            ]
+            assert rig.router.threads["b1"] == "B"
+
+    run(go())
+
+
+def test_input_to_a_paused_thread_is_held_in_order_and_delivered_when_the_node_returns():
+    async def go():
+        nodes, rig = paused_rig()
+        async with rig:
+            await rig.start()
+            await subscribe(rig, "b1")
+            await drop(rig, nodes, "B")
+            for ident, text in ((501, "first"), (502, "second")):
+                await rig.driver.send(
+                    {
+                        "id": ident,
+                        "method": "turn/steer",
+                        "params": {"threadId": "b1", "input": text},
+                    }
+                )
+            await asyncio.sleep(0.1)
+            assert [entry[0] for entry in rig.router.held] == ["B", "B"]
+            before = len(nodes["B"].received)
+            rig.broken.discard("B")
+            await until_paused(rig, "B", present=False)
+            sent = [m for m in nodes["B"].received[before:] if m.get("method") != "initialized"]
+            assert [m["method"] for m in sent] == [
+                "initialize",
+                "thread/resume",
+                "turn/steer",
+                "turn/steer",
+            ]
+            assert [m["params"]["input"] for m in sent[2:]] == ["first", "second"]
+            assert [m["id"] for m in sent[2:]] == [501, 502]
+            first = await rig.driver.answer(501)
+            assert first["error"]["code"] == -32601  # the node's own answer reaches the client
+            back = await rig.driver.until(
+                lambda m: (
+                    m.get("method") == "thread/status/changed"
+                    and m["params"]["status"] == {"type": "idle"}
+                )
+            )
+            assert back["params"]["threadId"] == "b1"
+
+    run(go())
+
+
+def test_a_read_of_a_paused_thread_answers_at_once_and_never_hangs():
+    async def go():
+        nodes, rig = paused_rig()
+        rig.router.settings.redial = (5.0,)
+        async with rig:
+            await rig.start()
+            await subscribe(rig, "b1")
+            await drop(rig, nodes, "B")
+            answer = await asyncio.wait_for(rig.driver.call("thread/read", {"threadId": "b1"}), 1.0)
+            assert answer["error"]["code"] == mgr.INTERNAL_ERROR
+            assert "since 14:02 UTC" in answer["error"]["message"]
+            assert not rig.router.held
+
+    run(go())
+
+
+def test_held_input_beyond_the_bound_gets_codexs_retry_code():
+    async def go():
+        nodes, rig = paused_rig()
+        rig.router.settings.redial = (5.0,)
+        rig.router.settings.max_held = 2
+        async with rig:
+            await rig.start()
+            await subscribe(rig, "b1")
+            await drop(rig, nodes, "B")
+            for ident in (601, 602, 603):
+                await rig.driver.send(
+                    {"id": ident, "method": "turn/start", "params": {"threadId": "b1"}}
+                )
+            third = await rig.driver.answer(603)
+            assert third["error"]["code"] == mgr.OVERLOADED
+            assert len(rig.router.held) == 2
+
+    run(go())
+
+
+def test_an_approval_given_while_paused_is_delivered_once_after_the_node_returns():
+    async def go():
+        nodes, rig = paused_rig()
+        real = nodes["B"].handle
+
+        async def replaying(link, method, message):
+            await real(link, method, message)
+            if method == "thread/resume":  # Codex replays pending server requests on resume
+                await link.send(
+                    {
+                        "id": 1,
+                        "method": "item/commandExecution/requestApproval",
+                        "params": {"threadId": "b1", "command": "ls"},
+                    }
+                )
+
+        nodes["B"].handle = replaying
+        async with rig:
+            await rig.start()
+            await subscribe(rig, "b1")
+            await rig.driver.call("turn/start", {"threadId": "b1"})
+            asked = await rig.driver.until(
+                lambda m: m.get("method", "").endswith("requestApproval")
+            )
+            await drop(rig, nodes, "B")
+            await rig.driver.send({"id": asked["id"], "result": {"decision": "accept"}})
+            await rig.driver.send({"id": asked["id"], "result": {"decision": "decline"}})
+            await asyncio.sleep(0.05)
+            rig.broken.discard("B")
+            await until_paused(rig, "B", present=False)
+            await asyncio.sleep(0.1)
+            answers = [m for m in nodes["B"].answers if m.get("id") == 1]
+            assert answers == [{"id": 1, "result": {"decision": "accept"}}]
+            rig.driver.drain()
+            again = [m for m in rig.driver.seen if m.get("method", "").endswith("requestApproval")]
+            assert again == []  # the node's replay is not asked twice
+
+    run(go())
+
+
+def test_a_new_thread_is_never_placed_on_a_paused_node():
+    async def place(_params):
+        return "B"
+
+    async def go():
+        nodes, rig = paused_rig(place=place)
+        rig.router.settings.redial = (5.0,)
+        async with rig:
+            await rig.start()
+            await subscribe(rig, "b1")
+            await drop(rig, nodes, "B")
+            answer = await rig.driver.call("thread/start", {})
+            assert answer["result"]["thread"]["id"].startswith("A-new")
+
+    run(go())
+
+
+def test_a_node_that_never_returns_leaves_its_threads_paused_and_its_input_kept():
+    async def go():
+        nodes, rig = paused_rig()
+        async with rig:
+            await rig.start()
+            await subscribe(rig, "b1")
+            await drop(rig, nodes, "B")
+            await rig.driver.send({"id": 701, "method": "turn/start", "params": {"threadId": "b1"}})
+            await asyncio.sleep(0.3)  # several redials fail
+            assert "B" in rig.router.paused
+            assert rig.router.threads["b1"] == "B"
+            assert [entry[2][1] for entry in rig.router.held] == [701]
+            assert rig.opened.count("B") >= 3
+
+    run(go())
+
+
+def test_a_thread_the_returning_node_cannot_reopen_is_reported_not_retried():
+    async def go():
+        nodes, rig = paused_rig()
+        real = nodes["B"].handle
+
+        async def lost(link, method, message):
+            if method == "thread/resume" and len(nodes["B"].links) > 1:
+                await link.send(
+                    {"id": message["id"], "error": {"code": -32600, "message": "thread not found"}}
+                )
+                return
+            await real(link, method, message)
+
+        nodes["B"].handle = lost
+        async with rig:
+            await rig.start()
+            await subscribe(rig, "b1")
+            await drop(rig, nodes, "B")
+            rig.broken.discard("B")
+            await until_paused(rig, "B", present=False)
+            line = await rig.driver.until(
+                lambda m: m.get("method") == "error" and m["params"]["willRetry"] is False
+            )
+            assert "could not be reopened: thread not found" in line["params"]["error"]["message"]
+
+    run(go())
