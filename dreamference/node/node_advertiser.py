@@ -297,7 +297,8 @@ class NodeAdvertiser:
         bus socket is waited for a few seconds, since lingering starts the manager asynchronously.
         """
         environment = dict(os.environ)
-        runtime = f"{RUNTIME_ROOT}/{os.getuid()}"
+        uid = os.getuid() if hasattr(os, "getuid") else 0
+        runtime = f"{RUNTIME_ROOT}/{uid}"
         if not environment.get("XDG_RUNTIME_DIR") and pathlib.Path(runtime).is_dir():
             environment["XDG_RUNTIME_DIR"] = runtime
         bus = pathlib.Path(environment.get("XDG_RUNTIME_DIR", runtime)) / "bus"

@@ -124,8 +124,11 @@ class ForgeContainer:
             str(CPU_SHARES),
             # The rootless image's user is 1000; running as the node's own user keeps the
             # data folder theirs on a machine where that is another id.
-            "--user",
-            f"{os.getuid()}:{os.getgid()}",
+            *(
+                ["--user", f"{os.getuid()}:{os.getgid()}"]
+                if hasattr(os, "getuid") and hasattr(os, "getgid")
+                else []
+            ),
             "--pids-limit",
             "1024",
             "-v",

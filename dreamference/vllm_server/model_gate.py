@@ -160,8 +160,11 @@ class ModelGate:
             f"--memory={GATE_MEMORY}",
             f"--memory-swap={GATE_MEMORY}",
             f"--cpus={GATE_CPUS}",
-            "--user",
-            f"{os.getuid()}:{os.getgid()}",
+            *(
+                ["--user", f"{os.getuid()}:{os.getgid()}"]
+                if hasattr(os, "getuid") and hasattr(os, "getgid")
+                else []
+            ),
             "--label",
             "ragon.model-gate=1",
             "-e",
@@ -278,7 +281,8 @@ class ModelGate:
         Returns:
             Path: `$XDG_RUNTIME_DIR/ragon`, `/run/user/<uid>/ragon` when the variable is unset.
         """
-        runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+        uid = os.getuid() if hasattr(os, "getuid") else 0
+        runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{uid}"
         return Path(runtime) / APP_SERVER_SOCKET[0]
 
     @classmethod
@@ -297,7 +301,8 @@ class ModelGate:
         Returns:
             Path: `/tmp/codex-daemon-<euid>`.
         """
-        return Path(f"/tmp/codex-daemon-{os.geteuid()}")
+        euid = os.geteuid() if hasattr(os, "geteuid") else 0
+        return Path(f"/tmp/codex-daemon-{euid}")
 
     @classmethod
     def prepare_app_server_dirs(cls) -> bool:
@@ -311,7 +316,7 @@ class ModelGate:
         for folder in (cls.app_server_runtime_dir(), cls.app_server_daemon_dir()):
             try:
                 folder.mkdir(mode=PRIVATE_DIR_MODE, exist_ok=True)
-                if folder.stat().st_uid != os.geteuid():
+                if hasattr(os, "geteuid") and folder.stat().st_uid != os.geteuid():
                     return False
                 folder.chmod(PRIVATE_DIR_MODE)
             except OSError:
