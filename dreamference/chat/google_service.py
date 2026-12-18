@@ -198,10 +198,20 @@ class GoogleService:
             list[str]: The argv: as the invoking user (files it writes stay the user's), on the
                 sidecar network, published on loopback only.
         """
+        # `os.getuid`/`os.getgid` do not exist on Windows, where Docker Desktop already runs
+        # the container as the invoking user; keep the pair only where they are available.
+        user = (
+            [
+                "--user",
+                f"{os.getuid()}:{os.getgid()}",
+            ]
+            if hasattr(os, "getuid") and hasattr(os, "getgid")
+            else []
+        )
         return [
             "docker", "run", "-d", *ContainerLogOptions.args("google"), "--name", GOOGLE_CONTAINER_NAME,
             "--restart", "unless-stopped", "--network", SIDECAR_NETWORK,
-            "--user", f"{os.getuid()}:{os.getgid()}",
+            *user,
             "-v", f"{directory}:/config",
             "-p", f"127.0.0.1:{GOOGLE_HOST_PORT}:8000",
             "-e", SECRET_ENV,
