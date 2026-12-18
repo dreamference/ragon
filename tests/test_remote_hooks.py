@@ -619,8 +619,25 @@ def test_linked_path_secret_is_replaced_without_changing_the_target(world, tmp_p
     target.chmod(0o644)
     RemoteSettings.path("hooks_secret").symlink_to(target)
     assert RemoteHooks.on() == 0
+    assert not RemoteSettings.path("hooks_secret").is_symlink()
+    assert target.read_text() == "x" * 43
     assert RemoteSettings.read_private("hooks_secret") != target.read_text()
     assert target.is_file() if os.name == "nt" else target.stat().st_mode & 0o777 == 0o644
+
+
+def test_linked_lock_and_status_secret_are_refused(world, tmp_path, capsys):
+    target = tmp_path / "target"
+    target.write_text("x" * 43)
+    RemoteSettings.path("hooks.lock").symlink_to(target)
+    with pytest.raises(OSError):
+        RemoteHooks.on()
+    RemoteSettings.path("hooks.lock").unlink()
+    assert RemoteHooks.on() == 0
+    unit = Path.home() / "tunnel.service"
+    unit.write_text("ExecStart=ssh -R 127.0.0.1:8444:127.0.0.1:3110 box")
+    RemoteSettings.path("hooks_secret").unlink()
+    RemoteSettings.path("hooks_secret").symlink_to(target)
+    assert RemoteHooks.status() == 1 and "readable by others" in capsys.readouterr().out
 
 
 def test_overflowing_dns_response_fails_before_changes(monkeypatch):
