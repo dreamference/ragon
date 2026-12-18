@@ -195,10 +195,14 @@ pub fn pasted_credential(words: &str) -> bool {
 
 /// Whether `text` carries something that looks like a password, token, key or one-time code.
 pub fn carries_credential(text: &str) -> bool {
-    CREDENTIAL.iter().any(|pattern| pattern.is_match(text))
-        || LABELLED.captures_iter(text).any(|found| found.get(2).is_some_and(|value| looks_like_a_value(value.as_str())))
-        || next_line_secret(text)
-        || high_entropy(text)
+    carries_credential_shape(text) || LABELLED.captures_iter(text).any(|found| found.get(2).is_some_and(|value| looks_like_a_value(value.as_str())))
+}
+
+/// `carries_credential` without the "password is <word>" rule, whose long-word threshold reads
+/// "my password is case-sensitive" as a value: the askAdmin screen pairs it with `secret_shaped`,
+/// which judges that phrase with prose-safe thresholds.
+pub fn carries_credential_shape(text: &str) -> bool {
+    CREDENTIAL.iter().any(|pattern| pattern.is_match(text)) || next_line_secret(text) || high_entropy(text)
 }
 
 /// The administrator's words as the audit may keep them, or why they cannot be kept. Nothing is

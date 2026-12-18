@@ -882,7 +882,7 @@ pub fn screen(reference: &Reference, question: &Question) -> Option<Reply> {
         return Some(error(400, "question_empty", "Ask a question.", &[]));
     }
     let words = &question.words;
-    if secret_shaped(words) || crate::admin::ask_actions::carries_credential(words) || crate::admin::ask_actions::pasted_credential(words) {
+    if secret_shaped(words) || crate::admin::ask_actions::carries_credential_shape(words) || crate::admin::ask_actions::pasted_credential(words) {
         // Neither echoed nor kept: the page clears the draft and points at its masked control.
         return Some(error(400, "credential_refused", "Passwords, keys and codes go in the page's own masked field, never in the box.", &[]));
     }
@@ -1526,6 +1526,14 @@ mod tests {
             "Use this pasted token to set it up.",
             "Where should I paste the API key?",
             "Update to 0.9.11 with the release key.",
+            // Prose about credentials (the `secret_shapes_are_caught_in_words_too` list) is asked, not refused.
+            "Is the password required for a new user?",
+            "Why does it say the password is required?",
+            "The token is expired, what now?",
+            "My password is case-sensitive, right?",
+            "The token was successfully created, where is it shown?",
+            "The passphrase is entered on Backups, in its masked field.",
+            "Who chooses a new user's password?",
         ] {
             assert!(code(words).is_none(), "{words}");
         }
