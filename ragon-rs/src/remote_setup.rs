@@ -56,7 +56,7 @@ fn fail(code: i32, message: impl Into<String>) -> Failure {
     (code, format!("❌ {}", message.into()))
 }
 
-fn confirm(question: &str) -> bool {
+pub(super) fn confirm(question: &str) -> bool {
     print!("{question} [y/N] ");
     let _ = std::io::stdout().flush();
     let mut answer = String::new();
@@ -72,12 +72,12 @@ pub(super) fn existing_record(dirs: &RemoteDirs) -> Result<Option<Value>, Failur
     }
 }
 
-fn node_id() -> Option<String> {
+pub(super) fn node_id() -> Option<String> {
     let text = std::fs::read_to_string(ragon_node_locator::node_id_file()?).ok()?;
     Some(text.trim().to_string())
 }
 
-fn ssh_program() -> PathBuf {
+pub(super) fn ssh_program() -> PathBuf {
     let root = std::env::var_os("SystemRoot").map(PathBuf::from);
     tunnel::ssh_program(cfg!(windows), root.as_deref(), None)
 }
