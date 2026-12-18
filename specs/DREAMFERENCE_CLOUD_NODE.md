@@ -1,32 +1,40 @@
 # A Ragon node in the customer's Google Cloud, managed by `ragon-admin cloud`
 
-**Status:** proposed 2026-12-17 for review; nothing built, nothing created in any cloud account. Asked for by the owner on 2026-12-17: "write a spec to deploy and manage a Google-cloud based ragon node through ragon-admin. The node should be able to communicate and pair with other nodes." Every decision below carries a recommended default; the questions for the owner are collected in §11, each with its default. Whether the default model can be served on the trial's card is **not known** and is settled by the trial of §10.3 before any engine row starts. An independent security and consistency review on 2026-12-17 accepted it with fixes; its thirteen findings are folded in, and a second pass closed the gaps the fixes left (pairing with other owned nodes, the update channel, the service key's readers), and the reviewer's re-check (five more points) is folded in too.
+**Status:** decided 2026-12-17; nothing built, nothing created in any cloud account. Asked for by the owner on 2026-12-17: "write a spec to deploy and manage a Google-cloud based ragon node through ragon-admin. The node should be able to communicate and pair with other nodes." The owner's rulings of the same day (the dialog of the afternoon, then the answers to questions CN1 to CN15 in the evening) are written in as decisions; §11 records them and no question is left open. The two biggest: the only cloud card is the RTX PRO 6000 of a G4 machine (CN1), and **a cloud node may be the group's primary from the first version** (CN3, §13). Whether `ragon-serve` serves the default model on that card is settled by the trial of §10.3 before any engine row starts. Independent security and consistency reviews of 2026-12-17 and 2026-12-18 are folded in.
+
+**Release:** in 0.9.11 if ready, not holding it (owner, 2026-12-17). §10.4 says what "ready" means and what happens if it is not.
 
 **Builds on:**
 - [RAGON_NODE](./DREAMFERENCE_RAGON_NODE.md): the node, its binds (§4), the forced-command pairing (§13.2), lanes, jobs and `node sync-model`.
-- [RAGON_REMOTE_ACCESS](./DREAMFERENCE_RAGON_REMOTE_ACCESS.md): the NetBird overlay whose control plane runs on the primary, the untrusted relay box, the one-line join of a machine at another site (§4.5), the overlay tier and the identity proof under a pin (§16.4).
-- [AUTH](./DREAMFERENCE_AUTH.md) §7 and §13: one primary keeps the accounts, every other node is a secondary with a service account.
+- [RAGON_REMOTE_ACCESS](./DREAMFERENCE_RAGON_REMOTE_ACCESS.md): the NetBird overlay whose control plane runs on the primary, the untrusted relay box, the reverse tunnel, the one-line join of a machine at another site (§4.5), the overlay tier and the identity proof under a pin (§16.4).
+- [AUTH](./DREAMFERENCE_AUTH.md) §7 and §13: one primary keeps the accounts, every other node is a secondary with a service account; "Moving the primary".
+- [SINGLE_ENDPOINT](./DREAMFERENCE_SINGLE_ENDPOINT.md): the primary is the group's one door; members refuse clients that go around it (S1.7); failure of the primary (§6) and `node promote` (S5.5).
+- [BRIDGES_ON_PRIMARY](./DREAMFERENCE_RAGON_BRIDGES_ON_PRIMARY.md): phone bridges run on the primary only.
 - [RAGON_FLEET](./DREAMFERENCE_RAGON_FLEET.md) and `docs/dev/node.md`: `ragon-admin node provision <node> --role …` over the overlay name, `--model-source hf`.
-- [RAGON_ADMIN_REST_API](./DREAMFERENCE_RAGON_ADMIN_REST_API.md) and [RAGON_ADMIN_UI](./DREAMFERENCE_RAGON_ADMIN_UI.md): every Admin function through the official API; the CLI is the one implementation.
-- [RAGON_RTX_NODES](./DREAMFERENCE_RAGON_RTX_NODES.md): the Linux x64 CUDA engine build and the Google Cloud card class L-RTX-G (owner answers Q77 and Q122 of 2026-12-07).
+- [RAGON_ADMIN_REST_API](./DREAMFERENCE_RAGON_ADMIN_REST_API.md) and [RAGON_ADMIN_UI](./DREAMFERENCE_RAGON_ADMIN_UI.md) (§7.17: backups): every Admin function through the official API; the CLI is the one implementation.
+- [FLEET_MONITORING](./DREAMFERENCE_FLEET_MONITORING.md) §5.1: a backup is probed by its actual state.
+- [RAGON_RTX_NODES](./DREAMFERENCE_RAGON_RTX_NODES.md): the Linux x64 `sm_120a` engine build (RTX2) and the Google Cloud card class L-RTX-G (owner answers Q77 and Q122 of 2026-12-07).
 - [RAGON_EGRESS](./DREAMFERENCE_RAGON_EGRESS.md) and `docs/dev/egress-audit.md`: the audit and its declared exceptions.
 - [SECURITY_REVIEW](./DREAMFERENCE_SECURITY_REVIEW.md): a sandboxed command can read the user's home folder; the 3.0 hardening list.
 
-Figures carry a tag: **[P]** published by the vendor, **[E]** an estimate or a price read from a public page on 2026-12-17 (prices change; `cloud plan` reads them live), **[M]** measured (none yet).
+Figures carry a tag: **[P]** published by the vendor, **[E]** an estimate or a price read from a public page on 2026-12-17 or 2026-12-18 (prices change; `cloud plan` reads them live), **[M]** measured (none yet).
 
 ---
 
 ## 0. Decisions, stated first
 
-1. **A cloud node is the customer's own machine in the customer's own cloud project.** Dreamference runs nothing, holds no credential, receives nothing and sees no bill. `ragon-admin cloud` on one of the customer's own nodes calls the provider's API with the customer's credential, and the machine it creates is a node like any other, managed like any other. "Ragon sends nothing" still holds: nothing goes to Dreamference; what the *provider* can see is stated plainly in §8.
-2. **No public port, ever.** The machine has no inbound firewall rule at the provider and denies inbound on its public interface itself. The model server, the gate, SSH and every control socket are reached only over the NetBird overlay of REMOTE_ACCESS, as for a machine at another site (REMOTE_ACCESS §4.5). There is no "temporary" open port for setup.
-3. **The managing node is the owned primary.** `ragon-admin cloud` runs on a node (a client has no `ragon-admin`, `docs/dev/cli.md`), and in the first version only on the primary: the overlay's control plane, its management token (REMOTE_ACCESS §2), the accounts and the one cost meter of §7.2 are there. The cloud node joins that overlay and pins that primary. **A cloud node is a secondary in the first version, never a primary** (§6.4, question CN3).
-4. **An inference-only profile.** A cloud node serves the model through its gate and nothing else by default: no `ragon web` with threads, no forge, no messengers, no Google service, no sidecars, no jobs, no Night Shift tasks of its own. It is a lane and a model server. Each extra is an explicit per-node switch (§6.3, question CN4), because each one puts the customer's data on hardware someone else administers.
-5. **Management uses what exists:** the one-line join of REMOTE_ACCESS §4.5 (delivered by the provider's metadata instead of a person, §4.4), then `ragon-admin node provision <overlay name> --role cloud-engine` (a new role, §4.4) and the forced-command pairing of NODE §13.2 over the overlay name. A cloud node runs no `ragon web`, so it serves no Admin API listener: Admin actions on it reach it over the forced-command pairing, which ADMIN_REST_API keeps as its transport where the target's API is absent (§2.4). Nothing in this spec adds a listening service.
-6. **What replaces mDNS is the overlay name plus the primary's node list.** A cloud node is never browsed for: its name is `ragon-<node id>.netbird.selfhosted`, recorded as `overlay_name` in the pairing record, and the primary lists it to clients (§5.5).
-7. **Cost is shown before anything is created, and stops do not depend on the managing node being up.** Every create prints a price and refuses without a monthly cap; the machine stops itself when idle and the provider stops it after a maximum run time, both without any cloud credential on the machine (§7).
-8. **Provider-neutral shape, Google Cloud first.** The commands, the state and the tests talk to a small driver interface (§1.3); Google Cloud's Compute Engine is the first driver. A second provider is a new driver plus its row of §4.1, not a new command set.
-9. **The engine and model on a cloud card are open.** The cheapest card that clears the default model's memory floor, one NVIDIA L4 (24 GB) on a G2 machine, is a different chip generation from the DGX Spark's and has no FP4 tensor cores **[P]**; the owner's earlier ruling names the RTX PRO 6000 of a G4 machine as the supported Google Cloud card (RTX_NODES §2, Q122). §10.3 is the trial that decides which card the product supports; until it reports, nothing in this spec assumes the default model runs on an L4.
+1. **A cloud node is the customer's own machine in the customer's own cloud project.** Dreamference runs nothing, holds no credential, receives nothing and sees no bill. The machine `ragon-admin cloud` creates is a node like any other. "Ragon sends nothing" still holds: nothing goes to Dreamference; what the *provider* can see is stated in §8. The user trusts the provider (the owner's stated assumption, CN7).
+2. **Nothing open to the internet, ever.** A cloud node lives in the provider's private network with no inbound rule at the provider, and denies inbound on its public interface itself. Its gate, SSH and every control socket are reached only through the customer's NetBird overlay (REMOTE_ACCESS). The one public thing remains REMOTE_ACCESS's relay box, which passes TLS through and can read nothing (§13.3).
+3. **`ragon-admin` creates everything and removes it again:** the network, the firewall rules, the machines and the disks, each marked as Ragon's (§2.1), and a leak check after every removal (§7.5).
+4. **Two kinds of cloud node, one card.** A **card node** is a member of the group: a G4 machine with one RTX PRO 6000 that serves the model. A **cloud primary** is the group's primary in the cloud: a small machine without a card that is always on and holds the accounts, the signing keys, the overlay's control plane and CA, and the single endpoint (§13). A group may have an owned primary and card nodes in the cloud, or a cloud primary with card nodes and any owned nodes. The only card is the RTX PRO 6000 (CN1); the L4 is not a product path.
+5. **The managing node is the primary**, owned or in the cloud. `ragon-admin cloud` runs there: the credential, the cost meter and the overlay's control plane are there. A client has no `ragon-admin` (`docs/dev/cli.md`); a team without hardware runs its first command from the provider's browser shell (§13.2).
+6. **Permission comes two ways (CN2):** the user's own provider sign-in for interactive commands (create, resize, destroy, restore, protection changes), never stored; and one narrow service account for unattended ones (start, stop, the meter, waking a card node, writing backups), whose credential no agent can read (§3).
+7. **Cost:** a monthly cap is asked for at every creation (CN9); card nodes stop themselves when idle and after a maximum run time, with no credential on them; `cloud plan` prints the price first (§7). A cloud primary never stops itself, because while it is stopped nobody can sign in and nothing reaches a model (§13.5).
+8. **A card node serves inference and nothing else** (CN4): no `ragon web`, no forge, no messengers, no jobs by default. It is a member behind the primary's endpoint and refuses clients that go around it (SINGLE_ENDPOINT S1.7). **A cloud node requires sign-in and reaches only what it needs** (CN6): `auth_enforce = true` from its first release and the overlay groups of §5.6, brought forward from 3.0 for cloud nodes only.
+9. **Management uses what exists:** the one-line join of REMOTE_ACCESS §4.5 (delivered by the provider's instance data, §4.4), `ragon-admin node provision <overlay name> --role cloud-engine`, and the forced-command pairing of NODE §13.2. A card node runs no `ragon web`, so Admin actions reach it over the pairing, as ADMIN_REST_API keeps for a target without its own API (§2.4).
+10. **The overlay name and the primary's endpoint replace mDNS.** A cloud node is never browsed for: its name is `ragon-<node id>.netbird.selfhosted`, recorded as `overlay_name` in the pairing record; clients reach card nodes only through the primary (§5.3).
+11. **A cloud primary is backed up outside its project, can be restored and protected against deletion, and can move** to an owned node and back without anyone signing in again (§13.6 to §13.8).
+12. **Provider-neutral shape, Google Cloud first.** Commands, state and tests talk to a small driver interface (§1.3); Compute Engine is the first driver.
 
 ---
 
@@ -36,17 +44,16 @@ Figures carry a tag: **[P]** published by the vendor, **[E]** an estimate or a p
 
 | Who | What they want | Served in the first version |
 |---|---|---|
-| **Burst capacity beside owned hardware** | A second or third model server for a busy week, a night of Night Shift or a benchmark, stopped afterwards | **Yes**: the main case. A cloud node is a lane (NODE §12.3) and a model server clients may pick. |
-| **A trial** | A prospective customer who owns one node tries a second without buying it; our own fleet trying a card before buying one | **Yes**, as above, with a small cap. |
-| **A team without hardware yet** | Ragon before the first GB10 arrives | **Not in the first version.** It needs a primary, and a primary in the cloud puts the accounts, the signing key and the overlay's control plane on the provider's disk (§6.4). Default: the team waits for its first owned node; a cloud primary is a later phase on the owner's word (question CN3). |
+| **Burst capacity beside owned hardware** | A second model server for a busy week, a night of Night Shift or a benchmark, stopped afterwards | **Yes**: a card node as a member of an owned primary's group. |
+| **A trial** | A prospective customer who owns one node tries a second without buying it; our own fleet trying the card | **Yes**, as above, with a small cap. |
+| **A team without hardware** | Ragon before the first GB10 arrives | **Yes** (CN3): a cloud primary with one card node (§13); later its first owned node takes over the primary role (§13.8). |
 
 ### 1.2 What it is not
 
-- Not a service Dreamference runs, hosts, brokers or bills. No Dreamference account, no shared project, no managed image registry of ours beyond the public release assets a node already downloads.
-- Not an autoscaler or scheduler. One command creates one machine; nothing creates machines by itself (NODE §12.5's reasoning against orchestrators holds).
+- Not a service Dreamference runs, hosts, brokers or bills. No Dreamference account, no shared project, no image of ours beyond the public release assets.
+- Not an autoscaler. One command creates one machine; the only automatic start is a card node woken by its primary for a signed-in user, under the cap (§7.6).
 - Not a split model across machines (NODE §12.2 topology (b)).
-- Not a public endpoint. Nobody reaches a cloud node except peers of the customer's own overlay.
-- Not the relay box. REMOTE_ACCESS's box (relay and the 443 pass-through) is a prerequisite (§5.1); this spec neither creates nor manages it. It may sit in the same project.
+- Not a public endpoint. Nobody reaches a cloud node except peers of the customer's overlay.
 
 ### 1.3 The driver interface
 
@@ -54,18 +61,20 @@ Figures carry a tag: **[P]** published by the vendor, **[E]** an estimate or a p
 
 | Method | Does | Never |
 |---|---|---|
-| `check()` | credential valid, project reachable, API enabled, the exact permissions of §3.2 present (asked of the provider, not tried), quota for the chosen card in the chosen region | changes anything |
-| `offers(region)` | machine and card types, their memory, the card's generation, spot availability | |
-| `quote(spec)` | price per hour running and per month stopped, for every billable item, from the provider's public price catalogue, with its date | |
-| `create(spec, boot)` | the network, the firewall rules, the disks and the machine, each marked as this node's (§2.1); returns resource names | opens an inbound rule; attaches a cloud identity to the machine |
-| `get(name)`, `list_owned()` | state and every resource marked as this node's | |
-| `start`, `stop`, `set_type`, `set_scheduling` | as named; `set_type` only while stopped; `set_scheduling` sets the maximum run time (§7.2) | |
+| `check()` | credentials valid, project reachable, APIs enabled, the exact permissions of §3.2 present (asked of the provider, not tried), quota for the card in the region | changes anything |
+| `offers(region)` | machine and card types, their memory, spot availability | |
+| `quote(spec)` | price per running hour and per stopped month for every billable item, from the provider's public catalogue, with its date | |
+| `create(spec, boot)` | network, rules, disks, machine, each marked as Ragon's (§2.1); returns resource names | opens an inbound rule on a node's network; attaches a cloud identity to a card node |
+| `get(name)`, `list_owned()` | state and every resource marked as that node's | |
+| `start`, `stop`, `set_type`, `set_scheduling` | as named; `set_type` and `set_scheduling` only while stopped | |
 | `delete(name, keep_model_disk)` | every resource marked as that node's | deletes anything not marked as that node's |
-| `host_keys(name)` | the machine's SSH host keys as the provider attests them (§4.4) | |
-| `set_boot_data`, `clear_boot_data` | the first-boot script and the join key in the provider's instance data, and their removal | |
-| `egress(name, open|closed)` | the outbound rule set of §5.4 | |
+| `protect(name, on)` | deletion protection on a machine, the project's lien (§13.7) | |
+| `host_keys(name)`, `guest_value(name, key)` | the machine's SSH host keys and the bootstrap's sealed values as the provider's guest agent publishes them (§4.4, §13.2) | |
+| `set_boot_data`, `clear_boot_data` | the first-boot script and the join key in the instance data, and their removal | |
+| `egress(name, open|closed)` | the outbound rules of §5.4 | |
+| `backup_put(object)`, `backup_get(object)`, `backup_list()` | an encrypted backup into the outside destination; reading needs the interactive sign-in (§13.6) | overwrites or deletes a backup |
 
-`FakeDriver` implements the same interface in memory for the suite (§9.1). A second provider (an AWS or Azure driver) implements the table and adds its row to §4.1 and §3.2; nothing else changes.
+`FakeDriver` implements the same interface in memory for the suite (§9.1). A second provider implements the table and adds its rows to §4.1 and §3.2.
 
 ---
 
@@ -73,42 +82,49 @@ Figures carry a tag: **[P]** published by the vendor, **[E]** an estimate or a p
 
 ### 2.1 Common rules
 
-- Every command runs on a node, as the node's user, through `ragon-admin cloud …`; it is the one implementation the Admin API and the Admin UI call (§2.4).
-- **Idempotent.** Every command converges on the state it names. Resources are found by their marks, never by a remembered address. Machines and disks carry labels (`ragon-managed=true`, `ragon-cloud-node=<name>`, `ragon-manager=<first 8 hex of the managing node's id>`). Networks, subnets and firewall rules have no labels at Google Cloud **[P]**: they carry a deterministic name (`ragon-<manager8>-<name>`, with a suffix per rule) and the same three values as JSON in their description, and a rule or subnet also counts as the node's when it sits in the node's network. A `create` interrupted at any step is finished by running it again; a `destroy` interrupted is finished the same way.
+- Every command runs on the primary, as the node's user, through `ragon-admin cloud …`; it is the one implementation the Admin API and the Admin UI call (§2.4). The exceptions are the bootstrap, restore and start of a cloud primary, which run from the provider's browser shell or any computer with the provider's CLI (§13.2), because there is no primary to run them on.
+- **Idempotent.** Every command converges on the state it names. Resources are found by their marks, never by a remembered address. Machines and disks carry labels (`ragon-managed=true`, `ragon-cloud-node=<name>`, `ragon-manager=<first 8 hex of the primary's node id>`). Networks, subnets and firewall rules take no labels at Google Cloud **[P]**: they carry a deterministic name (`ragon-<manager8>-<name>`, with a suffix per rule) and the same three values as JSON in their description. An interrupted `create` or `destroy` is finished by running it again.
 - **A dry run for each** (`--dry-run`): reads only, then prints `would:` lines in order, each with its price effect. The Admin API takes `"dryRun": true` on every action.
-- **Asks once, before the first change**, with what will change and what it costs; `--yes` for scripts. A command never asks for a cloud password: the credential is the one of §3.
-- **Refuses rather than guesses.** Each command lists its refusals; a refusal changes nothing and exits 1 with one sentence.
-- **State** lives in `~/.config/dreamference/cloud/nodes/<name>.json` (0600; folder 0700): the provider, project id, region and zone, resource names, the card, the caps, the quote it was created under, the node id once known. No credential, no address, no key.
+- **Asks once, before the first change**, with what will change and what it costs; `--yes` for scripts.
+- **Refuses rather than guesses.** A refusal changes nothing and exits 1 with one sentence.
+- **State** lives in `~/.config/dreamference/cloud/nodes/<name>.json` (0600; folder 0700) on the primary: provider, project, region and zone, resource names, the card, the caps, the quote, the node id. No credential, no address, no key. On a cloud primary this folder is part of the backup (§13.6).
 
 ### 2.2 The commands
 
-| Command | Does | Asks | Prints | Refuses |
-|---|---|---|---|---|
-| `cloud check [--provider gcp] [--project P] [--region R] [--key-file <path> \| --adc]` | `check()` of §1.3; then REMOTE_ACCESS prerequisites (remote access set up on this node, the box answering, `remote status` clean) and this node's role (the primary; anything else is refused in the first version); then the APIs the project must have enabled: Compute Engine, Cloud Resource Manager (permission checks), IAM Credentials (impersonation route only) and Cloud Billing (the price catalogue) | nothing | one line per check, `ok` or the fix; for quota: the card's quota in the region and the console step that raises it | nothing; exit 1 when any check fails |
-| `cloud plan <name> --card <type> [--region R] [--spot] [--disk-gb N] [--model-source hf|copy]` | everything `create` would do, and its price | nothing | the resources, the price per running hour, per stopped month, the month at the planned hours, the credit or cap it will be held against, and the quota verdict; a plan id valid 15 minutes | a card below the model's memory floor; a card the registry does not list for the cloud (§4.2); missing quota |
-| `cloud create <name> --plan <plan id> --monthly-cap <amount> [--idle-stop 30m] [--max-run 8h] [--jobs] [--egress open]` | §4.4's sequence: network, rules, disks, machine, join, host-key pin, provision, pair, start the model server, verify | once, showing the plan's price | each step as it runs; at the end the status of §7.4 and how clients reach it (§5.5) | no `--monthly-cap`; a plan older than 15 minutes or whose live price moved more than 10 %; a name in use; a failed `check` |
-| `cloud status [<name>]` | `get()` plus the node's own `ragon-admin status` over the pairing when running | nothing | per node: state, card, uptime this run, the billing line of §7.4, overlay connected or not, model serving or not | nothing |
-| `cloud start <name>` | starts the machine, waits for the overlay and the gate, runs `server start` on it over the pairing | once, with the hourly price and the month so far against the cap | the billing line | the month's estimate at or over the cap; the cap's run-time left under one hour |
-| `cloud stop <name> [--now]` | waits for running requests up to 2 minutes (`--now` does not), stops the model server, then the machine | nothing | what still bills while stopped (disks) | nothing (stopping is always allowed) |
-| `cloud resize <name> --card <type>` | a new plan, stop, `set_type`, a new maximum run time (§7.2), start; across machine families where the provider forbids `set_type`: destroy and create keeping the model disk | once, with the old and new price | the plan's lines | as `plan`; a running machine without `--stop-first` |
-| `cloud update <name>` | opens egress for the update window (§5.4), then sends the forced-command operation `self-update <version>` over the pairing (§6.1): the cloud node downloads that release's x86-64 assets, checks them against the release's signed checksums, installs binaries, wheel and gate as the node's user, and asks its root helper's new verb `os-security-update` for the distribution's security updates; closes egress, verifies | nothing (the node's own update rules apply) | the versions before and after | a stopped machine (start it first; the start's price is shown) |
-| `cloud destroy <name> [--keep-model-disk]` | §7.5: stop, revoke the overlay peer, remove the pairing and the node's service account on the primary, delete every resource marked as the node's, then the leak check | once, typing the node's name | every resource deleted, then the leak check's verdict | nothing but a wrong typed name; a failed leak check exits 1 and names what is left |
-| `cloud forget-credential [--project P]` | §3.4: deletes the key file through the root helper, or prints the provider CLI's revoke step; prints the console step that disables the service account | once | what was removed | nothing |
-| `cloud pair <name> --with <owned node>` | §6.1: lets another owned node use the cloud node (a lane, `node status`) | nothing | the pairing made | a cloud node as `--with`; an owned node not paired with the primary |
-| `cloud list` | every node in `~/.config/dreamference/cloud/nodes/`, and every resource in the project marked `ragon-managed` that has no state file here (an orphan) | nothing | one line per node and per orphan | nothing |
+| Command | Does | Asks | Refuses |
+|---|---|---|---|
+| `cloud check [--project P] [--region R] [--key-file <path>] [--sign-in]` | `check()`; REMOTE_ACCESS set up and `remote status` clean; this node is the primary; the APIs enabled (Compute Engine, Cloud Resource Manager, Cloud Billing for the public price catalogue, Cloud Storage for the backup); with `--key-file`, installs the unattended credential (§3.3) | nothing | exit 1 when any check fails, with the fix |
+| `cloud plan <name> [--region R] [--spot] [--disk-gb N] [--model-source hf|copy]` | everything `create` would do, and its price | nothing | missing quota; a disk with less than 20 GB to spare for the recipe; a card the registry does not list |
+| `cloud create <name> --plan <id> [--monthly-cap <amount>] [--idle-stop 30m] [--max-run 8h] [--jobs] [--egress open] --sign-in` | a card node: §4.4's sequence | the monthly cap (below), then once, showing the plan's price | a plan older than 15 minutes or whose live price moved more than 10 %; a name in use; a failed `check` |
+| `cloud status [<name>]` | `get()` plus the node's own status over the pairing | nothing | nothing |
+| `cloud start <name>` | starts a card node (with a new maximum run time, §7.2), waits for the overlay and the gate, runs `server start` over the pairing | once, with the hourly price and the month against the cap | the cap cannot pay one more hour |
+| `cloud stop <name> [--now]` | waits for running requests up to 2 minutes, stops the model server, then the machine; on the cloud primary it asks for the typed name and says what stops with it (§13.5) | only for the primary | nothing |
+| `cloud resize <name> --plan <id> --sign-in` | stop, `set_type`, start; across machine families: destroy and create keeping the model disk | once, with old and new price | as `plan` |
+| `cloud update <name>` | opens egress, sends `self-update <version>` over the pairing (§6.1), closes egress, verifies | nothing | a stopped machine |
+| `cloud destroy <name> [--keep-model-disk] --sign-in` | §7.5: stop, revoke the overlay peer, remove the pairing and the node's service account, delete every resource marked as the node's, the leak check | once, typing the node's name | a wrong typed name; for the cloud primary, see §13.7 |
+| `cloud pair <name> --with <owned node>` | §6.1: lets another owned node use a card node as a lane | nothing | a cloud node as `--with` |
+| `cloud list` | every node in the state folder and every `ragon-managed` resource without a state file (an orphan) | nothing | nothing |
+| `cloud forget-credential [--project P]` | deletes the unattended key through the root helper and prints the console steps that disable the service account | once | nothing |
+| `cloud create-primary <name> --region R --backup-to <destination> [--box create|existing] --sign-in` | the bootstrap of a cloud primary (§13.2), from the browser shell or a computer with the provider's CLI | the monthly cap, the backup passphrase (twice), the price | a project that already holds a Ragon primary |
+| `cloud backup status`, `cloud backup now`, `cloud backup check-passphrase` | §13.6, on top of ADMIN_UI §7.17's `backup.*` | the passphrase for the check | nothing |
+| `cloud drill --sign-in` | the restore drill (§13.6): the newest outside backup is read, decrypted and started in an isolated container on the primary, checked against the live stores, then removed | nothing | no backup newer than its period |
+| `cloud restore <name> --from <destination> [--project P] --sign-in` | restores a lost cloud primary onto a new machine (§13.6), from the browser shell | the passphrase | a primary of the same id that still answers |
+| `cloud protect <name> on|off --sign-in` | deletion protection of the cloud primary (§13.7) | `off`: the typed name | nothing |
+| `node primary move --to <node or new cloud machine>` | the identity move of §13.8, both directions | the typed name of the group | no fresh verified backup; a target that is already another group's member |
 
-`ragon-admin node …` commands work on a cloud node unchanged once it is paired (`node status`, `node set`, `node stop`, `node sync-model`), because it is a paired node.
+**The monthly cap is asked for at creation (CN9).** `create` and `create-primary` ask "Monthly spending cap for cloud nodes of project <P> (USD)?", proposing the plan's month at its planned hours, rounded up; `--monthly-cap` answers it for scripts and the Admin UI makes it a required field. The answer `none` is accepted only typed out, and `status` then says "no cap: only the idle stop and the maximum run time limit spending". One cap holds per project; a second `create` shows it and may raise it.
+
+`ragon-admin node …` commands work on a card node unchanged once it is paired (`node status`, `node set`, `node stop`, `node sync-model`).
 
 ### 2.3 What `create` and `destroy` print at the end
 
 ```text
 Cloud node burst-1 is serving.
-  Machine: <machine type>, one <card> (<GB> GB), <region>; spot: no
+  Machine: g4-standard-48, one RTX PRO 6000 (96 GB), <region>; spot: no
   Overlay: ragon-<node id>.netbird.selfhosted (connected, relayed; egress locked, §5.4)
-  Model: <model key>, context <n>, sessions <n>
-  Billing now: machine running (about <price>/h), boot disk <n> GB, model disk <n> GB
+  Model: <model key>, context <n>, sessions <n>; reached through the primary's endpoint
+  Billing now: machine running (about <price>/h), boot disk 50 GB, model disk 160 GB
   This month: about <amount> of <cap> cap; stops by itself after 30 min idle or 8 h running
-  Use it: Night Shift and SWE-bench lanes see it; on a client, `ragon node list` shows it.
 ```
 
 ```text
@@ -119,131 +135,123 @@ Cloud node burst-1 is destroyed. Nothing of it is left billing in project <proje
 
 ### 2.4 The same actions in the Admin API and the Admin UI
 
-The Admin API's contract applies as written: the CLI is the one implementation, every action is a named, catalogue-generated action (`ragon-rs/web/policy.json`, `adminActions`), every change returns an operation receipt, an idempotency key makes a retry safe, and the target node runs its local `ragon-admin`. The cloud actions are actions **of the managing node** (the primary, which holds the credential), not of the cloud node, because before `create` there is no target node to address. Every change runs in its own fresh process, never in the warm read-only worker:
+The Admin API's contract applies as written: the CLI is the one implementation, every action is catalogue-generated (`ragon-rs/web/policy.json`, `adminActions`), every change returns an operation receipt, an idempotency key makes a retry safe. The cloud actions are actions **of the primary**, which holds the credential. Every change runs in its own fresh process:
 
-| Route under `/api/admin/v1/nodes/{managingNodeId}/` | CLI | Risk | Key scope |
+| Route under `/api/admin/v1/nodes/{primaryId}/` | CLI | Risk | Key scope |
 |---|---|---|---|
-| `GET cloud-nodes`, `GET cloud-nodes/{name}` | `cloud list`, `cloud status` | read | read |
-| `POST cloud-nodes:check` | `cloud check` | read | read |
-| `POST cloud-nodes:plan` | `cloud plan` | operate: changes nothing at the provider, but stores a plan (at most 20 kept, 15 minutes each), so it runs as a change, not in the read worker | operate |
-| `POST cloud-nodes/{name}:stop`, `:update` | as named | operate | operate |
-| `POST cloud-nodes/{name}:start` | `cloud start` | risky: spends money; the existing second step (`Admin-Step-Up`) and a `confirm` naming action, node and target, with the price shown | operate, with the step-up |
-| `POST cloud-nodes:create`, `POST cloud-nodes/{name}:resize` | as named | risky: spends money | **interactive only** by default (question CN12): the second step, and a `confirm` that carries the plan id, so the price confirmed is the price shown |
-| `POST cloud-nodes/{name}:destroy` | `cloud destroy` | danger | **interactive only**: the second step, the node's name typed as the target confirmation |
-| `POST cloud-nodes/{name}:pair` | `cloud pair` | operate | operate |
-| none | `cloud check --key-file`, `cloud check --adc`, `cloud forget-credential` | credential handling | **CLI only, by design**, declared as such in the catalogue (a key file never crosses the Admin API) |
+| `GET cloud-nodes`, `GET cloud-nodes/{name}`, `POST cloud-nodes:check` | `list`, `status`, `check` | read | read |
+| `POST cloud-nodes:plan` | `plan` | operate (stores a plan: at most 20, 15 minutes each) | operate |
+| `POST cloud-nodes/{name}:stop`, `:update`, `:pair` | as named | operate | operate |
+| `POST cloud-nodes/{name}:start` | `start` | risky: spends money | operate, with the second step (`Admin-Step-Up`) and the price confirmed |
+| `POST cloud-nodes:create`, `:resize`, `:destroy`, `:drill`, `:protect` | as named | risky or danger | **interactive only** (CN12): the second step, a `confirm` carrying the plan id or the typed name, and the user's own provider sign-in for the command (§3.1) |
+| `GET cloud-backup`, `POST cloud-backup:now` | `backup status`, `backup now` | read, change | read, operate |
+| `POST cloud-backup:check-passphrase` | `backup check-passphrase` | change | interactive only (a secret crosses) |
+| `POST nodes:move-primary` | `node primary move` | danger | interactive only |
+| none | `create-primary`, `restore`, `check --key-file`, `forget-credential`, the start of a stopped cloud primary | bootstrap and credential handling | **CLI only, by design**, declared in the catalogue: there is no primary to call yet, or the primary is the thing that is down |
 
-- Every action takes `dryRun`; the receipt's log carries the `would:` lines.
-- Once a cloud node is paired it is a member: its own resources (`models`, status) are addressed at `/api/admin/v1/nodes/{cloudNodeId}/…` like any node's. The primary carries them to the cloud node over the forced-command SSH pairing, because the cloud node runs no `ragon web` and so has no Admin API listener: ADMIN_REST_API's fallback row ("target endpoint unavailable … SSH may carry the same registered operation to the target-local runner") applies permanently to a cloud node, with its equal checks of target, grant, confirmation, audit and deduplication, and the receipt names the transport. The overlay carries it. An overlay-only Admin listener on the cloud node is a later option, not this version.
-- **The Admin UI** gains a *Cloud* section on the Nodes page of the managing node: the list with the billing line of §7.4 per node, *Check*, *Plan* (a form for card, region, spot, disk, caps; the result shows every price line), *Create* behind the plan's confirmation, *Start*, *Stop*, *Update*, *Destroy* behind the typed name. An orphan from `cloud list` is shown in red with its *Destroy*. The Ask box may explain a plan's lines; it cannot create, resize or destroy (ADMIN_REST_API: the assistant submits only approved proposals through the ordinary operation).
+- Every action takes `dryRun`.
+- **A card node** has no Admin listener (it runs no `ragon web`). Its own resources (`models`, status) are addressed at `/api/admin/v1/nodes/{cardNodeId}/…` like any node's; the primary carries them over the forced-command SSH pairing, ADMIN_REST_API's fallback row ("target endpoint unavailable … SSH may carry the same registered operation to the target-local runner"), with its checks of target, grant, confirmation, audit and deduplication, and the receipt names the transport.
+- **A cloud primary** runs `ragon web` on its overlay address only (§13.4), so its Admin API is reached like an owned primary's over the overlay.
+- **The Admin UI** gains a *Cloud* section on the primary's Nodes page: the list with the billing line of §7.4 per node, *Check*, *Plan*, *Create*, *Start*, *Stop*, *Update*, *Destroy*; for a cloud primary also *Backups* (age, destination, last drill, *Back up now*, *Check passphrase*, *Run drill*) and *Protection*. An orphan from `cloud list` shows in red with its *Destroy*. The Ask box may explain a plan; it cannot create, resize, destroy or move.
 
 ---
 
 ## 3. Credentials and identity
 
-### 3.1 How `ragon-admin` gets permission
+### 3.1 Two ways in (CN2)
 
-**Recommended default (question CN2): one least-privilege service account, its credential root-owned on the primary behind the root helper, short-lived tokens in memory only.**
+**Interactive: the user's own provider sign-in, per command, never stored.** Create, resize, destroy, protection changes, the drill, restore, the bootstrap and the identity move use it. Two forms:
+- `--sign-in`: the root helper (`ragon-node-root`, verb `cloud-signin`) runs the provider's CLI login (`gcloud auth login --no-launch-browser`) (installed by `host setup` from the provider's signed package archive when `cloud check` first needs it) as a dedicated system user with its configuration in a fresh `0700` folder under `/run`; the user opens the printed link on their own device and pastes the code back. The helper hands one-hour access tokens to the running command on request, and at the command's end revokes the sign-in and deletes the folder. The provider's own CLI client is used, so there is no Dreamference sign-in application.
+- `--token-stdin`, and a token field in the Admin UI: an access token the user printed with the provider's CLI on their own computer or in the browser shell (`gcloud auth print-access-token`). It lives one hour and only in the command's memory; a command that outlives it stops at a resumable point and `create` finishes on a re-run.
 
-1. The customer creates, in the console or with the provider's CLI, one service account for Ragon in the one project (for example `ragon-cloud@<project>.iam.gserviceaccount.com`) and grants it the custom role of §3.2 **on that project only**. `cloud check` prints these steps as commands to copy.
-2. **The key-file route (default).** The customer creates a key for that service account and runs `ragon-admin cloud check --key-file <path>` on the primary: the key is moved (not copied) into place, root-owned (§3.3), and the original is deleted. The owner's own fleet uses this route (owner ruling of 2026-12-09: a key the owner creates, compute rights in one project only, placed by the owner).
-3. **The impersonation route**, for organisations that forbid key creation by policy (Google's secure-by-default organisation policy `iam.disableServiceAccountKeyCreation` **[P]**): the customer grants their own user `roles/iam.serviceAccountTokenCreator` **on that service account only**, signs in once with the provider's CLI (`gcloud auth application-default login`), and runs `cloud check --adc`: the CLI's refresh credential is moved into the same root-owned place and the copy under the home folder is deleted. The helper then mints tokens of the service account by impersonation and nothing else; the user's own wider rights are never used for a cloud call.
-4. Either way `ragon-admin cloud` asks the helper for a one-hour access token of the service account, holds it in memory for one command, and uses nothing else. Ragon never sees a password.
+The user's own rights are used only for the command they typed; nothing keeps them.
 
-Why the key file is the default rather than impersonation: at rest, a key of one narrow service account is worth less to a thief than a user's refresh credential, which carries all of that user's rights in every project; both sit behind the helper, so the narrower one is the default.
+**Unattended: one narrow service account.** Start, stop, the meter's reads, a card node's wake (§7.6), the egress refresh, and writing backups use it. The customer creates it (`ragon-cloud@<project>.iam.gserviceaccount.com`; `cloud check` prints the commands to copy) and grants it the custom role of §3.2 on the one project, plus *create objects* on the backup destination (§13.6). Where its credential lives:
+- **On an owned primary:** a key the user creates, moved into place by `cloud check --key-file` behind the root helper (§3.3). The owner's own fleet uses this route (owner ruling of 2026-12-09).
+- **On a cloud primary:** attached to the primary's machine, so there is **no key file at all**; tokens come from the provider's metadata server, which the host firewall lets only root reach (an owner match on its address), and the helper's `cloud-token` verb reads them.
 
-### 3.2 Least privilege: the exact permissions
+### 3.2 Least privilege: the unattended role
 
-One custom role, `ragonCloudNode`, on the one project. `cloud check` asks the provider which of these the credential holds (`testIamPermissions`) and names any missing one. It cannot list roles that way, so it also asks for a few sentinel permissions the role must **not** have (`iam.roles.list`, `resourcemanager.projects.setIamPolicy`, `compute.projects.setCommonInstanceMetadata`, `compute.instances.setServiceAccount`); holding any of them is a warning that the service account has more than it needs.
+One custom role, `ragonCloudOperate`, on the one project, with an IAM condition limiting it to resources whose names start with `ragon-<manager8>-` (verified by trial row T1). `cloud check` asks the provider which permissions the credential holds (`testIamPermissions`) and warns on sentinel permissions the role must **not** have (`compute.instances.delete`, `compute.instances.setMetadata`, `compute.instances.setDeletionProtection`, `resourcemanager.projects.setIamPolicy`, `compute.projects.setCommonInstanceMetadata`).
 
 | Area | Permissions |
 |---|---|
-| Machines | `compute.instances.create`, `.delete`, `.get`, `.list`, `.start`, `.stop`, `.setMachineType`, `.setMetadata`, `.setLabels`, `.setScheduling`, `.getGuestAttributes`, `.getSerialPortOutput` |
-| Disks | `compute.disks.create`, `.delete`, `.get`, `.list`, `.use`, `.setLabels`, `.resize` |
-| Network | `compute.networks.create`, `.delete`, `.get`, `.list`, `.use`, `.updatePolicy`; `compute.subnetworks.create`, `.delete`, `.get`, `.list`, `.use`, `.useExternalIp`; `compute.firewalls.create`, `.delete`, `.get`, `.list`, `.update`; `compute.addresses.list` (the leak check) |
-| Reading what exists | `compute.zones.list`, `compute.regions.get`, `compute.machineTypes.list`, `compute.acceleratorTypes.list`, `compute.projects.get` (quota), `compute.zoneOperations.get`, `compute.regionOperations.get`, `compute.globalOperations.get`, `serviceusage.services.get` |
-| Images | `compute.images.useReadOnly` on the public image project (granted to every authenticated caller by the provider) |
+| Machines | `compute.instances.get`, `.list`, `.start`, `.stop`, `.setScheduling`, `.getGuestAttributes` |
+| Firewall (egress refresh, §5.4) | `compute.firewalls.get`, `.list`, `.update` |
+| Reading what exists | `compute.zones.list`, `compute.machineTypes.list`, `compute.acceleratorTypes.list`, `compute.disks.list`, `compute.projects.get` (quota), `compute.zoneOperations.get`, `compute.globalOperations.get` |
+| Backup destination (§13.6) | `storage.objects.create` on the one bucket, nothing else: no get, list, delete or overwrite |
 
-**Not granted, deliberately:** anything in IAM (`iam.*`, `resourcemanager.projects.setIamPolicy`), billing (`billing.*`; the price catalogue is public and needs none), service accounts (`iam.serviceAccounts.actAs`: the machine gets no cloud identity, §4.3), storage, KMS, snapshots, images (create), static addresses, routes, Cloud NAT, machine reset. The list is verified by the trial (T1, §10.3) with the provider's policy troubleshooter before it is written into code; a permission found missing there is added in the trial's report, never widened to a predefined role.
+**Not granted, deliberately:** create, delete, `setMetadata` (a startup script in instance data runs as root on the next boot), `setMachineType`, deletion protection, anything in IAM, billing (the price catalogue is public), service accounts, snapshots, reading backups. A stolen unattended credential can start and stop Ragon's machines and add a backup object; it cannot delete, read or take over anything. The interactive sign-in is the user's own account, which already holds those rights.
 
 ### 3.3 Where anything is kept, and who can read it
 
 - **Never in the repository, never in a log, never on a command line, never under the home folder.** The suite fails any test that writes a credential-shaped file under the repository or the test's home.
-- **Both routes:** the credential is installed root-owned, `0600`, in `/etc/dreamference/cloud/<project>.json`, in a root-owned `0700` folder. Two new verbs of the node's root helper (`ragon-node-root`, `docs/dev/node.md`) are the only readers: `cloud-token <project>` mints a one-hour access token **of the one service account recorded beside the credential** and prints the token alone; `cloud-forget <project>` deletes the credential. `ragon-admin host setup` installs the helper and its one-rule sudoers drop-in on the primary when the owner first runs `cloud check` (asking for the password once, as `host setup` does), because the helper exists today only on nodes provisioned with `--role`.
-- **Why not the home folder:** a command an agent runs in the sandbox can read the home folder and, at `/airgapped off`, has the network (SECURITY_REVIEW; REMOTE_ACCESS §1 states the same for the overlay's token). The sandbox runs with `no_new_privs`, so it cannot call `sudo` and cannot reach the helper. An agent running with full access could, which is the same exposure every node secret has and is named in §8.3. An access token lives one hour and only in `ragon-admin`'s memory.
-- **Nothing cloud-related is on the cloud machine**: no key, no token, no attached service account (§4.3).
+- **The unattended key on an owned primary:** root-owned, `0600`, in `/etc/dreamference/cloud/<project>.json`, in a root-owned `0700` folder. The helper's verbs are the only readers: `cloud-token <project>` mints a one-hour token of the one service account recorded beside it; `cloud-forget <project>` deletes it. `ragon-admin host setup` installs the helper and its one-rule sudoers drop-in on the primary when `cloud check` first needs it.
+- **Why not the home folder:** a command an agent runs in the sandbox can read the home folder (SECURITY_REVIEW). The sandbox runs with `no_new_privs`, so it cannot call `sudo` and cannot reach the helper or the metadata server. An agent running with full access could; §8.3 names it.
+- **A card node holds nothing cloud-related:** no key, no token, no attached service account (§4.3).
+- **The backup passphrase** is never stored anywhere (ADMIN_UI §7.17: the node keeps the derived key, `0600`, root-owned on a cloud primary).
 
 ### 3.4 Revocation
 
-- `cloud forget-credential` deletes the credential through the helper (`cloud-forget`), whichever route stored it, and prints the console step that disables the service account (and, for a key, deletes the key at the provider), which revokes every token at once.
-- Removing the `serviceAccountTokenCreator` grant or deleting the service account stops `ragon-admin cloud` from doing anything further; running cloud nodes keep running and still stop themselves (§7.2), because their stops need no credential.
-- A cloud node's own credentials inside Ragon (its overlay peer, its pairing key, its service account on the primary) are revoked by `cloud destroy`, or one by one with `remote revoke`, `node remove` and `node user remove` as for any node.
+- `cloud forget-credential` deletes the owned primary's key through the helper and prints the console steps that disable the service account and delete its keys. On a cloud primary, removing the role from the attached service account revokes it.
+- Running card nodes keep running and still stop themselves (§7.2): their stops need no credential.
+- A card node's credentials inside Ragon (its overlay peer, its pairing key, its service account on the primary) are revoked by `cloud destroy`, or one by one with `remote revoke`, `node remove` and `node user remove`.
 
 ---
 
-## 4. The machine
+## 4. The card node
 
-### 4.1 Machine and card types, and the memory floor
+### 4.1 Machine and card (CN1)
 
-The registry holds a **cloud platform list**: per provider, each machine type Ragon supports, its card, the card's memory, the model entry and recipe it serves, and the minimum driver. `cloud plan` refuses anything not on it (RTX_NODES R4: nothing is half-served). The first list for Google Cloud, before the trial:
+The registry holds a **cloud platform list**: per provider, each machine type Ragon supports, its card, the model entry and recipe it serves, the minimum driver. `cloud plan` refuses anything not on it (RTX_NODES R4: nothing is half-served).
 
-| Machine | Card | Card memory | Generation, FP4 | Price, on demand | Status |
-|---|---|---|---|---|---|
-| `g2-standard-8` | 1 × NVIDIA L4 | 24 GB GDDR6 **[P]** | Ada Lovelace, compute capability 8.9; FP8 yes, **no FP4 tensor cores [P]** | about 0.85 USD/h, spot about 0.23 to 0.60 USD/h by region **[E]** | **Trial only.** Clears the default model's memory floor of about 19 to 20 GB with little room left (§4.2). Whether any engine Ragon ships serves the default model's NVFP4 weights on it is unproven (§10.3). |
-| `g4-standard-48` | 1 × NVIDIA RTX PRO 6000 (Blackwell) | 96 GB GDDR7 **[P]** | compute capability 12.0, FP4 yes **[P]** | about 4.50 USD/h, spot about 0.86 to 2.34 USD/h by region **[E]** | **The owner's ruled cloud card** (RTX_NODES L-RTX-G, Q77, Q122): the DGX Spark's default model through `ragon-serve`'s Linux x64 `sm_120a` build. Depends on that build (RTX_NODES §3.3). |
-| Others (A100, H100, L40S, …) | | | no FP4 tensor cores, or far more expensive | | Not listed. Added only through the trial's evidence and an owner ruling. |
+| Machine | Card | Card memory | Price, on demand | Status |
+|---|---|---|---|---|
+| `g4-standard-48` | 1 × NVIDIA RTX PRO 6000 (Blackwell), compute capability 12.0, FP4 **[P]** | 96 GB GDDR7 **[P]** | about 4.50 USD/h; spot about 0.86 to 2.34 USD/h by region **[E]** | **The only cloud card** (CN1; RTX_NODES L-RTX-G): the default model through `ragon-serve`'s Linux x64 `sm_120a` build (RTX2), proven by the trial (§10.3). |
+| `g4-standard-24` | half an RTX PRO 6000 as a virtual GPU, one zone only **[E]** | 48 GB **[E]** | about 2.59 USD/h **[E]** | Not listed. A trial step if hours are left (T8); listed only on an owner ruling. |
+| Anything else (L4, A100, H100, …) | | | | Not listed (CN1). |
 
-With the 100 USD credit: about 115 running hours on the L4 or about 22 on the G4 at on-demand prices **[E]**; disks bill on top (§7.1).
+The context and session count on the card come only from a measurement (RTX_NODES M3); with 96 GB the default model's floor of about 19 to 20 GB **[E]** leaves room the trial measures (T4).
 
-### 4.2 The memory arithmetic on a 24 GB card, to be replaced by measurement
+### 4.2 Image, drivers and what runs on the machine
 
-| Item | Size |
-|---|---|
-| Card | 24 GB **[P]**, of which about 22.5 GB usable after the driver's reserve **[E]** |
-| Weights of the default model | about 19 to 20 GB (the registry's floor) **[E]** |
-| Drafter | about 1 to 2 GB **[E]** (RTX_NODES §5.1) |
-| Workspaces, graphs | about 2 GB **[E]** |
-| Left for the KV cache | **about 0 to 1 GB [E]** |
+- **The image:** the provider's public Ubuntu 24.04 LTS image for x86-64 (RTX_NODES Q100), pinned by image name in the registry. No image of ours.
+- **The first boot** installs, as root, from pinned sources each checked by SHA-256 or the distribution's signatures: the NVIDIA driver at the registry's minimum (RTX_NODES H2), Docker and NVIDIA's container toolkit, NetBird's client (REMOTE_ACCESS's pinned archive); `node provision --role cloud-engine` adds Ragon's x86-64 release assets of the primary's version (§4.4).
+- **No cloud identity on a card node:** created with no service account and no API scopes, so nothing on it can call the provider's API.
+- **Provider agents kept to the minimum:** instance data `enable-osconfig=FALSE`, `serial-port-enable=FALSE`, `block-project-ssh-keys=TRUE`, `enable-oslogin=FALSE`, `enable-guest-attributes=TRUE` (for the host keys, then turned off, §4.4). The guest agent stays (first-boot script, shutdown, host keys). No monitoring or logging agent.
+- **Boot without anyone signed in:** the account `ragon` has lingering on; the gate, the engine and NetBird's client start at boot. A new public address after a stop and start does not matter: NetBird reconnects, everyone uses the overlay name.
 
-So even if the weights run, the default recipe with its drafter leaves almost nothing for context on an L4; without the drafter, a few GB. The trial measures this (T4) and the spec does not promise a context on an L4. The registry gets a context and a session count for a cloud card only from a measurement (RTX_NODES M3).
+### 4.3 What a card node holds
 
-### 4.3 Image, drivers and what runs on the machine
-
-- **The image:** the provider's public Ubuntu 24.04 LTS image for x86-64 (the Linux RTX test distribution, RTX_NODES Q100), pinned by image name in the registry and refreshed by `cloud update`. No image of ours.
-- **The first boot** (§4.4) installs, as root, from pinned sources each checked by SHA-256 or the distribution's signatures: the distribution's NVIDIA driver at the registry's minimum (RTX_NODES H2), Docker and NVIDIA's container toolkit, NetBird's client (REMOTE_ACCESS's pinned archive), and Ragon's x86-64 release assets of the version the primary runs, installed by `node provision --role cloud-engine` (§4.4). The node then runs exactly as a Linux RTX node (RTX_NODES §3.3, §7.2).
-- **No cloud identity on the machine:** created with no service account and no API scopes, so nothing on it can call the provider's API. A compromised cloud node cannot create, read or delete anything in the project.
-- **Provider agents, kept to the minimum:** instance metadata `enable-osconfig=FALSE` (no inventory reporting), `serial-port-enable=FALSE` (no interactive serial console), `block-project-ssh-keys=TRUE` and `enable-oslogin=FALSE` (no account the project's admins push in), `enable-guest-attributes=TRUE` (for the host keys, §4.4). The provider's guest agent stays: it runs the first-boot script and shutdown, and publishes the host keys. No monitoring or logging agent is installed.
-- **Boot without anyone signed in:** the node's account (`ragon`) has lingering on; the model gate, the engine and NetBird's client are services that start at boot, as on a GB10 node (RTX_NODES §0.2). After a stop and start the machine gets a new public address and nothing cares: NetBird reconnects, clients use the overlay name.
+Nothing but the model, the engine images, the node id, its pairing and overlay keys, its service account's key (§4.4 step 7) and logs without prompt text. No chat history (sessions live on clients), no repositories (no jobs), no forge, no messenger state.
 
 ### 4.4 Creating it: the sequence, and how the first contact is trusted
 
 1. **Network and rules** (§5.2), marked as the node's.
-2. **The join key.** On the primary (the overlay's control plane), `create` mints a one-line join of REMOTE_ACCESS §4.5 with a one-use, non-ephemeral key valid **30 minutes**, bound to the NetBird group `ragon-cloud` only (the key's auto-group, §5.6), and the peer name `ragon-cloud-<name>` (renamed to `ragon-<node id>` at provisioning, as for any node).
-3. **The machine** is created with two pieces of instance data: the first-boot script (public: no secret in it) and the join line under its own key. The first-boot script, in this order: (a) the account `ragon` with **the managing node's public key** in `authorized_keys`, the sshd drop-in that allows keys only (`00-ragon-key-only.conf`), the host firewall with the `DOCKER-USER` rule made persistent (§5.2), and `apt-daily` and `unattended-upgrades` timers disabled (updates come only through `cloud update`, §6.1); (b) NetBird's client from the pinned archive and the join line with `--setup-key-file`; (c) the rest of §4.3 (driver, Docker, the toolkit) and a readiness marker; (d) a marker so it never runs again. The machine is thus protected before it is on the overlay, and the key is spent within the first minute or two of boot, not after a driver install. `create` waits for the readiness marker (read over SSH) before step 6.
-4. **The join key's exposure, stated:** instance data is readable by anything on the machine (until removed) and by anyone with `compute.instances.get` in the project, and it stays in the provider's records of the instance. The key is one use, spent within minutes, and dead after 30 minutes whether spent or not; a peer that spent it lands in `ragon-cloud`, which reaches almost nothing (§5.6). As soon as the peer shows connected, `create` clears the instance data (`clear_boot_data`): it deletes the join key, and **overwrites** `startup-script`, `shutdown-script`, `startup-script-url` and `user-data` with a script that does nothing, because a machine with no instance-level startup script would run a **project-wide** one on its next boot **[P]**. If the peer does not connect within 30 minutes, `create` stops, revokes the key, and reports; a re-run mints a new one.
-5. **The host key, without trust on first use.** The provider's guest agent publishes the machine's SSH host keys as guest attributes; `create` polls them through the provider's authenticated API (`host_keys`) until they appear, and pins them in the pairing's known-hosts under a temporary alias `ragon-cloud-<name>`, then sets `enable-guest-attributes=FALSE`. The first SSH goes to the peer's overlay name with that alias. A host key that differs from the attested one ends `create` **and revokes the peer at once** (`remote revoke`), so a machine that answered in its place is not left on the overlay. When provisioning has made the node id, the known-hosts entry is re-keyed to `HostKeyAlias=ragon-node-<id>` as for every paired node (NODE §18.6).
-6. **No password exists, and no general `sudo` is left.** The first-boot script, running as root, does every root step itself, including the swap file, the `host setup` values (§4.6), and the root helper with its one-rule sudoers drop-in that `node provision --role` installs (FLEET's `--role` exception, `docs/dev/node.md` step 4). Then `node provision <overlay name> --user ragon --role cloud-engine`, a new role beside `night` and `engine`, runs from the primary. **What the new role changes** from the GB10 roles: no `/etc/dgx-release` check (the platform is the cloud card's registry entry instead); the release's **x86-64** assets, downloaded on the cloud node during the egress window (§5.4), never the primary's own (arm64) bundle; no password step (already done); no `node enable`, no SearXNG, no forge, no `cmake` or `nvcc`, no Night Shift directories; and steps 7 and 8 run inside the role, over the managing node's login. **Only at the very end**, once `server start` has passed and a call through the forced-command pairing (`status`) works, the managing node's unrestricted key is **removed** from `authorized_keys`, so the only key left is the restricted pairing key. A re-run of `create` first asks the pairing for `status` and skips what is done. No `NOPASSWD` rule beyond the helper's is ever written (FLEET decision 3).
-7. **Pairing and accounts:** the forced-command pairing of NODE §13.2 (the key restricted to `ragon-admin node serve-job`); `node primary <primary id> --via <primary's overlay name>` on the cloud node, pinning the primary's gate CA over the pairing (there is no advertisement to find the primary by, AUTH §7); `[node] auth_enforce = true` on the cloud node from its first release (§6.4). The secondary's service account of AUTH §13 (`ragon-node-<id8>`, role user) is created **by the primary itself, locally, during `create`**, not by a request from the cloud node, and its key is placed over the pairing (0600 in the node's state folder): `server start`'s canary, the readiness table's checks and the egress audit on the cloud node use it under `auth_enforce = true`, and it lets the primary's limiter count each client behind the cloud node separately (ENTERPRISE_AUTH §6.1 trusts a forwarded client address only with a live service key; without one the whole node would be one source, and one user's wrong passwords would throttle everyone on it). Because a compromised cloud node could invent forwarded addresses, the primary accepts one from a `ragon-cloud` peer only when it is the overlay address of an enrolled client, and adds an aggregate cap per cloud peer and per target account or code (§5.6 point 4). The key can do nothing a user-role account cannot, and the overlay policy keeps it away from every owned node's inference (§5.6); `destroy` removes it.
-8. **Model** (§4.5), `server start` through the gate's checks (the canary and the tool call), the removal of the unrestricted key (step 6), egress closed (§5.4), then the billing line.
+2. **The join key.** On the primary (the overlay's control plane), `create` mints a one-line join of REMOTE_ACCESS §4.5 with a one-use, non-ephemeral key valid **30 minutes**, bound to the NetBird group `ragon-cloud` only, and the peer name `ragon-cloud-<name>` (renamed to `ragon-<node id>` at provisioning).
+3. **The machine** is created with the first-boot script (public: no secret in it) and the join line under its own key. The first-boot script, in this order: (a) the account `ragon` with **the primary's public key** in `authorized_keys`, sshd keys only, the host firewall with the persistent `DOCKER-USER` rule (§5.2), the `apt-daily` and `unattended-upgrades` timers off (updates only through `cloud update`); (b) NetBird's client and the join; (c) driver, Docker, toolkit, swap file, `host setup`'s values and the root helper with its one-rule sudoers drop-in, then a readiness marker; (d) a marker so it never runs again. `create` waits for the readiness marker (over SSH) before step 6.
+4. **The join key's exposure:** instance data is readable on the machine and by anyone with `compute.instances.get` in the project, and stays in the provider's records. The key is one use, spent within minutes, dead after 30 minutes; a peer that spent it lands in `ragon-cloud`, which reaches almost nothing (§5.6). As soon as the peer connects, `create` clears the instance data (`clear_boot_data`): it deletes the join key and **overwrites** `startup-script`, `shutdown-script`, `startup-script-url` and `user-data` with a script that does nothing, because a machine with no startup script of its own runs a **project-wide** one **[P]**. A peer that does not connect within 30 minutes: `create` stops, revokes the key, and reports.
+5. **The host key without trust on first use.** The guest agent publishes the SSH host keys as guest attributes; `create` reads them through the provider's authenticated API and pins them under a temporary alias, then sets `enable-guest-attributes=FALSE`. A host key that differs ends `create` **and revokes the peer at once**. After provisioning the entry is re-keyed to `HostKeyAlias=ragon-node-<id>` (NODE §18.6).
+6. **No password and no general `sudo`.** `node provision <overlay name> --user ragon --role cloud-engine` runs from the primary. What the role changes from the GB10 roles: no `/etc/dgx-release` check (the cloud card's registry entry instead); the release's **x86-64** assets downloaded on the node during the egress window, never the primary's own bundle; no password step; no `node enable`, no SearXNG, no forge, no Night Shift folders. **At the very end**, once `server start` passed and a forced-command `status` works, the primary's unrestricted key is **removed**, so the only key left is the restricted pairing key. No `NOPASSWD` rule beyond the helper's (FLEET decision 3).
+7. **Pairing and accounts:** the forced-command pairing of NODE §13.2; `node primary <primary id> --via <primary's overlay name>` with the primary's gate CA pinned over the pairing; `[node] auth_enforce = true` (§6.4); `endpoint_only` on (SINGLE_ENDPOINT S1.7), so it answers only the primary (its service key and overlay address) and loopback. Its service account (`ragon-node-<id8>`, AUTH §13) is created **by the primary itself, locally**, and its key placed over the pairing; `server start`'s canary and the egress audit on the card node use it.
+8. **Model** (§4.5), `server start` through the gate's checks (the canary and the tool call), the unrestricted key removed, egress closed (§5.4), the node added to the primary's endpoint backends, then the billing line.
 
 ### 4.5 Disks and the model
 
-- **Two disks:** a boot disk of 50 GB (the system, Ragon, a 16 GB swap file) and a separate **model disk** of 160 GB by default (`--disk-gb`), mounted by its UUID, holding the hub cache (`HF_HOME`) and Docker's data root (the engine images). The default model is about 22.4 GiB with its drafter and embedding model and an engine image can be tens of GB (`docs/dev/remote-access.md`, `docs/dev/node.md`); `plan` reads the sizes from the registry for the chosen recipe and refuses a disk with less than 20 GB to spare. `cloud destroy --keep-model-disk` keeps the model disk for the next `create`, which then skips the download.
-- **Where the model comes from** (question CN10):
-  - **Default: from Hugging Face at the pinned revision, checked against the managing node** (`--model-source hf`, `docs/dev/node.md`: the cloud node downloads the public weights at the commit the managing node's cache holds, hashes every file, the managing node compares each with its own, and only a missing or differing file is sent over the overlay). Fast and free inbound at the provider. **Air-gap consequence:** the cloud node contacts Hugging Face, the container registry and the Ubuntu and NVIDIA archives during provisioning and updates. These are the cloud node's declared exceptions (§5.4); the managing node and its agents contact none of them.
-  - **`--model-source copy`:** the managing node sends the folder over the overlay (`node sync-model`), about 22.4 GiB for the default model (`docs/dev/remote-access.md`). Time is the managing site's upload speed; a relayed path sends every byte through the relay box. This is the route for a customer whose policy forbids the cloud node any download; the engine images and the distribution's packages still come from their registries unless the customer mirrors them (out of scope).
-- **Nothing else is kept on a cloud node's disks by default**: no chat history (a client's sessions live on the client), no repositories (no jobs), no forge, no messenger state. The gate's and the engine's logs carry no prompt text (a test row, §9.1).
+- **Two disks:** a boot disk of 50 GB (system, Ragon, a 16 GB swap file) and a **model disk** of 160 GB by default (`--disk-gb`), holding the hub cache and Docker's data root. The G4 series takes Hyperdisk Balanced, not the older persistent disks **[E]** (T1 confirms the type and its price). `cloud destroy --keep-model-disk` keeps the model disk for the next `create`.
+- **Where the model comes from (CN10): downloaded in the cloud from the public source, checked.** The card node downloads the public weights at the revision the registry pins and checks every file's SHA-256 against the release's model manifest; on an owned primary the hashes are also compared with its own cache. Air-gap consequence: the card node contacts Hugging Face, the container registry and the Ubuntu and NVIDIA archives while provisioning and updating, as declared exceptions (§5.4); the primary and its agents contact none of them.
+- **`--model-source copy`** (owned primary only): the primary sends the folder over the overlay (`node sync-model`), for a customer whose policy forbids the download.
 
-### 4.6 Host safety on a cloud machine
+### 4.6 Host safety
 
-- **What applies:** `check_host_safety()` before a load and the PSI watchdog during it, as on a Linux RTX node (RTX_NODES §3.3, D3): the card's memory is bounded by the engine's own budget (E3), the host's by the memory-capped scope. `host setup`'s values (a swap file, the `sysctl` values, `earlyoom`) are applied by the first boot as root; a provider image ships without swap, so the first boot makes a 16 GB swap file on the boot disk (a discrete card's host needs far less than a GB10's 64 GB, RTX_NODES D3; the size is the registry's for the platform and confirmed by measurement).
-- **What does not:** the unified-memory freeze of a GB10 (a discrete card), Wi-Fi power saving (`WifiPowerSave` is skipped: no Wi-Fi), smart plugs (`node power-cycle` on a cloud node runs `cloud stop --now` then `cloud start`, not a plug; question CN13).
-- **A hung cloud node** is recovered by `cloud stop --now` and `cloud start`: the provider can always stop a machine that no longer answers, which an owned node cannot do without a plug.
+- `check_host_safety()` and the PSI watchdog as on a Linux RTX node (RTX_NODES §3.3, D3); the first boot applies `host setup`'s values and a 16 GB swap file (the size confirmed by measurement).
+- No GB10 unified-memory freeze, no Wi-Fi, no smart plug: `node power-cycle` on a card node runs `cloud stop --now` then `cloud start` (CN13).
+- A hung card node is recovered by `cloud stop --now` and `cloud start`.
 
 ### 4.7 Spot machines and interruptions
 
-- **Default: on demand** (question CN8). `--spot` is allowed and recommended only for a node used as a lane.
-- **An interruption** (the provider reclaims the machine with about 30 seconds' notice **[P]**) is configured to **stop**, not delete, so the disks and the node's identity survive. The shutdown script stops admission at the gate and lets in-flight requests fail fast with `503` and `Retry-After`. What the user sees: an interactive session on that node ends with "the node stopped answering" (as when a LAN node is switched off); a Night Shift or SWE-bench task on that lane is retried on another lane as for a lost lane. Nothing restarts the machine by itself; `cloud status` says "stopped by the provider (spot)" and `cloud start` brings it back when capacity exists.
+- **Off by default (CN8).** `--spot` is allowed for card nodes used as lanes. A cloud primary is never spot.
+- **An interruption** (about 30 seconds' notice **[P]**) is configured to **stop**, not delete. The shutdown script stops admission at the gate; in-flight requests fail with `503` and `Retry-After`. The primary's endpoint places the next turn on another member, or wakes the node again when capacity exists (§7.6).
 
 ---
 
@@ -251,55 +259,52 @@ So even if the weights run, the default recipe with its drafter leaves almost no
 
 ### 5.1 Prerequisite: remote access on the primary
 
-A cloud node joins the overlay of REMOTE_ACCESS: the control plane on the primary, the relay and pass-through on the customer's box, under the customer's DNS name. `cloud check` refuses until `ragon-admin remote status` is clean on the primary. The relay box may be a small machine in the same project; it stays REMOTE_ACCESS's, set up by `remote setup`.
+A cloud node joins the overlay of REMOTE_ACCESS: the control plane on the primary, the relay and the pass-through on the box, under the customer's DNS name. `cloud check` refuses until `ragon-admin remote status` is clean on the primary. A cloud primary brings its own box (§13.3).
 
 ### 5.2 Firewalls created and removed with the node
 
-- **Never the project's `default` network.** It carries rules that admit SSH, RDP and ICMP from anywhere **[P]**. `create` makes a network of its own per cloud node (`ragon-<manager8>-<name>`), one subnet, both marked as the node's (§2.1).
-- **Provider firewall:** **no ingress rule at all** (the provider's implied rule denies all inbound); egress as in §5.4. `create` refuses to proceed if any ingress rule other than its own deny rule exists on that network, and `status` re-checks it every time ("an inbound rule appeared on ragon-<name>: <rule>; remove it or run `cloud destroy`").
-- **Host firewall (the second layer):** `ufw` on the machine denies all inbound on the public interface and allows inbound only on NetBird's interface, where the gate and sshd listen. **`ufw` alone is not enough:** a port Docker publishes (the gate's `0.0.0.0:8000`) is forwarded by Docker's own NAT rules before `ufw`'s input rules see it **[P]**. So the first boot also writes the drop rule into Docker's `DOCKER-USER` chain, IPv4 and IPv6, **persistently** (in `ufw`'s `after.rules` and `after6.rules`, so it is back after every stop and start): anything arriving on an interface other than NetBird's and loopback for a published port is dropped. This changes NODE §4's binds for this profile, and `node enable` (the mDNS advertisement) is never run on a cloud node (there is no LAN to advertise on). It is a row in §12, and the gate row G3 tests it from inside the provider's network, where the provider's firewall does not stand in front.
-- **Public address:** one ephemeral external address, needed for egress only (the overlay and downloads). It accepts no inbound connection at either layer. The alternative, no public address with the provider's NAT gateway, costs more per hour and per byte **[E]** and adds permissions; it is the option for a customer whose policy forbids public addresses (question CN5).
+- **Never the project's `default` network.** It admits SSH, RDP and ICMP from anywhere **[P]**. Each node gets its own network `ragon-<manager8>-<name>` and one subnet.
+- **Provider firewall:** **no ingress rule** on a card node's network (the implied rule denies inbound); egress as in §5.4. `create` refuses to proceed if any ingress rule exists there, and `status` re-checks every time. A cloud primary's network carries only the box's rules, each limited to the box's network tag (§13.3); `status` names any rule whose target is not the box.
+- **Host firewall:** `ufw` denies inbound on the public interface and allows it only on NetBird's interface. Because a port Docker publishes bypasses `ufw`'s input rules **[P]**, the first boot also writes the drop rule into Docker's `DOCKER-USER` chain, IPv4 and IPv6, persistently (`ufw`'s `after.rules` and `after6.rules`). This is a new bind profile in NODE §4 (§12); `node enable` (mDNS) is never run on a cloud node.
+- **Public address:** one ephemeral external address, for egress only. It accepts nothing at either layer.
 
 ### 5.3 What stands in for mDNS
 
 | On a LAN | For a cloud node |
 |---|---|
-| A browse finds `_ragon-node._tcp` | Nothing is browsed. The node's name is its overlay name `ragon-<node id>.netbird.selfhosted`, carrying its id, resolved by NetBird's DNS only while NetBird reports management connected (REMOTE_ACCESS §5). |
-| The pairing record has no address; a browse resolves the id at each use | The pairing record holds `overlay_name`, written by `node provision`; every connection (lanes, `node run`, `sync-model`, Night Shift, the Admin API's node-to-node calls) resolves that name and never browses (`docs/dev/remote-access.md`, "Night and benchmark tooling by overlay name"). |
-| The advert's TXT names the model, state and `auth=primary` | The primary's node list (§5.5) and the node's own `/v1/models` and `/ragon/v1/info` over the overlay, under the pin. |
-| A client meets a new node by browsing and asks the user | A client learns a cloud node only from the primary's list or by `ragon node use <overlay name>` typed by the user (REMOTE_ACCESS §5); never from NetBird's peer list by itself. |
+| A browse finds `_ragon-node._tcp` | Nothing is browsed. The node's name is `ragon-<node id>.netbird.selfhosted`, resolved by NetBird's DNS while management is connected (REMOTE_ACCESS §5). |
+| The pairing record has no address | The pairing record holds `overlay_name`, written by `node provision`; lanes, `node run`, `sync-model` and the Admin API's node-to-node calls resolve that name and never browse. |
+| The advert's TXT names the model and state | The primary's endpoint lists the card node's model in its `/v1/models` (SINGLE_ENDPOINT §3.1) and routes to it; there is nothing to advertise. |
+| A client meets a new node by browsing | A client never addresses a card node: it uses the primary's endpoint, and the card node refuses direct clients (`endpoint_only`). No new pin source is needed: the client pins only the primary. |
 
-### 5.4 Egress the node needs, and the audit's view of it
-
-**Recommended default (question CN5): egress open only while provisioning and updating, then locked.**
+### 5.4 Egress, and the audit's view of it (CN5)
 
 | Window | Allowed out | Why |
 |---|---|---|
-| Provisioning and `cloud update` | everything (the provider's default egress rule) | the Ubuntu and NVIDIA archives, Docker's and NVIDIA's repositories, the container registry for the engine image, GitHub releases for Ragon, NetBird's release archive, Hugging Face for the model |
-| In service (the rest of the time) | the addresses, IPv4 and IPv6, that the control plane's name and the relay's name (REMOTE_ACCESS §15.5: they may differ) resolve to, on 443/TCP, 33080/TCP+UDP and 3478/UDP; the provider's metadata server, which also answers the machine's DNS and time **[P]** (the provider's network always allows it; the host firewall allows it explicitly) | the overlay only: the control plane through the box, the relay, STUN. Peer-to-peer WireGuard to a client's own public address is not allowed, so traffic between a client and the cloud node is relayed through the box; the secondary's forwarded sign-in calls to the primary ride the same relayed tunnel |
+| Provisioning and `cloud update` | everything | the Ubuntu and NVIDIA archives, Docker's and NVIDIA's repositories, the container registry, GitHub releases for Ragon, NetBird's archive, Hugging Face |
+| In service | the addresses, IPv4 and IPv6, that the control plane's and the relay's names resolve to, on 443/TCP, 33080/TCP+UDP and 3478/UDP; the provider's metadata server (also DNS and time) **[P]** | the overlay only; traffic between a peer and the card node is relayed by the box |
 
-- `--egress open` keeps the default egress rule for a node whose owner prefers peer-to-peer paths (lower latency, no load on the box) over a closed node; `cloud status` then says "egress: open".
-- `cloud update` opens egress, runs, and closes it again; a failure closes it too. The window is logged with its start and end.
-- **The box can move.** A replaced box (REMOTE_ACCESS §3: `remote setup` on another box under the same name) has new addresses. The egress rule is rewritten from the two names at every `cloud start` (before the machine boots) and `cloud update`, and `remote setup` on the primary rewrites it for every cloud node. `cloud status` only reads: it reports a stale rule ("egress rule names old box addresses; `cloud start` or `cloud update` rewrites it").
-- **The egress audit:** on the cloud node, `ragon-admin audit egress` runs as on any node: the agent's traced session still reaches loopback only. The report gains the cloud node's declared exceptions in the SIGNAL §10 pattern, one line each: "Cloud node: NetBird reaches the relay box and the overlay's peers", "Cloud node: the provider's metadata server (guest agent)", and while the window is open, "Cloud node: update window open (archives, registries, Hugging Face)". On the managing node a new declared exception: "Cloud management: `ragon-admin cloud` reaches the provider's API (`compute.googleapis.com`, `cloudresourcemanager.googleapis.com`, `iamcredentials.googleapis.com` on the impersonation route, `cloudbilling.googleapis.com` for the public price catalogue, and the token endpoint `oauth2.googleapis.com`) when a cloud command runs"; it never runs inside a traced session and never from an agent.
-- **No telemetry**, on either side. The provider's own billing and audit logs exist in the customer's project (§8.2).
+- `--egress open` keeps the default egress for a node whose owner prefers peer-to-peer paths; `status` then says "egress: open".
+- `cloud update` opens egress, runs, closes it; a failure closes it too.
+- **The box can move.** The egress rule is rewritten from the two names at every `cloud start` and `cloud update`, and `remote setup` rewrites it for every cloud node. `cloud status` only reports a stale rule.
+- **A cloud primary's egress** is listed in §13.4.
+- **The egress audit:** on a card node, the agent's traced session still reaches loopback only; the report gains the declared exceptions "Cloud node: NetBird reaches the relay box", "Cloud node: the provider's metadata server", and while open, "Cloud node: update window open". On the primary: "Cloud management: `ragon-admin cloud` reaches the provider's API (`compute.googleapis.com`, `cloudresourcemanager.googleapis.com`, `cloudbilling.googleapis.com`, `storage.googleapis.com`, `oauth2.googleapis.com`) when a cloud command or the backup runs"; never from a traced session or an agent.
+- **No telemetry**, on either side.
 
-### 5.5 How clients find the cloud node
+### 5.5 How clients reach a card node
 
-- **Lanes:** Night Shift and SWE-bench on any owned node use a paired cloud node as a lane like any paired node (`[night|swe_bench] nodes`, NODE §12.3); nothing changes for them.
-- **Interactive clients:** `ragon node use ragon-<node id>.netbird.selfhosted` on a client already enrolled in the overlay. The client needs the cloud node's gate CA pinned (REMOTE_ACCESS §16.4.1): it comes from the primary, which received it over the pairing at provisioning and serves it in its node list (below) under the primary's own pinned TLS. That makes **the pinned primary's node list a new pin source**, an addition to REMOTE_ACCESS §16.4.2 listed in §12. A client without a pin is refused (REMOTE_ACCESS §16.4.1), exactly as for any overlay host.
-- **The directory (a row of §12):** the primary's `GET /ragon/v1/nodes` (AUTH §7, already proxied by every secondary) gains, for nodes it paired over the overlay and only for a signed-in caller, the overlay name, the node id, **the gate CA certificate in full** (the launcher passes it to Codex as `CODEX_CA_CERTIFICATE`), the model and the state. `ragon node list` shows those nodes under "on the VPN" and `ragon node use <name>` adopts one with the pin taken from that list. The least-loaded choice of NODE §6 (owner Q108) never picks a cloud node by itself: a cloud node is used by a client only when chosen.
+Through the primary only. The primary's endpoint lists the card node among its backends (SINGLE_ENDPOINT §2) once `create` added it, places sessions on it by load and stickiness, and the card node refuses anyone else (`endpoint_only`). Lanes on other owned nodes (Night Shift, SWE-bench) use it directly over the pairing as SINGLE_ENDPOINT §1.1 keeps for node jobs. A stopped card node is listed as "stopped, starts on request" (§7.6).
 
-### 5.6 The overlay's access policy for cloud peers
+### 5.6 The overlay's access policy for cloud peers (CN6)
 
-REMOTE_ACCESS §10 keeps NetBird's default policy (every peer may reach every peer) and calls "clients to node only" a later refinement. NetBird's default policy admits the group *All*, and every peer is in *All*, the cloud node included **[P]**: a group of its own does not confine it while that policy exists. With a cloud node in the overlay, a machine on someone else's hardware would reach every owned node's and every client's ports. **This is the hardening item this feature needs before 3.0 (question CN6).** Recommended default, applied on the primary's control plane when the first cloud node is created:
+NetBird's default policy admits the group *All*, and every peer is in *All* **[P]**. With a card node in the overlay, a machine on someone else's hardware would reach every peer's ports. So, applied on the control plane when the first cloud node is created (brought forward from 3.0 for cloud nodes only):
 
-1. **Groups.** NetBird's policies name groups, not peers. Every existing peer is put in one of three groups: `ragon-primary` (the primary alone), `ragon-owned-nodes` (the other owned nodes) and `ragon-owned-clients` (enrolled laptops, desktops, phones); join keys minted from then on carry the matching auto-group (`remote code` asks which kind when it cannot tell), and a cloud node's carries `ragon-cloud` only (§4.4).
-2. **The default policy is replaced**: *All ↔ All* is disabled and policies among the three owned groups (all ports, both ways) take its place, so nothing changes between owned peers.
-3. **Cloud policies:** `ragon-primary` and `ragon-owned-nodes → ragon-cloud` on the gate's port and sshd (management, pairing, lanes); `ragon-owned-clients → ragon-cloud` on the gate's port only; `ragon-cloud → ragon-primary` on the gate's port only (the secondary's forwarded sign-in routes, AUTH §7). Nothing else from `ragon-cloud`; no `ragon-cloud ↔ ragon-cloud`.
-4. **The primary's gate narrows what a cloud peer may ask.** A request arriving from an overlay address of a `ragon-cloud` peer is answered only on the routes a secondary forwards and the token check (`/oauth/*`, the device routes, `/.well-known/*`, `/ragon/v1/users/me`, `/ragon/v1/info`, and `GET /ragon/v1/nodes` with a signed-in bearer for the directory of §5.5); inference, node registration (`POST /ragon/v1/nodes`: the primary registers a cloud node's service account itself, §4.4 step 7) and everything else are refused with `403`. Those routes are rate limited by the enterprise hardening already in 0.9.11 (ENTERPRISE_AUTH §6.1), plus an aggregate cap per cloud peer and per target account or code; a forwarded client address from a cloud peer counts only when it is an enrolled client's overlay address. **How the gate knows a cloud peer:** `cloud create`, `start` and `destroy` write the cloud peers' overlay addresses (read from the primary's own management) into the gate's configuration and reload it; the gate must see the overlay source address unchanged, and where a container's port proxy would hide it, the primary's host firewall admits `ragon-cloud` sources to the gate's port and nothing else and the gate refuses to start the rule set rather than run without it (fail closed).
+1. **Groups.** Every peer is put in one of `ragon-primary` (the primary alone, owned or in the cloud), `ragon-nodes` (owned members), `ragon-clients` (enrolled laptops, desktops, phones) and `ragon-cloud` (card nodes). Join keys carry the matching auto-group; a card node's carries `ragon-cloud` only.
+2. **The default policy is replaced:** *All ↔ All* is disabled and policies among `ragon-primary`, `ragon-nodes` and `ragon-clients` (all ports, both ways) take its place, so nothing changes between owned peers. Order: the new policies are created and checked (a client still reaches the primary) before *All ↔ All* is disabled; a failure re-enables it.
+3. **Card-node policies:** `ragon-primary → ragon-cloud` on the gate's port and sshd (management, pairing, the endpoint); `ragon-nodes → ragon-cloud` on the gate's port and sshd (lanes, `cloud pair`); `ragon-cloud → ragon-primary` on the gate's port only. Nothing from clients to `ragon-cloud`; no `ragon-cloud ↔ ragon-cloud`.
+4. **The primary's gate narrows what a card node may ask.** A request from a `ragon-cloud` peer's overlay address is answered only on the routes a secondary forwards and the token check (`/oauth/*`, the device routes, `/.well-known/*`, `/ragon/v1/users/me`, `/ragon/v1/info`); everything else is refused with `403`. Those routes are rate limited (ENTERPRISE_AUTH §6.1), plus an aggregate cap per card node; a forwarded client address from a card node counts only when it is an enrolled client's overlay address. The gate learns the card nodes' overlay addresses from `cloud create`, `start` and `destroy`, which write them into its configuration and reload it; where a container proxy would hide the source address, the primary's host firewall admits `ragon-cloud` sources to the gate's port only and the gate refuses to start without that rule (fail closed).
 
-`remote status` lists the groups and policies and flags a peer in no group. `cloud destroy` of the last cloud node removes the cloud policies and the gate rule; the three owned groups and their policies stay. Order matters: the owned groups' policies are created and checked (an owned client still reaches the primary) before *All ↔ All* is disabled, and a failure re-enables it.
+`remote status` lists the groups and policies and flags a peer in no group. When the last card node is destroyed the card-node policies go; the groups stay.
 
 ---
 
@@ -307,33 +312,31 @@ REMOTE_ACCESS §10 keeps NetBird's default policy (every peer may reach every pe
 
 ### 6.1 Pairing without a LAN
 
-NODE §13.2's pairing is used unchanged except for two points, both already in the overlay path: the node is reached by its overlay name, not a browse; and the host key is pinned from the provider's attestation (§4.4), not from a first login with a password. REMOTE_ACCESS decision 4 ("enrolment happens on the trusted LAN, or not at all") was already widened by its §4.5 for a machine at another site; a cloud node uses §4.5 with the instance data as the channel instead of an end-to-end encrypted message to the owner, and §4.4 states that channel's exposure. REMOTE_ACCESS's non-goal "no node-to-node jobs over the overlay" (§10) was overtaken in practice by provisioning, lanes and Night Shift over `overlay_name`; this spec relies on that path for pairing and lanes only, and keeps jobs off by default (§6.3).
+NODE §13.2's pairing is used with two differences, both already on the overlay path: the node is reached by its overlay name, and the host key is pinned from the provider's attestation (§4.4). REMOTE_ACCESS decision 4 ("enrolment happens on the trusted LAN, or not at all") was widened by its §4.5 for a machine at another site; a card node uses §4.5 with the instance data as the channel, and §4.4 states its exposure.
 
-**The primary's key, and two new operations.** The primary's pairing key on a cloud node runs the forced command with a dedicated flag, `serve-job --primary`, in its `authorized_keys` line; no operation ever writes that flag, so no other key can gain it (it is not the `--key <tag>` label, NODE §15.3, which `authorize-peer` does write). The forced command accepts two operations from that key alone, refusing them from any other:
-- `authorize-peer <public key> <node id>`: adds another owned node's pairing key as one `restrict,command="… serve-job --key <node id>"` line; the key must be a single `ssh-ed25519 <base64>` token (no options, no spaces beyond that, no newline) and the node id lowercase hex of the node-id length, or the call is refused. `cloud destroy` and `node remove` drop it.
-- `self-update <version>`: the update of §2.2. The version must be a release version **equal to or newer than** the installed one (no downgrade). The node downloads that release's x86-64 assets, refuses any file whose checksum is not in the release's signed list, installs the wheel with its dependencies from the release's signed, hash-pinned set only (never a plain index lookup), pulls the engine image the new recipe pins by digest and restarts the gate and engine (`server start`) **before** the primary closes egress, then calls the root helper's new verb `os-security-update`: no arguments, a clean environment, the distribution's security updates only, and a reboot when the system asks for one or an NVIDIA package changed, after which `cloud update` verifies again. This is how a cloud node is updated after `create` removed the managing node's unrestricted key (§4.4 step 6): there is no shell login to a cloud node at all.
+**The primary's key, and two new operations.** The primary's pairing key on a card node runs the forced command with a dedicated flag, `serve-job --primary`, in its `authorized_keys` line; no operation writes that flag. The forced command accepts two operations from that key alone:
+- `authorize-peer <public key> <node id>`: adds another owned node's pairing key as one `restrict,command="… serve-job --key <node id>"` line; the key must be a single `ssh-ed25519 <base64>` token and the node id lowercase hex of the node-id length, or the call is refused.
+- `self-update <version>`: the version must be equal to or newer than the installed one. The node downloads that release's x86-64 assets, refuses any file whose checksum is not in the release's signed list, installs the wheel from the release's signed, hash-pinned set only, pulls the engine image the new recipe pins by digest and restarts (`server start`) **before** the primary closes egress, then calls the root helper's verb `os-security-update` (no arguments, the distribution's security updates only, a reboot when needed). There is no shell login to a card node at all (CN15: allowed, reversing FLEET §8.3 for cloud nodes only).
 
-This is a narrow, early piece of NODE §15.3's option 2 (an owner key besides client keys), limited to cloud nodes. `self-update` **reverses FLEET §8.3** ("adds no operation that installs anything through" the pairing key) for cloud nodes only; the alternative is to keep an unrestricted login key of the primary's on every cloud node. Question CN15.
-
-**Other owned nodes.** NODE §13.2's `node add` needs a password typed once; a cloud node has none. `ragon-admin cloud pair <name> --with <owned node>` on the primary instead: the primary asks the owned node for a new pairing public key, sends `authorize-peer` to the cloud node, and gives the owned node the pairing record (node id, overlay name, and the host key the primary pinned from the provider's attestation). On the owned node this takes three new forced-command operations, `pair-key`, `pair-install` and `pair-remove`, accepted only from a key carrying `--primary` there too (the primary's pairing key on each owned node is re-marked once, by `node add --primary` run on the primary), so no other paired machine can write an owned node's pairing records or host-key pins. The owned node then uses the cloud node as a lane like any paired node, and reaches it under the `ragon-owned-nodes → ragon-cloud` policy (§5.6). **Cloud to cloud: never.** A cloud node is not given another cloud node's key, `cloud pair` refuses a cloud node as `--with`, and the overlay policy has no `ragon-cloud ↔ ragon-cloud` rule.
+**Other owned nodes.** `ragon-admin cloud pair <name> --with <owned node>`: the primary asks the owned node for a new pairing public key, sends `authorize-peer` to the card node, and gives the owned node the pairing record (node id, overlay name, the attested host key). On the owned node this takes three new forced-command operations, `pair-key`, `pair-install` and `pair-remove`, accepted only from a key carrying `--primary` there too (re-marked once by `node add --primary` on the primary). **Cloud to cloud: never.**
 
 ### 6.2 Model sync
 
-`node sync-model <cloud node> <model>` works over the pairing as for any node; §4.5 says when it is used. A sync from the cloud node to an owned node is refused by default: models flow into the cloud node, not out of it.
+`node sync-model <card node> <model>` works as for any node. A sync from a card node to another node is refused: models flow into the cloud, not out of it.
 
-### 6.3 Jobs and Night Shift targets on a cloud node
+### 6.3 Jobs and Night Shift on a card node
 
 | Use | Default | Why |
 |---|---|---|
-| A lane (model server for Night Shift and SWE-bench running elsewhere) | **on** | prompts in flight only; the main case |
-| `/night add --on <cloud node>`, `node run <cloud node> -- …` (code and tasks run on the cloud node) | **off**, switch `[node] jobs = true` on the cloud node at `create --jobs` | the customer's repositories and the task's output would be written to a disk the provider administers |
-| `ragon web` with threads, the forge, messengers, the Google service | **off**; not switchable in the first version | chat history and mail on the provider's disk; they belong on the primary |
+| A lane (model server for Night Shift and SWE-bench running elsewhere) | **on** | prompts in flight only |
+| `/night add --on <card node>`, `node run <card node> -- …` | **off**; `create --jobs` sets `[node] jobs = true` | the customer's repositories would be written to the provider's disk |
+| `ragon web`, forge, messengers, the Google service | **off**; not switchable in the first version (CN4) | they belong on the primary |
 
-### 6.4 Accounts: secondary of an owned primary
+### 6.4 Accounts on a card node
 
-- **Default and only option in the first version:** the cloud node is a **secondary** that pins the owned primary (AUTH §7) by its id and its overlay name, with the primary's gate CA pinned over the pairing (§4.4 step 7): it keeps no accounts, no password hashes, no tokens, no signing key, and only its own service account's key (§4.4 step 7); it holds the primary's public key and a 60-second answer cache in memory, and forwards the sign-in routes to the primary over the overlay.
-- **It refuses requests without credentials from its first release.** Before 1.0 a gate serves and counts a request with no credential (AUTH §10, `auth_enforce = false`); a cloud node sets `[node] auth_enforce = true` and the setting cannot be turned off there, as AUTH §7 rules for the Windows and Mac nodes at 1.0. With the primary unreachable and the bearer not cached it answers `401` "authentication server unreachable" (AUTH §7), so a cloud node never serves anyone the primary cannot vouch for.
-- **A cloud primary** (question CN3) would put on the provider's disk the users, the password hashes, the refresh tokens, the API keys, the signing key and the overlay's control plane with its management token and CA key. Default: not offered; reconsidered on the owner's word for the "team without hardware" case, with its own threat section.
+- A card node is a **secondary** pinned to its primary (owned or in the cloud) by id and overlay name: no accounts, no password hashes, no tokens, no signing key; the primary's public key and a 60-second answer cache in memory (AUTH §7).
+- **It refuses requests without credentials from its first release** (`auth_enforce = true`, not switchable there), as AUTH §7 rules for the Windows and Mac nodes at 1.0. With the primary unreachable and nothing cached it answers `401` "authentication server unreachable".
+- Who may be primary is §13.
 
 ---
 
@@ -343,212 +346,352 @@ This is a narrow, early piece of NODE §15.3's option 2 (an owner key besides cl
 
 | Item | Running | Stopped | Destroyed |
 |---|---|---|---|
-| Machine and card | yes, per second after the first minute **[P]** | no | no |
-| Boot and model disks | yes | **yes**: about 0.10 USD per GB and month for balanced disks **[E]**, so about 11 USD a month for 50 + 64 GB | no (unless `--keep-model-disk`: the model disk keeps billing) |
-| Ephemeral public address | yes, a small hourly charge **[E]** | no (released) | no |
+| Card node: machine and card | yes, per second after the first minute **[P]** | no | no |
+| Card node: boot 50 GB and model 160 GB disks | yes | **yes**: about 0.10 USD per GB and month **[E]**, so about 21 USD a month, 0.70 USD a day | no (the model disk keeps billing with `--keep-model-disk`) |
+| Cloud primary and its box (§13.3) | always on: about 35 to 40 USD a month together **[E]** | (only on request, §13.5) | – |
+| Ephemeral public addresses | a small hourly charge per running machine **[E]** | no | no |
+| Backup objects (outside project) | cents a month for megabytes **[E]** | – | kept until their retention ends (§13.6) |
 | Network, subnet, firewall rules | no | no | no |
-| Traffic out | per GB beyond the free amount **[E]**; prompts are small, a `sync-model` *from* the cloud node is refused | – | – |
+| Traffic out | per GB beyond the free amount **[E]**; prompts are small | – | – |
 
-### 7.2 The stops, none needing the managing node or a credential on the machine
+### 7.2 The stops of a card node, none needing the primary or a credential on the machine
 
-1. **Idle stop** (default 30 minutes, `--idle-stop`, `0` disables it): a systemd timer on the cloud node reads the gate's request counter (point 4); after the idle time with no request and no lane lease, it stops the gate and runs `shutdown -h now`. A shutdown from inside the machine stops it at the provider **[P]**, and stopped machines do not bill the card. No API call, no credential.
-2. **Maximum run time** (default 8 hours per start, `--max-run`): set on the machine at the provider (its scheduling option `max-run-duration` with the termination action *stop* **[P]**, verified by trial row T6). The provider stops the machine at that time even if the machine hangs, the network is down or the managing node is off.
-3. **The monthly cap** (required at `create`, `--monthly-cap <amount>`; no default amount, question CN9): `ragon-admin cloud` keeps a meter on the primary (the one managing node, §0.3): running seconds per machine, read back from the provider's own start and stop times of each machine rather than only the meter's memory, times the quoted price, plus every disk's charge for the **whole** month, rounded up. At 80 % it warns in `status`, in the Admin UI and through the owner's existing notification path; at 100 % it stops every cloud node of that project and refuses `start` until the next month or a raised cap. **The provider enforces the rest:** a machine's maximum run time is set (`set_scheduling`) only while it is stopped, at `create` and at every `start` (the provider may not change it on a running machine; T6 checks), to the shorter of `--max-run` and the hours the cap can still pay at that machine's price **after** what the machines already running have reserved (each running machine holds its own maximum run time times its price). A start the cap cannot cover for at least one hour is refused. So the cap holds even if the primary goes offline after the start.
-4. **The idle stop counts only real use**: the timer reads the gate's count of authenticated inference requests and open streams, and a lane lease; health reads (`/v1/models`, `/metrics`) and unauthenticated requests do not keep a machine running. It is a root unit, so a user process on the node cannot hold it off by touching a file.
+1. **Idle stop** (default 30 minutes, `--idle-stop`, `0` disables it): a root timer on the card node reads the gate's count of authenticated inference requests, open streams and lane leases; health reads and unauthenticated requests do not count. After the idle time with no use it stops the gate and runs `shutdown -h now`; a shutdown from inside stops the machine at the provider, and a stopped machine does not bill the card **[P]**.
+2. **Maximum run time** (default 8 hours per start, `--max-run`): the provider's scheduling option `max-run-duration` with the termination action *stop* **[P]**, set only while the machine is stopped, at `create` and at every `start` (T6 checks whether a running machine's limit can change). The provider stops it even if the machine hangs or the primary is off. A machine stopped by it in the middle of use is woken by the next request (§7.6).
+3. **The monthly cap** (asked at creation, §2.2): the primary keeps a meter: running seconds per machine, read back from the provider's own start and stop times, times the quoted price, plus every disk's charge for the whole month, plus **the cloud primary's and its box's whole month reserved first**. At 80 % it warns (status, Admin UI, the existing notification path); at 100 % it stops every **card node** of the project and refuses `start` and wakes until the next month or a raised cap. It never stops the cloud primary: the cap cannot be set below the primary's own month, and `create-primary` says so. **The provider enforces the rest:** every start sets the maximum run time to the shorter of `--max-run` and the hours the cap can still pay at that machine's price after what running machines have reserved. A start the cap cannot cover for one hour is refused. So the cap holds even if the primary goes offline after a start.
 
-**Stated plainly:** the meter is an estimate from public prices; the provider's bill is authoritative and arrives later; credits and discounts are not modelled. A **budget in the provider's billing console only sends alerts, it does not stop anything [P]**; `cloud check` prints the console steps to set one at the same amount as a second signal. Ragon never needs billing permissions for this.
+**Stated plainly:** the meter is an estimate from public prices; the provider's bill is authoritative; credits and discounts are not modelled. A budget in the provider's billing console only sends alerts **[P]**; `cloud check` prints the steps to set one at the same amount as a second signal.
 
 ### 7.3 What happens to data
 
-| Event | Machine | Disks | Overlay peer, pairing, service account | Data on the node |
+| Event | Machine | Disks | Overlay peer, pairing, service account | Data |
 |---|---|---|---|---|
-| Idle stop, `cloud stop`, spot interruption, max run time | stopped | kept, billing | kept | kept (model, node id, logs) |
-| `cloud start` | started | – | – | the node comes back as itself: same id, same overlay name, same pin |
-| `cloud destroy` | deleted | deleted (model disk kept with `--keep-model-disk`) | revoked and removed | gone with the disks; the provider's own retention of deleted disks is the provider's (§8) |
+| Idle stop, `cloud stop`, spot interruption, max run time | stopped | kept, billing | kept | kept |
+| `cloud start`, a wake | started | – | – | the node comes back as itself |
+| `cloud destroy` | deleted | deleted (model disk kept with `--keep-model-disk`) | revoked and removed | gone with the disks |
 
 ### 7.4 The "what is still billing" line
 
-`cloud status`, the end of every command and the Admin UI's Cloud section print one line per node and one total:
-
 ```text
-burst-1  running 2 h 13 min  machine ~0.85 USD/h, disks 114 GB  ~1.90 USD this run  idle-stop in 24 min, max-run at 18:40 UTC
-burst-2  stopped since 12-16  disks 114 GB still billing (~0.37 USD/day)
-Project total this month: ~23.10 of 80.00 USD cap. Billing now: 1 machine, 4 disks. Nothing else marked ragon-managed exists.
+primary   running (always on)  e2-medium, disks 40 GB, box e2-micro    ~1.20 USD/day
+burst-1   running 2 h 13 min   machine ~4.50 USD/h, disks 210 GB        ~10.00 USD this run  idle-stop in 24 min, max-run at 18:40 UTC
+burst-2   stopped since 12-16  disks 210 GB still billing (~0.70 USD/day)
+Project total this month: ~61.30 of 100.00 USD cap (primary's month reserved). Billing now: 3 machines, 6 disks. Nothing else marked ragon-managed exists.
 ```
 
-The last sentence is the leak check (§7.5) run on every status.
+The last sentence is the leak check (§7.5), run on every status.
 
 ### 7.5 `destroy` and the leak check
 
-`destroy` stops the node, revokes the overlay peer on the primary (`remote revoke`), removes the pairing (`node remove`), the node's service account on the primary and every `authorize-peer` key it granted (on the other owned nodes' side, their pairing records), deletes the machine, then the disks, the firewall rules, the subnet and the network, each found by its mark (§2.1: labels on machines and disks; name, description and parent network for the rest). **The leak check** then lists every machine and disk in the project labelled `ragon-cloud-node=<name>`, every network, subnet and firewall rule named or described as that node's, and every machine, disk, address and rule in the node's network whatever its mark; anything found is named with its price and the command exits 1. `cloud list` runs the same check across all nodes and names orphans (marked resources with no state file on this node, for example after a managing node was reinstalled).
+`destroy` of a card node stops it, revokes the overlay peer, removes the pairing, its service account on the primary and every `authorize-peer` key it granted, removes it from the endpoint's backends, deletes the machine, the disks, the rules, the subnet and the network, each found by its mark. **The leak check** then lists every resource labelled, named or described as that node's and every machine, disk, address and rule in its network; anything found is named with its price and the command exits 1. `cloud list` runs the same check across all nodes and names orphans. A cloud primary's destroy is §13.7.
+
+### 7.6 Waking a stopped card node
+
+When a signed-in user's request reaches the primary's endpoint and every member that could serve it is a stopped card node, the primary answers `503` with `Retry-After` and the reason `node_starting` ("starting <node>, about <n> minutes"; SINGLE_ENDPOINT §2.5's shaped errors), and starts the node with the unattended credential under the cap. Rules: `[cloud] wake = users` (default; `admins` or `off`); at most one start per node per 10 minutes; refused at the cap with "the monthly cap is reached; an admin can raise it"; the start sets the maximum run time as `cloud start` does. The client retries by itself within the `Retry-After`. The time from start to serving is measured by the trial (T4) and printed by `plan`.
 
 ---
 
 ## 8. Security
 
-### 8.1 The threat model of a node on someone else's hardware
+### 8.1 The threat model
 
 | Party | Can see or do | What the design does |
 |---|---|---|
-| **The provider** (and anyone who can compel it) | Everything on the machine: the disks, memory including the card's, the prompts and answers in flight inside the machine, the model's weights. Metadata of every connection. | **Nothing technical removes this.** A cloud node means trusting the provider with what the node processes. The design minimises what the node holds (§4.5: no history, no repositories, no accounts) and says so in `cloud plan`'s first line. Disks are encrypted at rest by the provider with keys it holds **[P]**; that protects against a lost disk at the provider, not against the provider. |
-| **People with roles in the customer's project** | Read the instance data (the join key until removed, §4.4), stop or delete the machine, attach a disk elsewhere and read it, change firewall rules, read the provider's audit logs. | The join key is one use and short; `status` detects an inbound rule; a disk read elsewhere holds only the model and logs. Project roles are the customer's to restrict; `cloud check` warns when the service account has more than §3.2. |
-| **The internet** | Sees a public address that answers nothing. | No inbound at two layers (§5.2). |
-| **A compromised cloud node** | Its overlay peer reaches what the overlay policy allows; it can lie in answers to prompts; it can read prompts sent to it. | The policy of §5.6 confines it to the primary's sign-in routes; no cloud credential on it (§4.3), so it cannot touch the project; it holds no accounts (§6.4); its one credential is its service account's user-role key, usable only on the primary's sign-in routes and its own gate (§4.4 step 7), and no SSH key of its own is authorised on any owned machine: the pairing authorises keys *on* the cloud node, never the reverse. |
-| **An agent's sandboxed command on the managing node** | Can read the home folder (SECURITY_REVIEW). | Either route's credential sits root-owned behind the root helper, nothing under the home folder (§3.3); an agent with full access is named in §8.3. |
+| **The provider** (and anyone who can compel it) | Everything on its machines: disks, memory including the card's, prompts and answers inside the machine, and on a cloud primary the accounts store, the signing keys, the overlay's control plane and CA. Metadata of every connection. | **Trusted by the user's choice** (CN7). Nothing technical removes this, and `plan` and `create-primary` say it in their first line. Card nodes hold as little as possible (§4.3). Disks are encrypted at rest with the provider's keys **[P]**, which protects against a lost disk, not against the provider. |
+| **People with roles in the customer's project** | Read instance data, stop or delete machines (unless protected), read a disk by attaching it elsewhere, change firewall rules, read the audit logs. | Join keys are one use and short; `status` detects an inbound rule; deletion protection and the outside backup (§13.6, §13.7) for a cloud primary. Restricting project roles is the customer's; the user guide says that anyone with owner or editor rights in the project holds the group's accounts when the primary is there. |
+| **The internet** | A public address that answers nothing; the box's 443 and relay ports. | No inbound at two layers on every cloud node (§5.2); the box can read nothing (REMOTE_ACCESS §2). |
+| **A compromised card node** | Its overlay peer reaches what §5.6 allows; it can lie in answers; it can read prompts sent to it. | §5.6 confines it to the primary's sign-in routes; no cloud credential on it; no accounts; its user-role service key works only on those routes; no key of its own is authorised on any other machine: pairing authorises keys *on* the card node, never the reverse. |
+| **A compromised cloud primary** | Everything a primary can do, which is everything: mint any token with the signing key, read the accounts store (argon2id hashes, AUTH), add overlay peers and rewrite the overlay's policy, issue certificates under its CA, run `authorize-peer` and `self-update` on every card node, run node jobs on owned nodes where jobs are on, read new backups it writes. | The same exposure an owned primary has; the cloud only moves *where* it sits. What it cannot do: delete or read **earlier** backups (create-only credential, locked retention, §13.6); delete the project's machines (the unattended role has no delete, §3.2); log in to an owned node's shell (pairing keys are restricted; `self-update` and `os-security-update` exist only on card nodes, owned nodes refuse them); change an owned node's own `authorized_keys` beyond `pair-install` records. Recovery: restore the last good backup onto a new machine (§13.6), rotate the signing key (AUTH's rollover), revoke and re-enrol peers. |
+| **An agent's command on the primary** | A sandboxed command can read the home folder (SECURITY_REVIEW). | The unattended key sits root-owned behind the helper on an owned primary; on a cloud primary there is no key and the metadata server answers root only (§3.1); no agents run on a cloud primary (§13.4). |
 
 ### 8.2 What "Ragon sends nothing" means for a cloud node
 
-- **Dreamference receives nothing.** No telemetry, no registration, no licence call, no price lookup through us: the price catalogue is the provider's, read by the customer's node with the customer's credential.
-- **The provider receives what running a machine there means:** the machine's existence, size, running time and bill; the image it boots; the network metadata; and, technically, everything on the machine (§8.1). The provider's audit log in the customer's project records every API call `ragon-admin cloud` makes, under the service account's name; that is the customer's record, not ours.
-- **Prompts travel inside WireGuard** from the client to the cloud node, relayed by the box or peer to peer, and inside TLS under the node's pin at the gate (REMOTE_ACCESS §16.4). Neither the box nor the network between can read them. The machine itself can.
-- The user guide says this in one paragraph, and `cloud plan` prints its first sentence: "A cloud node runs on <provider>'s hardware in your project; <provider> can technically read what the node processes."
+- **Dreamference receives nothing.** No telemetry, no registration, no licence call, no price lookup through us: the price catalogue is the provider's, read with the customer's credential.
+- **The provider receives what running machines there means** (§8.1), and its audit log in the customer's project records every API call `ragon-admin cloud` makes; that is the customer's record.
+- **Prompts travel inside WireGuard** and inside TLS under the primary's pin at the gate (REMOTE_ACCESS §16.4); neither the box nor the network between can read them. The machines themselves can.
+- The user guide says this in one paragraph, and `plan` prints its first sentence: "A cloud node runs on <provider>'s hardware in your project; <provider> can technically read what the node processes."
 
 ### 8.3 What we promise, and what we do not
 
 | We promise | We do not promise |
 |---|---|
-| No public port; no inbound rule; the overlay as the only path | Protection from the provider or from someone with the customer's project roles |
-| No cloud credential on the cloud node; the least-privilege role of §3.2 | That an agent with full access on the managing node cannot use the managing node's cloud credential; nor that a sandboxed agent on the primary cannot read the primary's pairing key (`~/.ssh/ragon-node_ed25519`, under the home folder like every node's) and call the cloud node's forced command with it, `authorize-peer` included: the same class of exposure as REMOTE_ACCESS §1's management token |
-| No accounts, history, repositories or mail on the cloud node by default | Confidentiality of the model's weights (they are public weights anyway) |
-| Prompts encrypted in transit end to end between the client and the cloud node | Confidential computing: memory encryption against the host (not on the trial's card; a later option, question CN7) |
-| A price before create; stops that work with the managing node offline; a leak check after destroy | The exact bill: the meter is an estimate |
+| No public port and no inbound rule on any cloud node; the overlay as the only path | Protection from the provider or from someone with the customer's project roles |
+| No cloud credential on a card node; a narrow unattended role with no delete; the user's own sign-in never stored | That an agent with full access on an owned primary cannot use its unattended key; nor that a sandboxed agent on an owned primary cannot read its pairing key (`~/.ssh/ragon-node_ed25519`) and call a card node's forced command with it: the same class of exposure as REMOTE_ACCESS §1's management token |
+| No accounts, history, repositories or mail on a card node; on a cloud primary, accounts and keys but no chat history, repositories or mail (§13.4) | Confidential computing (a later option; CN7) |
+| A cloud primary's backup outside its project that it cannot delete, a monthly restore drill, deletion protection | That the provider, a project owner or a closed billing account cannot remove the project; §13.7 says what survives |
+| A price before create; stops that work with the primary offline; a leak check after destroy | The exact bill |
 
-### 8.4 Security items this feature needs before 3.0 (owner's ruling: hardening beyond the enterprise items is 3.0)
+### 8.4 Security items brought forward from 3.0 for cloud nodes only (CN6, decided)
 
-Each is asked separately (§11). Recommended to bring forward with this feature:
-1. **The overlay policy for cloud peers** (§5.6, CN6). Without it, a cloud node is a full peer of every owned machine.
-2. **The credential behind the root helper**, for both routes (§3.3, CN2).
-3. **Egress locked in service** (§5.4, CN5).
-4. **A cloud node refuses requests without credentials** before 1.0 (`auth_enforce = true`, §6.4), and **the primary's gate answers a cloud peer only on the forwarded sign-in routes** (§5.6 point 4).
-Recommended to leave in 3.0, stated in the user guide: disk encryption keyed from the owned side (a LUKS model disk unlocked over the overlay at each boot: protects nothing the provider cannot already read while running), confidential computing, certificate rotation of the cloud node's gate CA (the 3.0 PKI item).
+1. The overlay groups and policies for cloud peers (§5.6).
+2. `auth_enforce = true` on every cloud node, the cloud primary included, and the primary's gate answering a card node only on the forwarded sign-in routes (§5.6 point 4).
+3. The unattended credential behind the root helper, or attached with the metadata server for root only (§3).
+4. Egress locked in service (§5.4).
+5. For a cloud primary: the create-only backup credential with locked retention (§13.6) and deletion protection (§13.7).
+
+Left in 3.0, stated in the user guide: disk encryption keyed from an owned side, confidential computing, certificate rotation of a cloud node's gate CA (the 3.0 PKI item).
 
 ---
 
 ## 9. Tests and a gate
 
-### 9.1 Without a cloud: the suite (offline, as every Ragon test)
+### 9.1 Without a cloud: the suite (offline)
 
-The `FakeDriver` holds projects, quotas, prices, marked resources and machine states in memory, and can fail any call. `tests/conftest.py` refuses any connection to the provider's API hosts and token endpoint, as it refuses Docker and the model ports. Rows:
+The `FakeDriver` holds projects, quotas, prices, marked resources, machine states and a backup bucket in memory, and can fail any call. `tests/conftest.py` refuses any connection to the provider's API hosts and token endpoint. Rows:
 
-- **Every command's dry run** prints its `would:` lines and makes no driver call that changes state.
-- **Idempotency:** `create` interrupted after each of its steps, then run again, converges to one machine, one network, the right rules; same for `destroy`.
-- **Never an inbound rule:** a property test over every request `create`, `resize`, `update` and `start` build: no ingress rule, never the `default` network, never a service account or API scope on the machine, machines and disks labelled, networks, subnets and rules named and described as the node's.
-- **The first boot:** the generated script joins the overlay before anything else, writes the `DOCKER-USER` drop rule beside `ufw`, and makes no account but `ragon`.
-- **The join key:** cleared after connect, with the startup, shutdown and user-data keys overwritten by a script that does nothing; revoked and reported when the peer does not connect in 30 minutes; minted with the `ragon-cloud` group only.
-- **Host-key pin:** a host key differing from the attested one ends `create` before any login and revokes the peer; the entry is re-keyed to `ragon-node-<id>` after provisioning; the managing node's unrestricted key is gone from the node at the end of `create`.
-- **The overlay policy:** the order of §5.6 (the owned policy proven before *All ↔ All* is disabled, re-enabled on failure) and the primary gate's narrowed routes for a cloud peer.
-- **Accounts:** a cloud node's configuration always has `auth_enforce = true`; its service account is made by the primary locally, never through `POST /ragon/v1/nodes` from the node; the canary runs with its key.
-- **Pairing and update:** `cloud pair` refuses a cloud node as `--with`; `authorize-peer` and `self-update` are accepted only from the key tagged as the primary's; `self-update` refuses assets whose checksum is not in the signed list.
-- **Cost:** quote arithmetic, the 15-minute plan expiry and the 10 % price-move refusal, the meter, the 80 % warning, the 100 % stop, the max-run time shortened to the cap's remaining hours, the idle unit's content.
-- **Leak check:** an orphan resource left by a failing delete makes `destroy` exit 1 and name it.
-- **Credentials:** no credential in a log, a state file, an argument or a repository file; the key file only through the helper verb (tested with the helper's stand-in).
-- **Logs carry no prompt text:** the gate and engine log lines of a canary request contain no part of the prompt.
-- **The Admin API:** every `cloud-nodes` action is in the catalogue and the reference (`every_catalogue_action_is_in_the_reference`), `create` and `destroy` refuse a key, a destroy without the typed name is refused.
-- **Overlay policy:** the NetBird policy requests `create` sends to the primary's management (against REMOTE_ACCESS's management stand-in).
+- **Dry runs** make no driver call that changes state.
+- **Idempotency:** `create`, `create-primary` and `destroy` interrupted after each step, then run again, converge.
+- **Never an inbound rule on a node's network:** a property test over every request `create`, `create-primary`, `resize`, `update` and `start` build; never the `default` network; never a service account on a card node; the only service account on a cloud primary is the unattended one; marks on everything.
+- **The first boot:** the account, sshd, the firewall and `DOCKER-USER` come before the join; no account but `ragon`.
+- **The join key:** cleared after connect, with startup, shutdown and user-data keys overwritten; revoked when the peer does not connect; minted with `ragon-cloud` only.
+- **Host-key pin:** a differing host key ends `create` and revokes the peer; the unrestricted key is gone at the end.
+- **The overlay policy:** the order of §5.6 and the primary gate's narrowed routes.
+- **Accounts:** `auth_enforce = true` on every cloud node; `endpoint_only` on every card node; a card node's service account made by the primary locally.
+- **Pairing and update:** `authorize-peer`, `self-update`, `pair-*` only from the `--primary` key; `self-update` refuses a lower version and an unsigned checksum.
+- **Cost:** quote arithmetic, plan expiry, the 10 % move, the meter with the primary's month reserved, 80 % warning, 100 % stop of card nodes and never of the primary, the max run shortened to the cap, the cap question at create (`none` only typed out), wakes limited and refused at the cap.
+- **Credentials:** no credential in a log, state file, argument or repository file; the unattended role holds none of the sentinels; the sign-in folder is gone after the command.
+- **Backup:** the contents list of §13.6 present in every backup; encrypted with the derived key; the writer never reads, lists or deletes; a destination inside the primary's own project refused.
+- **Restore and move:** a restore from the fake bucket reproduces the stores byte for byte; a move freezes the source before the final backup, and the source refuses to start primary services afterwards.
+- **Logs carry no prompt text.**
+- **The Admin API:** every `cloud-*` action in the catalogue and the reference; interactive-only actions refuse a key.
 
 ### 9.2 With a real cloud: the gate rows
 
 | Row | What | Machine | Cost **[E]** |
 |---|---|---|---|
-| G1 check | `cloud check` against a project with the role of §3.2 and none more; then with one permission removed (named), with quota zero (refused, with the console step) | none | 0 |
-| G2 create, no card | the whole sequence on a small CPU machine with the model server replaced by the gate's canary stand-in: network, rules, join, host-key pin, provision, pairing, secondary of the primary | `e2-standard-2` | under 1 USD |
-| G3 outside view | after one `cloud stop` and `cloud start` (the rules must survive a reboot): a port scan of the public address from a machine outside: every port filtered; the same scan from a second machine **inside the same provider network** with a temporary ingress rule (the host firewall and the `DOCKER-USER` rule alone must drop it; the rule is deleted after); from a `ragon-cloud` peer, the owned peers' ports are closed except the primary's gate, and its inference routes answer `403`; a packet capture on the relay box during a prompt: only ciphertext (REMOTE_ACCESS §9 acceptance 2) | as G2, plus a small second machine | under 1 USD |
-| G4 serve | the card the trial chose: `server start`, canary, a `ragon exec` from an enrolled client by `ragon node use`, a Night Shift lane task | trial's card | 2 to 10 USD |
-| G5 stops | idle stop fires; max run time fires with the managing node switched off; the cap's 100 % stop; a spot interruption (if spot is offered) | trial's card, short | 1 to 5 USD |
-| G6 destroy and leak | `destroy`; the leak check clean; **the next day**, the provider's billing report shows no charge for that node after the destroy time | – | 0 |
-| G7 audit | `audit egress` on the cloud node and on the managing node with their declared exceptions | as G4 | in G4 |
+| G1 check | `cloud check` with the role of §3.2 and none more; with one permission removed; with a sentinel added; with quota zero | none | 0 |
+| G2 card node, no card | the whole §4.4 sequence on a small CPU machine with the gate's canary stand-in | `e2-standard-2` | under 1 USD |
+| G3 outside view | after a stop and start: a port scan of the public address from outside (all filtered) and from a second machine **inside the same provider network** with a temporary ingress rule (host firewall and `DOCKER-USER` alone must drop it); from a `ragon-cloud` peer, other peers closed except the primary's gate, whose inference routes answer `403`; a direct client refused by the card node; a capture on the box during a prompt: only ciphertext | as G2 plus a small second machine | under 1 USD |
+| G4 serve | the G4: `server start`, canary, a `ragon exec` from an enrolled client through the primary's endpoint, a Night Shift lane task, a wake from stopped | G4 | in the trial |
+| G5 stops | idle stop; max run with the primary switched off; the 100 % stop leaving the primary running | G4, short | in the trial |
+| G6 destroy and leak | `destroy`; the leak check clean; the next day the billing report shows nothing after the destroy time | – | 0 |
+| G7 audit | `audit egress` on a card node and on the primary | as G4 | in G4 |
+| G8 bootstrap | `create-primary` from the browser shell in an empty project: box, primary, enrolment of a laptop, the first admin, then a card node (G2's stand-in) created from the primary | e2 machines | under 1 USD |
+| G9 restore | the primary's project deleted (a test project), `restore` into a second project from the outside bucket: an old refresh token still works, a client's pin holds, a peer reconnects without re-enrolling, a card node answers `status` over its old pairing | e2 machines | under 1 USD |
+| G10 move | `node primary move` from the cloud primary to an owned test node and back: nobody signs in again, the endpoint serves within 10 minutes of the freeze, the source refuses to start primary services | e2 machines plus one owned node | under 1 USD |
+| G11 protection | deleting the protected primary with the unattended credential and with the user's sign-in (refused until `protect off`); the bucket's retention blocks deletion of a backup; the project's lien blocks the project's deletion | none extra | 0 |
 
-Who runs them: a coordinator job on the fleet, with the credential the owner placed (owner ruling of 2026-12-09), on the 100 USD credit. Total about 15 to 25 USD per full gate run **[E]**; G2, G3 and G6 alone (no card) under 2 USD and run on every change to `dreamference/cloud/`.
+Run by a coordinator job with the credential the owner placed (owner ruling of 2026-12-09) in the owner's trial project. G1 to G3 and G6 to G11 need no card (under 5 USD together) and run on every change to `dreamference/cloud/`; G4 and G5 run in the trial and before each release that changes the card node.
 
 ---
 
-## 10. Build plan, questions and the trial
+## 10. Build plan, readiness and the trial
 
 ### 10.1 Rows
 
-One agent-day is one focused day of one worker.
+One agent-day is one focused day of one worker. Row labels start with **CB** (card node and common parts) and **CP** (cloud primary) so they do not clash with the question numbers CN1 to CN15.
 
 | Row | Work | Agent-days | Needs |
 |---|---|---:|---|
-| CN-T | **The trial** of §10.3 (no product code) | 1 | quota granted |
-| CN1 | Driver interface, `FakeDriver`, state files, labels, conftest guard | 2 | – |
-| CN2 | Google Cloud driver: REST calls, key-file and impersonation tokens, the helper verbs and their install by `host setup`, `testIamPermissions` with sentinels, the required APIs, quota and the public price catalogue | 3.5 | CN1 |
-| CN3 | `check`, `plan`, `create`, `status`, `start`, `stop`, `destroy`, `list`, dry runs, idempotency | 3 | CN2 |
-| CN4 | First-boot script (join first), instance-data join and clearing, host keys from guest attributes, `node provision --role cloud-engine` with the x86-64 assets, the inference-only profile, host firewall with `DOCKER-USER`, `auth_enforce` and the service key; the primary-tagged key with `authorize-peer` and `self-update`, `cloud pair`, the helper's `os-security-update` | 5 | CN3, REMOTE_ACCESS §4.5 code |
-| CN5 | Cost safety: meter, caps, idle unit, max run time, billing line, leak check | 2.5 | CN3 |
-| CN6 | Network: per-node network, rules, egress windows and their refresh from the box's names, the overlay groups and policies, the primary gate's narrowed routes for cloud peers | 3 | CN3; question CN6 |
-| CN7 | The directory: overlay nodes in `/ragon/v1/nodes` with the full gate CA, `ragon node list` and `node use` from it (launcher and locator, both byte-identical copies) | 2.5 | CN4 |
-| CN8 | Platform entry and recipe for the chosen cloud card, host safety on it | 2 to 4 | CN-T; for the G4, RTX_NODES' Linux x64 build |
-| CN9 | Admin API actions, Admin UI Cloud section, five-language strings | 3 | Admin API registry on `next/0.9.11` |
-| CN10 | User guide, `docs/dev/cloud-node.md`, egress audit's declared exceptions | 1.5 | CN3 |
-| CN11 | The real-cloud gate of §9.2 | 1.5 | all |
-| | **Total** | **31 to 33** | longest chain CN1 → CN2 → CN3 → CN4 → CN7 → CN11 |
+| CB-T | **The trial** of §10.3 (no product code) | 2 | quota granted; RTX2's image for T3 onward |
+| CB1 | Driver interface, `FakeDriver`, state files, labels, conftest guard | 2 | – |
+| CB2 | Google Cloud driver: REST calls, the interactive sign-in and token forms, the unattended key and the attached identity, the helper verbs (`cloud-signin`, `cloud-token`, `cloud-forget`), `testIamPermissions` with sentinels and the IAM condition, quota, the public price catalogue, the backup put | 4 | CB1 |
+| CB3 | `check`, `plan`, `create`, `status`, `start`, `stop`, `destroy`, `list`, the cap question, dry runs, idempotency | 3 | CB2 |
+| CB4 | Card node: first boot, instance-data join and clearing, host keys, `node provision --role cloud-engine` with x86-64 assets, inference-only profile, `DOCKER-USER`, `auth_enforce`, `endpoint_only`, the service key; `serve-job --primary` with `authorize-peer`, `self-update`, `pair-*`, `cloud pair`, `os-security-update` | 5 | CB3, REMOTE_ACCESS §4.5 code |
+| CB5 | Cost: meter with the primary reserved, caps, idle unit, max run, billing line, leak check, wake on request at the endpoint | 3 | CB3; SINGLE_ENDPOINT slice 0 |
+| CB6 | Network: per-node networks, egress windows and their refresh, the four overlay groups and policies, the primary gate's narrowed routes | 3 | CB3 |
+| CB7 | G4 platform entry and recipe, the model manifest's per-file checksums where missing, host safety on the card | 2 | CB-T; RTX2, RTX18 |
+| CB8 | Admin API actions, Admin UI Cloud section, five-language strings | 3.5 | Admin API registry on `next/0.9.11` |
+| CB9 | User guide, `docs/dev/cloud-node.md`, the egress audit's declared exceptions | 1.5 | CB3 |
+| CP1 | The card-less primary profile on Linux x86-64: the gate as endpoint and sign-in server with no local engine, `ragon web` on the overlay address only, `auth_enforce`, the profile's switches off | 2.5 | SINGLE_ENDPOINT slice 0 |
+| CP2 | Bootstrap: `install.sh --role cloud-bootstrap`, `create-primary`, the self-provisioning first boot, the sealed enrolment bundle through guest values, the box in the primary's network, the first admin | 4 | CB2, CP1 |
+| CP3 | Backup: the outside destination kind (a bucket in a second project, or another provider's object store with object lock), create-only writer, locked retention, the contents of §13.6, the 15-minute cadence, FLEET_MONITORING §5.1's probe, the passphrase check | 3 | CB2; ADMIN_UI §7.17 code |
+| CP4 | Restore and the drill (§13.6) | 3 | CP3 |
+| CP5 | The identity move both ways (§13.8): freeze, final backup, restore on the target, tunnel switch, tombstone, the source re-identified as a member | 3.5 | CP4 |
+| CP6 | Deletion protection and the stopped-primary path: machine flag, project lien, snapshot schedule, destroy refusals, the credit-end warning, the client's "primary stopped" hint | 1.5 | CP2 |
+| CB10 | The real-cloud gate of §9.2 (G1 to G11) | 2.5 | all |
+| | **Total** | **49** | longest chain CB1 → CB2 → CB3 → CP2 → CP3 → CP4 → CP5 → CB10: about 25 agent-days |
 
-Every row is reviewed by a reviewer who did not build it. **Release:** default after 0.9.11 (question CN11): 0.9.11 is full, and CN8 depends on the RTX rows.
+Every row is reviewed by a reviewer who did not build it.
 
 ### 10.2 What must be proven first
 
-Before CN8 and before any promise of a supported cloud card:
-1. The card's quota can be had in the project (new projects usually start with a GPU quota of zero; raising it is a console request that can take hours or days).
-2. Which engine serves the default model on the card, and at what context and sessions (§4.2).
-3. That the provider's maximum run time stops a machine with the managing node offline (§7.2).
-4. That the permission list of §3.2 is complete and minimal.
+1. The G4's quota can be had in the project, and the billing account allows cards (a free-trial billing account does not **[P]**; a paid account keeps its credit).
+2. That `ragon-serve`'s Linux x64 build serves the default model on the G4, at what context and sessions, and how long a wake takes from stopped to serving.
+3. That the maximum run time stops a machine with the primary offline, and whether it can change on a running machine.
+4. That the unattended role with its IAM condition is complete and minimal, and that the create-only bucket writer cannot overwrite or delete.
+5. That a card-less e2 machine carries the primary's load (memory, the control plane, the gate).
 
-### 10.3 The L4 trial
+### 10.3 The G4 trial: about 22 hours within the 100 USD credit (CN1)
 
-Run by a coordinator job in the owner's trial project on the credit, the machine stopped between steps and destroyed at the end; results in the job's report and §12 of this spec.
+Run by a coordinator job in the owner's trial project, the machine stopped between steps and destroyed at the end; results in the job's report and §12 of this spec. **The budget:** the credit buys about 22 G4 hours at list price **[E]**. Over a trial of about seven days the rest costs about 10 USD **[E]**: the G4's disks (about 0.70 USD a day), the primary host and box for three days, small machines for the no-card rows, addresses. That leaves about 20 G4 hours: **17 planned, 3 in reserve.** Every G4 start sets a maximum run of 2 hours, and the project gets console budget alerts at 50, 80 and 100 USD.
 
-| Step | Do | Pass, or what it decides |
-|---|---|---|
-| T0 | Request quota: one L4 in one region (and the all-regions GPU quota), and one RTX PRO 6000 | quota granted; the time it took goes in the report |
-| T1 | Enable the four APIs of `cloud check` (Compute Engine, Cloud Resource Manager, IAM Credentials, Cloud Billing); create the custom role of §3.2 and a service account; create the network and rules by hand with the provider CLI as §5.2 says (confirming which of them take labels); `testIamPermissions` and the policy troubleshooter for each call the steps below make | the permission list confirmed or amended |
-| T2 | `g2-standard-8`, Ubuntu 24.04, the distribution's driver; `nvidia-smi`: name, memory, compute capability; the memory free after the driver | 8.9 and about 22.5 GB confirms §4.1 |
-| T3 | `ragon-serve`'s Linux x64 image (RTX_NODES' `sm_120a` build, if it exists by then) with the default model | **expected to fail**: no kernels for 8.9 and no FP4 instructions. A pass would be a surprise worth a report of its own |
-| T4 | The same weights on the alternative engine of the registry (`server start --engine sglang`) if its pinned build offers a fallback for NVFP4 weights on an 8.9 card; measure the memory left, the largest context that loads, and one decode speed | a context and a speed, or "does not load" |
-| T5 | Only if T4 loads: the NVFP4 canary and the tool call (`server start`'s checks) | the checks pass or fail |
-| T6 | A machine with `max-run-duration` 10 minutes and termination action *stop*, the managing side disconnected; then try changing the maximum run time of a running machine | stops by itself in time; whether a running machine's limit can be changed (§7.2 assumes not) |
-| T7 | Stop, start, destroy; the billing report the next day | nothing billing after destroy |
+| Step | Do | G4 hours | Pass, or what it decides |
+|---|---|---:|---|
+| T0 | The billing account's type; quota for one RTX PRO 6000 in two regions and the all-regions GPU quota | 0 | quota granted (the time it took goes in the report) |
+| T1 | The four APIs; the custom role with its IAM condition and a service account; networks and rules by hand as §5.2 says; the disk type the G4 takes and its price; `testIamPermissions` and the policy troubleshooter for every call | 0 | §3.2 confirmed or amended |
+| T2 | The primary host on `e2-medium` with the box in its network, by hand: NetBird's control plane, the gate as sign-in server, `ragon web`; memory and load over a day | 0 | `e2-medium` holds it, or `e2-standard-2` is the default |
+| T3 | G4 bring-up: Ubuntu 24.04, the distribution's driver; `nvidia-smi` (name, 96 GB, 12.0); the RTX2 image pulled; the model downloaded and checked | 1.5 | detection as RTX18 expects |
+| T4 | `server start` with the default recipe: canary, tool call; the largest context and the session count that load; one-stream decode; time from a stopped machine to serving | 3 | the registry's numbers for L-RTX-G, and `plan`'s wake time |
+| T5 | The platform quality bar (PLATFORM_QUALITY: no drop of 3 points or more) on the RTX_NODES quality slice; on spot where offered, the savings going to the reserve | 7 | pass, or the gap reported |
+| T6 | Stops: idle stop at 10 minutes; `max-run-duration` 15 minutes with the primary's side disconnected; an attempt to change it while running; the cap's 100 % stop leaving the primary host running | 1 | each fires in time |
+| T7 | A Night Shift lane task from an owned node over the overlay; a wake through the primary's endpoint; G3's scans after a stop and start | 2 | the lane passes; the wake time; every port filtered |
+| T8 | Reserve for repeats; if hours are left, the half card `g4-standard-24` (48 GB, vGPU) with the same recipe, for an owner ruling only | 2.5 | – |
+| T9 | Backup and protection on the primary host: the bucket in a second project with a locked retention, the create-only writer's refusals, the lien; one drill and one restore onto a fresh `e2-small` | 0 | §13.6 and §13.7 confirmed |
+| T10 | Destroy everything; the leak check; the billing report the next day | 0 | nothing billing after destroy |
 
-**The outcomes, and what follows:**
-- **T4 or T5 fail (expected):** the L4 is not a serving card for the default model. The product's cloud card is the G4 (the owner's ruled L-RTX-G), proven by RTX_NODES' rows and G4 here; the L4 remains useful only for the no-card gate rows' bigger sibling, if at all. Nothing in the product offers it.
-- **T4 and T5 pass with a usable context** (default bar: at least 32,768 tokens and one session): the L4 is a candidate second cloud card. It still needs the platform quality bar (PLATFORM_QUALITY: no drop of 3 points or more) and an owner ruling, because RTX_NODES' rules name `ragon-serve` as the one engine family and refuse other cards (R4); serving it through another engine family would reverse that decision (question CN1).
-- **A smaller packing on the L4** (a 4-bit checkpoint of another format) is a different model entry with its own quality night; out of this trial.
+**If RTX2's image does not exist when the quota arrives**, T0 to T2 and T9 run, the G4 hours wait, and the disks are not created yet. **If T4 fails**, the G4 is not a serving card yet and the card node does not ship (§10.4); the failure goes to RTX_NODES' rows.
 
-**Cost of the trial [E]:** T2 to T5 about 3 to 4 running hours on the L4 (about 3.50 USD), T6 and T7 under 1 USD on a small machine, disks for the days in between about 1 USD; with an hour of G4 to confirm detection, under 10 USD of the 100 USD credit.
+### 10.4 Release: 0.9.11 if ready, not holding (CN11)
+
+0.9.11 ships when ready: target 2027-01-08 by the owner's ruling of 2026-12-15, while the 0.9.11 lead's hand-off estimates the release at about 2027-02-02 **[E]**. This spec takes neither date: the feature follows whatever the 0.9.11 lead's release-candidate cut is.
+
+- **What ships, if green by the cut:** the whole `ragon-admin cloud` group (card nodes, the cloud primary, backup, restore, move, protection) with gate rows G1 to G11 green and the trial's T4 and T5 passed.
+- **What "not ready" does:** if any of these is missing at the cut (RTX2 and RTX18 for the G4, the trial, G9 or G10), the whole `cloud` command group stays out of 0.9.11: the commands are absent, not hidden behind a switch, and the Admin catalogue does not list them. It ships in the next release. A cloud primary without a serving card node is no use to a team without hardware, so the two parts ship together.
+- **What never waits:** nothing in 0.9.11 waits for this feature. The changes to other specs (§12) land with the feature, not before it.
+- **What it takes:** about 49 agent-days with a longest chain of about 25. That fits the earlier date only with three lanes starting now and RTX2 delivering in time; the realistic outcome is the later cut or the next release. Work can start now on CB1, CB2, CP1 and the trial's T0 to T2.
 
 ---
 
-## 11. Questions for the owner, each with its default
+## 11. The owner's rulings (2026-12-17), all decided
 
-| # | Question | Recommended default |
+| # | Question | Ruling |
 |---|---|---|
-| CN1 | Which card does the product support for a cloud node? | The G4 with the RTX PRO 6000 (your ruling Q122), through `ragon-serve`. The L4 only if the trial shows the default model at 32K context or more **and** you rule on the engine it needs. |
-| CN2 | How does `ragon-admin` get Google Cloud permission? | A key of one least-privilege service account (your own fleet's route), kept root-owned on the primary behind the root helper, one-hour tokens in memory; impersonation for organisations that forbid keys, its credential kept the same way. Nothing under the home folder, where an agent's sandboxed command could read it. |
-| CN3 | May a cloud node be the primary (the "team without hardware" case)? | No, not in the first version: a cloud node is always a secondary of an owned primary. |
-| CN4 | The inference-only profile: no web threads, forge, messengers or Google service, jobs off? | Yes; jobs switchable per node at create, the rest not switchable in the first version. |
-| CN5 | Egress locked to the relay box in service, open only while provisioning and updating? | Yes, with `--egress open` for an owner who prefers peer-to-peer paths; an ephemeral public address, no NAT gateway. |
-| CN6 | Bring the overlay policy for cloud peers forward from 3.0, with `auth_enforce` on cloud nodes and the primary gate's narrowed routes for them? | Yes: NetBird's *All ↔ All* replaced by policies among three owned groups (primary, nodes, clients; no change between owned peers), cloud peers in `ragon-cloud` reaching only the primary's sign-in routes (§5.6); cloud nodes refuse requests without credentials from their first release. |
-| CN7 | Disk encryption keyed from the owned side, or confidential computing? | Not now; both stay in 3.0, and the user guide states that the provider can read what the node processes. |
-| CN8 | Spot machines? | Off by default; `--spot` allowed, recommended only for lanes. |
-| CN9 | Cost defaults? | A monthly cap required at create (no default amount); idle stop 30 minutes; maximum run 8 hours per start. |
-| CN10 | Where does the model come from? | Hugging Face at the pinned revision with every file checked against the managing node; `--model-source copy` for customers who forbid downloads. |
-| CN11 | Which release carries it? | After 0.9.11 (0.9.11 is full; the engine side depends on the RTX rows). The trial runs now. |
-| CN12 | Admin API: may a key create, resize or destroy a cloud node? | No: interactive only, with the second step and the plan id or the typed name as confirmation; stop and update with an operate key, start with an operate key plus the second step and the price confirmed. `ragon-admin cloud` runs on the primary only. |
-| CN13 | A hung cloud node: may `node power-cycle` stop and start it? | Yes, as `cloud stop --now` plus `cloud start` (no reset permission is needed). |
-| CN14 | May this specification be published in the public repository? | Yes. |
-| CN15 | May a cloud node be updated through its pairing (`self-update`, reversing FLEET §8.3 for cloud nodes only), so that no unrestricted login key stays on it? | Yes: version never lowered, signed checksums, hash-pinned dependencies, security updates through one argument-less helper verb. |
+| CN1 | Which card? | The RTX PRO 6000 of a G4 machine only; no L4 product path. The trial runs on the G4 within the 100 USD credit (§10.3). |
+| CN2 | How does `ragon-admin` get permission? | Both ways: the user's own provider sign-in for interactive commands, and a narrow service account for unattended ones (§3). |
+| CN3 | May a cloud node be the primary? | **Yes, from the first version**, with backup out of the cloud and protection against deletion (§13). |
+| CN4 | The inference-only profile for card nodes? | Yes (the spec's default, taken by the coordinator): jobs switchable at create; the rest not switchable in the first version. |
+| CN5 | Egress locked in service? | Yes (default taken): open only while provisioning and updating; `--egress open` for peer-to-peer paths. |
+| CN6 | Bring the overlay policy, `auth_enforce` and the narrowed routes forward from 3.0? | Yes, for cloud nodes only (default taken; the owner was told): cloud nodes require sign-in and reach only what they need (§5.6, §8.4). |
+| CN7 | Disk encryption keyed from the owned side, or confidential computing? | No: the user trusts the provider. Both stay in 3.0. |
+| CN8 | Spot machines? | Off by default; allowed for card nodes; never for a cloud primary. |
+| CN9 | Cost brakes? | A monthly cap asked for at creation, and the idle stop (30 minutes) stays; maximum run 8 hours per start (§7.2). |
+| CN10 | Where does the model come from? | Downloaded in the cloud from the public source, every file checked against its checksum (§4.5). |
+| CN11 | Which release? | 0.9.11 if ready, not holding it (§10.4). |
+| CN12 | May an Admin API key create, resize or destroy? | No (default taken): interactive only (§2.4). |
+| CN13 | `node power-cycle` on a card node? | Stop plus start (default taken). |
+| CN14 | Publish this specification? | Yes. |
+| CN15 | `self-update` through the pairing? | Yes (default taken), with the safeguards of §6.1. |
+
+Earlier rulings of the same afternoon also written in: the node lives in the provider's private network with nothing open to the internet and is reached through our overlay (§0.2); `ragon-admin` creates everything and removes it again (§0.3); the price is printed by `plan` as information (§2.2).
 
 ---
 
 ## 12. Changes to other specs when this is built
 
-- **RAGON_NODE §4:** a fourth bind profile, "cloud node": the model gate and sshd confined to the overlay interface by the host firewall, no advertisement, no SearXNG, no `ragon web`; and the README's "Accepted by design" rows for `0.0.0.0` binds name the LAN only, not a cloud node.
+- **RAGON_NODE §4:** a fourth bind profile, "cloud node": the gate and sshd confined to the overlay interface by the host firewall, no advertisement, no SearXNG; for a card node no `ragon web`. The README's "Accepted by design" rows for `0.0.0.0` binds name the LAN only.
 - **RAGON_NODE §11:** "Nothing new reaches the internet" gets its exception: traffic to a cloud node crosses the internet inside WireGuard and TLS.
-- **RAGON_REMOTE_ACCESS §4.5 and §10:** the instance data as a join channel (§4.4 here); the groups and policies of §5.6 replace the all-to-all non-goal once a cloud node exists.
-- **RAGON_REMOTE_ACCESS §16.4.2:** the pinned primary's node list as a source of a node's pin (§5.5 here).
-- **AUTH §7, §10 and §13:** "a cloud node is never the primary" and "a cloud node refuses requests without credentials from its first release" beside the Windows and Mac nodes' line; a secondary pinned by overlay name (`node primary <id> --via <overlay name>`); the cloud node's service account made by the primary locally (no `POST /ragon/v1/nodes` from a cloud peer); the primary gate's narrowed routes for `ragon-cloud` peers.
-- **RAGON_RTX_NODES §2 and §10:** the trial's results; the L4 row, refused or a candidate.
-- **RAGON_EGRESS:** the declared exceptions of §5.4.
-- **RAGON_NODE §13.2 and §15.3:** `serve-job --primary` on a cloud node with `authorize-peer` and `self-update`, and on owned nodes with `pair-key`, `pair-install` and `pair-remove` (`node add --primary`); `cloud pair` in place of `node add` for a node with no password.
-- **RAGON_FLEET §7:** `node provision --role cloud-engine`, the root helper's `os-security-update` and `cloud-token`/`cloud-forget` verbs, whose root steps were done by the first boot, which fetches the x86-64 assets on the node and removes the managing key at the end.
-- **RAGON_ADMIN_REST_API:** the `cloud-nodes` resource of the primary (§2.4); a cloud node reached through the SSH fallback permanently (it has no Admin listener); `cloud check --key-file` and `cloud forget-credential` declared CLI-only.
+- **RAGON_NODE §13.2 and §15.3:** `serve-job --primary` with `authorize-peer` and `self-update` on card nodes, `pair-key`, `pair-install` and `pair-remove` on owned nodes (`node add --primary`); `cloud pair` in place of `node add` for a node with no password.
+- **RAGON_REMOTE_ACCESS §4.5 and §10:** the instance data as a join channel; the four groups and their policies replace the all-to-all non-goal once a cloud node exists; a box created in the primary's network with internal SSH (§13.3).
+- **AUTH §7, §10 and §13:** a cloud primary is allowed; every cloud node refuses requests without credentials from its first release; a secondary pinned by overlay name; a card node's service account made by the primary locally; the primary gate's narrowed routes for `ragon-cloud` peers; "Moving the primary" gains the identity move of §13.8 beside the export and import.
+- **SINGLE_ENDPOINT §6 and S5.5:** a cloud primary is always on; the identity move keeps the primary's id, so no member is repointed; `node promote` stays the path for making an existing member primary.
+- **ADMIN_UI §7.17:** a backup destination outside the node: a bucket or an object store, written create-only.
+- **FLEET_MONITORING §5.1:** the cloud primary's backup, its drill age and its protection as components.
+- **RAGON_RTX_NODES §2 and §10:** the trial's results for L-RTX-G.
+- **RAGON_EGRESS:** the declared exceptions of §5.4 and §13.4.
+- **RAGON_FLEET §7:** `node provision --role cloud-engine`; the root helper's `os-security-update`, `cloud-signin`, `cloud-token` and `cloud-forget` verbs.
+- **RAGON_ADMIN_REST_API:** the `cloud-*` resources of the primary (§2.4); a card node reached through the SSH fallback permanently; the CLI-only actions.
+- **BRIDGES_ON_PRIMARY:** a cloud primary runs no bridges in the first version (§13.4).
+
+---
+
+## 13. A cloud primary (CN3)
+
+### 13.1 The shape: an always-on primary host, card nodes that stop
+
+A primary cannot stop when idle. With the single endpoint, nothing reaches a model while the primary is down and nobody can sign in (SINGLE_ENDPOINT §6); a secondary honours a token only for its 60-second check cache (AUTH §7). A G4 that is itself the primary would therefore run all month, about 3,300 USD **[E]**. So a cloud primary is split:
+
+- **The primary host:** a small machine without a card, always on, by default `e2-medium` (2 shared cores, 4 GB, about 25 USD a month **[E]**; T2 decides whether `e2-standard-2` is needed), a 20 GB boot disk and a separate 20 GB **data disk** holding everything of §13.6's list. It holds the accounts, the signing keys, the overlay's control plane and its CA, the gate CA, the single endpoint, `ragon web`, the meter, the cloud state and the unattended identity.
+- **Card nodes:** G4 machines as in §4, members of its endpoint, stopping when idle and woken on request (§7.6).
+
+A team on the owner's 100 EUR monthly cap thus pays about 35 to 40 USD a month for the primary host and the box, and has about 13 G4 hours a month left **[E]**; `create-primary` prints this before anything is created.
+
+**The alternative, off by default:** `create-primary --on-card` makes one G4 machine the primary and a card node at once. Its idle stop then stops the whole group: sign-in, the endpoint and the overlay's control plane (§13.5). It exists for a single user who accepts that and starts it from the provider's console each time.
+
+### 13.2 The bootstrap: a team without any node
+
+There is no primary yet, so the first command runs where the user's own provider sign-in already is: **the provider's browser shell** (Cloud Shell, the default) or any Linux or macOS computer with the provider's CLI signed in.
+
+1. `curl … install.sh | bash -s -- --role cloud-bootstrap` installs `ragon-admin`'s cloud commands into a temporary environment (release assets with their signed checksums, as `install.sh` does today). It installs no node and keeps no credential: the user's sign-in is the provider CLI's own.
+2. `ragon-admin cloud create-primary team --region R --backup-to <destination> --sign-in` asks the monthly cap, the backup passphrase (twice; never stored, ADMIN_UI §7.17) and shows the price.
+3. It creates, all marked as Ragon's: the network `ragon-<id8>-net`; the box (§13.3); the primary host with deletion protection on, the unattended service account **attached** with the role of §3.2, no other identity; the snapshot schedule for the data disk; the project lien (§13.7); the backup destination with its locked retention (§13.6).
+4. **The first boot provisions everything itself**, because nothing can log in to the primary: the account, sshd keys only, the host firewall with `DOCKER-USER` and the metadata server for root only; Ragon's x86-64 assets; the node id; the gate CA; REMOTE_ACCESS's CA, certificates, relay secret and tunnel key; the box's configuration over internal SSH (§13.3); NetBird's control plane; the primary's own join; `auth_enforce = true`; the endpoint with no backends yet. Progress goes out as guest values the bootstrap reads through the provider's authenticated API.
+5. **The first contact without a LAN.** The bootstrap generates an X25519 key pair in its own memory and puts the public half in the instance data. The first boot encrypts the **enrolment bundle** to it (a one-use, 30-minute join key for the group `ragon-clients`, the gate CA's fingerprint, a one-use first-admin code) and publishes the ciphertext as a guest value; the bootstrap decrypts it. Anyone reading the instance data sees only a public key; the guest value is unreadable without the bootstrap's private key, which dies with the command.
+6. The bootstrap prints, for the admin's own computer: the one-line join (REMOTE_ACCESS §4.5) and "then open the primary's account page at its overlay name (port 3100) and enter the code <code>". The first admin is created there (AUTH's first-account form), over the overlay, under the pinned CA.
+7. With the primary up, the bootstrap clears the instance data (as §4.4 step 4) and ends. From now on `ragon-admin cloud …` runs **on the primary** (through the Admin UI, or `ragon-admin` over SSH from an enrolled admin computer with the primary's pairing). The first card node is `cloud create gpu-1 …` there, exactly §4.4.
+
+Nothing in the bootstrap environment is needed afterwards; the browser shell's home keeps no Ragon file but the installed tool, which `cloud-bootstrap --remove` deletes.
+
+### 13.3 The box for a cloud primary
+
+REMOTE_ACCESS's box stays what it is: untrusted, it relays and passes TLS through, and holds no key that reads anything. For a cloud primary, `create-primary --box create` (the default) makes it an `e2-micro` machine **[E]** in the primary's network with its own network tag and the only ingress rules Ragon ever creates: 443/TCP, 33080/TCP and UDP and 3478/UDP from anywhere **to the box's tag only**, and 22/TCP from the primary's internal address only. The primary configures it over that internal SSH exactly as `remote setup` does (REMOTE_ACCESS §3, `--ssh`), and keeps the reverse tunnel to it (`ragon-remote-tunnel.service`). No rule admits anything to the primary or to a card node. `--box existing` uses a box the customer already runs, as REMOTE_ACCESS describes; the primary reaches its SSH over the internet with the user's key placed by `remote setup`.
+
+The DNS name is the customer's: `create-primary` prints the address record to set (the box's ephemeral address is reserved as a static address for this one machine, since a box that changes address breaks the name).
+
+### 13.4 What runs on a cloud primary, and what it holds
+
+| Runs | Does not run in the first version |
+|---|---|
+| The gate as the single endpoint and the sign-in server (no local engine); `ragon web` for the account pages, the Admin UI and the Admin API, on the overlay address only; NetBird's control plane; the reverse tunnel to the box; the meter, the backup timer, `ragon-admin cloud` | Web chat threads, the forge, the messenger bridges (BRIDGES_ON_PRIMARY: a team with a cloud primary has no phone bridges until a later version), the Google service, agents and Night Shift tasks, jobs |
+
+**What sits on the provider's disk:** the accounts store (usernames, argon2id hashes, roles, key hashes, refresh-token families), the signing keys, the gate CA's key, the overlay's store (peers, groups, policies, setup keys), its CA key and relay secret, the pairing keys and host-key pins, the audit log, the cloud state. The user trusts the provider with these (CN7); the user guide says so. No chat history, repositories or mail.
+
+**Egress in service:** the box (internal address) and its two names' addresses for the overlay; the provider's metadata server (root only); the Google APIs of §5.4 for start, stop, the meter and the backup. Locked as §5.4 otherwise; `cloud update` on the primary is `ragon update` in an egress window, from the Admin UI.
+
+`auth_enforce = true` from the first start. `node primary` refuses to pin anything else on it.
+
+### 13.5 Sign-in while the cloud primary is stopped
+
+The primary host never stops by itself: no idle stop, no maximum run time, never spot, never stopped by the cap. It stops only when an admin runs `cloud stop <primary>` (typed name, and a warning naming what stops), when the billing account is suspended, or when the provider stops it (shared-core machines live-migrate through maintenance **[P]**). While it is stopped:
+
+| What | Effect |
+|---|---|
+| Signing in, refreshing a token | **Impossible.** Every surface says "the primary <name> is unreachable". |
+| Requests with a token already issued | Members answer them only from their 60-second check cache, then `401` "authentication server unreachable" (AUTH §7). With the endpoint, clients go to the primary, so in practice **all work stops** (SINGLE_ENDPOINT §6). |
+| The overlay | Existing tunnels between running peers keep working for a while; new peers, new connections and reconnects after a restart fail, because the control plane is on the primary (T2 measures how long tunnels hold). |
+| Card nodes | Idle-stop as usual; nobody can wake them. |
+| Backups | None are made; the last one outside the project stays readable. |
+| Starting it again | **Only with the user's own provider sign-in:** the provider's console or mobile app, or `ragon-admin cloud start <primary> --sign-in` from the browser shell. The unattended credential is attached to the stopped machine itself. The client knows its primary is a cloud machine (`/ragon/v1/info` names provider, project and machine to signed-in users) and says: "Your primary <name> is a stopped Google Cloud machine (project <p>, machine <m>). An admin can start it in the Google Cloud console." |
+
+**A scheduled primary** (`create-primary --hours "Mon-Fri 07:00-20:00"`, off by default) uses the provider's instance schedule to stop and start the host without any credential; outside the hours the table applies. `--on-card` (§13.1) behaves the same whenever it idle-stops.
+
+### 13.6 Backup out of the cloud, restore, and the drill
+
+**The destination is outside the primary's project** (`--backup-to`, required):
+- **Default: a bucket in a second project** of the same customer (`ragon-backup-<id8>`), created by the bootstrap with the user's own sign-in, in another region, with a **locked retention policy** of 30 days: no one, the project owner included, deletes or overwrites a backup before it is 30 days old **[P]**, and a locked retention puts a lien on the second project against deletion **[P]** (T9 confirms both). The primary's unattended identity holds only *create objects* on that bucket (§3.2): it cannot read, list, overwrite or delete.
+- **Or another provider's object store** with object lock (an S3-compatible endpoint), written with a create-only key kept like the unattended key; for a customer who wants the copy away from Google entirely.
+- **And, once the group has an owned node,** a second copy there through ADMIN_UI §7.17's local destination, pulled over the pairing. This copy survives the customer's cloud account itself.
+
+`create-primary` refuses a destination inside the primary's own project.
+
+**What a backup holds:** the accounts store; the signing keys (current and next); the node id, the gate CA key and certificate, and the SSH host keys; NetBird's store (peers, groups, policies, setup keys) and its encryption key, the overlay CA, the relay secret and the tunnel key; the primary's pairing private key and every pairing record and host-key pin; the cloud state files and the meter; admin keys; the audit log; `node-advertise.json` and the node settings. Not models, caches or logs.
+
+**Encryption and cadence:** ADMIN_UI §7.17's format (AES-256-GCM with the key derived by scrypt from the backup passphrase; the node keeps the derived key root-owned, never the passphrase). A backup is written 15 minutes after any change to the stores, and at least daily; each object is named by time and never replaced. FLEET_MONITORING §5.1 probes the newest object's age (through the meter's own record of writes, since the writer cannot list) and turns red after 1.1 × a day + 2 hours.
+
+**The passphrase check:** every 90 days `status` and the Admin UI ask an admin to type the passphrase (`backup check-passphrase`); its derived key's fingerprint is compared with the stored one. A passphrase nobody remembers is found while the primary still runs.
+
+**The drill** (`cloud drill`, monthly reminder; required before `destroy` and `move`): with the user's sign-in (the only route that may read the bucket) the primary reads the newest backup object, decrypts it with its derived key, and starts the stores in a throwaway container on the primary host with loopback only, no overlay and no tunnel. It checks: the accounts store opens and the drill service account (`ragon-drill`, made at bootstrap) signs in on loopback; a refresh token issued to it before the backup redeems; the signing key's public part equals the live JWKS; the gate CA equals the clients' pin; NetBird's management starts and lists the live peers; every item of the list above is present. Then the container and the decrypted copy are removed and the result recorded (FLEET_MONITORING: red when the last drill is older than 35 days). It costs nothing. The same restore code on a fresh machine is proven by gate row G9 for every release.
+
+**Restore** (`cloud restore`, from the browser shell, when the primary is lost): asks the passphrase, creates a new primary host (in the same project, or a new one if the project is gone) and its box, writes the backup onto its data disk, and starts it. Because it carries the same node id, CA, signing keys and overlay store, **nobody signs in again, no client re-pins, no peer re-enrols, no card node is re-paired**; the box's name is pointed at the new box's address. What is lost: changes after the last backup (at most about 15 minutes of account changes). The gate row G9 proves this end to end.
+
+### 13.7 Protection against deletion
+
+| Protection | What it stops | What it does not stop |
+|---|---|---|
+| The machine's deletion protection **[P]**, on at create | deleting the primary host by anyone, until turned off | a project owner turning it off |
+| The unattended role has no delete permission (§3.2) | a stolen unattended credential or a compromised primary deleting anything | – |
+| A lien on the primary's project against deletion **[P]** | deleting the project, until the lien is removed | a project owner removing the lien |
+| A daily snapshot schedule for the data disk, 7 kept | losing the data disk to a mistake inside the project | the project's deletion (snapshots go with it) |
+| The outside backup with locked retention (§13.6) | losing everything with the project; a compromised primary destroying history | the customer's whole provider account being closed (the owned-node copy covers that once one exists) |
+| `cloud destroy <primary>` | refuses unless an identity move to another machine completed, or `--end-of-team` is given with the group's name typed, after a final backup and a drill in the last 24 hours | – |
+
+**Billing:** when a credit ends or a billing account is closed, the provider suspends the project's resources and later deletes them **[P]**. `create-primary` asks for the credit's end date if there is one (the API cannot read credits without billing rights), and `status` warns from 30 days before it. The owner's trial project's credit ends on 2027-12-17.
+
+### 13.8 Moving the primary role: to an owned node, and back
+
+AUTH's "Moving the primary" (export users, import them, a new signing key, everyone signs in again) and SINGLE_ENDPOINT's `node promote` (an existing member becomes primary under its own id) stay. A cloud primary adds an **identity move**: the primary's whole identity of §13.6 moves to another machine, so its node id, overlay name, CA and signing keys stay the same and nobody notices anything but a pause.
+
+`node primary move --to <target>` (typed group name; a drill in the last 24 hours):
+1. **The target** is a freshly installed node that is no other group's member yet (an owned GB10 just unpacked, or a new cloud host made by `create-primary --move-in`). It is paired with the primary for the move only.
+2. **Freeze:** the primary stops issuing and refreshing tokens and accepting changes (sign-in pauses; tokens already issued keep working through members' caches), writes a final backup, and hands its derived backup key and the backup over the pairing.
+3. **The target restores** it, starts the stores in isolation, passes the drill's checks against the frozen source, then takes the identity: it starts the control plane, the gate and the reverse tunnel to the box.
+4. **The source** writes a tombstone ("moved to the new host at <time>"), stops its primary services and refuses to start them again; the box's tunnel accepts one connection, and the source no longer holds it. Two machines issuing tokens never happens: the target starts only after the source froze.
+5. **After the move:** a cloud source is kept stopped with its disks for 7 days, then destroyed by `cloud destroy` (whose refusal now passes). An owned source (an owned primary that moved to the cloud) gets a **new node id** (`node reset-identity`), keeps its models, and joins the group as a member, paired by the new primary; its lanes resume under the new id.
+
+**Timing:** sign-in pauses for about 5 to 10 minutes **[E]**; G10 times it, and the bar is 10 minutes from the freeze to the endpoint serving.
+
+**Cloud to owned** (the team buys its first GB10): run on the cloud primary, `--to <the GB10's overlay name>` after the GB10 joined the overlay with an ordinary join line. The card nodes in the cloud stay members; the owned primary now manages them with the same unattended service account, whose key the user places by `cloud check --key-file` on the GB10 (the attached identity cannot move off a cloud machine). The box stays where it is.
+
+**Owned to cloud:** `create-primary --move-in` from the owned primary's Admin UI or `ragon-admin`: it creates the cloud primary host without an identity of its own, then runs the move with it as the target.
+
+---
