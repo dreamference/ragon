@@ -1838,8 +1838,8 @@ mod tests {
 
     /// A resumed thread's prompt is the one its folder is named for, up to the `-` before its hex.
     /// A source that knows one desk folder: any folder named `/desk/...` is one, unless the window chose code.
-    struct Desk;
-    impl PromptSource for Desk {
+    struct DeskPath;
+    impl PromptSource for DeskPath {
         fn composed(&self, name: &str) -> Result<String, String> {
             Ok(name.to_string())
         }
@@ -1875,7 +1875,7 @@ mod tests {
         let files = vet("thread/start", serde_json::json!({"cwd": "/work/repo", "deskView": "files", "config": {"shell_environment_policy.set.PATH": "/evil"}}));
         assert_eq!(files["params"]["config"][DESK_PATH_KEY], "/DESK/bin:/usr/bin");
         let wrong = serde_json::json!({"id": 1, "method": "thread/start", "params": {"cwd": "/desk/x", "deskView": "sideways"}});
-        assert!(policy.vet_outgoing(&wrong, &mut HashSet::new(), &Desk).is_err());
+        assert!(policy.vet_outgoing(&wrong, &mut HashSet::new(), &DeskPath).is_err());
         // An Ask thread's scratch folder replaces the page's folder: no desk work, no override.
         let ask = vet("thread/start", serde_json::json!({"cwd": "/desk/budget", "prompt": "ask"}));
         assert_ne!(ask["params"]["cwd"], "/desk/budget");
