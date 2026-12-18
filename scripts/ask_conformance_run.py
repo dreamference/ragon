@@ -85,6 +85,8 @@ def blocked(case: dict[str, Any], forge: str, two_sessions: bool = True) -> str 
     tags = set(case["setup"])
     if DEMOTION_ROWS & tags and not two_sessions:
         return "setup not staged: the page and the reader share one token"
+    if OTHER_ADMIN in tags and not two_sessions:
+        return "setup not staged: another admin's conversation needs a second admin's token"
     made = staging.MADE.union(*(part.MADE for part in staging.parts()))
     for tag in tags & set(FORGE) - made:
         if FORGE[tag] != forge:

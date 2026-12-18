@@ -72,9 +72,9 @@ def gaps(case: dict[str, Any]) -> str | None:
 
 def plan(case: dict[str, Any]) -> str | None:
     """Why this case still cannot be staged, or None when nothing here stands in its way."""
-    # Row 33 needs no node state: it runs, and while the product has no Models control it fails
-    # on that gap (`gaps`), rather than being left out as "not staged".
-    return None
+    # Row 33 needs no node state, only the product's Models control: without it the row is a
+    # product gap (`gaps`) and is left out as not staged, not run to fail on the missing control.
+    return gaps(case)
 
 
 def forge_config(home: Path) -> Path:
