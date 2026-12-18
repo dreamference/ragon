@@ -42,11 +42,13 @@ import sys
 import tempfile
 import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
 PRIMARY_ID = "t15-box-primary"
+SOCKETS = "/tmp/codex-rc-*"
 ACCOUNTS = ("admin", "owner-a", "owner-b", "other")
 LEGS = {"codex": "owner-a", "ragon": "owner-b"}
 CHECKS = (
@@ -64,11 +66,17 @@ NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$")
 SSH = os.environ.get("SSH", "ssh")
 RSYNC = os.environ.get("RSYNC", "rsync")
 HTTP_OK = 200
+NOT_FOUND = 404
+STUB_MODEL = "t15-stub"
+STUB = "stub"
+MODELS_PATH = "/v1/models"
+RESPONSES_PATH = "/v1/responses"
 SWITCHING = 101
 FORBIDDEN = 403
 INVALID_REQUEST = -32600
 PASS, FAIL, DRY = "pass", "fail", "dry"
 WATCH_START, WATCH_END = "session.watch.start", "session.watch.end"
+TURN_DONE, COMPLETED = "turn/completed", "completed"
 HELLO = {"clientInfo": {"name": "codex_cli_rs", "version": "0"}}
 
 
@@ -136,10 +144,84 @@ def stand(args: argparse.Namespace) -> int:
         entries[who] = codex_entry(tokens, ids[who])
     httpd = AccountsService.server(oauth, port=0)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    if args.model_upstream == STUB:
+        stub = stub_model_server()
+        args.model_upstream = f"127.0.0.1:{stub.server_address[1]}"
     ready = {"ids": ids, "entries": entries, "audit": str(audit_file)}
     asyncio.run(serve_gate(args, work, httpd.server_address[1], ready))
     httpd.shutdown()
     return 0
+
+
+class StubModel(BaseHTTPRequestHandler):
+    """A model server that lists one model and answers every turn with one short message.
+
+    The launcher waits for a listing before it starts. The proof runs one turn so that the thread
+    has a rollout: Codex unloads a thread nobody is attached to, and resumes it from its rollout.
+    """
+
+    def do_GET(self) -> None:
+        """`/v1/models` lists `t15-stub`; anything else is 404."""
+        found = self.path.split("?")[0].rstrip("/") == MODELS_PATH
+        body = json.dumps(
+            {
+                "object": "list",
+                "data": [
+                    {"id": STUB_MODEL, "object": "model", "owned_by": "t15", "max_model_len": 32768}
+                ],
+            }
+            if found
+            else {"error": {"message": "not served by the stand"}}
+        ).encode()
+        self.send_response(HTTP_OK if found else NOT_FOUND)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self) -> None:
+        """`/v1/responses` streams a created event, one assistant message and the completion."""
+        length = int(self.headers.get("Content-Length") or 0)
+        self.rfile.read(length)
+        if self.path.split("?")[0].rstrip("/") != RESPONSES_PATH:
+            self.send_response(NOT_FOUND)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        message = {
+            "type": "message",
+            "role": "assistant",
+            "id": "msg-t15",
+            "content": [{"type": "output_text", "text": "t15"}],
+        }
+        usage = {
+            "input_tokens": 1,
+            "input_tokens_details": None,
+            "output_tokens": 1,
+            "output_tokens_details": None,
+            "total_tokens": 2,
+        }
+        events = [
+            {"type": "response.created", "response": {"id": "resp-t15"}},
+            {"type": "response.output_item.done", "output_index": 0, "item": message},
+            {"type": "response.completed", "response": {"id": "resp-t15", "usage": usage}},
+        ]
+        body = "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events).encode()
+        self.send_response(HTTP_OK)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_args) -> None:
+        """Quiet."""
+
+
+def stub_model_server() -> ThreadingHTTPServer:
+    """The stub model server on a free loopback port, serving on a thread."""
+    server = ThreadingHTTPServer(("127.0.0.1", 0), StubModel)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
 
 
 async def serve_gate(args: argparse.Namespace, work: Path, accounts_port: int, ready: dict) -> None:
@@ -282,28 +364,52 @@ async def connected_host(front: Front, owner: str, wait: float) -> str | None:
     return None
 
 
+def is_server_request(message: dict) -> bool:
+    """A request from the host to its controller (it has both an id and a method)."""
+    return message.get("id") is not None and message.get("method") is not None
+
+
+async def one_turn(controller: Controller, thread_id: str) -> str:
+    """turn/start with one line of text; the turn's final status (a server request is declined)."""
+    accepted = await controller.call(
+        "turn/start", {"threadId": thread_id, "input": [{"type": "text", "text": "t15"}]}
+    )
+    if accepted.get("result") is None:
+        return json.dumps(accepted.get("error"))[:120]
+    while True:
+        message = await controller.until(
+            lambda m: m.get("method") == TURN_DONE or is_server_request(m), 60
+        )
+        if message.get("method") == TURN_DONE:
+            return ((message.get("params") or {}).get("turn") or {}).get("status") or "?"
+        await controller.link.send({"id": message["id"], "result": {"decision": "decline"}})
+
+
 async def drive_and_reconnect(front: Front, leg: str, owner: str, verdicts: list) -> str | None:
-    """attach, initialize, thread/start; the network goes away; a fresh attach resumes."""
+    """attach, initialize, thread/start, one turn; the network goes away; a fresh attach resumes."""
     status, first = await front.attach(owner)
     verdicts.append(line(leg, "attach", PASS if status == SWITCHING else FAIL, f"status {status}"))
     if first is None:
         return None
     started = await first.call("initialize", HELLO)
     thread_id = thread_id_of(await first.call("thread/start"))
-    ok = started.get("result") is not None and bool(thread_id)
-    verdicts.append(line(leg, "drive", PASS if ok else FAIL, "initialize, thread/start"))
+    turn = await one_turn(first, thread_id) if thread_id else "no thread"
+    ok = started.get("result") is not None and bool(thread_id) and turn == COMPLETED
+    detail = f"initialize, thread/start, turn/start: {turn}"
+    verdicts.append(line(leg, "drive", PASS if ok else FAIL, detail))
     if not ok:
         return None
     first.writer.transport.abort()  # no close frame
     await asyncio.sleep(1)
     status, second = await front.attach(owner)
-    again = None
+    resumed: dict = {}
     if second is not None:
         await second.call("initialize", HELLO)
-        again = thread_id_of(await second.call("thread/resume", {"threadId": thread_id}))
+        resumed = await second.call("thread/resume", {"threadId": thread_id})
         await second.link.close()
-    ok = again == thread_id
-    verdicts.append(line(leg, "reconnect", PASS if ok else FAIL, "thread/resume, same thread"))
+    ok = thread_id_of(resumed) == thread_id
+    why = "thread/resume, same thread" if ok else json.dumps(resumed.get("error"))[:200]
+    verdicts.append(line(leg, "reconnect", PASS if ok else FAIL, why))
     return thread_id
 
 
@@ -415,9 +521,9 @@ class Box:
         return self.ssh(machine, wrapped).strip() or "PID"
 
     def stop(self, machine: str, pid: str) -> None:
-        """Stops a process this run started, by its pid."""
+        """Stops a process this run started: its process group, which `setsid` made `pid`."""
         if pid.isdigit() or self.dry:
-            self.ssh(machine, f"kill {pid} 2>/dev/null; true", check=False)
+            self.ssh(machine, f"kill -- -{pid} 2>/dev/null; true", check=False)
 
 
 class Run:
@@ -466,7 +572,13 @@ class Run:
     def host(self, ready: dict) -> None:
         """The pinned CA, a Ragon home per leg (v2 auth.json), a Codex home (v1), the binaries."""
         args, box, work, local = self.args, self.box, self.work, self.local
-        box.ssh(args.host, f"mkdir -p {work} && chmod 700 {work}")
+        # Codex's foreground remote-control makes /tmp/codex-rc-* and leaves it when it is
+        # stopped by a signal; the folders already there are noted so the end removes only new ones.
+        box.ssh(
+            args.host,
+            f"mkdir -p {work} && chmod 700 {work} && "
+            f"(ls -d {SOCKETS} 2>/dev/null; true) > {work}/sockets-before",
+        )
         if args.ragon_bin:
             box.copy(args.ragon_bin, args.host, f"{work}/ragon")
         box.ssh(args.host, f"{args.codex_bin} --version && {self.ragon} relay-forward --help")
@@ -483,12 +595,26 @@ class Run:
         codex_home = local / "codex-home"
         codex_home.mkdir(exist_ok=True)
         (codex_home / "auth.json").write_text(json.dumps(ready["entries"][LEGS["codex"]]))
+        # The model provider is the primary too, through the same forwarder: the unmodified Codex
+        # is given nothing that names the vendor's hosts.
+        forward = f"http://127.0.0.1:{args.forward_port}"
         (codex_home / "config.toml").write_text(
-            f'chatgpt_base_url = "http://127.0.0.1:{args.forward_port}/backend-api/"\n'
+            f'chatgpt_base_url = "{forward}/backend-api/"\n'
+            f'model = "{STUB_MODEL}"\nmodel_provider = "primary"\n'
+            "check_for_update_on_startup = false\n\n[model_providers.primary]\n"
+            f'name = "primary"\nbase_url = "{forward}/v1"\nwire_api = "responses"\n'
+            "requires_openai_auth = true\n"
         )
         for path in local.rglob("*"):
             path.chmod(0o700 if path.is_dir() else 0o600)
         box.copy(f"{local}/", args.host, f"{work}/homes/")
+        # The installer puts the primary's CA in the system store (A11); the proof does not touch
+        # the system store and gives Ragon's leg the system roots plus the CA instead.
+        box.ssh(
+            args.host,
+            f"cat /etc/ssl/certs/ca-certificates.crt {work}/homes/ragon-home-ragon/nodes/"
+            f"{PRIMARY_ID}/ca.pem > {work}/homes/trust.pem && chmod 600 {work}/homes/trust.pem",
+        )
 
     def legs(self) -> bool:
         """Leg `codex` (an unmodified Codex through relay-forward), then leg `ragon` (direct)."""
@@ -496,13 +622,13 @@ class Run:
         port = args.forward_port
         self.start(
             args.host,
-            f"CODEX_HOME={work}/homes/ragon-home-codex {self.ragon} relay-forward "
+            f"cd {work} && CODEX_HOME={work}/homes/ragon-home-codex {self.ragon} relay-forward "
             f"--port {port} --to {self.gate}",
             "relay-forward.log",
         )
         self.start(
             args.host,
-            f"CODEX_HOME={work}/homes/codex-home "
+            f"cd {work} && CODEX_HOME={work}/homes/codex-home "
             f"CODEX_REFRESH_TOKEN_URL_OVERRIDE=http://127.0.0.1:{port}/oauth/token "
             f"{args.codex_bin} remote-control",
             "codex-host.log",
@@ -511,8 +637,9 @@ class Run:
         self.stop_last(2)
         self.start(
             args.host,
-            f"CODEX_HOME={work}/homes/ragon-home-ragon DREAMFERENCE_VLLM_HOST={self.gate} "
-            f"{self.ragon} remote-control",
+            f"cd {work} && CODEX_HOME={work}/homes/ragon-home-ragon "
+            f"DREAMFERENCE_VLLM_HOST={self.gate} "
+            f"SSL_CERT_FILE={work}/homes/trust.pem {self.ragon} remote-control",
             "ragon-host.log",
         )
         passed &= self.controller("ragon")
@@ -545,6 +672,14 @@ class Run:
     def clean(self) -> None:
         """Stops what is left by pid and removes the work folders (unless --keep)."""
         self.stop_last(len(self.pids))
+        # A folder that is new since the run began and that nothing listens in is this run's.
+        self.box.ssh(
+            self.args.host,
+            f'test -f {self.work}/sockets-before && for d in {SOCKETS}; do test -d "$d" '
+            f'&& ! grep -qxF "$d" {self.work}/sockets-before '
+            f'&& ! ss -xl | grep -qF "$d/" && rm -rf "$d"; done; true',
+            check=False,
+        )
         if not self.args.keep:
             for machine in (self.args.host, self.args.primary):
                 self.box.ssh(machine, f"rm -rf {self.work}", check=False)
@@ -598,7 +733,11 @@ def parser() -> argparse.ArgumentParser:
     )
     one.add_argument("--port", type=int, default=18443, help="the stand's gate port")
     one.add_argument("--forward-port", type=int, default=18321)
-    one.add_argument("--model-upstream", default="127.0.0.1:9", help="the stand's model server")
+    one.add_argument(
+        "--model-upstream",
+        default="stub",
+        help="the stand's model server, HOST:PORT, or `stub` (lists one model, serves no turn)",
+    )
     one.add_argument("--work", default="/tmp/t15-box-proof", help="work folder on both machines")
     one.add_argument("--wait", type=int, default=90, help="seconds for a host to link")
     one.add_argument("--deadline", type=int, default=1800, help="seconds for the whole run")
@@ -609,7 +748,7 @@ def parser() -> argparse.ArgumentParser:
     st.add_argument("--name", required=True)
     st.add_argument("--port", type=int, required=True)
     st.add_argument("--work", required=True)
-    st.add_argument("--model-upstream", default="127.0.0.1:9")
+    st.add_argument("--model-upstream", default="stub")
     st.add_argument("--bind", default="0.0.0.0")
     st.set_defaults(func=stand)
     co = sub.add_parser("control", help="(on the primary) one leg's controller checks")
