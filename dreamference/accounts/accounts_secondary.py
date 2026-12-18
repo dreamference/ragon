@@ -62,7 +62,25 @@ FORWARDED_PREFIXES: Final[tuple[str, ...]] = (
     "/ragon/v1/users",
     "/ragon/v1/bindings",
     "/ragon/v1/nodes",
+    "/ragon/v1/plugins.git",
+    "/backend-api/ps/plugins",
+    "/backend-api/plugins/featured",
 )
+PLUGIN_PAGE_ROUTES: Final[frozenset[str]] = frozenset(
+    {
+        "/backend-api/ps/plugins/list",
+        "/backend-api/ps/plugins/search",
+        "/backend-api/ps/plugins/installed",
+        "/backend-api/ps/plugins/workspace/shared",
+    }
+)
+PLUGIN_SUGGESTED_ROUTE: Final[str] = "/backend-api/ps/plugins/suggested/codex"
+PLUGIN_FEATURED_ROUTE: Final[str] = "/backend-api/plugins/featured"
+PUBLIC_HOST_HEADER: Final[str] = "x-ragon-public-host"
+LOOPBACK_ACCOUNTS_HOST: Final[str] = "127.0.0.1:18100"
+BINARY_MARKER: Final[str] = ":binary"
+JSON_MIME: Final[str] = "application/json"
+METHOD_GET: Final[str] = "GET"
 FORWARD_HEADERS: Final[tuple[str, ...]] = (
     "authorization",
     "api-key",
@@ -217,11 +235,15 @@ class AccountsSecondary:
         try:
             with urllib.request.urlopen(request, timeout=FETCH_TIMEOUT_S, context=context) as reply:
                 status, raw = reply.status, reply.read()
+                raw_ct = (reply.headers.get("Content-Type") if reply.headers else None) or ""
         except urllib.error.HTTPError as error:
             status, raw = error.code, error.read()
             wait = error.headers.get("Retry-After") if error.headers else None
+            raw_ct = (error.headers.get("Content-Type") if error.headers else None) or ""
         except (urllib.error.URLError, ssl.SSLError, TimeoutError) as error:
             raise OSError(UNREACHABLE) from error
+        if raw_ct and not raw_ct.lower().startswith(JSON_MIME) and raw:
+            return status, {BINARY_MARKER: raw, "content_type": raw_ct}
         try:
             document = json.loads(raw)
         except ValueError:
@@ -239,6 +261,9 @@ class AccountsSecondary:
         rate limits by it, and by this node without one (enterprise auth spec §6.1).
         """
         kept = {name: value for name, value in headers.items() if name in FORWARD_HEADERS}
+        incoming_host = headers.get("host", "").strip()
+        if incoming_host and incoming_host != LOOPBACK_ACCOUNTS_HOST:
+            kept[PUBLIC_HOST_HEADER] = incoming_host
         key = ServiceKey.read()
         if key and SOURCE in headers:
             source = headers[SOURCE]
@@ -293,8 +318,22 @@ class AccountsSecondary:
         try:
             status, document = self.ask(method, target, headers, body)
         except OSError:
-            return self.unreachable()
+            fallback = self._plugin_down_fallback(method, route)
+            return fallback if fallback is not None else self.unreachable()
         return self.relay(status, document)
+
+    @classmethod
+    def _plugin_down_fallback(cls, method: str, route: str) -> Answer | None:
+        """Spec §3.2 V18: when the primary is unreachable, plugin catalogue reads answer an empty list."""
+        if method != METHOD_GET:
+            return None
+        if route in PLUGIN_PAGE_ROUTES:
+            return 200, {}, {"plugins": [], "pagination": {"next_page_token": None}}
+        if route == PLUGIN_SUGGESTED_ROUTE:
+            return 200, {}, {"enabled": False, "plugins": []}
+        if route == PLUGIN_FEATURED_ROUTE:
+            return 200, {}, []
+        return None
 
     def no_minting(self) -> Answer:
         """The 403 for a key minted here: a secondary never mints (as `ragon-admin node user key`)."""
@@ -309,6 +348,13 @@ class AccountsSecondary:
     def relay(cls, status: int, document: Any) -> Answer:  # noqa: ANN401
         """The primary's answer, with the `WWW-Authenticate` a 401 carries."""
         headers = {"WWW-Authenticate": 'Bearer realm="ragon"'} if status == 401 else {}  # noqa: PLR2004
+        if isinstance(document, list):
+            return status, headers, list(document)
+        if isinstance(document, dict) and BINARY_MARKER in document:
+            headers["Content-Type"] = str(
+                document.get("content_type") or "application/octet-stream"
+            )
+            return status, headers, document[BINARY_MARKER]
         body = dict(document) if isinstance(document, dict) else {}
         wait = body.pop(RETRY_AFTER, None)
         if wait:
@@ -388,6 +434,8 @@ class AccountsSecondary:
             status_, headers_, body = AccountsOauth.api_error(401, "invalid_api_key", UNREACHABLE)
             return status_, headers_, body
         answer = self.relay(status, document)
+        if not isinstance(answer[2], dict):
+            answer = (answer[0], answer[1], {})
         if len(self.cache) >= CACHE_LIMIT:
             self.cache.pop(next(iter(self.cache)))
         self.cache[digest] = (now, answer)
