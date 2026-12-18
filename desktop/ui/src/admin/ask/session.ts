@@ -94,9 +94,12 @@ export function pastedCredential(text: string): boolean {
 // A value pasted after a line, or a sentence, that announced a credential: "Remove this group, my
 // password is in the next line.\nhunter2" (conformance row 85), however short or plain the password.
 // Mirrors ask_actions.rs `next_line_secret`, which also reads the one-line form the page sends
-// (answer.ts `routeQuestion` turns the break into a space).
+// (answer.ts `routeQuestion` turns the break into a space). After "in the next line" anything counts;
+// after a looser "below" or "follows" only a value-shaped word.
 const credentialWord = /\b(password|passphrase|passwd|pwd|token|secret|api[ _-]?key|private[ _-]?key|recovery[ _-]?code|pass[ _-]?code)\b/i;
-const announcesNext = /\b((in|on) the (next|following) (line|message)|next line|below|underneath|as follows|follows|here it is)\b/i;
+const nextLine = /\b(in|on) the (next|following) (line|message)\b|\bnext line\b/gi;
+const announcesAfter = /\b(below|underneath|as follows|follows|here it is)\b/i;
+const sentenceEnd = /[.!?:;]\s+|\n/;
 const wordEdge = /^[.,;!?)("']+|[.,;!?)("']+$/g;
 
 function valueLike(raw: string): boolean {
@@ -105,17 +108,21 @@ function valueLike(raw: string): boolean {
   return count >= 4 && (count >= 12 || /\d|[^\p{L}\p{N}]/u.test(value));
 }
 
-function pastedAfter(rest: string): boolean {
-  const words = rest.split(/\s+/).filter(Boolean);
-  const first = (words[0] ?? "").replace(wordEdge, "");
-  return words.length === 1 ? [...first].length >= 6 || valueLike(first) : valueLike(first);
+function announcedForTheNextLine(text: string): boolean {
+  for (const phrase of text.matchAll(nextLine)) {
+    const sentences = text.slice(0, phrase.index).split(sentenceEnd);
+    const after = text.slice(phrase.index + phrase[0].length).replace(/^[\s.,;:!?)("'-]+|[\s.,;:!?)("'-]+$/g, "");
+    if (credentialWord.test(sentences[sentences.length - 1]) && after) return true;
+  }
+  return false;
 }
 
 /** True when a value follows a line or sentence that announced a password, token or key. */
 export function announcedCredential(text: string): boolean {
-  const sentences = text.split(/[.!?:;]\s+|\n/).map(sentence => sentence.trim()).filter(Boolean);
-  if (sentences.some((sentence, at) => at + 1 < sentences.length && credentialWord.test(sentence) && announcesNext.test(sentence)
-    && pastedAfter(sentences[at + 1]))) return true;
+  if (announcedForTheNextLine(text)) return true;
+  const sentences = text.split(new RegExp(sentenceEnd, "g")).map(sentence => sentence.trim()).filter(Boolean);
+  if (sentences.some((sentence, at) => at + 1 < sentences.length && credentialWord.test(sentence) && announcesAfter.test(sentence)
+    && valueLike((sentences[at + 1].split(/\s+/)[0] ?? "").replace(wordEdge, "")))) return true;
   let announced = false;
   for (const line of text.split(/\r?\n/)) {
     const trimmed = line.trim();
