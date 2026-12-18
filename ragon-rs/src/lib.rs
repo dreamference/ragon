@@ -1331,14 +1331,30 @@ pub fn needs_model(user_args: &[String], subcommand: Option<usize>) -> bool {
         .is_some_and(|name| COMMANDS_WITHOUT_MODEL.contains(&name.as_str()))
 }
 
+/// True when the user's own `-c`/`--config` override already sets `chatgpt_base_url`; a prompt or
+/// another argument that only mentions the key does not count.
+fn sets_backend_base_url(args: &[OsString]) -> bool {
+    fn names_key(value: &str) -> bool {
+        value
+            .trim_start()
+            .strip_prefix("chatgpt_base_url")
+            .is_some_and(|rest| rest.trim_start().starts_with('='))
+    }
+    let words: Vec<String> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+    words.iter().enumerate().any(|(index, word)| {
+        if word == "-c" || word == "--config" {
+            return words.get(index + 1).is_some_and(|next| names_key(next));
+        }
+        word.strip_prefix("--config=")
+            .or_else(|| word.strip_prefix("-c"))
+            .is_some_and(names_key)
+    })
+}
+
 /// Prepends `-c chatgpt_base_url="<gate>/backend-api/"` for `ragon cloud` and `ragon apply` so
 /// neither falls back to upstream's vendor URL before a TUI session has written `config.toml`.
 pub fn with_backend_base_url(args: Vec<OsString>, host: &str) -> Vec<OsString> {
-    let already_set = args.iter().any(|arg| {
-        let s = arg.to_string_lossy();
-        s.contains("chatgpt_base_url")
-    });
-    if already_set {
+    if sets_backend_base_url(&args) {
         return args;
     }
     let gate = reachable_gate(host.trim_end_matches('/'));
@@ -2623,6 +2639,28 @@ mod tests {
         .map(OsString::from)
         .collect();
         assert_eq!(rewritten, expected);
+    }
+
+    #[test]
+    fn only_a_config_override_keeps_the_users_backend_url() {
+        let args = |words: &[&str]| -> Vec<OsString> { words.iter().map(OsString::from).collect() };
+        let gate = "https://primary.node.internal:8000/";
+        for own in [
+            &["ragon", "-c", "chatgpt_base_url=\"https://x/\"", "cloud"][..],
+            &["ragon", "--config", " chatgpt_base_url = \"https://x/\"", "cloud"][..],
+            &["ragon", "--config=chatgpt_base_url=\"https://x/\"", "cloud"][..],
+            &["ragon", "-cchatgpt_base_url=\"https://x/\"", "cloud"][..],
+        ] {
+            assert_eq!(with_backend_base_url(args(own), gate), args(own), "{own:?}");
+        }
+        for mention in [
+            &["ragon", "cloud", "exec", "set chatgpt_base_url=1 in the config"][..],
+            &["ragon", "-c", "chatgpt_base_url_extra=1", "cloud"][..],
+        ] {
+            let rewritten = with_backend_base_url(args(mention), gate);
+            assert_eq!(rewritten.len(), mention.len() + 2, "{mention:?}");
+            assert_eq!(rewritten[1], OsString::from("-c"));
+        }
     }
 
     #[test]
