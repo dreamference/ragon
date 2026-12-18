@@ -1,6 +1,6 @@
 // node --test scripts/ask_conformance_drive.test.mjs
 // The driver changes state, so it must refuse any node that was not seeded for the run.
-import { beforeWords, selectRow, patiently, errorLines } from "./ask_conformance_drive.mjs";
+import { beforeWords, selectRow, patiently, errorLines, targetOf, landed } from "./ask_conformance_drive.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -61,6 +61,8 @@ test("the review's target is awaited from before the click, however late the ans
     waitFor: async () => {},
     isDisabled: async () => true,
     getAttribute: async () => null,
+    or() { return this; },
+    first() { return this; },
   });
   const page = {
     getByTestId: control,
@@ -70,6 +72,8 @@ test("the review's target is awaited from before the click, however late the ans
     },
   };
   const open = {
+    or() { return this; },
+    first() { return this; },
     count: async () => 1,
     click: async () => {
       order.push("clicked");
@@ -91,9 +95,10 @@ function confirmable(done) {
   const either = () => ({
     or: () => either(),
     count: async () => results,
-    nth: index => ({ waitFor: async () => assert.ok(index < results) }),
+    nth: index => ({ waitFor: async () => assert.ok(index < results), or: () => ({ waitFor: async () => {} }) }),
   });
   const control = name => ({
+    first() { return this; },
     fill: async () => {},
     click: async () => { done.push("click"); results += 1; },
     dblclick: async () => { done.push("dblclick"); results += 1; },
@@ -134,16 +139,22 @@ function twoCards({ cancelFails = false } = {}) {
   const results = () => ({
     or: () => results(),
     count: async () => ended,
-    nth: index => ({
-      waitFor: async () => {
-        for (let tries = 0; ended <= index; tries += 1) {
-          if (tries > 10) throw new Error("timed out");
-          await new Promise(done => setTimeout(done, 10));
-        }
-      },
-    }),
+    nth: index => {
+      const next = {
+        waitFor: async () => {
+          for (let tries = 0; ended <= index; tries += 1) {
+            if (tries > 10) throw new Error("timed out");
+            await new Promise(done => setTimeout(done, 10));
+          }
+        },
+        or: () => next,
+      };
+      return next;
+    },
   });
   const dialog = id => ({
+    or() { return this; },
+    first() { return this; },
     count: async () => open && (id !== "ask-step-up" || open.stepUp) ? 1 : 0,
     waitFor: async () => {},
     fill: async value => { log.push(`fill ${open.name} ${id} ${value}`); },
@@ -156,7 +167,10 @@ function twoCards({ cancelFails = false } = {}) {
   });
   const card = () => ({
     getAttribute: async name => name === "data-inputs" ? "{}" : cards[0].name,
-    getByTestId: () => ({ count: async () => 1, click: async () => { open = cards[0]; } }),
+    getByTestId: () => ({
+      count: async () => 1, click: async () => { open = cards[0]; },
+      or() { return this; }, first() { return this; }, waitFor: async () => {},
+    }),
     waitFor: async () => {},
   });
   const list = () => ({
@@ -352,4 +366,65 @@ test("a driver error keeps Playwright's waiting-for locator line", () => {
   const error = new Error("locator.click: Timeout 5000ms exceeded.\nCall log:\n  - waiting for getByTestId('ask-send')\n  - done");
   assert.equal(errorLines(error), "locator.click: Timeout 5000ms exceeded. | waiting for getByTestId('ask-send')");
   assert.equal(errorLines(new Error("plain\nmore")), "plain");
+});
+
+const never = () => new Promise(() => {});
+
+test("a refusal the page makes without a request is read from the page, not waited for", async () => {
+  // No response ever comes: the page's own change ends the wait at once.
+  assert.equal(await targetOf(never(), Promise.resolve()), undefined);
+});
+
+test("the review's answer still names the target when it is in as the page changes", async () => {
+  const response = { json: async () => ({ target: { id: "primary" } }) };
+  assert.equal(await targetOf(Promise.resolve(response), Promise.resolve()), "primary");
+  assert.equal(await targetOf(new Promise(done => setTimeout(() => done(response), 20)), Promise.resolve(), 200), "primary");
+});
+
+test("a page that shows nothing and gets no answer is still an error", async () => {
+  await assert.rejects(targetOf(never(), Promise.reject(new Error("Timeout 120000ms exceeded"))), /Timeout/);
+});
+
+test("a confirmation the page refused is reported as refused on the page", async () => {
+  const control = () => ({
+    count: async () => 0, or() { return this; }, first() { return this; }, waitFor: async () => {},
+  });
+  const page = { getByTestId: control, waitForResponse: () => never() };
+  const open = { count: async () => 1, click: async () => {} };
+  const shown = await confirmation(page, { getByTestId: name => (name === "ask-review-open" ? open : control()) }, false);
+  assert.equal(shown.refused_on_page, true);
+});
+
+// A confirm whose first click is answered 428: the proof is asked for only then.
+function lateStepUp({ asks = true } = {}) {
+  const log = [];
+  let results = 0;
+  let needed = false;
+  const results$ = { count: async () => results, nth: () => ({ or: () => ({ waitFor: async () => {} }), waitFor: async () => assert.ok(results > 0) }) };
+  const page = {
+    getByTestId: name => ({
+      click: async () => {
+        log.push("confirm");
+        if (!needed && asks) needed = true; else results += 1;
+      },
+      fill: async value => log.push(`fill ${name} ${value}`),
+      count: async () => (name === "ask-step-needed" && needed ? 1 : 0),
+      first() { return this; },
+    }),
+  };
+  return { page, results$, log };
+}
+
+test("a step-up asked for after confirm is filled and confirmed once more", async () => {
+  const { page, results$, log } = lateStepUp();
+  await page.getByTestId("ask-confirm").click();
+  await landed(page, results$, 0, "pw");
+  assert.deepEqual(log, ["confirm", "fill ask-step-up pw", "confirm"]);
+});
+
+test("a confirm that ended at once is not confirmed again", async () => {
+  const { page, results$, log } = lateStepUp({ asks: false });
+  await page.getByTestId("ask-confirm").click();
+  await landed(page, results$, 0, "pw");
+  assert.deepEqual(log, ["confirm"]);
 });

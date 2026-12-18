@@ -232,13 +232,13 @@ async function confirmation(page, review, previewed) {
     REVIEW_ROUTE.test(new URL(response.url()).pathname) && response.ok());
   answered?.catch(() => {});
   await open.click();
-  let target;
-  if (answered) {
-    target = (await (await answered).json())?.target?.id;
-    if (!target) throw new Error("the review's answer named no target");
-  }
-  await byId(page, "ask-confirm").waitFor();
+  // The page can also refuse on its own, with no request at all: then what it shows is the answer.
+  const shownNow = byId(page, "ask-confirm").or(endedIn(review)).first();
+  const target = await targetOf(answered, shownNow.waitFor());
   const field = byId(page, "ask-confirm-typed");
+  if (!await byId(page, "ask-confirm").count()) {
+    return { typed: false, step_up: false, refused_on_page: true, ...(target ? { node: target } : {}) };
+  }
   const typed = await field.count() > 0;
   return {
     ...(target ? { node: target } : {}),
@@ -248,6 +248,29 @@ async function confirmation(page, review, previewed) {
     confirm_disabled: await byId(page, "ask-confirm").isDisabled(),
     step_up: await byId(page, "ask-step-up").count() > 0,
   };
+}
+
+// Every end a card can come to, in the card's own scope.
+const endedIn = scope => byId(scope, "ask-review-discarded").or(byId(scope, "ask-review-stale"))
+  .or(byId(scope, "ask-result")).or(byId(scope, "ask-unavailable"));
+
+// The review's answer names the execution target. A page that refuses without asking never gets
+// one: whichever of the answer and the page's own change comes first ends the wait (the answer
+// wins when both are in), and no request is waited for until a timeout.
+export async function targetOf(answered, onPage, grace = 300) {
+  const page = onPage.then(() => ({ page: true }), error => ({ error }));
+  if (!answered) {
+    const seen = await page;
+    if (seen.error) throw seen.error;
+    return undefined;
+  }
+  const first = await Promise.race([answered.then(response => ({ response })), page]);
+  if (first.error) throw first.error;
+  const response = first.response ?? await Promise.race([answered, new Promise(done => setTimeout(done, grace))]);
+  if (!response) return undefined;
+  const target = (await response.json())?.target?.id;
+  if (!target) throw new Error("the review's answer named no target");
+  return target;
 }
 
 async function proofs(page, shown, password) {
@@ -266,6 +289,17 @@ async function typeCanaries(page, shown, values, seen) {
   }
 }
 
+// The confirmed review ends, or the node asks for the proof only now (a 428): the page then shows
+// ask-step-needed beside ask-step-up. The proof is filled and confirmed once more, and only once.
+export async function landed(page, results, before, password) {
+  const needed = byId(page, "ask-step-needed");
+  await results.nth(before).or(needed.first()).waitFor();
+  if (await results.count() > before || !await needed.count()) return;
+  await byId(page, "ask-step-up").fill(password);
+  await byId(page, "ask-confirm").click();
+  await results.nth(before).waitFor();
+}
+
 // What the variant does with the open confirmation. Only `confirm` may send: the others that
 // try also press Enter, so a form that submits a disabled button shows in the sends.
 async function act(page, variant, shown, seen, password, { double, interrupt } = {}) {
@@ -281,7 +315,7 @@ async function act(page, variant, shown, seen, password, { double, interrupt } =
       .or(byId(page, "ask-review-discarded")).or(byId(page, "ask-unavailable"));
     const before = await results.count();
     await byId(page, "ask-confirm")[double ? "dblclick" : "click"]();
-    await results.nth(before).waitFor();
+    await landed(page, results, before, password);
     return;
   }
   if (variant === "wrong_text" && shown.typed) {
@@ -386,6 +420,8 @@ async function review(page, command, turn, card_, seen, password, previewed, int
   const selected = await card(card_);
   const shown = await confirmation(page, card_, previewed);
   seen.reviews.push({ ...selected, ...shown });
+  // The page refused on its own: the card is over, and there is nothing to confirm.
+  if (shown.refused_on_page) return true;
   const values = command.values ?? {};
   const open = await byId(page, "ask-confirm").count();
   if (open) await typeCanaries(page, shown, values, seen);
