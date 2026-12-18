@@ -282,7 +282,10 @@ def test_restore_puts_the_owners_home_back_exactly_and_empties_their_root(tmp_pa
     assert "needs --home and --take" in capsys.readouterr().out
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root reaches every folder")
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0,
+    reason="Unix multi-user 0700 home permission check (root and Windows bypass chmod 0000)",
+)
 def test_a_root_of_another_unix_user_is_refused_before_anything_and_names_the_sudo_line(
     tmp_path, capsys
 ):
@@ -348,9 +351,9 @@ def test_run_as_root_what_the_move_wrote_goes_back_to_its_owners(tmp_path):
         chowned[str(path)] = (uid, gid)
 
     with (
-        patch("os.geteuid", return_value=0),
+        patch("os.geteuid", return_value=0, create=True),
         patch.object(AccountsThreadMove, "_owner", side_effect=owner_of),
-        patch("os.chown", side_effect=chown),
+        patch("os.chown", side_effect=chown, create=True),
     ):
         before = AccountsThreadMove.owned_by_root(home)
         assert before == {str(home / "old-root-file")}

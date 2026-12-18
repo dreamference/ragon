@@ -240,7 +240,10 @@ def test_a_config_path_that_is_not_a_file_is_passed_over_without_a_word(
     assert capsys.readouterr().out == ""
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a file whatever its mode")
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0,
+    reason="POSIX chmod(0) does not revoke read access for root or on Windows",
+)
 def test_a_config_file_that_cannot_be_read_counts_as_absent_as_on_the_rust_side(
     tmp_path, monkeypatch
 ):

@@ -32,7 +32,7 @@ def _files(monkeypatch, contents):
 
 
 def test_a_root_process_runs_its_commands_without_sudo(monkeypatch):
-    monkeypatch.setattr(host_safety_setup.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(host_safety_setup.os, "geteuid", lambda: 0, raising=False)
     monkeypatch.setattr(host_safety_setup.shutil, "which", _which())
 
     assert HostSafetySetup.root_mode(yes=True) == "root"
@@ -40,7 +40,7 @@ def test_a_root_process_runs_its_commands_without_sudo(monkeypatch):
 
 
 def test_without_sudo_root_cannot_be_had(monkeypatch):
-    monkeypatch.setattr(host_safety_setup.os, "geteuid", lambda: 1000)
+    monkeypatch.setattr(host_safety_setup.os, "geteuid", lambda: 1000, raising=False)
     monkeypatch.setattr(host_safety_setup.shutil, "which", _which())
     monkeypatch.setattr(HostSafetySetup, "passwordless_sudo", classmethod(lambda cls: True))
 
