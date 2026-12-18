@@ -1,12 +1,8 @@
-diff --git a/codex-rs/cli/src/main.rs b/codex-rs/cli/src/main.rs
---- a/codex-rs/cli/src/main.rs
-+++ b/codex-rs/cli/src/main.rs
-@@ -170,6 +170,8 @@ enum Subcommand {
-     AppServer(AppServerCommand),
- 
-     /// [experimental] Manage the app-server daemon with remote control enabled.
-+    // Ragon: hidden, not removed -- it relays through OpenAI today; kept for a private relay later.
-+    #[clap(hide = true)]
-     RemoteControl(RemoteControlCommand),
- 
-     /// Launch the Desktop app (opens the app installer if missing).
+diff --git a/codex-rs/app-server-transport/src/transport/remote_control/protocol.rs b/codex-rs/app-server-transport/src/transport/remote_control/protocol.rs
+--- a/codex-rs/app-server-transport/src/transport/remote_control/protocol.rs
++++ b/codex-rs/app-server-transport/src/transport/remote_control/protocol.rs
+@@ -284,2 +284,4 @@ pub(super) fn normalize_remote_control_base_url(remote_control_url: &str) -> io:
+         "https" if is_localhost(&host) || is_allowed_remote_control_chatgpt_host(&host) => {}
++        // Ragon: and the one primary the launcher pinned (ragon-rs auth::PRIMARY_HOST_ENV).
++        "https" if std::env::var("RAGON_PRIMARY_HOST").ok().as_deref() == remote_control_url.host_str() => {}
+         "http" if is_localhost(&host) => {}
