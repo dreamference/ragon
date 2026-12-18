@@ -79,6 +79,10 @@ def _say(text: str) -> None:
     sys.stdout.flush()
 
 
+WINDOWS_OS_NAME = "nt"
+WINDOWS_APP_EXTENSIONS = frozenset({".exe", ".cmd", ".bat"})
+
+
 class DesktopRunner:
     """Builds and runs the Ragon desktop app."""
 
@@ -232,8 +236,18 @@ class DesktopRunner:
         except OSError:
             return None
         recorded = [Path(line[len("path=") :]) for line in lines if line.startswith("path=")]
-        candidates = [candidate for app in recorded for candidate in (app / "Ragon", app)]
-        runnable = [c for c in candidates if c.is_file() and os.access(c, os.X_OK)]
+        if os.name == WINDOWS_OS_NAME:
+            candidates = [
+                candidate
+                for app in recorded
+                for candidate in (app / "Ragon.exe", app / "Ragon.cmd", app)
+            ]
+            runnable = [
+                c for c in candidates if c.is_file() and c.suffix.lower() in WINDOWS_APP_EXTENSIONS
+            ]
+        else:
+            candidates = [candidate for app in recorded for candidate in (app / "Ragon", app)]
+            runnable = [c for c in candidates if c.is_file() and os.access(c, os.X_OK)]
         return str(runnable[0]) if runnable else None
 
     @classmethod
