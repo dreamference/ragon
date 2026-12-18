@@ -127,6 +127,13 @@ describe("a paused session whose node is back", () => {
     expect(read.threads.t1.activeTurnId).toBeNull();
   });
 
+  it("a turn started after the return (held input delivered) runs on through the read", () => {
+    const started = run([note("turn/started", { threadId: "t1", turn: { id: "u2", status: "inProgress", items: [], error: null } })], back);
+    const read = run([{ type: "reread", thread: thread("t1") }], started);
+    expect(read.threads.t1.turns.map((entry) => [entry.id, entry.status])).toEqual([["u1", "interrupted"], ["u2", "inProgress"]]);
+    expect(read.threads.t1.activeTurnId).toBe("u2");
+  });
+
   it("a retry seen before the pause never comes back as its line", () => {
     const state = run([retrying("t1", "u1", "Reconnecting... 1/5"), systemError("t1")], withTurn);
     expect(pauseLine(state.threads.t1)).toBeNull();

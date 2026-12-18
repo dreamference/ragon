@@ -152,6 +152,9 @@ import { clicked, deleteQuestion, forgetThreads, NO_CHOICE, present, type Choice
 import { SelectionBar } from "./SelectionBar";
 import { commitMessage, dropQueued, forkAt, forkThread, listQueue, movedQueue, reorderQueued, sendMessage, steerQueued, takeBack, updateQueued, type Listen } from "./turns";
 
+/** When a thread that came back from a pause is read again: the router answers once its held input is delivered. */
+const REREAD_DELAYS_MS = [1000, 3000, 8000, 20000];
+
 const CLIENT_INFO = { name: "ragon_desktop", title: "Ragon", version: "0.1.0" };
 
 /** Server requests this window answers by asking the user; the rest are answered without asking. */
@@ -1082,13 +1085,24 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   };
 
   // The open thread came back from systemError (its node returned, S25): what ran while it was
-  // paused never reached this window, so it is read again (store.ts `stale`). Others are read when opened.
+  // paused never reached this window, so it is read again (store.ts `stale`). Others are read when
+  // opened. The router answers reads with the pause sentence until it has delivered the held input,
+  // so a failed read is tried again a few times, silently; the thread stays stale until one works.
   const staleId = selectedView?.stale ? selectedView.thread.id : null;
   useEffect(() => {
     if (!staleId || state.server !== "ready") return;
-    client.request("thread/read", { threadId: staleId, includeTurns: true })
-      .then((read) => dispatch({ type: "reread", thread: read.thread }))
-      .catch(notice);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let stopped = false;
+    const attempt = (index: number) => {
+      if (stopped || index >= REREAD_DELAYS_MS.length) return;
+      timer = setTimeout(() => {
+        client.request("thread/read", { threadId: staleId, includeTurns: true })
+          .then((read) => { if (!stopped) dispatch({ type: "reread", thread: read.thread }); })
+          .catch(() => attempt(index + 1));
+      }, REREAD_DELAYS_MS[index]);
+    };
+    attempt(0);
+    return () => { stopped = true; clearTimeout(timer); };
   }, [staleId, state.server, client]);
 
   /**
