@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import os
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -59,6 +60,11 @@ def engine():
 
 
 def fake_codex(tmp_path, code):
+    if os.name == "nt":
+        path = tmp_path / "codex.cmd"
+        win_code = code.replace("exit ", "exit /b ")
+        path.write_text(f"@echo off\r\n{win_code}\r\n")
+        return str(path)
     path = tmp_path / "codex"
     path.write_text(f"#!/bin/sh\n{code}\n")
     path.chmod(0o755)
