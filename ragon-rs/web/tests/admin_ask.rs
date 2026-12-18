@@ -990,6 +990,21 @@ async fn group_removal_node_wipe_account_purge_and_default_bools_follow_the_page
     let normalized = ask_run(N1, "node.remove", json!({ "wipe": false, "name": "attic" }), 6, &ticket(&remove_card), Some("attic")).with_step_up("good");
     assert_eq!(send(&env, &normalized).await.0, StatusCode::OK, "the page's explicit false matches an omitted bool");
     assert_eq!(runs(&env), 3);
+    // Rows 69, 70, 75, 81, 88: the node picked by its fleet id (as the Ask box proposes it) is typed by its name,
+    // never by its id; the run carries the id.
+    env.server.admin.clock.advance(60);
+    let by_id = json!({ "name": N2, "wipe": true });
+    let wipe_card = reviewed(&env, &review("Wipe this node.", N1, "node.remove", by_id.clone())).await;
+    assert_eq!((wipe_card["risk"].as_str(), wipe_card["stepUp"].as_bool()), (Some("danger"), Some(true)));
+    assert_eq!(wipe_card["confirm"], json!({ "kind": "object", "phrase": "attic" }));
+    assert_eq!(send(&env, &ask_run(N1, "node.remove", by_id.clone(), 7, &ticket(&wipe_card), Some(N2)).with_step_up("good")).await.0, StatusCode::PRECONDITION_REQUIRED, "the id is not the phrase");
+    assert_eq!(send(&env, &ask_run(N1, "node.remove", by_id.clone(), 8, &ticket(&wipe_card), Some("attic"))).await.0, StatusCode::PRECONDITION_REQUIRED, "no step-up");
+    assert_eq!(runs(&env), 3);
+    assert_eq!(send(&env, &ask_run(N1, "node.remove", by_id.clone(), 9, &ticket(&wipe_card), Some("attic")).with_step_up("good")).await.0, StatusCode::OK);
+    assert_eq!(runs(&env), 4);
+    let sent = &env.runs.lock().unwrap()[3];
+    assert_eq!((sent.node.as_str(), sent.action.as_str(), sent.step_up), (N1, "node.remove", true));
+    assert_eq!(sent.inputs["name"], N2);
 }
 
 // Conformance rows 85 & 89 and admin API key isolation.
