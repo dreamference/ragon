@@ -315,24 +315,28 @@ class AdminAccounts:
 
     def _usage(self, store: AccountsStore, inputs: Mapping[str, Any]) -> dict[str, Any]:
         """Return primary-held counts for the selected period and grouping."""
-        from dreamference.accounts.usage import BY_GROUP, UsageCounters
+        from dreamference.accounts.usage import BY_GROUP, BY_USER, UsageCounters
 
-        by = inputs["by"]
+        by = str(inputs.get("by") or BY_USER)
         groups = AccountsGroups(self.groups_path).user_groups() if by == BY_GROUP else {}
-        rows = UsageCounters(store).report(inputs["from"], inputs["to"], by, groups)
-        return {
-            "fields": {
-                "rows": [
-                    {
-                        "key": row[by],
-                        "devices": row["devices"],
-                        "sessions": row["sessions"],
-                        "tokens": row["tokens"],
-                        "keys": row["api_keys"],
-                    }
-                    for row in rows
-                ]
+        rows = [
+            {
+                "key": row[by],
+                "devices": row["devices"],
+                "sessions": row["sessions"],
+                "tokens": row["tokens"],
+                "keys": row["api_keys"],
             }
+            for row in UsageCounters(store).report(
+                str(inputs.get("from") or ""),
+                str(inputs.get("to") or ""),
+                by,
+                groups,
+            )
+        ]
+        return {
+            "summary": json.dumps({"rows": rows}, separators=(",", ":")),
+            "fields": {"rows": rows},
         }
 
     def _invites_list(self, db: sqlite3.Connection) -> dict[str, Any]:
