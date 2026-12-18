@@ -9,7 +9,7 @@ Both need the binaries named by `RAGON_CONFORM_CODEX` and `RAGON_CONFORM_RAGON` 
 import asyncio
 
 import pytest
-from remote_conform import app_server, binary, free_port, http, run, status_line
+from remote_conform import app_server, binary, first_difference, free_port, http, run, status_line
 from test_model_gate_session_ws import GOOD, quiet, signed_in, with_gate  # noqa: F401 - the fixtures
 
 pytestmark = pytest.mark.installed_binary
@@ -122,3 +122,70 @@ def _listens(port: int) -> bool:
     with socket.socket() as probe:
         probe.settimeout(0.2)
         return probe.connect_ex(("127.0.0.1", port)) == 0
+
+
+# -- T4: the same script through the front door and straight to Codex -------------------------------
+
+
+def _ws_listen(port):
+    return lambda: _listens(port)
+
+
+async def _direct_run(codex, tmp_path):
+    """The script against an unmodified `codex app-server` on loopback with a capability token."""
+    from remote_conform import MockModel, Rpc, normalize, session_script, write_config
+
+    home = tmp_path / "direct"
+    model = await MockModel().start()
+    write_config(home, model.port)
+    (tmp_path / "ws-token").write_text("direct-token", encoding="utf-8")
+    port = free_port()
+    try:
+        with app_server(
+            codex, home, "--listen", f"ws://127.0.0.1:{port}", "--ws-auth", "capability-token",
+            "--ws-token-file", str(tmp_path / "ws-token"), wait_for=_ws_listen(port),
+        ):  # fmt: skip
+            rpc = await Rpc.attach(port, "direct-token")
+            out = await session_script(rpc, str(home))
+            await rpc.close()
+    finally:
+        await model.stop()
+    return normalize(out, str(home))
+
+
+async def _gate_run(codex, tmp_path, script=None):
+    """The script through the gate: a ws attach with the gate's bearer, carried to the app-server's socket."""
+    from remote_conform import MockModel, Rpc, normalize, session_script, write_config
+
+    home = tmp_path / "gated"
+    model = await MockModel().start()
+    write_config(home, model.port)
+    sock = tmp_path / "gated.sock"
+
+    async def through(port, _app):
+        rpc = await Rpc.attach(port, GOOD)
+        out = await (script or session_script)(rpc, str(home))
+        await rpc.close()
+        return out
+
+    try:
+        with app_server(codex, home, "--listen", f"unix://{sock}", wait_for=sock.exists):
+            out = await with_gate(tmp_path / "gate", through, app_socket=str(sock))
+    finally:
+        await model.stop()
+    return normalize(out, str(home))
+
+
+def test_t4_the_front_door_carries_the_session_script_as_codex_does(tmp_path, quiet, signed_in):  # noqa: F811
+    codex = binary("codex")
+    (tmp_path / "gate").mkdir()
+    direct = asyncio.run(_direct_run(codex, tmp_path))
+    gated = asyncio.run(_gate_run(codex, tmp_path))
+    methods = [step[0] for step in gated[0]]
+    assert (
+        methods[:3] == ["thread/start", "turn/start", "thread/list"]
+        and "turn/completed" in gated[1]
+    )
+    assert all("error" not in step[1] for step in gated[0] if step[0] != "no/such/method")
+    assert first_difference(gated[0], direct[0]) is None, first_difference(gated[0], direct[0])
+    assert first_difference(gated[1], direct[1]) is None, first_difference(gated[1], direct[1])

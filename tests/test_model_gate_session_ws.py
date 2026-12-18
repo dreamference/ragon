@@ -178,11 +178,13 @@ def upgrade(path="/", token=GOOD, extra=b"") -> bytes:
     )
 
 
-async def with_gate(tmp_path, body, status=b"101 Switching Protocols", socket=True, tls_dir=None):
+async def with_gate(
+    tmp_path, body, status=b"101 Switching Protocols", socket=True, tls_dir=None, app_socket=None
+):
     """Runs `body(port, app)` against a gate in front of a stand-in app-server."""
     sock = tmp_path / "app-server.sock"
     app = AppServer(sock, status)
-    if socket:
+    if socket and not app_socket:
         await app.start()
     (tmp_path / "state").mkdir(exist_ok=True)
     gate = ModelGateService(
@@ -190,14 +192,14 @@ async def with_gate(tmp_path, body, status=b"101 Switching Protocols", socket=Tr
         ("127.0.0.1", 9),
         str(tmp_path / "state"),
         tls_dir=tls_dir,
-        app_server_socket=str(sock),
+        app_server_socket=app_socket or str(sock),
     )
     port = await gate.start()
     try:
         return await asyncio.wait_for(body(port, app), 15)
     finally:
         gate.server.close()
-        if socket:
+        if socket and not app_socket:
             await app.stop()
 
 

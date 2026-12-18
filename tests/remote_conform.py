@@ -9,6 +9,7 @@ the cached build stays green and the box run sets both. Every process runs in a 
 
 import asyncio
 import contextlib
+import json
 import os
 import re
 import socket
@@ -112,3 +113,269 @@ def status_line(answer: bytes) -> str:
 
 def python() -> str:
     return sys.executable
+
+
+# -- a mock model and a JSON-RPC client over WebSocket (spec §10.1) ---------------------------------
+
+
+class MockModel:
+    """A small Responses server: every turn answers the same text, no GPU, no network beyond loopback.
+
+    Serves `POST /v1/responses` as a server-sent-event stream of one assistant message and counts
+    the requests it saw. Point a Codex at it with `provider_config(port)`.
+    """
+
+    def __init__(self, text: str = "pong"):
+        self.text = text
+        self.requests: list[bytes] = []
+        self.server = None
+        self.port = 0
+
+    async def start(self):
+        self.server = await asyncio.start_server(self._serve, "127.0.0.1", 0)
+        self.port = self.server.sockets[0].getsockname()[1]
+        return self
+
+    async def stop(self):
+        self.server.close()
+        await self.server.wait_closed()
+
+    async def _serve(self, reader, writer):
+        try:
+            head = await reader.readuntil(b"\r\n\r\n")
+            length = 0
+            for line in head.split(b"\r\n"):
+                if line.lower().startswith(b"content-length:"):
+                    length = int(line.split(b":", 1)[1])
+            self.requests.append(await reader.readexactly(length))
+            events = [
+                ("response.created", {"response": {"id": "resp_1"}}),
+                (
+                    "response.output_item.done",
+                    {
+                        "item": {
+                            "type": "message",
+                            "role": "assistant",
+                            "id": "msg_1",
+                            "content": [{"type": "output_text", "text": self.text}],
+                        }
+                    },
+                ),
+                (
+                    "response.completed",
+                    {
+                        "response": {
+                            "id": "resp_1",
+                            "usage": {
+                                "input_tokens": 1,
+                                "input_tokens_details": None,
+                                "output_tokens": 1,
+                                "output_tokens_details": None,
+                                "total_tokens": 2,
+                            },
+                        }
+                    },
+                ),
+            ]
+            body = "".join(
+                f"event: {name}\ndata: {json.dumps({'type': name, **data})}\n\n"
+                for name, data in events
+            ).encode()
+            writer.write(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: "
+                + str(len(body)).encode()
+                + b"\r\nConnection: close\r\n\r\n"
+                + body
+            )
+            await writer.drain()
+        except (asyncio.IncompleteReadError, ConnectionError):
+            pass
+        finally:
+            writer.close()
+
+
+def write_config(home: Path, model_port: int) -> None:
+    """A `config.toml` in `home/codex` that sends every turn to the mock model."""
+    (home / "codex").mkdir(parents=True, exist_ok=True)
+    (home / "codex" / "config.toml").write_text(
+        'model = "mock"\nmodel_provider = "mock"\napproval_policy = "never"\n'
+        'sandbox_mode = "read-only"\n\n[model_providers.mock]\nname = "mock"\n'
+        f'base_url = "http://127.0.0.1:{model_port}/v1"\nwire_api = "responses"\n'
+        "requires_openai_auth = false\nsupports_websockets = false\n"
+        "request_max_retries = 0\nstream_max_retries = 0\n",
+        encoding="utf-8",
+    )
+
+
+class Rpc:
+    """A JSON-RPC client on one WebSocket attach. Everything sent and received goes to `log`."""
+
+    def __init__(self, reader, writer):
+        self.reader, self.writer = reader, writer
+        self.next_id = 1
+        self.log: list[tuple[str, dict]] = []
+        self.pending: list[dict] = []
+
+    @classmethod
+    async def attach(cls, port: int, token: str | None):
+        from test_model_gate_session_ws import accept_key  # noqa: F401 - same helpers as the gate tests
+
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        auth = f"Authorization: Bearer {token}\r\n" if token else ""
+        writer.write(
+            (
+                f"GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n"
+                f"Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n{auth}\r\n"
+            ).encode()
+        )
+        await writer.drain()
+        head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 10)
+        if b" 101 " not in head.split(b"\r\n", 1)[0]:
+            writer.close()
+            raise ConnectionError(head.split(b"\r\n", 1)[0].decode("latin-1"))
+        return cls(reader, writer)
+
+    async def send(self, message: dict) -> None:
+        from test_model_gate_session_ws import TEXT, frame
+
+        self.log.append(("out", message))
+        self.writer.write(frame(TEXT, json.dumps(message).encode(), masked=True))
+        await self.writer.drain()
+
+    async def read(self, timeout: float = 20) -> dict | None:
+        """The next JSON-RPC message, or None when the peer closed."""
+        from test_model_gate_session_ws import CLOSE, PING, TEXT, frame, read_frame
+
+        while True:
+            opcode, payload = await asyncio.wait_for(read_frame(self.reader), timeout)
+            if opcode == CLOSE:
+                return None
+            if opcode == PING:
+                self.writer.write(frame(0xA, payload, masked=True))
+                continue
+            if opcode == TEXT:
+                message = json.loads(payload)
+                self.log.append(("in", message))
+                return message
+
+    async def call(self, method: str, params: dict | None = None, timeout: float = 30) -> dict:
+        """Sends a request and returns its response; notifications on the way stay in `log`."""
+        ident = self.next_id
+        self.next_id += 1
+        await self.send(
+            {"id": ident, "method": method, **({"params": params} if params is not None else {})}
+        )
+        while True:
+            message = await self.read(timeout)
+            if message is None:
+                raise ConnectionError(f"closed while waiting for {method}")
+            if message.get("id") == ident and "method" not in message:
+                return message
+
+    async def until(self, method: str, timeout: float = 30) -> dict:
+        """Reads until the notification `method` arrives; returns it."""
+        while True:
+            message = await self.read(timeout)
+            if message is None:
+                raise ConnectionError(f"closed while waiting for {method}")
+            if message.get("method") == method:
+                return message
+
+    async def initialize(self) -> dict:
+        reply = await self.call(
+            "initialize",
+            {
+                "clientInfo": {"name": "conform", "title": None, "version": "0"},
+                "capabilities": None,
+            },
+        )
+        await self.send({"method": "initialized"})
+        return reply
+
+    async def close(self) -> None:
+        self.writer.close()
+        with contextlib.suppress(Exception):
+            await self.writer.wait_closed()
+
+
+ID_KEYS = {"id", "threadId", "turnId", "itemId", "sessionId", "conversationId", "requestId"}
+
+
+def normalize(value, home: str = ""):
+    """Ids, timestamps and paths made equal: what remains must match between two runs (§10.1)."""
+    if isinstance(value, dict):
+        return {
+            k: (
+                "<id>"
+                if k in ID_KEYS
+                else "<time>"
+                if re.search(r"(At|Ms|Time|time)$", k)
+                else normalize(v, home)
+            )
+            for k, v in value.items()
+            if k not in ("userAgent", "codexHome", "cliVersion", "version")
+        }
+    if isinstance(value, (list, tuple)):
+        return [normalize(v, home) for v in value]
+    if isinstance(value, str):
+        text = value.replace(home, "<home>") if home else value
+        text = re.sub(r"rollout-[0-9T:.-]+-[0-9a-f-]{36}", "rollout-<x>", text)
+        text = re.sub(r"\d{4}-\d\d-\d\dT[\d:.]+Z", "<time>", text)
+        text = re.sub(
+            r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", "<uuid>", text
+        )
+        return re.sub(r"/tmp/[^\s\"']+|/home/[^\s\"']+", "<path>", text)
+    return value
+
+
+async def session_script(rpc: "Rpc", cwd: str) -> list:
+    """The T4/T5 script: start, turn, list, read, resume, fork, archive, unarchive. Returns the transcript.
+
+    The transcript is the normalized (method, response) pairs in order, then the methods of the
+    notifications seen, in order.
+    """
+    steps = []
+    await rpc.initialize()
+    started = await rpc.call("thread/start", {"cwd": cwd})
+    thread = started["result"]["thread"]["id"]
+    steps.append(("thread/start", started))
+    turn = await rpc.call(
+        "turn/start",
+        {"threadId": thread, "input": [{"type": "text", "text": "hi", "text_elements": []}]},
+    )
+    steps.append(("turn/start", turn))
+    await rpc.until("turn/completed")
+    for method, params in (
+        ("thread/list", {}),
+        ("thread/read", {"threadId": thread, "includeTurns": True}),
+        ("thread/resume", {"threadId": thread}),
+        ("thread/fork", {"threadId": thread}),
+        ("thread/archive", {"threadId": thread}),
+        ("thread/unarchive", {"threadId": thread}),
+        ("thread/list", {}),
+        ("no/such/method", {}),
+    ):
+        steps.append((method, await rpc.call(method, params)))
+    notes = [m["method"] for d, m in rpc.log if d == "in" and "method" in m and "id" not in m]
+    return [steps, notes]
+
+
+def first_difference(a, b, path: str = "") -> str | None:
+    """The path and the two values where `a` and `b` first differ, or None when equal."""
+    if type(a) is not type(b):
+        return f"{path}: {a!r:.120} != {b!r:.120}"
+    found = None
+    if isinstance(a, dict):
+        pairs = [(k, a.get(k), b.get(k)) for k in sorted(set(a) | set(b))]
+        missing = sorted(set(a) ^ set(b))
+        found = f"{path}/{missing[0]}: only on one side" if missing else None
+    elif isinstance(a, list):
+        pairs = [(i, x, y) for i, (x, y) in enumerate(zip(a, b, strict=False))]
+        found = f"{path}: length {len(a)} != {len(b)}" if len(a) != len(b) else None
+    else:
+        return None if a == b else f"{path}: {a!r:.120} != {b!r:.120}"
+    for key, x, y in pairs:
+        inner = first_difference(x, y, f"{path}/{key}" if isinstance(a, dict) else f"{path}[{key}]")
+        if inner:
+            return inner
+    return found
