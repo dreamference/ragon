@@ -604,7 +604,11 @@ class SweBenchImageBuilder:
             SweBenchDocker.run(
                 ["exec", "-u", "0", name, "chmod", "-R", "a+rwX", "/testbed"], timeout=1800
             )
-            user = f"{os.getuid()}:{os.getgid()}"
+            user = (
+                f"{os.getuid()}:{os.getgid()}"
+                if hasattr(os, "getuid") and hasattr(os, "getgid")
+                else "1000:1000"
+            )
             refused = cls.apply_patches(row, name, user)
             if refused is not None:
                 return refused

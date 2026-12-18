@@ -256,9 +256,18 @@ def run_exercise(
             )
     finally:
         # The container ran as root: give the files back before it goes.
-        docker.run(
-            ["exec", name, "chown", "-R", f"{os.getuid()}:{os.getgid()}", "/work", "/codex-home"]
-        )
+        if hasattr(os, "getuid") and hasattr(os, "getgid"):
+            docker.run(
+                [
+                    "exec",
+                    name,
+                    "chown",
+                    "-R",
+                    f"{os.getuid()}:{os.getgid()}",
+                    "/work",
+                    "/codex-home",
+                ]
+            )
         docker.run(["rm", "-f", name])
     turns = rollout.read_home(home)
     record.update(
