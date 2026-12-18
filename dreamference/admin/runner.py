@@ -460,11 +460,6 @@ class AdminRunner:
         """The result function of an action that has one of its own."""
         if action in GROUP_COMMANDS:
             return lambda inputs: cls.group_command(action, inputs)
-        from dreamference.admin.chat_actions import AdminChatActions
-
-        chat_handler = AdminChatActions.runner_handlers().get(action)
-        if chat_handler is not None:
-            return chat_handler
         if action == DASHBOARD:
             return cls.dashboard_summary
         node_report = {
@@ -540,6 +535,7 @@ class AdminRunner:
             or AdminEnterprise.runner_handlers().get(action)
             or AdminLocalReads.runner_handlers().get(action)
             or cls._cluster_index_handlers().get(action)
+            or cls._chat_handlers().get(action)
         )
 
     @staticmethod
@@ -6093,3 +6089,9 @@ class AdminRunner:
         from dreamference.admin.cluster_index_actions import AdminClusterIndexActions
 
         AdminClusterIndexActions.apply_picker_lists(action, lists, resolved)
+
+    @staticmethod
+    def _chat_handlers() -> dict[str, Handler]:
+        from dreamference.admin.chat_actions import AdminChatActions
+
+        return AdminChatActions.runner_handlers()
