@@ -492,6 +492,10 @@ def web_record(monkeypatch, tmp_path, pid, https_urls):
     return calls
 
 
+@pytest.mark.skipif(
+    os.name != "posix",
+    reason="restart_plain_web restarts a systemd user unit and probes a pid with a signal: POSIX only by design",
+)
 def test_a_web_server_started_before_the_certificate_is_restarted_once_on_https(
     monkeypatch, tmp_path, capsys
 ):
@@ -604,6 +608,7 @@ def test_accounts_are_on_by_default_and_the_variable_and_the_toml_turn_them_off(
     from dreamference.node.node_settings import NodeSettings
 
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))  # Windows resolves `~` from this
     monkeypatch.delenv("DREAMFERENCE_ACCOUNTS_ENABLED", raising=False)
     assert NodeSettings.accounts_enabled() is True  # on by default from 0.9.9
     config = tmp_path / ".config" / "dreamference" / "config.toml"

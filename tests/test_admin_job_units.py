@@ -752,3 +752,33 @@ def test_the_log_of_both_pipes_is_drained_without_select_on_windows(monkeypatch)
     AdminJobs._drain_unit_output([read_fd for read_fd, _ in pipes], JOB, {"token": "SECRET-1"})
     assert sorted(line.split()[0] for line in lines) == ["err", "out"]
     assert "SECRET-1" not in " ".join(lines)
+
+
+def test_windows_unit_output_folds_crlf_even_when_a_chunk_ends_between_the_two(monkeypatch):
+    monkeypatch.setattr(NativeJobUnits, "platform", classmethod(lambda cls: "win32"))
+    decoder = AdminJobs._unit_output_decoder()
+    text = decoder.decode(b"one\r", final=False) + decoder.decode(b"\ntwo\r\n", final=False)
+    assert text + decoder.decode(b"", final=True) == "one\ntwo\n"
+    monkeypatch.setattr(NativeJobUnits, "platform", classmethod(lambda cls: "linux"))
+    assert AdminJobs._unit_output_decoder().decode(b"a\r\n") == "a\r\n"
+
+
+def test_windows_unit_output_scrubs_a_secret_split_across_crlf_chunks(monkeypatch):
+    monkeypatch.setattr(NativeJobUnits, "platform", classmethod(lambda cls: "win32"))
+    lines: list[str] = []
+    monkeypatch.setattr(
+        AdminJobs, "_append_log", classmethod(lambda cls, job, new, hidden=None: lines.extend(new))
+    )
+    read_fd, write_fd = os.pipe()
+
+    def writer() -> None:
+        for chunk in (b"a SECRET-1\r\nb SEC", b"RET-1\r", b"\nlast\r\n"):
+            os.write(write_fd, chunk)
+            time.sleep(0.05)
+        os.close(write_fd)
+
+    thread = threading.Thread(target=writer)
+    thread.start()
+    AdminJobs._drain_unit_output([read_fd], JOB, {"token": "SECRET-1"})
+    thread.join()
+    assert lines == ["a <secret>", "b <secret>", "last"]

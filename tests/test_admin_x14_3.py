@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +30,7 @@ def update_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     home = tmp_path / "home"
     home.mkdir(parents=True)
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))  # Windows resolves `~` from this, not HOME
     monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda _cls: LOCAL_NODE))
     monkeypatch.setattr(
         AdminLocalReads,
@@ -67,9 +69,13 @@ def test_batch3_availability_ready_and_ticket(update_home: Path) -> None:
 def test_update_check_run_rollback_and_dashboard_status(
     update_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    fake_bin = update_home / "ragon"
-    fake_bin.write_text("#!/bin/sh\necho 'ragon 0.9.10'\n")
-    fake_bin.chmod(0o755)
+    if sys.platform == "win32":
+        fake_bin = update_home / "ragon.cmd"
+        fake_bin.write_text("@echo ragon 0.9.10\r\n")
+    else:
+        fake_bin = update_home / "ragon"
+        fake_bin.write_text("#!/bin/sh\necho 'ragon 0.9.10'\n")
+        fake_bin.chmod(0o755)
     monkeypatch.setattr(
         AdminUpdatePowerActions, "_ragon_executable", staticmethod(lambda: str(fake_bin))
     )
@@ -90,8 +96,11 @@ def test_update_check_run_rollback_and_dashboard_status(
     assert chk["fields"]["signed"] is True
 
     def do_update(binary: str) -> tuple[bool, str]:
-        Path(binary).write_text("#!/bin/sh\necho 'ragon 0.9.11'\n")
-        Path(binary).chmod(0o755)
+        if sys.platform == "win32":
+            Path(binary).write_text("@echo ragon 0.9.11\r\n")
+        else:
+            Path(binary).write_text("#!/bin/sh\necho 'ragon 0.9.11'\n")
+            Path(binary).chmod(0o755)
         return True, "Updated to 0.9.11."
 
     monkeypatch.setattr(AdminUpdatePowerActions, "UPDATE_RUNNER", do_update)
