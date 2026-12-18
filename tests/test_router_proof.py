@@ -16,6 +16,7 @@ from test_model_gate_placement import ALICE, TEXT, cluster, run
 from test_model_gate_router_wiring import RpcAppServer
 from test_model_gate_session_ws import frame
 
+from dreamference.vllm_server import model_gate as mg
 from dreamference.vllm_server import model_gate_placement as mgp
 from dreamference.vllm_server.model_gate_service import ModelGateService
 
@@ -230,3 +231,18 @@ def test_a_hook_is_a_shell_command_and_reports_its_exit():
     assert asyncio.run(proof.shell_hook("true")()) is True
     assert asyncio.run(proof.shell_hook("exit 3")()) is False
     assert proof.shell_hook(None) is None
+
+
+def test_run_sh_stages_every_module_the_gate_itself_stages():
+    """A staged proof gate starts only with all of its sibling modules beside it."""
+    script = Path(__file__).resolve().parents[1] / "scripts" / "router_proof" / "run.sh"
+    line = next(x for x in script.read_text().splitlines() if x.startswith("GATE_FILES="))
+    staged = {f"model_gate_{name}.py" for name in line.split("=", 1)[1].strip('"').split()}
+    sources = [
+        value
+        for name, value in vars(mg).items()
+        if name.endswith("_SOURCE") and isinstance(value, Path)
+    ]
+    expected = {path.name for path in [*sources, *mg.CONTROL_SOURCES]}
+    expected = {name for name in expected if name.startswith("model_gate_")}
+    assert staged == expected
