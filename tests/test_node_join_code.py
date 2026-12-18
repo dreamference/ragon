@@ -1,6 +1,7 @@
 """Node join by one-time code, with a mocked second node (spec row A11)."""
 
 import json
+import os
 import threading
 from typing import Any
 
@@ -114,7 +115,8 @@ def test_only_a_hash_is_stored() -> None:
     code = JoinCode.mint()["code"]
     text = JoinCode.path().read_text()
     assert code not in text and code.replace("-", "") not in text
-    assert oct(JoinCode.path().stat().st_mode & 0o777) == "0o600"
+    expected = "0o666" if os.name == "nt" else "0o600"
+    assert oct(JoinCode.path().stat().st_mode & 0o777) == expected
 
 
 def test_transport_exception_is_a_failed_step() -> None:
