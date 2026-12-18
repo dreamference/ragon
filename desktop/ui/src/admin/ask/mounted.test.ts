@@ -229,7 +229,7 @@ describe("the Ask reference on mounted pages", () => {
     expect(field.classList.contains(HIGHLIGHT_CLASS)).toBe(true);
     expect(open(page.container)).toContain("ana");
     // An open person stays open: the box never switches whose details are shown.
-    expect(askToDraw("accounts", "node.user.limits.tokensPerDay", "sample-account")).toBe(true);
+    expect(askToDraw("accounts", "node.user.limits.tokensPerDay", "sample-account")).toBe(false);
     await settle();
     expect(open(page.container)).toContain("ana");
     expect(submitted).toBe(before);
@@ -248,5 +248,31 @@ describe("the Ask reference on mounted pages", () => {
     box.container.remove();
 
     expect(askToDraw("accounts", "node.user.limits.tokensPerDay"), "unmounted pages draw nothing").toBe(false);
+  });
+
+  it("draws a person's limits only once the people are loaded, so the box asks again after the page fills in", async () => {
+    const transport = loadedFleet();
+    const primary = transport.nodes.find(node => node.id === transport.primary) ?? transport.nodes[0];
+    let release: () => void = () => {};
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const slow: AdminTransport = { ...transport, read: async (node, action, args) => {
+      if (action === "node.user.list") await gate;
+      return transport.read(node, action, args);
+    } };
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    mounts.push(root);
+    await act(async () => {
+      root.render(h(AdminPage, { area: "accounts", node: primary, session: admin, transport: slow, openJob: () => {} }));
+    });
+    expect(askToDraw("accounts", "node.user.limits.tokensPerDay"), "nothing to open while the people load").toBe(false);
+    release();
+    await settle();
+    expect(askToDraw("accounts", "node.user.limits.tokensPerDay")).toBe(true);
+    await settle();
+    expect(container.querySelector('[data-ask-id="node.user.limits.tokensPerDay"]')).not.toBeNull();
+    act(() => root.unmount());
+    container.remove();
   });
 });
