@@ -47,7 +47,11 @@ pub const PROJ_ENV: &str = "RAGON_METAL_PROJ";
 /// command line it was installed with, so the mode lasts until the next install.
 pub const MODE_ENV: &str = "RAGON_MAC_MODE";
 /// The modes [`MODE_ENV`] takes; the first is the default.
-pub const MODES: [&str; 2] = ["standard", "slower"];
+pub const MODES: [&str; 3] = ["standard", "older", "slower"];
+/// The context cap of the older-Mac class (`older` and `slower`): the largest size whose whole row
+/// of the release timing table passes the unchanged bar on older Apple silicon (owner decision
+/// S11). The M5 class (`standard`) keeps its recipe's context.
+pub const OLDER_MAX_CONTEXT: u32 = 65536;
 /// Sets the engine's environment on its command line, so an installed service (launchd starts it
 /// with an empty environment) runs it the same; `env` execs the serve in place, so its pid and
 /// process name stay the engine's.
@@ -109,8 +113,8 @@ pub fn node_recipe(recipes: &MetalRecipes, memory_gb: u32) -> Result<MetalRecipe
 
 /// The engine command line (program first) for a node: `env RAGON_METAL_PROJ=<proj>`, the engine,
 /// then the recipe's serve arguments with the weights and drafter of `state_dir`, listening where
-/// the supervisor probes, under [`SERVED_MODEL`]. `mode` is one of [`MODES`]: `slower` sets the
-/// recipe's session count to one.
+/// the supervisor probes, under [`SERVED_MODEL`]. `mode` is one of [`MODES`]: `older` and `slower` cap the
+/// recipe's context at [`OLDER_MAX_CONTEXT`]; `slower` also sets its session count to one.
 pub fn engine_command(
     state_dir: &Path,
     host: &str,
@@ -136,6 +140,9 @@ pub fn engine_command(
         }
     }
     let mut recipe = node_recipe(recipes, memory_gb)?;
+    if mode != "standard" {
+        recipe.max_context = recipe.max_context.min(OLDER_MAX_CONTEXT);
+    }
     if mode == "slower" {
         recipe.sessions = Some(1);
     }
@@ -200,16 +207,21 @@ pub fn with_engine(
     Ok(out)
 }
 
-/// The label a client shows for a node in the slower mode, from the engine's own `/model_info`
-/// (never from the chip's name): `gpu_path` `fallback` is the slower path of older Apple silicon,
-/// and one session there is the `slower` mode. A server that does not say gets no label.
+/// The label a client shows for a node on older Apple silicon, from the engine's own `/model_info`
+/// (never from the chip's name): `gpu_path` `fallback` is the slower path of older Apple silicon.
+/// It states the context cap the engine reports (`max_context`) and, when the engine serves one
+/// session, the one-conversation clause. A server that does not say gets no label.
 pub fn slower_mode_line(info: &serde_json::Value) -> Option<String> {
     if info.get("gpu_path").and_then(serde_json::Value::as_str) != Some("fallback") {
         return None;
     }
     let one = info.get("sessions").and_then(serde_json::Value::as_u64) == Some(1);
+    let cap = match info.get("max_context").and_then(serde_json::Value::as_u64) {
+        Some(n) => format!(", so conversations are limited to {}K tokens of context", n / 1024),
+        None => String::new(),
+    };
     Some(format!(
-        "Slower mode: the node's Mac is older Apple silicon, so answers come more slowly than on an M5{}",
+        "Older-Mac mode: this Mac is older Apple silicon, so answers come more slowly than on an M5{cap}{}",
         if one { ", and it serves one conversation at a time (a second one waits for the first)." } else { "." }
     ))
 }
@@ -379,10 +391,12 @@ mod tests {
             let standard = engine_command(Path::new("/n"), "h", 1, gb, "q4", "standard", &recipes, present(&NODE)).unwrap();
             let recipe = node_recipe(&recipes, gb).unwrap().sessions.map(|n| n.to_string());
             assert_eq!(value(&standard, "--sessions"), recipe.as_deref(), "{gb} GB");
-            // Only the session count differs.
+            // Only the session count and the context cap differ.
             let rest = |argv: &[String]| -> Vec<String> {
-                let at = argv.iter().position(|a| a == "--sessions");
-                argv.iter().enumerate().filter(|(i, _)| at.is_none_or(|s| *i != s && *i != s + 1)).map(|(_, a)| a.clone()).collect()
+                let at = |flag: &str| argv.iter().position(|a| a == flag);
+                let (sessions, context) = (at("--sessions"), at("--max-context"));
+                let skip = |i: usize| [sessions, context].iter().flatten().any(|s| i == *s || i == *s + 1);
+                argv.iter().enumerate().filter(|(i, _)| !skip(*i)).map(|(_, a)| a.clone()).collect()
             };
             assert_eq!(rest(&one), rest(&standard), "{gb} GB");
         }
@@ -390,7 +404,7 @@ mod tests {
         let fp8 = engine_command(Path::new("/n"), "h", 1, 64, "fp8", "slower", &recipes, present(&NODE)).unwrap();
         assert_eq!((fp8[1].as_str(), value(&fp8, "--sessions")), ("RAGON_METAL_PROJ=fp8", Some("1")));
         let bad = engine_command(Path::new("/n"), "h", 1, 64, "q4", "slow", &recipes, present(&NODE)).unwrap_err();
-        assert!(bad.contains("RAGON_MAC_MODE=slow") && bad.contains("standard or slower"), "{bad}");
+        assert!(bad.contains("RAGON_MAC_MODE=slow") && bad.contains("standard or older or slower"), "{bad}");
         // From the environment through `ragon server install`; unset is standard.
         let args = s(&["install", "--state-dir", "/n"]);
         let out = with_engine(&args, || Some(64), None, Some("slower"), |_| false, present(&NODE)).unwrap();
@@ -400,12 +414,33 @@ mod tests {
     }
 
     #[test]
+    fn the_older_class_is_capped_at_64k_and_the_m5_class_keeps_its_context() {
+        let recipes = MetalRecipes::bundled();
+        for gb in [48, 64, 128, 192] {
+            let cap = |mode: &str| {
+                let argv = engine_command(Path::new("/n"), "h", 1, gb, "q4", mode, &recipes, present(&NODE)).unwrap();
+                value(&argv, "--max-context").map(str::to_string)
+            };
+            let recipe = node_recipe(&recipes, gb).unwrap().max_context;
+            assert_eq!(cap("standard"), Some(recipe.to_string()), "{gb} GB");
+            assert_eq!(cap("older"), Some(OLDER_MAX_CONTEXT.min(recipe).to_string()), "{gb} GB");
+            assert_eq!(cap("slower"), cap("older"), "{gb} GB");
+        }
+        // `older` leaves the session count to the engine.
+        let argv = engine_command(Path::new("/n"), "h", 1, 64, "q4", "older", &recipes, present(&NODE)).unwrap();
+        assert_eq!(value(&argv, "--sessions"), None);
+    }
+
+    #[test]
     fn the_slower_mode_label_comes_from_what_the_engine_runs() {
         use serde_json::json;
-        let one = slower_mode_line(&json!({"gpu_path": "fallback", "sessions": 1})).unwrap();
-        assert!(one.starts_with("Slower mode: ") && one.contains("one conversation at a time"), "{one}");
+        let one = slower_mode_line(&json!({"gpu_path": "fallback", "sessions": 1, "max_context": 65536})).unwrap();
+        assert!(one.contains("limited to 64K tokens of context"), "{one}");
+        assert!(one.starts_with("Older-Mac mode: ") && one.contains("one conversation at a time"), "{one}");
         let two = slower_mode_line(&json!({"gpu_path": "fallback", "sessions": 2})).unwrap();
-        assert!(two.starts_with("Slower mode: ") && !two.contains("one conversation"), "{two}");
+        assert!(two.starts_with("Older-Mac mode: ") && !two.contains("one conversation"), "{two}");
+        let bare = slower_mode_line(&json!({"gpu_path": "fallback"})).unwrap();
+        assert!(!bare.contains("limited to"), "{bare}");
         // The fast path, or a server that does not say (an engine before the field, SGLang): no label.
         assert_eq!(slower_mode_line(&json!({"gpu_path": "fast", "sessions": 1})), None);
         assert_eq!(slower_mode_line(&json!({"sessions": 1})), None);
