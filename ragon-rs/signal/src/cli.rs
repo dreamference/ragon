@@ -1653,7 +1653,10 @@ mod tests {
 
     impl Node {
         fn new(tag: &str) -> Node {
-            let root = std::env::temp_dir().join(format!("ragon-signal-node-{tag}-{}", std::process::id()));
+            // Two tests may share a tag in one process: a counter keeps their folders apart.
+            static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let root = std::env::temp_dir().join(format!("ragon-signal-node-{tag}-{}-{serial}", std::process::id()));
             let _ = std::fs::remove_dir_all(&root);
             for dir in ["var/lib", "etc/systemd/system/multi-user.target.wants", "proc", "run"] {
                 std::fs::create_dir_all(root.join(dir)).unwrap();
