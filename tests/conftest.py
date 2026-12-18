@@ -289,9 +289,103 @@ from dreamference.config.airgapped_resolver import AirgappedResolver  # noqa: E4
 REAL_AIRGAPPED_BINARY = AirgappedResolver.binary
 
 
+FAKE_RAGON_AIRGAPPED_PY = """#!python
+import json, os, pathlib, re, sys
+
+log_path = os.environ.get("FAKE_RAGON_AIRGAPPED_LOG", "")
+if log_path:
+    with open(log_path, "a", encoding="utf-8") as handle:
+        handle.write(" ".join(sys.argv[1:]) + "\\n")
+
+args = sys.argv[3:]
+thread = ""
+cwd = os.getcwd()
+pid = ""
+idx = 0
+while idx + 1 < len(args):
+    flag, val = args[idx], args[idx + 1]
+    if flag == "--thread":
+        thread = val
+    elif flag == "--cwd":
+        cwd = val
+    elif flag == "--sealed-by":
+        pid = val
+    idx += 2
+
+def level_of(raw):
+    return "off" if raw.strip().lower() == "off" else "on"
+
+def sealed():
+    if not pid:
+        return False
+    seal_dir = pathlib.Path(os.environ.get("XDG_RUNTIME_DIR") or "/nonexistent") / "ragon-airgapped"
+    if not seal_dir.is_dir():
+        return False
+    return any(p.is_file() and p.read_text(encoding="utf-8").strip() == pid for p in seal_dir.iterdir())
+
+def decided(lvl, tier):
+    if lvl == "off" and sealed():
+        lvl, tier = "on", "sealed"
+    print(json.dumps({"level": lvl, "tier": tier, "source": "stand-in", "invalid": []}))
+    sys.exit(0)
+
+home = os.environ.get("HOME") or os.environ.get("USERPROFILE") or str(pathlib.Path.home())
+codex_home = os.environ.get("CODEX_HOME") or os.path.join(home, ".ragon")
+if thread:
+    session_file = pathlib.Path(codex_home) / "airgapped" / thread
+    if session_file.is_file():
+        decided(level_of(session_file.read_text(encoding="utf-8")), "session")
+
+env_level = os.environ.get("DREAMFERENCE_RAGON_AIRGAPPED", "")
+if env_level:
+    decided(level_of(env_level), "environment")
+
+level = ""
+cfg_paths = [
+    os.environ.get("DREAMFERENCE_CONFIG_PATH") or os.path.join(cwd, "dreamference.toml"),
+    os.path.join(home, ".config", "dreamference", "config.toml"),
+]
+for cfg in cfg_paths:
+    p = pathlib.Path(cfg)
+    if not p.is_file():
+        continue
+    found = ""
+    for line in p.read_text(encoding="utf-8").splitlines():
+        if re.match(r"^\\s*\\[", line):
+            break
+        m = re.match(r"^\\s*ragon_airgapped\\s*=\\s*(.*)", line)
+        if m:
+            found = re.sub(r"\\s*#.*", "", m.group(1)).strip()
+            if len(found) >= 2 and found[0] == '"' and found[-1] == '"':
+                found = found[1:-1]
+            break
+    if not found:
+        continue
+    if level_of(found) == "on":
+        level = "on"
+    elif not level:
+        level = "off"
+
+if level:
+    decided(level, "config")
+decided("off", "default")
+"""
+
+
 @pytest.fixture(scope="session")
 def fake_ragon_airgapped(tmp_path_factory) -> str:
-    script = tmp_path_factory.mktemp("fake-ragon") / "ragon"
+    folder = tmp_path_factory.mktemp("fake-ragon")
+    if os.name == "nt":
+        from pip._vendor.distlib.scripts import ScriptMaker
+
+        src = folder / "src"
+        src.mkdir()
+        (src / "ragon").write_text(FAKE_RAGON_AIRGAPPED_PY, encoding="utf-8")
+        maker = ScriptMaker(str(src), str(folder))
+        maker.clobber = True
+        maker.executable = sys.executable
+        return maker.make("ragon")[0]
+    script = folder / "ragon"
     script.write_text(FAKE_RAGON_AIRGAPPED)
     script.chmod(0o755)
     return str(script)

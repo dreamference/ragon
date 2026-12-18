@@ -7,7 +7,6 @@ on a free loopback port), and no real scope is created (the `setup` fixture swit
 
 import importlib.util
 import json
-import stat
 import sys
 import textwrap
 import threading
@@ -24,6 +23,7 @@ from test_night_shift import (  # noqa: F401 - fixtures
     git,
     queue,
     setup,
+    write_ragon_standin,
 )
 
 from dreamference.night_shift import (
@@ -52,6 +52,16 @@ FAKE_BON = textwrap.dedent("""\
     if args[0] == "sandbox":
         command = args[args.index("--") + 1:]
         os.environ["FAKE_RAGON_SANDBOXED"] = "1"
+        if os.name == "nt":
+            import shutil, subprocess
+            exe = shutil.which(command[0]) or command[0]
+            if command[0] == "bash" and not shutil.which("bash"):
+                git_exe = shutil.which("git")
+                if git_exe:
+                    cand = os.path.join(os.path.dirname(os.path.dirname(git_exe)), "bin", "bash.exe")
+                    if os.path.isfile(cand):
+                        exe = cand
+            sys.exit(subprocess.call([exe, *command[1:]]))
         os.execvp(command[0], command)
     with open(os.environ["FAKE_RAGON_CALLS"], "a") as log:
         log.write(json.dumps(args) + "\\n")
@@ -80,9 +90,8 @@ TEST = "grep -q hi hello.txt"
 @pytest.fixture
 def bon(setup, monkeypatch):  # noqa: F811 - the imported fixture
     """`setup` with the per-attempt stand-in for `ragon` and a stand-in judge that prefers GOOD."""
-    ragon = Path(setup["ragon"])
-    ragon.write_text(FAKE_BON.format(python=sys.executable))
-    ragon.chmod(ragon.stat().st_mode | stat.S_IEXEC)
+    ragon = write_ragon_standin(Path(setup["ragon"]).parent, FAKE_BON.format(python=sys.executable))
+    setup = {**setup, "ragon": str(ragon)}
     judged = []
 
     def judge(server, issue, seed=None, log=None):
