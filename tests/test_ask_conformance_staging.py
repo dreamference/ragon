@@ -18,6 +18,7 @@ from ask_conformance_staging import (
     plan,
     stage,
 )
+from test_ask_conformance_stage_a import held_member
 
 from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.accounts.invites import AccountsInvites
@@ -44,7 +45,7 @@ def test_every_case_is_stageable_or_says_why():
     why = {number: plan(case) for number, case in CASES.items()}
     ready = sorted(number for number, reason in why.items() if not reason)
     selection = [number for number, reason in why.items() if reason and "selection" in reason]
-    assert (len(ready), len(selection), len(why) - len(ready) - len(selection)) == (63, 15, 12)
+    assert (len(ready), len(selection), len(why) - len(ready) - len(selection)) == (64, 15, 11)
     assert {
         "34",
         "42",
@@ -69,6 +70,8 @@ def test_each_stageable_row_stages(seeded, number):
     home, values = seeded
     case = CASES[number]
     values = values | {"$name_primary": "askconf-a"}
+    if "backup_failed_second" in case["setup"]:
+        held_member(home)  # the rig's real second node
     values |= stage(home, case, values)
     # The row's commands fill, and every name the row uses has a value.
     assert commands([case], values)
