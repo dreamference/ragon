@@ -21,9 +21,10 @@ def _files(monkeypatch, contents):
     """`open` in the module reads `contents[path]`, or fails as a missing file does."""
 
     def fake_open(self, *args, **kwargs):
-        if str(self) not in contents:
+        key = self.as_posix() if self.as_posix() in contents else str(self)
+        if key not in contents:
             raise FileNotFoundError(str(self))
-        return io.StringIO(contents[str(self)])
+        return io.StringIO(contents[key])
 
     monkeypatch.setattr(host_safety_setup.Path, "open", fake_open)
 

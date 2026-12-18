@@ -311,11 +311,14 @@ def test_every_gb10_machine_is_found_by_its_gpu_and_named_by_its_firmware(tmp_pa
         HardwareManager.gb10_on_pci() is False
         and HardwareManager.detect_gb10_hardware().is_gb10 is False
     )
-    _write(tmp_path / "pci/0000:00:00.0/vendor", "0x10de\n")
-    _write(tmp_path / "pci/0000:00:00.0/device", "0x22ce\n")  # a root port, not the GPU
+    root_slot, gpu_slot = (
+        ("0000-00-00.0", "000f-01-00.0") if os.name == "nt" else ("0000:00:00.0", "000f:01:00.0")
+    )
+    _write(tmp_path / f"pci/{root_slot}/vendor", "0x10de\n")
+    _write(tmp_path / f"pci/{root_slot}/device", "0x22ce\n")  # a root port, not the GPU
     assert HardwareManager.gb10_on_pci() is False
-    _write(tmp_path / "pci/000f:01:00.0/vendor", "0x10de\n")
-    _write(tmp_path / "pci/000f:01:00.0/device", "0x2e12\n")
+    _write(tmp_path / f"pci/{gpu_slot}/vendor", "0x10de\n")
+    _write(tmp_path / f"pci/{gpu_slot}/device", "0x2e12\n")
     hw = HardwareManager.detect_gb10_hardware()
     assert hw.is_gb10 is True and "GB10" in hw.gpu_name
 

@@ -14,7 +14,8 @@ def _fake_files(monkeypatch, files):
     """Makes the module's open() read `files` (path -> text or bytes, or an exception to raise)."""
 
     def fake_open(self, mode="r", *args, **kwargs):
-        content = files.get(str(self), FileNotFoundError(str(self)))
+        posix_key = self.as_posix()
+        content = files.get(posix_key, files.get(str(self), FileNotFoundError(posix_key)))
         if isinstance(content, BaseException):
             raise content
         return io.BytesIO(content) if "b" in mode else io.StringIO(content)
@@ -71,7 +72,16 @@ def test_a_sysctl_reads_as_an_integer_or_not_at_all(monkeypatch):
 
 
 def test_a_process_is_found_by_its_executable_name(monkeypatch):
-    monkeypatch.setattr(vsm.os, "listdir", lambda path: ["self", "12", "13", "14"])
+    real_iterdir = Path.iterdir
+    monkeypatch.setattr(
+        Path,
+        "iterdir",
+        lambda self: (
+            iter([Path("/proc/self"), Path("/proc/12"), Path("/proc/13"), Path("/proc/14")])
+            if self.as_posix() == "/proc"
+            else real_iterdir(self)
+        ),
+    )
     _fake_files(
         monkeypatch,
         {
@@ -91,10 +101,14 @@ def test_a_process_is_found_by_its_executable_name(monkeypatch):
 
 
 def test_no_proc_means_no_process(monkeypatch):
-    def listdir(path):
-        raise OSError("no /proc")
+    real_iterdir = Path.iterdir
 
-    monkeypatch.setattr(vsm.os, "listdir", listdir)
+    def iterdir(self):
+        if self.as_posix() == "/proc":
+            raise OSError("no /proc")
+        return real_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", iterdir)
     assert VLLMServerManager._process_argv("earlyoom") is None
 
 
