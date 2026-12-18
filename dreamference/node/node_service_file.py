@@ -10,7 +10,7 @@ enabled is never advertised by a side effect.
 import re
 from html import escape, unescape
 from pathlib import Path
-from typing import Any, Final
+from typing import Final
 
 from dreamference.node.node_settings import DISPLAY_NAME_RECORD
 
@@ -227,8 +227,8 @@ class NodeServiceFile:
         port: int | None = None,
         main: bool | None = None,
         version: str | None = None,
-        web_port: Any = KEEP,
-        search_port: Any = KEEP,
+        web_port: object = KEEP,
+        search_port: object = KEEP,
         remote: object = KEEP,
         forge: object = KEEP,
         auth_primary: bool | None = None,
