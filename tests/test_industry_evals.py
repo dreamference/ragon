@@ -258,8 +258,9 @@ class FakeDocker:
         if args[0] == "run":
             for i, arg in enumerate(args):
                 if arg == "-v":
-                    host, inside = args[i + 1].split(":")[:2]
-                    self.mounts[inside] = Path(host)
+                    parts = args[i + 1].split(":")
+                    end = -2 if parts[-1] in ("ro", "rw") else -1
+                    self.mounts[parts[end]] = Path(":".join(parts[:end]))
             return subprocess.CompletedProcess(args, 0, "id\n", "")
         if args[0] == "exec" and "exec" in args[1:] and "--json" in args:
             work = self.mounts["/work"]

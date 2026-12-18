@@ -1282,7 +1282,10 @@ def test_the_container_is_capped_isolated_and_runs_as_the_user(bench):
         == created[created.index("--memory-swap") + 1]
         == "8G"
     )
-    assert created[created.index("--user") + 1] == f"{os.getuid()}:{os.getgid()}"
+    if hasattr(os, "getuid") and hasattr(os, "getgid"):
+        assert created[created.index("--user") + 1] == f"{os.getuid()}:{os.getgid()}"
+    else:
+        assert "--user" not in created
     assert any(mount.endswith(":/opt/ragon:ro") for mount in created)
     env = dict(a.split("=", 1) for i, a in enumerate(created) if created[i - 1] == "-e")
     assert env["DREAMFERENCE_VLLM_HOST"] == "http://172.30.0.1:8000"
@@ -1346,7 +1349,10 @@ def test_swe_bench_instance_run_start_container_keeps_only_the_tail_of_dockers_s
     created = next(call for call in docker.calls if call[0] == "run")
     assert created[created.index("--security-opt") + 1] == "no-new-privileges"
     assert created[created.index("--memory") + 1] == "8G"
-    assert created[created.index("--user") + 1] == f"{os.getuid()}:{os.getgid()}"
+    if hasattr(os, "getuid") and hasattr(os, "getgid"):
+        assert created[created.index("--user") + 1] == f"{os.getuid()}:{os.getgid()}"
+    else:
+        assert "--user" not in created
     env = dict(a.split("=", 1) for i, a in enumerate(created) if created[i - 1] == "-e")
     assert env["BASE_COMMIT"] == "BASE"
     assert env["DREAMFERENCE_VLLM_HOST"] == "http://172.30.0.1:8000"

@@ -31,7 +31,16 @@ from dreamference.vllm_server.host_root_helper import (
 from dreamference.vllm_server.host_safety_setup import HostSafetySetup
 from tests.test_release_install import host as release_host  # noqa: F401
 
-pytestmark = pytest.mark.skipif(os.geteuid() == 0, reason="the helper would really run as root")
+pytestmark = [
+    pytest.mark.skipif(
+        os.name != "posix",
+        reason="HostRootHelper (/usr/local/sbin/ragon-node-root) is a Linux/POSIX sudoers shell helper",
+    ),
+    pytest.mark.skipif(
+        hasattr(os, "geteuid") and os.geteuid() == 0,
+        reason="the helper would really run as root",
+    ),
+]
 
 
 @pytest.fixture

@@ -30,6 +30,7 @@ def fresh_home(tmp_path, monkeypatch) -> Path:
     home = tmp_path / "fresh"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
     assert Path.home() == home
     return home
 
@@ -65,8 +66,9 @@ def test_a_fresh_home_gets_the_mounted_folders_as_the_user(fresh_home):
     )
     assert argv[0] == "docker"
     assert cache.is_dir()
-    assert (fresh_home / ".cache").stat().st_uid == os.getuid()
-    assert cache.stat().st_uid == os.getuid()
+    if hasattr(os, "getuid"):
+        assert (fresh_home / ".cache").stat().st_uid == os.getuid()
+        assert cache.stat().st_uid == os.getuid()
     assert not outside.exists(), "a source outside the home is left to Docker"
 
 
@@ -83,7 +85,10 @@ def test_a_file_source_is_not_turned_into_a_folder(fresh_home):
     assert patch.is_file()
 
 
-@pytest.mark.skipif(os.getuid() == 0, reason="root writes into any folder")
+@pytest.mark.skipif(
+    not hasattr(os, "getuid") or os.getuid() == 0,
+    reason="POSIX directory mode 0555 does not block writes for root or on Windows",
+)
 def test_a_folder_left_root_owned_names_the_chown_and_changes_nothing(fresh_home):
     cache = fresh_home / ".cache" / "dreamference"
     cache.mkdir(parents=True)
@@ -100,7 +105,10 @@ def test_a_folder_left_root_owned_names_the_chown_and_changes_nothing(fresh_home
         cache.chmod(0o755)
 
 
-@pytest.mark.skipif(os.getuid() == 0, reason="root writes into any folder")
+@pytest.mark.skipif(
+    not hasattr(os, "getuid") or os.getuid() == 0,
+    reason="POSIX directory mode 0555 does not block writes for root or on Windows",
+)
 def test_an_existing_folder_the_user_cannot_write_is_left_alone_when_nothing_is_made_in_it(
     fresh_home,
 ):
@@ -128,7 +136,8 @@ def test_the_plan_run_finds_the_cache_folder_already_made_by_the_user(fresh_home
     recipe = get_model_launch_overrides(DEFAULT_MODEL_ALIAS, ENGINE_RAGON)
     VLLMServerManager.ragon_serve_plan(QWEN38_RAGON_IMAGE, DEFAULT_MODEL_ALIAS, recipe)
     assert seen == [True]
-    assert (fresh_home / ".cache" / "dreamference").stat().st_uid == os.getuid()
+    if hasattr(os, "getuid"):
+        assert (fresh_home / ".cache" / "dreamference").stat().st_uid == os.getuid()
 
 
 def test_the_docker_run_prefix_makes_the_folders_before_the_command_is_built(fresh_home):

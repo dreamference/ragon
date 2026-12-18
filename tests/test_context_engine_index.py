@@ -206,7 +206,10 @@ def test_a_forced_rebuild_forgets_a_deleted_file_in_memory_and_on_disk(
 
 
 @pytest.mark.usefixtures("keyword_only")
-@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a file whatever its mode")
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0,
+    reason="POSIX chmod(0) does not revoke read access for root or on Windows",
+)
 def test_a_file_that_cannot_be_read_is_skipped_and_the_rest_is_indexed(tmp_path: Path) -> None:
     (tmp_path / "app.py").write_text("def main():\n    pass\n")
     locked = tmp_path / "locked.py"
