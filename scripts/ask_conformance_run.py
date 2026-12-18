@@ -193,6 +193,10 @@ class Run:
         """Holds the node's addresses and the running driver."""
         self.options, self.proxy = options, proxy
         self.cases = conformance.load_cases()
+        if options.only:
+            # A smoke run: these rows only, so its table is no release verdict.
+            wanted = set(options.only.split(","))
+            self.cases = [case for case in self.cases if case["id"] in wanted]
         self.driver: Driver | None = None
         self.stale: str | None = None
         self.use(values)
@@ -382,6 +386,7 @@ def arguments(argv: list[str]) -> argparse.Namespace:
     # The Ask box asks the node's model gate at 127.0.0.1:8000, whatever the environment says.
     parser.add_argument("--model-port", type=int, default=0, help="the port the proxy takes")
     parser.add_argument("--reset")
+    parser.add_argument("--only", help="comma-separated row ids: drive only these (a smoke run)")
     cut = argv.index(TO_DRIVER) if TO_DRIVER in argv else len(argv)
     options = parser.parse_args(argv[:cut])
     if not (options.values or options.reset):
