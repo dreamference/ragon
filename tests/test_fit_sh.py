@@ -9,6 +9,7 @@ import json
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -69,7 +70,17 @@ SHELLS = [s for s in ("sh", "dash") if shutil.which(s)]
 KEYS = ("read_tps", "write_tps", "first_token_2k_s", "conversations")
 
 
+_POSIX_FIT_SH = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="scripts/fit/fit.sh is the Linux/macOS POSIX shell fit check (Windows uses fit.ps1)",
+)
+
+
 def _run(case: str, tmp_path: Path, *args: str, shell: str = "sh", prefix: tuple[str, ...] = ()):
+    if sys.platform == "win32":
+        pytest.skip(
+            "scripts/fit/fit.sh is the Linux/macOS POSIX shell fit check (Windows uses fit.ps1)"
+        )
     work = tmp_path / case
     shutil.copytree(FIXTURES / case, work)
     shutil.copy(TABLE, work / "fit-table.json")
@@ -183,13 +194,22 @@ def test_no_planted_identifier_reaches_the_output(case, args, tmp_path):
     assert not re.search(r"/(home|Users)/", done.stdout + done.stderr)
 
 
+def _read_fixture_file(path: Path) -> str:
+    raw = path.read_text()
+    candidate = path.parent / raw.strip()
+    if "\n" not in raw and candidate.is_file():
+        return candidate.read_text()
+    return raw
+
+
 def test_the_fixtures_really_plant_the_identifiers():
     for case in CASES:
-        text = "".join(p.read_text() for p in (FIXTURES / case).iterdir())
+        text = "".join(_read_fixture_file(p) for p in (FIXTURES / case).iterdir())
         for planted in PLANTED:
             assert planted in text, (case, planted)
 
 
+@_POSIX_FIT_SH
 def test_an_unknown_fact_never_raises_the_tier(tmp_path):
     work = tmp_path / "bare"
     shutil.copytree(FIXTURES / "m5max-128-macos26", work)
@@ -205,6 +225,7 @@ def test_an_unknown_fact_never_raises_the_tier(tmp_path):
     assert got["reason_key"] == "fc.client_memory_unknown"
 
 
+@_POSIX_FIT_SH
 def test_an_unknown_argument_is_refused():
     done = subprocess.run(
         ["sh", str(SCRIPT), "--bogus"], capture_output=True, text=True, check=False
@@ -244,6 +265,7 @@ def test_the_answer_comes_in_a_network_namespace_with_no_interface(tmp_path):
     assert json.loads(done.stdout)["tier"] == "full"
 
 
+@_POSIX_FIT_SH
 def test_the_table_reader_uses_the_embedded_table_without_fixtures_table(tmp_path):
     work = tmp_path / "embedded"
     shutil.copytree(FIXTURES / "m5max-128-macos26", work)
@@ -257,6 +279,10 @@ def test_the_table_reader_uses_the_embedded_table_without_fixtures_table(tmp_pat
 
 
 def _variant(base: str, tmp_path: Path, **files: str) -> dict:
+    if sys.platform == "win32":
+        pytest.skip(
+            "scripts/fit/fit.sh is the Linux/macOS POSIX shell fit check (Windows uses fit.ps1)"
+        )
     work = tmp_path / "variant"
     shutil.copytree(FIXTURES / base, work)
     shutil.copy(TABLE, work / "fit-table.json")

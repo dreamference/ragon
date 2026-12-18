@@ -921,8 +921,9 @@ def test_the_web_commands_build_from_their_own_crate_with_its_lockfile(tmp_path,
         release = tmp_path / "cache" / "target" / "release"
         release.mkdir(parents=True, exist_ok=True)
         for name in builder_module.WEB_BIN_NAMES:
-            (release / name).write_text("#!/bin/sh\n")
-            (release / name).chmod(0o755)
+            binary = release / (name + builder_module.EXE_SUFFIX)
+            binary.write_text("#!/bin/sh\n")
+            binary.chmod(0o755)
         return 0
 
     monkeypatch.setattr(builder_module, "INSTALL_DIR", str(tmp_path / "install"))
@@ -943,7 +944,7 @@ def test_the_web_commands_build_from_their_own_crate_with_its_lockfile(tmp_path,
     assert command[command.index("--target-dir") + 1] == str(tmp_path / "cache" / "target")
     assert "CARGO_TARGET_DIR" not in env
     for name in builder_module.WEB_BIN_NAMES:
-        assert os.access(tmp_path / "install" / "bin" / name, os.X_OK)
+        assert os.access(tmp_path / "install" / "bin" / (name + builder_module.EXE_SUFFIX), os.X_OK)
 
     # Current now, so a second build compiles nothing.
     assert CodexBrandedBuilder.web_tools_are_current()
@@ -1017,8 +1018,9 @@ def test_ragon_code_builds_from_its_own_crate_and_is_linked_onto_path(tmp_path, 
         calls.append((command, cwd, env))
         release = tmp_path / "cache" / "target" / "release"
         release.mkdir(parents=True, exist_ok=True)
-        (release / "ragon-code").write_text("#!/bin/sh\n")
-        (release / "ragon-code").chmod(0o755)
+        binary = release / ("ragon-code" + builder_module.EXE_SUFFIX)
+        binary.write_text("#!/bin/sh\n")
+        binary.chmod(0o755)
         return 0
 
     monkeypatch.setattr(builder_module, "INSTALL_DIR", str(tmp_path / "install"))
@@ -1044,9 +1046,12 @@ def test_ragon_code_builds_from_its_own_crate_and_is_linked_onto_path(tmp_path, 
         "ragon-code",
     ]
     assert "CARGO_TARGET_DIR" not in env
-    installed = tmp_path / "install" / "bin" / "ragon-code"
+    installed = tmp_path / "install" / "bin" / ("ragon-code" + builder_module.EXE_SUFFIX)
     assert os.access(installed, os.X_OK)
-    assert str(Path(builder_module.CODE_PATH_LINK).readlink()) == str(installed)
+    if builder_module.IS_WINDOWS:
+        assert not os.path.lexists(builder_module.CODE_PATH_LINK)
+    else:
+        assert str(Path(builder_module.CODE_PATH_LINK).readlink()) == str(installed)
     # Current now: nothing is compiled again.
     assert CodexBrandedBuilder.build_code_index() is True
     assert len(calls) == 1
@@ -1330,6 +1335,7 @@ def _fake_crate(tmp_path, monkeypatch, during_build=None):
         return 0
 
     monkeypatch.setattr(builder_module, "INSTALL_DIR", str(tmp_path / "install"))
+    monkeypatch.setattr(builder_module, "EXE_SUFFIX", "")
     monkeypatch.setattr(DesktopInstaller, "install_rust", classmethod(lambda cls: True))
     monkeypatch.setattr(CodexBrandedBuilder, "link_onto_path", classmethod(lambda cls: None))
     monkeypatch.setattr(builder_module.subprocess, "call", fake_call)
@@ -1928,6 +1934,7 @@ def _codex_build(tmp_path, monkeypatch, **steps):
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_RUNNER", True)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_CLI", True)
     monkeypatch.setattr(builder_module, "IS_WINDOWS", False)
+    monkeypatch.setattr(builder_module, "EXE_SUFFIX", "")
     monkeypatch.setenv("CARGO_TARGET_DIR", str(tmp_path / "elsewhere"))
     monkeypatch.setattr(
         DesktopInstaller,

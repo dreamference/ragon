@@ -213,6 +213,8 @@ def test_a3_language_registry_matches_release_notes_languages(notes):
 
 
 def _run_release_step(job, name, cwd, **env):
+    if sys.platform == "win32":
+        pytest.skip("release workflow run: blocks target ubuntu-latest bash")
     step = next(step for step in job["steps"] if step.get("name") == name)
     step_env = {**os.environ, "VERSION": "9.9.9", **env}
     step_env["PATH"] = os.pathsep.join((str(Path(sys.executable).parent), step_env["PATH"]))

@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+import sys
 
 import pytest
 
@@ -46,6 +47,10 @@ def test_an_unknown_reason_is_refused(tmp_path):
         NodeRebootRecord.remote_line("a; rm -rf /")
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="NodeRebootRecord.remote_line is a POSIX /bin/sh command for Linux SSH nodes",
+)
 def test_the_remote_line_writes_the_document_the_probe_reads(tmp_path):
     line = NodeRebootRecord.remote_line("update")
     subprocess.run(

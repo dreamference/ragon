@@ -7,6 +7,7 @@ strace, so no test here runs the real `ragon`, strace or a server.
 import json
 import os
 import stat
+import sys
 from pathlib import Path
 from unittest.mock import patch
 
@@ -150,6 +151,9 @@ def test_the_sync_and_docs_audits_fail_a_networked_git_command():
         assert any("git fetch origin" in problem for problem in verdict.problems)
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="strace-based egress audit is Linux-only by design"
+)
 def test_a_cycle_cut_off_at_the_timeout_is_a_failed_trace_and_leaves_nothing_running(
     tmp_path, monkeypatch, capsys
 ):

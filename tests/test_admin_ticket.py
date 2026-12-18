@@ -3,6 +3,7 @@
 import hashlib
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -40,6 +41,10 @@ def test_the_ticket_verbs_are_the_new_verbs_without_emergency_check():
     assert set(TICKET_VERBS) <= set(VERBS) and "emergency-check" in VERBS
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="verifies hash agreement with the Linux root helper's POSIX sh/sha256sum pipeline",
+)
 def test_the_arguments_hash_is_the_one_the_helper_computes():
     shell = subprocess.run(
         ["sh", "-c", r"printf '%s\0' power poweroff --force | sha256sum | cut -d' ' -f1"],

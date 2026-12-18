@@ -8,6 +8,7 @@ import os
 import shutil
 import sqlite3
 import subprocess
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -230,6 +231,10 @@ def test_gate_address_reads_what_find_primary_writes():
         assert gate_address(bad) is None
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="emergency restart action is Linux-only by design (MESSAGES['unsupported'])",
+)
 def test_restart_stops_the_server_then_starts_it_on_the_configured_port(tmp_path, monkeypatch):
     log = tmp_path / "calls"
     fake = tmp_path / "ragon-admin"

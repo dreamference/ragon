@@ -4,6 +4,9 @@ No test here runs strace or `ragon-docs`: a stand-in on PATH plays strace and wr
 """
 
 import json
+import sys
+
+import pytest
 
 from dreamference.audit import DocsEgressAudit
 
@@ -22,6 +25,9 @@ def _strace(tmp_path, monkeypatch, body: str, alone: bool = False) -> None:
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home"))
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="strace-based egress audit is Linux-only by design"
+)
 def test_a_ragon_docs_whose_trace_cannot_start_fails_the_trace_and_says_why(
     tmp_path, monkeypatch, capsys
 ):

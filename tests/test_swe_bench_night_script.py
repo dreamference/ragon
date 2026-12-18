@@ -10,15 +10,24 @@ import pathlib
 import shutil
 import stat
 import subprocess
+import sys
 
 import pytest
 
 ROOT = str(pathlib.Path(__file__).resolve().parent.parent)
 SCRIPT = str(pathlib.Path(ROOT, "scripts", "swe_bench_ab.sh"))
+_LINUX_NIGHT_SCRIPT = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="scripts/swe_bench_ab.sh and scripts/engine_ab_remote.sh are Linux bash/systemd night runners",
+)
 
 
 def night(tmp_path, arms, ragon=None, **extra):
     """Runs the night's `run` step with `arms`; returns (exit status, recorded admin calls, D)."""
+    if sys.platform == "win32":
+        pytest.skip(
+            "scripts/swe_bench_ab.sh and scripts/engine_ab_remote.sh are Linux bash/systemd night runners"
+        )
     calls = tmp_path / "calls.txt"
     fake = tmp_path / "python"
     # The script calls `"$PY" -c <code> <ragon-admin arguments>`: drop the two, record the rest; asked
@@ -230,6 +239,7 @@ def test_start_refuses_a_turn_end_night_where_only_one_arm_pins_the_key(tmp_path
     assert len(units) == 1
 
 
+@_LINUX_NIGHT_SCRIPT
 @pytest.mark.parametrize("reads_it", [False, True])
 def test_start_refuses_an_installed_ragon_that_does_not_read_the_exec_tool_switch(
     tmp_path, reads_it
@@ -293,6 +303,10 @@ def start(
     free. git answers `rev-parse HEAD` with REF and records its calls in git.txt. Returns (result, admin
     calls, verdicts, systemd-run calls, D). `ragon_bytes` (in `extra`) is the fake `ragon`'s content.
     """
+    if sys.platform == "win32":
+        pytest.skip(
+            "scripts/swe_bench_ab.sh and scripts/engine_ab_remote.sh are Linux bash/systemd night runners"
+        )
     ragon_bytes = extra.pop("ragon_bytes", None)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -513,6 +527,7 @@ def test_a_misspelt_drop_arm_ends_the_night_before_any_round(tmp_path, arm):
     assert (folder / "failed").exists() and not (folder / "done").exists()
 
 
+@_LINUX_NIGHT_SCRIPT
 @pytest.mark.parametrize("reads_it", [False, True])
 def test_start_refuses_an_installed_ragon_that_does_not_read_the_drop_switch(tmp_path, reads_it):
     # As for the Code Mode arm: stand-ins for systemctl, git and the venv's Python.
@@ -579,6 +594,7 @@ def test_a_misspelt_guard_arm_ends_the_night_before_any_round(tmp_path, arm):
 @pytest.mark.parametrize(
     ("arm", "variable"), [("test-guard", "TEST_GUARD"), ("finish-check", "FINISH_CHECK")]
 )
+@_LINUX_NIGHT_SCRIPT
 @pytest.mark.parametrize("reads_it", [False, True])
 def test_start_refuses_an_installed_ragon_without_the_guards(tmp_path, arm, variable, reads_it):
     # As for the drop arm: stand-ins for systemctl, git and the venv's Python.
@@ -622,6 +638,10 @@ def test_start_refuses_an_installed_ragon_without_the_guards(tmp_path, arm, vari
 
 def best_of_night(tmp_path, arms="default", best_of="3"):
     """The night's `run` step with BEST_OF set; returns (exit status, recorded calls, D)."""
+    if sys.platform == "win32":
+        pytest.skip(
+            "scripts/swe_bench_ab.sh and scripts/engine_ab_remote.sh are Linux bash/systemd night runners"
+        )
     calls = tmp_path / "calls.txt"
     fake = tmp_path / "python"
     fake.write_text(f'#!/bin/bash\nshift 2\necho "$*" >> "{calls}"\n')
@@ -699,6 +719,7 @@ def test_without_best_of_the_night_is_the_two_arm_night(tmp_path):
     assert not any("--seed 20151013" in line for line in recorded)
 
 
+@_LINUX_NIGHT_SCRIPT
 @pytest.mark.parametrize("overlay", [False, True])
 def test_the_engine_ab_serves_each_arm_on_the_remote_machine_and_restores_production(
     tmp_path, overlay
@@ -789,6 +810,10 @@ def remote(tmp_path):
     PATH, a drafter and target snapshot of its own, and the GPU lock under the test's folder. Returns
     (run, docker calls, lock path, AB_DIR); any lease is killed after.
     """
+    if sys.platform == "win32":
+        pytest.skip(
+            "scripts/swe_bench_ab.sh and scripts/engine_ab_remote.sh are Linux bash/systemd night runners"
+        )
     bindir, state, ab_dir = tmp_path / "bin", tmp_path / "state", tmp_path / "ab-n12"
     for folder in (bindir, state, ab_dir):
         folder.mkdir()
@@ -898,6 +923,7 @@ def test_a_lease_no_restore_ends_lets_the_gpu_lock_go_by_itself(remote):
     assert wait_until(lambda: lock_free(lock), seconds=15)
 
 
+@_LINUX_NIGHT_SCRIPT
 def test_the_night_folder_reaches_the_helper_and_the_unit(tmp_path):
     calls, remote = tmp_path / "calls.txt", tmp_path / "remote.txt"
     fake = tmp_path / "python"
@@ -1015,6 +1041,10 @@ def disk_night(tmp_path, free_after_stop, **extra):
     A stand-in df says `free_after_stop` GB are left, and 500 GB once the next poll comes. Returns
     (result, recorded admin calls, D).
     """
+    if sys.platform == "win32":
+        pytest.skip(
+            "scripts/swe_bench_ab.sh and scripts/engine_ab_remote.sh are Linux bash/systemd night runners"
+        )
     calls, state = tmp_path / "calls.txt", tmp_path / "state"
     state.mkdir()
     (state / "free").write_text(f"{free_after_stop}\n")
@@ -1370,6 +1400,7 @@ def test_a_night_by_hand_leaves_index_runs_to_the_runner(tmp_path):
     assert status == 0 and not (tmp_path / "systemctl.txt").exists()
 
 
+@_LINUX_NIGHT_SCRIPT
 def test_the_image_cache_reaches_the_nights_and_the_smokes_settings(tmp_path):
     with pathlib.Path(SCRIPT).open() as script:
         body = script.read()
@@ -1563,6 +1594,7 @@ def test_a_local_arms_night_unit_gets_an_hour_to_stop_and_others_the_default(tmp
     assert "TimeoutStopSec" not in units[0]
 
 
+@_LINUX_NIGHT_SCRIPT
 def test_start_refuses_a_worktree_without_the_drop_flag(tmp_path):
     # A worktree pinned before --drop-old-outputs: start stops before it looks at the installed ragon.
     worktree = tmp_path / "wt"
