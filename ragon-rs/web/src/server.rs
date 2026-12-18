@@ -528,6 +528,14 @@ impl Server {
         first.get("slug").or_else(|| first.get("id")).and_then(|name| name.as_str()).map(str::to_string)
     }
 
+    /// The Slower mode label the launcher left for a node on an older Mac (`slower_mode.txt`,
+    /// ragon-rs `mac_engine.rs`); `None` when the file is missing or empty.
+    pub fn slower_mode(&self) -> Option<String> {
+        let text = std::fs::read_to_string(self.config.codex_home.join("slower_mode.txt")).ok()?;
+        let line = text.trim();
+        (!line.is_empty()).then(|| line.to_string())
+    }
+
     /// Whether the served model takes images: true only when the launcher wrote `image` into the
     /// catalog's `input_modalities`, which it does after asking the model server (ragon-rs
     /// `vision.rs`). A catalog that does not say is not taken as a yes.
