@@ -1,8 +1,6 @@
 # Windows on AMD Ryzen AI Max
 
-<p><strong class="new-0910">New in 0.9.10.1</strong> The Windows client, the desktop app and the Windows engine package ship from 0.9.10; the Windows 11 node on AMD Ryzen AI Max is available from 0.9.10.1 (December 2026), and this page describes the node as 0.9.10.1 installs it.</p>
-
-From 0.9.10.1, Ragon serves the default 27B model directly on Windows 11 x64 machines powered by an **AMD Ryzen AI Max+ 395** processor and its integrated **Radeon 8060S** graphics (`gfx1151`), without WSL2 or Docker.
+Ragon serves the default 27B model directly on Windows 11 x64 machines powered by an **AMD Ryzen AI Max+ 395** processor and its integrated **Radeon 8060S** graphics (`gfx1151`), without WSL2 or Docker.
 
 ## Supported hardware and system
 
