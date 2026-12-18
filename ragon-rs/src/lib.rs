@@ -163,7 +163,7 @@ pub const UPSTREAM_TESTS_ENV: &str = "RAGON_UPSTREAM_TESTS";
 /// Codex subcommands that never open a session, so `ragon apply` or `ragon completion bash`
 /// answers at once instead of waiting for a model server that may not be running.
 const COMMANDS_WITHOUT_MODEL: &[&str] = &[
-    "help", "completion", "apply", "a", "features", "doctor", "login", "logout", "sessions", "pair", "mcp", "plugin", "archive",
+    "help", "completion", "apply", "a", "cloud", "cloud-tasks", "features", "doctor", "login", "logout", "sessions", "pair", "mcp", "plugin", "archive",
     "unarchive", "delete", "sandbox", "update", "node", "skill", "web", "chat", "signal", "sync", "desk", "automations", "monitor", "delegate", "threads",
     "ide-bridge", "relay-forward",
 ];
@@ -178,18 +178,9 @@ pub const LAUNCHER_SUBCOMMANDS: &[&str] = &[
 /// Codex subcommands Ragon does not offer, each with the reason it gives. They are refused here,
 /// before Codex parses argv, so the code behind them stays compiled and untouched in the fork.
 ///
-/// `login`/`logout` are not here: they sign in to the node's accounts server (specs/DREAMFERENCE_AUTH.md
-/// §8, §15), whose environment `auth::start` sets.
-///
-/// - `cloud` (alias `cloud-tasks`) browses Codex Cloud tasks on OpenAI's servers. It is switched
-///   off rather than removed because it may later be pointed at a private cloud; patch 0006 also
-///   hides it from `--help`. Taking it out of this list turns it back on.
-const REMOVED_COMMANDS: &[(&str, &str)] = &[
-    ("cloud", CLOUD_REASON),
-    ("cloud-tasks", CLOUD_REASON),
-];
-const CLOUD_REASON: &str =
-    "cloud tasks run on a vendor's servers; the command is switched off until a private cloud replaces it";
+/// `login`/`logout` sign in to the node's accounts server (specs/DREAMFERENCE_AUTH.md §8, §15),
+/// and `cloud`/`cloud-tasks` run node jobs through the primary's `/backend-api/wham/tasks` (§7.5).
+const REMOVED_COMMANDS: &[(&str, &str)] = &[];
 
 /// Appended to Codex's own system prompt. Web access has to travel with the session rather than
 /// the directory: an `AGENTS.md` would only apply inside this repository. It is a shell command,
@@ -791,6 +782,22 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         if bare_remote.is_some() {
             bail!("{}", remote_default::refusal_without_session());
         }
+        if std::env::var_os(UPSTREAM_TESTS_ENV).is_none()
+            && !user_args
+                .iter()
+                .any(|arg| matches!(arg.as_str(), "--help" | "-h" | "--version" | "-V"))
+            && subcommand.is_some_and(|index| {
+                matches!(user_args[index].as_str(), "cloud" | "cloud-tasks" | "apply" | "a")
+            })
+        {
+            let host = node::resolve_host(false).await?;
+            let codex_home = codex_utils_home_dir::find_codex_home()
+                .context("could not resolve CODEX_HOME")?
+                .as_path()
+                .to_path_buf();
+            let _ = auth::start(&host, &codex_home, false).await?;
+            return Ok(with_backend_base_url(args, &host));
+        }
         return Ok(args);
     }
     // The compatibility mode, fixed for the session's life; a value naming no mode stops here.
@@ -1320,6 +1327,26 @@ pub fn needs_model(user_args: &[String], subcommand: Option<usize>) -> bool {
     !subcommand
         .and_then(|index| user_args.get(index))
         .is_some_and(|name| COMMANDS_WITHOUT_MODEL.contains(&name.as_str()))
+}
+
+/// Prepends `-c chatgpt_base_url="<gate>/backend-api/"` for `ragon cloud` and `ragon apply` so
+/// neither falls back to upstream's vendor URL before a TUI session has written `config.toml`.
+pub fn with_backend_base_url(args: Vec<OsString>, host: &str) -> Vec<OsString> {
+    let already_set = args.iter().any(|arg| {
+        let s = arg.to_string_lossy();
+        s.contains("chatgpt_base_url")
+    });
+    if already_set {
+        return args;
+    }
+    let gate = reachable_gate(host.trim_end_matches('/'));
+    let override_val = format!("chatgpt_base_url=\"{gate}/backend-api/\"");
+    let mut iter = args.into_iter();
+    let mut out: Vec<OsString> = iter.next().into_iter().collect();
+    out.push(OsString::from("-c"));
+    out.push(OsString::from(override_val));
+    out.extend(iter);
+    out
 }
 
 /// Resolves the vLLM URL through the same tiers Dreamference's config uses: environment, then the
@@ -2463,21 +2490,25 @@ mod tests {
         unsafe { std::env::set_var(UPSTREAM_TESTS_ENV, "1") };
         let args: Vec<OsString> = ["ragon", "exec", "hello"].iter().map(OsString::from).collect();
         let prepared = prepare_args(&codex_like(), args.clone()).await;
-        let refused = prepare_args(&codex_like(), vec!["ragon".into(), "cloud".into()]).await;
+        let cloud_args: Vec<OsString> = ["ragon", "cloud", "list"].iter().map(OsString::from).collect();
+        let prepared_cloud = prepare_args(&codex_like(), cloud_args.clone()).await;
         unsafe { std::env::remove_var(UPSTREAM_TESTS_ENV) };
         assert_eq!(prepared.unwrap(), args);
-        assert!(refused.is_err(), "refused commands stay refused under Codex's tests");
+        assert_eq!(prepared_cloud.unwrap(), cloud_args);
     }
 
     #[test]
-    fn cloud_is_refused_and_the_account_commands_are_not() {
-        assert_eq!(removed(&["cloud"]), Some("cloud"));
-        assert_eq!(removed(&["cloud-tasks"]), Some("cloud-tasks"));
+    fn cloud_and_account_commands_are_allowed_and_do_not_wait_for_local_model() {
+        assert_eq!(removed(&["cloud"]), None);
+        assert_eq!(removed(&["cloud-tasks"]), None);
         assert_eq!(removed(&["login"]), None);
         assert_eq!(removed(&["logout"]), None);
         assert_eq!(removed(&["exec", "cloud"]), None);
         assert_eq!(removed(&["exec", "login"]), None);
         assert_eq!(removed(&[]), None);
+        assert!(!model_needed(&["cloud", "list"]));
+        assert!(!model_needed(&["cloud-tasks", "exec", "fix"]));
+        assert!(!model_needed(&["apply", "task_123"]));
     }
 
     /// A root command shaped like Codex's: options that take a value, flags that do not, one whose
@@ -2547,19 +2578,27 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_command_is_refused_after_options_too() {
-        assert_eq!(removed(&["-c", "x=1", "cloud-tasks"]), Some("cloud-tasks"));
-        assert_eq!(removed(&["--oss", "cloud"]), Some("cloud"));
-        assert_eq!(removed(&["-m", "cloud"]), None, "`cloud` is the model name here");
+    fn cloud_and_apply_receive_the_primary_gate_backend_url() {
+        let raw: Vec<OsString> = ["ragon", "apply", "task_42"].iter().map(OsString::from).collect();
+        let rewritten = with_backend_base_url(raw, "https://primary.node.internal:8000/");
+        let expected: Vec<OsString> = [
+            "ragon",
+            "-c",
+            "chatgpt_base_url=\"https://primary.node.internal:8000/backend-api/\"",
+            "apply",
+            "task_42",
+        ]
+        .iter()
+        .map(OsString::from)
+        .collect();
+        assert_eq!(rewritten, expected);
     }
 
     #[test]
-    fn cloud_and_its_alias_are_switched_off() {
-        let args = strings(&["cloud"]);
-        let (_, reason) = removed_command(&args, Some(0)).unwrap_or_default();
-        assert!(reason.contains("private cloud"));
-        assert_eq!(removed(&["cloud-tasks", "list"]), Some("cloud-tasks"));
-        assert_eq!(removed(&["exec", "cloud"]), None);
+    fn cloud_options_are_not_refused() {
+        assert_eq!(removed(&["-c", "x=1", "cloud-tasks"]), None);
+        assert_eq!(removed(&["--oss", "cloud"]), None);
+        assert_eq!(removed(&["-m", "cloud"]), None, "`cloud` is the model name here");
     }
 
     #[test]
