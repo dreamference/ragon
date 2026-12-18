@@ -351,6 +351,85 @@ def test_close_revoke_and_a_dropped_host_end_streams():
     run(body)
 
 
+async def paired_phone(w):
+    token = w.enrolled["remote_control_token"]
+    _, pair = await w.hosts.handle(
+        "POST",
+        relay.PREFIX + "server/pair",
+        [(b"authorization", f"Bearer {token}".encode())],
+        b"{}",
+    )
+    claim = json.dumps({"pairing_code": pair["pairing_code"]}).encode()
+    _, paired = await w.hosts.handle(
+        "POST", relay.CLAIM_PATH, [(b"authorization", b"Bearer tok-ann")], claim
+    )
+    phone = w.hub.open_stream(w.host, "u-ann", mgl.DRIVE, client_id=paired["client_id"])
+    return phone, paired["client_id"]
+
+
+def test_a_client_revoked_while_its_host_is_down_never_has_its_queued_message_run():
+    async def body(w):
+        side = await w.link()
+        phone, client_id = await paired_phone(w)
+        await phone.send({"id": 1, "method": "initialize"})
+        side.drained()  # the host processed cursor 1
+        await side.close()
+        await side.task  # the host's link drops
+        await phone.send({"id": 2, "method": "command/exec", "params": {"cmd": "x"}})
+        path = f"{relay.PREFIX}environments/{w.host.environment_id}/clients/{client_id}"
+        assert (await w.hosts.handle("DELETE", path, [(b"authorization", b"Bearer tok-ann")], b""))[
+            0
+        ] == 200
+        await asyncio.sleep(0.01)
+        again = await w.link(cursor="1")  # back within the grace
+        assert again.drained() == [
+            {
+                "type": "client_closed",
+                "client_id": client_id,
+                "stream_id": phone.stream.stream_id,
+            }
+        ]
+
+    run(body)
+
+
+def test_a_stream_closed_while_its_host_is_down_is_not_replayed_and_is_closed_on_return():
+    async def body(w):
+        side = await w.link()
+        mine = w.hub.open_stream(w.host, "u-ann", mgl.DRIVE)
+        kept = w.hub.open_stream(w.host, "u-ann", mgl.DRIVE)
+        await mine.send({"id": 1, "method": "initialize"})
+        side.drained()
+        await side.close()
+        await side.task
+        await mine.send({"id": 2, "method": "turn/start"})
+        await kept.send({"id": 3, "method": "thread/list"})
+        await mine.close()
+        again = await w.link(cursor="1")
+        sent = [
+            (e["type"], e["stream_id"], e.get("message", {}).get("id")) for e in again.drained()
+        ]
+        assert sent == [
+            ("client_message", kept.stream.stream_id, 3),
+            ("client_closed", mine.stream.stream_id, None),
+        ]
+
+    run(body)
+
+
+def test_a_host_back_without_a_cursor_and_an_empty_log_loses_its_streams_at_once():
+    async def body(w):
+        side = await w.link()
+        quiet = w.hub.open_stream(w.host, "u-ann", mgl.DRIVE)  # nothing sent: the log is empty
+        await side.close()
+        await side.task
+        again = await w.link()  # a new host process: no cursor
+        assert await recv(quiet) is None
+        assert again.drained() == []
+
+    run(body)
+
+
 def test_detached_streams_wait_then_close():
     async def body(w):
         side = await w.link()
