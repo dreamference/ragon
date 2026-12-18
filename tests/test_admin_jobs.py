@@ -11,7 +11,7 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from threading import Event
 
 import pytest
@@ -59,6 +59,19 @@ def manager(monkeypatch):
     fake = FakeServiceManager()
     monkeypatch.setattr(jobs_module.NativeJobUnits, "platform", classmethod(lambda cls: "linux"))
     monkeypatch.setattr(AdminJobs, "systemctl", classmethod(lambda cls, arguments: fake(arguments)))
+    if os.name == "nt":
+        # A unit file names POSIX paths and refuses a backslash: show it a POSIX job folder.
+        render = AdminJobs.render_unit.__func__
+        jobs_dir = AdminJobs.jobs_dir.__func__
+
+        def render_unit(cls, admin_bin):
+            monkeypatch.setattr(cls, "jobs_dir", classmethod(lambda c: PurePosixPath("/var/lib/ragon/jobs")))
+            try:
+                return render(cls, admin_bin)
+            finally:
+                monkeypatch.setattr(cls, "jobs_dir", classmethod(jobs_dir))
+
+        monkeypatch.setattr(AdminJobs, "render_unit", classmethod(render_unit))
     return fake
 
 

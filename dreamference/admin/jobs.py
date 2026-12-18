@@ -37,7 +37,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager, redirect_stderr, redirect_stdout, suppress
 from datetime import UTC, datetime, timedelta
 from io import IncrementalNewlineDecoder, TextIOWrapper
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from threading import Thread
 from typing import Any, ClassVar, Final, TypeGuard, TypeVar, cast
 
@@ -344,7 +344,7 @@ class AdminJobs:
         """
         state = str(cls.jobs_dir())
         for path in (admin_bin, state):
-            if not Path(path).is_absolute() or any(char in path for char in "\n\r%\\ \t"):
+            if not PurePosixPath(path).is_absolute() or any(char in path for char in "\n\r%\\ \t"):
                 raise ValueError(f"cannot write a unit for the path {path!r}")
         template = (Path(__file__).parent / "units" / UNIT_TEMPLATE).read_text()
         return template.replace("{admin}", admin_bin).replace("{state}", state)
