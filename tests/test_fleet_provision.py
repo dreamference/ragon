@@ -199,13 +199,13 @@ def machine(monkeypatch):
 
 
 def test_prepare_refuses_without_root(monkeypatch, capsys):
-    monkeypatch.setattr(os, "geteuid", lambda: 1000)
+    monkeypatch.setattr(os, "geteuid", lambda: 1000, raising=False)
     assert NodePrepare.run() is False
     assert "sudo ragon-admin node prepare" in capsys.readouterr().out
 
 
 def test_prepare_refuses_without_sudo_user(monkeypatch, capsys):
-    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(os, "geteuid", lambda: 0, raising=False)
     monkeypatch.delenv("SUDO_USER", raising=False)
     assert NodePrepare.run() is False
     assert "SUDO_USER" in capsys.readouterr().out
@@ -214,7 +214,7 @@ def test_prepare_refuses_without_sudo_user(monkeypatch, capsys):
 def test_prepare_on_a_ready_machine_changes_nothing(machine, monkeypatch):
     machine["linger"] = True
     ran = []
-    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(os, "geteuid", lambda: 0, raising=False)
     monkeypatch.setenv("SUDO_USER", "owner")
     monkeypatch.setattr(
         NodePrepare, "_execute", classmethod(lambda cls, command: ran.append(command) or True)

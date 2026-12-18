@@ -831,7 +831,7 @@ class AccountsThreadMove:
         Returns:
             list[str]: The paths whose owner changed.
         """
-        if os.geteuid() != 0:
+        if not hasattr(os, "geteuid") or os.geteuid() != 0:
             return []
         anchor = top
         while anchor != anchor.parent and (not anchor.exists() or cls._owner(anchor)[0] == 0):

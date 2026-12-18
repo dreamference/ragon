@@ -566,7 +566,8 @@ class NodeJob:
         is the same for every session of the user.
         """
         environment = dict(os.environ)
-        runtime = f"/run/user/{os.getuid()}"
+        uid = os.getuid() if hasattr(os, "getuid") else 0
+        runtime = f"/run/user/{uid}"
         if not environment.get("XDG_RUNTIME_DIR") and Path(runtime).is_dir():
             environment["XDG_RUNTIME_DIR"] = runtime
         return environment

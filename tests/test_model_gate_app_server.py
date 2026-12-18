@@ -48,7 +48,10 @@ def test_the_shared_server_is_a_user_unit_of_the_gates_user(systemd, folders):
     text = unit_file().read_text()
     assert "User=" not in text and "Group=" not in text
     gate = ModelGate.run_command(8000, "image")
-    assert gate[gate.index("--user") + 1] == f"{os.getuid()}:{os.getgid()}"
+    if hasattr(os, "getuid") and hasattr(os, "getgid"):
+        assert gate[gate.index("--user") + 1] == f"{os.getuid()}:{os.getgid()}"
+    else:
+        assert "--user" not in gate
     assert ("enable", model_gate.APP_SERVER_UNIT) in systemd
     assert ("restart", model_gate.APP_SERVER_UNIT) in systemd
     assert "Environment=DREAMFERENCE_VLLM_HOST=http://localhost:8000" in text
@@ -81,7 +84,9 @@ def test_the_socket_folders_are_private_and_not_mounted_into_the_gate(systemd, f
     runtime, daemon = folders
     assert ModelGate.prepare_app_server_dirs()
     for folder in (runtime, daemon):
-        assert stat.S_IMODE(folder.stat().st_mode) == 0o700
+        assert folder.is_dir()
+        if os.name == "posix":
+            assert stat.S_IMODE(folder.stat().st_mode) == 0o700
     command = ModelGate.run_command(8000, "image")
     assert not any(str(folder) in word for folder in (runtime, daemon) for word in command)
     assert not any("RAGON_APP_SERVER_SOCKET" in word for word in command)

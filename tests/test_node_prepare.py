@@ -20,7 +20,7 @@ from dreamference.vllm_server.sandbox_prerequisite import SandboxPrerequisite
 def as_root(monkeypatch):
     """Root acting for `owner`, every command recorded and answered from `fails`."""
     state = {"ran": [], "fails": set()}
-    monkeypatch.setattr(node_prepare.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(node_prepare.os, "geteuid", lambda: 0, raising=False)
     monkeypatch.setenv("SUDO_USER", "owner")
 
     def execute(cls, command):

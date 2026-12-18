@@ -69,7 +69,7 @@ def private_file(path: Path) -> str:
         info = path.stat()
     except FileNotFoundError as err:
         raise NotSetUp(f"{path.name} is missing") from err
-    if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077:
+    if hasattr(os, "getuid") and (info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077):
         raise SystemExit(f"FAIL: {path} must be yours and mode 600")
     return path.read_text(encoding="utf-8").strip()
 
