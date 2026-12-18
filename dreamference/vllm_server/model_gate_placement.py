@@ -53,6 +53,12 @@ MODELS_FILE: Final[str] = "account-models.json"
 LAST_FILE: Final[str] = "placement-last.json"
 PLACE_PATH: Final[str] = "/ragon/v1/sessions/place"
 STATUS_PATH: Final[str] = "/ragon/v1/sessions/status"
+# The user's own view of placement and the one-shot choice of a node (account bearer, primary only).
+CHOICE_PATH: Final[str] = "/ragon/v1/sessions/placement"
+CHOICE_TTL_S: Final[float] = 120.0
+AUTO: Final[str] = "auto"
+CHOSEN: Final[str] = "chosen"
+CHOICE_KEY: Final[str] = "node"
 TICKET_HEADER: Final[bytes] = b"ragon-node-ticket"
 NODE_HEADER: Final[bytes] = b"ragon-node"
 TIME_HEADER: Final[bytes] = b"ragon-node-time"
@@ -79,6 +85,7 @@ FORWARD: Final[str] = "forward"
 REFUSE: Final[str] = "refuse"
 HTTP_OK: Final[int] = 200
 HTTP_UNAUTHORIZED: Final[int] = 401
+HTTP_NOT_FOUND: Final[int] = 404
 HTTP_BAD_GATEWAY: Final[int] = 502
 HTTP_UNAVAILABLE: Final[int] = 503
 MIN_KEY_BYTES: Final[int] = 16
@@ -347,6 +354,8 @@ class GatePlacement:
         self.used: dict[str, float] = {}
         self.last: dict[str, str] | None = None
         self.reports: dict[str, tuple[float, dict[str, Any] | None]] = {}
+        # One-shot choices: account -> (expiry, node id or AUTO). Used by the account's next place.
+        self.choices: dict[str, tuple[float, str]] = {}
 
     # -- the file --------------------------------------------------------------------------
 
@@ -693,16 +702,37 @@ class GatePlacement:
         Args:
             config: The primary's config.
             user: The account, taken from a bearer the primary verified.
-            hint: What the client or secondary asked for; only `model` is read.
+            hint: What the client or secondary asked for; only `model` and `groups` are read.
             via: The secondary that asked, or None for an attach at the primary.
         """
         maint = self.check_maintenance()
         if maint is not None:
             return maint
+        decided = await self.decide(config, user, hint)
+        if isinstance(decided, Decision):
+            return decided
+        (chosen, reason), _ = decided
+        if not self.room(self.issued):
+            return self.refusal(HTTP_UNAVAILABLE, "No node can take the session now.", "no_node")
+        decision = self._dispatch_chosen(config, chosen, user, via)
+        decision.node, decision.reason = chosen.node_id, reason
+        if decision.kind != REFUSE:
+            self.choices.pop(user, None)  # a choice is spent by the placement it made
+        return decision
+
+    async def decide(
+        self, config: Config, user: str, hint: dict[str, Any]
+    ) -> tuple[tuple[View, str], list[View]] | Decision:
+        """The node for the account's next attach and why, with the nodes it may see; or a refusal.
+
+        The account's one-shot choice comes first: a chosen node that cannot take the session now
+        is a refusal naming it (never a silent move elsewhere); `AUTO` skips the last node. Then
+        the rule (S22). Only nodes the per-node rules let this account use are considered.
+        """
         try:
             model = self.account_model(user) or hint.get("model")
         except (OSError, ValueError, RecursionError):
-            return self.refusal(503, "Account model unavailable.", "no_node")
+            return self.refusal(HTTP_UNAVAILABLE, "Account model unavailable.", "no_node")
         raw_groups = hint.get("groups")
         groups = (
             [g for g in raw_groups if isinstance(g, str)] if isinstance(raw_groups, list) else []
@@ -712,15 +742,94 @@ class GatePlacement:
             for v in await self.views(config)
             if self.node_allows_user(config, v.node_id, user, groups)
         ]
-        picked = Rule.choose(self.last_table().get(user), eligible, model)
-        if picked is None or not self.room(self.issued):
-            return Decision(
-                REFUSE, status=503, message="No node can take the session now.", code="no_node"
-            )
-        chosen, reason = picked
-        decision = self._dispatch_chosen(config, chosen, user, via)
-        decision.node, decision.reason = chosen.node_id, reason
-        return decision
+        choice = self.choice_of(user)
+        if choice is not None and choice != AUTO:
+            view = next((v for v in eligible if v.node_id == choice), None)
+            if view is None or not (view.up and view.room and view.admitting):
+                return self.refusal(
+                    HTTP_UNAVAILABLE,
+                    f"The node you chose ({choice}) cannot take a session now. Choose another"
+                    " node, or let Ragon choose: ragon remote place --auto.",
+                    "chosen_node_unavailable",
+                )
+            if not view.serves(model):
+                return self.refusal(
+                    HTTP_UNAVAILABLE,
+                    f"The node you chose ({choice}) does not serve your model.",
+                    "chosen_node_unavailable",
+                )
+            return (view, CHOSEN), eligible
+        last = None if choice == AUTO else self.last_table().get(user)
+        picked = Rule.choose(last, eligible, model)
+        if picked is None:
+            return self.refusal(HTTP_UNAVAILABLE, "No node can take the session now.", "no_node")
+        return picked, eligible
+
+    def choice_of(self, user: str) -> str | None:
+        """The account's unexpired one-shot choice, if any."""
+        self.sweep(self.choices, self.clock())
+        held = self.choices.get(user)
+        return held[1] if held else None
+
+    def set_choice(self, config: Config, user: str, node: Any) -> tuple[int, dict[str, Any]]:  # noqa: ANN401
+        """Records the account's choice for its next attach: a node id, `AUTO`, or None to clear.
+
+        A node the account may not use answers exactly like a node that does not exist.
+
+        Returns:
+            tuple[int, dict[str, Any]]: The status and the answer's document.
+        """
+        if node is None:
+            self.choices.pop(user, None)
+            return HTTP_OK, {"choice": None}
+        known = node == AUTO or (
+            isinstance(node, str)
+            and node in {config.node_id, *config.peers}
+            and self.node_allows_user(config, node, user, [])
+        )
+        if not known:
+            return HTTP_NOT_FOUND, {"error": {"message": "No such node.", "code": "unknown_node"}}
+        if user not in self.choices and not self.room(self.choices):
+            return HTTP_UNAVAILABLE, {
+                "error": {"message": "Too many pending choices.", "code": "busy"}
+            }
+        self.choices[user] = (self.clock() + CHOICE_TTL_S, str(node))
+        return HTTP_OK, {"choice": node, "expires_in": int(CHOICE_TTL_S)}
+
+    async def view_document(self, config: Config, user: str) -> dict[str, Any]:
+        """The account's view: where its next attach goes and why, and the nodes it may use."""
+        maint = self.check_maintenance()
+        decided = await self.decide(config, user, {})
+        if maint is None and not isinstance(decided, Decision):
+            (chosen, reason), nodes = decided
+            following: dict[str, Any] = {"node": chosen.node_id, "reason": reason}
+        else:
+            refusal = maint or (decided if isinstance(decided, Decision) else None)
+            refusal = refusal or self.refusal(HTTP_UNAVAILABLE, "No node.", "no_node")
+            nodes = [
+                v
+                for v in await self.views(config)
+                if self.node_allows_user(config, v.node_id, user, [])
+            ]
+            following = {"refused": refusal.code, "message": refusal.message}
+        return {
+            "primary": config.node_id,
+            "last": self.last_table().get(user),
+            "choice": self.choice_of(user),
+            "next": following,
+            "nodes": [
+                {
+                    "node": v.node_id,
+                    "primary": v.primary,
+                    "up": v.up,
+                    "admitting": v.admitting,
+                    "room": v.room,
+                    "load": round(v.load, 3),
+                    "memory_available_mb": v.memory_mb,
+                }
+                for v in nodes
+            ],
+        }
 
     def _dispatch_chosen(
         self, config: Config, chosen: View, user: str, via: str | None

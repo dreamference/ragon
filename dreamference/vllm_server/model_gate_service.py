@@ -215,6 +215,8 @@ BODY_LIMIT: Final[int] = 64 << 20
 READ_METHODS: Final[tuple[str, ...]] = ("GET", "HEAD")
 POST: Final[str] = "POST"
 FORBIDDEN: Final[int] = 403
+BAD_REQUEST: Final[int] = 400
+MISDIRECTED: Final[int] = 421
 TOO_LARGE: Final[int] = 413
 BAD_GATEWAY: Final[int] = 502
 # The job a generation request names (`X-Ragon-Job`) and the answer's `usage` object, logged once
@@ -1129,6 +1131,8 @@ class ModelGateService:
             return True
         if await self.answer_node_route(writer, method, path):
             return True
+        if await self.answer_choice_route(reader, writer, request):
+            return True
         if await self.answer_placement_route(reader, writer, request, peer_address):
             return True
         return await self.answer_front_door(reader, writer, request, (peer_address, head))
@@ -1493,6 +1497,101 @@ class ModelGateService:
             return True
         await self.answer_place(writer, config, (headers, body), caller)
         return True
+
+    async def answer_choice_route(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        request: tuple[str, str, list[tuple[bytes, bytes]]],
+    ) -> bool:
+        """`GET` and `POST /ragon/v1/sessions/placement`: the account's own placement (S22).
+
+        `GET` says where the account's next attach goes and why, and lists the nodes it may use
+        with their load. `POST {"node": "<id>" | "auto" | null}` sets a one-shot choice for the
+        next attach (two minutes). The account comes from its own bearer; only the primary
+        answers, a secondary names it.
+
+        Returns:
+            bool: True when the request was for this route (and answered).
+        """
+        method, path, headers = request
+        if path.split("?", 1)[0] != gate_placement.CHOICE_PATH:
+            return False
+        config = self.placement.config()
+        refused = self.choice_route_refusal(config, method)
+        if refused is not None:
+            status, reason, document, extra = refused
+            await self.respond(writer, status, reason, document, extra)
+            return True
+        user = await self.account_of(writer, headers)
+        if user is None or config is None:
+            return True
+        if method == METHOD_GET:
+            await self.respond(writer, 200, "OK", await self.placement.view_document(config, user))
+            return True
+        body = await self.read_node_body(reader, headers)
+        sent: Any
+        try:
+            sent = json.loads(body or b"") if body is not None else None
+        except ValueError:
+            sent = None
+        if not isinstance(sent, dict) or gate_placement.CHOICE_KEY not in sent:
+            message = {"message": "Send a JSON object with a node.", "code": "bad_request"}
+            await self.respond(writer, BAD_REQUEST, "Bad Request", {"error": message})
+            return True
+        status, answer = self.placement.set_choice(config, user, sent[gate_placement.CHOICE_KEY])
+        accepted = status == gate_placement.HTTP_OK
+        if accepted:
+            self.log(f"placement choice user={user} node={answer['choice']}")
+        await self.respond(writer, status, "OK" if accepted else "Refused", answer)
+        return True
+
+    @classmethod
+    def choice_route_refusal(
+        cls, config: "Config | None", method: str
+    ) -> tuple[int, str, dict[str, Any], list[tuple[str, str]]] | None:
+        """The choice route's answer before any credential: no placement, not the primary, method."""
+        if config is None:
+            error = {"message": "Not found.", "code": "not_found"}
+            return NOT_FOUND, "Not Found", {"error": error}, []
+        if config.role != gate_placement.PRIMARY:
+            primary = config.primary.node_id if config.primary else None
+            elsewhere: dict[str, Any] = {
+                "message": "Ask the primary.",
+                "code": "not_primary",
+                "primary": primary,
+            }
+            return MISDIRECTED, "Misdirected Request", {"error": elsewhere}, []
+        if method not in (METHOD_GET, "POST"):
+            error = {"message": "Use GET or POST.", "code": "method_not_allowed"}
+            return (
+                METHOD_NOT_ALLOWED,
+                "Method Not Allowed",
+                {"error": error},
+                [("Allow", "GET, POST")],
+            )
+        return None
+
+    async def account_of(
+        self, writer: asyncio.StreamWriter, headers: list[tuple[bytes, bytes]]
+    ) -> str | None:
+        """The account of a request's bearer; None after answering 401 here."""
+        bearer = self.auth.credential(headers)
+        outcome = (
+            self.auth.refusal(UNAUTHORIZED, gate_auth.SIGN_IN_BODY)
+            if bearer is None
+            else await self.auth.check_credential(bearer, headers)
+        )
+        if outcome["verdict"] != gate_auth.SERVE:
+            await self.respond(
+                writer,
+                int(outcome["status"]),
+                "Unauthorized",
+                outcome["body"],
+                [("WWW-Authenticate", gate_auth.BEARER_REALM)],
+            )
+            return None
+        return str(outcome["user"])
 
     async def answer_place(
         self,
