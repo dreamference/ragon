@@ -389,7 +389,7 @@ async def binary_forwarder(primary, tmp_path):
     probe.close()
     await probe.wait_closed()
     process = await asyncio.create_subprocess_exec(
-        os.environ["RAGON_BIN"],
+        relay_forward_binary(),
         "relay-forward",
         "--port",
         str(port),
@@ -462,10 +462,24 @@ def test_t15_an_unmodified_codex_host_through_a_loopback_forwarder(tmp_path):
     run(body, tmp_path, host_via="forwarder")
 
 
-@pytest.mark.skipif(
-    not os.environ.get("RAGON_BIN"), reason="RAGON_BIN names no ragon with relay-forward"
-)
+def relay_forward_binary():
+    """`RAGON_BIN` when it names a ragon that has `relay-forward` (an older one answers otherwise)."""
+    path = os.environ.get("RAGON_BIN")
+    if not path:
+        return None
+    try:
+        probe = subprocess.run(
+            [path, "relay-forward", "--help"], capture_output=True, timeout=20, check=False
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return path if b"ragon relay-forward" in probe.stdout else None
+
+
 def test_t15_a_host_through_the_ragon_relay_forward_binary(tmp_path):
+    if relay_forward_binary() is None:
+        pytest.skip("RAGON_BIN names no ragon with relay-forward")
+
     async def body(primary, host, _server_id):
         status, controller = await primary.attach("owner")
         assert status == 101
