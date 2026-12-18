@@ -74,7 +74,7 @@ def app_server(
     path: str, home: Path, *args: str, wait_for=None, timeout: float = 15, prefix: tuple = ()
 ):
     """A running `app-server` with `args`; `wait_for()` returns true once it listens."""
-    log = tempfile.TemporaryFile()
+    log = tempfile.TemporaryFile()  # noqa: SIM115 (closed in the finally below)
     proc = subprocess.Popen(
         [*prefix, path, "app-server", *args],
         env=environment(home),
@@ -92,6 +92,7 @@ def app_server(
             time.sleep(0.05)
         yield proc
     finally:
+        log.close()
         proc.terminate()
         try:
             proc.wait(10)
