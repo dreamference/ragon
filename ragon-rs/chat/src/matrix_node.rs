@@ -496,11 +496,18 @@ mod tests {
             assert!(start.elapsed() >= Duration::from_secs(120));
             assert!(start.elapsed() < Duration::from_secs(124));
             let backend = TcpListener::bind((address, port)).await.unwrap();
-            reports.changed().await.unwrap();
-            assert_eq!(
-                reports.borrow_and_update().detail,
-                "private homeserver on NetBird"
-            );
+            // Under the paused clock the probe's one-second timeout can elapse before the
+            // operating system reports the loopback connect (seen on macOS), so wait for the
+            // first probe that succeeds rather than asking it of the very next one.
+            let mut ready = false;
+            for _ in 0..1000 {
+                reports.changed().await.unwrap();
+                if reports.borrow_and_update().detail == "private homeserver on NetBird" {
+                    ready = true;
+                    break;
+                }
+            }
+            assert!(ready, "no probe reached the listener");
             drop(backend);
             reports.changed().await.unwrap();
             assert!(!reports.borrow().healthy);
