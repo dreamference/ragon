@@ -28,6 +28,7 @@ def _seed_home(monkeypatch, tmp_path: Path) -> str:
         encoding="utf-8",
     )
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setenv("CODEX_HOME", str(codex))
     return node_id
 

@@ -31,6 +31,7 @@ from dreamference.node.node_pairing import (
 )
 
 WINDOWS: Final[str] = "win32"
+WINDOWS_OS: Final[str] = "nt"
 
 # A paired sender's copy of one signed adapter (RAGON_ADAPTERS §6.4), after the model.
 RECEIVE_OPERATION: Final[str] = "adapter-receive"
@@ -134,7 +135,7 @@ class NodeServe:
         Args:
             handle: An open file; the lock lasts until it is closed.
         """
-        if sys.platform == WINDOWS:
+        if sys.platform == WINDOWS or os.name == WINDOWS_OS:
             import msvcrt
 
             handle.seek(0)
