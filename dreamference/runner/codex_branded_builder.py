@@ -56,6 +56,9 @@ CODEX_LOCKFILE_COMMIT: Final[str] = "064c6b8c737f5b41d171fdda80bd9ef10ad06eb3"
 # patch, and is copied into the exported tree where patch 0002's dependency line expects it.
 RAGON_CRATE_DIR: Final[str] = str(Path(REPO_ROOT, "ragon-rs"))
 RAGON_CRATE_DEST: Final[str] = str(Path("codex-rs", "ragon"))
+# The directory Cargo keeps its build output in. It is excluded from the source listings that key
+# a build, so a local build output never changes the key of the next build.
+CARGO_TARGET_DIR_NAME: Final[str] = "target"
 AUTOMATIONS_CONTRACT_DIR: Final[str] = str(
     Path(REPO_ROOT, "contracts", "ragon-rs-automations", "v1")
 )
@@ -126,7 +129,11 @@ DOCS_PATH_LINK: Final[str] = str(Path("~/.local/bin/ragon-docs").expanduser())
 # there are no `~/.local/bin` links: install.ps1 puts the install directory itself on the user's
 # PATH. The sandbox's helpers are built with `ragon`, under the names Codex looks for beside its
 # own executable (`windows-sandbox-rs/src/helper_materialization.rs`).
-IS_WINDOWS: Final[bool] = os.name == "nt"
+# The two spellings of the things compared below: `os.name` on Windows and
+# `platform.system()` on macOS.
+WINDOWS_OS_NAME: Final[str] = "nt"
+DARWIN_SYSTEM_NAME: Final[str] = "Darwin"
+IS_WINDOWS: Final[bool] = os.name == WINDOWS_OS_NAME
 EXE_SUFFIX: Final[str] = ".exe" if IS_WINDOWS else ""
 WINDOWS_SANDBOX_PACKAGE: Final[str] = "codex-windows-sandbox"
 WINDOWS_SANDBOX_HELPERS: Final[tuple] = ("codex-windows-sandbox-setup", "codex-command-runner")
@@ -424,7 +431,7 @@ class CodexBrandedBuilder:
         """
         found: list[str] = []
         for root, dirs, files in os.walk(crate_dir):
-            dirs[:] = sorted(d for d in dirs if d != "target")
+            dirs[:] = cls._keep_source_directories(dirs)
             found.extend(str(Path(root, name)) for name in sorted(files))
         return found
 
@@ -642,13 +649,24 @@ class CodexBrandedBuilder:
         try:
             with tarfile.open(fileobj=stream, mode="r|") as archive:
                 for member in archive:
-                    if IS_WINDOWS and (member.issym() or member.islnk()):
-                        continue
-                    archive.extract(member, destination, filter="fully_trusted")
+                    cls._extract_member(archive, member, destination)
         except (tarfile.TarError, OSError) as error:
             _say(f"❌ Could not unpack the exported source: {error}")
             return False
         return True
+
+    @staticmethod
+    def _extract_member(archive, member, destination: str) -> None:
+        """Unpacks one archive member into `destination`, skipping the links Windows cannot make.
+
+        Args:
+            archive: The open tar archive the member came from.
+            member: The member to unpack.
+            destination (str): The directory to unpack into.
+        """
+        if IS_WINDOWS and (member.issym() or member.islnk()):
+            return
+        archive.extract(member, destination, filter="fully_trusted")
 
     @classmethod
     def download(cls, url: str, path: str) -> None:
@@ -681,7 +699,9 @@ class CodexBrandedBuilder:
         """
         import platform
 
-        return cls.target_for(platform.machine(), IS_WINDOWS, darwin=platform.system() == "Darwin")
+        return cls.target_for(
+            platform.machine(), IS_WINDOWS, darwin=platform.system() == DARWIN_SYSTEM_NAME
+        )
 
     @classmethod
     def target_for(cls, machine: str, windows: bool, darwin: bool = False) -> str:
@@ -715,6 +735,24 @@ class CodexBrandedBuilder:
         if target.endswith("-pc-windows-msvc"):
             return f"rusty_v8_{RUSTY_V8_PROFILE}_{target}.lib.gz"
         return f"librusty_v8_{RUSTY_V8_PROFILE}_{target}.a.gz"
+
+    @staticmethod
+    def _trusted_v8_digest(manifest_text: str, checksums_name: str) -> str | None:
+        """The digest the submodule's V8 manifest pins for a checksum file.
+
+        Args:
+            manifest_text (str): The manifest's `digest  name` lines.
+            checksums_name (str): The per-target checksum file to look up.
+
+        Returns:
+            Optional[str]: The digest pinned for `checksums_name`, or None if it is not listed.
+        """
+        return {
+            name: digest
+            for digest, name in (
+                line.split() for line in manifest_text.splitlines() if line.strip()
+            )
+        }.get(checksums_name)
 
     @classmethod
     def fetch_rusty_v8(cls, source_dir: str) -> dict | None:
@@ -755,12 +793,7 @@ class CodexBrandedBuilder:
             check=False,
         )
         checksums_name = f"rusty_v8_{RUSTY_V8_PROFILE}_{target}.sha256"
-        trusted = {
-            name: digest
-            for digest, name in (
-                line.split() for line in manifest.stdout.splitlines() if line.strip()
-            )
-        }.get(checksums_name)
+        trusted = cls._trusted_v8_digest(manifest.stdout, checksums_name)
         if manifest.returncode != 0 or trusted is None:
             _say(f"❌ The submodule pins no prebuilt V8 {version} for {target}.")
             return None
@@ -795,6 +828,21 @@ class CodexBrandedBuilder:
         checksums_path = fetch(checksums_name, trusted)
         if checksums_path is None:
             return None
+        return cls._fetch_v8_files(checksums_path, target, fetch)
+
+    @classmethod
+    def _fetch_v8_files(cls, checksums_path: str, target: str, fetch) -> dict | None:
+        """Fetches the V8 archive and bindings listed by a verified checksum file.
+
+        Args:
+            checksums_path (str): The verified per-target checksum file.
+            target (str): The Rust target triple the files are for.
+            fetch: A `fetch(name, expected) -> str | None` for this download.
+
+        Returns:
+            Optional[dict]: The `RUSTY_V8_ARCHIVE` and `RUSTY_V8_SRC_BINDING_PATH` variables for
+                Cargo, or None if a listed file could not be fetched.
+        """
         with Path(checksums_path).open() as handle:
             # Some of OpenAI's manifests are written with CRLF line endings.
             listed = {
@@ -805,6 +853,7 @@ class CodexBrandedBuilder:
                     if line.strip()
                 )
             }
+        checksums_name = Path(checksums_path).name
         archive_name = cls.v8_archive_name(target)
         binding_name = f"src_binding_{RUSTY_V8_PROFILE}_{target}.rs"
         if archive_name not in listed or binding_name not in listed:
@@ -890,19 +939,10 @@ class CodexBrandedBuilder:
         """
         if IS_WINDOWS:
             # By name: the module exists on Windows only, and type checking elsewhere cannot see it.
-            msvcrt = importlib.import_module("msvcrt")
             import time
 
-            waited = False
-            while True:
-                try:
-                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-                    return
-                except OSError:
-                    if not waited:
-                        _say("⏳ Another ragon build is running; waiting for it to finish...")
-                        waited = True
-                    time.sleep(2)
+            cls._lock_windows(handle, time)
+            return
         import fcntl
 
         try:
@@ -910,6 +950,27 @@ class CodexBrandedBuilder:
         except BlockingIOError:
             _say("⏳ Another ragon build is running; waiting for it to finish...")
             fcntl.flock(handle, fcntl.LOCK_EX)
+
+    @staticmethod
+    def _lock_windows(handle, time) -> None:
+        """Takes an exclusive lock on an open file with `msvcrt`, retrying while it is held.
+
+        Args:
+            handle: The open lock file. The lock is released when it is closed.
+            time: The `time` module, for the wait between retries.
+        """
+        # By name: the module exists on Windows only, and type checking elsewhere cannot see it.
+        msvcrt = importlib.import_module("msvcrt")
+        waited = False
+        while True:
+            try:
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                return
+            except OSError:
+                if not waited:
+                    _say("⏳ Another ragon build is running; waiting for it to finish...")
+                    waited = True
+                time.sleep(2)
 
     @classmethod
     def _build_locked(cls) -> bool:
@@ -971,20 +1032,7 @@ class CodexBrandedBuilder:
             (CARGO_BIN_NAME, BRANDED_EXECUTABLE_NAME),
             (CODE_MODE_HOST_NAME, CODE_MODE_HOST_NAME),
         ]
-        if BUILDS_SIGNAL:
-            command += ["-p", SIGNAL_PACKAGE, "--bin", SIGNAL_BIN_NAME]
-            installed_names.append((SIGNAL_BIN_NAME, SIGNAL_BIN_NAME))
-        if BUILDS_DELEGATE:
-            command += ["-p", DELEGATE_PACKAGE, "--bin", DELEGATE_BIN_NAME]
-            installed_names.append((DELEGATE_BIN_NAME, DELEGATE_BIN_NAME))
-        if IS_WINDOWS:
-            command += ["-p", WINDOWS_SANDBOX_PACKAGE]
-            for helper in WINDOWS_SANDBOX_HELPERS:
-                command += ["--bin", helper]
-                installed_names.append((helper, helper))
-            if cls.host_target().startswith("x86_64"):
-                # As upstream's Windows release job does for this target.
-                environment["LIBSQLITE3_FLAGS"] = "SQLITE_DISABLE_INTRINSIC"
+        cls._add_extra_binaries(command, installed_names, environment)
         _say(
             f"🔨 Building ragon (upstream {CODEX_RELEASE_TAG}, {len(cls.patches())} patches){cls._through(cached)}..."
         )
@@ -1011,6 +1059,36 @@ class CodexBrandedBuilder:
         cls.link_onto_path()
         _say(f"✅ Installed {cls.executable_path()}")
         return True
+
+    @classmethod
+    def _add_extra_binaries(
+        cls,
+        command: list[str],
+        installed_names: list[tuple[str, str]],
+        environment: dict,
+    ) -> None:
+        """Adds the binaries built beside `codex` and `codex-code-mode-host` to a cargo command.
+
+        Args:
+            command (list[str]): The cargo command, to which the extra packages are appended.
+            installed_names (list[tuple[str, str]]): The (built, installed) names, to which the
+                extra binaries are appended.
+            environment (dict): The build environment, in case a target needs a variable set.
+        """
+        if BUILDS_SIGNAL:
+            command += ["-p", SIGNAL_PACKAGE, "--bin", SIGNAL_BIN_NAME]
+            installed_names.append((SIGNAL_BIN_NAME, SIGNAL_BIN_NAME))
+        if BUILDS_DELEGATE:
+            command += ["-p", DELEGATE_PACKAGE, "--bin", DELEGATE_BIN_NAME]
+            installed_names.append((DELEGATE_BIN_NAME, DELEGATE_BIN_NAME))
+        if IS_WINDOWS:
+            command += ["-p", WINDOWS_SANDBOX_PACKAGE]
+            for helper in WINDOWS_SANDBOX_HELPERS:
+                command += ["--bin", helper]
+                installed_names.append((helper, helper))
+            if cls.host_target().startswith("x86_64"):
+                # As upstream's Windows release job does for this target.
+                environment["LIBSQLITE3_FLAGS"] = "SQLITE_DISABLE_INTRINSIC"
 
     @classmethod
     def _export_automations_contract(cls, source_dir: str) -> None:
@@ -1484,3 +1562,15 @@ class CodexBrandedBuilder:
             Path(staging).unlink()
         Path(staging).symlink_to(target)
         Path(staging).replace(link)
+
+    @staticmethod
+    def _keep_source_directories(dirs: list[str]) -> list[str]:
+        """The subdirectories that hold a crate's source: sorted, without any local build output.
+
+        Args:
+            dirs (list[str]): The subdirectory names `os.walk` is about to descend into.
+
+        Returns:
+            list[str]: The sorted names to descend into, without a local build's output.
+        """
+        return sorted(d for d in dirs if d != CARGO_TARGET_DIR_NAME)
