@@ -128,10 +128,14 @@ fn final_record(jobs: &Path, id: &str, secs: u64) -> Value {
     record(jobs, id)
 }
 
+/// Windows `git worktree add` and `remove` run under Defender/NTFS during parallel drills: give
+/// `server job exec` enough grace to finish its own teardown before the runner hard-kills it.
+const EXEC_GRACE: Duration = if cfg!(windows) { Duration::from_secs(15) } else { Duration::from_secs(5) };
+
 fn exec_runner(jobs: &Path) -> Runner<ProcessSpawner> {
     let mut runner =
         Runner::new(Store::new(jobs), ProcessSpawner, job_runner::exec_prefix(PathBuf::from(SUPERVISOR)), Sandbox::None);
-    runner.grace = Duration::from_secs(5);
+    runner.grace = EXEC_GRACE;
     runner.start();
     runner
 }
@@ -226,7 +230,7 @@ fn the_time_limit_stops_the_job_then_kills_what_does_not_stop() {
     assert_eq!(text(&rec, "status"), "failed", "{}", rec.to_json());
     assert_eq!(text(&rec, "stop_reason"), "time limit");
     assert!(text(&rec, "note").contains("time limit (2s)"), "{}", rec.to_json());
-    assert!(took >= Duration::from_secs(2) && took < Duration::from_secs(2 + 5), "stopped after {took:?}");
+    assert!(took >= Duration::from_secs(2) && took < Duration::from_secs(2) + EXEC_GRACE, "stopped after {took:?}");
 
     // A job process that ignores the stop file is killed whole after the grace.
     let hung = submit(&jobs, &request(&commit, &["hung"], &[("time", "1s"), ("lane", "hard")]));
@@ -239,7 +243,7 @@ fn the_time_limit_stops_the_job_then_kills_what_does_not_stop() {
     assert_eq!(text(&rec, "status"), "failed", "{}", rec.to_json());
     assert_eq!(text(&rec, "stop_reason"), "time limit");
     assert_eq!(rec.get("stopped"), Some(&Value::Bool(true)));
-    assert!(took >= Duration::from_secs(3) && took < Duration::from_secs(3 + 5), "killed after {took:?}");
+    assert!(took >= Duration::from_secs(3) && took < Duration::from_secs(3) + EXEC_GRACE, "killed after {took:?}");
 
     // A shell step whose program runs under the shell (`cmd.exe` on Windows, as in production
     // where it also runs under `ragon sandbox`): the stop ends the program too, and the job's
@@ -255,7 +259,7 @@ fn the_time_limit_stops_the_job_then_kills_what_does_not_stop() {
     assert_eq!(text(&rec, "status"), "failed", "{}", rec.to_json());
     assert_eq!(text(&rec, "stop_reason"), "time limit");
     assert!(text(&rec, "note").contains("time limit (2s)"), "{}", rec.to_json());
-    assert!(took >= Duration::from_secs(2) && took < Duration::from_secs(2 + 5), "stopped after {took:?}");
+    assert!(took >= Duration::from_secs(2) && took < Duration::from_secs(2) + EXEC_GRACE, "stopped after {took:?}");
     assert!(!jobs.join(&nested).join("tree").exists(), "the worktree was left behind");
     let _ = std::fs::remove_dir_all(jobs.parent().unwrap());
 }
