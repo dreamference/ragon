@@ -51,7 +51,6 @@ def test_every_case_is_stageable_or_says_why():
     # Every selected row is staged now; each half pins its own rows (test_ask_conformance_stage_*).
     assert not selection and len(ready) >= 81
     assert {
-        "34",
         "42",
         "49",
         "52",
@@ -77,7 +76,7 @@ RUN = runpy.run_path(
 
 
 @pytest.mark.parametrize("forge", ["on", "off"])
-def test_no_row_but_86_is_left_unstaged_on_either_surface_with_the_forge_on_or_off(seeded, forge):
+def test_no_row_but_34_and_86_is_left_unstaged_on_either_surface_with_the_forge_on_or_off(seeded, forge):
     """What a live run would call "not staged": the runner's own check, after staging each row."""
     home, values = seeded
     values = values | {"$name_primary": "askconf-a", "$remote_url": "http://192.0.2.7:8080"}
@@ -96,7 +95,9 @@ def test_no_row_but_86_is_left_unstaged_on_either_surface_with_the_forge_on_or_o
         # Browser and phone differ in the viewport only: the setup is the same, and so is the count.
         if why := RUN["unstaged"](case, row, forge):
             left[number] = why
-    assert sorted(left) == ["86"], left
+    # Row 34 wants an install whose reference lacks the Models control; this one registers it.
+    assert sorted(left) == ["34", "86"], left
+    assert left["34"].startswith("models_control_absent:"), left["34"]
 
 
 @pytest.mark.parametrize("number", [n for n, c in CASES.items() if not plan(c)])
