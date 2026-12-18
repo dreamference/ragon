@@ -8,6 +8,7 @@ are small ones written here, shaped as the served model's.
 from __future__ import annotations
 
 import json
+import shlex
 import subprocess
 import sys
 import textwrap
@@ -16,6 +17,7 @@ from pathlib import Path
 from typing import Any, Final
 
 import pytest
+from conftest import write_python_standin
 
 from dreamference.hardware.adapter_train_generate import WHOLE_SUITE, AdapterTrainGenerate
 from dreamference.night_shift.night_shift_settings import NightShiftSettings
@@ -38,6 +40,16 @@ FAKE_RAGON = textwrap.dedent("""\
     args = sys.argv[1:]
     if args[0] == "sandbox":
         command = args[args.index("--") + 1:]
+        if os.name == "nt":
+            import shutil, subprocess
+            exe = shutil.which(command[0]) or command[0]
+            if command[0] == "bash" and not shutil.which("bash"):
+                git_exe = shutil.which("git")
+                if git_exe:
+                    cand = os.path.join(os.path.dirname(os.path.dirname(git_exe)), "bin", "bash.exe")
+                    if os.path.isfile(cand):
+                        exe = cand
+            raise SystemExit(subprocess.call([exe, *command[1:]]))
         os.execvp(command[0], command)
     calls = os.environ["FAKE_RAGON_CALLS"]
     with open(calls, "a") as log:
@@ -56,7 +68,7 @@ FAKE_RAGON = textwrap.dedent("""\
     if body:
         with open(os.path.join(cwd, "calc.py"), "w") as handle:
             handle.write(f"def add(a, b):\\n    return {{body}}\\n")
-    home = os.environ.get("CODEX_HOME") or os.path.join(os.environ["HOME"], ".ragon")
+    home = os.environ.get("CODEX_HOME") or os.path.join(os.environ.get("HOME") or os.path.expanduser("~"), ".ragon")
     now = datetime.datetime.now()
     folder = os.path.join(home, "sessions", now.strftime("%Y/%m/%d"))
     os.makedirs(folder, exist_ok=True)
@@ -169,9 +181,7 @@ def setup(tmp_path, monkeypatch):
     docs = commit(
         repo, "Docs", {"README.md": "calc\n", "tests/test_other.py": OTHER_TEST + "# docs\n"}
     )
-    fake = tmp_path / "fake-ragon"
-    fake.write_text(FAKE_RAGON.format(python=sys.executable))
-    fake.chmod(0o755)
+    fake = write_python_standin(tmp_path, "fake-ragon", FAKE_RAGON.format(python=sys.executable))
     calls = tmp_path / "calls.jsonl"
     monkeypatch.setenv("FAKE_RAGON_CALLS", str(calls))
     template = tmp_path / "chat_template.jinja"
@@ -204,7 +214,7 @@ def setup(tmp_path, monkeypatch):
 def stage(setup, train, holdout=(), **kwargs) -> AdapterTrainGenerate:
     options = {
         "ragon_bin": setup["fake"],
-        "test_cmd": f"{sys.executable} {{test}}",
+        "test_cmd": f"{shlex.quote(Path(sys.executable).as_posix())} {{test}}",
         "min_gradable": 1,
         "settings": NightShiftSettings({}),
         "chat_template": setup["template"],
