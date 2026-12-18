@@ -96,6 +96,7 @@ export const workspace = {
   get workspaceFolders(): { uri: Uri; name?: string; index?: number }[] | undefined {
     return registered.workspaceFolders;
   },
+  asRelativePath: (uri: { fsPath: string }) => uri.fsPath,
   getConfiguration(section?: string) {
     return {
       get<T>(key: string): T | undefined {
@@ -143,14 +144,7 @@ export const commands = {
   },
 };
 
-/** `workspaceFolders` is undefined (no folder open) until a test sets it. */
-export const workspace = {
-  workspaceFolders: undefined as { uri: { fsPath: string } }[] | undefined,
-  asRelativePath: (uri: { fsPath: string }) => uri.fsPath,
-};
-
 export function reset(): void {
-  workspace.workspaceFolders = undefined;
   registered.views.length = 0;
   registered.commands.clear();
   registered.panels.length = 0;

@@ -5,6 +5,7 @@ import { runInNewContext } from "node:vm";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { NAME_TAKEN, UNREACHABLE, WRONG_CREDENTIALS } from "../../../desktop/shared/login";
 import { FakeWebview, FakeWebviewView, registered, reset, Uri } from "../test/mocks/vscode";
+import { socketExists } from "../test/support/socket-exists";
 import type { Watch } from "./account";
 import {
   ACCOUNT_UPDATED_FRAME,
@@ -15,16 +16,8 @@ import {
   VIEW_ID,
   type ExtensionOptions,
 } from "./extension";
-import { HOST_ID_PREFIX } from "./node";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { socketExists } from "../test/support/socket-exists";
 import { defaultSocketPath } from "./ipc";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { beforeEach, expect, test } from "vitest";
-import { FakeWebview, registered, reset, Uri, workspace } from "../test/mocks/vscode";
-import { activate, deactivate, OPEN_TAB_COMMAND, TAB_VIEW_TYPE, VIEW_ID } from "./extension";
+import { HOST_ID_PREFIX } from "./node";
 import { STRINGS } from "./strings";
 import { contentSecurityPolicy } from "./webview";
 
@@ -719,25 +712,32 @@ describe("I8-W: per-window watchAuth lifecycle and dispose cleanup", () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
-test("with a workspace folder open the context socket starts and is disposed with the context (I6)", async () => {
-  const home = mkdtempSync(join(tmpdir(), "ragon-ext-"));
-  const saved = process.env.CODEX_HOME;
-  process.env.CODEX_HOME = home;
-  try {
-    workspace.workspaceFolders = [{ uri: { fsPath: "/w" } }];
-    const before = subscriptions.length;
-    activate(context);
-    const added = subscriptions.slice(before);
-    expect(added.length).toBeGreaterThan(0);
-    const sock = defaultSocketPath(); // $CODEX_HOME/ipc/ipc.sock, or the named pipe on Windows
-    for (let i = 0; i < 50 && !socketExists(sock); i++) await new Promise((r) => setTimeout(r, 20));
-    expect(socketExists(sock)).toBe(true);
-    for (const d of added) (d as { dispose(): void }).dispose(); // includes the socket's disposable
-    await new Promise((r) => setTimeout(r, 50));
-    expect(socketExists(sock)).toBe(false);
-  } finally {
-    if (saved === undefined) delete process.env.CODEX_HOME;
-    else process.env.CODEX_HOME = saved;
-    rmSync(home, { recursive: true, force: true });
-  }
+});
+
+describe("I6: the context socket", () => {
+  test("with a workspace folder open the context socket starts and is disposed with the context (I6)", async () => {
+    const subscriptions: unknown[] = [];
+    const context = { extensionUri: new Uri("/ext"), subscriptions } as never;
+    reset();
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-ext-"));
+    const saved = process.env.CODEX_HOME;
+    process.env.CODEX_HOME = home;
+    try {
+      registered.workspaceFolders = [{ uri: new Uri("/w") }];
+      const before = subscriptions.length;
+      activate(context);
+      const added = subscriptions.slice(before);
+      expect(added.length).toBeGreaterThan(0);
+      const sock = defaultSocketPath(); // $CODEX_HOME/ipc/ipc.sock, or the named pipe on Windows
+      for (let i = 0; i < 50 && !socketExists(sock); i++) await new Promise((r) => setTimeout(r, 20));
+      expect(socketExists(sock)).toBe(true);
+      for (const d of added) (d as { dispose(): void }).dispose(); // includes the socket's disposable
+      await new Promise((r) => setTimeout(r, 50));
+      expect(socketExists(sock)).toBe(false);
+    } finally {
+      if (saved === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = saved;
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
 });
