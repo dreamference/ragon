@@ -154,7 +154,15 @@ class Upstreams:
 
     @staticmethod
     def _serve(handler: type[BaseHTTPRequestHandler]) -> ThreadingHTTPServer:
-        server = ThreadingHTTPServer((sc.LOOPBACK, 0), handler)
+        class _Server(ThreadingHTTPServer):
+            # TCPServer defaults to listen(5); 30 concurrent thumbnail fetches overflow it on Darwin.
+            request_queue_size = 64
+
+            def server_bind(self) -> None:
+                socketserver.TCPServer.server_bind(self)
+                self.server_name, self.server_port = self.server_address[:2]
+
+        server = _Server((sc.LOOPBACK, 0), handler)
         server.daemon_threads = True
         threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True).start()
         return server
