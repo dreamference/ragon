@@ -148,7 +148,7 @@ pub fn decide(
     match found {
         Some(address) => Ok(Target { primary: primary.to_string(), address, via_gate: false }),
         None => Err(format!(
-            "A bare --remote goes to your primary {primary}, which this client cannot find on the network (it uses the node {gate_name}): give the primary's address, ragon --remote wss://<primary>.local:<port>/"
+            "A bare --remote goes to your primary {primary}, which this client cannot find on the network (it uses the node {gate_name}): point this client at the primary with ragon node use <primary address>, then run ragon --remote again."
         )),
     }
 }
@@ -391,7 +391,7 @@ mod tests {
     #[test]
     fn no_primary_or_a_primary_not_found_refuses_and_names_the_explicit_form() {
         let missing = decide("https://spark-2.local:8000", Some("S"), "spark-2", Some("P"), |_| None).unwrap_err();
-        assert!(missing.contains("P") && missing.contains("spark-2") && missing.contains("ragon --remote wss://"), "{missing}");
+        assert!(missing.contains("P") && missing.contains("spark-2") && missing.contains("ragon node use"), "{missing}");
         // Something found under another id is not the primary.
         assert!(decide("https://spark-2.local:8000", Some("S"), "spark-2", Some("P"), |_| Some(node("Q", "spark-3", "10.1.2.4"))).is_err());
         assert!(decide("https://spark-1.local:8000", Some("P"), "spark-1", None, |_| None).unwrap_err().contains("ragon login"));
