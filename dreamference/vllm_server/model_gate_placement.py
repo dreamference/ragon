@@ -25,7 +25,8 @@ at the upgrade; a running session is never moved (owner ruling S25).
     {"node_id": "...", "role": "primary" | "secondary", "capacity": 12, "models": ["m"],
      "key": "<hex>",                                                  # secondary: its own key
      "primary": {"node_id", "host", "port", "ca_file", "server_name"}, # secondary
-     "peers": [{"node_id", "host", "port", "ca_file", "server_name", "key", "models"}]}  # primary
+     "peers": [{"node_id", "host", "port", "ca_file", "server_name", "key", "models"}],  # primary
+     "router": true}                                   # primary only: one connection sees every node
 """
 
 import asyncio
@@ -155,6 +156,7 @@ class Config:
     primary: Target | None = None
     peers: dict[str, Peer] = field(default_factory=dict)
     rules: dict[str, dict[str, Any]] = field(default_factory=dict)
+    router: bool = False
 
 
 @dataclass
@@ -548,7 +550,13 @@ class GatePlacement:
             return None
         if role not in (PRIMARY, SECONDARY):
             return None
-        if not isinstance(capacity, int) or isinstance(capacity, bool) or capacity < 1:
+        router = cls.router_of(data, role)
+        if (
+            router is None
+            or not isinstance(capacity, int)
+            or isinstance(capacity, bool)
+            or capacity < 1
+        ):
             return None
         config = Config(
             node_id,
@@ -556,6 +564,7 @@ class GatePlacement:
             capacity,
             cls.models_of(data.get("models")),
             rules=cls.rules_of(data.get("rules")),
+            router=router,
         )
         if role == SECONDARY:
             key = cls.key_of(data.get("key"))
@@ -582,6 +591,17 @@ class GatePlacement:
                 return None
             config.peers[target.node_id] = Peer(target, key, cls.models_of(record.get("models")))
         return config
+
+    @classmethod
+    def router_of(cls, data: dict[str, Any], role: str) -> bool | None:
+        """The `router` switch (§7.3); None leaves the file unusable (the front door then refuses).
+
+        It runs at the primary only, and only when the file says so with a real boolean.
+        """
+        router = data.get("router", False)
+        if not isinstance(router, bool) or (router and role != PRIMARY):
+            return None
+        return router
 
     # -- the primary's rule ----------------------------------------------------------------
 
