@@ -92,22 +92,30 @@ def command_of(arguments: str) -> str:
     return command if isinstance(command, str) else " ".join(command)
 
 
+_SHELL_PREFIX_KINDS: Final[tuple[tuple[str, str], ...]] = (
+    (r"(sed -n|cat |head |tail |nl |awk )", "shell: file reads"),
+    (r"(grep|rg|git grep|find|ls)\b", "shell: search and listing"),
+    (r"git\b", "shell: git"),
+    (r"python3? (-c|-|<<)", "shell: python snippets"),
+)
+
+
+def _shell_kind(command: str) -> str:
+    """Classifies a stripped shell command into the shell kinds of §1.1."""
+    if re.search(r"pytest|runtests\.py|sympy\.test\(|bin/test|unittest|tox|doctest", command):
+        return "shell: tests"
+    for pattern, label in _SHELL_PREFIX_KINDS:
+        if re.match(pattern, command):
+            return label
+    return "shell: other"
+
+
 def kind_of(name: str, arguments: str) -> str:
     """Classifies a call into the kinds of §1.1."""
     if name != TOOL_EXEC_COMMAND:
         return f"index: {name}" if name.startswith("code_") else name
     command = re.sub(r"^\s*(cd \S+\s*(&&|;)\s*)+", "", command_of(arguments))
-    if re.search(r"pytest|runtests\.py|sympy\.test\(|bin/test|unittest|tox|doctest", command):
-        return "shell: tests"
-    if re.match(r"(sed -n|cat |head |tail |nl |awk )", command):
-        return "shell: file reads"
-    if re.match(r"(grep|rg|git grep|find|ls)\b", command):
-        return "shell: search and listing"
-    if re.match(r"git\b", command):
-        return "shell: git"
-    if re.match(r"python3? (-c|-|<<)", command):
-        return "shell: python snippets"
-    return "shell: other"
+    return _shell_kind(command)
 
 
 def kinds(run_dir: str) -> None:
@@ -165,71 +173,140 @@ def written_files(name: str, arguments: str) -> set:
     return {path.split("/testbed/")[-1] for path in files}
 
 
+def _record_function_call(
+    payload: dict,
+    names: dict[str, tuple[str, str]],
+    versions: dict[str, int],
+) -> None:
+    """Records a function_call's name and arguments and increments written file versions."""
+    arguments = payload.get("arguments") or ""
+    names[payload["call_id"]] = (payload["name"], arguments)
+    for written in written_files(payload["name"], arguments):
+        versions[written] = versions.get(written, 0) + 1
+
+
+def _classify_reread(
+    shown: list[tuple[str, int, int]],
+    seen: list[tuple[str, int, int, int, int]],
+    versions: dict[str, int],
+    segment: int,
+    length: int,
+) -> tuple[int, int, int]:
+    """Splits a read output's character count into (same, after_write, across) buckets."""
+    hits = [
+        old
+        for new in shown
+        for old in seen
+        if old[0] == new[0] and old[1] <= new[2] and old[2] >= new[1]
+    ]
+    if not hits:
+        return 0, 0, 0
+    if all(old[3] != segment for old in hits):
+        return 0, 0, length
+    if any(old[4] != versions.get(old[0], 0) for old in hits):
+        return 0, length, 0
+    return length, 0, 0
+
+
+def _is_recent_reread(
+    shown: list[tuple[str, int, int]],
+    recent: list[tuple[str, int, int, int]],
+    versions: dict[str, int],
+) -> bool:
+    """Returns True when every shown region lies inside one of the last KEEP_RECENT outputs."""
+    window = recent[-KEEP_RECENT:]
+    return all(
+        any(
+            old[0] == new[0]
+            and old[1] <= new[1]
+            and old[2] >= new[2]
+            and old[3] == versions.get(new[0], 0)
+            for old in window
+        )
+        for new in shown
+    )
+
+
+def _rollout_rereads(path: str) -> tuple[int, int, int, int, int, int]:
+    """Computes (read_chars, same, after_write, across, recent_hits, total) for one rollout."""
+    read_chars = same = after_write = across = recent_hits = total = 0
+    names: dict[str, tuple[str, str]] = {}
+    seen: list[tuple[str, int, int, int, int]] = []
+    recent: list[tuple[str, int, int, int]] = []
+    versions: dict[str, int] = {}
+    segment = 0
+    for record in records(path):
+        if record.get("type") == RECORD_COMPACTED:
+            segment += 1
+            recent = []
+            continue
+        if record.get("type") != RECORD_RESPONSE_ITEM:
+            continue
+        payload = record["payload"]
+        if payload.get("type") == ITEM_FUNCTION_CALL:
+            _record_function_call(payload, names, versions)
+            continue
+        if payload.get("type") != ITEM_FUNCTION_CALL_OUTPUT:
+            continue
+        output = output_text(payload)
+        length = len(output)
+        total += length
+        name, arguments = names.get(payload["call_id"], ("?", ""))
+        shown = regions(name, arguments, output)
+        if not shown:
+            recent.append(("", 0, 0, -1))
+            continue
+        read_chars += length
+        hit_same, hit_after_write, hit_across = _classify_reread(
+            shown, seen, versions, segment, length
+        )
+        same += hit_same
+        after_write += hit_after_write
+        across += hit_across
+        if _is_recent_reread(shown, recent, versions):
+            recent_hits += length
+        seen += [(new[0], new[1], new[2], segment, versions.get(new[0], 0)) for new in shown]
+        recent.append((shown[0][0], shown[0][1], shown[0][2], versions.get(shown[0][0], 0)))
+    return read_chars, same, after_write, across, recent_hits, total
+
+
 def rereads(run_dir: str) -> None:
     """Prints re-read characters, split as in §1.4, for one run."""
     read_chars = same = after_write = across = recent_hits = total = 0
     for path in rollouts(run_dir):
-        names: dict[str, tuple[str, str]] = {}
-        seen: list[tuple[str, int, int, int, int]] = []
-        recent: list[tuple[str, int, int, int]] = []
-        versions: dict[str, int] = {}
-        segment = 0
-        for record in records(path):
-            if record.get("type") == RECORD_COMPACTED:
-                segment += 1
-                recent = []
-                continue
-            if record.get("type") != RECORD_RESPONSE_ITEM:
-                continue
-            payload = record["payload"]
-            if payload.get("type") == ITEM_FUNCTION_CALL:
-                arguments = payload.get("arguments") or ""
-                names[payload["call_id"]] = (payload["name"], arguments)
-                for written in written_files(payload["name"], arguments):
-                    versions[written] = versions.get(written, 0) + 1
-                continue
-            if payload.get("type") != ITEM_FUNCTION_CALL_OUTPUT:
-                continue
-            output = output_text(payload)
-            total += len(output)
-            name, arguments = names.get(payload["call_id"], ("?", ""))
-            shown = regions(name, arguments, output)
-            if not shown:
-                recent.append(("", 0, 0, -1))
-                continue
-            read_chars += len(output)
-            hits = [
-                old
-                for new in shown
-                for old in seen
-                if old[0] == new[0] and old[1] <= new[2] and old[2] >= new[1]
-            ]
-            if hits:
-                if all(old[3] != segment for old in hits):
-                    across += len(output)
-                elif any(old[4] != versions.get(old[0], 0) for old in hits):
-                    after_write += len(output)
-                else:
-                    same += len(output)
-            if all(
-                any(
-                    old[0] == new[0]
-                    and old[1] <= new[1]
-                    and old[2] >= new[2]
-                    and old[3] == versions.get(new[0], 0)
-                    for old in recent[-KEEP_RECENT:]
-                )
-                for new in shown
-            ):
-                recent_hits += len(output)
-            seen += [(new[0], new[1], new[2], segment, versions.get(new[0], 0)) for new in shown]
-            recent.append((shown[0][0], shown[0][1], shown[0][2], versions.get(shown[0][0], 0)))
+        r_chars, r_same, r_write, r_across, r_recent, r_total = _rollout_rereads(path)
+        read_chars += r_chars
+        same += r_same
+        after_write += r_write
+        across += r_across
+        recent_hits += r_recent
+        total += r_total
     print(  # noqa: T201 - the re-read totals
         f"== {run_dir}: file-read chars {read_chars}; re-read in the same segment, no write {same}; "
         f"after a write {after_write}; across a compaction {across}; "
         f"fully inside one of the last {KEEP_RECENT} outputs {recent_hits} "
         f"({100 * recent_hits / total:.1f}% of all output)"
     )
+
+
+def _event_input_tokens(kind: str | None, payload: dict) -> int | None:
+    """Extracts a positive input_tokens count from a token_count event record, or None."""
+    if kind != RECORD_EVENT_MSG or payload.get("type") != EVENT_TOKEN_COUNT:
+        return None
+    tokens = ((payload.get("info") or {}).get("last_token_usage") or {}).get("input_tokens")
+    return tokens if tokens else None
+
+
+def _response_item_entry(payload: dict) -> tuple[str, int] | None:
+    """Returns the (label, character count) pair for a tracked response_item, or None."""
+    item_type = payload.get("type")
+    if item_type == ITEM_FUNCTION_CALL_OUTPUT:
+        return "out", len(output_text(payload))
+    if item_type == ITEM_FUNCTION_CALL:
+        return "args", len(payload.get("arguments") or "") + 40
+    if item_type == ITEM_MESSAGE and payload.get("role") == ROLE_ASSISTANT:
+        return "msg", len(json.dumps(payload.get("content")))
+    return None
 
 
 def trajectory(path: str) -> tuple[int, list[tuple[str, int]], float]:
@@ -249,28 +326,68 @@ def trajectory(path: str) -> tuple[int, list[tuple[str, int]], float]:
         payload = record.get("payload") or {}
         if kind == RECORD_COMPACTED:
             compacted = True
-        if kind == RECORD_EVENT_MSG and payload.get("type") == EVENT_TOKEN_COUNT:
-            tokens = ((payload.get("info") or {}).get("last_token_usage") or {}).get("input_tokens")
-            if tokens:
-                first = first or tokens
-                if not compacted:
-                    last, calibrated = tokens, chars
+        tokens = _event_input_tokens(kind, payload)
+        if tokens is not None:
+            first = first or tokens
+            if not compacted:
+                last, calibrated = tokens, chars
         if kind != RECORD_RESPONSE_ITEM:
             continue
-        item_type = payload.get("type")
-        if item_type == ITEM_FUNCTION_CALL_OUTPUT:
-            size, label = len(output_text(payload)), "out"
-        elif item_type == ITEM_FUNCTION_CALL:
-            size, label = len(payload.get("arguments") or "") + 40, "args"
-        elif item_type == ITEM_MESSAGE and payload.get("role") == ROLE_ASSISTANT:
-            size, label = len(json.dumps(payload.get("content"))), "msg"
-        else:
+        entry = _response_item_entry(payload)
+        if entry is None:
             continue
-        items.append((label, size))
+        items.append(entry)
         if not compacted:
-            chars += size
+            chars += entry[1]
     ratio = calibrated / (last - first) if first and last and last > first and calibrated else 3.5
     return first or 0, items, ratio
+
+
+def _replay_options(
+    mask_args: bool | int = False,
+    step: int = MIN_STEP_TOKENS,
+) -> tuple[bool, int]:
+    """Resolves optional (mask_args, step) arguments for replay()."""
+    return bool(mask_args), step
+
+
+def _entry_tokens(entry: list, ratio: float) -> float:
+    """Returns the estimated token count of one context entry, masked or unmasked."""
+    return (PLACEHOLDER_CHARS if entry[2] else entry[1]) / ratio
+
+
+def _context_size(first: int, context: list[list], ratio: float) -> float:
+    """Returns the estimated token count of the current context."""
+    return first + sum(_entry_tokens(entry, ratio) for entry in context)
+
+
+def _mask_oldest(
+    first: int,
+    context: list[list],
+    ratio: float,
+    low: int | None,
+    maskable: tuple[str, ...],
+) -> tuple[float, float] | None:
+    """Masks eligible entries down to low and returns (newest_s, first_s), or None if unmoved."""
+    candidates = [
+        i
+        for i, entry in enumerate(context)
+        if entry[0] in maskable and not entry[2] and entry[1] >= MIN_MASKABLE_CHARS
+    ]
+    oldest: int | None = None
+    for index in candidates[: max(0, len(candidates) - KEEP_RECENT)]:
+        if low is not None and _context_size(first, context, ratio) <= low:
+            break
+        context[index][2] = True
+        oldest = index if oldest is None else oldest
+    if oldest is None:
+        return None
+    newest = sum(_entry_tokens(entry, ratio) for entry in context[oldest:]) / PREFILL_TOKENS_PER_S
+    first_masked = next(i for i, entry in enumerate(context) if entry[2])
+    from_first = (
+        sum(_entry_tokens(entry, ratio) for entry in context[first_masked:]) / PREFILL_TOKENS_PER_S
+    )
+    return newest, from_first
 
 
 def replay(
@@ -280,8 +397,8 @@ def replay(
     limit: int,
     high: int | None,
     low: int | None,
-    mask_args: bool = False,
-    step: int = MIN_STEP_TOKENS,
+    *extra: int,
+    **keywords: int,
 ) -> tuple[int, int, float, float]:
     """Replays one trajectory; returns compactions, mask moves and two re-prefill estimates.
 
@@ -290,43 +407,26 @@ def replay(
     context: SGLang keeps the hybrid model's state at the branch point the first move
     made and at request ends, none of which lies between it and a later move's items.
     """
+    mask_args, step = _replay_options(*extra, **keywords)
     context: list[list] = []
     compactions = moves = 0
     refill_newest = refill_first = 0.0
-    next_trigger = high
-
-    def tokens(entry: list) -> float:
-        return (PLACEHOLDER_CHARS if entry[2] else entry[1]) / ratio
-
-    def size() -> float:
-        return first + sum(tokens(entry) for entry in context)
-
-    maskable = ("out", "args") if mask_args else ("out",)
+    next_trigger: float | None = high
+    maskable: tuple[str, ...] = ("out", "args") if mask_args else ("out",)
     for label, chars in items:
         context.append([label, chars, False])
-        if high is not None and size() > next_trigger:
-            candidates = [
-                i
-                for i, entry in enumerate(context)
-                if entry[0] in maskable and not entry[2] and entry[1] >= MIN_MASKABLE_CHARS
-            ]
-            oldest = None
-            for index in candidates[: max(0, len(candidates) - KEEP_RECENT)]:
-                if size() <= low:
-                    break
-                context[index][2] = True
-                oldest = index if oldest is None else oldest
-            if oldest is not None:
+        if (
+            high is not None
+            and next_trigger is not None
+            and _context_size(first, context, ratio) > next_trigger
+        ):
+            refill = _mask_oldest(first, context, ratio, low, maskable)
+            if refill is not None:
                 moves += 1
-                refill_newest += (
-                    sum(tokens(entry) for entry in context[oldest:]) / PREFILL_TOKENS_PER_S
-                )
-                first_masked = next(i for i, entry in enumerate(context) if entry[2])
-                refill_first += (
-                    sum(tokens(entry) for entry in context[first_masked:]) / PREFILL_TOKENS_PER_S
-                )
-            next_trigger = max(high, size() + step)
-        if size() > limit:
+                refill_newest += refill[0]
+                refill_first += refill[1]
+            next_trigger = max(high, _context_size(first, context, ratio) + step)
+        if _context_size(first, context, ratio) > limit:
             compactions += 1
             context = [["msg", SUMMARY_TOKENS * ratio, False]]
             next_trigger = high
@@ -338,7 +438,9 @@ def mask(run_dir: str, policies: tuple[tuple[float, float, int], ...] = POLICIES
     runs = [trajectory(path) for path in rollouts(run_dir)]
     print(f"== {run_dir}")  # noqa: T201 - the run header
     for limit in LIMITS:
-        variants = [("unmasked", None, None, False, MIN_STEP_TOKENS)]
+        variants: list[tuple[str, int | None, int | None, bool, int]] = [
+            ("unmasked", None, None, False, MIN_STEP_TOKENS)
+        ]
         for high_share, low_share, step in policies:
             name = f"masked {high_share:.2f}/{low_share:.2f}/{step // 1000}K"
             variants.append((name, int(limit * high_share), int(limit * low_share), False, step))
@@ -367,18 +469,24 @@ def mask(run_dir: str, policies: tuple[tuple[float, float, int], ...] = POLICIES
             )
 
 
+def _count_session_compactions(sessions: Path) -> int:
+    """Counts compacted records across every rollout file under an instance's sessions directory."""
+    return sum(
+        1
+        for path in sessions.glob("**/rollout*.jsonl")
+        for record in records(str(path))
+        if record.get("type") == RECORD_COMPACTED
+    )
+
+
 def instance_compactions(run_dir: str) -> dict[str, int]:
     """Compactions recorded in each instance's rollouts, by instance id (0 for none)."""
     counts: dict[str, int] = {}
     for state_path in sorted(str(p) for p in Path(run_dir).glob("instances/*.json")):
         with Path(state_path).open(encoding="utf-8") as handle:
             instance_id = json.load(handle).get("instance_id") or Path(state_path).stem
-        counts[instance_id] = 0
         sessions = Path(run_dir) / "scratch" / instance_id / "codex-home" / "sessions"
-        for path in sessions.glob("**/rollout*.jsonl"):
-            for record in records(str(path)):
-                if record.get("type") == RECORD_COMPACTED:
-                    counts[instance_id] += 1
+        counts[instance_id] = _count_session_compactions(sessions)
     return counts
 
 
