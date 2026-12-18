@@ -201,6 +201,17 @@ def test_runs_cover_the_time_since_the_previous_run(tmp_path):
     assert NightShiftCompactionAudit.run(sessions, night, now=now + 30) == []
 
 
+def test_a_rollout_written_in_the_same_clock_tick_is_audited_once(tmp_path):
+    sessions, night = tmp_path / "sessions", tmp_path / "night"
+    path = write_rollout(sessions, two_compactions())
+    tick = 1_700_000_000.125
+    os.utime(path, (tick, tick))
+    first = NightShiftCompactionAudit.run(sessions, night, now=tick)
+    assert first and first[0].startswith("2 compaction(s)")
+    assert NightShiftCompactionAudit.run(sessions, night, now=tick) == []
+    assert NightShiftCompactionAudit.run(sessions, night, now=tick + 60) == []
+
+
 def test_the_end_time_is_kept_in_the_queue_directory(tmp_path):
     NightShiftCompactionAudit.run(tmp_path / "sessions", tmp_path / "night", now=1000.0)
     assert (tmp_path / "night" / "compaction-audit.json").is_file()
