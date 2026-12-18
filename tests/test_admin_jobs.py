@@ -57,6 +57,7 @@ class FakeServiceManager:
 @pytest.fixture
 def manager(monkeypatch):
     fake = FakeServiceManager()
+    monkeypatch.setattr(jobs_module.NativeJobUnits, "platform", classmethod(lambda cls: "linux"))
     monkeypatch.setattr(AdminJobs, "systemctl", classmethod(lambda cls, arguments: fake(arguments)))
     return fake
 
