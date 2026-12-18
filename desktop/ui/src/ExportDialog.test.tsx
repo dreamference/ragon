@@ -1,0 +1,118 @@
+// @vitest-environment happy-dom
+// Unit tests for ExportDialog: loading state, paging, options, save paths, and close callbacks.
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import * as bridge from "./bridge";
+import { ExportDialog } from "./ExportDialog";
+import type { Thread } from "./protocol/v2/Thread";
+import type { RpcClient } from "./rpc";
+
+vi.mock("./bridge", () => ({ host: vi.fn(), saveText: vi.fn() }));
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const thread = {
+  id: "thread-1", environments: null, extra: null, sessionId: "thread-1", forkedFromId: null, parentThreadId: null,
+  preview: "preview", ephemeral: false, section: null, sectionEnteredAt: null, projectId: null,
+  historyMode: "paginated", modelProvider: "local", model: null, reasoningEffort: null,
+  createdAt: 1_792_000_000, updatedAt: 1_792_000_000, recencyAt: null, status: { type: "idle" },
+  path: null, cwd: "/workspace/app", cliVersion: "0.9.11", originator: null, source: "cli",
+  canAcceptDirectInput: null, threadSource: null, agentNickname: null, agentRole: null,
+  gitInfo: null, name: null, daybreakEnabled: null, turns: [],
+} as Thread;
+
+let host: HTMLDivElement;
+let root: Root;
+let request: ReturnType<typeof vi.fn>;
+const onClose = vi.fn();
+const notice = vi.fn();
+
+async function mount(answer: () => Promise<unknown> = async () => ({ data: [], nextCursor: null })) {
+  request = vi.fn(answer);
+  const client = { request } as unknown as RpcClient;
+  await act(async () => {
+    root.render(<ExportDialog client={client} thread={thread} title="Sample Chat" home={null} onClose={onClose} notice={notice} />);
+  });
+}
+const preview = () => host.querySelector("pre")?.textContent ?? "";
+const button = (label: string) => [...host.querySelectorAll("button")].find((b) => b.textContent === label || b.getAttribute("aria-label") === label) as HTMLButtonElement;
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+});
+
+describe("ExportDialog", () => {
+  it("shows the loading note and a disabled Save until the turns arrive", async () => {
+    let release: (value: unknown) => void = () => {};
+    await mount(() => new Promise((resolve) => { release = resolve; }));
+    expect(preview()).toBe("Reading the chat…");
+    expect(button("Save…").disabled).toBe(true);
+    await act(async () => release({ data: [], nextCursor: null }));
+    expect(preview()).not.toBe("Reading the chat…");
+    expect(button("Save…").disabled).toBe(false);
+  });
+
+  it("pages through the turns until there is no next cursor", async () => {
+    const pages = [{ data: [], nextCursor: "c1" }, { data: [], nextCursor: null }];
+    await mount(async () => pages.shift());
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request.mock.calls[0][1]).toMatchObject({ threadId: "thread-1", sortDirection: "asc" });
+    expect(request.mock.calls[1][1]).toMatchObject({ cursor: "c1" });
+  });
+
+  it("reports a load failure through notice and enables Save with an empty chat", async () => {
+    const failure = new Error("boom");
+    await mount(async () => { throw failure; });
+    expect(notice).toHaveBeenCalledWith(failure);
+    expect(button("Save…").disabled).toBe(false);
+  });
+
+  it("renders the default options and switches the format", async () => {
+    await mount();
+    const boxes = [...host.querySelectorAll<HTMLInputElement>("input[type=checkbox]")];
+    expect(boxes.map((b) => b.checked)).toEqual([true, true, true, false, false]);
+    const select = host.querySelector("select") as HTMLSelectElement;
+    expect(select.value).toBe("markdown");
+    await act(async () => {
+      select.value = "html";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(preview().toLowerCase()).toContain("<html");
+  });
+
+  it("saves through the desktop bridge and shows the saved path", async () => {
+    vi.mocked(bridge.host).mockReturnValue("electron");
+    vi.mocked(bridge.saveText).mockResolvedValue("/exports/Sample-Chat.md");
+    await mount();
+    await act(async () => button("Save…").click());
+    expect(bridge.saveText).toHaveBeenCalledWith("Sample-Chat.md", preview());
+    expect(host.querySelector("[role=status]")?.textContent).toBe("Saved /exports/Sample-Chat.md");
+  });
+
+  it("reports a save failure through notice", async () => {
+    const failure = new Error("denied");
+    vi.mocked(bridge.host).mockReturnValue("electron");
+    vi.mocked(bridge.saveText).mockRejectedValue(failure);
+    await mount();
+    await act(async () => button("Save…").click());
+    expect(notice).toHaveBeenCalledWith(failure);
+  });
+
+  it("closes from Close buttons and the backdrop but not from inside the dialog", async () => {
+    await mount();
+    act(() => button("Close").click());
+    act(() => (host.querySelector(".dialog-backdrop") as HTMLElement).click());
+    expect(onClose).toHaveBeenCalledTimes(2);
+    act(() => (host.querySelector("[role=dialog]") as HTMLElement).click());
+    expect(onClose).toHaveBeenCalledTimes(2);
+  });
+});

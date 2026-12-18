@@ -4,7 +4,7 @@ Executed inside the gate's container beside `model_gate_service.py`, so it uses 
 library only. Without `placement.json` in the gate's state folder none of it applies: every attach
 is served on the node itself, exactly as before.
 
-The primary decides where an attach goes (the rule of owner answer Q6, `choose`). A secondary that
+The primary decides where an attach goes (the rule of owner ruling S22, `choose`). A secondary that
 gets an attach asks the primary through `POST /ragon/v1/sessions/place`, with the user's own bearer
 (the primary checks it itself) and a node signature; the primary answers with a node and a short
 ticket. The node that holds the attach opens a TLS connection to the chosen node under that node's
@@ -14,6 +14,11 @@ The ticket and the node calls are keyed MACs, one key per primary-secondary pair
 only its own key, so it can mint a ticket for itself and for nobody else). A ticket names the
 account, the node that verifies it, a 30 s lifetime and a nonce that works once. Every failure
 refuses; the one fallback is to serve on this node when the primary cannot be reached at all.
+
+Load is each node's own status, read by the primary over `GET /ragon/v1/sessions/status`: its
+sessions and capacity, its free memory (`MemAvailable`, when the node can read it) and whether it
+admits sessions now (no benchmark run holds its gate closed, no maintenance). Placement happens once,
+at the upgrade; a running session is never moved (owner ruling S25).
 
 `placement.json`::
 
@@ -48,6 +53,12 @@ MODELS_FILE: Final[str] = "account-models.json"
 LAST_FILE: Final[str] = "placement-last.json"
 PLACE_PATH: Final[str] = "/ragon/v1/sessions/place"
 STATUS_PATH: Final[str] = "/ragon/v1/sessions/status"
+# The user's own view of placement and the one-shot choice of a node (account bearer, primary only).
+CHOICE_PATH: Final[str] = "/ragon/v1/sessions/placement"
+CHOICE_TTL_S: Final[float] = 120.0
+AUTO: Final[str] = "auto"
+CHOSEN: Final[str] = "chosen"
+CHOICE_KEY: Final[str] = "node"
 TICKET_HEADER: Final[bytes] = b"ragon-node-ticket"
 NODE_HEADER: Final[bytes] = b"ragon-node"
 TIME_HEADER: Final[bytes] = b"ragon-node-time"
@@ -74,9 +85,19 @@ FORWARD: Final[str] = "forward"
 REFUSE: Final[str] = "refuse"
 HTTP_OK: Final[int] = 200
 HTTP_UNAUTHORIZED: Final[int] = 401
+HTTP_NOT_FOUND: Final[int] = 404
 HTTP_BAD_GATEWAY: Final[int] = 502
 HTTP_UNAVAILABLE: Final[int] = 503
 MIN_KEY_BYTES: Final[int] = 16
+# A node with less free memory than this is "tight" and sorts after every node that is not.
+# Memory is a floor, not a fine ordering: MemAvailable moves by megabytes between two reads.
+MEMORY_FLOOR_MB: Final[int] = 4096
+MEMINFO: Final[str] = "/proc/meminfo"
+LAST: Final[str] = "last"
+LEAST_LOADED: Final[str] = "least_loaded"
+# Appended to the reason when no node admits sessions now (all gates held by runs or maintenance):
+# the attach still goes to the best node that is up, so a client can work with its threads.
+BUSY: Final[str] = "_busy"
 
 
 def derive(key: bytes, label: bytes) -> bytes:
@@ -135,6 +156,13 @@ class View:
     room: bool
     load: float
     models: list[str] | None
+    admitting: bool = True
+    memory_mb: int | None = None
+
+    @property
+    def tight(self) -> bool:
+        """True when the node reported less free memory than the floor (unknown is not tight)."""
+        return self.memory_mb is not None and self.memory_mb < MEMORY_FLOOR_MB
 
     def serves(self, model: str | None) -> bool:
         """True when the node serves the model (no model asked, or none listed, serves all)."""
@@ -152,6 +180,8 @@ class Decision:
     message: str = ""
     code: str = ""
     receipt: str | None = None
+    node: str = ""
+    reason: str = ""
 
 
 def b64(raw: bytes) -> str:
@@ -264,42 +294,60 @@ class NodeCall:
 
 
 class Rule:
-    """The placement rule (owner answer Q6)."""
+    """The placement rule (owner ruling S22: the last node used, else the least loaded)."""
 
     @classmethod
-    def choose(cls, last: str | None, nodes: list[View], model: str | None = None) -> View | None:
-        """The node an attach goes to; None when no node can take it.
+    def choose(
+        cls, last: str | None, nodes: list[View], model: str | None = None
+    ) -> tuple[View, str] | None:
+        """The node an attach goes to and why; None when no node can take it.
 
-        In order: (1) the node where the account last attached, if it is up and serves the model;
-        (2) the primary, if it is up, has room and serves the model; (3) the least-loaded
-        secondary that is up and serves the model (a full one still counts: the app-server then
-        answers with Codex's own overload error). "Room" is fewer sessions than the node's
-        capacity; "load" is sessions over capacity; "serves the model" is the model in the node's
-        list, or no list.
+        Only nodes that are up and serve the model count (the model in the node's list, or no
+        list). Among them, the nodes that admit sessions now are asked first: (1) the node where
+        the account last attached, also when it is full (its threads are there; its app-server
+        answers an overload itself); (2) otherwise the least loaded node with room (fewer
+        sessions than its capacity): a node above the memory floor before a tight one, then the
+        lower sessions over capacity, then the node id. The primary is one node like the others.
+        When no node admits sessions, the same order runs over the nodes that are up and the
+        reason says so (`BUSY`).
+
+        Returns:
+            tuple[View, str] | None: The node and `LAST` or `LEAST_LOADED` (with `BUSY` appended
+            when no node admitted sessions).
         """
-        by_id = {node.node_id: node for node in nodes}
-        previous = by_id.get(last or "")
-        if previous is not None and previous.up and previous.serves(model):
-            return previous
-        for node in nodes:
-            if node.primary and node.up and node.room and node.serves(model):
-                return node
-        able = [n for n in nodes if not n.primary and n.up and n.serves(model)]
-        return min(able, key=lambda n: (n.load, n.node_id)) if able else None
+        able = [n for n in nodes if n.up and n.serves(model)]
+        admitting = [n for n in able if n.admitting]
+        pool, suffix = (admitting, "") if admitting else (able, BUSY)
+        previous = next((n for n in pool if n.node_id == (last or "")), None)
+        if previous is not None:
+            return previous, LAST + suffix
+        roomy = [n for n in pool if n.room]
+        if not roomy:
+            return None
+        best = min(roomy, key=lambda n: (n.tight, n.load, n.node_id))
+        return best, LEAST_LOADED + suffix
 
 
 class GatePlacement:
     """One gate's placement: its config, the primary's rule, tickets, and the node calls."""
 
-    def __init__(self, state_dir: str, clock: Any = time.time) -> None:  # noqa: ANN401
+    def __init__(
+        self,
+        state_dir: str,
+        clock: Any = time.time,  # noqa: ANN401
+        admitting: Any = None,  # noqa: ANN401
+    ) -> None:
         """Set up.
 
         Args:
             state_dir: The gate's state folder (`placement.json`, `placement-last.json`).
             clock: Wall-clock seconds.
+            admitting: Whether this node admits sessions now (the gate sets it from its own
+                state); None means always, as without a gate.
         """
         self.state_dir = Path(state_dir)
         self.clock = clock
+        self.admitting = admitting if admitting is not None else (lambda: True)
         self.sessions = 0
         self.forwarded: dict[str, int] = {}
         self.issued: dict[str, tuple[float, dict[str, Any]]] = {}
@@ -308,6 +356,8 @@ class GatePlacement:
         self.used: dict[str, float] = {}
         self.last: dict[str, str] | None = None
         self.reports: dict[str, tuple[float, dict[str, Any] | None]] = {}
+        # One-shot choices: account -> (expiry, node id or AUTO). Used by the account's next place.
+        self.choices: dict[str, tuple[float, str]] = {}
 
     # -- the file --------------------------------------------------------------------------
 
@@ -543,11 +593,36 @@ class GatePlacement:
             return None
         if capacity < 1 or sessions < 0:
             return None
+        # An older node sends neither field: it admits, with its memory unknown.
+        admitting = document.get("admitting", True)
+        memory = document.get("memory_available_mb")
+        if not isinstance(memory, int) or isinstance(memory, bool) or memory < 0:
+            memory = None
         return {
             "sessions": sessions,
             "capacity": capacity,
             "models": cls.models_of(document.get("models")),
+            "admitting": admitting is not False,
+            "memory_available_mb": memory,
         }
+
+    @classmethod
+    def memory_available_mb(cls, path: str | None = None) -> int | None:
+        """This machine's MemAvailable in MiB; None where it cannot be read (macOS, Windows)."""
+        try:
+            lines = Path(path or MEMINFO).read_text(encoding="ascii").splitlines()
+            found = [line.split() for line in lines if line.startswith("MemAvailable:")]
+            return int(found[0][1]) // 1024 if found else None
+        except (OSError, ValueError, IndexError, UnicodeDecodeError):
+            return None
+
+    def admits_now(self) -> bool:
+        """Whether this node admits sessions now: its own gate's answer and no maintenance."""
+        try:
+            open_now = bool(self.admitting())
+        except Exception:  # noqa: BLE001 - a broken probe must not stop placement
+            open_now = True
+        return open_now and self.check_maintenance() is None
 
     async def views(self, config: Config) -> list[View]:
         """Every node the primary knows, as the rule sees it."""
@@ -559,6 +634,8 @@ class GatePlacement:
                 self.sessions < config.capacity,
                 self.sessions / config.capacity,
                 config.models,
+                self.admits_now(),
+                self.memory_available_mb(),
             )
         ]
         peers = list(config.peers.values())
@@ -576,6 +653,8 @@ class GatePlacement:
                     held < report["capacity"],
                     held / report["capacity"],
                     peer.models if peer.models is not None else report["models"],
+                    report["admitting"],
+                    report["memory_available_mb"],
                 )
             )
         return nodes
@@ -625,16 +704,38 @@ class GatePlacement:
         Args:
             config: The primary's config.
             user: The account, taken from a bearer the primary verified.
-            hint: What the client or secondary asked for; only `model` is read.
+            hint: What the client or secondary asked for; only `model` and `groups` are read.
             via: The secondary that asked, or None for an attach at the primary.
         """
         maint = self.check_maintenance()
         if maint is not None:
             return maint
+        decided = await self.decide(config, user, hint)
+        if isinstance(decided, Decision):
+            return decided
+        (chosen, reason), _ = decided
+        if not self.room(self.issued):
+            return self.refusal(HTTP_UNAVAILABLE, "No node can take the session now.", "no_node")
+        decision = self._dispatch_chosen(config, chosen, user, via)
+        decision.node, decision.reason = chosen.node_id, reason
+        if decision.kind != REFUSE:
+            self.choices.pop(user, None)  # a choice is spent by the placement it made
+        return decision
+
+    async def decide(
+        self, config: Config, user: str, hint: dict[str, Any]
+    ) -> tuple[tuple[View, str], list[View]] | Decision:
+        """The node for the account's next attach and why, with the nodes it may see; or a refusal.
+
+        The account's one-shot choice comes first: a chosen node that is down, full or does not
+        serve the account's model is a refusal naming it (never a silent move elsewhere); one a
+        run holds busy is honoured with the reason `chosen_busy`; `AUTO` skips the last node. Then
+        the rule (S22). Only nodes the per-node rules let this account use are considered.
+        """
         try:
             model = self.account_model(user) or hint.get("model")
         except (OSError, ValueError, RecursionError):
-            return self.refusal(503, "Account model unavailable.", "no_node")
+            return self.refusal(HTTP_UNAVAILABLE, "Account model unavailable.", "no_node")
         raw_groups = hint.get("groups")
         groups = (
             [g for g in raw_groups if isinstance(g, str)] if isinstance(raw_groups, list) else []
@@ -644,12 +745,95 @@ class GatePlacement:
             for v in await self.views(config)
             if self.node_allows_user(config, v.node_id, user, groups)
         ]
-        chosen = Rule.choose(self.last_table().get(user), eligible, model)
-        if chosen is None or not self.room(self.issued):
-            return Decision(
-                REFUSE, status=503, message="No node can take the session now.", code="no_node"
-            )
-        return self._dispatch_chosen(config, chosen, user, via)
+        choice = self.choice_of(user)
+        if choice is not None and choice != AUTO:
+            view = next((v for v in eligible if v.node_id == choice), None)
+            if view is None or not (view.up and view.room):
+                return self.refusal(
+                    HTTP_UNAVAILABLE,
+                    f"The node you chose ({choice}) cannot take a session now. Choose another"
+                    " node, or let Ragon choose: ragon node remote place --auto.",
+                    "chosen_node_unavailable",
+                )
+            if not view.serves(model):
+                return self.refusal(
+                    HTTP_UNAVAILABLE,
+                    f"The node you chose ({choice}) does not serve your model.",
+                    "chosen_node_unavailable",
+                )
+            # A node a run holds busy is still honoured when chosen; the reason says so.
+            return (view, CHOSEN + ("" if view.admitting else BUSY)), eligible
+        last = None if choice == AUTO else self.last_table().get(user)
+        picked = Rule.choose(last, eligible, model)
+        if picked is None:
+            return self.refusal(HTTP_UNAVAILABLE, "No node can take the session now.", "no_node")
+        return picked, eligible
+
+    def choice_of(self, user: str) -> str | None:
+        """The account's unexpired one-shot choice, if any."""
+        self.sweep(self.choices, self.clock())
+        held = self.choices.get(user)
+        return held[1] if held else None
+
+    def set_choice(self, config: Config, user: str, node: Any) -> tuple[int, dict[str, Any]]:  # noqa: ANN401
+        """Records the account's choice for its next attach: a node id, `AUTO`, or None to clear.
+
+        A node the account may not use answers exactly like a node that does not exist.
+
+        Returns:
+            tuple[int, dict[str, Any]]: The status and the answer's document.
+        """
+        if node is None:
+            self.choices.pop(user, None)
+            return HTTP_OK, {"choice": None}
+        known = node == AUTO or (
+            isinstance(node, str)
+            and node in {config.node_id, *config.peers}
+            and self.node_allows_user(config, node, user, [])
+        )
+        if not known:
+            return HTTP_NOT_FOUND, {"error": {"message": "No such node.", "code": "unknown_node"}}
+        if user not in self.choices and not self.room(self.choices):
+            return HTTP_UNAVAILABLE, {
+                "error": {"message": "Too many pending choices.", "code": "busy"}
+            }
+        self.choices[user] = (self.clock() + CHOICE_TTL_S, str(node))
+        return HTTP_OK, {"choice": node, "expires_in": int(CHOICE_TTL_S)}
+
+    async def view_document(self, config: Config, user: str) -> dict[str, Any]:
+        """The account's view: where its next attach goes and why, and the nodes it may use."""
+        maint = self.check_maintenance()
+        decided = await self.decide(config, user, {})
+        if maint is None and not isinstance(decided, Decision):
+            (chosen, reason), nodes = decided
+            following: dict[str, Any] = {"node": chosen.node_id, "reason": reason}
+        else:
+            refusal = maint or (decided if isinstance(decided, Decision) else None)
+            refusal = refusal or self.refusal(HTTP_UNAVAILABLE, "No node.", "no_node")
+            nodes = [
+                v
+                for v in await self.views(config)
+                if self.node_allows_user(config, v.node_id, user, [])
+            ]
+            following = {"refused": refusal.code, "message": refusal.message}
+        return {
+            "primary": config.node_id,
+            "last": self.last_table().get(user),
+            "choice": self.choice_of(user),
+            "next": following,
+            "nodes": [
+                {
+                    "node": v.node_id,
+                    "primary": v.primary,
+                    "up": v.up,
+                    "admitting": v.admitting,
+                    "room": v.room,
+                    "load": round(v.load, 3),
+                    "memory_available_mb": v.memory_mb,
+                }
+                for v in nodes
+            ],
+        }
 
     def _dispatch_chosen(
         self, config: Config, chosen: View, user: str, via: str | None
@@ -867,8 +1051,15 @@ class GatePlacement:
         return caller
 
     def status_document(self, config: Config) -> dict[str, Any]:
-        """What a node tells the primary: its sessions, its capacity and its models."""
-        document: dict[str, Any] = {"sessions": self.sessions, "capacity": config.capacity}
+        """What a node tells the primary: sessions, capacity, admitting, free memory and models."""
+        document: dict[str, Any] = {
+            "sessions": self.sessions,
+            "capacity": config.capacity,
+            "admitting": self.admits_now(),
+        }
+        memory = self.memory_available_mb()
+        if memory is not None:
+            document["memory_available_mb"] = memory
         if config.models is not None:
             document["models"] = config.models
         return document
@@ -911,10 +1102,14 @@ class GatePlacement:
             return self.refusal(HTTP_UNAUTHORIZED, "Incorrect API key provided.", "invalid_api_key")
         node = document.get("node") if isinstance(document, dict) and status == HTTP_OK else None
         ticket = document.get("ticket") if isinstance(document, dict) else None
+        placed = document.get("placed") if isinstance(document, dict) else None
+        reason = document.get("reason") if isinstance(document, dict) else None
+        placed = placed if isinstance(placed, str) else ""
+        reason = reason if isinstance(reason, str) else ""
         if node == config.node_id and isinstance(document.get("receipt"), str):
-            return Decision(LOCAL, receipt=document["receipt"])
+            return Decision(LOCAL, receipt=document["receipt"], node=placed, reason=reason)
         if isinstance(node, str) and isinstance(ticket, str) and ticket:
-            return Decision(FORWARD, primary, ticket)
+            return Decision(FORWARD, primary, ticket, node=placed, reason=reason)
         refused = status == HTTP_UNAVAILABLE
         return self.refusal(
             HTTP_UNAVAILABLE if refused else HTTP_BAD_GATEWAY,

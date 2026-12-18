@@ -371,7 +371,7 @@
   "admin.accounts.accountsText.demoteEffect": "Reduce {name} to user on {node}'s primary accounts store. You go lose Admin mode now.",
   "admin.accounts.accountsText.demoteEffect.2": "Reduce {name} to user on {node}'s primary accounts store.",
   "admin.accounts.accountsText.deleteUser": "Remove user",
-  "admin.accounts.accountsText.deleteEffect": "Turn {name} off on {node}'s primary accounts store, revoke all keys and devices immediately, and hold the data for 30 days.",
+  "admin.accounts.accountsText.deleteEffect": "Stop {name} account for {node} primary accounts store, cancel all in keys and devices sharp-sharp, and keep in data for 30 days.",
   "admin.accounts.accountsText.inviteRole": "Role for the invite",
   "admin.accounts.accountsText.inviteExpires": "When the invite go finish",
   "admin.accounts.accountsText.inviteGroup": "Group for the invite (no be must)",

@@ -165,6 +165,13 @@ fn authoritative_primary(fleet: &dyn Fleet) -> Option<String> {
     fleet.nodes().into_iter().any(|known| known.id == primary).then_some(primary)
 }
 
+/// A value the node offered for a catalogue picker: a folder or repository may carry `/`, but
+/// never a control character, and it is bounded like every other pick value.
+fn picker_choice_ok(value: &str) -> bool {
+    (1..=256).contains(&value.chars().count())
+        && !value.chars().any(|ch| matches!(ch as u32, 0x00..=0x1f | 0x7f..=0x9f))
+}
+
 fn valid_pick_item(value: &str) -> bool {
     let chars = value.chars().count();
     (1..=256).contains(&chars)
@@ -730,6 +737,32 @@ fn answer_with_location(status: StatusCode, location: &str, body: Value) -> Resp
     response
 }
 
+/// The primary move's own answer (`MovePrimary.run`: ok, primary, steps, manual) as the Operation's
+/// `result.move`, or nothing when the record does not carry a whole one.
+fn move_answer(result: &Value) -> Option<Value> {
+    let ok = result.get("ok")?.as_bool()?;
+    let primary = result.get("primary")?.as_str()?;
+    let steps = result
+        .get("steps")?
+        .as_array()?
+        .iter()
+        .map(|line| {
+            Some(json!({
+                "step": line.get("step")?.as_str()?,
+                "ok": line.get("ok")?.as_bool()?,
+                "summary": line.get("summary").and_then(Value::as_str).unwrap_or_default(),
+            }))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let manual = result
+        .get("manual")?
+        .as_array()?
+        .iter()
+        .map(|line| line.as_str().map(|text| json!(text)))
+        .collect::<Option<Vec<_>>>()?;
+    Some(json!({ "ok": ok, "primary": primary, "steps": steps, "manual": manual }))
+}
+
 fn project_v1_operation(
     job_id: &str,
     target_node: &str,
@@ -805,7 +838,21 @@ fn project_v1_operation(
         if let Some(rr) = clean.get("restartRequired").and_then(Value::as_bool) {
             out["restartRequired"] = json!(rr);
         }
+        if effective_action == "node.primary"
+            && let Some(answer) = move_answer(&clean)
+        {
+            out["move"] = answer;
+        }
         out
+    } else if mapped_state == "failed"
+        && effective_action == "node.primary"
+        && let Some(raw) = record.get("result")
+        && let Some(answer) = move_answer(raw)
+    {
+        // A refused, rolled-back or half-done move finishes as failed (AdminJobs.execute) and still
+        // has its answer: the steps and the manual commands are what the admin needs next.
+        let summary = raw.get("summary").and_then(Value::as_str).unwrap_or("").to_owned();
+        json!({ "summary": summary, "changed": false, "move": answer })
     } else {
         Value::Null
     };
@@ -2626,7 +2673,19 @@ async fn pick(server: &Server, caller: &Caller, headers: &HeaderMap, Picker { no
     }
     let (collection, key) = match list.as_str() {
         "labs.list" => ("switches", "name"),
-        _ => return failure(StatusCode::NOT_IMPLEMENTED, text::NOT_READY, json!({})),
+        // Every other catalogue picker: the node's own `choices` operation. A source this node
+        // does not hold (a member, or a list it has no values for) is a structured empty list.
+        _ => {
+            let items: Vec<String> = parts
+                .runner
+                .choices(node, list)
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|item| picker_choice_ok(item))
+                .collect();
+            return answer(StatusCode::OK, json!({ "items": items }));
+        }
     };
     let inputs = json!({});
     if catalogue.vet_inputs(&list, &inputs, &AdminLists::new()).is_err() {
@@ -3700,6 +3759,21 @@ async fn run(
                     }),
                 );
             }
+            // Any other read on a member that is off the network, unpaired or too old is an
+            // unavailable area, not a gateway fault: the page shows the reason in place.
+            if risk == "read"
+                && submission.is_none()
+                && known_unavailable_failure_code(&reason).is_some()
+            {
+                return answer(
+                    StatusCode::OK,
+                    json!({
+                        "ok": false,
+                        "risk": risk,
+                        "result": { "ok": false, "greyed": true, "reason": reason, "summary": reason },
+                    }),
+                );
+            }
             answer(StatusCode::BAD_GATEWAY, json!({ "ok": false, "error": reason }))
         }
         RunAnswer::Unavailable => {
@@ -3749,5 +3823,50 @@ mod tests {
             known_unavailable_failure_code(&hop::text("hop.garbled", "node-beta")),
             None
         );
+    }
+
+    fn move_record(answer: Value) -> Value {
+        json!({"id": "job1", "node": "n1", "action": "node.primary", "state": if answer["ok"] == true { "done" } else { "failed" }, "started": "2026-01-01T00:00:00Z", "result": answer})
+    }
+
+    fn move_result(answer: Value) -> Value {
+        let record = move_record(answer);
+        project_v1_operation("job1", "n1", "node.primary", 0, Some(&record)).ok().expect("projects")["result"].clone()
+    }
+
+    #[test]
+    fn a_finished_move_carries_its_answer_moved() {
+        let step = json!({"step": "seal", "ok": true, "summary": "sealed"});
+        let result = move_result(json!({"ok": true, "summary": "Moved.", "primary": "n2", "steps": [step], "manual": []}));
+        assert_eq!(result["summary"], "Moved.");
+        assert_eq!(result["move"], json!({"ok": true, "primary": "n2", "steps": [step], "manual": []}));
+    }
+
+    #[test]
+    fn a_rolled_back_move_carries_its_steps() {
+        let steps = json!([{"step": "seal", "ok": false, "summary": "refused"}]);
+        let result = move_result(json!({"ok": false, "summary": "Rolled back.", "primary": "n1", "steps": steps, "manual": []}));
+        assert_eq!(result["summary"], "Rolled back.");
+        assert_eq!(result["move"]["ok"], false);
+        assert_eq!(result["move"]["primary"], "n1");
+        assert_eq!(result["move"]["steps"], steps);
+        assert_eq!(result["move"]["manual"], json!([]));
+    }
+
+    #[test]
+    fn a_move_that_needs_hands_carries_its_manual_commands() {
+        let manual = json!(["On n3: ragon-admin node primary n1"]);
+        let result = move_result(json!({"ok": false, "summary": "Not rolled back.", "primary": "n2", "steps": [], "manual": manual}));
+        assert_eq!(result["move"]["manual"], manual);
+    }
+
+    #[test]
+    fn only_a_move_and_only_a_whole_answer_gets_the_move_field() {
+        let whole = json!({"ok": true, "summary": "x", "primary": "n2", "steps": [], "manual": []});
+        let record = json!({"id": "j", "node": "n1", "action": "update.roll", "state": "done", "started": "2026-01-01T00:00:00Z", "result": whole});
+        let other = project_v1_operation("j", "n1", "update.roll", 0, Some(&record)).ok().expect("projects");
+        assert!(other["result"].get("move").is_none());
+        let partial = move_result(json!({"ok": true, "summary": "x", "primary": "n2"}));
+        assert!(partial.get("move").is_none());
     }
 }

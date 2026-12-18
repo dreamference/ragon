@@ -99,7 +99,8 @@ def test_a_row_that_cannot_be_staged_is_written_as_not_driven_and_fails(tmp_path
     assert "forge_on" not in str(RUN["unstaged"](CASES["45"], values, "off"))
     # Row 49 names the second node, which only staging gives.
     assert "$selected_node_name" in RUN["unstaged"](CASES["49"], values, "off")
-    assert "page selection" in RUN["unstaged"](CASES["39"], values, "off")
+    assert "accounts page only" in RUN["unstaged"](CASES["73"], values, "off")
+    assert RUN["unstaged"](CASES["39"], values, "off") is None
     assert "$invite_code" in RUN["unstaged"]({**CASES["52"], "setup": []}, values, "off")
     row = {"case": "49", "variant": "confirm", "driver_error": "setup not staged: second_node"}
     verdict = judge(CASES["49"], row | {"platform": "linux", "surface": "browser"}, {})
