@@ -5,8 +5,11 @@ against a stand-in export built here with `zstd`; `drift` against a stand-in fol
 """
 
 import json
+import shutil
 import subprocess
 from pathlib import Path
+
+import pytest
 
 from dreamference.chat.desktop_protocol_types import (
     EXPERIMENTAL_EXPORTS,
@@ -14,6 +17,8 @@ from dreamference.chat.desktop_protocol_types import (
     TRAILING_WHITESPACE,
     DesktopProtocolTypes,
 )
+
+NEEDS_ZSTD = pytest.mark.skipif(shutil.which("zstd") is None, reason="needs zstd")
 
 
 def _stand_in_export(tmp_path: Path) -> Path:
@@ -46,10 +51,9 @@ def test_trailing_whitespace_trims_spaces_and_tabs() -> None:
     assert TRAILING_WHITESPACE.sub("", "a b\n") == "a b\n"
 
 
+@NEEDS_ZSTD
 def test_has_source_reports_both_prerequisites(tmp_path: Path, monkeypatch) -> None:
     """`has_source` is true only when the export and `zstd` are both present."""
-    import shutil
-
     source = _stand_in_export(tmp_path)
     monkeypatch.setattr(Path, "is_file", lambda self: self == source)
     monkeypatch.setattr("dreamference.chat.desktop_protocol_types.EXPERIMENTAL_EXPORTS", source)
@@ -61,6 +65,7 @@ def test_has_source_reports_both_prerequisites(tmp_path: Path, monkeypatch) -> N
     assert not DesktopProtocolTypes.has_source()
 
 
+@NEEDS_ZSTD
 def test_exports_reads_and_trims(tmp_path: Path) -> None:
     """`exports` decodes the stand-in and trims its trailing whitespace line by line."""
     assert DesktopProtocolTypes.exports(_stand_in_export(tmp_path)) == {
