@@ -58,7 +58,8 @@ def test_the_dry_run_names_every_step_and_runs_nothing(tmp_path):
     assert "relay-forward --port 18321 --to https://prim.local:18443" in out
     assert "codex remote-control" in out
     assert (
-        "DREAMFERENCE_VLLM_HOST=https://prim.local:18443 /tmp/t15-box-proof/ragon remote-control"
+        "DREAMFERENCE_VLLM_HOST=https://prim.local:18443 "
+        "SSL_CERT_FILE=/tmp/t15-box-proof/homes/trust.pem /tmp/t15-box-proof/ragon remote-control"
         in out
     )
     assert "stand --name prim.local --port 18443" in out
