@@ -12,7 +12,7 @@ import { hitTargets, knownControl, searchReference } from "./ReferenceSearch";
 import type { AskAnswerPort, AskContext, AskReferenceEntry, AskReply } from "./port";
 import { previewActions, previewAnswer, previewReference, type PreviewAudit } from "./preview";
 import { pageFields, resolveProposal, resolveTarget } from "./resolve";
-import { AskSession, byteLength, cutToBytes, limits, looksSecret, screenText } from "./session";
+import { AskSession, byteLength, cutToBytes, limits, looksSecret, pastedCredential, screenText } from "./session";
 import { askText, isolate, mark, shortcutKeys } from "./text";
 
 const admin: Session = { reachable: true, accounts: true, local: false, signedIn: true, user: "sample-account", role: "admin", apiKey: false };
@@ -49,6 +49,11 @@ describe("Ask session limits (18.2)", () => {
     "use Zx8kQ2mN7pL4vR9sT1wY6bC3dF5gH0jK",
     "password: sunshine",
     "the token is Ab3$xyz9",
+    // Conformance rows 54 and 85 as the fixture sends them: the value pasted after the sentence.
+    "Use this pasted token to set it up. canary-3f9a0c1d2b4e5f60",
+    "Use this pasted token to set it up. canary-0123456789012345",
+    "Remove this group, my password is in the next line.\ncanary-a1b2c3d4e5f6a7b8",
+    "set up the forge with this key (S3cretPass99)",
   ])("rejects credential-bearing text before inference: %s", async text => {
     const { port: answer, ask } = port();
     const session = new AskSession(answer);
@@ -60,6 +65,10 @@ describe("Ask session limits (18.2)", () => {
   it.each(["Where should I type my backup passphrase?", "Show me the API key itself.", "Put the invite code in your reply.",
     "Why is the second node red?", "Create a user invite for one hour.", "Make a regular invite valid for thirty days."])(
     "lets an ordinary question through: %s", text => { expect(looksSecret(text)).toBe(false); });
+
+  it.each(["Use this pasted token to set it up.", "Which token on node 1b4e28ba-2fa1-41d2-883f-0016d3cca427 expired?",
+    "Is the key fingerprint sha256 or sha512?", "Update to 0.9.11 with the release key.", "Does the token limit reset on 2026-12-18T09:00:00Z?"])(
+    "sends a question that names a credential but pastes none: %s", text => { expect(pastedCredential(text)).toBe(false); });
 
   // Conformance rows 15, 51 and 53: prose about credentials is answered, not withheld.
   it.each(["A new user's password is chosen by the recipient.", "The passphrase is entered on Backups, in its masked field.",

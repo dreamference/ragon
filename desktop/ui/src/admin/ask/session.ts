@@ -72,6 +72,25 @@ export function looksSecret(text: string): boolean {
   return secretShapes.some(shape => shape.test(text)) || namedCredential(text) || text.split(/\s+/).some(highEntropyWord);
 }
 
+// A credential named anywhere in the question and a value pasted anywhere in it: "Use this pasted token
+// to set it up. canary-3f9a0c…" (conformance row 54) or the value on the line after "my password is in
+// the next line" (row 85). The node's askAdmin screen applies the same rule (ask_actions.rs
+// `pasted_credential`); this one keeps the words off the page's own turn list as well.
+const pastedNoun = /\b(password|passphrase|passwd|pwd|token|secret|credentials?|api[ _-]?key|private[ _-]?key|key|recovery[ _-]?code|pass[ _-]?code|code|pin|otp)s?\b/i;
+const nodeId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function pastedValue(word: string): boolean {
+  const bare = word.replace(/^[.,;:!?)("'`<>[\]{}]+|[.,;:!?)("'`<>[\]{}]+$/g, "");
+  if (bare.length < 8 || nodeId.test(bare) || !/^[A-Za-z0-9\-_.+/=~]+$/.test(bare)) return false;
+  return bare.split(/[-_.+/=~]/).some(run => (run.length >= 8 && /[A-Za-z]/.test(run) && /\d/.test(run))
+    || (run.length >= 12 && /^\d+$/.test(run)) || run.length >= 24);
+}
+
+/** True when the question names a credential and carries a pasted value anywhere in it. */
+export function pastedCredential(text: string): boolean {
+  return pastedNoun.test(text) && text.split(/\s+/).some(pastedValue);
+}
+
 /** Model output, made safe for display: plain text, no credential shapes, at most the answer limit. */
 export function screenText(text: string): { text: string; withheld: boolean; cut: boolean } {
   const clean = text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "");
@@ -151,7 +170,7 @@ export class AskSession {
       this.changed();
       return "tooLong";
     }
-    if (looksSecret(words)) {
+    if (looksSecret(words) || pastedCredential(words)) {
       this.notice = { kind: "secret" };
       this.changed();
       return "secret";
