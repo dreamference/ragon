@@ -1395,15 +1395,20 @@ def test_a_ticket_of_deeply_nested_json_is_refused_not_raised():
 
 
 def test_a_burst_of_honest_calls_with_one_body_all_verify_once(tmp_path):
+    # Stamps are in seconds (0.9.10 nodes accept no other form): identical calls in one second
+    # take the next free seconds, so a burst of identical calls inside the skew all verify. Status
+    # reads are kept 5 s and place bodies differ per attach, so real repeats are far fewer.
     now = 10_000.0
     placement = mgp.GatePlacement(str(tmp_path), clock=lambda: now)
     config = peers_config(S1=KEY)
-    for _ in range(300):
+    burst = int(mgp.CALL_SKEW_S) - 1
+    for _ in range(burst):
         request, values = signed(now=now)
         assert placement.verify_call(config, request, values) == "S1"
-    for _ in range(300):
-        request, values = signed(now=now)
-        assert mgp.NodeCall.verify(KEY, request, values, now)
+    later = now + 2 * mgp.CALL_SKEW_S
+    for _ in range(burst):
+        request, values = signed(now=later)
+        assert mgp.NodeCall.verify(KEY, request, values, later)
 
 
 def test_one_caller_cannot_fill_the_seen_table_for_the_others(tmp_path):
@@ -1411,8 +1416,8 @@ def test_one_caller_cannot_fill_the_seen_table_for_the_others(tmp_path):
     placement = mgp.GatePlacement(str(tmp_path), clock=lambda: now)
     config = peers_config(S1=KEY, S2=OTHER_KEY)
     taken = 0
-    for _ in range(mgp.SEEN_PER_CALLER + 50):
-        request, values = signed(now=now)
+    for n in range(mgp.SEEN_PER_CALLER + 50):
+        request, values = signed(body=b'{"hint":{"n":%d}}' % n, now=now)
         taken += placement.verify_call(config, request, values) == "S1"
     assert taken == mgp.SEEN_PER_CALLER
     headers = mgp.NodeCall.headers(OTHER_KEY, "S2", "POST", mgp.PLACE_PATH, b"{}", now)
@@ -1453,6 +1458,52 @@ def test_a_secondary_whose_primary_has_its_own_node_id_is_unusable(tmp_path):
     assert placement.config() is None and placement.unusable is True
     document["primary"]["node_id"] = "P"
     assert mgp.GatePlacement.parse(document) is not None
+
+
+def old_verify(key, request, values, now):
+    """`NodeCall.verify` as a node of 0.9.10 runs it: a stamp in seconds, no replay table."""
+    method, path, body = request
+    stamp = values[mgp.TIME_HEADER].decode("ascii")
+    if abs(now - int(stamp)) > mgp.CALL_SKEW_S:
+        return False
+    want = mgp.NodeCall.mac(key, (method, path, stamp, values[mgp.NODE_HEADER].decode()), body)
+    return want == values[mgp.MAC_HEADER].decode()
+
+
+def test_a_call_from_this_version_verifies_at_a_node_of_0_9_10_too(tmp_path):
+    now = 10_000.4
+    request = ("GET", mgp.STATUS_PATH, b"")
+    values = {
+        n.encode(): v.encode()
+        for n, v in mgp.NodeCall.headers(KEY, "P", "GET", mgp.STATUS_PATH, b"", now)
+    }
+    assert old_verify(KEY, request, values, now)  # an older secondary reads the primary's call
+    assert mgp.NodeCall.verify(KEY, request, values, now)
+
+
+def test_identical_calls_get_distinct_stamps_inside_the_skew_and_each_verifies_once(tmp_path):
+    now = 20_000.0
+    placement = mgp.GatePlacement(str(tmp_path), clock=lambda: now)
+    config = peers_config(S1=KEY)
+    body = b'{"hint":{}}'
+    request = ("POST", mgp.PLACE_PATH, body)
+    calls = [
+        {
+            n.encode(): v.encode()
+            for n, v in mgp.NodeCall.headers(KEY, "S1", *request[:2], body, now)
+        }
+        for _ in range(5)
+    ]
+    stamps = [int(c[mgp.TIME_HEADER]) for c in calls]
+    assert len(set(stamps)) == 5 and max(stamps) - now < 5
+    assert len({c[mgp.MAC_HEADER] for c in calls}) == 5
+    for call in calls:
+        assert old_verify(KEY, request, call, now)
+        assert placement.verify_call(config, request, call) == "S1"
+        assert placement.verify_call(config, request, call) is None  # a replay
+    # Another body at the same moment needs no shift.
+    other = mgp.NodeCall.headers(KEY, "S1", "POST", mgp.PLACE_PATH, b"{}", now)
+    assert dict(other)[mgp.TIME_HEADER.decode()] == str(int(now))
 
 
 def test_a_call_stamped_in_seconds_by_an_older_node_verifies_once(tmp_path):
