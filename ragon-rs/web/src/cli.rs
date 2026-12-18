@@ -1917,8 +1917,18 @@ for line in sys.stdin:
         list.iter().map(|word| word.to_string()).collect()
     }
 
-    /// A port nobody holds now (bound, then released).
+    /// A port nobody holds now (bound, then released), chosen below the OS ephemeral port range so
+    /// parallel `:0` listeners and outbound test sockets do not race for it before re-binding.
     async fn free_port() -> u16 {
+        static NEXT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+        let seed = (std::process::id() as u16 % 600) * 20;
+        for _ in 0..4096 {
+            let step = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let port = 20_000 + (seed.wrapping_add(step) % 12_000);
+            if tokio::net::TcpListener::bind(("127.0.0.1", port)).await.is_ok() {
+                return port;
+            }
+        }
         tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port()
     }
 
@@ -1966,10 +1976,24 @@ for line in sys.stdin:
         let squatter = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let configured = format!("http://{}", squatter.local_addr().unwrap());
         let (home, codex) = pinned_primary("bad-ca", "https://primary.test:8000", "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n");
-        let port = free_port().await;
-        let wanted = format!("127.0.0.1:{port}");
-        assert!(prepare_accounts_forward(&home, &codex, &wanted).await.is_err_and(|why| why.starts_with("the primary's")));
-        let (addr, account_url) = start_sign_in(&home, &codex, true, &wanted, Some(configured)).await;
+        let (addr, account_url) = 'bind: {
+            for attempt in 0..8 {
+                let port = free_port().await;
+                let wanted = format!("127.0.0.1:{port}");
+                assert!(prepare_accounts_forward(&home, &codex, &wanted).await.is_err_and(|why| why.starts_with("the primary's")));
+                let (addr, account_url) = start_sign_in(&home, &codex, true, &wanted, Some(configured.clone())).await;
+                // No forwarder task dropped its listener later: it never bound the port.
+                match tokio::net::TcpListener::bind(&wanted).await {
+                    Ok(probe) => {
+                        drop(probe);
+                        break 'bind (addr, account_url);
+                    }
+                    Err(err) if attempt < 7 && err.kind() == std::io::ErrorKind::AddrInUse => continue,
+                    Err(err) => panic!("the accounts port is free: {err}"),
+                }
+            }
+            unreachable!()
+        };
         assert_eq!((addr.as_str(), account_url.as_deref()), (crate::web_login::ACCOUNTS_OFF, Some(crate::web_login::ACCOUNTS_OFF)));
         let login = crate::web_login::Login::new(&addr);
         let grant = [("grant_type", "password"), ("username", "someone"), ("password", "secret"), ("client_id", crate::web_login::CLIENT_ID)];
@@ -1977,8 +2001,6 @@ for line in sys.stdin:
         assert!(login.verify("a.jwt.token").await.is_none(), "no identity without the pinned primary");
         assert!(login.verify_live_binding("a.jwt.token").await.is_none());
         assert_eq!(crate::account::upstream(account_url.as_deref()), None, "the Account page has no upstream");
-        // No forwarder task dropped its listener later: it never bound the port.
-        drop(tokio::net::TcpListener::bind(&wanted).await.expect("the accounts port is free"));
         let accepted = tokio::time::timeout(std::time::Duration::from_millis(300), squatter.accept()).await;
         assert!(accepted.is_err(), "nothing connected to the other program's port");
         let _ = std::fs::remove_dir_all(home.parent().unwrap());
@@ -2057,10 +2079,19 @@ for line in sys.stdin:
         std::fs::write(dir.join(crate::node_tls::CA_CERT), "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n").unwrap();
         assert!(crate::node_tls::ensure(&dir, "node-w3", &names).is_err());
         assert!(matches!(crate::tls::load(&dir), Ok(Some(_))), "the old leaf still loads, as before this fix");
-        let port = free_port().await;
-        let refused = open_listeners(port, true, true, &dir, "node-w3", &names).await;
-        assert!(refused.as_ref().is_err_and(|why| why.contains("HTTPS only") && why.contains("could not be made or renewed")), "{:?}", refused.as_ref().err());
-        drop(tokio::net::TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], port))).await.expect("nothing listens on the LAN port"));
+        for attempt in 0..8 {
+            let port = free_port().await;
+            let refused = open_listeners(port, true, true, &dir, "node-w3", &names).await;
+            assert!(refused.as_ref().is_err_and(|why| why.contains("HTTPS only") && why.contains("could not be made or renewed")), "{:?}", refused.as_ref().err());
+            match tokio::net::TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], port))).await {
+                Ok(probe) => {
+                    drop(probe);
+                    break;
+                }
+                Err(err) if attempt < 7 && err.kind() == std::io::ErrorKind::AddrInUse => continue,
+                Err(err) => panic!("nothing listens on the LAN port: {err}"),
+            }
+        }
         // Loopback and Linux and Mac nodes (no own certificate) keep their old rule: what loads.
         let (listeners, tls) = open_listeners(0, false, false, &dir, "node-w3", &names).await.unwrap();
         assert!(tls.is_some() && !listeners.is_empty());
