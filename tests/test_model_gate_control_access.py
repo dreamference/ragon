@@ -85,53 +85,77 @@ def test_every_other_request_is_answered_here_and_never_reaches_the_host(method)
     }
 
 
-@pytest.mark.parametrize("method", sorted(mca.WATCHER_REQUESTS - {"thread/resume"}))
-def test_reading_requests_pass_with_their_params(method):
-    message = {"id": "r1", "method": method, "params": {"threadId": "t1", "limit": 5}}
+@pytest.mark.parametrize("method", sorted(mca.WATCHER_REQUESTS - {"initialize"}))
+def test_reading_requests_pass_rebuilt_from_id_method_and_params(method):
+    params = {"threadId": "t1", "limit": 5}
+    message = {
+        "id": "r1",
+        "method": method,
+        "params": params,
+        "trace": 1,
+        "result": {},
+        "jsonrpc": "2.0",
+    }
     verdict = mca.WatchFilter().from_watcher(message)
-    assert verdict.forward is message
+    assert verdict.forward == {"id": "r1", "method": method, "params": params}
     assert verdict.reply is None
+    bare = mca.WatchFilter().from_watcher({"id": 2, "method": method})
+    assert bare.forward == {"id": 2, "method": method}
 
 
-def loaded(watch, *thread_ids, request_id="loaded-1"):
-    assert watch.from_watcher({"id": request_id, "method": "thread/loaded/list"}).forward
-    watch.to_watcher({"id": request_id, "result": {"data": list(thread_ids), "nextCursor": None}})
+@pytest.mark.parametrize(
+    "method", ["thread/resume", "thread/unsubscribe", "thread/start", "thread/fork"]
+)
+def test_a_watcher_never_loads_resumes_or_subscribes(method):
+    # thread/resume would load a thread (its MCP servers and hooks) or overwrite a live thread's
+    # client name and MCP elicitation setting; live events come as a copy of the owner's stream.
+    verdict = mca.WatchFilter().from_watcher(
+        {"id": 1, "method": method, "params": {"threadId": "t1"}}
+    )
+    assert verdict.forward is None
+    assert verdict.reply["error"]["code"] == mca.INVALID_REQUEST
 
 
-def test_resume_subscribes_to_a_loaded_thread_with_the_thread_id_only():
-    watch = mca.WatchFilter()
-    loaded(watch, "t1")
-    ok = {"id": 1, "method": "thread/resume", "params": {"threadId": "t1"}}
-    assert watch.from_watcher(ok).forward is ok
-    for params in (
-        {"threadId": "t1", "history": []},
-        {"threadId": "t1", "path": "/tmp/rollout.jsonl"},
-        {"threadId": "t1", "model": "m", "cwd": "/"},
-        {"threadId": "t1", "approvalPolicy": "never", "sandbox": "danger-full-access"},
-        {"threadId": ""},
-        {"threadId": 3},
-        {},
-        None,
-        ["t1"],
-    ):
-        verdict = watch.from_watcher({"id": 2, "method": "thread/resume", "params": params})
-        assert verdict.forward is None
-        assert verdict.reply["error"]["code"] == mca.INVALID_REQUEST
+def test_initialize_is_rewritten_to_change_nothing_beyond_the_connection():
+    message = {
+        "id": 0,
+        "method": "initialize",
+        "params": {
+            "clientInfo": {"name": "Xcode", "title": "x", "version": "26.4"},
+            "capabilities": {
+                "explicitGatewayOauth": True,
+                "requestAttestation": True,
+                "mcpServerOpenaiFormElicitation": True,
+                "extensions": {"userVerification": {}},
+                "experimentalApi": True,
+                "optOutNotificationMethods": ["item/agentMessage/delta", 5, "", "x" * 500],
+            },
+        },
+        "trace": {"traceparent": "00-x"},
+    }
+    verdict = mca.WatchFilter().from_watcher(message)
+    assert verdict.forward == {
+        "id": 0,
+        "method": "initialize",
+        "params": {
+            "clientInfo": {"name": "codex-backend", "version": "ragon-watch"},
+            "capabilities": {
+                "experimentalApi": True,
+                "optOutNotificationMethods": ["item/agentMessage/delta"],
+            },
+        },
+    }
+    for params in (None, {}, {"capabilities": "all"}, {"capabilities": {"experimentalApi": "yes"}}):
+        frame = {"id": 1, "method": "initialize"} | ({} if params is None else {"params": params})
+        forwarded = mca.WatchFilter().from_watcher(frame).forward
+        assert forwarded["params"] == {
+            "clientInfo": {"name": "codex-backend", "version": "ragon-watch"},
+            "capabilities": {},
+        }
 
 
-def test_resume_never_loads_a_thread_on_the_host():
-    watch = mca.WatchFilter()
-    resume = {"id": 1, "method": "thread/resume", "params": {"threadId": "t2"}}
-    assert watch.from_watcher(resume).forward is None
-    # Ids from other answers, from answers nobody asked for, or of other shapes teach nothing.
-    assert watch.from_watcher({"id": "l", "method": "thread/list"}).forward
-    watch.to_watcher({"id": "l", "result": {"data": ["t2"], "nextCursor": None}})
-    watch.to_watcher({"id": "never-asked", "result": {"data": ["t2"]}})
-    loaded(watch, None, 5, "", request_id="x")
-    assert watch.loaded == set()
-    assert watch.from_watcher(resume).forward is None
-    loaded(watch, "t2", request_id="y")
-    assert watch.from_watcher(resume).forward is resume
+def test_the_pinned_client_name_is_one_codex_treats_as_non_originating():
+    assert mca.WATCH_CLIENT_NAME in {"codex_app_server_daemon", "codex-backend"}
 
 
 def test_a_watcher_never_answers_a_server_request():
@@ -149,10 +173,10 @@ def test_a_watcher_never_answers_a_server_request():
 
 def test_only_initialized_is_a_notification_a_watcher_sends():
     watch = mca.WatchFilter()
-    message = {"method": "initialized"}
-    assert watch.from_watcher(message).forward is message
+    assert watch.from_watcher({"method": "initialized", "trace": 1}).forward == {
+        "method": "initialized"
+    }
     for dropped in (
-        {"method": "initialized", "params": {}, "extra": 1},
         {"method": "turn/interrupt"},
         {"method": "thread/queue/add", "params": {"threadId": "t1"}},
     ):
@@ -173,12 +197,23 @@ def test_only_initialized_is_a_notification_a_watcher_sends():
         {"id": {"a": 1}, "method": "thread/list"},
         {"id": None, "method": "thread/list"},
         {"id": 1, "method": 5},
+        {"id": 1 << 63, "method": "thread/list"},
+        {"id": -(1 << 63) - 1, "method": "thread/list"},
+        {"id": "x" * 257, "method": "thread/list"},
+        {"id": 1, "method": "thread/list", "params": "t1"},
+        {"id": 1, "method": "thread/list", "params": ["t1"]},
+        {"method": "initialized", "params": 3},
     ],
 )
 def test_a_frame_outside_the_protocol_ends_the_watch(frame):
     verdict = mca.WatchFilter().from_watcher(frame)
     assert verdict.close
     assert verdict.forward is None
+
+
+def test_ids_at_the_edges_of_codex_range_pass():
+    for request_id in ((1 << 63) - 1, -(1 << 63), "x" * 256, 0, ""):
+        assert mca.WatchFilter().from_watcher({"id": request_id, "method": "thread/list"}).forward
 
 
 def test_a_repeated_id_and_too_many_waiting_requests_are_refused():
@@ -209,7 +244,7 @@ def test_answers_reach_the_watcher_once_and_only_for_its_own_requests():
     assert watch.to_watcher(answer) is None
     assert watch.to_watcher({"id": "b", "result": {}}) is None
     assert watch.to_watcher([answer]) is None
-    assert watch.pending == {}
+    assert watch.pending == set()
 
 
 @pytest.mark.parametrize("method", sorted(SERVER_NOTIFICATIONS))
