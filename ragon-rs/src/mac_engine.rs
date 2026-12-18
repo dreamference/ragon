@@ -39,6 +39,15 @@ pub const SERVED_MODEL: &str = "RadixArk/Qwen3.8-27B-NVFP4";
 pub const DEFAULT_PROJ: &str = "q4";
 /// The variable the engine reads.
 pub const PROJ_ENV: &str = "RAGON_METAL_PROJ";
+/// The node's mode (`RAGON_MAC_MODE`), read by `ragon server run|install|start` (install.sh passes
+/// it): `standard` serves the recipe as it is; `slower` serves one conversation at a time
+/// (`--sessions 1`), the labelled slower mode for older Apple silicon (owner ruling S29): a second
+/// conversation waits for the first instead of sharing the GPU with it, so each answer comes at the
+/// speed of one conversation on a chip without the M5's matrix units. The installed service keeps the
+/// command line it was installed with, so the mode lasts until the next install.
+pub const MODE_ENV: &str = "RAGON_MAC_MODE";
+/// The modes [`MODE_ENV`] takes; the first is the default.
+pub const MODES: [&str; 2] = ["standard", "slower"];
 /// Sets the engine's environment on its command line, so an installed service (launchd starts it
 /// with an empty environment) runs it the same; `env` execs the serve in place, so its pid and
 /// process name stay the engine's.
@@ -100,18 +109,23 @@ pub fn node_recipe(recipes: &MetalRecipes, memory_gb: u32) -> Result<MetalRecipe
 
 /// The engine command line (program first) for a node: `env RAGON_METAL_PROJ=<proj>`, the engine,
 /// then the recipe's serve arguments with the weights and drafter of `state_dir`, listening where
-/// the supervisor probes, under [`SERVED_MODEL`].
+/// the supervisor probes, under [`SERVED_MODEL`]. `mode` is one of [`MODES`]: `slower` sets the
+/// recipe's session count to one.
 pub fn engine_command(
     state_dir: &Path,
     host: &str,
     port: u16,
     memory_gb: u32,
     proj: &str,
+    mode: &str,
     recipes: &MetalRecipes,
     exists: impl Fn(&Path) -> bool,
 ) -> Result<Vec<String>, String> {
     if !["q4", "fp8"].contains(&proj) {
         return Err(format!("{PROJ_ENV}={proj}: the engine takes q4 or fp8"));
+    }
+    if !MODES.contains(&mode) {
+        return Err(format!("{MODE_ENV}={mode}: the node takes {}", MODES.join(" or ")));
     }
     let program = engine_binary(state_dir, &exists)?;
     let model = state_dir.join(MODEL_DIR);
@@ -121,7 +135,10 @@ pub fn engine_command(
             return Err(format!("no {what}: {} does not exist", dir.display()));
         }
     }
-    let recipe = node_recipe(recipes, memory_gb)?;
+    let mut recipe = node_recipe(recipes, memory_gb)?;
+    if mode == "slower" {
+        recipe.sessions = Some(1);
+    }
     if let Some(warning) = recipes.small_memory_warning(memory_gb) {
         eprintln!("ragon server: {warning}");
     }
@@ -139,11 +156,13 @@ pub fn engine_command(
 /// `ragon server <args>` with the node's engine after `--` when the command needs one and none is
 /// given; any other command, or one that names its engine, comes back unchanged. `installed` says
 /// whether the service `name` is installed: `start` then runs it as installed and needs no engine.
-/// `proj` is `RAGON_METAL_PROJ` from the caller's environment ([`DEFAULT_PROJ`] when unset).
+/// `proj` is `RAGON_METAL_PROJ` from the caller's environment ([`DEFAULT_PROJ`] when unset), `mode`
+/// is `RAGON_MAC_MODE` (the first of [`MODES`] when unset).
 pub fn with_engine(
     args: &[String],
     memory_gb: impl FnOnce() -> Option<u32>,
     proj: Option<&str>,
+    mode: Option<&str>,
     installed: impl FnOnce(&str) -> bool,
     exists: impl Fn(&Path) -> bool,
 ) -> Result<Vec<String>, String> {
@@ -164,13 +183,44 @@ pub fn with_engine(
         return Ok(args.to_vec());
     }
     let memory_gb = memory_gb().ok_or("could not read the machine's memory (sysctl hw.memsize)")?;
-    let proj = proj.unwrap_or(DEFAULT_PROJ);
-    let engine =
-        engine_command(&opts.state_dir, listen_host(&opts.host), opts.port, memory_gb, proj, &MetalRecipes::bundled(), exists)?;
+    let (proj, mode) = (proj.unwrap_or(DEFAULT_PROJ), mode.unwrap_or(MODES[0]));
+    let engine = engine_command(
+        &opts.state_dir,
+        listen_host(&opts.host),
+        opts.port,
+        memory_gb,
+        proj,
+        mode,
+        &MetalRecipes::bundled(),
+        exists,
+    )?;
     let mut out = args.to_vec();
     out.push("--".to_string());
     out.extend(engine);
     Ok(out)
+}
+
+/// The label a client shows for a node in the slower mode, from the engine's own `/model_info`
+/// (never from the chip's name): `gpu_path` `fallback` is the slower path of older Apple silicon,
+/// and one session there is the `slower` mode. A server that does not say gets no label.
+pub fn slower_mode_line(info: &serde_json::Value) -> Option<String> {
+    if info.get("gpu_path").and_then(serde_json::Value::as_str) != Some("fallback") {
+        return None;
+    }
+    let one = info.get("sessions").and_then(serde_json::Value::as_u64) == Some(1);
+    Some(format!(
+        "Slower mode: the node's Mac is older Apple silicon, so answers come more slowly than on an M5{}",
+        if one { ", and it serves one conversation at a time (a second one waits for the first)." } else { "." }
+    ))
+}
+
+/// [`slower_mode_line`] for the server at `host`, asked once at the start.
+pub async fn served_slower_mode_line(client: &reqwest::Client, host: &str) -> Option<String> {
+    let response = client.get(format!("{}/model_info", host.trim_end_matches('/'))).send().await.ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    slower_mode_line(&response.json::<serde_json::Value>().await.ok()?)
 }
 
 /// The machine's memory in GB (GiB, as the recipes count it), from `sysctl -n hw.memsize`.
@@ -209,7 +259,7 @@ mod tests {
 
     #[test]
     fn the_node_serves_its_memory_recipe_and_leaves_the_session_count_to_the_engine() {
-        let argv = engine_command(Path::new("/n"), "127.0.0.1", 8000, 128, "q4", &MetalRecipes::bundled(), present(&NODE))
+        let argv = engine_command(Path::new("/n"), "127.0.0.1", 8000, 128, "q4", "standard", &MetalRecipes::bundled(), present(&NODE))
             .unwrap();
         assert_eq!(&argv[..3], ["/usr/bin/env", "RAGON_METAL_PROJ=q4", "/n/engine/bin/ragon-serve"]);
         assert_eq!(value(&argv, "--served-model-name"), Some("RadixArk/Qwen3.8-27B-NVFP4"));
@@ -221,7 +271,7 @@ mod tests {
         assert_eq!(value(&argv, "--port"), Some("8000"));
         // The 128 GB recipe's context and chunk; a 64 GB Mac gets its own.
         assert_eq!(value(&argv, "--max-context"), Some("262144"));
-        let small = engine_command(Path::new("/n"), "h", 1, 64, "fp8", &MetalRecipes::bundled(), present(&NODE)).unwrap();
+        let small = engine_command(Path::new("/n"), "h", 1, 64, "fp8", "standard", &MetalRecipes::bundled(), present(&NODE)).unwrap();
         assert_eq!(value(&small, "--max-context"), Some("131072"));
         assert_eq!(value(&small, "--sessions"), None);
         assert_eq!(small[1], "RAGON_METAL_PROJ=fp8");
@@ -231,7 +281,7 @@ mod tests {
     fn the_installed_engine_when_the_node_has_none_of_its_own() {
         let mut paths = NODE[1..].to_vec();
         paths.push("/usr/local/lib/ragon/engine/bin/ragon-serve");
-        let argv = engine_command(Path::new("/n"), "h", 1, 128, "q4", &MetalRecipes::bundled(), present(&paths)).unwrap();
+        let argv = engine_command(Path::new("/n"), "h", 1, 128, "q4", "standard", &MetalRecipes::bundled(), present(&paths)).unwrap();
         assert_eq!(argv[2], "/usr/local/lib/ragon/engine/bin/ragon-serve");
     }
 
@@ -241,7 +291,7 @@ mod tests {
         // The 36 GB recipe names two sessions; a smaller Mac leaves the count to the engine.
         assert_eq!(node_recipe(&recipes, 36).unwrap().sessions, Some(2));
         for gb in [16, 32] {
-            let argv = engine_command(Path::new("/n"), "h", 1, gb, "q4", &recipes, present(&NODE)).unwrap();
+            let argv = engine_command(Path::new("/n"), "h", 1, gb, "q4", "standard", &recipes, present(&NODE)).unwrap();
             assert_eq!(value(&argv, "--max-context"), Some("32768"), "{gb} GB");
             assert_eq!(value(&argv, "--sessions"), None, "{gb} GB: the engine fits the count");
         }
@@ -250,12 +300,12 @@ mod tests {
     #[test]
     fn what_is_missing_is_named() {
         let recipes = MetalRecipes::bundled();
-        let err = |paths: &[&str], gb| engine_command(Path::new("/n"), "h", 1, gb, "q4", &recipes, present(paths)).unwrap_err();
+        let err = |paths: &[&str], gb| engine_command(Path::new("/n"), "h", 1, gb, "q4", "standard", &recipes, present(paths)).unwrap_err();
         assert!(err(&NODE[1..], 128).contains("no Metal engine"));
         assert!(err(&[NODE[0], NODE[2], NODE[3]], 128).contains("no weights: /n/model"));
         assert!(err(&[NODE[0], NODE[1], NODE[3]], 128).contains("no drafter: /n/drafter"));
         assert!(err(&NODE[..3], 128).contains("no sparse head"));
-        let bad = engine_command(Path::new("/n"), "h", 1, 128, "q8", &recipes, present(&NODE)).unwrap_err();
+        let bad = engine_command(Path::new("/n"), "h", 1, 128, "q8", "standard", &recipes, present(&NODE)).unwrap_err();
         assert!(bad.contains("RAGON_METAL_PROJ=q8"), "{bad}");
     }
 
@@ -263,7 +313,7 @@ mod tests {
     fn run_install_and_start_get_the_engine_after_the_options() {
         for command in ["run", "install", "start"] {
             let args = s(&[command, "--state-dir", "/n", "--port", "18080"]);
-            let out = with_engine(&args, || Some(128), None, |_| false, present(&NODE)).unwrap();
+            let out = with_engine(&args, || Some(128), None, None, |_| false, present(&NODE)).unwrap();
             assert_eq!(&out[..5], &args[..]);
             assert_eq!(out[5], "--");
             assert_eq!(out[6], "/usr/bin/env");
@@ -282,14 +332,14 @@ mod tests {
         for given in [&[][..], &["--host", "127.0.0.1"][..], &["--host", "localhost"][..]] {
             let mut args = s(&["install", "--state-dir", "/n"]);
             args.extend(s(given));
-            let out = with_engine(&args, || Some(128), None, |_| false, present(&NODE)).unwrap();
+            let out = with_engine(&args, || Some(128), None, None, |_| false, present(&NODE)).unwrap();
             let opts = ragon_supervisor::cli::parse(&out).unwrap();
             assert_eq!(opts.host, if given.is_empty() { "127.0.0.1" } else { given[1] }, "{given:?}");
             assert_eq!(value(&opts.engine, "--host"), Some("0.0.0.0"), "{given:?}");
         }
         // A named address is where the engine listens.
         let args = s(&["run", "--state-dir", "/n", "--host", "node.example"]);
-        let out = with_engine(&args, || Some(128), None, |_| false, present(&NODE)).unwrap();
+        let out = with_engine(&args, || Some(128), None, None, |_| false, present(&NODE)).unwrap();
         assert_eq!(value(&ragon_supervisor::cli::parse(&out).unwrap().engine, "--host"), Some("node.example"));
         assert_eq!(listen_host("::1"), LAN_HOST);
     }
@@ -297,26 +347,68 @@ mod tests {
     #[test]
     fn a_given_engine_and_other_commands_are_left_alone() {
         let given = s(&["run", "--state-dir", "/n", "--", "/x/standin", "--port", "1"]);
-        assert_eq!(with_engine(&given, || None, None, |_| false, present(&[])).unwrap(), given);
+        assert_eq!(with_engine(&given, || None, None, None, |_| false, present(&[])).unwrap(), given);
         for command in ["stop", "status", "uninstall"] {
             let args = s(&[command, "--state-dir", "/n"]);
-            assert_eq!(with_engine(&args, || None, None, |_| false, present(&[])).unwrap(), args);
+            assert_eq!(with_engine(&args, || None, None, None, |_| false, present(&[])).unwrap(), args);
         }
-        assert_eq!(with_engine(&[], || None, None, |_| false, present(&[])).unwrap(), Vec::<String>::new());
+        assert_eq!(with_engine(&[], || None, None, None, |_| false, present(&[])).unwrap(), Vec::<String>::new());
         // A bad option is the supervisor's to report, with its usage.
         let bad = s(&["run", "--bogus"]);
-        assert_eq!(with_engine(&bad, || None, None, |_| false, present(&[])).unwrap(), bad);
+        assert_eq!(with_engine(&bad, || None, None, None, |_| false, present(&[])).unwrap(), bad);
     }
 
     #[test]
     fn start_of_an_installed_service_needs_no_engine() {
         let args = s(&["start", "--state-dir", "/n"]);
-        assert_eq!(with_engine(&args, || None, None, |name| name == "ragon-node", present(&[])).unwrap(), args);
+        assert_eq!(with_engine(&args, || None, None, None, |name| name == "ragon-node", present(&[])).unwrap(), args);
         // Not installed and nothing to run: the reason, not a restart loop.
-        let err = with_engine(&args, || Some(128), None, |_| false, present(&[])).unwrap_err();
+        let err = with_engine(&args, || Some(128), None, None, |_| false, present(&[])).unwrap_err();
         assert!(err.contains("no Metal engine"), "{err}");
-        let err = with_engine(&s(&["run", "--state-dir", "/n"]), || None, None, |_| false, present(&NODE)).unwrap_err();
+        let err = with_engine(&s(&["run", "--state-dir", "/n"]), || None, None, None, |_| false, present(&NODE)).unwrap_err();
         assert!(err.contains("hw.memsize"), "{err}");
+    }
+
+    #[test]
+    fn the_slower_mode_serves_one_conversation_and_standard_leaves_the_recipe() {
+        let recipes = MetalRecipes::bundled();
+        for gb in [32, 64, 128, 192] {
+            let one = engine_command(Path::new("/n"), "h", 1, gb, "q4", "slower", &recipes, present(&NODE)).unwrap();
+            assert_eq!(one.iter().filter(|a| *a == "--sessions").count(), 1, "{gb} GB");
+            assert_eq!(value(&one, "--sessions"), Some("1"), "{gb} GB");
+            let standard = engine_command(Path::new("/n"), "h", 1, gb, "q4", "standard", &recipes, present(&NODE)).unwrap();
+            let recipe = node_recipe(&recipes, gb).unwrap().sessions.map(|n| n.to_string());
+            assert_eq!(value(&standard, "--sessions"), recipe.as_deref(), "{gb} GB");
+            // Only the session count differs.
+            let rest = |argv: &[String]| -> Vec<String> {
+                let at = argv.iter().position(|a| a == "--sessions");
+                argv.iter().enumerate().filter(|(i, _)| at.is_none_or(|s| *i != s && *i != s + 1)).map(|(_, a)| a.clone()).collect()
+            };
+            assert_eq!(rest(&one), rest(&standard), "{gb} GB");
+        }
+        // The second candidate: the slower mode with the projections as shipped.
+        let fp8 = engine_command(Path::new("/n"), "h", 1, 64, "fp8", "slower", &recipes, present(&NODE)).unwrap();
+        assert_eq!((fp8[1].as_str(), value(&fp8, "--sessions")), ("RAGON_METAL_PROJ=fp8", Some("1")));
+        let bad = engine_command(Path::new("/n"), "h", 1, 64, "q4", "slow", &recipes, present(&NODE)).unwrap_err();
+        assert!(bad.contains("RAGON_MAC_MODE=slow") && bad.contains("standard or slower"), "{bad}");
+        // From the environment through `ragon server install`; unset is standard.
+        let args = s(&["install", "--state-dir", "/n"]);
+        let out = with_engine(&args, || Some(64), None, Some("slower"), |_| false, present(&NODE)).unwrap();
+        assert_eq!(value(&ragon_supervisor::cli::parse(&out).unwrap().engine, "--sessions"), Some("1"));
+        let out = with_engine(&args, || Some(64), None, None, |_| false, present(&NODE)).unwrap();
+        assert_eq!(value(&out, "--sessions"), None);
+    }
+
+    #[test]
+    fn the_slower_mode_label_comes_from_what_the_engine_runs() {
+        use serde_json::json;
+        let one = slower_mode_line(&json!({"gpu_path": "fallback", "sessions": 1})).unwrap();
+        assert!(one.starts_with("Slower mode: ") && one.contains("one conversation at a time"), "{one}");
+        let two = slower_mode_line(&json!({"gpu_path": "fallback", "sessions": 2})).unwrap();
+        assert!(two.starts_with("Slower mode: ") && !two.contains("one conversation"), "{two}");
+        // The fast path, or a server that does not say (an engine before the field, SGLang): no label.
+        assert_eq!(slower_mode_line(&json!({"gpu_path": "fast", "sessions": 1})), None);
+        assert_eq!(slower_mode_line(&json!({"sessions": 1})), None);
     }
 
     #[test]
