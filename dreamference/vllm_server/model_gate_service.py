@@ -325,7 +325,11 @@ class ModelGateService:
         self.plain_counts: dict[str, int] = {}
         self.plain_peers: set[str] = set()
         self.auth = GateAuth(state_dir, accounts)
-        self.placement = GatePlacement(state_dir)
+        # A node admits sessions unless a benchmark run holds its gate closed (a paused run lets
+        # users in); maintenance is the placement's own check.
+        self.placement = GatePlacement(
+            state_dir, admitting=lambda: self.state(state_dir)["state"] != STATE_CLOSED
+        )
         self.ids: list[str] = []
         self.ids_at = 0.0
 
@@ -1306,6 +1310,8 @@ class ModelGateService:
             self.log(f"session refused (placement {decision.code}) user={user}")
             await self.respond_placement_refusal(writer, decision)
             return
+        if decision.reason:
+            self.log(f"session placed user={user} node={decision.node} reason={decision.reason}")
         await self.carry_session(
             reader,
             writer,
@@ -1535,11 +1541,20 @@ class ModelGateService:
         decision = await self.placement.place(config, user, hint or {}, caller)
         if decision.kind == gate_placement.REFUSE:
             await self.respond_placement_refusal(writer, decision)
-        elif decision.kind == gate_placement.LOCAL:
-            await self.respond(writer, 200, "OK", {"node": caller, "receipt": decision.receipt})
+            return
+        # `placed` and `reason` say where the session runs and why (S22); `node` stays the node
+        # the asker dials, as before.
+        self.log(
+            f"session placed user={user} node={decision.node} reason={decision.reason} via={caller}"
+        )
+        why = {"placed": decision.node, "reason": decision.reason}
+        if decision.kind == gate_placement.LOCAL:
+            await self.respond(
+                writer, 200, "OK", {"node": caller, "receipt": decision.receipt, **why}
+            )
         else:
             await self.respond(
-                writer, 200, "OK", {"node": config.node_id, "ticket": decision.ticket}
+                writer, 200, "OK", {"node": config.node_id, "ticket": decision.ticket, **why}
             )
 
     async def precheck_session(
