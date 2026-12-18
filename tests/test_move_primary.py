@@ -942,6 +942,7 @@ def test_only_the_chat_bridge_moves_with_its_own_stop_and_start():
 
 def test_the_bridges_stop_under_the_move_and_start_again(tmp_path, monkeypatch, two_bridges):
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))  # Windows resolves `~` from this
     MovePrimary.wire_here()
     chat, matrix = two_bridges
     units = Units(monkeypatch, {chat, matrix})

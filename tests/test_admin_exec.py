@@ -359,6 +359,10 @@ def test_windows_without_fcntl_imports_runner_and_answers_actions(tmp_path):
                 platform="win32",
                 airgapped=False,
             )
+            if sys.platform == "win32":
+                # A real Windows host takes the fleet lock natively, so the tag action is answered.
+                assert tag_out["ok"] is True
+                continue
             assert (
                 tag_out["ok"] is False
                 and tag_out["greyed"] is True
@@ -654,7 +658,10 @@ def test_actions_that_print_a_generated_secret_are_on_the_secret_output_list():
     assert printed_secrets <= SECRET_OUTPUT
 
 
-@pytest.mark.skipif(EgressAudit is None, reason="POSIX fcntl required")
+@pytest.mark.skipif(
+    EgressAudit is None or sys.platform == "win32",
+    reason="the bridges are read from systemd units, which Windows has not",
+)
 def test_dashboard_summary_reads_enabled_primary_messengers(monkeypatch, tmp_path):
     from dreamference.node.node_settings import NodeSettings
 
@@ -3449,6 +3456,7 @@ def test_a53_cert_list_fail_closed_and_mutations_stay_parked(tmp_path, monkeypat
     )
     with monkeypatch.context() as sec_ctx:
         sec_ctx.setenv("HOME", str(sec_home))
+        sec_ctx.setenv("USERPROFILE", str(sec_home))  # Windows resolves `~` from this
         sec_out = AdminRunner.run({"action": "cert.list", "inputs": {}}, platform="linux")
     assert sec_out["fields"]["nodeId"] == other_uuid
     assert (
