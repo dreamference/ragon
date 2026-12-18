@@ -112,3 +112,16 @@ it("mounts both fleet workflows from the primary catalogue and checks move job i
   expect(() => readMoveJob({ ...record, state: "done" }, "p", "job")).toThrow();
   expect(() => readMoveJob(record, "other", "job")).toThrow();
 });
+
+it("reads the move's own answer from a finished v1 operation: moved, rolled back, manual", async () => {
+  const { readMoveJob, ended } = await import("./moveFlow");
+  const record = { id: "job", node: "p", action: "node.primary", state: "succeeded" };
+  const moved = { ok: true, primary: "t", steps: [{ step: "seal", ok: true, summary: "" }], manual: [] };
+  const back = { ok: false, primary: "p", steps: [{ step: "seal", ok: false, summary: "no" }], manual: [] };
+  const hands = { ok: false, primary: "p", steps: [], manual: ["On n3: ragon-admin node primary p"] };
+  const read = (move: unknown) => readMoveJob({ ...record, result: { summary: "x", changed: true, move } }, "p", "job");
+  expect(ended(read(moved).result, "p", "t").phase).toBe("moved");
+  expect(ended(read(back).result, "p", "t").phase).toBe("rolled-back");
+  expect(ended(read(hands).result, "p", "t").phase).toBe("manual");
+  expect(readMoveJob({ ...record, result: { summary: "x", changed: true } }, "p", "job")).toEqual({ state: "done" });
+});

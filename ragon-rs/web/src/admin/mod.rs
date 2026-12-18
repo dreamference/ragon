@@ -730,6 +730,32 @@ fn answer_with_location(status: StatusCode, location: &str, body: Value) -> Resp
     response
 }
 
+/// The primary move's own answer (`MovePrimary.run`: ok, primary, steps, manual) as the Operation's
+/// `result.move`, or nothing when the record does not carry a whole one.
+fn move_answer(result: &Value) -> Option<Value> {
+    let ok = result.get("ok")?.as_bool()?;
+    let primary = result.get("primary")?.as_str()?;
+    let steps = result
+        .get("steps")?
+        .as_array()?
+        .iter()
+        .map(|line| {
+            Some(json!({
+                "step": line.get("step")?.as_str()?,
+                "ok": line.get("ok")?.as_bool()?,
+                "summary": line.get("summary").and_then(Value::as_str).unwrap_or_default(),
+            }))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let manual = result
+        .get("manual")?
+        .as_array()?
+        .iter()
+        .map(|line| line.as_str().map(|text| json!(text)))
+        .collect::<Option<Vec<_>>>()?;
+    Some(json!({ "ok": ok, "primary": primary, "steps": steps, "manual": manual }))
+}
+
 fn project_v1_operation(
     job_id: &str,
     target_node: &str,
@@ -804,6 +830,11 @@ fn project_v1_operation(
         let mut out = json!({ "summary": summary, "changed": changed });
         if let Some(rr) = clean.get("restartRequired").and_then(Value::as_bool) {
             out["restartRequired"] = json!(rr);
+        }
+        if effective_action == "node.primary"
+            && let Some(answer) = move_answer(&clean)
+        {
+            out["move"] = answer;
         }
         out
     } else {
@@ -3749,5 +3780,49 @@ mod tests {
             known_unavailable_failure_code(&hop::text("hop.garbled", "node-beta")),
             None
         );
+    }
+
+    fn move_record(answer: Value) -> Value {
+        json!({"id": "job1", "node": "n1", "action": "node.primary", "state": "done", "started": "2026-01-01T00:00:00Z", "result": answer})
+    }
+
+    fn move_result(answer: Value) -> Value {
+        let record = move_record(answer);
+        project_v1_operation("job1", "n1", "node.primary", 0, Some(&record)).ok().expect("projects")["result"].clone()
+    }
+
+    #[test]
+    fn a_finished_move_carries_its_answer_moved() {
+        let step = json!({"step": "seal", "ok": true, "summary": "sealed"});
+        let result = move_result(json!({"ok": true, "summary": "Moved.", "primary": "n2", "steps": [step], "manual": []}));
+        assert_eq!(result["summary"], "Moved.");
+        assert_eq!(result["move"], json!({"ok": true, "primary": "n2", "steps": [step], "manual": []}));
+    }
+
+    #[test]
+    fn a_rolled_back_move_carries_its_steps() {
+        let steps = json!([{"step": "seal", "ok": false, "summary": "refused"}]);
+        let result = move_result(json!({"ok": false, "summary": "Rolled back.", "primary": "n1", "steps": steps, "manual": []}));
+        assert_eq!(result["move"]["ok"], false);
+        assert_eq!(result["move"]["primary"], "n1");
+        assert_eq!(result["move"]["steps"], steps);
+        assert_eq!(result["move"]["manual"], json!([]));
+    }
+
+    #[test]
+    fn a_move_that_needs_hands_carries_its_manual_commands() {
+        let manual = json!(["On n3: ragon-admin node primary n1"]);
+        let result = move_result(json!({"ok": false, "summary": "Not rolled back.", "primary": "n2", "steps": [], "manual": manual}));
+        assert_eq!(result["move"]["manual"], manual);
+    }
+
+    #[test]
+    fn only_a_move_and_only_a_whole_answer_gets_the_move_field() {
+        let whole = json!({"ok": true, "summary": "x", "primary": "n2", "steps": [], "manual": []});
+        let record = json!({"id": "j", "node": "n1", "action": "update.roll", "state": "done", "started": "2026-01-01T00:00:00Z", "result": whole});
+        let other = project_v1_operation("j", "n1", "update.roll", 0, Some(&record)).ok().expect("projects");
+        assert!(other["result"].get("move").is_none());
+        let partial = move_result(json!({"ok": true, "summary": "x", "primary": "n2"}));
+        assert!(partial.get("move").is_none());
     }
 }
