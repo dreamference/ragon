@@ -4175,6 +4175,49 @@ async fn x13_the_accounts_off_owner_is_one_credential_whatever_header_it_adds() 
     assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
 }
 
+/// N1: the catalogue pickers the page asks for (`?pageSize=200` through the v1 route, `pick` through
+/// the legacy one) used to answer 501 for every list without a hand-written source.
+const N1_PICKERS: [&str; 15] = [
+    "model.list", "node.jobs", "power.plugs", "remote.peers", "chat.telegram.users",
+    "signal.instances", "signal.untrusted", "monitor.items", "node.services", "adapter.available",
+    "adapter.trainers", "adapter.list", "forge.local-repos", "index.dirs", "forge.repos",
+];
+
+struct ChoiceRunner;
+impl Runner for ChoiceRunner {
+    fn choices(&self, node: String, list: String) -> ragon_web_server::admin::Boxed<Option<Vec<String>>> {
+        // The node holds sources for all but `forge.repos`; one value is unsafe and is dropped.
+        Box::pin(async move {
+            (node == N1 && list != "forge.repos")
+                .then(|| vec![format!("{list}-one"), format!("/srv/{list}"), "bad\u{7}value".into()])
+        })
+    }
+    fn run(&self, _request: RunRequest) -> ragon_web_server::admin::Boxed<RunAnswer> {
+        Box::pin(async { RunAnswer::Unavailable })
+    }
+}
+
+#[tokio::test]
+async fn n1_catalogue_pickers_serve_the_node_choices_and_answer_empty_without_a_source() {
+    let env = env("n1-pickers", true, &[]).await;
+    env.server.admin.set_parts(|parts| parts.runner = Arc::new(ChoiceRunner));
+    for list in N1_PICKERS {
+        let (status, body) = send(&env, &Spec::get(&format!("pick?node={N1}&list={list}"))).await;
+        let expected = if list == "forge.repos" { json!([]) } else { json!([format!("{list}-one"), format!("/srv/{list}")]) };
+        assert_eq!(status, StatusCode::OK, "{list}: {body}");
+        assert_eq!(json_of(&body)["items"], expected, "{list}");
+        // A member the runner holds no source for: structured empty, never 501.
+        let (status, body) = send(&env, &Spec::get(&format!("pick?node={N2}&list={list}"))).await;
+        assert_eq!(status, StatusCode::OK, "{list} on a member: {body}");
+        assert_eq!(json_of(&body)["items"], json!([]), "{list} on a member");
+    }
+    // The route the page really calls: the v1 catalogue choices, as the capture asked for them.
+    let (status, body) = send(&env, &Spec::get(&format!("v1/nodes/{N1}/choices/model.list?pageSize=200"))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let ids: Vec<Value> = json_of(&body)["items"].as_array().unwrap().iter().map(|row| row["id"].clone()).collect();
+    assert_eq!(ids, vec![json!("/srv/model.list"), json!("model.list-one")]);
+}
+
 #[tokio::test]
 async fn s06_any_read_on_an_unreachable_member_answers_structured_unavailable_not_502() {
     let env = env("s06-any-read", true, &[]).await;

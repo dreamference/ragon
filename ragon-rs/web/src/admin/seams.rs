@@ -108,6 +108,13 @@ pub trait Runner: Send + Sync {
         Box::pin(async { None })
     }
 
+    /// Live picker values of `list` on this node (the node's own `choices` operation); `None`
+    /// when this runner holds no such source (a member, or no runner), which the pick answers
+    /// as an empty list.
+    fn choices(&self, _node: String, _list: String) -> Boxed<Option<Vec<String>>> {
+        Box::pin(async { None })
+    }
+
     fn run(&self, request: RunRequest) -> Boxed<RunAnswer>;
 }
 
