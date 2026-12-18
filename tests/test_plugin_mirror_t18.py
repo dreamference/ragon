@@ -289,6 +289,8 @@ def _assert_install_and_git_clone(
             "git",
             "-c",
             f"http.sslCAInfo={ca_file}",
+            "-c",
+            f"http.extraHeader=Authorization: Bearer {token}",
             "clone",
             "-q",
             f"{primary_url}/ragon/v1/plugins.git",

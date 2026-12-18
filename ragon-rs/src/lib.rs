@@ -1944,17 +1944,20 @@ pub fn configure_codex_home(
     // 0.9.9 and 0.9.10 forced `features.remote_plugin = false` into `config.toml`; lift that
     // forced setting once when upgrading to 0.9.11 (V18 / S26) so the primary's plugin mirror is
     // enabled by default while a user's own later `remote_plugin = false` is kept.
+    // The marker is written only after `config.toml` is, so a failed write retries the lift.
     let lifted_marker = codex_home.join(".remote-plugin-lifted");
-    let base_existing = if !lifted_marker.exists() {
-        let lifted = lift_legacy_forced_remote_plugin(&existing);
-        let _ = std::fs::write(&lifted_marker, b"1\n");
-        lifted
+    let lift_due = !lifted_marker.exists();
+    let base_existing = if lift_due {
+        lift_legacy_forced_remote_plugin(&existing)
     } else {
         existing.clone()
     };
     let updated = updated_config_for(&base_existing, &catalog_path, host, accounts)?;
     if updated != existing {
         write_atomically(&config_path, updated.as_bytes())?;
+    }
+    if lift_due {
+        let _ = std::fs::write(&lifted_marker, b"1\n");
     }
     Ok(chosen_catalog)
 }
