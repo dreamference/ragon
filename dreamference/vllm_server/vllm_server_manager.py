@@ -695,11 +695,16 @@ class VLLMServerManager:
         tpath = get_tensorized_path(model)
         if not tpath:
             return None
-        t_uri = str(tpath)
-        dgx_cache_host = str(Path("~/.cache/dreamference").expanduser())
-        if is_docker_launch and t_uri.startswith(dgx_cache_host):
-            t_uri = t_uri.replace(dgx_cache_host, "/root/.cache/dreamference", 1)
-        return t_uri
+        tpath_obj = Path(tpath)
+        dgx_cache_host = Path("~/.cache/dreamference").expanduser()
+        if is_docker_launch and tpath_obj.is_relative_to(dgx_cache_host):
+            rel = tpath_obj.relative_to(dgx_cache_host).as_posix()
+            return (
+                "/root/.cache/dreamference"
+                if tpath_obj == dgx_cache_host
+                else f"/root/.cache/dreamference/{rel}"
+            )
+        return str(tpath)
 
     def build_launch_command(
         self,

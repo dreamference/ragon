@@ -21,6 +21,31 @@ MOUNT_FLAG: Final[str] = "--mount"
 MOUNT_SOURCE_KEYS: Final[frozenset[str]] = frozenset({"source", "src"})
 BIND_TYPE: Final[str] = "bind"
 KEY_VALUE_SEPARATOR: Final[str] = "="
+VOLUME_SEPARATOR: Final[str] = ":"
+WIN_DRIVE_PREFIX_LEN: Final[int] = 3
+
+
+def _is_windows_drive_path(value: str) -> bool:
+    r"""Whether `value` begins with a Windows drive-letter root (`C:\` or `C:/`)."""
+    return (
+        len(value) >= WIN_DRIVE_PREFIX_LEN
+        and value[0].isalpha()
+        and value[1] == VOLUME_SEPARATOR
+        and value[2] in ("\\", "/")
+    )
+
+
+def _split_volume_source(value: str) -> str:
+    """Extracts the host source from a `-v` / `--volume` argument, preserving Windows drive prefixes."""
+    if _is_windows_drive_path(value):
+        sep = value.find(VOLUME_SEPARATOR, 2)
+        return value[:sep] if sep != -1 else value
+    return value.split(VOLUME_SEPARATOR, 1)[0]
+
+
+def _is_host_source(source: str) -> bool:
+    """Whether `source` is an absolute host path rather than a named volume or relative path."""
+    return source.startswith(("/", "\\\\")) or _is_windows_drive_path(source)
 
 
 class HostMountSources:
@@ -73,8 +98,8 @@ class HostMountSources:
                     continue
                 source = next((fields[key] for key in MOUNT_SOURCE_KEYS if key in fields), "")
             else:
-                source = value.split(":", 1)[0]
-            if source.startswith("/"):
+                source = _split_volume_source(value)
+            if _is_host_source(source):
                 found.append(source)
         return [Path(source) for source in found]
 
@@ -150,8 +175,15 @@ class HostMountSources:
             str: The message, ending with the `sudo chown -R` line to run.
         """
         # pwd and grp exist only on POSIX; the package must import on Windows too.
-        import grp
-        import pwd
+        try:
+            import grp
+            import pwd
+        except ImportError:
+            user = os.environ.get("USERNAME") or os.environ.get("USER") or "your user"
+            return (
+                f"❌ {folder} belongs to another user, so Ragon cannot create the folders the model "
+                f"server mounts. Grant write access to {user} on {folder}, then start again."
+            )
 
         try:
             owner = pwd.getpwuid(folder.stat().st_uid).pw_name

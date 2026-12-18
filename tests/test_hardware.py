@@ -897,7 +897,7 @@ def test_the_container_mounts_a_relative_hf_home_by_its_absolute_path(tmp_path, 
 def test_a_cache_path_docker_cannot_mount_is_refused_by_name(tmp_path, monkeypatch):
     from dreamference.hardware import ModelDownloader
 
-    monkeypatch.setenv("HF_HOME", str(tmp_path / "a:b"))
+    monkeypatch.setenv("HF_HOME", f"{tmp_path}{os.sep}a:b")
     with pytest.raises(ValueError, match="cannot be mounted"):
         ModelDownloader.container_volume_args()
 
@@ -975,11 +975,23 @@ def _tensorize_in_docker(tmp_path, monkeypatch, image_ready=True, returncode=0):
     def run(argv, *args, **kwargs):
         if argv[0] == "docker":
             docker_runs.append(argv)
-            mounts = dict(argv[i + 1].split(":", 1)[::-1] for i, a in enumerate(argv) if a == "-v")
+            mounts = {}
+            for i, a in enumerate(argv):
+                if a == "-v":
+                    spec = argv[i + 1]
+                    sep = (
+                        spec.find(":", 2)
+                        if len(spec) >= 3
+                        and spec[0].isalpha()
+                        and spec[1] == ":"
+                        and spec[2] in ("\\", "/")
+                        else spec.find(":")
+                    )
+                    mounts[spec[sep + 1 :]] = spec[:sep]
             target = re.search(r"TensorSerializer\('([^']+)'\)", argv[-1]).group(1)
             for inside, outside in mounts.items():
                 if target.startswith(inside + "/"):
-                    host = Path(outside + target[len(inside) :])
+                    host = Path(outside) / target[len(inside) + 1 :]
                     written.append(host)
                     host.parent.mkdir(parents=True, exist_ok=True)
                     host.write_bytes(b"tensors")
