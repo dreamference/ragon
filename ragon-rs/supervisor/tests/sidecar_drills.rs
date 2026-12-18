@@ -98,7 +98,7 @@ fn a_described_sidecar_runs_on_the_set_port_is_restarted_after_a_kill_and_obeys_
     assert!(cards.contains("\"id\": \"standin\"") && cards.contains(&format!("\"port\": {port}")), "{cards}");
     assert!(cards.contains("\"state\": \"running\"") && cards.contains("\"pid\": "), "{cards}");
     // `server status` prints it after the engine's lines.
-    let out = Command::new(SUPERVISOR).args(["server", "status", "--state-dir"]).arg(&state).output().unwrap();
+    let out = Command::new(SUPERVISOR).args(["server", "status", "--name", &format!("drill-sidecar-{}", std::process::id()), "--state-dir"]).arg(&state).output().unwrap();
     assert!(String::from_utf8_lossy(&out.stdout).contains("sidecar: Stand-in (standin): running"));
     // Killed, it comes back.
     let pid_file = state.parent().unwrap().join("standin").join("pid");

@@ -59,9 +59,16 @@ fn run_supervisor(dir: &Path, port: u16, extra: &[&str]) -> Child {
         .unwrap()
 }
 
+/// A service name of this test run's own, so a drill never opens, starts or stops an installed
+/// `ragon-node` service on the box (letters, digits and '-' only, and no '-SC-').
+fn drill_service_name(dir: &Path) -> String {
+    let leaf: String = dir.file_name().unwrap().to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    format!("drill-{leaf}")
+}
+
 fn server(dir: &Path, port: u16, words: &[&str], engine: bool) -> Output {
     let mut command = Command::new(SUPERVISOR);
-    command.arg("server").args(words).arg("--state-dir").arg(dir).args(["--port", &port.to_string()]);
+    command.arg("server").args(words).args(["--name", &drill_service_name(dir)]).arg("--state-dir").arg(dir).args(["--port", &port.to_string()]);
     if engine {
         command.args(engine_args(port, &[]));
     }
