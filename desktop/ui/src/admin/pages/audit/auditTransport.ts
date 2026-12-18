@@ -5,10 +5,13 @@ import type { AuditLine, AuditQuery, AuditSource } from "./auditSource";
 const results = ["ok", "failed", "refused", "cancelled"], vias = ["page", "key", "phone"];
 const text = (value: unknown) => typeof value === "string";
 function lines(answer: unknown): AuditLine[] {
-  const rows = Array.isArray(answer) ? answer : (answer as { rows?: unknown } | null)?.rows;
+  // The documented REST answer is `{ items }`; the Admin run answer is `{ events }` (or `{ items }` for the export).
+  const body = (answer ?? {}) as { rows?: unknown; items?: unknown; events?: unknown };
+  const rows = Array.isArray(answer) ? answer : [body.rows, body.items, body.events].find(Array.isArray);
   if (!Array.isArray(rows)) throw new Error("audit");
   return rows.map(entry => {
-    const line = entry as Record<string, unknown>;
+    // A documented event names the operation as `action`; the page's line calls it `what`.
+    const line = (entry && typeof entry === "object" ? { ...entry, what: (entry as Record<string, unknown>).what ?? (entry as Record<string, unknown>).action } : entry) as Record<string, unknown>;
     if (!entry || !["when", "who", "what", "node"].every(key => text(line[key]))
       || !results.includes(line.result as string) || !vias.includes(line.via as string)) throw new Error("audit");
     const { when, who, what, node, result, via } = line as unknown as AuditLine;

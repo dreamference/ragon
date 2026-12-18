@@ -214,6 +214,15 @@ describe("A21 audit area wiring", () => {
     await source.search({ ...query, action: "server.stop" });
     expect(calls[1]).toEqual([node.id, "audit.search", { ...query, action: "server.stop" }]);
   });
+  it("reads the documented { items } and the run { events } answers, naming the operation from `action` (C10b, F11)", async () => {
+    const event = { id: "audit-0", when: "2026-12-17T21:14:06Z", who: "a", action: "server.start", node: "n1", result: "ok", via: "page" };
+    const query = { from: "2026-12-01", to: "2026-12-19", result: "any" as const };
+    const at = (answer: unknown) => transportAudit({ ...transport, read: async () => answer }, node.id);
+    const want = [{ when: event.when, who: "a", what: "server.start", node: "n1", result: "ok", via: "page" }];
+    expect(await at({ items: [event], nextPageToken: null }).search(query)).toEqual(want);
+    expect(await at({ events: [event] }).search(query)).toEqual(want);
+    expect(await at({ items: [event] }).exportLines(query.from, query.to)).toEqual(want);
+  });
   it("rejects a malformed answer and strips extra fields", async () => {
     const odd = (answer: unknown) => transportAudit({ ...transport, read: async () => answer }, node.id);
     await expect(odd({}).search({ from: "2026-12-01", to: "2026-12-01", result: "any" })).rejects.toThrow();

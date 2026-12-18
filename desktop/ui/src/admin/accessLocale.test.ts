@@ -138,6 +138,14 @@ describe("public sign-in in French (finding 3)", () => {
     expect(message.textContent).not.toContain("fixture");
   });
 
+  it("says why the relay refused when a signed-in Account page loads", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const refusal = { error: { code: "accounts_unavailable", reason: "unreachable", message: "fixture relay diagnostic" } };
+    const { byId } = page(accountJs, "/account", url => url === "/api/admin/v1/account" ? [503, refusal] : [401, {}], { "ragon.account.token": "t" });
+    await settle();
+    expect(byId("status").textContent).toBe(fr("access.js.relayUnreachable"));
+  });
+
   it("says a refused sign-in with a null or non-JSON body generically, without an error", async () => {
     for (const body of [null, NOT_JSON]) {
       vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -209,6 +217,23 @@ describe("public Account page in French (findings 1 and 3)", () => {
     byId("signin").on.submit({ preventDefault() {} });
     await settle();
     expect(byId("status").textContent).toBe(fr("access.js.signInFailed"));
+  });
+
+  it.each([
+    ["unreachable", "relayUnreachable"], ["bad_address", "relayBadAddress"], ["too_large", "relayTooLarge"],
+    ["not_passed_on", "relayNotPassedOn"], ["timeout", "relayTimeout"], ["unreadable", "relayUnreadable"],
+    ["toString", "signInFailed"],
+  ])("says why the server's relay refused (%s) in French on both pages", async (reason, key) => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const refusal = { error: { code: "accounts_unavailable", reason, message: "fixture relay diagnostic" } };
+    const account = page(accountJs, "/account", url => url === "/api/admin/v1/account/token" ? [503, refusal] : [401, {}]);
+    const login = page(loginJs, "/login", url => url === "/api/admin/v1/access/logins" ? [503, refusal] : [404, {}]);
+    await settle();
+    account.byId("signin").on.submit({ preventDefault() {} });
+    login.byId("signin-form").on.submit({ preventDefault() {} });
+    await settle();
+    expect(account.byId("status").textContent).toBe(fr(`access.js.${key}`));
+    expect(login.byId("message").textContent).toBe(fr(`access.js.${key}`));
   });
 
   it("says a refused sign-in with a null or non-JSON body in French, never a parser's message", async () => {
