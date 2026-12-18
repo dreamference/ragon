@@ -190,6 +190,10 @@ def test_failed_job_file_setup_rolls_back(monkeypatch, failed_file, cleanup_fail
     assert not list(AdminJobs.jobs_dir().glob("*/.secrets.json"))
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX umask 0777 directory mode semantics; Windows NTFS ignores umask",
+)
 @pytest.mark.parametrize("cleanup_fails", [False, True])
 def test_failed_job_directory_chmod_preserves_setup_error(monkeypatch, cleanup_fails):
     chmod = Path.chmod
@@ -235,7 +239,12 @@ def test_secrets_never_reach_the_record_but_reach_the_function(manager):
     directory = AdminJobs.job_dir(record["id"])
     assert record["inputs"] == {"model": "m1", "token": "<secret>"}
     assert "s3cret" not in (directory / "record.json").read_text()
-    assert oct((directory / ".secrets.json").stat().st_mode & 0o777) == "0o600"
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        assert is_private_path(directory / ".secrets.json")
+    else:
+        assert oct((directory / ".secrets.json").stat().st_mode & 0o777) == "0o600"
     seen = {}
 
     def function(inputs, progress, log):
@@ -916,12 +925,22 @@ def test_the_store_folders_and_files_are_private_whatever_the_umask(manager):
     finally:
         os.umask(previous)
     directory = AdminJobs.job_dir(record["id"])
-    assert AdminJobs.jobs_dir().stat().st_mode & 0o777 == 0o700
     modes = private_files(directory)
-    assert modes.pop(directory) == 0o700
-    assert {path.name for path in modes} >= {"record.json", "log.txt", ".lock"}
-    assert set(modes.values()) == {0o600}
-    assert AdminJobs.index_path().stat().st_mode & 0o777 == 0o600
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        assert is_private_path(AdminJobs.jobs_dir())
+        assert is_private_path(directory)
+        modes.pop(directory)
+        assert {path.name for path in modes} >= {"record.json", "log.txt", ".lock"}
+        assert all(is_private_path(path) for path in modes)
+        assert is_private_path(AdminJobs.index_path())
+    else:
+        assert AdminJobs.jobs_dir().stat().st_mode & 0o777 == 0o700
+        assert modes.pop(directory) == 0o700
+        assert {path.name for path in modes} >= {"record.json", "log.txt", ".lock"}
+        assert set(modes.values()) == {0o600}
+        assert AdminJobs.index_path().stat().st_mode & 0o777 == 0o600
 
 
 def test_a_job_id_never_builds_a_path_outside_the_store():
@@ -1107,6 +1126,10 @@ def test_pruning_retries_after_final_directory_removal_fails(
     assert not list(AdminJobs.jobs_dir().iterdir())
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX rmdir(2) ENOTDIR semantics; Win32 RemoveDirectoryW removes directory symlinks",
+)
 def test_pruning_does_not_follow_a_job_directory_substituted_during_removal(
     manager, clock, monkeypatch, tmp_path
 ):
@@ -1340,11 +1363,20 @@ def test_index_lock_enforces_private_parent_permissions(existing):
     if existing:
         parent.mkdir(parents=True)
         parent.chmod(0o775)
+        if os.name == "nt":
+            from dreamference.node.service_key import set_windows_acl
+
+            set_windows_acl(parent, private=False)
 
     previous = os.umask(0o002)
     try:
         with AdminJobs.index_locked():
-            assert parent.stat().st_mode & 0o777 == 0o700
+            if os.name == "nt":
+                from dreamference.node.service_key import is_private_path
+
+                assert is_private_path(parent)
+            else:
+                assert parent.stat().st_mode & 0o777 == 0o700
     finally:
         os.umask(previous)
 

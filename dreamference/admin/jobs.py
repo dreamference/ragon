@@ -44,6 +44,7 @@ from typing import Any, ClassVar, Final, TypeGuard, TypeVar, cast
 from dreamference.admin import catalogue
 from dreamference.admin.job_units import WINDOWS, NativeJobUnits
 from dreamference.config.file_lock import FileLock
+from dreamference.node.service_key import set_windows_acl
 
 JOB_ID: Final[re.Pattern] = re.compile(r"[0-9a-f]{16}")
 PRUNE_RECORD: Final[re.Pattern[str]] = re.compile(r"\.prune-([0-9a-f]{16})-[0-9]+-[0-9]+")
@@ -193,6 +194,7 @@ class AdminJobs:
         for folder in (store, directory) if directory != store else (store,):
             folder.mkdir(mode=PRIVATE_DIR_MODE, parents=True, exist_ok=True)
             folder.chmod(PRIVATE_DIR_MODE)
+            set_windows_acl(folder, private=True)
         return directory
 
     @staticmethod
@@ -2369,6 +2371,7 @@ class AdminJobs:
         path = cls.index_path(home)
         path.parent.mkdir(mode=PRIVATE_DIR_MODE, parents=True, exist_ok=True)
         path.parent.chmod(PRIVATE_DIR_MODE)
+        set_windows_acl(path.parent, private=True)
         lock = cls.private_open(
             path.with_name(f".{INDEX_FILE}.lock"), os.O_WRONLY | os.O_CREAT | os.O_APPEND
         )

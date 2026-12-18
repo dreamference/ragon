@@ -72,11 +72,27 @@ class Isolation:
         return space
 
     @staticmethod
-    def remove_owned_folder(folder: Path, identity: os.stat_result) -> None:
+    def _clear_readonly(
+        func: Callable[[str], object],
+        target: str,
+        exc: BaseException,
+    ) -> None:
+        if (
+            sys.platform == WINDOWS
+            and isinstance(exc, PermissionError)
+            and not Path(target).is_symlink()
+        ):
+            Path(target).chmod(stat.S_IWRITE)
+            func(target)
+            return
+        raise exc
+
+    @classmethod
+    def remove_owned_folder(cls, folder: Path, identity: os.stat_result) -> None:
         """Remove a task directory only while its filesystem identity still matches."""
         with contextlib.suppress(FileNotFoundError):
             if os.path.samestat(folder.lstat(), identity):
-                shutil.rmtree(folder)
+                shutil.rmtree(folder, onexc=cls._clear_readonly)
 
     def release(self, space: Space) -> None:
         """Remove the space's folders and its namespace."""

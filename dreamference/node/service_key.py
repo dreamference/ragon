@@ -6,7 +6,9 @@ key as `RAGON_API_KEY`. The key sits in `~/.config/dreamference/service-key`, mo
 """
 
 import contextlib
+import ctypes
 import os
+import re
 import stat
 from collections.abc import MutableMapping
 from pathlib import Path
@@ -18,6 +20,244 @@ if TYPE_CHECKING:
 KEY_VARIABLE: Final[str] = "RAGON_API_KEY"
 KEY_PREFIX: Final[str] = "sk-ragon-"
 KEY_NAME: Final[str] = "node"
+WINDOWS_OS_NAME: Final[str] = "nt"
+TOKEN_QUERY: Final[int] = 0x0008
+TOKEN_USER_CLASS: Final[int] = 1
+SE_FILE_OBJECT: Final[int] = 1
+SDDL_REVISION_1: Final[int] = 1
+DACL_SECURITY_INFORMATION: Final[int] = 0x04
+OWNER_AND_DACL_INFO: Final[int] = 0x05
+PROTECTED_DACL_INFO: Final[int] = 0x80000004
+ACE_FIELD_COUNT: Final[int] = 6
+ACE_TRUSTEE_INDEX: Final[int] = 5
+ACE_RIGHTS_INDEX: Final[int] = 2
+CAPABILITY_SID_PREFIX: Final[str] = "S-1-15-3-"
+TRAVERSE_SYNC_MASK: Final[str] = "0X100020"
+SYSTEM_SID: Final[str] = "S-1-5-18"
+ADMINS_SID: Final[str] = "S-1-5-32-544"
+OWNER_RIGHTS_SID: Final[str] = "S-1-3-4"
+NULL_DACL_TOKEN: Final[str] = "NO_ACCESS_CONTROL"
+ALLOW_ACE_TYPES: Final[frozenset[str]] = frozenset({"A", "XA"})
+ACE_PATTERN: Final[re.Pattern[str]] = re.compile(r"\(([^()]*)\)")
+
+
+def _win_dlls() -> tuple[ctypes.CDLL, ctypes.CDLL]:
+    from ctypes import wintypes
+
+    win_dll = ctypes.WinDLL  # type: ignore[attr-defined]
+    k32: ctypes.CDLL = win_dll("kernel32", use_last_error=True)
+    adv: ctypes.CDLL = win_dll("advapi32", use_last_error=True)
+    k32.GetCurrentProcess.argtypes = []
+    k32.GetCurrentProcess.restype = wintypes.HANDLE
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    k32.CloseHandle.restype = wintypes.BOOL
+    k32.LocalFree.argtypes = [wintypes.HLOCAL]
+    k32.LocalFree.restype = wintypes.HLOCAL
+    adv.OpenProcessToken.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.HANDLE),
+    ]
+    adv.OpenProcessToken.restype = wintypes.BOOL
+    adv.GetTokenInformation.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    adv.GetTokenInformation.restype = wintypes.BOOL
+    adv.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+    adv.ConvertSidToStringSidW.restype = wintypes.BOOL
+    adv.GetNamedSecurityInfoW.argtypes = [
+        wintypes.LPCWSTR,
+        ctypes.c_int,
+        wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    adv.GetNamedSecurityInfoW.restype = wintypes.DWORD
+    adv.ConvertSecurityDescriptorToStringSecurityDescriptorW.argtypes = [
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(wintypes.ULONG),
+    ]
+    adv.ConvertSecurityDescriptorToStringSecurityDescriptorW.restype = wintypes.BOOL
+    adv.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(wintypes.ULONG),
+    ]
+    adv.ConvertStringSecurityDescriptorToSecurityDescriptorW.restype = wintypes.BOOL
+    adv.GetSecurityDescriptorDacl.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(wintypes.BOOL),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(wintypes.BOOL),
+    ]
+    adv.GetSecurityDescriptorDacl.restype = wintypes.BOOL
+    adv.SetNamedSecurityInfoW.argtypes = [
+        wintypes.LPWSTR,
+        ctypes.c_int,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+    ]
+    adv.SetNamedSecurityInfoW.restype = wintypes.DWORD
+    return k32, adv
+
+
+def _sid_string(k32: ctypes.CDLL, adv: ctypes.CDLL, psid: int | None) -> str:
+    ptr = ctypes.c_void_p()
+    if not psid or not adv.ConvertSidToStringSidW(psid, ctypes.byref(ptr)) or not ptr.value:
+        raise OSError("ConvertSidToStringSidW failed")
+    try:
+        return ctypes.wstring_at(ptr.value)
+    finally:
+        k32.LocalFree(ptr.value)
+
+
+def _current_user_sid(k32: ctypes.CDLL, adv: ctypes.CDLL) -> str:
+    from ctypes import wintypes
+
+    token = wintypes.HANDLE()
+    if not adv.OpenProcessToken(k32.GetCurrentProcess(), TOKEN_QUERY, ctypes.byref(token)):
+        raise OSError("OpenProcessToken failed")
+    try:
+        size = wintypes.DWORD(0)
+        adv.GetTokenInformation(token, TOKEN_USER_CLASS, None, 0, ctypes.byref(size))
+        buf = ctypes.create_string_buffer(size.value)
+        if not adv.GetTokenInformation(
+            token, TOKEN_USER_CLASS, buf, size.value, ctypes.byref(size)
+        ):
+            raise OSError("GetTokenInformation failed")
+        psid = ctypes.c_void_p.from_buffer(buf).value
+        return _sid_string(k32, adv, psid)
+    finally:
+        k32.CloseHandle(token)
+
+
+def _sddl_allows_only_owner(sddl: str, user_sid: str) -> bool:
+    if NULL_DACL_TOKEN in sddl:
+        return False
+    allowed = {"SY", "BA", "OW", SYSTEM_SID, ADMINS_SID, OWNER_RIGHTS_SID, user_sid}
+    for ace in ACE_PATTERN.findall(sddl):
+        parts = ace.split(";")
+        if len(parts) != ACE_FIELD_COUNT or parts[0] not in ALLOW_ACE_TYPES:
+            continue
+        who = parts[ACE_TRUSTEE_INDEX].upper()
+        rights = parts[ACE_RIGHTS_INDEX].upper()
+        if who.startswith(CAPABILITY_SID_PREFIX) and rights == TRAVERSE_SYNC_MASK:
+            continue
+        if who not in allowed:
+            return False
+    return True
+
+
+def _windows_is_private(path: Path) -> bool:
+    try:
+        k32, adv = _win_dlls()
+        user_sid = _current_user_sid(k32, adv).upper()
+    except OSError:
+        return False
+    owner = ctypes.c_void_p()
+    dacl = ctypes.c_void_p()
+    sd = ctypes.c_void_p()
+    rc = adv.GetNamedSecurityInfoW(
+        str(path),
+        SE_FILE_OBJECT,
+        OWNER_AND_DACL_INFO,
+        ctypes.byref(owner),
+        None,
+        ctypes.byref(dacl),
+        None,
+        ctypes.byref(sd),
+    )
+    if rc != 0:
+        return False
+    try:
+        owner_sid = _sid_string(k32, adv, owner.value).upper()
+        if owner_sid not in {user_sid, ADMINS_SID, SYSTEM_SID}:
+            return False
+        sddl_ptr = ctypes.c_void_p()
+        if not adv.ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            sd.value, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, ctypes.byref(sddl_ptr), None
+        ):
+            return False
+        try:
+            sddl = ctypes.wstring_at(sddl_ptr.value) if sddl_ptr.value else ""
+        finally:
+            k32.LocalFree(sddl_ptr.value)
+    except OSError:
+        return False
+    finally:
+        k32.LocalFree(sd.value)
+    return bool(sddl) and _sddl_allows_only_owner(sddl, user_sid)
+
+
+def is_private_path(path: Path) -> bool:
+    """Whether `path` is owned by the current user and closed to group and other principals.
+
+    Args:
+        path: The file or directory to inspect.
+
+    Returns:
+        bool: True when only the owner (plus SYSTEM/Administrators on Windows) can access `path`.
+    """
+    try:
+        info = path.stat()
+    except OSError:
+        return False
+    if os.name == WINDOWS_OS_NAME:
+        return _windows_is_private(path)
+    return not (info.st_mode & (stat.S_IRWXG | stat.S_IRWXO)) and info.st_uid == os.getuid()
+
+
+def set_windows_acl(path: Path, *, private: bool = True) -> None:
+    r"""Sets an explicit protected NTFS DACL on Windows; no-op on POSIX.
+
+    Args:
+        path: The file or directory whose DACL to update.
+        private: True to restrict to SYSTEM, Administrators, and current user; False to also
+            grant read access to `BUILTIN\Users`.
+    """
+    if os.name != WINDOWS_OS_NAME:
+        return
+    from ctypes import wintypes
+
+    k32, adv = _win_dlls()
+    user_sid = _current_user_sid(k32, adv)
+    inh = "OICI" if path.is_dir() else ""
+    extra = "" if private else f"(A;{inh};FR;;;BU)"
+    sddl = f"D:P(A;{inh};FA;;;SY)(A;{inh};FA;;;BA)(A;{inh};FA;;;{user_sid}){extra}"
+    sd = ctypes.c_void_p()
+    if not adv.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        sddl, SDDL_REVISION_1, ctypes.byref(sd), None
+    ):
+        raise OSError("ConvertStringSecurityDescriptorToSecurityDescriptorW failed")
+    try:
+        present = wintypes.BOOL()
+        defaulted = wintypes.BOOL()
+        dacl = ctypes.c_void_p()
+        if not adv.GetSecurityDescriptorDacl(
+            sd.value, ctypes.byref(present), ctypes.byref(dacl), ctypes.byref(defaulted)
+        ):
+            raise OSError("GetSecurityDescriptorDacl failed")
+        rc = adv.SetNamedSecurityInfoW(
+            str(path), SE_FILE_OBJECT, PROTECTED_DACL_INFO, None, None, dacl.value, None
+        )
+        if rc != 0:
+            raise OSError(rc, f"SetNamedSecurityInfoW failed: {rc}")
+    finally:
+        k32.LocalFree(sd.value)
 
 
 class ServiceKey:
@@ -42,11 +282,10 @@ class ServiceKey:
         """
         path = cls.path()
         try:
-            info = path.stat()
             text = path.read_text().strip()
         except OSError:
             return None
-        if info.st_mode & (stat.S_IRWXG | stat.S_IRWXO) or info.st_uid != os.getuid():
+        if not is_private_path(path):
             return None
         return text if text.startswith(KEY_PREFIX) else None
 
@@ -117,4 +356,5 @@ class ServiceKey:
         descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(descriptor, "w") as handle:
             handle.write(key + "\n")
+        set_windows_acl(temporary, private=True)
         temporary.replace(path)

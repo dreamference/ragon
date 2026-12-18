@@ -45,11 +45,19 @@ GROUP = (OLD, NEW, MEMBER, OTHER)
 def at(home: Path) -> Iterator[None]:
     """Runs the block as the node whose home is `home`."""
     before = os.environ["HOME"]
+    before_profile = os.environ.get("USERPROFILE")
     os.environ["HOME"] = str(home)
+    if os.name == "nt":
+        os.environ["USERPROFILE"] = str(home)
     try:
         yield
     finally:
         os.environ["HOME"] = before
+        if os.name == "nt":
+            if before_profile is None:
+                os.environ.pop("USERPROFILE", None)
+            else:
+                os.environ["USERPROFILE"] = before_profile
 
 
 @pytest.fixture(scope="module")
@@ -314,7 +322,7 @@ def test_a_member_hop_verifies_against_the_key_the_move_wrote(group):
     assert not group.accepts(OLD, MEMBER)
     assert not group.accepts(OLD, NEW), "the sealed new primary still takes the old one's envelope"
     pem = group.homes[MEMBER] / ".config/dreamference/primary-jwt.pub.pem"
-    assert pem.stat().st_mode & 0o777 == 0o644
+    assert pem.is_file() if os.name == "nt" else pem.stat().st_mode & 0o777 == 0o644
 
 
 def primaries(run: FakeGroup) -> list[str]:

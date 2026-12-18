@@ -4,6 +4,7 @@ import argparse
 import http.client
 import io
 import json
+import os
 import secrets
 import urllib.parse
 
@@ -438,7 +439,12 @@ def test_pinning_a_primary_keeps_the_node_s_service_key(monkeypatch):
     AccountsMigrate.register_node_key(entry, NODE)
     assert seen == [("POST", "/ragon/v1/nodes", {"node_id": NODE})], "once: the key is kept"
     assert ServiceKey.read() == "sk-ragon-from-primary"
-    assert ServiceKey.path().stat().st_mode & 0o077 == 0
+    if os.name == "nt":
+        from dreamference.node.service_key import is_private_path
+
+        assert is_private_path(ServiceKey.path())
+    else:
+        assert ServiceKey.path().stat().st_mode & 0o077 == 0
 
 
 def test_a_primary_that_is_down_does_not_fail_the_pin(monkeypatch, capsys):

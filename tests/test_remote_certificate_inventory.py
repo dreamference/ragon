@@ -64,6 +64,10 @@ def local_node(monkeypatch, tmp_path):
 
 @pytest.fixture
 def overlay(local_node):
+    import shutil
+
+    if shutil.which("openssl") is None:
+        pytest.skip("RemoteCertificateAuthority shells out to openssl")
     record = {
         "dns_name": BOX,
         "overlay_name": RemoteSettings.overlay_name(NODE_ID),

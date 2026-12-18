@@ -172,8 +172,11 @@ def test_check_passes_once_set_up_and_never_prints_the_token(tmp_path: Path) -> 
 
 
 def test_a_readable_token_file_is_refused_without_printing_it(tmp_path: Path) -> None:
+    from dreamference.node.service_key import set_windows_acl
+
     secrets = _setup(tmp_path / "s", token="SECRET-TOKEN-VALUE")
     (secrets / "discord-test-bot-token").chmod(0o640)
+    set_windows_acl(secrets / "discord-test-bot-token", private=False)
     done = _harness("--check", secrets=secrets)
     assert done.returncode not in (0, 4) and "mode 600" in done.stderr
     assert "SECRET-TOKEN-VALUE" not in done.stdout + done.stderr
