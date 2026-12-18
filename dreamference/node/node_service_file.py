@@ -10,7 +10,7 @@ enabled is never advertised by a side effect.
 import re
 from html import escape, unescape
 from pathlib import Path
-from typing import Any, Final
+from typing import Final, cast
 
 from dreamference.node.node_settings import DISPLAY_NAME_RECORD
 
@@ -227,8 +227,8 @@ class NodeServiceFile:
         port: int | None = None,
         main: bool | None = None,
         version: str | None = None,
-        web_port: Any = KEEP,
-        search_port: Any = KEEP,
+        web_port: object = KEEP,
+        search_port: object = KEEP,
         remote: object = KEEP,
         forge: object = KEEP,
         auth_primary: bool | None = None,
@@ -268,10 +268,10 @@ class NodeServiceFile:
             state=state or current.get("state", "stopped"),
             web_port=(int(current["web"]) if current.get("web", "").isdigit() else None)
             if web_port is KEEP
-            else web_port,
+            else (None if web_port is None else int(cast("int", web_port))),
             search_port=(int(current["search"]) if current.get("search", "").isdigit() else None)
             if search_port is KEEP
-            else search_port,
+            else (None if search_port is None else int(cast("int", search_port))),
             main=(MAIN_RECORD in current) if main is None else main,
             remote=(current.get("remote") or None)
             if remote is KEEP
