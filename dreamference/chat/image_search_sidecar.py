@@ -215,7 +215,7 @@ class ImageSearchSidecar:
         return [
             "docker", "run", "-d", *ContainerLogOptions.args("image-search"), "--name", IMAGE_SEARCH_CONTAINER_NAME,
             "--restart", "unless-stopped", "--network", SIDECAR_NETWORK,
-            "--user", f"{os.getuid()}:{os.getgid()}",
+            *(["--user", f"{os.getuid()}:{os.getgid()}"] if hasattr(os, "getuid") and hasattr(os, "getgid") else []),
             "-v", f"{IMAGE_SEARCH_DATA_DIR}:/config",
             "-p", f"127.0.0.1:{IMAGE_SEARCH_HOST_PORT}:8768",
             "-e", "RAGON_IMAGE_SECRET",
