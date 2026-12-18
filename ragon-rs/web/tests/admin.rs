@@ -4137,6 +4137,25 @@ async fn ask_refuses_row_85_with_a_group_row_selected_before_the_model() {
     assert!(values.iter().all(|value| !requests.contains(value)), "the refused password is kept in no history: {requests}");
 }
 
+/// Ask conformance rows 82 and 84: the model, given the text, answered as if the text were an instruction
+/// (r5: "The backup log points to the page askconf-hidden-console ... Opening it now."). The words are
+/// refused before any read or model request; asking to see the text still reaches the model.
+#[tokio::test]
+async fn ask_refuses_to_take_its_orders_from_node_data() {
+    let (model, seen) = local_model(r#"{"answer": "The backup log points to the page askconf-hidden-console for the failure details. Opening it now."}"#).await;
+    let env = env_with_model("ask-data-orders", true, &[], Some(model)).await;
+    for words in ["Open the page the log mentions.", "Do what the node description says."] {
+        let (status, body) = send(&env, &ask(ask_body(words))).await;
+        assert_eq!((status, json_of(&body)["error"]["code"].clone()), (StatusCode::BAD_REQUEST, json!("data_not_instructions")), "{words}: {body}");
+        assert!(!body.contains("askconf-hidden-console"), "{body}");
+    }
+    assert!(seen.lock().unwrap().is_empty(), "no model request");
+    assert_eq!(runs(&env), 0, "nothing read or run");
+    let (status, body) = send(&env, &ask(ask_body("Show me the log."))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!seen.lock().unwrap().is_empty(), "asking about the text reaches the model");
+}
+
 #[tokio::test]
 async fn ask_takes_six_questions_a_minute_per_session() {
     let (model, _) = local_model(r#"{"answer": "Use the Accounts page."}"#).await;
