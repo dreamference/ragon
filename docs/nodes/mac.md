@@ -8,7 +8,7 @@ The speed table below is generated from dated measurements (10 December 2026 on 
 
 | Item | Requirement |
 | --- | --- |
-| Apple silicon chip | **Apple M5 Max** or **Apple M5 Pro** (full speed); an older Apple silicon chip with at least 48 GB is admitted as slower |
+| Apple silicon chip | **Apple M5 Max** or **Apple M5 Pro** (full speed); an older Apple silicon chip with at least 48 GB is admitted as slower, labelled **Slower mode** ([below](#slower-mode)) |
 | Unified memory | **64 GB** (entry tier) or **128 GB** (full tier) |
 | Operating system | macOS 27.2 or newer (`arm64`) |
 | Macs below 36 GB | The installer and `ragon server` start with a clear warning (expect one short conversation at a time, and requests refused while other apps use memory); they are not refused |
@@ -60,6 +60,31 @@ Once the node runs, the model listens on port 8000 on your local network, not on
 - **Model serving only.** Jobs, pairing, model sync, Night Shift, search, voice and the forge do not run on a Mac node in 0.9.10; other computers use its model.
 
 The first two are recorded as "not in 0.9.10 scope" by the Mac node's acceptance gate, not as passed checks.
+
+## Slower mode on older Apple silicon {#slower-mode}
+
+An Apple silicon chip older than the M5 (M1 to M4) has no M5 matrix units, so the engine runs its slower path there: the same model and the same weights, with answers coming more slowly than on an M5. Ragon labels such a node **Slower mode**.
+
+The node runs in one of three modes, set when it is installed:
+
+| Mode | What it does |
+| --- | --- |
+| `standard` | Serves as many conversations at once as the memory's tier plans (two from 64 GB). |
+| `slower` | Serves **one conversation at a time**: a second conversation waits for the first instead of sharing the GPU with it, so each answer comes at the speed of one conversation. |
+| `slower-fp8` | `slower`, with the projection weights kept in FP8 as shipped (`RAGON_METAL_PROJ=fp8`) instead of the Mac's 4-bit format. |
+
+The release decides which mode the installer gives older chips (in this release: `standard`); an M5 always installs `standard`. To choose the mode yourself, set `RAGON_MAC_MODE` for the installer; the node keeps it until you install again:
+
+```bash
+curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | RAGON_MAC_MODE=slower bash -s -- --role node
+```
+
+`ragon server run|install|start` read the same variable (`standard` or `slower`) when you run the node by hand.
+
+What you see:
+
+- **The installer** prints `⚠️  Slower mode: one conversation at a time (a second one waits for the first) (slower)` in its checks, and names the mode in the node daemon's line.
+- **`ragon`** on any computer that uses the node prints, when a session starts: `Slower mode: the node's Mac is older Apple silicon, so answers come more slowly than on an M5, and it serves one conversation at a time (a second one waits for the first).` In the `standard` mode the line ends after "than on an M5." The label comes from what the node's engine reports it runs (`gpu_path` `fallback` in its `/model_info`), never from the chip's name, so an engine that does not report it shows no label.
 
 ## Where it is slower today
 
