@@ -306,5 +306,5 @@ class NightShiftReport:
         while path.exists():
             path = reports / f"{started:%Y-%m-%d}-{counter}.md"
             counter += 1
-        path.write_text(text)
+        path.write_text(text, encoding="utf-8")
         return path

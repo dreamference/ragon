@@ -189,12 +189,14 @@ def test_the_regression_filter_picks_the_attempt_whose_tests_pass_and_only_it_is
         == "night: Add hello.txt"
     )
     assert not any((bon["night"] / "worktrees").iterdir())
-    assert "bye" in (bon["night"] / "logs" / "20151001-0100-abc-a1.diff").read_text()
+    assert "bye" in (bon["night"] / "logs" / "20151001-0100-abc-a1.diff").read_text(
+        encoding="utf-8"
+    )
     # Nothing merged, the checkout untouched.
     assert git(bon["repo"], "rev-parse", "HEAD").stdout == head
     assert git(bon["repo"], "status", "--porcelain").stdout == ""
     # Three sessions of their own, each in its own worktree.
-    execs = [json.loads(line) for line in bon["calls"].read_text().splitlines()]
+    execs = [json.loads(line) for line in bon["calls"].read_text(encoding="utf-8").splitlines()]
     assert [c[c.index("-C") + 1].rsplit("-", 1)[1] for c in execs] == ["a1", "a2", "a3"]
     assert not any("resume" in c for c in execs)
 
@@ -207,7 +209,7 @@ def test_the_chosen_attempts_commit_runs_its_hooks_in_the_sandbox(bon, monkeypat
     hooks = bon["repo"] / ".husky" / "_"
     hooks.mkdir(parents=True)
     for name in ("pre-commit", "post-checkout", "reference-transaction"):
-        (hooks / name).write_text(HOSTILE_HOOK)
+        (hooks / name).write_text(HOSTILE_HOOK, encoding="utf-8")
         (hooks / name).chmod(0o755)
     git(bon["repo"], "add", "-A")
     git(bon["repo"], "commit", "-q", "-m", "hooks")
@@ -215,7 +217,7 @@ def test_the_chosen_attempts_commit_runs_its_hooks_in_the_sandbox(bon, monkeypat
     escaped.unlink(missing_ok=True)  # The setup's own commit ran them, outside the runner.
     status, record, _ = run_best_of(bon, monkeypatch, ["bad", "good", "bad"])
     assert status == "done", record["result"]
-    assert not escaped.exists(), escaped.read_text()
+    assert not escaped.exists(), escaped.read_text(encoding="utf-8")
     branch = record["result"]["branch"]
     assert git(bon["repo"], "show", f"{branch}:hooked.txt").stdout == "hooked\n"
     assert git(bon["repo"], "show", f"{branch}:hello.txt").stdout == "hi\n"
@@ -233,7 +235,7 @@ def test_when_every_attempt_passes_the_judge_picks_and_the_report_names_every_at
     assert all(issue == "Add hello.txt" for _, _, issue in bon["judged"])  # the task is the issue
     assert best["points"]["a2"] > best["points"]["a1"]
     assert git(bon["repo"], "show", "night/20151001-0100-abc:hello.txt").stdout == "hi GOOD\n"
-    assert len(Path(best["judge_log"]).read_text().splitlines()) == 3
+    assert len(Path(best["judge_log"]).read_text(encoding="utf-8").splitlines()) == 3
     report = NightShiftReport.render(datetime.now(), [record], [])
     assert "- Best of 3: 3 of 3 attempts ran; chose attempt 2 by judge; points a1" in report
     assert "  - Judge: 3 call(s)" in report
@@ -661,7 +663,7 @@ def test_an_attempt_starts_from_the_base_whatever_an_earlier_run_left(bon, monke
     left = bon["night"] / "worktrees" / "20151001-0100-abc-a1"
     left.parent.mkdir(parents=True, exist_ok=True)
     git(bon["repo"], "worktree", "add", "-q", "-b", "night/20151001-0100-abc-a1", str(left))
-    (left / "stray.txt").write_text("from a broken run\n")
+    (left / "stray.txt").write_text("from a broken run\n", encoding="utf-8")
     git(left, "add", "stray.txt")
     git(left, "commit", "-qm", "stray")
     status, record, _ = run_best_of(bon, monkeypatch, ["good", "bad", "bad"])
@@ -687,7 +689,7 @@ def test_an_attempt_the_window_ended_is_interrupted_not_a_candidate(bon):
         bon["night"], record, NightShiftSettings({}), bon["ragon"], time.time() + 60, attempt=1
     )
     assert run._prepare_worktree() is None
-    (run.worktree / "hello.txt").write_text("hi\n")
+    (run.worktree / "hello.txt").write_text("hi\n", encoding="utf-8")
     assert run._interrupted() == "candidate"  # its own time ran out: what it changed is a candidate
     run.stop_event.set()
     assert run._interrupted() == "interrupted" and run.outcome["status"] == "interrupted"
@@ -697,12 +699,14 @@ def test_an_attempt_of_a_task_being_dropped_stops_before_it_runs(bon, monkeypatc
     monkeypatch.setenv("FAKE_BON_PLAN", json.dumps(["good"]))
     record = queue(bon["night"], bon["repo"], test=TEST)
     path = bon["night"] / "tasks" / f"{record['id']}.json"
-    path.write_text(json.dumps(dict(json.loads(path.read_text()), status="cancel-requested")))
+    path.write_text(
+        json.dumps(dict(json.loads(path.read_text()), status="cancel-requested")), encoding="utf-8"
+    )
     run = NightShiftTaskRun(
         bon["night"], record, NightShiftSettings({}), bon["ragon"], time.time() + 60, attempt=1
     )
     assert run.run() == "cancelled" and run.outcome["status"] == "cancelled"
-    assert not bon["calls"].exists() or bon["calls"].read_text() == ""
+    assert not bon["calls"].exists() or bon["calls"].read_text(encoding="utf-8") == ""
 
 
 def test_the_scope_of_a_best_of_run_is_its_working_attempts(bon):
@@ -870,7 +874,7 @@ def test_a_whole_night_runs_best_of_three_through_the_scheduler(bon, fake_host, 
     assert [t["status"] for t in tasks] == ["done", "done"]
     assert [t["result"]["best_of"]["chosen"] for t in tasks] == [2, 2]
     assert branches(bon["repo"]) == ["night/20151001-0100-c00", "night/20151001-0100-c10"]
-    report = next((bon["night"] / "reports").glob("*.md")).read_text()
+    report = next((bon["night"] / "reports").glob("*.md")).read_text(encoding="utf-8")
     assert report.count("- Best of 3: 3 of 3 attempts ran; chose attempt 2 by judge") == 2
 
 
@@ -1005,7 +1009,7 @@ def test_server_judge_asks_the_model_once_and_reads_a_reasoning_only_answer():
 
 def attempt_prompts(bon):
     """The first prompt of every session, by attempt number."""
-    execs = [json.loads(line) for line in bon["calls"].read_text().splitlines()]
+    execs = [json.loads(line) for line in bon["calls"].read_text(encoding="utf-8").splitlines()]
     return {int(c[c.index("-C") + 1].rsplit("-a", 1)[1]): c[-1] for c in execs}
 
 

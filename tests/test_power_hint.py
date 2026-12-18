@@ -10,7 +10,7 @@ SENTENCE = (
 
 
 def test_the_windows_node_summary_says_it_once() -> None:
-    script = (ROOT / "install.ps1").read_text()
+    script = (ROOT / "install.ps1").read_text(encoding="utf-8")
     said = "Say 'Power: " + SENTENCE.replace("'", "''") + ".'"
     assert script.count(said) == 1
     # In the node's final summary, before the client's closing lines.
@@ -22,8 +22,8 @@ def test_the_windows_node_summary_says_it_once() -> None:
 
 
 def test_doctor_and_the_linux_installer_say_the_same_sentence() -> None:
-    rust = (ROOT / "ragon-rs/src/power_hint.rs").read_text()
+    rust = (ROOT / "ragon-rs/src/power_hint.rs").read_text(encoding="utf-8")
     literal = rust[rust.index('= "for the node') + 3 : rust.index('cannot set it";')]
     assert literal.replace("\\\n", "").replace('\\"', '"') + "cannot set it" == SENTENCE
-    shell = (ROOT / "install.sh").read_text()
+    shell = (ROOT / "install.sh").read_text(encoding="utf-8")
     assert shell.replace('\\"', '"').count(SENTENCE) == 1

@@ -707,7 +707,7 @@ def drops_of(codex_home: Path | None) -> dict[str, int]:
         path = codex_home / name
         if not path.is_file():
             continue
-        for line in path.read_text(errors="replace").splitlines():
+        for line in path.read_text(errors="replace", encoding="utf-8").splitlines():
             try:
                 entry = json.loads(line)
             except json.JSONDecodeError:
@@ -881,6 +881,7 @@ def git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProce
         check=check,
         capture_output=True,
         text=True,
+        encoding="utf-8",
     )
 
 
@@ -933,11 +934,11 @@ def setup_click(repo: Path, cache: Path) -> None:
     mirror = click_mirror(cache)
     subprocess.run(["git", "clone", "-q", str(mirror), str(repo)], check=True, capture_output=True)
     config = repo / "setup.cfg"
-    text = config.read_text()
+    text = config.read_text(encoding="utf-8")
     text = text.replace(
         "filterwarnings =\n    error\n", "filterwarnings =\n    default\npythonpath = src\n"
     )
-    config.write_text(text)
+    config.write_text(text, encoding="utf-8")
     # 8.1.7's light-import test lists the standard modules `import click` may load, and Python 3.12
     # loads others (`collections.abc`, `__future__`): a failure the task did not cause, and one the
     # agent would stop to chase. Skipped in the base.
@@ -948,7 +949,8 @@ def setup_click(repo: Path, cache: Path) -> None:
             "def test_light_imports",
             '@pytest.mark.skip(reason="bench base: depends on the interpreter")\ndef test_light_imports',
             1,
-        )
+        ),
+        encoding="utf-8",
     )
     git(
         repo,
@@ -973,6 +975,7 @@ def _run_pytest(repo: Path, python: str, *args: str) -> dict[str, Any]:
             cwd=repo,
             capture_output=True,
             text=True,
+            encoding="utf-8",
             timeout=900,
             stdin=subprocess.DEVNULL,
         )
@@ -1274,9 +1277,11 @@ def prepare_session(plan: SessionPlan, python: str, cache: Path) -> Path:
     home = plan.root / "home"
     home.mkdir()
     # Only the trust entry: the launcher writes the provider itself (test_a_fresh_home_opens_on_the_composer).
-    (home / "config.toml").write_text(f'[projects."{repo}"]\ntrust_level = "trusted"\n')
+    (home / "config.toml").write_text(
+        f'[projects."{repo}"]\ntrust_level = "trusted"\n', encoding="utf-8"
+    )
     (plan.root / "dreamference.toml").write_text(
-        "# Empty on purpose: the bench runs on the product's defaults.\n"
+        "# Empty on purpose: the bench runs on the product's defaults.\n", encoding="utf-8"
     )
     return repo
 
@@ -1454,7 +1459,7 @@ def run_session(
                     return
                 if not turn_end_compaction_showing(tail.records, consumed["shown_ms"]):
                     return
-                (plan.root / "probe-screen.txt").write_text(session.text())
+                (plan.root / "probe-screen.txt").write_text(session.text(), encoding="utf-8")
                 text = texts[consumed["next"]]
                 session.type_text(text, PROBE_KEYS[plan.probe_key])
                 probe.update(
@@ -1497,7 +1502,7 @@ def run_session(
         else:
             result["status"] = "complete"
     finally:
-        (plan.root / "screen.txt").write_text(session.text())
+        (plan.root / "screen.txt").write_text(session.text(), encoding="utf-8")
         session.close()
         result["ended"] = datetime.now().isoformat(timespec="seconds")
         result["wall_s"] = round(time.monotonic() - begin, 1)
@@ -1828,7 +1833,9 @@ def dry_run(
             server.stop()
         requests[arm] = server.requests
         tools = server.tools or tools
-        (plan.root / "session.json").write_text(json.dumps(sessions[-1], indent=1, default=str))
+        (plan.root / "session.json").write_text(
+            json.dumps(sessions[-1], indent=1, default=str), encoding="utf-8"
+        )
     by_arm = {session["arm"]: session for session in sessions}
     off = by_arm.get("off", {})
     tool_checks = {arm: compaction_tools_checks(requests.get(arm, [])) for arm in ARMS}
@@ -1893,7 +1900,7 @@ def dry_run(
 
 def _tiny_repo(repo: Path) -> None:
     repo.mkdir(parents=True)
-    (repo / "README.md").write_text("dry run\n")
+    (repo / "README.md").write_text("dry run\n", encoding="utf-8")
     git(repo, "init", "-q")
     git(repo, "add", "-A")
     git(repo, "commit", "-qm", "base")
@@ -2415,7 +2422,7 @@ def command_preflight(options: argparse.Namespace) -> int:
     )
     ok &= not missing and info["code_mode_host_beside"]
     label = (
-        Path("/proc/self/attr/current").read_text(errors="replace").strip()
+        Path("/proc/self/attr/current").read_text(errors="replace", encoding="utf-8").strip()
         if Path("/proc/self/attr/current").exists()
         else "?"
     )
@@ -2452,11 +2459,11 @@ def load_sessions(out: Path) -> list[dict[str, Any]]:
     sessions = []
     for path in sorted(out.glob("*/session.json")):
         try:
-            sessions.append(json.loads(path.read_text()))
+            sessions.append(json.loads(path.read_text(encoding="utf-8")))
         except (OSError, json.JSONDecodeError):
             continue
     order = (
-        json.loads((out / "meta.json").read_text()).get("order", [])
+        json.loads((out / "meta.json").read_text(encoding="utf-8")).get("order", [])
         if (out / "meta.json").exists()
         else []
     )
@@ -2480,9 +2487,10 @@ def write_outputs(out: Path, meta: dict[str, Any], sessions: list[dict[str, Any]
             },
             indent=1,
             default=str,
-        )
+        ),
+        encoding="utf-8",
     )
-    (out / "report.md").write_text(render_report(meta, sessions))
+    (out / "report.md").write_text(render_report(meta, sessions), encoding="utf-8")
 
 
 def plans_for(
@@ -2566,7 +2574,7 @@ def command_run(options: argparse.Namespace) -> int:
         "code_tools": not options.no_code_tools,
         "docs": not options.no_docs,
     }
-    (out / "meta.json").write_text(json.dumps(meta, indent=1))
+    (out / "meta.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
     for plan in plans:
         if (plan.root / "session.json").exists() and not options.redo:
             print(f"⏭️  {plan.label}: already measured")
@@ -2605,7 +2613,9 @@ def command_run(options: argparse.Namespace) -> int:
                 "rep": plan.rep,
                 "status": f"driver error: {error!r}",
             }
-        (plan.root / "session.json").write_text(json.dumps(result, indent=1, default=str))
+        (plan.root / "session.json").write_text(
+            json.dumps(result, indent=1, default=str), encoding="utf-8"
+        )
         counts = result.get("counts", {})
         hits = [c.get("cache_hit") for c in result.get("compactions", [])]
         print(
@@ -2622,7 +2632,11 @@ def command_run(options: argparse.Namespace) -> int:
 def command_report(options: argparse.Namespace) -> int:
     """Re-analyzes every session's rollout under `--out` and rewrites the outputs."""
     out = Path(options.out).expanduser()
-    meta = json.loads((out / "meta.json").read_text()) if (out / "meta.json").exists() else {}
+    meta = (
+        json.loads((out / "meta.json").read_text(encoding="utf-8"))
+        if (out / "meta.json").exists()
+        else {}
+    )
     sessions = load_sessions(out)
     for session in sessions:
         rollout = find_rollout(out / session["label"] / "home")
@@ -2661,9 +2675,9 @@ def command_dry_run(options: argparse.Namespace) -> int:
         "summary_words": SUMMARY_WORDS,
         "order": [f"dry-run-{arm}-1" for arm in ARMS],
     }
-    (out / "meta.json").write_text(json.dumps(meta, indent=1))
+    (out / "meta.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
     result = dry_run(out, ragon, probe_key=options.probe_key)
-    (out / "dry-run.json").write_text(json.dumps(result, indent=1, default=str))
+    (out / "dry-run.json").write_text(json.dumps(result, indent=1, default=str), encoding="utf-8")
     write_outputs(out, meta, load_sessions(out))
     for name, passed in result["checks"].items():
         print(f"{'✅' if passed else '❌'} {name}")

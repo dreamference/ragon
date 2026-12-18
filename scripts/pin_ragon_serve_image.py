@@ -82,7 +82,11 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--check", action="store_true", help="print the diff, write nothing")
     parser.add_argument("--registry", type=Path, default=REGISTRY, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
-    old = args.registry.read_text()
+    for stream in (sys.stdout, sys.stderr):
+        # A Windows pipe defaults to cp1252, which has no emoji.
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
+    old = args.registry.read_text(encoding="utf-8")
     try:
         new = repin(
             old, args.commit, args.digest, [f for f in args.features.split(",") if f], args.platform
@@ -94,7 +98,7 @@ def main(argv: list[str]) -> int:
         difflib.unified_diff(old.splitlines(True), new.splitlines(True), "old", "new", n=0)
     )
     if not args.check:
-        args.registry.write_text(new)
+        args.registry.write_text(new, encoding="utf-8")
         print("✅ pinned; now update the prose and the test constants")
     return 0
 

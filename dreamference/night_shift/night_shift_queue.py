@@ -204,7 +204,7 @@ class NightShiftQueue:
             return None
         lock_path = directory / "runner.lock"
         try:
-            return lock_path.read_text().strip() or "a run"
+            return lock_path.read_text(encoding="utf-8").strip() or "a run"
         except PermissionError:
             if os.name == NT:
                 return cls._read_windows_locked_holder(lock_path)
@@ -259,7 +259,7 @@ class NightShiftQueue:
     @classmethod
     def _read(cls, path: Path) -> dict[str, Any] | None:
         try:
-            record = json.loads(path.read_text())
+            record = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return None
         return record if isinstance(record, dict) else None
@@ -267,5 +267,7 @@ class NightShiftQueue:
     @classmethod
     def _write_atomically(cls, path: Path, record: dict[str, Any]) -> None:
         staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-        staging.write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n")
+        staging.write_text(
+            json.dumps(record, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
         Path(staging).replace(path)

@@ -140,7 +140,7 @@ class FleetBundle:
             and cls._sha256(bundle / FIT_SCRIPT) == fit_digest
         ):
             return bundle
-        installer = (checkout / "install.sh").read_text()
+        installer = (checkout / "install.sh").read_text(encoding="utf-8")
         pin = '\nCHECKOUT_FIT_SHA256=""\n'
         if pin not in installer:
             _say("❌ Could not build the checkout bundle: install.sh has no fit checksum field.")
@@ -160,8 +160,10 @@ class FleetBundle:
             ):
                 shutil.copyfileobj(raw, packed)
             sums.append(f"{cls._sha256(asset)}  {asset.name}")
-        (staging / f"ragon-{target}.sha256sums").write_text("\n".join(sums) + "\n")
-        (staging / "install.sh").write_text(installer)
+        (staging / f"ragon-{target}.sha256sums").write_text(
+            "\n".join(sums) + "\n", encoding="utf-8"
+        )
+        (staging / "install.sh").write_text(installer, encoding="utf-8")
         (staging / FIT_SCRIPT).write_bytes(fit)
         wheel = subprocess.run(
             [
@@ -177,12 +179,13 @@ class FleetBundle:
             ],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             check=False,
         )
         if wheel.returncode != 0 or not any(staging.glob("dreamference-*.whl")):
             _say(f"❌ Could not build a wheel of this checkout: {wheel.stderr.strip()[-300:]}")
             return None
-        (staging / "VERSION").write_text(f"this-{digest[:12]}\n")
+        (staging / "VERSION").write_text(f"this-{digest[:12]}\n", encoding="utf-8")
         shutil.rmtree(bundle, ignore_errors=True)
         staging.rename(bundle)
         return bundle
@@ -255,7 +258,7 @@ class FleetBundle:
         result = subprocess.run(command, capture_output=True, text=True, check=False)
         if result.returncode != 0:
             raise OSError(f"Could not download the release: {result.stderr.strip()[-300:]}")
-        (bundle / "VERSION").write_text(f"{tag}\n")
+        (bundle / "VERSION").write_text(f"{tag}\n", encoding="utf-8")
         return tag
 
     @classmethod
@@ -304,6 +307,7 @@ class FleetBundle:
             ["gh", "release", "view", "-R", RELEASE_REPO, "--json", "tagName", "-q", ".tagName"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             check=False,
         )
         tag = result.stdout.strip()
@@ -356,7 +360,7 @@ class FleetBundle:
             str: What it records as its version (`this-<digest>` or a release tag).
         """
         try:
-            return (bundle / "VERSION").read_text().strip()
+            return (bundle / "VERSION").read_text(encoding="utf-8").strip()
         except OSError:
             return "bundle"
 

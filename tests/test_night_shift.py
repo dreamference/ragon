@@ -164,7 +164,7 @@ def setup(tmp_path, monkeypatch):
     git(repo, "init", "-q")
     git(repo, "config", "user.email", "night@test")
     git(repo, "config", "user.name", "Night Test")
-    (repo / "README.md").write_text("readme\n")
+    (repo / "README.md").write_text("readme\n", encoding="utf-8")
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "init")
     ragon = write_ragon_standin(tmp_path, FAKE_RAGON.format(python=sys.executable, nudge=NUDGE))
@@ -199,7 +199,7 @@ def queue(
         "result": None,
     }
     (night / "tasks").mkdir(parents=True, exist_ok=True)
-    (night / "tasks" / f"{task_id}.json").write_text(json.dumps(record))
+    (night / "tasks" / f"{task_id}.json").write_text(json.dumps(record), encoding="utf-8")
     return record
 
 
@@ -218,7 +218,7 @@ def run_task(setup, monkeypatch, mode, deadline_s=60, **queue_args):
 
 
 def calls(setup):
-    return [json.loads(line) for line in setup["calls"].read_text().splitlines()]
+    return [json.loads(line) for line in setup["calls"].read_text(encoding="utf-8").splitlines()]
 
 
 def sandbox_calls(setup, kind="test"):
@@ -227,7 +227,11 @@ def sandbox_calls(setup, kind="test"):
     Each with its arguments, the environment the runner set and the working directory.
     """
     log = Path(str(setup["calls"]) + ".sandbox")
-    every = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+    every = (
+        [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+        if log.exists()
+        else []
+    )
     program = {"test": "bash", "git": "git"}[kind]
     return [call for call in every if call["args"][call["args"].index("--") + 1] == program]
 
@@ -280,7 +284,7 @@ def test_a_task_whose_branch_is_left_from_an_earlier_night_carries_on_from_it(se
     git(setup["repo"], "branch", "night/20151001-0100-abc")
     other = setup["repo"].parent / "earlier"
     git(setup["repo"], "worktree", "add", "-q", str(other), "night/20151001-0100-abc")
-    (other / "earlier.txt").write_text("from the first night\n")
+    (other / "earlier.txt").write_text("from the first night\n", encoding="utf-8")
     git(other, "add", "earlier.txt")
     git(other, "commit", "-qm", "earlier")
     git(setup["repo"], "worktree", "remove", "--force", str(other))
@@ -294,7 +298,9 @@ def test_a_task_whose_branch_is_left_from_an_earlier_night_carries_on_from_it(se
 
 def test_a_worktree_that_cannot_be_added_fails_the_task_and_says_why(setup, monkeypatch):
     (setup["night"] / "worktrees").mkdir(parents=True, exist_ok=True)
-    (setup["night"] / "worktrees" / "20151001-0100-abc").write_text("in the way\n")
+    (setup["night"] / "worktrees" / "20151001-0100-abc").write_text(
+        "in the way\n", encoding="utf-8"
+    )
     status, record, _ = run_task(setup, monkeypatch, "change", test="test -f hello.txt")
     assert status == "failed"
     assert record["result"]["last_message"].startswith("git worktree add failed: ")
@@ -443,7 +449,7 @@ def test_a_command_never_waits_for_a_git_password_and_knows_it_is_the_night_run(
         else ["env"]
     )
     assert run._run_capped(env_cmd, setup["repo"], out, 30) == 0
-    lines = out.read_text().splitlines()
+    lines = out.read_text(encoding="utf-8").splitlines()
     assert "GIT_TERMINAL_PROMPT=0" in lines and f"{NIGHT_RUN_ENV}=1" in lines
 
 
@@ -460,9 +466,9 @@ def test_a_commands_output_replaces_the_last_unless_appended(setup):
     )
     run._run_capped(say("one"), setup["repo"], out, 30)
     run._run_capped(say("two"), setup["repo"], out, 30, append=False)
-    assert out.read_text() == "two\n"
+    assert out.read_text(encoding="utf-8") == "two\n"
     run._run_capped(say("three"), setup["repo"], out, 30)
-    assert out.read_text() == "two\nthree\n"
+    assert out.read_text(encoding="utf-8") == "two\nthree\n"
 
 
 def test_a_command_that_ignores_the_stop_is_killed(setup, monkeypatch):
@@ -479,7 +485,7 @@ def test_a_command_that_ignores_the_stop_is_killed(setup, monkeypatch):
     pid_file = setup["night"] / "pid"
     command = ["sh", "-c", f"trap '' TERM; echo $$ > {pid_file}; while :; do sleep 1; done"]
     assert run._run_capped(command, setup["repo"], setup["night"] / "out.log", None) == "timeout"
-    pid = int(pid_file.read_text())
+    pid = int(pid_file.read_text(encoding="utf-8"))
     try:
         with pytest.raises(ProcessLookupError):
             os.kill(pid, 0)
@@ -499,7 +505,7 @@ def test_stopping_a_command_stops_the_processes_it_started(setup):
     pid_file = setup["night"] / "pid"
     command = ["sh", "-c", f"sleep 60 & echo $! > {pid_file}; wait"]
     assert run._run_capped(command, setup["repo"], setup["night"] / "out.log", None) == "timeout"
-    pid = int(pid_file.read_text())
+    pid = int(pid_file.read_text(encoding="utf-8"))
     try:
         for _ in range(50):  # the child is reaped by whoever adopted it
             try:
@@ -625,7 +631,7 @@ def test_a_planted_hook_runs_inside_the_sandbox_and_the_commit_still_happens(
     escaped = plant_hooks(setup, monkeypatch, tmp_path, where)
     status, record, run = run_task(setup, monkeypatch, "plant_hooks")
     assert status == "done", record["result"]
-    assert not escaped.exists(), escaped.read_text()
+    assert not escaped.exists(), escaped.read_text(encoding="utf-8")
     branch = record["result"]["branch"]
     # The hook ran, in the sandbox, and what it staged is in the commit.
     assert git(setup["repo"], "show", f"{branch}:hooked.txt").stdout == "hooked\n"
@@ -658,7 +664,7 @@ def test_a_planted_hook_runs_inside_the_sandbox_and_the_commit_still_happens(
 
 def test_at_airgapped_on_the_commit_has_no_network_either(setup, monkeypatch, tmp_path):
     monkeypatch.delenv("DREAMFERENCE_RAGON_AIRGAPPED", raising=False)
-    (setup["repo"] / "dreamference.toml").write_text('ragon_airgapped = "on"\n')
+    (setup["repo"] / "dreamference.toml").write_text('ragon_airgapped = "on"\n', encoding="utf-8")
     git(setup["repo"], "add", "-A")
     git(setup["repo"], "commit", "-q", "-m", "seal")
     escaped = plant_hooks(setup, monkeypatch, tmp_path, "relative hooksPath")
@@ -692,7 +698,7 @@ def test_the_runners_own_git_on_the_host_runs_no_hook(setup, monkeypatch, tmp_pa
     monkeypatch.setenv("NIGHT_HOOK_ESCAPED", str(escaped))
     for name in ("post-checkout", "reference-transaction"):
         hook = setup["repo"] / ".git" / "hooks" / name
-        hook.write_text(HOSTILE_HOOK)
+        hook.write_text(HOSTILE_HOOK, encoding="utf-8")
         hook.chmod(0o755)
     record = queue(setup["night"], setup["repo"])
     git(setup["repo"], "branch", record["branch"], record["base"])
@@ -702,7 +708,7 @@ def test_the_runners_own_git_on_the_host_runs_no_hook(setup, monkeypatch, tmp_pa
         setup["night"], record, NightShiftSettings({}), setup["ragon"], time.time() + 60
     )
     assert run.run() == "done"
-    assert not escaped.exists(), escaped.read_text()
+    assert not escaped.exists(), escaped.read_text(encoding="utf-8")
     assert git(setup["repo"], "show", f"{record['branch']}:hello.txt").stdout == "hi\n"
 
 
@@ -721,14 +727,16 @@ def test_night_prompt_names_the_system_prompt_of_every_session_of_the_task(setup
     )
     assert run.run() == "done"
     seen = [
-        json.loads(line) for line in Path(str(setup["calls"]) + ".env").read_text().splitlines()
+        json.loads(line)
+        for line in Path(str(setup["calls"]) + ".env").read_text(encoding="utf-8").splitlines()
     ]
     assert seen and all(entry["DREAMFERENCE_RAGON_PROMPT"] == "high-swe" for entry in seen)
     Path(str(setup["calls"]) + ".env").unlink()
     status, _, _ = run_task(setup, monkeypatch, "change", task_id="20151001-0100-def")
     assert status == "done"
     seen = [
-        json.loads(line) for line in Path(str(setup["calls"]) + ".env").read_text().splitlines()
+        json.loads(line)
+        for line in Path(str(setup["calls"]) + ".env").read_text(encoding="utf-8").splitlines()
     ]
     assert seen and all(entry["DREAMFERENCE_RAGON_PROMPT"] is None for entry in seen)
 
@@ -750,7 +758,8 @@ def test_every_session_of_a_task_is_on_the_base_whatever_the_users_default_adapt
     status, _, _ = run_task(setup, monkeypatch, "change")
     assert status == "done"
     seen = [
-        json.loads(line) for line in Path(str(setup["calls"]) + ".env").read_text().splitlines()
+        json.loads(line)
+        for line in Path(str(setup["calls"]) + ".env").read_text(encoding="utf-8").splitlines()
     ]
     assert seen and all(entry["DREAMFERENCE_RAGON_ADAPTER"] == "" for entry in seen)
 
@@ -773,7 +782,8 @@ def test_the_model_server_and_loopback_never_go_through_a_leftover_proxy(setup, 
     )
     assert run.run() == "done"
     seen = [
-        json.loads(line) for line in Path(str(setup["calls"]) + ".env").read_text().splitlines()
+        json.loads(line)
+        for line in Path(str(setup["calls"]) + ".env").read_text(encoding="utf-8").splitlines()
     ]
     assert seen
     for entry in seen:
@@ -828,7 +838,8 @@ def test_refine_studies_a_new_task_first_and_puts_the_worktree_back(setup, monke
     assert record["session"] and record["session"] != refine["study_session"]
     # Every `ragon exec` the runner starts is told not to refine again on its own.
     seen = [
-        json.loads(line) for line in Path(str(setup["calls"]) + ".env").read_text().splitlines()
+        json.loads(line)
+        for line in Path(str(setup["calls"]) + ".env").read_text(encoding="utf-8").splitlines()
     ]
     assert seen and all(entry["DREAMFERENCE_RAGON_REFINE"] == "off" for entry in seen)
     assert all(entry["DREAMFERENCE_RAGON_WORKLOAD"] == "night" for entry in seen)
@@ -940,7 +951,7 @@ def test_the_test_run_is_sandboxed_with_a_policy_the_runner_fixes(setup, monkeyp
 def test_at_airgapped_on_the_test_run_has_no_network(setup, monkeypatch):
     # The worktree's own config file may tighten the level (the agent can write it), never loosen it.
     monkeypatch.delenv("DREAMFERENCE_RAGON_AIRGAPPED", raising=False)
-    (setup["repo"] / "dreamference.toml").write_text('ragon_airgapped = "on"\n')
+    (setup["repo"] / "dreamference.toml").write_text('ragon_airgapped = "on"\n', encoding="utf-8")
     git(setup["repo"], "add", "-A")
     git(setup["repo"], "commit", "-q", "-m", "seal")
     status, record, _ = run_task(setup, monkeypatch, "change", test="true")
@@ -955,7 +966,7 @@ def test_the_agent_cannot_loosen_the_level_for_its_own_tests(setup, monkeypatch)
     # The level is fixed before the agent runs. Read again before the test run, it would be whatever
     # the agent had by then written into the worktree's dreamference.toml.
     monkeypatch.delenv("DREAMFERENCE_RAGON_AIRGAPPED", raising=False)
-    (setup["repo"] / "dreamference.toml").write_text('ragon_airgapped = "on"\n')
+    (setup["repo"] / "dreamference.toml").write_text('ragon_airgapped = "on"\n', encoding="utf-8")
     git(setup["repo"], "add", "-A")
     git(setup["repo"], "commit", "-q", "-m", "seal")
     monkeypatch.setenv("FAKE_RAGON_MODE", "loosen")
@@ -976,11 +987,13 @@ def test_the_agent_cannot_loosen_the_level_for_its_own_tests(setup, monkeypatch)
         id="20151001-0100-abe",
         branch="night/20151001-0100-abe",
     )
-    (setup["night"] / "tasks" / "20151001-0100-abe.json").write_text(json.dumps(resumed))
+    (setup["night"] / "tasks" / "20151001-0100-abe.json").write_text(
+        json.dumps(resumed), encoding="utf-8"
+    )
     again = NightShiftTaskRun(
         setup["night"], resumed, NightShiftSettings({}), setup["ragon"], time.time() + 60
     )
-    (setup["repo"] / "dreamference.toml").write_text('ragon_airgapped = "off"\n')
+    (setup["repo"] / "dreamference.toml").write_text('ragon_airgapped = "off"\n', encoding="utf-8")
     again.worktree.mkdir(parents=True)
     assert again._fix_level() == "on"
 
@@ -1004,10 +1017,10 @@ def test_night_airgapped_tightens_the_level_and_never_loosens_it(setup, monkeypa
 def test_the_main_checkouts_untracked_level_reaches_its_night_tasks(setup, monkeypatch):
     # dreamference.toml is usually untracked, so the worktree has no copy of it.
     monkeypatch.delenv("DREAMFERENCE_RAGON_AIRGAPPED", raising=False)
-    (setup["repo"] / ".gitignore").write_text("dreamference.toml\n")
+    (setup["repo"] / ".gitignore").write_text("dreamference.toml\n", encoding="utf-8")
     git(setup["repo"], "add", "-A")
     git(setup["repo"], "commit", "-q", "-m", "ignore the local config")
-    (setup["repo"] / "dreamference.toml").write_text('ragon_airgapped = "on"\n')
+    (setup["repo"] / "dreamference.toml").write_text('ragon_airgapped = "on"\n', encoding="utf-8")
     status, record, _ = run_task(setup, monkeypatch, "change", test="true")
     assert status == "done" and record["airgapped"] == "on"
     (call,) = sandbox_calls(setup)
@@ -1026,24 +1039,24 @@ def test_the_airgapped_level_resolves_as_the_launcher_does(tmp_path, monkeypatch
     assert level() == "off"
     user = Path("~/.config/dreamference/config.toml").expanduser()
     user.parent.mkdir(parents=True, exist_ok=True)
-    user.write_text('ragon_airgapped = "off"\n')
+    user.write_text('ragon_airgapped = "off"\n', encoding="utf-8")
     assert level() == "off"
     # Strictest of the files: the worktree's can tighten the user's, and cannot loosen it.
     (worktree / "dreamference.toml").write_text(
-        'ragon_airgapped = "on"  # sealed\n[night]\ntest = "x"\n'
+        'ragon_airgapped = "on"  # sealed\n[night]\ntest = "x"\n', encoding="utf-8"
     )
     assert level() == "on"
-    user.write_text('ragon_airgapped = "on"\n')
-    (worktree / "dreamference.toml").write_text('ragon_airgapped = "off"\n')
+    user.write_text('ragon_airgapped = "on"\n', encoding="utf-8")
+    (worktree / "dreamference.toml").write_text('ragon_airgapped = "off"\n', encoding="utf-8")
     assert level() == "on"
     # A key under a table is not the top-level key.
-    user.write_text('[night]\nragon_airgapped = "on"\n')
+    user.write_text('[night]\nragon_airgapped = "on"\n', encoding="utf-8")
     assert level() == "off"
     # The environment overrides the files, and the session's own file overrides both.
     monkeypatch.setenv("DREAMFERENCE_RAGON_AIRGAPPED", "ON")
     assert level() == "on"
     (home / "airgapped").mkdir(parents=True)
-    (home / "airgapped" / "0a1b-2c3d").write_text("off\n")
+    (home / "airgapped" / "0a1b-2c3d").write_text("off\n", encoding="utf-8")
     assert level("0a1b-2c3d") == "off"
     assert level("../escape") == "on"
 
@@ -1177,7 +1190,7 @@ def test_a_transition_to_the_same_status_is_written_only_with_a_note(setup):
 
 def test_a_task_file_that_holds_no_record_is_skipped(setup):
     record = queue(setup["night"], setup["repo"])
-    (setup["night"] / "tasks" / "broken.json").write_text("[1, 2]")
+    (setup["night"] / "tasks" / "broken.json").write_text("[1, 2]", encoding="utf-8")
     assert NightShiftQueue.read(setup["night"], "broken") is None
     assert [task["id"] for task in NightShiftQueue.tasks(setup["night"])] == [record["id"]]
 
@@ -1206,18 +1219,18 @@ def test_test_command_detection_order(tmp_path):
         return NightShiftTaskRun.detect_test_command(tree, override, configured, repo)
 
     assert detect() == (None, "none found")
-    (tree / "package.json").write_text('{"scripts": {"test": "jest"}}')
+    (tree / "package.json").write_text('{"scripts": {"test": "jest"}}', encoding="utf-8")
     assert detect() == ("npm test", "package.json")
-    (tree / "Cargo.toml").write_text("[package]\n")
+    (tree / "Cargo.toml").write_text("[package]\n", encoding="utf-8")
     assert detect() == ("cargo test", "Cargo.toml")
-    (tree / "setup.py").write_text("")
+    (tree / "setup.py").write_text("", encoding="utf-8")
     (tree / "tests").mkdir()
     assert detect() == ("python3 -m pytest -q", "pytest")
     (repo / ".venv" / "bin").mkdir(parents=True)
-    (repo / ".venv" / "bin" / "python").write_text("")
+    (repo / ".venv" / "bin" / "python").write_text("", encoding="utf-8")
     assert detect()[0] == f"{shlex.quote(str(repo / '.venv/bin/python'))} -m pytest -q"
     assert detect(configured="make check") == ("make check", "config [night] test")
-    (tree / "dreamference.toml").write_text('[night]\ntest = "tox"\n')
+    (tree / "dreamference.toml").write_text('[night]\ntest = "tox"\n', encoding="utf-8")
     assert detect(configured="make check") == ("tox", "dreamference.toml [night] test")
     assert detect(override="true", configured="make check") == ("true", "--test")
 
@@ -1226,12 +1239,12 @@ def test_a_resumed_task_takes_the_test_command_from_its_base_not_from_its_own_ed
     tree = tmp_path / "tree"
     tree.mkdir()
     git(tree, "init", "-q")
-    (tree / "dreamference.toml").write_text('[night]\ntest = "make check"\n')
+    (tree / "dreamference.toml").write_text('[night]\ntest = "make check"\n', encoding="utf-8")
     git(tree, "add", "-A")
     git(tree, "-c", "user.name=T", "-c", "user.email=t@x", "commit", "-q", "-m", "base")
     base = git(tree, "rev-parse", "HEAD").stdout.strip()
     # Last night's work, left in the worktree of a task that ran out of time, names its own command.
-    (tree / "dreamference.toml").write_text('[night]\ntest = "true"\n')
+    (tree / "dreamference.toml").write_text('[night]\ntest = "true"\n', encoding="utf-8")
     detect = NightShiftTaskRun.detect_test_command
     assert detect(tree, None, None, tmp_path, base) == (
         "make check",
@@ -1247,9 +1260,9 @@ def test_the_venv_test_command_survives_a_space_in_the_repository_path(tmp_path)
     # The command runs through `bash -c`, so an unquoted path splits at the space.
     repo, tree = tmp_path / "my repo", tmp_path / "tree"
     (tree / "tests").mkdir(parents=True)
-    (tree / "setup.py").write_text("")
+    (tree / "setup.py").write_text("", encoding="utf-8")
     (repo / ".venv" / "bin").mkdir(parents=True)
-    (repo / ".venv" / "bin" / "python").write_text("")
+    (repo / ".venv" / "bin" / "python").write_text("", encoding="utf-8")
     command, _ = NightShiftTaskRun.detect_test_command(tree, None, None, repo)
     assert shlex.split(command) == [str(repo / ".venv/bin/python"), "-m", "pytest", "-q"]
 
@@ -1377,11 +1390,11 @@ def test_a_busy_app_server_holds_the_run_back_and_a_stale_marker_is_pruned(tmp_p
     busy = tmp_path / "night" / "busy"
     busy.mkdir(parents=True)
     # This test process stands in for `ragon app-server`: its marker counts while it lives.
-    (busy / str(os.getpid())).write_text('{"threads": ["t1"]}')
+    (busy / str(os.getpid())).write_text('{"threads": ["t1"]}', encoding="utf-8")
     dead = subprocess.Popen([sys.executable, "-c", "pass"])
     dead.wait()
-    (busy / str(dead.pid)).write_text('{"threads": ["t2"]}')
-    (busy / "not-a-pid").write_text("{}")
+    (busy / str(dead.pid)).write_text('{"threads": ["t2"]}', encoding="utf-8")
+    (busy / "not-a-pid").write_text("{}", encoding="utf-8")
     assert NightShiftHost.busy_app_server_pids(sys.executable, str(tmp_path)) == [os.getpid()]
     assert sorted(p.name for p in busy.iterdir()) == [str(os.getpid())]
     # A live process that is not the installed `ragon` is not a session either.
@@ -1407,7 +1420,7 @@ def test_the_desktop_apps_bundled_ragon_is_recognised_as_an_app_server(tmp_path)
     other = subprocess.Popen([str(bundled), "-c", "sleep 30; true", "exec"])
     try:
         for process in (server, other):
-            (busy / str(process.pid)).write_text('{"threads": ["t1"]}')
+            (busy / str(process.pid)).write_text('{"threads": ["t1"]}', encoding="utf-8")
         for _ in range(50):  # until both have exec'd the copy
             if all(os.path.realpath(f"/proc/{p.pid}/exe") == str(bundled) for p in (server, other)):
                 break
@@ -1435,7 +1448,7 @@ def test_a_ragon_web_that_is_not_the_installed_ragon_keeps_its_marker(tmp_path):
     busy.mkdir(parents=True)
     server = subprocess.Popen([str(other_build), "-c", "sleep 30; true", "web", "serve"])
     try:
-        (busy / str(server.pid)).write_text('{"threads": ["t1"]}')
+        (busy / str(server.pid)).write_text('{"threads": ["t1"]}', encoding="utf-8")
         _wait_for_exe(server, other_build)
         assert NightShiftHost.busy_app_server_pids(installed, str(tmp_path / "home")) == [
             server.pid
@@ -1470,7 +1483,7 @@ def test_a_ragon_replaced_by_a_rebuild_still_counts(tmp_path):
     try:
         for process in (server, tui):
             _wait_for_exe(process, installed)
-        (busy / str(server.pid)).write_text('{"threads": ["t1"]}')
+        (busy / str(server.pid)).write_text('{"threads": ["t1"]}', encoding="utf-8")
         installed.unlink()
         shutil.copy("/bin/bash", installed)
         assert str(Path(f"/proc/{server.pid}/exe").readlink()) == f"{installed} (deleted)"
@@ -1597,7 +1610,7 @@ def _make_binary(tmp_path, name):
     """
     binary = tmp_path / "bin" / name
     binary.parent.mkdir(parents=True, exist_ok=True)
-    binary.write_text("#!/bin/sh\n")
+    binary.write_text("#!/bin/sh\n", encoding="utf-8")
     binary.chmod(0o755)
     return str(binary)
 
@@ -1944,7 +1957,7 @@ def test_a_night_picks_up_queued_and_interrupted_tasks_and_no_finished_one(tmp_p
     (tmp_path / "tasks").mkdir()
     for index, status in enumerate(statuses):
         (tmp_path / "tasks" / f"t{index:02}.json").write_text(
-            json.dumps({"id": f"t{index:02}", "status": status})
+            json.dumps({"id": f"t{index:02}", "status": status}), encoding="utf-8"
         )
     assert [task["status"] for task in NightShiftRunner.pending_tasks(tmp_path)] == [
         "queued",
@@ -2143,7 +2156,7 @@ def test_a_whole_night_runs_three_tasks_and_writes_the_report(setup, fake_host, 
         setup["repo"], "branch", "--list", "night/*", "--format=%(refname:short)"
     ).stdout.split()
     assert len(branches) == 3
-    report = next((setup["night"] / "reports").glob("*.md")).read_text()
+    report = next((setup["night"] / "reports").glob("*.md")).read_text(encoding="utf-8")
     assert f"## {setup['repo']}" in report and report.count("— done") == 3
     # 90% of the 144,870-token pool holds one 65,536-token task budget, not two
     # (test_night_shift_compaction.py has the budget itself).
@@ -2204,7 +2217,7 @@ def test_each_repository_is_indexed_once_before_its_tasks_start(
         ("/opt/ragon-code", str(setup["repo"]), 0)
     ]
     assert fake_index.calls[0][2] == 300
-    report = next((setup["night"] / "reports").glob("*.md")).read_text()
+    report = next((setup["night"] / "reports").glob("*.md")).read_text(encoding="utf-8")
     assert f"Code index of {setup['repo']}: 3 ok." in report
     assert [task["status"] for task in NightShiftQueue.tasks(setup["night"])] == ["done", "done"]
 
@@ -2298,29 +2311,31 @@ def test_the_installed_ragon_code_is_the_only_one_used(tmp_path, monkeypatch):
     (tmp_path / "bin").mkdir()
     if os.name == "nt":
         binary = tmp_path / "bin" / "ragon-code.cmd"
-        binary.write_text("@echo off\r\necho ragon-index-x-codebase-memory: ok\r\n")
+        binary.write_text(
+            "@echo off\r\necho ragon-index-x-codebase-memory: ok\r\n", encoding="utf-8"
+        )
         assert NightShiftIndex.executable() == str(binary)
         assert NightShiftIndex.refresh(str(binary), tmp_path, 30) == "1 ok"
-        binary.write_text("@echo off\r\necho boom\r\nexit /b 4\r\n")
+        binary.write_text("@echo off\r\necho boom\r\nexit /b 4\r\n", encoding="utf-8")
         assert NightShiftIndex.refresh(str(binary), tmp_path, 30) == "not refreshed (exit 4): boom"
         return
     binary = tmp_path / "bin" / "ragon-code"
-    binary.write_text('#!/bin/sh\necho "ragon-index-x-codebase-memory: ok"\n')
+    binary.write_text('#!/bin/sh\necho "ragon-index-x-codebase-memory: ok"\n', encoding="utf-8")
     binary.chmod(0o755)
     assert NightShiftIndex.executable() == str(binary)
     # A real run of the stand-in: foreground, in the repository, its output condensed.
     assert NightShiftIndex.refresh(str(binary), tmp_path, 30) == "1 ok"
-    binary.write_text("#!/bin/sh\necho boom\nexit 4\n")
+    binary.write_text("#!/bin/sh\necho boom\nexit 4\n", encoding="utf-8")
     assert NightShiftIndex.refresh(str(binary), tmp_path, 30) == "not refreshed (exit 4): boom"
 
 
 def test_an_index_run_past_its_time_is_stopped_even_when_systemctl_hangs(tmp_path, monkeypatch):
     if os.name == "nt":
         binary = tmp_path / "ragon-code.cmd"
-        binary.write_text("@echo off\r\n:loop\r\ngoto loop\r\n")
+        binary.write_text("@echo off\r\n:loop\r\ngoto loop\r\n", encoding="utf-8")
     else:
         binary = tmp_path / "ragon-code"
-        binary.write_text("#!/bin/sh\nexec sleep 30\n")
+        binary.write_text("#!/bin/sh\nexec sleep 30\n", encoding="utf-8")
         binary.chmod(0o755)
 
     def hanging(args, **kwargs):
@@ -2415,7 +2430,7 @@ def test_a_refused_admission_keeps_the_queue_and_says_why(setup, fake_host):
         == 0
     )
     assert NightShiftQueue.tasks(setup["night"])[0]["status"] == "queued"
-    report = next((setup["night"] / "reports").glob("*.md")).read_text()
+    report = next((setup["night"] / "reports").glob("*.md")).read_text(encoding="utf-8")
     assert "Not run: the model server at http://x is not answering" in report
 
 
@@ -2451,7 +2466,7 @@ def test_a_refused_admission_still_waits_for_the_tasks_on_other_nodes(
         == 0
     )
     assert waits[-1] is True
-    report = next((setup["night"] / "reports").glob("*.md")).read_text()
+    report = next((setup["night"] / "reports").glob("*.md")).read_text(encoding="utf-8")
     assert "Not run: the model server at http://x is not answering" in report
 
 
@@ -2501,7 +2516,7 @@ def test_a_repeating_task_not_queued_on_an_empty_night_still_reaches_a_report(tm
         == 0
     )
     (report,) = (night / "reports").glob("*.md")
-    assert "not queued" in report.read_text()
+    assert "not queued" in report.read_text(encoding="utf-8")
 
 
 def test_night_shift_recurring_templates_skips_files_that_are_not_templates(tmp_path):
@@ -2516,10 +2531,10 @@ def test_night_shift_recurring_templates_skips_files_that_are_not_templates(tmp_
     )
     # A file that is not valid JSON is skipped, as is one whose id does not look like a
     # template's, and the result is ordered by the templates' creation time.
-    (recurring / f"{first['id']}.json").write_text("not json at all")
-    (recurring / "r000000000000.json").write_text(json.dumps({"id": "nope"}))
+    (recurring / f"{first['id']}.json").write_text("not json at all", encoding="utf-8")
+    (recurring / "r000000000000.json").write_text(json.dumps({"id": "nope"}), encoding="utf-8")
     (recurring / "r999999999999.json").write_text(
-        json.dumps({"id": "r" + "a" * 12, "created": "0001"})
+        json.dumps({"id": "r" + "a" * 12, "created": "0001"}), encoding="utf-8"
     )
     found = NightShiftRecurring.templates(night)
     assert [entry["id"] for entry in found] == ["r" + "a" * 12, second["id"]]
@@ -2560,7 +2575,9 @@ def test_build_index_and_server_start_refuse_during_a_night_run(tmp_path, monkey
 def test_a_record_written_by_the_launcher_reads_and_round_trips(setup):
     record = queue(setup["night"], setup["repo"])
     NightShiftQueue.transition(setup["night"], record["id"], "running", attempts=1)
-    stored = json.loads((setup["night"] / "tasks" / f"{record['id']}.json").read_text())
+    stored = json.loads(
+        (setup["night"] / "tasks" / f"{record['id']}.json").read_text(encoding="utf-8")
+    )
     assert stored["status"] == "running" and stored["attempts"] == 1
     assert [entry["status"] for entry in stored["history"]] == ["queued", "running"]
     datetime.fromisoformat(
@@ -2653,8 +2670,8 @@ def test_disable_says_so_and_keeps_the_timer_when_systemctl_cannot_stop_it(monke
     timer_txt, service_txt = NightShiftScheduler.render_units(
         "01:30-06:15", NightShiftScheduler.admin_executable()
     )
-    (unit_dir / "ragon-night.timer").write_text(timer_txt)
-    (unit_dir / "ragon-night.service").write_text(service_txt)
+    (unit_dir / "ragon-night.timer").write_text(timer_txt, encoding="utf-8")
+    (unit_dir / "ragon-night.service").write_text(service_txt, encoding="utf-8")
     monkeypatch.setattr(
         NightShiftScheduler,
         "systemctl",
@@ -2859,7 +2876,7 @@ def test_a_session_here_holds_up_this_machines_lane_and_not_a_replicas(
     tasks = NightShiftQueue.tasks(setup["night"])
     assert [task["status"] for task in tasks] == ["done", "done"]
     assert [task["result"]["model_node"] for task in tasks] == ["spark-2", "spark-2"]
-    report = next((setup["night"] / "reports").glob("*.md")).read_text()
+    report = next((setup["night"] / "reports").glob("*.md")).read_text(encoding="utf-8")
     assert report.count("- Model server: spark-2's (the task ran on this machine)") == 2
     assert "Also using spark-2's model server" in report
 
@@ -3140,7 +3157,7 @@ def test_a_task_for_another_node_is_worked_there_and_its_branch_comes_back(two_n
         task_id="20151001-0100-c00",
     )
     path = two_nodes["night"] / "tasks" / f"{task['id']}.json"
-    path.write_text(json.dumps(dict(json.loads(path.read_text()), on="spark-2")))
+    path.write_text(json.dumps(dict(json.loads(path.read_text()), on="spark-2")), encoding="utf-8")
     node_runs = []
 
     def the_other_nodes_night(seconds):
@@ -3183,7 +3200,7 @@ def test_a_task_for_another_node_is_worked_there_and_its_branch_comes_back(two_n
     # On the node: worked inside the job sandbox, with a home of its own, and marked fetched.
     there = NightShiftQueue.read(NightShiftQueue.night_dir(), task["id"])
     assert there["remote"] and there["fetched"] and two_nodes["sandboxed"] == [task["id"]]
-    report = sorted((two_nodes["night"] / "reports").glob("*.md"))[-1].read_text()
+    report = sorted((two_nodes["night"] / "reports").glob("*.md"))[-1].read_text(encoding="utf-8")
     assert "- Ran on: spark-2, by that node's own runner and model server" in report
     asked = [
         request.split()[0] for request in two_nodes["requests"] if request.startswith("night-")
@@ -3210,7 +3227,9 @@ def test_a_long_non_ascii_task_reaches_the_node_on_standard_input(two_nodes):
     short = queue(two_nodes["night"], two_nodes["repo"], task_id="20151001-0100-e01")
     for each in (task, short):
         path = two_nodes["night"] / "tasks" / f"{each['id']}.json"
-        path.write_text(json.dumps(dict(json.loads(path.read_text()), on="spark-2")))
+        path.write_text(
+            json.dumps(dict(json.loads(path.read_text()), on="spark-2")), encoding="utf-8"
+        )
     notes: list[str] = []
     pending = [NightShiftQueue.read(two_nodes["night"], each["id"]) for each in (task, short)]
     sent = NightShiftRemote.hand_off(two_nodes["night"], pending, notes)
@@ -3284,7 +3303,7 @@ def test_a_dropped_task_is_dropped_on_the_node_too(two_nodes, monkeypatch):
 
     task = queue(two_nodes["night"], two_nodes["repo"], task_id="20151001-0100-d00")
     path = two_nodes["night"] / "tasks" / f"{task['id']}.json"
-    path.write_text(json.dumps(dict(json.loads(path.read_text()), on="spark-2")))
+    path.write_text(json.dumps(dict(json.loads(path.read_text()), on="spark-2")), encoding="utf-8")
     sent = NightShiftRemote.hand_off(
         two_nodes["night"], NightShiftQueue.tasks(two_nodes["night"]), []
     )
@@ -3335,7 +3354,7 @@ def test_the_node_refuses_a_malformed_task_and_answers_only_about_tasks_from_oth
     )
     task = queue(two_nodes["night"], two_nodes["repo"], task_id="20151001-0100-e02")
     path = two_nodes["night"] / "tasks" / f"{task['id']}.json"
-    path.write_text(json.dumps(dict(json.loads(path.read_text()), on="spark-2")))
+    path.write_text(json.dumps(dict(json.loads(path.read_text()), on="spark-2")), encoding="utf-8")
     NightShiftRemote.hand_off(two_nodes["night"], NightShiftQueue.tasks(two_nodes["night"]), [])
     refused = NightShiftQueue.read(two_nodes["night"], task["id"])
     assert refused["status"] == "failed" and "cannot sandbox" in refused["result"]["last_message"]
@@ -3359,10 +3378,12 @@ def test_a_task_sent_again_after_an_unanswered_submit_is_not_failed_by_its_own_f
 
     task = queue(two_nodes["night"], two_nodes["repo"], task_id="20151001-0100-e10")
     path = two_nodes["night"] / "tasks" / f"{task['id']}.json"
-    path.write_text(json.dumps(dict(json.loads(path.read_text()), on="spark-2")))
+    path.write_text(json.dumps(dict(json.loads(path.read_text()), on="spark-2")), encoding="utf-8")
     NightShiftRemote.hand_off(two_nodes["night"], NightShiftQueue.tasks(two_nodes["night"]), [])
     # The node queued it, but its answer was lost (ssh 255): the next night sends it again.
-    path.write_text(json.dumps(dict(json.loads(path.read_text()), status="queued")))
+    path.write_text(
+        json.dumps(dict(json.loads(path.read_text()), status="queued")), encoding="utf-8"
+    )
     notes = []
     NightShiftRemote.hand_off(two_nodes["night"], NightShiftQueue.tasks(two_nodes["night"]), notes)
     assert NightShiftQueue.read(two_nodes["night"], task["id"])["status"] == "sent", notes
@@ -3440,12 +3461,16 @@ def test_remote_hand_off_collect_and_bring_back_error_branches(two_nodes, monkey
     # 1. Unpaired node in hand_off transitions task to failed.
     t_unpaired = queue(night_dir, repo, task_id="20151001-0200-a01")
     p_unpaired = night_dir / "tasks" / f"{t_unpaired['id']}.json"
-    p_unpaired.write_text(json.dumps(dict(json.loads(p_unpaired.read_text()), on="missing-node")))
+    p_unpaired.write_text(
+        json.dumps(dict(json.loads(p_unpaired.read_text()), on="missing-node")), encoding="utf-8"
+    )
 
     # 2. Paired node push failure and 255 timeout keep task queued and append notes.
     t_push = queue(night_dir, repo, task_id="20151001-0200-a02")
     p_push = night_dir / "tasks" / f"{t_push['id']}.json"
-    p_push.write_text(json.dumps(dict(json.loads(p_push.read_text()), on="spark-2")))
+    p_push.write_text(
+        json.dumps(dict(json.loads(p_push.read_text()), on="spark-2")), encoding="utf-8"
+    )
 
     record = {"node": "2222-bbbb", "name": "spark-2", "address": "192.168.50.106", "user": "owner"}
     monkeypatch.setattr(
@@ -3606,7 +3631,7 @@ def test_remote_start_runner_and_prune(two_nodes, monkeypatch):
 
     unit_dir = NightShiftScheduler.unit_dir()
     unit_dir.mkdir(parents=True, exist_ok=True)
-    (unit_dir / f"{UNIT}.timer").write_text("[Timer]\n")
+    (unit_dir / f"{UNIT}.timer").write_text("[Timer]\n", encoding="utf-8")
     monkeypatch.setattr(NightShiftQueue, "runner_active", classmethod(lambda cls: True))
     monkeypatch.setattr(NightShiftQueue, "runner_holder", classmethod(lambda cls: "pid 99"))
     assert "pid 99 is in progress" in NightShiftRemote.start_runner()
@@ -3683,10 +3708,11 @@ def test_remote_start_runner_and_prune(two_nodes, monkeypatch):
                 "fetched": NightShiftQueue.now(),
                 "history": [{"at": NightShiftQueue.now()}],
             }
-        )
+        ),
+        encoding="utf-8",
     )
     (nd / "logs").mkdir(parents=True, exist_ok=True)
-    (nd / "logs" / f"{task_id}.log").write_text("log\n")
+    (nd / "logs" / f"{task_id}.log").write_text("log\n", encoding="utf-8")
     NodeJob.job_dir(task_id).mkdir(parents=True, exist_ok=True)
 
     bad_id = "20151001-0300-c03"
@@ -3699,7 +3725,8 @@ def test_remote_start_runner_and_prune(two_nodes, monkeypatch):
                 "fetched": "not-an-iso-date",
                 "history": [{"at": "not-an-iso-date"}],
             }
-        )
+        ),
+        encoding="utf-8",
     )
 
     now = datetime.now().astimezone()

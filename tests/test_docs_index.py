@@ -388,7 +388,7 @@ def test_the_real_pins_cover_both_linux_machines_and_the_measured_model():
                 and member.startswith("./usr/lib/")
             )
     repo = pathlib.Path(__file__).resolve().parent.parent
-    source = (repo / "ragon-docs-rs" / "src" / "ocr" / "mod.rs").read_text()
+    source = (repo / "ragon-docs-rs" / "src" / "ocr" / "mod.rs").read_text(encoding="utf-8")
     wanted = re.findall(r'pub const \w+: &str = "([^"]+\.(?:onnx|traineddata))";', source)
     assert sorted(wanted) == sorted(name for *_, name in docs_index_setup.OCR_FILES)
     assert all(len(sha) == 64 for _, sha, _ in docs_index_setup.OCR_FILES)
@@ -478,7 +478,7 @@ def test_json_writes_the_result_as_timestamp_docs_json(monkeypatch, tmp_path, ca
     written = list((tmp_path / "codex-home" / "audit").iterdir())
     assert len(written) == 1 and written[0].name.endswith("-docs.json")
     assert str(written[0]) in capsys.readouterr().out
-    result = json.loads(written[0].read_text())
+    result = json.loads(written[0].read_text(encoding="utf-8"))
     assert result["session"] == "docs" and result["verdict"] == "pass" and result["problems"] == []
     assert result["destinations"] == {} and "bwrap" in result["processes"]
     assert result["ragon_docs_sha256"] and result["ragon_docs"] == str(ragon_docs)
@@ -494,10 +494,10 @@ def test_every_setting_ragon_docs_reads_reaches_its_mcp_server():
     read = set(
         re.findall(
             r'"(DREAMFERENCE_RAGON_DOCS\w*)"',
-            (repo / "ragon-docs-rs" / "src" / "config.rs").read_text(),
+            (repo / "ragon-docs-rs" / "src" / "config.rs").read_text(encoding="utf-8"),
         )
     )
-    launcher = (repo / "ragon-rs" / "src" / "docs_index.rs").read_text()
+    launcher = (repo / "ragon-rs" / "src" / "docs_index.rs").read_text(encoding="utf-8")
     forwarded = set(
         re.findall(r'"(\w+)"', launcher.split("const FORWARDED_ENV", 1)[1].split("];", 1)[0])
     )
@@ -517,10 +517,12 @@ def test_the_docs_audit_leaves_nothing_running_after_a_step_runs_out_of_time(tmp
 
     child = tmp_path / "child"
     ragon_docs = tmp_path / "ragon-docs"
-    ragon_docs.write_text(f"#!/bin/sh\nsleep 30 & echo $! >> '{child}'; wait\n")
+    ragon_docs.write_text(f"#!/bin/sh\nsleep 30 & echo $! >> '{child}'; wait\n", encoding="utf-8")
     strace = tmp_path / "strace"
     # The stand-in strace runs what follows its `-o <file>` argument.
-    strace.write_text('#!/bin/sh\nwhile [ "$1" != -o ]; do shift; done; shift 2; exec "$@"\n')
+    strace.write_text(
+        '#!/bin/sh\nwhile [ "$1" != -o ]; do shift; done; shift 2; exec "$@"\n', encoding="utf-8"
+    )
     for script in (ragon_docs, strace):
         script.chmod(script.stat().st_mode | stat.S_IEXEC)
     monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
@@ -531,6 +533,6 @@ def test_the_docs_audit_leaves_nothing_running_after_a_step_runs_out_of_time(tmp
     assert (indexed, found) == (False, False)
     assert outputs["index"] == "did not finish within 1 s"
     time.sleep(0.2)
-    for pid in child.read_text().split():
+    for pid in child.read_text(encoding="utf-8").split():
         with pytest.raises(ProcessLookupError):
             os.kill(int(pid), 0)
