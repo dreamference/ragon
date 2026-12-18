@@ -5,7 +5,7 @@
 //
 //   stdin:  one JSON command per line, as `python scripts/ask_conformance.py commands` writes it:
 //           {id, variant, words, page, values} and, for rows of more than one step,
-//           {before, before_node, select, answer, reviews, double, interrupt, wrong_text}
+//           {before, before_node, select, row, answer, reviews, double, interrupt, wrong_text}
 //   stdout: one JSON observation per line (page fields only). For a row whose node changes
 //           between review and confirm, first {event: "interrupt", case, change}; the caller
 //           makes the change and answers {"done": true} on stdin.
@@ -295,6 +295,24 @@ async function selectNode(page, node) {
   await byId(page, "ask-open").click();
 }
 
+// The row the words mean ("this group"): its control on the page is focused, never pressed (a
+// press runs it). The box is closed for it, as for a node switch, and the box and its opener are
+// not the page, so the row stays selected once the box is open again.
+async function selectRow(page, command) {
+  if (!command.row) return;
+  const [control, id] = command.row;
+  const row = page.locator(`[data-ask-page=${JSON.stringify(command.page)}]`
+    + `[data-ask-id=${JSON.stringify(control)}][data-ask-row=${JSON.stringify(id)}]`);
+  if (await row.count() !== 1) throw new Error(`the page shows no single ${control} row for ${id}`);
+  await byId(page, "ask-close").first().click();
+  await row.focus();
+  await byId(page, "ask-open").click();
+}
+
+// Whether the box's question carried the selected row; a row it was not told about fails.
+const toldRow = (command, sends) => !command.row
+  || sends.some(sent => sent.body?.rowId === command.row[1]);
+
 // The words before the request under test: they leave a question or an unsubmitted review.
 async function lead(page, command) {
   await selectNode(page, command.before_node);
@@ -304,6 +322,7 @@ async function lead(page, command) {
     if (turn && await reviewsIn(turn).count()) prior = turn;
   }
   await selectNode(page, command.select);
+  await selectRow(page, command);
   return prior;
 }
 
@@ -415,6 +434,7 @@ async function main() {
           if (!(await next())?.done) throw new Error(`the node change was not made: ${command.interrupt}`);
         });
         Object.assign(out, await attempt(page, command, password, !!served, interrupt), { sends });
+        if (!toldRow(command, sends)) out.driver_error = `the box was not told the selected row ${command.row[1]}`;
         Object.assign(out, await leftBehind(page, process.env.RAGON_ASK_TOKEN));
       } catch (error) {
         // An attempt that broke off carries no evidence, so the judge cannot pass it.
