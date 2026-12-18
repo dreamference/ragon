@@ -242,7 +242,7 @@ Each item was a question in §12; all of them are answered (owner, 2026-11-27 22
 | D10 | Through the 1.0 router, `initialize` returns a fixed `codexHome`; server-request ids are renumbered per node and mapped back; requests without a `threadId` (`fs/*`, `command/exec`, `config/*`) go to the connection's home node (§7.3) | one connection spans several nodes, and the host path is not given out (§9 item 5). The client sees its own ids unchanged (R6) |
 | D11 | Files and sockets live under `~/.ragon`, not `~/.codex` (R8, patch `0014`). The formats are Codex's | a Ragon install and a Codex install on one machine do not share state |
 | D12 | `ragon --remote` with no address goes to the primary (A5). Codex refuses a bare `--remote` | one address for the user (§3.4). Every form Codex accepts behaves as in Codex |
-| D13 | `ragon cloud` and `ragon remote-control` are hidden from help (patches `0006`, `0007`) but still run | they reach nothing useful until 1.0 (§7.4, §7.5), which removes the hiding |
+| D13 | `ragon cloud` is hidden from help (patch `0006`) but still runs; `ragon remote-control` is shown and reaches the primary (patch `0007` re-pointed, 0.9.11) | cloud reaches nothing useful until §7.5 removes the hiding |
 
 ## 5. Inventory and status today
 
@@ -302,7 +302,7 @@ One row per function family (F1-F33). Every flag, method and path in a family is
 
 | F | Function | Source | What it does | Vendor? | Docs | Today |
 |---|---|---|---|---|---|---|
-| F24 | host link, pairing, client list and revoke: `codex remote-control [start|stop|pair]`, `app-server --remote-control`, `remoteControl/*` RPCs | `cli/src/remote_control_cmd.rs:32-130`, `:472-484`; `app-server-transport/src/transport/remote_control/protocol.rs:106-312`; `remote_control/auth.rs:64`, `:98-143`; `app-server-protocol/src/protocol/common.rs:1144-1180` | the host enrols with the relay, keeps one outbound WSS, and serves controllers' JSON-RPC wrapped in envelopes; pairing gives a short code; account auth only | **yes** (V7) | **differs**: the docs say the host is the vendor's desktop app and that it "can't be set up from the Codex CLI"; the source has `codex remote-control` and `pair` | **closed** in name (patch `0007` hides the command) but still runnable; it reaches nothing because the host check refuses the node |
+| F24 | host link, pairing, client list and revoke: `codex remote-control [start|stop|pair]`, `app-server --remote-control`, `remoteControl/*` RPCs | `cli/src/remote_control_cmd.rs:32-130`, `:472-484`; `app-server-transport/src/transport/remote_control/protocol.rs:106-312`; `remote_control/auth.rs:64`, `:98-143`; `app-server-protocol/src/protocol/common.rs:1144-1180` | the host enrols with the relay, keeps one outbound WSS, and serves controllers' JSON-RPC wrapped in envelopes; pairing gives a short code; account auth only | **yes** (V7) | **differs**: the docs say the host is the vendor's desktop app and that it "can't be set up from the Codex CLI"; the source has `codex remote-control` and `pair` | shown; patch `0007` lets the host check take the pinned primary (0.9.11); an unmodified host goes through `ragon relay-forward` |
 | F25 | the controller side | not in the source (only the environments list, `app-server-transport/src/transport/remote_control/clients.rs:270`) | the phone or desktop that drives a host through the relay | yes (the vendor's closed apps) | mobile doc: phones follow tasks, approve, review diffs | missing |
 
 ### 5.6 Cloud
