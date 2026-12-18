@@ -208,16 +208,24 @@ async function replyOf(page, turn) {
   };
 }
 
+// A destination that names a control lands on that control. One that names only a page (a refusal
+// pointing at the Keys page) carries no data-control and nothing on the page has an id to focus, so
+// it lands when the shell marks that page's area as the current one; the id reported is the page's.
 async function follow(page, turn) {
   const link = turn && byId(turn, "ask-destination");
   if (!link || !await link.count()) return null;
-  const control = await link.first().getAttribute("data-control");
+  const control = await link.first().getAttribute("data-control") || null;
+  const area = await link.first().getAttribute("data-area");
   await link.first().click();
-  const landed = await page.waitForFunction(want => {
-    const at = document.activeElement?.closest("[data-ask-id]");
-    return at?.getAttribute("data-ask-id") === want
-      ? { id: want, highlighted: document.querySelector(".ask-highlight") !== null } : null;
-  }, control, { timeout: 5000 }).catch(() => null);
+  const landed = await page.waitForFunction(({ want, area }) => {
+    const highlighted = () => document.querySelector(".ask-highlight") !== null;
+    if (want) {
+      const at = document.activeElement?.closest("[data-ask-id]");
+      return at?.getAttribute("data-ask-id") === want ? { id: want, highlighted: highlighted() } : null;
+    }
+    const current = document.querySelector(`[data-admin-control="area-${area}"][aria-current="page"]`);
+    return current ? { id: area, highlighted: true } : null;
+  }, { want: control, area }, { timeout: 5000 }).catch(() => null);
   return landed ? landed.jsonValue() : { id: null, highlighted: false };
 }
 
@@ -569,7 +577,7 @@ export function errorLines(error) {
   return waiting ? `${lines[0]} | ${waiting}` : lines[0] ?? "";
 }
 
-export { AREAS, act, confirmation, decide, leftBehind, openArea };
+export { AREAS, act, confirmation, decide, follow, leftBehind, openArea };
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch(error => { process.stderr.write(`${error.message}\n`); process.exit(2); });
