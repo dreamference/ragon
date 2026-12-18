@@ -413,7 +413,8 @@ def run_install(
     shutil.rmtree(pci_dir, ignore_errors=True)
     pci_dir.mkdir()
     for number, (vendor, device) in enumerate(pci):
-        slot = pci_dir / f"0000:0{number}:00.0"
+        slot_name = f"0000-0{number}-00.0" if os.name == "nt" else f"0000:0{number}:00.0"
+        slot = pci_dir / slot_name
         slot.mkdir()
         (slot / "vendor").write_text(vendor + "\n")
         (slot / "device").write_text(device + "\n")
@@ -1769,7 +1770,9 @@ def host(monkeypatch):
     monkeypatch.setattr(
         host_safety_setup.Path,
         "exists",
-        lambda self: state["swap_file_exists"] if str(self) == "/swap.img" else path_exists(self),
+        lambda self: (
+            state["swap_file_exists"] if self.as_posix() == "/swap.img" else path_exists(self)
+        ),
     )
     # The machine's own /etc/apparmor.d must not decide a test: a CI runner's image has a profile
     # for bwrap where this machine has none, and the fix then loads that one instead of ours.
@@ -1910,7 +1913,7 @@ def test_the_swap_check_counts_only_swap_on_disk(tmp_path, monkeypatch):
     )
 
     def fake_open(self, *a, **k):
-        return real_open(tmp_path / "swaps" if str(self) == "/proc/swaps" else self, *a, **k)
+        return real_open(tmp_path / "swaps" if self.as_posix() == "/proc/swaps" else self, *a, **k)
 
     monkeypatch.setattr(Path, "open", fake_open)
     assert round(VLLMServerManager._swap_total_gb()) == 64  # not 128: zram is not counted
@@ -2272,7 +2275,7 @@ def test_swap_areas_are_read_from_proc_swaps(tmp_path, monkeypatch):
         host_safety_setup.Path,
         "open",
         lambda self, *a, **k: real_open(
-            tmp_path / "swaps" if str(self) == "/proc/swaps" else self, *a, **k
+            tmp_path / "swaps" if self.as_posix() == "/proc/swaps" else self, *a, **k
         ),
     )
     areas = HostSafetySetup.swap_areas()
