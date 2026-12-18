@@ -138,6 +138,14 @@ describe("public sign-in in French (finding 3)", () => {
     expect(message.textContent).not.toContain("fixture");
   });
 
+  it("says why the relay refused when a signed-in Account page loads", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const refusal = { error: { code: "accounts_unavailable", reason: "unreachable", message: "fixture relay diagnostic" } };
+    const { byId } = page(accountJs, "/account", url => url === "/api/admin/v1/account" ? [503, refusal] : [401, {}], { "ragon.account.token": "t" });
+    await settle();
+    expect(byId("status").textContent).toBe(fr("access.js.relayUnreachable"));
+  });
+
   it("says a refused sign-in with a null or non-JSON body generically, without an error", async () => {
     for (const body of [null, NOT_JSON]) {
       vi.spyOn(console, "warn").mockImplementation(() => {});
