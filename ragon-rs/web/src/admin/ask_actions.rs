@@ -871,7 +871,11 @@ pub(super) fn review(server: &Server, caller: &Caller, headers: &HeaderMap, byte
         (None, Vec::new(), None)
     };
     let target_name = nodes.iter().find(|known| known.id == target).map(|known| known.name.clone()).unwrap_or_default();
-    let confirm = confirmation(catalogue, &action, &inputs, &risk, &target_name);
+    // A fleet node picked as the object (`node.remove`'s `name` holds its id) is typed by its name.
+    let confirm = confirmation(catalogue, &action, &inputs, &risk, &target_name).map(|(kind, phrase)| match nodes.iter().find(|known| kind == "object" && known.id == phrase && !known.name.is_empty()) {
+        Some(known) => (kind, known.name.clone()),
+        None => (kind, phrase),
+    });
     let step_up = risk == "danger" || (risk == "risky" && caller.reach == Reach::Overlay);
     let id = new_ticket_id();
     let target_card = if action == "fleet.run" {
