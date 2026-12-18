@@ -360,11 +360,22 @@ def test_the_advert_follows_searxng_started_after_enable(monkeypatch):
 def ragon_web(tmp_path, monkeypatch):
     """A stand-in for the installed `ragon`: records each `ragon web` command it is given."""
     log = tmp_path / "ragon-web.log"
-    ragon = tmp_path / "ragon"
-    ragon.write_text(f'#!/bin/sh\necho "$*" >> {log}\n')
-    ragon.chmod(0o755)
+    if os.name == "nt":
+        helper = tmp_path / "ragon_web_recorder.py"
+        helper.write_text(
+            "import pathlib, sys\n"
+            f"with pathlib.Path({str(log)!r}).open('a', encoding='utf-8') as f:\n"
+            "    f.write(' '.join(sys.argv[1:]) + '\\n')\n",
+            encoding="utf-8",
+        )
+        ragon = tmp_path / "ragon.cmd"
+        ragon.write_text(f'@"{sys.executable}" "{helper}" %*\r\n', encoding="utf-8")
+    else:
+        ragon = tmp_path / "ragon"
+        ragon.write_text(f'#!/bin/sh\necho "$*" >> {log}\n')
+        ragon.chmod(0o755)
     monkeypatch.setattr(NodeAdvertiser, "ragon_executable", classmethod(lambda cls: str(ragon)))
-    return lambda: log.read_text().splitlines() if log.exists() else []
+    return lambda: log.read_text(encoding="utf-8").splitlines() if log.exists() else []
 
 
 @pytest.fixture
@@ -595,7 +606,14 @@ def test_status_of_a_node_without_its_web_ui_or_its_file(machine, monkeypatch):
 def test_a_web_start_that_fails_or_has_no_ragon_is_not_counted(
     machine, monkeypatch, tmp_path, capsys
 ):
-    (tmp_path / "ragon").write_text("#!/bin/sh\necho 'port 3100 in use' >&2\nexit 1\n")
+    if os.name == "nt":
+        failing = tmp_path / "ragon.cmd"
+        failing.write_text("@echo port 3100 in use 1>&2\r\n@exit /b 1\r\n", encoding="utf-8")
+        monkeypatch.setattr(
+            NodeAdvertiser, "ragon_executable", classmethod(lambda cls: str(failing))
+        )
+    else:
+        (tmp_path / "ragon").write_text("#!/bin/sh\necho 'port 3100 in use' >&2\nexit 1\n")
     assert NodeAdvertiser.serve_web(True) is False
     assert "`ragon web start --lan` failed: port 3100 in use" in capsys.readouterr().out
     monkeypatch.setattr(NodeAdvertiser, "ragon_executable", classmethod(lambda cls: None))
@@ -721,8 +739,16 @@ def test_a_probe_that_fails_says_no(monkeypatch, tmp_path):
     ragon.write_text("#!/bin/sh\n")
     monkeypatch.setattr(CodexBrandedBuilder, "executable_path", classmethod(lambda cls: str(ragon)))
     assert NodeAdvertiser.ragon_executable() is None  # there, but not executable
-    ragon.chmod(0o755)
-    assert NodeAdvertiser.ragon_executable() == str(ragon)
+    if os.name == "nt":
+        ragon_cmd = tmp_path / "ragon.cmd"
+        ragon_cmd.write_text("@exit /b 0\r\n", encoding="utf-8")
+        monkeypatch.setattr(
+            CodexBrandedBuilder, "executable_path", classmethod(lambda cls: str(ragon_cmd))
+        )
+        assert NodeAdvertiser.ragon_executable() == str(ragon_cmd)
+    else:
+        ragon.chmod(0o755)
+        assert NodeAdvertiser.ragon_executable() == str(ragon)
 
 
 def test_enable_warns_off_a_gb10_and_says_nothing_of_a_web_ui_it_does_not_share(
@@ -1058,7 +1084,7 @@ def test_the_other_unattended_callers_name_it_too():
         "dreamference/runner/codex_runner.py",
         "dreamference/runner/codex_test_runner.py",
     ):
-        assert "DREAMFERENCE_VLLM_HOST" in (repo / path).read_text(), path
+        assert "DREAMFERENCE_VLLM_HOST" in (repo / path).read_text(encoding="utf-8"), path
 
 
 def test_a_start_that_fails_does_not_leave_the_node_saying_loading(monkeypatch):
@@ -2052,22 +2078,40 @@ def test_a_job_is_a_capped_unit_of_its_own_not_a_child_of_the_connection():
 @pytest.fixture
 def job_node(tmp_path, monkeypatch):
     """This machine as the node: a job repository holding one commit, no unit, no sandbox."""
+    import shutil
+
     from dreamference.night_shift import NightShiftHost
     from dreamference.node import NodeJob
 
+    if os.name == "nt":
+        git_bin = shutil.which("git")
+        if git_bin:
+            usr_bin = Path(git_bin).resolve().parent.parent / "usr" / "bin"
+            if usr_bin.is_dir():
+                monkeypatch.setenv("PATH", f"{usr_bin}{os.pathsep}{os.environ.get('PATH', '')}")
+        monkeypatch.setenv("MSYS", "winsymlinks:nativestrict")
+
+    def fake_sandbox(cls, _tree, command, *_args, **kwargs):
+        merged = dict(kwargs.get("environment") or {})
+        if os.name != "nt":
+            return ["env", *[f"{key}={value}" for key, value in merged.items()], *command]
+        run_cmd = list(command)
+        if "RAGON_ENV" in merged:
+            env_bin = Path(merged["RAGON_ENV"]) / "bin"
+            merged["PATH"] = f"{env_bin}{os.pathsep}{os.environ.get('PATH', '')}"
+            if run_cmd and not Path(run_cmd[0]).suffix and (env_bin / run_cmd[0]).is_file():
+                run_cmd = ["sh", str(env_bin / run_cmd[0]), *run_cmd[1:]]
+        return [
+            sys.executable,
+            "-c",
+            f"import os, subprocess, sys; os.environ.update({merged!r}); "
+            "raise SystemExit(subprocess.call(sys.argv[1:]))",
+            *run_cmd,
+        ]
+
     monkeypatch.setattr(NodeJob, "USE_UNIT", False)
     monkeypatch.setattr(NodeJob, "sandbox_blocker", classmethod(lambda cls: None))
-    monkeypatch.setattr(
-        NodeJob,
-        "sandbox_command",
-        classmethod(
-            lambda cls, tree, command, network, job_id, writable=(), readable=(), environment=None: [
-                "env",
-                *[f"{key}={value}" for key, value in (environment or {}).items()],
-                *command,
-            ]
-        ),
-    )
+    monkeypatch.setattr(NodeJob, "sandbox_command", classmethod(fake_sandbox))
     monkeypatch.setattr(NightShiftHost, "heavy_jobs", classmethod(lambda cls: []))
     monkeypatch.setattr(
         NightShiftHost, "mem_available_bytes", classmethod(lambda cls: 64 * 1024**3)
@@ -2506,7 +2550,7 @@ def test_a_setup_cannot_make_the_node_write_through_a_link_it_left(job_node, tmp
     # with the setup text in the marker, it would write a key line into `authorized_keys`.
     victim = tmp_path / "authorized_keys"
     victim.write_text("restricted line\n")
-    setup = f'ln -s {victim} "$RAGON_ENV/.complete"\nssh-ed25519 AAAA attacker || true'
+    setup = f'ln -s "{victim.as_posix()}" "$RAGON_ENV/.complete"\nssh-ed25519 AAAA attacker || true'
     job = NodeJob.submit(
         job_request(commit=job_node["commit"], command=["true"], setup=setup), "/x"
     )
@@ -2561,10 +2605,10 @@ def test_a_job_cannot_make_the_node_run_its_git_hooks(job_node, tmp_path):
     # worktree's `.git` with a repository of its own once had its hooks run there, as the node's
     # user: an escape from the sandbox.
     ran = tmp_path / "hook-ran"
-    hook = f"#!/bin/sh\ntouch {ran}\n"
+    hook = f"#!/bin/sh\ntouch {ran.as_posix()}\n"
     script = (
         "rm .git && git init -q . && "
-        f"for name in pre-commit post-checkout; do printf '{hook}' > .git/hooks/$name; "
+        f"for name in pre-commit post-checkout; do printf '%s' '{hook}' > .git/hooks/$name; "
         "chmod +x .git/hooks/$name; done; echo two >> data.txt"
     )
     job = NodeJob.submit(
@@ -2595,7 +2639,8 @@ def test_a_job_cannot_make_the_node_run_its_git_hooks(job_node, tmp_path):
         capture_output=True,
         text=True,
     ).stdout
-    assert str(NodeJob.job_dir(job["id"]) / "tree") not in listed
+    tree_path = NodeJob.job_dir(job["id"]) / "tree"
+    assert str(tree_path) not in listed and tree_path.as_posix() not in listed
 
 
 def test_out_cannot_reach_outside_the_worktree_through_a_link(job_node, tmp_path):
@@ -2634,7 +2679,15 @@ def test_out_files_come_back_and_a_hostile_archive_cannot_write_outside(
             info.size = len(data)
             archive.addfile(info, io.BytesIO(data))
     monkeypatch.setattr(
-        NodePairing, "ssh_command", classmethod(lambda cls, record, request: ["cat", str(stream)])
+        NodePairing,
+        "ssh_command",
+        classmethod(
+            lambda cls, record, request: [
+                sys.executable,
+                "-c",
+                f"import pathlib, sys; sys.stdout.buffer.write(pathlib.Path({str(stream)!r}).read_bytes())",
+            ]
+        ),
     )
     NodeJobSender._fetch_out("20151002-1200-abc", quiet_when_absent=False)
     received = NodeJobSender.received_dir("20151002-1200-abc")
@@ -3080,7 +3133,7 @@ def test_ask_in_the_app_reaches_no_server_and_reads_no_password():
     ]:
         if source.name == "credentials.test.ts":  # the test that names what must be absent
             continue
-        text = source.read_text()
+        text = source.read_text(encoding="utf-8")
         # The preview tab's comment mode (DESKTOP_PARITY Phase 3 item 4) runs its element picker in an
         # isolated world of a previewed page: a page of the user's, never a sign-in.
         if source.name == "preview.ts":
@@ -3341,13 +3394,13 @@ def test_a_model_is_copied_to_a_paired_node_and_lands_whole(tmp_path, monkeypatc
     receiver = [
         sys.executable,
         "-c",
-        "import sys; from dreamference.node.node_model_sync import NodeModelSync; "
+        f"import os, sys; os.environ['HF_HUB_CACHE'] = {str(there)!r}; "
+        f"sys.path.insert(0, {str(checkout)!r}); "
+        + PLENTY_OF_DISK
+        + "from dreamference.node.node_model_sync import NodeModelSync; "
         # the size the sender declared, the last word of `model-receive <key> <size>`
         f"sys.exit(NodeModelSync.receive({SYNC_KEY!r}, int(sys.argv[1])))",
     ]
-    # The receiver checks the real disk; a CI runner has less free than the copy's margin.
-    receiver[2] = PLENTY_OF_DISK + receiver[2]
-    environment = dict(os.environ, HF_HUB_CACHE=str(there), PYTHONPATH=str(checkout))
     # The Linux forced command refuses the new inventory word, then takes a full tar.
     monkeypatch.setattr(
         NodePairing,
@@ -3361,8 +3414,6 @@ def test_a_model_is_copied_to_a_paired_node_and_lands_whole(tmp_path, monkeypatc
         "ssh_command",
         classmethod(
             lambda cls, record, request: [
-                "env",
-                *[f"{k}={v}" for k, v in environment.items()],
                 *receiver,
                 request.split()[-1],
             ]
@@ -3876,7 +3927,11 @@ def test_job_sender_jobs_logs_cancel_and_fetch_branches(tmp_path, monkeypatch, c
     monkeypatch.setattr(
         NodeJobSender, "git_environment", classmethod(lambda cls, rec: dict(os.environ))
     )
-    monkeypatch.setattr(NodePairing, "ssh_command", classmethod(lambda cls, rec, req: ["true"]))
+    monkeypatch.setattr(
+        NodePairing,
+        "ssh_command",
+        classmethod(lambda cls, rec, req: [sys.executable, "-c", ""]),
+    )
     assert NodeJobSender.fetch(job_id) == 1
     assert "No result branch" in capsys.readouterr().out
     assert not NodeJobSender._fetch_out(job_id, quiet_when_absent=False)

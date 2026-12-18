@@ -36,6 +36,8 @@ from dreamference.node.node_settings import LOOPBACK, NodeSettings
 WEB_UNIT = str(pathlib.Path("~/.config/systemd/user/ragon-web.service").expanduser())
 # Ubuntu puts the daemon in /usr/sbin, which is not on every user's PATH.
 AVAHI_DAEMON = "/usr/sbin/avahi-daemon"
+WINDOWS_OS_NAME = "nt"
+WINDOWS_EXECUTABLE_SUFFIXES = (".exe", ".cmd", ".bat", ".com")
 HTTP_OK = 200
 LAN_FLAG = " --lan"
 LINGER_DIR = "/var/lib/systemd/linger"
@@ -276,7 +278,12 @@ class NodeAdvertiser:
         from dreamference.runner.codex_branded_builder import CodexBrandedBuilder
 
         path = CodexBrandedBuilder.executable_path()
-        return path if pathlib.Path(path).is_file() and os.access(path, os.X_OK) else None
+        candidate = pathlib.Path(path)
+        if not candidate.is_file():
+            return None
+        if os.name == WINDOWS_OS_NAME:
+            return path if candidate.suffix.lower() in WINDOWS_EXECUTABLE_SUFFIXES else None
+        return path if os.access(path, os.X_OK) else None
 
     @classmethod
     def ragon_web_available(cls) -> bool:
