@@ -12,7 +12,7 @@ from dreamference.hardware.adapter_signature import RELEASE_KEYS
 
 KEY_TYPE: Final[str] = "ssh-ed25519"
 WINDOWS_OS: Final[str] = "nt"
-GIT_SSH_KEYGEN: Final[str] = r"C:\Program Files\Git\usr\bin\ssh-keygen.exe"
+GIT_OPENSSH_KEYGEN: Final[str] = r"C:\Program Files\Git\usr\bin\ssh-keygen.exe"
 KEY_FIELDS: Final[int] = 2
 PRINCIPAL: Final[str] = "ragon-release"
 MANIFEST: Final[str] = "SHA256SUMS"
@@ -80,8 +80,8 @@ class ReleaseSignature:
 
     @staticmethod
     def _keygen_executable() -> str:
-        if os.name == WINDOWS_OS and Path(GIT_SSH_KEYGEN).is_file():
-            return GIT_SSH_KEYGEN
+        if os.name == WINDOWS_OS and Path(GIT_OPENSSH_KEYGEN).is_file():
+            return GIT_OPENSSH_KEYGEN
         return "ssh-keygen"
 
     @classmethod
