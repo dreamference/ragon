@@ -367,6 +367,18 @@ def test_a_forge_off_row_is_staged_with_the_forge_off_before_the_attempt(tmp_pat
     assert seen == [False]
 
 
+def test_a_row_whose_second_node_the_rig_did_not_make_is_not_driven(tmp_path, monkeypatch):
+    run = make_run(tmp_path, monkeypatch)[0]
+    run.attempt = lambda command: pytest.fail("a row without its second node was driven")
+    try:
+        row = run.row(CASES["01"], "plain")
+    finally:
+        run.close()
+    assert row["driver_error"].startswith("setup not staged: backup_failed_second needs")
+    # Nothing changed on the node, so the next row needs no reset.
+    assert run.stale is None
+
+
 def test_a_forge_row_the_node_does_not_follow_is_not_driven(tmp_path, monkeypatch):
     run = make_run(tmp_path, monkeypatch)[0]
     # A node that ignores the staged switch (an override in its environment) still reads on.
