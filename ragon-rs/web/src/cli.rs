@@ -130,7 +130,9 @@ pub fn lan_refusal(windows: bool) -> &'static str {
 /// opens `http://<that name>:3100/` (REMOTE_ACCESS §4.3). Only a name of the node's own shape
 /// (`ragon-<id>.<domain>`, letters, digits, dots and hyphens) is taken.
 pub fn overlay_name(home: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(home.join(".config/dreamference/remote/remote.json")).ok()?;
+    let node_dir = crate::node_sidecars::node_dir_from(std::env::var_os(crate::node_sidecars::NODE_DIR_VAR))
+        .or_else(|| std::env::var_os("ProgramData").map(|d| PathBuf::from(d).join("Ragon")));
+    let text = std::fs::read_to_string(remote_record(home, cfg!(windows), node_dir.as_deref())).ok()?;
     let value = serde_json::from_str::<Value>(&text).ok()?;
     if value.get("node_peer") != Some(&Value::Bool(true)) {
         return None;
@@ -140,6 +142,16 @@ pub fn overlay_name(home: &Path) -> Option<String> {
     // A peer enrolled under an earlier prefix keeps its name: the label still ends with this node's id.
     let own = name.starts_with("ragon-") || carries_node_id(&name, home);
     (plain && own && name.contains('.')).then_some(name)
+}
+
+/// Where `remote.json` is: the same path `ragon_remote_node::paths::RemoteDirs` writes it to
+/// (Windows: the node's data folder, `ProgramData\Ragon\netbird`; elsewhere under `home`).
+pub fn remote_record(home: &Path, windows: bool, node_dir: Option<&Path>) -> PathBuf {
+    use ragon_remote_node::paths::RemoteDirs;
+    match (windows, node_dir) {
+        (true, Some(dir)) => RemoteDirs::windows(dir).record(),
+        _ => RemoteDirs::unix(home).record(),
+    }
 }
 
 /// Whether the overlay name's first label ends with `-<this node's id>`.
@@ -1417,6 +1429,15 @@ mod tests {
         assert_eq!(overlay_name(&home), None);
         std::fs::write(&file, "not json").unwrap();
         assert_eq!(overlay_name(&home), None);
+    }
+
+    #[test]
+    fn the_reader_and_the_writer_agree_on_where_remote_json_is() {
+        use ragon_remote_node::paths::RemoteDirs;
+        let node = Path::new("/node-data");
+        assert_eq!(remote_record(Path::new("/h"), true, Some(node)), RemoteDirs::windows(node).record());
+        assert!(remote_record(Path::new("/h"), true, Some(node)).ends_with("netbird/remote.json"));
+        assert_eq!(remote_record(Path::new("/h"), false, Some(node)), RemoteDirs::unix(Path::new("/h")).record());
     }
 
     #[test]
