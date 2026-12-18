@@ -51,6 +51,14 @@ def _script(directory: Path, name: str, marker: Path) -> str:
             f'@"{sys.executable}" "{py_helper}" %*\r\n',
             encoding="utf-8",
         )
+        if directory.name == "hooks":
+            hook_path = directory / name
+            hook_path.write_text(
+                f"#!/bin/sh\necho ran-{name} >> '{marker.as_posix()}'\ncat\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+            return hook_path.as_posix()
         return bat_path.as_posix()
     path = directory / name
     path.write_text(f"#!/bin/sh\necho ran-{name} >> '{marker}'\ncat\n")
