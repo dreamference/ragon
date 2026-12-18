@@ -414,3 +414,23 @@ def test_a_staged_row_gets_the_state_and_the_values_and_the_model_fault_ends(tmp
         run.close()
     assert [fault for _, fault in seen] == ["down"] and run.proxy.fault is None
     assert (home / ".config" / "dreamference" / "nodes").is_dir() is False
+
+
+DRIVER = SCRIPT.with_name("ask_conformance_drive.mjs")
+ADMIN_UI = SCRIPT.parent.parent / "desktop" / "ui" / "src" / "admin"
+
+
+def test_every_case_page_is_an_admin_area_the_menu_links_by_its_id():
+    """The driver clicks `data-admin-control="area-<page>"`: a renamed area or menu fails here, not in a run."""
+    import re
+
+    driver = DRIVER.read_text(encoding="utf-8")
+    areas = json.loads(re.search(r"const AREAS = (\[[^\]]*\]);", driver).group(1))
+    assert {case["page"] for case in CASES.values()} <= set(areas)
+    english = (ADMIN_UI / "english.ts").read_text(encoding="utf-8")
+    menu = english[english.index("export const areas") :]
+    menu = menu[: menu.index("});")]
+    assert all(re.search(rf"\b{area}: \"", menu) for area in areas)
+    shell = (ADMIN_UI / "AdminShell.tsx").read_text(encoding="utf-8")
+    assert "data-admin-control={`area-${id}`}" in shell
+    assert 'aria-current={activeArea === id ? "page" : undefined}' in shell
