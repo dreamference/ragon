@@ -16,6 +16,8 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import threading
+import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Final
@@ -47,6 +49,9 @@ TAGS_FILE: Final[str] = "admin-fleet-tags.json"
 FLEET_RUN: Final[str] = "fleet.run"
 PRIVATE_MODE: Final[int] = 0o600
 READ: Final[str] = "read"
+WINDOWS_OS: Final[str] = "nt"
+LOCK_RETRY_S: Final[float] = 0.005
+_WINDOWS_LOCK: Final[threading.Lock] = threading.Lock()
 JobFunction = Callable[..., Mapping[str, Any]]
 
 
@@ -60,6 +65,37 @@ class Fleet:
         """The file holding the tags, computed per call so tests get their own home."""
         return AdminJobs.state_dir() / TAGS_FILE
 
+    @staticmethod
+    def _acquire_windows_lock(descriptor: int) -> None:
+        import msvcrt
+
+        while True:
+            os.lseek(descriptor, 0, os.SEEK_SET)
+            try:
+                msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)  # type: ignore[attr-defined]
+            except OSError:
+                time.sleep(LOCK_RETRY_S)
+            else:
+                return
+
+    @staticmethod
+    def _release_windows_lock(descriptor: int) -> None:
+        import msvcrt
+
+        os.lseek(descriptor, 0, os.SEEK_SET)
+        with contextlib.suppress(OSError):
+            msvcrt.locking(descriptor, msvcrt.LK_UNLCK, 1)  # type: ignore[attr-defined]
+
+    @classmethod
+    @contextlib.contextmanager
+    def _windows_locked(cls, descriptor: int) -> Iterator[None]:
+        with _WINDOWS_LOCK:
+            cls._acquire_windows_lock(descriptor)
+            try:
+                yield
+            finally:
+                cls._release_windows_lock(descriptor)
+
     @classmethod
     @contextlib.contextmanager
     def _locked(cls) -> Iterator[None]:
@@ -67,10 +103,14 @@ class Fleet:
         AdminJobs.private_dir(path.parent)
         descriptor = AdminJobs.private_open(path.with_suffix(".lock"), os.O_RDWR | os.O_CREAT)
         try:
-            import fcntl  # POSIX only; imported here so the module also loads on Windows
+            if os.name == WINDOWS_OS:
+                with cls._windows_locked(descriptor):
+                    yield
+            else:
+                import fcntl  # POSIX only; imported here so the module also loads on Windows
 
-            fcntl.flock(descriptor, fcntl.LOCK_EX)
-            yield
+                fcntl.flock(descriptor, fcntl.LOCK_EX)
+                yield
         finally:
             os.close(descriptor)
 
