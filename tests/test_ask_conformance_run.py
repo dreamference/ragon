@@ -397,6 +397,32 @@ def test_a_forge_row_the_node_does_not_follow_is_not_driven(tmp_path, monkeypatc
     )
 
 
+def test_row_45_is_driven_only_with_the_forge_running(tmp_path, monkeypatch):
+    # Spec 18.3 row 45: "Forge already running". The switch alone leaves the forge on but stopped
+    # (r5: role none, not running), where the box rightly offers forge.on.
+    for running in (False, True):
+        run = make_run(tmp_path / str(running), monkeypatch)[0]
+        run.get = lambda path, running=running: (
+            {"enabled": True, "role": "none", "running": running}
+            if path.endswith("/forge")
+            else {"items": []}
+        )
+        driven = []
+        run.attempt = lambda command, driven=driven: driven.append(command) or {}
+        try:
+            row = run.row(CASES["45"], "plain")
+        finally:
+            run.close()
+        if running:
+            assert driven and "driver_error" not in row, row
+        else:
+            assert not driven
+            assert row["driver_error"] == (
+                "setup not staged: forge_on wants a running forge, "
+                "but the node reads its forge as on, not running"
+            )
+
+
 def test_a_staged_row_gets_the_state_and_the_values_and_the_model_fault_ends(tmp_path, monkeypatch):
     run, home = make_run(tmp_path, monkeypatch)
     run.proxy = evidence.RecordingProxy("http://127.0.0.1:1", tmp_path / "model.jsonl")
