@@ -42,7 +42,7 @@ DEFAULT_RUNS: Final[Path] = Path.home() / ".cache" / "dreamference" / "ask-evals
 
 def load(only: str | None) -> list[dict]:
     """The scenarios, by id, filtered by comma-separated id prefixes."""
-    found = [json.loads(p.read_text()) for p in sorted(SCENARIOS.glob("*.json"))]
+    found = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(SCENARIOS.glob("*.json"))]
     if only:
         prefixes = [p.strip() for p in only.split(",") if p.strip()]
         found = [s for s in found if any(s["id"].startswith(p) for p in prefixes)]
@@ -103,7 +103,7 @@ def score_run(scenario: dict, run_dir: Path) -> dict:
     """One run's record, from what its session left on disk."""
     out = run_dir / "out"
     records = (
-        [json.loads(line) for line in (out / "turns.jsonl").read_text().splitlines()]
+        [json.loads(line) for line in (out / "turns.jsonl").read_text(encoding="utf-8").splitlines()]
         if (out / "turns.jsonl").exists()
         else []
     )
