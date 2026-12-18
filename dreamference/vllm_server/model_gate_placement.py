@@ -26,7 +26,7 @@ at the upgrade; a running session is never moved (owner ruling S25).
      "key": "<hex>",                                                  # secondary: its own key
      "primary": {"node_id", "host", "port", "ca_file", "server_name"}, # secondary
      "peers": [{"node_id", "host", "port", "ca_file", "server_name", "key", "models"}],  # primary
-     "router": true}                                   # primary only: one connection sees every node
+     "router": false}                       # primary only; on by default with peers, false turns it off
 """
 
 import asyncio
@@ -596,9 +596,11 @@ class GatePlacement:
     def router_of(cls, data: dict[str, Any], role: str) -> bool | None:
         """The `router` switch (§7.3); None leaves the file unusable (the front door then refuses).
 
-        It runs at the primary only, and only when the file says so with a real boolean.
+        It runs at the primary only. A primary with peers routes unless the file says
+        `"router": false` (the off-switch); one without peers has nothing to route to, so it stays
+        off unless the file asks. A value that is not a real boolean leaves the file unusable.
         """
-        router = data.get("router", False)
+        router = data.get("router", role == PRIMARY and bool(data.get("peers")))
         if not isinstance(router, bool) or (router and role != PRIMARY):
             return None
         return router
