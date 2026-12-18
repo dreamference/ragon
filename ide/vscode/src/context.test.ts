@@ -1,6 +1,8 @@
-import { readFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, test } from "vitest";
-import { applyContext, collectContext, renderContext, type EditorApi, type IdeContext } from "./context";
+import { MAX_OPEN_TABS, MAX_OPEN_TABS_BYTES, MAX_SELECTION_CHARS, MAX_SELECTION_RANGES, applyContext, canonicalPath, collectContext, pathInside, renderContext, type EditorApi, type IdeContext } from "./context";
 
 type Json = unknown;
 
@@ -50,7 +52,11 @@ function fakeApi(overrides: Partial<EditorApi["window"]> = {}, diagnostics: Reco
   return {
     window: { tabGroups: { all: [] }, ...overrides },
     languages: { getDiagnostics: (u) => (diagnostics[u.fsPath] ?? []) as never },
-    workspace: { asRelativePath: (u) => u.fsPath.replace("/w/", "") },
+    workspace: {
+      asRelativePath: (u) => u.fsPath.replace("/w/", ""),
+      workspaceFolders: [{ uri: uri("") }],
+      getWorkspaceFolder: (u) => u.toString().startsWith("file:///w/") ? { uri: uri("") } : undefined,
+    },
   };
 }
 
@@ -96,5 +102,131 @@ describe("the collector", () => {
     const one = [{ severity: 1, message: "w", range: { start: at(0, 0), end: at(0, 1) } }];
     const api = fakeApi({ activeTextEditor: active, visibleTextEditors: [active, selected, plain] }, { "/w/b.ts": one, "/w/c.ts": one });
     expect(collectContext(api).diagnostics.map((d) => d.path)).toEqual(["b.ts"]);
+  });
+});
+
+describe("the collector with a requested root (red-team D8)", () => {
+  test("only the root's active file, tabs and diagnostics are described", () => {
+    const other = { fsPath: "/other/x.ts", toString: () => "file:///other/x.ts" };
+    const sel = { start: at(0, 0), end: at(0, 2) };
+    const inside = fakeEditor("a.ts", "ab", sel);
+    const outside = { document: { uri: other, getText: () => "zz" }, selection: sel, selections: [sel] };
+    const tabs = { all: [{ tabs: [{ label: "x.ts", input: { uri: other } }, { label: "a.ts", input: { uri: uri("a.ts") } }] }] };
+    const diag = { "/other/x.ts": [{ severity: 0, message: "secret", range: sel }] };
+    const api = (active: unknown) => fakeApi({ activeTextEditor: active as never, visibleTextEditors: [outside as never], tabGroups: tabs }, diag);
+    const forW = collectContext(api(outside), "/w");
+    expect(forW.activeFile).toBeNull();
+    expect(forW.openTabs.map((t) => t.path)).toEqual(["a.ts"]);
+    expect(forW.diagnostics).toEqual([]);
+    expect(collectContext(api(inside), "/w").activeFile?.descriptor.path).toBe("a.ts");
+    expect(collectContext(api(outside)).activeFile).not.toBeNull(); // no root named: unchanged
+  });
+
+  test.each([
+    ["nested", "/w/nested", "file:///w/nested"],
+    ["another scheme", "/w", "fixture:///w"],
+    ["another authority", "/w", "file://elsewhere/w"],
+    ["unowned", "/w", undefined],
+  ])("never reads an editor owned by %s", (_label, fsPath, folderId) => {
+    const selection = { start: at(0, 0), end: at(0, 1) };
+    const resource = { fsPath: fsPath + "/x", toString: () => (folderId ?? "untitled:") + "/x" };
+    const unexpected = () => { throw new Error("read outside the requested folder"); };
+    const editor = { document: { uri: resource, getText: unexpected }, selection, selections: [selection] };
+    const api = fakeApi({
+      activeTextEditor: editor, visibleTextEditors: [editor],
+      tabGroups: { all: [{ tabs: [{ label: "x", input: { uri: resource } }] }] },
+    });
+    api.workspace.getWorkspaceFolder = () => folderId ? { uri: { fsPath: fsPath!, toString: () => folderId } } : undefined;
+    api.workspace.asRelativePath = unexpected;
+    api.languages.getDiagnostics = unexpected;
+    expect(collectContext(api, "/w")).toEqual({ activeFile: null, openTabs: [], diagnostics: [] });
+  });
+
+  test("an ambiguous or stale requested path refuses context before collecting", () => {
+    const api = fakeApi();
+    api.workspace.workspaceFolders = [
+      { uri: uri("") }, { uri: { fsPath: "/w", toString: () => "fixture:///w" } },
+    ];
+    expect(collectContext(api, "/w")).toBeNull();
+    expect(collectContext(api, "/gone")).toBeNull();
+  });
+
+  test("oversized selection text, ranges and paths are refused before reading text", () => {
+    const editor = fakeEditor("a", "", { start: at(0, 0), end: at(0, MAX_SELECTION_CHARS * 2 + 1) });
+    editor.document.getText = () => { throw new Error("unexpected document read"); };
+    const api = fakeApi({ activeTextEditor: editor });
+    expect(collectContext(api, "/w")).toBeNull();
+    editor.selection.end = at(0, 1);
+    editor.selections = Array(MAX_SELECTION_RANGES + 1).fill(editor.selection);
+    expect(collectContext(api, "/w")).toBeNull();
+    editor.selections = [editor.selection];
+    api.workspace.asRelativePath = () => "a".repeat(MAX_OPEN_TABS_BYTES + 1);
+    expect(collectContext(api, "/w")).toBeNull();
+  });
+
+  test.each([
+    Array.from({ length: MAX_OPEN_TABS + 1 }, (_, i) => String(i)),
+    ["x".repeat(MAX_OPEN_TABS_BYTES + 1)],
+    ["a".repeat(MAX_OPEN_TABS_BYTES / 2), "b".repeat(MAX_OPEN_TABS_BYTES / 2)],
+  ].map(labels => ({ labels })))("refuses a tab list outside its count or byte budget", ({ labels }) => {
+    const tabs = labels.map((label, i) => ({ label, input: { uri: uri(String(i)) } }));
+    expect(collectContext(fakeApi({ tabGroups: { all: [{ tabs }] } }), "/w")).toBeNull();
+  });
+
+  test("pathInside compares resolved paths and refuses prefixes and junk", () => {
+    expect(pathInside("/w/a/b.ts", "/w/a")).toBe(true);
+    expect(pathInside("/w/a", "/w/a/")).toBe(true);
+    expect(pathInside("/w/ab/b.ts", "/w/a")).toBe(false);
+    expect(pathInside("/w/a/../b/x", "/w/a")).toBe(false);
+    for (const junk of [undefined, null, 7, "", {}]) expect(pathInside(junk, "/w/a")).toBe(false);
+    expect(pathInside("/w/a/x", "")).toBe(false);
+  });
+
+  test("canonicalPath, pathInside and collectContext reconcile symlinked and case-variant roots while blocking symlink escapes", () => {
+    const scratch = mkdtempSync(join(tmpdir(), "ragon-ctx-"));
+    try {
+      const realWs = join(scratch, "MyProject");
+      const linkWs = join(scratch, "link-project");
+      const outside = join(scratch, "outside");
+      mkdirSync(join(realWs, "src"), { recursive: true });
+      mkdirSync(outside, { recursive: true });
+      writeFileSync(join(realWs, "src", "a.ts"), "ok");
+      writeFileSync(join(outside, "secret.ts"), "no");
+      symlinkSync(realWs, linkWs, "dir");
+      symlinkSync(join(outside, "secret.ts"), join(realWs, "escape.ts"));
+
+      const canonicalWs = (realpathSync.native ?? realpathSync)(realWs);
+      expect(canonicalPath(linkWs)).toBe(canonicalWs);
+      expect(pathInside(join(linkWs, "src", "a.ts"), canonicalWs)).toBe(true);
+      expect(pathInside(join(canonicalWs, "src", "a.ts"), linkWs)).toBe(true);
+      expect(pathInside(join(linkWs, "src", "unsaved.ts"), canonicalWs)).toBe(true);
+      expect(pathInside(join(realWs, "escape.ts"), canonicalWs)).toBe(false);
+
+      const folderUri = { fsPath: linkWs, toString: () => `file://${linkWs}` };
+      const docUri = { fsPath: join(linkWs, "src", "a.ts"), toString: () => `file://${linkWs}/src/a.ts` };
+      const sel = { start: at(0, 0), end: at(0, 2) };
+      const api: EditorApi = {
+        window: {
+          activeTextEditor: { document: { uri: docUri, offsetAt: (p) => p.character, getText: () => "ok" }, selection: sel, selections: [sel] },
+          tabGroups: { all: [{ tabs: [{ label: "a.ts", input: { uri: docUri } }] }] },
+        },
+        languages: { getDiagnostics: () => [] },
+        workspace: {
+          asRelativePath: () => "src/a.ts",
+          workspaceFolders: [{ uri: folderUri }],
+          getWorkspaceFolder: () => ({ uri: folderUri }),
+        },
+      };
+      expect(collectContext(api, canonicalWs)?.activeFile?.descriptor.path).toBe("src/a.ts");
+
+      const lowerWs = join(scratch, "myproject");
+      if (existsSync(lowerWs)) {
+        expect(canonicalPath(lowerWs)).toBe(canonicalWs);
+        expect(pathInside(join(lowerWs, "src", "a.ts"), canonicalWs)).toBe(true);
+        expect(collectContext(api, lowerWs)?.activeFile?.descriptor.path).toBe("src/a.ts");
+      }
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
   });
 });
