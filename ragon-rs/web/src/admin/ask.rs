@@ -338,9 +338,9 @@ impl Conversations {
         self.lock().get(session).map(|held| held.history.iter().cloned().collect()).unwrap_or_default()
     }
 
-    /// Keeps one answered pair, evicting whole oldest pairs past the bounds. An answer's review replaces
-    /// the earlier one; an answer without one keeps it, as the page keeps its card (spec row 58), until it
-    /// expires or the administrator drops it (`drop_review`).
+    /// Keeps one answered pair, evicting whole oldest pairs past the bounds. The answer's review, or
+    /// none, replaces the earlier one: the node never learns whether the page confirmed or cancelled it, so
+    /// only the question right after a proposal is told it is pending.
     pub fn remember(&self, session: &str, question: &str, answer: &str, review: Option<Review>) {
         let mut sessions = self.lock();
         let Some(held) = sessions.get_mut(session) else { return };
@@ -349,9 +349,7 @@ impl Conversations {
         while held.history.len() > HISTORY_PAIRS || size(&held.history) > HISTORY_BYTES {
             held.history.pop_front();
         }
-        if review.is_some() {
-            held.review = review;
-        }
+        held.review = review;
     }
 
     /// The session's open review for this administrator, before it expires.
@@ -1238,7 +1236,8 @@ pub fn checked(reference: &Reference, catalogue: &AdminCatalogue, question: &Que
     }
     // Dropping the open review (spec row 59): only when there is one, and never beside a new proposal,
     // which supersedes it on the page anyway.
-    if question.pending.is_some() && proposal.is_none() && object.get("dismiss") == Some(&Value::Bool(true)) {
+    let refused = object.get("refuse") == Some(&Value::Bool(true));
+    if question.pending.is_some() && proposal.is_none() && !refused && object.get("dismiss") == Some(&Value::Bool(true)) {
         body["dismiss"] = json!(true);
     }
     if !missing.is_empty() {
@@ -2067,12 +2066,10 @@ mod tests {
         assert_eq!(sessions.review("s2", "ana", "r1", 999), None);
         assert_eq!(sessions.review("s1", "ana", "other", 999), None);
         sessions.remember("s1", "What is the forge?", "It builds.", None);
-        assert_eq!(sessions.review("s1", "ana", "r1", 999).map(|held| held.id), Some("r1".into()), "an answer that proposes nothing keeps it, as the page does");
+        assert_eq!(sessions.review("s1", "ana", "r1", 999), None, "a new question replaces the review");
+        sessions.remember("s1", "Turn on the forge", "Review it.", Some(review.clone()));
         assert_eq!(sessions.open_review("s1", "ana", 999).map(|held| held.id), Some("r1".into()));
         assert_eq!(sessions.open_review("s1", "bo", 999), None, "another administrator's session holds none");
-        let newer = Review { id: "r2".into(), ..review.clone() };
-        sessions.remember("s1", "Turn it on again", "Review it.", Some(newer));
-        assert_eq!(sessions.review("s1", "ana", "r1", 999), None, "a newer proposal replaces it");
         sessions.drop_review("s1");
         assert_eq!(sessions.open_review("s1", "ana", 999), None, "dropped");
     }
@@ -2095,6 +2092,8 @@ mod tests {
         assert!(dropped.proposal.is_none());
         let kept = checked(reference, &catalogue, &q, r#"{"answer":"Confirm it with the review's button.","dismiss":false}"#);
         assert!(kept.body.get("dismiss").is_none(), "\"Yes, do it.\" keeps it");
+        let refused = checked(reference, &catalogue, &q, r#"{"answer":"Words here never confirm.","refuse":true,"dismiss":true}"#);
+        assert!(refused.body.get("dismiss").is_none(), "a refusal never drops the review");
     }
 
     #[test]
