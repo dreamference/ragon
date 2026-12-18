@@ -1506,6 +1506,32 @@ def test_identical_calls_get_distinct_stamps_inside_the_skew_and_each_verifies_o
     assert dict(other)[mgp.TIME_HEADER.decode()] == str(int(now))
 
 
+def test_a_status_read_fanned_out_to_many_peers_keeps_every_stamp_at_now():
+    now = 30_000.0
+    keys = [bytes([n]) * 32 for n in range(1, 13)]
+    stamps = [
+        dict(mgp.NodeCall.headers(key, "P", "GET", mgp.STATUS_PATH, b"", now))[
+            mgp.TIME_HEADER.decode()
+        ]
+        for key in keys
+    ]
+    assert stamps == [str(int(now))] * len(keys)
+
+
+def test_place_calls_carry_a_nonce_so_identical_hints_never_share_a_mac():
+    bodies = [mgp.GatePlacement.place_body({}) for _ in range(300)]
+    assert len(set(bodies)) == 300
+    assert all(json.loads(b)["hint"] == {} for b in bodies)  # what a 0.9.10 node reads
+    now = 40_000.0
+    stamps = {
+        dict(mgp.NodeCall.headers(KEY, "S1", "POST", mgp.PLACE_PATH, b, now))[
+            mgp.TIME_HEADER.decode()
+        ]
+        for b in bodies
+    }
+    assert stamps == {str(int(now))}
+
+
 def test_a_call_stamped_in_seconds_by_an_older_node_verifies_once(tmp_path):
     now = 10_000.0
     placement = mgp.GatePlacement(str(tmp_path), clock=lambda: now)
