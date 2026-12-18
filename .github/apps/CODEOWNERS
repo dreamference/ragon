@@ -81,6 +81,7 @@
 /tests/test_desk_eval.py                        @dreamference/quality
 /tests/test_browser_eval.py                     @dreamference/quality
 /tests/test_desk_pins.py                        @dreamference/quality
+/tests/test_desk_bundle_build.py                @dreamference/quality
 /conftest.py                                    @dreamference/quality
 /scripts/auth_compat_nightly.py              @dreamference/security
 /tests/test_auth_compat_nightly.py            @dreamference/security
@@ -133,6 +134,7 @@
 /.gitignore                                     @dreamference/release
 /.gitmodules                                    @dreamference/release
 /scripts/package_ragon.sh                   @dreamference/release
+/scripts/build_desk_bundle.py                @dreamference/release
 /.github/workflows/amd-linux-platform.yml        @dreamference/release
 /.github/workflows/forge-mac.yml                  @dreamference/release @dreamference/security
 /scripts/amd_linux_release_check.sh             @dreamference/release
@@ -163,6 +165,7 @@
 /dreamference/runner/agent_privilege_guard.py     @dreamference/security @dreamference/agent
 /tests/test_agent_no_new_privileges.py           @dreamference/quality
 /ragon-rs/src/update.rs                          @dreamference/release
+/ragon-rs/src/desk_release.rs                     @dreamference/release
 /ragon-rs/src/node_update.rs                      @dreamference/release
 /ragon-rs/src/release_signature.rs               @dreamference/release @dreamference/security
 /dreamference/release_signature.py              @dreamference/release @dreamference/security
@@ -579,6 +582,7 @@
 /scripts/windows/ci-runner/                      @dreamference/release @dreamference/security
 /.github/workflows/release.yml                  @dreamference/release @dreamference/security
 /.github/workflows/release-build.yml            @dreamference/release @dreamference/security
+/.github/workflows/desk-bundles.yml             @dreamference/release @dreamference/security
 /tests/test_readme_perf_table.py                @dreamference/docs
 /tests/test_egress_audit_auth.py                @dreamference/quality
 /dreamference/audit/auth_trace.py              @dreamference/security

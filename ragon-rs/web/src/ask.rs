@@ -316,6 +316,10 @@ impl PromptSource for MessagePrompts<'_> {
         folder_of(self.root, thread_id).map(|folder| folder.to_string_lossy().into_owned())
     }
 
+    fn desk_shell_path(&self, cwd: &str, view: Option<&str>) -> Option<String> {
+        crate::desk_path::path_for(self.codex_home(), cwd, view)
+    }
+
     fn airgapped_on(&self, thread_id: Option<&str>) -> bool {
         match thread_id {
             None => self.airgapped_on,
@@ -366,6 +370,10 @@ impl PromptSource for TabPrompts<'_> {
 
     fn scratch_folder_of(&self, thread_id: &str) -> Option<String> {
         self.inner.scratch_folder_of(thread_id)
+    }
+
+    fn desk_shell_path(&self, cwd: &str, view: Option<&str>) -> Option<String> {
+        self.inner.desk_shell_path(cwd, view)
     }
 
     fn airgapped_on(&self, thread_id: Option<&str>) -> bool {
