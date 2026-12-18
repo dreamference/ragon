@@ -167,9 +167,10 @@ def test_online_install_verifies_sha256_strips_setuid_and_preserves_macos_symlin
     exe = CleanBrowserInstaller.executable_path(codex_home, system, machine)
     assert exe is not None and exe.is_file()
     # Setuid/setgid bits from archives are never preserved.
-    assert stat.S_IMODE(exe.lstat().st_mode) == 0o755
-    assert stat.S_IMODE((codex_home / "browser").lstat().st_mode) == 0o700
-    assert stat.S_IMODE(CleanBrowserInstaller.bin_dir(codex_home).lstat().st_mode) == 0o700
+    if os.name != "nt":
+        assert stat.S_IMODE(exe.lstat().st_mode) == 0o755
+        assert stat.S_IMODE((codex_home / "browser").lstat().st_mode) == 0o700
+        assert stat.S_IMODE(CleanBrowserInstaller.bin_dir(codex_home).lstat().st_mode) == 0o700
 
     link = CleanBrowserInstaller.link_path(codex_home)
     assert link.is_symlink()
@@ -606,10 +607,12 @@ def test_system_candidates_exclude_confined_snap_wrapper(monkeypatch: pytest.Mon
         "/snap/chromium/current/usr/lib/chromium-browser/chrome",
         "/opt/google/chrome/chrome",
     }
-    monkeypatch.setattr(installer_mod.Path, "is_file", lambda self: str(self) in existing)
-    monkeypatch.setattr(installer_mod.os, "access", lambda path, mode: str(path) in existing)
+    monkeypatch.setattr(installer_mod.Path, "is_file", lambda self: self.as_posix() in existing)
+    monkeypatch.setattr(
+        installer_mod.os, "access", lambda path, mode: Path(path).as_posix() in existing
+    )
 
-    found = [str(p) for p in CleanBrowserInstaller.system_candidates("linux")]
+    found = [p.as_posix() for p in CleanBrowserInstaller.system_candidates("linux")]
     assert "/snap/bin/chromium" not in found
     assert found == [
         "/opt/google/chrome/chrome",
