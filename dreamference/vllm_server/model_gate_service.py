@@ -1702,6 +1702,20 @@ class ModelGateService:
             held = self.placement.forwarded.get(target.node_id, 0) + step
             self.placement.forwarded[target.node_id] = max(held, 0)
 
+    async def _connect_local_app_server(
+        self,
+    ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+        """Connects to the node's local app-server over its Unix socket or Windows endpoint port."""
+        assert self.app_server_socket is not None
+        open_unix = getattr(asyncio, "open_unix_connection", None)
+        if open_unix is not None:
+            return await open_unix(self.app_server_socket, limit=HEAD_LIMIT)
+        try:
+            port = int(Path(self.app_server_socket).read_text(encoding="utf-8").strip())
+        except ValueError as error:
+            raise OSError("invalid app-server endpoint port") from error
+        return await asyncio.open_connection("127.0.0.1", port, limit=HEAD_LIMIT)
+
     async def open_session(
         self,
         headers: list[tuple[bytes, bytes]],
@@ -1722,7 +1736,7 @@ class ModelGateService:
         held: list[asyncio.StreamWriter] = []
         try:
             if target is None:
-                connect = asyncio.open_unix_connection(self.app_server_socket, limit=HEAD_LIMIT)
+                connect = self._connect_local_app_server()
             else:
                 connect = asyncio.open_connection(
                     target.host,
