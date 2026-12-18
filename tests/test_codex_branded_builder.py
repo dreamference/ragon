@@ -504,6 +504,26 @@ def test_remote_control_is_shown_and_its_host_check_takes_only_the_pinned_primar
     assert 'pub const PRIMARY_HOST_ENV: &str = "RAGON_PRIMARY_HOST";' in auth
 
 
+def test_the_reconnect_hint_under_watch_is_one_call_in_0008():
+    # Under `ragon --remote <address> --watch <host id>` Codex dials the launcher's loopback
+    # listener, so its exit hint would name a port that ends with the process. One added line in
+    # 0008 (before the auth-env arm of `run_tui_with_recovery`, no context above it, to stay under
+    # the cap) hands the hint to relay_forward::reconnect_hint, which names the address typed and
+    # the flag (REMOTE_SESSIONS §7.4, row 6).
+    text = Path(
+        next(p for p in CodexBrandedBuilder.patches() if Path(p).name.startswith("0008-"))
+    ).read_text()
+    added = [
+        line for line in text.splitlines() if line.startswith("+") and "reconnect_hint" in line
+    ]
+    assert added == [
+        "+                if let Some(d) = &mut exit_info.disconnect_info"
+        " { ragon_launcher::relay_forward::reconnect_hint(&mut d.command) }"
+    ]
+    forward = Path(RAGON_CRATE_DIR, "src", "relay_forward.rs").read_text()
+    assert "pub fn reconnect_hint(command: &mut Vec<String>)" in forward
+
+
 def test_airgapped_treats_every_profile_without_a_sandbox_like_full_access():
     # The air gap is enforced by the sandbox helper, and Codex runs no helper for any profile whose
     # network is on and whose file system is fully writable: Full Access, but also a
