@@ -35,3 +35,6 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 aws-lc-rs = "1"
 # `remote status` (src/status.rs): the port-443 handshakes, the launcher's rustls and backend.
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
+# The public certificate is checked against the system's trust store (the Linux
+# `ssl.create_default_context()`): the launcher's version, read from the OS store on each platform.
+rustls-native-certs = "0.8"

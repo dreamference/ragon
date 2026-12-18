@@ -64,16 +64,123 @@ fn a_handshake_under_the_node_ca_is_verified_and_under_another_ca_foreign() {
     let _ = std::fs::remove_dir_all(other_home);
 }
 
+/// A TLS server on loopback for one connection presenting `chain` (leaf first, DER) with `key`; its port.
+fn serve_chain_once(chain: Vec<Vec<u8>>, key: Vec<u8>) -> u16 {
+    let chain = chain.into_iter().map(rustls::pki_types::CertificateDer::from).collect();
+    let key = rustls::pki_types::PrivateKeyDer::Pkcs8(key.into());
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(chain, key)
+        .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        if let Ok((mut socket, _)) = listener.accept() {
+            let mut tls = rustls::ServerConnection::new(Arc::new(config)).unwrap();
+            while tls.is_handshaking() {
+                if tls.complete_io(&mut socket).is_err() {
+                    return;
+                }
+            }
+            let _ = tls.complete_io(&mut socket);
+        }
+    });
+    port
+}
+
+/// A public-style PKI for the system-store tests: a root (the "system store"), an intermediate,
+/// and leaves for [`NAME`] signed by the intermediate.
+struct Pki {
+    root: rcgen::Certificate,
+    intermediate: rcgen::Certificate,
+    issuer: rcgen::Issuer<'static, rcgen::KeyPair>,
+}
+
+fn pki() -> Pki {
+    use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
+    let key = || KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+    let mut root_params = CertificateParams::new(Vec::<String>::new()).unwrap();
+    root_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let root_key = key();
+    let root = root_params.self_signed(&root_key).unwrap();
+    let root_issuer = Issuer::new(root_params, root_key);
+    let mut mid_params = CertificateParams::new(Vec::<String>::new()).unwrap();
+    mid_params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+    let mid_key = key();
+    let intermediate = mid_params.signed_by(&mid_key, &root_issuer).unwrap();
+    Pki { root, intermediate, issuer: Issuer::new(mid_params, mid_key) }
+}
+
+impl Pki {
+    /// A leaf for `names`, valid now or (with `expired`) only until yesterday: (DER, key DER).
+    fn leaf(&self, names: &[&str], expired: bool) -> (Vec<u8>, Vec<u8>) {
+        let mut params = rcgen::CertificateParams::new(names.iter().map(|n| n.to_string()).collect::<Vec<_>>()).unwrap();
+        if expired {
+            let now = time::OffsetDateTime::now_utc();
+            params.not_before = now - time::Duration::days(30);
+            params.not_after = now - time::Duration::days(1);
+        }
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+        let cert = params.signed_by(&key, &self.issuer).unwrap();
+        (cert.der().to_vec(), key.serialize_der())
+    }
+
+    fn system(&self) -> rustls::RootCertStore {
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(self.root.der().clone()).unwrap();
+        roots
+    }
+
+    /// One handshake with a server presenting `leaf` (and the intermediate unless `bare`), expecting `wanted`.
+    fn shake(&self, leaf: &(Vec<u8>, Vec<u8>), bare: bool, name: &str, wanted: &str) -> Handshake {
+        let mut chain = vec![leaf.0.clone()];
+        if !bare {
+            chain.push(self.intermediate.der().to_vec());
+        }
+        let port = serve_chain_once(chain, leaf.1.clone());
+        handshake_under("127.0.0.1", port, name, Expect::Leaf(wanted), T, || self.system())
+    }
+}
+
 #[test]
-fn a_public_certificate_is_verified_only_by_its_own_leaf() {
+fn a_public_certificate_is_verified_by_the_system_store_and_its_own_leaf() {
+    let pki = pki();
+    let leaf = pki.leaf(&[NAME], false);
+    let wanted = crate::public_cert::fingerprint(&leaf.0).unwrap();
+    assert_eq!(pki.shake(&leaf, false, NAME, &wanted), Handshake::Verified);
+    let other = pki.leaf(&[NAME], false);
+    assert_eq!(pki.shake(&other, false, NAME, &wanted), Handshake::Foreign, "another leaf, however well signed");
+    assert_eq!(pki.shake(&leaf, true, NAME, &wanted), Handshake::Foreign, "no intermediate: phones refuse it too");
+    assert_eq!(pki.shake(&leaf, false, "other.example.org", &wanted), Handshake::Foreign, "not its name");
+    let stale = pki.leaf(&[NAME], true);
+    let stale_print = crate::public_cert::fingerprint(&stale.0).unwrap();
+    assert_eq!(pki.shake(&stale, false, NAME, &stale_print), Handshake::Foreign, "expired");
+}
+
+#[test]
+fn a_private_leaf_is_foreign_however_exactly_it_matches() {
     let (home, _, leaf, key) = issued("leaf");
     let wanted = crate::public_cert::fingerprint(&leaf).unwrap();
     let port = serve_once(&leaf, &key);
-    assert_eq!(handshake("127.0.0.1", port, NAME, Expect::Leaf(&wanted), T), Handshake::Verified);
-    let port = serve_once(&leaf, &key);
-    let wrong = "0".repeat(64);
-    assert_eq!(handshake("127.0.0.1", port, NAME, Expect::Leaf(&wrong), T), Handshake::Foreign);
+    let empty = rustls::RootCertStore::empty;
+    assert_eq!(handshake_under("127.0.0.1", port, NAME, Expect::Leaf(&wanted), T, empty), Handshake::Foreign);
     let _ = std::fs::remove_dir_all(home);
+}
+
+#[test]
+fn every_address_of_a_name_is_tried_in_turn() {
+    // `localhost` resolves to ::1 and 127.0.0.1 on most systems; a server on one family alone
+    // must still be reached whichever comes first.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        if let Ok((socket, _)) = listener.accept() {
+            drop(socket);
+        }
+    });
+    assert_eq!(handshake("localhost", port, NAME, Expect::Nothing, T), Handshake::Closed);
 }
 
 #[test]
@@ -117,17 +224,32 @@ fn the_port_line_is_the_linux_one() {
 
 #[test]
 fn a_sidecar_is_read_from_the_supervisors_state_file_alone() {
-    let file = r#"[{"id":"netbird-server","state":"running","enabled":true},
-                   {"id":"netbird-tunnel","state":"stopped","enabled":true},
-                   {"id":"netbird","state":"stopped","enabled":false},
-                   {"id":"odd","state":"run\u001bning","enabled":true}]"#;
+    // The cards as `ragon_supervisor::fleet`'s `card` writes them: `state` says `running` only
+    // once healthy; `running` is the live process; `reason` is set whenever it is held or down.
+    let file = r#"[{"id":"netbird-server","state":"running","running":true,"enabled":true,"reason":null,"line":"NetBird server (netbird-server): running"},
+                   {"id":"netbird-tunnel","state":"stopped","running":true,"enabled":true,"reason":null,"line":"NetBird tunnel (netbird-tunnel): starting"},
+                   {"id":"sick","state":"stopped","running":true,"enabled":true,"reason":null,"line":"Sick (sick): not answering, port 1"},
+                   {"id":"waiting","state":"stopped","running":false,"enabled":true,"reason":"restarting in 4 s (exit 1)","line":"W (waiting): restarting in 4 s (exit 1)"},
+                   {"id":"held","state":"stopped","running":true,"enabled":true,"reason":"stopped (stop request)","line":"H (held): stopped (stop request)"},
+                   {"id":"netbird","state":"stopped","running":false,"enabled":false,"reason":"off (switched off in the settings)","line":""},
+                   {"id":"ending","state":"stopped","running":true,"enabled":false,"reason":"off (switched off in the settings)","line":""},
+                   {"id":"odd","state":"stopped","running":false,"enabled":true,"reason":"run\u001bning","line":""},
+                   {"id":"plain","state":"stopped","running":false,"enabled":true,"reason":null,"line":""}]"#;
     assert_eq!(sidecar_word(Some(file), "netbird-server"), "running");
-    assert_eq!(sidecar_word(Some(file), "netbird-tunnel"), "stopped");
+    assert_eq!(sidecar_word(Some(file), "netbird-tunnel"), "starting");
+    assert_eq!(sidecar_word(Some(file), "sick"), "not answering");
+    assert_eq!(sidecar_word(Some(file), "waiting"), "restarting in 4 s (exit 1)");
+    assert_eq!(sidecar_word(Some(file), "held"), "stopping");
     assert_eq!(sidecar_word(Some(file), "netbird"), "switched off");
-    assert_eq!(sidecar_word(Some(file), "odd"), "stopped", "a state word with control characters is not printed");
+    assert_eq!(sidecar_word(Some(file), "ending"), "switched off, stopping");
+    assert_eq!(sidecar_word(Some(file), "odd"), "stopped", "a reason with control characters is not printed");
+    assert_eq!(sidecar_word(Some(file), "plain"), "stopped");
     assert_eq!(sidecar_word(Some(file), "search"), "not installed");
     assert_eq!(sidecar_word(Some("not json"), "netbird-server"), "not installed");
     assert_eq!(sidecar_word(None, "netbird-server"), "not installed");
+    let waiting = card(Some(file), "waiting").unwrap();
+    assert!(waiting.enabled && !waiting.running && !waiting.healthy, "{waiting:?}");
+    assert!(card(Some(file), "netbird-tunnel").unwrap().running, "a starting process is running");
 }
 
 fn healthy_facts() -> Facts {
