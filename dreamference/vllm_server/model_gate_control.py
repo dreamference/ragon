@@ -131,7 +131,7 @@ class ModelGateControl:
         self.recheck_s: float = access.RECHECK_S
 
     def begin(self) -> None:
-        """Starts the hub's keepalive (call from the gate's running loop)."""
+        """Starts the hub's keepalive once the first host links (a gate with none runs nothing)."""
         if self.task is None:
             self.task = asyncio.ensure_future(self.hub.run())
 
@@ -261,6 +261,7 @@ class ModelGateControl:
         if not await self.accept(writer, headers):
             await self.answer_json(writer, 400, {"detail": "Missing Sec-WebSocket-Key"})
             return
+        self.begin()
         await self.hub.serve_host(host, WsLink(reader, writer, server_side=True), headers)
 
     async def list_hosts(
