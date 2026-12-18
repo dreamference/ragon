@@ -42,6 +42,8 @@ def _step(job, name):
 
 
 def _run_step(step, cwd, **env):
+    if sys.platform == "win32":
+        pytest.skip("release.yml validate/release run: steps target ubuntu-latest bash")
     step_env = {**os.environ, **env}
     step_env["PATH"] = os.pathsep.join((str(Path(sys.executable).parent), step_env["PATH"]))
     return subprocess.run(

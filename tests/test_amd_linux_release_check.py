@@ -9,6 +9,7 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -70,6 +71,8 @@ def box(tmp_path):
 
 
 def _run(env, tmp_path, *extra):
+    if sys.platform == "win32":
+        pytest.skip("scripts/amd_linux_release_check.sh is a Linux bash script")
     args = [
         "bash",
         str(SCRIPT),
