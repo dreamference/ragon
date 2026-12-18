@@ -680,3 +680,9 @@
 /tests/test_accounts_envelope_jwt.py             @dreamference/nodes @dreamference/security
 /tests/test_sidecar_conformance_web.py            @dreamference/quality
 /tests/data/sidecar_conformance/README.md       @dreamference/quality
+/tests/test_desk_office.py                       @dreamference/quality
+/ragon-rs/automations-runner/src/desk.rs         @dreamference/agent
+/ragon-rs/desk-env/bin/desk_office.py            @dreamference/agent
+/ragon-rs/desk-env/bin/desk_office_pins.py       @dreamference/agent
+/ragon-rs/web/src/desk_phone.rs                  @dreamference/web
+/tests/test_desk_send_verbs.py                   @dreamference/quality

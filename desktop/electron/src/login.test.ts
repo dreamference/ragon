@@ -11,6 +11,7 @@ import { AppServer } from "./server";
 import { nodeScript } from "./test-ragon";
 
 const SERVER = `
+if (process.argv[2] === "desk") process.exit(0);
 if (process.argv[2] === "airgapped") { process.stdout.write('{"level":"off","tier":"default","source":"stub","invalid":[]}\\n'); process.exit(0); }
 const rl = require("readline").createInterface({ input: process.stdin });
 const pid = process.pid;

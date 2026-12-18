@@ -62,9 +62,10 @@ import re
 import secrets
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
-from email.message import Message
+from email.message import EmailMessage, Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Final
 
@@ -104,7 +105,8 @@ GOOGLE_OAUTH_SCOPES: Final[str] = EMAIL_SCOPE + " " + GMAIL_SCOPE
 
 # What each of Ragon's apps asks Google for (specs/DREAMFERENCE_RAGON_APPS.md §5.2). The full Drive
 # and Calendar scopes: GNOME's client is refused the read-only ones ("This app is blocked"),
-# so read-only is enforced here, where no write request exists.
+# so read-only is enforced here, where no write request exists but the two send verbs (a mail with
+# one file attached, a Drive upload), which need the user's approval card (DESK_WORK §8.1a).
 APP_SCOPES: Final[dict[str, str]] = {
     "gmail": GMAIL_SCOPE,
     "drive": DRIVE_SCOPE,
@@ -196,6 +198,23 @@ GNOME_SETTINGS_URI: Final[str] = "gnome-control-center://online-accounts"
 
 # What an unconnected search answers with. It names the place the user can act rather than a
 # command they would have to leave the app to run -- the model reads this and relays it.
+GMAIL_SEND_URL: Final[str] = "https://gmail.googleapis.com/gmail/v1/users/me/messages/send"
+SEND_PATH: Final[str] = "/gmail/send"
+UPLOAD_PATH: Final[str] = "/drive/upload"
+META_HEADER: Final[str] = "X-Ragon-Meta"
+MAX_SEND_BYTES: Final[int] = 25 * 1024 * 1024
+MAX_UPLOAD_BYTES: Final[int] = 50 * 1024 * 1024
+MAX_RECIPIENTS: Final[int] = 10
+SEND_TIMEOUT_SECONDS: Final[int] = 120
+MAX_SEND_TEXT: Final[int] = 20_000
+MAX_SEND_SUBJECT: Final[int] = 500
+MAX_MAILBOX_LENGTH: Final[int] = 254
+MAX_LOCAL_PART_LENGTH: Final[int] = 64
+_MAIL_ATOM: Final[str] = r"[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+"
+_MAIL_LABEL: Final[str] = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+ADDRESS_PATTERN: Final[re.Pattern[str]] = re.compile(
+    rf"{_MAIL_ATOM}(?:\.{_MAIL_ATOM})*@{_MAIL_LABEL}(?:\.{_MAIL_LABEL})+"
+)
 NOT_CONNECTED_MESSAGE: Final[str] = (
     "Gmail is not connected. Connect it with /apps in ragon, which opens this machine's Google sign-in."
 )
@@ -1249,6 +1268,104 @@ class GmailSearchService:
         return [part for part in message.walk() if not part.is_multipart() and part.get_filename()]
 
     @classmethod
+    def send_file(cls, meta: dict[str, Any], data: bytes) -> dict[str, Any]:
+        """Sends one mail with one file attached, from the first connected account with Gmail access.
+
+        Only the launcher's MCP server calls this, after Codex's per-call approval of the send; the
+        service never sends on its own, and it refuses a browser (see `do_POST`).
+
+        Args:
+            meta (Dict[str, Any]): `to` (list of addresses), `subject`, `body`, `name` (file name)
+                and `type` (content type).
+            data (bytes): The attachment.
+
+        Returns:
+            Dict[str, Any]: `sent`, `to`, `from`, or `error`.
+        """
+        recipients = meta.get("to")
+        if (
+            not isinstance(recipients, list)
+            or not 0 < len(recipients) <= MAX_RECIPIENTS
+            or not all(
+                isinstance(a, str)
+                and len(a) <= MAX_MAILBOX_LENGTH
+                and a.find("@") <= MAX_LOCAL_PART_LENGTH
+                and ADDRESS_PATTERN.fullmatch(a)
+                for a in recipients
+            )
+        ):
+            return {"error": f"to must list 1 to {MAX_RECIPIENTS} plain email addresses."}
+        subject, body, name = (str(meta.get(k) or "") for k in ("subject", "body", "name"))
+        if any(c in subject + name for c in "\r\n") or not name:
+            return {
+                "error": "The subject and the file name must be one line, and the file needs a name."
+            }
+        too_big = None
+        if len(subject) > MAX_SEND_SUBJECT or len(body) > MAX_SEND_TEXT:
+            too_big = "The subject or the text is too long."
+        elif len(data) > MAX_SEND_BYTES:
+            too_big = "The file is larger than 25 MiB."
+        if too_big:
+            return {"error": too_big}
+        holders = [a for a in cls.credentials() if GMAIL_SCOPE in (a.get("scopes") or [])]
+        if not holders:
+            return {"error": NOT_CONNECTED_MESSAGE}
+        account = holders[0]
+        message = EmailMessage()
+        message["To"] = ", ".join(recipients)
+        message["From"] = account["email"]
+        message["Subject"] = subject
+        message.set_content(body)
+        kind, _, sub = str(meta.get("type") or "application/octet-stream").partition("/")
+        message.add_attachment(
+            data, maintype=kind or "application", subtype=sub or "octet-stream", filename=name
+        )
+        raw = base64.urlsafe_b64encode(message.as_bytes()).decode()
+        request = urllib.request.Request(
+            GMAIL_SEND_URL,
+            data=json.dumps({"raw": raw}).encode(),
+            method="POST",
+            headers={
+                "Authorization": f"Bearer {account['access_token']}",
+                "Content-Type": "application/json",
+            },
+        )
+        try:
+            with GoogleWorkspaceReader.opener(request, timeout=SEND_TIMEOUT_SECONDS) as response:
+                GoogleWorkspaceReader.send_receipt(response)
+        except (urllib.error.URLError, OSError, ValueError) as error:
+            code = getattr(error, "code", None)
+            return {
+                "error": f"Gmail refused the mail (HTTP {code})."
+                if code
+                else "Delivery is unknown. Check sent mail before retrying."
+            }
+        return {"sent": True, "to": recipients, "from": account["email"], "file": name}
+
+    @classmethod
+    def upload_file(cls, meta: dict[str, Any], data: bytes) -> dict[str, Any]:
+        """Uploads one new file to Drive (see `send_file` for who may call it).
+
+        Args:
+            meta (Dict[str, Any]): `name` and `type`.
+            data (bytes): The file.
+
+        Returns:
+            Dict[str, Any]: `id`, `name`, `account`, or `error`.
+        """
+        name = str(meta.get("name") or "")
+        if not name or any(c in name for c in "\r\n/\\"):
+            return {"error": "The file needs a plain one-line name."}
+        if len(data) > MAX_UPLOAD_BYTES:
+            return {"error": "The file is larger than 50 MiB."}
+        accounts = cls.credentials()
+        if not accounts:
+            return {"error": NOT_CONNECTED_MESSAGE}
+        return GoogleWorkspaceReader.drive_upload(
+            accounts, name, str(meta.get("type") or "application/octet-stream"), data
+        )
+
+    @classmethod
     def workspace(cls, path: str, query: dict[str, list[str]]) -> dict[str, Any]:
         """Answers the read-only Drive and Calendar endpoints (specs/DREAMFERENCE_RAGON_APPS.md §9, §9a).
 
@@ -1546,6 +1663,12 @@ class GmailSearchService:
             secret (Optional[str]): Required value of the shared-secret header. Taken from the
                 environment when not given.
         """
+        with cls._http_server(("0.0.0.0", port), secret) as server:
+            server.serve_forever()
+
+    @classmethod
+    def _http_server(cls, address: tuple[str, int], secret: str | None) -> ThreadingHTTPServer:
+        """Binds the HTTP service and returns it to its owner for shutdown."""
         expected = secret or os.environ.get("RAGON_GMAIL_SECRET", "")
 
         class Handler(BaseHTTPRequestHandler):
@@ -1722,8 +1845,52 @@ class GmailSearchService:
                     return
                 self._reply(400, {"error": "Invalid URL or exchange failed"})
 
+            def _send(self, path: str) -> None:
+                """Answers `/gmail/send` and `/drive/upload`: behind the secret, never from a browser."""
+                if self.headers.get("Origin") is not None:
+                    self._reply(403, {"error": "sending is only accepted from the launcher"})
+                    return
+                if not self._authorised():
+                    return
+                lengths = self.headers.get_all("Content-Length", [])
+                if (
+                    self.headers.get("Transfer-Encoding") is not None
+                    or len(lengths) != 1
+                    or re.fullmatch(r"[0-9]+", lengths[0]) is None
+                ):
+                    self._reply(400, {"error": "A single decimal Content-Length is required."})
+                    return
+                digits = lengths[0].lstrip("0") or "0"
+                cap = MAX_SEND_BYTES if path == SEND_PATH else MAX_UPLOAD_BYTES
+                if len(digits) > len(str(cap)) or int(digits) > cap:
+                    self._reply(413, {"error": "The file is too large."})
+                    return
+                try:
+                    meta = json.loads(urllib.parse.unquote(self.headers.get(META_HEADER) or "{}"))
+                except ValueError:
+                    meta = None
+                if not isinstance(meta, dict):
+                    self._reply(400, {"error": "The request carries no description."})
+                    return
+                length = int(digits)
+                try:
+                    self.connection.settimeout(30)
+                    data = self.rfile.read(length)
+                    if len(data) != length:
+                        raise ValueError("incomplete body")
+                except (OSError, ValueError):
+                    self._reply(400, {"error": "The file did not arrive in full."})
+                    return
+                self._reply(
+                    200,
+                    cls.send_file(meta, data) if path == SEND_PATH else cls.upload_file(meta, data),
+                )
+
             def do_POST(self) -> None:
                 parsed = urllib.parse.urlparse(self.path)
+                if parsed.path in (SEND_PATH, UPLOAD_PATH):
+                    self._send(parsed.path)
+                    return
                 refused = cls.post_refusal(self.headers.get("Origin"))
                 if refused:
                     self._reply(403, {"error": refused})
@@ -1817,7 +1984,7 @@ class GmailSearchService:
             def log_message(self, *args: object) -> None:
                 """Silenced: request logs would record the user's search terms."""
 
-        ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()
+        return ThreadingHTTPServer(address, Handler)
 
 
 if __name__ == "__main__":

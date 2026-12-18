@@ -590,19 +590,6 @@ impl Workspace {
             }
         }
 
-        // A byte-exact miss can still resolve on a case- or normalization-insensitive volume.
-        // Check each reachable destination against the captured identity before any cleanup.
-        for rel in dirs.iter().chain(files.keys()) {
-            if rel.ancestors().iter().all(|p| {
-                scan.seen
-                    .get(p)
-                    .is_some_and(|s| s.kind() == FileType::Directory)
-            }) {
-                let parent = self.parent(rel, &scan)?;
-                verify(&parent, leaf(rel), scan.seen.get(rel).copied())?;
-            }
-        }
-
         // Children sort after their parent. Remove leaves first; never recurse into a name
         // discovered after the recovery snapshot.
         let mut remove = BTreeSet::new();
@@ -622,6 +609,48 @@ impl Workspace {
             };
             if !keep {
                 remove.insert(rel.clone());
+            }
+        }
+
+        // A byte-exact miss can still resolve on a case- or normalization-insensitive volume.
+        // Check each reachable destination against the captured identity before any cleanup:
+        // allow a folded match only when every captured sibling with that identity will be
+        // removed first, refusing unstored oversized or preserved collisions and concurrent edits.
+        for rel in dirs.iter().chain(files.keys()) {
+            let ancestors = rel.ancestors();
+            if ancestors.iter().all(|p| {
+                scan.seen
+                    .get(p)
+                    .is_some_and(|s| s.kind() == FileType::Directory)
+            }) {
+                let parent = self.parent(rel, &scan)?;
+                if let Some(expected) = scan.seen.get(rel).copied() {
+                    verify(&parent, leaf(rel), Some(expected))?;
+                } else if let Some(actual) = stamp(&parent, leaf(rel))? {
+                    let mut matched = false;
+                    for (sib_rel, sib_stamp) in &scan.seen {
+                        if (*sib_stamp == actual || sib_stamp.same_dir(actual))
+                            && sib_rel.ancestors() == ancestors
+                        {
+                            matched = true;
+                            if sib_stamp.kind() == FileType::RegularFile && sib_stamp.size > max {
+                                return Err(UndoError::UnsafeFolder(format!(
+                                    "cannot replace unstored file {}",
+                                    sib_rel.display_lossy()
+                                )));
+                            }
+                            if !remove.contains(sib_rel) {
+                                return Err(UndoError::UnsafeFolder(format!(
+                                    "cannot replace preserved entry {}",
+                                    sib_rel.display_lossy()
+                                )));
+                            }
+                        }
+                    }
+                    if !matched {
+                        return Err(changed());
+                    }
+                }
             }
         }
         // Recheck every captured name, including children claimed with a surplus directory.

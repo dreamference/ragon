@@ -20,7 +20,7 @@ const MAX_DEPTH: usize = 3;
 /// The largest file given out: the largest any messenger here takes (Signal, 100 MB).
 pub const MAX_FILE_BYTES: u64 = 100 * 1024 * 1024;
 
-fn modified_ms(metadata: &std::fs::Metadata) -> u64 {
+pub(crate) fn modified_ms(metadata: &std::fs::Metadata) -> u64 {
     metadata.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
