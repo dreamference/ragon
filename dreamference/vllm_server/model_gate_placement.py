@@ -282,11 +282,13 @@ class NodeCall:
     ) -> list[tuple[str, str]]:
         """The three headers a node adds to a call it makes."""
         # The stamp is in seconds, which every node accepts (a node of 0.9.10 or older refuses a
-        # stamp in milliseconds; a rolling upgrade has both). Two identical calls (same method,
-        # path, caller and body) must still not share a MAC, because the receiver refuses a MAC
-        # it has seen (replay): a repeat within one second takes the next free second. Status
-        # reads are kept 5 s, so repeats are rare and stay far inside the skew.
-        same = hashlib.sha256("\n".join((method, path, caller)).encode() + b"\n" + body).hexdigest()
+        # stamp in milliseconds; a rolling upgrade has both). Two identical calls (same receiver,
+        # method, path, caller and body) must still not share a MAC, because the receiver refuses
+        # a MAC it has seen (replay): a repeat within one second takes the next free second. A
+        # place call carries its own nonce in the body (`place_body`), so only status reads
+        # repeat, and those are kept 5 s per peer: the shift stays far inside the skew.
+        parts = "\n".join((method, path, caller)).encode()
+        same = hashlib.sha256(hashlib.sha256(key).digest() + parts + b"\n" + body).hexdigest()
         with cls.lock:
             moment = int(now)
             cls.stamped = {(k, m) for k, m in cls.stamped if abs(m - moment) <= CALL_SKEW_S}
@@ -1175,6 +1177,14 @@ class GatePlacement:
         """A refused attach."""
         return Decision(REFUSE, status=status, message=message, code=code)
 
+    @classmethod
+    def place_body(cls, hint: dict[str, Any]) -> bytes:
+        """A place call's body: the hint and a nonce, so no two place calls share a MAC.
+
+        A node of 0.9.10 or older reads only `hint` and ignores the nonce; the MAC covers both.
+        """
+        return json.dumps({"hint": hint, "call": secrets.token_hex(8)}).encode()
+
     async def ask_primary(
         self, config: Config, bearer: str, hint: dict[str, Any]
     ) -> Decision | None:
@@ -1188,7 +1198,7 @@ class GatePlacement:
         primary = config.primary
         if primary is None:
             return self.refusal(HTTP_BAD_GATEWAY, "Placement is not set up.", "no_placement")
-        body = json.dumps({"hint": hint}).encode()
+        body = self.place_body(hint)
         try:
             status, document = await self.call(
                 primary, "POST", PLACE_PATH, body, (config.key, config.node_id), bearer
