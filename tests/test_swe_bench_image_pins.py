@@ -112,4 +112,5 @@ def test_the_committed_pins_are_well_formed():
 
 
 def test_the_pins_ship_in_the_package():
-    assert "image_digests/*" in pathlib.Path("setup.py").read_text()
+    setup = pathlib.Path(__file__).resolve().parent.parent / "setup.py"
+    assert "image_digests/*" in setup.read_text(encoding="utf-8")
