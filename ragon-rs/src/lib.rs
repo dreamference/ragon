@@ -842,8 +842,12 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     // Code Mode's `exec` as a function where the server drops custom tools (exec_tool.rs).
     exec_tool::configure(&model);
     // Whether it takes images, as the server says (vision.rs): the catalog tells Codex and `ragon web`.
+    // A Mac node in the slower mode says so (mac_engine.rs; docs/nodes/mac.md "Slower mode").
     if let Ok(client) = proxy::direct_client(Duration::from_secs(2)) {
         vision::set_image_input(vision::served_image_input(&client, &host).await);
+        if let Some(line) = mac_engine::served_slower_mode_line(&client, &host).await {
+            notice::say(&line);
+        }
     }
     // The account system's start: the node's CA pinned, the primary's entry marked active, the
     // environment Codex inherits (auth/mod.rs; specs/DREAMFERENCE_AUTH.md §15).
