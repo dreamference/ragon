@@ -26,7 +26,7 @@ CRATE = ROOT / "forge" / "windows" / "ragon-forge"
 
 def pin() -> dict[str, str]:
     values = {}
-    for line in (NATIVE / "forge.pin").read_text().splitlines():
+    for line in (NATIVE / "forge.pin").read_text(encoding="utf-8").splitlines():
         if line and not line.startswith("#") and "=" in line:
             key, value = line.split("=", 1)
             values[key] = value.strip('"')
@@ -34,7 +34,7 @@ def pin() -> dict[str, str]:
 
 
 def rust_const(file: str, name: str) -> str:
-    text = (CRATE / "src" / file).read_text()
+    text = (CRATE / "src" / file).read_text(encoding="utf-8")
     match = re.search(rf"pub const {name}: [^=]+= ([^;]+);", text)
     assert match, f"{name} not in {file}"
     return match.group(1).strip().strip('"')
@@ -78,7 +78,7 @@ def test_the_native_constants_are_the_linux_ones(name, value):
 
 
 def test_a_set_carries_the_same_secrets_on_both_sides():
-    text = (CRATE / "src" / "backup.rs").read_text()
+    text = (CRATE / "src" / "backup.rs").read_text(encoding="utf-8")
     files = re.search(r"pub const SECRET_FILES: \[&str; \d+\] =\s*\[([^\]]+)\]", text).group(1)
     assert re.findall(r'"([^"]+)"', files) == list(forge_backup.SECRET_FILES)
     assert rust_const("backup.rs", "DENYLIST_KEY") == forge_backup.DENYLIST_KEY
@@ -89,7 +89,7 @@ def test_a_set_carries_the_same_secrets_on_both_sides():
 @pytest.mark.parametrize("role", ["record", "mirror"])
 def test_the_recorded_linux_render_is_what_python_renders(role):
     secrets = {f"{section}.{key}": f"{key}-value" for section, key in SECRET_KEYS}
-    recorded = (CRATE / "tests" / "fixtures" / f"linux-{role}-app.ini").read_text()
+    recorded = (CRATE / "tests" / "fixtures" / f"linux-{role}-app.ini").read_text(encoding="utf-8")
     assert ForgeAppIni.render("node", role, secrets) == recorded
 
 
@@ -97,7 +97,7 @@ def test_the_windows_patches_only_add_windows_files_and_fence_the_unix_ones():
     patches = sorted((NATIVE / "patches").glob("*.patch"))
     assert [p.name[:4] for p in patches] == [f"{n:04d}" for n in range(1, len(patches) + 1)]
     for patch in patches:
-        text = patch.read_text()
+        text = patch.read_text(encoding="utf-8")
         touched = re.findall(r"^diff --git a/(\S+) b/", text, re.M)
         assert touched and all(
             t.startswith("modules/") or t.endswith("_test.go") for t in touched
@@ -133,6 +133,7 @@ def test_the_build_plan_checks_the_pin_and_applies_every_patch(tmp_path):
         env={**os.environ, "DRY_RUN": "1"},
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=False,
         timeout=60,
     )
@@ -156,6 +157,7 @@ def test_the_build_refuses_an_unknown_target(tmp_path):
         env={**os.environ, "DRY_RUN": "1"},
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=False,
         timeout=60,
     )
@@ -226,10 +228,11 @@ def test_stage_lays_out_the_forge_with_busybox_as_sh_and_awk(tmp_path):
     digest = __import__("hashlib").sha256(zip_path.read_bytes()).hexdigest()
     fake_pin = tmp_path / "forge.pin"
     fake_pin.write_text(
-        (NATIVE / "forge.pin").read_text().replace(pin_values["MINGIT_BUSYBOX_64_SHA256"], digest)
+        (NATIVE / "forge.pin").read_text().replace(pin_values["MINGIT_BUSYBOX_64_SHA256"], digest),
+        encoding="utf-8",
     )
     forgejo = tmp_path / "forgejo.exe"
-    forgejo.write_text("forgejo")
+    forgejo.write_text("forgejo", encoding="utf-8")
     out = tmp_path / "out"
     env = {**os.environ, "RAGON_FORGE_PIN": str(fake_pin), "MINGIT_CACHE": str(cache)}
     result = subprocess.run(
@@ -237,18 +240,19 @@ def test_stage_lays_out_the_forge_with_busybox_as_sh_and_awk(tmp_path):
         env=env,
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=False,
         timeout=60,
     )
     assert result.returncode == 0, result.stderr
-    assert (out / "forge" / "bin" / "sh.exe").read_text() == "busybox"
+    assert (out / "forge" / "bin" / "sh.exe").read_text(encoding="utf-8") == "busybox"
     for name in ("awk", "bash", "env"):
-        assert (out / "forge" / "bin" / f"{name}.exe").read_text() == "busybox"
+        assert (out / "forge" / "bin" / f"{name}.exe").read_text(encoding="utf-8") == "busybox"
     assert (out / "forge" / "git" / "cmd" / "git.exe").is_file()
     assert not (out / "ragon-forge.exe").exists()
-    sums = (out / "SHA256SUMS").read_text()
+    sums = (out / "SHA256SUMS").read_text(encoding="utf-8")
     assert "forge/forgejo.exe" in sums and "ragon-forge.exe" not in sums
-    assert pin_values["FORGE_COMMIT"] in (out / "forge" / "SOURCE.txt").read_text()
+    assert pin_values["FORGE_COMMIT"] in (out / "forge" / "SOURCE.txt").read_text(encoding="utf-8")
 
 
 ANONYMITY_DIR = "C:/ProgramData/Ragon/forge/data/ragon"
@@ -266,8 +270,8 @@ def test_the_native_anonymity_hook_and_patterns_are_pythons():
         "hook-off-roots.sh": ForgeAnonymity.hook_script("off", [], True, ANONYMITY_DIR),
     }
     for name, text in renders.items():
-        assert (fixtures / name).read_text() == text, (
+        assert (fixtures / name).read_text(encoding="utf-8") == text, (
             f"{name}: re-render it from forge_anonymity.py"
         )
-    generic = (CRATE / "src" / "anonymity-generic.pcre").read_text()
+    generic = (CRATE / "src" / "anonymity-generic.pcre").read_text(encoding="utf-8")
     assert generic == "\n".join(ForgeAnonymity.generic_patterns()) + "\n"

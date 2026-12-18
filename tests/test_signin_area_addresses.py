@@ -88,7 +88,7 @@ def node(request, tmp_path, accounts):
     state = tmp_path / "gate"
     state.mkdir()
     (state / "node.json").write_text(
-        json.dumps({"node_id": "id-1", "name": "box", "primary_id": None})
+        json.dumps({"node_id": "id-1", "name": "box", "primary_id": None}), encoding="utf-8"
     )
     tls = None
     if request.param == "secure":
@@ -239,10 +239,11 @@ def test_a_loopback_http_base_address_is_accepted_by_codexs_account_read():
     start after the first account. Either the launcher moves the base address to https or a patch
     makes the check accept loopback http; one of the two must exist.
     """
-    source = (ROOT / "ragon-rs" / "src" / "lib.rs").read_text()
+    source = (ROOT / "ragon-rs" / "src" / "lib.rs").read_text(encoding="utf-8")
     assert loopback_http_base_is_written(source)
     patches = "\n".join(
-        p.read_text(errors="replace") for p in (ROOT / "codex-patches").glob("*.patch")
+        p.read_text(errors="replace", encoding="utf-8")
+        for p in (ROOT / "codex-patches").glob("*.patch")
     )
     accepts_loopback = (
         bool(re.search(r"workspace_routing\.rs", patches)) and "loopback" in patches.lower()
@@ -258,7 +259,7 @@ def test_the_readiness_wait_trusts_the_nodes_pinned_certificate_before_it_asks()
     `proxy::trust_node_ca`. In 0.9.9 the pin was read after the wait (`auth::start` follows it), so
     an address of the node's own CA never answered. The CA must be trusted before the first request.
     """
-    source = (ROOT / "ragon-rs" / "src" / "lib.rs").read_text()
+    source = (ROOT / "ragon-rs" / "src" / "lib.rs").read_text(encoding="utf-8")
     body = source.split("pub async fn prepare_args", 1)[1]
     wait = body.find("wait_for_model(&host)")
     assert wait > 0

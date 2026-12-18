@@ -87,7 +87,9 @@ def test_no_rule_is_removed_or_made_by_a_fixed_name():
 
 def test_the_apps_programs_get_rules_when_the_app_is_installed():
     text = script()
-    key = re.search(r'!define UNINSTALL_KEY "([^"]+)"', INSTALLER_NSI.read_text()).group(1)
+    key = re.search(
+        r'!define UNINSTALL_KEY "([^"]+)"', INSTALLER_NSI.read_text(encoding="utf-8")
+    ).group(1)
     assert f'"HKCU:\\{key}"' in text
     assert 'Join-Path $env:LOCALAPPDATA "Programs\\Ragon\\App"' in text
     assert 'if (Test-Path (Join-Path $AppDir "Ragon.exe")) {' in text
@@ -98,8 +100,8 @@ def test_the_apps_programs_get_rules_when_the_app_is_installed():
         "$Programs = @($Ragon)"
     )
     # The app's installer runs without administrator rights, so it adds no rule itself.
-    assert "RequestExecutionLevel user" in INSTALLER_NSI.read_text()
-    assert "firewall" not in INSTALLER_NSI.read_text().lower()
+    assert "RequestExecutionLevel user" in INSTALLER_NSI.read_text(encoding="utf-8")
+    assert "firewall" not in INSTALLER_NSI.read_text(encoding="utf-8").lower()
 
 
 def test_the_audit_runs_with_the_users_home_and_variables():
@@ -167,7 +169,7 @@ def test_the_setup_version_is_codexs():
     """
     if not CODEX_SETUP_RS.is_file():
         pytest.skip("the codex submodule is not checked out")
-    codex = CODEX_SETUP_RS.read_text()
+    codex = CODEX_SETUP_RS.read_text(encoding="utf-8")
     version = re.search(r"pub const SETUP_VERSION: u32 = (\d+);", codex).group(1)
     assert f"$SandboxSetupVersion = {version}\n" in script()
     assert 'codex_home.join(".sandbox")' in codex and 'codex_home.join(".sandbox-secrets")' in codex
@@ -178,7 +180,9 @@ def test_the_setup_version_is_codexs():
 def test_ci_computes_the_same_names(program, name):
     """windows.yml checks the rule install.ps1 made against a name Python computes on the runner."""
     line = next(
-        line for line in WINDOWS_YML.read_text().splitlines() if "$expected = python -c" in line
+        line
+        for line in WINDOWS_YML.read_text(encoding="utf-8").splitlines()
+        if "$expected = python -c" in line
     )
     code = re.search(r'python -c "(.*)" \$program', line).group(1)
     result = subprocess.run(
@@ -214,7 +218,9 @@ def signature_block() -> str:
 def test_install_ps1_trusts_the_keys_ragon_update_compiles_in():
     keys = [
         line
-        for line in (ROOT / "ragon-rs" / "release-signing.pub").read_text().splitlines()
+        for line in (ROOT / "ragon-rs" / "release-signing.pub")
+        .read_text(encoding="utf-8")
+        .splitlines()
         if line.strip() and not line.startswith("#")
     ]
     embedded = re.findall(r"'([^']*)'", RELEASE_KEYS_PS1.search(script()).group(1))
@@ -222,7 +228,9 @@ def test_install_ps1_trusts_the_keys_ragon_update_compiles_in():
 
 
 def test_install_ps1_requires_signatures_from_the_same_release_as_install_sh():
-    since = re.search(r'^SIGNED_SINCE="([^"]+)"$', (ROOT / "install.sh").read_text(), re.MULTILINE)
+    since = re.search(
+        r'^SIGNED_SINCE="([^"]+)"$', (ROOT / "install.sh").read_text(encoding="utf-8"), re.MULTILINE
+    )
     assert f'$SignedSince = "{since.group(1)}"' in script()
 
 
@@ -391,9 +399,9 @@ def test_every_windows_release_step_carries_the_same_sandbox_helpers():
     """Section 16.2: what the builder builds, the release packages, install.ps1 and `ragon update` fetch."""
     from dreamference.runner.codex_branded_builder import WINDOWS_SANDBOX_HELPERS
 
-    package = (ROOT / ".github" / "scripts" / "package_ragon.py").read_text()
+    package = (ROOT / ".github" / "scripts" / "package_ragon.py").read_text(encoding="utf-8")
     packaged = ast.literal_eval(re.search(r"^WINDOWS_ONLY = (\(.*\))$", package, re.M).group(1))
-    update_rs = (ROOT / "ragon-rs" / "src" / "update.rs").read_text()
+    update_rs = (ROOT / "ragon-rs" / "src" / "update.rs").read_text(encoding="utf-8")
     helpers = re.search(r"pub const WINDOWS_SANDBOX_HELPERS: [^=]+= \[(.*)\];", update_rs).group(1)
     updated = re.findall(r'"([^"]+)"', helpers)
     fetched = re.findall(

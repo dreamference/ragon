@@ -90,7 +90,7 @@ def test_sudo_with_a_held_password_sends_it_on_stdin_and_never_logs_it(tmp_path,
     assert kwargs["input"] == SECRET + "\n"
     assert SECRET not in " ".join(command)
     assert kwargs.get("env") is None or SECRET not in str(kwargs["env"])
-    text = log.read_text() + log.with_suffix(".out").read_text()
+    text = log.read_text(encoding="utf-8") + log.with_suffix(".out").read_text(encoding="utf-8")
     assert SECRET not in text and "(input: <password>)" in text
 
 
@@ -160,7 +160,7 @@ def test_askpass_answers_its_own_host_over_the_socket(tmp_path, monkeypatch, cap
     askpass.start("/usr/bin/false")
     try:
         assert stat.S_IMODE(Path(askpass.socket_path).stat().st_mode) == 0o600
-        assert "node askpass" in askpass.script_path.read_text()
+        assert "node askpass" in askpass.script_path.read_text(encoding="utf-8")
         for key, value in askpass.environment("spark-1").items():
             monkeypatch.setenv(key, value)
         assert FleetAskpass.ask() == 0
@@ -449,7 +449,7 @@ def test_a_host_key_different_from_the_pinned_one_is_refused(tmp_path, monkeypat
     )
     assert NodePairing.pin_host_keys("abcdef12", ["ssh-ed25519 AAAAone"])
     assert NodePairing.pin_host_keys("abcdef12", ["ssh-ed25519 AAAAone"])
-    assert (tmp_path / "known_hosts").read_text().count("ragon-node-abcdef12") == 1
+    assert (tmp_path / "known_hosts").read_text(encoding="utf-8").count("ragon-node-abcdef12") == 1
     assert not NodePairing.pin_host_keys("abcdef12", ["ssh-ed25519 AAAAtwo"])
     assert "differs" in capsys.readouterr().out
 
@@ -617,7 +617,7 @@ def fleet(tmp_path, monkeypatch):
     )
     bundle = tmp_path / "bundle"
     bundle.mkdir()
-    (bundle / "VERSION").write_text("this-test\n")
+    (bundle / "VERSION").write_text("this-test\n", encoding="utf-8")
     monkeypatch.setattr(
         node_provisioner.FleetBundle, "build", classmethod(lambda cls, source="this": bundle)
     )
@@ -913,7 +913,7 @@ def test_a_dry_run_of_a_finished_paired_node_names_only_what_differs(fleet, caps
 def test_the_bundle_carries_every_binary_install_sh_installs():
     from dreamference.node.fleet_bundle import OPTIONAL_BINARIES, REQUIRED_BINARIES
 
-    script = (ROOT / "install.sh").read_text()
+    script = (ROOT / "install.sh").read_text(encoding="utf-8")
     names = set()
     for line in script.splitlines():
         line = line.strip()
@@ -945,8 +945,8 @@ def make_bundle(folder, corrupt=None):
         archive = gzip.compress(f"#!/bin/sh\necho {name} from the bundle\n".encode())
         sums.append(f"{hashlib.sha256(archive).hexdigest()}  {name}-{TARGET}.gz")
         (folder / f"{name}-{TARGET}.gz").write_bytes(archive + (b"x" if name == corrupt else b""))
-    (folder / f"ragon-{TARGET}.sha256sums").write_text("\n".join(sums) + "\n")
-    (folder / "VERSION").write_text("this-abc123\n")
+    (folder / f"ragon-{TARGET}.sha256sums").write_text("\n".join(sums) + "\n", encoding="utf-8")
+    (folder / "VERSION").write_text("this-abc123\n", encoding="utf-8")
     return folder
 
 
@@ -960,7 +960,7 @@ def run_install_from(home, bundle):
         ("nvidia-smi", 'echo "Other GPU"'),
         ("curl", "echo curl must not run >&2; exit 99"),
     ):
-        (fake_bin / name).write_text(f"#!/bin/sh\n{script}\n")
+        (fake_bin / name).write_text(f"#!/bin/sh\n{script}\n", encoding="utf-8")
         (fake_bin / name).chmod(0o755)
     env = {"HOME": str(home), "PATH": f"{fake_bin}:/usr/bin:/bin"}
     return subprocess.run(
@@ -968,6 +968,7 @@ def run_install_from(home, bundle):
         env=env,
         capture_output=True,
         text=True,
+        encoding="utf-8",
         stdin=subprocess.DEVNULL,
         timeout=60,
         check=False,
@@ -984,9 +985,9 @@ def test_install_from_a_bundle_uses_no_network_and_records_the_version(tmp_path)
         subprocess.run([str(link)], capture_output=True, text=True).stdout
         == "ragon from the bundle\n"
     )
-    assert (
-        tmp_path / ".local/share/dreamference/ragon/VERSION"
-    ).read_text().strip() == "this-abc123"
+    assert (tmp_path / ".local/share/dreamference/ragon/VERSION").read_text(
+        encoding="utf-8"
+    ).strip() == "this-abc123"
 
 
 def test_a_bundle_file_that_fails_its_checksum_installs_nothing(tmp_path):
@@ -1000,7 +1001,7 @@ def test_a_bundle_of_a_release_without_its_signature_is_refused(tmp_path):
     # Only a node's own build (VERSION this-<digest>) goes on its checksums alone; a bundle of a
     # release carries that release's signature.
     bundle = make_bundle(tmp_path / "bundle")
-    (bundle / "VERSION").write_text("v0.9.0\n")
+    (bundle / "VERSION").write_text("v0.9.0\n", encoding="utf-8")
     result = run_install_from(tmp_path, bundle)
     assert result.returncode == 1 and "release v0.9.0 is not signed" in result.stderr
     assert not (tmp_path / ".local/share/dreamference/ragon/bin/ragon").exists()

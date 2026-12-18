@@ -22,7 +22,9 @@ from dreamference.remote.remote_tunnel import RemoteTunnel
 ROOT = Path(__file__).resolve().parents[1]
 COMPONENTS = [
     line.strip()
-    for line in (ROOT / "ragon-rs/vectors/logging/components.txt").read_text().splitlines()
+    for line in (ROOT / "ragon-rs/vectors/logging/components.txt")
+    .read_text(encoding="utf-8")
+    .splitlines()
     if line.strip() and not line.startswith("#")
 ]
 RUST_UNIT_FILES = {
@@ -157,17 +159,17 @@ def test_the_box_relay_unit_is_the_only_remote_node_unit_writer():
     writers = sorted(
         f.relative_to(ROOT).as_posix()
         for f in (ROOT / "ragon-rs/remote-node/src").rglob("*.rs")
-        if "ExecStart=" in f.read_text(errors="ignore")
+        if "ExecStart=" in f.read_text(errors="ignore", encoding="utf-8")
     )
     assert writers == ["ragon-rs/remote-node/src/box_deploy.rs"], writers
     assert RUST_UNIT_FILES[writers[0]] == "relay"
-    source = (ROOT / writers[0]).read_text()
+    source = (ROOT / writers[0]).read_text(encoding="utf-8")
     assert source.count("[Service]") == 1, "one unit: the relay's"
 
 
 @pytest.mark.parametrize("path,component", sorted(RUST_UNIT_FILES.items()))
 def test_every_rust_unit_template_carries_the_log_directives(path, component):
-    source = (ROOT / path).read_text()
+    source = (ROOT / path).read_text(encoding="utf-8")
     assert component in COMPONENTS
     for needle in (
         f"SyslogIdentifier=ragon-{component}",
@@ -186,7 +188,7 @@ def test_no_other_rust_or_python_file_writes_a_service_unit():
         for f in (ROOT / base).rglob("*"):
             if f.suffix not in (".rs", ".py") or "target" in f.parts or "tests" in f.parts:
                 continue
-            sources[f.relative_to(ROOT)] = f.read_text(errors="ignore")
+            sources[f.relative_to(ROOT)] = f.read_text(errors="ignore", encoding="utf-8")
     python_known = {
         Path(f"dreamference/{p}.py")
         for p in (
@@ -218,14 +220,14 @@ def test_the_unit_reader_names_execstart_only_to_parse_it(path, reader):
     assert lines, f"{path}: list the parse lines"
     for line in lines:
         assert 'strip_prefix("ExecStart=")' in line, f"{path}: {line}"
-    found = _production_code_lines((ROOT / path).read_text())
+    found = _production_code_lines((ROOT / path).read_text(encoding="utf-8"))
     assert found == list(lines), f"{path}: production lines naming ExecStart= changed: {found}"
 
 
 def test_a_new_unlisted_writer_still_fails():
     """A unit writer fails the guard in a new file and anywhere in the reader outside its tests."""
     reader = Path(next(iter(RUST_UNIT_READERS)))
-    text = (ROOT / reader).read_text()
+    text = (ROOT / reader).read_text(encoding="utf-8")
     module = _RUST_TEST_MODULE.search(text)
     assert module, f"{reader}: no #[cfg(test)] module found"
     writer = (
