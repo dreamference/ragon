@@ -17,6 +17,7 @@ owner's `ask/` and `sessions/` before and after, the moved items, and the uncert
 """
 
 import contextlib
+import ctypes
 import datetime
 import hashlib
 import itertools
@@ -62,6 +63,19 @@ SERVED_ACCOUNT: Final[str] = "web/served-account.json"
 PROC_FDS: Final[Path] = Path("/proc/self/fd")
 LSOF: Final[str] = "/usr/sbin/lsof"
 LSOF_TIMEOUT_S: Final[int] = 30
+WINDOWS_OS_NAME: Final[str] = "nt"
+WIN_GENERIC_READ: Final[int] = 0x80000000
+WIN_SHARE_NONE: Final[int] = 0
+WIN_OPEN_EXISTING: Final[int] = 3
+WIN_ATTR_NORMAL: Final[int] = 0x80
+WIN_ERROR_FILE_NOT_FOUND: Final[int] = 2
+WIN_ERROR_PATH_NOT_FOUND: Final[int] = 3
+WIN_ERROR_SHARING_VIOLATION: Final[int] = 32
+WIN_ERROR_LOCK_VIOLATION: Final[int] = 33
+RM_CCH_APP_NAME: Final[int] = 256
+RM_CCH_SVC_NAME: Final[int] = 64
+RM_SESSION_KEY_CHARS: Final[int] = 33
+RM_ERROR_MORE_DATA: Final[int] = 234
 PROJECT_TABLES: Final[tuple[str, ...]] = ("[projects.", '[projects."')
 PRIVATE_DIR: Final[int] = 0o700
 PRIVATE_FILE: Final[int] = 0o600
@@ -263,7 +277,7 @@ class AccountsThreadMove:
             meta = cls._session_meta(rollout)
             if meta.get("originator") in SIGNAL_ORIGINATORS and isinstance(meta.get("id"), str):
                 found[meta["id"]] = {
-                    "rollout": str(rollout.relative_to(home)),
+                    "rollout": rollout.relative_to(home).as_posix(),
                     "created": str(meta.get("timestamp", ""))[:19],
                 }
         return found
@@ -350,7 +364,7 @@ class AccountsThreadMove:
             files.update(cls._tree(home, home / "ask" / folder))
         snapshots = home / "shell_snapshots"
         for path in sorted(snapshots.glob(f"{thread}.*")) if snapshots.is_dir() else []:
-            files[str(path.relative_to(home))] = cls._digest(path)
+            files[path.relative_to(home).as_posix()] = cls._digest(path)
         lines = {
             name: len(cls._index_lines(cls._read(home / name), key, thread)[0])
             for name, key in INDEX_FILES
@@ -384,12 +398,13 @@ class AccountsThreadMove:
     @classmethod
     def _rollout_rel(cls, home: Path, thread: str, recorded: str) -> str:
         """The rollout's path relative to the home, from the recorded path's `sessions/` part."""
-        if SESSIONS_MARK in recorded:
-            rel = "sessions/" + recorded.rsplit(SESSIONS_MARK, 1)[1]
+        normalized = recorded.replace("\\", "/")
+        if SESSIONS_MARK in normalized:
+            rel = "sessions/" + normalized.rsplit(SESSIONS_MARK, 1)[1]
             if (home / rel).is_file():
                 return rel
         found = sorted((home / "sessions").rglob(f"rollout-*-{thread}.jsonl"))
-        return str(found[0].relative_to(home)) if found else ""
+        return found[0].relative_to(home).as_posix() if found else ""
 
     @classmethod
     def _copy(cls, home: Path, root: Path, thread: str, item: dict[str, Any]) -> None:
@@ -468,7 +483,7 @@ class AccountsThreadMove:
         if (
             CWD_COLUMN in names
             and folder
-            and str(values[names.index(CWD_COLUMN)]).endswith("/ask/" + folder)
+            and str(values[names.index(CWD_COLUMN)]).replace("\\", "/").endswith("/ask/" + folder)
         ):
             values[names.index(CWD_COLUMN)] = str(root / "ask" / folder)
         return tuple(values)
@@ -567,18 +582,133 @@ class AccountsThreadMove:
     def _refuse_open(cls, *homes: Path) -> None:
         """Refuses while any process holds one of the homes' databases open (an app-server)."""
         wanted = {str((home / name).resolve()) for home in homes for name in DATABASES}
+        existing = sorted(path for path in wanted if Path(path).exists())
         if PROC_FDS.is_dir():
             holders = [
                 fd_dir.parent.name
                 for fd_dir in Path("/proc").glob("[0-9]*/fd")
                 if wanted & cls._open_files(fd_dir)
             ]
+        elif cls._is_windows():
+            holders = cls._windows_holders(existing)
         else:
-            holders = cls._lsof_holders(sorted(path for path in wanted if Path(path).exists()))
+            holders = cls._lsof_holders(existing)
         if holders:
             raise AccountsError(
                 f"process {holders[0]} has a Ragon database of these homes open: stop it first"
             )
+
+    @classmethod
+    def _is_windows(cls) -> bool:
+        """Whether open-database checks should use Windows kernel share-mode probes."""
+        return os.name == WINDOWS_OS_NAME
+
+    @classmethod
+    def _windows_holders(cls, paths: list[str]) -> list[str]:
+        """The holder PIDs (or `'unknown'`) for paths with active Windows handles; fails closed."""
+        locked = [path for path in paths if cls._windows_path_is_open(path)]
+        if not locked:
+            return []
+        return cls._rm_holder_pids(locked) or ["unknown"]
+
+    @classmethod
+    def _windows_path_is_open(cls, path: str) -> bool:
+        """True when an exclusive-share `CreateFileW` open hits a sharing/lock violation."""
+        from ctypes import wintypes
+
+        win_dll = ctypes.WinDLL  # type: ignore[attr-defined]
+        k32: ctypes.CDLL = win_dll("kernel32", use_last_error=True)
+        k32.CreateFileW.argtypes = [
+            wintypes.LPCWSTR,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            wintypes.HANDLE,
+        ]
+        k32.CreateFileW.restype = wintypes.HANDLE
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        k32.CloseHandle.restype = wintypes.BOOL
+        handle = k32.CreateFileW(
+            path,
+            WIN_GENERIC_READ,
+            WIN_SHARE_NONE,
+            None,
+            WIN_OPEN_EXISTING,
+            WIN_ATTR_NORMAL,
+            None,
+        )
+        invalid = ctypes.c_void_p(-1).value
+        if handle and handle != invalid:
+            k32.CloseHandle(handle)
+            return False
+        last_err = ctypes.get_last_error  # type: ignore[attr-defined]
+        err = int(last_err())
+        if err in (WIN_ERROR_FILE_NOT_FOUND, WIN_ERROR_PATH_NOT_FOUND):
+            return False
+        if err in (WIN_ERROR_SHARING_VIOLATION, WIN_ERROR_LOCK_VIOLATION):
+            return True
+        raise AccountsError(f"cannot check for open databases: CreateFileW error {err}")
+
+    @classmethod
+    def _rm_holder_pids(cls, paths: list[str]) -> list[str]:
+        """Queries Windows Restart Manager for PIDs holding any of `paths` open."""
+        from ctypes import wintypes
+
+        class _RmUniqueProcess(ctypes.Structure):
+            _fields_ = [
+                ("dwProcessId", wintypes.DWORD),
+                ("dwLowDateTime", wintypes.DWORD),
+                ("dwHighDateTime", wintypes.DWORD),
+            ]
+
+        class _RmProcessInfo(ctypes.Structure):
+            _fields_ = [
+                ("Process", _RmUniqueProcess),
+                ("strAppName", wintypes.WCHAR * RM_CCH_APP_NAME),
+                ("strServiceShortName", wintypes.WCHAR * RM_CCH_SVC_NAME),
+                ("ApplicationType", ctypes.c_int),
+                ("AppStatus", wintypes.ULONG),
+                ("TSSessionId", wintypes.DWORD),
+                ("bRestartable", wintypes.BOOL),
+            ]
+
+        try:
+            win_dll = ctypes.WinDLL  # type: ignore[attr-defined]
+            rm: ctypes.CDLL = win_dll("rstrtmgr")
+        except OSError:
+            return []
+        session = wintypes.DWORD(0)
+        key = ctypes.create_unicode_buffer(RM_SESSION_KEY_CHARS)
+        if rm.RmStartSession(ctypes.byref(session), wintypes.DWORD(0), key) != 0:
+            return []
+        try:
+            arr = (wintypes.LPCWSTR * len(paths))(*paths)
+            if rm.RmRegisterResources(session, len(paths), arr, 0, None, 0, None) != 0:
+                return []
+            needed = wintypes.UINT(0)
+            count = wintypes.UINT(0)
+            reasons = wintypes.DWORD(0)
+            rc = rm.RmGetList(
+                session, ctypes.byref(needed), ctypes.byref(count), None, ctypes.byref(reasons)
+            )
+            if rc != RM_ERROR_MORE_DATA or needed.value == 0:
+                return []
+            count = wintypes.UINT(needed.value)
+            infos = (_RmProcessInfo * count.value)()
+            rc = rm.RmGetList(
+                session, ctypes.byref(needed), ctypes.byref(count), infos, ctypes.byref(reasons)
+            )
+            if rc != 0:
+                return []
+            return [
+                str(infos[idx].Process.dwProcessId)
+                for idx in range(count.value)
+                if infos[idx].Process.dwProcessId
+            ]
+        finally:
+            rm.RmEndSession(session)
 
     @classmethod
     def _lsof_holders(cls, paths: list[str]) -> list[str]:
@@ -757,7 +887,9 @@ class AccountsThreadMove:
         """Relative path -> digest of every file and link under a folder of the home."""
         paths = sorted(base.rglob("*")) if base.is_dir() else []
         return {
-            str(p.relative_to(home)): cls._digest(p) for p in paths if p.is_symlink() or p.is_file()
+            p.relative_to(home).as_posix(): cls._digest(p)
+            for p in paths
+            if p.is_symlink() or p.is_file()
         }
 
     @classmethod
@@ -780,7 +912,7 @@ class AccountsThreadMove:
         if target.is_symlink() or target.is_file():
             target.unlink()
         if source.is_symlink():
-            target.symlink_to(source.readlink())
+            target.symlink_to(source.readlink(), target_is_directory=source.is_dir())
         else:
             shutil.copy2(source, target)
 

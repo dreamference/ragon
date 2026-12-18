@@ -173,8 +173,9 @@ def test_move_copies_verifies_and_removes_losing_nothing(tmp_path):
     assert THEIR_SIGNAL in (root / "session_index.jsonl").read_text()
     assert THEIR_SIGNAL not in (home / "history.jsonl").read_text()
     assert OWNER_SIGNAL in (home / "history.jsonl").read_text()
-    assert oct((root / "state_5.sqlite").stat().st_mode & 0o777) == "0o600"
-    assert oct((tmp_path / "bk").stat().st_mode & 0o777) == "0o700"
+    if os.name != "nt":
+        assert oct((root / "state_5.sqlite").stat().st_mode & 0o777) == "0o600"
+        assert oct((tmp_path / "bk").stat().st_mode & 0o777) == "0o700"
     again = AccountsThreadMove.plan(home, root, [THEIR_SIGNAL, THEIR_OLDER], [])
     assert again["move"] == [] and again["already"] == [THEIR_SIGNAL, THEIR_OLDER]
 
@@ -385,6 +386,7 @@ def _without_proc(lsof, run=None):
         stack.enter_context(
             patch("dreamference.accounts.accounts_thread_move.PROC_FDS", Path("/nonexistent/fd"))
         )
+        stack.enter_context(patch.object(AccountsThreadMove, "_is_windows", return_value=False))
         stack.enter_context(patch.object(AccountsThreadMove, "_lsof", return_value=lsof))
         if run is not None:
             stack.enter_context(
@@ -435,3 +437,31 @@ def test_without_proc_lsof_naming_no_holder_lets_the_move_run(tmp_path):
     assert THEIR_SIGNAL in json.dumps(AccountsThreadMove.manifest(root)["threads"])
     paths = asked[0][asked[0].index("--") + 1 :]
     assert paths and all(Path(path).exists() for path in paths)  # the root's missing ones not
+
+
+def test_windows_open_database_guard_refuses_holder_and_allows_closed(tmp_path):
+    home = _home(tmp_path)
+    root = tmp_path / "root"
+    before = AccountsThreadMove.manifest(home)
+    if os.name == "nt":
+        held = sqlite3.connect(home / "logs_2.sqlite")
+        held.execute("SELECT COUNT(*) FROM logs").fetchone()
+        try:
+            with pytest.raises(AccountsError, match=rf"process {os.getpid()} .* stop it first"):
+                AccountsThreadMove.move(home, root, [THEIR_SIGNAL], tmp_path / "bk")
+        finally:
+            held.close()
+        assert AccountsThreadMove.manifest(home) == before
+        AccountsThreadMove.move(home, root, [THEIR_SIGNAL], tmp_path / "bk")
+        assert THEIR_SIGNAL in AccountsThreadMove.manifest(root)["threads"]
+        return
+
+    with (
+        patch("dreamference.accounts.accounts_thread_move.PROC_FDS", Path("/nonexistent/fd")),
+        patch.object(AccountsThreadMove, "_is_windows", return_value=True),
+        patch.object(AccountsThreadMove, "_windows_path_is_open", return_value=True),
+        patch.object(AccountsThreadMove, "_rm_holder_pids", return_value=["5150"]),
+        pytest.raises(AccountsError, match=r"process 5150 .* stop it first"),
+    ):
+        AccountsThreadMove.move(home, root, [THEIR_SIGNAL], tmp_path / "bk")
+    assert AccountsThreadMove.manifest(home) == before
