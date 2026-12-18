@@ -64,8 +64,12 @@ SINGLE_FILE_CONTAINER_SCRIPTS: Final[frozenset[str]] = frozenset(
 
 def tool_binary(name: str) -> str | None:
     """Return the tool beside this interpreter, else the one on PATH, else None."""
-    beside = Path(sys.executable).parent / name
-    return str(beside) if beside.is_file() else shutil.which(name)
+    scripts = Path(sys.executable).parent
+    beside = scripts / name
+    if beside.is_file():
+        return str(beside)
+    found = shutil.which(name, path=str(scripts))
+    return found if found is not None else shutil.which(name)
 
 
 def tool_version(binary: str) -> str:
@@ -275,6 +279,19 @@ def write_baseline(
 def test_no_finding_count_rises_above_the_baseline():
     counts = current_counts(require_tool("ruff", RUFF_VERSION))
     check_ratchet(counts, BASELINE_PATH, "the code standard", FIX_HINT, UPDATE_HINT)
+
+
+def test_tool_binary_resolves_executable_beside_interpreter(tmp_path, monkeypatch):
+    suffix = ".exe" if sys.platform == "win32" else ""
+    fake_py = tmp_path / f"python{suffix}"
+    fake_py.write_text("", encoding="utf-8")
+    fake_tool = tmp_path / f"ruff{suffix}"
+    fake_tool.write_text("", encoding="utf-8")
+    fake_tool.chmod(0o755)
+    monkeypatch.setattr(sys, "executable", str(fake_py))
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    resolved = tool_binary("ruff")
+    assert resolved is not None and Path(resolved).resolve() == fake_tool.resolve()
 
 
 def test_the_ratchet_counts_a_new_file_from_zero():
