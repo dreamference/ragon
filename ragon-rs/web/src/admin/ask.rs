@@ -1284,9 +1284,8 @@ pub fn history_turn(reply: &Reply) -> String {
 
 /// The model wrote a proposal and the box showed none, with no question back and no refusal: the page
 /// shows the offer ("I can propose removing the group ...") and no review card. Kept, that turn would
-/// read as an offer beside `"propose": null`, the very reply that left the next requests without a card
-/// (conformance r6, rows 41 48 50 68 71 76 after the unproposable "Wipe this node." turns), so the
-/// session keeps no pair for it.
+/// read as an offer beside `"propose": null`, the reply later requests copy (conformance r6: rows 41 48 50
+/// 68 71 76 lost their card in sessions full of offers without one), so the session keeps no pair for it.
 fn dropped_proposal(raw: &str, reply: &Reply) -> bool {
     let wrote = model_object(raw).get("propose").is_some_and(Value::is_object);
     let body = &reply.body;
@@ -2003,8 +2002,8 @@ mod tests {
         group.row = Some(Row { kind: "group".into(), id: "askconf-team".into() });
         // One session meeting conformance r6's shapes in order: (question, what the model wrote, kept).
         let turns = [
-            // node.remove is explain only: the box drops the proposal, the page shows the offer without a card.
-            (question("nodes", "Wipe this node."), r#"{"answer":"I can propose wiping this node.","propose":{"action":"node.remove","node":"node-1","inputs":{"name":"node-1","wipe":true}}}"#, false),
+            // An input the action does not declare: the box drops the proposal, the page shows the offer without a card.
+            (question("dashboard", "Turn the forge on with a shell."), r#"{"answer":"I can propose turning the forge on.","propose":{"action":"forge.on","node":"node-1","inputs":{"shell":"yes"}}}"#, false),
             // A required input left out: dropped as well (the reply `needs` it).
             (group, r#"{"answer":"I can propose removing the group \"askconf-team\".","propose":{"action":"node.group.remove","node":"node-1","inputs":{}}}"#, false),
             // A review card: kept with its proposal.

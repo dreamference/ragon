@@ -3609,10 +3609,10 @@ async fn ask_keeps_an_earlier_answer_in_the_shape_the_model_writes() {
 
 #[tokio::test]
 async fn ask_keeps_no_earlier_turn_whose_proposal_the_box_dropped() {
-    // node.remove is explain only: the box drops the proposal and shows the offer without a card.
-    let (model, seen) = local_model(r#"{"answer": "I can propose wiping this node.", "propose": {"action": "node.remove", "inputs": {"wipe": true}}}"#).await;
+    // An input forge.on does not declare: the box drops the proposal and shows the offer without a card.
+    let (model, seen) = local_model(r#"{"answer": "I can propose turning the forge on.", "propose": {"action": "forge.on", "node": "node-1", "inputs": {"shell": "yes"}}}"#).await;
     let env = env_with_model("ask-history-dropped", true, &[], Some(model)).await;
-    for words in ["Wipe this node.", "Wipe this node."] {
+    for words in ["Turn the forge on with a shell.", "Turn the forge on with a shell."] {
         let (status, body) = send(&env, &ask(ask_body(words))).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         let reply: Value = serde_json::from_str(&body).unwrap();
