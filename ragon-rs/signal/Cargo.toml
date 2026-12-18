@@ -36,3 +36,6 @@ tokio-tungstenite = { version = "0.28.0", default-features = false, features = [
 
 [target.'cfg(windows)'.dependencies]
 qrcodegen = "1.8"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.182"
