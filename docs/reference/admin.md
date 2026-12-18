@@ -1738,3 +1738,19 @@ Launch Web Canvas UI interactive pair-programming pane.
 | Option | Description |
 |---|---|
 | `--port` | Port for Web Canvas UI. |
+
+#### `ragon-admin web public`
+
+The page on the internet (specs/DREAMFERENCE_RAGON_PUBLIC_WEB.md §10).
+
+#### `ragon-admin web public schedule-renewal`
+
+Arm the renewal timer for the running public page.
+
+#### `ragon-admin web public status`
+
+The certificate, the setting, the timer.
+
+#### `ragon-admin web public renew`
+
+What the renewal timer runs: renew when due, send the expiry notice.

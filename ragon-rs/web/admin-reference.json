@@ -18827,6 +18827,30 @@
    ],
    "action": null,
    "noPage": "Admin mode replaces it"
+  },
+  {
+   "path": "web public",
+   "help": "The page on the internet (specs/DREAMFERENCE_RAGON_PUBLIC_WEB.md §10)",
+   "options": [],
+   "action": null
+  },
+  {
+   "path": "web public schedule-renewal",
+   "help": "Arm the renewal timer for the running public page",
+   "options": [],
+   "action": null
+  },
+  {
+   "path": "web public status",
+   "help": "The certificate, the setting, the timer",
+   "options": [],
+   "action": null
+  },
+  {
+   "path": "web public renew",
+   "help": "What the renewal timer runs: renew when due, send the expiry notice",
+   "options": [],
+   "action": null
   }
  ],
  "noPage": {

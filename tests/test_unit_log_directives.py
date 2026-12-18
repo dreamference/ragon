@@ -194,6 +194,7 @@ def test_no_other_rust_or_python_file_writes_a_service_unit():
             "remote/remote_box",
             "remote/remote_control_plane",
             "remote/remote_public_certificate",
+            "remote/remote_public_web_timer",
             "night_shift/night_shift_scheduler",
             "node/node_monitor_service",
             "forge/forge_service",
