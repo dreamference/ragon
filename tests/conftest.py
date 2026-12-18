@@ -376,19 +376,40 @@ decided("off", "default")
 def fake_ragon_airgapped(tmp_path_factory) -> str:
     folder = tmp_path_factory.mktemp("fake-ragon")
     if os.name == "nt":
-        from pip._vendor.distlib.scripts import ScriptMaker
-
-        src = folder / "src"
-        src.mkdir()
-        (src / "ragon").write_text(FAKE_RAGON_AIRGAPPED_PY, encoding="utf-8")
-        maker = ScriptMaker(str(src), str(folder))
-        maker.clobber = True
-        maker.executable = sys.executable
-        return maker.make("ragon")[0]
+        return str(write_python_standin(folder, "ragon", FAKE_RAGON_AIRGAPPED_PY))
     script = folder / "ragon"
     script.write_text(FAKE_RAGON_AIRGAPPED)
     script.chmod(0o755)
     return str(script)
+
+
+def write_python_standin(directory: Path, name: str, body: str) -> Path:
+    """Write a cross-platform stand-in executable backed by `sys.executable`."""
+    lines = body.splitlines()
+    if lines and lines[0].startswith("#!"):
+        lines = lines[1:]
+    script_body = "\n".join(lines) + "\n"
+    if os.name == "nt":
+        import tempfile
+
+        from pip._vendor.distlib.scripts import ScriptMaker
+
+        directory.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory() as src:
+            (Path(src) / name).write_text(
+                "#!python\n" + script_body, encoding="utf-8", newline="\n"
+            )
+            maker = ScriptMaker(src, str(directory))
+            maker.clobber = True
+            maker.executable = sys.executable
+            made = maker.make(name)
+        exe_candidates = [Path(p) for p in made if p.lower().endswith(".exe")]
+        return exe_candidates[0] if exe_candidates else Path(made[0])
+    directory.mkdir(parents=True, exist_ok=True)
+    script = directory / name
+    script.write_text(f"#!{sys.executable}\n" + script_body, encoding="utf-8", newline="\n")
+    script.chmod(0o755)
+    return script
 
 
 @pytest.fixture(autouse=True)

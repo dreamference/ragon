@@ -146,6 +146,13 @@ def test_opening_the_master_hands_ssh_the_askpass_script_not_the_password(tmp_pa
 # -- askpass ---------------------------------------------------------------------------------------
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason=(
+        "FleetAskpass requires POSIX AF_UNIX peer credentials "
+        "(SO_PEERCRED or LOCAL_PEERCRED) and fails closed on Windows by design"
+    ),
+)
 def test_askpass_answers_its_own_host_over_the_socket(tmp_path, monkeypatch, capsys):
     run_dir = Path(FleetSession.new_run_dir())
     askpass = FleetAskpass(run_dir, {"spark-1": SECRET})
