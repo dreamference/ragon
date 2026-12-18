@@ -1873,6 +1873,29 @@
   },
   {
     "page": "nodes",
+    "id": "node.remove",
+    "kind": "action",
+    "action": "node.remove",
+    "perNode": false
+  },
+  {
+    "page": "nodes",
+    "id": "node.remove.name",
+    "kind": "field",
+    "action": "node.remove",
+    "field": "name",
+    "perNode": false
+  },
+  {
+    "page": "nodes",
+    "id": "node.remove.wipe",
+    "kind": "field",
+    "action": "node.remove",
+    "field": "wipe",
+    "perNode": false
+  },
+  {
+    "page": "nodes",
     "id": "node.undrain",
     "kind": "action",
     "action": "node.undrain",
