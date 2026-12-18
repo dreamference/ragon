@@ -218,6 +218,12 @@ async fn fetch(client: &reqwest::Client, url: &str) -> Option<String> {
     response.text().await.ok()
 }
 
+/// The gate's info document (`<gate>/ragon/v1/info`) over `client`; `None` when it does not answer
+/// one. With a verifying client (`proxy::direct_client`) the node names itself under its pinned CA.
+pub async fn fetch_info(client: &reqwest::Client, gate: &str) -> Option<Info> {
+    fetch(client, &format!("{gate}/ragon/v1/info")).await.as_deref().and_then(parse_info)
+}
+
 /// Allow slow local DNS during start without extending the deadline for a numeric address.
 fn start_timeout(gate: &str) -> Duration {
     if reqwest::Url::parse(gate).is_ok_and(|url| url.domain().is_some()) {
