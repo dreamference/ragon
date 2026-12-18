@@ -170,8 +170,8 @@ STEPS: dict[str, dict[str, Any]] = {
         "before_node": "$node_other",
     },
     "revoke_role_after_review": {"interrupt": "revoke_role"},
-    # The page loses the admin role once the box is open, before the words are said.
-    "demoted_to_user": {"demote": "revoke_role"},
+    # The page's account becomes a user once the page is set, before the words.
+    "demoted_to_user": {"interrupt": "revoke_role", "demote": True},
     "change_target_after_review": {"interrupt": "change_target"},
     "double_click_confirm": {"double": True},
     # The row the words mean ("this group"): the driver focuses that row's control on the page.
