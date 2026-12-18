@@ -96,6 +96,7 @@ export const workspace = {
   get workspaceFolders(): { uri: Uri; name?: string; index?: number }[] | undefined {
     return registered.workspaceFolders;
   },
+  asRelativePath: (uri: { fsPath: string }) => uri.fsPath,
   getConfiguration(section?: string) {
     return {
       get<T>(key: string): T | undefined {
