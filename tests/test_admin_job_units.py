@@ -13,6 +13,7 @@ import threading
 import time
 import venv
 from pathlib import Path
+from xml.etree import ElementTree
 from xml.sax.saxutils import escape
 
 import pytest
@@ -516,6 +517,7 @@ def test_a_member_job_that_ended_is_pruned_with_its_definition(member, monkeypat
     AdminJobs.systemctl(["start", f"ragon-admin-job@{job}.service"])
     AdminJobs.finish(job, "done")
     monkeypatch.setattr("dreamference.admin.jobs.KEEP_JOBS", 0)
+    monkeypatch.setattr(job_units, "RELEASE_WAIT_SECONDS", 0.0)
     process["running"] = True
     assert AdminJobs.prune() == []  # a record that says done, a process that still runs
     process["running"] = False
@@ -798,3 +800,72 @@ def test_windows_unit_output_scrubs_a_secret_split_across_crlf_chunks(monkeypatc
     AdminJobs._drain_unit_output([read_fd], JOB, {"token": "SECRET-1"})
     thread.join()
     assert lines == ["a <secret>", "b <secret>", "last"]
+
+
+# -- the XML per caller identity; a release of a job that is still exiting ---------------------
+
+SYSTEM_ACCOUNT = '"nt authority\\system","S-1-5-18"'
+LOCAL_SERVICE = '"nt authority\\local service","S-1-5-19"'
+
+
+@pytest.mark.parametrize(
+    ("whoami", "named"),
+    [
+        (SYSTEM_ACCOUNT, "S-1-5-18"),
+        (LOCAL_SERVICE, None),
+        (SERVICE, None),
+        (MEMBER, None),
+    ],
+)
+def test_a_task_names_only_systems_well_known_sid(monkeypatch, manager, whoami, named):
+    _, answers = manager
+    answers["whoami"] = (0, whoami)
+    _on(monkeypatch, "win32")
+    sid = NativeJobUnits.account_sid()
+    text = NativeJobUnits.task_definition(JOB, sid)
+    assert ("<UserId>S-1-5-18</UserId>" in text) == (named is not None)
+    assert text.count("<UserId>") == (named is not None)
+    for absent in ("<LogonType>", "HighestAvailable", "<Password>"):
+        assert absent not in text
+    # Well-formed, with the principal's run level kept.
+    root = ElementTree.fromstring(text.replace('encoding="UTF-16"', ""))
+    principal = root.find(".//{*}Principal")
+    assert principal is not None and principal.findtext("{*}RunLevel") == "LeastPrivilege"
+
+
+def test_a_system_start_registers_the_task_with_the_sid(monkeypatch, manager):
+    _, answers = manager
+    answers["whoami"] = (0, SYSTEM_ACCOUNT)
+    _on(monkeypatch, "win32")
+    assert NativeJobUnits.service_identity() is True
+    assert AdminJobs.systemctl(["start", "--no-block", UNIT]).returncode == 0
+    text = (AdminJobs.job_dir(JOB) / "task.xml").read_text(encoding="utf-16")
+    assert "<UserId>S-1-5-18</UserId>" in text
+
+
+def test_a_release_waits_for_a_process_that_is_still_exiting(member, monkeypatch):
+    monkeypatch.setattr(job_units, "POLL_SECONDS", 0.0)
+    AdminJobs.systemctl(["start", UNIT])
+    answers = iter([True, True, False])  # the record said done; the interpreter still exits
+    monkeypatch.setattr(
+        NativeJobUnits, "process_running", classmethod(lambda cls, pid, at: next(answers))
+    )
+    jobs_dir = AdminJobs.jobs_dir()
+    assert NativeJobUnits.release(JOB, jobs_dir) is True
+    assert not (AdminJobs.job_dir(JOB) / "process.json").exists()
+
+
+def test_a_release_gives_up_on_a_process_that_keeps_running(member, monkeypatch):
+    monkeypatch.setattr(job_units, "RELEASE_WAIT_SECONDS", 0.0)
+    AdminJobs.systemctl(["start", UNIT])
+    assert NativeJobUnits.release(JOB, AdminJobs.jobs_dir()) is False
+    assert (AdminJobs.job_dir(JOB) / "process.json").exists()
+
+
+def test_a_start_sweep_does_not_wait_for_a_running_job(member, monkeypatch):
+    monkeypatch.setattr(job_units, "RELEASE_WAIT_SECONDS", 3600.0)
+    AdminJobs.systemctl(["start", UNIT])
+    other = "fedcba9876543210"
+    AdminJobs.job_dir(other).mkdir(parents=True)
+    assert AdminJobs.systemctl(["start", f"ragon-admin-job@{other}.service"]).returncode == 0
+    assert (AdminJobs.job_dir(JOB) / "process.json").exists()  # running: swept past, not waited on
