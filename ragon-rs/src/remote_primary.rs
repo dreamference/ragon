@@ -13,10 +13,14 @@ use reqwest::blocking::Client;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use serde::Deserialize;
 
+#[path = "remote_setup.rs"]
+mod setup;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
     Code,
     Peers,
+    Setup(setup::SetupArgs),
     Status,
     Tunnel,
     Revoke(String),
@@ -29,6 +33,7 @@ impl Command {
             [cmd] if cmd == "tunnel" => Some(Self::Tunnel),
             [cmd] if cmd == "peers" => Some(Self::Peers),
             [cmd] if cmd == "status" => Some(Self::Status),
+            [cmd, rest @ ..] if cmd == "setup" => setup::SetupArgs::parse(rest).map(Self::Setup),
             [cmd, peer] if cmd == "revoke" && !peer.trim().is_empty() && !peer.starts_with('-') => {
                 Some(Self::Revoke(peer.clone()))
             }
@@ -165,6 +170,10 @@ pub async fn run(command: Command) -> i32 {
 type Failure = (i32, String);
 
 fn execute(command: Command) -> Result<(), Failure> {
+    if let Command::Setup(args) = &command {
+        // Setup is what makes remote.json: it needs none.
+        return setup::run(args);
+    }
     let absent = || (3, "Remote access is not set up.".to_owned());
     let dirs = RemoteDirs::here().ok_or_else(absent)?;
     let bytes = std::fs::read(dirs.record()).map_err(|_| absent())?;
@@ -367,7 +376,7 @@ fn peer_command(
             print_peers(peers.iter().collect());
             squatter_lines(&peers, record, node_id).iter().for_each(|line| println!("{line}"));
         }
-        Command::Code | Command::Status | Command::Tunnel => unreachable!(),
+        Command::Code | Command::Setup(_) | Command::Status | Command::Tunnel => unreachable!(),
         Command::Revoke(wanted) => {
             if record.overlay_name.is_empty() {
                 return Err("The node's overlay name is missing from remote.json.".into());

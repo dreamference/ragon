@@ -117,7 +117,7 @@ pub fn read_private(dirs: &RemoteDirs, name: &str) -> Option<String> {
 /// Writes a private file whole: a new temporary file beside it (0600 on Unix from its creation),
 /// synced, then renamed over it, so a reader never sees half a file and a failed write keeps the
 /// old one (`RemoteSettings.write_private`).
-fn write_private(root: &Path, path: &Path, text: &str) -> Result<(), Refused> {
+pub(crate) fn write_private(root: &Path, path: &Path, text: &str) -> Result<(), Refused> {
     use std::io::Write;
     let folder = path.parent().ok_or_else(|| refused(format!("{} has no folder", path.display())))?;
     ca::private_folder(root, folder).map_err(|e| refused(e.to_string()))?;

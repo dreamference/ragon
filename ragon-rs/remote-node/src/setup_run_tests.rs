@@ -1,0 +1,186 @@
+use super::*;
+use ragon_supervisor::json;
+
+const NODE: &str = "01234567-89ab-cdef-0123-456789abcdef";
+
+fn scratch(name: &str) -> (PathBuf, RemoteDirs) {
+    let home = std::env::temp_dir().join(format!("ragon-setup-run-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let dirs = RemoteDirs::unix(&home);
+    std::fs::create_dir_all(&dirs.state).unwrap();
+    std::fs::create_dir_all(&dirs.server).unwrap();
+    (home, dirs)
+}
+
+fn ok(dirs: &RemoteDirs, dns: &str, ssh: Option<&str>, existing: Option<&Value>) -> Inputs {
+    inputs(dirs, dns, ssh, None, Some(NODE), existing).unwrap()
+}
+
+#[test]
+fn the_inputs_are_checked_as_on_linux() {
+    let (home, dirs) = scratch("inputs");
+    let run = ok(&dirs, " Remote.Example.ORG. ", None, None);
+    assert_eq!(run.dns_name, "remote.example.org");
+    assert_eq!(run.scope, "example.org");
+    assert_eq!(run.ssh_to, None);
+    assert_eq!(run.overlay_name, format!("ragon-{NODE}.netbird.selfhosted"));
+    assert_eq!(run.destination(), "remote.example.org");
+    assert_eq!(inputs(&dirs, "localhost", None, None, Some(NODE), None).unwrap_err().0, 2);
+    assert_eq!(inputs(&dirs, "bad_name.example.org", None, None, Some(NODE), None).unwrap_err().0, 2);
+    let scope = inputs(&dirs, "remote.example.org", None, Some("other.org"), Some(NODE), None).unwrap_err();
+    assert_eq!(scope, (2, "remote.example.org is not under the CA scope other.org.".into()));
+    let no_node = inputs(&dirs, "remote.example.org", None, None, None, None).unwrap_err();
+    assert_eq!(no_node.0, 1);
+    assert!(no_node.1.contains("no node id"));
+    assert_eq!(inputs(&dirs, "remote.example.org", None, None, Some("not-an-id"), None).unwrap_err().0, 1);
+    assert_eq!(inputs(&dirs, "remote.example.org", None, None, Some(&NODE.to_uppercase()), None).unwrap_err().0, 1, "the canonical form only");
+    assert_eq!(inputs(&dirs, "remote.example.org", Some("1.2.3.4"), None, Some(NODE), None).unwrap_err().0, 2, "an address is never written down");
+    assert_eq!(ok(&dirs, "remote.example.org", Some("remote.example.org"), None).ssh_to, None);
+    let _ = std::fs::remove_dir_all(home);
+}
+
+#[test]
+fn a_rerun_keeps_the_ssh_alias_and_a_new_name_needs_a_ca_that_may_sign_it() {
+    let (home, dirs) = scratch("rerun");
+    let existing = json::parse(r#"{"dns_name": "remote.example.org", "ssh": "box-alias"}"#).unwrap();
+    let run = ok(&dirs, "remote.example.org", None, Some(&existing));
+    assert_eq!(run.ssh_to.as_deref(), Some("box-alias"));
+    assert_eq!(run.destination(), "box-alias");
+    assert_eq!(ok(&dirs, "remote.example.org", Some("other-alias"), Some(&existing)).ssh_to.as_deref(), Some("other-alias"));
+    assert_eq!(ok(&dirs, "box.example.org", None, Some(&existing)).ssh_to, None, "the alias belongs to the old name");
+    crate::ca::ensure(&dirs, "example.org").unwrap();
+    assert!(inputs(&dirs, "box.example.org", None, None, Some(NODE), Some(&existing)).is_ok(), "the CA may sign it");
+    let moved = inputs(&dirs, "remote.other.org", None, None, Some(NODE), Some(&existing)).unwrap_err();
+    assert_eq!(moved.0, 1);
+    assert!(moved.1.contains("ragon node remote remove --purge, then ragon node remote setup remote.other.org"), "{}", moved.1);
+    let _ = std::fs::remove_dir_all(home);
+}
+
+#[test]
+fn the_plan_names_the_sidecars_the_box_and_the_alias() {
+    let (home, dirs) = scratch("plan");
+    let lines = plan_lines(&ok(&dirs, "remote.example.org", Some("box-alias"), None));
+    assert_eq!(lines[0], "Remote access through remote.example.org (NetBird 0.80.0). This will:");
+    assert!(lines.iter().any(|l| l.contains("sidecar netbird-server, on loopback")));
+    assert!(lines.iter().any(|l| l.contains("SSH tunnel to remote.example.org (the node's sidecar netbird-tunnel)")));
+    assert!(lines.iter().any(|l| l.contains(&format!("join the overlay as ragon-{NODE}.netbird.selfhosted"))));
+    assert!(lines.iter().any(|l| l == "  On remote.example.org, over your SSH (ssh box-alias, root or passwordless sudo):"));
+    assert!(lines.iter().any(|l| l.contains("name-constrained to example.org and netbird.selfhosted")));
+    let _ = std::fs::remove_dir_all(home);
+}
+
+#[test]
+fn the_box_must_be_reachable_root_amd64_or_arm64_with_apt_or_dnf_and_an_ed25519_key() {
+    let (home, dirs) = scratch("facts");
+    let run = ok(&dirs, "remote.example.org", None, None);
+    let facts = |text: &str| crate::box_deploy::parse_probe(text);
+    let good = "arch=x86_64\nroot=yes\npackages=apt\nhost_key=ssh-ed25519 AAAA root@box\n";
+    assert_eq!(box_problem(&facts(good), &run), None);
+    assert_eq!(box_fact(&facts(good), "arch"), "amd64");
+    assert_eq!(box_fact(&facts(good), "packages"), "apt");
+    for (bad, says) in [
+        (good.replace("root=yes", "root=no"), "neither root nor allowed passwordless sudo"),
+        (good.replace("x86_64", "riscv64"), "neither amd64 nor arm64"),
+        (good.replace("packages=apt", "packages="), "neither apt nor dnf"),
+        (good.replace("ssh-ed25519 AAAA", "ssh-rsa AAAA"), "no ed25519 host key"),
+    ] {
+        assert!(box_problem(&facts(&bad), &run).unwrap().contains(says), "{says}");
+    }
+    let error = vec![("error".to_string(), "Permission denied (publickey).".to_string())];
+    assert!(box_problem(&error, &run).unwrap().starts_with("`ssh remote.example.org` did not work: Permission denied"));
+    let _ = std::fs::remove_dir_all(home);
+}
+
+#[test]
+fn the_relay_keeps_its_public_certificate_once_it_has_one() {
+    let (home, dirs) = scratch("relay");
+    let node_ca = (dirs.state.join("certs/relay.crt"), dirs.state.join("certs/relay.key"));
+    let existing = json::parse(r#"{"relay_name": "relay.example.org"}"#).unwrap();
+    assert_eq!(relay_name(Some(&existing), "remote.example.org"), "relay.example.org");
+    assert_eq!(relay_name(None, "remote.example.org"), "remote.example.org");
+    assert_eq!(relay_files(&dirs, "remote.example.org", "remote.example.org", node_ca.clone()), node_ca);
+    assert_eq!(relay_files(&dirs, "remote.example.org", "relay.example.org", node_ca.clone()), node_ca, "none issued yet");
+    let public = crate::public_cert::files(&dirs, "relay.example.org", false);
+    std::fs::create_dir_all(public.0.parent().unwrap()).unwrap();
+    std::fs::write(&public.0, "c").unwrap();
+    std::fs::write(&public.1, "k").unwrap();
+    assert_eq!(relay_files(&dirs, "remote.example.org", "relay.example.org", node_ca), public);
+    let _ = std::fs::remove_dir_all(home);
+}
+
+#[test]
+fn only_one_of_the_nodes_own_names_counts_as_enrolled() {
+    let record = |text: &str| json::parse(text).unwrap();
+    let own = format!("ragon-{NODE}.netbird.selfhosted");
+    let enrolled = record(&format!(r#"{{"node_peer": true, "overlay_name": "{}."}}"#, own.to_uppercase()));
+    assert_eq!(enrolled_overlay_name(NODE, Some(&enrolled)), Some(own.clone()));
+    let legacy = record(&format!(r#"{{"peer_check_pending": true, "overlay_name": "mightling-{NODE}.netbird.selfhosted"}}"#));
+    assert_eq!(enrolled_overlay_name(NODE, Some(&legacy)), Some(format!("mightling-{NODE}.netbird.selfhosted")));
+    let not_flagged = record(&format!(r#"{{"node_peer": "yes", "overlay_name": "{own}"}}"#));
+    assert_eq!(enrolled_overlay_name(NODE, Some(&not_flagged)), None);
+    let foreign = record(r#"{"node_peer": true, "overlay_name": "laptop.netbird.selfhosted"}"#);
+    assert_eq!(enrolled_overlay_name(NODE, Some(&foreign)), None);
+    assert_eq!(enrolled_overlay_name(NODE, None), None);
+}
+
+#[test]
+fn the_record_keeps_what_a_rerun_must_and_says_how_far_the_peer_got() {
+    let (home, dirs) = scratch("record");
+    let existing = json::parse(
+        r#"{"dns_name": "remote.example.org", "public_certificate": {"issued": "x"}, "relay_name": "relay.example.org",
+            "relay_pushed": false, "node_peer": true, "overlay_name": "ragon-old.netbird.selfhosted", "stray": 1}"#,
+    )
+    .unwrap();
+    let run = ok(&dirs, "remote.example.org", Some("box-alias"), Some(&existing));
+    let own = run.overlay_name.clone();
+    let confirmed = record(Some(&existing), &run, &PeerOutcome::Confirmed(own.clone()), "2026-12-18T10:00:00+0000");
+    assert_eq!(confirmed.get("ssh").and_then(Value::as_str), Some("box-alias"));
+    assert_eq!(confirmed.get("relay_name").and_then(Value::as_str), Some("relay.example.org"));
+    assert!(confirmed.get("public_certificate").is_some());
+    assert!(confirmed.get("relay_pushed").is_none(), "false is not kept");
+    assert!(confirmed.get("stray").is_none());
+    assert_eq!(confirmed.get("node_peer"), Some(&Value::Bool(true)));
+    assert_eq!(confirmed.get("overlay_name").and_then(Value::as_str), Some(own.as_str()));
+    assert_eq!(confirmed.get("netbird_version").and_then(Value::as_str), Some("0.80.0"));
+    assert_eq!(confirmed.get("ca_scope").and_then(Value::as_str), Some("example.org"));
+    let pending = record(Some(&existing), &run, &PeerOutcome::Pending(own.clone()), "t");
+    assert_eq!(pending.get("peer_check_pending"), Some(&Value::Bool(true)));
+    assert!(pending.get("node_peer").is_none());
+    let kept = record(Some(&existing), &run, &PeerOutcome::NotJoined, "t");
+    assert_eq!(kept.get("node_peer"), Some(&Value::Bool(true)), "a peer held before stays until a rerun says otherwise");
+    assert_eq!(kept.get("overlay_name").and_then(Value::as_str), Some("ragon-old.netbird.selfhosted"));
+    let fresh = record(None, &run, &PeerOutcome::NotJoined, "t");
+    assert!(fresh.get("node_peer").is_none() && fresh.get("peer_check_pending").is_none());
+    write_record(&dirs, &confirmed).unwrap();
+    let back = json::parse(&std::fs::read_to_string(dirs.record()).unwrap()).unwrap();
+    assert_eq!(back, confirmed);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(dirs.record()).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    let _ = std::fs::remove_dir_all(home);
+}
+
+#[test]
+fn the_control_plane_serves_the_node_ca_leaf_unless_it_serves_the_public_certificate() {
+    let (home, dirs) = scratch("serve");
+    let leaf = (home.join("leaf.crt"), home.join("leaf.key"));
+    std::fs::write(&leaf.0, "LEAF\n").unwrap();
+    std::fs::write(&leaf.1, "KEY\n").unwrap();
+    serve_certificate(&dirs, false, (&leaf.0, &leaf.1)).unwrap();
+    let served = crate::public_cert::served_files(&dirs);
+    assert_eq!(std::fs::read_to_string(&served.0).unwrap(), "LEAF\n");
+    assert_eq!(std::fs::read_to_string(&served.1).unwrap(), "KEY\n");
+    let mtime = std::fs::metadata(&served.1).unwrap().modified().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    serve_certificate(&dirs, false, (&leaf.0, &leaf.1)).unwrap();
+    assert_eq!(std::fs::metadata(&served.1).unwrap().modified().unwrap(), mtime, "unchanged, unwritten");
+    std::fs::write(&served.0, "PUBLIC\n").unwrap();
+    serve_certificate(&dirs, true, (&leaf.0, &leaf.1)).unwrap();
+    assert_eq!(std::fs::read_to_string(&served.0).unwrap(), "PUBLIC\n", "the public certificate stays");
+    serve_certificate(&dirs, false, (&leaf.0, &leaf.1)).unwrap();
+    assert_eq!(std::fs::read_to_string(&served.0).unwrap(), "LEAF\n");
+    let _ = std::fs::remove_dir_all(home);
+}

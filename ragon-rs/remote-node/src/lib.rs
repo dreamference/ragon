@@ -35,8 +35,12 @@
 //!   scheduled task instead of a systemd timer.
 //! - [`inventory`]: the remote rows of the node's certificate inventory (`overlay_ca`,
 //!   `remote_control_plane`, `remote_relay`), each verified against its issuer.
+//! - [`setup_run`]: the rest of `remote setup`'s steps as plain functions: the inputs, the plan,
+//!   the box's facts, the relay's files, the record.
 //! - [`status`]: `remote status`'s lines from the facts the launcher gathers, and the port-443
 //!   TLS handshakes with the box (the Linux `RemoteBox._handshake`).
+//! - [`switch`]: the supervisor's sidecars switched on or off in its settings, and its start and
+//!   stop requests.
 //! - [`peer`] and [`watch`]: the node's own peer as the `netbird` sidecar reports it, with the
 //!   overlay address in its status detail (the Matrix bridge needs it).
 //!
@@ -58,7 +62,9 @@ pub mod peer;
 pub mod public_cert;
 pub mod public_cert_task;
 pub mod setup;
+pub mod setup_run;
 pub mod status;
+pub mod switch;
 pub mod tunnel;
 pub mod tunnel_key;
 pub mod tunnel_run;

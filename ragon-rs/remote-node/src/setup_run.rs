@@ -1,0 +1,262 @@
+//! The rest of `ragon node remote setup` around [`crate::setup::control_plane`]: what it was given
+//! checked against this node, the plan said before anything changes, the box's facts judged, the
+//! control plane's certificate put where it serves it, and `remote.json` (the Linux
+//! `_setup_inputs`, `plan_lines`, `_stage_box_facts`, `RemoteRelayCertificate.box_files` and
+//! `_stage_node_peer`'s record). The launcher runs the stages in the Linux order: the box's facts,
+//! the certificates, the control plane, the box, the tunnel, the node's own peer.
+
+use std::path::{Path, PathBuf};
+
+use ragon_supervisor::json::Value;
+
+use crate::box_deploy::{self, RELAY_PORT, STUN_PORT};
+use crate::ca;
+use crate::control_plane::{self, BOX_PUBLIC_PORT, NETBIRD_VERSION, OVERLAY_DOMAIN};
+use crate::paths::RemoteDirs;
+
+/// Kept across a rerun: what `remote certificate` recorded (spec §15) and the relay's own name.
+pub const KEPT_KEYS: [&str; 3] = ["public_certificate", "relay_name", "relay_pushed"];
+
+/// The run's facts once its inputs are checked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Inputs {
+    pub dns_name: String,
+    /// The domain a new CA may sign under.
+    pub scope: String,
+    /// The SSH destination when it is not the DNS name.
+    pub ssh_to: Option<String>,
+    pub node_id: String,
+    pub overlay_name: String,
+}
+
+impl Inputs {
+    pub fn destination(&self) -> &str {
+        self.ssh_to.as_deref().unwrap_or(&self.dns_name)
+    }
+}
+
+fn text<'a>(record: Option<&'a Value>, key: &str) -> Option<&'a str> {
+    record?.get(key)?.as_str().map(str::trim).filter(|s| !s.is_empty())
+}
+
+/// Checks what `setup` was given against this node and what is set up already (the Linux
+/// `_setup_inputs`): Err is the exit status and the reason.
+pub fn inputs(
+    dirs: &RemoteDirs,
+    dns_name: &str,
+    ssh: Option<&str>,
+    ca_scope: Option<&str>,
+    node_id: Option<&str>,
+    existing: Option<&Value>,
+) -> Result<Inputs, (i32, String)> {
+    let dns_name = dns_name.trim().to_ascii_lowercase().trim_end_matches('.').to_string();
+    let scope = ca_scope
+        .map(str::to_string)
+        .unwrap_or_else(|| ca::default_ca_scope(&dns_name))
+        .trim()
+        .to_ascii_lowercase()
+        .trim_matches('.')
+        .to_string();
+    if !box_deploy::valid_dns_name(&dns_name) || !dns_name.contains('.') {
+        return Err((2, format!("{dns_name:?} is not a DNS name. Give the box's public name, e.g. remote.example.org.")));
+    }
+    if !ca::in_scope(&dns_name, &scope) {
+        return Err((2, format!("{dns_name} is not under the CA scope {scope}.")));
+    }
+    let Some(node_id) = node_id.map(str::trim).filter(|id| crate::inventory::canonical_node_id(id).as_deref() == Some(*id)) else {
+        return Err((1, "This machine is not a Ragon node yet (it has no node id). Start its model server once: ragon server start".into()));
+    };
+    let before = text(existing, "dns_name");
+    if before.is_some_and(|name| name != dns_name) && ca::ca_certificate(dirs).is_file() && !ca::permits(dirs, &dns_name) {
+        return Err((
+            1,
+            format!(
+                "Remote access is set up through {}, and the node's CA may not sign {dns_name}.\n   A box under another name needs a new CA and a new enrolment of every client:\n   ragon node remote remove --purge, then ragon node remote setup {dns_name}",
+                before.unwrap_or_default()
+            ),
+        ));
+    }
+    let mut ssh_to = ssh.map(str::to_string);
+    if ssh_to.is_none() && before == Some(dns_name.as_str()) {
+        ssh_to = text(existing, "ssh").map(str::to_string);
+    }
+    let ssh_to = ssh_to.map(|s| s.trim().to_string()).filter(|s| !s.is_empty() && *s != dns_name);
+    if let Some(problem) = ssh_to.as_deref().and_then(box_deploy::ssh_destination_problem) {
+        return Err((2, problem));
+    }
+    Ok(Inputs { overlay_name: control_plane::overlay_name(node_id), node_id: node_id.to_string(), dns_name, scope, ssh_to })
+}
+
+/// What `setup` will change, said before anything is done (the Linux `plan_lines`, with the
+/// supervisor's sidecars where Linux has a container and a user unit).
+pub fn plan_lines(inputs: &Inputs) -> Vec<String> {
+    let dns = &inputs.dns_name;
+    vec![
+        format!("Remote access through {dns} (NetBird {NETBIRD_VERSION}). This will:"),
+        "  On this node:".into(),
+        format!(
+            "    - make the node's certificate authority (name-constrained to {} and {OVERLAY_DOMAIN}) if there is none, and certificates from it",
+            inputs.scope
+        ),
+        "    - run NetBird's management and signal as the node's sidecar netbird-server, on loopback, behind its firewall blocks".into(),
+        format!("    - keep an SSH tunnel to {dns} (the node's sidecar netbird-tunnel)"),
+        format!("    - install NetBird's client and the CA, and join the overlay as {}", inputs.overlay_name),
+        format!("  On {dns}, over your SSH (ssh {}, root or passwordless sudo):", inputs.destination()),
+        format!("    - install haproxy (the only package) on {BOX_PUBLIC_PORT}, TCP only, passing the box's own name to the tunnel"),
+        format!("    - install NetBird's relay with STUN (ports {RELAY_PORT} TCP/UDP and {STUN_PORT} UDP), a pinned binary"),
+        "    - add the account ragon-tunnel, which may only hold the tunnel's listener".into(),
+        format!("    - open {BOX_PUBLIC_PORT}/tcp, {RELAY_PORT}/tcp+udp and {STUN_PORT}/udp in its firewall if ufw or firewalld runs"),
+        "  Nothing else is installed on the box, and it never holds a key of the overlay.".into(),
+    ]
+}
+
+fn fact<'a>(facts: &'a [(String, String)], key: &str) -> Option<&'a str> {
+    facts.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+}
+
+/// Why the box cannot take the setup, from [`box_deploy::probe`]'s facts (the Linux `_stage_box_facts`).
+pub fn box_problem(facts: &[(String, String)], inputs: &Inputs) -> Option<String> {
+    let (dns, destination) = (&inputs.dns_name, inputs.destination());
+    Some(if let Some(error) = fact(facts, "error") {
+        format!(
+            "`ssh {destination}` did not work: {error}\n   Set it up so that `ssh {destination}` logs in with your key (or name a Host alias with --ssh), then run this again."
+        )
+    } else if fact(facts, "root") != Some("yes") {
+        format!("On {dns} you are neither root nor allowed passwordless sudo; the setup needs one.")
+    } else if fact(facts, "arch").is_none_or(str::is_empty) {
+        format!("{dns} is neither amd64 nor arm64; NetBird's relay is pinned for those two.")
+    } else if !matches!(fact(facts, "packages"), Some("apt" | "dnf")) {
+        format!("{dns} has neither apt nor dnf to install haproxy from.")
+    } else if !fact(facts, "host_key").is_some_and(|key| key.starts_with("ssh-ed25519 ")) {
+        format!("{dns} has no ed25519 host key for the tunnel to check.")
+    } else {
+        return None;
+    })
+}
+
+/// The box's fact `key` ([`box_problem`] said there is one).
+pub fn box_fact<'a>(facts: &'a [(String, String)], key: &str) -> &'a str {
+    fact(facts, key).unwrap_or_default()
+}
+
+/// The relay's own public name once it has a certificate of its own, else the box's name.
+pub fn relay_name<'a>(existing: Option<&'a Value>, dns_name: &'a str) -> &'a str {
+    text(existing, "relay_name").unwrap_or(dns_name)
+}
+
+/// The certificate and key the box's relay gets: the relay's public ones once it has them, else
+/// the node CA's, so a rerun never puts the node CA's back (`RemoteRelayCertificate.box_files`).
+pub fn relay_files(dirs: &RemoteDirs, dns_name: &str, relay_name: &str, node_ca: (PathBuf, PathBuf)) -> (PathBuf, PathBuf) {
+    if relay_name == dns_name {
+        return node_ca;
+    }
+    let public = crate::public_cert::files(dirs, relay_name, false);
+    if public.0.is_file() && public.1.is_file() { public } else { node_ca }
+}
+
+/// The overlay name the node holds already, when the record says it enrolled (or was checking
+/// its name) under one of its own names (`RemoteSettings.enrolled_overlay_name`).
+pub fn enrolled_overlay_name(node_id: &str, existing: Option<&Value>) -> Option<String> {
+    let record = existing?;
+    let flag = |key: &str| record.get(key) == Some(&Value::Bool(true));
+    if !flag("node_peer") && !flag("peer_check_pending") {
+        return None;
+    }
+    let name = text(existing, "overlay_name")?.to_ascii_lowercase();
+    let name = name.trim_end_matches('.');
+    let domain = text(existing, "overlay_domain").unwrap_or(OVERLAY_DOMAIN).to_ascii_lowercase();
+    let domain = domain.trim_end_matches('.');
+    let id = node_id.to_ascii_lowercase();
+    if !name.split('.').all(|label| box_deploy::valid_dns_name(label)) {
+        return None;
+    }
+    let own = NODE_PEER_PREFIXES.iter().any(|p| name == format!("{p}{id}.{domain}"));
+    own.then(|| name.to_string())
+}
+
+/// The node peer's name prefixes: `ragon_node_locator::OVERLAY_PREFIX` and its legacy ones (the
+/// crate does not link the locator; the launcher's tests check they agree).
+pub const NODE_PEER_PREFIXES: [&str; 2] = ["ragon-", "mightling-"];
+
+/// How far the node's own peer got.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PeerOutcome {
+    /// Management names the node by this overlay name.
+    Confirmed(String),
+    /// Not yet confirmed under this name (a rerun checks again).
+    Pending(String),
+    /// Not joined: the box and the tunnel are up, the node is no peer.
+    NotJoined,
+}
+
+/// `remote.json` for this run: the new facts, what a rerun keeps ([`KEPT_KEYS`]), and the node's
+/// peer as far as it got. `set_up` is the local time, `%Y-%m-%dT%H:%M:%S%z`.
+pub fn record(existing: Option<&Value>, inputs: &Inputs, peer: &PeerOutcome, set_up: &str) -> Value {
+    let mut out = Value::Object(Vec::new());
+    out.set("dns_name", Value::str(&inputs.dns_name));
+    out.set("overlay_name", Value::str(&inputs.overlay_name));
+    out.set("overlay_domain", Value::str(OVERLAY_DOMAIN));
+    out.set("netbird_version", Value::str(NETBIRD_VERSION));
+    out.set("ca_scope", Value::str(&inputs.scope));
+    out.set("set_up", Value::str(set_up));
+    if let Some(ssh) = &inputs.ssh_to {
+        out.set("ssh", Value::str(ssh));
+    }
+    for key in KEPT_KEYS {
+        if let Some(value) = existing.and_then(|r| r.get(key)).filter(|v| v.truthy()) {
+            out.set(key, value.clone());
+        }
+    }
+    let domain_of = |name: &str| name.split_once('.').map_or(OVERLAY_DOMAIN.to_string(), |(_, d)| d.to_string());
+    match peer {
+        PeerOutcome::Confirmed(name) => {
+            out.set("overlay_name", Value::str(name));
+            out.set("overlay_domain", Value::str(domain_of(name)));
+            out.set("node_peer", Value::Bool(true));
+        }
+        PeerOutcome::Pending(name) => {
+            out.set("overlay_name", Value::str(name));
+            out.set("overlay_domain", Value::str(domain_of(name)));
+            out.set("peer_check_pending", Value::Bool(true));
+        }
+        PeerOutcome::NotJoined => {
+            // A peer the node held before stays its own until a rerun confirms or loses it.
+            for key in ["node_peer", "peer_check_pending"] {
+                if let Some(Value::Bool(true)) = existing.and_then(|r| r.get(key)) {
+                    out.set(key, Value::Bool(true));
+                    if let Some(name) = text(existing, "overlay_name") {
+                        out.set("overlay_name", Value::str(name));
+                        out.set("overlay_domain", Value::str(domain_of(name)));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Writes `remote.json` whole (temporary file, then rename), private like the rest of the state.
+pub fn write_record(dirs: &RemoteDirs, record: &Value) -> Result<(), String> {
+    crate::setup::write_private(&dirs.state, &dirs.record(), &record.to_json_pretty()).map_err(|e| e.0)
+}
+
+/// Puts the node CA's control-plane certificate and key where the control plane serves them,
+/// unless it serves the public certificate (spec §15: it stays the control plane's across a
+/// rerun). Each file is written only when it changes.
+pub fn serve_certificate(dirs: &RemoteDirs, public: bool, issued: (&Path, &Path)) -> Result<(), String> {
+    let served = crate::public_cert::served_files(dirs);
+    if public && served.0.is_file() && served.1.is_file() {
+        return Ok(());
+    }
+    for (from, to) in [(issued.0, &served.0), (issued.1, &served.1)] {
+        let text = std::fs::read_to_string(from).map_err(|e| format!("Cannot read {}: {e}", from.display()))?;
+        if std::fs::read_to_string(to).ok().as_deref().map(str::trim_end) != Some(text.trim_end()) {
+            crate::setup::write_private(&dirs.server, to, text.trim_end()).map_err(|e| e.0)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "setup_run_tests.rs"]
+mod tests;
