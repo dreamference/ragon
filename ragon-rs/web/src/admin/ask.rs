@@ -119,7 +119,7 @@ impl Reference {
                 text_of(&action, "risk"),
                 if action.get("when").and_then(Value::as_array).is_some_and(|rules| !rules.is_empty()) { ", raised by its inputs" } else { "" },
                 if action.get("proposable").and_then(Value::as_bool) == Some(true) { "proposable" } else { "explain only" },
-                if inputs.is_empty() { String::new() } else { format!("; inputs {}", inputs.keys().cloned().collect::<Vec<_>>().join(", ")) },
+                if inputs.is_empty() { String::new() } else { format!("; inputs {}", inputs.iter().map(|(name, spec)| input_shape(name, spec)).collect::<Vec<_>>().join(", ")) },
             );
             docs.push(Doc { id: id.clone(), page: None, text: format!("{id} {cli} {} {}", text_of(&action, "help"), fields.join(" ")).to_lowercase(), summary });
             actions.insert(id, action);
@@ -173,6 +173,29 @@ impl Reference {
         scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
         scored.into_iter().map(|(_, _, doc)| doc).collect()
     }
+}
+
+/// One input as the model must write it in a proposal: its name and the shape of its value (`role (one
+/// of user|admin)`, `expires (duration such as 30m, 24h, 7d)`), whether it may be left out, and never
+/// for a page-only one. With names alone the model guessed ("1 hour", "regular"), and the catalogue
+/// refused the proposal, so a request to do something came back as a plain answer.
+fn input_shape(name: &str, spec: &Value) -> String {
+    let kind = spec.get("kind").and_then(Value::as_str).unwrap_or("text");
+    let values: Vec<&str> = spec.get("values").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
+    let shape = match kind.split_once(':') {
+        _ if !values.is_empty() => format!("one of {}", values.join("|")),
+        None if kind == "duration" => "duration such as 30m, 24h, 7d".to_string(),
+        None if kind == "bool" => "true or false".to_string(),
+        Some(("int", range)) => format!("whole number {range}"),
+        Some(("pick", list)) => format!("a name {list} lists"),
+        Some(("list", rest)) => format!("list of: {}", rest.replace("pick:", "names ")),
+        _ => kind.to_string(),
+    };
+    let optional = if spec.get("optional").and_then(Value::as_bool) == Some(true) { ", optional" } else { "" };
+    if spec.get("pageOnly").and_then(Value::as_bool) == Some(true) {
+        return format!("{name} (page only: never proposed)");
+    }
+    format!("{name} ({shape}{optional})")
 }
 
 const STOP_WORDS: [&str; 24] = [
@@ -1297,6 +1320,25 @@ mod tests {
         assert!(reference.pages.contains("accounts"));
         assert!(reference.registered("accounts", "node.user.invite.expires"));
         assert!(reference.actions.contains_key("forge.on"));
+    }
+
+    #[test]
+    fn an_action_s_summary_gives_each_input_the_shape_a_proposal_needs() {
+        let reference = reference();
+        let invite = reference.docs.iter().find(|doc| doc.id == "node.user.invite" && doc.summary.starts_with("action ")).expect("the invite action");
+        for shape in ["role (one of user|admin)", "expires (duration such as 30m, 24h, 7d)", "group (a name node.group.list lists, optional)", "note (text, optional)"] {
+            assert!(invite.summary.contains(shape), "{shape} in {}", invite.summary);
+        }
+        // Every example duration the summary gives is one the catalogue takes.
+        let catalogue = catalogue();
+        let q = question("accounts", "Make a regular invite good for a day.");
+        for expires in ["30m", "24h", "7d"] {
+            let raw = format!(r#"{{"answer":"Review it.","propose":{{"action":"node.user.invite","inputs":{{"role":"user","expires":"{expires}"}}}}}}"#);
+            assert!(checked(reference, &catalogue, &q, &raw).proposal.is_some(), "{expires}");
+        }
+        let start = reference.docs.iter().find(|doc| doc.id == "server.start" && doc.summary.starts_with("action ")).expect("server.start");
+        assert!(start.summary.contains("hfToken (page only: never proposed)"), "{}", start.summary);
+        assert!(start.summary.contains("numSpeculativeTokens (whole number 1..16, optional)"), "{}", start.summary);
     }
 
     #[test]
