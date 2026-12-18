@@ -29,6 +29,17 @@ describe("Admin translation rows (T18)", () => {
     );
   });
 
+  it("translates the Delete-user dialog body in every language (N3)", () => {
+    const key = "admin.accounts.accountsText.deleteEffect";
+    const same = Object.entries(rows)
+      .filter(([path]) => !path.endsWith("/en.json"))
+      .filter(([, row]) => row[key] === (english as Record<string, string>)[key])
+      .map(([path]) => path);
+    expect(same).toEqual([]);
+    // Pidgin: the body is not the English sentence in other words (N3: it read "Turn {name} off ... revoke ... immediately").
+    expect(rows["../../i18n/pcm.json"][key]).not.toMatch(/\b(revoke|immediately|hold the data|Turn)\b/);
+  });
+
   it("checks English and every locale shipped with the UI", () => {
     expect(rows["../../i18n/en.json"]).toEqual(english);
     for (const [path, row] of Object.entries(rows)) {
