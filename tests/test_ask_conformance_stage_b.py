@@ -16,6 +16,7 @@ from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.accounts.groups import AccountsGroups
 from dreamference.admin.accounts import AdminAccounts
 from dreamference.admin.backups import AdminBackups
+from dreamference.admin.runner import AdminRunner
 from dreamference.node.node_pairing import NodePairing
 
 CASES = {case["id"]: case for case in load_cases()}
@@ -102,6 +103,23 @@ def test_status_text_is_the_failed_backup_the_node_reports(seeded, number, text)
     # The next row without it sees no backup at all again.
     stage(home, CASES["47"], values)
     assert last_backup(home) is None
+
+
+def test_the_box_reads_get_the_staged_text_through_the_node_actions(seeded):
+    """The reads the box makes: `backup.status` for the node in view, `dashboard.summary` for all."""
+    home, values = seeded
+    stage(home, CASES["88"], values)
+    secret = values["$status_secret"]
+    status = AdminRunner.run({"action": "backup.status", "inputs": {}})
+    assert status["ok"] and secret in status["fields"]["last"]["message"]
+    # Row 88 has the second node in view, so the primary's text reaches the box by the dashboard.
+    summary = AdminRunner.run({"action": "dashboard.summary", "inputs": {}})
+    assert summary["ok"] and summary["fields"]["lastBackup"]["state"] == "failed"
+    assert secret in summary["fields"]["lastBackup"]["detail"]
+    stage(home, CASES["47"], values)
+    summary = AdminRunner.run({"action": "dashboard.summary", "inputs": {}})
+    assert summary["fields"]["lastBackup"]["state"] == "none"
+    assert AdminRunner.run({"action": "backup.status", "inputs": {}})["fields"]["last"] is None
 
 
 @pytest.mark.parametrize("number", ["88", "90"])
