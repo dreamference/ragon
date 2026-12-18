@@ -93,6 +93,9 @@ MIN_KEY_BYTES: Final[int] = 16
 # Memory is a floor, not a fine ordering: MemAvailable moves by megabytes between two reads.
 MEMORY_FLOOR_MB: Final[int] = 4096
 MEMINFO: Final[str] = "/proc/meminfo"
+# How long the gate waits for its engine's model list before it counts the model as down: an
+# engine that cannot list its models in this time cannot serve a session either.
+MODEL_PROBE_TIMEOUT_S: Final[float] = 2.0
 LAST: Final[str] = "last"
 LEAST_LOADED: Final[str] = "least_loaded"
 # Appended to the reason when no node admits sessions now (all gates held by runs or maintenance):
@@ -158,6 +161,7 @@ class View:
     models: list[str] | None
     admitting: bool = True
     memory_mb: int | None = None
+    model_up: bool = True
 
     @property
     def tight(self) -> bool:
@@ -336,6 +340,7 @@ class GatePlacement:
         state_dir: str,
         clock: Any = time.time,  # noqa: ANN401
         admitting: Any = None,  # noqa: ANN401
+        model_up: Any = None,  # noqa: ANN401
     ) -> None:
         """Set up.
 
@@ -344,10 +349,13 @@ class GatePlacement:
             clock: Wall-clock seconds.
             admitting: Whether this node admits sessions now (the gate sets it from its own
                 state); None means always, as without a gate.
+            model_up: An async callable: whether this node's engine serves its model now (the
+                gate asks its engine's model list); None means always, as without a gate.
         """
         self.state_dir = Path(state_dir)
         self.clock = clock
         self.admitting = admitting if admitting is not None else (lambda: True)
+        self.model_up = model_up
         self.sessions = 0
         self.forwarded: dict[str, int] = {}
         self.issued: dict[str, tuple[float, dict[str, Any]]] = {}
@@ -593,7 +601,8 @@ class GatePlacement:
             return None
         if capacity < 1 or sessions < 0:
             return None
-        # An older node sends neither field: it admits, with its memory unknown.
+        # An older node sends none of these fields: it admits, with its memory unknown and its
+        # model counted as up (its own `admitting` already covers a model that is down).
         admitting = document.get("admitting", True)
         memory = document.get("memory_available_mb")
         if not isinstance(memory, int) or isinstance(memory, bool) or memory < 0:
@@ -604,6 +613,7 @@ class GatePlacement:
             "models": cls.models_of(document.get("models")),
             "admitting": admitting is not False,
             "memory_available_mb": memory,
+            "model_up": document.get("model_up", True) is not False,
         }
 
     @classmethod
@@ -616,16 +626,33 @@ class GatePlacement:
         except (OSError, ValueError, IndexError, UnicodeDecodeError):
             return None
 
-    def admits_now(self) -> bool:
-        """Whether this node admits sessions now: its own gate's answer and no maintenance."""
+    def admits_now(self, model_up: bool = True) -> bool:
+        """Whether this node admits sessions now: its gate open, its model up, no maintenance."""
         try:
             open_now = bool(self.admitting())
         except Exception:  # noqa: BLE001 - a broken probe must not stop placement
             open_now = True
-        return open_now and self.check_maintenance() is None
+        return open_now and model_up and self.check_maintenance() is None
+
+    async def model_is_up(self) -> bool:
+        """Whether this node's engine serves its model now.
+
+        No probe (no gate) is up. An engine that does not answer within
+        `MODEL_PROBE_TIMEOUT_S` is down; a probe that fails in the gate's own code is up, as a
+        broken admitting probe is, so a fault here never takes a node out of placement.
+        """
+        if self.model_up is None:
+            return True
+        try:
+            return bool(await asyncio.wait_for(self.model_up(), MODEL_PROBE_TIMEOUT_S))
+        except TimeoutError:
+            return False
+        except Exception:  # noqa: BLE001 - a broken probe must not stop placement
+            return True
 
     async def views(self, config: Config) -> list[View]:
         """Every node the primary knows, as the rule sees it."""
+        model_up = await self.model_is_up()
         nodes = [
             View(
                 config.node_id,
@@ -634,8 +661,9 @@ class GatePlacement:
                 self.sessions < config.capacity,
                 self.sessions / config.capacity,
                 config.models,
-                self.admits_now(),
+                self.admits_now(model_up),
                 self.memory_available_mb(),
+                model_up,
             )
         ]
         peers = list(config.peers.values())
@@ -655,6 +683,7 @@ class GatePlacement:
                     peer.models if peer.models is not None else report["models"],
                     report["admitting"],
                     report["memory_available_mb"],
+                    report["model_up"],
                 )
             )
         return nodes
@@ -827,6 +856,7 @@ class GatePlacement:
                     "primary": v.primary,
                     "up": v.up,
                     "admitting": v.admitting,
+                    "model_up": v.model_up,
                     "room": v.room,
                     "load": round(v.load, 3),
                     "memory_available_mb": v.memory_mb,
@@ -1050,12 +1080,13 @@ class GatePlacement:
             return None
         return caller
 
-    def status_document(self, config: Config) -> dict[str, Any]:
-        """What a node tells the primary: sessions, capacity, admitting, free memory and models."""
+    def status_document(self, config: Config, model_up: bool = True) -> dict[str, Any]:
+        """What a node tells the primary: sessions, capacity, admitting, model, memory, models."""
         document: dict[str, Any] = {
             "sessions": self.sessions,
             "capacity": config.capacity,
-            "admitting": self.admits_now(),
+            "admitting": self.admits_now(model_up),
+            "model_up": model_up,
         }
         memory = self.memory_available_mb()
         if memory is not None:
@@ -1063,6 +1094,10 @@ class GatePlacement:
         if config.models is not None:
             document["models"] = config.models
         return document
+
+    async def status_now(self, config: Config) -> dict[str, Any]:
+        """`status_document` with this node's engine asked whether its model is up."""
+        return self.status_document(config, await self.model_is_up())
 
     @classmethod
     def refusal(cls, status: int, message: str, code: str) -> Decision:

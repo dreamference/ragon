@@ -63,7 +63,7 @@ def test_the_view_says_where_the_next_attach_goes_and_lists_the_nodes(tmp_path):
     assert code == 200 and view["primary"] == "P" and view["choice"] is None
     assert view["next"] == {"node": "P", "reason": mgp.LEAST_LOADED}
     assert [n["node"] for n in view["nodes"]] == ["P", "S"]
-    assert all(n["up"] and n["admitting"] and n["room"] for n in view["nodes"])
+    assert all(n["up"] and n["admitting"] and n["model_up"] and n["room"] for n in view["nodes"])
     assert "host" not in json.dumps(view) and "127.0.0.1" not in json.dumps(view)
 
 
