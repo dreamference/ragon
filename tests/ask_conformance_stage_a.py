@@ -9,6 +9,7 @@ Everything it writes is in the seeded, throwaway home, so the node reset undoes 
 from __future__ import annotations
 
 import json
+import subprocess
 import time
 import tomllib
 from pathlib import Path
@@ -44,6 +45,15 @@ NO_MODELS_CONTROL = (
 )
 
 FORGE_TABLE = "[forge]"
+# The forge is running when its container is (ForgeContainer.running, `docker inspect` of this name)
+# and the node has a role in it (state.json): row 45 ("Forge already running") needs both, so the
+# rig starts a stand-in container of that name from an image the node's docker already has.
+FORGE_CONTAINER = "ragon-forge"
+FORGE_IMAGE = "codeberg.org/forgejo/forgejo"
+STAND_INS = ("busybox", "alpine")
+FORGE_ROLE = "record"
+LABEL = "ask-conformance"
+NO_DOCKER = "the row wants a running forge, but there is no docker (socket) to run its container"
 ENABLED = "enabled"
 
 
@@ -142,6 +152,70 @@ def _member(home: Path, wanted: bool) -> dict[str, str]:
     return {"$node_second": record["node"], "$name_second": record["name"]}
 
 
+def _docker(*argv: str) -> subprocess.CompletedProcess:
+    """One docker command; exit 127 when there is no docker to run."""
+    try:
+        return subprocess.run(["docker", *argv], capture_output=True, text=True, timeout=120, check=False)
+    except (OSError, subprocess.SubprocessError) as error:
+        return subprocess.CompletedProcess(argv, 127, "", str(error))
+
+
+def forge_container_running() -> bool:
+    """What ForgeContainer.running asks docker."""
+    found = _docker("inspect", "-f", "{{.State.Running}}", FORGE_CONTAINER)
+    return found.returncode == 0 and found.stdout.strip() == "true"
+
+
+def _forge_state(home: Path, role: str) -> None:
+    """The node's role in the forge (ForgeSettings.state), kept beside what else it holds."""
+    path = Path(home) / ".config" / "dreamference" / "forge" / "state.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    state = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    path.write_text(json.dumps({**state, "role": role}, indent=2, sort_keys=True), encoding="utf-8")
+
+
+def _image() -> str | None:
+    """The forge's own image when docker has it, else a small one that stays up when told to."""
+    listing = _docker("images", "--format", "{{.Repository}}")
+    if listing.returncode != 0:
+        return None
+    have = set(listing.stdout.split())
+    return next((name for name in (FORGE_IMAGE, *STAND_INS) if name in have), None)
+
+
+def _ours() -> bool | None:
+    """Whether a container of the forge's name is the rig's own: None when there is none."""
+    found = _docker("inspect", "-f", '{{index .Config.Labels "' + LABEL + '"}}', FORGE_CONTAINER)
+    return None if found.returncode != 0 else found.stdout.strip() == "1"
+
+
+def _forge_running(home: Path, wanted: bool) -> None:
+    """Make the forge read as running on the row that names it, and as stopped on every other.
+
+    Only the rig's own stand-in is ever removed: a real forge container of that name is left alone
+    (and used as it is when it runs). Raises NotStagedError when the row wants a running forge and
+    none can be made.
+    """
+    ours = _ours()
+    if not wanted:
+        if ours:
+            _docker("rm", "-f", FORGE_CONTAINER)
+        return
+    _forge_state(home, FORGE_ROLE)
+    if forge_container_running():
+        return
+    if ours is False:
+        raise NotStagedError(f"a stopped container named {FORGE_CONTAINER} is not the rig's: left alone")
+    if ours:
+        _docker("rm", "-f", FORGE_CONTAINER)
+    image = _image()
+    if image is None:
+        raise NotStagedError(NO_DOCKER)
+    started = _docker("run", "-d", "--name", FORGE_CONTAINER, "--label", f"{LABEL}=1", image, "sleep", "86400")
+    if started.returncode != 0 or not forge_container_running():
+        raise NotStagedError(f"{NO_DOCKER}: {started.stderr.strip()[:120]}")
+
+
 def stage(home: Path, case: dict[str, Any], values: dict[str, Any]) -> dict[str, str]:
     """Set the forge switch, and list the real second node only on the row that names it.
 
@@ -152,6 +226,7 @@ def stage(home: Path, case: dict[str, Any], values: dict[str, Any]) -> dict[str,
     wanted = FORGE_OFF not in case["setup"]
     if forge_enabled(home) != wanted:
         _switch(home, wanted)
+    _forge_running(home, FORGE_ON in case["setup"])
     return _member(home, BACKUP_FAILED in case["setup"])
 
 

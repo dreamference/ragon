@@ -122,3 +122,29 @@ def test_row_01_without_the_rig_s_second_node_is_not_staged(seeded):
         stage(home, CASES["01"], values)
     # Other rows need no member.
     stage(home, CASES["03"], values)
+
+
+def test_a_forge_on_row_gets_a_running_forge_and_the_next_row_does_not(seeded, ask_docker):
+    home, values = seeded
+    state = home / ".config" / "dreamference" / "forge" / "state.json"
+    stage(home, CASES["45"], values)
+    assert ask_docker.up and json.loads(state.read_text())["role"] == "record"
+    assert ("run", "-d", "--name", "ragon-forge", "--label", "ask-conformance=1", "busybox", "sleep", "86400") in ask_docker.calls
+    stage(home, CASES["02"], values)
+    assert not ask_docker.up
+
+
+def test_a_forge_on_row_is_not_staged_when_docker_has_nothing_to_run(seeded, ask_docker):
+    home, values = seeded
+    ask_docker.images = []
+    with pytest.raises(NotStagedError, match="no docker"):
+        stage(home, CASES["45"], values)
+
+
+def test_a_real_forge_container_is_never_removed_by_the_rig(seeded, ask_docker):
+    home, values = seeded
+    ask_docker.stopped = True  # a container of the forge's name the rig did not make
+    with pytest.raises(NotStagedError, match="not the rig's"):
+        stage(home, CASES["45"], values)
+    stage(home, CASES["02"], values)
+    assert not any(call[0] == "rm" for call in ask_docker.calls)
