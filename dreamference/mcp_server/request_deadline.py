@@ -1,7 +1,6 @@
 """The end of one web tool call's requests, however slowly the server sends them."""
 
 import contextlib
-import os
 import socket
 import threading
 from types import TracebackType
@@ -61,7 +60,7 @@ class RequestDeadline:
     def attach(self, sock: socket.socket) -> None:
         """Registers a socket the call opened, shutting it down if the deadline has passed."""
         with self._lock:
-            handle = socket.socket(fileno=os.dup(sock.fileno()))
+            handle = sock.dup()
             self._sockets.append(handle)
             if self.expired.is_set():
                 self._shut(handle)

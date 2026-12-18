@@ -15,11 +15,12 @@ import email.message
 import importlib.util
 import json
 import multiprocessing
+import os
 import shutil
 import subprocess
 import sys
 from collections.abc import Mapping, Sequence
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
 from types import ModuleType
 from urllib.request import Request
@@ -30,6 +31,26 @@ from reportlab.pdfgen import canvas as pdf_canvas
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT_PATH = REPO_ROOT / "scripts" / "desk_eval.py"
+
+
+def _make_py_standin(directory: Path, name: str, body: str) -> Path:
+    if os.name == "nt":
+        from pip._vendor.distlib.scripts import ScriptMaker
+
+        src = directory / f"_{name}_src"
+        src.mkdir(exist_ok=True)
+        lines = body.splitlines()
+        if lines and lines[0].startswith("#!"):
+            lines[0] = "#!python"
+        (src / name).write_text("\n".join(lines) + "\n", encoding="utf-8")
+        maker = ScriptMaker(str(src), str(directory))
+        maker.clobber = True
+        maker.executable = sys.executable
+        return Path(maker.make(name)[0])
+    target = directory / name
+    target.write_text(body, encoding="utf-8")
+    target.chmod(0o755)
+    return target
 
 
 def _load_desk_eval() -> ModuleType:
@@ -210,17 +231,16 @@ def test_stage1_opens_handles_office_requirement_and_decoy_images(
     pdf.drawString(50, 720, "Example Ltd lease renewal")
     pdf.save()
 
-    fake_soffice = tmp_path / "fake-soffice"
-    fake_soffice.write_text(
+    fake_soffice = _make_py_standin(
+        tmp_path,
+        "fake-soffice",
         f"#!{sys.executable}\n"
         "import pathlib, shutil, sys\n"
         "args = sys.argv[1:]\n"
         "outdir = pathlib.Path(args[args.index('--outdir') + 1])\n"
         "src = pathlib.Path(args[-1])\n"
         f"shutil.copyfile({str(fake_pdf)!r}, outdir / (src.stem + '.pdf'))\n",
-        encoding="utf-8",
     )
-    fake_soffice.chmod(0o755)
     monkeypatch.setenv("DESK_EVAL_SOFFICE_BIN", str(fake_soffice))
 
     passed_opens = desk_eval.grade_opens(task, workdir, render_dir / "ok", initial, strict_office)
@@ -239,8 +259,9 @@ def test_stage1_ragon_desk_check_command_mode(tmp_path: Path) -> None:
         render_dir / "tmp" / "check" / "vendor_form_filled.pdf" / "run-1" / "page-1.png"
     )
 
-    fake_ragon = tmp_path / "fake-ragon"
-    fake_ragon.write_text(
+    fake_ragon = _make_py_standin(
+        tmp_path,
+        "fake-ragon",
         f"#!{sys.executable}\n"
         "import sys\n"
         "assert sys.argv[1:3] == ['desk', 'check']\n"
@@ -249,9 +270,7 @@ def test_stage1_ragon_desk_check_command_mode(tmp_path: Path) -> None:
         "print()\n"
         f"print({str(rendered_png)!r})\n"
         "print('View each image with `view_image` before answering.')\n",
-        encoding="utf-8",
     )
-    fake_ragon.chmod(0o755)
 
     opts = desk_eval.Stage1Options(
         office_mode="require",
@@ -746,8 +765,14 @@ def _grade_corpus(
 ) -> list[object]:
     """Grade every task through ``desk_eval``'s per-task pipeline, in parallel, in task order."""
     options = desk_eval.EvalOptions(reference_only=reference_only, stage1=CORPUS_STAGE1)
-    context = multiprocessing.get_context("fork")
-    with ProcessPoolExecutor(max_workers=CORPUS_WORKERS, mp_context=context) as pool:
+    if "fork" in multiprocessing.get_all_start_methods():
+        context = multiprocessing.get_context("fork")
+        with ProcessPoolExecutor(max_workers=CORPUS_WORKERS, mp_context=context) as pool:
+            futures = [
+                pool.submit(_grade_one, task, base_dir, options, runner, judge) for task in tasks
+            ]
+            return [future.result() for future in futures]
+    with ThreadPoolExecutor(max_workers=CORPUS_WORKERS) as pool:
         futures = [
             pool.submit(_grade_one, task, base_dir, options, runner, judge) for task in tasks
         ]

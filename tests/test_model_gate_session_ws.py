@@ -14,6 +14,7 @@ import json
 import os
 import ssl
 import struct
+from pathlib import Path
 
 import pytest
 
@@ -81,13 +82,22 @@ class AppServer:
         self.writers: list = []
 
     async def start(self):
-        self.server = await asyncio.start_unix_server(self.serve, self.path)
+        start_unix = getattr(asyncio, "start_unix_server", None)
+        if start_unix is not None:
+            self.server = await start_unix(self.serve, self.path)
+            return
+        self.server = await asyncio.start_server(self.serve, "127.0.0.1", 0)
+        port = self.server.sockets[0].getsockname()[1]
+        Path(self.path).write_text(str(port), encoding="utf-8")
 
     async def stop(self):
         self.server.close()
         for writer in self.writers:
             writer.close()
         await asyncio.wait_for(self.server.wait_closed(), 5)
+        if not hasattr(asyncio, "start_unix_server"):
+            with contextlib.suppress(OSError):
+                Path(self.path).unlink()
 
     async def serve(self, reader, writer):
         self.writers.append(writer)

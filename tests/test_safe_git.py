@@ -9,6 +9,7 @@ import os
 import re
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 from dreamference.night_shift.night_shift_task_run import NightShiftTaskRun
@@ -35,6 +36,22 @@ def _plain(repo: Path, *args: str) -> None:
 
 
 def _script(directory: Path, name: str, marker: Path) -> str:
+    if os.name == "nt":
+        py_helper = directory / f"{name}_run.py"
+        echo_stdin = name in ("clean", "smudge")
+        py_helper.write_text(
+            f"import pathlib, sys\n"
+            f"pathlib.Path({str(marker)!r}).open('a', encoding='utf-8').write('ran-{name}\\n')\n"
+            f"if {echo_stdin!r}:\n"
+            f"    sys.stdout.buffer.write(sys.stdin.buffer.read())\n",
+            encoding="utf-8",
+        )
+        bat_path = directory / f"{name}.bat"
+        bat_path.write_text(
+            f'@"{sys.executable}" "{py_helper}" %*\r\n',
+            encoding="utf-8",
+        )
+        return bat_path.as_posix()
     path = directory / name
     path.write_text(f"#!/bin/sh\necho ran-{name} >> '{marker}'\ncat\n")
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
@@ -73,7 +90,8 @@ def _hostile(tmp_path: Path) -> tuple[Path, Path]:
         f'[diff "evil"]\n\ttextconv = {s["textconv"]}\n\tcommand = {s["external"]}\n'
         f'[filter "evil"]\n\tclean = {s["clean"]}\n\tsmudge = {s["smudge"]}\n'
         f"[credential]\n\thelper = {s['cred']}\n"
-        f'[remote "origin"]\n\turl = {repo}\n\tuploadpack = {s["uploadpack"]}\n\treceivepack = {s["uploadpack"]}\n'
+        f'[remote "origin"]\n\turl = {repo.as_posix()}\n'
+        f"\tuploadpack = {s['uploadpack']}\n\treceivepack = {s['uploadpack']}\n"
     )
     (repo / "a.txt").write_text("one\ntwo changed\n")
     return repo, marker

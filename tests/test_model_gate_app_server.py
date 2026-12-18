@@ -6,6 +6,7 @@ All mocked: systemctl is the gate's seam, the socket folders live in the test's 
 import os
 import re
 import stat
+import sys
 from pathlib import Path
 
 import pytest
@@ -55,6 +56,10 @@ def test_the_shared_server_is_a_user_unit_of_the_gates_user(systemd, folders):
     assert "SyslogIdentifier=ragon-app-server" in text
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="ModelGate shared app-server systemd user unit and Unix domain socket path are Linux-only",
+)
 def test_the_shared_server_listens_where_ragon_web_looks_with_feedback_and_realtime_off(
     systemd, folders
 ):
@@ -68,6 +73,10 @@ def test_the_shared_server_listens_where_ragon_web_looks_with_feedback_and_realt
     assert exec_start.endswith(f"app-server --listen unix://{runtime / 'app-server.sock'}")
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="ModelGate shared app-server systemd user unit lifecycle is Linux-only",
+)
 def test_an_unchanged_unit_is_started_not_restarted(systemd):
     ModelGate.start_app_server(8000)
     systemd.clear()

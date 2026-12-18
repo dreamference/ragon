@@ -15,8 +15,8 @@ import subprocess
 import sys
 import textwrap
 import time
-from datetime import datetime, timedelta
-from pathlib import Path
+from datetime import UTC, datetime, timedelta
+from pathlib import Path, PurePosixPath
 from typing import ClassVar
 
 import pytest
@@ -49,6 +49,16 @@ FAKE_RAGON = textwrap.dedent("""\
         command = args[args.index("--") + 1:]
         # What runs here is inside the sandbox: a planted hook tells by this whether it escaped.
         os.environ["FAKE_RAGON_SANDBOXED"] = "1"
+        if os.name == "nt":
+            import shutil, subprocess
+            exe = shutil.which(command[0]) or command[0]
+            if command[0] == "bash" and not shutil.which("bash"):
+                git_exe = shutil.which("git")
+                if git_exe:
+                    cand = os.path.join(os.path.dirname(os.path.dirname(git_exe)), "bin", "bash.exe")
+                    if os.path.isfile(cand):
+                        exe = cand
+            sys.exit(subprocess.call([exe, *command[1:]]))
         os.execvp(command[0], command)
     with open(os.environ["FAKE_RAGON_CALLS"], "a") as log:
         log.write(json.dumps(args) + "\\n")
@@ -120,6 +130,28 @@ def git(cwd, *args):
     )
 
 
+def write_ragon_standin(directory: Path, body: str) -> Path:
+    """Writes a stand-in `ragon` executable (native `.exe` on Windows so multiline argv survives)."""
+    if os.name == "nt":
+        from pip._vendor.distlib.scripts import ScriptMaker
+
+        src = directory / "_standin_src"
+        src.mkdir(exist_ok=True)
+        script_lines = body.splitlines()
+        if script_lines and script_lines[0].startswith("#!"):
+            script_lines[0] = "#!python"
+        (src / "ragon").write_text("\n".join(script_lines) + "\n", encoding="utf-8")
+        maker = ScriptMaker(str(src), str(directory))
+        maker.clobber = True
+        maker.executable = sys.executable
+        made = maker.make("ragon")
+        return Path(made[0])
+    ragon = directory / "ragon"
+    ragon.write_text(body, encoding="utf-8")
+    ragon.chmod(ragon.stat().st_mode | stat.S_IEXEC)
+    return ragon
+
+
 @pytest.fixture
 def setup(tmp_path, monkeypatch):
     """A repository with one commit, a queue directory and the fake `ragon`."""
@@ -135,9 +167,7 @@ def setup(tmp_path, monkeypatch):
     (repo / "README.md").write_text("readme\n")
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "init")
-    ragon = tmp_path / "ragon"
-    ragon.write_text(FAKE_RAGON.format(python=sys.executable, nudge=NUDGE))
-    ragon.chmod(ragon.stat().st_mode | stat.S_IEXEC)
+    ragon = write_ragon_standin(tmp_path, FAKE_RAGON.format(python=sys.executable, nudge=NUDGE))
     calls = tmp_path / "calls.jsonl"
     monkeypatch.setenv("FAKE_RAGON_CALLS", str(calls))
     night = tmp_path / "night"
@@ -720,8 +750,8 @@ def test_the_model_server_and_loopback_never_go_through_a_leftover_proxy(setup, 
     # user had in NO_PROXY stays.
     monkeypatch.setenv("FAKE_RAGON_MODE", "change")
     monkeypatch.setenv("HTTP_PROXY", "http://proxy.example:3128")
-    monkeypatch.setenv("NO_PROXY", "corp.example")
     monkeypatch.delenv("no_proxy", raising=False)
+    monkeypatch.setenv("NO_PROXY", "corp.example")
     record = queue(setup["night"], setup["repo"])
     run = NightShiftTaskRun(
         setup["night"],
@@ -1175,7 +1205,7 @@ def test_test_command_detection_order(tmp_path):
     assert detect() == ("python3 -m pytest -q", "pytest")
     (repo / ".venv" / "bin").mkdir(parents=True)
     (repo / ".venv" / "bin" / "python").write_text("")
-    assert detect()[0] == f"{repo / '.venv/bin/python'} -m pytest -q"
+    assert detect()[0] == f"{shlex.quote(str(repo / '.venv/bin/python'))} -m pytest -q"
     assert detect(configured="make check") == ("make check", "config [night] test")
     (tree / "dreamference.toml").write_text('[night]\ntest = "tox"\n')
     assert detect(configured="make check") == ("tox", "dreamference.toml [night] test")
@@ -1456,12 +1486,13 @@ def test_only_a_trailing_deleted_suffix_is_dropped(monkeypatch):
     }
 
     def readlink(path):
-        path = os.fspath(path)
+        path = os.fspath(path).replace("\\", "/")
         if path not in links:
             raise FileNotFoundError(path)
         return links[path]
 
     monkeypatch.setattr(os, "readlink", readlink)
+    monkeypatch.setattr(Path, "readlink", lambda self: PurePosixPath(readlink(str(self))))
     monkeypatch.setattr(os.path, "realpath", lambda path: path)
     assert NightShiftHost.executable_of("1") == "/opt/ragon"
     assert NightShiftHost.executable_of("2") == "/opt/ragon (deleted)/ragon"
@@ -1475,7 +1506,9 @@ def test_night_shift_host_is_app_server_keeps_marked_and_drops_unmarked_servers(
     # The installed binary is an app server no matter what it runs; a copy of it only counts
     # when its command line names `app-server` or `web`, and a copy whose cmdline vanished
     # (the read raises OSError) or runs anything else does not.
-    ragon = "/opt/installed/ragon"
+    real_realpath = os.path.realpath
+    monkeypatch.setattr(os.path, "realpath", lambda p: real_realpath(p).removeprefix("\\\\?\\"))
+    ragon = os.path.realpath("/opt/installed/ragon")
     copy = _make_binary(tmp_path, "ragon")
     fake_path = _fake_proc(
         tmp_path,
@@ -1562,6 +1595,8 @@ def _make_binary(tmp_path, name):
 def test_night_shift_host_interactive_ragon_pids_counts_only_a_users_tui(monkeypatch, tmp_path):
     # A TUI and a prompt as first argument are sessions; a subcommand that runs without a
     # person is not.
+    real_realpath = os.path.realpath
+    monkeypatch.setattr(os.path, "realpath", lambda p: real_realpath(p).removeprefix("\\\\?\\"))
     ragon = _make_binary(tmp_path, "ragon")
     fake_path = _fake_proc(
         tmp_path,
@@ -1741,7 +1776,7 @@ def fake_host(monkeypatch):
     ):
         monkeypatch.setattr(FakeHost, name, value)
     monkeypatch.setattr(NightShiftRunner, "host", FakeHost)
-    monkeypatch.setattr(NightShiftRunner, "sleep", staticmethod(lambda seconds: None))
+    monkeypatch.setattr(NightShiftRunner, "sleep", staticmethod(lambda seconds: time.sleep(0.001)))
     return FakeHost
 
 
@@ -1926,6 +1961,10 @@ def test_a_run_started_at_the_windows_end_runs_to_the_next_one():
     assert NightShiftRunner.window_end(now, None, None, "01:00-07:00") == now + timedelta(days=1)
 
 
+@pytest.mark.skipif(
+    not hasattr(time, "tzset"),
+    reason="POSIX time.tzset() process timezone reload is unavailable on Windows",
+)
 @pytest.mark.parametrize("start", [datetime(2015, 10, 24, 22, 0), datetime(2015, 3, 28, 22, 0)])
 def test_window_end_is_the_wall_clock_time_on_a_night_the_clocks_change(start, monkeypatch):
     # The start's UTC offset is not the end's on these nights: 06:00 is 06:00 on the clock.
@@ -1998,7 +2037,7 @@ def test_one_wait_is_noted_once_whatever_its_figures(fake_host, monkeypatch):
         ),
     )
     notes = []
-    end = datetime.fromtimestamp(1000.0 + 4 * 5 + 1).astimezone()
+    end = datetime.fromtimestamp(1000.0 + 4 * 5 + 1, tz=UTC)
     NightShiftRunner.schedule(
         Path("/nonexistent"),
         [{"id": "t", "repo": "r"}],
@@ -2052,7 +2091,7 @@ def test_the_window_closing_stops_the_running_task_and_leaves_the_rest_queued(
     )
     monkeypatch.setattr(NightShiftBestOfN, "task_run", classmethod(task_run))
     notes = []
-    end = datetime.fromtimestamp(1012.0).astimezone()
+    end = datetime.fromtimestamp(1012.0, tz=UTC)
     NightShiftRunner.schedule(
         Path("/nonexistent"),
         [{"id": f"t{i}", "repo": "r"} for i in range(3)],
@@ -2247,6 +2286,14 @@ def test_the_installed_ragon_code_is_the_only_one_used(tmp_path, monkeypatch):
     monkeypatch.setattr("dreamference.night_shift.night_shift_index.INSTALL_DIR", str(tmp_path))
     assert NightShiftIndex.executable() is None
     (tmp_path / "bin").mkdir()
+    if os.name == "nt":
+        binary = tmp_path / "bin" / "ragon-code.cmd"
+        binary.write_text("@echo off\r\necho ragon-index-x-codebase-memory: ok\r\n")
+        assert NightShiftIndex.executable() == str(binary)
+        assert NightShiftIndex.refresh(str(binary), tmp_path, 30) == "1 ok"
+        binary.write_text("@echo off\r\necho boom\r\nexit /b 4\r\n")
+        assert NightShiftIndex.refresh(str(binary), tmp_path, 30) == "not refreshed (exit 4): boom"
+        return
     binary = tmp_path / "bin" / "ragon-code"
     binary.write_text('#!/bin/sh\necho "ragon-index-x-codebase-memory: ok"\n')
     binary.chmod(0o755)
@@ -2258,9 +2305,13 @@ def test_the_installed_ragon_code_is_the_only_one_used(tmp_path, monkeypatch):
 
 
 def test_an_index_run_past_its_time_is_stopped_even_when_systemctl_hangs(tmp_path, monkeypatch):
-    binary = tmp_path / "ragon-code"
-    binary.write_text("#!/bin/sh\nexec sleep 30\n")
-    binary.chmod(0o755)
+    if os.name == "nt":
+        binary = tmp_path / "ragon-code.cmd"
+        binary.write_text("@echo off\r\n:loop\r\ngoto loop\r\n")
+    else:
+        binary = tmp_path / "ragon-code"
+        binary.write_text("#!/bin/sh\nexec sleep 30\n")
+        binary.chmod(0o755)
 
     def hanging(args, **kwargs):
         # Stopping the index slice waits for its units' own stop timeouts.
@@ -2302,6 +2353,7 @@ def test_night_shift_index_stop_breaks_when_the_process_group_is_already_gone(
             stopped.append((pid, sig))
             or (_ for _ in ()).throw(ProcessLookupError("no such process"))
         ),
+        raising=False,
     )
     systemctl = []
     monkeypatch.setattr(
@@ -2329,13 +2381,13 @@ def test_night_shift_index_stop_escals_to_sigkill_when_the_grace_wait_times_out(
             raise subprocess.TimeoutExpired("fake", timeout)
 
     seen = []
-    monkeypatch.setattr(index_module.os, "killpg", lambda pid, sig: seen.append(sig))
+    monkeypatch.setattr(index_module.os, "killpg", lambda pid, sig: seen.append(sig), raising=False)
     monkeypatch.setattr(
         index_module.subprocess, "run", lambda argv, **kwargs: subprocess.CompletedProcess(argv, 0)
     )
 
     assert NightShiftIndex._stop(Stop()) is None
-    assert seen == [signal.SIGTERM, signal.SIGKILL]
+    assert seen == [signal.SIGTERM, getattr(signal, "SIGKILL", signal.SIGTERM)]
 
 
 def test_a_refused_admission_keeps_the_queue_and_says_why(setup, fake_host):
@@ -2609,6 +2661,10 @@ def test_disable_says_so_and_keeps_the_timer_when_systemctl_cannot_stop_it(monke
     assert NightShiftScheduler.disable()
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Linux systemd ragon-night.service Environment PATH formatting is Linux-only",
+)
 def test_the_service_quotes_a_path_with_a_space(monkeypatch):
     # systemd splits ExecStart= and Environment= on whitespace unless quoted, and expands `%`.
     import shlex
@@ -2948,7 +3004,7 @@ def test_a_free_lane_is_one_with_fewer_tasks_of_its_own_than_it_holds(fake_host,
         NightShiftSettings({}),
         "ragon",
         "http://x",
-        datetime.fromtimestamp(1012.0).astimezone(),
+        datetime.fromtimestamp(1012.0, tz=UTC),
         1,
         [],
         lanes=[local, replica],
@@ -2998,7 +3054,7 @@ def test_a_wait_after_a_start_is_noted_again(fake_host, monkeypatch):
         NightShiftSettings({}),
         "ragon",
         "http://x",
-        datetime.fromtimestamp(1030.0).astimezone(),
+        datetime.fromtimestamp(1030.0, tz=UTC),
         1,
         notes,
     )

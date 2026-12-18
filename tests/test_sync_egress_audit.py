@@ -7,6 +7,7 @@ strace, so no test here runs the real `ragon`, strace or a server.
 import json
 import os
 import stat
+import sys
 from pathlib import Path
 from unittest.mock import patch
 
@@ -68,6 +69,10 @@ def test_the_device_holds_an_interactive_thread_and_an_exec_session(tmp_path):
     assert THREAD_ID != EXEC_ID
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Linux strace syscall egress audit is Linux-only",
+)
 def test_sync_egress_audit_trace_pairs_a_device_and_traces_its_agent_with_the_node_named(
     tmp_path, monkeypatch
 ):

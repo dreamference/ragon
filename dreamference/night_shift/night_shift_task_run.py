@@ -524,6 +524,32 @@ class NightShiftTaskRun:
                 )
         return self.airgapped
 
+    @staticmethod
+    def _bash_executable() -> str:
+        """Finds `bash` on PATH, or beside Git for Windows when only `git.exe` is on PATH."""
+        found = shutil.which("bash")
+        if found:
+            return "bash"
+        git_exe = shutil.which("git")
+        if git_exe:
+            candidate = Path(git_exe).resolve().parents[1] / "bin" / "bash.exe"
+            if candidate.is_file():
+                return str(candidate)
+        return "bash"
+
+    @staticmethod
+    def _rmtree_force(folder: Path) -> None:
+        """Removes `folder`, clearing read-only bits git object files carry on Windows."""
+
+        def _onexc(func: object, target: str, _exc: BaseException) -> None:
+            if callable(func):
+                with contextlib.suppress(OSError):
+                    Path(target).chmod(stat.S_IWRITE)
+                    func(target)
+
+        with contextlib.suppress(OSError):
+            shutil.rmtree(folder, onexc=_onexc)
+
     def _run_tests(self, test_command: str) -> dict[str, Any]:
         output_path = self.test_log_path
         level = self._fix_level()
@@ -531,7 +557,7 @@ class NightShiftTaskRun:
         if level == SEALED and not self.settings.test_sandbox:
             return {"command": test_command, "refused": True}
         extra_env: dict[str, str] = {}
-        command = ["bash", "-c", test_command]
+        command = [self._bash_executable(), "-c", test_command]
         if sandboxed:
             command, extra_env = self.sandboxed_test_command(
                 self.ragon_bin, test_command, level, self.session
@@ -668,7 +694,9 @@ class NightShiftTaskRun:
             if result.returncode != 0:
                 return "failed", result.stdout + result.stderr
             (repo / "objects" / "info").mkdir(parents=True, exist_ok=True)
-            (repo / "objects" / "info" / "alternates").write_text(f"{common}/objects\n")
+            (repo / "objects" / "info" / "alternates").write_text(
+                f"{common}/objects\n", newline="\n"
+            )
             for args in (
                 ["--git-dir", str(repo), "config", "--add", "include.path", f"{common}/config"],
                 *(
@@ -730,7 +758,7 @@ class NightShiftTaskRun:
                     return "failed", f"timed out after {COMMIT_TIMEOUT_S} s" if timed_out else tail
             return self._receive(bundle, received, ref, head_id)
         finally:
-            shutil.rmtree(scratch, ignore_errors=True)
+            self._rmtree_force(scratch)
             received.unlink(missing_ok=True)
 
     def _receive(self, bundle: Path, received: Path, ref: str, head_id: str) -> tuple[str, str]:
@@ -745,8 +773,16 @@ class NightShiftTaskRun:
         Returns:
             tuple[str, str]: ("done", the commit id) or ("failed", why).
         """
+        if not hasattr(os, "O_NOFOLLOW") and bundle.is_symlink():
+            return "failed", "the commit left no bundle: symlink"
+        open_flags = (
+            os.O_RDONLY
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_NONBLOCK", 0)
+            | getattr(os, "O_BINARY", 0)
+        )
         try:
-            source = os.open(bundle, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            source = os.open(bundle, open_flags)
         except OSError as error:
             return "failed", f"the commit left no bundle: {error}"
         try:
@@ -975,14 +1011,27 @@ class NightShiftTaskRun:
                 self.current_unit = None
 
     def _terminate(self, process: subprocess.Popen, unit: str) -> None:
-        for sig in (signal.SIGTERM, signal.SIGKILL):
+        killpg = getattr(os, "killpg", None)
+        if killpg is None:
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                subprocess.run(
+                    ["taskkill", "/F", "/T", "/PID", str(process.pid)],
+                    capture_output=True,
+                    timeout=KILL_GRACE_S,
+                    check=False,
+                )
+            with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                process.kill()
+                process.wait(timeout=KILL_GRACE_S)
+            return
+        for sig in (signal.SIGTERM, getattr(signal, "SIGKILL", signal.SIGTERM)):
             if self.USE_SCOPE:
                 subprocess.run(
                     ["systemctl", "--user", "kill", f"--signal={sig.name}", f"{unit}.scope"],
                     capture_output=True,
                 )
             with contextlib.suppress(ProcessLookupError):
-                os.killpg(process.pid, sig)
+                killpg(process.pid, sig)
             try:
                 process.wait(timeout=KILL_GRACE_S)
                 return

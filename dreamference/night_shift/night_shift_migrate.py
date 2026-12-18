@@ -101,6 +101,8 @@ class NightShiftMigrate:
             st = lock_path.stat()
         except OSError:
             return False
+        if not hasattr(os, "major"):
+            return cls._probe_flock(lock_path)
         key = f"{os.major(st.st_dev):02x}:{os.minor(st.st_dev):02x}:{st.st_ino}".lower()
         for _ in range(PROC_LOCKS_READS):
             try:
@@ -208,11 +210,12 @@ class NightShiftMigrate:
         recovery = {"window": window, "timer_state": state, "units": units}
         NightShiftAutomations.atomic_write_bytes(path, json.dumps(recovery).encode("utf-8"))
         # The journal must survive a crash before either unit can be removed.
-        fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
+        if hasattr(os, "O_DIRECTORY"):
+            fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
         return recovery
 
     @classmethod

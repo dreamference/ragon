@@ -1135,6 +1135,10 @@ def test_night_runner_writes_per_task_run_records_linked_to_task_ids(
     )
 
 
+@pytest.mark.skipif(
+    not hasattr(os, "major"),
+    reason="Linux /proc/locks major:minor device keys are unavailable on Windows",
+)
 def test_a_held_lock_missing_from_one_read_of_proc_locks_still_counts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

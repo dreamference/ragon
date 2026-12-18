@@ -8,8 +8,11 @@ import contextlib
 import json
 import os
 import re
+import sys
 from pathlib import Path
 from unittest.mock import patch
+
+import pytest
 
 from dreamference.chat import DesktopInstaller, DesktopRunner
 from dreamference.chat.desktop_runner import DESKTOP_PROJECT_DIR, ELECTRON_DIR, UI_DIR
@@ -227,6 +230,10 @@ def test_install_leaves_a_binary_another_profile_names():
         profile.assert_called_once_with(["/opt/electron"])
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Linux packaged binary path and AppArmor profile generation are Linux-only",
+)
 def test_the_packaged_binary_is_covered_before_it_is_built(tmp_path):
     # `desktop install` runs before the first `desktop run` packages the app; the profile it
     # wrote named npm's electron only, so the binary the launcher starts died with "No usable
@@ -788,6 +795,10 @@ def test_the_script_and_ragon_app_look_for_the_same_helpers():
     assert in_script == in_app
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Linux install-sandbox-profile.sh AppArmor helper script is Linux-only",
+)
 def test_the_script_prints_the_commands_before_sudo_runs(tmp_path):
     import subprocess
 
@@ -1003,6 +1014,10 @@ def test_status_is_ready_only_with_ragon_built_the_toolchain_complete_and_the_sa
     assert "build it with: ragon-admin codex build" in capsys.readouterr().out
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Linux packaged binary mode-bit executable check is POSIX-only",
+)
 def test_the_binary_is_an_executable_file_in_the_package_output_or_none(tmp_path):
     from dreamference.chat import desktop_runner
 
@@ -1082,6 +1097,12 @@ def test_desktop_runner_install_desktop_entry_survives_icon_copy_failure(tmp_pat
 
 
 def fake_app(folder: Path, answer: str = "Ragon 9.9.9", code: int = 0) -> Path:
+    if os.name == "nt":
+        app = folder / "app" / "Ragon.cmd"
+        app.parent.mkdir(parents=True)
+        echo_line = f"echo {answer}\r\n" if answer else ""
+        app.write_text(f"@echo off\r\n{echo_line}exit /b {code}\r\n")
+        return app
     app = folder / "app" / "Ragon"
     app.parent.mkdir(parents=True)
     app.write_text(f"#!/bin/sh\necho '{answer}'\nexit {code}\n")
@@ -1098,7 +1119,10 @@ def test_the_installed_app_is_found_on_path_or_by_the_installers_record(tmp_path
         assert DesktopRunner.installed_app() is None  # no record, nothing on PATH
         (install / "desktop-app").write_text(f"path={app.parent}\nversion=v9.9.9\n")
         assert DesktopRunner.installed_app() == str(app)
-        app.chmod(0o644)
+        if os.name == "nt":
+            app.rename(app.with_suffix(".txt"))
+        else:
+            app.chmod(0o644)
         assert DesktopRunner.installed_app() is None  # a record naming something that cannot run
     with patch("shutil.which", return_value="/usr/bin/ragon-app"):
         assert DesktopRunner.installed_app() == "/usr/bin/ragon-app"

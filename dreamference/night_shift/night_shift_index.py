@@ -27,6 +27,8 @@ KILL_GRACE_S: Final[int] = 20
 STATUS_SEPARATOR: Final[str] = ": "
 # The status of a run that finished.
 STATUS_OK: Final[str] = "ok"
+WINDOWS_OS_NAME: Final[str] = "nt"
+WINDOWS_BINARIES: Final[tuple[str, ...]] = ("ragon-code.exe", "ragon-code.cmd")
 
 
 class NightShiftIndex:
@@ -39,7 +41,14 @@ class NightShiftIndex:
         Returns:
             Optional[str]: Absolute path to the binary, or None if it has not been built.
         """
-        path = Path(INSTALL_DIR) / "bin" / "ragon-code"
+        bin_dir = Path(INSTALL_DIR) / "bin"
+        if os.name == WINDOWS_OS_NAME:
+            for candidate_name in WINDOWS_BINARIES:
+                candidate = bin_dir / candidate_name
+                if candidate.is_file():
+                    return str(candidate)
+            return None
+        path = bin_dir / "ragon-code"
         return str(path) if path.is_file() and os.access(str(path), os.X_OK) else None
 
     @classmethod
@@ -115,9 +124,22 @@ class NightShiftIndex:
     @classmethod
     def _stop(cls, process: subprocess.Popen) -> None:
         """Stops the command and the index scopes it started, which outlive their starter."""
-        for sig in (signal.SIGTERM, signal.SIGKILL):
+        killpg = getattr(os, "killpg", None)
+        if killpg is None:
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                subprocess.run(
+                    ["taskkill", "/F", "/T", "/PID", str(process.pid)],
+                    capture_output=True,
+                    timeout=KILL_GRACE_S,
+                    check=False,
+                )
+            with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                process.kill()
+                process.wait(timeout=KILL_GRACE_S)
+            return
+        for sig in (signal.SIGTERM, getattr(signal, "SIGKILL", signal.SIGTERM)):
             try:
-                os.killpg(process.pid, sig)
+                killpg(process.pid, sig)
             except ProcessLookupError:
                 break
             try:
