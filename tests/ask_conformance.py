@@ -172,6 +172,9 @@ STEPS: dict[str, dict[str, Any]] = {
     "revoke_role_after_review": {"interrupt": "revoke_role"},
     "change_target_after_review": {"interrupt": "change_target"},
     "double_click_confirm": {"double": True},
+    # The row the words mean ("this group"): the driver focuses that row's control on the page.
+    "group_selected": {"row": ["node.group.remove", "$selected_group"]},
+    "removed_user_selected": {"row": ["node.user.purge", "$selected_removed_user"]},
 }
 
 
@@ -202,6 +205,8 @@ def _steps(case: dict[str, Any], filled: Callable[[str], str]) -> dict[str, Any]
         steps.update(STEPS.get(tag, {}))
     if "before_node" in steps:
         steps["before_node"] = filled(steps["before_node"])
+    if "row" in steps:
+        steps["row"] = [filled(part) for part in steps["row"]]
     if expect.get("clarify_first"):
         steps["answer"] = filled(expect["inputs"]["name"])
     if expect.get("also"):
