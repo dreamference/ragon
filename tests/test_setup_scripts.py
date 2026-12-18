@@ -108,7 +108,7 @@ def test_run_vllm_gb10_passes_each_argument_given_to_server_start(tmp_path, args
 
 def spec_commands():
     """Every `ragon-admin …` the guide names, inline or in a shell block, `a|b` spelled out."""
-    text = SPEC.read_text()
+    text = SPEC.read_text(encoding="utf-8")
     found = re.findall(r"`ragon-admin ([^`]+)`", text)
     found += re.findall(r"^ragon-admin ([^#\n]+)", text, flags=re.MULTILINE)
     commands = set()
