@@ -520,7 +520,10 @@ describe("the transport (a loopback server with its own certificate)", () => {
     openssl = false;
   }
   function certificate(dir: string, name: string, subject: string, san: string): { key: string; cert: string } {
-    execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", path.join(dir, `${name}-k.pem`), "-out", path.join(dir, `${name}-c.pem`), "-days", "1", "-subj", subject, "-addext", `subjectAltName=${san}`], { stdio: "ignore" });
+    // Apple's LibreSSL 2.8 on macOS 12 has no `req -addext`; `-config` with `-extensions v3_req` works there and on OpenSSL 3.
+    const config = path.join(dir, `${name}.cnf`);
+    fs.writeFileSync(config, `[req]\ndistinguished_name = dn\nx509_extensions = v3_req\n[dn]\n[v3_req]\nsubjectAltName = ${san}\n`);
+    execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", path.join(dir, `${name}-k.pem`), "-out", path.join(dir, `${name}-c.pem`), "-days", "1", "-subj", subject, "-config", config, "-extensions", "v3_req"], { stdio: "ignore" });
     return { key: fs.readFileSync(path.join(dir, `${name}-k.pem`), "utf8"), cert: fs.readFileSync(path.join(dir, `${name}-c.pem`), "utf8") };
   }
   const headers = { Authorization: "Bearer t", Origin: "app://-" };
