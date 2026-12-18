@@ -1081,6 +1081,16 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     }
   };
 
+  // The open thread came back from systemError (its node returned, S25): what ran while it was
+  // paused never reached this window, so it is read again (store.ts `stale`). Others are read when opened.
+  const staleId = selectedView?.stale ? selectedView.thread.id : null;
+  useEffect(() => {
+    if (!staleId || state.server !== "ready") return;
+    client.request("thread/read", { threadId: staleId, includeTurns: true })
+      .then((read) => dispatch({ type: "reread", thread: read.thread }))
+      .catch(notice);
+  }, [staleId, state.server, client]);
+
   /**
    * Revert: the turn's file changes undone (its diff applied in reverse, in the thread's repository),
    * then the turn and every later one removed from the thread (`thread/revert`, which changes the
@@ -4195,12 +4205,12 @@ function Turn(props: { turn: TurnView; plain?: boolean; last: boolean; onRevert:
 }
 
 /** A run of the agent's commands as one folded row; a click opens each command's own row (spec R24). */
-/** A thread list row's mark (store.ts `rowMark`): paused while its node is away, an error, or running. */
+/** A thread list row's mark (store.ts `rowMark`): paused while its node is away, stopped, or running. */
 function RowMark({ view, listed }: { view: ThreadView | undefined; listed: Thread }) {
   const mark = rowMark(view, listed);
   if (mark === "running") return <span className="running" aria-label="running" />;
   if (mark === "paused") return <span className="stop-mark paused" aria-label="paused" title={pauseLine(view)?.message} />;
-  if (mark === "error") return <span className="stop-mark" aria-label="stopped on an error" title={pauseLine(view)?.message ?? "Stopped on an error"} />;
+  if (mark === "stopped") return <span className="stop-mark" aria-label="stopped" title={pauseLine(view)?.message ?? "Stopped: open it to see why"} />;
   return null;
 }
 

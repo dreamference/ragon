@@ -51,6 +51,8 @@ export interface ThreadView {
   usage: ThreadTokenUsage | null;
   /** The thread's own line while it stands on an error (`pauseLine`): kept from `error` when no turn holds it. */
   pause?: ThreadPause | null;
+  /** The thread came back from systemError: what ran meanwhile never reached this window, so it is read again. */
+  stale?: boolean;
 }
 
 /**
@@ -111,6 +113,8 @@ export type Action =
   | { type: "protocolError"; line: string }
   | { type: "threads"; list: Thread[] }
   | { type: "opened"; thread: Thread }
+  /** A thread read again after it came back from systemError (`stale`): laid over what is known, the selection unchanged. */
+  | { type: "reread"; thread: Thread }
   | { type: "select"; threadId: string | null }
   | { type: "notification"; notification: ServerNotification }
   | { type: "serverRequest"; request: ServerRequest }
@@ -230,9 +234,15 @@ function onNotification(state: WorkState, notification: ServerNotification): Wor
       return { ...state, threads: { ...state.threads, [thread.id]: emptyView(thread) } };
     }
     case "thread/status/changed": {
-      // A thread that leaves systemError (its node is back and the session resumed) drops its line.
+      // Any new status drops the line: the router sends systemError first and its line after it.
+      // A thread that leaves systemError for a status that is not running (the node is back and the
+      // session resumed) is no longer running here either; what it did meanwhile is read again (App.tsx).
       const { threadId, status } = notification.params;
-      return withThread(state, threadId, (view) => ({ ...view, thread: { ...view.thread, status }, pause: status.type === "systemError" ? view.pause : null }));
+      return withThread(state, threadId, (view) => {
+        const back = view.thread.status.type === "systemError" && status.type !== "systemError" && status.type !== "active";
+        const changed = { ...view, thread: { ...view.thread, status }, pause: null };
+        return back ? { ...changed, activeTurnId: null, stale: true } : changed;
+      });
     }
     case "thread/name/updated": {
       const { threadId, threadName } = notification.params;
@@ -399,9 +409,9 @@ export function withLastActivity(resumed: Thread, known: Thread | null): Thread 
 }
 
 /**
- * An `error` notification. A retry is a status, not a failure: no turn keeps it, the thread keeps
- * it as its line (shown only while the thread stands on systemError, so Codex's own stream retries
- * on a running thread show nothing). A failure goes to its turn; one that names no turn (turnId "")
+ * An `error` notification. A retry is a status, not a failure: no turn keeps it, and a thread that
+ * stands on systemError keeps it as its line (Codex's own stream retries on a running thread show
+ * nothing). A failure goes to its turn; one that names no turn (turnId "")
  * never makes an empty running turn: it is the thread's line while the thread stands on an error,
  * else a notice.
  */
@@ -410,7 +420,7 @@ function onError(state: WorkState, params: ErrorNotification): WorkState {
   const view = state.threads[threadId];
   if (!view) return state;
   const line = { message: error.message, retrying: willRetry };
-  if (willRetry) return withThread(state, threadId, (known) => ({ ...known, pause: line }));
+  if (willRetry) return view.thread.status.type === "systemError" ? withThread(state, threadId, (known) => ({ ...known, pause: line })) : state;
   if (turnId !== "") return withThread(state, threadId, (known) => ({ ...withTurn(known, turnId, (turn) => ({ ...turn, error })), pause: null }));
   if (view.thread.status.type === "systemError") return withThread(state, threadId, (known) => ({ ...known, pause: line }));
   const notices = [...state.notices.filter((message) => message !== error.message), error.message].slice(-5);
@@ -424,13 +434,30 @@ export function pauseLine(view: ThreadView | undefined): ThreadPause | null {
 
 /**
  * The mark of a row in the thread list: "paused" while a session waits for its node (a retrying
- * line is held), "error" for any other thread the server says stands on systemError (Codex also sets
- * it after an ordinary failure), "running" while a turn runs. From the status, never from text.
+ * line is held), "stopped" for any other thread the server says stands on systemError (Codex sets it
+ * after an ordinary failure too, and a window that came after the pause holds no line), "running"
+ * while a turn runs. From the status, never from text.
  */
-export function rowMark(view: ThreadView | undefined, listed: Thread): "paused" | "error" | "running" | null {
+export function rowMark(view: ThreadView | undefined, listed: Thread): "paused" | "stopped" | "running" | null {
   const status = view?.thread.status ?? listed.status;
-  if (status.type === "systemError") return pauseLine(view)?.retrying ? "paused" : "error";
+  if (status.type === "systemError") return pauseLine(view)?.retrying ? "paused" : "stopped";
   return view?.activeTurnId ? "running" : null;
+}
+
+/**
+ * A thread as the server answered it, laid over what this window holds of it (`mergedTurns`). Read
+ * again after a pause (`settled`), a turn the window still has running that the answer does not
+ * list was lost with its node: it is shown interrupted, not running for ever.
+ */
+function laidOver(state: WorkState, answered: Thread, settled = false): WorkState {
+  const known = state.threads[answered.id];
+  const thread = withLastActivity(answered, known?.thread ?? null);
+  const fresh = emptyView(thread);
+  const merged = known ? mergedTurns(fresh.turns, known.turns) : fresh.turns;
+  const listed = new Set(fresh.turns.map((turn) => turn.id));
+  const turns = settled ? merged.map((turn) => (listed.has(turn.id) || turn.status !== "inProgress" ? turn : { ...turn, status: "interrupted" as const })) : merged;
+  const view = { ...fresh, turns, activeTurnId: activeTurn(turns), usage: known?.usage ?? null, pause: known?.pause ?? null };
+  return { ...state, threads: { ...state.threads, [thread.id]: view } };
 }
 
 export function reduce(state: WorkState, action: Action): WorkState {
@@ -461,20 +488,13 @@ export function reduce(state: WorkState, action: Action): WorkState {
       }
       return { ...state, threads };
     }
-    case "opened": {
+    case "opened":
       // An answer without a thread changes nothing: thrown here, in the render, it would empty the
       // whole window (the e2e stand-in once answered thread/resume so, and the composer vanished).
       if (!action.thread?.id) return state;
-      const known = state.threads[action.thread.id];
-      const thread = withLastActivity(action.thread, known?.thread ?? null);
-      const fresh = emptyView(thread);
-      const turns = known ? mergedTurns(fresh.turns, known.turns) : fresh.turns;
-      return {
-        ...state,
-        threads: { ...state.threads, [thread.id]: { ...fresh, turns, activeTurnId: activeTurn(turns), usage: known?.usage ?? null, pause: known?.pause ?? null } },
-        selected: thread.id,
-      };
-    }
+      return { ...laidOver(state, action.thread), selected: action.thread.id };
+    case "reread":
+      return action.thread?.id && state.threads[action.thread.id] ? laidOver(state, action.thread, true) : state;
     case "select":
       return { ...state, selected: action.threadId };
     case "notification":

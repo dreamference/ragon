@@ -487,7 +487,7 @@ button.recording { border-color: var(--accent); background: var(--accent-soft); 
 .menu > button.danger-item { color: var(--danger); }
 .thread-label .icon-svg { display: inline-block; margin-right: 4px; color: var(--faint); vertical-align: -1px; }
 .unread-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text); flex: none; margin: 0 6px; }
-.stop-mark { width: 7px; height: 7px; border-radius: 50%; background: var(--danger); flex: none; margin: 0 6px; }
+.stop-mark { width: 7px; height: 7px; border-radius: 50%; border: 1px solid var(--muted); box-sizing: border-box; flex: none; margin: 0 6px; }
 .stop-mark.paused { background: var(--muted); }
 .thread-paused { color: var(--muted); margin: 8px 0; }
 .attention { flex: none; min-width: 16px; height: 16px; border-radius: var(--radius-pill); background: var(--danger); color: var(--on-danger); font-size: 11px; font-weight: 600; line-height: 16px; text-align: center; margin: 0 4px; }

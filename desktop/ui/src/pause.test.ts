@@ -75,11 +75,11 @@ describe("retries and failures that are not a pause", () => {
     expect(rowMark(state.threads.t1, state.threads.t1.thread)).toBe("running");
   });
 
-  it("an ordinary failure marks the row as an error, not paused", () => {
+  it("an ordinary failure marks the row stopped, not paused", () => {
     const state = run([systemError("t1"), failed("t1", "u1", "the model server stopped")], withTurn);
     expect(state.threads.t1.turns[0].error?.message).toBe("the model server stopped");
     expect(pauseLine(state.threads.t1)).toBeNull();
-    expect(rowMark(state.threads.t1, state.threads.t1.thread)).toBe("error");
+    expect(rowMark(state.threads.t1, state.threads.t1.thread)).toBe("stopped");
   });
 
   it("a failure after a pause with no turn replaces the line and no longer says paused", () => {
@@ -87,7 +87,7 @@ describe("retries and failures that are not a pause", () => {
     const state = run([failed("t2", "", "Node node-b is back, but this session could not be reopened: gone")], paused);
     expect(state.threads.t2.turns).toEqual([]);
     expect(pauseLine(state.threads.t2)).toEqual({ message: "Node node-b is back, but this session could not be reopened: gone", retrying: false });
-    expect(rowMark(state.threads.t2, state.threads.t2.thread)).toBe("error");
+    expect(rowMark(state.threads.t2, state.threads.t2.thread)).toBe("stopped");
   });
 
   it("a failure with no turn on a thread that does not stand on an error is a notice", () => {
@@ -97,7 +97,39 @@ describe("retries and failures that are not a pause", () => {
   });
 
   it("a row the window never loaded is marked from its listed status", () => {
-    expect(rowMark(undefined, thread("x", { status: { type: "systemError" } }))).toBe("error");
+    expect(rowMark(undefined, thread("x", { status: { type: "systemError" } }))).toBe("stopped");
     expect(rowMark(undefined, thread("x"))).toBeNull();
+  });
+});
+
+describe("a paused session whose node is back", () => {
+  const paused = run([systemError("t1"), retrying("t1", "u1")], withTurn);
+  const back = run([note("thread/status/changed", { threadId: "t1", status: { type: "idle" } })], paused);
+
+  it("no longer runs here and is read again", () => {
+    expect(back.threads.t1.activeTurnId).toBeNull();
+    expect(back.threads.t1.stale).toBe(true);
+    expect(rowMark(back.threads.t1, back.threads.t1.thread)).toBeNull();
+  });
+
+  it("the read lays the node's turns over, the selection unchanged, and is no longer stale", () => {
+    const selected = run([{ type: "select", threadId: "t2" }], back);
+    const turn = { id: "u1", status: "completed", items: [], error: null, startedAt: 1, completedAt: 2, durationMs: 1000 };
+    const read = run([{ type: "reread", thread: thread("t1", { turns: [turn] } as unknown as Partial<Thread>) }], selected);
+    expect(read.selected).toBe("t2");
+    expect(read.threads.t1.turns.map((entry) => entry.status)).toEqual(["completed"]);
+    expect(read.threads.t1.stale).toBeFalsy();
+  });
+
+  it("a turn the node no longer lists was lost with it: interrupted, not running for ever", () => {
+    const read = run([{ type: "reread", thread: thread("t1") }], back);
+    expect(read.threads.t1.turns.map((entry) => entry.status)).toEqual(["interrupted"]);
+    expect(read.threads.t1.activeTurnId).toBeNull();
+  });
+
+  it("a retry seen before the pause never comes back as its line", () => {
+    const state = run([retrying("t1", "u1", "Reconnecting... 1/5"), systemError("t1")], withTurn);
+    expect(pauseLine(state.threads.t1)).toBeNull();
+    expect(rowMark(state.threads.t1, state.threads.t1.thread)).toBe("stopped");
   });
 });
