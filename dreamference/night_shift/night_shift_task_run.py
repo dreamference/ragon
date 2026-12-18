@@ -668,7 +668,9 @@ class NightShiftTaskRun:
             if result.returncode != 0:
                 return "failed", result.stdout + result.stderr
             (repo / "objects" / "info").mkdir(parents=True, exist_ok=True)
-            (repo / "objects" / "info" / "alternates").write_text(f"{common}/objects\n")
+            (repo / "objects" / "info" / "alternates").write_text(
+                f"{common}/objects\n", newline="\n"
+            )
             for args in (
                 ["--git-dir", str(repo), "config", "--add", "include.path", f"{common}/config"],
                 *(
@@ -745,8 +747,16 @@ class NightShiftTaskRun:
         Returns:
             tuple[str, str]: ("done", the commit id) or ("failed", why).
         """
+        if not hasattr(os, "O_NOFOLLOW") and bundle.is_symlink():
+            return "failed", "the commit's bundle is not a regular file"
+        open_flags = (
+            os.O_RDONLY
+            | getattr(os, "O_BINARY", 0)
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_NONBLOCK", 0)
+        )
         try:
-            source = os.open(bundle, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            source = os.open(bundle, open_flags)
         except OSError as error:
             return "failed", f"the commit left no bundle: {error}"
         try:
