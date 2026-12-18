@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import os
 import stat
 from collections.abc import Iterator, Mapping
 from typing import Any
@@ -136,7 +137,8 @@ def test_tags_set_remove_and_persist_privately() -> None:
     assert Fleet.tag_set(NODES[0], "web")["tags"] == ["web"]
     assert Fleet.tag_set(NODES[0], "alpha")["tags"] == ["alpha", "web"]
     assert Fleet.tags() == {NODES[0]: ["alpha", "web"]}
-    assert stat.S_IMODE(Fleet.tags_path().stat().st_mode) == 0o600
+    expected_mode = 0o666 if os.name == "nt" else 0o600
+    assert stat.S_IMODE(Fleet.tags_path().stat().st_mode) == expected_mode
     assert Fleet.tag_remove(NODES[0], "web")["tags"] == ["alpha"]
     assert Fleet.tag_remove(NODES[0], "web")["ok"] is False
     Fleet.forget_node(NODES[0])

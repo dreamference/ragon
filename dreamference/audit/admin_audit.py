@@ -19,6 +19,8 @@ import json
 import os
 import re
 import subprocess
+import threading
+import time
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
@@ -27,6 +29,11 @@ from typing import Any, Final
 
 AUDIT_TAG: Final[str] = "ragon-admin-audit"
 FILE_NAME: Final[str] = "admin-audit.jsonl"
+PRUNE_SUFFIX: Final[str] = ".prune"
+LOCK_SUFFIX: Final[str] = ".lock"
+WINDOWS_OS: Final[str] = "nt"
+LOCK_RETRY_S: Final[float] = 0.005
+_WINDOWS_LOCK: Final[threading.Lock] = threading.Lock()
 ROTATE_BYTES: Final[int] = 10 * 1024 * 1024
 KEEP_DAYS: Final[int] = 90
 SECRET: Final[str] = "<secret>"
@@ -240,12 +247,68 @@ class AdminAudit:
             self.prune()
         return line
 
-    def _locked(self) -> "contextlib.AbstractContextManager[Any]":
+    @staticmethod
+    def _acquire_windows_lock(fd: int) -> None:
+        import msvcrt
+
+        while True:
+            os.lseek(fd, 0, os.SEEK_SET)
+            try:
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)  # type: ignore[attr-defined]
+            except OSError:
+                time.sleep(LOCK_RETRY_S)
+            else:
+                return
+
+    @staticmethod
+    def _release_windows_lock(fd: int) -> None:
+        import msvcrt
+
+        os.lseek(fd, 0, os.SEEK_SET)
+        with contextlib.suppress(OSError):
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)  # type: ignore[attr-defined]
+
+    @contextlib.contextmanager
+    def _open_for_append(self, *, open_file: bool) -> Iterator[object]:
+        if not open_file:
+            yield None
+            return
+        fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
+        with os.fdopen(fd, "a+", encoding="utf-8") as handle:
+            yield handle
+
+    @contextlib.contextmanager
+    def _hold_windows_lock(self, lock_fd: int) -> Iterator[None]:
+        with _WINDOWS_LOCK:
+            self._acquire_windows_lock(lock_fd)
+            try:
+                yield
+            finally:
+                self._release_windows_lock(lock_fd)
+
+    @contextlib.contextmanager
+    def _windows_locked(self, *, open_file: bool) -> Iterator[object]:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        lock_fd = os.open(
+            self.path.with_name(f"{self.path.name}{LOCK_SUFFIX}"), os.O_RDWR | os.O_CREAT, 0o600
+        )
+        try:
+            with (
+                self._hold_windows_lock(lock_fd),
+                self._open_for_append(open_file=open_file) as out,
+            ):
+                yield out
+        finally:
+            os.close(lock_fd)
+
+    def _locked(self, *, open_file: bool = True) -> "contextlib.AbstractContextManager[Any]":
         """Opens the current file for appending under an exclusive lock, on the live inode.
 
         A rotation or a prune replaces the file; a writer that waited on the old inode's lock
         opens the new file again, so no line goes to a file that is no longer the current one.
         """
+        if os.name == WINDOWS_OS:
+            return self._windows_locked(open_file=open_file)
 
         @contextlib.contextmanager
         def opened() -> Iterator[Any]:
@@ -271,6 +334,15 @@ class AdminAudit:
         return opened()
 
     def _append(self, text: str, now: datetime) -> None:
+        if os.name == WINDOWS_OS:
+            with self._locked(open_file=False):
+                size = self.path.stat().st_size if self.path.exists() else 0
+                if size and size + len(text.encode()) > self.rotate_bytes:
+                    self._rotate(now)
+            with self._locked() as handle:
+                handle.write(text)
+                handle.flush()
+            return
         with self._locked() as handle:
             size = os.fstat(handle.fileno()).st_size
             if size and size + len(text.encode()) > self.rotate_bytes:
@@ -301,7 +373,7 @@ class AdminAudit:
         rotated = sorted(
             path
             for path in (folder.glob(f"{FILE_NAME}.*") if folder.is_dir() else [])
-            if not path.name.endswith(".prune")
+            if not path.name.endswith((PRUNE_SUFFIX, LOCK_SUFFIX))
         )
         return rotated + ([self.path] if self.path.exists() else [])
 
@@ -340,7 +412,7 @@ class AdminAudit:
         dropped = 0
         for path in self.files():
             if path == self.path:
-                with self._locked():
+                with self._locked(open_file=os.name != WINDOWS_OS):
                     dropped += self._prune_file(path, cutoff, now, remove=False)
             else:
                 dropped += self._prune_file(path, cutoff, now, remove=True)
