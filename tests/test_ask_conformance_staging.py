@@ -44,7 +44,7 @@ def test_every_case_is_stageable_or_says_why():
     why = {number: plan(case) for number, case in CASES.items()}
     ready = sorted(number for number, reason in why.items() if not reason)
     selection = [number for number, reason in why.items() if reason and "selection" in reason]
-    assert (len(ready), len(selection), len(why) - len(ready) - len(selection)) == (61, 15, 14)
+    assert (len(ready), len(selection), len(why) - len(ready) - len(selection)) == (63, 15, 12)
     assert {
         "34",
         "42",
