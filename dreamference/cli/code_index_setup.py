@@ -352,6 +352,8 @@ class CodeIndexSetup:
                 if os.path.lexists(staging):
                     Path(staging).unlink()
                 Path(staging).symlink_to(found[name])
+                if not hasattr(os, "getuid") and os.path.lexists(link):
+                    Path(link).unlink()
                 Path(staging).replace(link)
                 print(f"✅ Recorded {name}: {found[name]}")
             elif Path(link).is_symlink():
@@ -403,6 +405,8 @@ class CodeIndexSetup:
         if os.path.lexists(staging):
             Path(staging).unlink()
         Path(staging).symlink_to(node)
+        if not hasattr(os, "getuid") and os.path.lexists(link):
+            Path(link).unlink()
         Path(staging).replace(link)
         print(f"✅ Installed scip-python 0.6.6 and scip-typescript 0.4.0 (node: {node})")
         return True
