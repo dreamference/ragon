@@ -1,0 +1,467 @@
+"""The public page's certificate (PUBLIC_WEB row PW3): ACME against a stand-in authority.
+
+No socket, no real authority, no real name: the authority is `StandInAuthority`, the route's
+answer to the HTTP-01 fetch is read from the node's own challenge folder, the clock is the test's.
+"""
+
+import json
+import re
+import stat
+import time
+from pathlib import Path
+
+import pytest
+from cryptography import x509
+
+from dreamference.remote import remote_public_acme as acme
+from dreamference.remote.remote_public_acme import AcmeClient, load_account_key
+from dreamference.remote.remote_public_acme_error import AcmeError
+from dreamference.remote.remote_public_acme_http import MAX_BODY, UrllibTransport
+from dreamference.remote.remote_public_acme_no_redirect import _NoRedirect
+from dreamference.remote.remote_public_acme_response import AcmeResponse
+from dreamference.remote.remote_public_route_error import PublicRouteError
+from dreamference.remote.remote_public_web_certificate import PublicWebCertificate
+from dreamference.remote.remote_public_web_rules import DAY_S
+from dreamference.remote.remote_public_web_store import STATE_FIELDS, TOKEN, PublicWebStore
+from dreamference.remote.remote_settings import ACME_PRODUCTION, ACME_STAGING
+from tests.public_web_acme_standin import BASE, StandInAuthority
+
+GOLDEN = Path(__file__).parent.parent / "ragon-rs" / "web" / "vectors" / "public-web-cert"
+NAME = "alice.example.org"
+DIRECTORY = f"{BASE}/directory"
+
+
+class Rig:
+    """A node's folders, a clock, a stand-in authority and the code under test."""
+
+    def __init__(self, tmp_path: Path) -> None:
+        self.now = time.time()
+        self.store = PublicWebStore(tmp_path / "web-public")
+        self.name = NAME
+        self.answers: list[tuple[str, str | None]] = []
+        self.airgap = "off"
+        self.authority = StandInAuthority(self.fetch, lambda: self.now)
+        self.slept: list[float] = []
+        self.certificate = PublicWebCertificate(
+            self.store,
+            self.authority,
+            airgapped=lambda: self.airgap,
+            clock=lambda: self.now,
+            sleep=self.slept.append,
+            directory=DIRECTORY,
+        )
+
+    def fetch(self, name: str, token: str) -> str | None:
+        """What the box's port 80 route returns for the challenge path: the node's challenge file."""
+        assert name == self.name
+        if not TOKEN.fullmatch(token):
+            return None
+        path = self.store.challenge_folder() / token
+        text = path.read_text() if path.is_file() else None
+        self.answers.append((token, text))
+        return text
+
+
+@pytest.fixture
+def rig(tmp_path: Path) -> Rig:
+    return Rig(tmp_path)
+
+
+def pending(rig: Rig) -> list[Path]:
+    folder = rig.store.challenge_folder()
+    return list(folder.iterdir()) if folder.exists() else []
+
+
+def mode(path: Path) -> int:
+    return stat.S_IMODE(path.lstat().st_mode)
+
+
+# -- issuing ----------------------------------------------------------------------------------
+
+
+def test_staging_certificate_is_issued_through_the_challenge_and_installed(rig: Rig) -> None:
+    issued = rig.certificate.obtain(NAME, staging=True)
+
+    folder = rig.store.folder(NAME, staging=True)
+    pem = (folder / "serving.pem").read_bytes()
+    assert pem.startswith(b"-----BEGIN PRIVATE KEY-----")
+    leaf = x509.load_pem_x509_certificates(pem)[0]
+    assert [str(n.value) for n in leaf.subject] == [NAME]
+    assert issued.chain_pem in pem
+    # The answer the authority fetched is "token.thumbprint", as the route serves it.
+    ((token, text),) = rig.answers
+    assert re.fullmatch(re.escape(token) + r"\.[A-Za-z0-9_-]{43}", text or "")
+    # Nothing is left in the challenge folder; the route serves nothing once the challenge is over.
+    assert pending(rig) == []
+    # Staging and production are separate folders.
+    assert not (rig.store.root / "production" / NAME).exists()
+    assert rig.store.serving(NAME, staging=False) is None
+    # Secrets are 0600 in 0700 folders.
+    assert mode(rig.store.root) == 0o700
+    assert mode(folder) == 0o700
+    assert mode(folder / "serving.pem") == 0o600
+    assert mode(rig.store.root / "staging" / "account.key") == 0o600
+    assert not [p for p in rig.store.root.rglob("*") if p.name.endswith(".new")]
+
+
+def test_a_long_valid_name_is_requested_by_san_only_and_issued(rig: Rig) -> None:
+    long_name = ".".join(["a" * 60] * 3) + ".example.org"
+    assert 64 < len(long_name) <= 253
+    rig.name = long_name
+    rig.certificate.obtain(long_name, staging=True)
+
+    (csr,) = rig.authority.csrs
+    assert list(csr.subject) == []  # a common name over 64 bytes is not allowed
+    names = csr.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+    assert names.get_values_for_type(x509.DNSName) == [long_name]
+    assert rig.store.serving(long_name, staging=True) is not None
+
+
+def test_the_common_name_is_kept_up_to_64_bytes_and_dropped_beyond(rig: Rig) -> None:
+    rig.certificate.obtain(NAME, staging=True)
+    (csr,) = rig.authority.csrs
+    assert [str(n.value) for n in csr.subject] == [NAME]
+    # Exactly 64 bytes still has a common name; 65 has none.
+    for size, expected in ((64, 1), (65, 0)):
+        name = ".".join(["b" * 60, "b" * (size - 61)])
+        assert len(name) == size
+        rig.name = name
+        rig.certificate.obtain(name, staging=True)
+        assert len(list(rig.authority.csrs[-1].subject)) == expected
+
+
+def test_the_state_record_has_the_golden_fields_and_no_secret(rig: Rig) -> None:
+    rig.certificate.obtain(NAME, staging=True)
+    record = rig.store.state(NAME, staging=True)
+    golden = json.loads((GOLDEN / "state.json").read_text())
+    assert sorted(record or {}) == sorted(golden) == sorted(STATE_FIELDS)
+    assert record["renewal_failed"] is False
+    assert "PRIVATE" not in (rig.store.folder(NAME, staging=True) / "state.json").read_text()
+
+
+def test_every_request_to_the_authority_is_https_and_signed_with_the_account(rig: Rig) -> None:
+    rig.certificate.obtain(NAME)
+    assert all(url.startswith("https://") for _, url in rig.authority.log)
+    assert [m for m, u in rig.authority.log if m == "POST" and u.endswith("newAccount")]
+
+
+def test_the_authority_urls_are_the_production_and_staging_services() -> None:
+    assert acme.directory_url(staging=False) == ACME_PRODUCTION
+    assert acme.directory_url(staging=True) == ACME_STAGING
+    assert ACME_STAGING != ACME_PRODUCTION
+
+
+def test_a_bad_nonce_is_retried_once(rig: Rig) -> None:
+    rig.authority.knobs.bad_nonce_first = True
+    rig.certificate.obtain(NAME)
+    assert rig.store.serving(NAME, staging=False)
+
+
+def test_the_account_key_is_kept_and_reused(rig: Rig) -> None:
+    first = load_account_key(rig.store, staging=False)
+    second = load_account_key(rig.store, staging=False)
+    assert first.private_numbers() == second.private_numbers()
+    other = load_account_key(rig.store, staging=True)
+    assert other.private_numbers() != first.private_numbers()
+
+
+# -- refusals: nothing is installed -----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("knob", "value"),
+    [
+        ("authz_name", "someone-else.example.org"),
+        ("offer_http01", False),
+        ("cert_name", "someone-else.example.org"),
+        ("foreign_key", True),
+        ("not_before_offset_s", 3600),
+        ("fail_new_order", True),
+        ("redirect_account", True),
+        ("null_challenges", True),
+        ("token", "../../etc/passwd"),
+        ("token", "a/b"),
+        ("token", ""),
+    ],
+)
+def test_an_unacceptable_answer_installs_nothing(rig: Rig, knob: str, value: object) -> None:
+    setattr(rig.authority.knobs, knob, value)
+    with pytest.raises(AcmeError):
+        rig.certificate.obtain(NAME)
+    assert rig.store.serving(NAME, staging=False) is None
+    assert rig.store.state(NAME, staging=False) is None
+    assert pending(rig) == []
+    assert not (rig.store.root.parent / "etc").exists()
+
+
+def test_a_lifetime_of_zero_or_a_past_certificate_is_refused(rig: Rig) -> None:
+    rig.authority.knobs.lifetime_days = 0
+    with pytest.raises(AcmeError):
+        rig.certificate.obtain(NAME)
+    assert rig.store.serving(NAME, staging=False) is None
+
+
+def test_a_challenge_the_route_does_not_answer_fails_and_cleans_up(rig: Rig) -> None:
+    rig.fetch = lambda name, token: None  # type: ignore[method-assign]
+    rig.authority.fetch = rig.fetch
+    with pytest.raises(AcmeError, match="invalid"):
+        rig.certificate.obtain(NAME)
+    assert pending(rig) == []
+    assert rig.store.serving(NAME, staging=False) is None
+
+
+def test_an_authority_that_never_finishes_is_given_up_on(rig: Rig) -> None:
+    rig.authority.knobs.stay_pending = True
+    with pytest.raises(AcmeError, match="in time"):
+        rig.certificate.obtain(NAME)
+    assert len(rig.slept) == acme.POLL_ATTEMPTS
+    assert pending(rig) == []
+
+
+def test_an_authorisation_that_is_already_valid_needs_no_answer(rig: Rig) -> None:
+    rig.authority.knobs.pre_valid = True
+    rig.certificate.obtain(NAME)
+    assert rig.answers == []
+
+
+def test_a_plain_http_authority_is_refused_before_any_request(rig: Rig) -> None:
+    with pytest.raises(AcmeError):
+        AcmeClient(
+            "http://ca.test/directory", rig.authority, load_account_key(rig.store, staging=False)
+        )
+    assert rig.authority.log == []
+
+
+def test_the_real_transport_refuses_plain_http_and_a_redirect_is_not_followed() -> None:
+    with pytest.raises(AcmeError):
+        UrllibTransport().request("GET", "http://ca.test/directory", None, {})
+    assert _NoRedirect().redirect_request() is None
+
+
+def test_a_name_that_is_not_a_host_name_is_refused(rig: Rig) -> None:
+    for bad in (
+        "",
+        "UPPER.example.org",
+        "a b.example.org",
+        "10.0.0.1",
+        "*.example.org",
+        "-a.example.org",
+        "a..b",
+    ):
+        with pytest.raises((AcmeError, PublicRouteError)):
+            rig.certificate.obtain(bad)
+    assert rig.authority.log == []
+
+
+def test_an_oversized_or_non_json_answer_is_refused(rig: Rig) -> None:
+    class Big:
+        def request(
+            self, method: str, url: str, body: bytes | None, headers: dict[str, str]
+        ) -> AcmeResponse:
+            return AcmeResponse(200, {}, b"x" * (MAX_BODY + 1))
+
+    client = AcmeClient(DIRECTORY, Big(), load_account_key(rig.store, staging=False))
+    with pytest.raises(AcmeError, match="too large"):
+        client.directory()
+
+    class Junk(Big):
+        def request(
+            self, method: str, url: str, body: bytes | None, headers: dict[str, str]
+        ) -> AcmeResponse:
+            return AcmeResponse(200, {}, b"<html>")
+
+    with pytest.raises(AcmeError, match="JSON"):
+        AcmeClient(DIRECTORY, Junk(), load_account_key(rig.store, staging=False)).directory()
+
+
+# -- air-gap (PW-27) --------------------------------------------------------------------------
+
+
+def test_at_airgapped_on_the_authority_is_never_asked(rig: Rig) -> None:
+    rig.airgap = "on"
+    with pytest.raises(PublicRouteError, match="airgapped"):
+        rig.certificate.obtain(NAME)
+    assert rig.certificate.renew_if_due(NAME) == "refused"
+    assert rig.authority.log == []
+
+
+@pytest.mark.parametrize("answer", ["", "maybe", "OFF", None])
+def test_an_unreadable_or_unknown_level_counts_as_on(rig: Rig, answer: object) -> None:
+    rig.certificate.airgapped = lambda: answer  # type: ignore[assignment,return-value]
+    with pytest.raises(PublicRouteError):
+        rig.certificate.obtain(NAME)
+
+    def broken() -> str:
+        raise OSError("no ragon")
+
+    rig.certificate.airgapped = broken
+    with pytest.raises(PublicRouteError):
+        rig.certificate.obtain(NAME)
+    assert rig.authority.log == []
+
+
+# -- renewal ----------------------------------------------------------------------------------
+
+
+def test_a_certificate_is_kept_until_a_third_of_its_life_remains(rig: Rig) -> None:
+    rig.certificate.obtain(NAME)
+    before = rig.store.serving(NAME, staging=False)
+    calls = len(rig.authority.log)
+    rig.now += 59 * DAY_S
+    assert rig.certificate.renew_if_due(NAME) == "kept"
+    assert len(rig.authority.log) == calls
+    rig.now += 2 * DAY_S  # 61 days of 90: less than a third remains
+    assert rig.certificate.renew_if_due(NAME) == "renewed"
+    after = rig.store.serving(NAME, staging=False)
+    assert after != before
+    assert (rig.store.state(NAME, staging=False) or {})["renewal_failed"] is False
+
+
+def test_a_renewal_with_no_certificate_yet_obtains_one(rig: Rig) -> None:
+    assert rig.certificate.renew_if_due(NAME) == "renewed"
+    assert rig.certificate.report(NAME) is not None
+
+
+def test_a_failed_renewal_keeps_the_working_certificate_and_says_so(rig: Rig) -> None:
+    rig.certificate.obtain(NAME)
+    before = rig.store.serving(NAME, staging=False)
+    rig.now += 70 * DAY_S
+    rig.authority.knobs.fail_new_order = True
+    assert rig.certificate.renew_if_due(NAME) == "failed"
+    assert rig.store.serving(NAME, staging=False) == before
+    record = rig.store.state(NAME, staging=False) or {}
+    assert record["renewal_failed"] is True
+    assert "rateLimited" in record["last_error"]
+    rig.authority.knobs.fail_new_order = False
+    assert rig.certificate.renew_if_due(NAME) == "renewed"
+    assert (rig.store.state(NAME, staging=False) or {})["renewal_failed"] is False
+
+
+def test_a_failed_renewal_warns_14_days_before_expiry(rig: Rig) -> None:
+    rig.certificate.obtain(NAME)
+    rig.authority.knobs.fail_new_order = True
+    rig.now += 70 * DAY_S
+    rig.certificate.renew_if_due(NAME)
+    report = rig.certificate.report(NAME)
+    assert report is not None and report.level == "ok"  # 20 days left
+    rig.now += 7 * DAY_S  # 13 days left
+    report = rig.certificate.report(NAME)
+    assert report is not None
+    assert report.level == "warning"
+    assert report.lines[0].startswith("WARNING")
+    assert report.banner and report.notice is None
+
+
+# -- expiry (PW-24, owner answer Q110) --------------------------------------------------------
+
+
+def test_an_expired_certificate_keeps_serving_and_is_reported_loudly(rig: Rig) -> None:
+    rig.certificate.obtain(NAME)
+    kept = rig.store.serving(NAME, staging=False)
+    rig.authority.knobs.fail_new_order = True
+    rig.now += 91 * DAY_S
+    assert rig.certificate.renew_if_due(NAME) == "failed"
+    # Never removed, never emptied: the listener keeps the expired certificate.
+    assert rig.store.serving(NAME, staging=False) == kept
+
+    report = rig.certificate.report(NAME)
+    assert report is not None
+    assert report.level == "expired"
+    assert report.lines[0].startswith("EXPIRED")
+    assert report.banner and "expired" in report.banner
+    assert report.notice
+
+
+def test_the_notice_comes_once_at_expiry_and_once_a_day_after(rig: Rig) -> None:
+    rig.certificate.obtain(NAME)
+    rig.authority.knobs.fail_new_order = True
+    rig.now += 91 * DAY_S
+    rig.certificate.renew_if_due(NAME)
+    sent = 0
+    for _hour in range(24 * 5):
+        report = rig.certificate.report(NAME)
+        assert report is not None
+        if report.notice:
+            sent += 1
+            rig.certificate.notice_sent(NAME)
+        rig.now += 3600
+    assert sent == 5  # day 0 (at expiry) and four more in the next 119 hours
+
+
+def test_a_valid_certificate_clears_the_expired_notice(rig: Rig) -> None:
+    rig.certificate.obtain(NAME)
+    rig.now += 100 * DAY_S
+    assert rig.certificate.renew_if_due(NAME) == "renewed"
+    report = rig.certificate.report(NAME)
+    assert report is not None
+    assert (report.level, report.banner, report.notice) == ("ok", None, None)
+    assert (rig.store.state(NAME, staging=False) or {})["last_notice"] is None
+
+
+def test_no_certificate_means_no_report(rig: Rig) -> None:
+    assert rig.certificate.report(NAME) is None
+
+
+def test_a_store_that_refuses_is_a_failed_renewal_not_a_refusal(rig: Rig) -> None:
+    rig.certificate.obtain(NAME)
+    rig.now += 70 * DAY_S
+    kept = rig.store.serving(NAME, staging=False)
+    calls = len(rig.authority.log)
+    rig.store.root.chmod(0o755)
+    assert rig.certificate.renew_if_due(NAME) == "failed"
+    rig.store.root.chmod(0o700)
+    assert len(rig.authority.log) == calls
+    assert rig.store.serving(NAME, staging=False) == kept
+
+
+def test_running_renewal_command_sends_daily_expiry_notices_and_stops_after_recovery(
+    rig, tmp_path, capsys, monkeypatch
+):
+    from dreamference.audit.egress_audit import EgressAudit
+    from dreamference.remote.remote_public_web_admin import PublicWebAdmin
+    from dreamference.remote.remote_public_web_settings import PublicWebSettings
+
+    delivered = []
+
+    class Notice:
+        def send(self, message):
+            delivered.append(message)
+            return True
+
+    class Timer:
+        installs = 0
+
+        @classmethod
+        def install(cls):
+            cls.installs += 1
+            return True
+
+        @staticmethod
+        def state():
+            return "active"
+
+    settings = PublicWebSettings(tmp_path / "web-public.toml")
+    monkeypatch.setattr(
+        "dreamference.remote.remote_public_web_settings.PublicWebSettings", lambda: settings
+    )
+    admin = PublicWebAdmin(rig.certificate, settings, Notice(), Timer)
+    assert EgressAudit._public_web_exceptions() == []
+    assert admin.schedule() == 1 and Timer.installs == 0
+    assert admin.renew() == 0 and not rig.authority.log
+    rig.certificate.obtain(NAME, staging=True)
+    settings.write(NAME, staging=True)
+    assert "staging" in EgressAudit._public_web_exceptions()[0]
+    assert admin.schedule() == 0 and Timer.installs == 1
+    rig.now += 91 * DAY_S
+    rig.authority.knobs.fail_new_order = True
+    assert admin.renew() == 1
+    assert len(delivered) == 1
+    capsys.readouterr()
+    assert admin.status() == 0
+    assert capsys.readouterr().out.startswith("EXPIRED")
+    assert admin.renew() == 1 and len(delivered) == 1
+    rig.now += DAY_S
+    assert admin.renew() == 1 and len(delivered) == 2
+    rig.authority.knobs.fail_new_order = False
+    assert admin.renew() == 0 and len(delivered) == 2
+    assert admin.renew() == 0 and len(delivered) == 2

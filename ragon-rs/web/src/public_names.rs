@@ -1,0 +1,226 @@
+//! PW5: two public names at once (specs/DREAMFERENCE_RAGON_PUBLIC_WEB.md §4.2, PW-22). The project's
+//! name and the user's own domain share the one listener; each has its own certificate file and its
+//! own `Host` and `Origin` check (`public::public_router_names`).
+//!
+//! - `NameSet` is the TLS certificate resolver: it presents the certificate of exactly the server
+//!   name the client asked for. A client that sends no server name, or one that is not served, gets
+//!   no certificate and the handshake fails: there is no default certificate (fail closed), so one
+//!   name's certificate is never shown for another's.
+//! - `challenge_router_names` is port 80 for several names: the HTTP-01 answer and the redirect are
+//!   given only for a served `Host`, and the redirect goes to that host's own name.
+
+use std::collections::BTreeMap;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use axum::Router;
+use axum::extract::Request;
+use axum::http::{StatusCode, header};
+use axum::response::Response;
+use rustls::server::{ClientHello, ResolvesServerCert};
+use rustls::sign::CertifiedKey;
+use tower::ServiceExt;
+
+use crate::public::PublicConfig;
+use crate::public_cert::{CertStore, challenge_only_router, challenge_router};
+
+/// The served names and the certificate store of each.
+#[derive(Debug)]
+pub struct NameSet {
+    stores: BTreeMap<String, Arc<CertStore>>,
+}
+
+impl NameSet {
+    /// None when there is no name, a name is not a valid host name, or a name appears twice.
+    pub fn new(entries: Vec<(String, Arc<CertStore>)>) -> Option<Arc<Self>> {
+        let mut stores = BTreeMap::new();
+        for (name, store) in entries {
+            let config = PublicConfig::new(&name, false)?;
+            if stores.insert(config.name().to_string(), store).is_some() {
+                return None;
+            }
+        }
+        (!stores.is_empty()).then(|| Arc::new(Self { stores }))
+    }
+
+    pub fn names(&self) -> Vec<String> {
+        self.stores.keys().cloned().collect()
+    }
+
+    /// The store of `name`, exact match, case-insensitive; None for a name that is not served.
+    pub fn store(&self, name: &str) -> Option<&Arc<CertStore>> {
+        self.stores.get(&name.trim_end_matches('.').to_ascii_lowercase())
+    }
+}
+
+impl ResolvesServerCert for NameSet {
+    fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        self.store(hello.server_name()?)?.resolve(hello)
+    }
+}
+
+/// TLS 1.2 and 1.3 only, HTTP/1.1, presenting the certificate of the name asked for.
+pub fn names_tls_config(names: Arc<NameSet>) -> io::Result<Arc<rustls::ServerConfig>> {
+    crate::public_cert::reloadable_tls_config(names)
+}
+
+/// `Host` without a port-80 suffix, lowercase; None when absent, repeated or not text.
+fn host_of(request: &Request) -> Option<String> {
+    let mut values = request.headers().get_all(header::HOST).iter();
+    let first = values.next()?;
+    if values.next().is_some() {
+        return None;
+    }
+    let raw = first.to_str().ok()?;
+    if raw.len() > 253 + ":80".len() { return None; }
+    let host = raw.to_ascii_lowercase();
+    Some(host.strip_suffix(":80").map(str::to_string).unwrap_or(host))
+}
+
+/// Port 80 for several names: each served `Host` gets `challenge_router` of its own name (answers
+/// from the node's challenge folder, a redirect to `https://<that name>/`); any other `Host`
+/// gets 404 and no answer from the folder. None when a name is not a valid host name.
+pub fn challenge_router_names(names: &[String], folder: PathBuf) -> Option<Router> {
+    challenge_router_names_pending(names, folder, None)
+}
+
+/// A host with a marker file in `pending` is being issued its first certificate: it gets the
+/// challenge answer only (`challenge_only_router`), read from disk on every request so the marker's
+/// removal ends it at once. The marker must be a regular file (not a link) under a valid host name;
+/// a host without one gets 404 as before.
+fn pending_host(pending: &Path, host: &str) -> bool {
+    if PublicConfig::new(host, false).is_none_or(|config| config.name() != host) {
+        return false;
+    }
+    let file = crate::public_cert::InputDirectory::open(pending).and_then(|dir| dir.regular(host, true));
+    file.is_ok_and(|file| matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
+}
+
+/// `challenge_router_names` plus the challenge-only hosts marked in the `pending` folder.
+pub fn challenge_router_names_pending(names: &[String], folder: PathBuf, pending: Option<PathBuf>) -> Option<Router> {
+    let mut routers = BTreeMap::new();
+    for name in names {
+        let config = PublicConfig::new(name, false)?;
+        routers.insert(config.name().to_string(), challenge_router(config.name(), folder.clone()));
+    }
+    if routers.is_empty() && pending.is_none() {
+        return None;
+    }
+    let routers = Arc::new(routers);
+    let only = challenge_only_router(folder);
+    Some(Router::new().fallback(move |request: Request| {
+        let (routers, only, pending) = (routers.clone(), only.clone(), pending.clone());
+        async move {
+            let host = host_of(&request);
+            if let Some(router) = host.as_ref().and_then(|host| routers.get(host).cloned()) {
+                return router.oneshot(request).await.unwrap_or_else(|never| match never {});
+            }
+            if let (Some(host), Some(pending)) = (host.as_deref(), pending.as_deref()) {
+                if pending_host(pending, host) {
+                    return only.oneshot(request).await.unwrap_or_else(|never| match never {});
+                }
+            }
+            let mut response = Response::new(axum::body::Body::empty());
+            *response.status_mut() = StatusCode::NOT_FOUND;
+            response
+        }
+    }))
+}
+
+/// A single snapshot supplies both HTTP dispatch and the SNI resolver. Only names with a usable
+/// certificate enter it. The challenge-only router remains available while the first pair is issued.
+#[derive(Debug)]
+pub(crate) struct LiveNames {
+    root: PathBuf,
+    primary: String,
+    legacy_primary: std::sync::atomic::AtomicBool,
+    staging: bool,
+    state: std::sync::RwLock<LiveRoutes>,
+}
+
+#[derive(Debug)]
+struct LiveRoutes {
+    stores: BTreeMap<String, Arc<CertStore>>,
+    https: Router,
+    http: Router,
+}
+
+impl LiveNames {
+    pub(crate) fn open(root: PathBuf, primary: &str, staging: bool) -> Arc<Self> {
+        let names = Arc::new(Self {
+            root, primary: primary.to_owned(), staging,
+            legacy_primary: std::sync::atomic::AtomicBool::new(true),
+            state: std::sync::RwLock::new(LiveRoutes {
+                stores: BTreeMap::new(), https: Router::new(), http: Router::new(),
+            }),
+        });
+        names.refresh();
+        if !names.can_serve_tls() {
+            names.legacy_primary.store(false, std::sync::atomic::Ordering::Release);
+        }
+        names
+    }
+
+    fn recorded(&self) -> Vec<String> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Record { project: Option<String>, own: Option<String> }
+        let bytes = match crate::public_cert::read_input(&self.root.join("names.json"), true, 4096) {
+            Ok((bytes, _)) => bytes,
+            Err(e) if e.kind() == io::ErrorKind::NotFound && self.legacy_primary.load(std::sync::atomic::Ordering::Acquire) => {
+                return vec![self.primary.clone()];
+            }
+            Err(_) => return Vec::new(),
+        };
+        self.legacy_primary.store(false, std::sync::atomic::Ordering::Release);
+        let Ok(record) = serde_json::from_slice::<Record>(&bytes) else { return Vec::new() };
+        let names: Vec<_> = [record.project, record.own].into_iter().flatten().collect();
+        if names.len() == 2 && names[0] == names[1] ||
+            names.iter().any(|name| PublicConfig::new(name, false).is_none_or(|cfg| cfg.name() != name)) {
+            return Vec::new();
+        }
+        names
+    }
+
+    pub(crate) fn refresh(&self) {
+        let old = self.state.read().unwrap().stores.clone();
+        let authority = if self.staging { "staging" } else { "production" };
+        let mut stores = BTreeMap::new();
+        for name in self.recorded() {
+            if let Some(store) = old.get(&name) {
+                store.reload();
+                stores.insert(name, store.clone());
+            } else if let Ok(store) = CertStore::open(self.root.join(authority).join(&name).join(crate::public_cert::SERVING)) {
+                stores.insert(name, store);
+            }
+        }
+        let names: Vec<String> = stores.keys().cloned().collect();
+        let configs = names.iter().filter_map(|name| PublicConfig::new(name, !self.staging)).collect();
+        let https = crate::public::public_router_names(configs, crate::public::deny_router())
+            .unwrap_or_else(|| Router::new().fallback(|| async { StatusCode::FORBIDDEN }));
+        let http = challenge_router_names_pending(&names, self.root.join("acme-challenge"), Some(self.root.join("acme-pending")))
+            .expect("validated host names and a pending directory");
+        *self.state.write().unwrap() = LiveRoutes { stores, https, http };
+    }
+
+    pub(crate) fn can_serve_tls(&self) -> bool { !self.state.read().unwrap().stores.is_empty() }
+
+    pub(crate) fn router(self: &Arc<Self>, tls: bool) -> Router {
+        let names = self.clone();
+        Router::new().fallback(move |request: Request| {
+            let router = {
+                let state = names.state.read().unwrap();
+                if tls { state.https.clone() } else { state.http.clone() }
+            };
+            async move { router.oneshot(request).await.unwrap_or_else(|never| match never {}) }
+        })
+    }
+}
+
+impl ResolvesServerCert for LiveNames {
+    fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        let name = hello.server_name()?.to_ascii_lowercase();
+        self.state.read().ok()?.stores.get(&name)?.resolve(hello)
+    }
+}
