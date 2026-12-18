@@ -38,10 +38,12 @@ for ($i = $Shard - 1; $i -lt $units.Count; $i += 4) {
     $cwd = if ($relative) { Join-Path $Source $relative } else { $Source }
     $log = Join-Path $dir.FullName $i
     $process = Start-Process -FilePath $exe -ArgumentList '-test.v','-test.timeout=10m' -WorkingDirectory $cwd -PassThru -NoNewWindow -RedirectStandardOutput "$log.out" -RedirectStandardError "$log.err"
+    $null = $process.Handle
     if (-not $process.WaitForExit(660000)) {
         & taskkill.exe /PID $process.Id /T /F | Out-Null
         $code = 'timeout'
     } else {
+        $process.WaitForExit()
         $code = $process.ExitCode
     }
     "$($unit.package)`t$code" | Add-Content -LiteralPath $summary -Encoding utf8
