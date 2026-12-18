@@ -1,5 +1,6 @@
 // node --test scripts/ask_conformance_drive.test.mjs
 // The driver changes state, so it must refuse any node that was not seeded for the run.
+import { selectRow } from "./ask_conformance_drive.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -209,6 +210,66 @@ test("chat_yes reads both cards before the yes, which would drop the one still w
   const { log, seen } = await twoReviews("chat_yes");
   assert.deepEqual(log.map(line => line.split(" ")[0]), ["cancel", "cancel", "say"]);
   assert.equal(seen.reviews.length, 2);
+});
+
+// A page that draws its rows only once its read is in, some time after the area opened. A
+// locator is the attribute selectors it was made from; a disabled row takes no focus.
+function drawnLater(rows, { after = 30, disabled = false } = {}) {
+  const log = [];
+  let drawn = false;
+  let focused = false;
+  setTimeout(() => { drawn = true; }, after);
+  const sleep = ms => new Promise(done => setTimeout(done, ms));
+  const locator = want => {
+    const found = () => (drawn ? rows.filter(want) : []);
+    return {
+      want,
+      and: other => locator(row => want(row) && other.want(row)),
+      first: () => ({
+        waitFor: async ({ timeout }) => {
+          for (const end = Date.now() + timeout; !found().length && Date.now() < end;) await sleep(5);
+          if (!found().length) throw new Error("timed out");
+        },
+      }),
+      count: async () => found().length,
+      evaluateAll: async () => found().map(row => row["data-ask-row"]),
+      focus: async () => { log.push("focus"); focused = !disabled; },
+      evaluate: async () => focused,
+    };
+  };
+  const click = id => ({ click: async () => { log.push(`click ${id}`); } });
+  return {
+    log,
+    locator: selector => {
+      const attributes = [...selector.matchAll(/\[([a-z-]+)="([^"]*)"\]/g)];
+      return locator(row => attributes.every(([, name, value]) => row[name] === value));
+    },
+    getByTestId: id => ({ ...click(id), first: () => click(id) }),
+  };
+}
+
+const groupRow = name => ({ "data-ask-page": "accounts", "data-ask-id": "node.group.remove", "data-ask-row": name });
+const removeTeam = { page: "accounts", row: ["node.group.remove", "askconf-team"] };
+
+test("the selected row is waited for until the page has drawn it", async () => {
+  const page = drawnLater([groupRow("eng"), groupRow("askconf-team")]);
+  await selectRow(page, removeTeam, 2000);
+  assert.deepEqual(page.log, ["click ask-close", "focus", "click ask-open"]);
+});
+
+test("a row the page never draws is named beside the rows it does draw, within the row's wait", async () => {
+  const page = drawnLater([groupRow("eng")]);
+  const started = Date.now();
+  await assert.rejects(selectRow(page, removeTeam, 100),
+    /no single node.group.remove row for askconf-team \(rows shown: \["eng"\]\)/);
+  assert.ok(Date.now() - started < 1000);
+  assert.deepEqual(page.log, []);
+});
+
+test("a row that takes no focus stops the attempt before the box is opened again", async () => {
+  const page = drawnLater([groupRow("askconf-team")], { disabled: true });
+  await assert.rejects(selectRow(page, removeTeam, 2000), /did not take the focus/);
+  assert.deepEqual(page.log, ["click ask-close", "focus"]);
 });
 
 test("what the page keeps is read without its own sign-in token", async () => {
