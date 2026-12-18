@@ -20,6 +20,12 @@
 //! - **GPU (W10):** a sidecar with a `gpu` reserve is granted it at each start while the reserves
 //!   of the running ones fit the policy's `gpu_budget_mb`, and placed off the GPU otherwise
 //!   (`{gpu_device}` = `cpu`, `RAGON_SIDECAR_GPU=denied`); its exit or stop gives the reserve back.
+//! - **Switch (#1008, `ragon node remote setup` and `remove`):** a sidecar switched off in the
+//!   settings is held off; a start request for it reads the settings' switch again
+//!   ([`Fleet::with_switch`]) and, when they now say on, starts it if its ports are free of every
+//!   sidecar switched on and its share fits the tier's budget with the fleet as it runs
+//!   ([`Fleet::with_budget`]); a stop request for one the settings now switch off holds it off.
+//!   Only the switch is taken: a port or share the settings also change waits for the next start.
 //! - **Status (Q32):** one line per sidecar, `<Label> (<id>): <state>[, detail]`, the Linux node's
 //!   form, and the Admin page's card fields.
 //!
@@ -33,7 +39,7 @@ use std::time::{Duration, Instant};
 
 use crate::core::{self, Engine, Probe, State, Supervisor};
 use crate::json::Value;
-use crate::sidecar::{Bind, EXIT_IDLE, Network, Plan, StartMode};
+use crate::sidecar::{self, Bind, EXIT_IDLE, Network, Plan, StartMode, Tier};
 
 /// Failures within [`CRASH_LOOP_WINDOW`] that stop a sidecar (Q82: five in ten minutes).
 pub const CRASH_LOOP_FAILURES: usize = 5;
@@ -67,6 +73,9 @@ pub type PortCheck = Arc<dyn Fn(u16, Bind) -> Option<PortOwner> + Send + Sync>;
 pub type MemoryOf = Arc<dyn Fn(u32) -> Option<u64> + Send + Sync>;
 /// A healthy sidecar's own detail (its optional `GET /status` answer, interface page I2).
 pub type DetailOf = Arc<dyn Fn(&Plan) -> Option<String> + Send + Sync>;
+/// Whether the settings switch a sidecar on now, read again at each start or stop request
+/// ([`crate::sidecar::switched_on`]); an error when they cannot be read.
+pub type SwitchOf = Arc<dyn Fn(&str) -> Result<bool, String> + Send + Sync>;
 /// How often a healthy sidecar's detail is asked again.
 pub const DETAIL_SAMPLE: Duration = Duration::from_secs(30);
 
@@ -238,6 +247,8 @@ pub struct Member {
     detail: Option<String>,
     /// Why it was last restarted by the fleet itself (over its share), shown while it runs.
     note: Option<String>,
+    /// Why the settings switched it on and it was not started (a port, the budget), shown while off.
+    switch_refused: Option<String>,
 }
 
 impl Member {
@@ -303,6 +314,9 @@ pub struct Fleet {
     last_shed_change: Option<Instant>,
     /// Each member's state as last reported by [`Fleet::changes`].
     told: Vec<String>,
+    switch_of: Option<SwitchOf>,
+    /// The node's tier and the policy's `budget_mb` for it, which a sidecar switched on must fit.
+    budget: Option<(Tier, u64)>,
 }
 
 impl Fleet {
@@ -351,6 +365,7 @@ impl Fleet {
                     memory: None,
                     detail: None,
                     note: None,
+                    switch_refused: None,
                 }
             })
             .collect();
@@ -367,7 +382,22 @@ impl Fleet {
             plenty_since: None,
             last_shed_change: None,
             told: Vec::new(),
+            switch_of: None,
+            budget: None,
         }
+    }
+
+    /// Reads the settings' switch of a sidecar again at each start or stop request for it.
+    pub fn with_switch(mut self, switch_of: SwitchOf) -> Fleet {
+        self.switch_of = Some(switch_of);
+        self
+    }
+
+    /// The tier's sidecar budget (the policy's `budget_mb`) a sidecar switched on must fit, with the
+    /// fleet as it runs; `None` keeps no budget (no descriptors: the handed-over processes alone).
+    pub fn with_budget(mut self, tier: Tier, budget_mb: Option<u64>) -> Fleet {
+        self.budget = budget_mb.map(|mb| (tier, mb));
+        self
     }
 
     /// The status lines of the sidecars whose state changed since the last call (every line on
@@ -451,11 +481,26 @@ impl Fleet {
     }
 
     /// A start request: a sidecar held for demand, a stop request, a crash loop or a shed starts
-    /// again (the operator's call); one switched off in the settings does not.
+    /// again (the operator's call); one switched off in the settings does not, unless the settings,
+    /// read again, now switch it on and it fits ([`Fleet::switch_on`]).
     pub fn request_start(&mut self, id: &str) -> Answer {
         let Some(i) = self.members.iter().position(|m| m.plan.id == id) else {
             return Answer::Refused(format!("no sidecar {id:?} on this node"));
         };
+        // Decided before the on-demand rule below, so a refused switch stops no other sidecar.
+        if self.members[i].hold == Hold::Off {
+            let off = format!("{id} is switched off in the settings");
+            match self.switch_of.as_ref().map(|read| read(id)) {
+                None | Some(Ok(false)) => return Answer::Refused(off),
+                Some(Err(e)) => return Answer::Refused(format!("{off}; they could not be read again: {e}")),
+                Some(Ok(true)) => {
+                    if let Err(why) = self.switch_on(i) {
+                        self.members[i].switch_refused = Some(why.clone());
+                        return Answer::Refused(why);
+                    }
+                }
+            }
+        }
         // One on-demand sidecar at a time (the small tier's budget holds one): starting one stops
         // any other that runs or waits to (a port retry included), which then waits for its next
         // request as after an idle exit.
@@ -485,11 +530,60 @@ impl Fleet {
         }
     }
 
-    /// A stop request: stopped until the next start request.
+    /// The settings switched member I on while the fleet held it off: it is switched on (held for
+    /// its start request) when its ports are free of every sidecar switched on, whatever their order
+    /// in the descriptors' folder, and its share fits the tier's budget with every sidecar switched
+    /// on (running, waiting for demand, stopped, shed or handed over: each may run again without
+    /// another check). Its plan is the one the fleet was built with: a port or share the settings
+    /// also change is taken at the node's next start. Refused: it stays off and nothing else changes.
+    fn switch_on(&mut self, i: usize) -> Result<(), String> {
+        let me = &self.members[i];
+        let on = |j: usize, o: &Member| j != i && o.hold != Hold::Off;
+        for port in &me.plan.ports {
+            let other = self.members.iter().enumerate().find(|(j, o)| on(*j, o) && o.plan.ports.iter().any(|q| q.port == port.port));
+            if let Some((_, other)) = other {
+                return Err(format!(
+                    "{}: port {} is also {}'s; {} (a port setting is taken at the node's next start)",
+                    me.plan.id,
+                    port.port,
+                    other.plan.id,
+                    me.plan.port_remedy(&port.name)
+                ));
+            }
+        }
+        if let Some((tier, budget_mb)) = self.budget {
+            let live: Vec<Plan> = self
+                .members
+                .iter()
+                .enumerate()
+                .filter(|(j, o)| *j == i || on(*j, o))
+                .map(|(_, o)| Plan { enabled: true, ..o.plan.clone() })
+                .collect();
+            if sidecar::shares_at_once(&live) > budget_mb << 20 {
+                return Err(sidecar::over_budget_line(&me.plan.id, me.plan.share_bytes >> 20, tier, budget_mb));
+            }
+        }
+        let m = &mut self.members[i];
+        m.plan.enabled = true;
+        m.switch_refused = None;
+        // Held as one waiting for its start request (its process is stopped while off).
+        m.hold = Hold::Demand;
+        Ok(())
+    }
+
+    /// A stop request: stopped until the next start request; held off when the settings, read
+    /// again, now switch it off (a later start request starts it only once they say on).
     pub fn request_stop(&mut self, id: &str) -> Answer {
+        let switched_off = self.switch_of.as_ref().is_some_and(|read| read(id) == Ok(false));
         match self.members.iter_mut().find(|m| m.plan.id == id) {
             Some(m) => {
-                if m.hold != Hold::Off {
+                if switched_off {
+                    m.plan.enabled = false;
+                    m.switch_refused = None;
+                    if m.hold != Hold::Off {
+                        m.hold_with(Hold::Off);
+                    }
+                } else if m.hold != Hold::Off {
                     m.hold_with(Hold::Requested);
                 }
                 Answer::Done
@@ -696,7 +790,12 @@ pub fn mib(bytes: u64) -> String {
 fn state_text(m: &Member, now: Instant) -> String {
     let snap = m.sup.snapshot(now);
     match &m.hold {
-        Hold::Off => return "off (switched off in the settings)".into(),
+        Hold::Off => {
+            return match &m.switch_refused {
+                Some(why) => format!("off (switched on in the settings, not started: {why})"),
+                None => "off (switched off in the settings)".into(),
+            };
+        }
         Hold::Demand => return "on demand: not running".into(),
         Hold::Requested => return "stopped (stop request)".into(),
         Hold::CrashLoop(why) => return format!("{why}; `ragon server sidecar start {}` tries again", m.plan.id),
@@ -1081,6 +1180,138 @@ mod tests {
         f.tick(now + PORT_RECHECK * 2);
         assert_eq!(f.member("voice").unwrap().hold(), &Hold::Demand);
         assert!(f.member("images").unwrap().running() && voice.0.lock().unwrap().starts == 0);
+    }
+
+    /// The settings' switch per id, as `ragon node remote setup` and `remove` leave it.
+    fn switches(on: &[(&str, bool)]) -> (Arc<Mutex<BTreeMap<String, bool>>>, SwitchOf) {
+        let map = Arc::new(Mutex::new(on.iter().map(|(id, b)| (id.to_string(), *b)).collect::<BTreeMap<_, _>>()));
+        let read = map.clone();
+        (map, Arc::new(move |id: &str| read.lock().unwrap().get(id).copied().ok_or_else(|| format!("no switch for {id}"))))
+    }
+
+    fn handed(id: &str, tier: Tier) -> Plan {
+        let folders = Folders { install: PathBuf::new(), data_root: PathBuf::from("/d/node"), state: PathBuf::from("/d/node") };
+        crate::sidecar::Descriptor::process(id, &["ragon".into(), id.into()])
+            .unwrap()
+            .plan(&Policy::parse(POLICY, "p").unwrap(), &Settings::default(), tier, &folders)
+            .unwrap()
+    }
+
+    #[test]
+    fn a_start_request_reads_the_switch_again_and_starts_a_sidecar_the_settings_now_switch_on() {
+        let (map, read) = switches(&[("images", false)]);
+        let off = plan("images", 8768, Tier::Large, r#"{"images": {"enabled": false}}"#);
+        let mut f = fleet(vec![off], &[healthy_script()], Arc::default()).with_switch(read);
+        let now = Instant::now();
+        f.tick(now);
+        assert_eq!(f.request_start("images"), Answer::Refused("images is switched off in the settings".into()));
+        map.lock().unwrap().insert("images".into(), true);
+        assert_eq!(f.request_start("images"), Answer::Done);
+        f.tick(now);
+        f.tick(now + Duration::from_secs(1));
+        assert!(f.status_lines(now)[0].starts_with("L-images (images): running"), "{:?}", f.status_lines(now));
+        assert!(f.member("images").unwrap().plan.enabled);
+        assert_eq!(f.state(now).as_array().and_then(|a| a[0].get("enabled").cloned()), Some(Value::Bool(true)));
+    }
+
+    #[test]
+    fn an_unreadable_switch_keeps_the_sidecar_off_and_says_why() {
+        let (_, read) = switches(&[]);
+        let off = plan("images", 8768, Tier::Large, r#"{"images": {"enabled": false}}"#);
+        let mut f = fleet(vec![off], &[healthy_script()], Arc::default()).with_switch(read);
+        assert_eq!(
+            f.request_start("images"),
+            Answer::Refused("images is switched off in the settings; they could not be read again: no switch for images".into())
+        );
+        assert_eq!(f.member("images").unwrap().hold(), &Hold::Off);
+    }
+
+    #[test]
+    fn a_stop_request_for_a_sidecar_the_settings_switch_off_holds_it_off_across_start_requests() {
+        let (map, read) = switches(&[("images", true)]);
+        let mut f = fleet(vec![plan("images", 8768, Tier::Large, "")], &[healthy_script()], Arc::default()).with_switch(read);
+        let now = Instant::now();
+        f.tick(now);
+        f.tick(now + Duration::from_secs(1));
+        assert!(f.member("images").unwrap().running());
+        // Switched on still: an ordinary stop request, which the next start request undoes.
+        assert_eq!(f.request_stop("images"), Answer::Done);
+        assert_eq!(f.member("images").unwrap().hold(), &Hold::Requested);
+        assert_eq!(f.request_start("images"), Answer::Done);
+        f.tick(now + Duration::from_secs(2));
+        assert!(f.member("images").unwrap().running());
+        map.lock().unwrap().insert("images".into(), false);
+        assert_eq!(f.request_stop("images"), Answer::Done);
+        let m = f.member("images").unwrap();
+        assert!(m.hold() == &Hold::Off && !m.running() && !m.plan.enabled, "{:?}", m.hold());
+        for later in 3..6 {
+            assert_eq!(f.request_start("images"), Answer::Refused("images is switched off in the settings".into()));
+            f.tick(now + Duration::from_secs(later));
+            assert_eq!(f.status_lines(now)[0], "L-images (images): off (switched off in the settings)");
+        }
+        map.lock().unwrap().insert("images".into(), true);
+        assert_eq!(f.request_start("images"), Answer::Done);
+        f.tick(now + Duration::from_secs(10));
+        assert!(f.member("images").unwrap().running());
+    }
+
+    #[test]
+    fn a_switch_on_is_refused_with_the_budget_line_when_the_live_fleet_has_no_room() {
+        // 64 GB: searxng always (1024), night handed over (512), images on demand (1024, rank 1):
+        // 2560 MB at once. A fresh plan of the settings would drop images (the lowest rank) to make
+        // room; the live fleet keeps it, so the 512 MB of "remote" do not fit 2560.
+        let (map, read) = switches(&[("remote", true), ("searxng", true), ("images", true)]);
+        let plans = vec![
+            plan("images", 8768, Tier::Small, ""),
+            plan("remote", 8770, Tier::Small, r#"{"remote": {"enabled": false}}"#),
+            plan("searxng", 8769, Tier::Small, ""),
+            handed("night", Tier::Small),
+        ];
+        let scripts: Vec<Script> = (0..4).map(|_| healthy_script()).collect();
+        let mut f = fleet(plans, &scripts, Arc::default()).with_switch(read).with_budget(Tier::Small, Some(2560));
+        let now = Instant::now();
+        f.tick(now);
+        // A stopped sidecar may start again without a check: it still counts.
+        assert_eq!(f.request_stop("searxng"), Answer::Done);
+        let why = "remote: not started: with its 512 MB share the sidecars would exceed the 64 GB tier's 2560 MB";
+        assert_eq!(f.request_start("remote"), Answer::Refused(why.into()));
+        assert_eq!(f.member("remote").unwrap().hold(), &Hold::Off);
+        assert_eq!(f.member("images").unwrap().hold(), &Hold::Demand, "nothing else changes");
+        assert_eq!(f.member("searxng").unwrap().hold(), &Hold::Requested);
+        assert_eq!(f.member("night").unwrap().hold(), &Hold::None);
+        let line = f.status_lines(now).into_iter().find(|l| l.contains("(remote)")).unwrap();
+        assert_eq!(line, format!("L-remote (remote): off (switched on in the settings, not started: {why})"));
+        // Room made by switching another one off: it fits.
+        map.lock().unwrap().insert("searxng".into(), false);
+        assert_eq!(f.request_stop("searxng"), Answer::Done);
+        assert_eq!(f.request_start("remote"), Answer::Done);
+        f.tick(now + Duration::from_secs(1));
+        assert!(f.member("remote").unwrap().running());
+        let line = f.status_lines(now).into_iter().find(|l| l.contains("(remote)")).unwrap();
+        assert!(!line.contains("not started"), "{line}");
+    }
+
+    #[test]
+    fn a_switch_on_checks_its_ports_against_every_sidecar_switched_on_whatever_their_order() {
+        // "aaa" comes first in the descriptors' folder; "zzz" was switched on and holds the port.
+        let (map, read) = switches(&[("aaa", true), ("zzz", true)]);
+        let plans = vec![plan("aaa", 8768, Tier::Large, r#"{"aaa": {"enabled": false}}"#), plan("zzz", 8768, Tier::Large, "")];
+        let mut f = fleet(plans, &[healthy_script(), healthy_script()], Arc::default()).with_switch(read);
+        let now = Instant::now();
+        f.tick(now);
+        assert!(f.member("zzz").unwrap().running());
+        let why = "aaa: port 8768 is also zzz's; set sidecars.json: \"aaa\".ports.\"http\" to another port (a port setting is taken at the node's next start)";
+        assert_eq!(f.request_start("aaa"), Answer::Refused(why.into()));
+        assert_eq!(f.member("aaa").unwrap().hold(), &Hold::Off);
+        assert!(f.member("zzz").unwrap().running(), "the live one is left alone");
+        // A stopped one still holds its port (it may start again); one switched off does not.
+        assert_eq!(f.request_stop("zzz"), Answer::Done);
+        assert_eq!(f.request_start("aaa"), Answer::Refused(why.into()));
+        map.lock().unwrap().insert("zzz".into(), false);
+        assert_eq!(f.request_stop("zzz"), Answer::Done);
+        assert_eq!(f.request_start("aaa"), Answer::Done);
+        f.tick(now + Duration::from_secs(1));
+        assert!(f.member("aaa").unwrap().running());
     }
 
     #[test]
