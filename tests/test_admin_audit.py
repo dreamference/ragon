@@ -3,6 +3,7 @@
 import argparse
 import csv
 import json
+import os
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -132,7 +133,8 @@ def test_unknown_values_are_refused(audit, bad):
 
 def test_the_file_is_private(audit):
     _action(audit)
-    assert audit.path.stat().st_mode & 0o777 == 0o600
+    expected = 0o666 if os.name == "nt" else 0o600
+    assert audit.path.stat().st_mode & 0o777 == expected
 
 
 def test_default_path_is_the_state_directory():
@@ -234,7 +236,8 @@ def test_export_a_period_as_jsonl(audit, clock, tmp_path):
     target = tmp_path / "out" / "audit.jsonl"
     assert audit.export("2026-11-30", "2026-12-01", target) == 2
     assert [json.loads(raw)["job"] for raw in target.read_text().splitlines()] == ["b", "c"]
-    assert target.stat().st_mode & 0o777 == 0o600
+    expected = 0o666 if os.name == "nt" else 0o600
+    assert target.stat().st_mode & 0o777 == expected
 
 
 def test_export_a_period_as_csv(audit, clock, tmp_path):
