@@ -1,5 +1,7 @@
 """ModelDownloader refusals and fallbacks the other downloader tests do not reach."""
 
+import os
+import subprocess
 import types
 from pathlib import Path
 
@@ -111,8 +113,17 @@ def test_the_size_of_a_cached_model_in_terabytes(tmp_path, monkeypatch):
     monkeypatch.setattr(ModelDownloader, "get_hf_cache_dir", classmethod(lambda cls: tmp_path))
     blob = tmp_path / "models--some-org--some-model" / "blobs" / "x"
     blob.parent.mkdir(parents=True)
-    with blob.open("wb") as handle:
-        handle.truncate(3 << 39)  # a sparse 1.5 TB file
+    if os.name == "nt":
+        blob.write_bytes(b"")
+        subprocess.run(
+            ["fsutil", "sparse", "setflag", str(blob), "1"], check=True, capture_output=True
+        )
+        subprocess.run(
+            ["fsutil", "file", "seteof", str(blob), str(3 << 39)], check=True, capture_output=True
+        )
+    else:
+        with blob.open("wb") as handle:
+            handle.truncate(3 << 39)  # a sparse 1.5 TB file
     assert ModelDownloader._get_cache_size(KEY) == "1.5 TB"
 
 
