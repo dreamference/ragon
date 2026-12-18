@@ -453,7 +453,7 @@
   "admin.developer.developerText.statusUnavailable": "لا تتوفّر حالة معيار SWE-bench.",
   "admin.developer.developerText.pinOneOf": "حدّد صورة واحدة على الأقل للقبول أو فعّل «تثبيت الصور الجديدة غير المثبّتة».",
   "admin.developer.developerText.runAtMostOne": "اختر نماذج محددة أو قائمة فرعية، وليس كليهما معًا.",
-  "admin.developer.developerText.invalidInstances": "أدخل معرّفات النماذج بصيغة owner__repo-number مفصولة بفواصل أو مسافات.",
+  "admin.developer.developerText.invalidInstances": "أدخل معرّفات المثيلات بصيغة owner__repo-number مفصولة بفواصل أو مسافات.",
   "admin.developer.developerText.advancedOptions": "خيارات متقدمة",
   "admin.developer.developerText.networkNote": "يتطلّب اتصالًا بالشبكة (يُرفض عند العزل).",
   "admin.developer.developerText.auditEgress": "تشغيل تدقيق الإصدار",
