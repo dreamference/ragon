@@ -129,7 +129,8 @@
           var error = data && data.error;
           var detail = (data && data.error_description) || (error && typeof error === "object" ? (error.message || error.code) : error);
           if (detail) console.warn("Ragon account API " + r.status + ": " + detail);
-          var err = new Error(t("access.js.requestFailed", "Request failed ({status}).", { status: r.status }));
+          var relay = error && typeof error === "object" && error.code === "accounts_unavailable" ? relayText(error.reason) : "";
+          var err = new Error(relay || t("access.js.requestFailed", "Request failed ({status}).", { status: r.status }));
           err.status = r.status;
           throw err;
         }
