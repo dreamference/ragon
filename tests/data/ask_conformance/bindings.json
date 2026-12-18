@@ -1,7 +1,6 @@
 {
  "accounts.group-members": "node.group.set.members",
  "accounts.group-name": "node.group.set.group",
- "accounts.groups": "node.group.list",
  "accounts.invite-expiry": "node.user.invite.expires",
  "accounts.invite-group": "node.user.invite.group",
  "accounts.invite-note": "node.user.invite.note",
