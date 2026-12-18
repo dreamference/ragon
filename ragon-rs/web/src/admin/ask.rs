@@ -434,13 +434,27 @@ impl LoopbackModel {
     }
 }
 
+/// The chat request the box sends. Thinking is off: the box wants one short JSON object, and on a
+/// thinking model the reasoning took most of the answer's tokens and time, so answers ran out as
+/// "model busy" or were cut off.
+pub fn completion_body(model: &str, messages: Vec<Value>) -> Value {
+    json!({
+        "model": model,
+        "messages": messages,
+        "max_tokens": MODEL_ANSWER_TOKENS,
+        "temperature": 0,
+        "stream": false,
+        "chat_template_kwargs": { "enable_thinking": false },
+    })
+}
+
 impl Model for LoopbackModel {
     fn complete<'a>(&'a self, messages: Vec<Value>) -> BoxFuture<'a, Result<String, ModelError>> {
         Box::pin(async move {
             // Ask the server which model it serves, never the configuration.
             let (_, models) = self.exchange("GET", "/v1/models", None, PROBE_TIMEOUT).await?;
             let model = models.pointer("/data/0/id").and_then(Value::as_str).ok_or(ModelError::Down)?.to_string();
-            let body = json!({ "model": model, "messages": messages, "max_tokens": MODEL_ANSWER_TOKENS, "temperature": 0, "stream": false });
+            let body = completion_body(&model, messages);
             let (_, answer) = self.exchange("POST", "/v1/chat/completions", Some(&body), MODEL_TIMEOUT).await?;
             answer.pointer("/choices/0/message/content").and_then(Value::as_str).map(str::to_string).ok_or(ModelError::Down)
         })
