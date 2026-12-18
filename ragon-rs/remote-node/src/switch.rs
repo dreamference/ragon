@@ -2,7 +2,12 @@
 //! nothing of remote access runs until its owner sets it up). The node policy ships the three
 //! switched off; the node's settings file (`sidecars.json`, interfaces I1) switches them on, and a
 //! start or stop request (`ragon server sidecar start|stop <id>`, I2) makes the running supervisor
-//! read the settings again for that sidecar (`ragon_supervisor::fleet::Fleet::switch`).
+//! read the settings again for that sidecar.
+//!
+//! A stop is always asked for, whatever the state file says: a sidecar that is starting, not
+//! answering or waiting to restart reads as not healthy there, and only the request holds it. A
+//! stop is done when the supervisor has taken the request (the file is gone) and the sidecar's
+//! process has ended (`running` false in its card).
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -10,7 +15,7 @@ use std::time::{Duration, Instant};
 use ragon_supervisor::json::{self, Value};
 
 use crate::paths::{SERVER_SIDECAR, STATE_SIDECAR};
-use crate::status::{STATE_FILE, TUNNEL_SIDECAR, sidecar_word};
+use crate::status::{Card, STATE_FILE, TUNNEL_SIDECAR, card, sidecar_word};
 
 /// The node's settings file, in the supervisor's data root (`ragon_supervisor::sidecar::SETTINGS_FILE`).
 pub const SETTINGS_FILE: &str = "sidecars.json";
@@ -66,38 +71,111 @@ pub fn switch(state_dir: &Path, ids: &[&str], on: bool) -> Result<(), String> {
     written.map_err(|e| format!("Cannot write {}: {e}", path.display()))
 }
 
+/// How long the running supervisor may take to pick a request up (it looks every two seconds).
+pub const TAKE_WAIT: Duration = Duration::from_secs(10);
+
+fn request_path(state_dir: &Path, start: bool, id: &str) -> PathBuf {
+    state_dir.join(format!("{REQUEST_PREFIX}{}-{id}", if start { "start" } else { "stop" }))
+}
+
 /// Leaves a start or stop request for the supervisor (what `ragon server sidecar start|stop` does).
 pub fn request(state_dir: &Path, start: bool, id: &str) -> Result<(), String> {
-    let path = state_dir.join(format!("{REQUEST_PREFIX}{}-{id}", if start { "start" } else { "stop" }));
+    let path = request_path(state_dir, start, id);
     std::fs::write(&path, b"").map_err(|e| format!("Cannot leave the request at {}: {e}", path.display()))
 }
 
 /// The sidecar's word in the supervisor's state file ([`sidecar_word`]).
 pub fn state_of(state_dir: &Path, id: &str) -> String {
-    sidecar_word(std::fs::read_to_string(state_dir.join(STATE_FILE)).ok().as_deref(), id)
+    sidecar_word(read_state(state_dir).as_deref(), id)
 }
 
-/// Waits until the state file says `wanted(word)`; the last word on timeout.
-pub fn wait_for(state_dir: &Path, id: &str, wanted: impl Fn(&str) -> bool, within: Duration) -> Result<(), String> {
+/// The sidecar's card in the supervisor's state file ([`card`]).
+pub fn card_of(state_dir: &Path, id: &str) -> Option<Card> {
+    card(read_state(state_dir).as_deref(), id)
+}
+
+fn read_state(state_dir: &Path) -> Option<String> {
+    std::fs::read_to_string(state_dir.join(STATE_FILE)).ok()
+}
+
+/// Waits until `wanted(card)` (None: the file does not name it); the last word on timeout.
+pub fn wait_for(state_dir: &Path, id: &str, wanted: impl Fn(Option<&Card>) -> bool, within: Duration) -> Result<(), String> {
     let deadline = Instant::now() + within;
     loop {
-        let word = state_of(state_dir, id);
-        if wanted(&word) {
+        if wanted(card_of(state_dir, id).as_ref()) {
             return Ok(());
         }
         if Instant::now() >= deadline {
             return Err(format!(
-                "the node's supervisor reports {id} as {word} after {} s (is the node running? `ragon server status`)",
+                "the node's supervisor reports {id} as {} after {} s (is the node running? `ragon server status`)",
+                state_of(state_dir, id),
                 within.as_secs()
             ));
         }
-        std::thread::sleep(Duration::from_millis(500));
+        std::thread::sleep(Duration::from_millis(200));
     }
 }
 
-/// Not running in any sense: stopped, switched off, or not planned at all.
-pub fn not_running(word: &str) -> bool {
-    word != "running" && word != "starting" && word != "not answering"
+/// Whether the supervisor took the request within [`TAKE_WAIT`] (or `within`, when shorter).
+fn taken(state_dir: &Path, start: bool, id: &str, within: Duration) -> bool {
+    let path = request_path(state_dir, start, id);
+    let deadline = Instant::now() + within.min(TAKE_WAIT);
+    while path.exists() {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    true
+}
+
+/// How a stop ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stopped {
+    /// The supervisor took the request and the sidecar's process has ended.
+    Done,
+    /// No supervisor took the request (the node is not running, so neither is the sidecar); the
+    /// request is taken back.
+    NoSupervisor,
+}
+
+/// Asks the supervisor to stop `id`, whatever its state file says, and waits until it took the
+/// request and the process ended. A stop request holds the sidecar until the next start request,
+/// a restart that was waiting included.
+pub fn stop(state_dir: &Path, id: &str, within: Duration) -> Result<Stopped, String> {
+    request(state_dir, false, id)?;
+    if !taken(state_dir, false, id, within) {
+        let _ = std::fs::remove_file(request_path(state_dir, false, id));
+        return Ok(Stopped::NoSupervisor);
+    }
+    wait_for(state_dir, id, |card| card.is_none_or(|c| !c.running), within)?;
+    Ok(Stopped::Done)
+}
+
+/// Switches `id` on in the settings, asks the supervisor to start it and waits until its process
+/// runs.
+pub fn start(state_dir: &Path, id: &str, within: Duration) -> Result<(), String> {
+    switch(state_dir, &[id], true)?;
+    request(state_dir, true, id)?;
+    if !taken(state_dir, true, id, within) {
+        let _ = std::fs::remove_file(request_path(state_dir, true, id));
+        return Err(format!("the node's supervisor did not take the start request for {id} (is the node running? `ragon server status`)"));
+    }
+    wait_for(state_dir, id, |card| card.is_some_and(|c| c.running), within).map_err(|why| {
+        if card_of(state_dir, id).is_some_and(|c| !c.enabled) {
+            format!("the node's supervisor keeps {id} switched off: it did not take the settings' switch while it runs ({why})")
+        } else {
+            why
+        }
+    })
+}
+
+/// [`stop`] then [`start`]: a sidecar that reads its files only when it starts (the control plane's
+/// certificate and configuration) serves the new ones. A stop that no supervisor takes is fine
+/// here; the start then says the node is not running.
+pub fn restart(state_dir: &Path, id: &str, within: Duration) -> Result<(), String> {
+    stop(state_dir, id, within)?;
+    start(state_dir, id, within)
 }
 
 #[cfg(test)]
@@ -146,11 +224,18 @@ mod tests {
         request(&state, false, TUNNEL_SIDECAR).unwrap();
         assert!(state.join("sidecar-start-netbird-server").is_file());
         assert!(state.join("sidecar-stop-netbird-tunnel").is_file());
-        std::fs::write(state.join(STATE_FILE), r#"[{"id": "netbird-server", "state": "running", "enabled": true}]"#).unwrap();
-        assert!(wait_for(&state, SERVER_SIDECAR, |w| w == "running", Duration::from_secs(1)).is_ok());
-        let late = wait_for(&state, TUNNEL_SIDECAR, |w| w == "running", Duration::from_millis(600)).unwrap_err();
+        std::fs::write(state.join(STATE_FILE), r#"[{"id": "netbird-server", "state": "running", "running": true, "enabled": true}]"#).unwrap();
+        assert!(wait_for(&state, SERVER_SIDECAR, |c| c.is_some_and(|c| c.running), Duration::from_secs(1)).is_ok());
+        let late = wait_for(&state, TUNNEL_SIDECAR, |c| c.is_some(), Duration::from_millis(600)).unwrap_err();
         assert!(late.contains("netbird-tunnel as not installed"), "{late}");
-        assert!(wait_for(&state, TUNNEL_SIDECAR, not_running, Duration::from_secs(1)).is_ok());
+        // Nobody takes the requests: a stop says so and takes its request back; a start fails.
+        std::fs::remove_file(state.join("sidecar-stop-netbird-tunnel")).unwrap();
+        std::fs::remove_file(state.join("sidecar-start-netbird-server")).unwrap();
+        assert_eq!(stop(&state, TUNNEL_SIDECAR, Duration::from_millis(500)), Ok(Stopped::NoSupervisor));
+        assert!(!state.join("sidecar-stop-netbird-tunnel").exists(), "taken back");
+        let none = start(&state, TUNNEL_SIDECAR, Duration::from_millis(500)).unwrap_err();
+        assert!(none.contains("did not take the start request"), "{none}");
+        assert!(!state.join("sidecar-start-netbird-tunnel").exists(), "taken back");
         let _ = std::fs::remove_dir_all(&root);
     }
 
