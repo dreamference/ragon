@@ -7,6 +7,7 @@ from contextlib import suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Final, cast
 
+IPV6_MARK: Final[str] = ":"
 ADMISSION_SECONDS: Final[float] = 0.05
 READ_SECONDS: Final[float] = 15.0
 BUSY_BODY: Final[bytes] = b'{"error":"sidecar busy"}'
@@ -27,6 +28,9 @@ class SidecarHTTPServer(ThreadingHTTPServer):
     ) -> None:
         """Install the admission lock before binding the listener."""
         self._active = threading.Lock()
+        # An IPv6 loopback literal needs an IPv6 listener; the default family is IPv4.
+        if IPV6_MARK in address[0]:
+            self.address_family = socket.AF_INET6
         super().__init__(address, handler)
 
     def process_request(

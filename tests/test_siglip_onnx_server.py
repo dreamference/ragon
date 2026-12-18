@@ -96,6 +96,17 @@ def test_only_loopback_may_be_bound():
         serve(StubSiglipBackend(), host="0.0.0.0", port=0)
 
 
+def test_the_ipv6_loopback_may_be_bound():
+    try:
+        ipv6 = serve(StubSiglipBackend(), host="::1", port=0)
+    except OSError:
+        pytest.skip("no IPv6 loopback on this host")
+    try:
+        assert ipv6.server_address[0] == "::1"
+    finally:
+        ipv6.server_close()
+
+
 def test_preprocess_is_224_channels_first_scaled():
     array = preprocess_image(png((255, 255, 255)))
     assert array.shape == (3, 224, 224)
