@@ -39,10 +39,10 @@ ragon-serve explicitly.
 
 What it gives you:
 
-- **Paged KV cache and four conversations at once** (<strong class="new-0910">New in 0.9.10</strong>): `ragon-serve` uses a paged KV pool by default, supporting the model's full 262,144-token window and giving each of four concurrent sessions a 196,608-token context in the default setup. A fourth task, a phone chat or the desktop app's second window does not queue behind the others.
-- **Copy-on-write true fork** (<strong class="new-0910">New in 0.9.10</strong>): branching a conversation or running parallel attempts shares existing KV pages copy-on-write instead of reading the prompt again (`0.630 s` base first token at `10K x 8` on DGX Spark; `0.483 s` batch-gap candidate in final testing vs `0.606 s` on SGLang; final figures come with the release).
-- **Single-session scratch trim on Windows HIP** (<strong class="new-0910">New in 0.9.10</strong>): starting the Windows HIP server with `--sessions 1` omits side-prefill scratch buffers that only multi-session servers use (in final testing on the release head).
-- **Memory sized at start** from what the machine has free (see [Memory](#memory)), with a plain-words start refusal on **32 GiB** hosts (<strong class="new-0910">New in 0.9.10</strong>).
+- **Paged KV cache and four conversations at once**: `ragon-serve` uses a paged KV pool by default, supporting the model's full 262,144-token window and giving each of four concurrent sessions a 196,608-token context in the default setup. A fourth task, a phone chat or the desktop app's second window does not queue behind the others.
+- **Copy-on-write true fork**: branching a conversation or running parallel attempts shares existing KV pages copy-on-write instead of reading the prompt again (`0.630 s` base first token at `10K x 8` on DGX Spark; `0.483 s` batch-gap candidate in final testing vs `0.606 s` on SGLang; final figures come with the release).
+- **Single-session scratch trim on Windows HIP**: starting the Windows HIP server with `--sessions 1` omits side-prefill scratch buffers that only multi-session servers use (in final testing on the release head).
+- **Memory sized at start** from what the machine has free (see [Memory](#memory)), with a plain-words start refusal on **32 GiB** hosts.
 - **Conversations take fair turns**: a long prompt being read does not stall the answers of the
   others.
 - **A small image**: ragon-serve's Docker image is under 1 GB, against SGLang's 34 GB, so the first
@@ -81,9 +81,9 @@ host would be left without room (the check described in [Troubleshooting](#troub
 
 What this means in practice:
 
-- **64 GB entry tier and 128 GB full tier** (<strong class="new-0910">New in 0.9.10</strong>): on an Apple silicon Mac the server fits the number of conversations to the memory that is free when it starts and says so on its start line. A 64 GB Mac starts two conversations of 131,072 tokens, or one when other apps hold memory; a 128 GB Mac starts four of 262,144 when idle and fewer with apps open; a 256 GB Mac starts eight. Ask the running server (`/metrics`, the Admin page) for the number it started with.
-- **A Mac with 32 GB starts with a warning** (<strong class="new-0910">New in 0.9.10</strong>): it is below the 36 GB the model is sized for. The server starts and prints the warning with what it started with, and the Admin page shows it as a problem on that node; expect one short conversation at a time. Requests are still refused with the `host_memory_low` reason when memory runs short, so the machine stays usable.
-- **32 GiB hosts other than Macs are refused in plain words** (<strong class="new-0910">New in 0.9.10</strong>): starting `ragon-serve` on a 32 GiB machine (a Mac starts with the warning above) exits with status `3` and one plain sentence naming the installed memory, the host reserve and what the 27B model needs.
+- **64 GB entry tier and 128 GB full tier**: on an Apple silicon Mac the server fits the number of conversations to the memory that is free when it starts and says so on its start line. A 64 GB Mac starts two conversations of 131,072 tokens, or one when other apps hold memory; a 128 GB Mac starts four of 262,144 when idle and fewer with apps open; a 256 GB Mac starts eight. Ask the running server (`/metrics`, the Admin page) for the number it started with.
+- **A Mac with 32 GB starts with a warning**: it is below the 36 GB the model is sized for. The server starts and prints the warning with what it started with, and the Admin page shows it as a problem on that node; expect one short conversation at a time. Requests are still refused with the `host_memory_low` reason when memory runs short, so the machine stays usable.
+- **32 GiB hosts other than Macs are refused in plain words**: starting `ragon-serve` on a 32 GiB machine (a Mac starts with the warning above) exits with status `3` and one plain sentence naming the installed memory, the host reserve and what the 27B model needs.
 - Free memory before you start the server for the best result; closing the desktop session on the
   machine recovers the most.
 - The context a conversation can reach is not reduced; what shrinks on a loaded machine is the number
@@ -111,7 +111,7 @@ share with each other. The scope is a hash: the server never sees the repository
 the header carries nothing readable.
 
 - It saves reading time only. Whether a beginning was reused never changes the answer.
-- **`--auto-prefix` is off by default** (<strong class="new-0910">New in 0.9.10</strong>): a request that carries no `X-Ragon-Share-Scope` header shares only within its own conversation (or within its active LoRA adapter scope when `--auto-prefix` is explicitly enabled on the server).
+- **`--auto-prefix` is off by default**: a request that carries no `X-Ragon-Share-Scope` header shares only within its own conversation (or within its active LoRA adapter scope when `--auto-prefix` is explicitly enabled on the server).
 - Nothing leaves the machine: the shared store is memory of the model server on this node.
 
 <!-- TODO: confirm against the pinned engine that a request
@@ -141,7 +141,7 @@ SGLang keeps its own limits and settings, below.
 
 | What you see | What it means | What to do |
 |---|---|---|
-| `ragon-serve` exits with status `3` naming installed memory, host reserve and model GiB (<strong class="new-0910">New in 0.9.10</strong>) | The machine has 32 GiB and is not a Mac (a 32 GB Mac starts with a warning) | Use the machine as a client connected to a 64 GB+ node ([Nodes](../nodes/overview.md)) |
+| `ragon-serve` exits with status `3` naming installed memory, host reserve and model GiB | The machine has 32 GiB and is not a Mac (a 32 GB Mac starts with a warning) | Use the machine as a client connected to a 64 GB+ node ([Nodes](../nodes/overview.md)) |
 | `server start` says "Not enough memory to start ragon-serve" and prints a plan, the load peak and the missing amount | The plan for four conversations at 196,608 tokens, plus the load peak, does not fit in the memory free now | Free memory (close the desktop session, stop other large services), or `ragon-admin server start --engine sglang` |
 | `server start` reports a failed NVFP4 or tool-call check and prints the way back | The engine started but its output failed a check | Run the printed `--engine sglang` command, and report it with `ragon-admin server logs` |
 | A request is answered with HTTP 503 and a `host_memory_low` reason | The machine is nearly out of memory; the server refuses new work to protect the host | Free memory and retry; the work already running continues |
