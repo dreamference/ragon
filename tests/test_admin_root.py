@@ -24,8 +24,15 @@ from dreamference.node.node_service_file import NodeServiceFile
 from dreamference.vllm_server.host_root_helper import HostRootHelper
 
 pytestmark = [
+    pytest.mark.skipif(
+        os.name != "posix",
+        reason="HostRootHelper (/usr/local/sbin/ragon-node-root) is a Linux/POSIX sudoers shell helper",
+    ),
     pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="needs ssh-keygen"),
-    pytest.mark.skipif(os.geteuid() == 0, reason="the helper would really run as root"),
+    pytest.mark.skipif(
+        hasattr(os, "geteuid") and os.geteuid() == 0,
+        reason="the helper would really run as root",
+    ),
 ]
 
 NODE = "node-a"

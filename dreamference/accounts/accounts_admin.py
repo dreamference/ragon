@@ -485,7 +485,11 @@ class AccountsAdmin:
         backup and the manifest get back everything root owns in them
         (`AccountsThreadMove.hand_back`). Nothing happens unless this process is root.
         """
-        before = AccountsThreadMove.owned_by_root(home) if os.geteuid() == 0 else frozenset()
+        before = (
+            AccountsThreadMove.owned_by_root(home)
+            if hasattr(os, "geteuid") and os.geteuid() == 0
+            else frozenset()
+        )
         try:
             yield
         finally:
