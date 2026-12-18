@@ -484,6 +484,26 @@ def test_the_patches_stay_small():
     assert sum(sizes.values()) - sign_in_growth < 129_700
 
 
+def test_remote_control_is_shown_and_its_host_check_takes_only_the_pinned_primary():
+    # Patch 0007 re-pointed (REMOTE_SESSIONS §7.4, D3): nothing hides `remote-control` any more,
+    # and the relay's host check gains one https arm for the host the launcher names in
+    # RAGON_PRIMARY_HOST (auth::codex_env, a pinned https gate only). The plain http arm, loopback
+    # only, is untouched, so plain http to another machine stays refused.
+    text = Path(
+        next(p for p in CodexBrandedBuilder.patches() if Path(p).name.startswith("0007-"))
+    ).read_text()
+    changed = [
+        line for line in text.splitlines() if line[:1] in "+-" and line[:3] not in ("+++", "---")
+    ]
+    assert not any("hide" in line for line in changed)
+    assert [line for line in changed if not line.lstrip("+ ").startswith("//")] == [
+        '+        "https" if std::env::var("RAGON_PRIMARY_HOST").ok().as_deref()'
+        " == remote_control_url.host_str() => {}"
+    ]
+    auth = Path(RAGON_CRATE_DIR, "src", "auth", "mod.rs").read_text()
+    assert 'pub const PRIMARY_HOST_ENV: &str = "RAGON_PRIMARY_HOST";' in auth
+
+
 def test_airgapped_treats_every_profile_without_a_sandbox_like_full_access():
     # The air gap is enforced by the sandbox helper, and Codex runs no helper for any profile whose
     # network is on and whose file system is fully writable: Full Access, but also a
