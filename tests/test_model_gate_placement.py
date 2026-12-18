@@ -10,8 +10,11 @@ account, no model.
 import asyncio
 import contextlib
 import json
+import shutil
 import struct
+import tempfile
 import time
+from pathlib import Path
 
 import pytest
 from test_model_gate_session_ws import (
@@ -206,6 +209,10 @@ class Cluster:
     def __init__(self, tmp_path):
         self.tmp = tmp_path
         self.accounts = Accounts()
+        # AF_UNIX paths are capped at 104 bytes on Darwin; per-user TMPDIR is longer.
+        self.sock_dir = Path(
+            tempfile.mkdtemp(prefix="mg", dir="/tmp" if Path("/tmp").is_dir() else None)
+        )
         self.nodes: dict[str, dict] = {}
         self.closers: list = []
         self.cas: dict[str, str] = {}
@@ -238,7 +245,7 @@ class Cluster:
             accounts, accounts_port = await serve_accounts(
                 lambda m, p, h, handle=handle: handle(m, p, h)
             )
-            app = AppServer(self.tmp / f"{name}.sock")
+            app = AppServer(self.sock_dir / f"{name}.sock")
             await app.start()
             gate = ModelGateService(
                 ("127.0.0.1", 0),
@@ -246,7 +253,7 @@ class Cluster:
                 str(state),
                 accounts=("127.0.0.1", accounts_port),
                 tls_dir=str(gate_dir / "tls"),
-                app_server_socket=str(self.tmp / f"{name}.sock"),
+                app_server_socket=str(self.sock_dir / f"{name}.sock"),
             )
             port = await gate.start()
             self.nodes[name] = {"gate": gate, "app": app, "port": port, "state": state}
@@ -288,10 +295,13 @@ class Cluster:
         return [f for f in self.nodes[name]["app"].frames if f[0] == TEXT]
 
     async def stop(self):
-        for close in self.closers:
-            close()
-        for node in self.nodes.values():
-            await node["app"].stop()
+        try:
+            for close in self.closers:
+                close()
+            for node in self.nodes.values():
+                await node["app"].stop()
+        finally:
+            shutil.rmtree(self.sock_dir, ignore_errors=True)
 
 
 @contextlib.asynccontextmanager
