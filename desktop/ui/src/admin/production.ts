@@ -739,9 +739,10 @@ function formatChoices(value: string | string[], choiceLabel = (item: string) =>
  * The catalogue forms the Ask reference registers as page controls. The shell renders every offered catalogue form,
  * but only these are the box's destinations and proposals so far: the Nodes area's remove dialog (RQ-44.1), which
  * the spec §18.3 cases propose with a typed name and step-up. Without it the reference said no page presents
- * `node.remove`, and the box only explained the command.
+ * `node.remove`, and the box only explained the command. The Models area's `main-model.set` form, whose
+ * `modelName` picker is where "Where do I change the model?" lands (spec §18.3 row 33).
  */
-export const ASK_CATALOGUE_FORMS: readonly string[] = ["node.remove"];
+export const ASK_CATALOGUE_FORMS: readonly string[] = ["node.remove", "main-model.set"];
 
 /** The registered catalogue forms as the shell builds them from the released catalogue. */
 export const askCatalogueForms = (): Action[] => catalogueForms(
