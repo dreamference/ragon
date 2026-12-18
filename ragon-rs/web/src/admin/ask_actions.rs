@@ -393,6 +393,12 @@ pub fn fleet_selector(inputs: &Value) -> Option<Value> {
     None
 }
 
+/// The node IDs carrying `tag`, from the fleet's tag store or the primary's tag file; `None` when
+/// neither could be read.
+pub fn tag_holders(server: &Server, fleet: &dyn Fleet, tag: &str) -> Option<Vec<String>> {
+    fleet.tagged_nodes(tag).or_else(|| read_tagged_nodes(&fallback_tags_path(server), tag))
+}
+
 /// Resolves a `fleet.run` selector against live fleet inventory and tags into frozen member IDs, names and revisions.
 pub fn resolve_fleet_members(server: &Server, fleet: &dyn Fleet, inputs: &Value) -> Result<Vec<FleetMember>, &'static str> {
     let known = fleet.nodes();
