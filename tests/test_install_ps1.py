@@ -401,3 +401,25 @@ def test_every_windows_release_step_carries_the_same_sandbox_helpers():
     )
     assert set(WINDOWS_SANDBOX_HELPERS) <= set(fetched)
     assert tuple(packaged) == tuple(updated) == tuple(WINDOWS_SANDBOX_HELPERS)
+
+
+def test_install_ps1_verifies_the_plugin_mirror_against_sha256sums_before_install() -> None:
+    """S26, V18: plugins-mirror.tar.zst is verified against SHA256SUMS before anything is placed."""
+    text = script()
+    install_boundary = text.index("# -- install --")
+    check_pos = text.index('$MirrorName = "plugins-mirror.tar.zst"')
+    assert check_pos < install_boundary
+    assert (
+        "$null -ne $Signed -and $Signed.ContainsKey($MirrorName) "
+        "-and -not $Assets.ContainsKey($MirrorName)"
+    ) in text
+    assert (
+        'if (-not $AllSums.ContainsKey($MirrorName)) { Fail "SHA256SUMS has no checksum '
+        'for $MirrorName; nothing was installed." }'
+    ) in text
+    assert (
+        'if ($Actual -ne $AllSums[$MirrorName]) { Fail "$MirrorName does not match its '
+        'checksum in SHA256SUMS; nothing was installed." }'
+    ) in text
+    assert '$MirrorStage = Join-Path $MirrorParent ".$MirrorName.new"' in text
+    assert '$NodeMirrorDest = Join-Path $NodePaths.Root "plugins-mirror.tar.zst"' in text
