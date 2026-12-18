@@ -539,8 +539,10 @@ class NativeJobUnits:
         Raises:
             OSError: When it cannot start, or the caller's Job Object keeps its children.
         """
+        home = Path.home()
         child = subprocess.Popen(
             list(command),
+            cwd=home if home.is_dir() else None,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -647,7 +649,11 @@ class NativeJobUnits:
     @classmethod
     def _process_start(cls, job: str, definition: Path) -> subprocess.CompletedProcess:
         try:
-            pid, created = cls.spawn([cls.admin_bin, "admin-exec", "--job", job])
+            # Windows' `ragon-admin.exe` is a console-script shim whose child Python holds the Job
+            # Object: terminating the shim leaves the job and its children running.
+            pid, created = cls.spawn(
+                [sys.executable, *TASK_FLAGS, "-c", TASK_BOOT, str(Path.home()), job]
+            )
         except OSError as error:
             return cls._answer(1, error=f"the job's process did not start: {error}")
         definition.write_text(json.dumps({"pid": pid, "created": created}), encoding="utf-8")
