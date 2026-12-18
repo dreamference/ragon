@@ -3284,9 +3284,13 @@ def cached_fleet_release(tmp_path, monkeypatch, case):
     monkeypatch.setattr(fleet_bundle.shutil, "which", lambda name: "/usr/bin/gh")
     remote = tmp_path / "remote"
     remote.mkdir()
-    monkeypatch.setattr(node_provisioner, "REMOTE_BUNDLE_DIR", str(remote))
+    monkeypatch.setattr(node_provisioner, "REMOTE_BUNDLE_DIR", remote.as_posix())
     monkeypatch.setattr(NodeProvisioner, "_resolve_hosts", lambda self: True)
     monkeypatch.setattr(NodeProvisioner, "_reprobe", lambda *args: True)
+    if sys.platform == "win32":
+        monkeypatch.setattr(
+            node_provisioner.FleetModelPlan, "plan", classmethod(lambda cls, model: {})
+        )
 
     run = subprocess.run
 
@@ -3309,9 +3313,15 @@ def cached_fleet_release(tmp_path, monkeypatch, case):
 
         def run(self, command, **kwargs):
             actions.append("install command")
+            git_bash = Path(r"C:\Program Files\Git\usr\bin\bash.exe")
+            use_git_bash = sys.platform == "win32" and git_bash.is_file()
+            bash_bin = str(git_bash) if use_git_bash else "bash"
+            child_env = {**os.environ, "HOME": str(tmp_path)}
+            if use_git_bash:
+                child_env["PATH"] = f"{git_bash.parent}{os.pathsep}{child_env.get('PATH', '')}"
             return run(
-                ["bash", "-c", command],
-                env={**os.environ, "HOME": str(tmp_path)},
+                [bash_bin, "-c", command],
+                env=child_env,
                 capture_output=True,
                 text=True,
                 check=False,

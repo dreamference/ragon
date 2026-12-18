@@ -7,6 +7,8 @@ on a free loopback port), and no real scope is created (the `setup` fixture swit
 
 import importlib.util
 import json
+import os
+import shutil
 import stat
 import sys
 import textwrap
@@ -52,6 +54,9 @@ FAKE_BON = textwrap.dedent("""\
     if args[0] == "sandbox":
         command = args[args.index("--") + 1:]
         os.environ["FAKE_RAGON_SANDBOXED"] = "1"
+        if sys.platform == "win32":
+            import subprocess
+            sys.exit(subprocess.call(command))
         os.execvp(command[0], command)
     with open(os.environ["FAKE_RAGON_CALLS"], "a") as log:
         log.write(json.dumps(args) + "\\n")
@@ -83,6 +88,15 @@ def bon(setup, monkeypatch):  # noqa: F811 - the imported fixture
     ragon = Path(setup["ragon"])
     ragon.write_text(FAKE_BON.format(python=sys.executable))
     ragon.chmod(ragon.stat().st_mode | stat.S_IEXEC)
+    if sys.platform == "win32":
+        ragon_py = ragon.with_suffix(".py")
+        ragon_py.write_text(FAKE_BON.format(python=sys.executable), encoding="utf-8")
+        ragon_cmd = ragon.with_suffix(".cmd")
+        ragon_cmd.write_text(f'@"{sys.executable}" "{ragon_py}" %*\r\n', encoding="utf-8")
+        setup = {**setup, "ragon": str(ragon_cmd)}
+        git_usr_bin = Path(r"C:\Program Files\Git\usr\bin")
+        if shutil.which("bash") is None and (git_usr_bin / "bash.exe").is_file():
+            monkeypatch.setenv("PATH", f"{git_usr_bin}{os.pathsep}{os.environ.get('PATH', '')}")
     judged = []
 
     def judge(server, issue, seed=None, log=None):
@@ -837,6 +851,8 @@ def test_the_judge_counts_as_a_model_request_while_it_runs(bon, monkeypatch):
 
 
 def test_a_whole_night_runs_best_of_three_through_the_scheduler(bon, fake_host, monkeypatch):  # noqa: F811 - the imported fixture
+    if sys.platform == "win32":
+        monkeypatch.setattr(NightShiftRunner, "sleep", staticmethod(lambda _: time.sleep(0.005)))
     monkeypatch.setenv("FAKE_BON_PLAN", json.dumps(["bad", "GOOD", "fine"]))
     for index in range(2):
         queue(
