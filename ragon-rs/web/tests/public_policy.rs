@@ -270,6 +270,12 @@ impl Spec {
         self.public_cookie = Some(cookie.to_string());
         self
     }
+    /// The confirmation a destructive action carries (the page's confirm dialog): its action, node and target.
+    fn confirmed(mut self) -> Spec {
+        let action = self.body.as_ref().unwrap()["action"].clone();
+        self.body.as_mut().unwrap()["confirm"] = json!({ "action": action, "nodeId": N1, "target": N1 });
+        self
+    }
     fn with_step_up(mut self) -> Spec {
         self.body.as_mut().unwrap()["stepUp"] = json!("good");
         self
@@ -378,13 +384,19 @@ async fn an_admin_uses_the_admin_actions_alike_on_both_listeners() {
     assert!(ran >= 2 && ran % 2 == 0, "{ran}");
     assert_eq!(ran, 4, "the read and the change ran once on each listener");
     // Danger asks for the password on both, and nothing ran.
-    let (status, body) = both(&env, &Spec::run("node.disable", json!({}), 3, ADMIN_TOKEN)).await;
+    let (status, body) = both(&env, &Spec::run("node.disable", json!({}), 3, ADMIN_TOKEN).confirmed()).await;
     assert_eq!((status, json_of(&body)["risk"].as_str()), (StatusCode::PRECONDITION_REQUIRED, Some("danger")));
     assert_eq!(runs(&env), ran);
     // With the password's token it runs on both.
     for (nonce, side) in [(4, Side::Lan), (5, Side::Public)] {
-        let spec = Spec::run("node.disable", json!({}), nonce, ADMIN_TOKEN).with_step_up();
-        let (status, body, _) = send(&env, side, &spec).await;
+        let spec = Spec::run("node.disable", json!({}), nonce, ADMIN_TOKEN).confirmed().with_step_up();
+        let (mut status, mut body, _) = send(&env, side, &spec).await;
+        // A danger action is rate limited per credential (the earlier refused try counted): wait out the stated pause once.
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            let wait = json_of(&body)["retryAfter"].as_u64().unwrap_or(2);
+            tokio::time::sleep(std::time::Duration::from_secs(wait + 1)).await;
+            (status, body, _) = send(&env, side, &spec).await;
+        }
         assert_eq!(status, StatusCode::OK, "{side:?} {body}");
     }
     assert_eq!(runs(&env), ran + 2);

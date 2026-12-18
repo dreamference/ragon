@@ -4403,6 +4403,8 @@ async fn s06_unavailable_member_energy_read_and_swe_bench_pick_answer_structured
     )
     .await;
     assert_eq!(unsafe_status, StatusCode::BAD_GATEWAY);
+}
+
 #[tokio::test]
 async fn only_an_admin_receives_the_expired_public_certificate_warning() {
     let env = env("public-certificate-warning", true, &[]).await;
