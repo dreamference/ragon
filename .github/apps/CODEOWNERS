@@ -497,6 +497,7 @@
 /ragon-rs/remote-node/                           @dreamference/nodes @dreamference/security
 /scripts/build_netbird_server.sh                 @dreamference/nodes
 /ragon-rs/src/remote_attach.rs                   @dreamference/nodes @dreamference/security
+/ragon-rs/src/remote_default.rs                  @dreamference/nodes @dreamference/security
 /ragon-rs/tests/remote_attach.rs                 @dreamference/nodes @dreamference/security
 /ragon-rs/src/remote_join_box.rs                 @dreamference/nodes
 /scripts/remote_acceptance/                     @dreamference/nodes @dreamference/security
