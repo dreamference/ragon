@@ -67,6 +67,52 @@
             "type": "string"
           },
           "description": "Only allowlisted one-time results of this operation, first successful response only."
+        },
+        "move": {
+          "type": "object",
+          "description": "The primary move's own answer (node.primary), once it ended: moved, rolled back, or the manual commands for the nodes left behind.",
+          "properties": {
+            "ok": {
+              "type": "boolean"
+            },
+            "primary": {
+              "type": "string"
+            },
+            "steps": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "step": {
+                    "type": "string"
+                  },
+                  "ok": {
+                    "type": "boolean"
+                  },
+                  "summary": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "step",
+                  "ok",
+                  "summary"
+                ]
+              }
+            },
+            "manual": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "ok",
+            "primary",
+            "steps",
+            "manual"
+          ]
         }
       },
       "required": [

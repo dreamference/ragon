@@ -18,15 +18,14 @@ export interface MoveResult {
   manual: string[];
 }
 /**
- * The move's job as v1 answers it (an Operation). v1 declares only a summary on a finished
- * operation, so the move's own answer (primary, steps, manual commands) is not in it: an end
- * shows the job's state and nothing more.
+ * The move's job as v1 answers it (an Operation). A finished move carries its own answer
+ * (primary, steps, manual commands) in `result.move`; one without it ends with no answer.
  */
 export function readMoveJob(raw: unknown, node: string, id: string): Awaited<ReturnType<MoveTransport["job"]>> {
-  const job = raw as { id?: string; node?: string; action?: string; state?: string };
+  const job = raw as { id?: string; node?: string; action?: string; state?: string; result?: { move?: MoveResult } | null };
   if (!job || job.id !== id || job.node !== node || job.action !== "node.primary") throw Error();
   if (job.state === "queued" || job.state === "running" || job.state === "cancelling") return { state: "running" };
-  if (job.state === "succeeded") return { state: "done" };
+  if (job.state === "succeeded") return job.result?.move ? { state: "done", result: job.result.move } : { state: "done" };
   if (job.state !== "failed" && job.state !== "cancelled") throw Error();
   return { state: job.state };
 }
