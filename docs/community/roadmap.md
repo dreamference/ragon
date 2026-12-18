@@ -13,7 +13,7 @@ Drive and Calendar in `/apps`, local node accounts ([Accounts](../nodes/accounts
 settings pages), setting up more DGX Spark machines (`ragon-admin node provision`), and observation masking with
 a per-output cap (built, off by default).
 
-<strong class="new-0910">New in 0.9.10</strong> (0.9.10 was released in December 2026): node platforms (Linux on AMD Ryzen AI Max alongside DGX Spark, and Apple silicon Mac on M5 Max and M5 Pro and Windows 11 on AMD Ryzen AI Max in 0.9.10.1; see [Nodes](../nodes/overview.md)), paged KV and copy-on-write true fork in `ragon-serve`, [Admin mode](../apps/admin.md) in `ragon web` and the desktop app, the [VS Code extension](../ide.md) (`dreamference.ragon`), Scheduled Automations (`ragon automations`), offline Desk work for `.docx`/`.xlsx`/`.pptx`/PDF files (`ragon desk`), and controlled headless browser sessions (`ragon browser`).
+Already shipped in 0.9.10: node platforms (Linux on AMD Ryzen AI Max alongside DGX Spark, and Apple silicon Mac on M5 Max and M5 Pro and Windows 11 on AMD Ryzen AI Max in 0.9.10.1; see [Nodes](../nodes/overview.md)), paged KV and copy-on-write true fork in `ragon-serve`, [Admin mode](../apps/admin.md) in `ragon web` and the desktop app, the [VS Code extension](../ide.md) (`dreamference.ragon`), Scheduled Automations (`ragon automations`), offline Desk work for `.docx`/`.xlsx`/`.pptx`/PDF files (`ragon desk`), and controlled headless browser sessions (`ragon browser`).
 
 ## Planned for 0.9.11 on Apple silicon and AMD nodes
 
@@ -28,7 +28,7 @@ a per-output cap (built, off by default).
 
 ## The Work window, continued
 
-*Status: Phases 1–3 built; Admin mode and Desk view arriving in 0.9.10.*
+*Status: Phases 1–3 built; Admin mode and Desk view shipped in 0.9.10.*
 
 The desktop app's **Work** window drives `ragon` sessions: chats, approvals, diffs, review, git
 worktrees, settings pages, Stop, steer and undo. Still to come: choosing a model directly from the conversation window.
