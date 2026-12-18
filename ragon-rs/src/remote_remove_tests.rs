@@ -96,7 +96,12 @@ fn the_sidecars_are_switched_off_and_each_is_asked_to_stop_whatever_its_state() 
     assert_eq!(thread.join().unwrap().len(), 1, "the stop was asked for");
     assert!(late.contains("is the node running?"), "{late}");
 
-    // No supervisor at all: nothing runs, the request is taken back.
+    // No supervisor, and its last state says the tunnel runs: not taken for stopped.
+    let silent = stop_sidecars(&state, &[TUNNEL_SIDECAR], Duration::from_millis(300)).unwrap_err();
+    assert!(silent.contains("its last state says it runs"), "{silent}");
+    assert_eq!(state.read_dir().unwrap().count(), 1, "the request is taken back");
+    // A supervisor that ended cleanly wrote every card not running: nothing runs.
+    std::fs::write(state.join(ragon_remote_node::status::STATE_FILE), r#"[{"id": "netbird-tunnel", "state": "stopped", "running": false, "enabled": true}]"#).unwrap();
     stop_sidecars(&state, &[TUNNEL_SIDECAR], Duration::from_millis(300)).unwrap();
     assert_eq!(state.read_dir().unwrap().count(), 1, "only the state file is left");
 }
@@ -134,7 +139,7 @@ fn the_node_leaves_as_on_linux_and_its_ca_goes_by_the_name_it_came_in_under() {
     let certutil = Path::new(r"D:\Win").join("System32").join("certutil.exe").display().to_string();
     assert_eq!(untrust, vec![args(&[&certutil, "-delstore", "Root", &print])], "from System32, never the search path");
     let (check, checked) = trust_check("windows", &ca_file, &pem, None, None, win).unwrap();
-    assert_eq!(check, TrustCheck::Command(args(&[&certutil, "-store", "Root", &print])));
+    assert_eq!(check, TrustCheck::Certutil(args(&[&certutil, "-store", "Root", &print])));
     assert_eq!(checked, print);
 
     let (netbird, untrust) = leave_steps("linux", Some("/usr/bin/netbird"), &ca_file, &pem, Some(NODE), Some("update-ca-certificates"), None).unwrap();
@@ -166,8 +171,27 @@ fn the_trust_store_is_read_back_by_the_thumbprint() {
     let none = "CertUtil: -store command FAILED: 0x80092004 (-2146885628 CRYPT_E_NOT_FOUND)\nCertUtil: Cannot find object or property.\n";
     assert!(!names_thumbprint(none, print), "nothing found");
     assert!(!names_thumbprint(&format!("Root {print}\n"), print), "the asked thumbprint echoed is not a match");
+    let certutil_check = TrustCheck::Certutil(Vec::new());
+    assert_eq!(trust_from(&certutil_check, true, certutil, print), Ok(true));
+    assert_eq!(trust_from(&certutil_check, false, none, print), Ok(false), "certutil's not-found code");
+    assert!(trust_from(&certutil_check, true, "CertUtil: -store command completed successfully.\n", print).is_err(), "an unknown answer keeps the folders");
+    assert!(trust_from(&certutil_check, false, "", print).is_err());
+    let keychain = TrustCheck::Keychain(Vec::new());
+    assert_eq!(trust_from(&keychain, true, other, print), Ok(false), "the keychain's whole listing, without it");
+    assert!(trust_from(&keychain, false, "", print).is_err(), "a failed listing proves nothing");
     let security = "keychain: \"/Library/Keychains/System.keychain\"\nSHA-256 hash: AA\nSHA-1 hash: 0123456789ABCDEF0123456789ABCDEF01234567\n";
     assert!(names_thumbprint(security, print));
+}
+
+#[test]
+fn a_purge_takes_the_ca_out_whenever_its_file_is_here() {
+    let none = undo(None);
+    assert!(must_leave(&none, true), "no record (unreadable), CA file here: it may be trusted");
+    assert!(!must_leave(&none, false), "nothing to take out");
+    let joined = undo(Some(&json::parse(r#"{"node_peer": true}"#).unwrap()));
+    assert!(must_leave(&joined, false), "a joined peer leaves even without the CA file");
+    let failed = undo(Some(&json::parse(r#"{"dns_name": "remote.example.org"}"#).unwrap()));
+    assert!(must_leave(&failed, true), "a setup that failed after the join trusted the CA");
 }
 
 #[test]
