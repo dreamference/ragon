@@ -344,6 +344,7 @@ class ModelGateService:
         self.control = gate_control.ModelGateControl(
             accounts, self.auth.fetch, self.respond, self.log
         )
+        self.pause_registry: Any = None  # the router's paused nodes (S25), loaded with the router
         self.ids: list[str] = []
         self.ids_at = 0.0
 
@@ -1414,11 +1415,17 @@ class ModelGateService:
         async def opener(node_id: str) -> Any:  # noqa: ANN401
             return spare.pop() if node_id == home and spare else await dialer.open(node_id)
 
+        if self.pause_registry is None:
+            self.pause_registry = module.PauseRegistry(self.state_dir)
+        if self.pause_registry.problem:
+            self.log(f"router: {self.pause_registry.problem}")
         settings = module.Settings(
             home=home,
             nodes=allowed,
             opener=opener,
             place=self.routed_place(config, user),
+            registry=self.pause_registry,
+            account=user,
         )
         client = module.WsLink(reader, writer, server_side=True)
         counted = False

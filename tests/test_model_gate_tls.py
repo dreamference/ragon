@@ -552,6 +552,7 @@ def test_the_copied_service_serves_https_on_its_own_as_the_container_runs_it(tmp
         "model_gate_relay_link.py",
         "model_gate_router.py",
         "model_gate_control.py",
+        "model_gate_pause.py",
     ):
         (copy / name).write_text(source.with_name(name).read_text())
     state = tmp_path / "state"
