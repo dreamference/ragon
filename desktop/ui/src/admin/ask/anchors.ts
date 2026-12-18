@@ -95,8 +95,9 @@ export function findAnchor(root: ParentNode, destination: AskDestination & { con
   return element.closest("[hidden],[aria-hidden='true'],[inert]") ? null : element;
 }
 
-/** Draws a control a page shows only on demand; it is asked with the control's id and the destination's row. */
-export type AskDrawer = (control: string, row?: string) => void;
+/** Draws a control a page shows only on demand, asked with the control's id and the destination's row; true when
+ * it changed the page to draw it (false while the page's data is still loading, or when it is drawn already). */
+export type AskDrawer = (control: string, row?: string) => boolean;
 
 const drawers = new Set<{ page: Area; prefix: string; draw: AskDrawer }>();
 
@@ -111,15 +112,14 @@ export function drawOnReach(page: Area, prefix: string, draw: AskDrawer): () => 
   return () => { drawers.delete(entry); };
 }
 
-/** Asks the page in view to draw a destination's control it shows only on demand; false when none draws it. */
+/** Asks the page in view to draw a destination's control it shows only on demand; true when a page drew it. */
 export function askToDraw(page: Area, control: string, row?: string): boolean {
-  let asked = false;
+  let drawn = false;
   for (const entry of drawers) {
     if (entry.page !== page || (control !== entry.prefix && !control.startsWith(`${entry.prefix}.`))) continue;
-    entry.draw(control, row);
-    asked = true;
+    if (entry.draw(control, row)) drawn = true;
   }
-  return asked;
+  return drawn;
 }
 
 /** What "take me there" needs from the shell: select the node and open the page, resolving once rendered. */
