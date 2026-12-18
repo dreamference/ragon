@@ -232,6 +232,11 @@ def checked_member_name(name: str) -> str:
     return name
 
 
+def member_log(log: Path) -> Path:
+    """The second node's sshd log, beside the node's."""
+    return log.with_name(f"{log.name}.member")
+
+
 def free_port() -> int:
     """A loopback port nothing listens on now."""
     with socket.socket() as probe:
@@ -344,7 +349,8 @@ def second_node(options: argparse.Namespace, values: dict[str, str]) -> dict[str
         "ssh_port": port,
     }
     stage_a.member_record(home).write_text(json.dumps(record), encoding="utf-8")
-    start(member, f"{options.sshd} -D -e -f {shlex.quote(str(sshd))}", options.log)
+    # Its own log: sshd's lines (this account's name, key fingerprints) stay out of the node's.
+    start(member, f"{options.sshd} -D -e -f {shlex.quote(str(sshd))}", member_log(options.log))
     answers(home, record, member_id, options.wait)
     return values | {"$node_member": member_id, "$name_member": name}
 
@@ -358,10 +364,16 @@ def rebuild(options: argparse.Namespace) -> dict[str, str]:
     home.mkdir()
     remove_member(home)
     values = seeding.seed(seeding.use_home(home))
+    if options.member_admin:
+        # Before the server: the member pins the signing key the primary makes here, which the
+        # server then signs with (two makers racing would leave the member a key no one uses).
+        try:
+            values = second_node(options, values)
+        except BaseException:
+            stop(stage_a.member_home(home))
+            raise
     server = start(home, options.serve, options.log)
     try:
-        if options.member_admin:
-            values = second_node(options, values)
         wait_until_up(server, options.url, options.wait)
         password, admin = values["$step_up_password"], values["$admin_user"]
         token = sign_in(options.url, f"{evidence.PREFIX}{READER}", password)

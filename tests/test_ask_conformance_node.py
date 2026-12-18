@@ -4,6 +4,7 @@ import json
 import os
 import runpy
 import shlex
+import shutil
 import socket
 import subprocess
 import sys
@@ -164,6 +165,7 @@ def test_the_second_node_is_refused_unless_its_name_starts_askconf(tmp_path, mon
 
 
 @pytest.mark.skipif(os.name == "nt", reason="the second node needs a POSIX sshd")
+@pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="needs ssh-keygen")
 def test_the_second_node_is_paired_as_node_add_pairs_and_waits_outside_the_fleet(
     tmp_path, monkeypatch, capsys
 ):
@@ -173,8 +175,10 @@ def test_the_second_node_is_paired_as_node_add_pairs_and_waits_outside_the_fleet
 
     def start(home, serve, log):
         if home.name.endswith("-member"):
-            started.append(serve)
+            started.append((serve, log.name))
             return None
+        # The member is paired before the primary's server starts.
+        assert started, "the member is paired before the primary server starts"
         return real_start(home, serve, log)
 
     globals_ = NODE["second_node"].__globals__
@@ -199,8 +203,8 @@ def test_the_second_node_is_paired_as_node_add_pairs_and_waits_outside_the_fleet
     assert line.startswith(forced)
     known = (home / ".config" / "dreamference" / "nodes" / "known_hosts").read_text()
     assert known.startswith(f"ragon-node-{record['node']} ssh-ed25519 ")
-    [serve] = started
-    assert serve.startswith("/usr/sbin/sshd -D -e -f ")
+    [(serve, log)] = started
+    assert serve.startswith("/usr/sbin/sshd -D -e -f ") and log == "node.log.member"
     config = (member / ".askconf-sshd" / "sshd_config").read_text(encoding="utf-8")
     assert f"Port {record['ssh_port']}\nListenAddress 127.0.0.1\n" in config
     assert "PermitUserEnvironment HOME\n" in config and "PasswordAuthentication no\n" in config
