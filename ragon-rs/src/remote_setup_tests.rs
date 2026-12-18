@@ -121,13 +121,13 @@ fn the_supervised_start_is_switched_on_and_asked_for_and_the_stop_waits_for_it()
     let settings = std::fs::read_to_string(root.path().join(switch::SETTINGS_FILE)).unwrap();
     let settings = json::parse(&settings).unwrap();
     assert_eq!(settings.get(SERVER_SIDECAR).and_then(|c| c.get("enabled")), Some(&Value::Bool(true)));
-    assert_eq!(settings.get(TUNNEL_SIDECAR), None, "only the control plane is switched on by its stage");
+    assert_eq!(settings.get(TUNNEL_SIDECAR).and_then(|c| c.get("enabled")), Some(&Value::Bool(false)), "the stage switches only the control plane on");
     processes.stop_server().unwrap();
     assert_eq!(switch::state_of(&state, SERVER_SIDECAR), "stopped");
     start_sidecar(&state, TUNNEL_SIDECAR).unwrap();
     assert_eq!(switch::state_of(&state, TUNNEL_SIDECAR), "running");
     processes.stop_tunnel().unwrap();
-    assert_eq!(switch::state_of(&state, TUNNEL_SIDECAR), "stopped");
+    assert_eq!(switch::state_of(&state, TUNNEL_SIDECAR), "switched off");
 }
 
 #[test]
@@ -198,9 +198,9 @@ fn a_failed_bootstrap_leaves_the_tunnel_off() {
     processes.stop_tunnel().unwrap();
     processes.start_supervised().unwrap();
     processes.stop_server().unwrap();
-    assert_eq!(switch::state_of(&state, TUNNEL_SIDECAR), "stopped");
+    assert_eq!(switch::state_of(&state, TUNNEL_SIDECAR), "switched off");
     let settings = json::parse(&std::fs::read_to_string(root.path().join(switch::SETTINGS_FILE)).unwrap()).unwrap();
-    assert_eq!(settings.get(TUNNEL_SIDECAR).and_then(|c| c.get("enabled")), Some(&Value::Bool(true)), "switched on only by start_sidecar above");
+    assert_eq!(settings.get(TUNNEL_SIDECAR).and_then(|c| c.get("enabled")), Some(&Value::Bool(false)), "and off at the node's next start too");
 }
 
 /// Setup's names for the node's own peer are the locator's overlay prefixes.
