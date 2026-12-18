@@ -32,7 +32,8 @@ def test_write_and_read_json_round_trip(tmp_path: Path) -> None:
     assert rio.read_json_strict(target) is None
     payload = {"node": "node-a", "origin": "https://example.invalid"}
     rio.write_json(target, payload)
-    assert stat.S_IMODE(target.stat().st_mode) == rio.FILE_MODE
+    if os.name != "nt":  # POSIX mode bits only; Windows reports 0666 for every file
+        assert stat.S_IMODE(target.stat().st_mode) == rio.FILE_MODE
     assert rio.read_json_strict(target) == payload
     assert rio.read_json(target) == payload
     updated = {"node": "node-a", "enabled": True}
