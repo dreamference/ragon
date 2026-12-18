@@ -859,7 +859,7 @@ class NodeJob:
             shutil.rmtree(marker)
         elif marker.is_symlink() or marker.exists():
             marker.unlink()
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
         with os.fdopen(os.open(marker, flags, 0o644), "w") as handle:
             handle.write(setup + "\n")
 

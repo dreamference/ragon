@@ -575,6 +575,7 @@ def test_a_job_object_that_cannot_be_set_is_closed_and_the_job_runs_on(kernel):
 
 
 def test_no_job_object_off_windows(monkeypatch):
+    monkeypatch.setattr(NativeJobUnits, "_job_object", None)
     monkeypatch.setattr(NativeJobUnits, "platform", classmethod(lambda cls: "linux"))
     assert NativeJobUnits.contain_children() is False
 
