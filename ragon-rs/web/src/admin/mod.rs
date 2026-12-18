@@ -1718,8 +1718,9 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
         if let Some(review) = &review {
             reply.body["review"] = review.wire();
         }
-        let shown = reply.body.get("summary").and_then(Value::as_str).unwrap_or_default().to_string();
-        server.admin.conversations.remember(&session, &question.words, &shown, review);
+        // Kept as the object the model writes, so later answers keep its shape (citations, `go`, `propose`).
+        let said = ask::history_turn(&reply);
+        server.admin.conversations.remember(&session, &question.words, &said, review);
     }
     reply
 }
