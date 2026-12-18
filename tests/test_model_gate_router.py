@@ -2940,3 +2940,78 @@ def test_a_stale_pause_clears_when_the_node_answers():
             assert registry.paused() == frozenset()
 
     run(go())
+
+
+# -- row 4b: the courier delivers input whose client has gone ---------------------------------
+
+
+def courier_for(nodes, broken, registry):
+    async def opener(name):
+        if name in broken:
+            raise ConnectionError("down")
+        return await nodes[name].open()
+
+    settings = mgr.Settings(
+        "B",
+        frozenset(nodes),
+        opener,
+        node_timeout=1.0,
+        redial=(0.02,),
+        settle=0.05,
+        registry=registry,
+        account="u",
+    )
+    return mgr.Router(mgr.NullLink(), settings)
+
+
+def test_a_courier_delivers_the_input_of_a_gone_client_in_order_once_when_the_node_returns():
+    async def go():
+        registry = mgr.PauseRegistry(None)
+        nodes, (rig,) = shared_rigs(1, registry)
+        async with rig:
+            await rig.start()
+            await subscribe(rig, "b1")
+            await drop(rig, nodes, "B")
+            for ident, text in ((701, "first"), (702, "second")):
+                steer = {"threadId": "b1", "input": text}
+                await rig.driver.send({"id": ident, "method": "turn/steer", "params": steer})
+            await asyncio.sleep(0.05)
+        conn = rig.router.conn
+        before = len(nodes["B"].received)
+        courier = courier_for(nodes, rig.broken, registry)
+        task = asyncio.ensure_future(courier.carry_left(conn, "B"))
+        await asyncio.sleep(0.1)
+        assert len(nodes["B"].received) == before  # still down: nothing sent, nothing lost
+        assert len(registry.waiting(conn, "B")) == 2
+        assert registry.orphans("u") == []  # the courier holds it
+        rig.broken.discard("B")
+        await asyncio.wait_for(task, 5)
+        await asyncio.sleep(0.05)
+        sent = nodes["B"].received[before:]
+        assert [m.get("method") for m in sent] == [
+            "initialize",
+            "initialized",
+            "thread/resume",
+            "turn/steer",
+            "turn/steer",
+        ]
+        assert sent[0]["params"]["clientInfo"]["name"] == "t"  # the gone client's handshake
+        assert [m["params"]["input"] for m in sent[3:]] == ["first", "second"]
+        assert all(m["id"].startswith(mgr.INTERNAL_PREFIX) for m in sent[3:])
+        assert registry.waiting(conn, "B") == []
+        assert registry.paused() == frozenset()
+        assert registry.orphans("u") == []
+
+    run(go())
+
+
+def test_a_courier_without_a_handshake_sends_nothing():
+    async def go():
+        registry = mgr.PauseRegistry(None)
+        nodes = {"B": SimNode("B")}
+        registry.hold(("u", "c9"), ("B", "turn/steer", {"threadId": "b1"}), None)
+        await courier_for(nodes, set(), registry).carry_left("c9", "B")
+        assert nodes["B"].received == []
+        assert len(registry.waiting("c9", "B")) == 1
+
+    run(go())
