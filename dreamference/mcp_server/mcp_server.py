@@ -21,6 +21,7 @@ global_ide_state: Final[IDEState] = IDEState()
 # The longest request line read from stdin. asyncio's default is 64 KiB, and a longer line (a diff
 # for `ide_apply_diff` easily is one) used to raise out of the loop and end the server.
 LINE_LIMIT: Final[int] = 16 * 1024 * 1024
+WINDOWS_PLATFORM: Final[str] = "win32"
 
 # The JSON-RPC methods and tool names the server dispatches on.
 INITIALIZE: Final[str] = "initialize"
@@ -230,16 +231,37 @@ class MCPServer:
         """Synchronous wrapper around execute_tool_async."""
         return asyncio.run(self.execute_tool_async(tool_name, args))
 
-    async def run_stdio_async(self) -> None:
-        """Runs non-blocking JSON-RPC stdio event loop reading stdin and writing responses to stdout."""
+    @staticmethod
+    def _read_stdin_line(limit: int) -> bytes:
+        chunk = sys.stdin.buffer.readline(limit + 1)
+        if len(chunk) > limit and not chunk.endswith(b"\n"):
+            drain = chunk
+            while drain and not drain.endswith(b"\n"):
+                drain = sys.stdin.buffer.readline(limit + 1)
+            raise ValueError("line too long")
+        return chunk
+
+    async def _stdio_reader(self) -> asyncio.StreamReader | None:
+        if sys.platform == WINDOWS_PLATFORM:
+            return None
         loop = asyncio.get_running_loop()
         reader = asyncio.StreamReader(limit=LINE_LIMIT)
         protocol = asyncio.StreamReaderProtocol(reader)
         await loop.connect_read_pipe(lambda: protocol, sys.stdin)
+        return reader
+
+    async def _next_stdio_line(self, reader: asyncio.StreamReader | None) -> bytes:
+        if reader is None:
+            return await asyncio.to_thread(self._read_stdin_line, LINE_LIMIT)
+        return await reader.readline()
+
+    async def run_stdio_async(self) -> None:
+        """Runs non-blocking JSON-RPC stdio event loop reading stdin and writing responses to stdout."""
+        reader = await self._stdio_reader()
 
         while True:
             try:
-                line_bytes = await reader.readline()
+                line_bytes = await self._next_stdio_line(reader)
             except ValueError:
                 # Longer than LINE_LIMIT: the reader has dropped what it held of it.
                 self._write(
