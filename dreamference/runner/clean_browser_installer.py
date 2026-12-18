@@ -40,6 +40,10 @@ MAX_SYMLINK_TARGET_BYTES: Final[int] = 4096
 
 SYSTEM_LINUX: Final[str] = "linux"
 SYSTEM_DARWIN: Final[str] = "darwin"
+WINDOWS_OS_NAME: Final[str] = "nt"
+WIN_VERBATIM_PREFIX: Final[str] = "\\\\?\\"
+MAX_SYMLINK_HOPS: Final[int] = 40
+MAX_ARCHIVE_LINK_HOPS: Final[int] = 8
 ARCH_AARCH64: Final[str] = "aarch64"
 ARCH_ARM64: Final[str] = "arm64"
 ARCH_X86_64: Final[str] = "x86_64"
@@ -661,7 +665,7 @@ class CleanBrowserInstaller:
         return (
             not stat.S_ISLNK(meta.st_mode)
             and stat.S_ISREG(meta.st_mode)
-            and (meta.st_mode & GROUP_OTHER_WRITE_MASK) == 0
+            and (os.name == WINDOWS_OS_NAME or (meta.st_mode & GROUP_OTHER_WRITE_MASK) == 0)
         )
 
     @classmethod
@@ -807,6 +811,17 @@ class CleanBrowserInstaller:
             return False
         return cls._extract_and_activate(archive_path, bin_root, pin)
 
+    @staticmethod
+    def _win_io_path(path: Path) -> Path:
+        if os.name != WINDOWS_OS_NAME:
+            return path
+        raw = str(path.absolute())
+        return path if raw.startswith(WIN_VERBATIM_PREFIX) else Path(WIN_VERBATIM_PREFIX + raw)
+
+    @staticmethod
+    def _strip_verbatim(raw: str) -> str:
+        return raw.removeprefix(WIN_VERBATIM_PREFIX)
+
     @classmethod
     def _extract_and_activate(
         cls,
@@ -814,6 +829,7 @@ class CleanBrowserInstaller:
         bin_root: Path,
         pin: dict[str, str],
     ) -> bool:
+        bin_root = cls._win_io_path(bin_root)
         staging_dir = Path(tempfile.mkdtemp(dir=bin_root, prefix=".cft-stage-"))
         staging_dir.chmod(PRIVATE_DIR_MODE)
         try:
@@ -840,6 +856,7 @@ class CleanBrowserInstaller:
         staging_dir: Path,
         pin: dict[str, str],
     ) -> bool:
+        staging_dir = cls._win_io_path(staging_dir)
         top_dir = pin["top_dir"]
         ok = False
         try:
@@ -971,6 +988,53 @@ class CleanBrowserInstaller:
         return True
 
     @classmethod
+    def _symlink_targets_dir_in_archive(
+        cls,
+        archive: zipfile.ZipFile,
+        rel: PurePosixPath,
+        target: str,
+    ) -> bool:
+        links: dict[str, str] = {}
+        names: list[str] = []
+        for member in archive.infolist():
+            names.append(member.filename)
+            if stat.S_ISLNK(member.external_attr >> ZIP_ATTR_SHIFT):
+                with contextlib.suppress(UnicodeDecodeError):
+                    links[member.filename.rstrip("/")] = archive.read(member).decode("utf-8")
+        current = cls._join_posix_rel(rel.parent, target)
+        for _ in range(MAX_ARCHIVE_LINK_HOPS):
+            replaced = cls._expand_one_archive_link(current, links)
+            if replaced is None:
+                break
+            current = replaced
+        prefix = current.rstrip("/") + "/"
+        return any(name.startswith(prefix) for name in names)
+
+    @staticmethod
+    def _join_posix_rel(base: PurePosixPath, target: str) -> str:
+        parts = list(base.parts)
+        for part in PurePosixPath(target).parts:
+            if part in ("", CUR_DIR_PART):
+                continue
+            if part == PARENT_DIR_PART:
+                if parts:
+                    parts.pop()
+            else:
+                parts.append(part)
+        return "/".join(parts)
+
+    @classmethod
+    def _expand_one_archive_link(cls, current: str, links: dict[str, str]) -> str | None:
+        parts = PurePosixPath(current).parts
+        for idx in range(1, len(parts) + 1):
+            prefix = "/".join(parts[:idx])
+            if prefix in links:
+                base = cls._join_posix_rel(PurePosixPath(prefix).parent, links[prefix])
+                tail = "/".join(parts[idx:])
+                return f"{base}/{tail}" if tail else base
+        return None
+
+    @classmethod
     def _extract_symlink_member(
         cls,
         archive: zipfile.ZipFile,
@@ -994,7 +1058,12 @@ class CleanBrowserInstaller:
         ):
             cls._say(f"❌ Unsafe symlink target in archive: {target!r}", err=True)
             return False
-        destination.symlink_to(target)
+        target_path = destination.parent / target
+        is_dir = target_path.is_dir() or (
+            os.name == WINDOWS_OS_NAME and cls._symlink_targets_dir_in_archive(archive, rel, target)
+        )
+        link_target = target.replace("/", "\\") if os.name == WINDOWS_OS_NAME else target
+        destination.symlink_to(link_target, target_is_directory=is_dir)
         if not cls._resolves_within(destination, top_root, strict_child=True):
             cls._say(f"❌ Symlink escapes staging tree: {info.filename!r}", err=True)
             return False
@@ -1020,7 +1089,8 @@ class CleanBrowserInstaller:
             archive.open(info) as source,
             os.fdopen(os.open(destination, open_flags, mode), "wb") as handle,
         ):
-            os.fchmod(handle.fileno(), mode)
+            if hasattr(os, "fchmod"):
+                os.fchmod(handle.fileno(), mode)
             while chunk := source.read(STREAM_CHUNK_BYTES):
                 remaining_bytes[0] -= len(chunk)
                 if remaining_bytes[0] < 0:
@@ -1091,6 +1161,38 @@ class CleanBrowserInstaller:
         return not stat.S_ISLNK(meta.st_mode) and stat.S_ISDIR(meta.st_mode)
 
     @classmethod
+    def _resolve_windows_chain(cls, candidate: Path) -> Path | None:
+        clean = Path(cls._strip_verbatim(str(candidate.absolute())))
+        current = Path(clean.anchor)
+        queue = list(clean.parts[1:])
+        hops = 0
+        while queue:
+            part = queue.pop(0)
+            if part in ("", CUR_DIR_PART):
+                continue
+            if part == PARENT_DIR_PART:
+                current = current.parent
+                continue
+            step = current / part
+            io_step = cls._win_io_path(step)
+            try:
+                meta = io_step.lstat()
+            except FileNotFoundError:
+                current = step
+                continue
+            if stat.S_ISLNK(meta.st_mode):
+                hops += 1
+                if hops > MAX_SYMLINK_HOPS:
+                    return None
+                raw = cls._strip_verbatim(str(io_step.readlink()))
+                if raw.startswith(("/", "\\")) or Path(raw).drive:
+                    return None
+                queue = list(PurePosixPath(raw.replace("\\", "/")).parts) + queue
+                continue
+            current = step
+        return current
+
+    @classmethod
     def _resolves_within(
         cls,
         candidate: Path,
@@ -1099,7 +1201,14 @@ class CleanBrowserInstaller:
         strict_child: bool = False,
     ) -> bool:
         try:
-            resolved = candidate.resolve(strict=False)
+            if os.name == WINDOWS_OS_NAME:
+                resolved_win = cls._resolve_windows_chain(candidate)
+                root_win = cls._resolve_windows_chain(confined_root)
+                if resolved_win is None or root_win is None:
+                    return False
+                resolved, confined_root = resolved_win, root_win
+            else:
+                resolved = candidate.resolve(strict=False)
         except (OSError, RuntimeError):
             return False
         if strict_child and resolved == confined_root:
