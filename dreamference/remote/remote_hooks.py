@@ -110,10 +110,15 @@ class RemoteHooks:
 
     @staticmethod
     def _read_file(path: Path, limit: int, private: bool = False) -> str:
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        flags = (
+            os.O_RDONLY
+            | getattr(os, "O_BINARY", 0)
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_NONBLOCK", 0)
+        )
         with os.fdopen(os.open(path, flags), "rb") as handle:
             mode = os.fstat(handle.fileno()).st_mode
-            if not stat.S_ISREG(mode) or (private and mode & 0o077):
+            if not stat.S_ISREG(mode) or (private and hasattr(os, "getuid") and mode & 0o077):
                 raise OSError("hooks file has unsafe permissions or type")
             data = handle.read(limit + 1)
         if len(data) > limit:
@@ -517,7 +522,9 @@ class RemoteHooks:
             return 0
         _say(f"hooks: on, {name}")
         secret = RemoteSettings.path(SECRET_FILE)
-        private = secret.is_file() and not secret.stat().st_mode & 0o077
+        private = secret.is_file() and (
+            not hasattr(os, "getuid") or not secret.stat().st_mode & 0o077
+        )
         _say(f"  path secret: {'present, private' if private else 'missing or readable by others'}")
         tunnel_unit = RemoteTunnel.unit_path()
         second = tunnel_unit.is_file() and (

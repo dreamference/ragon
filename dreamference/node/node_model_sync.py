@@ -163,16 +163,17 @@ class NodeModelSync:
         for path in paths:
             size = path.stat().st_size
             member = path.relative_to(hub)
+            member_name = member.as_posix()
             parts = member.parts
             if size not in sizes:
                 continue
             if member.parent.name == BLOBS and have.get(path.name) == size:
                 if cls._file_digest(path, git_blob=len(path.name) == GIT_HASH_LENGTH) == path.name:
-                    held[str(member)] = path.name
+                    held[member_name] = path.name
             elif parts[1] == SNAPSHOTS:
                 digest = cls._sha256(path)
                 if have.get(digest) == size:
-                    held[str(member)] = digest
+                    held[member_name] = digest
         return held
 
     @staticmethod
@@ -201,15 +202,16 @@ class NodeModelSync:
         for root in paths:
             for path in [root, *root.rglob("*")] if root.is_dir() else [root]:
                 member = path.relative_to(hub)
+                member_name = member.as_posix()
                 if member.name.endswith(".incomplete"):
                     continue
-                digest = held.get(str(member))
+                digest = held.get(member_name)
                 if not digest:
                     archive.dereference = not path.is_symlink()
-                    archive.add(path, arcname=str(member), recursive=False)
+                    archive.add(path, arcname=member_name, recursive=False)
                 elif member.parts[1] == SNAPSHOTS:
                     # Reuse a plain snapshot file via the cache link the receiver already understands.
-                    info = tarfile.TarInfo(str(member))
+                    info = tarfile.TarInfo(member_name)
                     info.type = tarfile.SYMTYPE
                     info.linkname = "../" * (len(member.parts) - 2) + f"blobs/{digest}"
                     archive.addfile(info)
@@ -315,7 +317,7 @@ class NodeModelSync:
                     "-cf",
                     "-",
                     "--exclude=*.incomplete",
-                    *[str(path.relative_to(hub)) for path in paths],
+                    *[path.relative_to(hub).as_posix() for path in paths],
                 ],
                 stdout=subprocess.PIPE,
             )

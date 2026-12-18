@@ -624,6 +624,7 @@ def test_a_node_left_un_rolled_back_keeps_its_copies(group):
 def test_snapshot_copies_only_the_named_files(tmp_path, monkeypatch):
     """Review finding 1: a node keeps (and so puts back) only the files the move changes there."""
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     move = {"move": "ab" * 8}
     assert not MovePrimary.node_step(mp.SNAPSHOT, move)["ok"]
     assert not MovePrimary.node_step(mp.SNAPSHOT, {**move, "files": ["passwd"]})["ok"]

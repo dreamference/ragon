@@ -103,6 +103,10 @@ def make(  # noqa: PLR0913 - one keyword per situation a test sets up
     return emergency, seen
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Emergency.mint writes root-owned POSIX fcntl-locked state for the Linux root helper",
+)
 def test_mint_needs_root_and_writes_what_the_helper_reads(tmp_path):
     emergency, _ = make(tmp_path)
     with pytest.raises(PermissionError):
@@ -273,7 +277,7 @@ def test_a_failed_primary_switch_after_the_restore_names_the_file_and_how_to_fin
 def _backup_home(home: Path, roots: Path, *, accounts: bool) -> None:
     (home / ".config" / "dreamference").mkdir(parents=True)
     (home / ".config" / "dreamference" / "config.toml").write_text(
-        f'[admin]\nbackup_roots = ["{roots}"]\n', encoding="utf-8"
+        f"[admin]\nbackup_roots = [{json.dumps(str(roots))}]\n", encoding="utf-8"
     )
     if accounts:
         db = home / ".local" / "share" / "dreamference" / "accounts" / "accounts.db"
