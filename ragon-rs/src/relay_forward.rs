@@ -181,7 +181,8 @@ async fn addresses(host: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
         return Ok(bound.addresses.iter().map(|address| SocketAddr::new(address.ip(), port)).collect());
     }
     if crate::proxy::is_overlay_host(&url) {
-        return Err(format!("{host} is an overlay name: start a session with ragon once so the node is proven first."));
+        // Only `relay-forward` without `--to` proves the node first (in `resolve_host`).
+        return Err(format!("{host} is an overlay name: run relay-forward without --to; --watch over the overlay is not supported yet."));
     }
     let found: Vec<SocketAddr> = tokio::net::lookup_host((host, port)).await.map_err(|error| format!("cannot resolve {host}: {error}"))?.collect();
     if found.is_empty() { Err(format!("cannot resolve {host}")) } else { Ok(found) }
