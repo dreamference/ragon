@@ -346,8 +346,11 @@ def test_the_proxy_takes_the_port_the_node_asks(tmp_path):
 
 def test_a_forge_off_row_is_staged_with_the_forge_off_before_the_attempt(tmp_path, monkeypatch):
     run, home = make_run(tmp_path, monkeypatch)
+    # The node reads the forge from the home's config, on before staging.
     run.get = lambda path: (
-        {"enabled": True, "role": "primary"} if path.endswith("/forge") else {"items": []}
+        {"enabled": forge_enabled(home), "role": "primary"}
+        if path.endswith("/forge")
+        else {"items": []}
     )
     seen = []
 
@@ -362,6 +365,22 @@ def test_a_forge_off_row_is_staged_with_the_forge_off_before_the_attempt(tmp_pat
     finally:
         run.close()
     assert seen == [False]
+
+
+def test_a_forge_row_the_node_does_not_follow_is_not_driven(tmp_path, monkeypatch):
+    run = make_run(tmp_path, monkeypatch)[0]
+    # A node that ignores the staged switch (an override in its environment) still reads on.
+    run.get = lambda path: (
+        {"enabled": True, "role": "primary"} if path.endswith("/forge") else {"items": []}
+    )
+    run.attempt = lambda command: pytest.fail("a row in the wrong state was driven")
+    try:
+        row = run.row(CASES["41"], "cancel")
+    finally:
+        run.close()
+    assert row["driver_error"] == (
+        "setup not staged: forge_off was staged, but the node reads its forge as on"
+    )
 
 
 def test_a_staged_row_gets_the_state_and_the_values_and_the_model_fault_ends(tmp_path, monkeypatch):
