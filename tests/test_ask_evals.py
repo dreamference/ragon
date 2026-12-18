@@ -473,11 +473,29 @@ print(json.dumps({"type": "turn.completed"}))
 '''
 
 
-def _fake_ragon(tmp_path: Path) -> Path:
-    path = tmp_path / "fake-ragon"
-    path.write_text(FAKE_RAGON)
-    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+def _write_python_standin(directory: Path, name: str, body: str) -> Path:
+    """Writes a runnable cross-platform Python executable stand-in in `directory`."""
+    lines = body.splitlines(keepends=True)
+    if lines and lines[0].startswith("#!"):
+        body = "".join(lines[1:])
+    directory.mkdir(parents=True, exist_ok=True)
+    if os.name == "nt":
+        from pip._vendor.distlib.scripts import ScriptMaker
+
+        with tempfile.TemporaryDirectory() as src_dir:
+            Path(src_dir, name).write_text(f"#!python\n{body}", encoding="utf-8", newline="\n")
+            maker = ScriptMaker(src_dir, str(directory))
+            maker.clobber = True
+            maker.executable = sys.executable
+            return Path(maker.make(name)[0])
+    path = directory / name
+    path.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8", newline="\n")
+    path.chmod(0o755)
     return path
+
+
+def _fake_ragon(tmp_path: Path) -> Path:
+    return _write_python_standin(tmp_path, "fake-ragon", FAKE_RAGON)
 
 
 @pytest.mark.parametrize(
@@ -592,9 +610,7 @@ def _session(tmp_path: Path, scenario: dict, ragon: str, *extra: str) -> tuple[i
 
 def test_a_session_reaches_only_the_stand_ins_with_the_ask_prompt(tmp_path, monkeypatch):
     """The model at the jail's loopback 8000, the proxy in both cases, no search cache."""
-    ragon = tmp_path / "env-ragon"
-    ragon.write_text(ENV_RAGON)
-    ragon.chmod(ragon.stat().st_mode | stat.S_IXUSR)
+    ragon = _write_python_standin(tmp_path, "env-ragon", ENV_RAGON)
     monkeypatch.setenv("ENV_DUMP", str(tmp_path / "env.jsonl"))
     status, turns = _session(tmp_path, {"turns": [{"text": "a"}, {"text": "b"}]}, str(ragon))
     assert status == 0 and [t["turn"] for t in turns] == [0, 1]
@@ -846,7 +862,11 @@ def test_a_stopped_run_opens_the_gate_and_removes_its_socket(tmp_path, monkeypat
         f"    def clear_run(self, hold_id): open({str(tmp_path / 'cleared')!r}, 'w').write(hold_id)\n"
         "real = g.GateHold.__init__\n"
         "g.GateHold.__init__ = lambda self, label, total, gate=None: real(self, label, total, Gate())\n"
-        "run.subprocess.run = lambda *a, **k: os.kill(os.getpid(), signal.SIGTERM)\n"
+        "run.subprocess.run = lambda *a, **k: (\n"
+        "    signal.raise_signal(signal.SIGTERM)\n"
+        "    if os.name == 'nt'\n"
+        "    else os.kill(os.getpid(), signal.SIGTERM)\n"
+        ")\n"
         "sys.exit(run.main(['--only', 's8-', '--no-jail', '--no-model', '--hold-gate', 'x',\n"
         f"    '--out', {str(tmp_path / 'o.jsonl')!r}, '--runs', {str(tmp_path / 'runs')!r}]))\n"
     )
