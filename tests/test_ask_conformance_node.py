@@ -215,6 +215,10 @@ def test_the_second_node_is_paired_as_node_add_pairs_and_waits_outside_the_fleet
     finally:
         NODE["main"](["--home", str(home), "--stop"])
     assert not (member / "left-over").exists()
+    # --stop alone leaves the member's home for a look; --stop --teardown ends the fixture.
+    assert member.is_dir()
+    NODE["main"](["--home", str(home), "--stop", "--teardown"])
+    assert not member.exists()
 
 
 def test_the_info_answer_is_read_for_the_node_id():
