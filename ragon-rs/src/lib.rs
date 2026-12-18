@@ -388,7 +388,7 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     // holds a placeholder from here, so the word after it is not read as its value; the address,
     // the CA and the token are set after the account start below.
     let (args, bare_remote) = if std::env::var_os(UPSTREAM_TESTS_ENV).is_none() {
-        remote_default::mark(args, &user_args)
+        remote_default::mark(args, &user_args).map_err(anyhow::Error::msg)?
     } else {
         (args, None)
     };
