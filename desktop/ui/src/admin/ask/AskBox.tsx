@@ -231,7 +231,8 @@ export function useAskBox(options: AskBoxOptions): AskBox {
     let drawn = false;
     const attempt = () => {
       const element = locateControl(main, target);
-      // A control the page draws only on demand (a person's limits): ask the page once it is mounted.
+      // A control the page draws only on demand (a person's limits): ask on every change until the page,
+      // mounted and loaded, has drawn it once.
       if (!element && !drawn && target.control) drawn = askToDraw(target.area, target.control);
       if (!element || settled) return;
       settled = true;

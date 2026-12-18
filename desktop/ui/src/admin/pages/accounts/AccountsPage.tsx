@@ -428,13 +428,16 @@ export function AccountsPage({
   // "Take me to the daily token limit" (spec §18.3 rows 22, 23): a person's limits are in their details, so
   // with nobody open the box opens the person the destination names, else the signed-in administrator, else
   // the first person listed. It only opens the details; nothing is submitted.
-  const drawLimits = useRef<(row?: string) => void>(() => {});
-  drawLimits.current = row => {
-    const users = snapshot?.users ?? [];
-    if (!users.length || (selectedUser && users.some(u => u.username === selectedUser))) return;
-    const named = users.find(u => u.username === row) ?? users.find(u => u.username === session.user) ?? users[0];
-    selectPerson(named.username);
-  };
+  const drawLimits = useRef<(row?: string) => boolean>(() => false);
+  useLayoutEffect(() => {
+    drawLimits.current = row => {
+      const users = snapshot?.users ?? [];
+      if (!users.length || (selectedUser && users.some(u => u.username === selectedUser))) return false;
+      const named = users.find(u => u.username === row) ?? users.find(u => u.username === session.user) ?? users[0];
+      selectPerson(named.username);
+      return true;
+    };
+  });
   useLayoutEffect(() => drawOnReach("accounts", "node.user.limits", (_, row) => drawLimits.current(row)), []);
   const checkStatus = <CheckStatus id="accounts" check={check} retry={refresh} failure={text.unreadable} pending={text.loading} stale />;
 
