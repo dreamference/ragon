@@ -292,11 +292,11 @@ class NodeServe:
         token = secrets.token_hex(24)
         path = cls.wipe_tokens()
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        existing = path.read_text().splitlines() if path.is_file() else []
+        existing = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
         kept = [entry for entry in existing if not entry.startswith(f"{tag} ")]
         kept.append(f"{tag} {hashlib.sha256(token.encode()).hexdigest()}")
         staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-        staging.write_text("\n".join(kept) + "\n")
+        staging.write_text("\n".join(kept) + "\n", encoding="utf-8")
         Path(staging).chmod(0o600)
         Path(staging).replace(path)
         return token
@@ -317,12 +317,12 @@ class NodeServe:
         if not path.is_file() or not re.fullmatch(r"[0-9a-f]{16}", tag or ""):
             return False
         wanted = hashlib.sha256(token.encode()).hexdigest()
-        lines = path.read_text().splitlines()
+        lines = path.read_text(encoding="utf-8").splitlines()
         match = [entry for entry in lines if entry.startswith(f"{tag} ")]
         if not match or not hmac.compare_digest(match[0].split(" ", 1)[1], wanted):
             return False
         if spend:
-            path.write_text("\n".join(e for e in lines if e not in match) + "\n")
+            path.write_text("\n".join(e for e in lines if e not in match) + "\n", encoding="utf-8")
         return True
 
     @classmethod

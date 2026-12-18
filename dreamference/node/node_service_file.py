@@ -195,7 +195,7 @@ class NodeServiceFile:
         advertised.
         """
         try:
-            return cls.parse(cls.service_path.read_text())
+            return cls.parse(cls.service_path.read_text(encoding="utf-8"))
         except OSError:
             return None
 
@@ -215,7 +215,7 @@ class NodeServiceFile:
         if not cls.service_path.is_file():
             return False
         try:
-            cls.service_path.write_text(text)
+            cls.service_path.write_text(text, encoding="utf-8")
         except OSError:
             return False
         return True
@@ -257,7 +257,7 @@ class NodeServiceFile:
             return None
         if forge is KEEP:
             try:
-                forge = cls.parse_forge(cls.service_path.read_text())
+                forge = cls.parse_forge(cls.service_path.read_text(encoding="utf-8"))
             except OSError:
                 forge = None
         advertised_forge = forge if isinstance(forge, tuple) else None
@@ -286,7 +286,7 @@ class NodeServiceFile:
             display_name=current.get(DISPLAY_NAME_RECORD),
         )
         try:
-            if cls.service_path.read_text() == text:
+            if cls.service_path.read_text(encoding="utf-8") == text:
                 return True
         except OSError:
             pass
