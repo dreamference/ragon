@@ -61,6 +61,19 @@ describe("the Ask reference's page side", () => {
     expect(set).toMatchObject({ proposable: true, pages: ["models"] });
   });
 
+  it("renders the main model form's picker anchor on the Models area of a node that offers it (spec §18.3 row 33)", () => {
+    const base = mockPrimary();
+    const form = askCatalogueForms().find(action => action.id === "main-model.set")!;
+    const transport = Object.assign(Object.create(base), {
+      catalogue: (node: string) => [...base.catalogue(node).filter(action => action.id !== form.id), form],
+      picks: () => [],
+    }) as typeof base;
+    const html = render(h(AdminPage, { area: "models", node: transport.nodes[0], session: admin, transport, openJob: () => {} }));
+    const anchors = Array.from(html.matchAll(/<[a-z]+\b([^>]*data-ask-id="([^"]*)"[^>]*)>/g),
+      ([, attributes, id]) => `${/data-ask-page="([^"]*)"/.exec(attributes)?.[1]}/${id}`);
+    expect(anchors).toContain("models/main-model.set.modelName");
+  });
+
   it("anchors every form control of every mounted page", () => {
     expect(mounted()).toContain("../pages/accounts/AccountsPage.tsx");
     expect(unregisteredControls(mountedSources(), SHELL_CONTROLS), "register each control with askAnchor(page, id), or data-ask-part for a piece of one")
