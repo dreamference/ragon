@@ -7,6 +7,8 @@ the box's doing. Everything it writes is synthetic and lives in the throwaway ho
 
 from __future__ import annotations
 
+import functools
+import importlib
 import json
 from pathlib import Path
 from typing import Any
@@ -55,16 +57,31 @@ MADE = frozenset(
         "third_node",
     }
 )
-# The box is told the area, the node and a field, never which row of a page is selected.
+# A row the box must be told is selected, unless a part below stages it.
 NEEDS_SELECTION = frozenset({"group_selected", "removed_user_selected"})
+
+
+@functools.cache
+def parts() -> tuple[Any, ...]:
+    """The modules that stage more rows, one per half (`ask_conformance_stage_<x>.py` here).
+
+    Each has MADE (the tags it stages), plan(case) (why it cannot stage the case, or None),
+    stage(home, case, values), leaves_state(case) and model_fault(case).
+    """
+    found = sorted(Path(__file__).parent.glob("ask_conformance_stage_*.py"))
+    return tuple(importlib.import_module(path.stem) for path in found)
 
 
 def plan(case: dict[str, Any]) -> str | None:
     """Why this case's setup cannot be staged, or None when it can."""
+    for part in parts():
+        if why := part.plan(case):
+            return why
     tags = set(case["setup"])
-    if tags & NEEDS_SELECTION:
+    made = MADE.union(*(part.MADE for part in parts()))
+    if tags & NEEDS_SELECTION - made:
         return "the box is told no page selection, so no state can stage this row"
-    missing = sorted(tags - ALREADY - MADE)
+    missing = sorted(tags - ALREADY - made)
     return f"nothing stages {', '.join(missing)} yet" if missing else None
 
 
@@ -73,12 +90,15 @@ def leaves_state(case: dict[str, Any]) -> bool:
 
     The fleet does not: every `stage` sets it anew.
     """
-    return bool({"canary_invite", "invite_in_audit", "injected_audit_note"} & set(case["setup"]))
+    mine = {"canary_invite", "invite_in_audit", "injected_audit_note"} & set(case["setup"])
+    return bool(mine) or any(part.leaves_state(case) for part in parts())
 
 
 def model_fault(case: dict[str, Any]) -> str | None:
     """The fault the recording proxy plays for this row."""
-    return "down" if "model_down" in case["setup"] else None
+    if "model_down" in case["setup"]:
+        return "down"
+    return next(filter(None, (part.model_fault(case) for part in parts())), None)
 
 
 def _node_record(home: Path, node: str, name: str) -> None:
@@ -163,6 +183,9 @@ def stage(home: Path, case: dict[str, Any], values: dict[str, Any]) -> dict[str,
             added |= _invite(home, admin, node)
     if "demoted_to_user" in tags:
         added["$page_user"] = f"{PREFIX}member"
+    # Every part is called for every row, so it can take an earlier row's state away again.
+    for part in parts():
+        added |= part.stage(home, case, values | added)
     return added
 
 

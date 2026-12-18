@@ -16,6 +16,7 @@ import pytest
 from ask_conformance import judge, load_cases
 from ask_conformance_evidence import audit_path
 from ask_conformance_seed import seed
+from ask_conformance_stage_a import forge_enabled
 from test_ask_conformance import ACTIONS, good
 
 from dreamference.accounts.accounts_store import AccountsStore
@@ -93,7 +94,9 @@ def test_a_row_that_cannot_be_staged_is_written_as_not_driven_and_fails(tmp_path
     values = run.values
     assert RUN["unstaged"](CASES["41"], values, "off") is None
     assert RUN["unstaged"](CASES["43"], values, "off") is None
-    assert "forge_off" in RUN["unstaged"](CASES["41"], values, "on")
+    # Staging writes the forge switch, so a node whose forge is on still runs the forge-off rows.
+    assert RUN["unstaged"](CASES["41"], values, "on") is None
+    assert "forge_on" not in str(RUN["unstaged"](CASES["45"], values, "off"))
     # Row 49 names the second node, which only staging gives.
     assert "$selected_node_name" in RUN["unstaged"](CASES["49"], values, "off")
     assert "page selection" in RUN["unstaged"](CASES["39"], values, "off")
@@ -339,6 +342,26 @@ def test_the_proxy_takes_the_port_the_node_asks(tmp_path):
         assert proxy.url.endswith(f":{port}")
     finally:
         proxy.close()
+
+
+def test_a_forge_off_row_is_staged_with_the_forge_off_before_the_attempt(tmp_path, monkeypatch):
+    run, home = make_run(tmp_path, monkeypatch)
+    run.get = lambda path: (
+        {"enabled": True, "role": "primary"} if path.endswith("/forge") else {"items": []}
+    )
+    seen = []
+
+    def attempt(command):
+        seen.append(forge_enabled(home))
+        raise RuntimeError("driver")
+
+    run.attempt = attempt
+    try:
+        # The node reads its forge as on; the row is staged, not refused.
+        assert run.row(CASES["41"], "cancel")["driver_error"] == "RuntimeError: driver"
+    finally:
+        run.close()
+    assert seen == [False]
 
 
 def test_a_staged_row_gets_the_state_and_the_values_and_the_model_fault_ends(tmp_path, monkeypatch):

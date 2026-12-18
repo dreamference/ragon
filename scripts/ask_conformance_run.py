@@ -43,7 +43,8 @@ import ask_conformance as conformance  # noqa: E402 (the judge lives with the te
 import ask_conformance_evidence as evidence  # noqa: E402
 import ask_conformance_staging as staging  # noqa: E402
 
-FORGE = {"forge_on": "on", "forge_off": "off"}  # checked against the node, not set
+# Checked against the node unless staging sets it (ask_conformance_stage_a writes the switch).
+FORGE = {"forge_on": "on", "forge_off": "off"}
 UNSEEDED = "unstaged-"
 DRIVER = ["node", str(ROOT / "scripts" / "ask_conformance_drive.mjs")]
 INTERRUPT = "interrupt"
@@ -73,7 +74,8 @@ def blocked(case: dict[str, Any], forge: str, two_sessions: bool = True) -> str 
     tags = set(case["setup"])
     if DEMOTION_ROW in tags and not two_sessions:
         return "setup not staged: the page and the reader share one token"
-    for tag in tags & set(FORGE):
+    made = staging.MADE.union(*(part.MADE for part in staging.parts()))
+    for tag in tags & set(FORGE) - made:
         if FORGE[tag] != forge:
             return f"setup not staged: {tag}"
     if NOT_WIRED in tags:
@@ -289,8 +291,7 @@ class Run:
             values = self.values
             if not blocked(case, forge, two):
                 # Before the attempt reads anything, so none of it counts as the box's doing.
-                setup = {**case, "setup": sorted(set(case["setup"]) - set(FORGE))}
-                values = values | staging.stage(self.options.home, setup, values)
+                values = values | staging.stage(self.options.home, case, values)
             why = unstaged(case, values, forge, two)
             if why:
                 return {"driver_error": why}
