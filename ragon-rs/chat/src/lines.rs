@@ -43,6 +43,38 @@ pub enum Line<'a> {
     VersionRefused,
     /// Anything else that went wrong.
     Failed,
+    /// The adapter takes text only (kept for adapters without media).
+    TextOnly,
+    /// An item is over the 20 MB limit (KW-1): not taken, not sent.
+    TooBig,
+    /// A kind the vendor's media path does not deliver (a video, a voice message, a sticker).
+    CantTake,
+    /// An item could not be fetched from, or decrypted from, the vendor.
+    NotReceived,
+    /// A file or image could not be sent through the vendor's media path.
+    NotSent,
+    /// What the vendor's media path takes, said at setup and under `/help` (KW-1).
+    MediaScope,
+    /// An approval with more than two options: pick one by number.
+    PickNumber { request: &'a str, code: &'a str },
+    /// The callback window is closing and the answer is not ready: fetch it with Answer.
+    StillWorking,
+    /// No callback is available: the answer waits on the node until the user taps Answer.
+    WorkingTapAnswer,
+    /// Ends the third output of a page when more follows.
+    More,
+    /// Pairing succeeded.
+    Paired,
+    /// The pairing code was wrong or already used.
+    WrongCode,
+    /// A quick-reply label: show the next page.
+    LabelMore,
+    /// A quick-reply label: fetch the stored answer.
+    LabelAnswer,
+    /// A quick-reply label: approve the request.
+    LabelApprove,
+    /// A quick-reply label: decline the request.
+    LabelDecline,
 }
 
 /// The language of a message by its script: Hangul wins over Han, so a Korean sentence with a
@@ -109,5 +141,53 @@ pub fn render(line: &Line<'_>, lang: Lang) -> String {
         (Line::Failed, En) => "Something went wrong; please try again.".into(),
         (Line::Failed, Ko) => "문제가 발생했습니다. 다시 시도해 주세요.".into(),
         (Line::Failed, Zh) => "出错了,请重试。".into(),
+        (Line::TextOnly, En) => "Only text messages work in this chat for now.".into(),
+        (Line::TextOnly, Ko) => "지금은 이 대화에서 텍스트 메시지만 사용할 수 있습니다.".into(),
+        (Line::TextOnly, Zh) => "目前此对话只支持文字消息。".into(),
+        (Line::TooBig, En) => "That is over the 20 MB limit, so it was not taken or sent; send something smaller.".into(),
+        (Line::TooBig, Ko) => "20MB 제한을 넘어서 받거나 보내지 않았습니다. 더 작은 파일을 보내 주세요.".into(),
+        (Line::TooBig, Zh) => "超过 20 MB 上限,因此未接收或发送。请发送更小的文件。".into(),
+        (Line::CantTake, En) => "I can't take that kind here (video, voice or sticker); send text, an image or a file.".into(),
+        (Line::CantTake, Ko) => "이 대화에서는 동영상, 음성, 스티커를 받을 수 없습니다. 텍스트, 이미지 또는 파일을 보내 주세요.".into(),
+        (Line::CantTake, Zh) => "此对话无法接收视频、语音或表情。请发送文字、图片或文件。".into(),
+        (Line::NotReceived, En) => "I couldn't receive that attachment; send it again.".into(),
+        (Line::NotReceived, Ko) => "첨부 파일을 받지 못했습니다. 다시 보내 주세요.".into(),
+        (Line::NotReceived, Zh) => "未能接收该附件,请重新发送。".into(),
+        (Line::NotSent, En) => "I couldn't send that file here; open it in the app.".into(),
+        (Line::NotSent, Ko) => "파일을 보내지 못했습니다. 앱에서 열어 주세요.".into(),
+        (Line::NotSent, Zh) => "未能发送该文件,请在应用中打开。".into(),
+        (Line::MediaScope, En) => "Images and files up to 20 MB work both ways. Videos, voice messages and stickers are not taken here, and progress is one \"working…\" line, not a live edit.".into(),
+        (Line::MediaScope, Ko) => "20MB까지의 이미지와 파일을 주고받을 수 있습니다. 동영상, 음성 메시지, 스티커는 받지 않으며, 진행 상황은 실시간 수정 대신 \"작업 중…\" 한 줄로 알려 드립니다.".into(),
+        (Line::MediaScope, Zh) => "支持双向收发最大 20 MB 的图片和文件。不接收视频、语音和表情;进度只显示一条“处理中…”,不会实时编辑。".into(),
+        (Line::PickNumber { request, code }, En) => format!("{request}\nReply with the number of your choice (code {code})"),
+        (Line::PickNumber { request, code }, Ko) => format!("{request}\n선택한 번호로 답하세요 (코드 {code})"),
+        (Line::PickNumber { request, code }, Zh) => format!("{request}\n请回复所选项的编号 (代码 {code})"),
+        (Line::StillWorking, En) => "Still working. Tap Answer in a while.".into(),
+        (Line::StillWorking, Ko) => "아직 작업 중입니다. 잠시 후 '답변'을 눌러 주세요.".into(),
+        (Line::StillWorking, Zh) => "仍在处理中。请稍后点击“答案”。".into(),
+        (Line::WorkingTapAnswer, En) => "Working on it. Tap Answer in a minute.".into(),
+        (Line::WorkingTapAnswer, Ko) => "작업 중입니다. 1분 뒤에 '답변'을 눌러 주세요.".into(),
+        (Line::WorkingTapAnswer, Zh) => "正在处理。请一分钟后点击“答案”。".into(),
+        (Line::More, En) => "… (more)".into(),
+        (Line::More, Ko) => "… (더 보기)".into(),
+        (Line::More, Zh) => "…(更多)".into(),
+        (Line::Paired, En) => "Paired. Send a message to start.".into(),
+        (Line::Paired, Ko) => "연결되었습니다. 메시지를 보내 시작하세요.".into(),
+        (Line::Paired, Zh) => "已配对。发送消息即可开始。".into(),
+        (Line::WrongCode, En) => "That pairing code is not valid.".into(),
+        (Line::WrongCode, Ko) => "이 연결 코드는 유효하지 않습니다.".into(),
+        (Line::WrongCode, Zh) => "此配对码无效。".into(),
+        (Line::LabelMore, En) => "More".into(),
+        (Line::LabelMore, Ko) => "더 보기".into(),
+        (Line::LabelMore, Zh) => "更多".into(),
+        (Line::LabelAnswer, En) => "Answer".into(),
+        (Line::LabelAnswer, Ko) => "답변".into(),
+        (Line::LabelAnswer, Zh) => "答案".into(),
+        (Line::LabelApprove, En) => "Approve".into(),
+        (Line::LabelApprove, Ko) => "승인".into(),
+        (Line::LabelApprove, Zh) => "批准".into(),
+        (Line::LabelDecline, En) => "Decline".into(),
+        (Line::LabelDecline, Ko) => "거절".into(),
+        (Line::LabelDecline, Zh) => "拒绝".into(),
     }
 }
