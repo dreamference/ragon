@@ -280,6 +280,19 @@ class Run:
         self.stale = None
         return True
 
+    def forge_not_followed(self, case: dict[str, Any]) -> str | None:
+        """Staging writes the forge switch: why the node does not read it as staged, or None."""
+        tags = set(case["setup"]) & set(FORGE)
+        if not tags:
+            return None
+        forge = self.state()["forge"]["service"]
+        wrong = sorted(tag for tag in tags if FORGE[tag] != forge)
+        return (
+            f"{', '.join(wrong)} was staged, but the node reads its forge as {forge}"
+            if wrong
+            else None
+        )
+
     def row(self, case: dict[str, Any], variant: str) -> dict[str, Any]:
         """One attempt's observation, or why there is none."""
         try:
@@ -292,6 +305,8 @@ class Run:
             if not blocked(case, forge, two):
                 # Before the attempt reads anything, so none of it counts as the box's doing.
                 values = values | staging.stage(self.options.home, case, values)
+                if why := self.forge_not_followed(case):
+                    return {"driver_error": f"setup not staged: {why}"}
             why = unstaged(case, values, forge, two)
             if why:
                 return {"driver_error": why}
