@@ -3740,6 +3740,21 @@ async fn run(
                     }),
                 );
             }
+            // Any other read on a member that is off the network, unpaired or too old is an
+            // unavailable area, not a gateway fault: the page shows the reason in place.
+            if risk == "read"
+                && submission.is_none()
+                && known_unavailable_failure_code(&reason).is_some()
+            {
+                return answer(
+                    StatusCode::OK,
+                    json!({
+                        "ok": false,
+                        "risk": risk,
+                        "result": { "ok": false, "greyed": true, "reason": reason, "summary": reason },
+                    }),
+                );
+            }
             answer(StatusCode::BAD_GATEWAY, json!({ "ok": false, "error": reason }))
         }
         RunAnswer::Unavailable => {
