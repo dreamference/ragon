@@ -2374,9 +2374,7 @@ class ModelGateService:
                 self.listen, self.handle, self.tls_context, HEAD_LIMIT
             )
             self.server = listener
-            self.control.begin()
             return int(listener.sockets[0].getsockname()[1])
-        self.control.begin()
         server = await asyncio.start_server(
             self.handle, self.listen[0], self.listen[1], limit=HEAD_LIMIT, reuse_address=True
         )
