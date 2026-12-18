@@ -304,7 +304,10 @@ class Run:
             values = self.values
             if not blocked(case, forge, two):
                 # Before the attempt reads anything, so none of it counts as the box's doing.
-                values = values | staging.stage(self.options.home, case, values)
+                try:
+                    values = values | staging.stage(self.options.home, case, values)
+                except staging.NotStagedError as why:
+                    return {"driver_error": f"setup not staged: {why}"}
                 if why := self.forge_not_followed(case):
                     return {"driver_error": f"setup not staged: {why}"}
             why = unstaged(case, values, forge, two)

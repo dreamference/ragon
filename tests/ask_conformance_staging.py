@@ -27,6 +27,11 @@ SECOND = ("00000000-0000-4000-8000-000000000002", f"{PREFIX}bravo")
 THIRD = ("00000000-0000-4000-8000-000000000003", f"{PREFIX}charlie")
 RENAMED = f"{PREFIX}renamed"
 
+
+class NotStagedError(ValueError):
+    """This node lacks what a row's setup needs (a part's rig step was not taken)."""
+
+
 # What the run's own steps or the seed already give a row.
 ALREADY = frozenset(
     {

@@ -145,3 +145,74 @@ def test_the_run_starts_the_node_itself_and_tells_it_where_the_model_is(tmp_path
     assert seen and seen[0].startswith("http://127.0.0.1:")
     with pytest.raises(SystemExit):
         RUN["arguments"](argv[: argv.index("--reset")] + argv[argv.index("--reset") + 2 :])
+
+
+def member_arguments(tmp_path, name="askconf-second"):
+    admin = tmp_path / "ragon-admin"
+    admin.write_text("#!/bin/sh\n", encoding="utf-8")
+    return [*arguments(tmp_path), "--member-admin", str(admin), "--member-name", name]
+
+
+def test_the_second_node_is_refused_unless_its_name_starts_askconf(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    home = tmp_path / "home"
+    with pytest.raises(ValueError, match="must start askconf-"):
+        NODE["main"](member_arguments(tmp_path, "attic"))
+    member = NODE["stage_a"].member_home(home)
+    assert not NODE["pid_file"](home).exists() and not NODE["pid_file"](member).exists()
+    assert not member.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the second node needs a POSIX sshd")
+def test_the_second_node_is_paired_as_node_add_pairs_and_waits_outside_the_fleet(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    started = []
+    real_start = NODE["start"]
+
+    def start(home, serve, log):
+        if home.name.endswith("-member"):
+            started.append(serve)
+            return None
+        return real_start(home, serve, log)
+
+    globals_ = NODE["second_node"].__globals__
+    monkeypatch.setitem(globals_, "start", start)
+    monkeypatch.setitem(globals_, "answers", lambda home, record, member_id, seconds: None)
+    home = tmp_path / "home"
+    try:
+        assert NODE["main"](member_arguments(tmp_path)) == 0
+        values = json.loads(capsys.readouterr().out)
+    finally:
+        NODE["main"](["--home", str(home), "--stop"])
+    member = NODE["stage_a"].member_home(home)
+    record = json.loads(NODE["stage_a"].member_record(home).read_text(encoding="utf-8"))
+    assert (values["$node_member"], values["$name_member"]) == (record["node"], "askconf-second")
+    assert record["address_fixed"] and record["address"] == "127.0.0.1"
+    # Not in the fleet until a row names it.
+    assert not (home / ".config" / "dreamference" / "nodes" / f"{record['node']}.json").exists()
+    # The member pinned the primary, and its one key line runs serve-job in its own home.
+    assert (member / ".config" / "dreamference" / "primary-jwt.pub.pem").is_file()
+    [line] = (member / ".ssh" / "authorized_keys").read_text(encoding="utf-8").splitlines()
+    forced = f'environment="HOME={member}",command="{member}/.local/bin/ragon-admin node serve-job'
+    assert line.startswith(forced)
+    known = (home / ".config" / "dreamference" / "nodes" / "known_hosts").read_text()
+    assert known.startswith(f"ragon-node-{record['node']} ssh-ed25519 ")
+    [serve] = started
+    assert serve.startswith("/usr/sbin/sshd -D -e -f ")
+    config = (member / ".askconf-sshd" / "sshd_config").read_text(encoding="utf-8")
+    assert f"Port {record['ssh_port']}\nListenAddress 127.0.0.1\n" in config
+    assert "PermitUserEnvironment HOME\n" in config and "PasswordAuthentication no\n" in config
+    # A rebuild removes the member's home with the primary's.
+    (member / "left-over").write_text("x")
+    try:
+        assert NODE["main"](member_arguments(tmp_path)) == 0
+    finally:
+        NODE["main"](["--home", str(home), "--stop"])
+    assert not (member / "left-over").exists()
+
+
+def test_the_info_answer_is_read_for_the_node_id():
+    assert NODE["told_id"]('{"node": "n2", "name": "x"}\n') == "n2"
+    assert NODE["told_id"]("not json") is None

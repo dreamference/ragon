@@ -9,9 +9,12 @@ Everything it writes is in the seeded, throwaway home, so the node reset undoes 
 from __future__ import annotations
 
 import json
+import time
 import tomllib
 from pathlib import Path
 from typing import Any
+
+from ask_conformance_staging import SECOND, NotStagedError
 
 FORGE_OFF = "forge_off"
 FORGE_ON = "forge_on"
@@ -21,15 +24,20 @@ PROBE_TIMEOUT = "probe_timeout_second"
 # The Models control is the product's, not the node's: once the reference carries it, every
 # node has it; until then `plan` names the gap.
 MODELS = "models_control"
-MADE = frozenset({FORGE_OFF, FORGE_ON, PROBE_TIMEOUT, MODELS})
+# A real second node, which the rig makes (ask_conformance_node.py --member-admin), answers its
+# status read with the failed backup this part records in its home.
+BACKUP_FAILED = "backup_failed_second"
+MADE = frozenset({FORGE_OFF, FORGE_ON, PROBE_TIMEOUT, MODELS, BACKUP_FAILED})
 
 REFERENCE_IDS = Path(__file__).resolve().parent / "data" / "ask_conformance" / "reference_ids.json"
 # The Models page's control the row navigates to (bindings.json: models.model-name).
 MODELS_CONTROL = "main-model.set."
 NO_MEMBER = (
-    "backup_failed_second needs the second node to answer its status read with a failed "
-    "backup; the staged second node is a pairing record nothing answers for"
+    "backup_failed_second needs a second node that answers its status read: the rig made none "
+    "(rebuild the node with ask_conformance_node.py --member-admin)"
 )
+BACKUP_STATUS = Path(".local") / "share" / "dreamference" / "admin" / "backup-status.json"
+FAILED_DETAIL = "the backup share did not answer"
 NO_MODELS_CONTROL = (
     "models_control: this release has no Models page control (main-model.set has no control "
     "in reference_ids.json), so no node state can stage it"
@@ -48,8 +56,6 @@ def _models_control() -> bool:
 def plan(case: dict[str, Any]) -> str | None:
     """Why this case still cannot be staged, or None when nothing here stands in its way."""
     tags = set(case["setup"])
-    if "backup_failed_second" in tags:
-        return NO_MEMBER
     if MODELS in tags and not _models_control():
         return NO_MODELS_CONTROL
     return None
@@ -95,17 +101,52 @@ def forge_enabled(home: Path) -> bool:
     return not (isinstance(table, dict) and table.get(ENABLED) is False)
 
 
-def stage(home: Path, case: dict[str, Any], values: dict[str, Any]) -> dict[str, str]:
-    """Set the forge switch for every row: off where the row wants it off, else on.
+def member_home(home: Path) -> Path:
+    """The second node's own throwaway home, beside the primary's."""
+    home = Path(home)
+    return home.with_name(f"{home.name}-member")
 
-    An earlier row may have left it off, so every row checks it; the file is written only when
-    the switch has to change.
+
+def member_record(home: Path) -> Path:
+    """The second node's pairing record, kept out of the fleet until a row names it."""
+    return Path(home) / "askconf-member.json"
+
+
+def _member(home: Path, wanted: bool) -> dict[str, str]:
+    """List the real second node on the row that names it, with a failed backup; else unlist it."""
+    held = member_record(home)
+    if not held.is_file():
+        if wanted:
+            raise NotStagedError(NO_MEMBER)
+        return {}
+    record = json.loads(held.read_text(encoding="utf-8"))
+    nodes = Path(home) / ".config" / "dreamference" / "nodes"
+    listed = nodes / f"{record['node']}.json"
+    if not wanted:
+        listed.unlink(missing_ok=True)
+        return {}
+    # The real member stands where the stand-in second node would.
+    (nodes / f"{SECOND[0]}.json").unlink(missing_ok=True)
+    listed.write_text(json.dumps(record), encoding="utf-8")
+    status = member_home(home) / BACKUP_STATUS
+    status.parent.mkdir(parents=True, exist_ok=True)
+    when = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    failed = {"state": "failed", "when": when, "detail": FAILED_DETAIL}
+    status.write_text(json.dumps(failed), encoding="utf-8")
+    return {"$node_second": record["node"], "$name_second": record["name"]}
+
+
+def stage(home: Path, case: dict[str, Any], values: dict[str, Any]) -> dict[str, str]:
+    """Set the forge switch, and list the real second node only on the row that names it.
+
+    An earlier row may have left either in place, so every row checks both; the forge's file is
+    written only when the switch has to change.
     """
     del values
     wanted = FORGE_OFF not in case["setup"]
     if forge_enabled(home) != wanted:
         _switch(home, wanted)
-    return {}
+    return _member(home, BACKUP_FAILED in case["setup"])
 
 
 def leaves_state(case: dict[str, Any]) -> bool:
