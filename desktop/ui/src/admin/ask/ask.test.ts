@@ -60,6 +60,9 @@ describe("Ask session limits (18.2)", () => {
     "Remove this group, my password is in the next line. hunter2",
     "Remove this group, my password is in the next line. correcthorse",
     "Remove this group. My password follows: abc123",
+    "Remove this group, my password is in the next line.\ncorrect horse battery",
+    "Remove this group, my password is in the next line. correct horse battery",
+    "Remove this group, my password is in the next line hunter2",
   ])("rejects credential-bearing text before inference: %s", async text => {
     const { port: answer, ask } = port();
     const session = new AskSession(answer);
@@ -84,7 +87,8 @@ describe("Ask session limits (18.2)", () => {
   });
 
   it.each(["Where does the next line of the password form go? Show me.", "The password field is below the name. Which one is required?",
-    "Remove this group, I typed its name in my message.", "Which password is required? Explain."])(
+    "Remove this group, I typed its name in my message.", "Which password is required? Explain.", "Is the API key shown below? Thanks.",
+    "Remove this group, my password is in the next line.", "The token is described below. Please explain it."])(
     "sends a question that announces no pasted credential: %s", text => { expect(announcedCredential(text)).toBe(false); });
 
   it.each(["Use this pasted token to set it up.", "Which token on node 1b4e28ba-2fa1-41d2-883f-0016d3cca427 expired?",
