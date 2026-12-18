@@ -20,6 +20,7 @@ BUILD_JOBS: Final = {
     "release-note-row",
     "python-dist",
     "desktop",
+    "desk-bundles",
     "ragon",
     "windows",
     "ragon-clients",
