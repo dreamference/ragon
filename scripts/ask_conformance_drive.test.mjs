@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
-import { act, confirmation, decide, leftBehind, signInLink } from "./ask_conformance_drive.mjs";
+import { act, confirmation, decide, leftBehind, openArea, signInLink } from "./ask_conformance_drive.mjs";
 
 const driver = fileURLToPath(new URL("./ask_conformance_drive.mjs", import.meta.url));
 
@@ -226,4 +226,34 @@ test("the sign-in link is the line the login command prints, and none is an erro
   const link = "http://127.0.0.1:8787/login?code=abc";
   assert.equal(signInLink(`${node} "console.log('note'); console.log('${link}')"`), link);
   assert.throws(() => signInLink(`${node} "console.log('not signed in')"`), /printed no link/);
+});
+
+// A stand-in page that records the selectors it was asked for and what was done with them.
+function menu() {
+  const done = [];
+  const locator = selector => ({
+    first: () => locator(selector),
+    click: async () => { done.push(["click", selector]); },
+    waitFor: async () => { done.push(["wait", selector]); },
+  });
+  return { done, locator, getByRole: () => { throw new Error("area found by its name"); } };
+}
+
+test("an area is opened by its menu link's control id and awaited as the current page", async () => {
+  const page = menu();
+  await openArea(page, "backups");
+  assert.deepEqual(page.done, [
+    ["click", '[data-admin-control="area-backups"]'],
+    ["wait", '[data-admin-control="area-backups"][aria-current="page"]'],
+  ]);
+});
+
+test("the Dashboard is where Admin opens, so nothing is clicked", async () => {
+  const page = menu();
+  await openArea(page, "dashboard");
+  assert.deepEqual(page.done, []);
+});
+
+test("a page with no Admin area is an error", async () => {
+  await assert.rejects(openArea(menu(), "models"), /no Admin area/);
 });
