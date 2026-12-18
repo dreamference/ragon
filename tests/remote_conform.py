@@ -125,8 +125,10 @@ class MockModel:
     the requests it saw. Point a Codex at it with `provider_config(port)`.
     """
 
-    def __init__(self, text: str = "pong"):
+    def __init__(self, text: str = "pong", items: list | None = None):
+        """`items`: per request, a list of output items (a function call, say); then `text`."""
         self.text = text
+        self.items = items or []
         self.requests: list[bytes] = []
         self.server = None
         self.port = 0
@@ -148,24 +150,27 @@ class MockModel:
                 if line.lower().startswith(b"content-length:"):
                     length = int(line.split(b":", 1)[1])
             self.requests.append(await reader.readexactly(length))
-            events = [
-                ("response.created", {"response": {"id": "resp_1"}}),
-                (
-                    "response.output_item.done",
+            turn = len(self.requests) - 1
+            output = (
+                self.items[turn]
+                if turn < len(self.items)
+                else [
                     {
-                        "item": {
-                            "type": "message",
-                            "role": "assistant",
-                            "id": "msg_1",
-                            "content": [{"type": "output_text", "text": self.text}],
-                        }
-                    },
-                ),
+                        "type": "message",
+                        "role": "assistant",
+                        "id": f"msg_{turn}",
+                        "content": [{"type": "output_text", "text": self.text}],
+                    }
+                ]
+            )
+            events = [
+                ("response.created", {"response": {"id": f"resp_{turn}"}}),
+                *[("response.output_item.done", {"item": item}) for item in output],
                 (
                     "response.completed",
                     {
                         "response": {
-                            "id": "resp_1",
+                            "id": f"resp_{turn}",
                             "usage": {
                                 "input_tokens": 1,
                                 "input_tokens_details": None,
