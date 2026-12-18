@@ -56,7 +56,7 @@ fn fail(code: i32, message: impl Into<String>) -> Failure {
     (code, format!("❌ {}", message.into()))
 }
 
-fn confirm(question: &str) -> bool {
+pub(super) fn confirm(question: &str) -> bool {
     print!("{question} [y/N] ");
     let _ = std::io::stdout().flush();
     let mut answer = String::new();
@@ -72,12 +72,12 @@ pub(super) fn existing_record(dirs: &RemoteDirs) -> Result<Option<Value>, Failur
     }
 }
 
-fn node_id() -> Option<String> {
+pub(super) fn node_id() -> Option<String> {
     let text = std::fs::read_to_string(ragon_node_locator::node_id_file()?).ok()?;
     Some(text.trim().to_string())
 }
 
-fn ssh_program() -> PathBuf {
+pub(super) fn ssh_program() -> PathBuf {
     let root = std::env::var_os("SystemRoot").map(PathBuf::from);
     tunnel::ssh_program(cfg!(windows), root.as_deref(), None)
 }
@@ -195,12 +195,12 @@ fn start_sidecar(state: &Path, id: &str) -> Result<(), String> {
 /// Why setup cannot finish on `os` (`std::env::consts::OS`), or `None` where it can. The control
 /// plane needs the `netbird-server` program, which only the Windows launcher build ships, and the
 /// shared supervisor proves its confinement only there; a Linux or macOS primary stops here, before
-/// anything is written. `status` and `remove` work on every platform.
+/// anything is written. A Linux or macOS primary is set up and removed by `ragon-admin remote`.
 pub(super) fn unsupported_platform(os: &str) -> Option<String> {
     match os {
         "windows" => None,
         other => Some(format!(
-            "`ragon node remote setup` is not available on {other} yet: it needs the control plane's server program and a confined network, which only a Windows primary has. Nothing was changed; `remote status` and `remote remove` still work here."
+            "`ragon node remote setup` is not available on {other} yet: it needs the control plane's server program and a confined network, which only a Windows primary has. Nothing was changed; `ragon-admin remote setup` sets a primary up here."
         )),
     }
 }
