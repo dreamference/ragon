@@ -13,6 +13,8 @@ use reqwest::blocking::Client;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use serde::Deserialize;
 
+#[path = "remote_remove.rs"]
+mod remove;
 #[path = "remote_setup.rs"]
 mod setup;
 
@@ -20,6 +22,7 @@ mod setup;
 pub enum Command {
     Code,
     Peers,
+    Remove(remove::RemoveArgs),
     Setup(setup::SetupArgs),
     Status,
     Tunnel,
@@ -33,6 +36,7 @@ impl Command {
             [cmd] if cmd == "tunnel" => Some(Self::Tunnel),
             [cmd] if cmd == "peers" => Some(Self::Peers),
             [cmd] if cmd == "status" => Some(Self::Status),
+            [cmd, rest @ ..] if cmd == "remove" => remove::RemoveArgs::parse(rest).map(Self::Remove),
             [cmd, rest @ ..] if cmd == "setup" => setup::SetupArgs::parse(rest).map(Self::Setup),
             [cmd, peer] if cmd == "revoke" && !peer.trim().is_empty() && !peer.starts_with('-') => {
                 Some(Self::Revoke(peer.clone()))
@@ -173,6 +177,10 @@ fn execute(command: Command) -> Result<(), Failure> {
     if let Command::Setup(args) = &command {
         // Setup is what makes remote.json: it needs none.
         return setup::run(args);
+    }
+    if let Command::Remove(args) = &command {
+        // Remove works from what is there, with or without remote.json.
+        return remove::run(args);
     }
     let absent = || (3, "Remote access is not set up.".to_owned());
     let dirs = RemoteDirs::here().ok_or_else(absent)?;
@@ -376,7 +384,7 @@ fn peer_command(
             print_peers(peers.iter().collect());
             squatter_lines(&peers, record, node_id).iter().for_each(|line| println!("{line}"));
         }
-        Command::Code | Command::Setup(_) | Command::Status | Command::Tunnel => unreachable!(),
+        Command::Code | Command::Remove(_) | Command::Setup(_) | Command::Status | Command::Tunnel => unreachable!(),
         Command::Revoke(wanted) => {
             if record.overlay_name.is_empty() {
                 return Err("The node's overlay name is missing from remote.json.".into());
