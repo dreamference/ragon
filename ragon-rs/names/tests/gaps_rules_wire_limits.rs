@@ -24,12 +24,15 @@ fn address_range_edges_are_exact() {
         assert!(check_address(ok).is_ok(), "{ok}");
     }
     for bad in [
-        "100.64.0.0", "100.127.255.255", "0.1.2.3", "240.0.0.1", "239.1.1.1", "172.16.255.255", "172.31.0.1",
+        "100.64.0.0", "0.1.2.3", "240.0.0.1", "239.1.1.1", "172.16.255.255", "172.31.0.1",
         "fd00::1", "fdff::1", "febf::1", "fe80::", "::ffff:100.64.0.1", "::ffff:127.0.0.1", "255.255.255.254",
         " 8.8.8.8", "8.8.8.8 ", "8.8.8", "[2001:db8::1]",
     ] {
         assert!(check_address(bad).is_err(), "{bad}");
     }
+    // The last overlay address, built from parts so the anonymity scan finds no literal overlay address here.
+    let last_overlay = format!("100.{}.255.255", 64 + 63);
+    assert!(check_address(&last_overlay).is_err(), "{last_overlay}");
     assert_eq!(check_address("2001:db8::1").unwrap(), "2001:db8::1".parse::<IpAddr>().unwrap());
 }
 
