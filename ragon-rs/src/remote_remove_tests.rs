@@ -48,24 +48,57 @@ fn an_empty_private_folder_is_not_a_setup_and_clearing_keeps_the_folder() {
     clear_contents(&root.path().join("never-made")).unwrap();
 }
 
+/// A supervisor that takes every request at once and reports `running` as given.
+fn taking_supervisor(state: &Path, running: bool) -> (std::sync::Arc<std::sync::atomic::AtomicBool>, std::thread::JoinHandle<Vec<String>>) {
+    use std::sync::atomic::Ordering;
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (flag, state) = (stop.clone(), state.to_path_buf());
+    let card = format!(r#"[{{"id": "netbird-tunnel", "state": "stopped", "running": {running}, "enabled": true, "reason": "restarting in 9 s (exit 1)"}}]"#);
+    std::fs::write(state.join(ragon_remote_node::status::STATE_FILE), &card).unwrap();
+    let thread = std::thread::spawn(move || {
+        let mut taken = Vec::new();
+        while !flag.load(Ordering::SeqCst) {
+            for entry in std::fs::read_dir(&state).unwrap().flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.starts_with(switch::REQUEST_PREFIX) {
+                    let _ = std::fs::remove_file(entry.path());
+                    taken.push(name);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        taken
+    });
+    (stop, thread)
+}
+
 #[test]
-fn the_sidecars_are_switched_off_and_a_running_one_must_stop() {
+fn the_sidecars_are_switched_off_and_each_is_asked_to_stop_whatever_its_state() {
+    use std::sync::atomic::Ordering;
     let root = tempfile::tempdir().unwrap();
     let state = root.path().join("node");
     std::fs::create_dir_all(&state).unwrap();
     std::fs::write(root.path().join(switch::SETTINGS_FILE), r#"{"netbird-tunnel": {"enabled": true}, "web": {"port": 1}}"#).unwrap();
-    let cards = |tunnel: &str| format!(r#"[{{"id": "netbird-tunnel", "state": "{tunnel}", "enabled": true}}]"#);
-    std::fs::write(state.join(ragon_remote_node::status::STATE_FILE), cards("stopped")).unwrap();
-    stop_sidecars(&state, &[TUNNEL_SIDECAR], Duration::from_millis(300)).unwrap();
+
+    // Waiting to restart (not running, not healthy): the stop is still asked for, and taken.
+    let (stop, thread) = taking_supervisor(&state, false);
+    stop_sidecars(&state, &[TUNNEL_SIDECAR], Duration::from_secs(5)).unwrap();
+    stop.store(true, Ordering::SeqCst);
+    assert_eq!(thread.join().unwrap(), [format!("{}stop-{TUNNEL_SIDECAR}", switch::REQUEST_PREFIX)]);
     let settings = json::parse(&std::fs::read_to_string(root.path().join(switch::SETTINGS_FILE)).unwrap()).unwrap();
     assert_eq!(settings.get(TUNNEL_SIDECAR).and_then(|c| c.get("enabled")), Some(&Value::Bool(false)));
     assert!(settings.get("web").is_some(), "the other choices are kept");
-    assert_eq!(state.read_dir().unwrap().count(), 1, "nothing to stop, no request");
 
-    std::fs::write(state.join(ragon_remote_node::status::STATE_FILE), cards("running")).unwrap();
-    let late = stop_sidecars(&state, &[TUNNEL_SIDECAR], Duration::from_millis(300)).unwrap_err();
+    // A live process that does not end in time: named.
+    let (stop, thread) = taking_supervisor(&state, true);
+    let late = stop_sidecars(&state, &[TUNNEL_SIDECAR], Duration::from_millis(600)).unwrap_err();
+    stop.store(true, Ordering::SeqCst);
+    assert_eq!(thread.join().unwrap().len(), 1, "the stop was asked for");
     assert!(late.contains("is the node running?"), "{late}");
-    assert!(state.join(format!("{}stop-{TUNNEL_SIDECAR}", switch::REQUEST_PREFIX)).is_file(), "the stop was asked for");
+
+    // No supervisor at all: nothing runs, the request is taken back.
+    stop_sidecars(&state, &[TUNNEL_SIDECAR], Duration::from_millis(300)).unwrap();
+    assert_eq!(state.read_dir().unwrap().count(), 1, "only the state file is left");
 }
 
 #[test]
@@ -94,23 +127,47 @@ fn the_node_leaves_as_on_linux_and_its_ca_goes_by_the_name_it_came_in_under() {
     let ca_file = root.path().join("ca.crt");
     let print = thumbprint(&pem).unwrap();
 
-    let (netbird, untrust) = leave_steps("windows", Some(r"C:\Program Files\NetBird\netbird.exe"), &ca_file, &pem, NODE, None).unwrap();
+    let win = Some(Path::new(r"D:\Win"));
+    let (netbird, untrust) = leave_steps("windows", Some(r"C:\Program Files\NetBird\netbird.exe"), &ca_file, &pem, None, None, win).unwrap();
     assert_eq!(netbird[0], args(&[r"C:\Program Files\NetBird\netbird.exe", "down"]));
     assert_eq!(netbird[2], args(&[r"C:\Program Files\NetBird\netbird.exe", "service", "uninstall"]));
-    assert_eq!(untrust, vec![args(&["certutil", "-delstore", "Root", &print])]);
+    let certutil = Path::new(r"D:\Win").join("System32").join("certutil.exe").display().to_string();
+    assert_eq!(untrust, vec![args(&[&certutil, "-delstore", "Root", &print])], "from System32, never the search path");
+    let (check, checked) = trust_check("windows", &ca_file, &pem, None, None, win).unwrap();
+    assert_eq!(check, TrustCheck::Command(args(&[&certutil, "-store", "Root", &print])));
+    assert_eq!(checked, print);
 
-    let (netbird, untrust) = leave_steps("linux", Some("/usr/bin/netbird"), &ca_file, &pem, NODE, Some("update-ca-certificates")).unwrap();
+    let (netbird, untrust) = leave_steps("linux", Some("/usr/bin/netbird"), &ca_file, &pem, Some(NODE), Some("update-ca-certificates"), None).unwrap();
     assert_eq!(netbird[1], args(&["sudo", "/usr/bin/netbird", "service", "stop"]));
     let joined = super::super::super::trust_commands("linux", &ca_file, NODE, Some("update-ca-certificates")).unwrap();
     assert_eq!(untrust[0], args(&["sudo", "rm", "-f", joined[0].last().unwrap()]), "the anchor the join installed");
     assert_eq!(untrust[1..], joined[1..], "then the bundle rebuilt as the join did");
+    let (check, _) = trust_check("linux", &ca_file, &pem, Some(NODE), Some("update-ca-certificates"), None).unwrap();
+    assert_eq!(check, TrustCheck::Anchor(PathBuf::from(joined[0].last().unwrap())), "read back by the anchor's file");
 
-    let (netbird, untrust) = leave_steps("darwin", None, &ca_file, &pem, NODE, None).unwrap();
+    let (netbird, untrust) = leave_steps("darwin", None, &ca_file, &pem, Some(NODE), None, None).unwrap();
     assert!(netbird.is_empty(), "no client left: nothing to take down");
     assert_eq!(untrust[0][..5], args(&["sudo", "security", "delete-certificate", "-Z", &print]));
 
-    assert!(leave_steps("windows", None, &ca_file, b"garbage", NODE, None).is_err());
-    assert!(leave_steps("linux", None, &ca_file, &pem, NODE, None).is_err(), "no trust-store tool");
+    assert!(leave_steps("windows", None, &ca_file, b"garbage", None, None, win).is_err());
+    assert!(leave_steps("linux", None, &ca_file, &pem, Some(NODE), None, None).is_err(), "no trust-store tool");
+    assert!(leave_steps("linux", None, &ca_file, &pem, None, Some("update-ca-certificates"), None).is_err(), "no node id, no anchor name");
+}
+
+#[test]
+fn the_trust_store_is_read_back_by_the_thumbprint() {
+    let print = "0123456789ABCDEF0123456789ABCDEF01234567";
+    let certutil = "Root\n================ Certificate 0 ================\nSerial Number: 01\nCert Hash(sha1): 0123456789abcdef0123456789abcdef01234567\nCertUtil: -store command completed successfully.\n";
+    assert!(names_thumbprint(certutil, print));
+    let spaced = "Cert Hash(sha1): 01 23 45 67 89 ab cd ef 01 23 45 67 89 ab cd ef 01 23 45 67\n";
+    assert!(names_thumbprint(spaced, print), "older certutil spaces the bytes");
+    let other = "Cert Hash(sha1): ffffffffffffffffffffffffffffffffffffffff\n";
+    assert!(!names_thumbprint(other, print));
+    let none = "CertUtil: -store command FAILED: 0x80092004 (-2146885628 CRYPT_E_NOT_FOUND)\nCertUtil: Cannot find object or property.\n";
+    assert!(!names_thumbprint(none, print), "nothing found");
+    assert!(!names_thumbprint(&format!("Root {print}\n"), print), "the asked thumbprint echoed is not a match");
+    let security = "keychain: \"/Library/Keychains/System.keychain\"\nSHA-256 hash: AA\nSHA-1 hash: 0123456789ABCDEF0123456789ABCDEF01234567\n";
+    assert!(names_thumbprint(security, print));
 }
 
 #[test]
