@@ -586,11 +586,10 @@ def build(
     line = f"{sha256_file(archive)}  {archive.name}\n"
     (out / f"ragon-desk-{target}.sha256").write_text(line, encoding="utf-8")
     if append_to is not None:
-        kept = [
-            x
-            for x in append_to.read_text(encoding="utf-8").splitlines(True)
-            if not x.rstrip().endswith(archive.name)
-        ]
+        existing = append_to.read_text(encoding="utf-8") if append_to.is_file() else ""
+        kept = [x for x in existing.splitlines(True) if not x.rstrip().endswith(archive.name)]
+        if kept and not kept[-1].endswith("\n"):
+            kept[-1] += "\n"
         append_to.write_text("".join(kept) + line, encoding="utf-8")
     return archive
 
