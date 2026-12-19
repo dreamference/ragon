@@ -338,6 +338,23 @@ mod tests {
     }
 
     #[test]
+    fn pruning_deletes_nothing_when_the_token_list_is_not_read() {
+        for answer in [(500, "[]"), (200, r#"{"not":"a list"}"#), (0, "")] {
+            let mut t = Script::new(&[answer]);
+            prune_tokens(&mut t, "tok", "u1", "t-keep");
+            assert_eq!(t.seen.len(), 1, "{answer:?}: only the list was asked for");
+        }
+        // A token without a name is not the node's: it stays; the kept one stays whatever its name.
+        let mut t = Script::new(&[
+            (200, r#"[{"id":"t-keep","name":"setup-token"},{"id":"t-anon"},{"id":"t-old","name":"ragon-node-1"}]"#),
+            (200, "{}"),
+        ]);
+        prune_tokens(&mut t, "tok", "u1", "t-keep");
+        let deletes: Vec<&str> = t.seen.iter().filter(|r| r.0 == "DELETE").map(|r| r.1.as_str()).collect();
+        assert_eq!(deletes, vec!["/api/users/u1/tokens/t-old"]);
+    }
+
+    #[test]
     fn the_owner_is_found_for_a_stored_token() {
         let mut t = Script::new(&[(200, r#"[{"id":"u2","role":"user"},{"id":"u1","role":"owner"}]"#)]);
         assert_eq!(owner_id(&mut t, "tok").unwrap(), "u1");
