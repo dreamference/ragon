@@ -28,7 +28,7 @@ pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(8);
 /// How a TLS handshake with the box went (the Linux `_handshake` outcomes).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Handshake {
-    /// It completed under the node's CA, or presented exactly the expected leaf.
+    /// It completed under the node's CA, or under the system's store with exactly the expected leaf.
     Verified,
     /// It completed and nothing was verified.
     Answered,
@@ -97,7 +97,15 @@ impl rustls::client::danger::ServerCertVerifier for AnyCertificate {
     }
 }
 
-fn client_config(expect: &Expect<'_>) -> Option<rustls::ClientConfig> {
+/// The system's trust store, as the Linux `ssl.create_default_context()` reads it (the Windows
+/// certificate store, the macOS keychain, the distribution's bundle elsewhere).
+pub fn system_roots() -> rustls::RootCertStore {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
+    roots
+}
+
+fn client_config(expect: &Expect<'_>, system: impl FnOnce() -> rustls::RootCertStore) -> Option<rustls::ClientConfig> {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let builder = rustls::ClientConfig::builder_with_provider(provider.clone()).with_safe_default_protocol_versions().ok()?;
     Some(match expect {
@@ -107,8 +115,10 @@ fn client_config(expect: &Expect<'_>) -> Option<rustls::ClientConfig> {
             roots.add(rustls::pki_types::CertificateDer::from(der)).ok()?;
             builder.with_root_certificates(roots).with_no_client_auth()
         }
-        // The leaf is compared below; a different one, however well signed, is foreign (spec §15).
-        Expect::Leaf(_) | Expect::Nothing => {
+        // The chain, its expiry and the name are checked against the system's store, and the leaf
+        // is compared below: a different one, however well signed, is foreign (spec §15).
+        Expect::Leaf(_) => builder.with_root_certificates(system()).with_no_client_auth(),
+        Expect::Nothing => {
             builder.dangerous().with_custom_certificate_verifier(Arc::new(AnyCertificate(provider))).with_no_client_auth()
         }
     })
@@ -116,13 +126,28 @@ fn client_config(expect: &Expect<'_>) -> Option<rustls::ClientConfig> {
 
 /// One TLS handshake with `host:port` sending `server_name` (the Linux `RemoteBox._handshake`).
 pub fn handshake(host: &str, port: u16, server_name: &str, expect: Expect<'_>, timeout: Duration) -> Handshake {
-    let Some(address) = (host, port).to_socket_addrs().ok().and_then(|mut all| all.next()) else {
+    handshake_under(host, port, server_name, expect, timeout, system_roots)
+}
+
+/// The first address of `host:port` that takes a connection, each tried in turn (the Linux
+/// `socket.create_connection`: a name whose first address family is unreachable still connects).
+fn connect(host: &str, port: u16, timeout: Duration) -> Option<TcpStream> {
+    (host, port).to_socket_addrs().ok()?.find_map(|address| TcpStream::connect_timeout(&address, timeout).ok())
+}
+
+/// [`handshake`] with `system` as the system's trust store (tests hand their own CA).
+pub(crate) fn handshake_under(
+    host: &str,
+    port: u16,
+    server_name: &str,
+    expect: Expect<'_>,
+    timeout: Duration,
+    system: impl FnOnce() -> rustls::RootCertStore,
+) -> Handshake {
+    let Some(mut socket) = connect(host, port, timeout) else {
         return Handshake::Unreachable;
     };
-    let Ok(mut socket) = TcpStream::connect_timeout(&address, timeout) else {
-        return Handshake::Unreachable;
-    };
-    let (Some(config), Ok(name)) = (client_config(&expect), rustls::pki_types::ServerName::try_from(server_name.to_string())) else {
+    let (Some(config), Ok(name)) = (client_config(&expect, system), rustls::pki_types::ServerName::try_from(server_name.to_string())) else {
         return Handshake::Closed;
     };
     let _ = socket.set_read_timeout(Some(timeout));
@@ -186,25 +211,61 @@ pub fn port_line(own: Handshake, other: Handshake, public: bool) -> String {
     }
 }
 
-/// A sidecar as the supervisor's state file reports it: `running`, `stopped`, `switched off`, or
-/// `not installed` when the file does not name it (or cannot be read).
+/// One sidecar's card in the supervisor's state file (interfaces I2, `ragon_supervisor::fleet`'s
+/// `card`): `state` is `running` only once the health check answered; `running` is true for a live
+/// process (starting, healthy or not answering); `reason` is set whenever it is held or not running.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Card {
+    pub enabled: bool,
+    pub running: bool,
+    pub healthy: bool,
+    pub reason: Option<String>,
+    pub line: String,
+}
+
+/// The card of `id`; None when the file does not name it or cannot be read.
+pub fn card(state_file: Option<&str>, id: &str) -> Option<Card> {
+    let parsed = json::parse(state_file?).ok()?;
+    let entry = parsed.as_array()?.iter().find(|e| e.get("id").and_then(json::Value::as_str) == Some(id))?;
+    let text = |key: &str| entry.get(key).and_then(json::Value::as_str).map(str::to_string);
+    Some(Card {
+        enabled: entry.get("enabled").is_none_or(json::Value::truthy),
+        running: entry.get("running").is_some_and(json::Value::truthy),
+        healthy: text("state").as_deref() == Some("running"),
+        reason: text("reason"),
+        line: text("line").unwrap_or_default(),
+    })
+}
+
+/// Printable as it is: one short line without control characters.
+fn printable(text: &str) -> bool {
+    !text.is_empty() && text.chars().count() <= 160 && !text.chars().any(char::is_control)
+}
+
+/// A sidecar as the supervisor's state file reports it: `running` (answering its health check),
+/// `starting` or `not answering` (a live process not yet or no longer answering), `stopping` or
+/// `switched off, stopping` (held, its process still ending), `switched off`, the supervisor's own
+/// reason when it is not running (`restarting in 4 s (exit 1)`, `stopped (stop request)`, ...),
+/// `stopped`, or `not installed` when the file does not name it (or cannot be read).
 pub fn sidecar_word(state_file: Option<&str>, id: &str) -> String {
-    let parsed = state_file.and_then(|text| json::parse(text).ok());
-    let entry = parsed
-        .as_ref()
-        .and_then(|v| v.as_array())
-        .and_then(|all| all.iter().find(|e| e.get("id").and_then(json::Value::as_str) == Some(id)));
-    match entry {
-        None => "not installed".into(),
-        Some(e) if e.get("enabled").is_some_and(|v| !v.truthy()) => "switched off".into(),
-        Some(e) => match e.get("state").and_then(json::Value::as_str) {
-            Some("running") => "running".into(),
-            Some(other) if !other.is_empty() && other.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') => {
-                other.into()
-            }
-            _ => "stopped".into(),
-        },
+    let Some(card) = card(state_file, id) else {
+        return "not installed".into();
+    };
+    if card.healthy && card.running {
+        return "running".into();
     }
+    if card.running {
+        return match (card.reason.is_some(), card.enabled) {
+            (true, false) => "switched off, stopping".into(),
+            (true, true) => "stopping".into(),
+            (false, _) if card.line.contains(&format!("({id}): not answering")) => "not answering".into(),
+            (false, _) => "starting".into(),
+        };
+    }
+    if !card.enabled {
+        return "switched off".into();
+    }
+    card.reason.filter(|r| printable(r)).unwrap_or_else(|| "stopped".into())
 }
 
 /// The public certificate, when the control plane serves it (spec §15).
