@@ -2641,11 +2641,25 @@ impl Drop for BrowserSession {
     }
 }
 
-/// Read the same eligibility inputs for the extension route and the native chooser.
-pub(crate) fn session_situation(home: &Path, requirements: &Path, thread: Option<&str>) -> Situation {
+/// The eligibility inputs the extension route and the native chooser both read.
+/// Whether one of `ids` is a thread a phone bridge answers. With no folder to read the marks
+/// from, nothing shows it is not: it is treated as one (the clean browser).
+pub(crate) fn marks_say_bridge(marks: Option<&Path>, ids: &[&str]) -> bool {
+    marks.is_none_or(|dir| ragon_airgapped::bridge_thread_in(dir, ids))
+}
+
+pub(crate) fn session_situation_with(
+    home: &Path,
+    requirements: &Path,
+    thread: Option<&str>,
+    var: impl Fn(&str) -> Option<std::ffi::OsString>,
+    airgapped: bool,
+    marked: impl FnOnce(&[&str]) -> bool,
+) -> Situation {
     let setting = crate::policy::MutationPolicy::load(home, requirements).browser();
-    let airgapped = crate::origins::resolve_airgap_level(thread) == ragon_airgapped::Level::On;
-    Situation::from_env(|name| std::env::var_os(name), airgapped, setting)
+    let env_thread = var("CODEX_THREAD_ID");
+    let bridge = marked(&[thread.unwrap_or_default(), env_thread.as_deref().and_then(|id| id.to_str()).unwrap_or_default()]);
+    Situation::from_env(var, airgapped, bridge, setting)
 }
 
 fn real_choice(codex_home: &Path, requirements: &Path) -> LazyBrowserRuntime {
@@ -2675,20 +2689,10 @@ pub(crate) fn real_choice_in(
     let requirements = requirements.to_path_buf();
     LazyBrowserRuntime::new(
         move |thread_id| {
-            let setting = crate::policy::MutationPolicy::load(&home, &requirements).browser();
             let airgapped = airgap(thread_id) == ragon_airgapped::Level::On;
-            let env_thread = var("CODEX_THREAD_ID")
-                .and_then(|value| value.into_string().ok())
-                .unwrap_or_default();
-            let ids: Vec<&str> = thread_id
-                .filter(|id| !id.is_empty())
-                .into_iter()
-                .chain(Some(env_thread.as_str()).filter(|id| !id.is_empty()))
-                .collect();
-            // No folder to read the marks from: the thread cannot be shown not to be a bridge's, so it
-            // gets the clean browser.
-            let bridge = marks.as_deref().is_none_or(|dir| ragon_airgapped::bridge_thread_in(dir, &ids));
-            Situation::from_env(&var, airgapped, bridge, setting)
+            session_situation_with(&home, &requirements, thread_id, &var, airgapped, |ids| {
+                marks_say_bridge(marks.as_deref(), ids)
+            })
         },
         seams,
     )
