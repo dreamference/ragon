@@ -169,4 +169,37 @@ mod tests {
         let body = json::parse(&status_body(&observed)).unwrap();
         assert_eq!(body.get("overlay_up"), Some(&Value::Bool(false)));
     }
+
+    #[test]
+    fn a_peer_with_neither_side_connected_names_both_and_signal_alone_names_signal() {
+        let none = parse_status(r#"{"netbirdIp":"OVERLAY_IP/16"}"#).unwrap();
+        assert!(!none.up());
+        assert_eq!(detail(&Observed::Status(none)), "not in the overlay: management and signal not connected");
+        let no_signal = parse_status(r#"{"management":{"connected":true},"signal":{"connected":false}}"#).unwrap();
+        assert_eq!(detail(&Observed::Status(no_signal)), "not in the overlay: signal not connected");
+    }
+
+    #[test]
+    fn an_up_peer_without_a_name_is_called_this_node_and_an_address_without_a_mask_is_kept() {
+        let ip = test_overlay_ip();
+        let text = format!(r#"{{"management":{{"connected":true}},"signal":{{"connected":true}},"netbirdIp":"{ip}"}}"#);
+        let state = parse_status(&text).unwrap();
+        assert_eq!(state.ip, ip);
+        assert_eq!(state.fqdn, "");
+        assert_eq!((state.peers_connected, state.peers_total), (0, 0));
+        let observed = Observed::Status(state);
+        assert_eq!(detail(&observed), format!("this node ({ip}), 0 of 0 peers connected"));
+        let body = json::parse(&status_body(&observed)).unwrap();
+        assert_eq!(body.get("overlay_name"), Some(&Value::Null));
+    }
+
+    #[test]
+    fn a_down_peer_gives_no_address_but_still_gives_its_name() {
+        let ip = test_overlay_ip();
+        let text = format!(r#"{{"management":{{"connected":false}},"signal":{{"connected":true}},"netbirdIp":"{ip}/16","fqdn":"ragon-x.netbird.selfhosted"}}"#);
+        let body = json::parse(&status_body(&Observed::Status(parse_status(&text).unwrap()))).unwrap();
+        assert_eq!(body.get("overlay_up"), Some(&Value::Bool(false)));
+        assert_eq!(body.get("overlay_ip"), Some(&Value::Null));
+        assert_eq!(body.get("overlay_name").and_then(Value::as_str), Some("ragon-x.netbird.selfhosted"));
+    }
 }
