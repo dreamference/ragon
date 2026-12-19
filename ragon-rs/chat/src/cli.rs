@@ -2114,6 +2114,17 @@ approval_timeout_s = 81
     }
 
     #[test]
+    fn a_node_with_only_wechat_set_up_can_start_the_bridge() {
+        let dir = std::env::temp_dir().join(format!("ragon-chat-cli-wechat-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!a_messenger_is_set_up(&dir));
+        WechatConfig { bot_token: "t".into(), ilink_bot_id: "b@im.bot".into(), baseurl: "https://ilinkai.weixin.qq.com".into(), binder: "u@im.wechat".into(), consented: 1, users: vec![] }.save(&dir).unwrap();
+        assert!(a_messenger_is_set_up(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn the_language_setting_names_one_of_the_three_languages() {
         assert_eq!(chat_language("[chat]\nlanguage = \"ko\"\n"), Some(wechat_ilink::Lang::Ko));
         assert_eq!(chat_language("[chat]\nlanguage = zh\n"), Some(wechat_ilink::Lang::Zh));

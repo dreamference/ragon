@@ -125,6 +125,12 @@ pub fn pushable(adapter: &str) -> bool {
     !matches!(adapter, "wechat" | "wecom" | "kakao")
 }
 
+/// Whether the bridge's own pushes (Night Shift's morning report, automation reports, sync notices)
+/// may go to this messenger. WeChat's iLink only replies to a message (spec §6.2): no push.
+pub fn pushable(adapter: &str) -> bool {
+    adapter != "wechat"
+}
+
 /// An off-node messenger's name, as its user knows it.
 fn messenger_name(adapter: &str) -> &'static str {
     match adapter {
