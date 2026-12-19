@@ -130,7 +130,20 @@ pub fn lan_refusal(windows: bool) -> &'static str {
 /// opens `http://<that name>:3100/` (REMOTE_ACCESS §4.3). Only a name of the node's own shape
 /// (`ragon-<id>.<domain>`, letters, digits, dots and hyphens) is taken.
 pub fn overlay_name(home: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(home.join(".config/dreamference/remote/remote.json")).ok()?;
+    let node_dir = if cfg!(windows) {
+        crate::node_sidecars::node_dir_from(std::env::var_os(crate::node_sidecars::NODE_DIR_VAR)).or_else(|| {
+            crate::node_sidecars::node_dir_from(std::env::var_os("ProgramData")).map(|dir| PathBuf::from(dir).join("Ragon"))
+        })
+    } else {
+        None
+    };
+    overlay_name_in(home, cfg!(windows), node_dir.as_deref())
+}
+
+/// [`overlay_name`] with the platform and the node's data folder given (for the tests): on Windows
+/// both `remote.json` and `node-id` are in `node_dir`, elsewhere under `home`.
+pub fn overlay_name_in(home: &Path, windows: bool, node_dir: Option<&Path>) -> Option<String> {
+    let text = std::fs::read_to_string(remote_record(home, windows, node_dir)).ok()?;
     let value = serde_json::from_str::<Value>(&text).ok()?;
     if value.get("node_peer") != Some(&Value::Bool(true)) {
         return None;
@@ -138,13 +151,31 @@ pub fn overlay_name(home: &Path) -> Option<String> {
     let name = value.get("overlay_name")?.as_str()?.trim().to_ascii_lowercase();
     let plain = name.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
     // A peer enrolled under an earlier prefix keeps its name: the label still ends with this node's id.
-    let own = name.starts_with("ragon-") || carries_node_id(&name, home);
+    let own = name.starts_with("ragon-") || carries_node_id(&name, &node_id_file(home, windows, node_dir));
     (plain && own && name.contains('.')).then_some(name)
 }
 
+/// Where this node's id is: `<node dir>\node-id` on Windows, `~/.config/dreamference/node-id` elsewhere.
+fn node_id_file(home: &Path, windows: bool, node_dir: Option<&Path>) -> PathBuf {
+    match (windows, node_dir) {
+        (true, Some(dir)) => dir.join("node-id"),
+        _ => home.join(".config/dreamference/node-id"),
+    }
+}
+
+/// Where `remote.json` is: the same path `ragon_remote_node::paths::RemoteDirs` writes it to
+/// (Windows: the node's data folder, `ProgramData\Ragon\netbird`; elsewhere under `home`).
+pub fn remote_record(home: &Path, windows: bool, node_dir: Option<&Path>) -> PathBuf {
+    use ragon_remote_node::paths::RemoteDirs;
+    match (windows, node_dir) {
+        (true, Some(dir)) => RemoteDirs::windows(dir).record(),
+        _ => RemoteDirs::unix(home).record(),
+    }
+}
+
 /// Whether the overlay name's first label ends with `-<this node's id>`.
-fn carries_node_id(name: &str, home: &Path) -> bool {
-    let Ok(id) = std::fs::read_to_string(home.join(".config/dreamference/node-id")) else { return false };
+fn carries_node_id(name: &str, id_file: &Path) -> bool {
+    let Ok(id) = std::fs::read_to_string(id_file) else { return false };
     let id = id.trim().to_ascii_lowercase();
     let label = name.split('.').next().unwrap_or("");
     !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && label.ends_with(&format!("-{id}"))
@@ -1448,20 +1479,29 @@ mod tests {
     #[test]
     fn a_node_in_the_overlay_answers_to_its_overlay_name() {
         let home = scratch("overlay");
-        assert_eq!(overlay_name(&home), None);
+        assert_eq!(overlay_name_in(&home, false, None), None);
         let file = home.join(".config/dreamference/remote/remote.json");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         let name = "ragon-00000000-0000-4000-8000-000000000000.netbird.selfhosted";
         std::fs::write(&file, format!(r#"{{"overlay_name": "{name}"}}"#)).unwrap();
-        assert_eq!(overlay_name(&home), None, "not yet a peer");
+        assert_eq!(overlay_name_in(&home, false, None), None, "not yet a peer");
         std::fs::write(&file, format!(r#"{{"overlay_name": "{name}", "node_peer": true}}"#)).unwrap();
-        assert_eq!(overlay_name(&home).as_deref(), Some(name));
+        assert_eq!(overlay_name_in(&home, false, None).as_deref(), Some(name));
         std::fs::write(&file, r#"{"overlay_name": "evil.example.org", "node_peer": true}"#).unwrap();
-        assert_eq!(overlay_name(&home), None, "only the node's own shape");
+        assert_eq!(overlay_name_in(&home, false, None), None, "only the node's own shape");
         std::fs::write(&file, r#"{"overlay_name": "ragon-x.y/z", "node_peer": true}"#).unwrap();
-        assert_eq!(overlay_name(&home), None);
+        assert_eq!(overlay_name_in(&home, false, None), None);
         std::fs::write(&file, "not json").unwrap();
-        assert_eq!(overlay_name(&home), None);
+        assert_eq!(overlay_name_in(&home, false, None), None);
+    }
+
+    #[test]
+    fn the_reader_and_the_writer_agree_on_where_remote_json_is() {
+        use ragon_remote_node::paths::RemoteDirs;
+        let node = Path::new("/node-data");
+        assert_eq!(remote_record(Path::new("/h"), true, Some(node)), RemoteDirs::windows(node).record());
+        assert!(remote_record(Path::new("/h"), true, Some(node)).ends_with("netbird/remote.json"));
+        assert_eq!(remote_record(Path::new("/h"), false, Some(node)), RemoteDirs::unix(Path::new("/h")).record());
     }
 
     #[test]
@@ -1471,11 +1511,30 @@ mod tests {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         let name = "old-00000000-0000-4000-8000-000000000000.netbird.selfhosted";
         std::fs::write(&file, format!(r#"{{"overlay_name": "{name}", "node_peer": true}}"#)).unwrap();
-        assert_eq!(overlay_name(&home), None, "no node id yet");
+        assert_eq!(overlay_name_in(&home, false, None), None, "no node id yet");
         std::fs::write(home.join(".config/dreamference/node-id"), "11111111-1111-4111-8111-111111111111\n").unwrap();
-        assert_eq!(overlay_name(&home), None, "another node's id");
+        assert_eq!(overlay_name_in(&home, false, None), None, "another node's id");
         std::fs::write(home.join(".config/dreamference/node-id"), "00000000-0000-4000-8000-000000000000\n").unwrap();
-        assert_eq!(overlay_name(&home).as_deref(), Some(name));
+        assert_eq!(overlay_name_in(&home, false, None).as_deref(), Some(name));
+    }
+
+    #[test]
+    fn on_windows_both_files_come_from_the_node_dir_never_from_the_home() {
+        let node = scratch("overlay-windows-node");
+        let home = scratch("overlay-windows-home");
+        let name = "old-00000000-0000-4000-8000-000000000000.netbird.selfhosted";
+        let record = |dir: &Path| {
+            let file = dir.join("netbird/remote.json");
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, format!(r#"{{"overlay_name": "{name}", "node_peer": true}}"#)).unwrap();
+        };
+        assert_eq!(overlay_name_in(&home, true, Some(&node)), None, "no record in the node dir");
+        record(&node);
+        assert_eq!(overlay_name_in(&home, true, Some(&node)), None, "no node id yet");
+        std::fs::write(node.join("node-id"), "00000000-0000-4000-8000-000000000000\n").unwrap();
+        assert_eq!(overlay_name_in(&home, true, Some(&node)).as_deref(), Some(name));
+        // The home's own unix-layout files are not read on Windows.
+        assert_eq!(overlay_name_in(&node, false, None), None);
     }
 
     #[test]
