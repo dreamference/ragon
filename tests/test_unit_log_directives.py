@@ -202,6 +202,7 @@ def test_no_other_rust_or_python_file_writes_a_service_unit():
             "accounts/accounts_home",
             "accounts/accounts_service",
             "admin/backups",
+            "admin/cloud_actions",
             "vllm_server/model_gate",
             "vllm_server/host_root_helper",
             "vllm_server/network_retry_forever",

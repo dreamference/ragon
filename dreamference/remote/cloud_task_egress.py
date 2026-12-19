@@ -33,6 +33,9 @@ from dreamference.remote.cloud_task_reservation import (
 
 NAME_RE: Final[re.Pattern[str]] = re.compile(r"^ragon-task-[A-Za-z0-9_-]{1,64}\Z")
 SLOTS: Final[int] = 1024
+# Slots a make tries in turn when the table of one is taken: by another worker process, or left
+# behind by one that died (a stale table refuses only its own slot, never every later task).
+SLOT_TRIES: Final[int] = 8
 BASE: Final[str] = "10.200"  # slot n gets 10.200.(n // 64).(n % 64 * 4)/30
 COMMAND_TIMEOUT_S: Final[float] = 30.0
 TABLE: Final[str] = "ragon_task"
@@ -49,6 +52,12 @@ CLOSE: Final[str] = "}"
 PRIORITIES: Final[dict[str, str]] = {"filter": "0", "dstnat": "-100", "srcnat": "100"}
 _LOCK: Final[threading.RLock] = threading.RLock()  # one slot table decision at a time per process
 FORWARD_FILE: Final[str] = "/proc/sys/net/ipv4/ip_forward"  # the node install turns it on
+IPV6_OFF: Final[str] = "1"
+
+
+def ipv6_file(device: str) -> str:
+    """The host's switch that keeps IPv6 (also its link-local address) off one veth."""
+    return f"/proc/sys/net/ipv6/conf/{device}/disable_ipv6"
 
 
 READ_CHUNK: Final[int] = 16384
@@ -175,13 +184,16 @@ def _table(lines: list[str], start: int) -> tuple[tuple[str, str], Chains, int] 
 class TaskEgress:
     """Makes and removes the namespaces; its two methods are `Isolation`'s seams."""
 
-    def __init__(self, primary: str, port: int, run: Run = subprocess_runner) -> None:
+    def __init__(
+        self, primary: str, port: int, run: Run = subprocess_runner, tries: int = SLOT_TRIES
+    ) -> None:
         """Set up.
 
         Args:
             primary: The primary's address, one IPv4 literal.
             port: The primary gate's TCP port.
             run: Runs one command; the tests pass a recorder.
+            tries: How many free slots a make tries when a slot's table is taken.
 
         Raises:
             ValueError: For an address or port that cannot be the one destination.
@@ -202,6 +214,7 @@ class TaskEgress:
         self.primary = str(address)
         self.port = port
         self.run = run
+        self.tries = max(1, tries)
         self.slots: dict[str, int] = {}
         self._cleanup: dict[str, EgressReservation] = {}
 
@@ -248,9 +261,9 @@ class TaskEgress:
 
         The input chain keeps a task off the node's own listeners (gate, ssh, model server) when the
         namespace's own output drop is bypassed; masquerade is for the primary only. The table is
-        IPv4 only: IPv6 from the veth is not filtered on the host (the veth has no IPv6 address
-        and the namespace's own `inet` output drop is the barrier); a later row loads it on a real
-        node and may add an `ip6` table.
+        IPv4 only because the host side of the veth has IPv6 switched off (`ipv6_file`, set before
+        the link comes up and read back), so no IPv6 packet from the task reaches the host's stack;
+        the namespace's own `inet` output drop stops IPv6 as well.
         """
         return "\n".join(self._host_policy(slot)) + "\n"
 
@@ -291,6 +304,7 @@ class TaskEgress:
             (["ip", "link", "add", host_dev, "type", "veth", "peer", "name", task_dev], ""),
             (["ip", "link", "set", task_dev, "netns", name], ""),
             (["ip", "addr", "add", f"{host_ip}/30", "dev", host_dev], ""),
+            (["sysctl", "-q", "-w", f"net.ipv6.conf.{host_dev}.disable_ipv6=1"], ""),
             (["ip", "link", "set", host_dev, "up"], ""),
             ([*inside, "ip", "addr", "add", f"{task_ip}/30", "dev", task_dev], ""),
             ([*inside, "ip", "link", "set", task_dev, "up"], ""),
@@ -306,26 +320,41 @@ class TaskEgress:
             (["ip", "netns", "exec", name, "nft", "--numeric-priority", "list", "ruleset"], ""),
             (["nft", "--numeric-priority", "list", "table", "ip", f"{TABLE}_{slot}"], ""),
             (["cat", FORWARD_FILE], ""),
+            (["cat", ipv6_file(self.devices(slot)[0])], ""),
         ]
 
     def make(self, name: str) -> bool:
-        """Reserve the slot and record each successful acquisition before the next step."""
+        """Reserve a slot and record each successful acquisition before the next step.
+
+        A slot whose table another process holds (or a dead one left behind) is skipped for the
+        next free one, at most `tries` slots; any later failure is a refusal and a clean-up.
+        """
         if not isinstance(name, str) or not NAME_RE.fullmatch(name):
             return False
         with _LOCK:
             if name in self.slots:
                 return False
-            free = next((n for n in range(SLOTS) if n not in self.slots.values()), None)
-            if free is None:
-                return False
-            self.slots[name] = free
-            cleanup = self._cleanup[name] = EgressReservation(
-                name, self.devices(free)[0], f"{TABLE}_{free}"
-            )
-            if self._create(name, free, cleanup):
-                return True
-            self.drop(name)
+            free = (n for n in range(SLOTS) if n not in self.slots.values())
+            for slot, _ in zip(free, range(self.tries), strict=False):
+                made = self._make_in(name, slot)
+                if made is not None:
+                    return made
             return False
+
+    def _make_in(self, name: str, slot: int) -> bool | None:
+        """Make the namespace in `slot`: True, False, or None when the slot's table was taken."""
+        self.slots[name] = slot
+        cleanup = self._cleanup[name] = EgressReservation(
+            name, self.devices(slot)[0], f"{TABLE}_{slot}"
+        )
+        if self._create(name, slot, cleanup):
+            return True
+        if not cleanup.owned:  # the table claim itself failed: nothing of ours to remove
+            del self.slots[name]
+            del self._cleanup[name]
+            return None
+        self.drop(name)
+        return False
 
     def _create(self, name: str, slot: int, cleanup: EgressReservation) -> bool:
         try:
@@ -345,16 +374,21 @@ class TaskEgress:
         whole, so a missing rule, an extra rule, another order, another policy or another table
         fails; text that does not parse fails.
         """
-        (inside_argv, _), (host_argv, _), (forward_argv, _) = self.verify_commands(name, slot)
+        (inside_argv, _), (host_argv, _), (forward_argv, _), (ipv6_argv, _) = self.verify_commands(
+            name, slot
+        )
         code_in, inside = self.run(inside_argv, "")
         code_host, host = self.run(host_argv, "")
         code_fwd, forward = self.run(forward_argv, "")
+        code_v6, ipv6 = self.run(ipv6_argv, "")
         if (
             code_in != 0
             or code_host != 0
             or code_fwd != 0
+            or code_v6 != 0
             or len(forward) > OUTPUT_LIMIT
             or forward.strip() != FORWARD_ON
+            or ipv6.strip() != IPV6_OFF
         ):
             return False
         # The policy itself, not the text sent: a read-back is checked against what should be there.

@@ -156,6 +156,16 @@ class AdminJobs:
 
     _WORKER_GUARD: ClassVar[threading.Lock] = threading.Lock()
     _ACTIVE_WORKERS: ClassVar[set[str]] = set()
+    CLOUD_JOB_ACTION: ClassVar[str] = "cloud.node_job"
+
+    @classmethod
+    def internal_handler(cls, action: object) -> Callable[..., Mapping[str, Any]] | None:
+        """Return the unit worker for a node-internal job action not exposed in the catalogue."""
+        if action != cls.CLOUD_JOB_ACTION:
+            return None
+        from dreamference.remote.cloud_job_consumer import run_unit_job
+
+        return run_unit_job
 
     # -- where things live -----------------------------------------------------------------------
 
