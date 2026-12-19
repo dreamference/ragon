@@ -1695,7 +1695,9 @@ class _RequestHandler(BaseHTTPRequestHandler):
 
     def _body(self) -> str:
         """Reads the request's body as text."""
-        content_length = int(self.headers.get("Content-Length", 0))
+        raw = (self.headers.get("Content-Length") or "0").strip()
+        # A sign or a non-ASCII digit is no length (`read(-1)` would wait for the peer to close).
+        content_length = int(raw) if raw.isascii() and raw.isdigit() and len(raw) <= 9 else 0
         return self.rfile.read(content_length).decode("utf-8")
 
     def _app_asked(self, query: dict[str, list[str]]) -> str:
@@ -1820,7 +1822,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
             ident, _, number = path[len("/message/") :].partition(ATTACHMENT_INFIX)
             self._reply_file(
                 self.service.message(urllib.parse.unquote(ident), int(number))
-                if number.isdigit()
+                if number.isascii() and number.isdigit()
                 else {"error": "The attachment number must be a number."}
             )
         elif path.startswith("/message/"):
