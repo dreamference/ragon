@@ -36,6 +36,7 @@ CHAT_REPOS_FULL_ACCESS: Final[str] = "chat.repos.full-access"
 CHAT_TELEGRAM_USERS_LIST: Final[str] = "chat.telegram.users"
 CHAT_UNIT_NAME: Final[str] = "ragon-chat.service"
 TELEGRAM_SECRET_NAME: Final[str] = "telegram-bot-token"
+TOKEN_STUCK: Final[str] = "{name} is still on: a bot token file could not be deleted."
 TELEGRAM_API_ROOT: Final[str] = "https://api.telegram.org"
 DISCORD_API_ROOT: Final[str] = "https://discord.com/api/v10"
 DISCORD_OAUTH_URL: Final[str] = "https://discord.com/oauth2/authorize?client_id="
@@ -531,11 +532,16 @@ class AdminChatActions:
                 removed = True
         except (OSError, ValueError):
             return cls._bindings_busy()
+        stuck: list[Path] = []
         for target in [cdir / "telegram.json", *cls._telegram_secret_paths(cdir)]:
             if target.is_file():
-                with contextlib.suppress(OSError):
+                try:
                     target.unlink()
                     removed = True
+                except OSError:
+                    stuck.append(target)
+        if stuck:
+            return cls._refused(TOKEN_STUCK.format(name="Telegram"), code="failed")
         pairing_dir = cdir / "pairing"
         if pairing_dir.is_dir():
             shutil.rmtree(pairing_dir, ignore_errors=True)
@@ -733,12 +739,17 @@ class AdminChatActions:
                     f"/applications/{existing['applicationId']}/commands",
                     [],
                 )
+        stuck: list[Path] = []
         for fname in ("discord.json", "discord-state.json", "discord-gateway.json"):
             target = cdir / fname
             if target.is_file():
-                with contextlib.suppress(OSError):
+                try:
                     target.unlink()
                     removed = True
+                except OSError:
+                    stuck.append(target)
+        if stuck:
+            return cls._refused(TOKEN_STUCK.format(name="Discord"), code="failed")
         pairing_dir = cdir / "discord" / "pairing"
         if pairing_dir.is_dir():
             shutil.rmtree(pairing_dir, ignore_errors=True)

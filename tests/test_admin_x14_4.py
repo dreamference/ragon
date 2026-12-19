@@ -245,3 +245,23 @@ def test_fleet_run_export_and_import_round_trip(
     shown_after = _run("placement.show", {})
     by_id_after = {row["id"]: row for row in shown_after["fields"]["nodes"]}
     assert by_id_after[LOCAL_NODE]["accepts"] is True
+
+
+def test_an_unreadable_workspace_entry_does_not_hide_the_others(
+    cluster_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reg = cluster_home / ".config" / "dreamference" / "context-workspaces"
+    reg.mkdir(parents=True)
+    first, second = cluster_home / "a-work", cluster_home / "b-work"
+    for name, root in (("a", first), ("b", second)):
+        root.mkdir()
+        (reg / name).write_bytes(os.fsencode(root))
+    real = Path.read_bytes
+
+    def broken(self: Path) -> bytes:
+        if self == reg / "a":
+            raise PermissionError(13, "denied")
+        return real(self)
+
+    monkeypatch.setattr(Path, "read_bytes", broken)
+    assert AdminClusterIndexActions._registered_context_roots() == [second]

@@ -195,6 +195,17 @@ class AdminClusterIndexActions:
             return 0
         return sum(cls._file_size(db_path.with_name(db_path.name + sfx)) for sfx in DB_SUFFIXES)
 
+    @staticmethod
+    def _context_root(entry: Path) -> Path | None:
+        """The workspace a registry entry names; None for an unreadable or stale entry."""
+        with contextlib.suppress(OSError):
+            if entry.is_file() and not entry.is_symlink():
+                raw = entry.read_bytes().strip()
+                candidate = Path(os.fsdecode(raw)) if raw else None
+                if candidate is not None and candidate.is_dir():
+                    return candidate
+        return None
+
     @classmethod
     def _registered_context_roots(cls) -> list[Path]:
         reg = cls._config_dir() / CONTEXT_REGISTRY_DIR
@@ -203,11 +214,8 @@ class AdminClusterIndexActions:
         roots: list[Path] = []
         with contextlib.suppress(OSError):
             for entry in sorted(reg.iterdir()):
-                if not entry.is_file() or entry.is_symlink():
-                    continue
-                raw = entry.read_bytes().strip()
-                candidate = Path(os.fsdecode(raw)) if raw else None
-                if candidate is not None and candidate.is_dir() and candidate not in roots:
+                candidate = cls._context_root(entry)
+                if candidate is not None and candidate not in roots:
                     roots.append(candidate)
         return roots
 

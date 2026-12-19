@@ -461,3 +461,27 @@ def test_telegram_remove_malformed_store_without_marker_is_busy(chat_home: Path)
     (cdir / "bindings.json").write_text("{not json")
     res = AdminChatActions.chat_telegram_remove({"id": "5"})
     assert res["ok"] is False and res.get("refused") == "busy", res
+
+
+def test_chat_off_that_cannot_delete_the_token_does_not_say_it_is_off(
+    chat_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cdir = chat_home / ".ragon" / "chat"
+    (cdir / "secrets").mkdir(parents=True)
+    (cdir / "secrets" / "telegram-bot-token").write_text("123:abc\n", encoding="utf-8")
+    (cdir / "telegram.json").write_text(json.dumps({"users": [1]}), encoding="utf-8")
+    (cdir / "discord.json").write_text(json.dumps({"token": "x" * 40}), encoding="utf-8")
+    real_unlink = Path.unlink
+
+    def refuse(self: Path, *args: Any, **kwargs: Any) -> None:
+        if self.parent == cdir / "secrets" or self.name == "discord.json":
+            raise PermissionError(13, "denied")
+        real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", refuse)
+    for action in ("chat.telegram.off", "chat.discord.off"):
+        answer = _run(action, {})
+        assert answer["ok"] is False, action
+        assert "off:" not in answer["summary"], action
+    assert (cdir / "secrets" / "telegram-bot-token").is_file()
+    assert (cdir / "discord.json").is_file()
