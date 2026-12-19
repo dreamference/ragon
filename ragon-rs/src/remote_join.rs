@@ -23,6 +23,8 @@
 //!
 //! HMAC-SHA256 keyed with the code's eight ASCII digits, lowercase hex.
 
+#[path = "remote_ca_entry.rs"]
+mod ca_entry;
 #[path = "remote_enrol.rs"]
 mod enrol_server;
 #[path = "remote_primary.rs"]
@@ -72,6 +74,7 @@ pub const WINTUN_SHA256: &str = "07c256185d6ee3652e09fa55c0b673e2624b565e02c4b90
 const USAGE: &str = "Usage: ragon node remote join --code <8 digits> [--node <name>]\n\
        ragon node remote watch --listen <loopback-address:port>\n\
        ragon node remote join --bundle-file <file>\n\
+       ragon node remote reset-pin [--node <id>]   (forget a node's pins and remove its CA entry from the system store)\n\
        ragon node remote setup <box's DNS name> [--ssh <destination>] [--ca-scope <domain>] [--narrow-ca] [--yes]   (Windows: an administrator terminal)\n\
        ragon node remote code | peers | status | revoke <peer>\n\
        ragon node remote remove [--purge] [--yes]   (--purge: the control plane, the CA and every enrolment too)\n\
@@ -1602,6 +1605,49 @@ fn run_steps(purpose: &str, steps: &[Vec<String>]) -> Result<(), String> {
     Ok(())
 }
 
+/// Puts the node's remote-access CA in the system store as that id's one entry: the entry this
+/// client installed before (`staged` is the copy of it) is replaced, never joined by a second.
+/// `stage` writes the bundle's CA to `ca` first (the client's own join; setup's CA is already there).
+fn install_ca_entry(os: &str, ca: &Path, bundle: &Bundle, stage: bool) -> Result<(), String> {
+    let old = std::fs::read_to_string(ca).ok().filter(|_| stage);
+    if stage {
+        std::fs::write(ca, format!("{}\n", bundle.ca.trim_end())).map_err(|error| error.to_string())?;
+    }
+    let new = std::fs::read_to_string(ca).map_err(|error| error.to_string())?;
+    let steps = ca_entry::install_steps(os, ca, &bundle.node, linux_tool(), old.as_deref(), new.trim_end())?;
+    run_steps("🔐 The node's CA goes into this system's trust store as its one entry (name-constrained to the box and the overlay)", &steps)
+        .map_err(|error| format!("{error}; the pin was not stored. As an administrator run:\n{}", ca_entry::printable(&steps)))
+}
+
+/// `ragon node remote reset-pin [--node <id>]`: the shown root step takes the id's remote-access CA
+/// out of the system store, and only when it reports success are the id's pins forgotten (F3).
+/// `run` runs the steps; a failure prints the administrator commands and keeps the pin.
+fn reset_pin_with(home: &Path, id: &str, os: &str, tool: Option<&str>, run: &mut dyn FnMut(&[Vec<String>]) -> Result<(), String>) -> Result<Vec<String>, String> {
+    if !is_node_id(id) {
+        return Err(format!("`{id}` is not a node id"));
+    }
+    let _lock = crate::node::node_file_lock(home).map_err(|error| error.to_string())?;
+    let staged = ca_entry::staged_file(&home.join("remote"), id);
+    let old = std::fs::read_to_string(&staged).ok();
+    let steps = ca_entry::remove_steps(os, id, tool, old.as_deref())?;
+    // On Linux the entry is one named file; with none there is no root step to ask for.
+    let steps = if os == "linux" && !tool.and_then(|tool| SystemStore::for_tool(Path::new("/"), tool)).is_some_and(|store| store.dir.join(format!("{}.crt", ca_entry::entry_name(id))).exists()) {
+        Vec::new()
+    } else {
+        steps
+    };
+    if !steps.is_empty() {
+        run(&steps).map_err(|error| format!("{error}; the pin of {id} was kept. As an administrator run:\n{}\nthen run this again.", ca_entry::printable(&steps)))?;
+    }
+    let removed = crate::auth::pin::reset(home, id);
+    let _ = std::fs::remove_file(&staged);
+    Ok(vec![if removed {
+        format!("✅ Forgot the pins of {id} and removed its CA entry {} from the system store.", ca_entry::entry_name(id))
+    } else {
+        format!("No pin of {id} was held; its CA entry {} is not in the system store.", ca_entry::entry_name(id))
+    }])
+}
+
 // -- the command --------------------------------------------------------------------------------------
 
 /// What `ragon node remote …` asks for.
@@ -1611,6 +1657,8 @@ pub enum Request {
     Join { code: String, node: Option<String> },
     BundleFile(PathBuf),
     TrustCa { remove: bool },
+    /// `reset-pin [--node <id>]`: forget a node id's pins and its CA entry in the system store.
+    ResetPin { node: Option<String> },
     /// `attach-check <address>`: the RS8 checks and one session dial under the pin.
     AttachCheck { address: String },
     /// `place [<node> | --auto | --clear] [--address <wss://host:port/>]`: the account's placement (S22).
@@ -1645,6 +1693,13 @@ impl Request {
             }
             Some("place") => {
                 return crate::remote_place::Place::from_args(rest.as_slice()).map(Request::Place).unwrap_or(Request::Usage);
+            }
+            Some("reset-pin") => {
+                return match rest.as_slice() {
+                    [] => Request::ResetPin { node: None },
+                    [flag, id] if flag == "--node" && !id.is_empty() && !id.starts_with('-') => Request::ResetPin { node: Some(id.clone()) },
+                    _ => Request::Usage,
+                };
             }
             Some("trust-ca") => {
                 return match rest.as_slice() {
@@ -1701,9 +1756,26 @@ pub fn choose(adverts: &[Advert], named: Option<&str>, remembered: Option<&Node>
     }
 }
 
+/// M1 (c): a client whose system store still holds an older, wide remote-access CA for its node is told
+/// the exact administrator step. Best effort: nothing here stops a command.
+fn print_wide_ca_notice() {
+    let Some(home) = ragon_node_locator::codex_home() else { return };
+    let Some(record) = std::fs::read_to_string(home.join(ragon_node_locator::NODE_FILE)).ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok()) else { return };
+    let (Some(id), Some(remote)) = (record["node"].as_str(), record["remote"].as_str()) else { return };
+    let Ok(held) = std::fs::read_to_string(ca_entry::staged_file(&home.join("remote"), id)) else { return };
+    let domain = remote.split_once('.').map_or("", |(_, domain)| domain);
+    if let Some(notice) = ca_entry::wide_ca_notice(os_name(), id, linux_tool(), &held, domain) {
+        eprintln!("⚠️  {notice}");
+    }
+}
+
 /// Runs `ragon node remote …` and returns the exit code.
 pub async fn run_cli(args: &[String]) -> i32 {
     let request = Request::from_args(args);
+    if !matches!(request, Request::Join { .. } | Request::BundleFile(_) | Request::Usage | Request::Watch(_) | Request::ResetPin { .. }) {
+        print_wide_ca_notice();
+    }
     match &request {
         Request::Watch(listen) => {
             use ragon_remote_node::watch;
@@ -1755,6 +1827,29 @@ pub async fn run_cli(args: &[String]) -> i32 {
                 Ok((code, lines)) => {
                     lines.iter().for_each(|line| println!("{line}"));
                     code
+                }
+                Err(message) => {
+                    eprintln!("❌ {message}");
+                    1
+                }
+            };
+        }
+        Request::ResetPin { node } => {
+            let Some(home) = ragon_node_locator::codex_home() else {
+                eprintln!("❌ could not resolve CODEX_HOME");
+                return 1;
+            };
+            let id = node.clone().or_else(|| std::fs::read_to_string(home.join(ragon_node_locator::NODE_FILE)).ok()
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+                .and_then(|record| record["node"].as_str().map(str::to_string)));
+            let Some(id) = id else {
+                eprintln!("❌ name the node: ragon node remote reset-pin --node <id>");
+                return 1;
+            };
+            return match reset_pin_with(&home, &id, os_name(), linux_tool(), &mut |steps| run_steps("🔐 The node's CA entry is removed from this system's trust store", steps)) {
+                Ok(lines) => {
+                    lines.iter().for_each(|line| println!("{line}"));
+                    0
                 }
                 Err(message) => {
                     eprintln!("❌ {message}");
@@ -1840,11 +1935,24 @@ fn join_file(path: &Path) -> Result<Vec<String>, String> {
     let home = ragon_node_locator::codex_home().ok_or("could not resolve CODEX_HOME")?;
     let text = std::fs::read_to_string(path).map_err(|e| format!("could not read the bundle: {e}"))?;
     let bundle = parse_bundle(&text, "", true)?;
-    pin_only_rejoin(&home, &bundle)?;
+    pin_only_rejoin_with(&home, &bundle, &mut |bundle| {
+        // Only a code join enrols; a bundle file replaces an entry this client installed, and only
+        // when the bundle's CA is another one (nothing to ask of root otherwise).
+        let staged = ca_entry::staged_file(&home.join("remote"), &bundle.node);
+        match std::fs::read_to_string(&staged) {
+            Ok(held) if !bundle.ca.is_empty() && held.trim() != bundle.ca.trim() => install_ca_entry(os_name(), &staged, bundle, true),
+            _ => Ok(()),
+        }
+    })?;
     Ok(vec!["Updated this node's pins and management host.".into()])
 }
 
 fn pin_only_rejoin(home: &Path, bundle: &Bundle) -> Result<(), String> {
+    pin_only_rejoin_with(home, bundle, &mut |_| Ok(()))
+}
+
+/// `install` replaces the id's CA entry through the shown root step; the pins are stored only after it succeeds.
+fn pin_only_rejoin_with(home: &Path, bundle: &Bundle, install: &mut dyn FnMut(&Bundle) -> Result<(), String>) -> Result<(), String> {
     let unknown = || format!("This computer does not hold node {}. Join once on the node's home network with --code.", bundle.node);
     let _lock = crate::node::node_file_lock(home).map_err(|e| e.to_string())?;
     let path = home.join(ragon_node_locator::NODE_FILE);
@@ -1867,6 +1975,8 @@ fn pin_only_rejoin(home: &Path, bundle: &Bundle) -> Result<(), String> {
             return Err("The bundle names a different management network for this node. Ask the node's owner.".into());
         }
     }
+    crate::auth::pin::check_bundle_pins(home, &bundle.node, &bundle.gate_ca, &bundle.web_ca).map_err(|e| e.to_string())?;
+    install(bundle)?;
     crate::auth::pin::bundle_pins(home, &bundle.node, &bundle.gate_ca, &bundle.web_ca).map_err(|e| e.to_string())?;
     record["remote_management"] = host.into();
     let mut data = serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?;
@@ -1876,8 +1986,9 @@ fn pin_only_rejoin(home: &Path, bundle: &Bundle) -> Result<(), String> {
 }
 
 async fn enrol(home: &Path, mut node: Node, bundle: &Bundle, network: impl std::future::Future<Output = Result<(), String>>) -> Result<Vec<String>, String> {
-    crate::auth::pin::bundle_pins(home, &bundle.node, &bundle.gate_ca, &bundle.web_ca).map_err(|e| e.to_string())?;
+    crate::auth::pin::check_bundle_pins(home, &bundle.node, &bundle.gate_ca, &bundle.web_ca).map_err(|e| e.to_string())?;
     network.await?;
+    crate::auth::pin::bundle_pins(home, &bundle.node, &bundle.gate_ca, &bundle.web_ca).map_err(|e| e.to_string())?;
     node.remote_management = management_host(&bundle.management_url).ok_or("invalid management URL")?;
     node.remote = bundle.overlay_name.clone();
     node.last_seen = chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
@@ -1919,14 +2030,9 @@ async fn join_network_as(home: &Path, bundle: &Bundle, client: &reqwest::Client,
             if local.trim() != bundle.ca.trim() { return Err("The remote CA changed during setup.".into()); }
             path
         } else {
-            let path = folder.join(format!("node-ca-{}.crt", bundle.node.chars().take(8).collect::<String>()));
-            std::fs::write(&path, format!("{}\n", bundle.ca.trim_end())).map_err(|error| error.to_string())?;
-            path
+            ca_entry::staged_file(&folder, &bundle.node)
         };
-        run_steps(
-            "🔐 The node's CA goes into this system's trust store (name-constrained to the box and the overlay)",
-            &trust_commands(os, &ca_path, &bundle.node, linux_tool())?,
-        )?;
+        install_ca_entry(os, &ca_path, bundle, peer_name.is_none())?;
     }
     let client_now = choose_client(os, &ClientFacts::here(os)?)?;
     let client_now = match client_now {
@@ -2245,7 +2351,8 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&web).unwrap(), bundle.web_ca);
         let record = std::fs::read(&node_file).unwrap();
         bundle.gate_ca = "different".into();
-        assert!(enrol(home.path(), advert, &bundle, async { panic!("system setup ran on pin conflict") }).await.is_err());
+        let refused = enrol(home.path(), advert, &bundle, async { panic!("system setup ran on pin conflict") }).await.unwrap_err();
+        assert!(refused.contains("differs") && refused.contains(NODE_ID), "{refused}");
         assert_eq!(std::fs::read_to_string(&gate).unwrap().trim(), GOOD_CA.trim());
         assert_eq!(std::fs::read_to_string(&web).unwrap(), bundle.web_ca);
         assert_eq!(std::fs::read(node_file).unwrap(), record);
@@ -3615,6 +3722,64 @@ mod tests {
         std::fs::write(&pem_path, pem("A")).unwrap();
         assert_eq!(pinned_primary(&home), Some((PRIMARY.to_string(), pem_path)));
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn reset_pin_parses_an_optional_node() {
+        let args = |words: &[&str]| words.iter().map(|word| word.to_string()).collect::<Vec<String>>();
+        assert_eq!(Request::from_args(&args(&["reset-pin"])), Request::ResetPin { node: None });
+        assert_eq!(Request::from_args(&args(&["reset-pin", "--node", NODE_ID])), Request::ResetPin { node: Some(NODE_ID.into()) });
+        assert_eq!(Request::from_args(&args(&["reset-pin", "x"])), Request::Usage);
+    }
+
+    fn held_home(name: &str) -> tempfile::TempDir {
+        let home = tempfile::tempdir().unwrap();
+        crate::auth::pin::bundle_pins(home.path(), NODE_ID, GOOD_CA, "").unwrap();
+        std::fs::write(home.path().join(ragon_node_locator::NODE_FILE), serde_json::json!({"node": NODE_ID, "name": name}).to_string()).unwrap();
+        let folder = home.path().join("remote");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(ca_entry::staged_file(&folder, NODE_ID), GOOD_CA).unwrap();
+        home
+    }
+
+    #[test]
+    fn a_reset_forgets_the_pin_only_after_the_root_step_succeeds() {
+        let home = held_home("gx10-1a2b");
+        let gate = crate::auth::pin::path(home.path(), NODE_ID);
+        let mut ran = Vec::new();
+        let refused = reset_pin_with(home.path(), NODE_ID, "darwin", None, &mut |steps| {
+            ran.extend(steps.to_vec());
+            Err("`sudo` failed (exit status: 1)".to_string())
+        }).unwrap_err();
+        assert!(gate.exists() && ca_entry::staged_file(&home.path().join("remote"), NODE_ID).exists(), "the old pin stays");
+        assert!(refused.contains("the pin of") && refused.contains("security delete-certificate -Z") && refused.contains("As an administrator run"), "{refused}");
+        assert!(ran[0].join(" ").contains(&ca_entry::thumbprint(GOOD_CA).unwrap()));
+        let said = reset_pin_with(home.path(), NODE_ID, "darwin", None, &mut |_| Ok(())).unwrap();
+        assert!(said[0].contains("Forgot the pins") && said[0].contains("ragon-node-7c1e0c7a"), "{said:?}");
+        assert!(!gate.exists() && !ca_entry::staged_file(&home.path().join("remote"), NODE_ID).exists());
+        assert!(reset_pin_with(home.path(), "not-an-id", "darwin", None, &mut |_| Ok(())).is_err());
+    }
+
+    #[test]
+    fn a_claim_of_a_held_id_names_the_holder_and_installs_nothing() {
+        let home = held_home("gx10-1a2b");
+        let mut other = parse_bundle(&bundle_text(), "", true).unwrap();
+        other.gate_ca = node_web_ca();
+        let refused = pin_only_rejoin_with(home.path(), &other, &mut |_| panic!("a root step ran for a claimed id")).unwrap_err();
+        assert!(refused.contains("held") || refused.contains("holds"), "{refused}");
+        assert!(refused.contains("gx10-1a2b"), "names the holder: {refused}");
+    }
+
+    #[test]
+    fn a_failed_root_step_in_a_pin_only_rejoin_keeps_the_old_pins() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(home.path().join(ragon_node_locator::NODE_FILE), serde_json::json!({"node": NODE_ID}).to_string()).unwrap();
+        let mut bundle = parse_bundle(&bundle_text(), "", true).unwrap();
+        bundle.gate_ca = GOOD_CA.into();
+        assert!(pin_only_rejoin_with(home.path(), &bundle, &mut |_| Err("sudo refused".into())).is_err());
+        assert!(!crate::auth::pin::path(home.path(), NODE_ID).exists());
+        pin_only_rejoin_with(home.path(), &bundle, &mut |_| Ok(())).unwrap();
+        assert!(crate::auth::pin::path(home.path(), NODE_ID).exists());
     }
 
     #[test]
