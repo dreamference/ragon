@@ -188,4 +188,4 @@
   .admin-dialog form { inline-size: 100%; }
 }
 
-.public-cert-warning { border-inline-start: 4px solid #c33; padding-inline-start: 0.75rem; }
+.public-cert-warning { border-inline-start: 4px solid var(--danger); padding-inline-start: 0.75rem; }
