@@ -5,6 +5,7 @@ import io
 import json
 import shlex
 import sqlite3
+import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -2833,6 +2834,7 @@ def test_a44_host_check_and_root_helper_actions(monkeypatch):
     assert helper_status["fields"]["works"] is True
 
 
+@pytest.mark.skipif(sys.platform == "darwin", reason="the host setup runs the Linux helper verbs, which a Darwin host does not have")
 def test_a44_host_setup_runs_only_verified_helper_verbs(monkeypatch):
     import subprocess
 
