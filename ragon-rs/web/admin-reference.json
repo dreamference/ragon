@@ -18887,6 +18887,122 @@
    "help": "What the renewal timer runs: renew when due, send the expiry notice",
    "options": [],
    "action": null
+  },
+  {
+   "path": "cloud",
+   "help": "Turn cloud tasks on or off on this node and manage task environments",
+   "options": [],
+   "action": null
+  },
+  {
+   "path": "cloud on",
+   "help": "Enable cloud tasks on this node's gate",
+   "options": [
+    {
+     "name": "--json",
+     "dest": "json",
+     "help": "Emit JSON output"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "cloud off",
+   "help": "Disable cloud tasks on this node's gate",
+   "options": [
+    {
+     "name": "--json",
+     "dest": "json",
+     "help": "Emit JSON output"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "cloud status",
+   "help": "Show cloud-task switch, role, environments and queues",
+   "options": [
+    {
+     "name": "--json",
+     "dest": "json",
+     "help": "Emit JSON output"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "cloud tick",
+   "help": "Claim waiting spooled jobs and retry held reports once",
+   "options": [
+    {
+     "name": "--json",
+     "dest": "json",
+     "help": "Emit JSON output"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "cloud environments",
+   "help": "Manage primary cloud-task environments",
+   "options": [],
+   "action": null
+  },
+  {
+   "path": "cloud environments add",
+   "help": "Register a named git repository environment",
+   "options": [
+    {
+     "name": "label",
+     "dest": "label",
+     "help": "Environment label"
+    },
+    {
+     "name": "repo_url",
+     "dest": "repo_url",
+     "help": "Remote git repository URL"
+    },
+    {
+     "name": "--setup",
+     "dest": "setup",
+     "help": "Optional bounded setup script"
+    },
+    {
+     "name": "--json",
+     "dest": "json",
+     "help": "Emit JSON output"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "cloud environments list",
+   "help": "List registered environments",
+   "options": [
+    {
+     "name": "--json",
+     "dest": "json",
+     "help": "Emit JSON output"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "cloud environments remove",
+   "help": "Remove an unused environment",
+   "options": [
+    {
+     "name": "env_id",
+     "dest": "env_id",
+     "help": "Environment identifier (env_<hex>)"
+    },
+    {
+     "name": "--json",
+     "dest": "json",
+     "help": "Emit JSON output"
+    }
+   ],
+   "action": null
   }
  ],
  "noPage": {

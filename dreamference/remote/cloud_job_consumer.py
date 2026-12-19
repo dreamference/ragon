@@ -266,7 +266,7 @@ def _prune_reports_at(dfd: int, now: float) -> int:
         if not name.endswith(JSON_SUFFIX):
             continue
         doc = _read_json_at(dfd, name, REPORT_BODY_LIMIT)
-        if not _envelope_ok(doc) or now - float(doc["created_at"]) > REPORT_KEEP_S:
+        if doc is None or not _envelope_ok(doc) or now - float(doc["created_at"]) > REPORT_KEEP_S:
             _unlink_at(dfd, name)
             continue
         live += 1
@@ -463,7 +463,7 @@ class CloudJobConsumer:
     def _flush_one_report(self, dfd: int, name: str) -> bool:
         """Deliver one persisted report file; unlink on terminal outcome, True on `200 OK`."""
         doc = _read_json_at(dfd, name, REPORT_BODY_LIMIT)
-        if not _envelope_ok(doc):
+        if doc is None or not _envelope_ok(doc):
             _unlink_at(dfd, name)
             return False
         status = self.sender(self.state_dir, doc)
@@ -491,7 +491,12 @@ class CloudJobConsumer:
         """Start one spooled job as an `AdminJobs` unit and remove its spool entry."""
         task_id = name.removesuffix(JSON_SUFFIX)
         job = _read_json_at(dfd, name, JOB_DOC_LIMIT)
-        if not ID_RE.fullmatch(task_id) or not CloudTasks.job_ok(job) or job["task_id"] != task_id:
+        if (
+            job is None
+            or not ID_RE.fullmatch(task_id)
+            or not CloudTasks.job_ok(job)
+            or job["task_id"] != task_id
+        ):
             with contextlib.suppress(OSError):
                 os.unlink(name, dir_fd=dfd)
             return False

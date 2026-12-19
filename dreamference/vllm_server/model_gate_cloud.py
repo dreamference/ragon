@@ -606,7 +606,9 @@ class CloudTasks:
                     and task.get("status") == RUNNING
                     and task.get("paused_at") is None
                 ):
-                    task["paused_at"] = float(task.get("last_up_at", task["created_at"]))
+                    task["paused_at"] = float(
+                        task["created_at"] if task.get("last_up_at") is None else task["last_up_at"]
+                    )
                     changed = True
             if changed:
                 self.save(state)
@@ -634,14 +636,18 @@ class CloudTasks:
         if is_away:
             if paused_at is not None:
                 return False
-            task["paused_at"] = float(task.get("last_up_at", task["created_at"]))
+            task["paused_at"] = float(
+                task["created_at"] if task.get("last_up_at") is None else task["last_up_at"]
+            )
             return True
         if paused_at is not None:
             task["paused_s"] = float(task.get("paused_s", 0.0)) + max(0.0, now - float(paused_at))
             task["paused_at"] = None
             task["last_up_at"] = now
             return True
-        last_up = float(task.get("last_up_at", task["created_at"]))
+        last_up = float(
+            task["created_at"] if task.get("last_up_at") is None else task["last_up_at"]
+        )
         if now - last_up >= STATUS_STEP_S:
             task["last_up_at"] = now
             return True

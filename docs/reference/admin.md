@@ -1754,3 +1754,71 @@ The certificate, the setting, the timer.
 #### `ragon-admin web public renew`
 
 What the renewal timer runs: renew when due, send the expiry notice.
+
+### `ragon-admin cloud`
+
+Turn cloud tasks on or off on this node and manage task environments.
+
+#### `ragon-admin cloud on`
+
+Enable cloud tasks on this node's gate.
+
+| Option | Description |
+|---|---|
+| `--json` | Emit JSON output. |
+
+#### `ragon-admin cloud off`
+
+Disable cloud tasks on this node's gate.
+
+| Option | Description |
+|---|---|
+| `--json` | Emit JSON output. |
+
+#### `ragon-admin cloud status`
+
+Show cloud-task switch, role, environments and queues.
+
+| Option | Description |
+|---|---|
+| `--json` | Emit JSON output. |
+
+#### `ragon-admin cloud tick`
+
+Claim waiting spooled jobs and retry held reports once.
+
+| Option | Description |
+|---|---|
+| `--json` | Emit JSON output. |
+
+#### `ragon-admin cloud environments`
+
+Manage primary cloud-task environments.
+
+#### `ragon-admin cloud environments add`
+
+Register a named git repository environment.
+
+| Option | Description |
+|---|---|
+| `label` | Environment label. |
+| `repo_url` | Remote git repository URL. |
+| `--setup` | Optional bounded setup script. |
+| `--json` | Emit JSON output. |
+
+#### `ragon-admin cloud environments list`
+
+List registered environments.
+
+| Option | Description |
+|---|---|
+| `--json` | Emit JSON output. |
+
+#### `ragon-admin cloud environments remove`
+
+Remove an unused environment.
+
+| Option | Description |
+|---|---|
+| `env_id` | Environment identifier (env_<hex>) |
+| `--json` | Emit JSON output. |
