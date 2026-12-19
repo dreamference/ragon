@@ -239,6 +239,12 @@ async fn a_cloud_task_goes_to_the_primary_with_checked_fields_and_no_credential(
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     let (address, received) = fake_primary().await;
     std::fs::write(server.config.state_dir.join(phone::PRIMARY_MARKER), &address).unwrap();
+    let chunks = futures::stream::iter([
+        Ok::<_, std::io::Error>(vec![b' '; phone::PROMPT_MAX]),
+        Ok(vec![b' '; 1025]),
+    ]);
+    let (status, _) = call(&server, by("lan", "POST", "/api/phone/cloud-task", Some(&cookie), Body::from_stream(chunks))).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
     for bad in [json!({ "environment_id": "e", "prompt": "" }), json!({ "environment_id": "a b", "prompt": "p" }), json!({ "environment_id": "a.b", "prompt": "p" }), json!({ "environment_id": "e", "prompt": "p", "branch": ".x" }), json!({ "environment_id": "e", "prompt": "p", "branch": 7 }), json!({ "environment_id": "e", "prompt": "p", "branch": true }), json!({ "environment_id": "e", "prompt": "p", "branch": ["main"] }), json!({ "environment_id": "e", "prompt": "p", "branch": null })] {
         let (status, _) = call(&server, by("lan", "POST", "/api/phone/cloud-task", Some(&cookie), task(bad))).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -471,7 +477,7 @@ global.WebSocket = function () {
     if (rpc.method === "thread/resume") {
       resumed = rpc.params.threadId;
       event({ id: rpc.id, result: {} });
-      event({ id: "approval-1", method: "item/commandExecution/requestApproval", params: { command: "pwd" } });
+      event({ id: "approval-1", method: "item/commandExecution/requestApproval", params: { threadId: "thread-1", command: "pwd" } });
     }
     if (!rpc.method && rpc.result) approval = rpc;
   };
@@ -481,7 +487,9 @@ global.fetch = async (url, init) => {
   const create = url === "/api/phone/cloud-task";
   if (create) posted = { method: init.method, body: JSON.parse(init.body) };
   const reply = create ? cfg.task : cfg.route;
-  return { ok: reply.status < 300, status: reply.status, json: async () => { if (reply.raw) throw new Error("not json"); return reply.body; } };
+  const bytes = new TextEncoder().encode(reply.raw ? "not json" : JSON.stringify(reply.body));
+  const reader = () => { let sent = false; return { read: async () => sent ? { done: true } : (sent = true, { done: false, value: bytes }), cancel: async () => {}, releaseLock() {} }; };
+  return { ok: reply.status < 300, status: reply.status, body: { getReader: reader } };
 };
 (async () => {
   new Function(fs.readFileSync(script, "utf8"))();
