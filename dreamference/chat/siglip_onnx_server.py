@@ -196,12 +196,12 @@ def main(argv: list[str]) -> int:
     options = dict(zip(argv[::2], argv[1::2], strict=False))
     model_dir = options.get("--model-dir", "")
     if not model_dir.startswith("/"):
-        print("--model-dir must be an absolute path", file=sys.stderr)
+        sys.stderr.write("--model-dir must be an absolute path\n")
         return 2
     folder = Path(model_dir)
     files = [folder / name for name in ("text.onnx", "vision.onnx", "tokenizer.json")]
     if not all(path.is_file() for path in files):
-        print("the model folder lacks text.onnx, vision.onnx or tokenizer.json", file=sys.stderr)
+        sys.stderr.write("the model folder lacks text.onnx, vision.onnx or tokenizer.json\n")
         return 2
     backend = OnnxSiglipBackend.load(*(str(path) for path in files), model_id="siglip")
     server = serve(backend, DEFAULT_HOST, int(options.get("--port", DEFAULT_PORT)))
