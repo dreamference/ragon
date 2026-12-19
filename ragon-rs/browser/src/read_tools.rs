@@ -978,7 +978,7 @@ impl BrowserSession {
 
     /// Notes that the conversation was shown the content of the active tab (every tab for
     /// `all`), in the user's own browser.
-    fn record_reads(&self, thread: Option<&str>, all: bool) {
+    pub(crate) fn record_reads(&self, thread: Option<&str>, all: bool) {
         if !self.is_attached_runtime() {
             return;
         }
