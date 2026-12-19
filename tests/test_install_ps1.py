@@ -147,7 +147,13 @@ def test_a_typographic_quote_in_a_value_is_never_read_as_powershell():
     outer = script()
     body = outer.split("#>", 1)[1]
     code = "\n".join(line for line in body.splitlines() if not line.lstrip().startswith("#"))
-    for parses_text in ("Invoke-Expression", "-EncodedCommand", "[scriptblock]::Create", " -Command ", "| iex"):
+    for parses_text in (
+        "Invoke-Expression",
+        "-EncodedCommand",
+        "[scriptblock]::Create",
+        " -Command ",
+        "| iex",
+    ):
         assert parses_text not in code, parses_text
     assert '-NoProfile -ExecutionPolicy Bypass -File `"$Script`"' in outer
 
