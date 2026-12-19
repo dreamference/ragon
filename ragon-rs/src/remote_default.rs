@@ -536,4 +536,25 @@ mod tests {
         assert_eq!(done, ["ragon", "--remote", "wss://p:8000/", "--last"].iter().map(OsString::from).collect::<Vec<_>>());
         assert!(replace(vec!["ragon".into()], "wss://p:8000/").is_err());
     }
+
+    #[test]
+    fn a_bundle_is_written_whole_over_an_older_one_and_leaves_no_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("remote.pem");
+        write_whole(&path, "OLD\n").unwrap();
+        write_whole(&path, "NEW\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "NEW\n");
+        let names: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, [OsString::from("remote.pem")]);
+        // A folder that is not there is an error, not a silent success.
+        assert!(write_whole(&dir.path().join("no/such/remote.pem"), "X").is_err());
+    }
+
+    #[test]
+    fn only_the_first_placeholder_is_replaced() {
+        let args: Vec<OsString> = ["ragon", PLACEHOLDER, PLACEHOLDER].iter().map(OsString::from).collect();
+        let done = replace(args, "wss://p:8000/").unwrap();
+        assert_eq!(done[1], OsString::from("wss://p:8000/"));
+        assert_eq!(done[2], OsString::from(PLACEHOLDER));
+    }
 }
