@@ -58,6 +58,17 @@ export type ResolvedProposal =
 
 const textKind = (kind: string) => !/^(bool|port|int:|pick:|secret|upload:)/.test(kind);
 
+/**
+ * A `pick:node.list` input names a fleet node by its id or, as the box proposes it (the page's form labels it and the
+ * confirmation types it that way), by the one name no other node has. The picker's cache is read per node and only for
+ * the page in view, so the fleet the resolver already holds answers instead (conformance r8 rows 49 70 75 88 "Wipe this
+ * node.": a proposal naming the second node was refused as "nothing matches" while the Nodes page showed it).
+ */
+function namesAFleetNode(transport: AdminTransport, list: string, value: Inputs[string]): boolean {
+  if (list !== "node.list" || typeof value !== "string" || value === "") return false;
+  return transport.nodes.some(item => item.id === value) || transport.nodes.filter(item => item.name === value).length === 1;
+}
+
 function validInput(transport: AdminTransport, node: NodeInfo, kind: string | string[], value: Inputs[string], picks?: readonly string[]): boolean {
   if (Array.isArray(kind)) return typeof value === "string" && kind.includes(value);
   const type = kind.replace(/\?$/, "");
@@ -66,7 +77,7 @@ function validInput(transport: AdminTransport, node: NodeInfo, kind: string | st
   if (range) return typeof value === "number" && Number.isInteger(value) && value >= range[0] && value <= range[1];
   if (type.startsWith("pick:")) {
     if (typeof value !== "string") return false;
-    return (picks ?? transport.picks(node.id, type.slice(5))).includes(value);
+    return (picks ?? transport.picks(node.id, type.slice(5))).includes(value) || namesAFleetNode(transport, type.slice(5), value);
   }
   if (textKind(type)) {
     return typeof value === "string" && value.length > 0 && byteLength(value) <= 1024
