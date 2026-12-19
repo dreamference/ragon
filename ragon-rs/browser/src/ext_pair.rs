@@ -155,6 +155,11 @@ pub struct ExtensionRoute {
     current: Mutex<Option<Current>>,
     generation: Mutex<u64>,
     timing: Option<(Duration, Duration)>,
+    airgapped: Box<dyn Fn(Option<&str>) -> bool + Send + Sync>,
+}
+
+fn real_airgap(thread: Option<&str>) -> bool {
+    crate::origins::resolve_airgap_level(thread) == ragon_airgapped::Level::On
 }
 
 fn is_browser_tool(name: &str) -> bool {
@@ -163,7 +168,13 @@ fn is_browser_tool(name: &str) -> bool {
 
 impl ExtensionRoute {
     pub fn new(home: std::path::PathBuf) -> Self {
-        Self { home, picks: Mutex::new(HashMap::new()), current: Mutex::new(None), generation: Mutex::new(0), timing: None }
+        Self { home, picks: Mutex::new(HashMap::new()), current: Mutex::new(None), generation: Mutex::new(0), timing: None, airgapped: Box::new(real_airgap) }
+    }
+
+    #[cfg(test)]
+    pub fn with_airgap(mut self, reader: impl Fn(Option<&str>) -> bool + Send + Sync + 'static) -> Self {
+        self.airgapped = Box::new(reader);
+        self
     }
 
     #[cfg(test)]
@@ -173,7 +184,7 @@ impl ExtensionRoute {
     }
 
     fn fresh(&self, client: BrokerClient) -> (u64, Arc<ExtensionDispatcher<BrokerClient>>) {
-        let mut dispatcher = ExtensionDispatcher::new(client, |thread| crate::origins::resolve_airgap_level(thread) == ragon_airgapped::Level::On);
+        let mut dispatcher = ExtensionDispatcher::new(client, real_airgap);
         if let Some((settle, poll)) = self.timing {
             dispatcher.set_timing(settle, poll);
         }
@@ -190,6 +201,11 @@ impl ExtensionRoute {
         let mut picks = self.picks.lock().unwrap_or_else(|p| p.into_inner());
         let mut current = self.current.lock().unwrap_or_else(|p| p.into_inner());
         let first_call = !picks.contains_key(&thread);
+        if first_call && (self.airgapped)(Some(&thread)) {
+            // `/airgapped on` uses the clean browser (§5.1): never the user's own
+            picks.insert(thread.clone(), Pick::Other);
+            return None;
+        }
         let pick = match picks.get(&thread).copied() {
             Some(p) => p,
             None => match BrokerClient::connect(&self.home) {
@@ -399,6 +415,35 @@ mod tests {
         assert!(text_of(&r).contains(ROUTE_NOTICE), "{}", text_of(&r));
         stop.store(true, Ordering::SeqCst);
         served.join().unwrap();
+    }
+
+    #[test]
+    fn under_airgapped_a_new_conversation_is_left_to_the_clean_browser() {
+        let home = tempfile::tempdir().unwrap();
+        let fake = Fake::default();
+        let broker = Broker::bind(home.path()).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let s2 = stop.clone();
+        let log = fake.clone();
+        let served = std::thread::spawn(move || {
+            let mut f = fake;
+            broker.serve(&mut f, &|| s2.load(Ordering::SeqCst)).unwrap();
+        });
+        let env = Env::new();
+        let route = ExtensionRoute::new(home.path().to_path_buf()).with_airgap(|_| true);
+        let gate = TestGate::default();
+        let (r, _) = run_call(&env, "thr-1", "browser_open", json!({"url": "https://shop.example/"}), |_| json!({}), |n, a, c| route.dispatch(&gate, n, a, c).unwrap_or_else(|| ToolOutput::error("other route")));
+        assert_eq!(text_of(&r), "other route");
+        assert!(log.log().is_empty());
+        stop.store(true, Ordering::SeqCst);
+        served.join().unwrap();
+    }
+
+    #[test]
+    fn ragon_browser_pair_is_routed_and_refuses_extra_arguments() {
+        // `ragon browser <rest>` reaches mcp::run_cli (ragon-rs/src/lib.rs); `pair` is in it
+        assert_eq!(crate::mcp::run_cli(&["pair".into(), "--x".into()]), 2);
+        assert_eq!(crate::mcp::run_cli(&["nonsense".into()]), 2);
     }
 
     #[test]
