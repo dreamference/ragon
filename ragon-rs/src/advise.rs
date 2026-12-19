@@ -8,7 +8,7 @@
 use std::io::Read;
 use std::path::Path;
 
-const USAGE: &str = "Usage: ragon advise --hook <PostToolUse|Stop> (a Codex hook: JSON on stdin) | ragon advise \"<question>\"";
+const USAGE: &str = "Usage: ragon advise --hook <PostToolUse|Stop> (a Codex hook: JSON on stdin) | ragon advise --status | ragon advise \"<question>\"";
 
 pub fn run_cli(args: &[String]) -> i32 {
     let env = ragon_advise::Env::from_process();
@@ -31,6 +31,10 @@ pub fn run_cli(args: &[String]) -> i32 {
             }
             0
         }
+        Some("--status") => {
+            println!("{}", status(&env));
+            0
+        }
         Some(question) if !question.starts_with("--") => {
             let cwd = std::env::current_dir().unwrap_or_else(|_| ".".into());
             match ragon_advise::ask(&env, &args.join(" "), &cwd) {
@@ -49,4 +53,27 @@ pub fn run_cli(args: &[String]) -> i32 {
             2
         }
     }
+}
+
+/// `ragon advise --status`: the resolved advisor node and the level. `RAGON_ADVISOR_NODE` is the
+/// user's `advisor.node`, which the launcher exports; the level is the one `Env` carries.
+/// Launcher glue: the browse is the real mDNS one, so only the pure parts are tested (tests/resolve.rs).
+fn status(env: &ragon_advise::Env) -> String {
+    use ragon_advise::resolve;
+    let config = std::env::var("RAGON_ADVISOR_NODE").ok().filter(|v| !v.trim().is_empty());
+    let remembered = resolve::recall(&env.home);
+    let browse = || -> Vec<resolve::Peer> {
+        use crate::node::Browser;
+        crate::node::MdnsBrowser
+            .browse(None)
+            .into_iter()
+            .map(|advert| resolve::Peer { name: advert.node.name.clone(), url: advert.node.model_url(), advisor: advert.advisor })
+            .collect()
+    };
+    let inputs = resolve::Inputs { config_node: config.as_deref(), remembered: remembered.as_deref(), paired: &[], browse: &browse };
+    let resolved = resolve::resolve(&inputs);
+    if let Some(found) = &resolved {
+        resolve::remember(&env.home, &found.peer.name);
+    }
+    resolve::status(resolved.as_ref(), env.level)
 }
