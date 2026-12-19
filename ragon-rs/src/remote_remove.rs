@@ -75,7 +75,13 @@ fn clear_contents(dir: &Path) -> Result<(), String> {
 fn stop_sidecars(state: &Path, ids: &[&str], within: Duration) -> Result<(), String> {
     switch::switch(state, ids, false)?;
     for id in ids {
-        switch::stop(state, id, within)?;
+        if switch::stop(state, id, within)? == switch::Stopped::NoSupervisor && switch::card_of(state, id).is_some_and(|c| c.running) {
+            // A supervisor that ends cleanly writes every card not running: silence alone is not
+            // proof that nothing runs.
+            return Err(format!(
+                "the node's supervisor did not take the stop request for {id}, and its last state says it runs (is the node running? `ragon server status`)"
+            ));
+        }
     }
     Ok(())
 }
@@ -139,11 +145,12 @@ fn leave_steps(
 }
 
 /// Where the trust store is read back after the removal (certutil's `-delstore` exits 0 when
-/// nothing matched): the command whose output names the CA while it is still trusted, or, on
+/// nothing matched): certutil's listing of the thumbprint, the System keychain's listing, or, on
 /// Linux, the anchor file the join installed.
 #[derive(Debug, PartialEq, Eq)]
 enum TrustCheck {
-    Command(Vec<String>),
+    Certutil(Vec<String>),
+    Keychain(Vec<String>),
     Anchor(PathBuf),
 }
 
@@ -151,8 +158,8 @@ fn trust_check(os: &str, ca_file: &Path, ca_pem: &[u8], node_id: Option<&str>, l
     let print = thumbprint(ca_pem).ok_or("the node's CA is not one PEM certificate")?;
     let argv = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<String>>();
     let check = match os {
-        "windows" => TrustCheck::Command(argv(&[&system32(system_root, "certutil.exe"), "-store", "Root", &print])),
-        "darwin" => TrustCheck::Command(argv(&["/usr/bin/security", "find-certificate", "-a", "-Z", "/Library/Keychains/System.keychain"])),
+        "windows" => TrustCheck::Certutil(argv(&[&system32(system_root, "certutil.exe"), "-store", "Root", &print])),
+        "darwin" => TrustCheck::Keychain(argv(&["/usr/bin/security", "find-certificate", "-a", "-Z", "/Library/Keychains/System.keychain"])),
         _ => {
             let node_id = node_id.ok_or("this node's id is missing (the trust-store anchor is named after it)")?;
             let install = super::super::trust_commands(os, ca_file, node_id, linux_tool)?;
@@ -163,7 +170,7 @@ fn trust_check(os: &str, ca_file: &Path, ca_pem: &[u8], node_id: Option<&str>, l
     Ok((check, print))
 }
 
-/// Whether a trust-store listing still names the certificate with SHA-1 thumbprint `print`: a
+/// Whether a trust-store listing names the certificate with SHA-1 thumbprint `print`: a
 /// `Cert Hash(sha1):` line (certutil, whatever its language) or a `SHA-1 hash:` line (security),
 /// its hex compared without spaces or case.
 fn names_thumbprint(listing: &str, print: &str) -> bool {
@@ -175,19 +182,36 @@ fn names_thumbprint(listing: &str, print: &str) -> bool {
     })
 }
 
-/// Reads the trust store back: Ok(true) while the CA is still in it.
-fn still_trusted(check: &TrustCheck, print: &str) -> Result<bool, String> {
-    match check {
-        TrustCheck::Anchor(path) => Ok(path.exists()),
-        TrustCheck::Command(argv) => {
-            let out = std::process::Command::new(&argv[0])
-                .args(&argv[1..])
-                .stdin(std::process::Stdio::null())
-                .output()
-                .map_err(|e| format!("{}: {e}", argv[0]))?;
-            Ok(names_thumbprint(&String::from_utf8_lossy(&out.stdout), print))
-        }
+/// certutil's code for "no such certificate" (CRYPT_E_NOT_FOUND), printed in every language.
+const CERTUTIL_NOT_FOUND: &str = "0x80092004";
+
+/// What one listing says: Ok(true) while the store holds the CA, Ok(false) once it is gone, Err
+/// when the listing proves neither (the folders, and the CA file with them, are then kept).
+fn trust_from(check: &TrustCheck, success: bool, output: &str, print: &str) -> Result<bool, String> {
+    if names_thumbprint(output, print) {
+        return Ok(true);
     }
+    match check {
+        TrustCheck::Certutil(_) if output.to_ascii_lowercase().contains(CERTUTIL_NOT_FOUND) => Ok(false),
+        // The keychain's whole listing: complete when the command succeeded.
+        TrustCheck::Keychain(_) if success => Ok(false),
+        _ => Err(format!("the trust store's listing does not say whether it still holds the CA ({})", output.trim().lines().last().unwrap_or("no output"))),
+    }
+}
+
+/// Reads the trust store back: Ok(true) while the CA is still in it; Err when that is unknown.
+fn still_trusted(check: &TrustCheck, print: &str) -> Result<bool, String> {
+    let argv = match check {
+        TrustCheck::Anchor(path) => return Ok(path.exists()),
+        TrustCheck::Certutil(argv) | TrustCheck::Keychain(argv) => argv,
+    };
+    let out = std::process::Command::new(&argv[0])
+        .args(&argv[1..])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| format!("{}: {e}", argv[0]))?;
+    let text = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    trust_from(check, out.status.success(), &text, print)
 }
 
 /// The certificate's daily renewal: the scheduled task on Windows, the user timer elsewhere.
@@ -260,6 +284,13 @@ fn undo(record: Option<&Value>) -> Undo {
     Undo { dns_name: text("dns_name"), ssh_to: text("ssh"), enrolled: flag("node_peer") || flag("peer_check_pending") }
 }
 
+/// Whether a purge takes the node out of the overlay and its CA out of the trust store: when the
+/// record names a joined peer, and whenever the CA file is here (a setup that failed after the
+/// join trusted it names no peer, and an unreadable record names nothing).
+fn must_leave(undo: &Undo, ca_present: bool) -> bool {
+    undo.enrolled || ca_present
+}
+
 pub(super) fn run(args: &RemoveArgs) -> Result<(), Failure> {
     let dirs = RemoteDirs::here().ok_or_else(|| (1, "❌ Cannot find the node's folders.".to_string()))?;
     // An unreadable record must not block a purge: what it would have named is left, and said so.
@@ -308,7 +339,7 @@ pub(super) fn run(args: &RemoveArgs) -> Result<(), Failure> {
         let mut left_overlay = false;
         // The CA may be in the trust store whenever its file is here: a setup that failed after the
         // join trusted it leaves no peer in the record, and an unreadable record names nothing.
-        if undo.enrolled || ca::ca_certificate(&dirs).is_file() {
+        if must_leave(&undo, ca::ca_certificate(&dirs).is_file()) {
             let node_id = super::setup::node_id().filter(|id| super::super::is_node_id(id));
             if let Err(why) = leave(&dirs, node_id.as_deref(), undo.enrolled) {
                 // The CA file stays with the folders; its thumbprint is what the trust store knows it by.
