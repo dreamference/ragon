@@ -634,4 +634,23 @@ describe("BU26 review fixes F3 and F4", () => {
     expect(labels.turn).toBe("Allow for turn");
     expect(labels.thread).toBe("Allow for chat");
   });
+  it("keeps the port of the origin an approval names (a localhost dev site is not the bare host)", () => {
+    const schema = {
+      type: "object",
+      properties: { decision: { type: "string", enum: ["deny", "once"], enumNames: ["Deny", "Once"] } },
+      required: ["decision"],
+    };
+    const ported = parseBrowserElicitation({
+      serverName: "ragon_browser",
+      message: "purchase on http://localhost:3000: POST http://localhost:3000/pay (via browser_click); fields: total=1",
+      requestedSchema: schema,
+    });
+    expect(ported.origin).toBe("http://localhost:3000");
+    const v6 = parseBrowserElicitation({
+      serverName: "ragon_browser",
+      message: "delete on http://[::1]:8080: DELETE http://[::1]:8080/a (via browser_click)",
+      requestedSchema: schema,
+    });
+    expect(v6.origin).toBe("http://[::1]:8080");
+  });
 });
