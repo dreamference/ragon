@@ -47,3 +47,17 @@ def test_the_committed_list_is_the_default_output(tmp_path):
     out = tmp_path / "slice.txt"
     assert slice_mod.main(["--out", str(out)]) == 0
     assert out.read_bytes() == COMMITTED.read_bytes()
+
+
+def test_a_size_below_the_repository_count_is_a_clear_error(capsys):
+    import pytest
+
+    ids = slice_mod.read_ids(LIST)
+    minimum = len({slice_mod.repo_of(i) for i in ids})
+    for size in (1, 10, minimum - 1):
+        with pytest.raises(ValueError, match=f"minimum {minimum}"):
+            slice_mod.draw(ids, size, 1)
+    assert len(slice_mod.draw(ids, minimum, 1)) == minimum
+    with pytest.raises(SystemExit):
+        slice_mod.main(["--size", "10"])
+    assert f"minimum {minimum}" in capsys.readouterr().err

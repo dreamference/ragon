@@ -45,6 +45,10 @@ def allocate(sizes: dict[str, int], total: int) -> dict[str, int]:
     population = sum(sizes.values())
     if not 0 < total <= population:
         raise ValueError(f"slice size {total} must be between 1 and {population}")
+    if total < len(sizes):
+        raise ValueError(
+            f"slice size {total} is below the minimum {len(sizes)}: every repository needs one instance"
+        )
     quota = {repo: total * n / population for repo, n in sizes.items()}
     share = {repo: min(sizes[repo], max(1, int(q))) for repo, q in quota.items()}
     order = sorted(sizes, key=lambda r: (-(quota[r] - int(quota[r])), r))
@@ -91,7 +95,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, default=None)
     args = parser.parse_args(argv)
     ids = read_ids(args.list)
-    text = render(draw(ids, args.size, args.seed), args.list.name, args.seed)
+    try:
+        picked = draw(ids, args.size, args.seed)
+    except ValueError as error:
+        parser.error(str(error))
+    text = render(picked, args.list.name, args.seed)
     if args.out is None:
         sys.stdout.write(text)
     else:
