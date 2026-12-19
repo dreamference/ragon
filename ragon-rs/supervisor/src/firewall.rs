@@ -348,5 +348,13 @@ mod tests {
         assert!(names().is_empty());
         remove(&service).unwrap();
     }
-}
 
+    #[test]
+    fn sidecar_rule_names_share_the_service_prefix_and_end_in_id_and_port_name() {
+        assert_eq!(sidecar_rule_prefix("ragon-node"), "Ragon-Node-ragon-node-SC-");
+        assert_eq!(sidecar_rule_name("ragon-node", "web", "https"), "Ragon-Node-ragon-node-SC-web-https");
+        assert!(sidecar_rule_name("a", "x", "y").starts_with(&sidecar_rule_prefix("a")));
+        // The node's own three rules (`-Web`, `-mDNS`, `-TCP`) never start with the sidecar prefix.
+        assert!(!"Ragon-Node-a-Web".starts_with(&sidecar_rule_prefix("a")));
+    }
+}
