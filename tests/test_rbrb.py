@@ -48,14 +48,58 @@ def test_share_matches_counts() -> None:
         assert abs(point["rbrb_share"] - point["ragon_generated_tokens"] / total) < 5e-4
 
 
-def test_svg_is_regenerated_byte_identical() -> None:
-    module = _load()
-    assert (ROOT / "images" / "rbrb.svg").read_text(encoding="utf-8") == module.render(_data())
+def _data_dir(tmp_path: Path, data: dict | None = None) -> Path:
+    """A stand-in RBRB data checkout holding `data` (the main tree's seed by default)."""
+    root = tmp_path / "rbrb-data"
+    (root / "docs").mkdir(parents=True)
+    (root / "docs" / "rbrb.json").write_text(json.dumps(data or _data()), encoding="utf-8")
+    return root
 
 
-def test_check_flag() -> None:
+def test_the_files_are_written_into_the_data_checkout(tmp_path: Path) -> None:
     module = _load()
-    assert module.main(["--check"]) == 0
+    root = _data_dir(tmp_path)
+    assert module.main(["--data-dir", str(root)]) == 0
+    assert (root / "images" / "rbrb.svg").read_text(encoding="utf-8") == module.render(_data())
+    badge = (root / "images" / "rbrb-badge.svg").read_text(encoding="utf-8")
+    assert badge == module.render_badge(_data())
+    assert not (ROOT / "images" / "rbrb.svg").exists()  # the main tree carries no chart any more
+
+
+def test_check_flag(tmp_path: Path) -> None:
+    module = _load()
+    root = _data_dir(tmp_path)
+    assert module.main(["--check", "--data-dir", str(root)]) == 1  # nothing written yet
+    assert module.main(["--data-dir", str(root)]) == 0
+    assert module.main(["--check", "--data-dir", str(root)]) == 0
+
+
+def test_the_data_checkout_defaults_to_the_cache(monkeypatch) -> None:
+    module = _load()
+    monkeypatch.delenv("RBRB_DATA_DIR", raising=False)
+    assert module.data_dir() == Path.home() / ".cache" / "rbrb-data"
+    monkeypatch.setenv("RBRB_DATA_DIR", "/elsewhere/rbrb")
+    assert module.data_dir() == Path("/elsewhere/rbrb")
+
+
+def test_ingest_writes_the_data_checkout_and_its_readme_block(tmp_path: Path, monkeypatch) -> None:
+    module = _load()
+    root = _data_dir(tmp_path, _w46())
+    (root / "README.md").write_text(
+        "# RBRB\n\n<!-- rbrb:latest -->\nold\n<!-- /rbrb:latest -->\n", encoding="utf-8"
+    )
+    export = tmp_path / "export.json"
+    export.write_text(json.dumps(_export("2026-W47", 100, 900)), encoding="utf-8")
+    refs: list[str] = []
+    monkeypatch.setattr(module, "git_counts", lambda week, ref: refs.append(ref) or _COUNTS)
+    argv = ["--ingest", str(export), "--data-dir", str(root), "--ref", "origin/main"]
+    assert module.main(argv) == 0
+    assert refs == ["origin/main"]
+    written = json.loads((root / "docs" / "rbrb.json").read_text(encoding="utf-8"))
+    assert [p["week"] for p in written["points"]] == ["2026-W46", "2026-W47"]
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    assert "old" not in readme and "(2026-W47, closed)" in readme
+    assert readme.endswith("<!-- /rbrb:latest -->\n")
 
 
 def test_chart_has_two_lines_and_deterministic_badge() -> None:
@@ -84,10 +128,9 @@ def test_chart_has_two_lines_and_deterministic_badge() -> None:
     assert module.revert_percent(data["quality"][1], "ragon") == 10.0
 
 
-def test_badge_is_regenerated_byte_identical() -> None:
+def test_badge_shows_the_latest_share() -> None:
     module = _load()
-    badge = (ROOT / "images" / "rbrb-badge.svg").read_text(encoding="utf-8")
-    assert badge == module.render_badge(_data())
+    badge = module.render_badge(_data())
     assert f"{module.share_percent(_data()['points'][-1]):.2f} %" in badge
 
 
@@ -113,7 +156,6 @@ def test_ingest_upserts_the_week_and_is_idempotent(tmp_path: Path) -> None:
     assert once["quality"][-1]["band"] == "undecided"
     assert "partial_note" in once["points"][0]
     assert "Latest value: **10.00 %** (2026-W47, closed)." in module.latest_line(once)
-    assert not hasattr(module, "update_readme")  # the README carries no RBRB block any more
     module.render(once)  # the chart still renders with the new fields
 
 
@@ -206,12 +248,9 @@ def test_badge_and_latest_line_show_closed_and_so_far() -> None:
 def test_check_accepts_a_provisional_point(tmp_path: Path, monkeypatch) -> None:
     module = _load()
     data = module.ingest(_w46(), _export("2026-W47", 100, 900), _COUNTS, provisional=True)
-    monkeypatch.setattr(module, "SVG", tmp_path / "rbrb.svg")
-    monkeypatch.setattr(module, "BADGE", tmp_path / "badge.svg")
-    monkeypatch.setattr(module, "DATA", tmp_path / "rbrb.json")
-    (tmp_path / "rbrb.json").write_text(json.dumps(data), encoding="utf-8")
-    assert module.main([]) == 0
-    assert module.main(["--check"]) == 0
+    root = _data_dir(tmp_path, data)
+    assert module.main(["--data-dir", str(root)]) == 0
+    assert module.main(["--check", "--data-dir", str(root)]) == 0
 
 
 def test_dump_json_keeps_counts_on_one_line_and_round_trips() -> None:
@@ -278,13 +317,12 @@ def test_refresh_accepts_a_gate_that_exits_1_below_target(tmp_path: Path, monkey
     ingested: list[list[str]] = []
     monkeypatch.setattr(refresh.rbrb, "main", lambda argv: ingested.append(argv) or 0)
     monkeypatch.setattr(refresh, "_git", lambda *a: "")
-    monkeypatch.setattr(refresh, "_rebuild_site", lambda: None)
-    assert refresh.refresh(commit=False) == 0
+    assert refresh.refresh(commit=False, data=tmp_path) == 0
     assert ingested and ingested[0][0] == "--ingest"
 
 
-def test_refresh_rebuilds_and_stages_the_site_pages(tmp_path: Path, monkeypatch) -> None:
-    """The site pages embed the RBRB rows, so a refresh rebuilds them and stages them with the four files."""
+def test_refresh_writes_and_stages_only_the_data_checkout(tmp_path: Path, monkeypatch) -> None:
+    """The running week goes into the RBRB data checkout, counted on origin/main; the main tree is not touched."""
     spec = importlib.util.spec_from_file_location(
         "rbrb_refresh_script", ROOT / "scripts" / "rbrb_refresh.py"
     )
@@ -295,14 +333,29 @@ def test_refresh_rebuilds_and_stages_the_site_pages(tmp_path: Path, monkeypatch)
     gate = tmp_path / "rbrb-gate"
     gate.write_text('#!/bin/sh\necho "{}" > "$2"\n')
     gate.chmod(0o755)
+    data = tmp_path / "rbrb-data"
+    (data / "docs").mkdir(parents=True)
+    for path in refresh.PATHS:
+        (data / path).parent.mkdir(parents=True, exist_ok=True)
+        (data / path).write_text("x")
     monkeypatch.setattr(refresh.shutil, "which", lambda _name: str(gate))
-    monkeypatch.setattr(refresh.rbrb, "main", lambda argv: 0)
-    rebuilt: list[bool] = []
-    monkeypatch.setattr(refresh, "_rebuild_site", lambda: rebuilt.append(True))
-    calls: list[tuple[str, ...]] = []
+    ingested: list[list[str]] = []
+    monkeypatch.setattr(refresh.rbrb, "main", lambda argv: ingested.append(argv) or 0)
+    calls: list[tuple] = []
     monkeypatch.setattr(refresh, "_git", lambda *a: calls.append(a) or "")
-    assert refresh.refresh(commit=False) == 0
-    assert rebuilt == [True]
-    assert ("add", "--", *refresh.PATHS, "website") in calls
-    assert refresh._ours("website/tr/index.html") and not refresh._ours("README.md")
-    assert not refresh._ours("scripts/rbrb.py")
+    assert refresh.refresh(commit=False, data=data) == 0
+    assert ingested[0][-4:] == ["--data-dir", str(data), "--ref", "origin/main"]
+    assert calls == [(data, "add", "--", *refresh.PATHS)]
+    assert not hasattr(refresh, "_rebuild_site")
+    assert refresh._ours("README.md") and refresh._ours("docs/rbrb.json")
+    assert not refresh._ours("website/tr/index.html") and not refresh._ours("scripts/rbrb.py")
+
+
+def test_the_docs_workflow_builds_the_site_from_the_rbrb_repository() -> None:
+    """The main tree's docs/rbrb.json is only a seed: the site build reads the live file of dreamference/rbrb."""
+    workflow = (ROOT / ".github" / "workflows" / "docs.yml").read_text(encoding="utf-8")
+    step = workflow[workflow.index("- name: RBRB data on the front page") :]
+    step = step[: step.index("- name:", 10)]
+    assert "https://raw.githubusercontent.com/dreamference/rbrb/main/docs/rbrb.json" in step
+    assert '["points"]' in step  # a malformed download keeps the seed
+    assert 'cp "$live" docs/rbrb.json' in step and "website_builder.py" in step

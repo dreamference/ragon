@@ -1,12 +1,14 @@
-"""Refresh the RBRB public artefacts with the running week so far.
+"""Refresh the RBRB public data with the running week so far, in the RBRB data checkout.
 
-python scripts/rbrb_refresh.py            # export the running week, ingest it provisionally, regenerate, stage
-python scripts/rbrb_refresh.py --commit   # the same, then commit the four files and the rebuilt site pages as the docs team bot
+python scripts/rbrb_refresh.py            # export the running week, ingest it provisionally into the data checkout, stage
+python scripts/rbrb_refresh.py --commit   # the same, then commit the data checkout's files as the docs team bot
 
-Does nothing when `rbrb-gate` is not on PATH. Only the aggregate week numbers of the export are read (the ledger
-stays private). It never pushes itself. The as_team.py flush runs this script first, inside a throwaway worktree on
-a branch rbrb-refresh-<stamp> from a fresh origin/main (never in the checkout), and the flush pushes the resulting
-commit to origin main with a fast-forward-only push; a refused push is retried by the next flush.
+The data checkout is a clone of dreamference/rbrb (--data-dir; default $RBRB_DATA_DIR, else ~/.cache/rbrb-data):
+the public data lives there, not in the main tree (owner, 2026-12-19). Does nothing when `rbrb-gate` is not on PATH.
+Only the aggregate week numbers of the export are read (the ledger stays private). The commit and revert counts are
+taken from this repository's origin/main. It never pushes itself and never touches this repository's tree: the
+as_team.py flush runs it once a day (the first flush from 21:00 UTC), on a data checkout reset to the RBRB
+repository's origin/main, and pushes the resulting commit there; a refused push is retried by the next flush.
 """
 
 import argparse
@@ -20,10 +22,9 @@ from pathlib import Path
 import rbrb
 
 ROOT = rbrb.ROOT
-PATHS = ("docs/rbrb.json", "images/rbrb.svg", "images/rbrb-badge.svg")
-SITE = "website"
-SITE_BUILDER = ROOT / "website" / "src" / "website_builder.py"
+PATHS = ("docs/rbrb.json", "images/rbrb.svg", "images/rbrb-badge.svg", "README.md")
 TEAM = "docs"
+COUNTS_REF = "origin/main"  # the week's commits are counted on the published history, not on the checkout's HEAD
 
 
 def running_week(today: datetime.date) -> str:
@@ -32,26 +33,28 @@ def running_week(today: datetime.date) -> str:
     return f"{year}-W{num:02d}"
 
 
-def _git(*args: str) -> str:
+def _git(data: Path, *args: str) -> str:
     return subprocess.run(
-        ["git", "-C", str(ROOT), *args], capture_output=True, text=True, check=True
+        ["git", "-C", str(data), *args], capture_output=True, text=True, check=True
     ).stdout
 
 
-def _rebuild_site() -> None:
-    """Rebuild the website pages, which embed the RBRB rows (tests/test_website.py checks they are current)."""
-    subprocess.run([sys.executable, str(SITE_BUILDER)], cwd=ROOT, check=True, capture_output=True)
-
-
 def _ours(path: str) -> bool:
-    return path in PATHS or path.startswith(SITE + "/")
+    return path in PATHS
 
 
-def refresh(commit: bool, today: datetime.date | None = None) -> int:
-    """Export the running week, ingest it provisionally, regenerate and stage; optionally commit.
+def refresh(commit: bool, today: datetime.date | None = None, data: Path | None = None) -> int:
+    """Export the running week, ingest it provisionally into the data checkout and stage there; optionally commit.
 
-    Returns an exit code.
+    Args:
+        commit: Commit the staged files as the docs team bot.
+        today: The current UTC date (default: today).
+        data: The RBRB data checkout (default: rbrb.data_dir()).
+
+    Returns:
+        An exit code.
     """
+    data = data or rbrb.data_dir()
     gate = shutil.which("rbrb-gate")
     if gate is None:
         print("rbrb-gate is not on PATH: nothing to refresh")
@@ -66,13 +69,21 @@ def refresh(commit: bool, today: datetime.date | None = None) -> int:
         if not export.exists():
             print(f"rbrb-gate could not export {week}", file=sys.stderr)
             return 1
-        if rbrb.main(["--ingest", str(export), "--provisional"]) != 0:
+        argv = [
+            "--ingest",
+            str(export),
+            "--provisional",
+            "--data-dir",
+            str(data),
+            "--ref",
+            COUNTS_REF,
+        ]
+        if rbrb.main(argv) != 0:
             return 1
-    _rebuild_site()
-    _git("add", "--", *PATHS, SITE)
+    _git(data, "add", "--", *[path for path in PATHS if (data / path).exists()])
     if not commit:
         return 0
-    staged = _git("diff", "--cached", "--name-only").split()
+    staged = _git(data, "diff", "--cached", "--name-only").split()
     if not staged:
         print(f"RBRB {week}: unchanged")
         return 0
@@ -91,7 +102,7 @@ def refresh(commit: bool, today: datetime.date | None = None) -> int:
             "--ragon-tokens",
             "0",
         ],
-        cwd=ROOT,
+        cwd=data,
         check=True,
     )
     return 0
@@ -102,7 +113,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--commit", action="store_true", help="commit the staged files as the docs team bot"
     )
-    return refresh(parser.parse_args(argv).commit)
+    parser.add_argument("--data-dir", metavar="DIR", help="the RBRB data checkout")
+    args = parser.parse_args(argv)
+    return refresh(args.commit, data=Path(args.data_dir) if args.data_dir else None)
 
 
 if __name__ == "__main__":
