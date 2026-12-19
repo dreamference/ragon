@@ -58,6 +58,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final, Protocol
 
+try:
+    from dreamference.vllm_server.model_gate_pause import PauseRegistry
+except ImportError:  # staged beside the gate's service, where the package is not
+    from model_gate_pause import PauseRegistry  # type: ignore[no-redef]
+
 INVALID_REQUEST: Final[int] = -32600
 INVALID_PARAMS: Final[int] = -32602
 INTERNAL_ERROR: Final[int] = -32603
@@ -86,6 +91,11 @@ HELD_METHODS: Final[frozenset[str]] = frozenset(
         "thread/start",
     }
 )
+# Held input that is also written to the primary's registry: thread-scoped requests. A thread
+# start and an unsubscribe mean something only to the connection that sent them.
+PERSISTED_METHODS: Final[frozenset[str]] = HELD_METHODS - {"thread/start", "thread/unsubscribe"}
+# Lists a paused node keeps its rows in (the remembered first page; D14).
+REMEMBERED_LISTS: Final[frozenset[str]] = frozenset({"thread/list", "thread/loaded/list"})
 MAX_SERVER_REQUESTS: Final[int] = 1024
 MAX_THREADS: Final[int] = 65536
 MAX_PAGE: Final[int] = 200
@@ -195,6 +205,8 @@ class Settings:
     max_held: int = MAX_HELD
     clock: Callable[[], float] = time.time
     settle: float = SETTLE_S
+    registry: Any = None  # the primary's PauseRegistry; None keeps a private one in memory
+    account: str = ""
 
 
 def pause_text(node_id: str, since: float) -> str:
@@ -204,6 +216,12 @@ def pause_text(node_id: str, since: float) -> str:
         f"Paused: node {node_id} is unreachable since {stamp} UTC. "
         "Your input is kept and runs when the node returns."
     )
+
+
+def paused_name(node_id: str, since: float) -> str:
+    """The prefix of a paused session's name in a list the router answers for its node (D14)."""
+    stamp = time.strftime("%H:%M", time.gmtime(since))
+    return f"Paused since {stamp} UTC (node {node_id} unreachable): "
 
 
 def retrying(thread: str, turn: str, text: str) -> dict[str, Any]:
@@ -659,11 +677,17 @@ class Router:
         self.last_turn: dict[str, str] = {}
         self.asked: dict[int, tuple[str, str | None]] = {}
         self.replayed: set[int] = set()
+        # The primary-wide pause (row 4): one `since` per node, rows and held input that outlive
+        # this connection. `conn` names this connection's input in it.
+        self.registry = settings.registry if settings.registry is not None else PauseRegistry(None)
+        self.conn = secrets.token_hex(8)
+        self.left_input = False
 
     # -- the connection ------------------------------------------------------------------------
 
     async def run(self) -> None:
         """Serves the client until it or the home node goes away, then closes everything."""
+        self.registry.attach(self.conn)
         try:
             try:
                 await self.upstream(self.settings.home, replay=False)
@@ -672,6 +696,8 @@ class Router:
             await self.read_client()
         finally:
             await self.shutdown()
+            # What it held for a paused node stays in the registry for a delivery without it.
+            self.left_input = self.registry.detach(self.conn)
 
     async def shutdown(self) -> None:
         """Closes the client, every upstream and every task."""
@@ -847,6 +873,12 @@ class Router:
             node_id = self.settings.home
         if method == "thread/unsubscribe" and thread is not None:
             self.subscribed.discard(thread)
+        if (
+            node_id not in self.paused
+            and node_id in self.registry.paused()
+            and not self.is_open(node_id)
+        ):
+            await self.pause(node_id)  # another connection found it unreachable; same `since`
         try:
             held = await self.upstream(node_id)
         except NETWORK_ERRORS:
@@ -885,12 +917,13 @@ class Router:
             chosen = await asyncio.wait_for(self.settings.place(params), self.settings.node_timeout)
         except NETWORK_ERRORS:
             return await self.unpaused(self.settings.home)
-        if isinstance(chosen, str) and chosen in self.settings.nodes and chosen not in self.paused:
+        if (
+            isinstance(chosen, str)
+            and chosen in self.settings.nodes
+            and chosen not in self.stopped()
+        ):
             return chosen
-        if self.settings.home not in self.paused:
-            return self.settings.home
-        live = sorted(self.settings.nodes - set(self.paused))
-        return live[0] if live else self.settings.home
+        return await self.unpaused(self.settings.home)
 
     # -- the upstreams -------------------------------------------------------------------------
 
@@ -946,6 +979,7 @@ class Router:
             if self.client_initialized:
                 await self.send_to(held, {"method": "initialized"})
         held.ready = True
+        self.registry.clear(node_id)  # it answered: no longer paused for anyone
         return held
 
     async def ask(
@@ -1207,11 +1241,21 @@ class Router:
         """The threads this connection is subscribed to that the node holds."""
         return sorted(t for t in self.subscribed if self.threads.get(t) == node_id)
 
+    def stopped(self) -> set[str]:
+        """The nodes paused here or for any client of the primary."""
+        return set(self.paused) | set(self.registry.paused())
+
+    def is_open(self, node_id: str) -> bool:
+        """True when this connection has a working upstream to the node."""
+        held = self.upstreams.get(node_id)
+        return held is not None and held.ready and not held.gone
+
     async def unpaused(self, node_id: str) -> str:
         """The node itself unless it is paused; then the first live one (a new thread never waits)."""
-        if node_id not in self.paused:
+        stopped = self.stopped()
+        if node_id not in stopped:
             return node_id
-        live = sorted(self.settings.nodes - set(self.paused))
+        live = sorted(self.settings.nodes - stopped)
         return live[0] if live else node_id
 
     async def pause(self, node_id: str) -> None:
@@ -1222,7 +1266,7 @@ class Router:
         """
         if node_id in self.paused or self.closing.is_set():
             return
-        since = self.settings.clock()
+        since = self.registry.pause(node_id, self.settings.clock(), "unreachable")
         self.paused[node_id] = since
         # A replay seen before this outage is no longer the node's question: an answer given now
         # is held until the node asks again.
@@ -1258,7 +1302,16 @@ class Router:
                 error_of(request_id, OVERLOADED, "Server overloaded; retry later.")
             )
             return
-        self.held.append((node_id, "request", (key, request_id, method, params)))
+        token = None
+        if method in PERSISTED_METHODS and thread_id_of(params) is not None:
+            who = (self.settings.account, self.conn)
+            token = self.registry.hold(who, (node_id, method, params), self.initialize)
+            if token is None:
+                self.client_ids.discard(key)
+                text = "Server overloaded; retry later."
+                await self.to_client(error_of(request_id, OVERLOADED, text))
+                return
+        self.held.append((node_id, "request", (key, request_id, method, params, token)))
 
     async def redial(self, node_id: str) -> None:
         """Dials a paused node again until it answers and its threads are resumed."""
@@ -1402,7 +1455,9 @@ class Router:
             self.server_ids.pop(number, None)
             self.asked.pop(number, None)
             return await self.send_to(held, answer)
-        key, request_id, method, params = payload
+        key, request_id, method, params, token = payload
+        if token is not None:
+            self.registry.take(token)  # off the disk before it is sent: never delivered twice
         self.pending[(node_id, key)] = (request_id, method)
         frame: dict[str, Any] = {"id": request_id, "method": method}
         if params:
@@ -1474,6 +1529,7 @@ class Router:
             for name, page in zip(live, pages, strict=True)
             if page is not None and "items" in page
         }
+        self.paused_rows(method, (query, params), fetched, starts, position)
         if not fetched:
             return self.no_page(live, pages, method)
         merged = Order.rows(
@@ -1505,6 +1561,47 @@ class Router:
                 method, params, state, fetched, merged[0]
             )
         return {"result": result}
+
+    def paused_rows(
+        self,
+        method: str,
+        query: tuple[str, dict[str, Any]],
+        fetched: dict[str, dict[str, Any]],
+        starts: dict[str, tuple[Any, int, list[Any] | None, int]],
+        position: Callable[[Any], tuple[float, str]],
+    ) -> None:
+        """Remembers a first page per node; a paused node's page is its remembered rows (D14).
+
+        The rows go through the same boundary and limit as a node's page and end that node's
+        stream (`next` None), so they never repeat on a later page. A `thread/list` row is marked:
+        status systemError and the name prefixed with since when and why.
+        """
+        digest, params = query
+        if method not in REMEMBERED_LISTS or Order.ranked(method, params):
+            return
+        account = self.settings.account
+        if params.get("cursor") is None:
+            for name, page in fetched.items():
+                self.registry.remember(account, name, digest, page["items"])
+        for name, start in starts.items():
+            since = self.paused.get(name, self.registry.since(name))
+            if name in fetched or since is None:
+                continue
+            rows = []
+            for item in self.registry.rows_of(account, name, digest):
+                row = item
+                if method == "thread/list" and isinstance(item, dict):
+                    shown = item.get("name") or item.get("preview") or ""
+                    row = {
+                        **item,
+                        "status": {"type": "systemError"},
+                        "name": f"{paused_name(name, since)}{shown}",
+                    }
+                if self.admit(name, method, row, start[2], position):
+                    rows.append(row)
+            if rows:
+                rows.sort(key=position)
+                fetched[name] = {"items": rows, "used": start[0], "next": None, "anchor": None}
 
     @staticmethod
     def finished(state: Any) -> bool:  # noqa: ANN401

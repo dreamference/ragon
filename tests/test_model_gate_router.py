@@ -2783,3 +2783,160 @@ def test_a_thread_that_is_closing_is_resumed_again_not_reported_lost():
             ]
 
     run(go())
+
+
+# -- row 4: one pause for every client of the primary (the registry) ---------------------------
+
+
+def shared_rigs(count, registry, accounts=None):
+    """Clients of one primary: the same nodes, one registry, one set of broken nodes."""
+    nodes, first = paused_rig()
+    rigs = [first]
+    for _ in range(count - 1):
+        rig = Rig(nodes)
+        rig.broken = first.broken
+        rig.router.settings.redial = (0.02,)
+        rig.router.settings.settle = 0.05
+        rig.router.settings.clock = lambda: 15 * 3600  # a later clock: the registry's since wins
+        rigs.append(rig)
+    for index, rig in enumerate(rigs):
+        rig.router.registry = registry
+        rig.router.settings.account = (accounts or {}).get(index, "u")
+    return nodes, rigs
+
+
+def listed(answer):
+    return [(row["id"], row.get("name"), row.get("status")) for row in answer["result"]["data"]]
+
+
+def test_two_clients_see_one_pause_with_one_since():
+    async def go():
+        registry = mgr.PauseRegistry(None)
+        nodes, (one, two) = shared_rigs(2, registry)
+        async with one, two:
+            await one.start()
+            await two.start()
+            await subscribe(one, "b1")
+            await two.driver.call("thread/list", {})
+            await drop(one, nodes, "B")
+            await until_paused(two, "B")
+            assert registry.since("B") == 14 * 3600 + 2 * 60
+            answer = await two.driver.call("thread/read", {"threadId": "b1"})
+            assert "node B is unreachable since 14:02 UTC" in answer["error"]["message"]
+
+    run(go())
+
+
+def test_a_client_attached_after_the_pause_lists_the_paused_sessions_marked_and_paged():
+    async def go():
+        registry = mgr.PauseRegistry(None)
+        nodes, (one, late, other) = shared_rigs(3, registry, {2: "v"})
+        async with one:
+            await one.start()
+            await one.driver.call("thread/list", {"limit": 2})
+            await one.driver.call("thread/list", {})
+            await one.driver.call("thread/loaded/list", {})
+            await drop(one, nodes, "B")
+        async with late, other:
+            await late.start()
+            rows = listed(await late.driver.call("thread/list", {}))
+            assert [row[0] for row in rows] == ["b3", "a3", "b2", "a2", "b1", "a1"]
+            prefix = "Paused since 14:02 UTC (node B unreachable): "
+            for ident, name, status in rows:
+                if ident.startswith("b"):
+                    assert name == prefix
+                    assert status == {"type": "systemError"}
+                else:
+                    assert status is None
+            first = await late.driver.call("thread/list", {"limit": 2})
+            assert [row[0] for row in listed(first)] == ["b3", "a3"]
+            cursor = first["result"]["nextCursor"]
+            second = await late.driver.call("thread/list", {"limit": 2, "cursor": cursor})
+            assert [row[0] for row in listed(second)] == ["b2", "a2"]
+            loaded = await late.driver.call("thread/loaded/list", {})
+            assert sorted(loaded["result"]["data"]) == ["a1", "a2", "a3", "b1", "b2", "b3"]
+            # The listed paused session answers its read at once with the pause sentence.
+            answer = await late.driver.call("thread/read", {"threadId": "b2"})
+            assert "node B is unreachable since 14:02 UTC" in answer["error"]["message"]
+            # Another account never sees rows the first one was shown.
+            await other.start()
+            mine = listed(await other.driver.call("thread/list", {}))
+            assert [row[0] for row in mine] == ["a3", "a2", "a1"]
+
+    run(go())
+
+
+def test_a_new_thread_is_not_placed_on_a_node_another_client_found_paused():
+    async def go():
+        registry = mgr.PauseRegistry(None)
+        registry.pause("B", 100.0, "unreachable")
+
+        async def place(params):
+            return "B"
+
+        _, rig = paused_rig(place=place)
+        rig.broken.add("B")
+        rig.router.registry = registry
+        async with rig:
+            await rig.start()
+            answer = await rig.driver.call("thread/start", {})
+            assert answer["result"]["thread"]["id"].startswith("A-")
+            assert "B" not in rig.opened
+
+    run(go())
+
+
+def test_held_input_is_in_the_registry_until_delivered_and_connection_input_is_not():
+    async def go():
+        registry = mgr.PauseRegistry(None)
+        nodes, (rig,) = shared_rigs(1, registry)
+        async with rig:
+            await rig.start()
+            await subscribe(rig, "b1")
+            await drop(rig, nodes, "B")
+            conn = rig.router.conn
+            steer = {"threadId": "b1", "input": "kept"}
+            await rig.driver.send({"id": 601, "method": "turn/steer", "params": steer})
+            await rig.driver.send({"id": 602, "method": "thread/start", "params": {}})
+            await asyncio.sleep(0.05)
+            assert [e["params"]["input"] for e in registry.waiting(conn, "B")] == ["kept"]
+            rig.broken.discard("B")
+            await until_paused(rig, "B", present=False)
+            assert registry.waiting(conn, "B") == []
+            assert registry.paused() == frozenset()
+
+    run(go())
+
+
+def test_held_input_outlives_the_client_that_sent_it():
+    async def go():
+        registry = mgr.PauseRegistry(None)
+        nodes, (rig,) = shared_rigs(1, registry)
+        async with rig:
+            await rig.start()
+            await subscribe(rig, "b1")
+            await drop(rig, nodes, "B")
+            steer = {"threadId": "b1", "input": "after I left"}
+            await rig.driver.send({"id": 603, "method": "turn/steer", "params": steer})
+            await asyncio.sleep(0.05)
+        assert rig.router.left_input is True
+        assert registry.orphans("u") == [(rig.router.conn, "B")]
+        assert registry.initialize_of(rig.router.conn)["clientInfo"]["name"] == "t"
+        assert registry.since("B") is not None
+
+    run(go())
+
+
+def test_a_stale_pause_clears_when_the_node_answers():
+    async def go():
+        registry = mgr.PauseRegistry(None)
+        registry.pause("B", 100.0, "unreachable")
+        _, (rig,) = shared_rigs(1, registry)
+        async with rig:
+            await rig.start()
+            rows = listed(await rig.driver.call("thread/list", {}))
+            assert [row[0] for row in rows] == ["b3", "a3", "b2", "a2", "b1", "a1"]
+            assert all(row[2] is None for row in rows)
+            assert registry.paused() == frozenset()
+
+    run(go())
