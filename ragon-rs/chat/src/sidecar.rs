@@ -450,15 +450,22 @@ const REASK_MAX: Duration = Duration::from_secs(60);
 
 /// Asks `ask` again and again (2 s, doubling to 60 s) until it answers, then sends the answer.
 fn reask_gate(ask: GateAsk, first: Duration, max: Duration) -> oneshot::Receiver<bool> {
-    let (tx, rx) = oneshot::channel();
+    let (mut tx, rx) = oneshot::channel();
     tokio::spawn(async move {
         let mut pause = first;
         loop {
+            // A closed channel (the supervisor shut down or dropped the receiver) ends the loop.
+            if tx.is_closed() {
+                return;
+            }
             if let Some(answer) = ask().await {
                 let _ = tx.send(answer);
                 return;
             }
-            tokio::time::sleep(pause).await;
+            tokio::select! {
+                () = tx.closed() => return,
+                () = tokio::time::sleep(pause) => {}
+            }
             pause = (pause * 2).min(max);
         }
     });
@@ -559,8 +566,10 @@ async fn run_with_listener_pacing(
                 http_task.abort();
                 return 0;
             }
-            Ok(answer) = async { match late.as_mut() { Some(rx) => rx.await, None => std::future::pending().await } } => {
+            answer = async { match late.as_mut() { Some(rx) => rx.await, None => std::future::pending().await } } => {
                 late = None;
+                // A dropped sender (the ask task died) is no answer: keep the mode, stop waiting.
+                let Ok(answer) = answer else { continue };
                 let before = crate::bindings::accounts_mode(&data_dir, gate);
                 gate = Some(answer);
                 settled_once = false;
@@ -998,6 +1007,37 @@ mod tests {
         bot_srv.abort();
         let _ = std::fs::remove_dir_all(&scratch);
     }
+    /// Dropping the receiver (shutdown) ends the re-ask loop instead of asking for ever.
+    #[tokio::test]
+    async fn a_closed_channel_ends_the_reask_loop() {
+        let asks = Arc::new(AtomicUsize::new(0));
+        let asks_in = asks.clone();
+        let ask: GateAsk = Arc::new(move || {
+            let asks = asks_in.clone();
+            Box::pin(async move {
+                asks.fetch_add(1, Ordering::SeqCst);
+                None
+            })
+        });
+        let rx = reask_gate(ask, Duration::from_millis(5), Duration::from_millis(10));
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        drop(rx);
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        let after_close = asks.load(Ordering::SeqCst);
+        assert!(after_close >= 2, "the loop asked while open");
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert_eq!(asks.load(Ordering::SeqCst), after_close, "no ask after the channel closed");
+    }
+
+    /// An ask that panics drops the sender: the receiver reports an error (no answer), not a hang.
+    #[tokio::test]
+    async fn a_dropped_ask_sender_is_no_answer() {
+        let ask: GateAsk = Arc::new(|| Box::pin(async { panic!("ask died") }));
+        let rx = reask_gate(ask, Duration::from_millis(5), Duration::from_millis(10));
+        let got = tokio::time::timeout(Duration::from_secs(5), rx).await.expect("receiver must resolve");
+        assert!(got.is_err());
+    }
+
     /// A gate that answers only after the bind: the bridge binds first, asks again with a backoff,
     /// and starts its session again in the mode the answer gives, without the listener closing.
     #[tokio::test]
