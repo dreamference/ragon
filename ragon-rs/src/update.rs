@@ -702,7 +702,10 @@ async fn update_release() -> anyhow::Result<()> {
 
     let runner_missing = runner_missing_beside(install_dir);
     let cli_missing = automations_cli_missing_beside(install_dir);
-    let sibling_missing = runner_missing || cli_missing;
+    // A ragon updated to this release by an updater without the mirror step (0.9.10 and
+    // earlier) is current but has no plugin mirror: the next `ragon update` adds it.
+    let mirror_missing = plugin_mirror_missing_beside(install_dir);
+    let sibling_missing = runner_missing || cli_missing || mirror_missing;
     let version_decision = decide(RAGON_VERSION, latest);
     if should_short_circuit_before_manifest(
         &version_decision,
@@ -777,6 +780,9 @@ async fn update_release() -> anyhow::Result<()> {
         println!("⬆️  the node is on {latest} without its sidecars; adding the release's sidecar archive");
     }
 
+    let mirror_wanted = mirror_missing
+        && assets.contains_key(PLUGIN_MIRROR_ASSET)
+        && parse_sums(&String::from_utf8_lossy(&all_sums)).contains_key(PLUGIN_MIRROR_ASSET);
     if version_decision == Decision::UpToDate && sibling_missing {
         let missing_command = if runner_missing
             && release_carries_sibling(
@@ -805,9 +811,11 @@ async fn update_release() -> anyhow::Result<()> {
                 "⬆️  Ragon {latest} is missing {missing_command}; installing release {tag}"
             );
             binaries_due = true;
-        } else if app.is_none() && node.is_none() {
+        } else if app.is_none() && node.is_none() && !mirror_wanted {
             println!("✅ Ragon {latest} is the latest release.");
             return Ok(());
+        } else if app.is_none() && node.is_none() {
+            println!("⬆️  Ragon {latest} has no plugin mirror; adding the release's {PLUGIN_MIRROR_ASSET}");
         } else {
             println!(
                 "⬆️  ragon is current; updating {} to {latest}",
@@ -874,10 +882,10 @@ async fn update_release() -> anyhow::Result<()> {
     // The release's plugin mirror, for the primary that serves it (V18, S26): fetched and checked
     // when the client or the node is updated, written beside the install folder before anything
     // is replaced, and moved into place once the binaries are in.
-    let plugin_mirror: Option<Vec<u8>> = if !binaries_due && node.is_none() {
+    let plugin_mirror: Option<Vec<u8>> = if !binaries_due && node.is_none() && !mirror_wanted {
         None
     } else {
-        const MIRROR_ASSET: &str = "plugins-mirror.tar.zst";
+        const MIRROR_ASSET: &str = PLUGIN_MIRROR_ASSET;
         let listed = parse_sums(&String::from_utf8_lossy(&all_sums)).remove(MIRROR_ASSET);
         let carried = assets.contains_key(MIRROR_ASSET);
         match (listed, carried) {
@@ -955,6 +963,16 @@ async fn update_release() -> anyhow::Result<()> {
     node_result
 }
 
+/// The release asset with the plugin mirror the primary serves (V18, S26).
+const PLUGIN_MIRROR_ASSET: &str = "plugins-mirror.tar.zst";
+
+/// Whether the plugin mirror is absent beside the install folder (where the installers put it).
+pub fn plugin_mirror_missing_beside(install_dir: &Path) -> bool {
+    install_dir
+        .parent()
+        .is_some_and(|parent| !parent.join(PLUGIN_MIRROR_ASSET).is_file())
+}
+
 /// Writes the checked plugin mirror beside the install folder as `.plugins-mirror.tar.zst.new`.
 ///
 /// Returns the staged file and its destination, or None when the release carries no mirror or
@@ -968,7 +986,7 @@ fn stage_plugin_mirror(install_dir: &Path, bytes: Option<Vec<u8>>) -> anyhow::Re
         let _ = std::fs::remove_file(&stage);
         return Err(error).with_context(|| format!("could not write {}; nothing was installed", stage.display()));
     }
-    Ok(Some((stage, parent.join("plugins-mirror.tar.zst"))))
+    Ok(Some((stage, parent.join(PLUGIN_MIRROR_ASSET))))
 }
 
 /// Moves a staged plugin mirror into place, and says so when it cannot: the primary then keeps
@@ -2019,6 +2037,44 @@ pub fn sweep_old_in(dir: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_plugin_mirror_is_staged_beside_the_install_folder_and_moved_into_place() {
+        let root = tempfile::tempdir().unwrap();
+        let bin = root.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        assert!(plugin_mirror_missing_beside(&bin));
+        assert!(stage_plugin_mirror(&bin, None).unwrap().is_none());
+        let staged = stage_plugin_mirror(&bin, Some(b"mirror".to_vec())).unwrap();
+        let (stage, dest) = staged.clone().unwrap();
+        assert_eq!(dest, root.path().join(PLUGIN_MIRROR_ASSET));
+        assert_eq!(std::fs::read(&stage).unwrap(), b"mirror");
+        // Staged is not placed: the mirror is still missing until the move.
+        assert!(plugin_mirror_missing_beside(&bin));
+        place_plugin_mirror(staged);
+        assert!(!stage.exists());
+        assert_eq!(std::fs::read(&dest).unwrap(), b"mirror");
+        assert!(!plugin_mirror_missing_beside(&bin));
+    }
+
+    #[test]
+    fn a_failed_mirror_write_is_an_error_and_a_failed_move_leaves_the_old_mirror() {
+        let root = tempfile::tempdir().unwrap();
+        // The install folder's parent does not exist: the stage cannot be written.
+        let bin = root.path().join("gone").join("bin");
+        let error = stage_plugin_mirror(&bin, Some(b"mirror".to_vec())).unwrap_err();
+        assert!(format!("{error:#}").contains("nothing was installed"));
+        // A destination that is a folder refuses the move; the stage is removed, the folder kept.
+        let bin = root.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let dest = root.path().join(PLUGIN_MIRROR_ASSET);
+        std::fs::create_dir_all(dest.join("keep")).unwrap();
+        let staged = stage_plugin_mirror(&bin, Some(b"new".to_vec())).unwrap();
+        let stage = staged.as_ref().unwrap().0.clone();
+        place_plugin_mirror(staged);
+        assert!(!stage.exists());
+        assert!(dest.join("keep").is_dir());
+    }
 
     #[test]
     fn a_patch_release_is_shown_in_its_release_form() {
