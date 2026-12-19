@@ -531,7 +531,9 @@ class NightShiftRemote:
             },
         }
         staging = tasks_dir / f".{task_id}.{os.getpid()}.tmp"
-        staging.write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n")
+        staging.write_text(
+            json.dumps(record, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
         try:
             os.link(staging, path)
         except FileExistsError:
