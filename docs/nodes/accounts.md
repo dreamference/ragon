@@ -9,8 +9,8 @@ a secondary's web address sends your browser on to the primary's page.
 
 ## First sign-in
 
-The first time you start `ragon` after the 0.9.9 upgrade, a one-line note says that Ragon now has
-accounts, that your repositories and settings are unchanged and that phones need to pair again.
+The first time you start `ragon` on a node that has no account yet, a one-line note says that Ragon uses
+accounts, that your repositories and settings are unchanged and that phones need to pair.
 Enter continues to the sign-in screen, which has four choices:
 
 | Choice | Use it when |
@@ -31,7 +31,7 @@ start without an account.
 
 ### The first account on a node
 
-A node that has no account yet, which is every node on its first start after the 0.9.9 upgrade,
+A node that has no account yet, which is every new node on its first start,
 asks for one the first time you run `ragon` in a terminal **on that node**. The screen opens at
 "Create an account": a name, a password and the password again (an empty password is refused). That account is the node's admin. The node becomes the primary of your
 network, you are signed in, and `ragon` starts as usual. The same screen says that phones need to
@@ -190,13 +190,13 @@ On the primary, `ragon-admin node user` manages accounts (the full list is in
 | `promote <name>` / `demote <name>` | changes the role; the last admin cannot be demoted |
 | `key <name>` | mints an API key for the user |
 | `export` / `import <file>` | moves users, roles and key hashes, never sessions |
-| `home <name> --port <n>` / `move-threads` | gives a second person on a shared node their own Linux user, folder and web page, and moves their bridge's threads there (in 0.9.9.2) |
+| `home <name> --port <n>` / `move-threads` | gives a second person on a shared node their own Linux user, folder and web page, and moves their bridge's threads there |
 | `log [--admin]` | the audit lines; `--admin` filters them to [Admin mode](../apps/admin.md) actions |
 | `usage [--days N]` | requests and tokens per user per day |
 
 Each node has one account of its own for the unattended jobs (Night Shift, the benchmark harness,
 the egress audit); its key sits in a file under `~/.config/dreamference/`, readable by you alone,
 and it cannot sign in at the screen. `ragon-admin node migrate` sets the accounts up on a node
-that is upgrading to 0.9.9.
+that has no accounts yet.
 
 Accounts with the `admin` role also unlock **Admin** (**Ask / Work / Admin**) in `ragon web` and the desktop app — see [Admin mode](../apps/admin.md).

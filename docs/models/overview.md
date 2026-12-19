@@ -40,8 +40,8 @@ ragon-serve explicitly.
 What it gives you:
 
 - **Paged KV cache and ten conversations at once**: `ragon-serve` uses a paged KV pool by default, supporting the model's full 262,144-token window and giving each of ten concurrent sessions a 196,608-token context in the default setup. The ten share one pool of 524,288 positions, so a request that needs more pages than are free waits for them. A fourth task, a phone chat or the desktop app's second window does not queue behind the others.
-- **Copy-on-write true fork**: branching a conversation or running parallel attempts shares existing KV pages copy-on-write instead of reading the prompt again (`0.630 s` base first token at `10K x 8` on DGX Spark; `0.483 s` batch-gap candidate in final testing vs `0.606 s` on SGLang; final figures come with the release).
-- **Single-session scratch trim on Windows HIP**: starting the Windows HIP server with `--sessions 1` omits side-prefill scratch buffers that only multi-session servers use (in final testing on the release head).
+- **Copy-on-write true fork**: branching a conversation or running parallel attempts shares existing KV pages copy-on-write instead of reading the prompt again (`0.630 s` base first token at `10K x 8` on DGX Spark).
+- **Single-session scratch trim on Windows HIP**: starting the Windows HIP server with `--sessions 1` omits side-prefill scratch buffers that only multi-session servers use.
 - **Memory sized at start** from what the machine has free (see [Memory](#memory)), with a plain-words start refusal on **32 GiB** hosts.
 - **Conversations take fair turns**: a long prompt being read does not stall the answers of the
   others.
@@ -57,9 +57,9 @@ Capabilities per node backend:
 | Node platform | Engine backend | Structured JSON output | Image input |
 | --- | --- | --- | --- |
 | **NVIDIA DGX Spark and compatible machines** (128 GB) | `ragon-serve` (CUDA) & SGLang | Yes | Yes |
-| **Apple silicon Mac** (M5 Max & M5 Pro, 64 GB / 128 GB) | `ragon-serve` (Metal, Q4 projections & Neural Engine on by default) | In final testing | Arrives in 0.9.11; 0.9.10 refuses image requests with an HTTP 400 error (`"images are not supported on the Metal backend"`) |
-| **Windows 11 on AMD Ryzen AI Max+ 395** (64 GB / 128 GB) | `ragon-serve.exe` (native HIP) | Built in (`28/28` CTest; composed soak in final testing) | Refused in 0.9.10 with an HTTP 400 error (`"images are not supported on the HIP backend"`) |
-| **Linux on AMD Ryzen AI Max+ 395** (64 GB / 128 GB) | `ragon-serve-hip` (HIP container) | Built in (live structured gate in final testing) | Refused in 0.9.10 with an HTTP 400 error (`"images are not supported on the HIP backend"`) |
+| **Apple silicon Mac** (M5 Max & M5 Pro, 64 GB / 128 GB) | `ragon-serve` (Metal, Q4 projections & Neural Engine on by default) | Supported | Not supported yet; image requests are refused with an HTTP 400 error (`"images are not supported on the Metal backend"`) |
+| **Windows 11 on AMD Ryzen AI Max+ 395** (64 GB / 128 GB) | `ragon-serve.exe` (native HIP) | Built in (`28/28` CTest) | Refused with an HTTP 400 error (`"images are not supported on the HIP backend"`) |
+| **Linux on AMD Ryzen AI Max+ 395** (64 GB / 128 GB) | `ragon-serve-hip` (HIP container) | Built in | Refused with an HTTP 400 error (`"images are not supported on the HIP backend"`) |
 
 When SGLang is still used on DGX Spark:
 
