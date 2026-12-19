@@ -155,6 +155,49 @@ describe("desktop automations bridge", () => {
     }
   });
 
+  it("replaces a multi-line array whose strings hold a closing bracket without leaving its tail behind", () => {
+    const raw = 'name = "n"\ncwds = [\n  "/work/a]b",\n  "/work/c",\n]\nstatus = "ACTIVE"\n';
+    const patched = patchTomlPreservingFormat(raw, { cwds: ["/x"] });
+    expect(patched).toBe('name = "n"\ncwds = [ "/x" ]\nstatus = "ACTIVE"\n');
+  });
+
+  it("does not create the automation a second time on the local store when ragon web did not answer the POST in time", async () => {
+    const { home, codexHome, cleanup } = tempHome();
+    const webDir = path.join(codexHome, "web");
+    fs.mkdirSync(path.join(webDir, "logins"), { recursive: true });
+    fs.writeFileSync(path.join(webDir, "token"), "owner-token\n");
+    let posts = 0;
+    const server = http.createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (url.pathname === "/login") {
+        const hash = crypto.createHash("sha256").update(url.searchParams.get("code") ?? "", "utf8").digest("hex");
+        const codeFile = path.join(webDir, "logins", hash);
+        if (fs.existsSync(codeFile)) {
+          fs.unlinkSync(codeFile);
+          res.writeHead(302, { "Set-Cookie": "ragon_session=dropcookie; HttpOnly" });
+        } else res.writeHead(401);
+        res.end();
+        return;
+      }
+      // The node took the request and acted on it, but its answer takes longer than the 5 s the bridge waits.
+      posts += 1;
+      req.resume();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    fs.writeFileSync(path.join(webDir, "server.json"), JSON.stringify({ port: (server.address() as { port: number }).port }));
+    try {
+      await automationsRequest(codexHome, home, "POST", "/api/automations", {
+        kind: "cron", name: "Nightly", prompt: "p", status: "PAUSED", rrule: "FREQ=DAILY", cwds: [],
+      }).catch(() => undefined);
+      expect(posts).toBe(1);
+      expect(fs.existsSync(path.join(codexHome, "automations")) ? fs.readdirSync(path.join(codexHome, "automations")) : []).toEqual([]);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      cleanup();
+    }
+  }, 20_000);
+
   it("enforces exact 3,600-byte heartbeat envelope math and destination='thread' on local fallback (B1)", () => {
     const { home, codexHome, cleanup } = tempHome();
     try {
