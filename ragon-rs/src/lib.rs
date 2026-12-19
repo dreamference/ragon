@@ -70,6 +70,7 @@ pub mod guard;
 pub mod help;
 pub mod home;
 pub mod images;
+pub mod advise;
 pub mod ledger;
 pub mod log_vectors;
 pub mod loop_guard;
@@ -172,7 +173,7 @@ const COMMANDS_WITHOUT_MODEL: &[&str] = &[
 pub const LAUNCHER_SUBCOMMANDS: &[&str] = &[
     "app", "night", "airgapped", "node", "apps", "browser", "ledger", "notice", "skill", "audit", "docs", "prompt", "web", "chat", "threads",
     "ide-bridge", "signal", "refine", "compat", "loop-guard", "guard", "worktree", "sync", "desk", "automations", "monitor", "delegate",
-    "uninstall", "doctor", "login", "logout", "sessions", "pair", "server", "sidecars", "relay-forward",
+    "uninstall", "doctor", "login", "logout", "sessions", "pair", "server", "sidecars", "relay-forward", "advise",
 ];
 
 /// Codex subcommands Ragon does not offer, each with the reason it gives. They are refused here,
@@ -715,6 +716,12 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         && user_args[index] == "remote-control"
     {
         relay_forward::no_group_write();
+    }
+    // `advise` is the advisor hook and the by-hand question (advise.rs).
+    if let Some(index) = subcommand
+        && user_args[index] == "advise"
+    {
+        std::process::exit(advise::run_cli(&user_args[index + 1..]));
     }
     // `loop-guard` shows the loop guard's settings and what it has stopped (loop_guard.rs).
     if let Some(index) = subcommand
