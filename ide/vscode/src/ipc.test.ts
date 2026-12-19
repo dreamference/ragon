@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { socketExists } from "../test/support/socket-exists";
 import * as fs from "node:fs";
 import * as net from "node:net";
 import * as os from "node:os";
@@ -161,7 +162,7 @@ describe("socket", () => {
     // A socket file nobody listens on, as a killed editor leaves it: bind in a child that is killed.
     const child = spawn(process.execPath, ["-e", `require("net").createServer().listen(${JSON.stringify(file)}, () => process.kill(process.pid, "SIGKILL"))`]);
     await new Promise((r) => child.on("exit", r));
-    expect(fs.existsSync(file)).toBe(true);
+    expect(socketExists(file)).toBe(true);
     socket = new ContextSocket(file, () => context);
     await socket.start();
     expect(await ask(file, [encodeFrame(request("ide-context"))])).toMatchObject({ resultType: "success" });
@@ -175,7 +176,7 @@ describe("socket", () => {
     socket = new ContextSocket(file, () => context);
     await socket.start();
     older.dispose();
-    expect(fs.existsSync(file)).toBe(true);
+    expect(socketExists(file)).toBe(true);
     expect(await ask(file, [encodeFrame(request("ide-context"))])).toMatchObject({ resultType: "success" });
   });
 
@@ -318,7 +319,7 @@ describe("connection limits (I6-f2) and the editor lifecycle (I6-f1)", () => {
     expect(await askOnce(file, request("ide-context"))).toMatchObject({ resultType: "success" });
     const loser = results[0].status === "rejected" ? a : b;
     loser.dispose();
-    expect(fs.existsSync(file)).toBe(true);
+    expect(socketExists(file)).toBe(true);
     expect(await askOnce(file, request("ide-context"))).toMatchObject({ resultType: "success" });
   });
 
@@ -352,13 +353,13 @@ describe("connection limits (I6-f2) and the editor lifecycle (I6-f1)", () => {
     };
     const s = startContextSocket({ subscriptions }, api, { socketPath: file })!;
     expect(subscriptions).toHaveLength(1);
-    for (let i = 0; i < 50 && !fs.existsSync(file); i++) await new Promise((r) => setTimeout(r, 20));
+    for (let i = 0; i < 50 && !socketExists(file); i++) await new Promise((r) => setTimeout(r, 20));
     expect(await askOnce(file, request("ide-context"))).toMatchObject({ resultType: "success" });
     const foreign = { ...request("ide-context", "r9"), params: { workspaceRoot: "/elsewhere" } };
     expect(await askOnce(file, foreign)).toMatchObject({ resultType: "error", error: "no-handler-for-request" });
     subscriptions[0].dispose();
     await new Promise((r) => setTimeout(r, 50));
-    expect(fs.existsSync(file)).toBe(false);
+    expect(socketExists(file)).toBe(false);
     void s;
   });
 
@@ -368,7 +369,7 @@ describe("connection limits (I6-f2) and the editor lifecycle (I6-f1)", () => {
     const started = s.start();
     s.dispose();
     await started;
-    expect(fs.existsSync(file)).toBe(false);
+    expect(socketExists(file)).toBe(false);
   });
 });
 
