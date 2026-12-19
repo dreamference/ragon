@@ -236,8 +236,15 @@ class AdminUpdatePowerActions:
         if not binary_path.is_file():
             return None
         backup_path = binary_path.with_name(f".{binary_path.name}{ROLLBACK_SUFFIX}")
+        staging = backup_path.with_name(f"{backup_path.name}.{os.getpid()}.tmp")
+        try:
+            shutil.copy2(binary_path, staging)
+            staging.replace(backup_path)
+        except OSError:
+            with contextlib.suppress(OSError):
+                staging.unlink()
+            return None
         with contextlib.suppress(OSError):
-            shutil.copy2(binary_path, backup_path)
             cls._write_state_json(
                 UPDATE_PREV_FILE,
                 {
