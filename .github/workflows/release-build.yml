@@ -303,6 +303,7 @@ jobs:
         working-directory: desktop/ui
         run: |
           npm ci
+          npm run typecheck
           npm test
       # The main process's unit tests, the typecheck, then Forge: Vite builds, `package` writes
       # out/Ragon-linux-<arch>/ and flips the fuses, `make` wraps it in the .deb (and a zip).
