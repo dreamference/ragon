@@ -945,6 +945,9 @@ main > section {
   .hero-requirements-btn { width: 100%; }
   .hero-install-btn { width: 100%; }
 }
+.hero-speed { margin: 14px 0 0; font-size: 14px; color: var(--color-ink-soft); }
+.hero-speed strong { color: var(--color-ink); font-weight: 600; }
+.hero-speed a { font-weight: 600; }
 @media (prefers-reduced-motion: no-preference) {
   html {
     scroll-behavior: smooth;
