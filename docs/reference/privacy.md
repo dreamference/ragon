@@ -19,6 +19,8 @@ off.
 | Signal, only after `ragon signal setup` | Your Note to Self messages and Ragon's replies, end-to-end encrypted; setup itself downloads signal-cli and a Java runtime, pinned | Signal's servers; GitHub for the downloads |
 | Telegram, only after `ragon chat telegram setup` | What you send the bot and its answers, unencrypted | Telegram's servers |
 | Discord, only after `ragon chat discord setup` | What you send the bot and its answers, unencrypted | Discord's servers |
+| KakaoTalk, only after `ragon chat kakao setup` | What you send the bot and its answers, unencrypted | Kakao's servers |
+| WeChat, only after `ragon chat wechat setup` | What you send the bot and its answers, unencrypted | Tencent's servers |
 | Matrix, only after `ragon-admin matrix start` | Your chat with the homeserver on the node, over your tailnet; with push on, push notifications (no text) | Your phone through Tailscale; with push on, the push gateway |
 
 Apart from these, Ragon does not send your repositories, prompts or chats anywhere. The only content that leaves the machine is what these features need: a search query,
