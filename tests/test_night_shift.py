@@ -60,13 +60,25 @@ FAKE_RAGON = textwrap.dedent("""\
                         exe = cand
             sys.exit(subprocess.call([exe, *command[1:]]))
         os.execvp(command[0], command)
-    with open(os.environ["FAKE_RAGON_CALLS"], "a") as log:
-        log.write(json.dumps(args) + "\\n")
-    with open(os.environ["FAKE_RAGON_CALLS"] + ".env", "a") as log:
-        log.write(json.dumps({{name: os.environ.get(name) for name in
-                               ("DREAMFERENCE_RAGON_PROMPT", "DREAMFERENCE_RAGON_REFINE",
-                                "DREAMFERENCE_RAGON_WORKLOAD",
-                                "DREAMFERENCE_RAGON_ADAPTER", "NO_PROXY", "no_proxy")}}) + "\\n")
+    # Two tasks run at once and a Windows "a" open is not an atomic append: a racing write
+    # lost a line (5 execs instead of 6). One exclusive lock file orders the writers.
+    lock = os.environ["FAKE_RAGON_CALLS"] + ".lock"
+    while True:
+        try:
+            os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            break
+        except OSError:
+            time.sleep(0.005)
+    try:
+        with open(os.environ["FAKE_RAGON_CALLS"], "a") as log:
+            log.write(json.dumps(args) + "\\n")
+        with open(os.environ["FAKE_RAGON_CALLS"] + ".env", "a") as log:
+            log.write(json.dumps({{name: os.environ.get(name) for name in
+                                   ("DREAMFERENCE_RAGON_PROMPT", "DREAMFERENCE_RAGON_REFINE",
+                                    "DREAMFERENCE_RAGON_WORKLOAD",
+                                    "DREAMFERENCE_RAGON_ADAPTER", "NO_PROXY", "no_proxy")}}) + "\\n")
+    finally:
+        os.unlink(lock)
     cwd = args[args.index("-C") + 1]
     out = args[args.index("-o") + 1]
     resume = "resume" in args
