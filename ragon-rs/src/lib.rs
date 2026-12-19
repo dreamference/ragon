@@ -152,6 +152,10 @@ pub const OFFLINE_CHATGPT_BASE_URL: &str = "http://127.0.0.1:9/backend-api/";
 /// How long to wait for a model server that is still loading: the known cold load of the default
 /// model, with margin (several minutes).
 const MAX_WAIT: Duration = Duration::from_secs(600);
+/// How long a bare `--remote` waits for the node it would use: the primary's session goes to a node
+/// that is up or nowhere (REMOTE_SESSIONS §7.2), so a node that is down is a refusal, never the
+/// local server's cold-load wait.
+const REMOTE_WAIT: Duration = Duration::from_secs(20);
 
 /// Set by `ragon-admin codex test` for Codex's own test suite. Its integration tests start this
 /// binary against mock model providers they configure themselves; with the launcher in the way
@@ -868,7 +872,8 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     // An HTTPS gate is asked with the node's pinned CA, or this machine's own CA on a node, from
     // the first request on: the wait trusts nothing else (auth::trust_pinned_ca; AUTH §6).
     let _ = auth::trust_pinned_ca(&host, &codex_home).await;
-    let (model, adapters) = wait_for_model(&host).await?;
+    let (model, adapters) =
+        wait_for_model_within(&host, model_wait_limit(bare_remote.is_some()), Duration::from_secs(1)).await?;
     // The session's adapter (adapter.rs; specs/DREAMFERENCE_RAGON_ADAPTERS.md §10.3): one the
     // server does not list falls back to the base with a notice, never an error.
     let resumed = adapter::resumed_thread(command, &user_args, subcommand);
@@ -1714,8 +1719,9 @@ fn parse_served_model(body: &serde_json::Value) -> Option<ServedModel> {
     })
 }
 
-async fn wait_for_model(host: &str) -> anyhow::Result<(ServedModel, Vec<adapter::Adapter>)> {
-    wait_for_model_within(host, MAX_WAIT, Duration::from_secs(1)).await
+/// The wait for the model server: the cold-load wait, or the short one of a bare `--remote`.
+fn model_wait_limit(bare_remote: bool) -> Duration {
+    if bare_remote { REMOTE_WAIT } else { MAX_WAIT }
 }
 
 /// How often the wait prints its progress line.
@@ -1727,6 +1733,15 @@ fn server_down_advice(host: &str, waited: Duration) -> String {
         "❌ The model server at {host} was not ready after {} seconds.\n\
          💡 Check it with `ragon-admin server status`; if it is not running, start it with \
          `ragon-admin server start` (a cold load takes several minutes), then run `ragon` again.",
+        waited.as_secs()
+    )
+}
+
+/// What a bare `--remote` prints when the node it tried did not answer in time.
+fn remote_down_advice(host: &str, waited: Duration) -> String {
+    format!(
+        "❌ The node at {host} did not answer within {} seconds, so `ragon --remote` cannot attach.\n\
+         💡 Check that the primary is up and on your network, or name another node with `--node <node>`, then run `ragon --remote` again.",
         waited.as_secs()
     )
 }
@@ -1790,7 +1805,12 @@ async fn wait_for_model_within(
         };
         let elapsed = started.elapsed();
         if elapsed >= limit {
-            eprintln!("{}", server_down_advice(host, limit));
+            let advice = if limit == REMOTE_WAIT {
+                remote_down_advice(host, limit)
+            } else {
+                server_down_advice(host, limit)
+            };
+            eprintln!("{advice}");
             bail!("model server at {host}: {reason:#}");
         }
         if elapsed >= next_report {
@@ -3634,12 +3654,22 @@ args = ["apps", "serve", "gmail"]
         let gate = format!("https://fixture.local:{port}");
         assert_eq!(auth::secure_gate(&address, &home, "fixture", "fixture").await.unwrap(),
                    auth::Secured::Https(gate.clone()));
-        let (model, _) = wait_for_model(&gate).await.unwrap();
+        let (model, _) = wait_for_model_within(&gate, MAX_WAIT, Duration::from_secs(1)).await.unwrap();
         assert_eq!(model.id, "stub");
         assert!(auth::start(&gate, &home, true).await.unwrap());
         assert_eq!(std::env::var_os(auth::CA_ENV).unwrap(), pin.into_os_string());
         let plain_port = std::env::var("RAGON_TEST_PLAIN_PORT").unwrap();
         assert!(auth::gate_has_accounts(&format!("http://fixture.local:{plain_port}")).await);
+    }
+
+    #[test]
+    async fn a_bare_remote_never_waits_the_cold_load_time_and_names_the_node() {
+        assert_eq!(model_wait_limit(false), MAX_WAIT);
+        assert_eq!(model_wait_limit(true), REMOTE_WAIT);
+        assert!(REMOTE_WAIT <= Duration::from_secs(30) && REMOTE_WAIT < MAX_WAIT);
+        let advice = remote_down_advice("https://primary.local:8000", REMOTE_WAIT);
+        assert!(advice.contains("primary.local:8000") && advice.contains("did not answer"), "{advice}");
+        assert!(!advice.contains("server start"), "{advice}");
     }
 
     #[test]
