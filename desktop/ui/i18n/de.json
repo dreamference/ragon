@@ -1911,5 +1911,6 @@
   "admin.usage.usageText.scope": "Flottensummen vom Primärknoten. Daten sind in UTC.",
   "admin.usage.usageText.period": "{from} bis {to} (UTC) · {by}",
   "admin.palette.palette.search": "Befehle suchen",
-  "admin.palette.palette.hint": "Hoch und Runter wählen, Eingabe übernimmt, Escape schließt."
+  "admin.palette.palette.hint": "Hoch und Runter wählen, Eingabe übernimmt, Escape schließt.",
+  "admin.shell.en.refusal.insecureOrigin": "Es wurde nichts geändert: Diese Seite wurde über einfaches http geöffnet, wo der Browser die Passwortprüfung nicht vorbereiten kann. Öffnen Sie diesen Knoten unter seiner https-Adresse oder auf dem Knoten selbst und versuchen Sie es erneut."
 }

@@ -1911,5 +1911,6 @@
   "admin.usage.usageText.scope": "Jimillar rukuni daga babbar node. Kwanakin wata suna UTC.",
   "admin.usage.usageText.period": "{from} zuwa {to} (UTC) · {by}",
   "admin.palette.palette.search": "Nemi umarni",
-  "admin.palette.palette.hint": "Sama da ƙasa suna nema, Enter yana zaɓa, Escape yana rufewa."
+  "admin.palette.palette.hint": "Sama da ƙasa suna nema, Enter yana zaɓa, Escape yana rufewa.",
+  "admin.shell.en.refusal.insecureOrigin": "Ba a canza komai ba: an buɗe wannan shafi ta http na yau da kullum, inda mai bincike ba zai iya shirya duba kalmar sirri ba. Buɗe wannan kumburi a adireshinsa na https, ko a kan kumburin da kansa, sannan a sake gwadawa."
 }

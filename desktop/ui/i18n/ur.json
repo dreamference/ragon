@@ -1911,5 +1911,6 @@
   "admin.usage.usageText.scope": "پرائمری سے بیڑے کے مجموعے۔ تاریخیں UTC میں ہیں۔",
   "admin.usage.usageText.period": "{from} سے {to} (UTC) · {by}",
   "admin.palette.palette.search": "کمانڈز تلاش کریں",
-  "admin.palette.palette.hint": "اوپر اور نیچے چنتے ہیں، Enter منتخب کرتا ہے، Escape بند کرتا ہے۔"
+  "admin.palette.palette.hint": "اوپر اور نیچے چنتے ہیں، Enter منتخب کرتا ہے، Escape بند کرتا ہے۔",
+  "admin.shell.en.refusal.insecureOrigin": "کچھ نہیں بدلا: یہ صفحہ سادہ http پر کھولا گیا تھا، جہاں براؤزر پاس ورڈ کی جانچ تیار نہیں کر سکتا۔ اس نوڈ کو اس کے https پتے پر، یا نوڈ پر ہی کھولیں اور دوبارہ کوشش کریں۔"
 }
