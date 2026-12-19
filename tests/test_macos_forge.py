@@ -259,7 +259,7 @@ def test_sign_dry_run_signs_with_the_hardened_runtime_then_notarises(tmp_path: P
     assert "--verify" in lines[2]
     assert "entitlements" not in plan
     assert "shasum -a 256" in lines[3]
-    assert "ditto" in lines[4] and "notarize.sh" in lines[5]
+    assert "ditto" in lines[4] and "--keepParent" not in lines[4] and "notarize.sh" in lines[5]
     refused = run(
         [str(FORGE / "sign.sh"), str(tmp_path)], env={"MAC_SIGN_IDENTITY": ""}, check=False
     )
@@ -338,6 +338,30 @@ def test_the_installer_without_a_root_only_prints_and_refuses_bad_paths(tmp_path
         check=False,
     )
     assert evil.returncode == 2
+    dotdot = install(tmp_path, "--root", f"{tmp_path}/../escape", "--dry-run")
+    assert dotdot.returncode == 2
+    dotdot_bin = run(
+        [
+            str(FORGE / "install_daemons.sh"),
+            "--bin",
+            "/usr/local/../etc/forgejo",
+            "--data",
+            "/d",
+            "--backups",
+            "/b",
+            "--log",
+            "/l",
+        ],
+        check=False,
+    )
+    assert dotdot_bin.returncode == 2
+    victim = tmp_path / "victim"
+    victim.write_text("keep\n")
+    folder = tmp_path / "Library" / "LaunchDaemons"
+    folder.mkdir(parents=True)
+    (folder / "ai.dreamference.ragon-forge.plist").symlink_to(victim)
+    sym = install(tmp_path, "--root", str(tmp_path), "--dry-run")
+    assert sym.returncode == 2 and victim.read_text() == "keep\n"
 
 
 # ---- the backup --------------------------------------------------------------------------------
