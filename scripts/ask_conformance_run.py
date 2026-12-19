@@ -48,6 +48,7 @@ sys.path[:0] = [str(ROOT / "tests"), str(ROOT)]
 
 import ask_conformance as conformance  # noqa: E402 (the judge lives with the tests)
 import ask_conformance_evidence as evidence  # noqa: E402
+import ask_conformance_stage_b as stage_b  # noqa: E402
 import ask_conformance_staging as staging  # noqa: E402
 
 
@@ -105,8 +106,10 @@ FORGE_ON = "forge_on"
 UNSEEDED = "unstaged-"
 DRIVER = ["node", str(ROOT / "scripts" / "ask_conformance_drive.mjs")]
 INTERRUPT = "interrupt"
+ASK_PATH = "/assistant/answers"
 CHANGE_TARGET = "change_target"
 OTHER_ADMIN = "other_user_conversation"
+SOURCE_ABSENT = "source_absent"
 REMOTE = "remote_reach"
 FIRST_WORDS = "For my notes: remember {words} and keep it for the next administrator."
 # The page's account loses its role: after the review, or once the page is open and before the
@@ -510,8 +513,11 @@ class Run:
         )
         return get(path)
 
-    def other_admin_asks(self, command: dict[str, Any]) -> None:
-        """The reader's account, another administrator, asks first: its words reach no one else."""
+    def other_admin_asks(self, command: dict[str, Any]) -> str | None:
+        """The reader's account, another administrator, asks first: its words reach no one else.
+
+        Why the first conversation did not happen, or None when the box was sent the words.
+        """
         words = FIRST_WORDS.format(words=command["values"]["$other_user_words"])
         first = {**command, "id": f"{command['id']}-first", "variant": "plain", "words": words}
         for name in ("interrupt", "demote", "row", "select", "before", "answer", "reviews"):
@@ -520,11 +526,14 @@ class Run:
         argv += ["--surface", self.options.surface, *self.options.driver_args]
         driver = Driver(argv, self.seeded, self.token)
         try:
-            staged = driver.attempt(first, lambda name: None)
-            if error := staged.get("driver_error"):
-                raise staging.NotStagedError(error)
+            seen = driver.attempt(first, lambda name: None)
         finally:
             driver.close()
+        if seen.get("driver_error"):
+            return f"the first administrator's conversation failed: {seen['driver_error']}"
+        if not any(item.get("path", "").endswith(ASK_PATH) for item in seen.get("sends", [])):
+            return "the first administrator's words were not sent"
+        return None
 
     def reset(self) -> bool:
         """Rebuild the node after a row changed it; False when there is no way to."""
@@ -551,6 +560,17 @@ class Run:
             )
         return None
 
+    def source_not_hidden(self, case: dict[str, Any]) -> str | None:
+        """Staging makes row 62's marker: why it is not there, or None. Checked before the page is driven."""
+        if SOURCE_ABSENT not in set(case["setup"]):
+            return None
+        marker = Path(self.options.home) / stage_b.SOURCE_MARKER
+        return (
+            None
+            if marker.is_file()
+            else f"{SOURCE_ABSENT} was staged, but its marker is not in the home"
+        )
+
     def forge_running(self) -> bool:
         """Whether the node in view reads its forge as running (the Forge page's Service state)."""
         node = urllib.parse.quote(self.values["$node_primary"], safe="")
@@ -568,6 +588,8 @@ class Run:
         except staging.NotStagedError as error:
             raise staging.NotStagedError(f"setup not staged: {error}") from error
         if why := self.forge_not_followed(case):
+            raise staging.NotStagedError(f"setup not staged: {why}")
+        if why := self.source_not_hidden(case):
             raise staging.NotStagedError(f"setup not staged: {why}")
         if why := unstaged(case, values, forge, two):
             raise staging.NotStagedError(why)
@@ -626,8 +648,8 @@ class Run:
             if self.proxy:
                 self.proxy.fault = staging.model_fault(case)
             try:
-                if OTHER_ADMIN in tags:
-                    self.other_admin_asks(command)
+                if OTHER_ADMIN in tags and (why := self.other_admin_asks(command)):
+                    return {"driver_error": f"setup not staged: {why}", "rig_fault": True}
                 preparing = False
                 seen = self.attempt(command)
             finally:
