@@ -1911,5 +1911,6 @@
   "admin.usage.usageText.scope": "إجماليات الأسطول من العقدة الأساسية. التواريخ بتوقيت UTC.",
   "admin.usage.usageText.period": "من {from} حتى {to} (UTC) · {by}",
   "admin.palette.palette.search": "البحث في الأوامر",
-  "admin.palette.palette.hint": "أعلى وأسفل للتنقل، Enter للاختيار، Escape للإغلاق."
+  "admin.palette.palette.hint": "أعلى وأسفل للتنقل، Enter للاختيار، Escape للإغلاق.",
+  "admin.shell.en.refusal.insecureOrigin": "لم يتغيّر شيء: فُتحت هذه الصفحة عبر http العادي، حيث لا يستطيع المتصفح تجهيز التحقق من كلمة المرور. افتح هذه العقدة على عنوان https الخاص بها، أو على العقدة نفسها، ثم حاول مرة أخرى."
 }

@@ -1911,5 +1911,6 @@
   "admin.usage.usageText.scope": "Jumla za kundi kutoka nodi kuu. Tarehe ziko kwa UTC.",
   "admin.usage.usageText.period": "{from} hadi {to} (UTC) · {by}",
   "admin.palette.palette.search": "Tafuta amri",
-  "admin.palette.palette.hint": "Juu na chini huchagua, Enter huteua, Escape hufunga."
+  "admin.palette.palette.hint": "Juu na chini huchagua, Enter huteua, Escape hufunga.",
+  "admin.shell.en.refusal.insecureOrigin": "Hakuna kilichobadilishwa: ukurasa huu ulifunguliwa kwa http ya kawaida, ambapo kivinjari hakiwezi kuandaa ukaguzi wa nenosiri. Fungua nodi hii kwenye anwani yake ya https, au kwenye nodi yenyewe, kisha ujaribu tena."
 }

@@ -1911,5 +1911,6 @@
   "admin.usage.usageText.scope": "Total armada dari primer. Tanggal dalam UTC.",
   "admin.usage.usageText.period": "{from} hingga {to} (UTC) · {by}",
   "admin.palette.palette.search": "Cari perintah",
-  "admin.palette.palette.hint": "Atas dan bawah memilih, Enter menetapkan, Escape menutup."
+  "admin.palette.palette.hint": "Atas dan bawah memilih, Enter menetapkan, Escape menutup.",
+  "admin.shell.en.refusal.insecureOrigin": "Tidak ada yang diubah: halaman ini dibuka lewat http biasa, tempat peramban tidak dapat menyiapkan pemeriksaan kata sandi. Buka node ini pada alamat https-nya, atau di node itu sendiri, lalu coba lagi."
 }

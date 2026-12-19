@@ -1911,5 +1911,6 @@
   "admin.usage.usageText.scope": "Totales de la flota desde el principal. Las fechas están en UTC.",
   "admin.usage.usageText.period": "{from} hasta {to} (UTC) · {by}",
   "admin.palette.palette.search": "Buscar comandos",
-  "admin.palette.palette.hint": "Arriba y abajo eligen, Intro selecciona, Escape cierra."
+  "admin.palette.palette.hint": "Arriba y abajo eligen, Intro selecciona, Escape cierra.",
+  "admin.shell.en.refusal.insecureOrigin": "No se cambió nada: esta página se abrió por http sin cifrar, donde el navegador no puede preparar la comprobación de la contraseña. Abre este nodo en su dirección https, o en el propio nodo, e inténtalo de nuevo."
 }

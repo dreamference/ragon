@@ -1911,5 +1911,6 @@
   "admin.usage.usageText.scope": "Totais da frota a partir do primário. As datas estão em UTC.",
   "admin.usage.usageText.period": "{from} até {to} (UTC) · {by}",
   "admin.palette.palette.search": "Pesquisar comandos",
-  "admin.palette.palette.hint": "Cima e baixo navegam, Enter seleciona, Escape fecha."
+  "admin.palette.palette.hint": "Cima e baixo navegam, Enter seleciona, Escape fecha.",
+  "admin.shell.en.refusal.insecureOrigin": "Nada foi alterado: esta página foi aberta por http simples, onde o navegador não consegue preparar a verificação da senha. Abra este nó no endereço https dele, ou no próprio nó, e tente novamente."
 }

@@ -1911,5 +1911,6 @@
   "admin.usage.usageText.scope": "Totaux de la flotte depuis le nœud principal. Les dates sont en UTC.",
   "admin.usage.usageText.period": "Du {from} au {to} (UTC) · {by}",
   "admin.palette.palette.search": "Rechercher des commandes",
-  "admin.palette.palette.hint": "Haut et bas parcourent, Entrée sélectionne, Échap ferme."
+  "admin.palette.palette.hint": "Haut et bas parcourent, Entrée sélectionne, Échap ferme.",
+  "admin.shell.en.refusal.insecureOrigin": "Rien n'a été modifié : cette page a été ouverte en http simple, où le navigateur ne peut pas préparer la vérification du mot de passe. Ouvrez ce nœud à son adresse https, ou sur le nœud lui-même, puis réessayez."
 }
