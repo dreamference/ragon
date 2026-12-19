@@ -1425,10 +1425,21 @@ mod tests {
     /// script written into it is run, so it is never a name another user could have made first.
     fn exclusive_dir() -> PathBuf {
         use rand::Rng;
-        use std::os::unix::fs::DirBuilderExt;
         let dir = std::env::temp_dir().join(format!("ragon-signal-{:032x}", rand::rng().random::<u128>()));
-        std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        make_private_dir(&dir);
         dir
+    }
+
+    /// Unix: mode 0700. Windows has no mode bits; the per-user temp directory it is created under is the privacy it gets.
+    #[cfg(unix)]
+    fn make_private_dir(dir: &std::path::Path) {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new().mode(0o700).create(dir).unwrap();
+    }
+
+    #[cfg(not(unix))]
+    fn make_private_dir(dir: &std::path::Path) {
+        std::fs::create_dir(dir).unwrap();
     }
 
     /// A daemon over a stand-in signal-cli that logs every request it gets (`sent.log` in `dir`), talking to a web stand-in on `port`.
