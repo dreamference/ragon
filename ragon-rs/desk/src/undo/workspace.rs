@@ -69,8 +69,8 @@ fn entry_mount(dir: &File, name: &OsStr) -> Result<u64, UndoError> {
     #[cfg(target_vendor = "apple")]
     {
         // O_SYMLINK opens the link itself. O_EVTONLY avoids data access.
-        let flags = OFlags::from_bits_retain(libc::O_EVTONLY as _)
-            | OFlags::SYMLINK
+        // Both come from libc: rustix 1.1.4 (the launcher's lockfile) has no symlink open flag.
+        let flags = OFlags::from_bits_retain((libc::O_EVTONLY | libc::O_SYMLINK) as _)
             | OFlags::NONBLOCK
             | OFlags::CLOEXEC;
         mount_id(&File::from(openat(dir, name, flags, Mode::empty())?))
@@ -590,19 +590,6 @@ impl Workspace {
             }
         }
 
-        // A byte-exact miss can still resolve on a case- or normalization-insensitive volume.
-        // Check each reachable destination against the captured identity before any cleanup.
-        for rel in dirs.iter().chain(files.keys()) {
-            if rel.ancestors().iter().all(|p| {
-                scan.seen
-                    .get(p)
-                    .is_some_and(|s| s.kind() == FileType::Directory)
-            }) {
-                let parent = self.parent(rel, &scan)?;
-                verify(&parent, leaf(rel), scan.seen.get(rel).copied())?;
-            }
-        }
-
         // Children sort after their parent. Remove leaves first; never recurse into a name
         // discovered after the recovery snapshot.
         let mut remove = BTreeSet::new();
@@ -622,6 +609,48 @@ impl Workspace {
             };
             if !keep {
                 remove.insert(rel.clone());
+            }
+        }
+
+        // A byte-exact miss can still resolve on a case- or normalization-insensitive volume.
+        // Check each reachable destination against the captured identity before any cleanup:
+        // allow a folded match only when every captured sibling with that identity will be
+        // removed first, refusing unstored oversized or preserved collisions and concurrent edits.
+        for rel in dirs.iter().chain(files.keys()) {
+            let ancestors = rel.ancestors();
+            if ancestors.iter().all(|p| {
+                scan.seen
+                    .get(p)
+                    .is_some_and(|s| s.kind() == FileType::Directory)
+            }) {
+                let parent = self.parent(rel, &scan)?;
+                if let Some(expected) = scan.seen.get(rel).copied() {
+                    verify(&parent, leaf(rel), Some(expected))?;
+                } else if let Some(actual) = stamp(&parent, leaf(rel))? {
+                    let mut matched = false;
+                    for (sib_rel, sib_stamp) in &scan.seen {
+                        if (*sib_stamp == actual || sib_stamp.same_dir(actual))
+                            && sib_rel.ancestors() == ancestors
+                        {
+                            matched = true;
+                            if sib_stamp.kind() == FileType::RegularFile && sib_stamp.size > max {
+                                return Err(UndoError::UnsafeFolder(format!(
+                                    "cannot replace unstored file {}",
+                                    sib_rel.display_lossy()
+                                )));
+                            }
+                            if !remove.contains(sib_rel) {
+                                return Err(UndoError::UnsafeFolder(format!(
+                                    "cannot replace preserved entry {}",
+                                    sib_rel.display_lossy()
+                                )));
+                            }
+                        }
+                    }
+                    if !matched {
+                        return Err(changed());
+                    }
+                }
             }
         }
         // Recheck every captured name, including children claimed with a surplus directory.
@@ -919,5 +948,23 @@ impl Drop for Temporary {
         {
             let _ = unlinkat(&self.dir, self.name.as_str(), AtFlags::empty());
         }
+    }
+}
+
+#[cfg(all(test, any(target_os = "linux", target_vendor = "apple")))]
+mod mount_tests {
+    use super::*;
+
+    /// A final symlink is never followed: a dangling one still has a mount id (its own), and a
+    /// link to another directory reports the link's filesystem, not the target's.
+    #[test]
+    fn entry_mount_does_not_follow_a_final_symlink() {
+        let root = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink("no-such-target", root.path().join("dangling")).unwrap();
+        std::os::unix::fs::symlink("/", root.path().join("to-root")).unwrap();
+        let dir = File::open(root.path()).unwrap();
+        let here = mount_id(&dir).unwrap();
+        assert_eq!(entry_mount(&dir, OsStr::new("dangling")).unwrap(), here);
+        assert_eq!(entry_mount(&dir, OsStr::new("to-root")).unwrap(), here);
     }
 }
