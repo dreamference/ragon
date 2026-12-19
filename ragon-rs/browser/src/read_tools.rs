@@ -4160,6 +4160,7 @@ mod tests {
                 while !stop_bg.load(Ordering::SeqCst) {
                     match listener.accept() {
                         Ok((mut stream, _)) => {
+                            stream.set_nonblocking(false).unwrap();
                             let mut cmd = [0u8; 1];
                             if stream.read_exact(&mut cmd).is_ok() {
                                 match cmd[0] {

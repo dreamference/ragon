@@ -344,11 +344,11 @@ fn symlink_refused(what: &str) -> io::Error {
 }
 
 /// Open `name` below `parent` without following a symlink, creating it `mode` when missing.
-fn open_component(parent: &OwnedFd, name: &str, mode: u32) -> io::Result<OwnedFd> {
+fn open_component(parent: &OwnedFd, name: &str, mode: Mode) -> io::Result<OwnedFd> {
     match openat(parent, name, private_dir_flags(), Mode::empty()) {
         Ok(fd) => Ok(fd),
         Err(Errno::NOENT) => {
-            match mkdirat(parent, name, Mode::from_bits_truncate(mode)) {
+            match mkdirat(parent, name, mode) {
                 Ok(()) | Err(Errno::EXIST) => {}
                 Err(err) => return Err(err.into()),
             }
@@ -367,8 +367,8 @@ fn open_component(parent: &OwnedFd, name: &str, mode: u32) -> io::Result<OwnedFd
 /// account or root and not writable by others; `Ragon` is ours, created `0700`.
 fn open_ragon_dir(home: &Path) -> io::Result<OwnedFd> {
     let home_fd = open_home(home)?;
-    let downloads = trusted(open_component(&home_fd, "Downloads", 0o755)?)?;
-    let ragon = open_component(&downloads, "Ragon", 0o700)?;
+    let downloads = trusted(open_component(&home_fd, "Downloads", Mode::from_bits_truncate(0o755))?)?;
+    let ragon = open_component(&downloads, "Ragon", Mode::RWXU)?;
     let stat = fstat(&ragon)?;
     // SAFETY: geteuid has no arguments or preconditions.
     if stat.st_uid != unsafe { libc::geteuid() } {
