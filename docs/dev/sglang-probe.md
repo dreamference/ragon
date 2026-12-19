@@ -27,7 +27,7 @@ Mean accepted draft length during the ordering runs: ~7.5 of 12 on v0.5.19, ~7.1
 
 **What the probe did not show.** Issue #36548's 111 of 304 wrong at concurrency 8 did not reproduce here on v0.5.19 (0 of 304 with production's flags: NVFP4 drafter, 12 drafts, BF16 KV and mamba state, `extra_buffer`, decode CUDA graphs to batch 8). So the probe cannot rank the two images by that bug; it establishes that neither image gives a wrong answer on this machine at 1, 2 or 8 streams, and that the two-turn checkpoint shape is clean on both.
 
-**Found on the way.** v0.5.21 rejects `--cuda-graph-max-bs` as ambiguous: the flag was split into `--cuda-graph-max-bs-decode` and `--cuda-graph-max-bs-prefill`. The first start on the new image restart-looped on that error (`server start`'s own wait saw only the container's exit); the recipe now says `--cuda-graph-max-bs-decode 8`, the same setting (prefill graphs are off, `--disable-prefill-cuda-graph`). Every other flag of the production launch line is accepted by v0.5.21 by its exact name, `--num-continuous-decode-steps` included (dead code upstream since #37551, kept until the owner drops it).
+**Found on the way.** v0.5.21 rejects `--cuda-graph-max-bs` as ambiguous: the flag was split into `--cuda-graph-max-batch-size` and `--cuda-graph-max-bs-prefill`. The first start on the new image restart-looped on that error (`server start`'s own wait saw only the container's exit); the recipe now says `--cuda-graph-max-bs-decode 8`, the same setting (prefill graphs are off, `--disable-prefill-cuda-graph`). Every other flag of the production launch line is accepted by v0.5.21 by its exact name, `--num-continuous-decode-steps` included (dead code upstream since #37551, kept until the owner drops it).
 
 ## Decision
 
