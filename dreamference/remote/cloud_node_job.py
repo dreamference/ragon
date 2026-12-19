@@ -16,6 +16,7 @@ or a failing step ends the job as failed and still cleans up; nothing falls back
 node's own folders.
 """
 
+import contextlib
 import re
 from collections.abc import Callable
 from typing import Any, Final
@@ -111,7 +112,9 @@ class NodeJob:
                 outcome = self.execute(space, document)
         finally:
             if space is not None:
-                self.isolation.release(space)
+                # a tree that cannot be removed must not lose the finished task's report
+                with contextlib.suppress(OSError):
+                    self.isolation.release(space)
         assert outcome is not None
         send(outcome.document())
         return outcome

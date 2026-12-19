@@ -42,6 +42,7 @@ from dreamference.remote.remote_box import (
 from dreamference.remote.remote_proxy_header import ProxyHeader
 from dreamference.remote.remote_public_route_error import PublicRouteError
 from dreamference.remote.remote_settings import (
+    BOX_HOOKS_TUNNEL_PORT,
     BOX_PUBLIC_PORT,
     BOX_RELAY_DIR,
     BOX_TUNNEL_PORT,
@@ -219,6 +220,7 @@ class RemotePublicRoute:
         public_name: str,
         box_log: bool = True,
         route_secret: str | None = None,
+        hooks_name: str | None = None,
     ) -> str:
         """Haproxy's configuration with the second route.
 
@@ -228,6 +230,7 @@ class RemotePublicRoute:
             box_log: False for `--no-box-log` (PW-48): no connection log on the box.
             route_secret: The route secret (`new_route_secret`); with None a fresh one is made, which
                 only suits a caller that does not install the file (the installer passes its own).
+            hooks_name: The hooks name when `remote hooks on` is active: its backend stays.
 
         Returns:
             str: TCP only. 443: the box's name to the control tunnel port, the public name to the
@@ -239,6 +242,7 @@ class RemotePublicRoute:
             PublicRouteError: A name is invalid, the names are equal or the secret is malformed.
         """
         control, public = cls.names(control_name, public_name)
+        hooks = cls.server_name(hooks_name) if hooks_name else None
         secret = route_secret if route_secret is not None else cls.new_route_secret()
         if not isinstance(secret, str) or not ROUTE_SECRET_RE.fullmatch(secret):
             raise PublicRouteError("the route secret must be 64 lowercase hex characters")
@@ -268,6 +272,7 @@ class RemotePublicRoute:
                 "    tcp-request content accept if { req.ssl_hello_type 1 }",
                 f"    use_backend node if {{ req.ssl_sni -i {control} }}",
                 f"    use_backend public if {{ req.ssl_sni -i {public} }}",
+                *([f"    use_backend hooks if {{ req.ssl_sni -i {hooks} }}"] if hooks else []),
                 "    default_backend refuse",
                 "frontend ragon_http",
                 f"    bind :{BOX_HTTP_PORT}",
@@ -275,6 +280,11 @@ class RemotePublicRoute:
                 "    default_backend public_http",
                 "backend node",
                 f"    server tunnel 127.0.0.1:{BOX_TUNNEL_PORT}",
+                *(
+                    ["backend hooks", f"    server tunnel 127.0.0.1:{BOX_HOOKS_TUNNEL_PORT}"]
+                    if hooks
+                    else []
+                ),
                 "backend public",
                 f"    server tunnel 127.0.0.1:{PUBLIC_TUNNEL_PORT} send-proxy-v2 "
                 f"set-proxy-v2-tlv-fmt({ROUTE_TLV_TYPE}) {secret}",
@@ -291,11 +301,12 @@ class RemotePublicRoute:
     # -- the tunnel -------------------------------------------------------------------------------
 
     @staticmethod
-    def authorized_line(public_key: str) -> str:
+    def authorized_line(public_key: str, hooks: bool = False) -> str:
         """The tunnel account's `authorized_keys` line with the second route.
 
         Args:
             public_key: The tunnel's public key.
+            hooks: Also allow the hooks listener's port (`remote hooks on` is active).
 
         Returns:
             str: A remote listener on the box's loopback for the three tunnel ports and nothing
@@ -312,7 +323,8 @@ class RemotePublicRoute:
             or any(ch in public_key for ch in "\r\n\t\x00\"'")
         ):
             raise PublicRouteError("not a single public key line")
-        listens = ",".join(f'permitlisten="127.0.0.1:{port}"' for port in _FORWARD_PORTS)
+        ports = (*_FORWARD_PORTS, BOX_HOOKS_TUNNEL_PORT) if hooks else _FORWARD_PORTS
+        listens = ",".join(f'permitlisten="127.0.0.1:{port}"' for port in ports)
         return f'restrict,port-forwarding,{listens},command="/usr/sbin/nologin" {public_key}'
 
     @staticmethod
@@ -528,8 +540,9 @@ echo {PUBLIC_REMOVED_MARK}
         """
         try:
             secret = cls.new_route_secret()
-            config = cls.haproxy_config(control_name, public_name, box_log, secret)
-            line = cls.authorized_line(tunnel_public_key)
+            hooks_name = (RemoteSettings.read() or {}).get("hooks_name") or None
+            config = cls.haproxy_config(control_name, public_name, box_log, secret, hooks_name)
+            line = cls.authorized_line(tunnel_public_key, hooks=hooks_name is not None)
         except PublicRouteError as error:
             LOG.error(f"❌ Not setting up the public route: {error}")
             return False
