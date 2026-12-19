@@ -47,3 +47,13 @@ def test_the_committed_list_is_the_default_output(tmp_path):
     out = tmp_path / "slice.txt"
     assert slice_mod.main(["--out", str(out)]) == 0
     assert out.read_bytes() == COMMITTED.read_bytes()
+
+
+def test_out_file_is_written_with_unix_newlines_and_matches_stdout(tmp_path, capsys):
+    out = tmp_path / "slice.txt"
+    assert slice_mod.main(["--list", str(LIST), "--size", "100", "--out", str(out)]) == 0
+    assert capsys.readouterr().out == ""
+    data = out.read_bytes()
+    assert b"\r" not in data and data.endswith(b"\n")
+    assert slice_mod.main(["--list", str(LIST), "--size", "100"]) == 0
+    assert capsys.readouterr().out == data.decode("utf-8")

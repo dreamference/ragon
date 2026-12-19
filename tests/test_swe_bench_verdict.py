@@ -116,3 +116,27 @@ def test_unreadable_and_empty_inputs_are_errors(tmp_path):
     assert run(tmp_path, tmp_path / "missing.json", ok) == verdict.ERROR
     (tmp_path / "empty").mkdir()
     assert run(tmp_path, tmp_path / "empty", ok) == verdict.ERROR
+
+
+def test_candidate_commit_is_recorded_lowercased_in_the_json_verdict(tmp_path, capsys):
+    base = write(tmp_path / "b.json", set(IDS[:50]))
+    cand = write(tmp_path / "c.json", set(IDS[:50]))
+    commit = "ABCDEF0123" * 4
+    assert run(tmp_path, base, cand, "--json", "--candidate-commit", f" {commit} ") == verdict.PASS
+    assert json.loads(capsys.readouterr().out)["candidate_commit"] == commit.lower()
+
+
+def test_no_candidate_commit_leaves_the_verdict_without_the_key(tmp_path, capsys):
+    base = write(tmp_path / "b.json", set(IDS[:50]))
+    cand = write(tmp_path / "c.json", set(IDS[:50]))
+    assert run(tmp_path, base, cand, "--json") == verdict.PASS
+    assert "candidate_commit" not in json.loads(capsys.readouterr().out)
+
+
+@pytest.mark.parametrize("bad", ["abc1234", "g" * 40, "a" * 41])
+def test_a_short_or_malformed_candidate_commit_is_an_error_before_any_grading(
+    tmp_path, capsys, bad
+):
+    missing = tmp_path / "absent.json"  # never read: the commit check comes first
+    assert run(tmp_path, missing, missing, "--candidate-commit", bad) == verdict.ERROR
+    assert "full 40-digit commit id" in capsys.readouterr().err
