@@ -2044,6 +2044,7 @@ def test_a_bundle_carries_names_the_ca_and_a_fresh_key(monkeypatch):
     (tls / "web-ca.pem").write_text("web certificate", encoding="utf-8")
     bundle = RemoteAccess.bundle(RemoteSettings.read(), "tok", NODE_ID, "laptop")
     assert (bundle["gate_ca"], bundle["web_ca"]) == ("gate certificate", "web certificate")
+    assert bundle["matrix_ca"] == "" and bundle["matrix_ca_fingerprint"] == ""
     assert bundle["setup_key"] == "KEY for client laptop" and bundle["node"] == NODE_ID
     assert bundle["management_url"] == "https://relay.example.org:443"
     assert bundle["relay"] == "rels://relay.example.org:33080"
@@ -3262,3 +3263,24 @@ def test_the_new_ca_permits_only_the_control_plane_and_the_relay_hosts():
         "ragon-1.netbird.selfhosted",
     ):
         assert not RemoteCertificateAuthority.permits(name), name
+
+
+def test_a_bundle_carries_the_matrix_ca_and_its_fingerprint(monkeypatch):
+    from dreamference.chat.matrix_certificate_authority import MatrixCertificateAuthority
+    from dreamference.remote.remote_public_certificate import RemotePublicCertificate
+
+    _set_up()
+    monkeypatch.setattr(
+        RemoteControlPlane,
+        "setup_key",
+        classmethod(lambda cls, d, t, n, ephemeral=False: "KEY"),
+    )
+    RemoteCertificateAuthority.ca_certificate().parent.mkdir(parents=True, exist_ok=True)
+    RemoteCertificateAuthority.ca_certificate().write_text("remote ca", encoding="utf-8")
+    assert MatrixCertificateAuthority.ensure_ca(["remote-node.example.org"])
+    bundle = RemoteAccess.bundle(RemoteSettings.read(), "tok", NODE_ID, "phone")
+    assert bundle["matrix_ca"] == MatrixCertificateAuthority.ca_certificate().read_text()
+    assert bundle["matrix_ca_fingerprint"] == RemotePublicCertificate.fingerprint(
+        MatrixCertificateAuthority.ca_certificate()
+    )
+    assert len(bundle["matrix_ca_fingerprint"]) == 64
