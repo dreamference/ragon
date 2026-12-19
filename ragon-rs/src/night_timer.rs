@@ -136,3 +136,45 @@ pub(super) fn configure(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn xml_text_escapes_ampersand_first_and_both_angle_brackets() {
+        assert_eq!(xml_text("a&b<c>d"), "a&amp;b&lt;c&gt;d");
+        assert_eq!(xml_text("&lt;"), "&amp;lt;");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn definition_embeds_escaped_absolute_paths_in_the_tick_action() {
+        let xml = definition(Path::new("/opt/a&b/ragon"), Path::new("/var/jobs<1>")).unwrap();
+        assert!(xml.contains("<Command>/opt/a&amp;b/ragon</Command>"));
+        assert!(xml.contains(r#"--jobs-dir "/var/jobs&lt;1&gt;""#));
+        assert!(xml.contains("<URI>\\Ragon-Night-Shift</URI>"));
+        assert!(xml.contains("night node --scheduled-tick"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn definition_refuses_paths_that_could_break_out_of_the_command_line() {
+        let ok = Path::new("/opt/ragon");
+        for bad in ["relative/ragon", "/opt/\"ragon", "/opt/ra\ngon", "/opt/ra\rgon", "/opt/ragon\\"] {
+            assert!(definition(Path::new(bad), ok).is_err(), "exe {bad:?}");
+            assert!(definition(ok, Path::new(bad)).is_err(), "jobs {bad:?}");
+        }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn configure_refuses_off_windows_and_leaves_the_queue_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        for install in [true, false] {
+            let err = configure(dir.path(), dir.path(), "scheduled-task", install).unwrap_err();
+            assert!(err.contains("requires Windows"));
+        }
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+}
