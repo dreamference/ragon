@@ -48,6 +48,7 @@ ROLE_ACCOUNT: Final[str] = "_ragon"
 # platform entry may override it when the plist is built.
 DEFAULT_MEMORY_LIMIT_BYTES: Final[int] = 2 * 1024**3
 MAX_UPLOAD_BYTES: Final[int] = 100 * 1024 * 1024
+DRAIN_LIMIT_BYTES: Final[int] = 64 * 1024
 SIDECAR_UNAVAILABLE: Final[str] = "not available on this node"
 BOUNDARY_MARKER: Final[str] = "boundary="
 HEALTH_PATH: Final[str] = "/health"
@@ -100,7 +101,25 @@ class SpeechHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: object) -> None:  # noqa: A002
         """Stays quiet: the daemon's log is launchd's, and audio never goes into it."""
 
+    def _drain_request(self) -> None:
+        """Reads (a bounded part of) an unread request body before an error answer.
+
+        Closing a socket with unread bytes makes Windows reset the connection, and the client
+        then loses the answer (WinError 10053).
+        """
+        if getattr(self, "_body_consumed", False):
+            return
+        self._body_consumed = True
+        try:
+            pending = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            return
+        # A body larger than the bound is refused unread: its sender may never finish it.
+        if 0 < pending <= DRAIN_LIMIT_BYTES:
+            self.rfile.read(pending)
+
     def _send(self, status: int, payload: dict[str, object]) -> None:
+        self._drain_request()
         data = json.dumps(payload).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
@@ -134,6 +153,7 @@ class SpeechHandler(BaseHTTPRequestHandler):
             self._send(413, {"error": "recording too large"})
             return None
         body = self.rfile.read(length)
+        self._body_consumed = True
         if len(body) != length:
             self._send(400, {"error": "incomplete upload"})
             return None

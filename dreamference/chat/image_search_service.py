@@ -51,6 +51,8 @@ try:  # Pillow is the one third-party need; every use degrades without it.
 except ImportError:  # pragma: no cover - exercised only in a bare container
     Image = None  # type: ignore[assignment]
 
+# The largest unread request body read and dropped before an error answer (Windows resets otherwise).
+DRAIN_LIMIT_BYTES: Final[int] = 64 * 1024
 SERVICE_PORT: Final[int] = 8768
 
 # The funnel's shape, straight from the spec: a wide pool in, eight ranked, a few embedded.
@@ -1137,6 +1139,23 @@ class _Handler(BaseHTTPRequestHandler):
     service: ImageSearchService
     expected: str
 
+    def _drain_request(self) -> None:
+        """Reads (a bounded part of) an unread request body before an error answer.
+
+        Closing a socket with unread bytes makes Windows reset the connection, and the client
+        then loses the answer (WinError 10053).
+        """
+        if getattr(self, "_body_consumed", False):
+            return
+        self._body_consumed = True
+        try:
+            pending = int(self.headers.get("Content-Length", 0))
+        except ValueError:
+            return
+        # A body larger than the bound is refused unread: its sender may never finish it.
+        if 0 < pending <= DRAIN_LIMIT_BYTES:
+            self.rfile.read(pending)
+
     def _reply(self, status: int, body: dict[str, Any]) -> None:
         """Sends a JSON answer.
 
@@ -1144,6 +1163,7 @@ class _Handler(BaseHTTPRequestHandler):
             status (int): HTTP status code.
             body (Dict[str, Any]): The JSON document.
         """
+        self._drain_request()
         encoded = json.dumps(body).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
@@ -1218,7 +1238,9 @@ class _Handler(BaseHTTPRequestHandler):
         if not 0 <= length <= MAX_REQUEST_BYTES:
             self._reply(400, {"error": "bad Content-Length"})
             return None
-        body = json.loads(self.rfile.read(length).decode() or "{}")
+        raw = self.rfile.read(length)
+        self._body_consumed = True
+        body = json.loads(raw.decode() or "{}")
         queries = body.get("queries") or []
         if isinstance(queries, str):
             queries = [queries]
