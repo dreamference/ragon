@@ -126,14 +126,22 @@ class AccountsEnterpriseRecheckAdmin:
         """`recheck now [name | --all]`: queued for the service, which checks within seconds."""
         say = AccountsEnterpriseLinkAdmin.say
         if bool(args.name) == bool(args.all):
-            raise EnterpriseError("which", "Name one person, or say --all.")
+            raise EnterpriseError(
+                "which",
+                "Name exactly one person, or give --all (not both, not neither). Example: `recheck now alice` or"
+                " `recheck now --all`.",
+            )
         if args.all:
             recheck.ask_now(None)
             say("✅ Everyone will be checked now; see `recheck status`.")
             return 0
         user = state.accounts.user_by_name(args.name)
         if AccountsEnterpriseLinks(state).link_for_user(user["user_id"]) is None:
-            raise EnterpriseError("no-link", f"{args.name} has no company sign-in link.")
+            raise EnterpriseError(
+                "no-link",
+                f"{args.name} has no company sign-in link, so there is nothing to re-check. Run `ragon-admin node"
+                f" sso links` to see who has one.",
+            )
         recheck.ask_now(user["user_id"])
         say(f"✅ {args.name} will be checked now; see `recheck status`.")
         return 0
