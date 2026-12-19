@@ -27,6 +27,11 @@ vi.mock("../../i18n/fr.json", () => ({
 
 const NNBSP = " ";
 
+// ICU names UTC differently by release ("UTC" on older ICU, "TU" on newer French data), so the
+// expected label comes from Intl for the same locale and zone, not from a literal.
+const utcLabel = new Intl.DateTimeFormat("fr", { timeZone: "UTC", timeZoneName: "short" })
+  .formatToParts(0).find(part => part.type === "timeZoneName")?.value ?? "UTC";
+
 beforeAll(async () => {
   vi.stubGlobal("navigator", { languages: ["it-IT", "en-US"], language: "it-IT" });
   const stored = new Map([[LANGUAGE_KEY, "fr"]]);
@@ -52,7 +57,7 @@ describe("Admin populated views in the chosen language, not the browser's", () =
     expect(html).toContain("41,25");
     expect(html).toContain(`29${NNBSP}628,75`);
     // 2025-12-06 05:46:40 UTC, in French and in UTC whatever the host's zone.
-    expect(html).toContain("6 déc. 2025, 05:46:40 UTC");
+    expect(html).toContain(`6 déc. 2025, 05:46:40 ${utcLabel}`);
     expect(html).toContain("<th scope=\"row\">6 déc. 2025</th>");
     expect(html).not.toContain("1,234.5");
     expect(html).not.toContain("2025-12-06");
