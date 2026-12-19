@@ -119,4 +119,39 @@ mod tests {
             assert!(!hits[0].content.is_empty());
         }
     }
+
+    fn built(engine: &Package, q: &Query) -> Option<reqwest::Url> {
+        let ctx = EngineCtx::new(Default::default()).unwrap();
+        engine
+            .request(q, &ctx)
+            .unwrap()
+            .map(|r| r.build().unwrap().url().clone())
+    }
+    #[test]
+    fn lib_rs_has_one_page_while_the_json_registries_page_through() {
+        assert!(built(&Package::LibRs, &test_query("serde", 1)).is_some());
+        assert!(built(&Package::LibRs, &test_query("serde", 2)).is_none());
+        for engine in [Package::Packagist, Package::Hex] {
+            let url = built(&engine, &test_query("serde", 4)).unwrap();
+            assert!(url.query_pairs().any(|(k, v)| k == "page" && v == "4"));
+            let url = built(&engine, &test_query("serde", 0)).unwrap();
+            assert!(url.query_pairs().any(|(k, v)| k == "page" && v == "1"));
+        }
+    }
+    #[test]
+    fn malformed_package_responses_are_parse_errors() {
+        assert!(matches!(
+            Package::LibRs.parse("<html><body></body></html>"),
+            Err(EngineError::Parse(_))
+        ));
+        assert!(matches!(
+            Package::Packagist.parse(r#"{"total":0}"#),
+            Err(EngineError::Parse(_))
+        ));
+        assert!(matches!(
+            Package::Hex.parse(r#"{"not":"a list"}"#),
+            Err(EngineError::Parse(_))
+        ));
+        assert!(Package::Hex.parse("[]").unwrap().is_empty());
+    }
 }
