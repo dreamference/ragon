@@ -441,6 +441,11 @@ fn parse_month(raw: &str) -> Option<u32> {
 
 fn extract_doi(article_xml: &str, article: &str) -> Option<String> {
     for pubmed_data in xml::blocks(article_xml, "PubmedData") {
+        // The reference list holds the DOIs of cited papers, not of this article.
+        let pubmed_data = pubmed_data
+            .split("<ReferenceList")
+            .next()
+            .unwrap_or(pubmed_data);
         for (attrs, inner) in xml::tags_with_attrs(pubmed_data, "ArticleId") {
             if xml::attr_value(attrs, "IdType")
                 .is_some_and(|t| t.eq_ignore_ascii_case("doi"))
@@ -466,6 +471,13 @@ fn extract_doi(article_xml: &str, article: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cited_papers_doi_in_the_reference_list_is_not_the_articles_doi() {
+        let xml = br#"<PubmedArticleSet><PubmedArticle><MedlineCitation><PMID>1</PMID><Article><ArticleTitle>T</ArticleTitle><ELocationID EIdType="doi">10.1/own</ELocationID></Article></MedlineCitation><PubmedData><ArticleIdList><ArticleId IdType="pubmed">1</ArticleId></ArticleIdList><ReferenceList><Reference><ArticleIdList><ArticleId IdType="doi">10.9/cited</ArticleId></ArticleIdList></Reference></ReferenceList></PubmedData></PubmedArticle></PubmedArticleSet>"#;
+        let rows = parse_efetch_xml(xml, &["1".to_string()]).unwrap();
+        assert_eq!(rows[0].doi.as_deref(), Some("10.1/own"));
+    }
     use std::{
         pin::pin,
         sync::{Arc, Mutex},
