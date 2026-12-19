@@ -4,10 +4,10 @@ No socket, no real authority, no real name: the authority is `StandInAuthority`,
 answer to the HTTP-01 fetch is read from the node's own challenge folder, the clock is the test's.
 """
 
-import sys
 import json
 import re
 import stat
+import sys
 import time
 from pathlib import Path
 
@@ -418,6 +418,9 @@ def test_a_store_that_refuses_is_a_failed_renewal_not_a_refusal(rig: Rig) -> Non
     assert rig.store.serving(NAME, staging=False) == kept
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="the product refuses private restart permissions off POSIX"
+)
 def test_running_renewal_command_sends_daily_expiry_notices_and_stops_after_recovery(
     rig, tmp_path, capsys, monkeypatch
 ):
