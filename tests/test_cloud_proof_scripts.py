@@ -45,6 +45,17 @@ def test_t16_dry_run_walks_every_phase_and_records_roles_not_hosts(tmp_path):
 
 
 @needs_bash
+def test_t16_phases_share_their_state_without_an_out_argument(tmp_path):
+    repo = ("--repo", "https://forge.example/t/p.git", "--dry-run")
+    assert t16(tmp_path, *repo, "--phase", "setup").returncode == 0
+    done = t16(tmp_path, *repo, "--phase", "run")
+    record = (tmp_path / "t16-results" / "results.txt").read_text()
+    assert done.returncode == 0 and "no environment" not in record
+    assert "T16_ENV=env_dryrun" in (tmp_path / "t16-results" / "state.env").read_text()
+    assert "ragon cloud exec --env env_dryrun" in done.stderr
+
+
+@needs_bash
 @pytest.mark.parametrize(
     ("extra", "message"),
     [

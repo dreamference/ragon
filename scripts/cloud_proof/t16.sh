@@ -10,20 +10,26 @@
 #   setup    cloud on (and the consumer timer) on both nodes, roles, one environment on the primary
 #   run      exec, wait for the end, placement on the secondary, list, status, diff, apply, notice
 #   outage   S24: the primary down while a task finishes (its result waits on the secondary);
-#            S25: the secondary away while a task runs (the expiry clock pauses). Each half runs
-#            only when both of its commands are given, else it prints SKIP.
+#            S25: the secondary away while a task runs (the primary pauses its expiry clock and
+#            counts the paused time). Each half runs only when both of its commands are given,
+#            else it prints SKIP.
 #   cleanup  remove the proof environment and switch cloud tasks off on both nodes
 #   all      setup, run, outage, cleanup
 # HOST is an ssh name; `--client local` (the default) runs the client steps here. The client must
 # be signed in to the primary. --dry-run prints every command with its role instead of running it.
 # Results go to OUT/results.txt as `T16 PASS|FAIL|SKIP <check> <detail>`; they name roles, never
-# hosts. Exit 0 only when no check failed.
+# hosts. OUT defaults to ./t16-results, so the phases (one per hold) share their state; placement
+# is read from the primary's task record (its node_id), not from job units on either machine.
+# Exit 0 only when no check failed.
 set -uo pipefail
 
 primary="" secondary="" client="local" repo="" phase="all" out="" dry=0
 primary_down="" primary_up="" secondary_down="" secondary_up=""
 TASK_WAIT_S=${T16_TASK_WAIT_S:-1800}
 POLL_S=15
+OUTBOX_WAIT_S=600   # S24: how long the secondary may take to finish and park its report
+PAUSE_WAIT_S=600    # S25: how long the primary may take to see the secondary away
+GATE_STATE='~/.local/state/dreamference/model-gate/cloud-store'
 usage() { sed -n '5,7p' "$0" | sed 's/^# *//' >&2; exit 2; }
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -45,7 +51,7 @@ done
 [ "$primary" != "$secondary" ] || { echo "the two nodes must differ" >&2; exit 2; }
 case "$phase" in setup|run|outage|cleanup|all) ;; *) usage ;; esac
 case "$phase" in setup|run|all) [ -n "$repo" ] || { echo "--repo is required for $phase" >&2; exit 2; } ;; esac
-out="${out:-./t16-results-$(date -u +%Y%m%dT%H%M%SZ)}"
+out="${out:-./t16-results}"
 mkdir -p "$out" && chmod 700 "$out"
 results="$out/results.txt"
 state="$out/state.env"   # the environment and task ids, carried from one phase (hold) to the next
@@ -99,9 +105,15 @@ exec_task() {  # exec_task PROMPT: the new task's id
   [ "$dry" = 1 ] && { echo task_dryrun; return; }
   printf '%s\n' "$url" | grep -oE 'task_[A-Za-z0-9]+' | tail -n1
 }
-jobs_since() {  # jobs_since ROLE EPOCH: admin-job units the role's machine started since EPOCH
-  on "$1" "journalctl --user --since @$2 -u 'ragon-admin-job@*' -o cat 2>/dev/null | grep -c 'Started'" | tr -dc 0-9
+# task_field ID KEY: one field of the task's record on the primary (only that field leaves it).
+task_field() {
+  local code='import json,os,sys
+try: t=json.load(open(os.path.expanduser(sys.argv[1])))["tasks"][sys.argv[2]]
+except (OSError,ValueError,KeyError,TypeError): sys.exit(0)
+v=t.get(sys.argv[3]); print("" if v is None else v)'
+  on primary "python3 -c $(printf %q "$code") $GATE_STATE/cloud-state.json $1 $2"
 }
+node_id() { on "$1" "ragon-admin cloud status --json" | json node_id; }  # node_id ROLE
 
 phase_setup() {
   local role doc
@@ -115,6 +127,7 @@ phase_setup() {
     esac
     doc=$(on "$role" "ragon-admin cloud status --json")
     if [ "$(json role <<<"$doc")" = "$role" ]; then record PASS "role-$role"; else record FAIL "role-$role" "role=$(json role <<<"$doc")"; fi
+    [ "$role" = secondary ] && keep T16_SECONDARY_NODE "$(json node_id <<<"$doc")"
   done
   doc=$(on primary "ragon-admin cloud environments add t16-proof $(printf %q "$repo") --json")
   [ "$dry" = 1 ] && { keep T16_ENV env_dryrun; T16_ENV=env_dryrun; record SKIP environment dry-run; return; }
@@ -124,16 +137,17 @@ phase_setup() {
 
 phase_run() {
   [ -n "${T16_ENV:-}" ] || { record FAIL run "no environment: run --phase setup first"; return; }
-  local start id status diff apply_dir rc
-  start=$(date -u +%s)
+  local id status diff apply_dir rc placed
+  T16_SECONDARY_NODE=${T16_SECONDARY_NODE:-$(node_id secondary)}
   id=$(exec_task "T16 proof: add a file T16_PROOF.md whose only line is: t16 cloud task")
   [ -n "$id" ] || { record FAIL exec "no task id"; return; }
   keep T16_TASK "$id"; record PASS exec "task id returned"
   status=$(wait_task "$id" "$TASK_WAIT_S")
   case "$status" in ready|applied) record PASS finished "$status" ;; *) record FAIL finished "$status" ;; esac
   if [ "$dry" = 0 ]; then
-    [ "$(jobs_since secondary "$start")" -ge 1 ] && record PASS placed-on-secondary || record FAIL placed-on-secondary "no job unit started there"
-    [ "$(jobs_since primary "$start")" -eq 0 ] && record PASS primary-ran-nothing || record FAIL primary-ran-nothing "a job unit started on the primary"
+    placed=$(task_field "$id" node_id)
+    if [ -n "$placed" ] && [ "$placed" = "${T16_SECONDARY_NODE:-}" ]; then record PASS placed-on-secondary
+    else record FAIL placed-on-secondary "the task's node is not the secondary's node id"; fi
   fi
   on client "ragon cloud status $id" > "$out/status.txt"
   [ "$dry" = 1 ] || { [ -s "$out/status.txt" ] && record PASS status || record FAIL status "empty"; }
@@ -148,7 +162,7 @@ phase_run() {
   on client "rm -rf $apply_dir" >/dev/null
   # The note for a messenger bridge: written on the primary, with no prompt text or diff in it.
   local notices
-  notices=$(on primary "cat ~/.local/state/dreamference/model-gate/cloud-store/cloud-notices.json 2>/dev/null")
+  notices=$(on primary "cat $GATE_STATE/cloud-notices.json 2>/dev/null")
   if [ "$dry" = 0 ]; then
     grep -q "$id" <<<"$notices" && record PASS notice || record FAIL notice "no entry for the task"
     grep -q 'T16_PROOF\|t16 cloud task' <<<"$notices" && record FAIL notice-private "prompt or diff text in the notice" || record PASS notice-private
@@ -157,17 +171,20 @@ phase_run() {
 
 phase_outage() {
   [ -n "${T16_ENV:-}" ] || { record FAIL outage "no environment: run --phase setup first"; return; }
-  local id status start
+  local id status waited waiting paused
+  T16_SECONDARY_NODE=${T16_SECONDARY_NODE:-$(node_id secondary)}
   if [ -n "$primary_down" ] && [ -n "$primary_up" ]; then
-    start=$(date -u +%s)
     id=$(exec_task "T16 outage proof: add a file T16_S24.md whose only line is: results wait on the node")
-    wait_running "$start"
+    wait_running "$id"
     on primary "$primary_down" >/dev/null
     # The secondary finishes and keeps the signed report in its outbox while the primary is down.
-    sleep_or_dry 240
-    local waiting
-    waiting=$(on secondary "ragon-admin cloud status --json" | json waiting_reports)
-    [ "$dry" = 1 ] || { [ "${waiting:-0}" -ge 1 ] && record PASS s24-report-waits "waiting_reports=$waiting" || record FAIL s24-report-waits "waiting_reports=${waiting:-?}"; }
+    waited=0 waiting=0
+    while [ "$dry" = 0 ] && [ "$waited" -lt "$OUTBOX_WAIT_S" ]; do
+      waiting=$(on secondary "ragon-admin cloud status --json" | json waiting_reports)
+      [ "${waiting:-0}" -ge 1 ] && break
+      sleep "$POLL_S"; waited=$((waited + POLL_S))
+    done
+    [ "$dry" = 1 ] || { [ "${waiting:-0}" -ge 1 ] && record PASS s24-report-waits "waiting_reports=$waiting after ${waited}s" || record FAIL s24-report-waits "no waiting report within ${OUTBOX_WAIT_S}s"; }
     on primary "$primary_up" >/dev/null
     status=$(wait_task "$id" 900)
     case "$status" in ready|applied) record PASS s24-delivered-after-return "$status" ;; *) record FAIL s24-delivered-after-return "$status" ;; esac
@@ -175,28 +192,37 @@ phase_outage() {
     record SKIP s24 "no --primary-down/--primary-up"
   fi
   if [ -n "$secondary_down" ] && [ -n "$secondary_up" ]; then
-    start=$(date -u +%s)
     id=$(exec_task "T16 away proof: add a file T16_S25.md whose only line is: the clock pauses")
-    wait_running "$start"
+    wait_running "$id"
     on secondary "$secondary_down" >/dev/null
-    sleep_or_dry 300
-    status=$(task_status "$id")
-    [ "$dry" = 1 ] || { [ "$status" = pending ] && record PASS s25-still-running "pending while the node is away" || record FAIL s25-still-running "status=$status"; }
+    # The primary marks the task paused (paused_at) once it sees the secondary away.
+    waited=0 paused=""
+    while [ "$dry" = 0 ] && [ "$waited" -lt "$PAUSE_WAIT_S" ]; do
+      paused=$(task_field "$id" paused_at)
+      [ -n "$paused" ] && break
+      sleep "$POLL_S"; waited=$((waited + POLL_S))
+    done
+    [ "$dry" = 1 ] || { [ -n "$paused" ] && record PASS s25-paused "paused after ${waited}s away" || record FAIL s25-paused "no pause within ${PAUSE_WAIT_S}s"; }
+    sleep_or_dry 120   # stay away a while, so the counted pause is plainly more than noise
     on secondary "$secondary_up" >/dev/null
     status=$(wait_task "$id" 1200)
     case "$status" in ready|applied) record PASS s25-finished-after-return "$status" ;; *) record FAIL s25-finished-after-return "$status" ;; esac
+    # The paused time is added to the task's record (paused_s), so its limit moved by the outage.
+    paused=$(task_field "$id" paused_s)
+    [ "$dry" = 1 ] || { python3 -c 'import sys; sys.exit(0 if float(sys.argv[1] or 0) >= 60 else 1)' "${paused:-0}" \
+      && record PASS s25-pause-counted "paused_s=${paused%.*}" || record FAIL s25-pause-counted "paused_s=${paused:-none}"; }
   else
     record SKIP s25 "no --secondary-down/--secondary-up"
   fi
 }
-wait_running() {  # wait_running EPOCH: until the secondary started a job unit since EPOCH (10 min)
+wait_running() {  # wait_running ID: until the primary records the task running on the secondary (10 min)
   local waited=0
   [ "$dry" = 1 ] && return
   while [ "$waited" -lt 600 ]; do
-    [ "$(jobs_since secondary "$1")" -ge 1 ] && return
+    [ "$(task_field "$1" status)" = in_progress ] && [ "$(task_field "$1" node_id)" = "${T16_SECONDARY_NODE:-}" ] && return
     sleep "$POLL_S"; waited=$((waited + POLL_S))
   done
-  record FAIL claimed "the secondary started no job unit within 10 minutes"
+  record FAIL claimed "the task did not start on the secondary within 10 minutes"
 }
 sleep_or_dry() { [ "$dry" = 1 ] || sleep "$1"; }
 
