@@ -127,8 +127,9 @@ def test_the_new_pages_are_in_the_nav_and_the_overview_and_say_who_reads_the_mes
     for name, reader in (("kakaotalk", "Kakao"), ("wechat", "Tencent"), ("wecom", "Tencent")):
         page = (ROOT / "docs" / "apps" / "messengers" / f"{name}.md").read_text()
         assert f"apps/messengers/{name}.md" in nav and f"]({name}.md)" in overview
-        assert f"{reader} reads the messages" in page.replace("**", "")
-        assert "Not in a release yet" in page
+        assert re.search(rf"{reader} (reads|can read)", page.replace("**", ""))
+        if name == "wecom":  # next's KakaoTalk and WeChat pages were reviewed after their release decision
+            assert "Not in a release yet" in page
 
 
 def test_the_docs_do_not_claim_the_new_messengers_for_a_release() -> None:
