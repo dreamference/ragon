@@ -56,6 +56,10 @@ CODEX_LOCKFILE_COMMIT: Final[str] = "064c6b8c737f5b41d171fdda80bd9ef10ad06eb3"
 # patch, and is copied into the exported tree where patch 0002's dependency line expects it.
 RAGON_CRATE_DIR: Final[str] = str(Path(REPO_ROOT, "ragon-rs"))
 RAGON_CRATE_DEST: Final[str] = str(Path("codex-rs", "ragon"))
+# Crates that carry an empty `[workspace]` table so they build standalone (the macOS workflow has no
+# Codex workspace) but are path members inside the export, where a second workspace root makes
+# cargo refuse ("multiple workspace roots"). The export drops the table from these.
+STANDALONE_WORKSPACE_CRATES: Final[tuple[str, ...]] = ("desk", "safegit")
 # The directory Cargo keeps its build output in. It is excluded from the source listings that key
 # a build, so a local build output never changes the key of the next build.
 CARGO_TARGET_DIR_NAME: Final[str] = "target"
@@ -530,6 +534,7 @@ class CodexBrandedBuilder:
             ignore=shutil.ignore_patterns("target"),
             copy_function=shutil.copy,
         )
+        cls._drop_standalone_workspace_roots(source_dir)
         shutil.copy(CODEX_LOCKFILE, Path(source_dir) / "codex-rs" / "Cargo.lock")
         cls._export_automations_contract(source_dir)
 
@@ -545,6 +550,18 @@ class CodexBrandedBuilder:
         return cls.stamp_version(
             str(Path(source_dir, "codex-rs", "Cargo.toml")), cls.ragon_version()
         )
+
+    @classmethod
+    def _drop_standalone_workspace_roots(cls, source_dir: str) -> None:
+        """Remove the empty `[workspace]` table of the crates that are path members in the export."""
+        for crate in STANDALONE_WORKSPACE_CRATES:
+            manifest = Path(source_dir, RAGON_CRATE_DEST, crate, "Cargo.toml")
+            if not manifest.is_file():
+                continue
+            text = manifest.read_text(encoding="utf-8")
+            stripped = re.sub(r"^\[workspace\][ \t]*\r?\n(?:[ \t]*\r?\n)?", "", text, flags=re.M)
+            if stripped != text:
+                manifest.write_text(stripped, encoding="utf-8", newline="")
 
     @classmethod
     def git_apply(cls, source_dir: str, *args: str) -> subprocess.CompletedProcess:
