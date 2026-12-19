@@ -127,6 +127,10 @@ bool Inference::load(int device) {
 
 bool Inference::run(const std::vector<float> &pcm, const std::string &prompt, std::string &text) {
     if (!context) return false;
+#ifdef VOICE_FAULT_INJECT
+    // Proof builds only (-DVOICE_FAULT_INJECT): fault like the driver does while the GPU path is active.
+    if (gpu.load() && std::getenv("RAGON_VOICE_INJECT_FAULT")) *static_cast<volatile int *>(nullptr) = 1;
+#endif
     auto params = whisper_full_default_params(WHISPER_SAMPLING_BEAM_SEARCH);
     params.language = "auto";
     params.n_threads = std::clamp(std::thread::hardware_concurrency(), 1u, 4u);
