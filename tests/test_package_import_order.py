@@ -49,3 +49,23 @@ def test_hardware_registry_imports_first() -> None:
         check=False,
     )
     assert result.returncode == 0, result.stderr[-1500:]
+
+
+@pytest.mark.parametrize("package", PACKAGES)
+def test_package_imports_without_the_posix_only_modules(package: str) -> None:
+    """A package must import where `fcntl` and friends do not exist (the Windows client build)."""
+    code = (
+        "import sys\n"
+        "for name in ('fcntl', 'pwd', 'grp', 'termios', 'resource'):\n"
+        "    sys.modules[name] = None\n"
+        f"import dreamference.{package}\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr[-1500:]
