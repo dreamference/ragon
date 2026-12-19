@@ -3378,6 +3378,12 @@ class DreamferenceCLIController:
         verb = getattr(args, "cloud_command", None) or ""
         if verb in (_CLOUD_ON, _CLOUD_OFF):
             code, doc = cloud_actions.set_cloud_enabled(verb == _CLOUD_ON)
+            if code == 0:
+                timer = cloud_actions.ConsumerTimer.switch(verb == _CLOUD_ON)
+                doc["consumer_timer"] = timer
+                if timer == cloud_actions.TIMER_FAILED:
+                    code = 1
+                    doc.update(ok=False, error="The job consumer's timer did not start.")
         elif verb == _CLOUD_STATUS:
             code, doc = cloud_actions.cloud_status()
         elif verb == _CLOUD_TICK:

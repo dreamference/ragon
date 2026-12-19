@@ -213,7 +213,9 @@ ragon-admin cloud status
 ```
 
 Turn cloud tasks on on each secondary node (`ragon-admin cloud on`) so its gate accepts jobs placed
-by the primary. From any signed-in client, submit a task, close the client, and inspect or apply
+by the primary. On Linux `cloud on` also starts a user timer (`ragon-cloud-consumer.timer`) that
+picks up placed jobs and resends finished results every 15 seconds; on a Mac run
+`ragon-admin cloud tick` to do the same by hand. From any signed-in client, submit a task, close the client, and inspect or apply
 the diff when you return:
 
 ```bash
