@@ -162,6 +162,7 @@
 /tests/test_plugin_mirror_proof.py             @dreamference/release
 /scripts/mac_engine_stage.py                    @dreamference/release
 /scripts/mac_clients_stage.py                   @dreamference/release
+/scripts/build_wsl_distribution.py            @dreamference/release
 /scripts/release_benchmark.py                   @dreamference/release
 /scripts/release_matrix.py                    @dreamference/release
 /scripts/release_on_green.py                    @dreamference/release
@@ -745,3 +746,4 @@
 /desktop/ui/src/admin/pages/audit/auditDownload.test.ts  @dreamference/desktop
 /ide/vscode/test/ide-link/                        @dreamference/desktop
 /tests/test_audit_runner_gaps_0911_b.py       @dreamference/quality
+/tests/test_build_wsl_distribution.py          @dreamference/release
