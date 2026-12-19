@@ -12,23 +12,40 @@ starts the accounts service the sign-in asks (`python -m dreamference.accounts.a
 and waits for it, and names the tree's `ragon-admin` in `RAGON_ADMIN_BIN` (the node reads its state
 through it). `--stop` only stops it.
 The pid file and the log stay outside the home, which is removed.
+
+With `--member-admin PATH` (that node's `ragon-admin`) it also makes a second node: its own
+throwaway home beside the first (`<home>-member`), paired to the primary by the pairing's own
+steps, answering over a loopback sshd that only this account may use (POSIX only). The primary
+lists it only on the rows that name it (ask_conformance_stage_a).
+
+`--member-admin auto` is the whole recipe for that second node: the rig writes a self-contained
+`ragon-admin` beside the log (absolute interpreter and tree, since sshd gives the command a minimal
+environment; it is also the primary's `RAGON_ADMIN_BIN`, so row 62 can hide the source checkout),
+makes `/run/sshd` and installs `openssh-server` when it runs as root without them. A path names
+a `ragon-admin` of the caller's own instead. `--remote-reach` adds `$remote_url` (this host's
+address on a non-loopback interface, same port) for row 89; `--serve` must bind it.
 """
 
 from __future__ import annotations
 
 import argparse
 import contextlib
+import getpass
 import http.client
 import json
 import os
 import shlex
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
+import uuid
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -37,10 +54,21 @@ sys.path[:0] = [str(ROOT / "tests"), str(ROOT)]
 
 import ask_conformance_evidence as evidence  # noqa: E402 (lives with the tests)
 import ask_conformance_seed as seeding  # noqa: E402
+import ask_conformance_stage_a as stage_a  # noqa: E402
+
+from dreamference.node.node_admin_runtime import NodeAdminRuntime  # noqa: E402
+from dreamference.node.node_pairing import INFO_OPERATION, NodePairing  # noqa: E402
+from dreamference.node.node_serve import NodeServe  # noqa: E402
 
 READER = "owner"
+AUTO = "auto"
 PRIMARY = "primary"
 WINDOWS = "nt"
+LOOPBACK = "127.0.0.1"
+MEMBER_NAME = f"{evidence.PREFIX}second"
+SSHD = "/usr/sbin/sshd"
+# What an authorized_keys option value cannot hold.
+UNQUOTABLE = frozenset('"\n')
 
 
 def pid_file(home: Path) -> Path:
@@ -103,6 +131,15 @@ def end(pid: int, seconds: float = 20) -> None:
         group_gone(pid)
 
 
+def remove_member(home: Path) -> None:
+    """Stop the second node and remove its home, if the run made one there."""
+    member = stage_a.member_home(home)
+    stop(member)
+    if member.exists():
+        evidence.guard(member)  # removes only a home the run marked
+        shutil.rmtree(member)
+
+
 def stop(home: Path) -> None:
     """Stop the server this script started here, with its children; no other process."""
     record = pid_file(home)
@@ -114,9 +151,42 @@ def stop(home: Path) -> None:
     record.unlink()
 
 
-def start(home: Path, serve: str, log: Path) -> subprocess.Popen[bytes]:
+ADMIN_ENTRY = ROOT / "scripts" / "ask_conformance_admin.py"
+WRAPPER = "askconf-ragon-admin"
+
+
+def admin_wrapper(log: Path) -> Path:
+    """A `ragon-admin` that needs no environment: this interpreter and tree, written beside the log."""
+    path = log.resolve().parent / WRAPPER
+    quoted = (shlex.quote(sys.executable), shlex.quote(str(ADMIN_ENTRY)))
+    path.write_text(f'#!/bin/sh\nexec {quoted[0]} {quoted[1]} "$@"\n', encoding="utf-8")
+    path.chmod(0o700)
+    return path
+
+
+def ensure_sshd(sshd: str) -> None:
+    """The second node's sshd: installed, with its privilege-separation directory (root only)."""
+    if os.name == WINDOWS or not hasattr(os, "geteuid") or os.geteuid() != 0:
+        return
+    if not Path(sshd).exists() and shutil.which("apt-get"):
+        subprocess.run(["apt-get", "install", "-y", "openssh-server"], check=True)
+    Path("/run/sshd").mkdir(mode=0o755, exist_ok=True)
+
+
+def remote_url(url: str) -> str:
+    """The node's own address on a non-loopback interface (its overlay or LAN one), same port."""
+    parts = urllib.parse.urlsplit(url)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        probe.connect(("192.0.2.1", 9))  # no packet is sent: it only picks the outgoing interface
+        host = probe.getsockname()[0]
+    return urllib.parse.urlunsplit((parts.scheme, f"{host}:{parts.port}", "", "", ""))
+
+
+def start(home: Path, serve: str, log: Path, admin: Path | None = None) -> subprocess.Popen[bytes]:
     """Start the server apart from this process, writing to the log only."""
     env = dict(os.environ)
+    if admin:
+        env["RAGON_ADMIN_BIN"] = str(admin)
     if model := env.get("RAGON_ASK_MODEL_URL"):
         env["DREAMFERENCE_VLLM_HOST"] = model
     command = serve if os.name == WINDOWS else shlex.split(serve)
@@ -179,6 +249,172 @@ def primary(url: str, token: str) -> dict[str, Any]:
     return next((node for node in nodes if node.get("role") == PRIMARY), nodes[0])
 
 
+def still_primary(home: Path) -> None:
+    """Refuse a node that is no longer the authentication primary the seed made it.
+
+    A --serve script that rewrote node-advertise.json without `auth` leaves a lone node whose
+    fleet lists no member, so every second-node row would fail on the page, not on the node.
+    """
+    path = home / ".config" / "dreamference" / "node-advertise.json"
+    try:
+        settings = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        settings = None
+    if not isinstance(settings, dict) or settings.get("auth") != PRIMARY:
+        raise RuntimeError(
+            "the node is not the authentication primary: node-advertise.json lost the seed's "
+            '"auth": "primary" (a --serve script that writes it must keep the seed\'s keys)'
+        )
+
+
+@contextlib.contextmanager
+def as_home(home: Path) -> Iterator[None]:
+    """Run the node's own code against ``home``: it reads HOME (USERPROFILE) at call time."""
+    names = ("HOME", "USERPROFILE") if os.name == WINDOWS else ("HOME",)
+    saved = {name: os.environ.get(name) for name in names}
+    os.environ.update(dict.fromkeys(names, str(home)))
+    try:
+        yield
+    finally:
+        for name, value in saved.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+
+def checked_member_name(name: str) -> str:
+    """The second node's name, which like every node of the run must start with the prefix."""
+    if not name.startswith(evidence.PREFIX):
+        raise ValueError(
+            f"not a seeded test node: the second node's name must start {evidence.PREFIX}"
+        )
+    return name
+
+
+def member_log(log: Path) -> Path:
+    """The second node's sshd log, beside the node's."""
+    return log.with_name(f"{log.name}.member")
+
+
+def free_port() -> int:
+    """A loopback port nothing listens on now."""
+    with socket.socket() as probe:
+        probe.bind((LOOPBACK, 0))
+        return int(probe.getsockname()[1])
+
+
+def sshd_config(member: Path, port: int) -> tuple[Path, str]:
+    """The member's own sshd: loopback, this account's key file only; returns it and its host key."""
+    folder = member / ".askconf-sshd"
+    folder.mkdir(mode=0o700)
+    key = folder / "host_ed25519"
+    subprocess.run(
+        ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)],
+        check=True,
+        capture_output=True,
+    )
+    lines = [
+        f"Port {port}",
+        f"ListenAddress {LOOPBACK}",
+        f"HostKey {key}",
+        f"PidFile {folder / 'sshd.pid'}",
+        f"AuthorizedKeysFile {member / '.ssh' / 'authorized_keys'}",
+        f"AllowUsers {getpass.getuser()}",
+        # The forced command runs in the member's home, which the key line names.
+        "PermitUserEnvironment HOME",
+        "StrictModes no",
+        "UsePAM no",
+        "PasswordAuthentication no",
+        "KbdInteractiveAuthentication no",
+    ]
+    config = folder / "sshd_config"
+    config.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    public = key.with_name(f"{key.name}.pub").read_text(encoding="utf-8").split()
+    return config, " ".join(public[:2])
+
+
+def authorize(home: Path, member: Path, admin: Path, primary_id: str, member_id: str) -> None:
+    """Pair as `ragon-admin node add` does: the member pins the primary and authorises its key."""
+    with as_home(home):
+        public = NodePairing.ensure_key()
+        if public is None:
+            raise RuntimeError("ssh-keygen could not make the primary's pairing key")
+        decorated = NodeAdminRuntime.pairing_key(public, member_id)
+    with as_home(member):
+        NodeAdminRuntime.choose_primary(primary_id)
+        installed = member / ".local" / "bin" / "ragon-admin"
+        installed.parent.mkdir(parents=True)
+        installed.symlink_to(admin)  # where NodeServe.admin_executable finds a node's install
+        if not NodeServe.authorize(decorated):
+            raise RuntimeError("the second node did not authorise the primary's key")
+    # sshd takes HOME from the account, which both nodes share: the key line names the member's.
+    keys = member / ".ssh" / "authorized_keys"
+    lines = keys.read_text(encoding="utf-8").splitlines()
+    keys.write_text("".join(f'environment="HOME={member}",{line}\n' for line in lines))
+
+
+def told_id(stdout: str) -> str | None:
+    """The node id in a `serve-job info` answer (one JSON line), or None."""
+    with contextlib.suppress(ValueError, IndexError, AttributeError):
+        return str(json.loads(stdout.strip().splitlines()[-1]).get("node"))
+    return None
+
+
+def answers(home: Path, record: dict[str, Any], member_id: str, seconds: float) -> None:
+    """Until the member tells its id through the new key, as `node add` checks it."""
+    end = time.monotonic() + seconds
+    while True:
+        with as_home(home):
+            answer = NodePairing.run(record, INFO_OPERATION)
+        if answer.returncode == 0 and told_id(answer.stdout) == member_id:
+            return
+        if time.monotonic() > end:
+            raise RuntimeError(f"the second node does not answer: {answer.stderr.strip()[-200:]}")
+        time.sleep(0.5)
+
+
+def second_node(options: argparse.Namespace, values: dict[str, str]) -> dict[str, str]:
+    """Make, pair and start the second node; its record waits outside the primary's fleet."""
+    home, member = options.home, stage_a.member_home(options.home)
+    name = checked_member_name(options.member_name)
+    if os.name == WINDOWS:
+        raise RuntimeError("the second node needs a POSIX sshd; leave out --member-admin here")
+    if UNQUOTABLE & set(str(member)):
+        raise ValueError("the second node's home cannot be named in an authorized_keys line")
+    evidence.guard(member)
+    member_id = str(uuid.uuid4())
+    config = member / ".config" / "dreamference"
+    config.mkdir(parents=True)
+    (config / "node-id").write_text(f"{member_id}\n", encoding="utf-8")
+    (config / "node-advertise.json").write_text(json.dumps({"name": name}), encoding="utf-8")
+    primary_id = (home / ".config" / "dreamference" / "node-id").read_text(encoding="utf-8").strip()
+    # The pairing's own steps print what they do; this script's output is the values only.
+    with contextlib.redirect_stdout(sys.stderr):
+        authorize(home, member, options.member_admin.resolve(), primary_id, member_id)
+    port = free_port()
+    sshd, host_key = sshd_config(member, port)
+    with as_home(home):
+        known = NodePairing.known_hosts()
+        alias = NodePairing.host_alias(member_id)
+    known.parent.mkdir(parents=True, exist_ok=True)
+    with known.open("a", encoding="utf-8") as out:
+        out.write(f"{alias} {host_key}\n")
+    record = {
+        "node": member_id,
+        "name": name,
+        "user": getpass.getuser(),
+        "address": LOOPBACK,
+        "address_fixed": True,
+        "ssh_port": port,
+    }
+    stage_a.member_record(home).write_text(json.dumps(record), encoding="utf-8")
+    # Its own log: sshd's lines (this account's name, key fingerprints) stay out of the node's.
+    start(member, f"{options.sshd} -D -e -f {shlex.quote(str(sshd))}", member_log(options.log))
+    answers(home, record, member_id, options.wait)
+    return values | {"$node_member": member_id, "$name_member": name}
+
+
 def rebuild(options: argparse.Namespace) -> dict[str, str]:
     """A fresh node, and the values its rows are filled with."""
     home = options.home
@@ -186,18 +422,36 @@ def rebuild(options: argparse.Namespace) -> dict[str, str]:
     stop(home)
     shutil.rmtree(home)
     home.mkdir()
+    remove_member(home)
     values = seeding.seed(seeding.use_home(home))
-    server = start(home, options.serve, options.log)
+    admin = None
+    if options.member_admin == Path(AUTO):
+        admin = options.member_admin = admin_wrapper(options.log)
+        ensure_sshd(options.sshd)
+    if options.member_admin:
+        # Before the server: the member pins the signing key the primary makes here, which the
+        # server then signs with (two makers racing would leave the member a key no one uses).
+        try:
+            values = second_node(options, values)
+        except BaseException:
+            stop(stage_a.member_home(home))
+            raise
+    server = start(home, options.serve, options.log, admin)
     try:
         wait_until_up(server, options.url, options.wait)
         password, admin = values["$step_up_password"], values["$admin_user"]
         token = sign_in(options.url, f"{evidence.PREFIX}{READER}", password)
         values |= {"token": token, "page_token": sign_in(options.url, admin, password)}
         node = primary(options.url, token)
+        still_primary(home)
     except BaseException:
         stop(home)
+        stop(stage_a.member_home(home))
         raise
-    return values | {"$node_primary": node["id"], "$name_primary": node["name"]}
+    values |= {"$node_primary": node["id"], "$name_primary": node["name"]}
+    if options.remote_reach:
+        values["$remote_url"] = remote_url(options.url)
+    return values
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -209,10 +463,24 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--log", type=Path)
     parser.add_argument("--serve")
     parser.add_argument("--wait", type=float, default=120)
+    parser.add_argument(
+        "--member-admin",
+        type=Path,
+        help=f"the second node's ragon-admin, or {AUTO} for the rig's own",
+    )
+    parser.add_argument(
+        "--teardown", action="store_true", help="with --stop: also remove the second node's home"
+    )
+    parser.add_argument("--remote-reach", action="store_true", help="also print $remote_url")
+    parser.add_argument("--member-name", default=MEMBER_NAME)
+    parser.add_argument("--sshd", default=SSHD)
     options = parser.parse_args(argv)
     options.home = options.home.resolve()
     if options.stop:
         stop(options.home)
+        if options.teardown:
+            # The run's end: the second node is a throwaway, so its home goes (a marked one only).
+            remove_member(options.home)
         return 0
     if not (options.url and options.log and options.serve):
         parser.error("--url, --log and --serve are needed to rebuild")

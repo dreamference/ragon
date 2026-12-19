@@ -50,7 +50,7 @@ import {
   parseJobRecord,
 } from "./pages/jobs/jobs";
 import type { Action, AdminOperationState, AdminOperationStatus, AdminTransport, AskCancelReceipt, AskCancelResult, AskCancelState, AskFleetMember, AskPageInput, AskRefusal, AskReview, AskReviewRequest, IdleLockState, Inputs, Job, JobState, NodeInfo, Request, Result, StepUpRequired } from "./transport";
-import { AdminAnswerError } from "./transport";
+import { AdminAnswerError, InsecureOriginError } from "./transport";
 import { sendOnV1, stepUpRequest, withBools, withLegacyConfirm } from "./v1Send";
 
 registerSidecarsHelp(helpEn);
@@ -460,6 +460,8 @@ function nodesFrom(answer: ObjectValue): NodeInfo[] {
     return {
       id: node.id,
       name: node.name,
+      ...(typeof answer.publicCertificateWarning === "string" && answer.publicCertificateWarning.length <= 1024
+        ? { publicCertificateWarning: answer.publicCertificateWarning } : {}),
       state,
       ...(cap ? { hasSource: cap.hasSource, sources: { codex: cap.codex, desktop: cap.desktop } } : {}),
     };
@@ -732,6 +734,18 @@ const subjectFields: Record<string, string> = {
 function formatChoices(value: string | string[], choiceLabel = (item: string) => item): string {
   return Array.isArray(value) ? value.map(choiceLabel).join(", ") : choiceLabel(value);
 }
+
+/**
+ * The catalogue forms the Ask reference registers as page controls. The shell renders every offered catalogue form,
+ * but only these are the box's destinations and proposals so far: the Nodes area's remove dialog (RQ-44.1), which
+ * the spec §18.3 cases propose with a typed name and step-up. Without it the reference said no page presents
+ * `node.remove`, and the box only explained the command.
+ */
+export const ASK_CATALOGUE_FORMS: readonly string[] = ["node.remove"];
+
+/** The registered catalogue forms as the shell builds them from the released catalogue. */
+export const askCatalogueForms = (): Action[] => catalogueForms(
+  Object.fromEntries(ASK_CATALOGUE_FORMS.map(id => [id, { risk: POLICY.adminActions.actions[id].risk }])), [], []);
 
 function catalogueForms(offered: ObjectValue, presented: Action[], nodes: NodeInfo[]): Action[] {
   const nodeNames = new Map(nodes.map(node => [node.id, node.name]));
@@ -1139,6 +1153,8 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
     async stepUp({ node, action, inputs, ask }, proof) {
       known(node);
       if (!accounts) return proof;
+      // Browsers expose crypto.subtle only on https and loopback; refuse visibly rather than throw a TypeError.
+      if (!globalThis.crypto?.subtle) throw new InsecureOriginError();
       const rawEncoded = await encodeInputs(ask ? inputs : withBools(action, inputs), declaredInputsOf(action));
       const normalized = ask ? canonicalizeActionInputs(action, rawEncoded) : rawEncoded;
       const encoded = new TextEncoder().encode(JSON.stringify(normalized));

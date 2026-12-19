@@ -566,8 +566,9 @@ def test_a_fresh_home_opens_on_the_composer(tmp_path: Path, workspace: Path):
 # Command-line subcommands. The launcher answers these before it looks for a model server, so they
 # need only the built binary.
 
-HIDDEN_SUBCOMMANDS = ("cloud", "remote-control")
-REFUSED_SUBCOMMANDS = ("cloud", "cloud-tasks")
+# `ragon cloud` is shown and answered by the primary (spec 7.5, patch 0006 removed); the launcher
+# refuses no subcommand now (REMOVED_COMMANDS is empty).
+SHOWN_SUBCOMMANDS = ("cloud", "remote-control")  # remote-control: spec 7.4, patch 0007 re-pointed
 
 
 def _ragon(tmp_path: Path, *args: str) -> subprocess.CompletedProcess:
@@ -603,32 +604,19 @@ def test_help_lists_only_what_ragon_offers(tmp_path: Path):
         if line.startswith("  ") and line.split()
     }
     assert {"exec", "resume", "update"} <= listed
-    assert not listed & set(HIDDEN_SUBCOMMANDS), (
-        f"hidden subcommands are listed: {sorted(listed & set(HIDDEN_SUBCOMMANDS))}"
+    assert set(SHOWN_SUBCOMMANDS) <= listed, (
+        f"{SHOWN_SUBCOMMANDS} missing from the help: {sorted(listed)}"
     )
 
 
 @needs_ragon
-@pytest.mark.parametrize("name", REFUSED_SUBCOMMANDS)
-def test_openai_hosted_subcommands_are_refused(tmp_path: Path, name: str):
-    # Refused by the launcher before Codex parses anything, so no sign-in or cloud request starts.
-    result = _ragon(tmp_path, name)
-    assert result.returncode != 0
-    assert f"`ragon {name}` is not available" in result.stderr, result.stdout + result.stderr
-
-
-@needs_ragon
-@pytest.mark.parametrize(
-    "args", [("-c", "x=1", "cloud"), ("--oss", "cloud"), ("-cx=1", "cloud-tasks")]
-)
-def test_refusal_is_not_bypassed_by_options_before_the_subcommand(
-    tmp_path: Path, args: tuple[str, ...]
-):
-    # The launcher once checked only the first argument, so any option in front of a refused
-    # subcommand let it start.
-    result = _ragon(tmp_path, *args)
-    assert result.returncode != 0
-    assert f"`ragon {args[-1]}` is not available" in result.stderr, result.stdout + result.stderr
+@pytest.mark.parametrize("name", ["cloud", "cloud-tasks"])
+def test_cloud_is_not_refused_by_the_launcher(tmp_path: Path, name: str):
+    # Spec 7.5: `ragon cloud` passes through to Codex (backed by the primary), also behind options.
+    for args in ((name, "--help"), ("-c", "x=1", name, "--help")):
+        result = _ragon(tmp_path, *args)
+        assert "is not available" not in result.stderr, result.stdout + result.stderr
+        assert result.returncode == 0, result.stdout + result.stderr
 
 
 @needs_ragon

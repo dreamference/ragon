@@ -105,7 +105,8 @@ export function AskReview({ proposal, state, outcome, words, transport, session,
     const area = resolved.action?.area;
     const nodeId = resolved.node?.id;
     return <div className="ask-note" data-testid="ask-unavailable">
-      <p>{t(!resolved.ok && resolved.reason === "secret" ? "admin.ask.review.secretField" : "admin.ask.review.blocked")}</p>
+      <p>{t(!resolved.ok && resolved.reason === "secret" ? "admin.ask.review.secretField"
+        : !resolved.ok && resolved.reason === "inputs" ? "admin.ask.review.noMatch" : "admin.ask.review.blocked")}</p>
       {area && nodeId && <button type="button" onClick={() => openArea(area, nodeId)}>{t("admin.ask.review.onPage")}</button>}
     </div>;
   }

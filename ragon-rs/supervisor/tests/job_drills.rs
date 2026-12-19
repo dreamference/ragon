@@ -160,7 +160,8 @@ fn a_job_outlives_the_session_that_sent_it() {
     let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let server = |words: &[&str], engine: bool| {
         let mut command = Command::new(SUPERVISOR);
-        command.arg("server").args(words).arg("--state-dir").arg(&state).args(["--port", &port.to_string()]);
+        let name = format!("drill-jobs-{}-{port}", std::process::id());
+        command.arg("server").args(words).args(["--name", &name]).arg("--state-dir").arg(&state).args(["--port", &port.to_string()]);
         if engine {
             command.arg("--jobs-dir").arg(&jobs).args(["--", ENGINE, "--port", &port.to_string()]);
         }

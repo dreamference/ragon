@@ -106,3 +106,167 @@ mod tests {
         assert_eq!(attempt_timeout("stub"), Duration::from_secs(8));
     }
 }
+
+#[cfg(test)]
+mod behaviour {
+    use super::*;
+    use crate::{Category, EngineCtx, EngineError};
+    use async_trait::async_trait;
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex as StdMutex};
+
+    struct Stub {
+        id: &'static str,
+        key: bool,
+        script: StdMutex<Vec<Result<Vec<RawResult>, EngineError>>>,
+        calls: Arc<StdMutex<u32>>,
+    }
+
+    #[async_trait]
+    impl Engine for Stub {
+        fn id(&self) -> &'static str {
+            self.id
+        }
+        fn categories(&self) -> &'static [Category] {
+            &[Category::General]
+        }
+        fn needs_key(&self) -> bool {
+            self.key
+        }
+        async fn search(&self, _: &Query, _: &EngineCtx) -> Result<Vec<RawResult>, EngineError> {
+            *self.calls.lock().unwrap() += 1;
+            let mut script = self.script.lock().unwrap();
+            if script.is_empty() {
+                Ok(vec![])
+            } else {
+                script.remove(0)
+            }
+        }
+    }
+
+    fn slot(
+        key: bool,
+        script: Vec<Result<Vec<RawResult>, EngineError>>,
+    ) -> (Slot, Arc<StdMutex<u32>>) {
+        let calls = Arc::new(StdMutex::new(0));
+        let engine = Stub {
+            id: "stub",
+            key,
+            script: StdMutex::new(script),
+            calls: calls.clone(),
+        };
+        (Slot::new(Box::new(engine)), calls)
+    }
+
+    fn query() -> Query {
+        Query {
+            q: "x".into(),
+            categories: vec![Category::General],
+            language: "auto".into(),
+            time_range: None,
+            pageno: 1,
+        }
+    }
+
+    fn ctx() -> EngineCtx {
+        EngineCtx::new(BTreeMap::new()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_engine_that_needs_a_key_is_not_called_without_one() {
+        let (slot, calls) = slot(true, vec![]);
+        assert_eq!(
+            slot.run(&query(), &ctx()).await.unwrap_err(),
+            "API key required"
+        );
+        assert_eq!(*calls.lock().unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_forbidden_or_rate_limited_answer_suspends_the_engine_and_later_calls_do_not_reach_it()
+     {
+        for code in [401, 402, 403, 407, 429, 451, 511] {
+            let (slot, calls) = slot(false, vec![Err(EngineError::Http(code))]);
+            assert_eq!(
+                slot.run(&query(), &ctx()).await.unwrap_err(),
+                "Suspended: access denied",
+                "{code}"
+            );
+            assert_eq!(slot.state(), ("suspended", Some("access denied")));
+            assert_eq!(
+                slot.run(&query(), &ctx()).await.unwrap_err(),
+                "Suspended: access denied"
+            );
+            assert_eq!(
+                *calls.lock().unwrap(),
+                1,
+                "{code}: the second call never reached the engine"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refusal_with_a_short_retry_after_is_still_held_for_fifteen_minutes() {
+        let refused = EngineError::Refused {
+            retry_after: Some(Duration::from_secs(1)),
+        };
+        let (slot, _) = slot(false, vec![Err(refused)]);
+        assert!(slot.run(&query(), &ctx()).await.is_err());
+        let until = slot.suspension.lock().await.until.unwrap();
+        assert!(
+            until > Instant::now() + Duration::from_secs(800),
+            "retry_after below the floor is raised to 900 s"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_server_error_is_retried_once_and_a_second_one_suspends_for_thirty_seconds() {
+        let (slot, calls) = slot(false, vec![Err(EngineError::Http(503)), Ok(vec![])]);
+        assert!(slot.run(&query(), &ctx()).await.unwrap().is_empty());
+        assert_eq!(*calls.lock().unwrap(), 2);
+        let (slot, calls) = slot_twice();
+        assert_eq!(
+            slot.run(&query(), &ctx()).await.unwrap_err(),
+            "Suspended: upstream unavailable"
+        );
+        assert_eq!(*calls.lock().unwrap(), 2);
+        let until = slot.suspension.lock().await.until.unwrap();
+        assert!(until <= Instant::now() + Duration::from_secs(30));
+    }
+
+    fn slot_twice() -> (Slot, Arc<StdMutex<u32>>) {
+        slot(
+            false,
+            vec![Err(EngineError::Http(500)), Err(EngineError::Http(599))],
+        )
+    }
+
+    #[tokio::test]
+    async fn other_client_errors_and_parse_errors_are_reported_without_suspending() {
+        let (slot, calls) = slot(
+            false,
+            vec![
+                Err(EngineError::Http(404)),
+                Err(EngineError::Parse("secret-key=abc".into())),
+            ],
+        );
+        assert_eq!(slot.run(&query(), &ctx()).await.unwrap_err(), "HTTP 404");
+        let error = slot.run(&query(), &ctx()).await.unwrap_err();
+        assert_eq!(
+            error, "Invalid provider response",
+            "a parse diagnostic is never echoed"
+        );
+        assert_eq!(slot.state(), ("ready", None));
+        assert_eq!(*calls.lock().unwrap(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_suspension_that_has_run_out_lets_the_next_call_through() {
+        let (slot, calls) = slot(false, vec![Err(EngineError::Http(429)), Ok(vec![])]);
+        assert!(slot.run(&query(), &ctx()).await.is_err());
+        slot.suspension.lock().await.until = Some(Instant::now() - Duration::from_secs(1));
+        assert_eq!(slot.state(), ("ready", None));
+        assert!(slot.run(&query(), &ctx()).await.unwrap().is_empty());
+        assert_eq!(*calls.lock().unwrap(), 2);
+    }
+}

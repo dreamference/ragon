@@ -103,6 +103,28 @@ impl ProviderPacer {
         self.interval
     }
 
+    /// Records that a request to the provider has finished at `now`: the provider saw it no later
+    /// than this, so the next slot opens a full interval after it. Dispatch-time spacing alone lets
+    /// a slow first connect shorten the gap the provider observes between two requests.
+    pub(super) fn note_completed(&self, provider_id: &'static str) {
+        self.note_completed_at(provider_id, Instant::now());
+    }
+
+    pub(super) fn note_completed_at(&self, provider_id: &'static str, now: Instant) {
+        let mut guard = self
+            .next_allowed
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let earliest = now + self.interval;
+        match guard.get_mut(provider_id) {
+            Some(next) if *next < earliest => *next = earliest,
+            Some(_) => {}
+            None => {
+                guard.insert(provider_id, earliest);
+            }
+        }
+    }
+
     pub(super) fn acquire(&self, provider_id: &'static str) -> PacedSlot<'_> {
         self.acquire_at(provider_id, Instant::now())
     }
@@ -646,6 +668,26 @@ mod tests {
             classify_api_error_message("Unknown filter parameter"),
             EngineError::Parse("Unknown filter parameter".into())
         );
+    }
+
+    #[test]
+    fn a_completed_request_pushes_the_next_slot_a_full_interval_past_its_completion() {
+        let pacer = ProviderPacer::new(MIN_PROVIDER_INTERVAL);
+        let t0 = Instant::now();
+        let mut first = pacer.acquire_at("pubmed", t0);
+        first.dispatched = true;
+        drop(first);
+
+        let done = t0 + Duration::from_millis(40);
+        pacer.note_completed_at("pubmed", done);
+        let second = pacer.acquire_at("pubmed", done);
+        assert_eq!(second.wait_from(done), Duration::from_secs(10));
+        drop(second);
+
+        // A completion never pulls a later reservation forward, and other providers are untouched.
+        pacer.note_completed_at("pubmed", t0);
+        let other = pacer.acquire_at("arxiv", done);
+        assert_eq!(other.wait_from(done), Duration::ZERO);
     }
 
     #[test]

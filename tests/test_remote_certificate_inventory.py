@@ -113,7 +113,7 @@ def test_inventory_uses_issuer_scope_for_the_configured_name(overlay, box_only):
 
 def test_overlay_anchor_requires_critical_dns_scope(local_node, monkeypatch):
     issuer = RemoteCertificateAuthority
-    monkeypatch.setattr(issuer, "constraints", lambda scope: f"permitted;DNS:{scope}")
+    monkeypatch.setattr(issuer, "constraints", lambda hosts: f"permitted;DNS:{hosts[0]}")
     assert issuer.ensure("example.test")
     assert issuer.permits(BOX)
     RemoteSettings.write({"dns_name": BOX, "overlay_name": RemoteSettings.overlay_name(NODE_ID)})
@@ -292,7 +292,7 @@ def test_overlay_anchor_excluded_subtree_takes_precedence_over_permitted_scope(
     monkeypatch.setattr(
         issuer,
         "constraints",
-        lambda scope: f"critical,permitted;DNS:.{scope},excluded;DNS:{BOX}",
+        lambda hosts: f"critical,permitted;DNS:.{hosts[0]},excluded;DNS:{BOX}",
     )
     assert issuer.ensure("example.test")
     assert issuer.permits(BOX)

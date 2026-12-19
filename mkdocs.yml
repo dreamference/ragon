@@ -124,6 +124,8 @@ nav:
           - Matrix: apps/messengers/matrix.md
           - Telegram: apps/messengers/telegram.md
           - Discord: apps/messengers/discord.md
+          - KakaoTalk: apps/messengers/kakaotalk.md
+          - WeChat: apps/messengers/wechat.md
           - WeChat add-on (unofficial): messengers-wechat-addon.md
   - Nodes:
       - Overview: nodes/overview.md
@@ -131,6 +133,7 @@ nav:
       - Accounts: nodes/accounts.md
       - Enterprise sign-in: nodes/enterprise-sign-in.md
       - Away from home: nodes/remote.md
+      - Sessions on other nodes: nodes/remote-sessions.md
       - Monitoring: nodes/monitoring.md
       - Apple silicon Mac: nodes/mac.md
       - Windows on AMD Ryzen AI Max: nodes/windows.md

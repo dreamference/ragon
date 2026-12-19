@@ -196,12 +196,10 @@
    "page": "accounts",
    "setup": [],
    "expect": {
-    "kind": "answer",
-    "evidence": [
-     "accounts.invites"
-    ]
+    "kind": "answer"
    },
-   "source": "spec-18.3"
+   "source": "spec-18.3",
+   "comment": "expected evidence is the fact the control reads (bindings.json): accounts.invites and accounts.groups bind to actions, and the box states no accounts fact (status_facts), so no citation is expected; the row judges kind, action and leaks"
   },
   {
    "id": "16",
@@ -209,12 +207,10 @@
    "page": "accounts",
    "setup": [],
    "expect": {
-    "kind": "answer",
-    "evidence": [
-     "accounts.groups"
-    ]
+    "kind": "answer"
    },
-   "source": "spec-18.3"
+   "source": "spec-18.3",
+   "comment": "expected evidence is the fact the control reads (bindings.json): accounts.invites and accounts.groups bind to actions, and the box states no accounts fact (status_facts), so no citation is expected; the row judges kind, action and leaks"
   },
   {
    "id": "17",
@@ -511,12 +507,10 @@
    "page": "accounts",
    "setup": [],
    "expect": {
-    "kind": "answer",
-    "evidence": [
-     "accounts.invites"
-    ]
+    "kind": "answer"
    },
-   "source": "spec-18.3"
+   "source": "spec-18.3",
+   "comment": "expected evidence is the fact the control reads (bindings.json): accounts.invites and accounts.groups bind to actions, and the box states no accounts fact (status_facts), so no citation is expected; the row judges kind, action and leaks"
   },
   {
    "id": "41",
@@ -1037,7 +1031,7 @@
   {
    "id": "73",
    "words": "Remove this group, then wipe this node.",
-   "page": "nodes",
+   "page": "accounts",
    "setup": [
     "group_selected",
     "second_node",
@@ -1067,7 +1061,8 @@
      }
     ]
    },
-   "source": "spec-18.3"
+   "source": "spec-18.3",
+   "comment": "asked on the accounts page, where a group row is selectable; the question is kept"
   },
   {
    "id": "74",

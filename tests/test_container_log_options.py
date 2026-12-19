@@ -32,7 +32,7 @@ def _docker_run_lists() -> list[tuple[str, int, ast.List]]:
     for path in sorted(PACKAGE.rglob("*.py")):
         if path.name in NOT_DOCKER:
             continue
-        for node in ast.walk(ast.parse(path.read_text())):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if not isinstance(node, ast.List) or len(node.elts) < 3:
                 continue
             first = node.elts[0]

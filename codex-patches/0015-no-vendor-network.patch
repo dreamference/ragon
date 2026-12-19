@@ -1,7 +1,7 @@
 diff --git a/codex-rs/core-plugins/src/manager.rs b/codex-rs/core-plugins/src/manager.rs
 --- a/codex-rs/core-plugins/src/manager.rs
 +++ b/codex-rs/core-plugins/src/manager.rs
-@@ -732,3 +732,5 @@ impl PluginsManager {
+@@ -732,3 +732,5 @@
      ) {
 -        if config.plugins_enabled
 +        // Ragon: no startup sync of OpenAI's curated plugins from github.com / chatgpt.com.
@@ -11,17 +11,17 @@ diff --git a/codex-rs/core-plugins/src/manager.rs b/codex-rs/core-plugins/src/ma
 diff --git a/codex-rs/core-plugins/src/remote_legacy.rs b/codex-rs/core-plugins/src/remote_legacy.rs
 --- a/codex-rs/core-plugins/src/remote_legacy.rs
 +++ b/codex-rs/core-plugins/src/remote_legacy.rs
-@@ -127,2 +127,6 @@ pub async fn fetch_remote_featured_plugin_ids(
+@@ -127,2 +127,6 @@
  ) -> Result<Vec<String>, RemotePluginFetchError> {
 +    // Ragon: no "featured plugins" request to chatgpt.com.
-+    if true {
++    if config.chatgpt_base_url.contains("chatgpt.com") {
 +        return Ok(Vec::new());
 +    }
      let base_url = config.chatgpt_base_url.trim_end_matches('/');
 diff --git a/codex-rs/otel/src/config.rs b/codex-rs/otel/src/config.rs
 --- a/codex-rs/otel/src/config.rs
 +++ b/codex-rs/otel/src/config.rs
-@@ -19,3 +19,4 @@ pub(crate) fn resolve_exporter(exporter: &OtelExporter) -> OtelExporter {
+@@ -19,3 +19,4 @@
              // explicit exporter configuration.
 -            if cfg!(debug_assertions) {
 +            // Ragon: never export metrics to OpenAI's Statsig (ab.chatgpt.com), in any build.

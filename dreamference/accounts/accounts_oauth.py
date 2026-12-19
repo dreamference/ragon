@@ -16,6 +16,7 @@ from http import HTTPStatus
 from typing import Any, Final
 
 from dreamference.accounts.accounts_bindings import AccountsBindings
+from dreamference.accounts.accounts_control_watch import AccountsControlWatch
 from dreamference.accounts.accounts_device import GRANT_AUTH_CODE, GRANT_DEVICE, AccountsDevice
 from dreamference.accounts.accounts_enterprise_enforcement import (
     APPROVAL_REFUSED_CODE,
@@ -50,6 +51,7 @@ from dreamference.accounts.accounts_jwt import ACCESS_LIFETIME_S, RAGON_AUTH_CLA
 from dreamference.accounts.accounts_limit_routes import LOCKS_PATH, AccountsLimitRoutes
 from dreamference.accounts.accounts_limiter import DEVICE, AccountsLimiter
 from dreamference.accounts.accounts_limiter import LOCKED as LIMIT_LOCKED
+from dreamference.accounts.accounts_plugin_mirror import AccountsPluginMirror
 from dreamference.accounts.accounts_remote_policy import (
     FEEDBACK_PATH,
     SITE_ROLE,
@@ -153,7 +155,7 @@ GET: Final[str] = "GET"
 POST: Final[str] = "POST"
 DELETE: Final[str] = "DELETE"
 
-Answer = tuple[int, dict[str, str], dict[str, Any]]
+Answer = tuple[int, dict[str, str], Any]
 Route = Callable[[dict[str, str], bytes], Answer]
 
 
@@ -201,6 +203,7 @@ class AccountsOauth:
         self.step_up = AccountsStepUp(store, log=self.log)
         self.usage = AccountsUsage(store)
         self.rotation = RefreshRotation(store)
+        self.plugins = AccountsPluginMirror(self)
         # The fixed routes: path -> (the methods allowed, the answer).
         self.routes: dict[str, tuple[tuple[str, ...], Route]] = {
             "/.well-known/jwks.json": ((GET,), lambda _h, _b: (200, {}, self.signer.jwks())),
@@ -232,6 +235,9 @@ class AccountsOauth:
             USAGE_PATH: ((GET,), self.usage_read),
             USAGE_PATH + "/unauthenticated": ((GET, POST), self.usage_unauthenticated),
         }
+        # An administrator's read-only watch of a remote-control host (ruling S23).
+        self.control_watch = AccountsControlWatch(self)
+        self.routes.update(self.control_watch.routes())
         # Company sign-in; `enterprise.identity` is where other work plugs in.
         self.enterprise = AccountsEnterpriseMemberFlow(
             AccountsEnterpriseStore(store),
@@ -399,6 +405,8 @@ class AccountsOauth:
             )
         if route == ME_PATH or route.startswith(ME_PATH + "/"):
             return self.me(method, route, headers, body)
+        if AccountsPluginMirror.handles(route):
+            return self.plugins.handle(method, route, headers)
         return self.api_error(404, "unknown_url", f"Unknown path {route}.")
 
     @classmethod

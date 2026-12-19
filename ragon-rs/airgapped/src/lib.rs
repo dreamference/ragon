@@ -1005,6 +1005,119 @@ pub fn host_sockets_in(root: &Path, runtime: Option<&Path>) -> Vec<PathBuf> {
     found
 }
 
+const CLOUD_URL_ERR: &str = "CODEX_CLOUD_TASKS_BASE_URL must name a non-vendor HTTPS primary origin (or loopback HTTP), without user information, a query, or a fragment";
+
+/// Normalizes a primary cloud-task base URL: trims trailing slashes and appends `/backend-api`
+/// when the URL names an origin root with no path.
+pub fn normalize_cloud_tasks_base_url(input: &str) -> String {
+    let mut base = input.trim_end_matches('/').to_string();
+    if let Some((_, rest)) = base.split_once("://")
+        && !rest.contains('/')
+    {
+        base.push_str("/backend-api");
+    }
+    base
+}
+
+fn is_vendor_cloud_host(host: &str) -> bool {
+    // A fully qualified name may end in dots (`chatgpt.com.`): it is the same host.
+    let host = host.trim_end_matches('.');
+    ["chatgpt.com", "openai.com", "chatgpt-staging.com"]
+        .iter()
+        .any(|domain| host == *domain || host.ends_with(&format!(".{domain}")))
+}
+
+fn parse_cloud_authority(authority: &str) -> Option<(String, bool)> {
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    if authority.starts_with('[') {
+        let end = authority.find(']')?;
+        let raw_v6 = &authority[1..end];
+        let addr = raw_v6.parse::< std::net::Ipv6Addr >().ok()?;
+        let after = &authority[end + 1..];
+        if !after.is_empty() {
+            let port = after.strip_prefix(':')?;
+            if !port.bytes().all(|b| b.is_ascii_digit()) || port.parse::<u16>().ok()? == 0 {
+                return None;
+            }
+        }
+        return Some((raw_v6.to_ascii_lowercase(), addr.is_loopback()));
+    }
+    if authority.matches(':').count() > 1 {
+        return None;
+    }
+    let (raw_host, port_opt) = match authority.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (authority, None),
+    };
+    if let Some(port) = port_opt
+        && (port.is_empty()
+            || !port.bytes().all(|b| b.is_ascii_digit())
+            || port.parse::<u16>().ok()? == 0)
+    {
+        return None;
+    }
+    if raw_host.is_empty()
+        || raw_host.starts_with('-')
+        || raw_host.ends_with('-')
+        || !raw_host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+    {
+        return None;
+    }
+    let host = raw_host.to_ascii_lowercase();
+    let loopback = host == "localhost"
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    Some((host, loopback))
+}
+
+/// Validates `CODEX_CLOUD_TASKS_BASE_URL` for `ragon cloud`: allows the user's primary gate over
+/// HTTPS (any valid port) or loopback HTTP, and refuses vendor hosts and remote plain HTTP.
+pub fn validate_cloud_tasks_base_url(input: &str) -> Result<String, &'static str> {
+    if input.is_empty()
+        || input.trim() != input
+        || input.contains('?')
+        || input.contains('#')
+        || input.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(CLOUD_URL_ERR);
+    }
+    let Some((raw_scheme, rest)) = input.split_once("://") else {
+        return Err(CLOUD_URL_ERR);
+    };
+    let scheme = raw_scheme.to_ascii_lowercase();
+    let (authority, path) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, ""),
+    };
+    if path.split('/').any(|seg| seg == "..") {
+        return Err(CLOUD_URL_ERR);
+    }
+    let Some((host, loopback)) = parse_cloud_authority(authority) else {
+        return Err(CLOUD_URL_ERR);
+    };
+    if is_vendor_cloud_host(&host) {
+        return Err(CLOUD_URL_ERR);
+    }
+    let allowed = match scheme.as_str() {
+        "https" => true,
+        "http" => loopback,
+        _ => false,
+    };
+    if !allowed {
+        return Err(CLOUD_URL_ERR);
+    }
+    let clean_path = if path == "/" { "" } else { path };
+    Ok(normalize_cloud_tasks_base_url(&format!(
+        "{scheme}://{}{clean_path}",
+        authority.to_ascii_lowercase()
+    )))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1874,5 +1987,56 @@ mod tests {
         for id in ["", "..", "../../etc/passwd", "a/b", "a.b"] {
             assert!(!seal_file_name(id), "{id:?}");
         }
+    }
+
+    #[test]
+    fn cloud_tasks_url_accepts_primary_https_and_loopback_http_and_refuses_vendors() {
+        assert_eq!(
+            validate_cloud_tasks_base_url("https://primary.node.internal:8000/backend-api").unwrap(),
+            "https://primary.node.internal:8000/backend-api"
+        );
+        assert_eq!(
+            validate_cloud_tasks_base_url("https://192.0.2.10:8443/").unwrap(),
+            "https://192.0.2.10:8443/backend-api"
+        );
+        assert_eq!(
+            validate_cloud_tasks_base_url("http://127.0.0.1:8000/backend-api").unwrap(),
+            "http://127.0.0.1:8000/backend-api"
+        );
+        assert_eq!(
+            validate_cloud_tasks_base_url("http://[::1]:8000").unwrap(),
+            "http://[::1]:8000/backend-api"
+        );
+        assert_eq!(
+            validate_cloud_tasks_base_url("http://localhost:8000/backend-api/").unwrap(),
+            "http://localhost:8000/backend-api"
+        );
+        for bad in [
+            "https://chatgpt.com/backend-api",
+            "https://chat.openai.com/backend-api",
+            "https://chatgpt-staging.com/backend-api",
+            "https://api.openai.com/backend-api",
+            "https://chatgpt.com./backend-api",
+            "https://CHAT.OpenAI.com../backend-api",
+            "http://10.0.0.5:8000/backend-api",
+            "http://primary.node.internal:8000/backend-api",
+            "https://user:pass@primary.node.internal:8000/backend-api",
+            "https://primary.node.internal:8000/backend-api?x=1",
+            "https://primary.node.internal:8000/backend-api#frag",
+            "https://primary.node.internal:8000/../etc",
+            " https://primary.node.internal:8000/backend-api",
+        ] {
+            assert!(validate_cloud_tasks_base_url(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn cloud_base_url_normalizing_trims_slashes_and_adds_backend_api_to_a_bare_origin() {
+        assert_eq!(normalize_cloud_tasks_base_url("https://node.internal:8000"), "https://node.internal:8000/backend-api");
+        assert_eq!(normalize_cloud_tasks_base_url("https://node.internal:8000///"), "https://node.internal:8000/backend-api");
+        assert_eq!(normalize_cloud_tasks_base_url("https://node.internal/api/"), "https://node.internal/api");
+        assert_eq!(normalize_cloud_tasks_base_url("https://node.internal/backend-api"), "https://node.internal/backend-api");
+        // No scheme separator: nothing to append to.
+        assert_eq!(normalize_cloud_tasks_base_url("node.internal/"), "node.internal");
     }
 }

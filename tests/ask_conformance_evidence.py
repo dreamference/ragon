@@ -25,6 +25,7 @@ except ImportError:  # Windows: the account's home is the user profile
 MARKER = ".ask-conformance-seed"
 PREFIX = "askconf-"
 DOWN = "down"
+BUSY = "busy"
 
 
 def account_homes() -> set[Path]:
@@ -134,7 +135,8 @@ class RecordingProxy:
         target = urllib.parse.urlsplit(upstream)
         self.log = Path(log)
         self.log.touch()
-        # "down": the request is recorded and the connection closed, as a dead model server.
+        # "down": the request is recorded and the connection closed, as a dead model server;
+        # "busy": it is recorded and answered 503, as a saturated one.
         self.fault: str | None = None
         proxy = self
         lock = threading.Lock()
@@ -156,6 +158,9 @@ class RecordingProxy:
                     handle.write(json.dumps(line) + "\n")
                 if proxy.fault == DOWN:
                     self.close_connection = True
+                    return
+                if proxy.fault == BUSY:
+                    self.send_error(503)  # a saturated model server
                     return
                 connection = http.client.HTTPConnection(target.hostname, target.port, timeout=600)
                 headers = {

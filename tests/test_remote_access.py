@@ -32,6 +32,7 @@ import urllib.request
 import pytest
 
 from dreamference.node import NodeServiceFile
+from dreamference.node.service_key import is_private_path
 from dreamference.remote import (
     RemoteAccess,
     RemoteBox,
@@ -94,10 +95,10 @@ def test_private_files_are_0600_in_a_0700_folder_and_remote_json_needs_a_box():
 def test_a_private_write_that_fails_leaves_the_old_file_whole():
     """remote.json was truncated before the new text was written: a failed write lost the record."""
     RemoteSettings.write({"dns_name": BOX, "overlay_name": "x"})
-    before = RemoteSettings.path("remote.json").read_text()
+    before = RemoteSettings.path("remote.json").read_text(encoding="utf-8")
     with pytest.raises(UnicodeEncodeError):
         RemoteSettings.write_private("remote.json", "\udc80")
-    assert RemoteSettings.path("remote.json").read_text() == before
+    assert RemoteSettings.path("remote.json").read_text(encoding="utf-8") == before
     assert RemoteSettings.read()["dns_name"] == BOX
     assert sorted(p.name for p in RemoteSettings.folder().iterdir()) == ["remote.json"], (
         "no temporary file is left behind"
@@ -133,11 +134,12 @@ def test_the_ca_is_name_constrained_and_signs_only_what_it_may():
         ],
         capture_output=True,
         text=True,
+        encoding="utf-8",
     ).stdout
     assert (
         "Name Constraints: critical" in text
         and f"DNS:{BOX}" in text
-        and "DNS:netbird.selfhosted" in text
+        and "netbird.selfhosted" not in text
     )
     assert "pathlen:0" in text
     assert RemoteCertificateAuthority.permits(BOX)
@@ -156,6 +158,7 @@ def test_the_ca_is_name_constrained_and_signs_only_what_it_may():
         ],
         capture_output=True,
         text=True,
+        encoding="utf-8",
     )
     assert verified.returncode == 0, verified.stderr
     assert oct(key.stat().st_mode & 0o777) == "0o600"
@@ -169,11 +172,11 @@ def test_a_certificate_for_the_overlay_name_is_kept_until_it_is_due():
     assert RemoteCertificateAuthority.ensure(BOX)
     first = RemoteCertificateAuthority.ensure_certificate("matrix", [name])
     assert first is not None
-    before = first[0].read_text()
+    before = first[0].read_text(encoding="utf-8")
     assert RemoteCertificateAuthority.ensure_certificate("matrix", [name]) == first
-    assert first[0].read_text() == before, "a valid certificate is not re-issued"
+    assert first[0].read_text(encoding="utf-8") == before, "a valid certificate is not re-issued"
     RemoteCertificateAuthority.ensure_certificate("matrix", [name], renew_before_days=10000)
-    assert first[0].read_text() != before, "one due for renewal is"
+    assert first[0].read_text(encoding="utf-8") != before, "one due for renewal is"
 
 
 @needs_openssl
@@ -207,6 +210,7 @@ def test_a_certificate_outside_the_constraints_does_not_verify():
         ],
         capture_output=True,
         text=True,
+        encoding="utf-8",
     )
     assert (
         verified.returncode != 0
@@ -214,10 +218,140 @@ def test_a_certificate_outside_the_constraints_does_not_verify():
     )
 
 
+def _wide_constraints(cls, _names):
+    return "critical,permitted;DNS:example.org,permitted;DNS:netbird.selfhosted"
+
+
+def _make_wide_ca(monkeypatch, names):
+    with monkeypatch.context() as wide:
+        wide.setattr(RemoteCertificateAuthority, "constraints", classmethod(_wide_constraints))
+        assert RemoteCertificateAuthority.ensure(names)
+
+
+@needs_openssl
+def test_the_wide_ca_report_fires_on_an_old_ca_and_not_on_a_new_one(monkeypatch):
+    assert not RemoteCertificateAuthority.is_wide([BOX]), "no CA, nothing to report"
+    _make_wide_ca(monkeypatch, [BOX])
+    assert RemoteCertificateAuthority.is_wide([BOX])
+    assert f"ragon-admin remote setup {BOX} --narrow-ca" in RemoteCertificateAuthority.wide_notice(
+        BOX
+    )
+
+
+@needs_openssl
+def test_a_narrow_ca_is_not_wide_in_any_order_or_case():
+    assert RemoteCertificateAuthority.ensure([BOX, "edge.example.org"])
+    assert not RemoteCertificateAuthority.is_wide(["EDGE.example.org", BOX])
+    assert RemoteCertificateAuthority.is_wide([BOX])
+
+
+def _permitted(path):
+    argv = ["openssl", "x509", "-in", str(path), "-noout", "-ext", "nameConstraints"]
+    out = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", check=True).stdout
+    return [line.strip()[4:] for line in out.splitlines() if line.strip().startswith("DNS:")]
+
+
+@needs_openssl
+def test_rotating_narrows_the_ca_keeps_the_key_private_and_the_leaf_chains_to_it(monkeypatch):
+    _make_wide_ca(monkeypatch, [BOX])
+    old_key = RemoteCertificateAuthority.ca_key().read_bytes()
+    assert RemoteCertificateAuthority.rotate([BOX])
+    assert _permitted(RemoteCertificateAuthority.ca_certificate()) == [BOX]
+    assert RemoteCertificateAuthority.ca_key().read_bytes() != old_key
+    assert not RemoteCertificateAuthority.is_wide([BOX])
+    folder = RemoteCertificateAuthority.ca_key().parent
+    if os.name == "nt":  # chmod is a no-op on NTFS: the owner-only ACL is the check there
+        assert is_private_path(RemoteCertificateAuthority.ca_key())
+        assert is_private_path(folder)
+    else:
+        assert oct(RemoteCertificateAuthority.ca_key().stat().st_mode & 0o777) == "0o600"
+        assert oct(folder.stat().st_mode & 0o777) == "0o700"
+    assert not [p for p in folder.iterdir() if p.suffix == ".new"]
+    certificate, _ = RemoteCertificateAuthority.issue("control-plane", [BOX])
+    verified = subprocess.run(
+        [
+            "openssl",
+            "verify",
+            "-CAfile",
+            str(RemoteCertificateAuthority.ca_certificate()),
+            str(certificate),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    assert verified.returncode == 0, verified.stdout + verified.stderr
+
+
+@needs_openssl
+def test_a_rotation_that_cannot_be_made_keeps_the_old_pair_and_leaves_nothing(monkeypatch):
+    _make_wide_ca(monkeypatch, [BOX])
+    before = (
+        RemoteCertificateAuthority.ca_certificate().read_bytes(),
+        RemoteCertificateAuthority.ca_key().read_bytes(),
+    )
+    monkeypatch.setattr(
+        RemoteCertificateAuthority,
+        "_make",
+        classmethod(lambda cls, hosts, key, certificate: (key.write_text("half"), False)[1]),
+    )
+    assert not RemoteCertificateAuthority.rotate([BOX])
+    assert (
+        RemoteCertificateAuthority.ca_certificate().read_bytes(),
+        RemoteCertificateAuthority.ca_key().read_bytes(),
+    ) == before
+    assert not list(RemoteCertificateAuthority.ca_key().parent.glob("*.new"))
+
+
+@needs_openssl
+def test_an_interrupted_rotation_never_leaves_a_key_without_its_certificate(monkeypatch):
+    # Killed before the key moved: both new files sit beside the untouched old pair.
+    _make_wide_ca(monkeypatch, [BOX])
+    folder = RemoteCertificateAuthority.ca_key().parent
+    before = (
+        RemoteCertificateAuthority.ca_certificate().read_bytes(),
+        RemoteCertificateAuthority.ca_key().read_bytes(),
+    )
+    (folder / "ca.key.new").write_text("half")
+    (folder / "ca.crt.new").write_text("half")
+    assert RemoteCertificateAuthority.ensure([BOX])
+    assert not list(folder.glob("*.new"))
+    assert (
+        RemoteCertificateAuthority.ca_certificate().read_bytes(),
+        RemoteCertificateAuthority.ca_key().read_bytes(),
+    ) == before
+
+    # Killed between the two moves: the new key is in place, its certificate still `.new`.
+    narrow_key, narrow_certificate = folder / "narrow.key", folder / "narrow.crt"
+    assert RemoteCertificateAuthority._make([BOX], narrow_key, narrow_certificate)
+    narrow_key.replace(RemoteCertificateAuthority.ca_key())
+    narrow_certificate.replace(folder / "ca.crt.new")
+    assert not RemoteCertificateAuthority._pair_matches(
+        RemoteCertificateAuthority.ca_certificate(), RemoteCertificateAuthority.ca_key()
+    ), "the torn state"
+    assert RemoteCertificateAuthority.ensure([BOX])
+    assert RemoteCertificateAuthority._pair_matches(
+        RemoteCertificateAuthority.ca_certificate(), RemoteCertificateAuthority.ca_key()
+    )
+    assert not list(folder.glob("*.new"))
+    assert not RemoteCertificateAuthority.is_wide([BOX])
+
+    # A stray new certificate that is not the key's is dropped, never moved in.
+    stray_key, stray_certificate = folder / "stray.key", folder / "stray.crt"
+    assert RemoteCertificateAuthority._make([BOX], stray_key, stray_certificate)
+    stray_certificate.replace(folder / "ca.crt.new")
+    stray_key.unlink()
+    assert RemoteCertificateAuthority.rotate([BOX])
+    assert RemoteCertificateAuthority._pair_matches(
+        RemoteCertificateAuthority.ca_certificate(), RemoteCertificateAuthority.ca_key()
+    )
+    assert not list(folder.glob("*.new"))
+
+
 def test_an_existing_ca_is_kept(monkeypatch):
     RemoteCertificateAuthority.ca_key().parent.mkdir(parents=True)
-    RemoteCertificateAuthority.ca_key().write_text("key")
-    RemoteCertificateAuthority.ca_certificate().write_text("cert")
+    RemoteCertificateAuthority.ca_key().write_text("key", encoding="utf-8")
+    RemoteCertificateAuthority.ca_certificate().write_text("cert", encoding="utf-8")
     monkeypatch.setattr(
         RemoteCertificateAuthority,
         "_run",
@@ -275,7 +409,9 @@ def test_a_failed_openssl_run_is_a_failure_not_a_ca_or_a_date(monkeypatch):
     assert not RemoteCertificateAuthority.ensure(BOX)
     assert RemoteCertificateAuthority.issue("relay", [BOX]) is None
     calls.clear()
-    RemoteCertificateAuthority.ca_certificate().write_text("a certificate with no key")
+    RemoteCertificateAuthority.ca_certificate().write_text(
+        "a certificate with no key", encoding="utf-8"
+    )
     assert not RemoteCertificateAuthority.ensure(BOX) and calls[0][:3] == [
         "openssl",
         "req",
@@ -373,9 +509,12 @@ def test_the_ca_scope_is_the_parent_of_the_box_name_unless_set():
     assert RemoteSettings.default_ca_scope("dreamference.ai") == "dreamference.ai"
     assert RemoteSettings.in_scope("remote.dreamference.ai", "dreamference.ai")
     assert not RemoteSettings.in_scope("remote.dreamference.ai.evil.org", "dreamference.ai")
-    assert RemoteCertificateAuthority.constraints("dreamference.ai") == (
-        "critical,permitted;DNS:dreamference.ai,permitted;DNS:netbird.selfhosted"
-    )
+    assert RemoteCertificateAuthority.constraints(
+        ["remote.dreamference.ai", "relay.dreamference.ai"]
+    ) == ("critical,permitted;DNS:remote.dreamference.ai,permitted;DNS:relay.dreamference.ai")
+    assert RemoteCertificateAuthority.hosts(["Remote.X.org.", "remote.x.org", ""]) == [
+        "remote.x.org"
+    ]
 
 
 def test_a_box_outside_the_given_scope_is_refused(seams, capsys):
@@ -488,7 +627,7 @@ def test_the_box_scripts_are_valid_bash(script, tmp_path):
         else RemoteBox.remove_script()
     )
     path = tmp_path / "s.sh"
-    path.write_text(text)
+    path.write_text(text, encoding="utf-8")
     assert subprocess.run(["bash", "-n", str(path)], capture_output=True).returncode == 0
 
 
@@ -525,7 +664,7 @@ def test_a_rerun_keeps_haproxy_recorded_as_installed_by_us(tmp_path):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     for name, body in {"apt-get": "exit 0", "haproxy": "exit 0"}.items():
-        (bin_dir / name).write_text(f"#!/bin/sh\n{body}\n")
+        (bin_dir / name).write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
         (bin_dir / name).chmod(0o755)
     manifest = tmp_path / "MANIFEST"
 
@@ -535,11 +674,11 @@ def test_a_rerun_keeps_haproxy_recorded_as_installed_by_us(tmp_path):
         subprocess.run(
             ["bash", "-euc", script], env={"PATH": f"{bin_dir}:/usr/bin:/bin"}, check=True
         )
-        return manifest.read_text()
+        return manifest.read_text(encoding="utf-8")
 
     assert run(with_haproxy=False) == "haproxy=installed\n"
     assert run(with_haproxy=True) == "haproxy=installed\n", "the second run keeps it ours"
-    manifest.write_text("")
+    manifest.write_text("", encoding="utf-8")
     assert run(with_haproxy=True) == "haproxy=present\n", (
         "a haproxy found on a fresh box is the owner's"
     )
@@ -683,7 +822,7 @@ def test_the_tunnel_unit_checks_the_box_and_fails_loudly():
 def test_the_known_hosts_file_holds_the_box_and_nothing_else():
     RemoteTunnel.write_known_host(BOX, HOST_KEY)
     assert (
-        RemoteTunnel.known_hosts().read_text()
+        RemoteTunnel.known_hosts().read_text(encoding="utf-8")
         == f"{BOX} ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBoxHostKey\n"
     )
 
@@ -696,7 +835,7 @@ def test_install_enables_and_restarts_the_user_unit(monkeypatch):
     assert RemoteTunnel.install(BOX)
     assert ["systemctl", "--user", "enable", "ragon-remote-tunnel.service"] in calls
     assert ["systemctl", "--user", "restart", "ragon-remote-tunnel.service"] in calls
-    assert RemoteTunnel.unit_path().read_text() == RemoteTunnel.render_unit(BOX)
+    assert RemoteTunnel.unit_path().read_text(encoding="utf-8") == RemoteTunnel.render_unit(BOX)
 
 
 # -- the node's own peer ----------------------------------------------------------------------------
@@ -755,7 +894,9 @@ def test_enrol_runs_one_root_script_and_deletes_it(monkeypatch):
     monkeypatch.setattr(
         RemoteNodePeer,
         "_run_root",
-        classmethod(lambda cls, script, purpose, yes: ran.append(script.read_text()) or True),
+        classmethod(
+            lambda cls, script, purpose, yes: ran.append(script.read_text(encoding="utf-8")) or True
+        ),
     )
     assert RemoteNodePeer.enrol(
         RemoteCertificateAuthority.ca_certificate(), "https://b:443", "K", NODE_ID, yes=True
@@ -995,7 +1136,7 @@ def test_setup_does_everything_in_order_and_records_names_only(seams):
     assert ("join", "https://relay.example.org:443", "KEY") in seams
     # Started plainly, once more allowing `/api/setup`'s token, then plainly again.
     assert [entry[1] for entry in seams if entry[0] == "start"] == [False, True, False]
-    assert ("ca", "example.org") in seams
+    assert ("ca", ["relay.example.org"]) in seams
     assert len(RemoteSettings.read_private("store-key")) == 44
     record = RemoteSettings.read()
     assert record["ca_scope"] == "example.org"
@@ -1006,10 +1147,10 @@ def test_setup_does_everything_in_order_and_records_names_only(seams):
     assert record["node_peer"] is True
     assert RemoteSettings.read_private("admin-token") == "nbp_year"
     assert len(RemoteSettings.read_private("relay-secret")) == 64
-    assert RemoteTunnel.known_hosts().read_text().startswith(BOX + " ssh-ed25519 ")
-    assert not re.search(r"\d+\.\d+\.\d+\.\d+", RemoteSettings.path("remote.json").read_text()), (
-        "no address is written"
-    )
+    assert RemoteTunnel.known_hosts().read_text(encoding="utf-8").startswith(BOX + " ssh-ed25519 ")
+    assert not re.search(
+        r"\d+\.\d+\.\d+\.\d+", RemoteSettings.path("remote.json").read_text(encoding="utf-8")
+    ), "no address is written"
 
 
 @contextlib.contextmanager
@@ -1025,7 +1166,7 @@ def _running_node_gate():
     from tests.test_model_gate_tls import run_gate, stop_gate
 
     folder = ModelGateTls.ensure()
-    root = (folder / CA_CERT).read_text()
+    root = (folder / CA_CERT).read_text(encoding="utf-8")
     assert ModelGateTls.stage(folder, GATE_DIR)
     gate = run_gate(GATE_DIR, GATE_DIR / STAGED_DIR)
     trust = ssl.create_default_context(cadata=root)
@@ -1050,10 +1191,10 @@ def test_setup_reissues_the_leaf_served_by_the_running_gate(seams, prefix, monke
     from dreamference.vllm_server.model_gate_tls import CA_CERT
 
     NodeIdentity.path().parent.mkdir(parents=True, exist_ok=True)
-    NodeIdentity.path().write_text(NODE_ID)
+    NodeIdentity.path().write_text(NODE_ID, encoding="utf-8")
     name = _label(prefix).rstrip(".")
     with _running_node_gate() as (served, folder):
-        root = (folder / CA_CERT).read_text()
+        root = (folder / CA_CERT).read_text(encoding="utf-8")
         original = served("localhost")
         if prefix != NODE_PEER_PREFIXES[0]:
             RemoteSettings.write({"dns_name": BOX, "overlay_name": name, "node_peer": True})
@@ -1063,7 +1204,7 @@ def test_setup_reissues_the_leaf_served_by_the_running_gate(seams, prefix, monke
         assert ("DNS", name) in renewed["subjectAltName"]
         other = _label(next(p for p in NODE_PEER_PREFIXES if p != prefix)).rstrip(".")
         assert ("DNS", other) not in renewed["subjectAltName"]
-        assert (folder / CA_CERT).read_text() == root
+        assert (folder / CA_CERT).read_text(encoding="utf-8") == root
         # A client without SNI still sees the renewed leaf under the same trust root.
         assert served(None)["serialNumber"] == renewed["serialNumber"]
         for owner, method in (
@@ -1100,7 +1241,7 @@ def test_failed_management_check_retries_the_enrolled_legacy_peer(
     from dreamference.vllm_server.model_gate_tls import ModelGateTls
 
     NodeIdentity.path().parent.mkdir(parents=True, exist_ok=True)
-    NodeIdentity.path().write_text(NODE_ID)
+    NodeIdentity.path().write_text(NODE_ID, encoding="utf-8")
     name = _label(NODE_PEER_PREFIXES[1]).rstrip(".")
     confirmed = {"dns_name": BOX, "overlay_name": name, "node_peer": True}
     RemoteSettings.write(confirmed)
@@ -1136,7 +1277,7 @@ def installed_node_peer(monkeypatch, ready_inventory):
     from dreamference.node.node_identity import NodeIdentity
 
     NodeIdentity.path().parent.mkdir(parents=True, exist_ok=True)
-    NodeIdentity.path().write_text(NODE_ID)
+    NodeIdentity.path().write_text(NODE_ID, encoding="utf-8")
     monkeypatch.setattr(RemoteNodePeer, "enrol", REAL_NODE_ENROL)
     monkeypatch.setattr(RemoteNodePeer, "installed", classmethod(lambda cls: True))
     return ready_inventory
@@ -1164,7 +1305,11 @@ def test_failed_recovery_withdraws_and_then_restores_the_served_name(
 
     def join(cls, script, purpose, yes):
         nonlocal reply
-        up = next(line for line in script.read_text().splitlines() if line.startswith("netbird up"))
+        up = next(
+            line
+            for line in script.read_text(encoding="utf-8").splitlines()
+            if line.startswith("netbird up")
+        )
         assert up.endswith(f" --hostname {hostname}")
         installed_node_peer.append(("join", hostname))
         if installed_node_peer.count(("join", hostname)) > 1:
@@ -1389,6 +1534,69 @@ def test_setup_wants_a_dns_name(seams, name):
     assert seams == []
 
 
+UNSAFE_HOSTS = [
+    ("ragon-ab.netbird.selfhosted", "starts with ragon-"),
+    ("mightling-ab.example.org", "starts with ragon- or mightling-"),
+    ("netbird.selfhosted", "is the overlay domain"),
+    ("vpn.netbird.selfhosted", "lies under the overlay domain"),
+    ("VPN.NetBird.Selfhosted.", "lies under the overlay domain"),
+    ("b\u00fccher.netbird.selfhosted", "lies under the overlay domain"),
+    ("xn--bcher-kva.netbird.selfhosted", "lies under the overlay domain"),
+    ("203.0.113.7", "IP address"),
+    ("2001:db8::1", "IP address"),
+    ("[2001:db8::1]", "IP address"),
+    ("localhost", "single label"),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("host,rule", UNSAFE_HOSTS)
+def test_an_unsafe_management_host_is_refused_by_setup_naming_its_rule(seams, capsys, host, rule):
+    assert RemoteAccess._setup_inputs(host, None, None) == (None, 2)
+    out = capsys.readouterr().out
+    assert (rule in out and "Nothing was set up" in out) or "is not a DNS name" in out
+    assert seams == []
+
+
+@pytest.mark.parametrize("host,rule", UNSAFE_HOSTS[:8])
+def test_the_one_host_rule_names_each_rule(host, rule):
+    assert rule in (RemoteSettings.unsafe_host_reason(host) or "")
+
+
+def test_the_one_host_rule_knows_the_bundles_own_overlay_domain():
+    assert "lies under the overlay domain mesh.example.org" in RemoteSettings.unsafe_host_reason(
+        "hub.mesh.example.org", ("mesh.example.org",)
+    )
+    assert "lies above the overlay domain mesh.example.org" in RemoteSettings.unsafe_host_reason(
+        "example.org", ("mesh.example.org.",)
+    )
+    for good in (
+        "relay.example.org",
+        "Relay.Example.Org.",
+        "remote.dreamference.ai",
+        "b\u00fccher.example.org",
+    ):
+        assert RemoteSettings.unsafe_host_reason(good, ("mesh.example.org",)) is None, good
+
+
+def test_the_relay_name_and_the_bundle_refuse_the_same_hosts(monkeypatch, capsys):
+    monkeypatch.setattr(RemoteSettings, "read", classmethod(lambda cls: {"dns_name": BOX}))
+    assert RemoteAccess.certificate_relay(name="relay.netbird.selfhosted") == 2
+    assert "lies under the overlay domain" in capsys.readouterr().out
+    minted = []
+    monkeypatch.setattr(
+        RemoteControlPlane, "setup_key", classmethod(lambda cls, *a, **k: minted.append(a))
+    )
+    for dns_name, rule in (
+        ("hub.netbird.selfhosted", "lies under"),
+        ("203.0.113.7", "IP address"),
+    ):
+        record = {"dns_name": dns_name, "overlay_name": "ragon-ab.netbird.selfhosted"}
+        assert RemoteAccess.bundle(record, "t", "ab", "c") is None
+        out = capsys.readouterr().out
+        assert "management host" in out and rule in out and "no bundle was made" in out
+    assert minted == [], "no setup key was minted for a refused host"
+
+
 def test_setup_refuses_on_a_machine_that_is_not_a_node(seams, monkeypatch):
     monkeypatch.setattr(RemoteAccess, "_node_id", classmethod(lambda cls: None))
     assert RemoteAccess.setup(BOX, yes=True) == 1 and seams == []
@@ -1421,7 +1629,7 @@ def test_setup_stops_before_changing_anything_when_the_box_will_not_do(
 def test_a_box_under_another_name_needs_a_new_ca(seams, monkeypatch, capsys):
     RemoteSettings.write({"dns_name": "old.example.org", "overlay_name": "x"})
     RemoteCertificateAuthority.ca_certificate().parent.mkdir(parents=True, exist_ok=True)
-    RemoteCertificateAuthority.ca_certificate().write_text("ca")
+    RemoteCertificateAuthority.ca_certificate().write_text("ca", encoding="utf-8")
     monkeypatch.setattr(RemoteCertificateAuthority, "permits", classmethod(lambda cls, d: False))
     assert RemoteAccess.setup(BOX, yes=True) == 1
     assert "remove --purge" in capsys.readouterr().out and seams == []
@@ -1463,9 +1671,9 @@ def test_box_only_deploys_the_box_and_runs_nothing_on_the_node(seams, capsys):
     assert ("probe", BOX, "my-box") in seams and ("deploy", BOX, "amd64", "my-box") in seams
     record = RemoteSettings.read()
     assert record["box_only"] is True and record["ssh"] == "my-box" and "node_peer" not in record
-    assert RemoteTunnel.known_hosts().read_text().startswith(BOX + " ssh-ed25519 "), (
-        "the tunnel pins the box by its DNS name"
-    )
+    assert (
+        RemoteTunnel.known_hosts().read_text(encoding="utf-8").startswith(BOX + " ssh-ed25519 ")
+    ), "the tunnel pins the box by its DNS name"
     assert RemoteSettings.read_private("admin-token") is None
     assert f"ragon-admin remote setup {BOX} --ssh my-box" in capsys.readouterr().out
 
@@ -1827,7 +2035,9 @@ def test_remove_keeps_the_ca_and_purge_deletes_everything(monkeypatch):
 def test_a_bundle_carries_names_the_ca_and_a_fresh_key(monkeypatch):
     _set_up()
     RemoteCertificateAuthority.ca_certificate().parent.mkdir(parents=True, exist_ok=True)
-    RemoteCertificateAuthority.ca_certificate().write_text("-----BEGIN CERTIFICATE-----\n")
+    RemoteCertificateAuthority.ca_certificate().write_text(
+        "-----BEGIN CERTIFICATE-----\n", encoding="utf-8"
+    )
     monkeypatch.setattr(
         RemoteControlPlane,
         "setup_key",
@@ -1835,10 +2045,11 @@ def test_a_bundle_carries_names_the_ca_and_a_fresh_key(monkeypatch):
     )
     tls = ModelGateTls.directory()
     tls.mkdir(parents=True, exist_ok=True)
-    (tls / CA_CERT).write_text("gate certificate")
-    (tls / "web-ca.pem").write_text("web certificate")
+    (tls / CA_CERT).write_text("gate certificate", encoding="utf-8")
+    (tls / "web-ca.pem").write_text("web certificate", encoding="utf-8")
     bundle = RemoteAccess.bundle(RemoteSettings.read(), "tok", NODE_ID, "laptop")
     assert (bundle["gate_ca"], bundle["web_ca"]) == ("gate certificate", "web certificate")
+    assert bundle["matrix_ca"] == "" and bundle["matrix_ca_fingerprint"] == ""
     assert bundle["setup_key"] == "KEY for client laptop" and bundle["node"] == NODE_ID
     assert bundle["management_url"] == "https://relay.example.org:443"
     assert bundle["relay"] == "rels://relay.example.org:33080"
@@ -1850,7 +2061,9 @@ def test_a_bundle_carries_names_the_ca_and_a_fresh_key(monkeypatch):
 def _bundle_file_ready(monkeypatch):
     _set_up()
     RemoteCertificateAuthority.ca_certificate().parent.mkdir(parents=True, exist_ok=True)
-    RemoteCertificateAuthority.ca_certificate().write_text("-----BEGIN CERTIFICATE-----\n")
+    RemoteCertificateAuthority.ca_certificate().write_text(
+        "-----BEGIN CERTIFICATE-----\n", encoding="utf-8"
+    )
     monkeypatch.setattr(RemoteAccess, "_node_id", classmethod(lambda cls: NODE_ID))
     minted = []
 
@@ -1880,7 +2093,7 @@ def test_a_bundle_file_holds_an_ephemeral_peers_bundle_in_a_private_file(
         assert is_private_path(target)
     else:
         assert target.stat().st_mode & 0o777 == 0o600
-    bundle = json.loads(target.read_text())
+    bundle = json.loads(target.read_text(encoding="utf-8"))
     assert bundle["setup_key"] == "SECRET-KEY-1" and bundle["node"] == NODE_ID
     assert bundle["overlay_name"] == f"ragon-{NODE_ID}.netbird.selfhosted"
     assert bundle["management_url"] == "https://relay.example.org:443"
@@ -1899,7 +2112,7 @@ def test_a_ttl_bundle_is_an_ordinary_peers_key_that_waits(monkeypatch, tmp_path)
     target = tmp_path / "bundle.json"
     assert RemoteAccess.bundle_file(str(target), ttl="2h", name="house-1") == 0
     assert minted == [("client house-1", False, 120)]
-    assert json.loads(target.read_text())["setup_key"] == "SECRET-KEY-1"
+    assert json.loads(target.read_text(encoding="utf-8"))["setup_key"] == "SECRET-KEY-1"
 
 
 def test_a_ttl_over_a_day_or_a_bad_name_mints_nothing(monkeypatch, tmp_path):
@@ -1916,7 +2129,7 @@ def test_a_bundle_file_leaves_the_ca_out_when_the_certificate_is_public(monkeypa
     RemoteSettings.write({**RemoteSettings.read(), "public_certificate": True})
     target = tmp_path / "bundle.json"
     assert RemoteAccess.bundle_file(str(target)) == 0
-    assert json.loads(target.read_text())["ca"] == ""
+    assert json.loads(target.read_text(encoding="utf-8"))["ca"] == ""
 
 
 def test_a_join_file_is_one_private_line_that_decodes_to_a_valid_script(
@@ -1932,7 +2145,7 @@ def test_a_join_file_is_one_private_line_that_decodes_to_a_valid_script(
         assert is_private_path(target)
     else:
         assert target.stat().st_mode & 0o777 == 0o600
-    text = target.read_text()
+    text = target.read_text(encoding="utf-8")
     assert text.count("\n") == 1 and text.startswith(" printf %s '")
     # The script reaches sudo on a pipe: never an argument sudo logs or /proc/<pid>/cmdline shows.
     assert text.rstrip("\n").endswith("| base64 -d | sudo bash -s") and "bash -c" not in text
@@ -1944,7 +2157,7 @@ def test_a_join_file_is_one_private_line_that_decodes_to_a_valid_script(
     assert "--setup-key " not in script and "set -x" not in script
     assert "BEGIN CERTIFICATE" in script  # no public certificate recorded: the CA travels
     path = tmp_path / "join.sh"
-    path.write_text(script)
+    path.write_text(script, encoding="utf-8")
     if shutil.which("bash") is not None:
         assert subprocess.run(["bash", "-n", str(path)], check=False).returncode == 0
     assert "ragon-" in script
@@ -1971,10 +2184,10 @@ def test_the_join_script_leaves_out_the_ca_when_the_certificate_is_public():
 def test_a_bundle_file_never_overwrites_and_mints_nothing_when_refused(monkeypatch, tmp_path):
     minted = _bundle_file_ready(monkeypatch)
     target = tmp_path / "bundle.json"
-    target.write_text("keep")
+    target.write_text("keep", encoding="utf-8")
     assert RemoteAccess.bundle_file(str(target)) == 1
     assert RemoteAccess.bundle_file(str(tmp_path / "missing" / "bundle.json")) == 1
-    assert target.read_text() == "keep" and minted == []
+    assert target.read_text(encoding="utf-8") == "keep" and minted == []
 
 
 def test_a_bundle_file_needs_remote_access_set_up(tmp_path, capsys):
@@ -1997,7 +2210,7 @@ def test_the_advert_carries_the_overlay_name_only_when_set_up():
         port=8000, node_id=NODE_ID, version="0.9.1", remote="ragon-x.netbird.selfhosted"
     )
     assert NodeServiceFile.parse(with_remote)["remote"] == "ragon-x.netbird.selfhosted"
-    NodeServiceFile.service_path.write_text(with_remote)
+    NodeServiceFile.service_path.write_text(with_remote, encoding="utf-8")
     assert NodeServiceFile.update(state="ready") is True
     assert NodeServiceFile.read()["remote"] == "ragon-x.netbird.selfhosted", (
         "a state change keeps it"
@@ -2075,21 +2288,21 @@ def _run_node_peer_script(tmp_path, monkeypatch, store_text: str) -> list[str]:
     bin_dir.mkdir()
     for name in ("netbird", "update-ca-certificates"):
         stub = bin_dir / name
-        stub.write_text(f'#!/bin/sh\necho "{name} $*" >> {calls}\n')
+        stub.write_text(f'#!/bin/sh\necho "{name} $*" >> {calls}\n', encoding="utf-8")
         stub.chmod(0o755)
     install = bin_dir / "install"
-    install.write_text(f'#!/bin/sh\necho "install $*" >> {calls}\ncp "$3" "$4"\n')
+    install.write_text(f'#!/bin/sh\necho "install $*" >> {calls}\ncp "$3" "$4"\n', encoding="utf-8")
     install.chmod(0o755)
     ca, store = tmp_path / "ca.crt", tmp_path / "store.crt"
-    ca.write_text("new CA\n")
-    store.write_text(store_text)
+    ca.write_text("new CA\n", encoding="utf-8")
+    store.write_text(store_text, encoding="utf-8")
     monkeypatch.setattr(remote_node_peer, "TRUST_STORE_FILE", str(store))
     script = RemoteNodePeer.script(
         None, ca, "https://remote.example.org:443", tmp_path / "key", f"ragon-{NODE_ID}"
     )
     env = {"PATH": f"{bin_dir}:/usr/bin:/bin"}
     subprocess.run(["bash", "-c", script], env=env, check=True)
-    return calls.read_text().splitlines()
+    return calls.read_text(encoding="utf-8").splitlines()
 
 
 def test_a_changed_ca_restarts_the_running_client_before_it_logs_in(tmp_path, monkeypatch):
@@ -2129,7 +2342,7 @@ def _lego_archive(binary=b"#!/bin/sh\n"):
 def _token():
     path = pathlib.Path(remote_settings.CLOUDFLARE_TOKEN_FILE).expanduser()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("cf-secret-token\n")
+    path.write_text("cf-secret-token\n", encoding="utf-8")
     path.chmod(0o600)
     return path
 
@@ -2138,7 +2351,9 @@ def _account(staging=False, url=ACCOUNT):
     host = "acme-staging-v02.api.letsencrypt.org" if staging else "acme-v02.api.letsencrypt.org"
     path = RemotePublicCertificate.folder(staging) / "accounts" / host / "ragon-node"
     path.mkdir(parents=True, exist_ok=True)
-    (path / "account.json").write_text(json.dumps({"registration": {"accountURL": url}}))
+    (path / "account.json").write_text(
+        json.dumps({"registration": {"accountURL": url}}), encoding="utf-8"
+    )
 
 
 def test_lego_is_pinned_and_a_wrong_digest_installs_nothing(monkeypatch):
@@ -2262,8 +2477,8 @@ def test_obtain_registers_sets_caa_then_runs_lego_with_the_renewal_window(monkey
             assert argv[argv.index("--renew-days") + 1] == "30"
             certificate, key = RemotePublicCertificate.files(BOX)
             certificate.parent.mkdir(parents=True, exist_ok=True)
-            certificate.write_text("crt")
-            key.write_text("key")
+            certificate.write_text("crt", encoding="utf-8")
+            key.write_text("key", encoding="utf-8")
         return _done(argv)
 
     monkeypatch.setattr(RemotePublicCertificate, "_run", classmethod(run))
@@ -2282,7 +2497,7 @@ def test_obtain_registers_sets_caa_then_runs_lego_with_the_renewal_window(monkey
 def test_serving_restarts_the_control_plane_and_waits_for_the_new_leaf(monkeypatch):
     RemoteCertificateAuthority.ensure(BOX)
     certificate, key = RemoteCertificateAuthority.issue("control-plane", [BOX])
-    der = ssl.PEM_cert_to_DER_cert(certificate.read_text())
+    der = ssl.PEM_cert_to_DER_cert(certificate.read_text(encoding="utf-8"))
     monkeypatch.setattr(RemoteControlPlane, "running", classmethod(lambda cls: True))
     restarts = []
     monkeypatch.setattr(
@@ -2293,18 +2508,21 @@ def test_serving_restarts_the_control_plane_and_waits_for_the_new_leaf(monkeypat
         RemotePublicCertificate, "_served_der", classmethod(lambda cls, h, p, n: next(served))
     )
     monkeypatch.setattr("dreamference.remote.remote_public_certificate.RELOAD_POLL_S", 0)
-    assert RemotePublicCertificate.serve(BOX, certificate.read_text(), key.read_text())
+    assert RemotePublicCertificate.serve(
+        BOX, certificate.read_text(encoding="utf-8"), key.read_text(encoding="utf-8")
+    )
     assert restarts == [1]
     crt, tls_key = RemotePublicCertificate.served_files()
-    assert (
-        oct(tls_key.stat().st_mode & 0o777) == "0o600"
-        and crt.read_text() == certificate.read_text()
-    )
+    # Windows has no POSIX mode bits: the key's 0600 is checked only where chmod means something.
+    assert sys.platform == "win32" or oct(tls_key.stat().st_mode & 0o777) == "0o600"
+    assert crt.read_text(encoding="utf-8") == certificate.read_text(encoding="utf-8")
     monkeypatch.setattr(
         RemotePublicCertificate, "_served_der", classmethod(lambda cls, h, p, n: b"old")
     )
     monkeypatch.setattr("dreamference.remote.remote_public_certificate.RELOAD_WAIT_S", 0.05)
-    assert not RemotePublicCertificate.serve(BOX, certificate.read_text(), key.read_text())
+    assert not RemotePublicCertificate.serve(
+        BOX, certificate.read_text(encoding="utf-8"), key.read_text(encoding="utf-8")
+    )
 
 
 def test_the_restart_keeps_the_container_as_it_is(monkeypatch):
@@ -2322,8 +2540,12 @@ def test_the_restart_keeps_the_container_as_it_is(monkeypatch):
 def test_fingerprint_and_description_read_the_leaf(monkeypatch):
     RemoteCertificateAuthority.ensure(BOX)
     certificate, _ = RemoteCertificateAuthority.issue("control-plane", [BOX])
-    chain = certificate.read_text() + RemoteCertificateAuthority.ca_certificate().read_text()
-    leaf = hashlib.sha256(ssl.PEM_cert_to_DER_cert(certificate.read_text())).hexdigest()
+    chain = certificate.read_text(
+        encoding="utf-8"
+    ) + RemoteCertificateAuthority.ca_certificate().read_text(encoding="utf-8")
+    leaf = hashlib.sha256(
+        ssl.PEM_cert_to_DER_cert(certificate.read_text(encoding="utf-8"))
+    ).hexdigest()
     assert RemotePublicCertificate.fingerprint(chain) == leaf
     assert RemotePublicCertificate.fingerprint(certificate) == leaf
     assert RemotePublicCertificate.fingerprint("nothing") is None
@@ -2495,8 +2717,8 @@ def test_a_setup_rerun_keeps_the_public_certificate_in_front(monkeypatch):
     _public_set_up()
     certificate, key = RemotePublicCertificate.files(BOX)
     certificate.parent.mkdir(parents=True, exist_ok=True)
-    certificate.write_text("public-crt")
-    key.write_text("public-key")
+    certificate.write_text("public-crt", encoding="utf-8")
+    key.write_text("public-key", encoding="utf-8")
     node = (
         RemoteSettings.write_private("certs/c.crt", "node-crt"),
         RemoteSettings.write_private("certs/c.key", "node-key"),
@@ -2578,7 +2800,7 @@ def test_the_join_script_runs_against_stand_in_commands_and_never_shows_the_key(
     }
     for name, body in stubs.items():
         stub = bin_dir / name
-        stub.write_text(f"#!/bin/bash\n{body}\n")
+        stub.write_text(f"#!/bin/bash\n{body}\n", encoding="utf-8")
         stub.chmod(0o755)
     bundle = {
         "management_url": "https://remote.example.org:443",
@@ -2587,7 +2809,9 @@ def test_the_join_script_runs_against_stand_in_commands_and_never_shows_the_key(
         "ca": "",
     }
     script = tmp_path / "join.sh"
-    script.write_text(RemoteJoinScript.script(bundle, peer="house-2", ssh_user="owner"))
+    script.write_text(
+        RemoteJoinScript.script(bundle, peer="house-2", ssh_user="owner"), encoding="utf-8"
+    )
     env = {
         "PATH": f"{bin_dir}:/usr/bin:/bin",
         "LOG": str(log),
@@ -2598,15 +2822,16 @@ def test_the_join_script_runs_against_stand_in_commands_and_never_shows_the_key(
         env=env,
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=False,
     )
     assert result.returncode == 0, result.stderr
-    calls = log.read_text()
+    calls = log.read_text(encoding="utf-8")
     assert "SECRET-KEY-2" not in calls + result.stdout + result.stderr
     assert "--management-url https://remote.example.org:443" in calls
     assert "--hostname house-2" in calls and "--setup-key-file" in calls
     assert "/netbird_0.80.0_linux_" in calls and "sha256sum" in calls  # the archive was checked
-    config = (home / ".ssh" / "config").read_text()
+    config = (home / ".ssh" / "config").read_text(encoding="utf-8")
     assert "Host gx10-remote" in config and "HostName ragon-ab.netbird.selfhosted" in config
     assert "User owner" in config
 
@@ -2745,12 +2970,12 @@ def test_a_bundle_file_that_appears_while_minting_is_not_overwritten(monkeypatch
     target = tmp_path / "bundle.json"
 
     def racing_key(cls, *a, **k):
-        target.write_text("someone else's")
+        target.write_text("someone else's", encoding="utf-8")
         return "SECRET-KEY-1"
 
     monkeypatch.setattr(RemoteControlPlane, "setup_key", classmethod(racing_key))
     assert RemoteAccess.bundle_file(str(target)) == 1
-    assert target.read_text() == "someone else's"
+    assert target.read_text(encoding="utf-8") == "someone else's"
     assert "SECRET-KEY-1" not in capsys.readouterr().out
 
 
@@ -2999,7 +3224,7 @@ def test_a_session_over_the_overlay_is_never_plain_http_to_a_pinned_node() -> No
     A node at its overlay name goes through ``overlay_session`` (proof, then TLS under the pin);
     any other goes through ``secured`` like a LAN node. Neither uses the model URL as it is.
     """
-    body = _function_body(_NODE_RS.read_text(), "pub async fn resolve_host(")
+    body = _function_body(_NODE_RS.read_text(encoding="utf-8"), "pub async fn resolve_host(")
     assert "overlay_session(&crate::auth::system_resolver" in body
     assert "secured(node.model_url(), &node).await?" in body
     assert "let host = node.model_url()" not in body
@@ -3007,7 +3232,7 @@ def test_a_session_over_the_overlay_is_never_plain_http_to_a_pinned_node() -> No
 
 def test_a_failed_overlay_proof_does_not_advise_resetting_the_pin() -> None:
     """Resetting the pin would turn the next ``node use`` into NoPin, where a squatter could be adopted."""
-    source = _NODE_RS.read_text()
+    source = _NODE_RS.read_text(encoding="utf-8")
     body = _function_body(source, "pub fn consent(")
     assert "OverlayProof::Failed(_)" in body and "overlay_refusal(node, proof)" in body
     refusal = _function_body(source, "pub fn overlay_refusal(")
@@ -3017,7 +3242,50 @@ def test_a_failed_overlay_proof_does_not_advise_resetting_the_pin() -> None:
 
 def test_the_peer_list_hands_the_squatting_warning_to_an_app_that_asks_for_the_user() -> None:
     """The desktop app passes ``--yes`` for the user, and the warning it must show comes from the CLI."""
-    source = _NODE_RS.read_text()
+    source = _NODE_RS.read_text(encoding="utf-8")
     body = _function_body(source, "pub fn peers_json(")
     assert '"warning": OVERLAY_SQUAT_WARNING' in body
     assert "any peer of the network may take a name like this" in source
+
+
+@pytest.mark.parametrize("name", ["203.0.113.5", "10.0.0.1.", "box.12345"])
+def test_setup_inputs_refuses_an_address_as_the_boxs_dns_name(seams, monkeypatch, capsys, name):
+    """REMOTE_ACCESS §2: no address is written down, the box's included; a dotted number is not a name."""
+    monkeypatch.setattr(RemoteAccess, "_node_id", classmethod(lambda cls: NODE_ID))
+    assert RemoteAccess._setup_inputs(name, None, "0.0.0") == (None, 2)
+    assert "is not a DNS name" in capsys.readouterr().out
+
+
+@needs_openssl
+def test_the_new_ca_permits_only_the_control_plane_and_the_relay_hosts():
+    assert RemoteCertificateAuthority.ensure([BOX, "relay.example.org"])
+    for name in (BOX, "relay.example.org"):
+        assert RemoteCertificateAuthority.permits(name), name
+    for name in (
+        "example.org",
+        "other.example.org",
+        "netbird.selfhosted",
+        "ragon-1.netbird.selfhosted",
+    ):
+        assert not RemoteCertificateAuthority.permits(name), name
+
+
+def test_a_bundle_carries_the_matrix_ca_and_its_fingerprint(monkeypatch):
+    from dreamference.chat.matrix_certificate_authority import MatrixCertificateAuthority
+    from dreamference.remote.remote_public_certificate import RemotePublicCertificate
+
+    _set_up()
+    monkeypatch.setattr(
+        RemoteControlPlane,
+        "setup_key",
+        classmethod(lambda cls, d, t, n, ephemeral=False: "KEY"),
+    )
+    RemoteCertificateAuthority.ca_certificate().parent.mkdir(parents=True, exist_ok=True)
+    RemoteCertificateAuthority.ca_certificate().write_text("remote ca", encoding="utf-8")
+    assert MatrixCertificateAuthority.ensure_ca(["remote-node.example.org"])
+    bundle = RemoteAccess.bundle(RemoteSettings.read(), "tok", NODE_ID, "phone")
+    assert bundle["matrix_ca"] == MatrixCertificateAuthority.ca_certificate().read_text()
+    assert bundle["matrix_ca_fingerprint"] == RemotePublicCertificate.fingerprint(
+        MatrixCertificateAuthority.ca_certificate()
+    )
+    assert len(bundle["matrix_ca_fingerprint"]) == 64

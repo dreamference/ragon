@@ -36,12 +36,23 @@ fn resolve_entity(entity: &str) -> Option<char> {
         "quot" => Some('"'),
         "apos" => Some('\''),
         "nbsp" => Some(' '),
+        // `u32::from_str_radix` and `parse` accept a leading `+`, which is not a reference.
         _ if entity.starts_with("#x") || entity.starts_with("#X") => {
-            u32::from_str_radix(&entity[2..], 16)
+            let digits = &entity[2..];
+            if !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return None;
+            }
+            u32::from_str_radix(digits, 16)
                 .ok()
                 .and_then(char::from_u32)
         }
-        _ if entity.starts_with('#') => entity[1..].parse::<u32>().ok().and_then(char::from_u32),
+        _ if entity.starts_with('#') => {
+            let digits = &entity[1..];
+            if !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            digits.parse::<u32>().ok().and_then(char::from_u32)
+        }
         _ => None,
     }
 }
@@ -75,6 +86,9 @@ pub(super) fn strip_tags_and_decode(input: &str) -> String {
             }
             rest = &after_lt[gt + 1..];
         } else {
+            // No closing `>`: a stray `<` (as in "p < 0.05") stays literal. `raw` already holds
+            // the text before it, so only the remainder is appended below.
+            rest = &rest[lt..];
             break;
         }
     }
@@ -264,5 +278,138 @@ mod tests {
         let raw = "Cost & €€€€€€; &amp; &#x03B1; &#946; &unknown€€€€€;";
         let decoded = decode_entities(raw);
         assert_eq!(decoded, "Cost & €€€€€€; & α β &unknown€€€€€;");
+    }
+
+    #[test]
+    fn entity_edge_cases_stay_literal_or_decode_exactly_once() {
+        assert_eq!(decode_entities("plain"), "plain");
+        // One pass: an escaped ampersand never turns into a second entity.
+        assert_eq!(decode_entities("&amp;lt;"), "&lt;");
+        assert_eq!(
+            decode_entities("&lt;b&gt; &quot;x&quot; &apos;y&apos;"),
+            "<b> \"x\" 'y'"
+        );
+        assert_eq!(decode_entities("a&nbsp;b"), "a b");
+        assert_eq!(decode_entities("&#X41;&#x41;&#65;"), "AAA");
+        assert_eq!(decode_entities("&#x1F600;"), "\u{1F600}");
+        // Unterminated, empty, out-of-range and surrogate references are left as written.
+        assert_eq!(decode_entities("fish & chips"), "fish & chips");
+        assert_eq!(decode_entities("&;"), "&;");
+        assert_eq!(decode_entities("&#;"), "&#;");
+        assert_eq!(decode_entities("&#x;"), "&#x;");
+        assert_eq!(decode_entities("&#xD800;"), "&#xD800;");
+        assert_eq!(decode_entities("&#x110000;"), "&#x110000;");
+        assert_eq!(decode_entities("&#99999999999;"), "&#99999999999;");
+        // The terminator must be within 16 bytes of the ampersand.
+        assert_eq!(
+            decode_entities("&aaaaaaaaaaaaaaaaaaaa;"),
+            "&aaaaaaaaaaaaaaaaaaaa;"
+        );
+        assert_eq!(decode_entities("&&amp;"), "&&");
+        assert_eq!(decode_entities("trailing &"), "trailing &");
+    }
+
+    #[test]
+    fn numeric_references_take_only_digits() {
+        // A sign is not part of a character reference.
+        assert_eq!(decode_entities("&#+65;"), "&#+65;");
+        assert_eq!(decode_entities("&#x+41;"), "&#x+41;");
+        assert_eq!(decode_entities("&#-1;"), "&#-1;");
+    }
+
+    #[test]
+    fn strip_tags_removes_markup_and_breaks_words_at_block_ends() {
+        assert_eq!(
+            strip_tags_and_decode("<p>First</p><p>Second</p>"),
+            "First Second"
+        );
+        assert_eq!(strip_tags_and_decode("one<br/>two"), "one two");
+        assert_eq!(
+            strip_tags_and_decode("<jats:title>Head</jats:title><jats:p>Body</jats:p>"),
+            "Head Body"
+        );
+        // Inline markup does not split a word.
+        assert_eq!(
+            strip_tags_and_decode("CO<sub>2</sub> and <i>x</i>y"),
+            "CO2 and xy"
+        );
+        assert_eq!(strip_tags_and_decode("  a \n\t b  "), "a b");
+        assert_eq!(
+            strip_tags_and_decode("A &amp; B &lt;tag&gt;"),
+            "A & B <tag>"
+        );
+        assert_eq!(strip_tags_and_decode(""), "");
+    }
+
+    #[test]
+    fn strip_tags_keeps_cdata_verbatim_and_tolerates_broken_markup() {
+        assert_eq!(
+            strip_tags_and_decode("<![CDATA[a <b> & c]]> tail"),
+            "a <b> & c tail"
+        );
+        // A `<` with no closing `>` stays literal and the text before it is not repeated.
+        assert_eq!(
+            strip_tags_and_decode("kept <unterminated"),
+            "kept <unterminated"
+        );
+        assert_eq!(strip_tags_and_decode("p < 0.05"), "p < 0.05");
+        assert_eq!(strip_tags_and_decode("<b>x</b> then <i"), "x then <i");
+        assert_eq!(
+            strip_tags_and_decode("x<![CDATA[never closed"),
+            "x<![CDATA[never closed"
+        );
+    }
+
+    #[test]
+    fn tags_with_attrs_matches_prefixes_self_closing_and_nesting() {
+        let xml = r#"<?xml version="1.0"?><!-- <x id="c"> --><root><x id="1">one</x><ns:x id="2"/><x id="3"><x id="4">in</x>out</x></root>"#;
+        let found = tags_with_attrs(xml, "x");
+        assert_eq!(
+            found,
+            vec![
+                (r#"id="1""#, Some("one")),
+                (r#"id="2""#, None),
+                (r#"id="3""#, Some(r#"<x id="4">in</x>out"#)),
+            ]
+        );
+        assert!(tags_with_attrs(xml, "missing").is_empty());
+        assert!(tags_with_attrs("", "x").is_empty());
+    }
+
+    #[test]
+    fn tags_with_attrs_skips_comments_cdata_and_stops_on_truncation() {
+        let xml = "<a><![CDATA[<x>no</x>]]><x>yes</x></a>";
+        assert_eq!(blocks(xml, "x"), vec!["yes"]);
+        assert_eq!(blocks("<!-- <x>no</x> --><x>yes</x>", "x"), vec!["yes"]);
+        // A comment, CDATA section or element that never closes ends the scan quietly.
+        assert!(blocks("<!-- <x>no</x>", "x").is_empty());
+        assert!(blocks("<![CDATA[ <x>no</x>", "x").is_empty());
+        assert!(blocks("<x>never closed", "x").is_empty());
+        assert_eq!(blocks("<x>ok</x><x>open", "x"), vec!["ok"]);
+        // A close tag that merely shares a prefix does not close the element.
+        assert_eq!(blocks("<x>a<xy>b</xy>c</x>", "x"), vec!["a<xy>b</xy>c"]);
+    }
+
+    #[test]
+    fn first_text_skips_empty_blocks_and_decodes() {
+        let xml = "<t></t><t><b/></t><t>A &amp; <i>B</i></t><t>later</t>";
+        assert_eq!(first_text(xml, "t").as_deref(), Some("A & B"));
+        assert_eq!(first_text(xml, "none"), None);
+        assert_eq!(first_text("<t>  </t>", "t"), None);
+    }
+
+    #[test]
+    fn attr_value_reads_quoted_values_case_insensitively() {
+        let attrs = r#"id="7" data-id='8' Type="a&amp;b" note="x = y""#;
+        assert_eq!(attr_value(attrs, "id").as_deref(), Some("7"));
+        assert_eq!(attr_value(attrs, "data-id").as_deref(), Some("8"));
+        assert_eq!(attr_value(attrs, "TYPE").as_deref(), Some("a&b"));
+        assert_eq!(attr_value(attrs, "note").as_deref(), Some("x = y"));
+        assert_eq!(attr_value(attrs, "absent"), None);
+        assert_eq!(attr_value("", "id"), None);
+        // An unquoted or unterminated value ends the search.
+        assert_eq!(attr_value("id=7 other=\"x\"", "other"), None);
+        assert_eq!(attr_value("id=\"7", "id"), None);
+        assert_eq!(attr_value("id=\"\"", "id").as_deref(), Some(""));
     }
 }

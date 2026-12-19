@@ -77,9 +77,9 @@ minutes), so moving only the Apple silicon build does not shorten a release: tha
 x86-64 build cross-compiled on the Mac, which the builder cannot do yet (it takes its target and
 its prebuilt V8 from the host).
 
-## The 0.9.11 Windows sidecar runner
+## The Windows sidecar runner
 
-The native Windows sidecars of 0.9.11 (search, voice, forge, image search, the bridges) are tested
+The native Windows sidecars (search, voice, forge, image search, the bridges) are tested
 on our own Windows box, never on hosted runners. `rel11-windows-sidecars.yml` runs
 `cargo test --release` in each sidecar crate that builds without the Codex workspace, on a push to a
 `rel11/` branch or by hand (`gh workflow run rel11-windows-sidecars.yml --ref rel11/<branch>`), on

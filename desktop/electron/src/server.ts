@@ -18,7 +18,7 @@ import path from "node:path";
 import { airgapped, airgappedOn, countsAsOn } from "./airgapped";
 import { MessagePrompts, askRoot, canonicalRoot, composePrompt, forgetIncognito, isFolder, linkThread, markIncognito, sweepIncognito, writeUpload, type Upload } from "./ask";
 import { deskShellPath, openerFolder } from "./desk-path";
-import { BusyTracker, busyMarker, classify, codexHome, findRagon, servedModel } from "./bridge";
+import { BusyTracker, busyMarker, classify, codexHome, findRagon, servedModel, slowerMode, clearSlowerMode } from "./bridge";
 import { ChildProcess } from "../../shared/server";
 import { POLICY, airgapThread, levelMatters, namedPrompt, threadPlace, vetOutgoing } from "../../shared/policy";
 import type { ForView, Started } from "./api";
@@ -57,7 +57,7 @@ export class AppServer {
   /** Starts `ragon app-server` if it is not running. */
   start(): Started {
     const home = codexHome();
-    if (this.child) return { served_model: home ? servedModel(home) : null, started: false, ask_root: this.askRootFor(home) };
+    if (this.child) return { served_model: home ? servedModel(home) : null, slower_mode: home ? slowerMode(home) : null, started: false, ask_root: this.askRootFor(home) };
     const ragon = findRagon(this.resourcesPath);
     if (!ragon) throw new Error("ragon is not installed: build it with `ragon-admin codex build`, or install Ragon");
     const env: NodeJS.ProcessEnv = { ...process.env, LOG_FORMAT: "json", RUST_LOG: process.env.RUST_LOG ?? "warn" };
@@ -85,9 +85,11 @@ export class AppServer {
     this.places.clear();
     this.initialized = false;
     this.busy = new BusyTracker();
+    // The launcher writes the label only after it has asked the node (later than this call returns): drop the last start's.
+    if (home) clearSlowerMode(home);
     child.start();
     this.marker = home && child.pid ? busyMarker(home, child.pid) : null;
-    return { served_model: home ? servedModel(home) : null, started: true, ask_root: this.askRootFor(home) };
+    return { served_model: home ? servedModel(home) : null, slower_mode: home ? slowerMode(home) : null, started: true, ask_root: this.askRootFor(home) };
   }
 
   /** Where Ask threads' folders are, as the server will name their `cwd` (canonical), so the page can tell Ask threads from Work's projects. */

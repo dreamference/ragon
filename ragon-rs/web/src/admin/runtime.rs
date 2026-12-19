@@ -290,6 +290,28 @@ impl Runner for LocalRuntime {
         })
     }
 
+    fn choices(&self, node: String, list: String) -> Boxed<Option<Vec<String>>> {
+        let runtime = self.clone();
+        Box::pin(async move {
+            if runtime.ready().ok()?.id != node {
+                return None;
+            }
+            let payload = json!({"op": "choices", "list": list});
+            let result = match runtime.read_worker.query(&payload, RESPONSE_CAP).await {
+                Ok(answer) => answer,
+                Err(super::warm_worker::WarmError::LegacyOneshot) => {
+                    runtime.exec_json(payload, RESPONSE_CAP).await.ok()?
+                }
+                Err(_) => return None,
+            };
+            if result["ok"] != true {
+                return None;
+            }
+            let items = result["fields"]["items"].as_array()?;
+            Some(items.iter().filter_map(|item| item["id"].as_str().map(str::to_owned)).collect())
+        })
+    }
+
     fn local_receipt(&self, request: &RunRequest) -> Boxed<Option<String>> {
         let runtime = self.clone();
         let request = request.clone();

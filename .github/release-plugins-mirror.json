@@ -1,0 +1,253 @@
+{
+  "schema": 1,
+  "pinned_date": "2026-12-18",
+  "allowed_hosts": [
+    "codeload.github.com"
+  ],
+  "upstream_repo": "openai/plugins",
+  "upstream_commit": "9eb71b6f05d57134d5f7ec35875f9e6bf0338eb4",
+  "upstream_tarball_url": "https://codeload.github.com/openai/plugins/tar.gz/9eb71b6f05d57134d5f7ec35875f9e6bf0338eb4",
+  "upstream_tarball_sha256": "1af9d6c4b7735559be3ebaaae200fc3c37936069d518d29ad21477c5dfadd0a8",
+  "plugins": [
+    {
+      "name": "atlassian-rovo",
+      "version": "1.0.6",
+      "license": "MIT",
+      "sha256": "7ab6e7ab5fdfc3f85fd27034ed9cbb39a9c45e15d786653577c80b36f3fdb082"
+    },
+    {
+      "name": "boltz-api-cli",
+      "version": "0.1.1",
+      "license": "MIT",
+      "sha256": "32191321748056759f46c24568076bc61b18286658868f17fc2da433ed1810f6"
+    },
+    {
+      "name": "build-ios-apps",
+      "version": "0.1.2",
+      "license": "MIT",
+      "sha256": "7d2543aa14352600dd17176efaa66408a39023da1fa0d0b283b0374fa799572e"
+    },
+    {
+      "name": "build-macos-apps",
+      "version": "0.1.4",
+      "license": "MIT",
+      "sha256": "88508a6127fd39bb99426d40278ef0e538c227c37ffac846fdfb75667adace94"
+    },
+    {
+      "name": "build-web-apps",
+      "version": "0.1.2",
+      "license": "MIT",
+      "sha256": "b0fbc63c3cda25a086c5f36aa68a7c80f786ca769e3443693f32ed13cb42b407"
+    },
+    {
+      "name": "build-web-data-visualization",
+      "version": "0.1.21",
+      "license": "MIT",
+      "sha256": "35d8e9ae1b305460557fbbb6a01688652589af103a3fe4745a627ec5aebe2f39"
+    },
+    {
+      "name": "circleci",
+      "version": "1.0.4",
+      "license": "MIT",
+      "sha256": "767c5e5e7aa2444e1cd46115409635a4b23249c7e3f080565d31289b7ba25015"
+    },
+    {
+      "name": "clickup",
+      "version": "1.0.3",
+      "license": "MIT",
+      "sha256": "56a942433be9be3b6add5613c81db9e5ec325a1da8e849ecab039f8f1b246688"
+    },
+    {
+      "name": "cloudflare",
+      "version": "0.1.2",
+      "license": "MIT",
+      "sha256": "2dfc5ec2a3d407642a7b2884922bd1ce030389af3207d1a2e856fd90478f3421"
+    },
+    {
+      "name": "coderabbit",
+      "version": "1.1.4",
+      "license": "MIT",
+      "sha256": "948555f940e8cd0829e2066fc351cfa36f3116042d2c9a6f44c8ecc814ba7e41"
+    },
+    {
+      "name": "defense-factory",
+      "version": "0.1.95",
+      "license": "Apache-2.0",
+      "sha256": "a086b9422eecd98b941aad8220fba5333cce881d4157fcb28b76d60350a2c019"
+    },
+    {
+      "name": "expo",
+      "version": "1.0.2",
+      "license": "MIT",
+      "sha256": "8dbba6476758e61f18c227650516bf7e56557c943433d849b9cafc0c421dae9b"
+    },
+    {
+      "name": "game-studio",
+      "version": "0.1.2",
+      "license": "MIT",
+      "sha256": "38095705028bce9821631b530d6f5b3fec58359eb05b11364e8c2d508eb90f9c"
+    },
+    {
+      "name": "github",
+      "version": "0.1.12",
+      "license": "MIT",
+      "sha256": "865b0e845884bcb0bb73650d91e393264ba71aeda061f3a42532d0a13b02be2d"
+    },
+    {
+      "name": "gmail",
+      "version": "0.1.9",
+      "license": "MIT",
+      "sha256": "b07b5f675a5b7212a7f1ccd019749cb790c83c829ff0864bcfa1dd21aa1d2c72"
+    },
+    {
+      "name": "google-calendar",
+      "version": "1.2.6",
+      "license": "MIT",
+      "sha256": "95cd38bb584fd369e0b2762b42c7b85cc966851584a0f1e0fa74a43afe4a4ce0"
+    },
+    {
+      "name": "google-drive",
+      "version": "0.1.15",
+      "license": "MIT",
+      "sha256": "89bb34678663e6394adb820d3cee6979db20db3707e1f7f208a1307a03757b03"
+    },
+    {
+      "name": "granola",
+      "version": "1.0.0",
+      "license": "MIT",
+      "sha256": "f0c7a6163600507d96d7748f2b500ab5d81f03c91ab0069dc49c301a09bf16d7"
+    },
+    {
+      "name": "hyperframes",
+      "version": "0.1.2",
+      "license": "Apache-2.0",
+      "sha256": "261cd0883bd746cd20239129fc79c708d2e3c94d3a8aa6045d346a012aa14d2b"
+    },
+    {
+      "name": "linear",
+      "version": "5.0.1",
+      "license": "MIT",
+      "sha256": "bf40375d679885872282d23e3efb3d168e9a45665a7410a3a0752f0cef4e10c2"
+    },
+    {
+      "name": "mixpanel-headless",
+      "version": "0.1.2",
+      "license": "MIT",
+      "sha256": "e2feaaaa96e963e162670310031bb9deb6b8e0f99c6cd39edfc027c5c4f240ac"
+    },
+    {
+      "name": "ngs-analysis",
+      "version": "1.0.3",
+      "license": "MIT",
+      "sha256": "2732beb453244858873d89b35927c1ab31610dabf86fb88012cfb7ed240c6d7c"
+    },
+    {
+      "name": "notion",
+      "version": "0.1.7",
+      "license": "MIT",
+      "sha256": "7a6f154c79c3106506181396595b5680371d72d030953270ce0dfa2d28f7306b"
+    },
+    {
+      "name": "outlook-calendar",
+      "version": "0.1.8",
+      "license": "MIT",
+      "sha256": "2f561a98217fe0ec9f31ab0097c49964a131cb96a07f4781bf7691874181e319"
+    },
+    {
+      "name": "outlook-email",
+      "version": "0.1.7",
+      "license": "MIT",
+      "sha256": "f2addfecd43436963d306491abb986217a5d2406fd2902c8dd1dbad7834d0fe2"
+    },
+    {
+      "name": "plugin-eval",
+      "version": "0.1.2",
+      "license": "MIT",
+      "sha256": "560f654c993aa77dc016f782bf905be1489c3611d3809c6addd3f3bbd838c691"
+    },
+    {
+      "name": "posthog",
+      "version": "1.0.0",
+      "license": "MIT",
+      "sha256": "ebce0f011eef144bafa78a2bce52d5ed36a7523d53cdcd57c92dfc016fbed2c8"
+    },
+    {
+      "name": "remotion",
+      "version": "1.0.7",
+      "license": "MIT",
+      "sha256": "4947a8205ab9bf50bad5f4fb998b8a9a1e2de064fd578cbae0a77b8b6408c3e0"
+    },
+    {
+      "name": "sentry",
+      "version": "0.1.2",
+      "license": "MIT",
+      "sha256": "ea829425d4b2db68068d8976424120897ecdf07f8a021c1a8a235ef8c9137f96"
+    },
+    {
+      "name": "sharepoint",
+      "version": "0.1.7",
+      "license": "MIT",
+      "sha256": "62c69ca35bd304f6b57c35150026305238af6578f78f71398ad2b7821e685307"
+    },
+    {
+      "name": "slack",
+      "version": "0.1.7",
+      "license": "MIT",
+      "sha256": "a32fbb8ba52382357ddb89347daf8a370ca84802e717321f2857d6d785fabf92"
+    },
+    {
+      "name": "supabase",
+      "version": "1.0.0",
+      "license": "MIT",
+      "sha256": "540b2b15662a8b05ffebcebdde1539939143186b98a005d88ee28749c437e746"
+    },
+    {
+      "name": "superpowers",
+      "version": "6.3.0",
+      "license": "MIT",
+      "sha256": "92eadbdbae7d718801f7b068b165a27dacbbd41decf2aebffd63dde6d22f48a8"
+    },
+    {
+      "name": "teams",
+      "version": "0.1.8",
+      "license": "MIT",
+      "sha256": "5f0d9e04487f74c0e96f84ae80b09c1b50f76eda77a7d61ee1abb53142db68f0"
+    },
+    {
+      "name": "temporal",
+      "version": "0.4.0",
+      "license": "MIT",
+      "sha256": "eb61eabb9e53a1f9ab610cbfd5e7f2208d5069055b7ae24c6b647ffead44d06e"
+    },
+    {
+      "name": "test-android-apps",
+      "version": "0.1.2",
+      "license": "MIT",
+      "sha256": "4a791db2c58a41bd58d809f8bb8560d12c879b11cbfd1664acfc7d05e604acab"
+    },
+    {
+      "name": "twilio-developer-kit",
+      "version": "0.2.2",
+      "license": "MIT",
+      "sha256": "3415050d6db9c3cc6aa622ea22b0218949d58a0deb5643dab92c1df8d5b91a94"
+    },
+    {
+      "name": "vercel",
+      "version": "0.21.4",
+      "license": "Apache-2.0",
+      "sha256": "83c1676c9acb15615dea9097ac0878e7398017b72a87b6a1b8e1931b4b2dcb3b"
+    },
+    {
+      "name": "zoom",
+      "version": "1.0.0",
+      "license": "MIT",
+      "sha256": "fead307f33c4383b793bad666790c5b00dc8b4b3f9e8ee95c6345feb076faccc"
+    },
+    {
+      "name": "zotero",
+      "version": "0.1.2",
+      "license": "MIT",
+      "sha256": "b69bec309c12923b1040bb7470e9fca919665d2f5a30a511764bcc51d1742062"
+    }
+  ]
+}

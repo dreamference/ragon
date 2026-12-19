@@ -608,6 +608,12 @@ pub(super) async fn respond(future: impl Future<Output = Response>) -> Response 
         "message": message,
         "requestId": id,
     });
+    // The relay's refusal says which one it is, so a page can say it in the reader's language.
+    if code == "accounts_unavailable" {
+        if let Some(reason) = body["error"]["reason"].as_str().filter(|s| !s.is_empty() && s.len() <= 32 && s.bytes().all(|c| c.is_ascii_lowercase() || c == b'_')) {
+            detail["reason"] = json!(reason);
+        }
+    }
     if matches!(code.as_str(), "confirmation_required" | "invalid_confirmation") {
         detail["fields"] = json!([{
             "field": "confirm.target",

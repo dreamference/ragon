@@ -106,9 +106,13 @@ class AccountsEnterprisePreview:
         if not release:
             return False
         base = release.split("-", 1)[0].split("+", 1)[0]
+        pieces = base.split(".")
+        # `int()` also reads "+9", "9_0", " 9" and non-ASCII digits: only plain ASCII digits count.
+        if not all(piece.isascii() and piece.isdigit() for piece in pieces):
+            return False
         try:
-            parts = tuple(int(piece) for piece in base.split("."))
-        except ValueError:
+            parts = tuple(int(piece) for piece in pieces)
+        except ValueError:  # a piece of thousands of digits is over int()'s limit
             return False
         width = len(MIN_ENFORCING_RELEASE)
         return len(parts) >= width and parts[:width] >= MIN_ENFORCING_RELEASE

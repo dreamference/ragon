@@ -7,12 +7,12 @@ import { describe, expect, it } from "vitest";
 import reference from "../../../../../ragon-rs/web/admin-reference.json";
 import { AdminPage } from "../AdminShell";
 import { areas, type Area } from "../english";
-import { presentedActions } from "../production";
+import { askCatalogueForms, presentedActions } from "../production";
 import { mockPrimary, previewActions, type Session } from "../transport";
 import { mounted, mountedSources, sources, unregisteredControls } from "./mountedSources";
 import { classify, CUSTOM_FORMS, literalAnchors, pageRegistrations } from "./registrations";
 
-const registrations = pageRegistrations(mountedSources(), [...presentedActions(), ...previewActions()]);
+const registrations = pageRegistrations(mountedSources(), [...presentedActions(), ...askCatalogueForms(), ...previewActions()]);
 const registered = new Set(registrations.map(item => `${item.page}/${item.id}`));
 const admin: Session = { reachable: true, accounts: true, local: false, signedIn: true, user: "sample-account", role: "admin", apiKey: false };
 
@@ -47,6 +47,12 @@ describe("the Ask reference's page side", () => {
   it("is joined unchanged into ragon-rs/web/admin-reference.json", () => {
     const joined = (reference as unknown as { controls: { page: string; id: string }[] }).controls.map(item => `${item.page}/${item.id}`);
     expect(joined.sort()).toEqual(Array.from(registered).sort());
+  });
+
+  it("registers the Nodes area's remove dialog, so the box can propose removing a node (RQ-44.1, spec §18.3)", () => {
+    for (const id of ["nodes/node.remove", "nodes/node.remove.name", "nodes/node.remove.wipe"]) expect(registered).toContain(id);
+    const remove = (reference as unknown as { actions: { id: string; proposable: boolean; scope: string }[] }).actions.find(item => item.id === "node.remove");
+    expect(remove).toMatchObject({ proposable: true, scope: "primary" });
   });
 
   it("anchors every form control of every mounted page", () => {

@@ -1358,3 +1358,43 @@ def pytest_configure(config):
     base = Path("/tmp") / f"pt-{os.getpid()}"
     config.option.basetemp = base
     config.add_cleanup(lambda: shutil.rmtree(base, ignore_errors=True))
+
+
+class FakeDocker:
+    """The little of docker the Ask conformance rig asks: images, inspect, run, rm."""
+
+    def __init__(self, images=("busybox",)):
+        self.images, self.up, self.calls = list(images), False, []
+        self.stopped = self.mine = False
+
+    def __call__(self, *argv):
+        import subprocess
+
+        self.calls.append(argv)
+        out, code = "", 0
+        if argv[0] == "images":
+            out = "\n".join(self.images)
+        elif argv[0] == "inspect":
+            if not (self.up or self.stopped):
+                code = 1
+            elif "Labels" in argv[2]:
+                out = "1" if self.mine else ""
+            else:
+                out = "true" if self.up else "false"
+        elif argv[0] == "run":
+            self.up = self.mine = True
+        elif argv[0] == "rm":
+            self.up = self.stopped = False
+        return subprocess.CompletedProcess(argv, code, out, "")
+
+
+@pytest.fixture(autouse=True)
+def ask_docker(request, monkeypatch):
+    """The Ask conformance tests stage a running forge through a docker that is not real."""
+    if not request.module.__name__.startswith("test_ask_conformance"):
+        return None
+    import ask_conformance_stage_a as stage_a
+
+    fake = FakeDocker()
+    monkeypatch.setattr(stage_a, "_docker", fake)
+    return fake

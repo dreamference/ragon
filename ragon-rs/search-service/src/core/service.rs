@@ -315,3 +315,339 @@ async fn config(State(s): State<Arc<Service>>) -> Response {
     }}))
     .into_response()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{EngineError, RawResult, async_trait};
+    use std::net::Ipv4Addr;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Fake {
+        id: &'static str,
+        keyed: bool,
+        fail: Option<u16>,
+        calls: Arc<AtomicUsize>,
+    }
+
+    fn fake(id: &'static str) -> (Box<dyn Engine>, Arc<AtomicUsize>) {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let engine = Fake {
+            id,
+            keyed: false,
+            fail: None,
+            calls: calls.clone(),
+        };
+        (Box::new(engine), calls)
+    }
+
+    #[async_trait]
+    impl Engine for Fake {
+        fn id(&self) -> &'static str {
+            self.id
+        }
+        fn categories(&self) -> &'static [Category] {
+            &[Category::General]
+        }
+        fn needs_key(&self) -> bool {
+            self.keyed
+        }
+        async fn search(&self, q: &Query, _: &EngineCtx) -> Result<Vec<RawResult>, EngineError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            if let Some(code) = self.fail {
+                return Err(EngineError::Http(code));
+            }
+            Ok(vec![RawResult::new(
+                "https://example.org/a?x=1&y=2",
+                "<b>Title</b> \"q\"",
+                format!("about {}", q.q),
+                self.id,
+                Category::General,
+            )])
+        }
+    }
+
+    async fn serve(engines: Vec<Box<dyn Engine>>) -> (String, reqwest::Client) {
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let app = router(engines, EngineCtx::new(Default::default()).unwrap()).unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (base, reqwest::Client::builder().no_proxy().build().unwrap())
+    }
+
+    #[test]
+    fn escape_covers_html_metacharacters_once() {
+        assert_eq!(
+            escape("<a href=\"x\">&</a>"),
+            "&lt;a href=&quot;x&quot;&gt;&amp;&lt;/a&gt;"
+        );
+        assert_eq!(escape("&amp;"), "&amp;amp;");
+    }
+
+    #[tokio::test]
+    async fn the_html_page_escapes_every_field_and_skips_rows_without_a_title_or_url() {
+        let body = json!({"results": [
+            {"url": "https://e.org/?a=1&b=\"2\"", "title": "<script>x</script>", "content": "a & b"},
+            {"url": "https://e.org/no-title"},
+            {"title": "no url"},
+        ]});
+        let page = response(&body, Format::Html);
+        assert_eq!(page.status(), StatusCode::OK);
+        let html = axum::body::to_bytes(page.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let html = String::from_utf8(html.to_vec()).unwrap();
+        assert!(html.contains(
+            "<li><a href=\"https://e.org/?a=1&amp;b=&quot;2&quot;\">&lt;script&gt;x&lt;/script&gt;</a><p>a &amp; b</p></li>"
+        ), "{html}");
+        assert_eq!(html.matches("<li>").count(), 1, "{html}");
+        let empty = response(&json!({}), Format::Html);
+        assert_eq!(empty.status(), StatusCode::OK);
+        let json_page = response(&body, Format::Json);
+        assert_eq!(json_page.headers()["content-type"], "application/json");
+    }
+
+    #[tokio::test]
+    async fn the_router_refuses_empty_and_duplicate_engine_ids() {
+        let ctx = || EngineCtx::new(Default::default()).unwrap();
+        assert!(router(vec![fake("").0], ctx()).is_err());
+        assert!(router(vec![fake("same").0, fake("same").0], ctx()).is_err());
+        assert!(router(vec![fake("one").0, fake("two").0], ctx()).is_ok());
+    }
+
+    #[tokio::test]
+    async fn search_validates_parameters_and_marks_every_reply_uncacheable() {
+        let (engine, calls) = fake("fake");
+        let (base, client) = serve(vec![engine]).await;
+        let health = client.get(format!("{base}/healthz")).send().await.unwrap();
+        assert_eq!(health.headers()["cache-control"], "no-store");
+        assert_eq!(health.text().await.unwrap(), "OK\n");
+        let get = |query: &[(&str, &str)]| client.get(format!("{base}/search")).query(query).send();
+        assert_eq!(
+            get(&[("q", "x"), ("format", "xml")])
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+        for bad in [
+            vec![("q", "")],
+            vec![("q", "   ")],
+            vec![("q", "x"), ("pageno", "0")],
+            vec![("q", "x"), ("pageno", "101")],
+            vec![("q", "x"), ("time_range", "decade")],
+            vec![("q", "x"), ("language", "english")],
+            vec![("q", "x"), ("format", "json"), ("language", "en-USA")],
+        ] {
+            let reply = get(&bad).await.unwrap();
+            assert_eq!(reply.status(), 400, "{bad:?}");
+            assert_eq!(reply.headers()["cache-control"], "no-store");
+            assert!(reply.json::<Value>().await.unwrap()["error"].is_string());
+        }
+        let long = "a".repeat(2049);
+        assert_eq!(get(&[("q", long.as_str())]).await.unwrap().status(), 400);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn search_returns_json_and_escaped_html_and_serves_repeats_from_the_cache() {
+        let (engine, calls) = fake("fake");
+        let (base, client) = serve(vec![engine]).await;
+        let url = format!("{base}/search");
+        let json: Value = client
+            .get(&url)
+            .query(&[("q", "basalt"), ("format", "json")])
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(json["query"], "basalt");
+        assert_eq!(json["results"][0]["title"], "<b>Title</b> \"q\"");
+        assert_eq!(json["results"][0]["content"], "about basalt");
+        assert_eq!(json["unresponsive_engines"], json!([]));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        // The same query is cached; another page or query is not.
+        for _ in 0..2 {
+            client
+                .get(&url)
+                .query(&[("q", "basalt"), ("format", "json")])
+                .send()
+                .await
+                .unwrap();
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        client
+            .get(&url)
+            .query(&[("q", "basalt"), ("format", "json"), ("pageno", "2")])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        let html = client
+            .get(&url)
+            .query(&[("q", "basalt")])
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(
+            html.contains("&lt;b&gt;Title&lt;/b&gt; &quot;q&quot;"),
+            "{html}"
+        );
+        assert!(html.contains("https://example.org/a?x=1&amp;y=2"), "{html}");
+        assert!(!html.contains("<b>Title</b>"));
+    }
+
+    #[tokio::test]
+    async fn a_posted_form_overrides_the_url_and_a_non_form_body_is_ignored() {
+        let (engine, calls) = fake("fake");
+        let (base, client) = serve(vec![engine]).await;
+        let url = format!("{base}/search?q=fromurl&format=json");
+        let form: Value = client
+            .post(&url)
+            .header(
+                "content-type",
+                "Application/X-WWW-Form-Urlencoded; charset=utf-8",
+            )
+            .body("q=fromform")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(form["query"], "fromform");
+        let plain: Value = client
+            .post(&url)
+            .header("content-type", "text/plain")
+            .body("q=fromform")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(plain["query"], "fromurl");
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        let huge = client
+            .post(&url)
+            .body(vec![b'a'; 17 * 1024])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(huge.status(), 413);
+    }
+
+    #[tokio::test]
+    async fn the_engines_parameter_selects_engines_and_failures_are_reported_and_not_cached() {
+        let (good, good_calls) = fake("good");
+        let bad_calls = Arc::new(AtomicUsize::new(0));
+        let bad = Fake {
+            id: "bad",
+            keyed: false,
+            fail: Some(404),
+            calls: bad_calls.clone(),
+        };
+        let (base, client) = serve(vec![good, Box::new(bad)]).await;
+        let url = format!("{base}/search");
+        let ask = |engines: &'static str| {
+            let client = client.clone();
+            let url = url.clone();
+            async move {
+                client
+                    .get(&url)
+                    .query(&[("q", "x"), ("format", "json"), ("engines", engines)])
+                    .send()
+                    .await
+                    .unwrap()
+                    .json::<Value>()
+                    .await
+                    .unwrap()
+            }
+        };
+        let only_good = ask("good").await;
+        assert_eq!(only_good["results"].as_array().unwrap().len(), 1);
+        assert_eq!(bad_calls.load(Ordering::SeqCst), 0);
+        let only_bad = ask("BAD").await;
+        assert_eq!(only_bad["results"], json!([]));
+        assert_eq!(
+            only_bad["unresponsive_engines"],
+            json!([["bad", "HTTP 404"]])
+        );
+        // An empty answer is never cached, so a repeat asks the engine again.
+        ask("bad").await;
+        assert_eq!(bad_calls.load(Ordering::SeqCst), 2);
+        // No such engine: nothing is asked and nothing is returned.
+        let none = ask("nope").await;
+        assert_eq!(none["results"], json!([]));
+        assert_eq!(good_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_router_with_no_engines_says_so_and_config_lists_engine_state() {
+        let (base, client) = serve(vec![]).await;
+        let reply = client
+            .get(format!("{base}/search?q=x&format=json"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), 503);
+        let config: Value = client
+            .get(format!("{base}/config"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(config["engines"], json!([]));
+
+        let keyed = Fake {
+            id: "keyed",
+            keyed: true,
+            fail: None,
+            calls: Arc::default(),
+        };
+        let (open, _) = fake("open");
+        let (base, client) = serve(vec![open, Box::new(keyed)]).await;
+        let config: Value = client
+            .get(format!("{base}/config"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let engines = config["engines"].as_array().unwrap();
+        assert_eq!(engines.len(), 2);
+        let state = |name: &str| {
+            engines
+                .iter()
+                .find(|e| e["name"] == name)
+                .map(|e| (e["state"].clone(), e["needs_key"].clone()))
+                .unwrap()
+        };
+        assert_eq!(state("open"), (json!("ready"), json!(false)));
+        assert_eq!(state("keyed"), (json!("missing key"), json!(true)));
+        assert_eq!(config["configured"]["brave"], false);
+        // A keyed engine without its key is reported, not called.
+        let reply: Value = client
+            .get(format!("{base}/search?q=x&format=json&engines=keyed"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            reply["unresponsive_engines"],
+            json!([["keyed", "API key required"]])
+        );
+    }
+}

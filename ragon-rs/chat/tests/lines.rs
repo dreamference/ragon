@@ -18,6 +18,22 @@ fn all(code: &str) -> Vec<Line<'_>> {
         Line::Airgapped,
         Line::VersionRefused,
         Line::Failed,
+        Line::TextOnly,
+        Line::TooBig,
+        Line::CantTake,
+        Line::NotReceived,
+        Line::NotSent,
+        Line::MediaScope,
+        Line::PickNumber { request: "Pick", code },
+        Line::StillWorking,
+        Line::WorkingTapAnswer,
+        Line::More,
+        Line::Paired,
+        Line::WrongCode,
+        Line::LabelMore,
+        Line::LabelAnswer,
+        Line::LabelApprove,
+        Line::LabelDecline,
     ]
 }
 

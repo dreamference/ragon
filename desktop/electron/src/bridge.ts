@@ -106,6 +106,21 @@ export function servedModel(home: string): string | null {
   }
 }
 
+/** The Slower mode label the launcher leaves in `$CODEX_HOME/slower_mode.txt` for a node on an older Mac; null when absent. */
+export function slowerMode(home: string): string | null {
+  try {
+    const text = fs.readFileSync(path.join(home, "slower_mode.txt"), "utf8").trim();
+    return text || null;
+  } catch {
+    return null;
+  }
+}
+
+/** Removes the label of an earlier start: the launcher writes (or removes) it again once it knows this node. */
+export function clearSlowerMode(home: string): void {
+  fs.rmSync(path.join(home, "slower_mode.txt"), { force: true });
+}
+
 const isFile = (file: string) => {
   try {
     return fs.statSync(file).isFile();

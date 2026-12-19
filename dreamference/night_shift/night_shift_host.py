@@ -39,6 +39,8 @@ NON_INTERACTIVE: Final[frozenset] = frozenset(
         "exec",
         "pair",
         "server",
+        "relay-forward",
+        "advise",
         "e",
         "app-server",
         "mcp-server",

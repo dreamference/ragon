@@ -113,6 +113,7 @@ pub struct Server {
     pub chat_repos: crate::chat_repos::ChatRepos,
     owner_token: String,
     sessions: Mutex<HashSet<String>>,
+    pub(crate) public_requests: crate::public::ForwardedSessions,
     bridge_sessions: Mutex<HashSet<String>>,
     pub(crate) pairing_failures: AtomicU32,
     busy: Mutex<HashMap<u64, BusyTracker>>,
@@ -125,6 +126,7 @@ pub struct Server {
     pub forge: crate::forge::ForgeProxy,
     /// The node monitor's last result (monitor_status.rs).
     pub monitor: crate::monitor_status::Cache,
+    pub public_certificate: std::sync::OnceLock<(PathBuf, String)>,
     #[cfg(target_os = "linux")]
     monitor_notice_reads: Arc<tokio::sync::Semaphore>,
     /// The browser sign-in and the app-server's tokens (web_login.rs).
@@ -139,6 +141,8 @@ pub struct Server {
     /// Set by `serve` under a node's supervisor: its folder (`RAGON_NODE_DIR`), whose state file names
     /// the sidecars' ports and states at each request (node_sidecars.rs).
     node_dir: std::sync::OnceLock<PathBuf>,
+    /// Optional override for the primary gate's `cloud-notices.json` outbox.
+    cloud_notices_file: std::sync::OnceLock<PathBuf>,
 }
 
 impl Config {
@@ -183,6 +187,7 @@ impl Server {
             chat_repos: crate::chat_repos::ChatRepos::new(),
             owner_token,
             sessions: Mutex::new(HashSet::new()),
+            public_requests: Default::default(),
             bridge_sessions: Mutex::new(HashSet::new()),
             pairing_failures: AtomicU32::new(0),
             busy: Mutex::new(HashMap::new()),
@@ -191,6 +196,7 @@ impl Server {
             live: Mutex::new(None),
             forge: crate::forge::ForgeProxy::new(),
             monitor: Default::default(),
+            public_certificate: Default::default(),
             #[cfg(target_os = "linux")]
             monitor_notice_reads: Arc::new(tokio::sync::Semaphore::new(4)),
             login: Arc::new(crate::web_login::Login::new(&config.accounts_addr)),
@@ -198,6 +204,7 @@ impl Server {
             automations: crate::automations::Routes::default(),
             node_ca_dir: std::sync::OnceLock::new(),
             node_dir: std::sync::OnceLock::new(),
+            cloud_notices_file: std::sync::OnceLock::new(),
             config,
         }))
     }
@@ -231,6 +238,31 @@ impl Server {
         let _ = self.node_ca_dir.set(dir);
     }
 
+    /// Names the primary gate's `cloud-notices.json` outbox read by `/api/sync/notices`.
+    pub fn set_cloud_notices_file(&self, file: PathBuf) {
+        let _ = self.cloud_notices_file.set(file);
+    }
+
+    fn default_cloud_notices_file(&self) -> Option<PathBuf> {
+        if let Some(file) = self.cloud_notices_file.get() {
+            return Some(file.clone());
+        }
+        let home = self
+            .config
+            .user_config
+            .as_deref()
+            .and_then(|p| p.parent())
+            .and_then(|p| p.parent())
+            .and_then(|p| p.parent())
+            .or_else(|| self.config.codex_home.parent())?;
+        let gate_dir = home.join(".local/state/dreamference/model-gate");
+        let in_store = gate_dir.join("cloud-store/cloud-notices.json");
+        if gate_dir.join("cloud-store").is_dir() {
+            return Some(in_store);
+        }
+        Some(gate_dir.join("cloud-notices.json"))
+    }
+
     pub fn ask_root(&self) -> PathBuf {
         ask::root(&self.config.codex_home)
     }
@@ -258,7 +290,23 @@ impl Server {
             *cached = None;
             return None;
         }
-        Some(cached.get_or_insert_with(|| Arc::new(crate::sync_live::Live::new(crate::sync_store::hub_dir(&self.config.codex_home)))).clone())
+        let notices_file = self.default_cloud_notices_file();
+        let preview_cfg = self
+            .config
+            .user_config
+            .clone()
+            .or_else(|| Some(self.config.codex_home.join("config.toml")));
+        Some(
+            cached
+                .get_or_insert_with(|| {
+                    Arc::new(crate::sync_live::Live::with_cloud_notices(
+                        crate::sync_store::hub_dir(&self.config.codex_home),
+                        notices_file,
+                        preview_cfg,
+                    ))
+                })
+                .clone(),
+        )
     }
 
     /// A wrong pairing code; ten withdraw every pending one (shared by `/pair` and `/api/sync/pair`).
@@ -342,7 +390,13 @@ impl Server {
     /// `ragon_session` the request carries (auth::cookies).
     pub fn session_token<'a>(&self, headers: &'a HeaderMap) -> Option<&'a str> {
         let sessions = self.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        auth::cookies(header_str(headers, header::COOKIE), auth::SESSION_COOKIE).find(|token| sessions.contains(&auth::sha256_hex(token)))
+        auth::cookies(header_str(headers, header::COOKIE), auth::SESSION_COOKIE).find_map(|token| {
+            if sessions.contains(&auth::sha256_hex(token)) {
+                Some(token)
+            } else {
+                self.public_requests.identity(token)
+            }
+        })
     }
 
     /// The paired device name when the request is authenticated by a paired device cookie and not
@@ -458,6 +512,12 @@ impl Server {
         named.parse().ok().map(|ip| std::net::SocketAddr::new(ip, 0))
     }
 
+    /// A session token only this node holds, for the public listener to present on behalf of a
+    /// visitor it has signed in itself (public.rs): never sent to a browser.
+    pub fn mint_internal_session(&self) -> String {
+        self.new_session_with(false)
+    }
+
     pub(crate) fn new_session_with(&self, bridge: bool) -> String {
         let token = auth::random_hex(32);
         let hash = auth::sha256_hex(&token);
@@ -510,6 +570,14 @@ impl Server {
         let catalog: serde_json::Value = serde_json::from_str(&text).ok()?;
         let first = catalog.get("models")?.get(0)?;
         first.get("slug").or_else(|| first.get("id")).and_then(|name| name.as_str()).map(str::to_string)
+    }
+
+    /// The Slower mode label the launcher left for a node on an older Mac (`slower_mode.txt`,
+    /// ragon-rs `mac_engine.rs`); `None` when the file is missing or empty.
+    pub fn slower_mode(&self) -> Option<String> {
+        let text = std::fs::read_to_string(self.config.codex_home.join("slower_mode.txt")).ok()?;
+        let line = text.trim();
+        (!line.is_empty()).then(|| line.to_string())
     }
 
     /// Whether the served model takes images: true only when the launcher wrote `image` into the
@@ -1721,6 +1789,12 @@ async fn night_reports(State(server): State<Arc<Server>>, Query(query): Query<Ha
 /// the file `DREAMFERENCE_CONFIG_PATH` names and the user-level file.
 pub fn user_airgap_level() -> ragon_airgapped::Resolved {
     let environment = std::env::var(ragon_airgapped::ENV_VAR).ok();
+    let files = user_airgap_files();
+    let configs: Vec<(PathBuf, String)> = files.into_iter().filter_map(|path| std::fs::read_to_string(&path).ok().map(|text| (path, text))).collect();
+    ragon_airgapped::resolve_from(None, environment.as_deref(), &configs)
+}
+
+fn user_airgap_files() -> Vec<PathBuf> {
     let mut files = Vec::new();
     if let Some(path) = std::env::var_os("DREAMFERENCE_CONFIG_PATH").filter(|path| !path.is_empty()) {
         files.push(PathBuf::from(path));
@@ -1730,8 +1804,27 @@ pub fn user_airgap_level() -> ragon_airgapped::Resolved {
     {
         files.push(user);
     }
-    let configs: Vec<(PathBuf, String)> = files.into_iter().filter_map(|path| std::fs::read_to_string(&path).ok().map(|text| (path, text))).collect();
-    ragon_airgapped::resolve_from(None, environment.as_deref(), &configs)
+    files
+}
+
+/// The gate of the public page (PW-55): whether `/airgapped` is on, where a configuration file that
+/// exists and cannot be read counts as `on` (AIRGAPPED §6.5), unlike `user_airgap_level`, which skips it.
+/// A missing file is not an error. Asked at start and again on every poll of a running listener.
+pub fn public_airgap_on() -> bool {
+    airgap_on_strict(std::env::var(ragon_airgapped::ENV_VAR).ok().as_deref(), &user_airgap_files())
+}
+
+/// `public_airgap_on` for a given environment value and file list.
+pub fn airgap_on_strict(environment: Option<&str>, files: &[PathBuf]) -> bool {
+    let configs: Vec<(PathBuf, ragon_airgapped::FileRead)> = files
+        .iter()
+        .filter_map(|path| match std::fs::read_to_string(path) {
+            Ok(text) => Some((path.clone(), Ok(text))),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => Some((path.clone(), Err(format!("{}: {error}", path.display())))),
+        })
+        .collect();
+    ragon_airgapped::resolve_read(None, environment, &configs).level == ragon_airgapped::Level::On
 }
 
 /// Whether `/airgapped` is `on` for a thread (the configured level for none), as the launcher
@@ -1843,7 +1936,11 @@ async fn auth_refresh(State(server): State<Arc<Server>>, raw: axum::body::Bytes)
 fn forwarded(answer: Result<(u16, serde_json::Value), String>) -> Response {
     match answer {
         Ok((status, body)) => json_response(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), body),
-        Err(reason) => json_response(StatusCode::BAD_GATEWAY, json!({ "error": "server_error", "error_description": reason })),
+        // The relay's refusal shape (account.rs), so the page says it in the reader's language.
+        Err(reason) => json_response(
+            StatusCode::BAD_GATEWAY,
+            json!({ "error": { "code": "accounts_unavailable", "reason": "unreachable", "message": reason } }),
+        ),
     }
 }
 

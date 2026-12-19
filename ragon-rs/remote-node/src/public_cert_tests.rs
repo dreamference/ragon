@@ -403,7 +403,7 @@ impl ControlPlane for FakePlane {
 }
 
 fn leaf_pem(scratch: &Scratch, label: &str) -> Vec<u8> {
-    crate::ca::ensure(&scratch.dirs, "example.org").unwrap();
+    crate::ca::ensure(&scratch.dirs, &["remote.example.org", "relay.example.org"]).unwrap();
     let (certificate, _) = crate::ca::issue(&scratch.dirs, label, &["remote.example.org"]).unwrap();
     fs::read(certificate).unwrap()
 }

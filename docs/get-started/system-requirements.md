@@ -3,9 +3,6 @@
 You can run the AI model on a supported machine or use Ragon as a client that connects to another
 machine running the model. The machine that runs the model is called a node.
 
-!!! note "Release version today"
-    0.9.10 was released in December 2026, and the installer installs it. It runs the model on DGX Spark and compatible machines. Platforms and memory rules new in 0.9.10 carry <span class="new-0910">New in 0.9.10</span> below.
-
 ## Run the model today (0.9.9.2)
 
 Ragon runs the model on **DGX Spark and compatible machines with 128 GB of unified memory**.
@@ -17,7 +14,7 @@ See [how to install a node](installation.md#install-node).
 
 ## Run the model on more machines
 
-<p><span class="new-0910">New in 0.9.10</span> 0.9.10 was released in December 2026 and adds full node support on Linux on AMD Ryzen AI Max; the Apple silicon Mac and Windows 11 nodes are available from 0.9.10.1:</p>
+<p>Ragon supports Linux on AMD Ryzen AI Max nodes; the Apple silicon Mac and Windows 11 nodes are available from 0.9.10.1:</p>
 
 | Platform | Hardware | Memory tiers | Images & structured output in 0.9.10 |
 | --- | --- | --- | --- |
@@ -29,7 +26,7 @@ See [Apple silicon Mac](../nodes/mac.md) for the Mac node guide and benchmarks, 
 
 ## Memory tiers and 32 GiB refusal
 
-<span class="new-0910">New in 0.9.10</span> Every node platform uses the same 64 GB entry and 128 GB full memory tiers for the default 27B model:
+Every node platform uses the same 64 GB entry and 128 GB full memory tiers for the default 27B model:
 
 - **128 GB (full node):** runs the model with headroom for parallel conversations at the default 196,608-token context (up to 262,144 maximum).
 - **64 GB (entry node):** runs the same model at the same single-conversation speed, with fewer conversations at once.
@@ -37,7 +34,7 @@ See [Apple silicon Mac](../nodes/mac.md) for the Mac node guide and benchmarks, 
 
 ## Connect to a node as a client
 
-The client runs on **Linux** (`arm64` and `x86-64`), **macOS** (Apple silicon and Intel) and **Windows 11** (`x64` and `arm64`). The macOS and Windows desktop packages are unsigned previews (`amd64` Linux desktop co-install is <span class="new-0910">New in 0.9.10</span>). There is
+The client runs on **Linux** (`arm64` and `x86-64`), **macOS** (Apple silicon and Intel) and **Windows 11** (`x64` and `arm64`). The macOS, Windows and `amd64` Linux desktop packages are unsigned previews. There is
 no model memory requirement for the client because the node runs the model. See [installation instructions for your platform](installation.md#install-a-release).
 
 ## Check how much memory you have

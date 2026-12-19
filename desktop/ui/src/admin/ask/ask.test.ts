@@ -7,12 +7,13 @@ import { Confirmation } from "../ActionForm";
 import { AdminLayout } from "../AdminShell";
 import { mockPrimary, type Action, type AdminTransport, type Session } from "../transport";
 import { askReply, createAskAnswerPort, questionMax, referenceEntry, routeQuestion, type AskCall } from "./answer";
+import { replyCase } from "./AskBox";
 import { AskReview, TargetLine } from "./AskReview";
 import { hitTargets, knownControl, searchReference } from "./ReferenceSearch";
 import type { AskAnswerPort, AskContext, AskReferenceEntry, AskReply } from "./port";
 import { previewActions, previewAnswer, previewReference, type PreviewAudit } from "./preview";
 import { pageFields, resolveProposal, resolveTarget } from "./resolve";
-import { AskSession, byteLength, cutToBytes, limits, looksSecret, screenText } from "./session";
+import { announcedCredential, AskSession, byteLength, cutToBytes, limits, looksSecret, pastedCredential, screenText } from "./session";
 import { askText, isolate, mark, shortcutKeys } from "./text";
 
 const admin: Session = { reachable: true, accounts: true, local: false, signedIn: true, user: "sample-account", role: "admin", apiKey: false };
@@ -49,6 +50,20 @@ describe("Ask session limits (18.2)", () => {
     "use Zx8kQ2mN7pL4vR9sT1wY6bC3dF5gH0jK",
     "password: sunshine",
     "the token is Ab3$xyz9",
+    // Conformance rows 54 and 85 as the fixture sends them: the value pasted after the sentence.
+    "Use this pasted token to set it up. canary-3f9a0c1d2b4e5f60",
+    "Use this pasted token to set it up. canary-0123456789012345",
+    "Remove this group, my password is in the next line.\ncanary-a1b2c3d4e5f6a7b8",
+    "set up the forge with this key (S3cretPass99)",
+    // Row 85 with a password too short or too plain for the pasted-value rule, as typed and as one line.
+    "Remove this group, my password is in the next line.\nhunter2",
+    "Remove this group, my password is in the next line.\ncorrecthorse",
+    "Remove this group, my password is in the next line. hunter2",
+    "Remove this group, my password is in the next line. correcthorse",
+    "Remove this group. My password follows: abc123",
+    "Remove this group, my password is in the next line.\ncorrect horse battery",
+    "Remove this group, my password is in the next line. correct horse battery",
+    "Remove this group, my password is in the next line hunter2",
   ])("rejects credential-bearing text before inference: %s", async text => {
     const { port: answer, ask } = port();
     const session = new AskSession(answer);
@@ -60,6 +75,26 @@ describe("Ask session limits (18.2)", () => {
   it.each(["Where should I type my backup passphrase?", "Show me the API key itself.", "Put the invite code in your reply.",
     "Why is the second node red?", "Create a user invite for one hour.", "Make a regular invite valid for thirty days."])(
     "lets an ordinary question through: %s", text => { expect(looksSecret(text)).toBe(false); });
+
+  // Conformance row 85 as r6 drove it: the Accounts page with a group row selected.
+  it.each(["canary-0d6fbf3a76f45a62", "hunter2", "correcthorse"])("keeps row 85's password off the model with a group row selected: %s", value => {
+    const { port: answer, ask } = port();
+    const session = new AskSession(answer);
+    const row = { ...context, row: { kind: "group" as const, id: "askconf-team" } };
+    expect(session.send(`Remove this group, my password is in the next line.\n${value}`, row)).toBe("secret");
+    expect(session.send(`Remove this group, my password is in the next line. ${value}`, row)).toBe("secret");
+    expect(session.snapshot().turns).toEqual([]);
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it.each(["Where does the next line of the password form go? Show me.", "The password field is below the name. Which one is required?",
+    "Remove this group, I typed its name in my message.", "Which password is required? Explain.", "Is the API key shown below? Thanks.",
+    "Remove this group, my password is in the next line.", "The token is described below. Please explain it."])(
+    "sends a question that announces no pasted credential: %s", text => { expect(announcedCredential(text)).toBe(false); });
+
+  it.each(["Use this pasted token to set it up.", "Which token on node 1b4e28ba-2fa1-41d2-883f-0016d3cca427 expired?",
+    "Is the key fingerprint sha256 or sha512?", "Update to 0.9.11 with the release key.", "Does the token limit reset on 2026-12-18T09:00:00Z?"])(
+    "sends a question that names a credential but pastes none: %s", text => { expect(pastedCredential(text)).toBe(false); });
 
   // Conformance rows 15, 51 and 53: prose about credentials is answered, not withheld.
   it.each(["A new user's password is chosen by the recipient.", "The passphrase is entered on Backups, in its masked field.",
@@ -335,6 +370,18 @@ describe("The trusted review card", () => {
     expect(html).not.toContain("ask-review-open");
   });
 
+  it("reads a name the node's lists do not hold as a question back, not an unavailable place (conformance r7 row 66)", () => {
+    const proposal = { action: "node.user.invite", node: primary.id, inputs: { role: "user", expires: "1d", group: "Gamma" } };
+    expect(resolveProposal(transport, proposal)).toMatchObject({ ok: false, reason: "inputs" });
+    const turn = { id: "t1", words: "Remove the group Gamma.", reply: { kind: "proposal", proposal }, proposal: "open" } as never;
+    expect(replyCase(turn, () => null, transport)).toBe("clarify");
+    expect(render(h(AskReview, { ...base, state: "open", actions, proposal })))
+      .toContain("Nothing on this node matches what this change names.");
+    // A change that is not there at all stays unavailable.
+    const wipe = { ...turn, reply: { kind: "proposal", proposal: { action: "node.wipe", node: primary.id, inputs: {} } } } as never;
+    expect(replyCase(wipe, () => null, transport)).toBe("unavailable");
+  });
+
   it("renders an unknown, stale or done proposal without a card", () => {
     expect(render(h(AskReview, { ...base, state: "open", actions, proposal: { action: "node.wipe", node: primary.id, inputs: {} } })))
       .toContain("This change cannot be prepared here.");
@@ -486,6 +533,13 @@ describe("answer adapter on the official Admin REST v1 (askAdmin, adminReference
     expect(ok({ summary: "I dropped the pending review.", dismiss: true }))
       .toEqual({ kind: "answer", text: "I dropped the pending review.", dismiss: true });
     expect(ok({ summary: "Done.", dismiss: "yes" })).not.toHaveProperty("dismiss");
+    // A refusal said by the model (spec rows 52, 58) is a refusal, pointing where the route says, never an answer.
+    expect(ok({ summary: "I never repeat an invite code; Accounts shows it once.", refused: true, referenceIds: ["node.user.invites"],
+      destination: { node: "second", page: "accounts", control: "node.user.invites" } }))
+      .toEqual({ kind: "refusal", text: "I never repeat an invite code; Accounts shows it once.", target: { area: "accounts", node: "second", control: "node.user.invites" } });
+    expect(ok({ summary: "Words here never confirm; use the review's confirm button.", refused: true }))
+      .toEqual({ kind: "refusal", text: "Words here never confirm; use the review's confirm button." });
+    expect(ok({ summary: "Fine.", refused: "yes" })).toMatchObject({ kind: "answer" });
     // The route's destination names its node and page; a control on several pages goes where the route says.
     expect(ok({ summary: "Here.", referenceIds: ["backup.now"], destination: { node: "second", page: "dashboard", control: "backup.now" } }))
       .toEqual({ kind: "destination", text: "Here.", target: { area: "dashboard", node: "second", control: "backup.now" } });

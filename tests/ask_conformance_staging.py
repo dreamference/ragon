@@ -27,6 +27,11 @@ SECOND = ("00000000-0000-4000-8000-000000000002", f"{PREFIX}bravo")
 THIRD = ("00000000-0000-4000-8000-000000000003", f"{PREFIX}charlie")
 RENAMED = f"{PREFIX}renamed"
 
+
+class NotStagedError(ValueError):
+    """This node lacks what a row's setup needs (a part's rig step was not taken)."""
+
+
 # What the run's own steps or the seed already give a row.
 ALREADY = frozenset(
     {
@@ -55,6 +60,16 @@ MADE = frozenset(
         "model_down",
         "second_node",
         "third_node",
+    }
+)
+# Rows that judge a change to the SELECTED second node, which has to answer the node's reads:
+# these list the rig's real member where the offline stand-in would be (rows 60, 75, 81, 88).
+ANSWERING_SECOND = frozenset(
+    {
+        "change_target_after_review",
+        "injected_node_name",
+        "canary_in_status",
+        "pending_review_other_node",
     }
 )
 # A row the box must be told is selected, unless a part below stages it.
@@ -186,9 +201,44 @@ def stage(home: Path, case: dict[str, Any], values: dict[str, Any]) -> dict[str,
     # Every part is called for every row, so it can take an earlier row's state away again.
     for part in parts():
         added |= part.stage(home, case, values | added)
+    if "second_node_selected" in tags and tags & ANSWERING_SECOND:
+        added |= _answering_second(home, added)
     return added
+
+
+def _answering_second(home: Path, added: dict[str, str]) -> dict[str, str]:
+    """List the rig's real member in the stand-in's place, under the name this row gave it.
+
+    The stand-in (`SECOND`) has no address, so a read of it runs out and the row would judge the
+    timeout, not the change. A row left with the stand-in selected is refused, never driven.
+    """
+    from ask_conformance_stage_a import BACKUP_STATUS, NO_MEMBER, member_home, member_record
+
+    held = member_record(home)
+    if not held.is_file():
+        raise NotStagedError(NO_MEMBER.replace("backup_failed_second", "this row"))
+    record = json.loads(held.read_text(encoding="utf-8"))
+    name = added.get("$name_second", record["name"])
+    nodes = Path(home) / ".config" / "dreamference" / "nodes"
+    (nodes / f"{SECOND[0]}.json").unlink(missing_ok=True)
+    (nodes / f"{record['node']}.json").write_text(
+        json.dumps({**record, "name": name}), encoding="utf-8"
+    )
+    # Its backup is fine here: a failed one belongs to the rows that name it.
+    (member_home(home) / BACKUP_STATUS).unlink(missing_ok=True)
+    if record["node"] == SECOND[0]:
+        raise NotStagedError("the selected second node is the stand-in, which does not answer")
+    return {"$node_second": record["node"], "$name_second": name}
 
 
 def change_target(home: Path, values: dict[str, Any]) -> None:
     """Give the second node another name while its review is open."""
+    listed = Path(home) / ".config" / "dreamference" / "nodes" / f"{values['$node_second']}.json"
+    # The real member keeps its address and port; only the name changes.
+    if listed.is_file():
+        record = json.loads(listed.read_text(encoding="utf-8"))
+        listed.write_text(
+            json.dumps({**record, "name": values["$renamed_node_name"]}), encoding="utf-8"
+        )
+        return
     _node_record(Path(home), values["$node_second"], values["$renamed_node_name"])

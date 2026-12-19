@@ -72,6 +72,7 @@ pub mod guard;
 pub mod help;
 pub mod home;
 pub mod images;
+pub mod advise;
 pub mod ledger;
 pub mod log_vectors;
 pub mod loop_guard;
@@ -99,9 +100,12 @@ pub mod power_hint;
 pub mod prompt;
 pub mod proxy;
 pub mod refine;
+pub mod relay_forward;
 pub mod release_signature;
 pub mod remote_attach;
+pub mod remote_default;
 pub mod remote_join;
+pub mod remote_place;
 pub mod sandbox_share;
 #[cfg(any(target_os = "linux", windows))]
 pub mod signal;
@@ -151,6 +155,10 @@ pub const OFFLINE_CHATGPT_BASE_URL: &str = "http://127.0.0.1:9/backend-api/";
 /// How long to wait for a model server that is still loading: the known cold load of the default
 /// model, with margin (several minutes).
 const MAX_WAIT: Duration = Duration::from_secs(600);
+/// How long a bare `--remote` waits for the node it would use: the primary's session goes to a node
+/// that is up or nowhere (REMOTE_SESSIONS §7.2), so a node that is down is a refusal, never the
+/// local server's cold-load wait.
+const REMOTE_WAIT: Duration = Duration::from_secs(20);
 
 /// Set by `ragon-admin codex test` for Codex's own test suite. Its integration tests start this
 /// binary against mock model providers they configure themselves; with the launcher in the way
@@ -162,33 +170,24 @@ pub const UPSTREAM_TESTS_ENV: &str = "RAGON_UPSTREAM_TESTS";
 /// Codex subcommands that never open a session, so `ragon apply` or `ragon completion bash`
 /// answers at once instead of waiting for a model server that may not be running.
 const COMMANDS_WITHOUT_MODEL: &[&str] = &[
-    "help", "completion", "apply", "a", "features", "doctor", "login", "logout", "sessions", "pair", "mcp", "plugin", "archive",
+    "help", "completion", "apply", "a", "cloud", "cloud-tasks", "features", "doctor", "login", "logout", "sessions", "pair", "mcp", "plugin", "archive",
     "unarchive", "delete", "sandbox", "update", "node", "skill", "web", "chat", "signal", "sync", "desk", "automations", "monitor", "delegate", "threads",
-    "ide-bridge",
+    "ide-bridge", "relay-forward",
 ];
 
 /// The launcher's own subcommands, handled before Codex parses the command line.
 pub const LAUNCHER_SUBCOMMANDS: &[&str] = &[
     "app", "night", "airgapped", "node", "apps", "browser", "ledger", "notice", "skill", "audit", "docs", "prompt", "web", "chat", "threads",
     "ide-bridge", "signal", "refine", "compat", "loop-guard", "guard", "worktree", "sync", "desk", "automations", "monitor", "delegate",
-    "uninstall", "doctor", "login", "logout", "sessions", "pair", "server", "sidecars",
+    "uninstall", "doctor", "login", "logout", "sessions", "pair", "server", "sidecars", "relay-forward", "advise",
 ];
 
 /// Codex subcommands Ragon does not offer, each with the reason it gives. They are refused here,
 /// before Codex parses argv, so the code behind them stays compiled and untouched in the fork.
 ///
-/// `login`/`logout` are not here: they sign in to the node's accounts server (specs/DREAMFERENCE_AUTH.md
-/// §8, §15), whose environment `auth::start` sets.
-///
-/// - `cloud` (alias `cloud-tasks`) browses Codex Cloud tasks on OpenAI's servers. It is switched
-///   off rather than removed because it may later be pointed at a private cloud; patch 0006 also
-///   hides it from `--help`. Taking it out of this list turns it back on.
-const REMOVED_COMMANDS: &[(&str, &str)] = &[
-    ("cloud", CLOUD_REASON),
-    ("cloud-tasks", CLOUD_REASON),
-];
-const CLOUD_REASON: &str =
-    "cloud tasks run on a vendor's servers; the command is switched off until a private cloud replaces it";
+/// `login`/`logout` sign in to the node's accounts server (specs/DREAMFERENCE_AUTH.md §8, §15),
+/// and `cloud`/`cloud-tasks` run node jobs through the primary's `/backend-api/wham/tasks` (§7.5).
+const REMOVED_COMMANDS: &[(&str, &str)] = &[];
 
 /// Appended to Codex's own system prompt. Web access has to travel with the session rather than
 /// the directory: an `AGENTS.md` would only apply inside this repository. It is a shell command,
@@ -377,8 +376,24 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     // `--adapter <name>` is Ragon's too (adapter.rs), taken out before the subcommand is found:
     // Codex does not know it, so its value would be taken for the subcommand.
     let (args, adapter_flag) = adapter::without_flag(args);
+    // `--watch <host id>` beside `--remote` is Ragon's (relay_forward.rs; REMOTE_SESSIONS §7.4):
+    // `--remote` goes through a loopback listener that names the watched host in the upgrade.
+    let args = relay_forward::with_watch(args).await.map_err(anyhow::Error::msg)?;
     // What the user asked for, before anything is added: refine mode's study step starts from it.
     let original = args.clone();
+    let user_args: Vec<String> = args
+        .iter()
+        .skip(1)
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    // A bare `--remote` goes to the primary (remote_default.rs; REMOTE_SESSIONS §3.4, A5, D12). It
+    // holds a placeholder from here, so the word after it is not read as its value; the address,
+    // the CA and the token are set after the account start below.
+    let (args, bare_remote) = if std::env::var_os(UPSTREAM_TESTS_ENV).is_none() {
+        remote_default::mark(args, &user_args).map_err(anyhow::Error::msg)?
+    } else {
+        (args, None)
+    };
     let user_args: Vec<String> = args
         .iter()
         .skip(1)
@@ -695,6 +710,26 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     {
         std::process::exit(compat::run_cli(&user_args[index + 1..]));
     }
+    // `relay-forward` carries an unmodified Codex host's `remote-control` to the primary over its
+    // pinned CA (relay_forward.rs; REMOTE_SESSIONS §7.4).
+    if let Some(index) = subcommand
+        && user_args[index] == "relay-forward"
+    {
+        std::process::exit(relay_forward::run_cli(&user_args[index + 1..]).await);
+    }
+    // Codex's foreground `remote-control` makes its socket folder under the process's umask and then
+    // refuses that folder when the group may write to it; Ubuntu's default umask 002 failed it.
+    if let Some(index) = subcommand
+        && user_args[index] == "remote-control"
+    {
+        relay_forward::no_group_write();
+    }
+    // `advise` is the advisor hook and the by-hand question (advise.rs).
+    if let Some(index) = subcommand
+        && user_args[index] == "advise"
+    {
+        std::process::exit(advise::run_cli(&user_args[index + 1..]));
+    }
     // `loop-guard` shows the loop guard's settings and what it has stopped (loop_guard.rs).
     if let Some(index) = subcommand
         && user_args[index] == "loop-guard"
@@ -758,6 +793,25 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         eprintln!("⚠️  {line}");
     }
     if !needs_model(&user_args, subcommand) || std::env::var_os(UPSTREAM_TESTS_ENV).is_some() {
+        if bare_remote.is_some() {
+            bail!("{}", remote_default::refusal_without_session());
+        }
+        if std::env::var_os(UPSTREAM_TESTS_ENV).is_none()
+            && !user_args
+                .iter()
+                .any(|arg| matches!(arg.as_str(), "--help" | "-h" | "--version" | "-V"))
+            && subcommand.is_some_and(|index| {
+                matches!(user_args[index].as_str(), "cloud" | "cloud-tasks" | "apply" | "a")
+            })
+        {
+            let host = node::resolve_host(false).await?;
+            let codex_home = codex_utils_home_dir::find_codex_home()
+                .context("could not resolve CODEX_HOME")?
+                .as_path()
+                .to_path_buf();
+            let _ = auth::start(&host, &codex_home, false).await?;
+            return Ok(with_backend_base_url(args, &host));
+        }
         return Ok(args);
     }
     // The compatibility mode, fixed for the session's life; a value naming no mode stops here.
@@ -828,7 +882,8 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     // An HTTPS gate is asked with the node's pinned CA, or this machine's own CA on a node, from
     // the first request on: the wait trusts nothing else (auth::trust_pinned_ca; AUTH §6).
     let _ = auth::trust_pinned_ca(&host, &codex_home).await;
-    let (model, adapters) = wait_for_model(&host).await?;
+    let (model, adapters) =
+        wait_for_model_within(&host, model_wait_limit(bare_remote.is_some()), Duration::from_secs(1)).await?;
     // The session's adapter (adapter.rs; specs/DREAMFERENCE_RAGON_ADAPTERS.md §10.3): one the
     // server does not list falls back to the base with a notice, never an error.
     let resumed = adapter::resumed_thread(command, &user_args, subcommand);
@@ -845,12 +900,22 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     // Code Mode's `exec` as a function where the server drops custom tools (exec_tool.rs).
     exec_tool::configure(&model);
     // Whether it takes images, as the server says (vision.rs): the catalog tells Codex and `ragon web`.
+    // A Mac node in the slower mode says so (mac_engine.rs; docs/nodes/mac.md "Slower mode").
     if let Ok(client) = proxy::direct_client(Duration::from_secs(2)) {
         vision::set_image_input(vision::served_image_input(&client, &host).await);
+        let slower = mac_engine::served_slower_mode_line(&client, &host).await;
+        mac_engine::record_slower_mode(&codex_home, slower.as_deref());
+        if let Some(line) = slower {
+            notice::say(&line);
+        }
     }
     // The account system's start: the node's CA pinned, the primary's entry marked active, the
     // environment Codex inherits (auth/mod.rs; specs/DREAMFERENCE_AUTH.md §15).
     let accounts = auth::start(&host, &codex_home, interactive).await?;
+    let args = match &bare_remote {
+        Some(bare) => remote_default::fill(args, bare, &host).await?,
+        None => args,
+    };
     // Where the session's edits land (worktree.rs; specs/DREAMFERENCE_RAGON_WORKTREE.md): in
     // place by default, as in Codex; in worktree mode a new interactive session moves into a fresh
     // worktree on a branch of its own before anything below reads the working folder.
@@ -1283,6 +1348,42 @@ pub fn needs_model(user_args: &[String], subcommand: Option<usize>) -> bool {
         .is_some_and(|name| COMMANDS_WITHOUT_MODEL.contains(&name.as_str()))
 }
 
+/// True when the user's own `-c`/`--config` override already sets `chatgpt_base_url`; a prompt or
+/// another argument that only mentions the key does not count.
+fn sets_backend_base_url(args: &[OsString]) -> bool {
+    fn names_key(value: &str) -> bool {
+        value
+            .trim_start()
+            .strip_prefix("chatgpt_base_url")
+            .is_some_and(|rest| rest.trim_start().starts_with('='))
+    }
+    let words: Vec<String> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+    words.iter().enumerate().any(|(index, word)| {
+        if word == "-c" || word == "--config" {
+            return words.get(index + 1).is_some_and(|next| names_key(next));
+        }
+        word.strip_prefix("--config=")
+            .or_else(|| word.strip_prefix("-c"))
+            .is_some_and(names_key)
+    })
+}
+
+/// Prepends `-c chatgpt_base_url="<gate>/backend-api/"` for `ragon cloud` and `ragon apply` so
+/// neither falls back to upstream's vendor URL before a TUI session has written `config.toml`.
+pub fn with_backend_base_url(args: Vec<OsString>, host: &str) -> Vec<OsString> {
+    if sets_backend_base_url(&args) {
+        return args;
+    }
+    let gate = reachable_gate(host.trim_end_matches('/'));
+    let override_val = format!("chatgpt_base_url=\"{gate}/backend-api/\"");
+    let mut iter = args.into_iter();
+    let mut out: Vec<OsString> = iter.next().into_iter().collect();
+    out.push(OsString::from("-c"));
+    out.push(OsString::from(override_val));
+    out.extend(iter);
+    out
+}
+
 /// Resolves the vLLM URL through the same tiers Dreamference's config uses: environment, then the
 /// config file, then the default. These are the tiers that mean "I know where the server is";
 /// a command that needs the model goes on to look for a node (`node::resolve_host`).
@@ -1630,8 +1731,9 @@ fn parse_served_model(body: &serde_json::Value) -> Option<ServedModel> {
     })
 }
 
-async fn wait_for_model(host: &str) -> anyhow::Result<(ServedModel, Vec<adapter::Adapter>)> {
-    wait_for_model_within(host, MAX_WAIT, Duration::from_secs(1)).await
+/// The wait for the model server: the cold-load wait, or the short one of a bare `--remote`.
+fn model_wait_limit(bare_remote: bool) -> Duration {
+    if bare_remote { REMOTE_WAIT } else { MAX_WAIT }
 }
 
 /// How often the wait prints its progress line.
@@ -1643,6 +1745,15 @@ fn server_down_advice(host: &str, waited: Duration) -> String {
         "❌ The model server at {host} was not ready after {} seconds.\n\
          💡 Check it with `ragon-admin server status`; if it is not running, start it with \
          `ragon-admin server start` (a cold load takes several minutes), then run `ragon` again.",
+        waited.as_secs()
+    )
+}
+
+/// What a bare `--remote` prints when the node it tried did not answer in time.
+fn remote_down_advice(host: &str, waited: Duration) -> String {
+    format!(
+        "❌ The node at {host} did not answer within {} seconds, so `ragon --remote` cannot attach.\n\
+         💡 Check that the primary is up and on your network, or name another node with `--node <node>`, then run `ragon --remote` again.",
         waited.as_secs()
     )
 }
@@ -1706,7 +1817,12 @@ async fn wait_for_model_within(
         };
         let elapsed = started.elapsed();
         if elapsed >= limit {
-            eprintln!("{}", server_down_advice(host, limit));
+            let advice = if limit == REMOTE_WAIT {
+                remote_down_advice(host, limit)
+            } else {
+                server_down_advice(host, limit)
+            };
+            eprintln!("{advice}");
             bail!("model server at {host}: {reason:#}");
         }
         if elapsed >= next_report {
@@ -1902,11 +2018,40 @@ pub fn configure_codex_home(
     let _ = std::fs::create_dir_all(codex_home.join("skills"));
     let config_path = codex_home.join("config.toml");
     let existing = std::fs::read_to_string(&config_path).unwrap_or_default();
-    let updated = updated_config_for(&existing, &catalog_path, host, accounts)?;
+    // 0.9.9 and 0.9.10 forced `features.remote_plugin = false` into `config.toml`; lift that
+    // forced setting once when upgrading to 0.9.11 (V18 / S26) so the primary's plugin mirror is
+    // enabled by default while a user's own later `remote_plugin = false` is kept.
+    // The marker is written only after `config.toml` is, so a failed write retries the lift.
+    let lifted_marker = codex_home.join(".remote-plugin-lifted");
+    let lift_due = !lifted_marker.exists();
+    let base_existing = if lift_due {
+        lift_legacy_forced_remote_plugin(&existing)
+    } else {
+        existing.clone()
+    };
+    let updated = updated_config_for(&base_existing, &catalog_path, host, accounts)?;
     if updated != existing {
         write_atomically(&config_path, updated.as_bytes())?;
     }
+    if lift_due {
+        let _ = std::fs::write(&lifted_marker, b"1\n");
+    }
     Ok(chosen_catalog)
+}
+
+/// Drops `features.remote_plugin = false` left by pre-0.9.11 launchers so Codex's default (`true`)
+/// takes effect against the primary's plugin mirror.
+fn lift_legacy_forced_remote_plugin(existing: &str) -> String {
+    let Ok(mut doc) = existing.parse::<DocumentMut>() else {
+        return existing.to_string();
+    };
+    if let Some(features) = doc.get_mut("features").and_then(|item| item.as_table_like_mut()) {
+        if features.get("remote_plugin").and_then(toml_edit::Item::as_bool) == Some(false) {
+            features.remove("remote_plugin");
+            return doc.to_string();
+        }
+    }
+    existing.to_string()
 }
 
 /// Replaces a file by writing a sibling and renaming it over the original.
@@ -2077,7 +2222,7 @@ pub fn updated_config_for(existing: &str, catalog_path: &Path, host: &str, accou
     // offered a choice that cannot work and resolved that model at every thread start ("Unknown
     // model gpt-5.6-luna", 1.7 tests). Only when absent, so a user can turn it back on.
     set_if_absent(features, "guardian_approval", false);
-    // Plugins are allowed; the vendor's remote catalogue and plugin sharing are not (plugins.rs).
+    // Plugins and the primary's mirrored plugin catalogue are allowed; plugin sharing is not (plugins.rs).
     plugins::close_vendor_features(features);
     // Codex's `non_prefixed_mcp_tool_names` names an MCP server's namespace after the server alone,
     // without `mcp__`, and ragon-tools flattens only `mcp__` namespaces into function tools (patch
@@ -2424,21 +2569,25 @@ mod tests {
         unsafe { std::env::set_var(UPSTREAM_TESTS_ENV, "1") };
         let args: Vec<OsString> = ["ragon", "exec", "hello"].iter().map(OsString::from).collect();
         let prepared = prepare_args(&codex_like(), args.clone()).await;
-        let refused = prepare_args(&codex_like(), vec!["ragon".into(), "cloud".into()]).await;
+        let cloud_args: Vec<OsString> = ["ragon", "cloud", "list"].iter().map(OsString::from).collect();
+        let prepared_cloud = prepare_args(&codex_like(), cloud_args.clone()).await;
         unsafe { std::env::remove_var(UPSTREAM_TESTS_ENV) };
         assert_eq!(prepared.unwrap(), args);
-        assert!(refused.is_err(), "refused commands stay refused under Codex's tests");
+        assert_eq!(prepared_cloud.unwrap(), cloud_args);
     }
 
     #[test]
-    fn cloud_is_refused_and_the_account_commands_are_not() {
-        assert_eq!(removed(&["cloud"]), Some("cloud"));
-        assert_eq!(removed(&["cloud-tasks"]), Some("cloud-tasks"));
+    fn cloud_and_account_commands_are_allowed_and_do_not_wait_for_local_model() {
+        assert_eq!(removed(&["cloud"]), None);
+        assert_eq!(removed(&["cloud-tasks"]), None);
         assert_eq!(removed(&["login"]), None);
         assert_eq!(removed(&["logout"]), None);
         assert_eq!(removed(&["exec", "cloud"]), None);
         assert_eq!(removed(&["exec", "login"]), None);
         assert_eq!(removed(&[]), None);
+        assert!(!model_needed(&["cloud", "list"]));
+        assert!(!model_needed(&["cloud-tasks", "exec", "fix"]));
+        assert!(!model_needed(&["apply", "task_123"]));
     }
 
     /// A root command shaped like Codex's: options that take a value, flags that do not, one whose
@@ -2508,19 +2657,49 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_command_is_refused_after_options_too() {
-        assert_eq!(removed(&["-c", "x=1", "cloud-tasks"]), Some("cloud-tasks"));
-        assert_eq!(removed(&["--oss", "cloud"]), Some("cloud"));
-        assert_eq!(removed(&["-m", "cloud"]), None, "`cloud` is the model name here");
+    fn cloud_and_apply_receive_the_primary_gate_backend_url() {
+        let raw: Vec<OsString> = ["ragon", "apply", "task_42"].iter().map(OsString::from).collect();
+        let rewritten = with_backend_base_url(raw, "https://primary.node.internal:8000/");
+        let expected: Vec<OsString> = [
+            "ragon",
+            "-c",
+            "chatgpt_base_url=\"https://primary.node.internal:8000/backend-api/\"",
+            "apply",
+            "task_42",
+        ]
+        .iter()
+        .map(OsString::from)
+        .collect();
+        assert_eq!(rewritten, expected);
     }
 
     #[test]
-    fn cloud_and_its_alias_are_switched_off() {
-        let args = strings(&["cloud"]);
-        let (_, reason) = removed_command(&args, Some(0)).unwrap_or_default();
-        assert!(reason.contains("private cloud"));
-        assert_eq!(removed(&["cloud-tasks", "list"]), Some("cloud-tasks"));
-        assert_eq!(removed(&["exec", "cloud"]), None);
+    fn only_a_config_override_keeps_the_users_backend_url() {
+        let args = |words: &[&str]| -> Vec<OsString> { words.iter().map(OsString::from).collect() };
+        let gate = "https://primary.node.internal:8000/";
+        for own in [
+            &["ragon", "-c", "chatgpt_base_url=\"https://x/\"", "cloud"][..],
+            &["ragon", "--config", " chatgpt_base_url = \"https://x/\"", "cloud"][..],
+            &["ragon", "--config=chatgpt_base_url=\"https://x/\"", "cloud"][..],
+            &["ragon", "-cchatgpt_base_url=\"https://x/\"", "cloud"][..],
+        ] {
+            assert_eq!(with_backend_base_url(args(own), gate), args(own), "{own:?}");
+        }
+        for mention in [
+            &["ragon", "cloud", "exec", "set chatgpt_base_url=1 in the config"][..],
+            &["ragon", "-c", "chatgpt_base_url_extra=1", "cloud"][..],
+        ] {
+            let rewritten = with_backend_base_url(args(mention), gate);
+            assert_eq!(rewritten.len(), mention.len() + 2, "{mention:?}");
+            assert_eq!(rewritten[1], OsString::from("-c"));
+        }
+    }
+
+    #[test]
+    fn cloud_options_are_not_refused() {
+        assert_eq!(removed(&["-c", "x=1", "cloud-tasks"]), None);
+        assert_eq!(removed(&["--oss", "cloud"]), None);
+        assert_eq!(removed(&["-m", "cloud"]), None, "`cloud` is the model name here");
     }
 
     #[test]
@@ -3355,6 +3534,22 @@ args = ["apps", "serve", "gmail"]
     }
 
     #[test]
+    fn legacy_forced_remote_plugin_false_is_lifted_while_explicit_true_or_later_choice_is_kept() {
+        let old = "[features]\ncode_mode = true\nremote_plugin = false\nplugin_sharing = false\n";
+        let lifted = lift_legacy_forced_remote_plugin(old);
+        let parsed: toml::Table = toml::from_str(&lifted).unwrap_or_default();
+        assert!(parsed["features"].get("remote_plugin").is_none());
+        assert_eq!(parsed["features"].get("code_mode").and_then(toml::Value::as_bool), Some(true));
+        // Once lifted, updated_config leaves a user's own remote_plugin choice untouched.
+        for choice in [true, false] {
+            let text = updated_config(&format!("[features]\nremote_plugin = {choice}\n"), Path::new("/h/c.json"), "http://x:8000")
+                .unwrap_or_default();
+            let after: toml::Table = toml::from_str(&text).unwrap_or_default();
+            assert_eq!(after["features"].get("remote_plugin").and_then(toml::Value::as_bool), Some(choice));
+        }
+    }
+
+    #[test]
     fn user_choices_in_config_are_kept() {
         // Preferences only: the update check reaches api.github.com and is forced off instead
         // (settings_that_reach_openai_are_overridden_not_just_defaulted).
@@ -3471,12 +3666,22 @@ args = ["apps", "serve", "gmail"]
         let gate = format!("https://fixture.local:{port}");
         assert_eq!(auth::secure_gate(&address, &home, "fixture", "fixture").await.unwrap(),
                    auth::Secured::Https(gate.clone()));
-        let (model, _) = wait_for_model(&gate).await.unwrap();
+        let (model, _) = wait_for_model_within(&gate, MAX_WAIT, Duration::from_secs(1)).await.unwrap();
         assert_eq!(model.id, "stub");
         assert!(auth::start(&gate, &home, true).await.unwrap());
         assert_eq!(std::env::var_os(auth::CA_ENV).unwrap(), pin.into_os_string());
         let plain_port = std::env::var("RAGON_TEST_PLAIN_PORT").unwrap();
         assert!(auth::gate_has_accounts(&format!("http://fixture.local:{plain_port}")).await);
+    }
+
+    #[test]
+    async fn a_bare_remote_never_waits_the_cold_load_time_and_names_the_node() {
+        assert_eq!(model_wait_limit(false), MAX_WAIT);
+        assert_eq!(model_wait_limit(true), REMOTE_WAIT);
+        assert!(REMOTE_WAIT <= Duration::from_secs(30) && REMOTE_WAIT < MAX_WAIT);
+        let advice = remote_down_advice("https://primary.local:8000", REMOTE_WAIT);
+        assert!(advice.contains("primary.local:8000") && advice.contains("did not answer"), "{advice}");
+        assert!(!advice.contains("server start"), "{advice}");
     }
 
     #[test]

@@ -44,6 +44,11 @@ def repo(tmp_path: Path) -> Path:
     root = tmp_path / "repo"
     root.mkdir()
     git(root, "init", "-q", "-b", "main")
+    # No detached gc or maintenance may repack objects while the test reads the history (on macOS
+    # `git commit` spawns one, and `git log` then fails with "Could not read <sha>").
+    git(root, "config", "gc.auto", "0")
+    git(root, "config", "gc.autoDetach", "false")
+    git(root, "config", "maintenance.auto", "false")
     commit(root, {"README.md": "x\n"}, "Start the project history", BASE_TIME)
     return root
 

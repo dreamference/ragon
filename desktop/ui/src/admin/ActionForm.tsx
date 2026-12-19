@@ -5,7 +5,7 @@ import { en } from "./english";
 import { askAnchor, type AskAnchor } from "./ask/anchors";
 import { fieldKey } from "./help/helpText";
 import { Help } from "./help/Help";
-import { AdminAnswerError, inputRisk, needsStepUp, type Action, type AdminTransport, type Inputs, type NodeInfo, type Request, type Result, type Session, type StepUpRequired } from "./transport";
+import { AdminAnswerError, InsecureOriginError, inputRisk, needsStepUp, type Action, type AdminTransport, type Inputs, type NodeInfo, type Request, type Result, type Session, type StepUpRequired } from "./transport";
 
 // The last control focused at all and the last one outside a dialog: a dialog that appears after a wait
 // opens with nothing focused.
@@ -68,7 +68,7 @@ export function Dialog({ title, close, children, drawer, className = "", id, onK
 export const AdminPreview = createContext(false);
 
 /** Why a confirmation stopped before anything ran: a wrong proof, a lockout, no password to check, or no answer. */
-export type Refusal = "proof" | "locked" | "noPassword" | "unavailable";
+export type Refusal = "proof" | "locked" | "noPassword" | "unavailable" | "insecureOrigin";
 
 /** The confirmation's typed password or node name did not lead to a run; nothing ran. */
 export class StepUpRefused extends Error {
@@ -77,6 +77,8 @@ export class StepUpRefused extends Error {
 
 function refusal(error: unknown, exchange: boolean): Refusal | undefined {
   const answer = error instanceof AdminAnswerError ? error : undefined;
+  // A plain-http page on a LAN address has no Web Crypto: the proof is never built, so say why instead of "try again".
+  if (exchange && error instanceof InsecureOriginError) return "insecureOrigin";
   if (!exchange) {
     // A refused run is a refused proof only when the primary says so; a policy or role 403 stays an ordinary failure.
     if (answer?.refused === "step_up_locked") return "locked";
