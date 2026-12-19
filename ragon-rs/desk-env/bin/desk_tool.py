@@ -325,15 +325,9 @@ def office_setup(args: list[str]) -> int:
     from desk_office import install
     from desk_office_pins import OFFICE_PINS
     import platform as host
-    import urllib.request
 
     flags = {arg for arg in args if arg.startswith("--")}
     local = next((Path(a) for a in args if not a.startswith("--")), None)
-
-    def fetch(url: str, path: Path) -> None:
-        if not url.startswith("https://"):
-            raise ValueError("The installer address must be https.")
-        urllib.request.urlretrieve(url, path)
 
     return install(
         OFFICE_PINS,
@@ -344,7 +338,6 @@ def office_setup(args: list[str]) -> int:
         consent="--yes" in flags,
         airgapped="--airgapped" in flags,
         installer=local,
-        fetch=fetch,
     )
 
 
