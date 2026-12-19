@@ -138,11 +138,13 @@ def test_the_release_workflow_runs_only_scripts_that_exist_and_embeds_end_to_end
         [sys.executable, str(ROOT / "scripts" / "fit_embed.py"), *args],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=False,
     )
     assert done.returncode == 0, done.stderr
     for name in ("fit.sh", "fit.ps1"):
-        assert f'"release": "{version}"' in (tmp_path / "dist" / name).read_text()
+        text = (tmp_path / "dist" / name).read_text(encoding="utf-8")
+        assert f'"release": "{version}"' in text
 
 
 @pytest.mark.parametrize("os_name", ["linux", "windows"])
