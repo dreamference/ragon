@@ -100,6 +100,9 @@ class FakeAccounts:
 
 class Setup:
     def __init__(self, tmp_path: Path) -> None:
+        from dreamference.node.node_settings import AUTH_PRIMARY, NodeSettings
+
+        NodeSettings._write({"auth": AUTH_PRIMARY})
         self.rig = Rig(tmp_path)
         self.settings = PublicWebSettings(tmp_path / "web-public.toml")
         self.notice = FakeNotice()

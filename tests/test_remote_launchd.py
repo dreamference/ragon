@@ -220,6 +220,10 @@ def test_state_reads_launchds_word_and_never_guesses(monkeypatch):
     RemoteLaunchd.install(NAME, PUBLIC)
     _calls(monkeypatch, out=f"{LABEL} = {{\n\tstate = running\n}}")
     assert RemoteLaunchd.state() == "running"
+    _calls(monkeypatch, out=f"{LABEL} = {{\n\tstate = not running\n\t\tstate = active\n}}")
+    assert RemoteLaunchd.state() == "not running"
+    _calls(monkeypatch, out=f"{LABEL} = {{\n\tstate = spawn scheduled\n}}")
+    assert RemoteLaunchd.state() == "spawn scheduled"
     _calls(monkeypatch, out="nothing useful")
     assert RemoteLaunchd.state() == "unknown"
     _calls(monkeypatch, code=113)

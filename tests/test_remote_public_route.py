@@ -404,6 +404,19 @@ def test_failed_setup_and_removal_resume_without_claiming_existing_resources(tmp
     rules = root / "rules"
     rules.write_text("80/tcp\n")
     scripts = {
+        "flock": "exit 0",
+        "mv": """
+no_target_dir=0
+while [ "${1#-}" != "$1" ]; do
+    case "$1" in
+    -T|-fT|-Tf) no_target_dir=1; shift;;
+    -f) shift;;
+    *) break;;
+    esac
+done
+if [ "$no_target_dir" = 1 ] && [ -d "$2" ]; then exit 1; fi
+exec /bin/mv -f "$1" "$2"
+""",
         "sshd": "exit 0",
         "rsyslogd": "exit 0",
         "logrotate": "exit 0",
@@ -416,7 +429,7 @@ case "$1" in
 status) echo "Status: $UFW_STATUS";;
 show) sed 's/^/ufw allow /' "$BOX/rules";;
 allow) echo "$2" >> "$BOX/rules";;
-delete) sed -i "\|^$3$|d" "$BOX/rules";;
+delete) grep -Fxv "$3" "$BOX/rules" > "$BOX/rules.new" || true; /bin/mv "$BOX/rules.new" "$BOX/rules";;
 *) exit 2;;
 esac""",
         "firewall-cmd": r"""
@@ -424,7 +437,9 @@ for flag do
     case "$flag" in
     --query-port=*) grep -Fxq "${flag#*=}" "$BOX/rules"; exit $?;;
     --add-port=*) echo "${flag#*=}" >> "$BOX/rules";;
-    --remove-port=*) sed -i "\|^${flag#*=}$|d" "$BOX/rules";;
+    --remove-port=*)
+        grep -Fxv "${flag#*=}" "$BOX/rules" > "$BOX/rules.new" || true
+        /bin/mv "$BOX/rules.new" "$BOX/rules";;
     esac
 done""",
     }
@@ -526,6 +541,9 @@ def _run_retention(tmp_path, rsyslogd_ok=True, restart_ok=True):
     lr.write_text("old-logrotate\n")
     pre = (
         f"set -eu\nstage={stage}\nrsyslog={rs}\nlogrotate={lr}\n"
+        + 'mv() { while [ "${1#-}" != "$1" ]; do '
+        + 'case "$1" in -T|-fT|-Tf|-f) shift;; *) break;; esac; done; '
+        + 'command mv -f "$@"; }\n'
         + _preamble_functions()
         + f"rsyslogd() {{ return {0 if rsyslogd_ok else 1}; }}\n"
         + "logrotate() { return 0; }\n"

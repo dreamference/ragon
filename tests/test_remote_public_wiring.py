@@ -368,6 +368,7 @@ def _run_cli(*argv):
 
 
 def test_web_public_setup_sends_the_route_for_the_remembered_box(monkeypatch):
+    monkeypatch.setattr("sys.platform", "linux")
     calls = _seam(monkeypatch)
     _remembered_box(monkeypatch)
     monkeypatch.setattr(RemoteTunnel, "public_key", classmethod(lambda cls: KEY))
@@ -380,6 +381,7 @@ def test_web_public_setup_sends_the_route_for_the_remembered_box(monkeypatch):
 
 
 def test_web_public_setup_takes_a_named_box_over_the_remembered_one(monkeypatch):
+    monkeypatch.setattr("sys.platform", "linux")
     calls = _seam(monkeypatch)
     _remembered_box(monkeypatch)
     monkeypatch.setattr(RemoteTunnel, "public_key", classmethod(lambda cls: KEY))
@@ -390,12 +392,14 @@ def test_web_public_setup_takes_a_named_box_over_the_remembered_one(monkeypatch)
 
 
 def test_web_public_setup_without_a_box_sends_nothing(monkeypatch, capsys):
+    monkeypatch.setattr("sys.platform", "linux")
     calls = _seam(monkeypatch)
     assert _run_cli("web", "public", "setup", PUBLIC, "--yes") == 1
     assert calls == [] and "--box" in capsys.readouterr().out
 
 
 def test_web_public_setup_refuses_a_bad_name_and_an_address_and_asks_without_yes(monkeypatch):
+    monkeypatch.setattr("sys.platform", "linux")
     calls = _seam(monkeypatch)
     monkeypatch.setattr("builtins.input", lambda prompt="": "n")
     assert _run_cli("web", "public", "setup", "Bad Name", "--box", BOX, "--yes") == 1
