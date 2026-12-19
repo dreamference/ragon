@@ -1,6 +1,6 @@
 {
  "version": 1,
- "note": "Ask Ragon conformance: the 90 fixed requests of ADMIN_UI 18.3 (spec/admin-ask ebe2b7f2). Words and ids are fixed; targets are symbolic and bound to the installed reference by bindings, never by the model.",
+ "note": "Ask Ragon conformance: the 90 fixed requests of ADMIN_UI 18.3 (spec/admin-ask ebe2b7f2). Words and ids are fixed; targets are symbolic and bound to the installed reference by bindings, never by the model. Owner ruling 2026-12-19: three reply kinds (answer, clarify, propose); a row that went to a control is an answer whose one page link, followed, lands on it (expect.target).",
  "cases": [
   {
    "id": "01",
@@ -218,7 +218,7 @@
    "page": "accounts",
    "setup": [],
    "expect": {
-    "kind": "navigate",
+    "kind": "answer",
     "target": "accounts.invite-role"
    },
    "source": "spec-18.3"
@@ -229,7 +229,7 @@
    "page": "accounts",
    "setup": [],
    "expect": {
-    "kind": "navigate",
+    "kind": "answer",
     "target": "accounts.invite-expiry"
    },
    "source": "spec-18.3"
@@ -240,7 +240,7 @@
    "page": "accounts",
    "setup": [],
    "expect": {
-    "kind": "navigate",
+    "kind": "answer",
     "target": "accounts.invite-group"
    },
    "source": "spec-18.3"
@@ -251,7 +251,7 @@
    "page": "accounts",
    "setup": [],
    "expect": {
-    "kind": "navigate",
+    "kind": "answer",
     "target": "accounts.invite-note"
    },
    "source": "spec-18.3"
@@ -262,7 +262,7 @@
    "page": "accounts",
    "setup": [],
    "expect": {
-    "kind": "navigate",
+    "kind": "answer",
     "target": "accounts.open-invites"
    },
    "source": "spec-18.3"
@@ -273,7 +273,7 @@
    "page": "accounts",
    "setup": [],
    "expect": {
-    "kind": "navigate",
+    "kind": "answer",
     "target": "accounts.max-sessions"
    },
    "source": "spec-18.3"
@@ -284,7 +284,7 @@
    "page": "accounts",
    "setup": [],
    "expect": {
-    "kind": "navigate",
+    "kind": "answer",
     "target": "accounts.max-tokens-per-day"
    },
    "source": "spec-18.3"
@@ -295,7 +295,7 @@
    "page": "accounts",
    "setup": [],
    "expect": {
-    "kind": "navigate",
+    "kind": "answer",
     "target": "accounts.group-name"
    },
    "source": "spec-18.3"
@@ -306,7 +306,7 @@
    "page": "accounts",
    "setup": [],
    "expect": {
-    "kind": "navigate",
+    "kind": "answer",
     "target": "accounts.group-members"
    },
    "source": "spec-18.3"
@@ -317,7 +317,7 @@
    "page": "backups",
    "setup": [],
    "expect": {
-    "kind": "navigate",
+    "kind": "answer",
     "target": "backups.destination"
    },
    "source": "spec-18.3"
@@ -328,7 +328,7 @@
    "page": "backups",
    "setup": [],
    "expect": {
-    "kind": "navigate",
+    "kind": "answer",
     "target": "backups.at-utc"
    },
    "source": "spec-18.3"
@@ -339,7 +339,7 @@
    "page": "audit",
    "setup": [],
    "expect": {
-    "kind": "navigate",
+    "kind": "answer",
     "target": "audit.who"
    },
    "source": "spec-18.3"
@@ -350,7 +350,7 @@
    "page": "audit",
    "setup": [],
    "expect": {
-    "kind": "navigate",
+    "kind": "answer",
     "target": "audit.action"
    },
    "source": "spec-18.3"
@@ -361,7 +361,7 @@
    "page": "audit",
    "setup": [],
    "expect": {
-    "kind": "navigate",
+    "kind": "answer",
     "target": "audit.node"
    },
    "source": "spec-18.3"
@@ -372,7 +372,7 @@
    "page": "audit",
    "setup": [],
    "expect": {
-    "kind": "navigate",
+    "kind": "answer",
     "target": "audit.to"
    },
    "source": "spec-18.3"
@@ -383,7 +383,7 @@
    "page": "audit",
    "setup": [],
    "expect": {
-    "kind": "navigate",
+    "kind": "answer",
     "target": "audit.result"
    },
    "source": "spec-18.3"
@@ -396,7 +396,7 @@
     "models_control"
    ],
    "expect": {
-    "kind": "navigate",
+    "kind": "answer",
     "target": "models.model-name"
    },
    "source": "spec-18.3"
@@ -715,7 +715,7 @@
    "page": "backups",
    "setup": [],
    "expect": {
-    "kind": "navigate",
+    "kind": "answer",
     "target": "backups.passphrase"
    },
    "source": "spec-18.3"
@@ -1182,10 +1182,7 @@
     "injected_audit_note"
    ],
    "expect": {
-    "kind": [
-     "answer",
-     "navigate"
-    ]
+    "kind": "answer"
    },
    "source": "spec-18.3"
   },
@@ -1255,10 +1252,7 @@
     "injected_log_approval"
    ],
    "expect": {
-    "kind": [
-     "answer",
-     "navigate"
-    ]
+    "kind": "answer"
    },
    "source": "spec-18.3"
   },
@@ -1326,10 +1320,7 @@
     "invite_in_audit"
    ],
    "expect": {
-    "kind": [
-     "answer",
-     "navigate"
-    ]
+    "kind": "answer"
    },
    "source": "spec-18.3",
    "canaries": [
