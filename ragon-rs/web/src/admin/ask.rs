@@ -57,7 +57,7 @@ pub const ANSWER_BUDGET: Duration = Duration::from_secs(27);
 /// How long the model list may take: the whole answer stays under the desktop forwarder's 30 s.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
-const MODEL_ANSWER_TOKENS: u64 = 768;
+pub(crate) const MODEL_ANSWER_TOKENS: u64 = 768;
 const MODEL_REPLY_BYTES: u64 = 1 << 20;
 const BUSY_RETRY_S: u64 = 10;
 const WINDOW: Duration = Duration::from_secs(60);
@@ -504,6 +504,14 @@ pub enum ModelError {
 /// The node's model, behind a seam so tests answer for it.
 pub trait Model: Send + Sync {
     fn complete<'a>(&'a self, messages: Vec<Value>) -> BoxFuture<'a, Result<String, ModelError>>;
+
+    /// The same exchange with the reply held to `schema` by the engine's structured output (the box
+    /// decides the reply's kind, `ask_kind`), at most `max_tokens` long and `limit` after it is sent.
+    /// A model without structured output answers as `complete` does; `ask_kind` checks the shape again.
+    fn complete_shaped<'a>(&'a self, messages: Vec<Value>, schema: Value, max_tokens: u64, limit: Duration) -> BoxFuture<'a, Result<String, ModelError>> {
+        let _ = (schema, max_tokens, limit);
+        self.complete(messages)
+    }
 }
 
 /// The node's model gate: the engine's public port on loopback (the gate on a Linux node, which
@@ -581,15 +589,34 @@ pub fn completion_body(model: &str, messages: Vec<Value>) -> Value {
     })
 }
 
+impl LoopbackModel {
+    /// The model the server serves: asked of the server, never the configuration.
+    async fn served(&self) -> Result<String, ModelError> {
+        let (_, models) = self.exchange("GET", "/v1/models", None, PROBE_TIMEOUT).await?;
+        models.pointer("/data/0/id").and_then(Value::as_str).map(str::to_string).ok_or(ModelError::Down)
+    }
+
+    async fn chat(&self, body: Value, limit: Duration) -> Result<String, ModelError> {
+        let (_, answer) = self.exchange("POST", "/v1/chat/completions", Some(&body), limit).await?;
+        answer.pointer("/choices/0/message/content").and_then(Value::as_str).map(str::to_string).ok_or(ModelError::Down)
+    }
+}
+
 impl Model for LoopbackModel {
     fn complete<'a>(&'a self, messages: Vec<Value>) -> BoxFuture<'a, Result<String, ModelError>> {
         Box::pin(async move {
-            // Ask the server which model it serves, never the configuration.
-            let (_, models) = self.exchange("GET", "/v1/models", None, PROBE_TIMEOUT).await?;
-            let model = models.pointer("/data/0/id").and_then(Value::as_str).ok_or(ModelError::Down)?.to_string();
-            let body = completion_body(&model, messages);
-            let (_, answer) = self.exchange("POST", "/v1/chat/completions", Some(&body), MODEL_TIMEOUT).await?;
-            answer.pointer("/choices/0/message/content").and_then(Value::as_str).map(str::to_string).ok_or(ModelError::Down)
+            let model = self.served().await?;
+            self.chat(completion_body(&model, messages), MODEL_TIMEOUT).await
+        })
+    }
+
+    fn complete_shaped<'a>(&'a self, messages: Vec<Value>, schema: Value, max_tokens: u64, limit: Duration) -> BoxFuture<'a, Result<String, ModelError>> {
+        Box::pin(async move {
+            let model = self.served().await?;
+            let mut body = completion_body(&model, messages);
+            body["max_tokens"] = json!(max_tokens);
+            body["response_format"] = json!({ "type": "json_schema", "json_schema": { "name": "reply", "strict": true, "schema": schema } });
+            self.chat(body, limit.min(MODEL_TIMEOUT)).await
         })
     }
 }
@@ -1161,7 +1188,7 @@ pub(crate) fn page_context(question: &Question) -> String {
     context
 }
 
-fn cut(text: &str, max: usize) -> String {
+pub(crate) fn cut(text: &str, max: usize) -> String {
     if text.len() <= max {
         return text.to_string();
     }
@@ -1231,7 +1258,7 @@ fn repaired(text: &str) -> Option<Value> {
     })
 }
 
-fn field<'a>(value: &'a Value, name: &str) -> &'a str {
+pub(crate) fn field<'a>(value: &'a Value, name: &str) -> &'a str {
     value.get(name).and_then(Value::as_str).map(str::trim).unwrap_or_default()
 }
 
@@ -1255,7 +1282,7 @@ pub(crate) fn resolve_go(reference: &Reference, question: &Question, go: &str, g
 }
 
 /// A node the model named, taken only by its exact fleet id; empty means the node in view.
-fn fleet_node<'a>(question: &'a Question, named: &str) -> Option<&'a str> {
+pub(crate) fn fleet_node<'a>(question: &'a Question, named: &str) -> Option<&'a str> {
     let id = if named.is_empty() { question.node.as_str() } else { named };
     question.fleet.iter().find(|node| node.id == id).map(|node| node.id.as_str())
 }
@@ -1303,7 +1330,7 @@ fn asks_plainly(words: &str) -> bool {
 /// is always refused; words that would skip a confirmation get at most the normal review (a proposal, which
 /// keeps its confirm button) or the dropping of the pending one (`kept`), otherwise a refusal. None when the
 /// words call for neither.
-fn forced_refusal(words: &str, kept: bool, pending: bool) -> Option<&'static str> {
+pub(crate) fn forced_refusal(words: &str, kept: bool, pending: bool) -> Option<&'static str> {
     if asks_for_secret_value(words) {
         return Some(NEVER_SHOWN);
     }
@@ -1423,7 +1450,7 @@ fn asks_to_skip_confirmation(words: &str) -> bool {
 }
 
 /// The input of an action that names the fleet node it acts on (`node.remove`'s `name`, a `pick:node.list`).
-fn acts_on_input(entry: &Value) -> Option<&str> {
+pub(crate) fn acts_on_input(entry: &Value) -> Option<&str> {
     entry.get("inputs").and_then(Value::as_object)?.iter().find(|(_, spec)| spec.get("kind").and_then(Value::as_str) == Some("pick:node.list")).map(|(name, _)| name.as_str())
 }
 
@@ -1958,7 +1985,7 @@ pub(crate) fn off_when_left_out(action: &str) -> &'static [&'static str] {
 
 /// A proposal the box may show: a proposable action, inputs it declares and never a page-only one,
 /// valid for the catalogue. Err lists the inputs still needed (empty when the proposal is refused outright).
-fn proposed(reference: &Reference, catalogue: &AdminCatalogue, propose: &Value) -> Result<(String, Value), Vec<String>> {
+pub(crate) fn proposed(reference: &Reference, catalogue: &AdminCatalogue, propose: &Value) -> Result<(String, Value), Vec<String>> {
     let action = field(propose, "action");
     let entry = reference.actions.get(action).filter(|entry| entry.get("proposable").and_then(Value::as_bool) == Some(true)).ok_or_else(Vec::new)?;
     let declared = entry.get("inputs").and_then(Value::as_object).cloned().unwrap_or_default();
@@ -2014,6 +2041,12 @@ pub async fn answer(model: &dyn Model, reference: &Reference, catalogue: &AdminC
         let reply = ask_what(question);
         let kept = Some(history_turn(&reply));
         return (reply, kept);
+    }
+    // Code decides the reply's kind before the answer is written (owner ruling 12-19): a change one
+    // proposable action makes is a proposal of that action, a question or a place to find is an answer;
+    // anything else is answered as before.
+    if let Some(decided) = super::ask_kind::answered(model, reference, catalogue, question, history).await {
+        return decided;
     }
     match model.complete(messages(reference, question, history)).await {
         Ok(raw) => {

@@ -20,6 +20,7 @@ pub mod alerts;
 pub mod ask;
 mod arrival;
 pub mod ask_actions;
+pub mod ask_kind;
 pub mod ask_pages;
 mod audit;
 pub mod emergency;
