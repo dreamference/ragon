@@ -57,6 +57,10 @@ class ThreadAppServer(RpcAppServer):
             ident = f"{self.name}-t{len(self.threads) + 1}"
             self.threads[ident] = []
             return {"thread": self.thread(ident)}
+        if method == "thread/fork":
+            ident = f"{self.name}-t{len(self.threads) + 1}"
+            self.threads[ident] = list(self.threads[params["threadId"]])
+            return {"thread": self.thread(ident)}
         if method == "turn/start":
             texts = self.threads[params["threadId"]]
             texts.append(params["input"][0]["text"])
@@ -144,7 +148,8 @@ def test_the_proof_passes_through_an_outage_of_the_secondary(tmp_path, monkeypat
     assert [line for line in lines if "FAIL" in line] == []
     assert passed is True
     assert calls == ["break", "paused", "mend"]
-    assert list(on_s) == ["S-t1"] and list(on_p) == ["P-t1"]  # each thread stays on its node
+    # each thread stays on its node; the fork of the S thread is made on S
+    assert list(on_s) == ["S-t1", "S-t2"] and list(on_p) == ["P-t1"]
     held = [t for t in on_s["S-t1"] if " S held: " in t]
     assert len(held) == 1  # delivered once, after the mend
     for check in (
@@ -152,6 +157,8 @@ def test_the_proof_passes_through_an_outage_of_the_secondary(tmp_path, monkeypat
         "list: name says Paused since",
         "held: no answer",
         "delivered: one answer",
+        "t17 fork of the S thread",
+        "kept: every proof thread is listed",
         "kept: the input is in the thread once",
     ):
         assert any(line.startswith(f"PROOF PASS {check}") for line in lines), check
@@ -179,7 +186,7 @@ def test_a_secondary_that_never_returns_fails_the_proof_and_keeps_its_thread(
     out = capsys.readouterr().out
     assert passed is False
     assert "PROOF FAIL delivered: the held turn/start is answered" in out
-    assert list(on_s) == ["S-t1"]  # paused, never deleted
+    assert list(on_s) == ["S-t1", "S-t2"]  # paused, never deleted
 
 
 def test_a_refused_attach_names_the_status_and_never_prints_the_bearer(tmp_path, monkeypatch):

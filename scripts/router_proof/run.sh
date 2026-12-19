@@ -64,17 +64,25 @@ grep -qa model_gate_service /proc/\$p/cmdline 2>/dev/null && kill \$p; \
 for i in \$(seq 15); do ss -ltn | grep -q ':$RP_PORT ' || exit 0; sleep 1; done; exit 1"
 }
 
-app_server() { on S "systemctl --user $1 ragon-app-server.service && \
-for i in \$(seq 60); do [ -S $SOCKET ] && exit 0; sleep 2; done; [ $1 = stop ]"; }
+app_server() { # stop: returns at once; start: waits (bounded) for the socket
+  if [ "$1" = stop ]; then on S "systemctl --user stop ragon-app-server.service"; return; fi
+  on S "systemctl --user start ragon-app-server.service && \
+for i in \$(seq 60); do [ -S $SOCKET ] && exit 0; sleep 2; done; exit 1"
+}
+
+boot_id() { on S "cat /proc/sys/kernel/random/boot_id"; }
 
 snapshot() { on S "systemctl --user is-active ragon-app-server.service ragon-accounts.service \
 | paste -sd, -; ss -ltn | grep -c ':8000 '; docker ps -q 2>/dev/null | wc -l"; }
 
-back_after_reboot() { # waits (bounded) for S to answer, its app-server socket, then its proof gate
-  [ "${RP_DRY:-0}" = 1 ] && { on S "(wait for ssh, socket, start the proof gate)"; return 0; }
-  local i
-  sleep 30
-  for i in $(seq 60); do on S true 2>/dev/null && break; sleep 10; done
+back_after_reboot() { # waits (bounded) for S to come back with a new boot id, its socket, its gate
+  [ "${RP_DRY:-0}" = 1 ] && { on S "(wait for a new boot id, the socket, start the proof gate)"; return 0; }
+  local i now
+  for i in $(seq 90); do
+    now=$(boot_id 2>/dev/null) && [ -n "$now" ] && [ "$now" != "$(cat "$RP_LOCAL/boot")" ] && break
+    sleep 10
+  done
+  [ "$now" != "$(cat "$RP_LOCAL/boot")" ] || return 1
   on S "for i in \$(seq 120); do [ -S $SOCKET ] && exit 0; sleep 5; done; exit 1" && gate_up S
 }
 
@@ -82,7 +90,8 @@ tui_ready() {
   [ "${RP_DRY:-0}" = 1 ] && { echo "[dry-run] local: tmux codex resume <S thread> --remote wss://P:$RP_PORT/"; return 0; }
   tmux new-session -d -s router-proof-tui -x 200 -y 50 \
     "RAGON_PROOF_TOKEN=\$(cat $RP_LOCAL/token) CODEX_CA_CERTIFICATE=$RP_LOCAL/ca-p.pem \
-$RP_CODEX resume $PROOF_THREAD_S --remote wss://$RP_PADDR:$RP_PORT/ --remote-auth-token-env RAGON_PROOF_TOKEN"
+SSL_CERT_FILE=$RP_LOCAL/ca-p.pem $RP_CODEX resume $PROOF_THREAD_S --remote wss://$RP_PADDR:$RP_PORT/ \
+--remote-auth-token-env RAGON_PROOF_TOKEN" && sleep 10 && tmux has-session -t router-proof-tui
 }
 
 tui_paused() {
@@ -101,7 +110,7 @@ if [ "${1:-}" = _hook ]; then
     mend-gate) gate_up S ;;
     break-app-server) app_server stop ;;
     mend-app-server) app_server start ;;
-    break-reboot) on S "sudo -n systemctl reboot"; true ;;
+    break-reboot) boot_id > "$RP_LOCAL/boot" && { on S "sudo -n systemctl reboot"; true; } ;;
     mend-reboot) back_after_reboot ;;
     tui-ready) tui_ready ;;
     tui-paused) tui_paused ;;
