@@ -75,12 +75,13 @@ fn openssl(dir: &Path, args: &[&str]) -> bool {
 }
 
 /// A node's gate on `https://localhost:<port>` as the node makes it: its own CA and a server
-/// certificate for `localhost` signed by it. It serves the model list, the node's info (id
+/// certificate for `localhost` signed by it, with the `serverAuth` usage the node's gate sets
+/// (model_gate_tls.py): macOS's verifier refuses a TLS server certificate without it. It serves the model list, the node's info (id
 /// `node_id`) and its CA. Returns the child, the address and the CA's path; `None` without openssl.
 fn secure_server(dir: &Path, node_id: &str) -> Option<(Child, String, PathBuf)> {
     let made = openssl(dir, &["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=Test node CA", "-keyout", "ca.key", "-out", "ca.pem", "-addext", "basicConstraints=critical,CA:TRUE"])
         && openssl(dir, &["req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=localhost", "-keyout", "key.pem", "-out", "gate.csr"])
-        && std::fs::write(dir.join("extensions"), "subjectAltName=DNS:localhost\nbasicConstraints=CA:FALSE\n").is_ok()
+        && std::fs::write(dir.join("extensions"), "subjectAltName=DNS:localhost\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n").is_ok()
         && openssl(dir, &["x509", "-req", "-in", "gate.csr", "-CA", "ca.pem", "-CAkey", "ca.key", "-CAcreateserial", "-days", "2", "-extfile", "extensions", "-out", "cert.pem"]);
     if !made {
         return None;

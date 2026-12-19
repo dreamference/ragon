@@ -24,7 +24,7 @@ Not in the project's hands: how an engine ranks, which pages its own search retu
 | --- | --- |
 | D1 | Crawlers: both training crawlers and live-answer crawlers are allowed. The aim is the widest honest reach. The limits stay: no invented facts, no fake or undisclosed posts, no hidden text. |
 | D2 | The first question to win: "best coding agent that runs fully on your own machine". Others are secondary (§3). |
-| D3 | One definition sentence, identical everywhere (site, README, docs, repository description, release notes, structured data): **"Ragon is an open-source coding agent that runs entirely on a desk-side NVIDIA GB10 machine, with no cloud."** The friendly headline of the front page stays the headline. |
+| D3 | One definition sentence, identical everywhere (site, README, docs, repository description, release notes, structured data): **"Ragon is an OpenAI Codex fork that runs entirely on a desk-side NVIDIA GB10 machine, with no cloud."** The friendly headline of the front page stays the headline. |
 | D4 | One stable facts page: every measured number with its date, release and method. |
 | D5 | Comparison pages, one per well-known coding tool, naming the tool, public-sourced facts only, every source listed. First four: Ollama, LM Studio, llama.cpp (the three of the front-page table) and Codex. |
 | D6 | Off-site work starts now, before 1.0. First: curated lists and tool directories. |
@@ -34,7 +34,7 @@ Not in the project's hands: how an engine ranks, which pages its own search retu
 | D10 | The measured speed table goes on a docs page too, generated from the same data as the README table. |
 | D11 | Facts, FAQ and comparison pages are English first. The definition sentence is in all 20 languages at launch. Full translations follow as local-model rows. |
 | D12 | Docs pages get question-style titles and headings; the sidebar keeps the short labels. |
-| D13 | The benchmarks docs page shows the measured results with dates and method, and Terminal-Bench now: 43 of 89 tasks = 48.3 %, marked plainly as a single attempt per task and not a leaderboard score. |
+| D13 | The benchmarks docs page shows the measured results with dates and method, and Terminal-Bench now: 43 of 89 tasks = 48.3 %, marked plainly as a single attempt per task and not a leaderboard score. From the 0.9.11 release notes and benchmark table, the headline system result is three attempts with the automatic pick, the single attempt beside it (owner, 2026-12-08; RELEASE_0911_PLAN §3.2, which runs the final benchmark nights that way as its question Q134); the Terminal-Bench figure above stays a single attempt, labelled so. |
 | D14 | Two search consoles (Google Search Console and Bing Webmaster Tools): the owner creates the accounts; a row prepares the ownership-proof files. |
 | D15 | Site voice is `we`; pictures are live markup, not images of text; 20 languages. |
 
@@ -103,7 +103,7 @@ Each question gets one page whose title and first paragraph answer it in the que
 
 | # | Question as a user asks it | Page | Fact sentence (first paragraph) |
 | --- | --- | --- | --- |
-| Q1 (first) | best coding agent that runs fully on your own machine | `docs/local-coding-agent.md`, title "A coding agent that runs fully on your own machine" | Ragon is an open-source coding agent that runs entirely on a desk-side NVIDIA GB10 machine, with no cloud. A check that ships with it (`ragon-admin audit egress`) counts 0 connections to the vendor during a real session. |
+| Q1 (first) | best coding agent that runs fully on your own machine | `docs/local-coding-agent.md`, title "A coding agent that runs fully on your own machine" | Ragon is an OpenAI Codex fork that runs entirely on a desk-side NVIDIA GB10 machine, with no cloud. A check that ships with it (`ragon-admin audit egress`) counts 0 connections to the vendor during a real session. |
 | Q2 | what is Ragon | product page, docs home, README | The definition sentence of D3, word for word. |
 | Q3 | local coding agent for DGX Spark / GB10 | `docs/getting-started.md` | Ragon installs with one command on a GB10 machine with 128 GB of memory and covers the eight GB10 machines listed in the README; one is tested daily, the others are covered by automated tests. |
 | Q4 | air-gapped / offline coding assistant, open source | `docs/privacy.md` | With `/airgapped on`, every command the agent runs gets an empty network; the egress check passes only if every connection is a listed loopback port and no DNS query left the machine. |
@@ -113,7 +113,7 @@ Each question gets one page whose title and first paragraph answer it in the que
 | Q8 | what does a local coding agent cost | FAQ, facts page | $0 per token; the software is under AGPL-3.0; the cost is the machine and its power. |
 | Q9 | Ragon vs Ollama / LM Studio / llama.cpp / Codex | `docs/compare/<tool>.md` | One sentence per page saying what each is, from each project's own public pages, with the source beside it. |
 | Q10 | which model does Ragon run, how much memory | `docs/models.md`, facts page | Qwen3.8-27B in NVFP4 with a drafter of 12 tokens; about 20 GB of weights; about 38 GB of memory stays free while serving. |
-| Q11 | how good is a local coding agent on benchmarks | `docs/benchmarks.md` | SWE-bench Verified on the project's own harness (357 validated tasks in four slices, not a leaderboard score): 241 solved in release 0.9.7 (spread 232 to 248). Terminal-Bench: 43 of 89 tasks = 48.3 %, a single attempt per task, not a leaderboard score. |
+| Q11 | how good is a local coding agent on benchmarks | `docs/benchmarks.md` | SWE-bench Verified on the project's own harness (357 validated tasks in four slices, not a leaderboard score): 241 solved in release 0.9.7 (spread 232 to 248; the four-slice set of single runs, RELEASE_0.9.7, not the three-attempt headline of D13). Terminal-Bench: 43 of 89 tasks = 48.3 %, a single attempt per task, not a leaderboard score. |
 | Q12 | does the project build itself with its own agent | README, facts page | Share of the project's own development done by Ragon, in tokens: 10.15 % in week 2026-W47. |
 
 The Terminal-Bench figure of Q11 was given by the owner on 2026-11-24 (D13). Its harness is in the repository (`scripts/industry_evals/tbench.py`: Terminal-Bench 2.1, 89 tasks, offline, on arm64); the result file of that run was not found in the repository during this audit. Row aeo-28 publishes the figure with its method now and adds the result file as evidence.
@@ -234,7 +234,7 @@ The JSON-LD of the product page, values as of 2026-11-24 (version and date fille
   "@context": "https://schema.org",
   "@type": "SoftwareApplication",
   "name": "Ragon",
-  "description": "Ragon is an open-source coding agent that runs entirely on a desk-side NVIDIA GB10 machine, with no cloud.",
+  "description": "Ragon is an OpenAI Codex fork that runs entirely on a desk-side NVIDIA GB10 machine, with no cloud.",
   "applicationCategory": "DeveloperApplication",
   "operatingSystem": "Linux (DGX OS 7, Ubuntu 24.04)",
   "softwareVersion": "0.9.8.1",
@@ -389,7 +389,7 @@ In progress elsewhere, not rows: A1, A2, A3 (§2.1).
 | aeo-25 | `README.md`, `docs/models.md` | L | B | Context size worded as D9 wherever it is stated | `T context_wording` (no bare "262K" without the default-setup figure) |
 | aeo-26 | `website/src/website_builder.py`, `website/src/index.template.html` | L | A | The context cell of the number strip takes both figures from `docs/facts.json`, so all 20 language pages show the same two numbers (D9); the words around them are translated in §9.7 | `T context_wording_site` (both figures on each of the 20 built pages) |
 | aeo-27 | `docs/benchmarks.md` | C | B | Title, description and `h1` as in §5.1; removes "No release has a published result yet."; SWE-bench results with date, release, method; the words "not a leaderboard score" | `T benchmarks_page` |
-| aeo-28 | `docs/benchmarks/terminal-bench.json` (new), `docs/benchmarks.md` | C | B | Terminal-Bench 2.1: 43 of 89 = 48.3 %, date, release, harness, "a single attempt per task, not a leaderboard score" (D13); the data file holds the two counts, the date and the release, and the per-task results once located | `T terminal_bench` (the percentage on the page recomputed from the two counts in the file; the two marking phrases present) |
+| aeo-28 | `docs/benchmarks/terminal-bench.json` (new), `docs/benchmarks.md` | C | B | Terminal-Bench 2.1: 43 of 89 = 48.3 %, date, release, harness, "a single attempt per task, not a leaderboard score" (D13); the data file holds the two counts, the date and the release, and the per-task results once located | `T terminal_bench` (the percentage on the page recomputed from the two counts in the file; the two marking phrases present; once a three-attempt run exists, its number is the headline with the single attempt beside it, both labelled, D13) |
 | aeo-29 | `.github/workflows/docs.yml`, `mkdocs.yml` | L | A | Copies `CHANGELOG.md` to the docs as "What changed in each Ragon release?" before the build | `T changelog_page` |
 | aeo-30 | `website/src/website_builder.py` | L | A | Latest version and date read from the top entry of `CHANGELOG.md` | `T site_version_from_changelog` |
 | aeo-31 | `website/src/index.template.html`, `website/i18n/en.json` | L | A | News cards and install line use the value of aeo-30; no literal version string | `T no_literal_version` |

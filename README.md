@@ -1,4 +1,4 @@
-Ragon is an open-source coding agent that runs entirely on a desk-side NVIDIA DGX Spark (or a compatible machine), with no cloud.
+Ragon is an OpenAI Codex fork that runs entirely on a desk-side NVIDIA DGX Spark (or a compatible machine), with no cloud.
 
 <div align="center">
 
@@ -7,7 +7,7 @@ Ragon is an open-source coding agent that runs entirely on a desk-side NVIDIA DG
   <img src="images/ragon-logo-light-outlined.svg" alt="Ragon" width="320">
 </picture>
 
-## Frontier AI on hardware you own.
+## Frontier AI on hardware you own. Fully compatible with Claude and OpenAI.
 
 **A fully local alternative to cloud coding agents.** A coding agent, a chat assistant and a desktop
 app, running entirely on your own node. No cloud. No cloud account. No API bill. No telemetry.

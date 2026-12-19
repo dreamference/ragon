@@ -57,6 +57,7 @@
 
 # Quality
 /tests/                                         @dreamference/quality
+/tests/test_public_sessions_js.py                @dreamference/quality
 /tests/desk/                                    @dreamference/quality
 /tests/fixtures/fit/amd-gfx1151-linux-64/       @dreamference/quality
 /tests/fixtures/fit/amd-gfx1151-linux-auto2/    @dreamference/quality
@@ -168,6 +169,7 @@
 
 # Web & Ask
 /ragon-rs/web/                                   @dreamference/web
+/ragon-rs/names/                                 @dreamference/web
 /ragon-rs/browser/                               @dreamference/agent
 /ragon-rs/browser/src/elicit.rs                  @dreamference/agent
 /ragon-rs/browser/src/snapshot.rs                @dreamference/agent
@@ -176,6 +178,8 @@
 /ragon-rs/tests/browser_lifecycle.rs             @dreamference/agent
 /codex-patches/0048-browser-model-dispatch-only.patch @dreamference/agent
 /ragon-rs/web/src/admin/runtime.rs                @dreamference/web
+/ragon-rs/web/src/public_relay.rs                  @dreamference/web
+/ragon-rs/web/tests/phone_harness.js              @dreamference/web
 /ragon-web-rs/                                   @dreamference/web
 /scripts/search_eval.py                           @dreamference/web
 /scripts/search_eval/                             @dreamference/web
@@ -267,6 +271,8 @@
 /tests/test_monitor_fleet_config.py          @dreamference/nodes
 /tests/test_node_monitor_status.py           @dreamference/nodes @dreamference/security
 /ragon-rs/src/host_safety_macos.rs               @dreamference/nodes
+/scripts/mac_engine_tarball.py                  @dreamference/nodes
+/tests/test_mac_engine_tarball.py               @dreamference/nodes
 /scripts/auth_e2e.sh                             @dreamference/nodes @dreamference/security
 /scripts/auth_e2e_node.py                        @dreamference/nodes @dreamference/security
 /tests/test_auth_e2e_script.py                   @dreamference/nodes @dreamference/security
@@ -282,6 +288,7 @@
 /ragon-rs/node-monitor/tests/child_probe.rs       @dreamference/nodes
 /ragon-rs/node-monitor/tests/notices_cli.rs      @dreamference/nodes
 /ragon-rs/supervisor/                            @dreamference/nodes
+/ragon-rs/src/supervisor_macos.rs                @dreamference/nodes
 /ragon-rs/src/supervisor_windows.rs              @dreamference/nodes
 /ragon-rs/src/node_job_windows.rs                @dreamference/nodes
 /specs/DREAMFERENCE_MONITORING.md                @dreamference/nodes
@@ -293,6 +300,7 @@
 /ragon-rs/src/node_advertise_windows.rs          @dreamference/nodes
 /ragon-rs/vectors/node-txt-keys.json             @dreamference/nodes
 /ragon-rs/src/metal_recipe.rs                   @dreamference/nodes
+/ragon-rs/src/mac_engine.rs                     @dreamference/nodes
 /ragon-rs/vectors/metal-recipes.json             @dreamference/nodes
 /ragon-rs/src/model_registry.rs                   @dreamference/nodes
 /ragon-rs/vectors/model-registry.json            @dreamference/nodes
@@ -330,6 +338,7 @@
 /ragon-rs/tests/auth_device.rs                    @dreamference/security
 /ragon-rs/web/policy.json                        @dreamference/security @dreamference/web @dreamference/desktop
 /ragon-rs/web/vectors/account.json               @dreamference/security @dreamference/web @dreamference/desktop
+/ragon-rs/web/vectors/launchd-public.json        @dreamference/web @dreamference/nodes
 /ragon-rs/web/vectors/admin.json                 @dreamference/security @dreamference/web @dreamference/desktop
 /ragon-rs/web/vectors/monitor-notices.json       @dreamference/security @dreamference/web
 /ragon-rs/web/vectors/admin-job-receipts.json    @dreamference/web @dreamference/nodes
@@ -353,6 +362,9 @@
 /codex-patches/0045-*                           @dreamference/security @dreamference/agent
 /codex-patches/0046-*                           @dreamference/security @dreamference/agent
 /dreamference/vllm_server/sandbox_prerequisite.py   @dreamference/security @dreamference/models
+/.github/workflows/mac-engine.yml               @dreamference/release @dreamference/security
+/.github/workflows/desk-macos.yml               @dreamference/release @dreamference/quality
+/.github/workflows/launcher-macos.yml           @dreamference/release @dreamference/quality
 /.github/workflows/release.yml                  @dreamference/release @dreamference/security
 /.github/workflows/release-build.yml            @dreamference/release @dreamference/security
 /tests/test_readme_perf_table.py                @dreamference/docs
@@ -415,3 +427,14 @@
 /desktop/ui/src/admin/pages/keys/                 @dreamference/desktop
 /tests/test_support_bundle.py                     @dreamference/models @dreamference/security
 /tests/browser_sites/                          @dreamference/quality
+
+/dreamference/remote/remote_public_web_admin.py @dreamference/nodes @dreamference/security
+/dreamference/remote/remote_public_web_notice.py @dreamference/nodes @dreamference/security
+/dreamference/remote/remote_public_web_settings.py @dreamference/nodes @dreamference/security
+/dreamference/remote/remote_public_web_timer.py @dreamference/nodes @dreamference/security
+/tests/test_remote_public_web_reads.py @dreamference/nodes @dreamference/security
+/ragon-rs/web/src/public_restart.rs @dreamference/web
+/ragon-rs/web/src/public_wiring.rs @dreamference/web
+/ragon-rs/web/tests/public_wiring.rs @dreamference/web
+/dreamference/remote/mac_public_web_timer.py @dreamference/nodes
+/dreamference/remote/mac_public_web_tunnel.py @dreamference/nodes @dreamference/security

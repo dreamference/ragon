@@ -1,3 +1,4 @@
+use ragon_node_monitor::fleet_alerts::{BROADCAST, Event, Notice};
 use ragon_node_monitor::{
     Config, child_probe, collect, fleet::RealFleetHost, host::RealHost, metrics, sampler::Sampler,
     status_json, status_text, store::Store,
@@ -13,6 +14,7 @@ const USAGE: &str =
        ragon-node-monitor history [--window 30m|6h|2d] [--item NAME] [--db FILE]
        ragon-node-monitor metrics [--days N] [--db FILE]
        ragon-node-monitor notices [--after ID] [--db FILE]
+       ragon-node-monitor notice-add --text TEXT [--component NAME] [--db FILE]
        ragon-node-monitor run [--db FILE] [--port N] [--engine-port N] [--root DIR]";
 
 fn main() {
@@ -33,6 +35,7 @@ fn run(args: Vec<String>) -> i32 {
         Some("history") => return history(args),
         Some("metrics") => return metrics_history(args),
         Some("notices") => return notices(args),
+        Some("notice-add") => return notice_add(args),
         _ => return usage(),
     }
     let mut config = Config::default();
@@ -170,6 +173,45 @@ fn notices(args: Vec<String>) -> i32 {
         }
         Err(e) => {
             eprintln!("cannot read notices: {e}");
+            1
+        }
+    }
+}
+
+/// `notice-add`: puts one notice for every bound admin into the local outbox (the public page's
+/// certificate, PUBLIC_WEB PW-24). Exit 0 only when it is stored.
+fn notice_add(args: Vec<String>) -> i32 {
+    const TEXT_LIMIT: usize = 400;
+    let (mut db, mut text, mut component) = (None, None, "public-web-certificate".to_string());
+    let mut rest = args.into_iter().skip(1);
+    while let Some(arg) = rest.next() {
+        match (arg.as_str(), rest.next()) {
+            ("--db", Some(file)) => db = Some(PathBuf::from(file)),
+            ("--text", Some(value)) => text = Some(value),
+            ("--component", Some(value)) => component = value,
+            _ => return usage(),
+        }
+    }
+    let text: String = match text {
+        Some(text) if !text.trim().is_empty() => text.chars().filter(|c| !c.is_control()).take(TEXT_LIMIT).collect(),
+        _ => return usage(),
+    };
+    let Some(db) = db.or_else(default_db) else {
+        eprintln!("no --db and no home directory");
+        return 2;
+    };
+    let node = std::fs::read_to_string("/etc/hostname").map(|name| name.trim().to_string()).unwrap_or_default();
+    let notice = Notice {
+        recipient: BROADCAST,
+        events: vec![Event::notice(&node, &component, &text)],
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0));
+    match Store::open(&db).and_then(|mut store| store.enqueue_notice(now, &notice)) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("cannot store the notice: {e}");
             1
         }
     }

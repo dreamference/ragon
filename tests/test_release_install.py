@@ -819,7 +819,7 @@ def test_role_both_is_the_node(tmp_path, release_server):
     server = release_server(binaries(target="aarch64-apple-darwin", node_fit=True))
     result = run_install(tmp_path, server, "--role", "both", uname_s="Darwin", uname_m="arm64")
     assert result.returncode == 1 and "macOS" in result.stderr
-    assert server.requested_assets() == ["SHA256SUMS.sig", "SHA256SUMS", "fit.sh"]
+    assert server.requested_assets() == []
 
 
 def test_the_machine_decides_the_role(tmp_path, release_server):
@@ -889,14 +889,15 @@ def test_a_laptop_that_is_not_a_gb10_gets_the_client_built_for_it(
     assert not (tmp_path / ".local/share/dreamference/venv").exists()
 
 
-def test_a_mac_is_never_installed_as_a_node(tmp_path, release_server):
-    # The node is a GB10's model server, its Docker containers and host settings: nothing a Mac can
-    # run. Refused before any install payload is downloaded.
+def test_a_mac_is_not_installed_as_a_node_without_the_preview_flag(tmp_path, release_server):
+    # The Mac node is a preview until its gate passes (tests/test_install_mac_node.py has the rest):
+    # refused before anything is asked of the release.
     server = release_server(binaries(target="aarch64-apple-darwin", node_fit=True))
     result = run_install(tmp_path, server, "--role", "node", uname_s="Darwin", uname_m="arm64")
     assert result.returncode == 1
     assert "macOS" in result.stderr and "client" in result.stderr
-    assert server.requested_assets() == ["SHA256SUMS.sig", "SHA256SUMS", "fit.sh"]
+    assert "Nothing was installed." in result.stderr
+    assert server.requested_assets() == []
 
 
 @pytest.mark.parametrize(
@@ -2952,7 +2953,6 @@ FIT_FIXTURES = INSTALL_SH.parent / "tests" / "fixtures" / "fit"
     ("uname_s", "target", "fixture", "reason"),
     [
         ("Linux", TARGET, "x86-linux-32", "does not run on this chip"),
-        ("Darwin", "aarch64-apple-darwin", "m2ultra-128-macos26", "this chip generation"),
     ],
 )
 def test_a_piped_node_install_checks_verified_fit_before_host_preparation(

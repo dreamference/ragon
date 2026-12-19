@@ -6,6 +6,9 @@ cfg=/etc/haproxy/haproxy.cfg
 drop=/etc/ssh/sshd_config.d/ragon-tunnel.conf
 keys=/etc/ssh/ragon-public-authorized_keys
 user=ragon-tunnel
+rsyslog=/etc/rsyslog.d/48-ragon-relay-haproxy.conf
+logrotate=/etc/logrotate.d/ragon-relay-haproxy
+logfile=/var/log/ragon-relay-haproxy.log
 exec 9</opt
 flock -x 9
 [ ! -L "$state" ]
@@ -42,7 +45,7 @@ haproxy -c -q -f "$stage"/haproxy.cfg
 if [ ! -d "$state/original" ]; then
     if grep -Fq "ragon-public-route" "$cfg" 2>/dev/null; then exit 1; fi
     saved=$(mktemp -d "$state/snapshot.XXXXXXXX")
-    for item in cfg drop keys; do
+    for item in cfg drop keys rsyslog logrotate; do
         eval 'path=$'"$item"
         if [ -L "$path" ]; then exit 1; fi
         if [ -e "$path" ]; then
@@ -60,7 +63,43 @@ if ! id -u "$user" >/dev/null 2>&1; then
     useradd --system --create-home --home-dir /var/lib/ragon-tunnel --shell /usr/sbin/nologin "$user"
 fi
 before=$(sshd -T -C user=root,host=localhost,addr=127.0.0.1)
-publish "$stage"/haproxy.cfg "$cfg" 0644
+if ! command -v rsyslogd >/dev/null || ! command -v logrotate >/dev/null; then
+    if ! command -v rsyslogd >/dev/null; then touch "$state/rsyslog-package"; fi
+    if command -v apt-get >/dev/null; then DEBIAN_FRONTEND=noninteractive apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q rsyslog logrotate; else dnf install -y -q rsyslog logrotate; fi
+fi
+old="$stage"/old-rules
+mkdir "$old"
+for item in rsyslog logrotate; do
+    eval 'path=$'"$item"
+    if [ -L "$path" ]; then exit 1; fi
+    if [ -f "$path" ]; then cp -p "$path" "$old/$item"; fi
+done
+undo_rules() {
+    for item in rsyslog logrotate; do
+        eval 'path=$'"$item"
+        if [ -f "$old/$item" ]; then
+            tmp=$(mktemp "$path.XXXXXXXX")
+            if cp -p "$old/$item" "$tmp" && mv -fT "$tmp" "$path"; then :; else rm -f "$tmp"; fi
+        else
+            rm -f "$path"
+        fi
+    done
+}
+if ! publish "$stage"/rsyslog.conf "$rsyslog" 0644 || ! publish "$stage"/logrotate.conf "$logrotate" 0644; then
+    undo_rules
+    exit 1
+fi
+if ! rsyslogd -N1 -q || ! logrotate -d "$logrotate" >/dev/null 2>&1; then
+    undo_rules
+    exit 1
+fi
+systemctl enable rsyslog >/dev/null 2>&1 || true
+if ! systemctl restart rsyslog; then
+    undo_rules
+    systemctl restart rsyslog || true
+    exit 1
+fi
+publish "$stage"/haproxy.cfg "$cfg" 0600
 systemctl enable haproxy
 if ! systemctl restart haproxy; then
     restore cfg "$cfg"

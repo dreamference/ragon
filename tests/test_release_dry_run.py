@@ -23,6 +23,7 @@ BUILD_JOBS: Final = {
     "ragon",
     "windows",
     "ragon-clients",
+    "mac-engine",
     "desktop-mac",
 }
 PUBLISHING: Final = (

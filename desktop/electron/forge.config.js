@@ -141,7 +141,7 @@ module.exports = {
         name: app.packageName,
         productName: app.productName,
         genericName: "AI assistant",
-        description: "Frontier AI on hardware you own: a coding agent and a chat assistant, nothing leaves your machine.",
+        description: "Frontier AI on hardware you own. Fully compatible with Claude and OpenAI. A coding agent and a chat assistant, nothing leaves your machine.",
         productDescription:
           "Ragon's desktop app: Ask (questions with no project) and Work (the coding agent on your projects) in one window, on ragon, which is bundled inside the app.",
         bin: app.executable,

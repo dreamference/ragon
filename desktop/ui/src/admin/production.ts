@@ -138,6 +138,8 @@ function nodesFrom(answer: ObjectValue): NodeInfo[] {
     return {
       id: node.id,
       name: node.name,
+      ...(typeof answer.publicCertificateWarning === "string" && answer.publicCertificateWarning.length <= 1024
+        ? { publicCertificateWarning: answer.publicCertificateWarning } : {}),
       state,
       ...(cap ? { hasSource: cap.hasSource, sources: { codex: cap.codex, desktop: cap.desktop } } : {}),
     };

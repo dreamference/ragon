@@ -1,0 +1,41 @@
+# The undo workspace (ragon-rs/desk) must compile and pass its tests on macOS with the rustix the
+# launcher's lockfile pins (codex-patches/Cargo.lock), not the newest one: rustix 1.1.4 has no
+# OFlags::SYMLINK, which a fresh resolve hides. Never runs cargo inside codex/.
+name: Desk on macOS
+
+on:
+  pull_request:
+    paths:
+      - "ragon-rs/desk/**"
+      - "ragon-rs/safegit/**"
+      - "codex-patches/Cargo.lock"
+      - ".github/workflows/desk-macos.yml"
+  push:
+    branches: [main]
+    paths:
+      - "ragon-rs/desk/**"
+      - "ragon-rs/safegit/**"
+      - "codex-patches/Cargo.lock"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desk-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  desk:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Pin rustix to the launcher lockfile's version
+        working-directory: ragon-rs/desk
+        run: |
+          v=$(awk '/^name = "rustix"/{getline; if ($3 ~ /^"1\./) {gsub(/"/,"",$3); print $3; exit}}' ../../codex-patches/Cargo.lock)
+          test -n "$v"
+          cargo generate-lockfile
+          cargo update -p rustix --precise "$v"
+      - name: Test
+        working-directory: ragon-rs/desk
+        run: cargo test --locked

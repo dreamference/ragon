@@ -2,7 +2,7 @@
 # Installs Ragon from a release, with no checkout of the repository and nothing compiled.
 #
 #   ./install.sh [--role client|node] [--version X.Y.Z] [--no-advertise]
-#                [--from <dir>] [--no-host-setup] [--no-model] [--no-app]
+#                [--from <dir>] [--no-host-setup] [--no-model] [--no-app] [--dry-run]
 #
 # What it installs depends on the machine:
 #
@@ -31,6 +31,19 @@
 #            memory pass the checks it prints, but there the NVIDIA steps are left out, the model
 #            server is not installed until its image is pinned, and it asks for /dev/kfd,
 #            /dev/dri/renderD* and the groups video and render. Every other machine gets the client.
+#
+# A Mac as a node (specs/DREAMFERENCE_MAC_NODE.md §6) is a preview until it passes its gate (G1): it
+# is installed only with RAGON_MAC_NODE_PREVIEW=1, and `--role node --dry-run` runs its checks and
+# prints every step, changing nothing and asking for no password. The checks come first and every
+# refusal ends "Nothing was installed.": an Apple M5 or later (an M1 or M2 is refused, as the
+# engine refuses it), macOS 26 or later (the engine's release floor), memory by the Metal
+# recipes (36 GB and more as they are, less with the recipes' warning and the install going on), the
+# Command Line Tools. FileVault, Remote Login, the GPU working-set cap, the power source and
+# cable or Wi-Fi are reported. Then, with one sudo named up front: the engine tarball (checked
+# against SHA256SUMS) unpacked root-owned under /usr/local/lib/ragon, the hidden role account
+# _ragon, /Library/Application Support/Ragon, `ragon server install` (the LaunchDaemon
+# ai.dreamference.ragon-node) and the model (the NVFP4 snapshot, the DFlash2 drafter and its
+# sparse head, resumable, the free space checked first) into <state dir>/model and /drafter.
 #
 # You can run it on a fresh GB10 and leave. A node install changes the machine outside your home
 # folder, so it needs root, asked for once after the fit check: nothing at all when sudo needs no
@@ -113,6 +126,7 @@ FROM=""
 HOST_SETUP=1
 MODEL=1
 APP=1
+DRY_RUN=0
 APP_DIR="${RAGON_APP_DIR:-}"
 
 # A line that cannot be written (a reader that went away) is dropped, never the end of the run.
@@ -150,6 +164,7 @@ while [ $# -gt 0 ]; do
         --no-host-setup) HOST_SETUP=0; shift ;;
         --no-model)  MODEL=0; shift ;;
         --no-app)    APP=0; shift ;;
+        --dry-run)   DRY_RUN=1; shift ;;
         -h|--help)   usage; exit 0 ;;
         *)           fail "unknown argument: $1 (see --help)" ;;
     esac
@@ -301,6 +316,272 @@ case "$ROLE" in
     node|both)   ROLE="node" ;;
     *)           fail "--role is client or node, not '$ROLE'." ;;
 esac
+# -- the Mac node's checks, plan and model ----------------------------------------------------------
+
+# The Mac node (specs/DREAMFERENCE_MAC_NODE.md §4, §6). The constants equal the fit table's apple-m5
+# min_os (scripts/fit/fit.sh) and ragon-rs/vectors/metal-recipes.json (a test keeps them equal).
+MAC_PREFIX="${RAGON_MAC_PREFIX:-/usr/local/lib/ragon}"
+MAC_STATE="${RAGON_MAC_STATE:-/Library/Application Support/Ragon}"
+MAC_LABEL="ai.dreamference.ragon-node"
+MAC_ROLE_USER="_ragon"
+MAC_MIN_CHIP=5          # Apple M5 or later; an M1 or M2 is refused, as the engine does
+MAC_MIN_MACOS=26        # the engine release's floor (the fit table's min_os)
+MAC_SMALL_BELOW_GB=36   # below this the Mac starts with the warning (recipes: small_memory_below_gb)
+MAC_SMALL_WARNING="This Mac has less memory than the model is sized for (36 GB). It starts, but expect one short conversation at a time and refused requests while other apps use memory."
+# The model's pins: the same snapshot the GB10's server start downloads (the hardware registry; a
+# test keeps them equal), and the release-hosted drafter and sparse head: <path under the state
+# folder> <url> <sha256>.
+MAC_MODEL_REPO="RadixArk/Qwen3.8-27B-NVFP4"
+MAC_MODEL_REVISION="52d1adc5f38aa5ebf099c29ed7025ba34cfbb854"
+MAC_HF="${RAGON_HF_ENDPOINT:-https://huggingface.co}"
+MAC_MODEL_MARGIN_GB=8   # free space kept beyond the download, for the node's own logs and caches
+MAC_ASSETS="${RAGON_MAC_ASSETS:-drafter/model.safetensors https://github.com/dreamference/ragon/releases/download/models-2026-11-01/qwen3.8-27b-dflash2-nvfp4-scalesearch.safetensors 5ec78f26b5254d46bd376b2127ce87d6dfb0b6653e01d6f36983cfd3fdc35f4b
+drafter/config.json https://github.com/dreamference/ragon/releases/download/models-2026-11-01/qwen3.8-27b-dflash2-nvfp4-scalesearch.config.json 6bf5936c68d432db3c8408d5836dc32e05dc3c4be538eb3e576439186262b186
+drafter/hf_quant_config.json https://github.com/dreamference/ragon/releases/download/models-2026-11-01/qwen3.8-27b-dflash2-nvfp4-scalesearch.hf_quant_config.json 7aa6b31ef6cde1cf7c5489f3a4920be2f5ff1cd2a56e9c5ae1096ae7c94a58bb
+drafter/sparse-head/model.safetensors https://github.com/dreamference/ragon/releases/download/models-2026-11-01/qwen3.8-27b-sparse-head.safetensors 4dda4169bfbefc62082bd46ba21fa90579dd6bd763b92570a52b016b92d1e83a}"
+
+# A probe's answer, or nothing: every probe is read-only and runs as this user.
+probe() { "$@" 2>/dev/null || true; }
+
+# Runs every check, says what it found and changes nothing. A check that rules the Mac out goes into
+# MAC_REFUSALS (one per line); the rest is told and goes on.
+MAC_REFUSALS=""
+MAC_MEM_GB=0
+refuse_mac() { MAC_REFUSALS="$MAC_REFUSALS$1
+"; say "  ❌ $1"; }
+mac_node_checks() {
+    local value major gb cap filevault disabled batt iface wifi_dev chip
+    say "🔎 Checking this Mac (nothing is changed) ..."
+
+    chip="$(probe sysctl -n machdep.cpu.brand_string)"
+    if [ "$(probe sysctl -n hw.optional.arm64)" != 1 ]; then
+        refuse_mac "not Apple silicon: the Metal engine runs on M-series Macs only"
+    else
+        case "$chip" in
+            "Apple M"[0-9]*)
+                value="${chip#Apple M}"; value="${value%%[!0-9]*}"
+                if [ "$value" -ge "$MAC_MIN_CHIP" ]; then say "  ✅ $chip"
+                else refuse_mac "$chip: the Metal engine needs an Apple M$MAC_MIN_CHIP or later (an M1 or M2 is refused)"; fi ;;
+            *) refuse_mac "the chip is unknown ('$chip'); the Metal engine needs an Apple M$MAC_MIN_CHIP or later" ;;
+        esac
+    fi
+
+    value="$(probe sw_vers -productVersion)"
+    major="${value%%.*}"
+    case "$major" in
+        ''|*[!0-9]*) refuse_mac "macOS version unknown (sw_vers answered '$value'); the engine needs macOS $MAC_MIN_MACOS or later" ;;
+        *) if [ "$major" -ge "$MAC_MIN_MACOS" ]; then say "  ✅ macOS $value"
+           else refuse_mac "macOS $value: the engine needs macOS $MAC_MIN_MACOS or later"; fi ;;
+    esac
+
+    value="$(probe sysctl -n hw.memsize)"
+    case "$value" in ''|*[!0-9]*) value=0 ;; esac
+    gb=$((value / 1073741824))
+    MAC_MEM_GB="$gb"
+    # The launcher's rule (ragon-rs/src/metal_recipe.rs): from MAC_SMALL_BELOW_GB up no warning, below
+    # it the same warning and the install goes on; only a size the Mac does not report is refused.
+    if [ "$gb" -le 0 ]; then
+        refuse_mac "memory: the size is unknown (sysctl hw.memsize gave no number)"
+    elif [ "$gb" -lt "$MAC_SMALL_BELOW_GB" ]; then
+        say "  ⚠️  memory: $gb GB. $MAC_SMALL_WARNING"
+    else
+        say "  ✅ memory: $gb GB"
+    fi
+
+    cap="$(probe sysctl -n iogpu.wired_limit_mb)"
+    case "$cap" in
+        ''|0) say "  ✅ GPU working-set cap: macOS's default" ;;
+        *[!0-9]*) say "  ⚠️  GPU working-set cap: unreadable ('$cap')" ;;
+        *) say "  ⚠️  GPU working-set cap raised by hand to $cap MB (iogpu.wired_limit_mb); Ragon reads it and never changes it" ;;
+    esac
+
+    filevault="$(probe fdesetup status)"
+    case "$filevault" in
+        *"is On"*) say "  ⚠️  FileVault is on: after a restart or a power cut the node waits until someone unlocks the disk (your choice; FileVault stays as it is)" ;;
+        *"is Off"*) say "  ✅ FileVault is off: the node comes back by itself after a restart" ;;
+        *) say "  ⚠️  FileVault: state unknown" ;;
+    esac
+
+    # Remote Login is sshd's launchd job; `systemsetup -getremotelogin` would need Full Disk Access.
+    disabled="$(probe launchctl print-disabled system | grep '"com.openssh.sshd"' || true)"
+    case "$disabled" in
+        *'=> enabled'*|*'=> false'*) say "  ✅ Remote Login is on" ;;
+        *'=> disabled'*|*'=> true'*) say "  ⚠️  Remote Login is off: pairing and jobs reach the node over SSH. Switch it on in System Settings > General > Sharing > Remote Login (the installer never does)" ;;
+        *) say "  ⚠️  Remote Login: state unknown; it must be on (System Settings > General > Sharing > Remote Login)" ;;
+    esac
+
+    if [ -n "$(probe xcode-select -p)" ]; then
+        say "  ✅ Command Line Tools"
+    else
+        refuse_mac "the Command Line Tools are missing (git and python3 for the node): run \`xcode-select --install\`, then this again"
+    fi
+
+    batt="$(probe pmset -g batt)"
+    case "$batt" in
+        *InternalBattery*) say "  ⚠️  a laptop: a node here is served while it is on its charger" ;;
+        *) say "  ✅ a desktop Mac" ;;
+    esac
+    case "$batt" in *"'Battery Power'"*) say "  ⚠️  running on battery now" ;; esac
+
+    iface="$(probe route -n get default | awk '/interface:/ {print $2; exit}')"
+    wifi_dev="$(probe networksetup -listallhardwareports | awk '/^Hardware Port: (Wi-Fi|AirPort)/ {w = 1; next} w && /^Device:/ {print $2; exit}')"
+    if [ -z "$iface" ]; then
+        say "  ⚠️  no default route: the node is reached over the network"
+    elif [ -n "$wifi_dev" ] && [ "$iface" = "$wifi_dev" ]; then
+        say "  ⚠️  on Wi-Fi ($iface): a cable is steadier for a node that others reach"
+    else
+        say "  ✅ on a cable ($iface)"
+    fi
+}
+
+# What an install does, for --dry-run: every step, in order, and the one sudo for the middle ones.
+mac_plan() {
+    say ""
+    say "📋 An install (RAGON_MAC_NODE_PREVIEW=1 bash install.sh --role node) would:"
+    if [ "$APP" = 1 ]; then
+        say "  1. install the client: ragon and its commands in $INSTALL_DIR/bin, the desktop app"
+    else
+        say "  1. install the client: ragon and its commands in $INSTALL_DIR/bin (--no-app: no desktop app)"
+    fi
+    say "  2. ask for sudo once, now, for steps 4 to 7 (over SSH, on its terminal)"
+    say "  3. download the engine (ragon-engine-macos-arm64-<version>.tar.gz) and check it against SHA256SUMS"
+    say "     before anything is placed; a release without it installs nothing"
+    say "  4. unpack it, root-owned, under $MAC_PREFIX, with a root-owned copy of ragon"
+    say "  5. create the hidden role account $MAC_ROLE_USER (no shell, no password) and $MAC_STATE"
+    if [ "$MODEL" = 1 ]; then
+        say "  6. download the model into $MAC_STATE/node: $MAC_MODEL_REPO at $MAC_MODEL_REVISION,"
+        say "     the DFlash2 drafter and its sparse head (the free space is checked first; a stopped"
+        say "     download resumes when this is run again)"
+    else
+        say "  6. (--no-model: no model)"
+    fi
+    say "  7. run \`ragon server install\`: the LaunchDaemon $MAC_LABEL, started at every boot as $MAC_ROLE_USER"
+    say "  (no egress audit on a Mac yet: \`ragon audit egress\` is the Windows one, strace is Linux's)"
+    say ""
+    say "Nothing was changed."
+}
+
+# mac_account <name> <real name> <shell> <home>: a hidden account and its group, no password. The
+# first id from 401 to 499 that no user and no group holds.
+free_id() {
+    local used id=401
+    used="$({ probe dscl . -list /Users UniqueID; probe dscl . -list /Groups PrimaryGroupID; } | awk '{print $2}')"
+    while [ "$id" -lt 500 ]; do
+        printf '%s\n' "$used" | grep -qx "$id" || { echo "$id"; return 0; }
+        id=$((id + 1))
+    done
+    return 1
+}
+mac_account() {
+    local id
+    id="$(probe dscl . -read "/Users/$1" UniqueID | awk '{print $2; exit}')"
+    if [ -n "$id" ] && [ "$(probe dscl . -read "/Users/$1" IsHidden | awk '{print $2; exit}')" = 1 ]; then return 0; fi
+    # A half-made account (an earlier run stopped) is finished with its own id; the sets are idempotent.
+    [ -n "$id" ] || id="$(free_id)" || return 1
+    mac_root dscl . -create "/Groups/$1" PrimaryGroupID "$id" \
+        && mac_root dscl . -create "/Groups/$1" Password '*' \
+        && mac_root dscl . -create "/Users/$1" UniqueID "$id" \
+        && mac_root dscl . -create "/Users/$1" PrimaryGroupID "$id" \
+        && mac_root dscl . -create "/Users/$1" UserShell "$3" \
+        && mac_root dscl . -create "/Users/$1" NFSHomeDirectory "$4" \
+        && mac_root dscl . -create "/Users/$1" RealName "$2" \
+        && mac_root dscl . -create "/Users/$1" Password '*' \
+        && mac_root dscl . -create "/Users/$1" IsHidden 1
+}
+
+# Every change outside the home folder goes through "$SUDO" (asked for once), logged.
+mac_root() { $SUDO "$@" >> "$LOG" 2>&1 < /dev/null; }
+# The state folder belongs to the role account (0750): this user reads its files through sudo.
+mac_size() { $SUDO sh -c '[ -f "$1" ] && wc -c < "$1" | tr -d " "' sh "$1" 2>/dev/null < /dev/null || true; }
+mac_sha() { $SUDO cat "$1" 2>/dev/null | sha256 /dev/stdin; }
+
+# The model's file list: "<path under the state folder> <url> <sha256, or - when none> <bytes>" per
+# line. The snapshot's own list is the Hub's (one request, its revision pinned above); the drafter
+# and the sparse head are MAC_ASSETS, their sizes the servers' Content-Length.
+mac_model_list() {
+    local tree path url sha size
+    tree="$(curl -fsSL "$MAC_HF/api/models/$MAC_MODEL_REPO/tree/$MAC_MODEL_REVISION?recursive=1")" || return 1
+    printf '%s' "$tree" | /usr/bin/python3 -I -c '
+import json, sys
+repo, rev, hf = sys.argv[1:4]
+for e in json.load(sys.stdin):
+    if e.get("type") != "file" or e["path"].startswith("."):
+        continue
+    lfs = e.get("lfs") or {}
+    print("model/%s\t%s/%s/resolve/%s/%s\t%s\t%d" % (e["path"], hf, repo, rev, e["path"], lfs.get("oid", "-"), lfs.get("size", e["size"])))
+' "$MAC_MODEL_REPO" "$MAC_MODEL_REVISION" "$MAC_HF" || return 1
+    while read -r path url sha; do
+        [ -n "$path" ] || continue
+        size="$(curl -fsSIL "$url" 2>/dev/null | awk 'tolower($1) == "content-length:" {if ($2 + 0 > 0) n = $2 + 0} END {print n + 0}')" || size=0
+        if [ "${size:-0}" -le 0 ]; then  # a store that refuses HEAD: the first byte, and its Content-Range
+            size="$(curl -fsSL -r 0-0 -D - -o /dev/null "$url" 2>/dev/null | tr -d '\r' | awk 'tolower($1) == "content-range:" {n = $2; sub(/.*\//, "", n)} END {print n + 0}')" || size=0
+        fi
+        [ "$size" -gt 0 ] || return 1
+        printf '%s\t%s\t%s\t%s\n' "$path" "$url" "$sha" "$size"
+    done <<< "$MAC_ASSETS"
+}
+
+# The bytes still to download: what is not on disk complete, minus what a stopped run left in .part.
+mac_model_needed() {  # reads the list on stdin
+    local dir="$MAC_STATE/node" path url sha size have total=0
+    while IFS=$'\t' read -r path url sha size; do
+        have=0
+        if [ "$(mac_size "$dir/$path")" = "$size" ]; then continue; fi
+        have="$(mac_size "$dir/$path.part")"; have="${have:-0}"
+        [ "$have" -le "$size" ] || have=0
+        total=$((total + size - have))
+    done
+    echo "$total"
+}
+
+# mac_model_fetch: downloads what is missing into the state folder as root, each file to .part, resumed
+# where a stopped run left it, checked against its sha256 (the Hub's LFS id, the registry's) and only
+# then renamed. A .part that is too big or does not match is removed, so the next run starts it again.
+# Owned by the role account at the end.
+mac_model_fetch() {
+    local dir="$MAC_STATE/node" path url sha size got have
+    while IFS=$'\t' read -r path url sha size; do
+        if [ "$(mac_size "$dir/$path")" = "$size" ] && { [ "$sha" = - ] || [ "$(mac_sha "$dir/$path")" = "$sha" ]; }; then
+            continue
+        fi
+        mac_root install -d -m 0750 "$(dirname "$dir/$path")" || return 1
+        have="$(mac_size "$dir/$path.part")"
+        if [ -n "$have" ] && [ "$have" -gt "$size" ]; then mac_root rm -f "$dir/$path.part"; fi
+        say "   ↓ $path ($((size / 1048576)) MB)"
+        mac_root curl -fL --retry 3 -C - -o "$dir/$path.part" "$url" || {
+            # A .part that is already whole answers a resume with an error: it is checked below.
+            [ "$(mac_size "$dir/$path.part")" = "$size" ] || return 1
+        }
+        [ "$(mac_size "$dir/$path.part")" = "$size" ] || { mac_root rm -f "$dir/$path.part"; return 1; }
+        if [ "$sha" != - ]; then
+            got="$(mac_sha "$dir/$path.part")"
+            [ "$got" = "$sha" ] || { mac_root rm -f "$dir/$path.part"; echo "$path: sha256 $got, expected $sha" >> "$LOG"; return 1; }
+        fi
+        mac_root mv "$dir/$path.part" "$dir/$path" || return 1
+    done
+    mac_root chown -R "$MAC_ROLE_USER" "$dir/model" "$dir/drafter" \
+        && mac_root chmod -R u=rwX,g=rX,o= "$dir/model" "$dir/drafter"
+}
+
+MAC_NODE=0
+[ "$ROLE" = "node" ] && [ "$os" = "apple-darwin" ] && MAC_NODE=1
+if [ "$DRY_RUN" = 1 ] && [ "$MAC_NODE" = 0 ]; then
+    fail "--dry-run shows what a Mac node install would check and change (--role node on macOS); there is no plan to show for a $ROLE on this machine. Nothing was installed."
+fi
+# A Mac node is a preview until it passes its gate (G1: a restart with nobody logged in, the node up
+# by itself): refused unless asked for by name; --dry-run only looks. Every refusal is before any change.
+if [ "$MAC_NODE" = 1 ]; then
+    if [ "$DRY_RUN" = 0 ] && [ "${RAGON_MAC_NODE_PREVIEW:-0}" != 1 ]; then
+        fail "macOS cannot be a Ragon node yet: the Mac node is a preview until it passes its gate. Install the client here (--role client, the default) and point it at your GB10; \`bash install.sh --role node --dry-run\` shows what a Mac node install would check and change. Nothing was installed."
+    fi
+    mac_node_checks
+    if [ -n "$MAC_REFUSALS" ]; then
+        say ""
+        fail "this Mac cannot be a Ragon node as it is: the lines with ❌ say why. Install the client here (--role client) and use a node on your network. Nothing was installed."
+    fi
+    if [ "$DRY_RUN" = 1 ]; then mac_plan; exit 0; fi
+fi
+
 # -- the fit check, the first step ------------------------------------------------------------
 fit_json_str() { printf '%s' "$FIT_JSON" | sed -n "s/.*\"$1\": *\"\([^\"]*\)\".*/\1/p" | head -n 1; }
 fit_json_num() { printf '%s' "$FIT_JSON" | sed -n "s/.*\"$1\": *\([0-9][0-9]*\)[ ,}].*/\1/p" | head -n 1; }
@@ -324,11 +605,11 @@ fit_check() {
     case "$tier" in full) word="full node" ;; entry) word="entry node" ;; *) word="client only" ;; esac
     step done "fit: $word ($chip${mem:+, $mem GB})"
     say "🔎 fit: $word ($chip${mem:+, $mem GB})"
-    if [ "$tier" = client ] && [ "$ROLE" = "node" ]; then
+    if [ "$tier" = client ] && [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
         sentence="$(sh "$1" 2>/dev/null < /dev/null | awk '/^  Tier:/ { t = 1; next } t && NF && !s { sub(/^ +/, ""); s = $0 } END { print s }')" || sentence=""
         fail "this machine cannot be a Ragon node: ${sentence:-it is client only.} Nothing was installed. Install the client here (--role client) and use a node on your network."
     fi
-    if [ "$short" -gt 0 ] 2>/dev/null; then
+    if [ "$short" -gt 0 ] 2>/dev/null && [ "$MAC_NODE" = 0 ]; then
         step off "⚠️  disk: free $short GB more before the node's model download"
         say "⚠️  The default model needs about $short GB more free disk than this machine has."
         if [ "$ROLE" = "node" ] && [ "$MODEL" = 1 ]; then
@@ -523,10 +804,6 @@ elif ! fit_check "$WORK/fit.sh"; then
     fit_unavailable "the check gave no usable answer"
 fi
 
-# This installer's node workflow still uses the Linux model server and host setup.
-if [ "$ROLE" = "node" ] && [ "$os" = "apple-darwin" ]; then
-    fail "this installer supports only the client on macOS. Run it with --role client. Nothing was installed."
-fi
 # A Strix Halo node is checked before install payloads are downloaded: the kernel (the KFD fixes)
 # and the memory (the model and one session must fit). Below either, the node is refused: the
 # default role falls back to the client; --role node stops here.
@@ -551,7 +828,7 @@ if [ "$ROLE" = "node" ] && ! is_gb10 && is_strix_halo; then
         fi
     fi
 fi
-if [ "$ROLE" = "node" ] && [ "$PLATFORM" != "strix-halo" ] && ! is_gb10; then
+if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ] && [ "$PLATFORM" != "strix-halo" ] && ! is_gb10; then
     say "⚠️  This machine is not a GB10. The node's model recipes and host-safety checks are written"
     say "   for one; installing the node anyway because --role node was given."
 fi
@@ -566,17 +843,24 @@ USER_NAME="$(id -un)"
 # that nothing after this point can stop to ask for a password.
 SUDO=""
 NODE_ROOT=0
-if [ "$ROLE" = "node" ] && [ "$HOST_SETUP" = 1 ]; then
+if [ "$ROLE" = "node" ] && { [ "$HOST_SETUP" = 1 ] || [ "$MAC_NODE" = 1 ]; }; then
     NODE_ROOT=1
+    if [ "$MAC_NODE" = 1 ]; then
+        say "🔑 One sudo, now, for everything a Mac node changes outside your home folder: the engine in"
+        say "   $MAC_PREFIX, the account $MAC_ROLE_USER, $MAC_STATE, the model and the node daemon."
+        say "   Over SSH it asks on this terminal."
+    fi
     if [ "$(id -u)" != 0 ]; then
         command -v sudo >/dev/null 2>&1 || fail "a node install changes the machine as root (host \
 settings, the docker group, lingering) and sudo was not found. Run it as root, or install sudo."
         if sudo -n true 2>/dev/null; then
             :
         elif have_terminal; then
-            say "🔑 A node install changes the machine outside your home folder (host settings, the docker"
-            say "   group, lingering, advertising, system updates), so it needs sudo. Your password is"
-            say "   asked for once, now; nothing else is asked after the update question below."
+            if [ "$MAC_NODE" = 0 ]; then
+                say "🔑 A node install changes the machine outside your home folder (host settings, the docker"
+                say "   group, lingering, advertising, system updates), so it needs sudo. Your password is"
+                say "   asked for once, now; nothing else is asked after the update question below."
+            fi
             if [ -t 0 ]; then sudo -v; else sudo -v < /dev/tty; fi \
                 || fail "sudo did not accept the password; nothing was changed."
         else
@@ -694,6 +978,48 @@ for name in $REQUIRED $OPTIONAL; do
         || fail "$asset could not be unpacked; nothing was installed."
     INSTALLED="$INSTALLED $name"
 done
+
+# The Mac node's engine: one tarball per release (or bundle), ragon-engine-macos-arm64-<version>,
+# listed in SHA256SUMS. It is checked here with everything else, before anything is placed; one the
+# sums do not list, or that does not match them, or whose members are not all relative paths inside
+# it, stops the install. The model's file list and the free space are checked here too.
+ENGINE=""
+MODEL_LIST=""
+if [ "$MAC_NODE" = 1 ]; then
+    engine="$(awk -F'\t' '$1 ~ /^ragon-engine-macos-arm64-.*[.]tar[.]gz$/ {print $1; exit}' "$WORK/assets.tsv")"
+    [ -n "$engine" ] || fail "release $TAG carries no Mac engine (ragon-engine-macos-arm64-<version>.tar.gz), so it cannot make a Mac node. Nothing was installed."
+    { [ -f "$WORK/SHA256SUMS" ] || fetch SHA256SUMS; } \
+        || fail "release $TAG has no SHA256SUMS to check $engine against. Nothing was installed."
+    wanted="$(awk -v file="$engine" '{ f = $2; sub(/^\*/, "", f); if (f == file) { print $1; exit } }' "$WORK/SHA256SUMS")"
+    [ -n "$wanted" ] || fail "SHA256SUMS has no checksum for $engine. Nothing was installed."
+    say "📦 Downloading the engine ($engine) ..."
+    fetch "$engine" || fail "${FETCH_ERR:+$FETCH_ERR: }could not download $engine. Nothing was installed."
+    [ "$(sha256 "$WORK/$engine")" = "$wanted" ] \
+        || fail "$engine does not match its checksum in SHA256SUMS. Nothing was installed."
+    tar -tzf "$WORK/$engine" > "$WORK/engine.list" 2>/dev/null \
+        || fail "$engine is not a readable tarball. Nothing was installed."
+    if grep -Eq '^/|(^|/)\.\.(/|$)' "$WORK/engine.list"; then
+        fail "$engine has a member outside its own folder ($(grep -Em 1 '^/|(^|/)\.\.(/|$)' "$WORK/engine.list")). Nothing was installed."
+    fi
+    if tar -tvzf "$WORK/$engine" 2>/dev/null | grep -Eq '^[lh]'; then
+        fail "$engine has a link member, which an engine tarball never has. Nothing was installed."
+    fi
+    ENGINE="$engine"
+    if [ "$MODEL" = 1 ]; then
+        say "🔎 Listing the model ($MAC_MODEL_REPO) ..."
+        mac_model_list > "$WORK/model.list" || fail "could not list the model's files ($MAC_MODEL_REPO at $MAC_MODEL_REVISION from $MAC_HF, and the drafter's release). Nothing was installed."
+        MODEL_LIST="$WORK/model.list"
+        need="$(mac_model_needed < "$MODEL_LIST")"
+        space_dir="$MAC_STATE"
+        while [ ! -d "$space_dir" ] && [ "$space_dir" != "/" ]; do space_dir="$(dirname "$space_dir")"; done
+        free="$(df -k "$space_dir" | awk 'NR == 2 {print $4 * 1024}')"
+        case "$free$need" in *[!0-9]*|"") fail "could not read the free disk space. Nothing was installed." ;; esac
+        if [ "$free" -lt $((need + MAC_MODEL_MARGIN_GB * 1073741824)) ]; then
+            fail "the model needs $(( (need + 1073741823) / 1073741824 )) GB more disk and $MAC_MODEL_MARGIN_GB GB to spare, and this Mac has $((free / 1073741824)) GB free. Free the space and run this again, or pass --no-model. Nothing was installed."
+        fi
+        say "   ✅ the model needs $(( (need + 1073741823) / 1073741824 )) GB; $((free / 1073741824)) GB are free"
+    fi
+fi
 
 # The desktop app on a Mac: the release's dmg for this Mac (mac-preview.yml names it
 # Ragon-<version>-<arm64|x64>[-preview].dmg), checked against the release-wide SHA256SUMS,
@@ -921,7 +1247,7 @@ fi
 
 # -- the node --------------------------------------------------------------------------------
 
-if [ "$ROLE" = "node" ]; then
+if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
     command -v python3 >/dev/null 2>&1 || fail "the node needs python3 (3.10 or newer) and it was not found."
     command -v docker >/dev/null 2>&1 \
         || say "⚠️  docker was not found. The model server runs in Docker; install it before \`ragon-admin server start\`."
@@ -1129,6 +1455,77 @@ if [ "$ROLE" = "node" ]; then
     else
         step off "model: --no-model (\`ragon-admin server start\` downloads and serves it)"
     fi
+fi
+
+# -- the Mac node ------------------------------------------------------------------------------
+
+if [ "$MAC_NODE" = 1 ]; then
+    mkdir -p "$LOG_DIR"
+    say "🍎 Setting this Mac up as a node (log: $LOG) ..."
+
+    # The engine and a root-owned ragon: the daemon runs nothing a user can rewrite.
+    MAC_BROKEN=""
+    if mac_root install -d -m 0755 -o root -g wheel "$MAC_PREFIX" "$MAC_PREFIX/bin" \
+        && mac_root install -m 0755 -o root -g wheel "$INSTALL_DIR/bin/ragon" "$MAC_PREFIX/bin/ragon"; then
+        step done "ragon for the node daemon, root-owned, in $MAC_PREFIX/bin"
+    else
+        MAC_BROKEN="ragon"
+        step failed "ragon for the node daemon: could not copy it into $MAC_PREFIX/bin, see $LOG"
+    fi
+    engine_version="${ENGINE#ragon-engine-macos-arm64-}"; engine_version="${engine_version%.tar.gz}"
+    staged="$MAC_PREFIX/.engine-$engine_version.new"
+    if mac_root rm -rf "$staged" \
+        && mac_root install -d -m 0755 -o root -g wheel "$staged" \
+        && mac_root tar -xzf "$WORK/$ENGINE" -C "$staged" \
+        && mac_root chown -R root:wheel "$staged" \
+        && mac_root rm -rf "$MAC_PREFIX/.engine-$engine_version.old" \
+        && { [ ! -e "$MAC_PREFIX/engine-$engine_version" ] \
+            || mac_root mv "$MAC_PREFIX/engine-$engine_version" "$MAC_PREFIX/.engine-$engine_version.old"; } \
+        && mac_root mv "$staged" "$MAC_PREFIX/engine-$engine_version" \
+        && mac_root ln -sfn "engine-$engine_version" "$MAC_PREFIX/engine" \
+        && mac_root rm -rf "$MAC_PREFIX/.engine-$engine_version.old"; then
+        step done "engine $engine_version in $MAC_PREFIX/engine, checked against SHA256SUMS, root-owned"
+    else
+        MAC_BROKEN="$MAC_BROKEN engine"
+        step failed "engine: could not unpack $ENGINE into $MAC_PREFIX, see $LOG"
+    fi
+
+    # The role account runs the daemon and has no shell; a re-run keeps what exists.
+    if mac_account "$MAC_ROLE_USER" "Ragon node" /usr/bin/false "$MAC_STATE/node" \
+        && mac_root install -d -m 0755 -o root -g wheel "$MAC_STATE" \
+        && mac_root install -d -m 0750 -o "$MAC_ROLE_USER" -g "$MAC_ROLE_USER" "$MAC_STATE/node" "$MAC_STATE/node/logs"; then
+        step done "account $MAC_ROLE_USER (hidden, no password, no shell) and $MAC_STATE"
+    else
+        MAC_BROKEN="$MAC_BROKEN account"
+        step failed "account: could not create $MAC_ROLE_USER or $MAC_STATE, see $LOG"
+    fi
+
+    MAC_MODEL_OK=0
+    if [ "$MODEL" = 1 ]; then
+        say "📥 Downloading the model into $MAC_STATE/node (resumable; run this again if it stops) ..."
+        if mac_model_fetch < "$MODEL_LIST"; then
+            MAC_MODEL_OK=1
+            step done "model: $MAC_MODEL_REPO, the DFlash2 drafter and its sparse head, in $MAC_STATE/node"
+        else
+            step failed "model: the download stopped or a file did not match its checksum, see $LOG; run this again to resume"
+        fi
+    else
+        step off "model: --no-model"
+    fi
+
+    # The daemon: the release's own ragon writes and loads its LaunchDaemon, as the role account.
+    if [ -n "$MAC_BROKEN" ]; then
+        step failed "node daemon: not installed, a step before it failed ($MAC_BROKEN); run this again"
+    elif mac_root "$MAC_PREFIX/bin/ragon" server install; then
+        step done "node daemon $MAC_LABEL (ragon server install), started at every boot as $MAC_ROLE_USER"
+    else
+        step failed "node daemon: \`ragon server install\` failed (this release's ragon may not have it), see $LOG"
+    fi
+
+    # No egress audit on a Mac in 0.9.10: `ragon audit egress` is the Windows one (it answers "this
+    # one is for Windows" and exit 2 anywhere else) and `ragon-admin audit egress` traces with strace,
+    # which macOS has not. Said as off, not failed, so a good install ends with exit 0.
+    step off "egress audit: not on a Mac yet (the audits are strace on Linux and the Windows one)"
 fi
 
 # -- system updates, installed if asked --------------------------------------------------------

@@ -1,0 +1,16 @@
+body { font-family: system-ui, sans-serif; margin: 0; padding: 2rem 1rem; background: #fafafa; color: #1a1a1a; }
+main { max-width: 26rem; margin: 0 auto; }
+h1 { font-size: 1.4rem; }
+label { display: block; margin: 0.8rem 0; }
+input { display: block; width: 100%; box-sizing: border-box; padding: 0.5rem; font-size: 1rem; }
+button { padding: 0.5rem 1rem; font-size: 1rem; cursor: pointer; }
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; padding: 0.4rem 0.2rem; border-bottom: 1px solid #ddd; }
+.bad { color: #a40000; }
+.ok { color: #145214; }
+@media (prefers-color-scheme: dark) {
+  body { background: #151515; color: #eaeaea; }
+  th, td { border-bottom-color: #333; }
+  .bad { color: #ff8a8a; }
+  .ok { color: #8fdc8f; }
+}

@@ -1,6 +1,6 @@
 # Ragon on NVIDIA RTX nodes: Windows first, Linux beside it
 
-**Status:** proposed 2026-12-07 for 0.9.11; nothing built, no RTX box enrolled. The owner's answers of 2026-12-07 are in §0 and folded into the text; no open point is left. Two points carry the lead's default, which the owner may veto: Q85 (one Windows CUDA build job), which had no answer in that round, and the Linux sidecars' speech-to-text on the CPU (§7), which applies the owner's Windows answer Q64 to Linux.
+**Status:** proposed 2026-12-07 for 0.9.11; nothing built, no RTX box enrolled. The owner's answers of 2026-12-07 and 2026-12-08 are in §0 and folded into the text; no open point is left in this document; when the 5090 desktop and the Arm laptop are bought is open with the owner (RELEASE_0911_PLAN question Q133). Two points carry the lead's default, which the owner may veto: Q85 (one Windows CUDA build job), which had no answer in that round, and the Linux sidecars' speech-to-text on the CPU (§7), which applies the owner's Windows answer Q64 to Linux.
 **Builds on:** [DREAMFERENCE_WINDOWS_NODE](./DREAMFERENCE_WINDOWS_NODE.md) (the Windows node: supervisor service, Job Object, installer, gate G1 to G20; §12 "NVIDIA second"), [DREAMFERENCE_RAGON_WINDOWS_ARM](./DREAMFERENCE_RAGON_WINDOWS_ARM.md) (the Windows on Arm client, the RTX Spark machines, host safety on Windows §9), [DREAMFERENCE_PLATFORM_QUALITY](./DREAMFERENCE_PLATFORM_QUALITY.md) (same quality, not same results), [DREAMFERENCE_RAGON_NODE_SIDECARS](./DREAMFERENCE_RAGON_NODE_SIDECARS.md) (sidecars on Windows and macOS nodes), [DREAMFERENCE_RELEASE_0911_PLAN](./DREAMFERENCE_RELEASE_0911_PLAN.md) (where these rows sit in the release).
 
 Figures carry a tag: **[P]** published by the vendor, **[E]** an estimate from arithmetic, **[M]** measured (none yet: there is no box).
@@ -27,6 +27,7 @@ Figures carry a tag: **[P]** published by the vendor, **[E]** an estimate from a
 | Q122, Q100, Q98 | **The Google Cloud card is the RTX PRO 6000 of a G4 machine, serving the DGX Spark's default model; Linux RTX is tested on Ubuntu 24.04 and 26.04; the release notes carry the measured speeds of every platform.** | §2, §5.1, §8, §10. |
 | Q73, Q74, Q75, Q78 | **As recommended:** the existing 4-bit checkpoint with the drafter retrained for it; the DGX Spark quality bar (no drop of 3 points or more, p < 0.05); speed measured and published in 0.9.11, the bar set from the first measurement for 1.0; everything a Windows AMD node offers. | §4, §8, §6. |
 | Coordinator defaults, owner may veto | Q79: one Windows installer that detects the GPU. Q80: full support, no preview label; the release waits for the box. | §7, §10. |
+| 12-08 | **Linux RTX by a dual boot of the Windows 5090 desktop** (owner, 2026-12-08). **The hardware:** the owner wants the RTX 5090 desktop and an Arm laptop on NVIDIA's Windows chip (a Surface, at 128 GB if that size exists), offers first, each purchase on the owner's word. **The 5090 desktop: not yet** (owner answer C-20 of 2026-12-08): the 5090 work waits; only the Google Cloud machine moves now. | §10 steps 1 and 3; every row whose box is the 5090 box waits; 0.9.11 waits with them (Q3, Q95). |
 | Q3 | **If a feature is late, the date moves, the scope stays.** | RTX is not dropped to a later release if its box arrives late; 0.9.11 waits (§10; owner answer Q95 of 2026-12-07: a late platform never ships after the rest). |
 
 ### 0.2 Rules that bind from earlier decisions
@@ -238,9 +239,9 @@ Coordinator default, owner may veto, question Q79: the same installer as Windows
 
 Owner steps, in order:
 
-1. **Choose the Windows RTX 5090 gate box** from the coordinator's shortlist (RTX-b) and buy it: Windows 11 Pro x64, one RTX 5090, 128 GB host memory (the owner's purchase order of 2026-11-06), a wired network port. Nothing is bought without the owner's word.
+1. **Choose the Windows RTX 5090 gate box** from the coordinator's shortlist (RTX-b) and buy it (wanted, but not yet: owner answer C-20 of 2026-12-08; the release date depends on when, RELEASE_0911_PLAN §2.5): Windows 11 Pro x64, one RTX 5090, 128 GB host memory (the owner's purchase order of 2026-11-06), a wired network port. Nothing is bought without the owner's word.
 2. **Choose the Arm laptop** (RTX-e) from the same shortlist: 128 GB, and a 64 GB model if the owner wants that size gated on its own box (owner answer Q76 of 2026-12-07; the 64 GB laptop runs the 32 GB card's packing), Windows 11 on Arm, mains power with a wired adapter.
-3. **Linux RTX:** the 5090 work waits for its box; nothing is rented (owner answer Q81 of 2026-12-07). The CUDA rows that need no 5090 start on the Google Cloud machine (step 4). The Linux 5090 gate runs on the Windows gate box's second disk only if the owner allows a dual boot, otherwise on a second Linux RTX box from the shortlist.
+3. **Linux RTX:** the 5090 work waits for its box; nothing is rented (owner answer Q81 of 2026-12-07). The CUDA rows that need no 5090 start on the Google Cloud machine (step 4). The Linux 5090 gate runs on the Windows gate box as a dual boot from a second disk (owner, 2026-12-08), so no second Linux RTX box is bought; a Windows and a Linux gate run never overlap on that box.
 4. **The Google Cloud card (L-RTX-G)** is a supported Linux RTX platform with its own gate (owner answer Q77 of 2026-12-07). Its machine runs on the cloud credit included in the owner's Google subscription and nothing else is rented (owner, 2026-12-07). **Owner step:** give the fleet access to that Google Cloud account and its credit. The machine is a G4 machine with one RTX PRO 6000 card serving the DGX Spark's default model (owner answer Q122 of 2026-12-07); the machine runs only while a row needs it and is stopped after, so the credit lasts.
 5. **Enrol each box** with the one ssh-enable script the coordinator hands over (the same script as for the Windows AMD boxes): about 30 minutes at the machine.
 6. Until a box passes its gate, RTX rows that need it wait; 0.9.11 waits with them (Q3; coordinator default, owner may veto, question Q80: full support, no preview label).
@@ -265,7 +266,7 @@ This spec changes nothing on DGX Spark, Linux AMD, Windows AMD or macOS beyond t
 
 ## 12. Rows
 
-Sizes are agent-days **[E]**. Box classes: *none* (no hardware), *Linux build host*, *Windows build runner* (any Windows x64 machine, no GPU needed), *Google Cloud machine* (the L-RTX-G machine on the owner's cloud credit, stopped between rows), *Linux RTX 5090 box*, *Windows RTX gate box*, *Arm laptop gate box*, *DGX Spark night boxes* (the quality-night harness). Model class: *strongest* for engine and security rows, *mid* for installer and registry rows, *cheapest* for docs.
+Sizes are agent-days **[E]**. Box classes: *none* (no hardware), *Linux build host*, *Windows build runner* (any Windows x64 machine, no GPU needed), *Google Cloud machine* (the L-RTX-G machine on the owner's cloud credit, stopped between rows), *Linux RTX 5090 box* (the Linux side of the Windows RTX gate box's dual boot, owner 2026-12-08), *Windows RTX gate box*, *Arm laptop gate box*, *DGX Spark night boxes* (the quality-night harness). Model class: *strongest* for engine and security rows, *mid* for installer and registry rows, *cheapest* for docs.
 
 | Row | What | Depends on | Size | Box | Model |
 |---|---|---|---|---|---|

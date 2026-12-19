@@ -16,11 +16,16 @@ name = "ragon_web_server"
 path = "src/lib.rs"
 
 [dependencies]
+cap-std = "3.4.5"
+cap-fs-ext = "3.4.5"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws", "query", "form"] }
+# Port 80 for several names hands a request to the router of its own name (public_names.rs).
+tower = { version = "0.5", default-features = false, features = ["util"] }
 futures = { version = "0.3", default-features = false, features = ["std"] }
 # The `/forge/` proxy's client to the node's forge on loopback (forge.rs); axum's own hyper.
-hyper = { version = "1", default-features = false, features = ["client", "http1"] }
-hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+hyper = { version = "1", default-features = false, features = ["client", "http1", "server"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio", "service"] }
+ragon-node-locator = { path = "../node-locator" }
 ragon-airgapped = { path = "../airgapped" }
 ragon-automations-sched = { path = "../automations-sched" }
 # The log writer's redaction (app_server.rs): the child's stderr is masked before it is kept or relayed.
@@ -46,6 +51,7 @@ toml = "0.9.5"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.182"
+rustix = { version = "1", features = ["fs"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The fleet notices route reads the monitor's outbox through its read-only store API.
@@ -54,4 +60,3 @@ ragon-node-monitor = { path = "../node-monitor" }
 [dev-dependencies]
 # A CA and a server certificate for the HTTPS test (tests/server.rs); the Codex workspace's version.
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
-tower = { version = "0.5", default-features = false, features = ["util"] }

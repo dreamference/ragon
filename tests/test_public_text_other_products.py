@@ -15,7 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 OTHER_PRODUCTS = re.compile(
-    r"Ollama|LM Studio|llama\.cpp|TensorRT-LLM|ChatGPT|OpenAI|Gemini|Copilot|Cursor|Aider"
+    r"Ollama|LM Studio|llama\.cpp|TensorRT-LLM|ChatGPT|OpenAI(?! Codex)|Gemini|Copilot|Cursor|Aider"
     r"|GPT4All|Open WebUI"
 )
 # The sourced comparison: names are allowed here.
@@ -36,6 +36,13 @@ BASELINE = {
     "website/i18n/en.json": 1,
 }
 LINK = "](http"
+# The owner's tagline (2026-12-08) names two products; it is the one allowed mention outside docs/compare/.
+TAGLINE_SECOND = "Fully compatible with Claude and OpenAI."
+
+
+def count_names(text: str) -> int:
+    """Count the other-product names in a text, not counting the tagline's second sentence."""
+    return len(OTHER_PRODUCTS.findall(text.replace(TAGLINE_SECOND, "")))
 
 
 def public_files() -> list[Path]:
@@ -54,7 +61,7 @@ def test_other_products_are_named_only_in_the_sourced_comparison():
         name = path.relative_to(ROOT).as_posix()
         if name.startswith(COMPARISON):
             continue
-        count = len(OTHER_PRODUCTS.findall(path.read_text(encoding="utf-8")))
+        count = count_names(path.read_text(encoding="utf-8"))
         if count > BASELINE.get(name, 0):
             over[name] = f"{count} names, allowed {BASELINE.get(name, 0)}"
     assert over == {}, "name other products only in docs/compare/ with a source beside each claim"
@@ -62,7 +69,7 @@ def test_other_products_are_named_only_in_the_sourced_comparison():
 
 def test_the_baseline_only_names_files_that_still_hold_names():
     for name, allowed in BASELINE.items():
-        found = len(OTHER_PRODUCTS.findall((ROOT / name).read_text(encoding="utf-8")))
+        found = count_names((ROOT / name).read_text(encoding="utf-8"))
         assert 0 < found <= allowed, f"{name}: lower the baseline to {found}"
 
 

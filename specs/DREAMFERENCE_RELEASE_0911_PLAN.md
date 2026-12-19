@@ -17,10 +17,12 @@
 | New scope, 2026-12-07 | **An advisor node:** a dedicated second DGX Spark running a larger model read from SSD advises the main model during hard steps and gives a verdict on finished work, on by default when one exists (ADVISOR_NODE). **The web UI on the public internet** like a hosted chat site, chat and work, through the user's relay box, password sign-in (PUBLIC_WEB). **The bot in groups on every messenger**, answering when tagged (MESSENGER_GROUPS). **The Google Cloud card** as a second Linux RTX card class (RTX_NODES §2). **A shared KakaoTalk relay** run by the project, opt-in (MESSENGERS_KAKAO_WECHAT §16.5). |
 | Q84 | **Codex moves to the newest upstream release at the start of 0.9.11**; every patch is reviewed again (§2.1 step 0). |
 | Q83 | **One patch-cap budget for the release**, spent and reported by the release lead, each spend a DECISIONS line (§2.6). |
-| Q99 | **A 0.9.12 follows for what is left out; 1.0 does not follow directly.** |
+| Q99 | **A 0.9.12 follows for what is left out; 1.0 does not follow directly.** On 2026-12-07 the owner placed 1.0 after 0.9.11 and 0.9.12, in spring 2027; on 2026-12-08: 0.9.11 is one release, not split, about March 2027. |
 | Q4 | **Mac speed: 0.95x of Splash (the fastest competing Mac server, as `docs/nodes/mac.md` names it) already in 0.9.11.** |
 | Mac depth | **Deeper work on the Mac is a named goal of 0.9.11** (2026-12-06): the ports of Splash's open-source code (Apache-2.0, with attribution), the profiling programme, and the Mac items moved from 0.9.10 (image input on the Mac). |
 | Later answers, 2026-12-07 | **Risks taken knowingly (§4.6):** the public web UI on every node platform with password-only sign-in and nothing refused from the internet (Q113, Q114, W0.5), an expired certificate that keeps serving (Q110), the shared KakaoTalk relay that reads message text in transit (Q123), Signal groups through the owner's own account (Q121). **The advisor:** the owner names the candidates, the first row measures three models read from SSD, the most-used weights stay cached in memory, both consult kinds in Night Shift and automations (Q101, Q105). **The Google Cloud card** is the RTX PRO 6000 of a G4 machine (Q122); Linux RTX is tested on Ubuntu 24.04 and 26.04 (Q100); the release notes carry every platform's measured speeds (Q98). **New rows:** the Admin UI takes the desktop app's style; test coverage is tracked with a ratchet; engine leaks are tracked with a soak slope gate. **Project services** (the free web-UI names, the shared relay) run on the owner's existing relay box as separate units with their own user and ports. |
+| New scope, 2026-12-08 | **Claude API support (CLAUDE_API):** the tagline "Frontier AI on hardware you own. Fully compatible with Claude and OpenAI." is published, and 0.9.11 makes it true: a node serves Claude's API beside the OpenAI routes, `ragon claude` starts Claude Code pointed at the node, Ragon's agent takes over Claude Code's files, and the OpenAI half (the SDKs, the upstream Codex CLI, Cline, Continue, OpenHands, the embeddings and audio routes) is gated too, with a public conformance table (owner answers C-1 to C-15 of 2026-12-08). Its gate is RG-11 (§3.8). |
+| Rulings of 2026-12-08 | **Benchmarks:** the headline number is three attempts with the automatic pick, the single attempt beside it; SimpleQA Verified (the 1,000-question version) runs in 0.9.11 through the Ask surface, graded by the served model with the benchmark's official grading prompt, a worker model checking a sample and the agreement reported, the answers stored locally with checksums, runs offline, gradings cached; GAIA joins 1.0; the second coding benchmark is Terminal-Bench 2.1, then DeepSWE once its task images are rebuilt for arm64. **UI rows** first from the rival study: start-failure fix buttons (R3), a context ring in the composer (R5), a live per-request view (R4). **Advisor:** DeepSeek-V4-Pro-0813, GLM-5.2 and Kimi K3 measured one at a time, each model's gain reported as judge, verdict and hint (ADVISOR_NODE A17 to A20); a fleet DGX Spark is the advisor box for now, a further one decided after the measurements (C-19). **RTX:** Linux RTX by a dual boot of the 5090 desktop; the 5090 desktop is not bought yet (C-20), only the Google Cloud machine moves. **Hardware:** the owner wants the 5090 desktop, an Arm laptop on NVIDIA's Windows chip (128 GB if it exists), a further DGX Spark and a fifth Mac with 64 GB or more; offers first, each purchase on the owner's word. **Images:** macOS and AMD image input ship with 0.9.11 (C-14). **Mac (0.9.10 rulings that 0.9.11 builds on):** the start reserve equals the request reserve, 32 GB Macs start with a clear warning, a 64 GB Mac serves two conversations by default (FIT_CARD). **Engine leak runs** on the test boxes start after 0.9.10 ships and displace no release night. **Wording:** "OpenAI Codex fork" replaces "open-source coding agent" everywhere (its own job). **Work routing:** once a node serves Claude's API, cheap rows (docs, tests, translations, small reviews) go to Ragon through Claude Code on a fleet DGX Spark (C-18), which leaves the test fleet while it serves those sessions, engine and security rows stay on the strongest cloud models, quality checked row by row; tokens a node produces count as Ragon tokens whatever client asked (C-16 to C-18). 0.9.10 ships as soon as its gates pass. |
 | Scope adds | Answers of 2026-12-07 that grow features: the JetBrains plugin, the browser extension for browsers that cannot be attached (Firefox, Safari), all remote editors including dev containers, sending a produced file through the user's connector, browser use in unattended runs (read-only, clean browser), and a node session using the client's own browser. Each is a row in its feature spec. |
 
 ### 0.2 Rules carried over
@@ -30,7 +32,7 @@
 - Every row passes an independent review before landing; rows touching auth, the sandbox, the browser policy, file deletion or network egress get the hard security review; then the reviewed head enters the land queue, which runs the full suite.
 - Messenger bridge rows: Ragon rows first, the cheapest model for the rest, the strongest model reviewing pairing and auth (2026-11-27).
 - Release branch for the release, main never freezes; one full benchmark night on the last candidate; person steps automated before the release, the owner's own check after (2026-11-29).
-- A quality regression beyond the spread is reported to the owner, never an automatic hold (Q126 of 2026-11-10).
+- A quality regression beyond the spread is reported to the owner, never an automatic hold (the coordinator's question Q126 of 2026-11-10, not this release's Q126).
 - Same quality, not same results, on every platform (PLATFORM_QUALITY).
 
 ---
@@ -48,8 +50,11 @@ State on 2026-12-07 morning, from the 0.9.11 tracking table and `main`.
 | Remote sessions | REMOTE_SESSIONS §14 | front door, two patches | – | RS0 to RS16 | none |
 | KakaoTalk and WeChat | MESSENGERS_KAKAO_WECHAT §16 | – | – | KW0 to KW15 | the test accounts, after the owner is back on 12-17 (owner answer Q55 of 2026-12-07) |
 | Sidecars on Windows and Mac nodes | NODE_SIDECARS | – | – | SC1 to SC15 | none |
-| RTX nodes | RTX_NODES | – | – | RTX1 to RTX19 | the gate boxes and the Google Cloud access (RTX_NODES §10) |
-| Advisor node | ADVISOR_NODE | – | – | all rows | the advisor box (the owner names which DGX Spark) |
+| RTX nodes | RTX_NODES | – | – | RTX1 to RTX19 | the 5090 desktop (not yet, C-20) and the Arm laptop, both on offers first; the Google Cloud access (RTX_NODES §10) |
+| Advisor node | ADVISOR_NODE | – | – | all rows | none for the start: a fleet DGX Spark is the advisor box for now and the three models are named (A17, A20) |
+| Claude and OpenAI API compatibility | CLAUDE_API | – | – | CA0 to CA19 | the RTX boxes for its gate runs (CA13) |
+| UI rows from the rival study: R3, R5, R4 (owner, 2026-12-08) | a row for the feature foreman each | – | – | all | none |
+| Benchmarks: SimpleQA Verified through Ask (job rel11-ask-benchmark), Terminal-Bench 2.1, DeepSWE on arm64, three-attempt headline | the benchmark harnesses | – | – | all | none |
 | Public web UI | PUBLIC_WEB | – | – | all rows | the project's domain and its hosting |
 | Bots in groups | MESSENGER_GROUPS | – | – | all rows | none |
 | Mac depth | MAC_NODE, the engine repository's rows | – | – | the ports, profiling, image input | none |
@@ -88,8 +93,8 @@ State on 2026-12-07 morning, from the 0.9.11 tracking table and `main`.
 
 - **RTX:** the purchase of the Windows RTX 5090 box and the Arm laptop (owner, RTX-b), then RTX8, RTX14, RTX15. The 5090 work waits for its box, nothing is rented (owner answer Q81 of 2026-12-07); CUDA work that needs no 5090 starts now on the Google Cloud machine paid from the owner's cloud credit (RTX_NODES §10 step 4).
 - **Remote sessions:** RS1, RS2, RS11, RS12, RS13 (about 71.5 agent-days in all, RS16 included).
-- **The advisor:** a second DGX Spark given over to it and the owner's pick of three candidates, then AD0, AD2, AD6, AD7 and AD11 on that box.
-- **Linux RTX:** a Linux RTX 5090 box that is not owned and has no purchase decision; the Linux RTX gate cannot pass without it.
+- **The advisor:** a fleet DGX Spark serves as the advisor box for now (C-19) once its node software is repaired, and the three models are named (ADVISOR_NODE A17); then AD0, AD2, AD6, AD7 and AD11 on that box.
+- **Linux RTX:** the Linux side of a dual boot of the 5090 desktop (owner, 2026-12-08), which is not bought yet (C-20); the Linux RTX gate cannot pass without it.
 - §2.5 sizes each chain and gives the earliest realistic ready date.
 - **The JetBrains plugin:** about 11 agent-days, added by the owner on 2026-12-07.
 - **Mac 0.95x:** box time for the ports and their quality nights decides it, not agents (§3.3).
@@ -105,11 +110,12 @@ Box classes are described, not named, in this document; the coordinator's planne
 | Feature rows (desk, IDE, automations, browser, remote sessions) | the Linux build host for Rust builds and tests; the Windows and Mac boxes for their rows; never the planning host for builds | mid |
 | Messenger bridges | the DGX Spark primary of the test fleet, the relay box | Ragon rows, then the cheapest model |
 | Docs, site, release notes | none | cheapest |
+| Cheap rows (docs, tests, translations, small reviews) once a node serves Claude's API (C-17) | the build host, Claude Code pointed at a DGX Spark node | the node's own model, quality checked row by row; engine and security rows never |
 | Quality nights and soaks | the night boxes 20:00 to 08:00 UTC; the Windows, Mac and RTX boxes for their own platforms | – |
 
-### 2.5 Size, critical path and the earliest ready date (estimate of 2026-12-07)
+### 2.5 Size, critical path and the earliest ready date (estimate of 2026-12-08)
 
-Every number here is an estimate **[E]**. Agent-days are one row job's working day, summed from each spec's rows table after the 2026-12-07 folds; where a spec's rounded total differs from its rows, the rows are used. Box-days are days a box class is held by a row, nights counted apart. Mac depth is not in the total: its rows live in the engine repository and box time, not agent time, sizes it.
+Every number here is an estimate **[E]**. Agent-days are one row job's working day, summed from each spec's rows table after the 2026-12-07 and 2026-12-08 folds; where a spec's rounded total differs from its rows, the rows are used. Box-days are days a box class is held by a row, nights counted apart. Mac depth is not in the total: its rows live in the engine repository and box time, not agent time, sizes it.
 
 | Feature | Agent-days | Box-days by box class | Waits on hardware or accounts not yet available |
 |---|---|---|---|
@@ -121,8 +127,12 @@ Every number here is an estimate **[E]**. Agent-days are one row job's working d
 | Remote sessions RS0 to RS16 | 71.5 | two DGX Spark nodes 42; Windows AMD and Mac 8; every gate box 3; Windows RTX 1 | the Windows RTX box (RS12, RS14) |
 | KakaoTalk, WeChat and WeCom KW0 to KW15 | 35.5, plus the owner's live run | DGX Spark primary 11.5; the relay box 5; both together 12 | the test accounts after 12-17; the relay's deployment on the owner's box, which the owner sees first |
 | Sidecars on Windows and macOS nodes SC1 to SC15 | 24.5 | Windows AMD 8.5; Mac 9.5; the RTX boxes 1.5; one night | the Windows RTX box and the Arm laptop (SC14) |
-| RTX nodes RTX1 to RTX19 | 36.5 | Windows build runner 3; Windows RTX 5090 box 6; Arm laptop 4; Linux RTX 5090 box 4; Google Cloud machine 4 alone and 9.5 shared; 7 quality and soak nights | the Windows RTX 5090 box and the Arm laptop (not bought), the Linux RTX 5090 box (not owned, no rental), access to the Google Cloud account |
-| Advisor node AD0 to AD11 | 38 | the advisor DGX Spark 20; Windows AMD, Mac and DGX Spark together 3 | a second DGX Spark given over to the advisor (the owner names it); the owner's pick of the three candidates AD0 measures |
+| RTX nodes RTX1 to RTX19 | 36.5 | Windows build runner 3; Windows RTX 5090 box 6; Arm laptop 4; the Linux side of the 5090 desktop's dual boot 4; Google Cloud machine 4 alone and 9.5 shared; 7 quality and soak nights | the Windows RTX 5090 box and the Arm laptop (not bought), the Linux RTX 5090 rows on that desktop's dual boot, access to the Google Cloud account |
+| Advisor node AD0 to AD11 | 39.5 | the advisor DGX Spark 21.5; Windows AMD, Mac and DGX Spark together 3 | none for the start: a fleet DGX Spark for now, its node software repaired first; the three models are named |
+| Claude and OpenAI API compatibility CA0 to CA19 | 71.5 | Linux build host about 30; DGX Spark lane box 4; two DGX Spark nodes 3; the three clients 6; every node platform 6 for the gate runs | the RTX boxes for CA13's gate runs |
+| UI rows R3 (start-failure fix buttons) 3, R5 (context ring) 1.5, R4 (live per-request view) 4 | 8.5 | the three client systems 2 | none |
+| Benchmarks: SimpleQA Verified through Ask 4, Terminal-Bench 2.1 with three attempts 3, DeepSWE's task images rebuilt for arm64 5, the three-attempt headline in the reports 1 | 13 | DGX Spark night boxes: one SimpleQA night and one Terminal-Bench night per engine platform in the final round; the final benchmark nights run three attempts, about three times their former box time (the reach of these nights is a lead default, question Q134) | none |
+| AMD image input (C-14), unless the AMD engine's own rows already carry it | 3 | Linux AMD and Windows AMD boxes 2 | none |
 | Public web UI PW1 to PW16 | 53 | Linux build host about 30; DGX Spark gate box 7; Mac 5.5; Windows AMD 3 | the domain, DNS hosting with an API, the public suffix list entry (days to weeks, outside the project's control), a machine on another network for PW12 |
 | Bots in groups GR0 to GR11 | 23.5, plus the owner's live run | DGX Spark primary 16 | the test accounts after 12-17; one test group per messenger |
 | A primary on Windows and macOS (Q113; not yet specced) | 15 | Windows AMD 4; Mac 4 | none |
@@ -131,17 +141,17 @@ Every number here is an estimate **[E]**. Agent-days are one row job's working d
 | Engine leak tracking and the soak slope gate (job rel11-engine-leaks) | 5 | DGX Spark lane box 2, plus the soaks below | none |
 | Docs, the site in 20 languages, release notes (DOC-1 to DOC-5) | 6 | none | none |
 | Release QA: the gate runs, upgrade and mixed fleet, fixes found by the gate | 8 | six final benchmark nights (one per engine platform), six 8-hour soaks, six 4-hour load soaks with eight clients, upgrade runs on each platform | every gate box present |
-| **Total** | **about 445 agent-days**, Mac depth excluded | DGX Spark test fleet about 100 (spread over the owned DGX Sparks); Windows AMD about 25; Mac about 30; advisor DGX Spark 20; RTX boxes about 15; Google Cloud machine about 14 | |
+| **Total** | **about 542 agent-days** (about 445 on 2026-12-07; Claude and OpenAI API compatibility 71.5, the benchmarks 13, the UI rows 8.5, AMD image input 3 and the advisor's three-role measurement 1.5 added on 2026-12-08), Mac depth excluded | DGX Spark test fleet about 110 (spread over the owned DGX Sparks), plus the three-attempt final nights; Windows AMD about 27; Mac about 32; advisor DGX Spark 21.5; RTX boxes about 17; Google Cloud machine about 14 | |
 
 **Critical path.** Three chains are longer than the rest:
 
-1. **Throughput.** About 445 agent-days at eight row jobs at once (§2.1 step 3) is about 56 calendar days at full use. The review queue, the hourly land batches and the one-heavy-command rule on the planning host keep use nearer three quarters, so about ten and a half weeks of calendar time from now.
+1. **Throughput.** About 542 agent-days at eight row jobs at once (§2.1 step 3) is about 68 calendar days at full use. The review queue, the hourly land batches and the one-heavy-command rule on the planning host keep use nearer three quarters, so about thirteen weeks of calendar time from 2026-12-08. Cheap rows done by Ragon through Claude Code once CA11 and CA12 land (C-17) would add capacity; it is not counted until its quality is measured row by row.
 2. **Remote sessions and what sits on them.** The Codex bump starts the day after the 0.9.10 tag and takes about a week and a half of calendar time with the held pull requests' rebase. Then RS0, RS1, RS4, RS9 and RS16 (the internet route's hard review), then RS12 and RS13, run in sequence: about 26 agent-days. PUBLIC_WEB's PW13 review follows its own chain. IDE I9 and the browser's reverse channel BX5 need only RS1 and RS2 and run beside the chain. About six weeks after the tag.
-3. **The RTX boxes.** None is owned. The Windows RTX 5090 box and the Arm laptop are chosen by the owner from the coordinator's shortlist after 12-17; ordered in the week of 12-21 and delivered over the year's end, they are enrolled in the first half of January at the earliest. The 32 GB packing (RTX5) runs on a Linux RTX 5090 box, and the Windows rows after it (RTX6, RTX9, RTX13, then RTX14's three quality nights and RTX15's three soak nights, RTX16, RS14, SC14) wait for it: about four weeks from the day a Linux 5090 is available. That Linux 5090 is either the Windows box's second disk, if the owner allows a dual boot (RTX_NODES §10 step 3), or a second box nobody has decided to buy (§4.5 step 1a). By the owner's rule a late platform holds the release (Q95).
+3. **The RTX boxes.** None is owned. The Windows RTX 5090 box and the Arm laptop are chosen by the owner from the coordinator's offers. The 32 GB packing (RTX5) runs on a Linux RTX 5090 box, and the Windows rows after it (RTX6, RTX9, RTX13, then RTX14's three quality nights and RTX15's three soak nights, RTX16, RS14, SC14) wait for it: about four weeks from the day a Linux 5090 is available. That Linux 5090 is the Windows box's second disk: the owner chose the dual boot on 2026-12-08 (RTX_NODES §10 step 3). **The 5090 desktop is not bought yet** (owner answer C-20 of 2026-12-08): the chain starts on the day it is enrolled, and with about two weeks from order to enrolment and about four weeks of chain, it must be ordered by about 2027-02-08 for the date below, decided by about 2027-01-31 with margin (question Q133). By the owner's rule a late platform holds the release (Q95), and CLAUDE_API's gate runs (CA13) wait for the same boxes.
 
-**The release gate after the last feature row:** nightly candidates, the final benchmark night on six engine platforms, the soaks, the seven hard security reviews (DESK_WORK DW2, BROWSER_USE's, REMOTE_SESSIONS RS16, PUBLIC_WEB PW13, KAKAO_WECHAT KW15, MESSENGER_GROUPS GR9 and the advisor's release gate AD1) and their fixes: about two weeks.
+**The release gate after the last feature row:** nightly candidates, the final benchmark night on six engine platforms, the soaks, the eight hard security reviews (DESK_WORK DW2, BROWSER_USE's, REMOTE_SESSIONS RS16, PUBLIC_WEB PW13, KAKAO_WECHAT KW15, MESSENGER_GROUPS GR9, the advisor's release gate AD1 and CLAUDE_API CA14), RG-11's gate runs on every node platform, and their fixes: about two and a half weeks.
 
-**Earliest realistic ready date: the week of 2027-03-15.** It holds only if all of these hold: the 0.9.10 tag in the week of 2026-12-14; eight job slots kept about three quarters full; the Windows RTX box and the Arm laptop enrolled by about 2027-01-10, with the dual boot allowed so that RTX5 starts then, and the RTX chain done by about 2027-02-15; a second DGX Spark given to the advisor by the end of December; the owner steps of §4.5 done by mid-January (the public suffix list entry and the store reviews are outside parties and can take weeks); the Windows and macOS primary item sized right; and Mac depth reaching 0.95x of the rival within the same window. Each assumption that slips moves the date by about its own delay. The likeliest to slip are Mac depth, which is box-bound and not sized here, and the Linux RTX 5090, which needs either the dual boot or a purchase.
+**Earliest realistic ready date: the week of 2027-04-05** (the week of 2027-03-15 on 2026-12-07; the 2026-12-08 scope adds about three weeks, almost all of it the Claude and OpenAI API work). The owner's "about March 2027" needs both the cheap-row capacity of C-17 proving itself early and the RTX boxes ordered about two weeks earlier, by about 2027-01-25; with an order on 2027-02-08 the RTX chain and the gate end about 2027-04-08, inside the week of 2027-04-05 with no margin. The date holds only if all of these hold: the 0.9.10 tag in the week of 2026-12-14; eight job slots kept about three quarters full; the 5090 desktop and the Arm laptop ordered by about 2027-02-08 and enrolled by about 2027-02-22, so the RTX chain (with the dual boot) is done before the release gate; the fleet DGX Spark serving as the advisor box repaired and given over by the end of December; the owner steps of §4.5 done by mid-January (the public suffix list entry and the store reviews are outside parties and can take weeks); the Windows and macOS primary item sized right; and Mac depth reaching 0.95x of the rival within the same window. Each assumption that slips moves the date by about its own delay. The likeliest to slip are Mac depth, which is box-bound and not sized here, and the RTX boxes, which wait on the owner's purchase (C-20): each week the order slips past about 2027-02-08 moves the date by a week.
 
 ### 2.6 The patch-cap budget (owner answer Q83 of 2026-12-07)
 
@@ -168,13 +178,19 @@ A row is "client" when it runs where the user sits, "node" when it runs on the s
 | Public web UI | browser | browser | browser | serves as primary | serves as primary | serves as primary | serves as primary | serves as primary | serves as primary |
 | Bots in groups | – | – | – | primary | primary | primary (Q113) | primary (Q113) | primary | primary (Q113) |
 | Advisor node (consults) | yes | yes | yes | advisor box and main node | main node | main node | main node | main node | main node |
+| Claude and OpenAI API compatibility (CLAUDE_API §11, RG-11) | yes (Claude Code, the SDKs, the client smokes) | yes | yes | yes | yes | yes | yes | yes | yes |
+| UI rows R3, R5, R4 | yes | yes | yes | – | – | – | – | – | – |
 
-Every "yes" or "new" cell is one test row in the gate run of §3.8, on that platform's gate box, with a report. owner answer Q88 of 2026-12-07: node features gate on DGX Spark, Linux AMD, Windows AMD, macOS, Windows RTX and Linux RTX; client features on Linux, macOS and Windows clients (about 40 test rows).
+Every "yes" or "new" cell is one test row in the gate run of §3.8, on that platform's gate box, with a report. owner answer Q88 of 2026-12-07: node features gate on DGX Spark, Linux AMD, Windows AMD, macOS, Windows RTX and Linux RTX; client features on Linux, macOS and Windows clients (about 52 test rows, 12 added on 2026-12-08).
 
 ### 3.2 Quality nights
 
 - One full benchmark night on the last candidate (2026-11-29 rule), on every engine platform: DGX Spark, Linux AMD, Windows AMD, macOS, Windows RTX, Linux RTX (owner answer Q89 of 2026-12-07).
 - A quality night after every output-changing engine change (engine rules), including each Mac port and the RTX 32 GB tier's packing.
+- **The headline is three attempts with the automatic pick, the single attempt beside it** (owner, 2026-12-08), in the release notes and the benchmark table: the final benchmark nights run three attempts per task (lead default, owner may veto, question Q134).
+- **Terminal-Bench 2.1** with the same three-attempt headline; **DeepSWE** joins once its task images are rebuilt for arm64.
+- **SimpleQA Verified** (the 1,000-question version) through the Ask surface on every engine platform (lead default, owner may veto, question Q134): graded by the served model with the benchmark's official grading prompt, unchanged; a worker model checks a sample of the gradings and the agreement figure is reported beside the score; the questions and right answers are stored locally with checksums beside the SWE-bench data and never fetched again, runs are offline, gradings are cached per question and answer. GAIA is a 1.0 item.
+- Engine leak runs on the test boxes start after 0.9.10 ships and never displace a release night (owner, 2026-12-08).
 - The judgement: PLATFORM_QUALITY's rule, no loss of 3 points or more with p < 0.05 pooled; a loss beyond the spread is reported to the owner.
 
 ### 3.3 Speed bars
@@ -200,7 +216,7 @@ Every "yes" or "new" cell is one test row in the gate run of §3.8, on that plat
 
 ### 3.6 The egress audit
 
-Every new path is a named exception with a test: browser (both browsers, unattended read-only), the bridges, remote sessions (relay, cloud, the reverse channel), the sidecars on Windows and macOS, the RTX nodes, the public web UI's route through the relay box, the shared KakaoTalk relay, the advisor box's channel and the bots in groups (lead default, no answer in the 12-07 round, owner may veto, question Q93).
+Every new path is a named exception with a test: browser (both browsers, unattended read-only), the bridges, remote sessions (relay, cloud, the reverse channel), the sidecars on Windows and macOS, the RTX nodes, the public web UI's route through the relay box, the shared KakaoTalk relay, the advisor box's channel, the bots in groups, Claude Code started by `ragon claude` (C-6) and the Claude and OpenAI clients on the local network (C-7, CLAUDE_API CL-44) (lead default, no answer in the 12-07 round, owner may veto, question Q93).
 
 ### 3.7 Person steps
 
@@ -220,6 +236,7 @@ Automated before the release by screen tests and test bots; the owner checks aft
 | RG-8 | Hard security reviews of every row that needed one | findings fixed or ruled out in writing |
 | RG-9 | Upgrade from 0.9.10 on every node platform, and a mixed fleet during the upgrade (owner answer Q96 of 2026-12-07) | nodes update and roll back on a forced failure; the mixed fleet serves |
 | RG-10 | Docs and site (§4.3) | built; every new feature documented |
+| RG-11 | "Fully compatible with Claude and OpenAI" (CLAUDE_API §11, C-4) | all seven items of CLAUDE_API §11 on every node platform: both conformance suites (a case also passes when the feature is ignored or mapped as its case says and named in `ragon-compat`), the Claude Code sessions in the terminal and the IDE extension, both Agent SDK loops and the upstream Codex CLI, Cline, Continue and OpenHands smokes from Linux, macOS and Windows clients, the embeddings and audio routes, the egress case of `ragon claude`, the takeover tests of CA19, and the public conformance table generated from that run |
 
 ---
 
@@ -227,13 +244,13 @@ Automated before the release by screen tests and test bots; the owner checks aft
 
 ### 4.1 Ready when
 
-All of RG-1 to RG-10 are green on one candidate. There is no date (owner Q1). A platform whose gate box has not arrived holds the release (owner Q3; owner answer Q95 of 2026-12-07).
+All of RG-1 to RG-11 are green on one candidate. There is no date (owner Q1). A platform whose gate box has not arrived holds the release (owner Q3; owner answer Q95 of 2026-12-07).
 
 ### 4.2 The order of steps
 
 1. The release branch is cut from `main` when the last feature's rows have landed; `main` keeps moving.
 2. Nightly automatic candidates from the release branch; each runs the gate rows that need no person.
-3. When a candidate is green on RG-1 and RG-4 to RG-8: the final benchmark night on every engine platform (RG-2, RG-3).
+3. When a candidate is green on RG-1 and RG-4 to RG-8: the final benchmark night on every engine platform (RG-2, RG-3), and RG-11's gate runs on every node platform.
 4. The release notes: what is new per feature, the measured speeds of every platform in the benchmark table, plainly (owner answer Q98 of 2026-12-07), the platform labels.
 5. The owner's word to publish (as for every release so far).
 6. Publish; pre-releases before it as for earlier releases.
@@ -258,10 +275,10 @@ The date moves; no feature leaves 0.9.11 (owner Q3). The coordinator reports the
 ### 4.5 The owner's steps
 
 1. Choose and buy the Windows RTX 5090 gate box and the Arm laptop from the coordinator's shortlist (RTX-b, RTX-e); enrol each with the ssh script.
-1a. Allow the Windows RTX box a second disk with Linux (a dual boot) for the Linux RTX 5090 rows, or buy a Linux RTX 5090 box from the shortlist (RTX_NODES §10 step 3); without one of the two the Linux RTX gate cannot pass.
+1a. Done 2026-12-08: the Linux RTX 5090 rows run on a dual boot of the 5090 desktop (RTX_NODES §10 step 3). The desktop itself is not bought yet (C-20); the date above assumes it is ordered by about 2027-02-08 (question Q133).
 2. Register the KakaoTalk and WeChat test accounts after 12-17 (MESSENGERS_KAKAO_WECHAT §10; owner answer Q55 of 2026-12-07).
 2a. (Beside step 1's purchases, RTX-b and RTX-e.) Give the fleet access to the Google Cloud account and its included credit (RTX_NODES §10 step 4).
-2b. Name which DGX Spark becomes the advisor box, and name the three candidate models from the coordinator's short list for row AD0 (ADVISOR_NODE, owner answer Q101 of 2026-12-07).
+2b. Done 2026-12-08: a fleet DGX Spark is the advisor box for now, and the three models are DeepSeek-V4-Pro-0813, GLM-5.2 and Kimi K3 (ADVISOR_NODE A17 to A20); a further DGX Spark is decided after the measurements.
 2c. The project's domain for the public web UI's free names (PUBLIC_WEB) and for the shared KakaoTalk relay (MESSENGERS_KAKAO_WECHAT §16.5). Both services run on the owner's existing relay box (owner's word, 2026-12-07) as separate units with their own user and ports; the owner's own services there are never touched, and the owner sees and confirms the deployment first.
 3. Open VSX: the namespace step; the VS Code Marketplace: move the publisher to the project account (owner answer).
 4. The browser extension store listings for Firefox and Safari (owner answer).
@@ -310,4 +327,16 @@ The owner chose each of these on 2026-12-07 knowing its cost. The specs carry th
 | Q96 mixed fleet | ANSWERED: Must work |
 | Q97 docs | Lead default (no answer in the 12-07 round, owner may veto): with each feature |
 | Q98 speeds in the notes | ANSWERED: every platform |
-| Q99 after 0.9.11 | ANSWERED: a 0.9.12 first; 1.0 does not follow directly |
+| Q99 after 0.9.11 | ANSWERED: a 0.9.12 first; 1.0 does not follow directly; 1.0 in spring 2027 after 0.9.12; 0.9.11 not split |
+| Q125 Claude model names (CLAUDE_API P1) | ANSWERED (C-2): every Claude name accepted, the node's model serves, the answer says which |
+| Q126 image URLs on the Claude route (CLAUDE_API P2) | Lead default (owner may veto): fetched by the node under ragon-fetch's rules, refused at `/airgapped on` |
+| Q127 the Claude apps and the claim (CLAUDE_API P3) | ANSWERED (C-1): Claude Code (terminal and IDE), apps on the API and SDKs, the takeover; the desktop app not chosen |
+| Q128 parallel tool calls on the Claude route (CLAUDE_API P4) | Lead default (owner may veto): allowed unless the request disables them |
+| Q129 web search and fetch as Claude server tools (CLAUDE_API P5) | Lead default (owner may veto): served through the node's sidecars |
+| Q130 recorded vendor answers as test fixtures (CLAUDE_API P6) | Lead default (owner may veto): no; the suites come from the public references only |
+| Q131 `AGENTS.md` and `CLAUDE.md` together (CLAUDE_API P7) | Lead default (owner may veto): both read, `AGENTS.md` first |
+| Q132 Claude Code's permission settings in Ragon (CLAUDE_API P8) | Lead default (owner may veto): never widening Ragon's sandbox or air-gap level; bypass not taken over |
+| Q133 when the 5090 desktop and the Arm laptop are bought (§2.5) | Open, the owner decides (each purchase on the owner's word; C-20: not yet). The date assumes an order by about 2027-02-08; March needs about 2027-01-25; each week later moves the date a week |
+| Q134 the benchmark rulings' reach (§3.2) | Lead default (owner may veto): SimpleQA Verified on every engine platform, and the final benchmark nights at three attempts per task (about three times their former box time) |
+| Q135 a 48 GB Mac (FIT_CARD §3.1) | Lead default (owner may veto): the warning tier of 32 GB Macs until the 48 GB study gives it a row |
+| Q136 the takeover of Claude Code's files in the default mode (CLAUDE_API P9) | Lead default (owner may veto): the default mode, a repository's hooks and permission rules only after the user trusts it once |

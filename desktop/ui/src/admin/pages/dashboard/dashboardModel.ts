@@ -10,8 +10,10 @@ export const VALID_TAG = /^[a-z0-9][a-z0-9-]{0,62}$/;
 
 export const alertKinds = ["node-down", "disk-full", "memory-pressure", "backup-failed", "update-failed"] as const;
 export type AlertKind = (typeof alertKinds)[number];
-export type ProblemKind = AlertKind | "older-version" | "cert-expiring" | "unpaired";
+export type ProblemKind = AlertKind | "older-version" | "cert-expiring" | "unpaired" | "small-memory";
 
+// Below this much memory (decimal GB; a 36 GB Mac reads 38.7) the model starts with a warning, not a refusal.
+export const smallMemoryBelowGb = 36;
 export const metricKinds = ["sessions", "speed", "memory", "temperature", "disk", "watts"] as const;
 export type MetricKind = (typeof metricKinds)[number];
 export const chartPeriods = ["24h", "7d", "30d"] as const;
@@ -299,7 +301,7 @@ function newestVersion(cards: NodeCardData[]): string | null {
 
 const problemOrder: ProblemKind[] = [
   "node-down", "disk-full", "memory-pressure", "backup-failed",
-  "update-failed", "cert-expiring", "older-version", "unpaired",
+  "update-failed", "cert-expiring", "older-version", "unpaired", "small-memory",
 ];
 
 function areaForKind(kind: ProblemKind): Area {
@@ -307,7 +309,8 @@ function areaForKind(kind: ProblemKind): Area {
     case "node-down":
     case "unpaired": return "nodes";
     case "disk-full": return "storage";
-    case "memory-pressure": return "server";
+    case "memory-pressure":
+    case "small-memory": return "server";
     case "backup-failed": return "backups";
     case "update-failed":
     case "older-version": return "updates";
@@ -374,6 +377,9 @@ export function buildProblems(
           : t.problemText[kind](card.name);
         put(kind, card.id, card.name, msg, raw.detail ?? "");
       }
+    }
+    if (card.memory.totalGb > 0 && card.memory.totalGb < smallMemoryBelowGb) {
+      put("small-memory", card.id, card.name, t.problemText["small-memory"](card.name, card.memory.totalGb));
     }
     if (card.lastBackup.state === "failed") {
       put("backup-failed", card.id, card.name, t.problemText["backup-failed"](card.name), card.lastBackup.detail);

@@ -74,6 +74,7 @@ def step(name: str, title: str) -> dict[str, object]:
     [
         "mac-preview.yml",
         "build-clients.yml",
+        "mac-engine.yml",
         "release.yml",
         "release-build.yml",
         "release-dry-run.yml",
@@ -115,7 +116,7 @@ def test_the_release_environment_is_asked_for_only_when_signing_is(name: str) ->
     assert "branches" in on["push"]  # type: ignore[operator]
 
 
-@pytest.mark.parametrize("name", ["mac-preview.yml", "build-clients.yml"])
+@pytest.mark.parametrize("name", ["mac-preview.yml", "build-clients.yml", "mac-engine.yml"])
 def test_every_step_that_reads_an_apple_secret_is_the_gate_or_runs_only_when_signing(
     name: str,
 ) -> None:
@@ -140,7 +141,7 @@ def test_every_step_that_reads_an_apple_secret_is_the_gate_or_runs_only_when_sig
 
 def test_no_other_workflow_reads_the_apple_secrets() -> None:
     for path in WORKFLOWS.glob("*.yml"):
-        if path.name not in {"mac-preview.yml", "build-clients.yml"}:
+        if path.name not in {"mac-preview.yml", "build-clients.yml", "mac-engine.yml"}:
             assert "APPLE_" not in path.read_text(), path.name
 
 

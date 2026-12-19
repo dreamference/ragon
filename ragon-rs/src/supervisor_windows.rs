@@ -5,8 +5,8 @@
 //! arguments after `server` to it, and the sender's job operations (`job-submit`, `job-list`, ...)
 //! to the node's job store (node_job_windows.rs).
 //!
-//! On Linux and macOS the model server is `ragon-admin server start` (the Python node tooling),
-//! so `ragon server` says so and exits 2.
+//! macOS goes through src/supervisor_macos.rs (same crate). On Linux the model server is
+//! `ragon-admin server start` (the Python node tooling), so `ragon server` says so and exits 2.
 
 // The job store is the supervisor crate's, a Windows-only dependency of the launcher.
 #[cfg(windows)]
@@ -25,7 +25,7 @@ pub fn run_cli(args: &[String]) -> i32 {
     #[cfg(not(windows))]
     {
         let _ = args;
-        eprintln!("`ragon server` is the Windows node's supervisor; on this platform the model server is `ragon-admin server start`.");
+        eprintln!("`ragon server` is the Windows and Mac node's supervisor; on this platform the model server is `ragon-admin server start`.");
         2
     }
 }

@@ -454,3 +454,16 @@ describe("A53 Keys and certificates mount in AdminPage", () => {
     expect(fallback).toContain("This node offers no actions in this area.");
   });
 });
+
+it("shows the serving certificate warning across admin pages and drops an oversized value", async () => {
+  for (const warning of ["Certificate expired", "x".repeat(1025), null]) {
+    const transport = await connectAdmin(async ({ type }) => type === "admin/nodes"
+      ? { status: 200, body: { primary: "primary", nodes: [{ id: "primary", name: "Primary" }], publicCertificateWarning: warning } }
+      : { status: 200, body: { actions: {} } }, false);
+    for (const initialArea of ["jobs", "settings"] as const) {
+      const html = render(h(AdminLayout, { session: admin, modes: null, transport, phone: false, initialArea }));
+      expect(html.includes('class="public-cert-warning"')).toBe(warning === "Certificate expired");
+      if (warning === "Certificate expired") expect(html).toContain(warning);
+    }
+  }
+});

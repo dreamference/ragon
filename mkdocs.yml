@@ -1,6 +1,6 @@
 site_name: Ragon
 site_url: https://ragon.dreamference.ai/docs/
-site_description: Ragon is an open-source coding agent that runs entirely on a desk-side NVIDIA DGX Spark (or a compatible machine), with no cloud.
+site_description: Ragon is an OpenAI Codex fork that runs entirely on a desk-side NVIDIA DGX Spark (or a compatible machine), with no cloud.
 copyright: Ragon by Dreamference · licensed AGPL-3.0-or-later · <a href="/en/privacy/">Ragon sends nothing</a>
 
 theme:

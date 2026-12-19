@@ -1,10 +1,10 @@
 #!/bin/bash
 # test-mac-hold.sh [PATH_TO_MAC_HOLD]: the two hold kinds, expiry, requests, the legacy lockf and marker,
-# against a scratch state dir and a scratch lock file (never ~/.mac-hold or ~/ragon-gpu.lock).
+# against a scratch state dir and a scratch lock file (never ~/.mac-hold or the real lock; the scratch lock must not be named ragon-gpu.lock: a live fill job reads a lockf on such a name as a waiter and yields, 12-08).
 set -u
 H=${1:-$HOME/bin/mac-hold}
 T=$(mktemp -d /tmp/mac-hold-test.XXXXXX)
-export MAC_HOLD_DIR=$T/state MAC_HOLD_LEGACY=$T/ragon-gpu.lock MAC_HOLD_PROCS='fake-engine-mh' MAC_HOLD_WAITERS='fake-waiter-mh'
+export MAC_HOLD_DIR=$T/state MAC_HOLD_LEGACY=$T/scratch-hold.lock MAC_HOLD_PROCS='fake-engine-mh' MAC_HOLD_WAITERS='fake-waiter-mh'
 touch "$MAC_HOLD_LEGACY"
 pass=0; fail=0
 ok() { if [ "$1" = "$2" ]; then pass=$((pass+1)); echo "ok   $3"; else fail=$((fail+1)); echo "FAIL $3 (got $1, want $2)"; fi; }
