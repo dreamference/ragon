@@ -7,6 +7,7 @@ import { Confirmation } from "../ActionForm";
 import { AdminLayout } from "../AdminShell";
 import { mockPrimary, type Action, type AdminTransport, type Session } from "../transport";
 import { askReply, createAskAnswerPort, questionMax, referenceEntry, routeQuestion, type AskCall } from "./answer";
+import { replyCase } from "./AskBox";
 import { AskReview, TargetLine } from "./AskReview";
 import { hitTargets, knownControl, searchReference } from "./ReferenceSearch";
 import type { AskAnswerPort, AskContext, AskReferenceEntry, AskReply } from "./port";
@@ -367,6 +368,18 @@ describe("The trusted review card", () => {
     expect(html).toContain("Destructive: it cannot be taken back");
     expect(html).toContain("Open on the page");
     expect(html).not.toContain("ask-review-open");
+  });
+
+  it("reads a name the node's lists do not hold as a question back, not an unavailable place (conformance r7 row 66)", () => {
+    const proposal = { action: "node.user.invite", node: primary.id, inputs: { role: "user", expires: "1d", group: "Gamma" } };
+    expect(resolveProposal(transport, proposal)).toMatchObject({ ok: false, reason: "inputs" });
+    const turn = { id: "t1", words: "Remove the group Gamma.", reply: { kind: "proposal", proposal }, proposal: "open" } as never;
+    expect(replyCase(turn, () => null, transport)).toBe("clarify");
+    expect(render(h(AskReview, { ...base, state: "open", actions, proposal })))
+      .toContain("Nothing on this node matches what this change names.");
+    // A change that is not there at all stays unavailable.
+    const wipe = { ...turn, reply: { kind: "proposal", proposal: { action: "node.wipe", node: primary.id, inputs: {} } } } as never;
+    expect(replyCase(wipe, () => null, transport)).toBe("unavailable");
   });
 
   it("renders an unknown, stale or done proposal without a card", () => {
