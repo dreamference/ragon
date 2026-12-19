@@ -235,7 +235,8 @@ pub(super) fn run(args: &SetupArgs) -> Result<(), Failure> {
     }
 
     println!("🔐 Certificates…");
-    ca::ensure(&dirs, &run.scope).map_err(|e| fail(1, e.to_string()))?;
+    let relay_name = setup_run::relay_name(existing.as_ref(), &run.dns_name).to_string();
+    ca::ensure(&dirs, &[&run.dns_name, &relay_name]).map_err(|e| fail(1, e.to_string()))?;
     let control = ca::issue(&dirs, "control-plane", &[&run.dns_name]).map_err(|e| fail(1, e.to_string()))?;
     let relay = ca::issue(&dirs, "relay", &[&run.dns_name]).map_err(|e| fail(1, e.to_string()))?;
     let public = existing.as_ref().and_then(|r| r.get("public_certificate")).is_some_and(Value::truthy);
@@ -243,7 +244,6 @@ pub(super) fn run(args: &SetupArgs) -> Result<(), Failure> {
 
     println!("🧭 Control plane…");
     let state = ragon_supervisor::cli::default_state_dir();
-    let relay_name = setup_run::relay_name(existing.as_ref(), &run.dns_name).to_string();
     let today = chrono::Utc::now().format("%Y%m%d").to_string();
     let stage = Stage::new(&dirs, &install, cfg!(windows), &run.dns_name, &relay_name, &run.node_id, &today);
     let mut transport = LocalManagement::new(&run.dns_name, &ca::ca_certificate(&dirs)).map_err(|e| fail(1, e))?;
