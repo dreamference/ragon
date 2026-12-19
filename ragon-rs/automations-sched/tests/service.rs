@@ -222,3 +222,34 @@ async fn the_loop_ends_when_the_hosts_stop_future_resolves() {
     }
     result.unwrap();
 }
+
+#[test]
+fn the_linux_user_unit_restarts_on_failure_and_quotes_what_systemd_would_expand() {
+    let spec = ServiceSpec {
+        program: "/home/u/.local/bin/ragon-automations-serve".into(),
+        args: vec![],
+        codex_home: "/home/u/.ragon".into(),
+        home: "/home/u".into(),
+        account: None,
+        log_dir: String::new(),
+    };
+    let unit = systemd_user_unit(&spec).unwrap();
+    assert_eq!(
+        unit,
+        "[Unit]\nDescription=Ragon automations scheduler\nAfter=network.target\n\n[Service]\nType=simple\nExecStart=/home/u/.local/bin/ragon-automations-serve\nEnvironment=CODEX_HOME=/home/u/.ragon\nEnvironment=HOME=/home/u\nRestart=on-failure\nRestartSec=10\n\n[Install]\nWantedBy=default.target\n"
+    );
+    assert_eq!(SYSTEMD_UNIT_NAME, "ragon-automations.service");
+
+    let odd = ServiceSpec { program: "/opt/my 100%/serve$x".into(), args: vec!["a b".into()], codex_home: "/h/a b".into(), ..spec.clone() };
+    let unit = systemd_user_unit(&odd).unwrap();
+    assert!(unit.contains("ExecStart=\"/opt/my 100%%/serve$$x\" \"a b\"\n"), "{unit}");
+    assert!(unit.contains("Environment=\"CODEX_HOME=/h/a b\"\n"), "{unit}");
+
+    // A path cannot add a line to the unit.
+    for bad in ["/x\nExecStartPre=/bin/evil", ""] {
+        let bad = ServiceSpec { program: bad.into(), ..spec.clone() };
+        assert!(systemd_user_unit(&bad).is_err());
+    }
+    let bad = ServiceSpec { home: "/h\r\nUser=root".into(), ..spec };
+    assert!(systemd_user_unit(&bad).is_err());
+}
