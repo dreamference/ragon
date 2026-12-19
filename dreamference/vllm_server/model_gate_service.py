@@ -589,7 +589,7 @@ class ModelGateService:
         return method, path, headers
 
     @classmethod
-    def scope_head(cls, head: bytes, user: str) -> bytes:
+    def scope_head(cls, head: bytes, user: str, credentialed: bool = True) -> bytes:
         """Binds the forwarded `X-Ragon-Share-Scope` to the authenticated caller.
 
         The client's value (which only separates one caller's repositories) is hashed together
@@ -601,11 +601,13 @@ class ModelGateService:
         Args:
             head: The request line and headers, ending with an empty line.
             user: The name `authenticate` answered with.
+            credentialed: Whether a credential was validated; decided from the check's outcome,
+                never from the name, because `-` is also a legal account name.
 
         Returns:
             bytes: The head with one scope header derived from the caller, or `head` unchanged.
         """
-        if user in ("", NO_USER):
+        if not credentialed:
             return head
         name = SHARE_SCOPE_HEADER.lower().encode("ascii")
         lines = head.split(b"\r\n")
@@ -2186,12 +2188,13 @@ class ModelGateService:
             (method, path, peer_address, head),
         ):
             return None
-        user = await self.authenticate(
+        answer = await self.authenticate(
             reader, writer, (method, path, peer_address, head, headers), framing, expects_continue
         )
-        if user is None:
+        if answer is None:
             return None
-        head = self.scope_head(head, user)
+        user, credentialed = answer
+        head = self.scope_head(head, user, credentialed)
         forward = await self.adapter_request(reader, writer, (method, path, head), framing)
         if forward is None:
             return None
@@ -2204,15 +2207,16 @@ class ModelGateService:
         request: tuple[str, str, str, bytes, list[tuple[bytes, bytes]]],
         framing: tuple[str, int],
         expects_continue: bool,
-    ) -> str | None:
+    ) -> tuple[str, bool] | None:
         """Runs the credential check (§10); a refusal is answered here (401, body drained first).
 
         The check happens once, before the request goes on: a response already streaming is never
         cut when its credential is revoked later.
 
         Returns:
-            str | None: The user's name (`-` when the request had no credential, an empty string
-            for a route that is not checked), or None when the request was answered here.
+            tuple[str, bool] | None: The user's name (`-` when the request had no credential, an
+            empty string for a route that is not checked) and whether a credential was validated,
+            or None when the request was answered here.
         """
         method, path, peer_address, head, headers = request
         outcome = await self.auth.check(head, method, path, headers)
@@ -2241,9 +2245,10 @@ class ModelGateService:
             return None
         user = outcome["user"]
         if user is None:
-            return ""
+            return "", False
+        credentialed = bool(outcome.get("credentialed"))
         kind = self.auth.client_kind(headers)
-        if user == NO_USER:
+        if not credentialed:
             count = self.auth.count_unauthenticated(kind, peer_address)
             self.log(
                 f"request user=- kind={kind} {method} {path} "
@@ -2251,7 +2256,7 @@ class ModelGateService:
             )
         else:
             self.log(f"request user={user} kind={kind} {method} {path}")
-        return str(user)
+        return str(user), credentialed
 
     async def divert(
         self,

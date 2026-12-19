@@ -414,14 +414,14 @@ class ModelGateAuth:
             for a refusal `body` and `status`.
         """
         if not self.gated(method, path):
-            return {"verdict": SERVE, "user": None}
+            return {"verdict": SERVE, "user": None, "credentialed": False}
         if self.url_has_credential(head):
             return self.refusal(401, INVALID_BODY)
         bearer = self.credential(headers)
         if bearer is None:
             if self.enforce():
                 return self.refusal(401, SIGN_IN_BODY)
-            return {"verdict": SERVE, "user": "-"}
+            return {"verdict": SERVE, "user": "-", "credentialed": False}
         return await self.check_credential(bearer, headers)
 
     async def check_credential(
@@ -437,7 +437,7 @@ class ModelGateAuth:
         claims = user["claims"]
         if claims is not None and not self.headers_match(claims, headers):
             return self.refusal(401, INVALID_BODY)
-        return {"verdict": SERVE, "user": user["name"]}
+        return {"verdict": SERVE, "user": user["name"], "credentialed": True}
 
     @classmethod
     def refusal(cls, status: int, body: dict[str, Any]) -> dict[str, Any]:

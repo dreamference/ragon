@@ -16,7 +16,7 @@ def head(scope: str | None, extra: str = "") -> bytes:
     return ("\r\n".join(lines) + "\r\n\r\n").encode()
 
 
-def forwarded(user: str, request: bytes) -> list[bytes]:
+def forwarded(user: str, request: bytes, credentialed: bool | None = None) -> list[bytes]:
     """What `admit` hands on to the engine step for a request the check let through as `user`."""
     gate = object.__new__(ModelGateService)
     seen: list[bytes] = []
@@ -25,7 +25,7 @@ def forwarded(user: str, request: bytes) -> list[bytes]:
         return False
 
     async def authenticate(*args):
-        return user
+        return user, (user not in ('', '-') if credentialed is None else credentialed)
 
     async def adapter_request(reader, writer, req, framing):
         seen.append(req[2])
@@ -59,8 +59,8 @@ def test_one_caller_keeps_two_repository_scopes_distinct_and_stable():
 
 def test_an_unauthenticated_request_is_unchanged():
     request = head("client-scope")
-    assert ModelGateService.scope_head(request, "-") == request
-    assert ModelGateService.scope_head(request, "") == request
+    assert ModelGateService.scope_head(request, "-", False) == request
+    assert ModelGateService.scope_head(request, "", False) == request
     assert forwarded("-", request) == [b"X-Ragon-Share-Scope: client-scope"]
 
 
@@ -72,3 +72,12 @@ def test_a_forged_header_from_one_caller_cannot_reach_another_callers_scope():
     assert len(forged) == 1
     assert forged[0] != victim
     assert forwarded("alice", head(None)) != forwarded("bob", head(None))
+
+
+def test_an_account_named_like_the_no_credential_sentinel_still_gets_a_derived_scope():
+    victim = forwarded("bob", head("repo"))[0].split(b": ")[1].decode()
+    dash = forwarded("-", head(victim), credentialed=True)
+    assert len(dash) == 1
+    assert dash != forwarded("bob", head("repo"))
+    assert victim.encode() not in dash[0]
+    assert forwarded("-", head("x"), credentialed=False) == [b"X-Ragon-Share-Scope: x"]
