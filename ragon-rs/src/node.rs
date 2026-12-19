@@ -1030,9 +1030,9 @@ pub async fn run_cli(args: &[String]) -> i32 {
                     return 1;
                 }
             };
-            if advisor {
-                // ADV-N4: the warning comes before anything else is printed; the session still runs.
-                eprintln!("{}", ragon_advise::resolve::forced_use_warning(label(&node)));
+            // ADV-N4: the warning comes before anything else is printed; the session still runs.
+            if let Some(warning) = advisor_warning(&node, advisor) {
+                eprintln!("{warning}");
             }
             // A node with accounts is used at its HTTPS gate, by name, with its CA pinned here.
             let host = match secured(node.model_url(), &node).await {
@@ -1327,8 +1327,18 @@ async fn served(host: &str) -> Option<crate::ServedModel> {
     crate::served_model(&client, host).await
 }
 
+/// ADV-N4: what `ragon node use` prints before the session when the node advertises `advisor=1`.
+fn advisor_warning(node: &Node, advisor: bool) -> Option<String> {
+    advisor.then(|| ragon_advise::resolve::forced_use_warning(label(node)))
+}
+
 /// Refuse or prove a typed VPN address before the first probe or discovery fallback.
 fn pick_destination(path: &Path, name: &str) -> anyhow::Result<(Node, bool)> {
+    pick_destination_with(path, name, &MdnsBrowser)
+}
+
+/// [`pick_destination`] with the browse given, so a test answers from a list.
+fn pick_destination_with(path: &Path, name: &str, browser: &dyn Browser) -> anyhow::Result<(Node, bool)> {
     if let Ok(typed) = pick(&[], name) {
         let home = path.parent().context("missing client home")?;
         if matches!(crate::destination::inspect(&typed.model_url(), home)?, crate::destination::Destination::Overlay(_)) {
@@ -1341,7 +1351,7 @@ fn pick_destination(path: &Path, name: &str) -> anyhow::Result<(Node, bool)> {
             ));
         }
     }
-    let adverts = MdnsBrowser.browse(Some(&named(name)));
+    let adverts = browser.browse(Some(&named(name)));
     let advisor = adverts.iter().any(|advert| advert.advisor && matches(advert, name));
     pick(&adverts, name)
         .map(|node| (node, advisor))
@@ -1881,6 +1891,23 @@ mod tests {
         // Both stopped, or both up: still a question.
         let browser = Fixed::new(vec![stopped(spark1()), stopped(spark2())]);
         assert!(matches!(resolve(&Inputs::default(), &browser), Resolution::Choose { gone: None, .. }));
+    }
+
+    #[test]
+    fn adv_n4_use_on_an_advisor_node_warns_before_the_session_and_another_node_does_not() {
+        let dir = std::env::temp_dir().join(format!("ragon-adv-n4-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("node.json");
+        let advisor = Advert { advisor: true, main: false, ..spark2() };
+        let browser = Fixed::new(vec![spark1(), advisor]);
+        let (node, is_advisor) = pick_destination_with(&path, "spark-2", &browser).unwrap();
+        assert!(is_advisor);
+        let warning = advisor_warning(&node, is_advisor).expect("a warning for the advisor node");
+        assert!(warning.contains("spark-2") && warning.contains("advisor node"), "{warning}");
+        let (node, is_advisor) = pick_destination_with(&path, "spark-1", &browser).unwrap();
+        assert!(!is_advisor);
+        assert_eq!(advisor_warning(&node, is_advisor), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
