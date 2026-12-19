@@ -87,4 +87,37 @@ mod tests {
         materialise(&home).unwrap();
         assert!(std::fs::read_to_string(&file).unwrap().starts_with("---\nname: doc"));
     }
+
+    #[test]
+    fn a_file_that_is_already_right_is_not_rewritten_and_a_missing_one_is_restored() {
+        use std::os::unix::fs::MetadataExt;
+        let home = scratch("builtin-idempotent");
+        materialise(&home).unwrap();
+        let kept = folder(&home).join("pdf/SKILL.md");
+        let inode = std::fs::metadata(&kept).unwrap().ino();
+        let yaml = folder(&home).join("slides/agents/openai.yaml");
+        std::fs::remove_file(&yaml).unwrap();
+        std::fs::write(folder(&home).join("slides/notes.txt"), "mine").unwrap();
+        materialise(&home).unwrap();
+        assert_eq!(std::fs::metadata(&kept).unwrap().ino(), inode);
+        assert!(yaml.is_file());
+        // A file ragon did not write is left where it is.
+        assert_eq!(std::fs::read_to_string(folder(&home).join("slides/notes.txt")).unwrap(), "mine");
+    }
+
+    #[test]
+    fn materialise_reports_an_error_when_the_folder_cannot_be_made() {
+        let home = scratch("builtin-blocked");
+        std::fs::write(folder(&home), "a file where the folder should be").unwrap();
+        assert!(materialise(&home).is_err());
+    }
+
+    #[test]
+    fn names_lists_each_skill_once() {
+        let names = names();
+        let mut sorted = names.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), names.len(), "{names:?}");
+    }
 }
