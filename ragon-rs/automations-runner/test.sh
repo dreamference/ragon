@@ -11,6 +11,7 @@ trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/ragon-rs"
 cp -r "$here" "$work/ragon-rs/automations-runner"
 cp -r "$root/ragon-rs/safegit" "$work/ragon-rs/safegit"
+cp -r "$root/ragon-rs/desk" "$work/ragon-rs/desk"
 cp -r "$root/contracts" "$work/contracts"
 if [ -d "$root/ragon-rs/automations" ]; then cp -r "$root/ragon-rs/automations" "$work/ragon-rs/automations"; fi
 rm -rf "$work/ragon-rs/automations-runner/target"
