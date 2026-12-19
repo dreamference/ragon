@@ -1272,8 +1272,12 @@ def test_flush_runs_the_refresh_step_first_at_any_hour(
     assert "rbrb refresh" in capsys.readouterr().out
 
 
-def _rbrb_origin(tmp_path: Path, repo: Path, script: str) -> Path:
-    """Give `repo` a bare origin and a stand-in refresh script that commits one file, as the real one would."""
+def _rbrb_origins(tmp_path: Path, repo: Path, script: str) -> tuple[Path, Path]:
+    """Give `repo` a bare origin and a stand-in refresh script, and make a bare RBRB repository with one commit.
+
+    The stand-in commits one file in the data checkout it is given, as the real script would. Returns the two bare
+    repositories: this repository's origin and the RBRB one.
+    """
     origin = tmp_path / "origin.git"
     git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
     (repo / "scripts").mkdir()
@@ -1282,40 +1286,111 @@ def _rbrb_origin(tmp_path: Path, repo: Path, script: str) -> Path:
     git(repo, "commit", "-q", "-m", "script")
     git(repo, "remote", "add", "origin", str(origin))
     git(repo, "push", "-q", "origin", "main")
-    return origin
+    rbrb = tmp_path / "rbrb.git"
+    git(tmp_path, "init", "-q", "--bare", "-b", "main", str(rbrb))
+    seed = tmp_path / "seed"
+    git(tmp_path, "init", "-q", "-b", "main", str(seed))
+    git(seed, "config", "user.name", "someone")
+    git(seed, "config", "user.email", "someone@example.com")
+    (seed / "README.md").write_text("RBRB\n")
+    git(seed, "add", "README.md")
+    git(seed, "commit", "-q", "-m", "first data")
+    git(seed, "push", "-q", str(rbrb), "main")
+    return origin, rbrb
 
 
 COMMITTING_SCRIPT = (
-    "import subprocess\n"
-    "open('point.txt', 'w').write('x')\n"
-    "subprocess.run(['git', 'add', 'point.txt'], check=True)\n"
-    "subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@example.com',"
-    " 'commit', '-q', '-m', 'docs: point'], check=True)\n"
+    "import subprocess, sys\n"
+    "data = sys.argv[sys.argv.index('--data-dir') + 1]\n"
+    "open(data + '/point.txt', 'w').write('x')\n"
+    "subprocess.run(['git', '-C', data, 'add', 'point.txt'], check=True)\n"
+    "subprocess.run(['git', '-C', data, '-c', 'user.name=t', '-c', 'user.email=t@example.com',"
+    " 'commit', '-q', '-m', 'docs: RBRB 2026-W51 so far'], check=True)\n"
 )
 
 
-def test_refresh_rbrb_commits_in_a_worktree_and_pushes_leaving_the_checkout_alone(
+def _evening() -> datetime:
+    """Today at 21:30 UTC: the refresh is due, and a commit made now is dated today."""
+    return datetime.now(UTC).replace(hour=21, minute=30)
+
+
+def test_refresh_rbrb_pushes_to_the_rbrb_repository_and_leaves_this_one_alone(
     tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    origin = _rbrb_origin(tmp_path, repo, COMMITTING_SCRIPT)
-    head = git(repo, "rev-parse", "HEAD")
-    as_team.refresh_rbrb(repo)
-    assert "pushed" in capsys.readouterr().out
+    origin, rbrb = _rbrb_origins(tmp_path, repo, COMMITTING_SCRIPT)
+    head, published = git(repo, "rev-parse", "HEAD"), git(origin, "rev-parse", "main")
+    data = tmp_path / "cache" / "rbrb-data"
+    as_team.refresh_rbrb(repo, data, str(rbrb), now=_evening)
+    assert "pushed to dreamference/rbrb" in capsys.readouterr().out
+    assert git(rbrb, "log", "-1", "--format=%s", "main") == "docs: RBRB 2026-W51 so far"
     assert git(repo, "rev-parse", "HEAD") == head
     assert git(repo, "status", "--porcelain") == ""
-    assert git(origin, "log", "-1", "--format=%s", "main") == "docs: point"
+    assert git(origin, "rev-parse", "main") == published  # nothing goes to this repository's main
     assert len(git(repo, "worktree", "list").splitlines()) == 1
-    assert git(repo, "branch", "--list", "rbrb-refresh-*") == ""
+
+
+def test_refresh_rbrb_clones_the_data_checkout_with_this_repository_s_pre_push_hook(
+    tmp_path: Path, repo: Path
+) -> None:
+    _origin, rbrb = _rbrb_origins(tmp_path, repo, COMMITTING_SCRIPT)
+    hook = repo / ".git" / "hooks" / "pre-push"
+    hook.write_text("#!/bin/sh\nexit 0\n")
+    hook.chmod(0o755)
+    data = tmp_path / "rbrb-data"
+    as_team.refresh_rbrb(repo, data, str(rbrb), now=lambda: _evening().replace(hour=9))
+    assert (data / ".git" / "hooks" / "pre-push").read_text() == hook.read_text()
+
+
+def test_refresh_rbrb_writes_once_a_day_from_21_utc(
+    tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _origin, rbrb = _rbrb_origins(tmp_path, repo, COMMITTING_SCRIPT)
+    data = tmp_path / "rbrb-data"
+    as_team.refresh_rbrb(repo, data, str(rbrb), now=lambda: _evening().replace(hour=20, minute=50))
+    assert "skipped" in capsys.readouterr().out
+    assert git(rbrb, "rev-list", "--count", "main") == "1"
+    as_team.refresh_rbrb(repo, data, str(rbrb), now=_evening)
+    as_team.refresh_rbrb(repo, data, str(rbrb), now=lambda: _evening().replace(hour=23))
+    out = capsys.readouterr().out
+    assert "pushed" in out and "skipped" in out
+    assert git(rbrb, "rev-list", "--count", "main") == "2"
+
+
+def test_rbrb_refresh_is_due_reads_the_day_s_commit_from_origin_main() -> None:
+    calls: list[tuple[str, ...]] = []
+
+    def stand_in(out: str, code: int = 0):
+        def run(*args: str) -> subprocess.CompletedProcess[str]:
+            calls.append(args)
+            return subprocess.CompletedProcess(args, code, out, "")
+
+        return run
+
+    evening = datetime(2026, 12, 19, 21, 0, tzinfo=UTC)
+    assert as_team.rbrb_refresh_is_due(stand_in(""), evening)
+    assert calls[-1][:3] == ("log", "origin/main", "--since=2026-12-19T00:00:00+00:00")
+    assert not as_team.rbrb_refresh_is_due(stand_in("docs: RBRB 2026-W51 so far\n"), evening)
+    assert not as_team.rbrb_refresh_is_due(stand_in("", 128), evening)  # no answer: no write
+    calls.clear()
+    assert not as_team.rbrb_refresh_is_due(stand_in(""), evening.replace(hour=20, minute=59))
+    assert calls == []  # before the hour, git is not even asked
 
 
 def test_refresh_rbrb_prints_one_line_when_the_push_is_refused(
     tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    origin = _rbrb_origin(tmp_path, repo, COMMITTING_SCRIPT)
-    (origin / "hooks" / "pre-receive").write_text("#!/bin/sh\nexit 1\n")
-    (origin / "hooks" / "pre-receive").chmod(0o755)
+    _origin, rbrb = _rbrb_origins(tmp_path, repo, COMMITTING_SCRIPT)
+    (rbrb / "hooks" / "pre-receive").write_text("#!/bin/sh\nexit 1\n")
+    (rbrb / "hooks" / "pre-receive").chmod(0o755)
     head = git(repo, "rev-parse", "HEAD")
-    as_team.refresh_rbrb(repo)
+    as_team.refresh_rbrb(repo, tmp_path / "rbrb-data", str(rbrb), now=_evening)
     assert "push refused" in capsys.readouterr().out
     assert git(repo, "rev-parse", "HEAD") == head
-    assert len(git(repo, "worktree", "list").splitlines()) == 1
+    assert git(rbrb, "rev-list", "--count", "main") == "1"
+
+
+def test_refresh_rbrb_data_checkout_defaults_to_the_cache(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("RBRB_DATA_DIR", raising=False)
+    assert as_team.rbrb_data_dir() == Path.home() / ".cache" / "rbrb-data"
+    monkeypatch.setenv("RBRB_DATA_DIR", "/elsewhere/rbrb")
+    assert as_team.rbrb_data_dir() == Path("/elsewhere/rbrb")

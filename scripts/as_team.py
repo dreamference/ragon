@@ -57,7 +57,6 @@ import socket
 import stat
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import urllib.parse
@@ -1645,57 +1644,112 @@ def run_merge(run: Run) -> None:
     print(f"✅ merged as {merged.get('sha', '')}")
 
 
-RBRB_REFRESH_STEP: Final = "rbrb refresh (scripts/rbrb_refresh.py --commit: the running week so far, its own commit, pushed by the flush from a throwaway worktree)"
+RBRB_REFRESH_STEP: Final = (
+    "rbrb refresh (once a day from 21:00 UTC: scripts/rbrb_refresh.py --commit writes the running week so far"
+    " into the RBRB data checkout, and the flush pushes that commit to dreamference/rbrb)"
+)
+RBRB_REMOTE: Final = "https://github.com/dreamference/rbrb.git"
+RBRB_DATA_ENV: Final = "RBRB_DATA_DIR"
+RBRB_REFRESH_HOUR_UTC: Final = 21
 
 
-def refresh_rbrb(root: Path | None = None) -> None:
-    """The flush's first step: refresh the RBRB point in a throwaway worktree and push its commit itself.
+def rbrb_data_dir() -> Path:
+    """The RBRB data checkout, a clone of dreamference/rbrb: $RBRB_DATA_DIR, else ~/.cache/rbrb-data."""
+    return Path(os.environ.get(RBRB_DATA_ENV) or Path.home() / ".cache" / "rbrb-data")
 
-    The worktree sits on a branch ``rbrb-refresh-<UTC stamp>`` made from a fresh origin/main, so the checkout the flush
-    runs from keeps its HEAD, index and working tree. When the refresh committed, the commit goes to origin main with a
-    fast-forward-only push; a refusal or a network failure prints one line and the next flush retries. A failure never
-    stops the flush, and the worktree is removed in every case.
+
+def rbrb_refresh_is_due(
+    git: Callable[..., subprocess.CompletedProcess[str]], now: datetime
+) -> bool:
+    """Whether this flush may write the day's RBRB commit: one a day, at the first flush from 21:00 UTC.
+
+    The flush runs every ten minutes; a commit at each of them is noise (owner, 2026-12-19: the RBRB commit goes out
+    once a day, into its own repository). The day's commit is found on the RBRB repository's fetched ``origin/main``
+    by its subject, so the rule holds across machines and restarts without any state file.
 
     Args:
-        root: The checkout to branch the worktree from (the repository root by default).
+        git: Runs one git command in the RBRB data checkout and returns its result.
+        now: The current time, in UTC.
+
+    Returns:
+        True when the hour has come and the RBRB repository holds no "so far" commit dated today (UTC).
+    """
+    if now.hour < RBRB_REFRESH_HOUR_UTC:
+        return False
+    since = now.strftime("%Y-%m-%dT00:00:00+00:00")
+    seen = git(
+        "log", "origin/main", f"--since={since}", "--format=%s", "--grep=^docs: RBRB .* so far$"
+    )
+    return seen.returncode == 0 and not seen.stdout.strip()
+
+
+def refresh_rbrb(
+    root: Path | None = None,
+    data: Path | None = None,
+    remote: str = RBRB_REMOTE,
+    now: Callable[[], datetime] = lambda: datetime.now(UTC),
+) -> None:
+    """The flush's first step: once a day, write the running RBRB week into dreamference/rbrb and push it there.
+
+    Nothing is written to this repository: the scripts run from ``root`` (counting the week's commits on its fetched
+    origin/main), and the data checkout, a clone of the RBRB repository, is reset to that repository's origin/main
+    before each refresh. A commit goes to its main with a fast-forward-only push; a refusal or a network failure
+    prints one line and the next flush retries. A failure never stops the flush.
+
+    Args:
+        root: The checkout whose scripts run (the repository root by default).
+        data: The RBRB data checkout (``rbrb_data_dir()`` by default); cloned from ``remote`` when absent.
+        remote: The RBRB repository.
+        now: The current time, in UTC.
     """
     root = root or REPO_ROOT
+    data = data or rbrb_data_dir()
 
-    def git(*args: str, cwd: Path = root) -> subprocess.CompletedProcess[str]:
+    def git(*args: str, cwd: Path = data) -> subprocess.CompletedProcess[str]:
         return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
 
-    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-    branch = f"rbrb-refresh-{stamp}"
-    work = Path(tempfile.mkdtemp(prefix="rbrb-refresh-"))
-    tree = work / "tree"
-    try:
-        if git("fetch", "origin", "main").returncode != 0:
-            print("rbrb refresh: failed (fetch)")
+    if not (data / ".git").exists():
+        data.parent.mkdir(parents=True, exist_ok=True)
+        if git("clone", "-q", remote, str(data), cwd=data.parent).returncode != 0:
+            print("rbrb refresh: failed (clone)")
             return
-        if git("worktree", "add", "-b", branch, str(tree), "origin/main").returncode != 0:
-            print("rbrb refresh: failed (worktree)")
-            return
-        before = git("rev-parse", "HEAD", cwd=tree).stdout.strip()
-        script = tree / "scripts" / "rbrb_refresh.py"
-        done = subprocess.run(
-            [sys.executable, str(script), "--commit"], cwd=tree, capture_output=True, text=True
-        )
-        if done.returncode != 0:
-            print("rbrb refresh: failed")
-            return
-        if git("rev-parse", "HEAD", cwd=tree).stdout.strip() == before:
-            print("rbrb refresh: ok (nothing to commit)")
-            return
-        pushed = git("push", "origin", "HEAD:main", cwd=tree)
-        print(
-            "rbrb refresh: ok, pushed"
-            if pushed.returncode == 0
-            else "rbrb refresh: ok, push refused (next flush retries)"
-        )
-    finally:
-        git("worktree", "remove", "--force", str(tree))
-        git("branch", "-D", branch)
-        shutil.rmtree(work, ignore_errors=True)
+        # The same anonymity scan guards the pushes from the data checkout as from this one.
+        hook = Path(git("rev-parse", "--git-path", "hooks/pre-push", cwd=root).stdout.strip())
+        hook = hook if hook.is_absolute() else root / hook
+        if hook.is_file():
+            shutil.copy2(hook, data / ".git" / "hooks" / "pre-push")
+    if git("fetch", "origin", "main").returncode != 0:
+        print("rbrb refresh: failed (fetch)")
+        return
+    if not rbrb_refresh_is_due(git, now()):
+        print("rbrb refresh: skipped (one commit a day, after 21:00 UTC)")
+        return
+    if git("fetch", "origin", "main", cwd=root).returncode != 0:
+        print("rbrb refresh: failed (fetch of this repository)")
+        return
+    if git("checkout", "-q", "-f", "-B", "main", "origin/main").returncode != 0:
+        print("rbrb refresh: failed (checkout)")
+        return
+    before = git("rev-parse", "HEAD").stdout.strip()
+    script = root / "scripts" / "rbrb_refresh.py"
+    done = subprocess.run(
+        [sys.executable, str(script), "--commit", "--data-dir", str(data)],
+        cwd=root,
+        capture_output=True,
+        text=True,
+    )
+    if done.returncode != 0:
+        print("rbrb refresh: failed")
+        return
+    if git("rev-parse", "HEAD").stdout.strip() == before:
+        print("rbrb refresh: ok (nothing to commit)")
+        return
+    pushed = git("push", "origin", "HEAD:main")
+    print(
+        "rbrb refresh: ok, pushed to dreamference/rbrb"
+        if pushed.returncode == 0
+        else "rbrb refresh: ok, push refused (next flush retries)"
+    )
 
 
 def run_queue(run: Run) -> None:
