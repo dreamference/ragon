@@ -195,12 +195,12 @@ fn start_sidecar(state: &Path, id: &str) -> Result<(), String> {
 /// Why setup cannot finish on `os` (`std::env::consts::OS`), or `None` where it can. The control
 /// plane needs the `netbird-server` program, which only the Windows launcher build ships, and the
 /// shared supervisor proves its confinement only there; a Linux or macOS primary stops here, before
-/// anything is written. `status` and `remove` work on every platform.
+/// anything is written. A Linux or macOS primary is set up and removed by `ragon-admin remote`.
 pub(super) fn unsupported_platform(os: &str) -> Option<String> {
     match os {
         "windows" => None,
         other => Some(format!(
-            "`ragon node remote setup` is not available on {other} yet: it needs the control plane's server program and a confined network, which only a Windows primary has. Nothing was changed; `remote status` and `remote remove` still work here."
+            "`ragon node remote setup` is not available on {other} yet: it needs the control plane's server program and a confined network, which only a Windows primary has. Nothing was changed; `ragon-admin remote setup` sets a primary up here."
         )),
     }
 }
