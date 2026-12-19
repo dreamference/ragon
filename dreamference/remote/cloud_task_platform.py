@@ -188,13 +188,26 @@ def fixed_path(platform: str, environ: dict[str, str]) -> str:
     """A fixed PATH for a task: the system folders, never the node's own search path."""
     if platform == DARWIN:
         return MAC_PATH
-    root = environ.get("SystemRoot", "C:\\Windows")
+    root = _windows_variable(environ, "SystemRoot") or "C:\\Windows"
     return f"{root}\\System32;{root}"
 
 
 def kept_windows(environ: dict[str, str]) -> dict[str, str]:
     """The few system variables a Windows process cannot start without."""
-    return {name: environ[name] for name in WINDOWS_ENV if name in environ}
+    kept = {}
+    for name in WINDOWS_ENV:
+        value = _windows_variable(environ, name)
+        if value is not None:
+            kept[name] = value
+    return kept
+
+
+def _windows_variable(environ: dict[str, str], name: str) -> str | None:
+    """A variable by name, whatever its case: Windows reports `SystemRoot` as `SYSTEMROOT`."""
+    for key, value in environ.items():
+        if key.upper() == name.upper():
+            return value
+    return None
 
 
 def tools_root(ragon: str) -> str:
