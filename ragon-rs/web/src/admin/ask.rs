@@ -1536,7 +1536,13 @@ pub fn history_turn(reply: &Reply) -> String {
             Some(citation.get("node").and_then(Value::as_str).map_or_else(|| id.to_string(), |node| format!("{id}@{node}")))
         })
         .collect();
-    let to = |name: &str| body.pointer(&format!("/destination/{name}")).and_then(Value::as_str).unwrap_or_default();
+    let at = |name: &str| body.pointer(&format!("/destination/{name}")).and_then(Value::as_str).unwrap_or_default();
+    // A `go` that only names a fact the same turn cites is the answer pointing at its own source, not a trip
+    // somewhere. Kept, it showed the model every earlier answer ending in a link, and each later plain
+    // question came back as a navigation (conformance r7 rows 04-16; replayed with that `go` blank they
+    // answer). A `go` to a control, a page, or a fact nothing cites stays.
+    let echoes = !at("control").is_empty() && cite.iter().any(|kept| kept.split('@').next() == Some(at("control")));
+    let to = |name: &str| if echoes { "" } else { at(name) };
     let propose = reply.proposal.as_ref().map_or(Value::Null, |proposed| json!({ "action": proposed.action, "node": proposed.node, "inputs": proposed.inputs }));
     let flag = |name: &str| body.get(name) == Some(&Value::Bool(true));
     let mut kept = json!({ "answer": answer, "cite": cite, "go": to("control"), "goPage": to("page"), "goNode": to("node"), "propose": propose, "ask": clarify, "dismiss": flag("dismiss") });
@@ -2412,6 +2418,23 @@ mod tests {
         let offers_without_card = said.iter().filter(|turn| turn["answer"].as_str().unwrap().starts_with("I can propose") && turn["propose"].is_null() && turn["ask"] == "").count();
         assert_eq!(offers_without_card, 0, "{said:?}");
         assert_eq!(next.last().unwrap()["content"], "Purge this account right now.");
+    }
+
+    #[test]
+    fn a_kept_answer_drops_a_go_that_only_names_the_fact_it_cites() {
+        let reference = reference();
+        let catalogue = catalogue();
+        let q = question("dashboard", "Which version is installed here?");
+        let own = checked(reference, &catalogue, &q, r#"{"answer":"Version 0.9.11.","cite":["fact.dashboard.version@node-1"],"go":"fact.dashboard.version","goPage":"dashboard","goNode":"node-1"}"#);
+        let kept: Value = serde_json::from_str(&history_turn(&own)).unwrap();
+        assert_eq!(kept["cite"], json!(["fact.dashboard.version@node-1"]), "{kept}");
+        for key in ["go", "goPage", "goNode"] {
+            assert_eq!(kept[key], "", "{key} in {kept}");
+        }
+        let q = question("accounts", "Where can I attach a group to an invite?");
+        let elsewhere = checked(reference, &catalogue, &q, r#"{"answer":"In the invite form.","go":"node.user.invite.group","goPage":"accounts"}"#);
+        let kept: Value = serde_json::from_str(&history_turn(&elsewhere)).unwrap();
+        assert_eq!((kept["go"].as_str(), kept["goPage"].as_str()), (Some("node.user.invite.group"), Some("accounts")), "{kept}");
     }
 
     #[test]
