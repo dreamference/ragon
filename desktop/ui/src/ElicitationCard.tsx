@@ -4,7 +4,7 @@
 import { useState } from "react";
 
 import { openWebLink } from "./bridge";
-import { BrowserApprovalCard } from "./BrowserCard";
+import { BrowserApprovalCard } from "./BrowserCard.tsx";
 import { isBrowserElicitation } from "./browserCard";
 import { elicitationAnswer, elicitationContent, elicitationFields, type ElicitationField } from "./elicitation";
 
