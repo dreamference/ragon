@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from dreamference.remote import RemoteTunnel
-from dreamference.remote.remote_launchd import LABEL, LaunchdError, RemoteLaunchd
+from dreamference.remote.remote_launchd import LABEL, LISTENER_LABEL, LaunchdError, RemoteLaunchd
 
 GOLDEN = Path(__file__).parent / "golden" / "launchd"
 NAME = "relay.example.net"
@@ -32,12 +32,14 @@ def _key(mode=0o600, folder=0o700):
     return key
 
 
-def _calls(monkeypatch, code=0, out=""):
+def _calls(monkeypatch, code=0, out="", err="", script=None):
     calls = []
 
     def fake(cls, argv):
         calls.append(argv)
-        return subprocess.CompletedProcess(argv, code, out, "")
+        if script is not None:
+            return subprocess.CompletedProcess(argv, *script(argv))
+        return subprocess.CompletedProcess(argv, code, out, err)
 
     monkeypatch.setattr(RemoteLaunchd, "_run", classmethod(fake))
     return calls
@@ -112,8 +114,16 @@ def test_install_writes_the_plist_then_loads_and_starts_it(monkeypatch):
     _key()
     assert RemoteLaunchd.install(NAME) is True
     assert RemoteLaunchd.plist_path().read_bytes() == RemoteLaunchd.render_plist(NAME)
-    verbs = [c[1] for c in calls]
-    assert verbs == ["bootout", "bootstrap", "kickstart"]
+    verbs = [(c[1], c[-1].rsplit("/", 1)[-1].removesuffix(".plist")) for c in calls]
+    assert verbs == [
+        (verb, label)
+        for label in (LISTENER_LABEL, LABEL)
+        for verb in ("bootout", "bootstrap", "kickstart")
+    ]
+    assert (
+        RemoteLaunchd.plist_path(LISTENER_LABEL).read_bytes()
+        == RemoteLaunchd.render_listener_plist()
+    )
     assert all(c[0] == "launchctl" for c in calls)
     assert not list(RemoteLaunchd.plist_path().parent.glob("*.new"))
 
@@ -142,6 +152,47 @@ def test_remove_unloads_and_deletes_and_keeps_the_key(monkeypatch):
     RemoteLaunchd.remove()
     assert not RemoteLaunchd.plist_path().exists() and key.is_file()
     assert calls[-1][1] == "bootout"
+    assert not RemoteLaunchd.plist_path(LISTENER_LABEL).exists()
+
+
+def test_a_failed_bootout_of_a_still_loaded_job_keeps_the_plist_and_raises(monkeypatch):
+    _calls(monkeypatch)
+    _key()
+    RemoteLaunchd.install(NAME)
+    # bootout fails and `print` still finds the job: it is loaded, so nothing may be deleted
+    _calls(
+        monkeypatch,
+        script=lambda argv: (5, "", "Boot-out failed") if argv[1] == "bootout" else (0, "", ""),
+    )
+    with pytest.raises(LaunchdError, match="did not unload"):
+        RemoteLaunchd.remove()
+    assert (
+        RemoteLaunchd.plist_path().is_file() and RemoteLaunchd.plist_path(LISTENER_LABEL).is_file()
+    )
+
+
+def test_a_failed_bootout_of_an_already_absent_job_still_removes_the_plists(monkeypatch):
+    _calls(monkeypatch)
+    _key()
+    RemoteLaunchd.install(NAME)
+    _calls(monkeypatch, script=lambda argv: (113, "", "not found"))
+    RemoteLaunchd.remove()
+    assert not RemoteLaunchd.plist_path().exists()
+    assert not RemoteLaunchd.plist_path(LISTENER_LABEL).exists()
+
+
+def test_the_listener_is_its_own_user_agent_started_at_sign_in():
+    record = plistlib.loads(RemoteLaunchd.render_listener_plist())
+    assert record["Label"] == LISTENER_LABEL and record["RunAtLoad"] and record["KeepAlive"]
+    assert record["LimitLoadToSessionType"] == "Aqua" and "UserName" not in record
+
+
+def test_readiness_is_a_loopback_connection_to_the_public_port(monkeypatch):
+    ports = []
+    monkeypatch.setattr(
+        RemoteLaunchd, "_connect", classmethod(lambda cls, port: ports.append(port) or False)
+    )
+    assert RemoteLaunchd.ready() is False and ports == [3443]
 
 
 def test_state_reads_launchds_word_and_never_guesses(monkeypatch):
@@ -158,14 +209,25 @@ def test_state_reads_launchds_word_and_never_guesses(monkeypatch):
 
 
 def test_the_status_says_unreachable_while_asleep_and_that_a_reboot_waits_for_sign_in():
-    asleep = RemoteLaunchd.status_lines("running", True)
+    asleep = RemoteLaunchd.status_lines("running", True, listener_state="running", ready=True)
     assert "unreachable while this Mac sleeps" in asleep[0] and "answers again on wake" in asleep[0]
     assert "only once you sign in" in asleep[-1]
+    up = {"listener_state": "running", "ready": True}
     assert (
-        "reachable: the launchd agent is running" in RemoteLaunchd.status_lines("running", False)[0]
+        "reachable: the launchd agents are running"
+        in RemoteLaunchd.status_lines("running", False, **up)[0]
     )
-    assert "unreachable" in RemoteLaunchd.status_lines("waiting", False)[0]
-    assert "not served" in RemoteLaunchd.status_lines("absent", False)[0]
+    assert "unreachable" in RemoteLaunchd.status_lines("waiting", False, **up)[0]
+    assert "not served" in RemoteLaunchd.status_lines("absent", False, **up)[0]
+
+
+def test_tunnel_up_with_the_listener_down_or_not_answering_is_never_reachable():
+    down = RemoteLaunchd.status_lines("running", False, listener_state="waiting", ready=False)[0]
+    assert down.startswith("the page is unreachable") and "listener" in down
+    silent = RemoteLaunchd.status_lines("running", False, listener_state="running", ready=False)[0]
+    assert silent.startswith("the page is unreachable") and "does not answer" in silent
+    gone = RemoteLaunchd.status_lines("running", False, listener_state="absent", ready=True)[0]
+    assert gone.startswith("the page is unreachable")
 
 
 def test_sleep_and_wake_come_from_the_last_event_in_the_pmset_log():
@@ -200,3 +262,20 @@ def test_a_scan_that_did_not_run_is_an_error_not_a_clean_scan(monkeypatch):
         RemoteLaunchd.scan()
     _calls(monkeypatch, code=1, out="")
     assert RemoteLaunchd.scan() == ""
+
+
+def test_exit_1_with_diagnostics_or_partial_output_is_inconclusive(monkeypatch):
+    _calls(monkeypatch, code=1, out="", err="lsof: WARNING: can't stat() fuse file system")
+    with pytest.raises(LaunchdError, match="incomplete"):
+        RemoteLaunchd.scan()
+    _calls(monkeypatch, code=1, out=BEFORE, err="")
+    with pytest.raises(LaunchdError, match="incomplete"):
+        RemoteLaunchd.scan()
+    _calls(monkeypatch, code=1, out=BEFORE, err="lsof: can't read")
+    with pytest.raises(LaunchdError, match="incomplete"):
+        RemoteLaunchd.scan()
+    _calls(monkeypatch, code=0, out=BEFORE, err="lsof: can't read")
+    with pytest.raises(LaunchdError, match="incomplete"):
+        RemoteLaunchd.scan()
+    _calls(monkeypatch, code=0, out=BEFORE)
+    assert RemoteLaunchd.scan() == BEFORE
