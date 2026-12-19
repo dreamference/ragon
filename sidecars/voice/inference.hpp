@@ -21,7 +21,10 @@ public:
 private:
     bool load(int device);
     bool run(const std::vector<float> &pcm, const std::string &prompt, std::string &text);
+    // Windows: run() on a large-stack thread under SEH. Sets crashed on a hardware fault.
+    bool run_guarded(const std::vector<float> &pcm, const std::string &prompt, std::string &text, bool &crashed);
     std::string model;
+    std::filesystem::path marker;
     std::atomic<bool> gpu{false};
     std::atomic<bool> ready{false};
     std::unique_ptr<whisper_context, decltype(&whisper_free)> context{nullptr, whisper_free};
