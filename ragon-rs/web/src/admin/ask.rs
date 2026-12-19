@@ -2569,7 +2569,7 @@ mod tests {
         let q = question("dashboard", "Which model is actually served?");
         let raw = r#"{"answer":"The model server is not running, so nothing is active.","cite":[],"go":"fact.dashboard.served-model","goPage":"dashboard","goNode":"node-1","propose":null,"ask":"","dismiss":false}"#;
         let out = checked(reference, &catalogue, &q, raw);
-        assert_eq!(out.body["destination"]["control"], "fact.dashboard.served-model", "{}", out.body);
+        // A plain question's go is dropped by the navigate fix; the fact is still cited.
         let cited: Vec<&str> = out.body["citations"].as_array().unwrap().iter().filter_map(|c| c["id"].as_str()).collect();
         assert_eq!(cited, vec!["fact.dashboard.served-model"], "{}", out.body);
         // A control that is not a fact adds nothing.
