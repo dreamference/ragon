@@ -95,6 +95,7 @@ struct Snap {
 /// Puts a thread's state back when the call ends, on every path.
 struct Held<'a> {
     owner: &'a Mutex<HashMap<String, ThreadState>>,
+    busy: &'a Mutex<std::collections::HashSet<String>>,
     thread: String,
     state: Option<ThreadState>,
 }
@@ -113,8 +114,9 @@ impl std::ops::DerefMut for Held<'_> {
 impl Drop for Held<'_> {
     fn drop(&mut self) {
         if let Some(state) = self.state.take() {
-            lock(self.owner).insert(std::mem::take(&mut self.thread), state);
+            lock(self.owner).insert(self.thread.clone(), state);
         }
+        lock(self.busy).remove(&self.thread);
     }
 }
 
@@ -127,6 +129,7 @@ type AirgapReader = Box<dyn Fn(Option<&str>) -> bool + Send + Sync>;
 pub struct ExtensionDispatcher<T: ExtTransport> {
     transport: Mutex<T>,
     threads: Mutex<HashMap<String, ThreadState>>,
+    busy: Mutex<std::collections::HashSet<String>>,
     airgapped: AirgapReader,
     settle: Duration,
     poll: Duration,
@@ -141,9 +144,15 @@ fn cap(text: &str, max: usize) -> String {
     out
 }
 
+/// The element kinds a snapshot may name: HTML tags and input types. The page chooses the
+/// attribute, so anything else (a made-up type, a sentence) is shown as "element".
+const KINDS: &[&str] = &[
+    "a", "button", "input", "select", "textarea", "summary", "checkbox", "radio", "submit", "reset", "image", "text", "search", "email", "tel", "url", "number", "date",
+    "datetime-local", "month", "week", "time", "color", "range", "file", "hidden", "password",
+];
+
 fn plain_kind(kind: &str) -> String {
-    let ok = !kind.is_empty() && kind.len() <= 24 && kind.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
-    if ok { kind.to_owned() } else { "element".to_owned() }
+    if KINDS.contains(&kind) { kind.to_owned() } else { "element".to_owned() }
 }
 
 fn valid_ref(r: &str) -> bool {
@@ -173,6 +182,7 @@ impl<T: ExtTransport> ExtensionDispatcher<T> {
         Self {
             transport: Mutex::new(transport),
             threads: Mutex::new(HashMap::new()),
+            busy: Mutex::new(Default::default()),
             airgapped: Box::new(airgapped),
             settle: Duration::from_millis(300),
             poll: Duration::from_millis(500),
@@ -192,14 +202,14 @@ impl<T: ExtTransport> ExtensionDispatcher<T> {
         }
     }
 
-    /// Whether `thread` has used this route (it then stays on it or fails; never another browser).
-    pub fn has_thread(&self, thread: &str) -> bool {
-        lock(&self.threads).contains_key(thread)
-    }
-
-    fn hold(&self, thread: &str) -> Held<'_> {
+    /// Takes the conversation's state for one call. A second call of the same conversation while
+    /// one is running is refused, so two calls never work on copies of the same state.
+    fn hold(&self, thread: &str) -> Result<Held<'_>, ToolOutput> {
+        if !lock(&self.busy).insert(thread.to_owned()) {
+            return Err(ToolOutput::error("another browser call of this conversation is still running; wait for it"));
+        }
         let state = lock(&self.threads).remove(thread).unwrap_or_default();
-        Held { owner: &self.threads, thread: thread.to_owned(), state: Some(state) }
+        Ok(Held { owner: &self.threads, busy: &self.busy, thread: thread.to_owned(), state: Some(state) })
     }
 
     fn send(&self, st: &mut ThreadState, thread: &str, command: &Command) -> Result<Answer, ToolOutput> {
@@ -262,7 +272,10 @@ impl<T: ExtTransport> ExtensionDispatcher<T> {
             Ok(t) => t,
             Err(e) => return Some(e),
         };
-        let mut st = self.hold(&thread);
+        let mut st = match self.hold(&thread) {
+            Ok(h) => h,
+            Err(e) => return Some(e),
+        };
         Some(match name {
             "browser_open" => self.open(&mut st, gate, &thread, arguments, call),
             "browser_snapshot" => self.snapshot_tool(&mut st, gate, &thread, arguments, call),
@@ -596,16 +609,14 @@ impl<T: ExtTransport> ExtensionDispatcher<T> {
         if let Err(e) = Self::carry_over(st, call) {
             return e;
         }
-        // The server cannot see form membership or hold the request the click causes, so every
-        // click is asked about, except one that only toggles a control.
-        if !matches!(kind.as_str(), "checkbox" | "radio" | "summary") {
-            let origin = st.approved_origin.clone().unwrap_or_default();
-            let message = format!("Click a {kind} on {origin} in your Firefox? The page's own text is not shown here.");
-            let prompt = ApprovalPrompt::custom(&message, ChoiceSet::once_only(), None);
-            let outcome = call.authorize(&prompt);
-            if !outcome.is_approved() {
-                return ToolOutput::denied(outcome);
-            }
+        // The server cannot see form membership or hold the request the click causes, and the
+        // element's kind is the page's own claim, so every click is asked about.
+        let origin = st.approved_origin.clone().unwrap_or_default();
+        let message = format!("Click a {kind} on {origin} in your Firefox? The page's own text is not shown here.");
+        let prompt = ApprovalPrompt::custom(&message, ChoiceSet::once_only(), None);
+        let outcome = call.authorize(&prompt);
+        if !outcome.is_approved() {
+            return ToolOutput::denied(outcome);
         }
         if call.is_cancelled() {
             return ToolOutput::error("browser call cancelled");
