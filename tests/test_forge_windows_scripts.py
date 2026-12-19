@@ -5,6 +5,7 @@ the drill to the Python fixture, and the fixture must refuse an unknown mode.
 """
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -82,7 +83,10 @@ def test_forge_check_hands_export_and_restore_to_the_python_fixture():
             text=True,
         )
         assert result.returncode == 0, result.stderr
-        assert result.stdout.split() == [str(CHECKS / "linux_fixture.py"), mode, "somewhere"]
+        # git-bash prints a drive path as /c/dir/file; compare the same spelling everywhere.
+        fixture = str(CHECKS / "linux_fixture.py").replace("\\", "/")
+        fixture = re.sub(r"^([A-Za-z]):", lambda m: "/" + m[1].lower(), fixture)
+        assert result.stdout.split() == [fixture, mode, "somewhere"]
 
 
 def test_forge_check_repository_phase_needs_the_proof_url_and_token():
