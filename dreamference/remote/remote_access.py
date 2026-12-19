@@ -236,9 +236,11 @@ class RemoteAccess:
             len(labels) < 2  # noqa: PLR2004 - a label and a domain
             or len(dns_name) > MAX_DNS_NAME
             or not all(DNS_LABEL.fullmatch(label) for label in labels)
+            or labels[-1].isdigit()  # a dotted address: no top-level domain is numeric
         ):
             print(
-                f"❌ {dns_name!r} is not a DNS name. Give the box's public name, e.g. remote.example.org."
+                f"❌ {dns_name!r} is not a DNS name (an address is refused: remote access writes none down). "
+                "Give the box's public name, e.g. remote.example.org."
             )
             return None, 2
         if not RemoteSettings.in_scope(dns_name, scope):
