@@ -71,7 +71,7 @@ pub fn pack(inputs: &Inputs, out: &Path) -> Result<Manifest, String> {
     let mut sidecars = Vec::new();
     for (path, source) in &sources {
         if crate::manifest::kind_of(path).is_none() {
-            return Err(format!("{path} cannot be placed on a node (a name with `\\`, `:` or a control character)"));
+            return Err(format!("{path} cannot be placed on a node (a name with a character or device name Windows refuses)"));
         }
         let (sha256, size) = crate::sha256_reader(std::fs::File::open(source).map_err(|e| format!("{}: {e}", source.display()))?)
             .map_err(|e| format!("could not read {}: {e}", source.display()))?;
