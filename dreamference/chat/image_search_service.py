@@ -51,6 +51,8 @@ try:  # Pillow is the one third-party need; every use degrades without it.
 except ImportError:  # pragma: no cover - exercised only in a bare container
     Image = None  # type: ignore[assignment]
 
+# The largest unread request body read and dropped before an error answer (Windows resets otherwise).
+DRAIN_LIMIT_BYTES: Final[int] = 64 * 1024
 SERVICE_PORT: Final[int] = 8768
 
 # The funnel's shape, straight from the spec: a wide pool in, eight ranked, a few embedded.
@@ -1151,7 +1153,7 @@ class _Handler(BaseHTTPRequestHandler):
         except ValueError:
             return
         # A body larger than the bound is refused unread: its sender may never finish it.
-        if 0 < pending <= 65536:
+        if 0 < pending <= DRAIN_LIMIT_BYTES:
             self.rfile.read(pending)
 
     def _reply(self, status: int, body: dict[str, Any]) -> None:
