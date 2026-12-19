@@ -168,6 +168,28 @@ impl Reference {
         REFERENCE.get_or_init(|| Reference::parse(REFERENCE_JSON).expect("admin-reference.json parses"))
     }
 
+    /// Appends the best entries for `query` (`search`) as "- <summary>" lines while `out` stays within `max` bytes.
+    pub(crate) fn excerpt_into(&self, out: &mut String, query: &str, page: Option<&str>, control: Option<&str>, max: usize) {
+        for doc in self.search(query, page, control) {
+            if out.len() + doc.summary.len() + 3 > max {
+                break;
+            }
+            out.push_str("- ");
+            out.push_str(&doc.summary);
+            out.push('\n');
+        }
+    }
+
+    /// The reference line of one action ("action <id>: <help> [risk ...; inputs ...]").
+    pub(crate) fn action_line(&self, id: &str) -> Option<&str> {
+        self.docs.iter().find(|doc| doc.page.is_none() && doc.id == id && doc.summary.starts_with("action ")).map(|doc| doc.summary.as_str())
+    }
+
+    /// The reference lines of every control registered on `page`, in registration order.
+    pub(crate) fn page_lines<'s>(&'s self, page: &'s str) -> impl Iterator<Item = &'s str> + 's {
+        self.docs.iter().filter(move |doc| doc.page.as_deref() == Some(page)).map(|doc| doc.summary.as_str())
+    }
+
     fn registered(&self, page: &str, id: &str) -> bool {
         self.controls.iter().any(|control| control.page == page && control.id == id)
     }
@@ -1007,6 +1029,26 @@ Set \"dismiss\" true only when the administrator asks to drop, cancel or forget 
 
 /// The prompt: instructions, the page's context and facts, and the reference excerpt within its bound.
 pub fn messages(reference: &Reference, question: &Question, history: &[(String, String)]) -> Vec<Value> {
+    let mut context = page_context(question);
+    context.push_str("REFERENCE:\n");
+    reference.excerpt_into(&mut context, &question.words, Some(&question.page), question.control.as_deref(), EXCERPT_MAX);
+    with_history(format!("{INSTRUCTIONS}\n\n{context}"), question, history)
+}
+
+/// The system message followed by the session's history and the question.
+pub(crate) fn with_history(system: String, question: &Question, history: &[(String, String)]) -> Vec<Value> {
+    let mut out = vec![json!({ "role": "system", "content": system })];
+    for (asked, answered) in history {
+        out.push(json!({ "role": "user", "content": asked }));
+        out.push(json!({ "role": "assistant", "content": answered }));
+    }
+    out.push(json!({ "role": "user", "content": question.words }));
+    out
+}
+
+/// The page's context as the prompt quotes it: page, control, row, pending review, target node, FLEET
+/// and FACTS, each bounded. Every word of it is data, never an instruction.
+pub(crate) fn page_context(question: &Question) -> String {
     // The row is page data the node found in its own list: its id is quoted like a node name and left
     // out when it is shaped like a secret (a key's selector can be).
     let row = match &question.row {
@@ -1039,22 +1081,7 @@ pub fn messages(reference: &Reference, question: &Question, history: &[(String, 
         }
         context.push_str(&line);
     }
-    context.push_str("REFERENCE:\n");
-    for doc in reference.search(&question.words, Some(&question.page), question.control.as_deref()) {
-        if context.len() + doc.summary.len() + 3 > EXCERPT_MAX {
-            break;
-        }
-        context.push_str("- ");
-        context.push_str(&doc.summary);
-        context.push('\n');
-    }
-    let mut out = vec![json!({ "role": "system", "content": format!("{INSTRUCTIONS}\n\n{context}") })];
-    for (asked, answered) in history {
-        out.push(json!({ "role": "user", "content": asked }));
-        out.push(json!({ "role": "assistant", "content": answered }));
-    }
-    out.push(json!({ "role": "user", "content": question.words }));
-    out
+    context
 }
 
 fn cut(text: &str, max: usize) -> String {
