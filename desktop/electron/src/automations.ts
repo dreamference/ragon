@@ -482,6 +482,27 @@ function formatTomlScalarOrValue(key: string, value: unknown): string {
   return stringifyToml({ [key]: value }).trimEnd();
 }
 
+/** The line after the array that starts at `lines[index]` (its value begins at `column` of the trimmed line): brackets inside strings and comments do not count. */
+function arrayEnd(lines: string[], index: number, column: number): number {
+  let depth = 0;
+  let quote: string | null = null;
+  for (let at = index; at < lines.length; at += 1) {
+    const text = at === index ? lines[at].trim().slice(column) : lines[at];
+    for (let i = 0; i < text.length; i += 1) {
+      const ch = text[i];
+      if (quote) {
+        if (quote === '"' && ch === "\\") i += 1;
+        else if (ch === quote) quote = null;
+      } else if (ch === '"' || ch === "'") quote = ch;
+      else if (ch === "#") break;
+      else if (ch === "[") depth += 1;
+      else if (ch === "]" && --depth === 0) return at + 1;
+    }
+    quote = null;
+  }
+  return lines.length;
+}
+
 /**
  * Updates only the top-level keys present in `updates` inside `rawToml`, preserving comments,
  * blank lines, key ordering and unknown keys byte-for-byte (§3.1, §6.3).
@@ -519,9 +540,8 @@ export function patchTomlPreservingFormat(rawToml: string, updates: Record<strin
         } else if (rhs.startsWith("'''") && !rhs.slice(3).includes("'''")) {
           while (end < lines.length && !lines[end].includes("'''")) end += 1;
           if (end < lines.length) end += 1;
-        } else if (rhs.startsWith("[") && !rhs.includes("]")) {
-          while (end < lines.length && !lines[end].includes("]")) end += 1;
-          if (end < lines.length) end += 1;
+        } else if (rhs.startsWith("[")) {
+          end = arrayEnd(lines, index, trimmed.length - trimmed.slice(match[0].length).trimStart().length);
         }
         if (removals.has(key)) {
           placed.add(key);
@@ -1159,9 +1179,11 @@ export async function automationsRequest(
         throw new Error(typeof parsed.error === "string" ? parsed.error : `ragon web refused (${res.status})`);
       }
     } catch (err) {
-      if (err instanceof Error && !(err.message.includes("ECONNREFUSED") || err.message === "timeout" || err.message.includes("ECONNRESET"))) {
-        throw err;
-      }
+      // Only a refused connection proves the node never saw the request. A POST that timed out or was
+      // reset may have been applied, and the local store would create the automation a second time.
+      const unsent = err instanceof Error && err.message.includes("ECONNREFUSED");
+      const dropped = err instanceof Error && (err.message === "timeout" || err.message.includes("ECONNRESET"));
+      if (!unsent && !(dropped && method !== "POST")) throw err;
     }
   }
 
