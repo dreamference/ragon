@@ -583,7 +583,7 @@ Create a user; the password is read without echo.
 
 | Option | Description |
 |---|---|
-| `name` |  |
+| `name` | The account name. |
 | `--no-password` | Set no known password: nobody sees one; `reset` later gives a one-time password. |
 | `--exist-ok` | An existing user of that name is not an error. |
 
@@ -593,9 +593,9 @@ Bind a chat identity to a user and print the bridge key as JSON (for a pipe).
 
 | Option | Description |
 |---|---|
-| `name` |  |
-| `kind` |  |
-| `identity` |  |
+| `name` | The account name. |
+| `kind` | The kind of identity to bind. |
+| `identity` | The identity to bind to the account. |
 
 #### `ragon-admin node user unbind`
 
@@ -603,9 +603,9 @@ Remove a user's binding of a chat identity and revoke its key.
 
 | Option | Description |
 |---|---|
-| `name` |  |
-| `kind` |  |
-| `identity` |  |
+| `name` | The account name. |
+| `kind` | The kind of identity to bind. |
+| `identity` | The identity to bind to the account. |
 
 #### `ragon-admin node user reset`
 
@@ -613,7 +613,7 @@ Print a one-time password; the next sign-in must set a new one.
 
 | Option | Description |
 |---|---|
-| `name` |  |
+| `name` | The account name. |
 
 #### `ragon-admin node user remove`
 
@@ -621,7 +621,7 @@ Remove a user and revoke tokens, keys and bindings.
 
 | Option | Description |
 |---|---|
-| `name` |  |
+| `name` | The account name. |
 
 #### `ragon-admin node user promote`
 
@@ -629,7 +629,7 @@ Make a user an admin.
 
 | Option | Description |
 |---|---|
-| `name` |  |
+| `name` | The account name. |
 
 #### `ragon-admin node user demote`
 
@@ -637,7 +637,7 @@ Make an admin a plain user.
 
 | Option | Description |
 |---|---|
-| `name` |  |
+| `name` | The account name. |
 
 #### `ragon-admin node user key`
 
@@ -645,7 +645,7 @@ Mint an API key (shown once) or revoke one by name.
 
 | Option | Description |
 |---|---|
-| `name` |  |
+| `name` | The account name. |
 | `--name` | The key's name. |
 | `--revoke` | Revoke the key of this name. |
 | `--json` | Print the new key as one JSON line (for a pipe) |
@@ -672,7 +672,7 @@ Write the unit and root script that give a further account its own Unix user, ho
 
 | Option | Description |
 |---|---|
-| `name` |  |
+| `name` | The account name. |
 | `--port` | Its ragon web's loopback port. |
 | `--install` | Default: the ragon on PATH. |
 | `--out` | Default: accounts/homes/<id>. |
@@ -692,7 +692,7 @@ Requests and tokens per user per day and client kind.
 
 | Option | Description |
 |---|---|
-| `--days` |  |
+| `--days` | How many days back. |
 | `--unauthenticated` | The requests served without credentials, per day, node, client kind and source. |
 
 #### `ragon-admin node user legacy-sessions`
@@ -713,7 +713,7 @@ Import an export.
 
 | Option | Description |
 |---|---|
-| `file` |  |
+| `file` | The export file to import. |
 
 #### `ragon-admin node signing-key`
 
@@ -792,7 +792,7 @@ Import the provider's CA certificate (PEM).
 
 | Option | Description |
 |---|---|
-| `file` |  |
+| `file` | The certificate authority file (default: read it from standard input) |
 | `--clear` | Trust the system's CAs only. |
 
 #### `ragon-admin node sso endpoints`
@@ -817,7 +817,7 @@ Switch company sign-in off, to optional or to required (second step).
 
 | Option | Description |
 |---|---|
-| `mode` | One of: `off`, `optional`, `required`. |
+| `mode` | The enterprise sign-in mode to set. One of: `off`, `optional`, `required`. |
 | `--admin` | Your admin account: second step. |
 | `--acknowledge` | Going back to optional or off: local password sign-in becomes available again. |
 
@@ -843,7 +843,7 @@ Give an account a temporary password, changed at its next sign-in.
 
 | Option | Description |
 |---|---|
-| `name` |  |
+| `name` | The account name. |
 | `--admin` | Your admin account: second step. |
 
 #### `ragon-admin node sso denied`
@@ -869,7 +869,7 @@ Approve a link made before the client registration changed.
 
 | Option | Description |
 |---|---|
-| `name` |  |
+| `name` | The account name. |
 | `--admin` | Your admin account: second step. |
 
 #### `ragon-admin node sso recheck`
@@ -895,7 +895,7 @@ Hours between checks, 1..24.
 
 | Option | Description |
 |---|---|
-| `hours` |  |
+| `hours` | Hours between rechecks. |
 | `--admin` | Your admin account: second step. |
 
 #### `ragon-admin node sso recheck confirm`
@@ -945,8 +945,8 @@ Require CLAIM to carry VALUE (dotted for nested).
 
 | Option | Description |
 |---|---|
-| `claim` |  |
-| `value` |  |
+| `claim` | The identity-provider claim to match. |
+| `value` | The value the claim must have. |
 | `--admin` | Your admin account: second step. |
 
 #### `ragon-admin node sso assignment off`
@@ -964,7 +964,7 @@ Show, pin (<node id>) or take (--self) the authentication primary.
 | Option | Description |
 |---|---|
 | `primary_id` | The primary's node id. |
-| `--self` |  |
+| `--self` | Make this node the primary. |
 
 #### `ragon-admin node migrate`
 
@@ -984,7 +984,7 @@ The emergency page's actions (run by the node's own web server; secrets on stand
 
 | Option | Description |
 |---|---|
-| `emergency_verb` | One of: `status`, `restart`, `promote`. |
+| `emergency_verb` | The emergency action to run. One of: `status`, `restart`, `promote`. |
 | `--json` | Answer as JSON. |
 
 #### `ragon-admin node enable`
@@ -1327,7 +1327,7 @@ Measure the running model server (forwards to ragon-profile).
 
 | Option | Description |
 |---|---|
-| `profile_args` |  |
+| `profile_args` | Arguments passed through to the profile command. |
 
 ### `ragon-admin desktop`
 
@@ -1614,7 +1614,7 @@ Let push notifications leave the machine (event ids only), or not.
 
 | Option | Description |
 |---|---|
-| `state` | One of: `on`, `off`. |
+| `state` | Turn the push notifications on or off. One of: `on`, `off`. |
 
 #### `ragon-admin matrix remove`
 

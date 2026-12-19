@@ -5121,7 +5121,7 @@
      "kind": "pick:node.user.list",
      "optional": false,
      "pageOnly": false,
-     "help": "",
+     "help": "The account name",
      "helpKey": "node.user.reset.name"
     },
     "channel": {
@@ -5233,7 +5233,7 @@
      "kind": "pick:node.user.list",
      "optional": false,
      "pageOnly": false,
-     "help": "",
+     "help": "The account name",
      "helpKey": "node.user.remove.name"
     }
    },
@@ -5681,7 +5681,7 @@
      "kind": "pick:node.user.list",
      "optional": false,
      "pageOnly": false,
-     "help": "",
+     "help": "The account name",
      "helpKey": "node.user.promote.name"
     }
    },
@@ -5739,7 +5739,7 @@
      "kind": "pick:node.user.list",
      "optional": false,
      "pageOnly": false,
-     "help": "",
+     "help": "The account name",
      "helpKey": "node.user.demote.name"
     }
    },
@@ -6000,7 +6000,7 @@
      "kind": "pick:node.user.list",
      "optional": false,
      "pageOnly": false,
-     "help": "",
+     "help": "The account name",
      "helpKey": "node.user.key.name"
     },
     "keyName": {
@@ -6215,7 +6215,7 @@
      "kind": "upload:json:1048576",
      "optional": false,
      "pageOnly": true,
-     "help": "",
+     "help": "The export file to import",
      "helpKey": "node.user.import.file"
     }
    },
@@ -6329,7 +6329,7 @@
      ],
      "optional": false,
      "pageOnly": false,
-     "help": "",
+     "help": "The enterprise sign-in mode to set",
      "helpKey": "node.sso.mode.mode"
     },
     "acknowledge": {
@@ -6702,7 +6702,7 @@
      "kind": "pick:node.user.list",
      "optional": false,
      "pageOnly": false,
-     "help": "",
+     "help": "The account name",
      "helpKey": "node.sso.temp-password.name"
     }
    },
@@ -6752,7 +6752,7 @@
      "kind": "pick:node.user.list",
      "optional": false,
      "pageOnly": false,
-     "help": "",
+     "help": "The account name",
      "helpKey": "node.sso.approve-link.name"
     }
    },
@@ -14859,7 +14859,7 @@
      "kind": "int:1..24",
      "optional": false,
      "pageOnly": false,
-     "help": "",
+     "help": "Hours between rechecks",
      "helpKey": "node.sso.recheck.interval.hours"
     }
    },
@@ -16631,7 +16631,7 @@
     {
      "name": "name",
      "dest": "name",
-     "help": ""
+     "help": "The account name"
     },
     {
      "name": "--no-password",
@@ -16653,17 +16653,17 @@
     {
      "name": "name",
      "dest": "name",
-     "help": ""
+     "help": "The account name"
     },
     {
      "name": "kind",
      "dest": "kind",
-     "help": ""
+     "help": "The kind of identity to bind"
     },
     {
      "name": "identity",
      "dest": "identity",
-     "help": ""
+     "help": "The identity to bind to the account"
     }
    ],
    "action": null
@@ -16675,17 +16675,17 @@
     {
      "name": "name",
      "dest": "name",
-     "help": ""
+     "help": "The account name"
     },
     {
      "name": "kind",
      "dest": "kind",
-     "help": ""
+     "help": "The kind of identity to bind"
     },
     {
      "name": "identity",
      "dest": "identity",
-     "help": ""
+     "help": "The identity to bind to the account"
     }
    ],
    "action": null
@@ -16697,7 +16697,7 @@
     {
      "name": "name",
      "dest": "name",
-     "help": ""
+     "help": "The account name"
     }
    ],
    "action": "node.user.reset"
@@ -16709,7 +16709,7 @@
     {
      "name": "name",
      "dest": "name",
-     "help": ""
+     "help": "The account name"
     }
    ],
    "action": "node.user.remove"
@@ -16721,7 +16721,7 @@
     {
      "name": "name",
      "dest": "name",
-     "help": ""
+     "help": "The account name"
     }
    ],
    "action": "node.user.promote"
@@ -16733,7 +16733,7 @@
     {
      "name": "name",
      "dest": "name",
-     "help": ""
+     "help": "The account name"
     }
    ],
    "action": "node.user.demote"
@@ -16745,7 +16745,7 @@
     {
      "name": "name",
      "dest": "name",
-     "help": ""
+     "help": "The account name"
     },
     {
      "name": "--name",
@@ -16824,7 +16824,7 @@
     {
      "name": "name",
      "dest": "name",
-     "help": ""
+     "help": "The account name"
     },
     {
      "name": "--port",
@@ -16868,7 +16868,7 @@
     {
      "name": "--days",
      "dest": "days",
-     "help": ""
+     "help": "How many days back"
     },
     {
      "name": "--unauthenticated",
@@ -16903,7 +16903,7 @@
     {
      "name": "file",
      "dest": "file",
-     "help": ""
+     "help": "The export file to import"
     }
    ],
    "action": "node.user.import"
@@ -17046,7 +17046,7 @@
     {
      "name": "file",
      "dest": "file",
-     "help": ""
+     "help": "The certificate authority file (default: read it from standard input)"
     },
     {
      "name": "--clear",
@@ -17087,7 +17087,7 @@
     {
      "name": "mode",
      "dest": "mode",
-     "help": "",
+     "help": "The enterprise sign-in mode to set",
      "choices": [
       "off",
       "optional",
@@ -17138,7 +17138,7 @@
     {
      "name": "name",
      "dest": "name",
-     "help": ""
+     "help": "The account name"
     },
     {
      "name": "--admin",
@@ -17184,7 +17184,7 @@
     {
      "name": "name",
      "dest": "name",
-     "help": ""
+     "help": "The account name"
     },
     {
      "name": "--admin",
@@ -17230,7 +17230,7 @@
     {
      "name": "hours",
      "dest": "hours",
-     "help": ""
+     "help": "Hours between rechecks"
     },
     {
      "name": "--admin",
@@ -17312,12 +17312,12 @@
     {
      "name": "claim",
      "dest": "claim",
-     "help": ""
+     "help": "The identity-provider claim to match"
     },
     {
      "name": "value",
      "dest": "value",
-     "help": ""
+     "help": "The value the claim must have"
     },
     {
      "name": "--admin",
@@ -17351,7 +17351,7 @@
     {
      "name": "--self",
      "dest": "primary_self",
-     "help": ""
+     "help": "Make this node the primary"
     }
    ],
    "action": "node.primary"
@@ -17381,7 +17381,7 @@
     {
      "name": "emergency_verb",
      "dest": "emergency_verb",
-     "help": "",
+     "help": "The emergency action to run",
      "choices": [
       "status",
       "restart",
@@ -18106,7 +18106,7 @@
     {
      "name": "profile_args",
      "dest": "profile_args",
-     "help": ""
+     "help": "Arguments passed through to the profile command"
     }
    ],
    "action": null,
@@ -18631,7 +18631,7 @@
     {
      "name": "state",
      "dest": "state",
-     "help": "",
+     "help": "Turn the push notifications on or off",
      "choices": [
       "on",
       "off"
