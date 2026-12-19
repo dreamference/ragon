@@ -175,6 +175,12 @@ async fn spawn_https_owner(root: &Path, node_id: &str, primary_id: &str) -> Runn
     let (ca_pem, tls_cfg) = make_tls_bundle(&owner_dir.join("tls"), "localhost");
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
+    // Darwin resolves `localhost` to ::1 first, so the same port is also served over IPv6 when the
+    // host has it.
+    let mut listeners = vec![listener];
+    if let Ok(v6) = TcpListener::bind(("::1", port)).await {
+        listeners.push(v6);
+    }
     let server = Server::new(Config::for_test(&owner_dir, owner_codex.clone(), port)).unwrap();
     let control = Arc::new(Control::default());
     let api = Arc::new(Api::open(
@@ -190,7 +196,7 @@ async fn spawn_https_owner(root: &Path, node_id: &str, primary_id: &str) -> Runn
     let srv = server.clone();
     let task = tokio::spawn(server::serve_with(
         srv,
-        vec![listener],
+        listeners,
         Some(tls_cfg),
         async move {
             let _ = stop_rx.await;
