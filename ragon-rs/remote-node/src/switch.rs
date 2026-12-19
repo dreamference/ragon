@@ -63,6 +63,12 @@ pub fn switch(state_dir: &Path, ids: &[&str], on: bool) -> Result<(), String> {
     if before.as_deref().and_then(|t| json::parse(t).ok()) == json::parse(&after).ok() {
         return Ok(());
     }
+    // A home where no supervisor ever ran has no such folder yet.
+    if let Some(folder) = path.parent()
+        && let Err(e) = std::fs::create_dir_all(folder)
+    {
+        return Err(format!("Cannot write {}: {e}", path.display()));
+    }
     let temporary = path.with_file_name(format!(".{SETTINGS_FILE}.{}", std::process::id()));
     let written = std::fs::write(&temporary, format!("{after}\n")).and_then(|()| std::fs::rename(&temporary, &path));
     if written.is_err() {
@@ -200,6 +206,18 @@ mod tests {
         assert!(switched(Some("[]"), &[SERVER_SIDECAR], true).is_err());
         assert!(switched(Some(r#"{"netbird-server": 1}"#), &[SERVER_SIDECAR], true).is_err());
         assert!(switched(Some("{"), &[SERVER_SIDECAR], true).is_err());
+    }
+
+    #[test]
+    fn switching_creates_the_settings_folder_when_no_supervisor_ever_ran() {
+        let root = std::env::temp_dir().join(format!("ragon-switch-new-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let state = root.join("home").join("state").join("node");
+        assert!(!root.exists());
+        switch(&state, &[SERVER_SIDECAR], true).unwrap();
+        let text = std::fs::read_to_string(root.join("home").join("state").join(SETTINGS_FILE)).unwrap();
+        assert!(text.contains("\"enabled\": true"), "{text}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
