@@ -110,21 +110,17 @@ impl stage::Processes for Supervised {
     fn stop_tunnel(&mut self) -> Result<(), String> {
         // Switched off first: a setup that fails or is cut short leaves it off at the node's next
         // start too, never in front of a control plane without its owner. `run` switches it on
-        // again after the stage's Ok.
-        // Read before the switch: a sidecar switched off reads "switched off" whatever it still runs.
-        let running = !switch::not_running(&switch::state_of(&self.state, TUNNEL_SIDECAR));
+        // again after the stage's Ok. The stop is asked for whatever the state file says: one
+        // waiting to restart reads as not running and only the request holds it.
         switch::switch(&self.state, &[TUNNEL_SIDECAR], false)?;
-        if !running {
-            return Ok(());
-        }
-        switch::request(&self.state, false, TUNNEL_SIDECAR)?;
-        switch::wait_for(&self.state, TUNNEL_SIDECAR, switch::not_running, SIDECAR_WAIT)
+        switch::stop(&self.state, TUNNEL_SIDECAR, SIDECAR_WAIT).map(drop)
     }
 
     fn start_supervised(&mut self) -> Result<(), String> {
-        switch::switch(&self.state, &[SERVER_SIDECAR], true)?;
-        switch::request(&self.state, true, SERVER_SIDECAR)?;
-        switch::wait_for(&self.state, SERVER_SIDECAR, |word| !switch::not_running(word), SIDECAR_WAIT)
+        // Restarted, not just started: the control plane reads its certificate and configuration
+        // only when it starts, and the stage has just written them (a renewed certificate, a new
+        // box name), as the Linux `RemoteControlPlane.start` replaces its container.
+        switch::restart(&self.state, SERVER_SIDECAR, SIDECAR_WAIT)
     }
 
     fn start_first(&mut self, command: &control_plane::Command) -> Result<(), String> {
@@ -147,10 +143,7 @@ impl stage::Processes for Supervised {
             let _ = child.kill();
             let _ = child.wait();
         }
-        if !switch::not_running(&switch::state_of(&self.state, SERVER_SIDECAR)) {
-            switch::request(&self.state, false, SERVER_SIDECAR)?;
-            switch::wait_for(&self.state, SERVER_SIDECAR, switch::not_running, SIDECAR_WAIT)?;
-        }
+        switch::stop(&self.state, SERVER_SIDECAR, SIDECAR_WAIT)?;
         self.port_free()
     }
 }
@@ -184,9 +177,7 @@ impl box_deploy::Registry for Registry {
 
 /// Switches a sidecar on and asks for its start; Ok once the supervisor runs it.
 fn start_sidecar(state: &Path, id: &str) -> Result<(), String> {
-    switch::switch(state, &[id], true)?;
-    switch::request(state, true, id)?;
-    switch::wait_for(state, id, |word| !switch::not_running(word), SIDECAR_WAIT)
+    switch::start(state, id, SIDECAR_WAIT)
 }
 
 pub(super) fn run(args: &SetupArgs) -> Result<(), Failure> {
