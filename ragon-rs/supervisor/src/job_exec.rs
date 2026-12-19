@@ -637,7 +637,7 @@ mod tests {
         assert_eq!(Sandbox::Seatbelt.to_args(), ["--sandbox", "seatbelt"]);
         assert_eq!(
             Sandbox::Seatbelt.wrap(Path::new("/j/tree"), &["make".into(), "test".into()]),
-            ["/usr/bin/sandbox-exec", "-f", "/j/sandbox.sb", "--", "make", "test"]
+            ["/usr/bin/sandbox-exec", "-f", Path::new("/j").join("sandbox.sb").to_str().unwrap(), "--", "make", "test"]
         );
     }
 
