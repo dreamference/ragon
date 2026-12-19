@@ -39,7 +39,7 @@ The everyday commands and flags:
 | `--launchd daemon\|agent` | macOS: install as a LaunchDaemon or a LaunchAgent |
 | `--sidecars-dir D` | The folder of installed sidecar descriptors, which `run` starts and watches |
 
-`ragon server job <submit|list|status|logs|fetched|cancel|exec|runner|prune>` manages the node's jobs (`--jobs-dir D` picks the folder; `ragon server job --help` lists the rest). `ragon server sidecar <start|stop> <id>` and `ragon server sidecar <firewall|prepare>` control the sidecars.
+`ragon server job <submit|list|status|logs|fetched|cancel|exec|runner|prune>` manages the node's jobs (`--jobs-dir D` picks the folder; `ragon server job --help` lists the rest). `ragon server sidecar <start|stop> <id> [--state-dir D]` starts or stops one installed sidecar. `ragon server sidecar firewall [--name N] [--state-dir D] [--sidecars-dir D]` (administrator) makes the firewall rules for the sidecars' `lan` ports afresh after a port changed in the settings. `ragon server sidecar prepare [--name N] [--state-dir D] [--sidecars-dir D]` (administrator, installed service) is the step `ragon update` runs before a new tree's sidecars start.
 
 Example: `ragon server status --state-dir D` prints `key: value` lines and exits 0 when the server is healthy, 3 when not.
 
