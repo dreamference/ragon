@@ -95,8 +95,8 @@ pub fn plan_lines(inputs: &Inputs) -> Vec<String> {
         format!("Remote access through {dns} (NetBird {NETBIRD_VERSION}). This will:"),
         "  On this node:".into(),
         format!(
-            "    - make the node's certificate authority (name-constrained to {} and {OVERLAY_DOMAIN}) if there is none, and certificates from it",
-            inputs.scope
+            "    - make the node's certificate authority (name-constrained to {} and the relay's name, nothing else) if there is none, and certificates from it",
+            inputs.dns_name
         ),
         "    - run NetBird's management and signal as the node's sidecar netbird-server, on loopback, behind its firewall blocks".into(),
         format!("    - keep an SSH tunnel to {dns} (the node's sidecar netbird-tunnel)"),

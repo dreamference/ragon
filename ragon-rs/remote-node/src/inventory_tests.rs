@@ -42,7 +42,7 @@ fn write(path: &Path, text: &str) {
 
 /// The node's CA with the control plane's certificate served and the relay's issued.
 fn set_up(s: &Scratch) {
-    ca::ensure(&s.dirs, "example.org").unwrap();
+    ca::ensure(&s.dirs, &["remote.example.org", "relay.example.org"]).unwrap();
     let (certificate, _) = ca::issue(&s.dirs, "control-plane", &[DNS]).unwrap();
     write(&public_cert::served_files(&s.dirs).0, &fs::read_to_string(certificate).unwrap());
     ca::issue(&s.dirs, "relay", &[DNS]).unwrap();
@@ -92,7 +92,7 @@ fn a_certificate_from_another_issuer_or_for_another_name_is_unverified() {
 
     // A served certificate from a stranger's CA with the same subject does not verify.
     let stranger = scratch();
-    ca::ensure(&stranger.dirs, "example.org").unwrap();
+    ca::ensure(&stranger.dirs, &["remote.example.org", "relay.example.org"]).unwrap();
     let (forged, _) = ca::issue(&stranger.dirs, "control-plane", &[DNS]).unwrap();
     write(&public_cert::served_files(&s.dirs).0, &fs::read_to_string(forged).unwrap());
     let rows = remote_rows(&s.dirs, Some(NODE));

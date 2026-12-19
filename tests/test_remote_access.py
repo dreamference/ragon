@@ -138,7 +138,7 @@ def test_the_ca_is_name_constrained_and_signs_only_what_it_may():
     assert (
         "Name Constraints: critical" in text
         and f"DNS:{BOX}" in text
-        and "DNS:netbird.selfhosted" in text
+        and "netbird.selfhosted" not in text
     )
     assert "pathlen:0" in text
     assert RemoteCertificateAuthority.permits(BOX)
@@ -378,9 +378,10 @@ def test_the_ca_scope_is_the_parent_of_the_box_name_unless_set():
     assert RemoteSettings.default_ca_scope("dreamference.ai") == "dreamference.ai"
     assert RemoteSettings.in_scope("remote.dreamference.ai", "dreamference.ai")
     assert not RemoteSettings.in_scope("remote.dreamference.ai.evil.org", "dreamference.ai")
-    assert RemoteCertificateAuthority.constraints("dreamference.ai") == (
-        "critical,permitted;DNS:dreamference.ai,permitted;DNS:netbird.selfhosted"
+    assert RemoteCertificateAuthority.constraints(["remote.dreamference.ai", "relay.dreamference.ai"]) == (
+        "critical,permitted;DNS:remote.dreamference.ai,permitted;DNS:relay.dreamference.ai"
     )
+    assert RemoteCertificateAuthority.hosts(["Remote.X.org.", "remote.x.org", ""]) == ["remote.x.org"]
 
 
 def test_a_box_outside_the_given_scope_is_refused(seams, capsys):
@@ -1002,7 +1003,7 @@ def test_setup_does_everything_in_order_and_records_names_only(seams):
     assert ("join", "https://relay.example.org:443", "KEY") in seams
     # Started plainly, once more allowing `/api/setup`'s token, then plainly again.
     assert [entry[1] for entry in seams if entry[0] == "start"] == [False, True, False]
-    assert ("ca", "example.org") in seams
+    assert ("ca", ["relay.example.org"]) in seams
     assert len(RemoteSettings.read_private("store-key")) == 44
     record = RemoteSettings.read()
     assert record["ca_scope"] == "example.org"
@@ -3056,3 +3057,12 @@ def test_setup_inputs_refuses_an_address_as_the_boxs_dns_name(seams, monkeypatch
     monkeypatch.setattr(RemoteAccess, "_node_id", classmethod(lambda cls: NODE_ID))
     assert RemoteAccess._setup_inputs(name, None, "0.0.0") == (None, 2)
     assert "is not a DNS name" in capsys.readouterr().out
+
+
+@needs_openssl
+def test_the_new_ca_permits_only_the_control_plane_and_the_relay_hosts():
+    assert RemoteCertificateAuthority.ensure([BOX, "relay.example.org"])
+    for name in (BOX, "relay.example.org"):
+        assert RemoteCertificateAuthority.permits(name), name
+    for name in ("example.org", "other.example.org", "netbird.selfhosted", "ragon-1.netbird.selfhosted"):
+        assert not RemoteCertificateAuthority.permits(name), name

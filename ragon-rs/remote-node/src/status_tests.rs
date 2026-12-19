@@ -16,7 +16,7 @@ fn scratch(name: &str) -> (PathBuf, RemoteDirs) {
 /// A node CA under `example.org` and the control plane's leaf for [`NAME`] (CA pem, leaf pem, key pem).
 fn issued(name: &str) -> (PathBuf, Vec<u8>, Vec<u8>, Vec<u8>) {
     let (home, dirs) = scratch(name);
-    crate::ca::ensure(&dirs, "example.org").unwrap();
+    crate::ca::ensure(&dirs, &["remote.example.org", "relay.example.org"]).unwrap();
     let (leaf, key) = crate::ca::issue(&dirs, "control-plane", &[NAME]).unwrap();
     let read = |p: &std::path::Path| std::fs::read(p).unwrap();
     (home.clone(), read(&crate::ca::ca_certificate(&dirs)), read(&leaf), read(&key))
