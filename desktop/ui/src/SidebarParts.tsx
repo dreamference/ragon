@@ -279,12 +279,13 @@ export function SearchPalette(props: { chats: PaletteChat[]; actions: { id: stri
 }
 
 /** The sidebar's foot (Q4, Q17): node status where Codex shows its usage line, the air-gapped mark beside it. */
-export function SidebarFoot(props: { node: { text: string; tone: "ok" | "warn"; detail: string } | null; airgapped: { level: string; source: string } | null; children?: ReactNode }) {
-  if (!props.node && !props.airgapped && !props.children) return null;
+export function SidebarFoot(props: { node: { text: string; tone: "ok" | "warn"; detail: string } | null; airgapped: { level: string; source: string } | null; advisor?: { state: string; text: string } | null; children?: ReactNode }) {
+  if (!props.node && !props.airgapped && !props.advisor && !props.children) return null;
   return (
     <div className="sidebar-foot" role="contentinfo" aria-label="Node status">
       {props.node ? <span className={`node-status ${props.node.tone}`} title={props.node.detail}><span className="status-dot-inline" aria-hidden="true" />{props.node.text}</span> : null}
       {props.airgapped ? <span className="airgap-mark" title={`${props.airgapped.source}`}><Icon name="shield" size={12} />Air-gapped</span> : null}
+      {props.advisor ? <span className={`advisor-line ${props.advisor.state}`} role="status">Advisor: {props.advisor.text}</span> : null}
       {props.children}
     </div>
   );

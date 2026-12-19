@@ -361,6 +361,12 @@
   "window/take": {
    "ide": "none"
   },
+  "work/advise": {
+   "ide": "real"
+  },
+  "work/advisor-status": {
+   "ide": "real"
+  },
   "work/airgapped": {
    "ide": "real"
   },

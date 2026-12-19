@@ -725,3 +725,7 @@
 /tests/test_model_gate_control_content_length.py @dreamference/models @dreamference/nodes
 /tests/test_advisor_command.py                  @dreamference/nodes
 /tests/test_gmail_service_ascii_digits.py       @dreamference/web
+/desktop/electron/src/advisor.ts                @dreamference/desktop
+/desktop/electron/src/advisor.test.ts           @dreamference/desktop
+/desktop/ui/src/advisor.ts                      @dreamference/desktop
+/desktop/ui/src/advisor.test.ts                 @dreamference/desktop

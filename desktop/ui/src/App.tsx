@@ -17,6 +17,7 @@ import { needsNodeChoice, otherNodeChoices, pickable } from "./nodechoice";
 import { copyText } from "./clipboard";
 import { HomeSuggestions, StartRow, type StartNode } from "./StartRow";
 import { Composer, PermissionPicker, type ComposerAttachment } from "./ComposerView";
+import { advisorLine } from "./advisor";
 import { PromptHistory, collaborationMode, reviewTarget, composeInput, effortChoices, effortFor, isLongPaste, keyAnswer, mentionPath, parseShell, parseSlash, pasteLabel, rememberModel, userTexts, type SlashCommand } from "./composer";
 import { Icon, RagonMark } from "./icons";
 import { revertQuestion, underDirectory } from "./diff";
@@ -231,6 +232,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [profiles, setProfiles] = useState<PermissionProfileSummary[]>([]);
   const [profile, setProfile] = useState(":workspace");
   const [airgap, setAirgap] = useState<bridge.Airgapped | null>(null);
+  // The Advisor line (advisor.ts): `ragon advise --status`, read when the server is ready and after a consult; "waiting" while one runs.
+  const [advisor, setAdvisor] = useState<bridge.AdvisorStatus | null>(null);
+  const [advising, setAdvising] = useState(false);
   /** The node monitor's state (MONITORING §5.1), read every 30 s; null until the first answer. */
   const [monitor, setMonitor] = useState<bridge.MonitorChip | null>(null);
   useEffect(() => {
@@ -996,6 +1000,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     if (state.server !== "ready") return;
     let current = true;
     bridge.airgapped(state.selected).then((level) => current && setAirgap(level)).catch(notice);
+    bridge.advisorStatus().then((status) => current && setAdvisor(status)).catch(() => current && setAdvisor(null));
     return () => {
       current = false;
     };
@@ -2689,7 +2694,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         case "permissions":
           return setInfo({ title: "Permissions", body: <PermissionsInfo choices={choices} profile={profile} onChoose={(id) => { setProfile(id); setInfo(null); }} /> });
         case "status":
-          return setInfo({ title: "Status", body: <StatusInfo model={modelChoice ?? servedModel} effort={effort} profile={choices.find((choice) => choice.id === profile)?.label ?? profile} cwd={selected?.thread.cwd ?? composeRoot} airgap={airgap} usage={contextUse(selected?.usage ?? null)} threadId={threadId} followUp={prefs.followUp} /> });
+          return setInfo({ title: "Status", body: <StatusInfo model={modelChoice ?? servedModel} effort={effort} profile={choices.find((choice) => choice.id === profile)?.label ?? profile} cwd={selected?.thread.cwd ?? composeRoot} airgap={airgap} advisor={advisorLine(advisor, advising || Object.values(state.advisorRuns).includes(threadId ?? ""))} usage={contextUse(selected?.usage ?? null)} threadId={threadId} followUp={prefs.followUp} /> });
         case "skills":
           return setExtensions("skills");
         case "apps":
@@ -2774,6 +2779,17 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         case "hooks":
           setSettingsPage("hooks");
           return setSettingsOpen(true);
+        case "advisor": {
+          if (!args) return setInfo({ title: "Advisor", body: <p>Ask it something: <code>/advisor &lt;question&gt;</code>. Advisor: {advisorLine(advisor, false).text}.</p> });
+          setAdvising(true);
+          try {
+            const answer = await bridge.advise(args, selected?.thread.cwd ?? composeRoot);
+            return setInfo({ title: "Advisor", body: answer.ok ? <pre className="info-pre">{answer.text}</pre> : <p>{answer.reason}</p> });
+          } finally {
+            setAdvising(false);
+            bridge.advisorStatus().then(setAdvisor).catch(() => setAdvisor(null));
+          }
+        }
         case "airgapped": {
           const words = args.split(/\s+/).filter(Boolean);
           if (words[0] === "default" && (words[1] === "on" || words[1] === "off")) {
@@ -3474,7 +3490,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         ) : null}
         <span className="sidebar-spacer" />
         {HOST === "web" ? <a className="devices-link" href="/devices">Pair a phone or another device</a> : null}
-        <SidebarFoot node={nodeLine} airgapped={airgap ? { level: airgap.level, source: airgap.source } : null}>
+        <SidebarFoot node={nodeLine} airgapped={airgap ? { level: airgap.level, source: airgap.source } : null} advisor={advisor ? advisorLine(advisor, advising || Object.values(state.advisorRuns).includes(state.selected ?? "")) : null}>
           <StatusButton lines={statusLines({
             working: workingCount(state), monitor: monitor ?? null, airgap: airgap ? { level: airgap.level, source: airgap.source } : null, usage,
             onCompress: selected ? () => client.request("thread/compact/start", { threadId: selected.thread.id }).catch(notice) : null,
@@ -4086,13 +4102,14 @@ function PermissionsInfo(props: { choices: ReturnType<typeof permissionChoices>;
   );
 }
 
-function StatusInfo(props: { model: string | null; effort: string | null; profile: string; cwd: string | null; airgap: bridge.Airgapped | null; usage: ReturnType<typeof contextUse>; threadId: string | null; followUp: string }) {
+function StatusInfo(props: { model: string | null; effort: string | null; profile: string; cwd: string | null; airgap: bridge.Airgapped | null; advisor: { state: string; text: string }; usage: ReturnType<typeof contextUse>; threadId: string | null; followUp: string }) {
   const rows: [string, string][] = [
     ["Model", props.model ?? "unknown"],
     ["Reasoning effort", props.effort ?? "the model's default"],
     ["Permissions", props.profile],
     ["Folder", props.cwd ?? "none yet"],
     ["Airgapped", props.airgap ? `${props.airgap.level} (${props.airgap.source})` : "unknown"],
+    ["Advisor", props.advisor.text],
     ["Context", props.usage ? `${props.usage.percent}% (${props.usage.used.toLocaleString()} of ${props.usage.window.toLocaleString()} tokens)` : "no turn yet"],
     ["Follow-ups", props.followUp === "queue" ? "queue for the next turn" : "steer the running turn"],
     ["Chat", props.threadId ?? "none yet"],

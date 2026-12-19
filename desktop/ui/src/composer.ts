@@ -105,6 +105,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "plugins", description: "The plugins: install, remove, add a marketplace", needs: "none" },
   { name: "hooks", description: "The hooks: what runs when, and whether you trust each", needs: "none" },
   { name: "airgapped", description: "Show the air-gap level, or set the default for new chats", needs: "none", args: "[default off|on]" },
+  { name: "advisor", description: "Ask the advisor node a question (when one is set up)", needs: "none", args: "<question>" },
   // DESKTOP §16 B38: Ragon's own prompt (init.ts).
   { name: "init", description: "Write a short AGENTS.md for this repository, or propose changes to the one it has", needs: "work", args: "[note]" },
 ];

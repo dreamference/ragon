@@ -1260,6 +1260,8 @@ html.quick-page body { margin: 0; background: var(--canvas); }
 .status-dot-inline { width: 7px; height: 7px; border-radius: 50%; background: var(--ok, #3c9d6a); flex: none; }
 .node-status.warn .status-dot-inline { background: var(--warn, #d9922e); }
 .airgap-mark { display: inline-flex; align-items: center; gap: 4px; flex: none; }
+.advisor-line { flex: none; }
+.advisor-line.waiting { font-style: italic; }
 .sidebar-foot .menu { top: auto; bottom: calc(100% + 6px); right: 0; }
 @media (max-width: 760px) { .rail { display: none; } }
 .section-toggle { display: inline-flex; align-items: center; gap: 6px; border: none; background: none; padding: 0; color: inherit; font: inherit; cursor: pointer; }
