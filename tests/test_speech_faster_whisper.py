@@ -2,6 +2,7 @@
 
 import contextlib
 import io
+import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,7 +14,9 @@ import dreamference.chat.speech_faster_whisper as sfw
 from dreamference.chat.speech_unavailable import SpeechUnavailable
 
 ASSETS = ("model.bin", "config.json", "tokenizer.json")
-ROOT = Path("/srv/node-a/whisper")
+# A path with no drive is not absolute on Windows, so the stand-in tree gets one there.
+FAKE = Path("C:/srv" if os.name == "nt" else "/srv")
+ROOT = FAKE / "node-a" / "whisper"
 ROOT_FILES = {ROOT / name for name in ASSETS}
 
 
@@ -32,10 +35,10 @@ def _patch_io(mp, files, resolved=None):
     real_file, real_res, mapping, rec = Path.is_file, Path.resolve, resolved or {}, {}
 
     def is_file(p):
-        return p in files if str(p).startswith("/srv/") else real_file(p)
+        return p in files if p.is_relative_to(FAKE) else real_file(p)
 
     def resolve(p, strict=False):
-        return mapping.get(p, p) if str(p).startswith("/srv/") else real_res(p, strict=strict)
+        return mapping.get(p, p) if p.is_relative_to(FAKE) else real_res(p, strict=strict)
 
     mp.setattr(Path, "is_file", is_file)
     mp.setattr(Path, "resolve", resolve)
@@ -110,7 +113,7 @@ def test_load_validation_and_transcript_limits(monkeypatch):
         _run()
     for files, res in (
         ({ROOT / "model.bin", ROOT / "config.json"}, None),
-        (ROOT_FILES, {ROOT / "tokenizer.json": Path("/srv/other/tok.json")}),
+        (ROOT_FILES, {ROOT / "tokenizer.json": FAKE / "other" / "tok.json"}),
     ):
         _patch_io(monkeypatch, files, res)
         with pytest.raises(SpeechUnavailable, match="tokenizer are unavailable"):
