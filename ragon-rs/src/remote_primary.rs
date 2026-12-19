@@ -17,6 +17,7 @@ use serde::Deserialize;
 pub enum Command {
     Code,
     Peers,
+    Status,
     Tunnel,
     Revoke(String),
 }
@@ -27,6 +28,7 @@ impl Command {
             [cmd] if cmd == "code" => Some(Self::Code),
             [cmd] if cmd == "tunnel" => Some(Self::Tunnel),
             [cmd] if cmd == "peers" => Some(Self::Peers),
+            [cmd] if cmd == "status" => Some(Self::Status),
             [cmd, peer] if cmd == "revoke" && !peer.trim().is_empty() && !peer.starts_with('-') => {
                 Some(Self::Revoke(peer.clone()))
             }
@@ -35,7 +37,7 @@ impl Command {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct Record {
     dns_name: String,
     #[serde(default)]
@@ -46,6 +48,26 @@ struct Record {
     overlay_domain: String,
     #[serde(default)]
     node_peer: bool,
+    /// The user's SSH destination for the box when it is not the DNS name.
+    #[serde(default)]
+    ssh: Option<String>,
+    #[serde(default)]
+    box_only: bool,
+    /// Set by `remote certificate issue`: the control plane serves the public certificate.
+    #[serde(default)]
+    public_certificate: Option<serde_json::Value>,
+}
+
+impl Record {
+    fn public_certificate(&self) -> bool {
+        self.public_certificate
+            .as_ref()
+            .is_some_and(|v| !matches!(v, serde_json::Value::Null | serde_json::Value::Bool(false)) && v.as_str() != Some(""))
+    }
+
+    fn ssh_to(&self) -> Option<&str> {
+        self.ssh.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    }
 }
 
 /// HTTPS uses the box's DNS name for SNI and certificate validation. Its only possible socket
@@ -128,7 +150,9 @@ pub async fn run(command: Command) -> i32 {
     match tokio::task::spawn_blocking(move || execute(command)).await {
         Ok(Ok(())) => 0,
         Ok(Err((code, message))) => {
-            eprintln!("{message}");
+            if !message.is_empty() {
+                eprintln!("{message}");
+            }
             code
         }
         Err(_) => {
@@ -147,6 +171,9 @@ fn execute(command: Command) -> Result<(), Failure> {
     let record: Record = serde_json::from_slice(&bytes).map_err(|_| (1, "Invalid remote.json.".into()))?;
     if command == Command::Tunnel {
         return tunnel(&dirs, &record.dns_name).map_err(|s| (1, s));
+    }
+    if command == Command::Status {
+        return status(&dirs, &record);
     }
     let token = std::fs::read_to_string(dirs.state.join("admin-token")).map_err(|_| absent())?;
     let token = token.trim();
@@ -196,6 +223,136 @@ fn print_peers(mut peers: Vec<&Peer>) {
     }
 }
 
+/// A line for each peer other than the node's own that claims the node's overlay name.
+fn squatter_lines(peers: &[Peer], record: &Record, node_id: &str) -> Vec<String> {
+    let domain = if record.overlay_domain.is_empty() {
+        OVERLAY_DOMAIN
+    } else {
+        record.overlay_domain.trim_matches('.')
+    };
+    let own = record.overlay_name.trim_end_matches('.');
+    let mut saw_own = false;
+    let mut lines = Vec::new();
+    for peer in peers {
+        let label = peer.dns_label.trim_end_matches('.');
+        let claims = std::iter::once(ragon_node_locator::OVERLAY_PREFIX)
+            .chain(ragon_node_locator::LEGACY_OVERLAY_PREFIXES)
+            .any(|prefix| label.eq_ignore_ascii_case(&format!("{prefix}{node_id}.{domain}")));
+        if node_id.is_empty() || !claims {
+            continue;
+        }
+        if record.node_peer && !saw_own && label.eq_ignore_ascii_case(own) {
+            saw_own = true;
+            continue;
+        }
+        lines.push(format!(
+            "{} claims this node's name; revoke it: ragon node remote revoke {}",
+            safe_text(&peer.name),
+            safe_text(label)
+        ));
+    }
+    lines
+}
+
+/// `remote status`: the box, port 443, the certificates, the sidecars and the peers (the Linux
+/// `RemoteAccess.status`). Exit 0 when everything answers, 1 when something does not.
+fn status(dirs: &RemoteDirs, record: &Record) -> Result<(), Failure> {
+    use ragon_remote_node::box_deploy::{self, SystemSsh};
+    use ragon_remote_node::status::{self, Expect, Facts, PublicFacts, RelayFacts, handshake};
+    use ragon_remote_node::{ca, public_cert, tunnel};
+    let dns = record.dns_name.as_str();
+    if !super::management_host(&format!("https://{dns}")).is_some_and(|host| host.eq_ignore_ascii_case(dns)) {
+        return Err((1, "Invalid DNS name in remote.json.".into()));
+    }
+    let root = std::env::var_os("SystemRoot").map(PathBuf::from);
+    let ssh = tunnel::ssh_program(cfg!(windows), root.as_deref(), None);
+    let units = box_deploy::unit_states(&ssh, record.ssh_to().unwrap_or(dns), &mut SystemSsh)
+        .map(|all| all.into_iter().map(|(unit, state)| (unit.to_string(), state)).collect());
+    let public = record.public_certificate();
+    let served = public_cert::fingerprint_file(&public_cert::served_files(dirs).0).unwrap_or_default();
+    let node_ca = std::fs::read(ca::ca_certificate(dirs)).unwrap_or_default();
+    let t = status::HANDSHAKE_TIMEOUT;
+    let port = control_plane::BOX_PUBLIC_PORT;
+    let own = if public {
+        handshake(dns, port, dns, Expect::Leaf(&served), t)
+    } else {
+        handshake(dns, port, dns, Expect::Ca(&node_ca), t)
+    };
+    let other = handshake(dns, port, status::OTHER_NAME, Expect::Nothing, t);
+    let now = std::time::SystemTime::now();
+    let days = |path: &Path| public_cert::describe(path, now).map(|d| (d.issuer, d.days));
+    let public = public.then(|| PublicFacts {
+        described: days(&public_cert::served_files(dirs).0),
+        renewal: renewal_state(),
+    });
+    let relay = record.relay_name.as_deref().map(str::trim).filter(|name| !name.is_empty() && *name != dns).map(|name| {
+        let certificate = public_cert::files(dirs, name, false).0;
+        let wanted = public_cert::fingerprint_file(&certificate).unwrap_or_default();
+        RelayFacts {
+            name: name.to_string(),
+            described: days(&certificate),
+            presented: handshake(name, control_plane::RELAY_PORT, name, Expect::Leaf(&wanted), t),
+        }
+    });
+    let sidecars = std::fs::read_to_string(ragon_supervisor::cli::default_state_dir().join(status::STATE_FILE)).ok();
+    let node_id = ragon_node_locator::node_id_file()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .unwrap_or_default();
+    let token = std::fs::read_to_string(dirs.state.join("admin-token")).unwrap_or_default();
+    let peers = match (token.trim(), record.box_only) {
+        ("", _) | (_, true) => None,
+        (token, false) => LocalManagement::new(dns, &ca::ca_certificate(dirs))
+            .ok()
+            .and_then(|mut transport| management::peers(&mut transport, token)),
+    };
+    let facts = Facts {
+        dns_name: dns.to_string(),
+        ssh: record.ssh_to().map(str::to_string),
+        units,
+        own,
+        other,
+        ca_days: days(&ca::leaf_files(dirs, "control-plane").0).map(|(_, d)| d),
+        public,
+        relay,
+        box_only: record.box_only,
+        overlay_name: record.overlay_name.clone(),
+        overlay_domain: if record.overlay_domain.is_empty() { OVERLAY_DOMAIN.into() } else { record.overlay_domain.clone() },
+        tunnel: status::sidecar_word(sidecars.as_deref(), status::TUNNEL_SIDECAR),
+        control: status::sidecar_word(sidecars.as_deref(), ragon_remote_node::paths::SERVER_SIDECAR),
+        peers: peers.as_ref().map(|all| (all.len(), all.iter().filter(|p| p.connected).count())),
+        squatters: peers.as_deref().map(|all| squatter_lines(all, record, node_id.trim())).unwrap_or_default(),
+    };
+    let (lines, healthy) = status::lines(&facts);
+    lines.iter().for_each(|line| println!("{}", safe_text(line)));
+    if healthy { Ok(()) } else { Err((1, String::new())) }
+}
+
+/// The public certificate's daily renewal: the Windows scheduled task, or the systemd user timer.
+fn renewal_state() -> String {
+    let run = |program: &Path, args: &[String]| {
+        std::process::Command::new(program)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()
+    };
+    if cfg!(windows) {
+        use ragon_remote_node::public_cert_task::{query_args, schtasks, task_state};
+        let root = std::env::var_os("SystemRoot").map(PathBuf::from);
+        match run(&schtasks(root.as_deref()), &query_args()) {
+            Some(out) => task_state(out.status.code().unwrap_or(1), &String::from_utf8_lossy(&out.stdout)),
+            None => "absent".into(),
+        }
+    } else {
+        let args = ["--user", "is-active", "ragon-remote-certificate.timer"].map(String::from);
+        run(Path::new("systemctl"), &args)
+            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+            .filter(|state| !state.is_empty() && state.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-'))
+            .unwrap_or_else(|| "unknown".into())
+    }
+}
+
 fn peer_command(
     transport: &mut impl Transport,
     command: Command,
@@ -208,33 +365,9 @@ fn peer_command(
     match command {
         Command::Peers => {
             print_peers(peers.iter().collect());
-            let domain = if record.overlay_domain.is_empty() {
-                OVERLAY_DOMAIN
-            } else {
-                record.overlay_domain.trim_matches('.')
-            };
-            let own = record.overlay_name.trim_end_matches('.');
-            let mut saw_own = false;
-            for peer in &peers {
-                let label = peer.dns_label.trim_end_matches('.');
-                let claims = std::iter::once(ragon_node_locator::OVERLAY_PREFIX)
-                    .chain(ragon_node_locator::LEGACY_OVERLAY_PREFIXES)
-                    .any(|prefix| label.eq_ignore_ascii_case(&format!("{prefix}{node_id}.{domain}")));
-                if node_id.is_empty() || !claims {
-                    continue;
-                }
-                if record.node_peer && !saw_own && label.eq_ignore_ascii_case(own) {
-                    saw_own = true;
-                    continue;
-                }
-                println!(
-                    "{} claims this node's name; revoke it: ragon node remote revoke {}",
-                    safe_text(&peer.name),
-                    safe_text(label)
-                );
-            }
+            squatter_lines(&peers, record, node_id).iter().for_each(|line| println!("{line}"));
         }
-        Command::Code | Command::Tunnel => unreachable!(),
+        Command::Code | Command::Status | Command::Tunnel => unreachable!(),
         Command::Revoke(wanted) => {
             if record.overlay_name.is_empty() {
                 return Err("The node's overlay name is missing from remote.json.".into());
@@ -448,6 +581,48 @@ mod tests {
         );
     }
 
+    #[test]
+    fn status_routes_to_the_primary_and_reads_the_record_it_needs() {
+        let args = ["status".to_owned()];
+        assert_eq!(super::super::Request::from_args(&args), super::super::Request::Primary(Command::Status));
+        let extra = ["status".to_owned(), "--all".to_owned()];
+        assert_eq!(super::super::Request::from_args(&extra), super::super::Request::Usage);
+        let record: Record = serde_json::from_value(json!({
+            "dns_name": "box.example.org", "ssh": " box-alias ", "box_only": true,
+            "public_certificate": {"issued": "2026-12-01"}
+        }))
+        .unwrap();
+        assert_eq!(record.ssh_to(), Some("box-alias"));
+        assert!(record.box_only && record.public_certificate());
+        for off in [json!(null), json!(false), json!("")] {
+            let record: Record =
+                serde_json::from_value(json!({"dns_name": "box.example.org", "ssh": "", "public_certificate": off})).unwrap();
+            assert!(!record.public_certificate());
+            assert_eq!(record.ssh_to(), None);
+        }
+    }
+
+    #[test]
+    fn status_warns_of_every_squatter_but_not_of_the_nodes_own_peer() {
+        let node = "0123456789abcdef0123456789abcdef";
+        let own = format!("{}{node}.{OVERLAY_DOMAIN}", ragon_node_locator::OVERLAY_PREFIX);
+        let peer = |name: &str, label: &str| Peer {
+            id: String::new(),
+            name: name.into(),
+            dns_label: label.into(),
+            connected: false,
+            last_seen: String::new(),
+            os: String::new(),
+        };
+        let peers = [peer("node", &own), peer("laptop", &own), peer("phone", "phone.netbird.selfhosted")];
+        let record = Record { dns_name: "box.example.org".into(), overlay_name: own.clone(), node_peer: true, ..Default::default() };
+        assert_eq!(
+            squatter_lines(&peers, &record, node),
+            [format!("laptop claims this node's name; revoke it: ragon node remote revoke {own}")]
+        );
+        assert!(squatter_lines(&peers, &record, "").is_empty());
+    }
+
     #[derive(Default)]
     struct Inventory {
         deleted: Vec<String>,
@@ -485,6 +660,7 @@ mod tests {
             overlay_name: "primary.netbird.selfhosted".into(),
             overlay_domain: OVERLAY_DOMAIN.into(),
             node_peer: true,
+            ..Default::default()
         };
         let mut inventory = Inventory::default();
         for (wanted, valid) in [
