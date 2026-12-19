@@ -13263,6 +13263,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "futures",
+ "libc",
  "pgp",
  "qrcodegen",
  "rand 0.9.3",
