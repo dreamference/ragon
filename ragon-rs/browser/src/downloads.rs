@@ -348,7 +348,7 @@ fn open_component(parent: &OwnedFd, name: &str, mode: u32) -> io::Result<OwnedFd
     match openat(parent, name, private_dir_flags(), Mode::empty()) {
         Ok(fd) => Ok(fd),
         Err(Errno::NOENT) => {
-            match mkdirat(parent, name, Mode::from_bits_truncate(mode)) {
+            match mkdirat(parent, name, Mode::from_bits_truncate(mode as _)) {
                 Ok(()) | Err(Errno::EXIST) => {}
                 Err(err) => return Err(err.into()),
             }
