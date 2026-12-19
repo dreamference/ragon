@@ -1,6 +1,7 @@
 //! Chromium DevTools transport over two anonymous pipes. JSON frames end in a NUL byte.
 
 use crate::snapshot::SnapshotQuery;
+use crate::websocket::WebSocket;
 use serde_json::{Value, json};
 use std::io::{self, BufRead, BufReader, PipeReader, PipeWriter, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -14,12 +15,35 @@ const MAX_FRAME: usize = 32 * 1024 * 1024;
 
 /// The DevTools connection to an owned Chromium process.
 pub struct DevToolsPipe {
+    link: Link,
+    next_id: u64,
+    failed: bool,
+}
+
+/// What the commands travel over.
+enum Link {
+    /// Two anonymous pipes to an owned Chromium; frames end in a NUL byte.
+    Pipe(PipeLink),
+    /// The user's own browser, over its consented loopback WebSocket (`BU12`).
+    Socket(WebSocket),
+}
+
+struct PipeLink {
     reader: BufReader<PipeReader>,
     writer: PipeWriter,
     frame: Vec<u8>,
     discarding_frame: bool,
-    next_id: u64,
-    failed: bool,
+}
+
+impl PipeLink {
+    fn new(reader: PipeReader, writer: PipeWriter) -> Self {
+        Self {
+            reader: BufReader::new(reader),
+            writer,
+            frame: Vec::new(),
+            discarding_frame: false,
+        }
+    }
 }
 
 impl DevToolsPipe {
@@ -45,14 +69,40 @@ impl DevToolsPipe {
         Ok((
             child,
             Self {
-                reader: BufReader::new(reader),
-                writer,
-                frame: Vec::new(),
-                discarding_frame: false,
+                link: Link::Pipe(PipeLink::new(reader, writer)),
                 next_id: 1,
                 failed: false,
             },
         ))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_pipes(reader: PipeReader, writer: PipeWriter) -> io::Result<Self> {
+        set_nonblocking(writer.as_raw_fd())?;
+        set_nonblocking(reader.as_raw_fd())?;
+        Ok(Self {
+            link: Link::Pipe(PipeLink::new(reader, writer)),
+            next_id: 1,
+            failed: false,
+        })
+    }
+
+    /// Gives back the raw pipe ends, so a test can bridge them to a loopback WebSocket.
+    #[cfg(test)]
+    pub(crate) fn into_pipes(self) -> (PipeReader, PipeWriter) {
+        match self.link {
+            Link::Pipe(link) => (link.reader.into_inner(), link.writer),
+            Link::Socket(_) => panic!("not a pipe connection"),
+        }
+    }
+
+    /// A DevTools connection over an already open, validated WebSocket (an attached browser).
+    pub(crate) fn from_socket(socket: WebSocket) -> Self {
+        Self {
+            link: Link::Socket(socket),
+            next_id: 1,
+            failed: false,
+        }
     }
 
     /// Sends a command and returns the ID to match with its reply. A flattened target command
@@ -78,9 +128,15 @@ impl DevToolsPipe {
                 "DevTools command exceeds the pipe frame limit",
             ));
         }
-        frame.push(0);
-        if let Err(error) = write_frame(&mut self.writer, &frame, deadline) {
-            // A partial command cannot be removed from the pipe.
+        let sent = match &mut self.link {
+            Link::Pipe(link) => {
+                frame.push(0);
+                write_frame(&mut link.writer, &frame, deadline)
+            }
+            Link::Socket(socket) => socket.send_text(&frame, deadline),
+        };
+        if let Err(error) = sent {
+            // A partial command cannot be removed from the pipe or the socket.
             self.failed = true;
             return Err(error);
         }
@@ -92,7 +148,21 @@ impl DevToolsPipe {
     /// through the frame's delimiter, then resumes reading messages.
     pub fn receive(&mut self, deadline: Instant) -> io::Result<Value> {
         self.check_connection()?;
-        match self.read_frame(deadline) {
+        let frame = match &mut self.link {
+            Link::Pipe(link) => link.read_frame(deadline),
+            Link::Socket(socket) => socket.receive(deadline).and_then(|bytes| {
+                bytes
+                    .map(|bytes| match serde_json::from_slice::<Value>(&bytes) {
+                        Ok(value) if value.is_object() => Ok(value),
+                        _ => Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "Malformed DevTools message",
+                        )),
+                    })
+                    .transpose()
+            }),
+        };
+        match frame {
             Ok(Some(message)) => Ok(message),
             Ok(None) => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -159,7 +229,9 @@ impl DevToolsPipe {
         }
         Ok(())
     }
+}
 
+impl PipeLink {
     fn read_frame(&mut self, deadline: Instant) -> io::Result<Option<Value>> {
         loop {
             let buffer = loop {
@@ -296,10 +368,7 @@ mod tests {
         set_nonblocking(writer.as_raw_fd()).unwrap();
         (
             DevToolsPipe {
-                reader: BufReader::new(reader),
-                writer,
-                frame: Vec::new(),
-                discarding_frame: false,
+                link: Link::Pipe(PipeLink::new(reader, writer)),
                 next_id: 1,
                 failed: false,
             },
