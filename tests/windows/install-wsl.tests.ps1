@@ -65,16 +65,16 @@ function Ids($Plan) { return (@($Plan | ForEach-Object { $_.Id }) -join ",") }
 $Cfg = "C:\Users\x\.wslconfig"
 $Fresh0 = @{ Enabled = $false; Reboot = $false; Present = $false }
 $Plan0 = Get-WslPlan $Fresh0 "ragon-wsl-amd64.tar.gz" "D:\wsl\Ragon" $Cfg 8
-Check "a fresh PC: enable, one restart, then the rest" (Ids $Plan0) "enable,restart,wslconfig,version,import,verify"
+Check "a fresh PC: enable, one restart, then the rest" (Ids $Plan0) "enable,restart,wslconfig,import,verify"
 Check "nothing before the restart is marked as later" (@($Plan0 | Where-Object { $_.After -eq "" } | ForEach-Object { $_.Id }) -join ",") "enable,restart"
-Check "everything after it is" (@($Plan0 | Where-Object { $_.After -eq "restart" } | ForEach-Object { $_.Id }) -join ",") "wslconfig,version,import,verify"
+Check "everything after it is" (@($Plan0 | Where-Object { $_.After -eq "restart" } | ForEach-Object { $_.Id }) -join ",") "wslconfig,import,verify"
 Check "the plan says the installer never restarts" ([bool](@($Plan0 | Where-Object { $_.Id -eq "restart" })[0].Text -match "never restarts")) $true
 $Plan1 = Get-WslPlan @{ Enabled = $true; Reboot = $false; Present = $false } "ragon-wsl-amd64.tar.gz" "D:\wsl\Ragon" $Cfg 8
-Check "after the restart: no enable, no restart, import" (Ids $Plan1) "wslconfig,version,import,verify"
+Check "after the restart: no enable, no restart, import" (Ids $Plan1) "wslconfig,import,verify"
 $Plan2 = Get-WslPlan @{ Enabled = $true; Reboot = $true; Present = $false } "t" "d" $Cfg 8
-Check "a restart already pending is asked for" (Ids $Plan2) "restart,wslconfig,version,import,verify"
+Check "a restart already pending is asked for" (Ids $Plan2) "restart,wslconfig,import,verify"
 $Plan3 = Get-WslPlan @{ Enabled = $true; Reboot = $false; Present = $true } "t" "d" $Cfg 8
-Check "an existing distribution is kept, never imported over" (Ids $Plan3) "wslconfig,version,keep,verify"
+Check "an existing distribution is kept, never imported over" (Ids $Plan3) "wslconfig,keep,verify"
 Check "the import line names the distribution, the folder and the tarball" ($Plan1 | Where-Object { $_.Id -eq "import" }).Text "wsl --import Ragon D:\wsl\Ragon ragon-wsl-amd64.tar.gz --version 2"
 Check "the config line names the memory" ([bool](($Plan1 | Where-Object { $_.Id -eq "wslconfig" }).Text -match "memory=8GB and networkingMode=mirrored")) $true
 
@@ -83,17 +83,31 @@ $Temp = Join-Path ([IO.Path]::GetTempPath()) ("ragon-wsl-test-" + [Guid]::NewGui
 New-Item -ItemType Directory -Path $Temp | Out-Null
 try {
     $Log = Join-Path $Temp "wsl.log"
-    $env:RAGON_FAKE_LOG = $Log
+    $FailureMode = Join-Path $Temp "failure.txt"
+    $StageRoot = Join-Path $Temp "protected"
+    [void][IO.Directory]::CreateDirectory($StageRoot)
     $Fake = Join-Path $Temp "wsl-fake.ps1"
     Set-Content -Path $Fake -Encoding ASCII -Value @(
         '$a = $args -join " "',
-        'Add-Content -Path $env:RAGON_FAKE_LOG -Value "wsl $a"',
-        'if ($env:FAKE_WSL_FAIL -and $a -like "*$($env:FAKE_WSL_FAIL)*") { Write-Output "boom"; exit 5 }',
+        'Add-Content -LiteralPath (Join-Path $PSScriptRoot "wsl.log") -Value "wsl $a"',
+        'if ($args[0] -eq "--import") {',
+        '    $inputFile = $args[3]',
+        '    $sha = (Get-FileHash -LiteralPath $inputFile -Algorithm SHA256).Hash',
+        '    $locked = "untested"',
+        '    if ([Environment]::OSVersion.Platform -eq "Win32NT") {',
+        '        try { $f = [IO.File]::Open($inputFile, "Open", "Write", "ReadWrite"); $f.Dispose(); $locked = "no" }',
+        '        catch [IO.IOException] { $locked = "yes" }',
+        '    }',
+        '    [IO.File]::WriteAllLines((Join-Path $PSScriptRoot "seen.txt"), [string[]]@($inputFile,$sha,$locked))',
+        '}',
+        '$mode = Join-Path $PSScriptRoot "failure.txt"',
+        'if ([IO.File]::Exists($mode) -and $a.Contains([IO.File]::ReadAllText($mode))) { Write-Output "boom"; exit 5 }',
         'exit 0')
     $Tools = @{ Wsl = $Fake }
     $Calls = New-Object Collections.ArrayList
     $State = @{ Enabled = $false; Reboot = $false; Distro = $false }
     $Hooks = @{
+        StageRoot = $StageRoot
         WslEnabled = { $State.Enabled }.GetNewClosure()
         RebootPending = { $State.Reboot }.GetNewClosure()
         DistroPresent = { param($Name) [void]$Calls.Add("present?$Name"); $State.Distro }.GetNewClosure()
@@ -127,51 +141,119 @@ try {
     $Cfg = Join-Path $Temp ".wslconfig"
     $Dir = Join-Path $Temp "wsl\Ragon"
     $Tar = Join-Path $Temp "ragon-wsl-amd64.tar.gz"
+    [IO.File]::WriteAllText($Tar, "tarball-bytes")
+    $TarSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $Tar).Hash.ToLower()
     $Hooks.DistroPresent = { param($Name) $Log2 = Get-Content -ErrorAction SilentlyContinue $Log; [bool]($Log2 -like "wsl --import*") -and -not [bool]($Log2 -like "wsl --unregister*") }.GetNewClosure()
-    $Result = Invoke-WslImport $Tar $Dir $Cfg 8 $Tools $Hooks
+    $Result = Invoke-WslImport $Tar $Dir $Cfg 8 $Tools $Hooks $TarSha
     Check "a fresh import reports it imported" $Result $true
     Check ".wslconfig is written" ([IO.File]::ReadAllText($Cfg)) (Crlf @("[wsl2]", "memory=8GB", "networkingMode=mirrored"))
     Check "no backup when there was no file" (Test-Path "$Cfg.ragon-old") $false
     Check "the import folder is made" (Test-Path $Dir) $true
     $Wsl = @(Get-Content $Log)
-    Check "wsl calls, in order" ($Wsl -join "|") "wsl --set-default-version 2|wsl --import Ragon $Dir $Tar --version 2|wsl -d Ragon --exec /bin/true"
+    $Seen = [IO.File]::ReadAllLines((Join-Path $Temp "seen.txt"))
+    Check "the importer opens the protected copy" ([IO.Path]::GetDirectoryName($Seen[0])) $StageRoot
+    Check "the imported bytes match the signed fixture" $Seen[1].ToLower() $TarSha
+    if ([Environment]::OSVersion.Platform -eq "Win32NT") {
+        Check "the staged file denies writes while WSL reads" $Seen[2] "yes"
+    }
+    Check "the staged copy is removed after import" (Test-Path -LiteralPath $Seen[0]) $false
+    Check "wsl calls, in order" ($Wsl -join "|") "wsl --import Ragon $Dir $($Seen[0]) --version 2|wsl -d Ragon --exec /bin/true"
 
     # A second run over an existing distribution: kept, never imported again.
     Remove-Item $Log
     $Hooks.DistroPresent = { param($Name) $true }
     $Result = Invoke-WslImport $Tar $Dir $Cfg 8 $Tools $Hooks
     Check "an existing distribution reports kept" $Result $false
-    Check "and is only asked to answer" (@(Get-Content $Log) -join "|") "wsl --set-default-version 2|wsl -d Ragon --exec /bin/true"
+    Check "and is only asked to answer" (@(Get-Content $Log) -join "|") "wsl -d Ragon --exec /bin/true"
 
     # The user's own .wslconfig is kept beside the new one.
     Remove-Item $Log
     [IO.File]::WriteAllText($Cfg, (Crlf @("[wsl2]", "processors=4")))
     Remove-Item "$Cfg.ragon-old" -ErrorAction SilentlyContinue
-    [void](Invoke-WslImport $Tar $Dir $Cfg 12 $Tools $Hooks)
+    [void](Invoke-WslImport $Tar $Dir $Cfg 12 $Tools $Hooks $TarSha)
     Check "the user's file is saved once" ([IO.File]::ReadAllText("$Cfg.ragon-old")) (Crlf @("[wsl2]", "processors=4"))
     Check "their key stays, ours are set" ([IO.File]::ReadAllText($Cfg)) (Crlf @("[wsl2]", "processors=4", "memory=12GB", "networkingMode=mirrored"))
     [IO.File]::WriteAllText($Cfg, (Crlf @("[wsl2]", "processors=4", "memory=1GB")))
-    [void](Invoke-WslImport $Tar $Dir $Cfg 8 $Tools $Hooks)
+    [void](Invoke-WslImport $Tar $Dir $Cfg 8 $Tools $Hooks $TarSha)
     Check "the saved copy is not overwritten by a later change" ([IO.File]::ReadAllText("$Cfg.ragon-old")) (Crlf @("[wsl2]", "processors=4"))
 
     # A failed import removes the half-made distribution and says why; a failed first command too.
     Remove-Item $Log
-    $env:FAKE_WSL_FAIL = "--import"
+    [IO.File]::WriteAllText($FailureMode, "--import")
     $Hooks.DistroPresent = { param($Name) [bool]((Get-Content -ErrorAction SilentlyContinue $Log) -like "wsl --import*") }.GetNewClosure()
     $Dir2 = Join-Path $Temp "wsl\Failed"
-    Throws "a failing import is reported" { Invoke-WslImport $Tar $Dir2 $Cfg 8 $Tools $Hooks } "failed \(5\): boom"
-    Check "and what it made is unregistered" ([bool]((Get-Content $Log) -contains "wsl --unregister Ragon")) $true
-    Remove-Item Env:\FAKE_WSL_FAIL
+    Throws "a failing import is reported" { Invoke-WslImport $Tar $Dir2 $Cfg 8 $Tools $Hooks $TarSha } "failed \(5\): boom"
+    Check "a distribution registered concurrently is preserved" ([bool]((Get-Content $Log) -contains "wsl --unregister Ragon")) $false
+    Remove-Item $FailureMode
     Remove-Item $Log
-    $env:FAKE_WSL_FAIL = "--exec"
-    Throws "a distribution that does not answer is reported" { Invoke-WslImport $Tar $Dir $Cfg 8 $Tools @{ DistroPresent = { param($Name) $true } } } "failed \(5\)"
-    Remove-Item Env:\FAKE_WSL_FAIL
+    [IO.File]::WriteAllText($FailureMode, "--exec")
+    Throws "a distribution that does not answer is reported" { Invoke-WslImport $Tar $Dir $Cfg 8 $Tools @{ DistroPresent = { param($Name) $true } } $TarSha } "failed \(5\)"
+    Remove-Item $FailureMode
+
+    # A tarball swapped after it was checked, or a missing checksum: nothing is imported.
+    Remove-Item $Log
+    $Hooks.DistroPresent = { param($Name) $false }
+    [IO.File]::WriteAllText($Tar, "swapped-bytes")
+    Throws "a swapped tarball is refused" { Invoke-WslImport $Tar (Join-Path $Temp "wsl\Swapped") $Cfg 8 $Tools $Hooks $TarSha } "changed after it was checked"
+    Throws "a missing checksum is refused" { Invoke-WslImport $Tar (Join-Path $Temp "wsl\Swapped") $Cfg 8 $Tools $Hooks "" } "no signed checksum"
+    $FreshCfg = Join-Path $Temp "fresh-config"
+    $SavedLimit = $WslMaxTarBytes
+    try {
+        $WslMaxTarBytes = 2
+        Throws "an oversized tarball is refused before configuration" { Invoke-WslImport $Tar $Dir $FreshCfg 8 $Tools $Hooks $TarSha } "size limit"
+    } finally { $WslMaxTarBytes = $SavedLimit }
+    Throws "a missing tarball is refused" { Invoke-WslImport (Join-Path $Temp "absent") $Dir $FreshCfg 8 $Tools $Hooks $TarSha } "missing or is a link"
+    $LinkedRoot = Join-Path $Temp "linked"
+    $LinkType = if ([Environment]::OSVersion.Platform -eq "Win32NT") { "Junction" } else { "SymbolicLink" }
+    New-Item -ItemType $LinkType -Path $LinkedRoot -Target $StageRoot | Out-Null
+    try {
+        $Hooks.StageRoot = $LinkedRoot
+        Throws "a linked staging root is refused" { Invoke-WslImport $Tar $Dir $FreshCfg 8 $Tools $Hooks $TarSha } "staging directory"
+    } finally {
+        $Hooks.StageRoot = $StageRoot
+        [IO.Directory]::Delete($LinkedRoot)
+    }
+    Check "rejected inputs never create the configuration" (Test-Path $FreshCfg) $false
+    Check "no command is dispatched for a rejected tarball" (Test-Path $Log) $false
+    Check "no rejected import folder is made" (Test-Path (Join-Path $Temp "wsl\Swapped")) $false
+    Check "no staged file remains after failure" (@(Get-ChildItem -Force $StageRoot).Count) 0
+
+    $Large = Join-Path $Temp "large.wslconfig"
+    [IO.File]::WriteAllText($Large, ("x" * 65537))
+    Throws "oversized config is refused" { Set-WslUserConfig $Large 8 } "size limit"
+    Check "oversized config stays intact" ([IO.FileInfo]::new($Large).Length) 65537
+    Check "no backup written on overflow" (Test-Path "$Large.ragon-old") $false
+    $ConfigAlias = Join-Path $Temp "cfg-alias"
+    New-Item -ItemType $LinkType -Path $ConfigAlias -Target $StageRoot | Out-Null
+    Throws "linked config parent is refused" { Set-WslUserConfig (Join-Path $ConfigAlias ".wslconfig") 8 } "is a link"
+    Check "no config written through a link" (Test-Path (Join-Path $StageRoot ".wslconfig")) $false
+
+    # Hold the registration mutex on a different thread while the installer enters.
+    $Ready = New-Object Threading.ManualResetEventSlim($false)
+    $Release = New-Object Threading.ManualResetEventSlim($false)
+    $Worker = [PowerShell]::Create()
+    [void]$Worker.AddScript({
+        param($Ready, $Release)
+        $Lock = [Threading.Mutex]::new($false, "Global\Ragon.Wsl.Install")
+        try {
+            [void]$Lock.WaitOne()
+            $Ready.Set()
+            [void]$Release.Wait(30000)
+        } finally { $Lock.ReleaseMutex(); $Lock.Dispose() }
+    }).AddArgument($Ready).AddArgument($Release)
+    $Run = $Worker.BeginInvoke()
+    try {
+        if (-not $Ready.Wait(10000)) { throw "fixture failed to acquire mutex" }
+        $Hooks.DistroPresent = { throw "registration inspected while another installer owns the mutex" }
+        Throws "second installer stops before dispatch" { Invoke-WslImport $Tar $Dir $FreshCfg 8 $Tools $Hooks $TarSha } "another .*install"
+        Check "contended install writes nothing" (Test-Path -LiteralPath $FreshCfg) $false
+    } finally {
+        $Release.Set(); $Worker.EndInvoke($Run); $Worker.Dispose(); $Release.Dispose(); $Ready.Dispose()
+    }
 
     # The dry run's list of node steps exists and is not empty.
     Check "the node steps are listed for the dry run" ($NodeInstallStepTexts.Count -ge 3) $true
 } finally {
-    Remove-Item Env:\RAGON_FAKE_LOG -ErrorAction SilentlyContinue
-    Remove-Item Env:\FAKE_WSL_FAIL -ErrorAction SilentlyContinue
     Remove-Item -Recurse -Force -Path $Temp -ErrorAction SilentlyContinue
 }
 Write-Host "$($Count - $Failures) of $Count checks passed"
