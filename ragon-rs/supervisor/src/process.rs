@@ -348,4 +348,120 @@ mod tests {
         assert!(!gone(pid));
         let _ = std::process::Command::new("kill").args(["-KILL", &pid.to_string()]).status();
     }
+
+    fn sh(script: &str) -> ChildEngine {
+        ChildEngine::new("/bin/sh".into(), vec!["-c".into(), script.into()], None).unwrap()
+    }
+
+    fn wait_exit(child: &mut ChildEngine) -> i32 {
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(code) = child.try_wait().unwrap() {
+                return code;
+            }
+            assert!(Instant::now() < until, "the program did not exit");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Starts a shell that backgrounds a `sleep 300`, writes its pid to a file and waits; returns
+    /// the engine and the sleeper's pid.
+    fn with_sleeper(tag: &str, reap_tree: bool) -> (ChildEngine, u32) {
+        let dir = std::env::temp_dir().join(format!("proc-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("pid");
+        let _ = std::fs::remove_file(&file);
+        let mut child = sh(&format!("sleep 300 & echo $! > {}; wait", file.display()));
+        child.reap_tree = reap_tree;
+        child.start().unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        let pid = loop {
+            if let Some(pid) = std::fs::read_to_string(&file).ok().and_then(|t| t.trim().parse::<u32>().ok()) {
+                break pid;
+            }
+            assert!(Instant::now() < until, "no pid written");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let _ = std::fs::remove_dir_all(&dir);
+        (child, pid)
+    }
+
+    fn wait_gone(pid: u32) {
+        let until = Instant::now() + Duration::from_secs(5);
+        while !gone(pid) {
+            assert!(Instant::now() < until, "{pid} still runs");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn end(pid: u32) {
+        let _ = std::process::Command::new("kill").args(["-KILL", &pid.to_string()]).status();
+    }
+
+    #[test]
+    fn the_descriptors_env_reaches_the_program_on_top_of_the_supervisors() {
+        let mut child = sh("test \"$SIDECAR_GAP_A\" = one && test \"$SIDECAR_GAP_B\" = two");
+        child.env = vec![("SIDECAR_GAP_A".into(), "one".into()), ("SIDECAR_GAP_B".into(), "two".into())];
+        child.start().unwrap();
+        assert_eq!(wait_exit(&mut child), 0);
+        let mut bare = sh("test \"$SIDECAR_GAP_A\" = one");
+        bare.start().unwrap();
+        assert_eq!(wait_exit(&mut bare), 1);
+    }
+
+    #[test]
+    fn capture_pipes_both_streams_to_the_caller_and_hands_them_over_once() {
+        use std::io::Read;
+        let mut child = sh("echo to-out; echo to-err >&2");
+        child.capture = true;
+        child.start().unwrap();
+        let (mut out, mut err) = child.take_output().expect("piped output");
+        assert!(child.take_output().is_none(), "the pipes are handed over once");
+        let (mut o, mut e) = (String::new(), String::new());
+        out.read_to_string(&mut o).unwrap();
+        err.read_to_string(&mut e).unwrap();
+        assert_eq!((o.trim(), e.trim()), ("to-out", "to-err"));
+        assert_eq!(wait_exit(&mut child), 0);
+        let mut plain = sh("exit 0");
+        plain.start().unwrap();
+        assert!(plain.take_output().is_none());
+        wait_exit(&mut plain);
+    }
+
+    #[test]
+    fn ask_to_end_without_a_running_program_sends_nothing() {
+        let mut child = sh("exit 0");
+        assert!(!child.ask_to_end());
+    }
+
+    #[test]
+    fn ask_to_end_sends_sigterm_to_the_whole_group_of_a_reaped_tree() {
+        let (mut child, sleeper) = with_sleeper("term-tree", true);
+        assert!(child.ask_to_end());
+        wait_exit(&mut child);
+        wait_gone(sleeper);
+    }
+
+    #[test]
+    fn ask_to_end_signals_only_the_program_when_the_tree_is_not_reaped() {
+        let (mut child, sleeper) = with_sleeper("term-one", false);
+        assert!(child.ask_to_end());
+        wait_exit(&mut child);
+        assert!(!gone(sleeper), "the sleeper was not signalled");
+        end(sleeper);
+    }
+
+    #[test]
+    fn kill_ends_the_group_of_a_reaped_tree_and_only_the_program_otherwise() {
+        let (mut child, sleeper) = with_sleeper("kill-tree", true);
+        child.kill().unwrap();
+        wait_gone(sleeper);
+        assert_eq!(child.try_wait().unwrap(), Some(-1));
+
+        let (mut child, sleeper) = with_sleeper("kill-one", false);
+        child.kill().unwrap();
+        assert!(!gone(sleeper), "a plain engine kill leaves the grandchild");
+        end(sleeper);
+        child.kill().unwrap();
+    }
 }
