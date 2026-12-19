@@ -73,12 +73,14 @@ fn holder(home: &Path, id: &str) -> String {
         .unwrap_or_else(|| id.to_string())
 }
 
-/// Checks both certificates against the held pins and stores nothing. A bundle that claims an id
-/// this computer holds under another certificate is refused, naming the node that holds it.
-pub(crate) fn check_bundle_pins(home: &Path, id: &str, gate: &str, web: &str) -> anyhow::Result<()> {
+/// Checks both certificates against the held pins under one lock and, when `store` is set, writes
+/// the missing ones before releasing it. A bundle that claims an id this computer holds under
+/// another certificate is refused, naming the node that holds it.
+fn bundle_pins_locked(home: &Path, id: &str, gate: &str, web: &str, store: bool) -> anyhow::Result<()> {
     let target = path(home, id);
     let _lock = lock_pins(&target)?;
-    for (path, pem) in [(&target, gate), (&target.with_file_name("web-ca.pem"), web)] {
+    let pairs = [(&target, gate), (&target.with_file_name("web-ca.pem"), web)];
+    for (path, pem) in &pairs {
         if !pem.is_empty() && held_matches(path, pem)? == Some(false) {
             anyhow::bail!(
                 "The join file's certificate for {id} differs from the one this computer holds for {}. Nothing was changed; \
@@ -87,20 +89,25 @@ pub(crate) fn check_bundle_pins(home: &Path, id: &str, gate: &str, web: &str) ->
             );
         }
     }
-    Ok(())
-}
-
-/// Check both certificates before adding either. An old bundle cannot erase a held pin.
-pub(crate) fn bundle_pins(home: &Path, id: &str, gate: &str, web: &str) -> anyhow::Result<()> {
-    check_bundle_pins(home, id, gate, web)?;
-    let target = path(home, id);
-    let _lock = lock_pins(&target)?;
-    for (path, pem) in [(&target, gate), (&target.with_file_name("web-ca.pem"), web)] {
-        if !pem.is_empty() && held_matches(path, pem)?.is_none() {
-            write_private(path, pem.as_bytes())?;
+    if store {
+        for (path, pem) in &pairs {
+            if !pem.is_empty() && held_matches(path, pem)?.is_none() {
+                write_private(path, pem.as_bytes())?;
+            }
         }
     }
     Ok(())
+}
+
+/// Checks both certificates against the held pins and stores nothing.
+pub(crate) fn check_bundle_pins(home: &Path, id: &str, gate: &str, web: &str) -> anyhow::Result<()> {
+    bundle_pins_locked(home, id, gate, web, false)
+}
+
+/// Check both certificates before adding either, under one lock, so a refusal and a write cannot
+/// be split by another join. An old bundle cannot erase a held pin.
+pub(crate) fn bundle_pins(home: &Path, id: &str, gate: &str, web: &str) -> anyhow::Result<()> {
+    bundle_pins_locked(home, id, gate, web, true)
 }
 
 /// Forgets the node's local web and gate pins. Returns whether a pin was removed.

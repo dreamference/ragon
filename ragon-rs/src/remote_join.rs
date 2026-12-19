@@ -1609,14 +1609,37 @@ fn run_steps(purpose: &str, steps: &[Vec<String>]) -> Result<(), String> {
 /// client installed before (`staged` is the copy of it) is replaced, never joined by a second.
 /// `stage` writes the bundle's CA to `ca` first (the client's own join; setup's CA is already there).
 fn install_ca_entry(os: &str, ca: &Path, bundle: &Bundle, stage: bool) -> Result<(), String> {
+    install_ca_entry_with(os, ca, bundle, stage, &mut |purpose, steps| run_steps(purpose, steps))
+}
+
+/// `install_ca_entry` with the step runner injected. The staged copy is the record of which CA this
+/// client installed, so the bundle's CA goes to a temporary file next to it, the steps run against
+/// that file, and it replaces the staged copy only when they succeed: after a failed step the old
+/// copy still says what the store holds, and a retry installs again.
+fn install_ca_entry_with(os: &str, ca: &Path, bundle: &Bundle, stage: bool, run: &mut dyn FnMut(&str, &[Vec<String>]) -> Result<(), String>) -> Result<(), String> {
     let old = std::fs::read_to_string(ca).ok().filter(|_| stage);
+    let mut pending = None;
     if stage {
-        std::fs::write(ca, format!("{}\n", bundle.ca.trim_end())).map_err(|error| error.to_string())?;
+        let mut name = ca.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+        name.push(".new");
+        let temp = ca.with_file_name(name);
+        std::fs::write(&temp, format!("{}\n", bundle.ca.trim_end())).map_err(|error| error.to_string())?;
+        pending = Some(temp);
     }
-    let new = std::fs::read_to_string(ca).map_err(|error| error.to_string())?;
-    let steps = ca_entry::install_steps(os, ca, &bundle.node, linux_tool(), old.as_deref(), new.trim_end())?;
-    run_steps("🔐 The node's CA goes into this system's trust store as its one entry (name-constrained to the box and the overlay)", &steps)
-        .map_err(|error| format!("{error}; the pin was not stored. As an administrator run:\n{}", ca_entry::printable(&steps)))
+    let source = pending.as_deref().unwrap_or(ca);
+    let result = std::fs::read_to_string(source).map_err(|error| error.to_string()).and_then(|new| {
+        let steps = ca_entry::install_steps(os, source, &bundle.node, linux_tool(), old.as_deref(), new.trim_end())?;
+        run("🔐 The node's CA goes into this system's trust store as its one entry (name-constrained to the box and the overlay)", &steps)
+            .map_err(|error| format!("{error}; the pin was not stored. As an administrator run:\n{}", ca_entry::printable(&steps)))
+    });
+    match (result, pending) {
+        (Ok(()), Some(temp)) => std::fs::rename(&temp, ca).map_err(|error| error.to_string()),
+        (Err(error), Some(temp)) => {
+            let _ = std::fs::remove_file(&temp);
+            Err(error)
+        }
+        (result, None) => result,
+    }
 }
 
 /// `ragon node remote reset-pin [--node <id>]`: the shown root step takes the id's remote-access CA
@@ -3778,6 +3801,25 @@ mod tests {
         assert!(!crate::auth::pin::path(home.path(), NODE_ID).exists());
         pin_only_rejoin_with(home.path(), &bundle, &mut |_| Ok(())).unwrap();
         assert!(crate::auth::pin::path(home.path(), NODE_ID).exists());
+    }
+
+    #[test]
+    fn a_failed_root_step_leaves_the_staged_ca_and_a_retry_installs() {
+        let folder = tempfile::tempdir().unwrap();
+        let staged = folder.path().join("node-ca.crt");
+        std::fs::write(&staged, format!("{}\n", GOOD_CA.trim_end())).unwrap();
+        let mut bundle = parse_bundle(&bundle_text(), "", true).unwrap();
+        bundle.ca = node_web_ca();
+        assert_ne!(ca_entry::thumbprint(&bundle.ca), ca_entry::thumbprint(GOOD_CA));
+        let mut failing = |_: &str, _: &[Vec<String>]| Err::<(), String>("sudo refused".into());
+        assert!(install_ca_entry_with("darwin", &staged, &bundle, true, &mut failing).is_err());
+        assert_eq!(std::fs::read_to_string(&staged).unwrap().trim(), GOOD_CA.trim(), "the old CA stays staged");
+        assert!(!folder.path().join("node-ca.crt.new").exists(), "no temporary file is left");
+        let mut ran = Vec::new();
+        install_ca_entry_with("darwin", &staged, &bundle, true, &mut |_, steps| { ran.extend(steps.to_vec()); Ok(()) }).unwrap();
+        let old_print = ca_entry::thumbprint(GOOD_CA).unwrap();
+        assert!(ran.iter().any(|step| step.join(" ").contains(&old_print)), "the retry still deletes the old entry: {ran:?}");
+        assert_eq!(std::fs::read_to_string(&staged).unwrap().trim(), bundle.ca.trim(), "the new CA is staged after success");
     }
 
     #[test]
