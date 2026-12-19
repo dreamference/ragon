@@ -16,6 +16,7 @@ base64 = { workspace = true }
 ragon-airgapped = { path = "../airgapped" }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 toml = { workspace = true }
 url = { workspace = true }
 
