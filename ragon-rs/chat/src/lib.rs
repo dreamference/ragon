@@ -24,6 +24,8 @@ pub mod lines;
 pub mod matrix;
 mod matrix_node;
 mod matrix_sidecar;
+pub mod relay;
+pub mod relay_client;
 pub mod render;
 pub mod repo_notice;
 pub mod sidecar;
