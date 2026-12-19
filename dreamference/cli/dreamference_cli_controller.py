@@ -1719,6 +1719,9 @@ class DreamferenceCLIController:
         agent_table.add_row("Continue IDE Runtime", continue_str)
         agent_table.add_row("OpenHands Docker Runtime", openhands_str)
         agent_table.add_row("ragon agent", codex_str)
+        remote_row = cls._remote_access_status()
+        if remote_row:
+            agent_table.add_row("Remote Access", remote_row)
         # With no config file anywhere, the resolver names where one *would* be written (the
         # current directory), which read as though settings were being loaded from there.
         config_path = str(config.config_file_path)
@@ -1726,6 +1729,23 @@ class DreamferenceCLIController:
             config_path += " (not present; built-in defaults)"
         agent_table.add_row("Ragon Config Path", config_path)
         return agent_table
+
+    @classmethod
+    def _remote_access_status(cls) -> str:
+        """The `Remote Access` row of `ragon-admin status` (REMOTE_ACCESS §13.2).
+
+        Returns:
+            str: The box, the overlay name and the tunnel's state; empty on a node that never ran
+            `ragon-admin remote setup`, which shows no row at all (§9.6).
+        """
+        from dreamference.remote.remote_access import RemoteAccess
+
+        facts = RemoteAccess.summary()
+        if not facts.get("set_up"):
+            return ""
+        if facts.get("box_only"):
+            return f"{facts['dns_name']} (box only: ragon-admin remote status)"
+        return f"{facts['dns_name']}, {facts.get('overlay_name')}, tunnel {facts['tunnel']}"
 
     @classmethod
     def _context_index_table(cls, ctx_summary: "dict[str, Any]") -> "Table":
