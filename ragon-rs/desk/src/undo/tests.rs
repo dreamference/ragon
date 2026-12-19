@@ -1546,3 +1546,37 @@ fn undo_restores_case_and_normalization_renamed_entries_and_protects_oversized_c
     ));
     assert_eq!(fs::read(&upper).unwrap(), big);
 }
+
+#[test]
+fn snapshot_if_changed_reuses_the_latest_snapshot_only_for_the_same_task_and_state() {
+    let fx = Fixture::new();
+    let store = fx.store();
+    fs::write(fx.folder.join("a.txt"), b"one").unwrap();
+
+    let first = store.snapshot_if_changed_at(Some("t"), None, 100).unwrap();
+    let again = store.snapshot_if_changed_at(Some("t"), None, 101).unwrap();
+    assert_eq!(first.snapshot.id, again.snapshot.id);
+    assert_eq!(first.snapshot.created_at, again.snapshot.created_at);
+    assert!(again.dropped_ids.is_empty());
+    assert_eq!(store.list().unwrap().len(), 1);
+
+    // A plain snapshot never deduplicates.
+    let plain = store.snapshot_at(Some("t"), None, 102).unwrap();
+    assert_ne!(plain.snapshot.id, first.snapshot.id);
+
+    // The same state under another task is a new snapshot.
+    let other = store.snapshot_if_changed_at(Some("u"), None, 103).unwrap();
+    assert_ne!(other.snapshot.id, plain.snapshot.id);
+    assert_eq!(other.snapshot.task_id, "u");
+
+    // A changed folder is a new snapshot, and so is an added empty directory.
+    fs::write(fx.folder.join("a.txt"), b"two").unwrap();
+    let changed = store.snapshot_if_changed_at(Some("u"), None, 104).unwrap();
+    assert_ne!(changed.snapshot.id, other.snapshot.id);
+    fs::create_dir(fx.folder.join("empty")).unwrap();
+    let dir = store.snapshot_if_changed_at(Some("u"), None, 105).unwrap();
+    assert_ne!(dir.snapshot.id, changed.snapshot.id);
+    let same = store.snapshot_if_changed_at(Some("u"), None, 106).unwrap();
+    assert_eq!(same.snapshot.id, dir.snapshot.id);
+    assert_eq!(store.list().unwrap().len(), 5);
+}
