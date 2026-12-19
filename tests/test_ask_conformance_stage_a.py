@@ -27,10 +27,9 @@ def seeded(tmp_path, monkeypatch):
 def test_rows_01_to_45_left_unstaged_are_exactly_these_and_say_why():
     why = {number: plan(CASES[number]) for number in MINE}
     left = {number: reason for number, reason in why.items() if reason}
-    # Rows 33 and 39 are staged: 33 needs no node state (it fails on the product's missing Models
-    # control, `gaps`), 39 is a selection.
-    assert not left
-    assert stage_a.gaps(CASES["33"]) in (None, stage_a.NO_MODELS_CONTROL)
+    # Row 33 is left out while the product has no Models control (`gaps`); 39 is a selection.
+    assert set(left) <= {"33"}
+    assert left.get("33") == stage_a.gaps(CASES["33"])
     # Row 01 is planned; whether the rig made its second node is told when it is staged.
     for number in ("01", "02", "41", "43", "45"):
         assert why[number] is None
@@ -122,3 +121,34 @@ def test_row_01_without_the_rig_s_second_node_is_not_staged(seeded):
         stage(home, CASES["01"], values)
     # Other rows need no member.
     stage(home, CASES["03"], values)
+
+
+def test_a_forge_on_row_gets_a_running_forge_and_the_next_row_does_not(seeded, ask_docker):
+    home, values = seeded
+    state = home / ".config" / "dreamference" / "forge" / "state.json"
+    stage(home, CASES["45"], values)
+    assert ask_docker.up and json.loads(state.read_text())["role"] == "record"
+    assert ("run", "-d", "--name", "ragon-forge", "--label", "ask-conformance=1", "busybox", "sleep", "86400") in ask_docker.calls
+    stage(home, CASES["02"], values)
+    assert not ask_docker.up
+
+
+def test_a_forge_on_row_is_not_staged_when_docker_has_nothing_to_run(seeded, ask_docker):
+    home, values = seeded
+    ask_docker.images = []
+    with pytest.raises(NotStagedError, match="no docker"):
+        stage(home, CASES["45"], values)
+
+
+def test_a_real_forge_container_is_never_removed_by_the_rig(seeded, ask_docker):
+    home, values = seeded
+    ask_docker.stopped = True  # a container of the forge's name the rig did not make
+    with pytest.raises(NotStagedError, match="not the rig's"):
+        stage(home, CASES["45"], values)
+    stage(home, CASES["02"], values)
+    assert not any(call[0] == "rm" for call in ask_docker.calls)
+
+
+def test_row_65s_group_is_the_one_its_words_name(seeded):
+    _, values = seeded
+    assert "Beta" in CASES["65"]["words"] and values["$group_b"].endswith("Beta")
