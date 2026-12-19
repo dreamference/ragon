@@ -44,6 +44,7 @@ def bounded_text(value: str, limit: int) -> bool:
 
 
 CLOUD_FILE: Final[str] = "cloud.json"
+STORE_DIR: Final[str] = "cloud-store"
 STATE_FILE: Final[str] = "cloud-state.json"
 NOTICES_FILE: Final[str] = "cloud-notices.json"
 NOTICES_MAX: Final[int] = 200
@@ -174,9 +175,20 @@ class CloudTasks:
             return False
         return isinstance(document, dict) and document.get("enabled") is True
 
+    def store_dir(self) -> Path:
+        """Writable subfolder for mutable state when present (Docker `:ro` gate), else `state_dir`."""
+        sub = self.state_dir / STORE_DIR
+        try:
+            info = sub.lstat()
+        except OSError:
+            return self.state_dir
+        return sub if stat.S_ISDIR(info.st_mode) else self.state_dir
+
     def load(self) -> dict[str, Any]:
         """The saved state; an absent file is empty, an unreadable one raises (fail closed)."""
-        path = self.state_dir / STATE_FILE
+        path = self.store_dir() / STATE_FILE
+        if not path.exists() and (self.state_dir / STATE_FILE).exists():
+            path = self.state_dir / STATE_FILE
         try:
             state = self.read_document(path, STATE_LIMIT)
         except FileNotFoundError:
@@ -188,7 +200,7 @@ class CloudTasks:
 
     def save(self, state: dict[str, Any]) -> None:
         """Write the state atomically with owner-only permissions."""
-        path = self.state_dir / STATE_FILE
+        path = self.store_dir() / STATE_FILE
         temp = path.with_name(f"{STATE_FILE}.{secrets.token_hex(4)}")
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
         descriptor = os.open(temp, flags, 0o600)
@@ -228,6 +240,25 @@ class CloudTasks:
         }
         self.save(state)
         return identifier
+
+    def remove_environment(self, identifier: str) -> bool:
+        """Remove an environment when it exists and no pending or running task uses it."""
+        if not isinstance(identifier, str) or not ID_RE.fullmatch(identifier):
+            return False
+        state = self.load()
+        if identifier not in state["environments"]:
+            return False
+        in_use = any(
+            isinstance(t, dict)
+            and t.get("environment_id") == identifier
+            and t.get("status") in (PENDING, RUNNING)
+            for t in state["tasks"].values()
+        )
+        if in_use:
+            return False
+        state["environments"].pop(identifier, None)
+        self.save(state)
+        return True
 
     @classmethod
     def environment_row(cls, environment: dict[str, Any], count: int) -> dict[str, Any]:
@@ -749,7 +780,7 @@ class CloudTasks:
     def load_notices(self) -> dict[str, Any]:
         """Read the bounded notice outbox; absent or unreadable starts fresh without failing a report."""
         try:
-            doc = self.read_document(self.state_dir / NOTICES_FILE, NOTICES_LIMIT)
+            doc = self.read_document(self.store_dir() / NOTICES_FILE, NOTICES_LIMIT)
         except (OSError, ValueError):
             return {"seq": 0, "items": []}
         seq = doc.get("seq") if isinstance(doc, dict) else None
@@ -765,7 +796,7 @@ class CloudTasks:
 
     def record_notice(self, task: dict[str, Any], now: float) -> None:
         """Append one bounded completion notice for `ragon web` and the messenger bridges (S24)."""
-        path = self.state_dir / NOTICES_FILE
+        path = self.store_dir() / NOTICES_FILE
         with contextlib.suppress(OSError, ValueError):
             if path.is_symlink():
                 return

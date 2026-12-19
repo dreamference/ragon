@@ -255,7 +255,12 @@ impl Server {
             .and_then(|p| p.parent())
             .and_then(|p| p.parent())
             .or_else(|| self.config.codex_home.parent())?;
-        Some(home.join(".local/state/dreamference/model-gate/cloud-notices.json"))
+        let gate_dir = home.join(".local/state/dreamference/model-gate");
+        let in_store = gate_dir.join("cloud-store/cloud-notices.json");
+        if gate_dir.join("cloud-store").is_dir() {
+            return Some(in_store);
+        }
+        Some(gate_dir.join("cloud-notices.json"))
     }
 
     pub fn ask_root(&self) -> PathBuf {
