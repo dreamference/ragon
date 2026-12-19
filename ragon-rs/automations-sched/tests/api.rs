@@ -414,7 +414,8 @@ fn apply_diff_and_discard_with_snapshot() {
     auto["cwds"] = json!([repo.to_string_lossy()]);
     assert_eq!(call(&rig, "POST", "/api/automations", &[], auto).status, 201);
 
-    let wt = work.path().join("wt-run-42");
+    let wt = rig._dir.path().join("session-worktrees").join("run-42");
+    std::fs::create_dir_all(wt.parent().unwrap()).unwrap();
     let branch = "automation/fix-answer/run-42";
     git_cmd(&repo, &["worktree", "add", "-q", wt.to_str().unwrap(), "-b", branch, "HEAD"]);
     // Uncommitted tracked edit + untracked file in the run's worktree (§4.4 step 7: nothing committed).
@@ -482,4 +483,129 @@ fn apply_diff_and_discard_with_snapshot() {
     let after_discard_diff = call(&rig, "GET", "/api/automations/runs/run-42/diff", &[], Value::Null);
     assert_eq!(after_discard_diff.status, 200);
     assert!(after_discard_diff.body["diff"].as_str().unwrap().contains("+added note"));
+}
+
+/// A repository with one commit, an automation over it, and a run record that the test edits.
+fn managed_rig(run: &str) -> (Rig, TempDir, std::path::PathBuf, std::path::PathBuf) {
+    let rig = rig();
+    let work = TempDir::new().unwrap();
+    let repo = work.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git_cmd(&repo, &["init", "-q"]);
+    std::fs::write(repo.join("lib.rs"), "one\n").unwrap();
+    git_cmd(&repo, &["add", "-A"]);
+    git_cmd(&repo, &["commit", "-q", "-m", "initial"]);
+    let mut auto = standalone("fix-answer");
+    auto["cwds"] = json!([repo.to_string_lossy()]);
+    assert_eq!(call(&rig, "POST", "/api/automations", &[], auto).status, 201);
+    let wt = rig._dir.path().join("session-worktrees").join(run);
+    std::fs::create_dir_all(wt.parent().unwrap()).unwrap();
+    (rig, work, repo, wt)
+}
+
+fn run_calls(rig: &Rig, run: &str) -> [(String, u16); 3] {
+    let base = format!("/api/automations/runs/{run}");
+    [
+        ("diff".to_string(), call(rig, "GET", &format!("{base}/diff"), &[], Value::Null).status),
+        ("apply".to_string(), call(rig, "POST", &format!("{base}/apply"), &[], Value::Null).status),
+        ("discard".to_string(), call(rig, "POST", &format!("{base}/discard"), &[], Value::Null).status),
+    ]
+}
+
+#[test]
+fn a_worktree_outside_the_managed_folder_is_refused_by_apply_discard_and_diff() {
+    let (rig, work, repo, _) = managed_rig("run-1");
+    let wt = work.path().join("elsewhere");
+    git_cmd(&repo, &["worktree", "add", "-q", wt.to_str().unwrap(), "-b", "automation/fix-answer/run-1", "HEAD"]);
+    std::fs::write(wt.join("lib.rs"), "two\n").unwrap();
+    let mut rec = finished("run-1", "fix-answer", NOW, true);
+    rec.worktree = Some(wt.to_string_lossy().into_owned());
+    rec.branch = Some("automation/fix-answer/run-1".into());
+    rig.store.save_run(&rec).unwrap();
+    for (what, status) in run_calls(&rig, "run-1") {
+        assert_eq!(status, 409, "{what}");
+    }
+    assert!(wt.exists(), "nothing removed");
+    assert!(!git_cmd(&repo, &["branch", "--list", "automation/fix-answer/run-1"]).is_empty());
+    assert_eq!(std::fs::read_to_string(repo.join("lib.rs")).unwrap(), "one\n");
+}
+
+#[test]
+fn a_symlinked_worktree_is_refused() {
+    let (rig, work, repo, wt) = managed_rig("run-2");
+    let real = work.path().join("real");
+    git_cmd(&repo, &["worktree", "add", "-q", real.to_str().unwrap(), "-b", "automation/fix-answer/run-2", "HEAD"]);
+    std::os::unix::fs::symlink(&real, &wt).unwrap();
+    let mut rec = finished("run-2", "fix-answer", NOW, true);
+    rec.worktree = Some(wt.to_string_lossy().into_owned());
+    rec.branch = Some("automation/fix-answer/run-2".into());
+    rig.store.save_run(&rec).unwrap();
+    for (what, status) in run_calls(&rig, "run-2") {
+        assert_eq!(status, 409, "{what}");
+    }
+    assert!(real.exists());
+}
+
+#[test]
+fn a_foreign_branch_name_is_refused_and_survives() {
+    let (rig, _work, repo, _) = managed_rig("run-3");
+    git_cmd(&repo, &["branch", "precious"]);
+    let mut rec = finished("run-3", "fix-answer", NOW, true);
+    rec.branch = Some("precious".into());
+    rig.store.save_run(&rec).unwrap();
+    for (what, status) in run_calls(&rig, "run-3") {
+        assert_eq!(status, 409, "{what}");
+    }
+    assert!(!git_cmd(&repo, &["branch", "--list", "precious"]).is_empty());
+}
+
+#[test]
+fn discard_keeps_a_branch_tip_that_differs_from_the_worktree_head() {
+    let (rig, _work, repo, wt) = managed_rig("run-4");
+    let branch = "automation/fix-answer/run-4";
+    git_cmd(&repo, &["worktree", "add", "-q", wt.to_str().unwrap(), "-b", branch, "HEAD"]);
+    git_cmd(&wt, &["checkout", "-q", "--detach"]);
+    std::fs::write(wt.join("lib.rs"), "branch work\n").unwrap();
+    git_cmd(&wt, &["commit", "-q", "-am", "work"]);
+    let tip = git_cmd(&wt, &["rev-parse", "HEAD"]);
+    git_cmd(&repo, &["branch", "-f", branch, &tip]);
+    git_cmd(&wt, &["checkout", "-q", "--detach", "HEAD~1"]);
+    let mut rec = finished("run-4", "fix-answer", NOW, true);
+    rec.worktree = Some(wt.to_string_lossy().into_owned());
+    rec.branch = Some(branch.into());
+    rig.store.save_run(&rec).unwrap();
+    let out = call(&rig, "POST", "/api/automations/runs/run-4/discard", &[], Value::Null);
+    assert_eq!(out.status, 200, "{:?}", out.body);
+    assert_eq!(git_cmd(&repo, &["rev-parse", "refs/ragon/snapshots/run-4-branch"]), tip);
+    assert!(git_cmd(&repo, &["branch", "--list", branch]).is_empty());
+}
+
+#[test]
+fn night_records_need_the_task_branch_and_a_hex_base() {
+    let (rig, _work, repo, _) = managed_rig("run-5");
+    git_cmd(&repo, &["branch", "night/t1"]);
+    git_cmd(&repo, &["branch", "other"]);
+    let tasks = rig._dir.path().join("night/tasks");
+    std::fs::create_dir_all(&tasks).unwrap();
+    let out_file = repo.join("pwned");
+    std::fs::write(
+        tasks.join("t1.json"),
+        json!({ "repo": repo.to_string_lossy(), "base": format!("--output={}", out_file.display()), "result": { "branch": "night/t1" } }).to_string(),
+    )
+    .unwrap();
+    let mut bad = finished("run-5", "fix-answer", NOW, true);
+    bad.night_task_id = Some("t1".into());
+    bad.branch = Some("other".into());
+    rig.store.save_run(&bad).unwrap();
+    for (what, status) in run_calls(&rig, "run-5") {
+        assert_eq!(status, 409, "{what}");
+    }
+    assert!(!git_cmd(&repo, &["branch", "--list", "other"]).is_empty());
+
+    let mut good = bad.clone();
+    good.branch = Some("night/t1".into());
+    rig.store.save_run(&good).unwrap();
+    assert_eq!(call(&rig, "GET", "/api/automations/runs/run-5/diff", &[], Value::Null).status, 200);
+    let _ = call(&rig, "POST", "/api/automations/runs/run-5/apply", &[], Value::Null);
+    assert!(!out_file.exists(), "a non-hex base never reaches git");
 }
