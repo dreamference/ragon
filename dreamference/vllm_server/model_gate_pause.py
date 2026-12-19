@@ -158,12 +158,19 @@ class PauseRegistry:
         entry = next((item for item in self.held if item["token"] == token), None)
         if entry is None:
             return None
+        init = self.clients.get(entry["conn"])
         self.held.remove(entry)
         self.save()
-        return entry
+        # The write above dropped the handshake of a connection with nothing else held; the copy
+        # carries it, so a failed delivery can restore it (`put_back`).
+        return {**entry, "init": init} if isinstance(init, dict) else entry
 
     def put_back(self, entry: dict[str, Any]) -> None:
         """Returns a request whose delivery failed before it was sent, ahead of its successors."""
+        init = entry.get("init")
+        entry = {name: value for name, value in entry.items() if name != "init"}
+        if isinstance(init, dict):
+            self.clients.setdefault(entry["conn"], init)
         self.held.insert(0, entry)
         self.save()
 
