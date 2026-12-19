@@ -64,6 +64,17 @@ def test_every_script_parses(script: Path) -> None:
         assert os.access(script, os.X_OK)
 
 
+@pytest.mark.parametrize("script", SCRIPTS, ids=lambda p: p.name)
+def test_no_bare_double_bracket_statement_under_set_e(script: Path) -> None:
+    # macOS /bin/bash is 3.2: a failing standalone `[[ ... ]]` does not trip `set -e` there.
+    bare = [
+        n
+        for n, line in enumerate(script.read_text().splitlines(), 1)
+        if re.match(r"\s*\[\[.*\]\]\s*$", line)
+    ]
+    assert not bare, f"{script.name}: bare [[ ]] on lines {bare}; use `if` or `|| exit`"
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="macOS forge common.sh requires POSIX bash")
 def test_the_pin_is_complete() -> None:
     run(["bash", "-c", f". {FORGE}/common.sh; refuse_unpinned"])

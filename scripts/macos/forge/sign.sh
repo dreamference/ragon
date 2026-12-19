@@ -37,12 +37,19 @@ else
         exit 1
     fi
     ln -P "$out/forgejo" "$scratch/input"
-    [[ -f "$scratch/input" && ! -L "$scratch/input" ]]
+    # A bare `[[ ]]` does not trip `set -e` on macOS's bash 3.2, so the check carries its own exit.
+    if [[ ! -f "$scratch/input" || -L "$scratch/input" ]]; then
+        echo "forge binary must be a regular file" >&2
+        exit 1
+    fi
     cp -p "$scratch/input" "$scratch/forgejo"
     if [[ ! -e "$unsigned" ]]; then
         # Pin the build manifest while comparing it to the known, fixed-size checksum record.
         ln -P "$manifest" "$scratch/build-sum"
-        [[ -f "$scratch/build-sum" && ! -L "$scratch/build-sum" ]]
+        if [[ ! -f "$scratch/build-sum" || -L "$scratch/build-sum" ]]; then
+            echo "forge checksum must be a regular file" >&2
+            exit 1
+        fi
         (cd "$scratch" && shasum -a 256 forgejo > forgejo.unsigned.sha256)
         cmp "$scratch/build-sum" "$scratch/forgejo.unsigned.sha256"
         ln "$scratch/forgejo.unsigned.sha256" "$out/"
