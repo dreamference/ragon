@@ -233,12 +233,17 @@ pub fn lan_names() -> Vec<String> {
     names.extend(windows_lan_address());
     // The label the node advertises and its certificate covers, not the raw NetBIOS name.
     #[cfg(windows)]
-    let hostname: Result<String, ()> = Ok(node_label());
-    #[cfg(not(windows))]
-    let hostname = std::fs::read_to_string("/etc/hostname");
-    if let Ok(host) = hostname {
-        let host = host.trim().to_ascii_lowercase();
+    {
+        let host = node_label().to_ascii_lowercase();
         if !host.is_empty() {
+            names.push(format!("{host}.local"));
+            names.push(host);
+        }
+    }
+    // Elsewhere: `/etc/hostname` when it holds a clean label, else the kernel's host name.
+    #[cfg(not(windows))]
+    for candidate in unix_host_candidates() {
+        if let Some(host) = clean_local_host_label(&candidate) {
             names.push(format!("{host}.local"));
             names.push(host);
         }
@@ -258,7 +263,7 @@ pub fn lan_names() -> Vec<String> {
 
 /// A machine's host name as one LAN label: a trailing `.` and `.local` are cut; an empty, loopback,
 /// numeric, IP, spaced or multi-label name gives nothing.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(not(windows), test))]
 fn clean_local_host_label(raw: &str) -> Option<String> {
     let trimmed = raw.trim().to_ascii_lowercase();
     let without_dot = trimmed.strip_suffix('.').unwrap_or(&trimmed);
@@ -276,6 +281,28 @@ fn clean_local_host_label(raw: &str) -> Option<String> {
         return None;
     }
     Some(label.to_string())
+}
+
+/// `/etc/hostname` when it holds a clean label, else `gethostname`.
+#[cfg(not(windows))]
+fn unix_host_candidates() -> Vec<String> {
+    if let Ok(etc_host) = std::fs::read_to_string("/etc/hostname")
+        && clean_local_host_label(&etc_host).is_some()
+    {
+        return vec![etc_host];
+    }
+    posix_hostname().into_iter().collect()
+}
+
+#[cfg(unix)]
+fn posix_hostname() -> Option<String> {
+    let mut buf = [0u8; 256];
+    let rc = unsafe { libc::gethostname(buf.as_mut_ptr().cast::<libc::c_char>(), buf.len()) };
+    if rc != 0 {
+        return None;
+    }
+    let end = buf.iter().position(|&b| b == 0)?;
+    std::str::from_utf8(&buf[..end]).ok().map(str::to_owned)
 }
 
 /// `gethostname` and the Bonjour name (`scutil --get LocalHostName`), which may differ.
@@ -1620,6 +1647,13 @@ mod tests {
         for name in &names {
             if let Ok(ip) = name.parse::<std::net::Ipv4Addr>() {
                 assert!(!ip.is_loopback() && !ip.is_unspecified(), "{name}");
+            }
+        }
+        #[cfg(not(windows))]
+        for candidate in unix_host_candidates() {
+            if let Some(label) = clean_local_host_label(&candidate) {
+                assert!(names.contains(&label), "missing {label} in {names:?}");
+                assert!(names.contains(&format!("{label}.local")), "missing {label}.local in {names:?}");
             }
         }
         #[cfg(target_os = "macos")]
