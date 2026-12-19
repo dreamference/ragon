@@ -273,13 +273,35 @@ pub fn serve_certificate(dirs: &RemoteDirs, public: bool, issued: (&Path, &Path)
     if public && served.0.is_file() && served.1.is_file() {
         return Ok(());
     }
-    for (from, to) in [(issued.0, &served.0), (issued.1, &served.1)] {
-        let text = std::fs::read_to_string(from).map_err(|e| format!("Cannot read {}: {e}", from.display()))?;
-        if std::fs::read_to_string(to).ok().as_deref().map(str::trim_end) != Some(text.trim_end()) {
-            crate::setup::write_private(&dirs.server, to, text.trim_end()).map_err(|e| e.0)?;
+    // Both new files are written in full beside the pair in use before either replaces it (the key
+    // first, as `public_cert::serve` does): a write that fails never leaves a certificate that is
+    // not its key's, which the control plane would refuse to load at its next start.
+    let mut staged: Vec<(PathBuf, &PathBuf)> = Vec::new();
+    let staging = (|| -> Result<(), String> {
+        for (from, to) in [(issued.1, &served.1), (issued.0, &served.0)] {
+            let text = std::fs::read_to_string(from).map_err(|e| format!("Cannot read {}: {e}", from.display()))?;
+            if std::fs::read_to_string(to).ok().as_deref().map(str::trim_end) != Some(text.trim_end()) {
+                let new = to.with_file_name(format!("{}.new", to.file_name().unwrap_or_default().to_string_lossy()));
+                crate::setup::write_private(&dirs.server, &new, text.trim_end()).map_err(|e| e.0)?;
+                staged.push((new, to));
+            }
+        }
+        Ok(())
+    })();
+    if let Err(error) = staging {
+        staged.iter().for_each(|(new, _)| drop(std::fs::remove_file(new)));
+        return Err(error);
+    }
+    let mut moved = Ok(());
+    for (new, to) in &staged {
+        if moved.is_ok() {
+            moved = crate::ca::replace(new, to).map_err(|e| e.to_string());
+        }
+        if moved.is_err() {
+            let _ = std::fs::remove_file(new);
         }
     }
-    Ok(())
+    moved
 }
 
 #[cfg(test)]

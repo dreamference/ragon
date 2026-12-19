@@ -149,6 +149,10 @@ pub enum Stopped {
 /// request and the process ended. A stop request holds the sidecar until the next start request,
 /// a restart that was waiting included.
 pub fn stop(state_dir: &Path, id: &str, within: Duration) -> Result<Stopped, String> {
+    // A node whose supervisor never ran has no state folder to leave a request in, and runs nothing.
+    if !state_dir.exists() {
+        return Ok(Stopped::NoSupervisor);
+    }
     request(state_dir, false, id)?;
     if !taken(state_dir, false, id, within) {
         let _ = std::fs::remove_file(request_path(state_dir, false, id));
@@ -217,6 +221,17 @@ mod tests {
         switch(&state, &[SERVER_SIDECAR], true).unwrap();
         let text = std::fs::read_to_string(root.join("home").join("state").join(SETTINGS_FILE)).unwrap();
         assert!(text.contains("\"enabled\": true"), "{text}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_stop_on_a_node_whose_supervisor_never_ran_finds_nothing_to_stop() {
+        let root = std::env::temp_dir().join(format!("ragon-switch-never-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let state = root.join("home").join("state").join("node");
+        switch(&state, &[TUNNEL_SIDECAR], false).unwrap();
+        assert_eq!(stop(&state, TUNNEL_SIDECAR, Duration::from_millis(300)), Ok(Stopped::NoSupervisor));
+        assert!(!state.exists(), "nothing is made for a request nobody reads");
         let _ = std::fs::remove_dir_all(&root);
     }
 
