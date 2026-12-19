@@ -116,6 +116,8 @@ pub struct Call<'a, W: Write> {
     guard: &'a CallGuard,
     writer: &'a SharedWriter<W>,
     elicitor: &'a Elicitor,
+    /// Set for a call forwarded over the reverse channel: the client's own approval and liveness.
+    remote: Option<&'a dyn crate::reverse::CallContext>,
 }
 
 impl<'a, W: Write> Call<'a, W> {
@@ -124,7 +126,7 @@ impl<'a, W: Write> Call<'a, W> {
     }
 
     pub fn is_cancelled(&self) -> bool {
-        self.guard.is_cancelled()
+        self.guard.is_cancelled() || self.remote.is_some_and(|r| !r.live())
     }
 
     #[cfg(unix)]
@@ -133,20 +135,52 @@ impl<'a, W: Write> Call<'a, W> {
     }
 
     pub fn is_turn_live(&self) -> bool {
-        self.guard.is_turn_live()
+        self.remote.is_none_or(|r| r.live()) && self.guard.is_turn_live()
     }
 
     pub fn authorize(&self, prompt: &ApprovalPrompt) -> Outcome {
+        if let Some(remote) = self.remote {
+            // Reverse channel: only the client's own prompt answers, never a stored grant.
+            if self.is_cancelled() {
+                return Outcome::Denied(crate::elicit::DenyReason::Cancelled);
+            }
+            return remote.ask(prompt);
+        }
         self.elicitor
             .authorize(self.guard, prompt, |msg| self.writer.write_message(msg))
     }
 
     pub fn elicit_handoff(&self, origin: &str, reason: &str, step: HandoffStep) -> HandoffOutcome {
+        if self.remote.is_some() {
+            // A sign-in hand-off has no client prompt on the reverse channel yet: refuse.
+            return HandoffOutcome::Cancelled(crate::elicit::DenyReason::PolicyDenied);
+        }
         self.elicitor
             .elicit_handoff(self.guard, origin, reason, step, |msg| {
                 self.writer.write_message(msg)
             })
     }
+}
+
+/// Runs one tool call forwarded over the reverse channel through the attach route's own dispatcher.
+/// Every approval goes to the client (`ctx.ask`), liveness is the client's attachment, and the
+/// call's thread and turn scope come from the attached session and its epoch.
+pub fn run_remote_call<F>(dispatch: &F, name: &str, arguments: &Value, ctx: &dyn crate::reverse::CallContext) -> ToolOutput
+where
+    F: Fn(&str, &Value, &Call<'_, io::Sink>) -> ToolOutput,
+{
+    let elicitor = Elicitor::default();
+    let scope = CallScope {
+        thread_id: Some(ctx.session_id().to_owned()).filter(|s| !s.is_empty() && s.len() <= 128 && s.bytes().all(|b| b.is_ascii_graphic())),
+        turn_id: Some(format!("remote-{}", ctx.epoch())),
+    };
+    let (guard, _) = elicitor.begin_call(None, scope);
+    let writer = SharedWriter::new(io::sink());
+    let call = Call { guard: &guard, writer: &writer, elicitor: &elicitor, remote: Some(ctx) };
+    if !ctx.live() {
+        return ToolOutput::error(crate::reverse::DETACHED_SENTENCE);
+    }
+    dispatch(name, arguments, &call)
 }
 
 struct InFlightSlot<'a>(&'a AtomicUsize);
@@ -176,55 +210,13 @@ fn serve_stdio() -> io::Result<()> {
     enabled()?;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
-        let dispatcher =
-            crate::read_tools::BrowserDispatcher::new(home.clone(), requirements.clone());
-        let act_dispatcher = crate::act_tools::ActDispatcher::with_action_gate(
-            crate::mutations::MutationGate::with_origin_gate(
-                home.clone(),
-                requirements.clone(),
-                dispatcher.shared_origin_gate(),
-            ),
-        );
         return run_with_feature_and_elicitor(
             io::BufReader::new(io::stdin()),
             io::stdout(),
             std::env::var(turn::CHANNEL_ENV).ok(),
             DEFAULT_TIMEOUT,
             enabled,
-            |name, arguments, call| {
-                let mut output = dispatcher
-                    .dispatch_read_tool(name, arguments, call)
-                    .or_else(|| {
-                        act_dispatcher.dispatch_act_tool(&dispatcher, name, arguments, call)
-                    })
-                    .unwrap_or_else(|| {
-                        ToolOutput::error(format!("{name} is not implemented yet."))
-                    });
-                // What happened to downloads and uploads goes to the agent with the result.
-                let (notes, origin) = dispatcher
-                    .session()
-                    .lock()
-                    .map(|mut session| {
-                        let origin = session
-                            .active_url()
-                            .map(crate::read_tools::origin_for_url)
-                            .unwrap_or_else(|_| "about:blank".to_owned());
-                        (session.take_notes(), origin)
-                    })
-                    .unwrap_or_default();
-                if !notes.is_empty() {
-                    // A note can carry a server-supplied file name: it stays inside the
-                    // untrusted frame, never beside it (§8.1).
-                    output.text.push_str("\n\n");
-                    output
-                        .text
-                        .push_str(&crate::read_tools::frame_untrusted_page(
-                            &origin,
-                            &notes.join("\n"),
-                        ));
-                }
-                output
-            },
+            production_dispatch(home.clone(), requirements.clone()),
         );
     }
     #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
@@ -240,6 +232,61 @@ fn serve_stdio() -> io::Result<()> {
     run_messages(io::stdin().lock(), io::stdout().lock(), enabled, |_, _| {
         SCOPE_REQUIRED.into()
     })
+}
+
+/// The attach route's tool dispatcher, shared by the local server and the reverse channel.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub fn production_dispatch<W: Write>(
+    home: std::path::PathBuf,
+    requirements: std::path::PathBuf,
+) -> impl Fn(&str, &Value, &Call<'_, W>) -> ToolOutput + Send + Sync {
+    let dispatcher = crate::read_tools::BrowserDispatcher::new(home.clone(), requirements.clone());
+    dispatch_session(home, requirements, dispatcher)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn dispatch_session<W: Write>(
+    home: std::path::PathBuf,
+    requirements: std::path::PathBuf,
+    dispatcher: crate::read_tools::BrowserDispatcher<crate::read_tools::ConfigNavigationGate>,
+) -> impl Fn(&str, &Value, &Call<'_, W>) -> ToolOutput + Send + Sync {
+    let act_dispatcher = crate::act_tools::ActDispatcher::with_action_gate(
+        crate::mutations::MutationGate::with_origin_gate(home, requirements, dispatcher.shared_origin_gate()),
+    );
+    move |name: &str, arguments: &Value, call: &Call<'_, W>| {
+        let mut output = dispatcher
+            .dispatch_read_tool(name, arguments, call)
+            .or_else(|| {
+                act_dispatcher.dispatch_act_tool(&dispatcher, name, arguments, call)
+            })
+            .unwrap_or_else(|| {
+                ToolOutput::error(format!("{name} is not implemented yet."))
+            });
+        // What happened to downloads and uploads goes to the agent with the result.
+        let (notes, origin) = dispatcher
+            .session()
+            .lock()
+            .map(|mut session| {
+                let origin = session
+                    .active_url()
+                    .map(crate::read_tools::origin_for_url)
+                    .unwrap_or_else(|_| "about:blank".to_owned());
+                (session.take_notes(), origin)
+            })
+            .unwrap_or_default();
+        if !notes.is_empty() {
+            // A note can carry a server-supplied file name: it stays inside the
+            // untrusted frame, never beside it (§8.1).
+            output.text.push_str("\n\n");
+            output
+                .text
+                .push_str(&crate::read_tools::frame_untrusted_page(
+                    &origin,
+                    &notes.join("\n"),
+                ));
+        }
+        output
+    }
 }
 
 /// `ragon browser …` from a shell. Returns the exit code.
@@ -458,6 +505,7 @@ where
                         guard: &guard,
                         writer: writer_ref,
                         elicitor: elicitor_ref,
+                        remote: None,
                     };
                     let output = dispatch_ref(&name, &arguments, &call);
                     let _ = writer_ref.write_message(&json!({
