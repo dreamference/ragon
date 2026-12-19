@@ -491,6 +491,17 @@ pub fn download_target(url: &str) -> Option<ValidatedUrl> {
     validate_navigation_url(url).ok()
 }
 
+/// A temporary directory whose path has no symlinks. On macOS `tempdir()` lives under
+/// `/var`, a link to `/private/var`, which `open_home`'s `O_NOFOLLOW` walk from `/` rejects;
+/// the production home never has one, so the tests start from the resolved path (as
+/// `clean.rs` does).
+#[cfg(test)]
+pub(crate) fn canonical_tempdir() -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .tempdir_in(std::env::temp_dir().canonicalize().unwrap())
+        .unwrap()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -564,7 +575,7 @@ mod tests {
 
     #[test]
     fn the_path_is_walked_without_following_or_trusting_links() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = super::canonical_tempdir();
         let home = dir.path().join("h");
         std::fs::create_dir(&home).unwrap();
         std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -606,7 +617,7 @@ mod tests {
 
     #[test]
     fn a_sink_streams_chunks_and_discard_removes_the_partial_file() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = super::canonical_tempdir();
         let home = dir.path().join("h");
         std::fs::create_dir(&home).unwrap();
         std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -723,8 +734,8 @@ mod tests {
         config: &str,
         requirements: &str,
     ) -> (tempfile::TempDir, tempfile::TempDir) {
-        let home = tempfile::tempdir().unwrap();
-        let managed = tempfile::tempdir().unwrap();
+        let home = super::canonical_tempdir();
+        let managed = super::canonical_tempdir();
         std::fs::write(home.path().join("config.toml"), config).unwrap();
         std::fs::write(managed.path().join("requirements.toml"), requirements).unwrap();
         if let Some(text) = policy {
@@ -829,7 +840,7 @@ mod tests {
 
     #[test]
     fn saving_is_confined_private_and_exclusive() {
-        let home = tempfile::tempdir().unwrap();
+        let home = super::canonical_tempdir();
         let first = save_download(home.path(), "../../escape.txt", b"one").unwrap();
         assert_eq!(first, home.path().join("Downloads/Ragon/escape.txt"));
         let second = save_download(home.path(), "escape.txt", b"two").unwrap();
@@ -846,8 +857,8 @@ mod tests {
 
     #[test]
     fn saving_never_follows_a_symlink() {
-        let home = tempfile::tempdir().unwrap();
-        let elsewhere = tempfile::tempdir().unwrap();
+        let home = super::canonical_tempdir();
+        let elsewhere = super::canonical_tempdir();
         std::fs::create_dir(home.path().join("Downloads")).unwrap();
         symlink(elsewhere.path(), home.path().join("Downloads/Ragon")).unwrap();
         let err = save_download(home.path(), "a.txt", b"x").unwrap_err();
@@ -860,8 +871,8 @@ mod tests {
         );
 
         // A planted link with the file's own name is never written through either.
-        let home = tempfile::tempdir().unwrap();
-        let target = tempfile::tempdir().unwrap();
+        let home = super::canonical_tempdir();
+        let target = super::canonical_tempdir();
         std::fs::create_dir_all(home.path().join("Downloads/Ragon")).unwrap();
         std::fs::set_permissions(
             home.path().join("Downloads/Ragon"),
