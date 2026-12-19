@@ -720,11 +720,26 @@ mod tests {
             }
         };
         let channel = crate::turn::CHANNEL_ENV;
-        let unattended =
-            Situation::from_env(env(&[("DISPLAY", ":0")]), false, false, BrowserSetting::User);
-        assert!(!unattended.attended && unattended.screen);
-        let headless = Situation::from_env(env(&[]), false, false, BrowserSetting::User);
-        assert!(!headless.screen);
+        #[cfg(not(target_os = "macos"))]
+        {
+            let unattended =
+                Situation::from_env(env(&[("DISPLAY", ":0")]), false, false, BrowserSetting::User);
+            assert!(!unattended.attended && unattended.screen);
+            let headless = Situation::from_env(env(&[]), false, false, BrowserSetting::User);
+            assert!(!headless.screen);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let unattended = Situation::from_env(env(&[]), false, false, BrowserSetting::User);
+            assert!(!unattended.attended && unattended.screen);
+            let headless = Situation::from_env(
+                env(&[("SSH_CONNECTION", "1")]),
+                false,
+                false,
+                BrowserSetting::User,
+            );
+            assert!(!headless.screen);
+        }
         let _ = channel;
     }
 

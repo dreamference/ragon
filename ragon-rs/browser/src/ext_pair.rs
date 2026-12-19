@@ -18,6 +18,7 @@ use crate::ext_bridge::{ExtensionServer, LinkError};
 use crate::ext_broker::{Broker, BrokerClient, Reach};
 use crate::ext_tools::{ExtensionDispatcher, LINK_GONE};
 use crate::mcp::{Call, ToolOutput};
+#[cfg(test)]
 use crate::policy::BrowserSetting;
 use crate::read_tools::NavigationGate;
 use serde_json::Value;
@@ -309,7 +310,7 @@ impl ExtensionRoute {
 mod tests {
     use super::*;
     use crate::ext_bridge::{WS_PATH, tests::{EXT_ORIGIN, Ext}};
-    use crate::ext_tools::tests::{ALLOW, Env, TestGate, is_error, page, run_call, text_of, Fake};
+    use crate::ext_tools::tests::{Env, Fake, TestGate, is_error, page, run_call, text_of};
     use serde_json::json;
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -400,6 +401,45 @@ mod tests {
         assert!(!crate::ext_broker::socket_path(home.path()).exists());
     }
 
+    /// On macOS `Broker::serve` intentionally stays fail-closed (`peer_is_ragon` passes `None`
+    /// until audit-token and code-signature verification lands), while loopback pairing succeeds.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_paired_extension_stays_closed_until_peer_executable_is_authenticated() {
+        let home = tempfile::tempdir().unwrap();
+        let (out, err) = (Buf::default(), Buf::default());
+        let stop = Arc::new(AtomicBool::new(false));
+        let (o2, e2, s2, h2) = (out.clone(), err.clone(), stop.clone(), home.path().to_path_buf());
+        let pairing = std::thread::spawn(move || {
+            let (mut o, mut e) = (o2, e2);
+            pair_with(&h2, Duration::from_secs(20), &mut o, &mut e, &|| s2.load(Ordering::SeqCst))
+        });
+        wait_until(|| out.text().contains("Pairing code: "));
+        let code = out.text().split("Pairing code: ").nth(1).unwrap().lines().next().unwrap().trim().to_owned();
+        let mut parts = code.split('.');
+        assert_eq!(parts.next(), Some("rgx1"));
+        let port: u16 = parts.next().unwrap().parse().unwrap();
+        let token = parts.next().unwrap().to_owned();
+        let mut ext = Ext::connect(port, Some(EXT_ORIGIN), None, WS_PATH).unwrap();
+        assert!(ext.handshake(&token));
+        wait_until(|| out.text().contains("Paired."));
+        let env = Env::new();
+        let route = ExtensionRoute::new(home.path().to_path_buf())
+            .with_situation(true, true, BrowserSetting::User)
+            .with_airgap(|_| false)
+            .with_timing(Duration::ZERO, Duration::from_millis(1));
+        let gate = TestGate::default();
+        let dispatch = |n: &str, a: &Value, c: &Call<'_, std::os::unix::net::UnixStream>| {
+            route.dispatch(&gate, n, a, c).unwrap_or_else(|| ToolOutput::error("other route"))
+        };
+        let (r, _) = run_call(&env, "thr-1", "browser_open", json!({"url": "https://shop.example/"}), |_| json!({}), dispatch);
+        assert!(is_error(&r) && text_of(&r).starts_with(LINK_GONE), "{}", text_of(&r));
+        stop.store(true, Ordering::SeqCst);
+        drop(ext);
+        assert_eq!(pairing.join().unwrap(), 0);
+        assert!(!err.text().contains(&token));
+    }
+
     /// The whole route over a real loopback link: pair, paste, tool call, link ends.
     #[cfg(target_os = "linux")]
     #[test]
@@ -447,7 +487,7 @@ mod tests {
         assert!(t.contains("[e1] button \"Buy\"") && t.contains(ROUTE_NOTICE), "{t}");
         assert_eq!(t.matches("</page>").count(), 1);
         assert!(!t.contains(&token), "the code never reaches a tool result");
-        let (r, prompts) = run_call(&env, "thr-1", "browser_click", json!({"ref": "e1", "element": "Buy"}), |_| serde_json::from_str(ALLOW).unwrap(), dispatch);
+        let (r, prompts) = run_call(&env, "thr-1", "browser_click", json!({"ref": "e1", "element": "Buy"}), |_| serde_json::from_str(crate::ext_tools::tests::ALLOW).unwrap(), dispatch);
         assert!(!is_error(&r), "{}", text_of(&r));
         assert_eq!(prompts.len(), 1);
         assert_eq!(text_of(&r).matches(ROUTE_NOTICE).count(), 0, "the notice is for the first result only");
