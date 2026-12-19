@@ -121,6 +121,19 @@ const click = async (el) => { el.onclick(); await flush(); await flush(); };
   assert.equal(p.els.say.value, "hello");
 }
 
+// Request IDs are scoped to a connection. A stale card cannot answer on a new socket.
+{
+  const p = await page({});
+  await click(p.els.sessions.children[0]);
+  p.socket.emit(approval("stale", "t1"));
+  const old = p.socket, card = p.els.approvals.children[0];
+  old.close();
+  await click(p.els.refresh);
+  await click(card.children[1]);
+  assert.equal(p.socket.sent.filter(f => f.message.message?.result).length, 0);
+  assert.equal(p.socket, old);
+}
+
 // A replacement card represents the same in-flight decision.
 {
   const p = await page({ holdDecision: true });
