@@ -198,6 +198,8 @@ mod tests {
         }
     }
 
+    // POSIX paths and sockets: `/srv/x` is not absolute on Windows and there are no Unix sockets.
+    #[cfg(unix)]
     #[test]
     fn settings_are_off_by_default_and_read_from_the_sync_table() {
         assert_eq!(Settings::parse("", None), Settings::default());
@@ -212,6 +214,8 @@ mod tests {
         assert!(!settings.excluded("/home/u/work"));
     }
 
+    // POSIX paths and sockets: `/srv/x` is not absolute on Windows and there are no Unix sockets.
+    #[cfg(unix)]
     #[test]
     fn exclude_adds_a_folder_once_and_keeps_the_rest_of_the_file() {
         let dir = scratch("exclude");
@@ -234,6 +238,8 @@ mod tests {
         assert_eq!(device.port, 3100);
     }
 
+    // POSIX paths and sockets: `/srv/x` is not absolute on Windows and there are no Unix sockets.
+    #[cfg(unix)]
     #[test]
     fn exclude_takes_the_home_folder_and_paths_with_spaces_around() {
         let home = Path::new("/home/u");
