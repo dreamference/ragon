@@ -1,0 +1,153 @@
+"""Regression tests for the VS Code packaging red-team findings (fix round w2-x-ide, D5 and D14)."""
+
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+VSCODE = ROOT / "ide" / "vscode"
+LOCALES = [
+    "ar",
+    "bn",
+    "de",
+    "es",
+    "fr",
+    "ha",
+    "hi",
+    "id",
+    "ja",
+    "mr",
+    "pcm",
+    "pt-br",
+    "ru",
+    "sw",
+    "te",
+    "tr",
+    "ur",
+    "vi",
+    "zh-cn",
+]
+CATALOGS = {"package.nls.json", *(f"package.nls.{locale}.json" for locale in LOCALES)}
+DOCS = {"README.md", "LICENSE", "CHANGELOG.md"}
+SHIPPED = (
+    {
+        "dist/extension.js",
+        "dist/ipc.js",
+        "dist/context.js",
+        "media/icon.svg",
+        "media/main.css",
+        "media/main.js",
+        "media/preload.js",
+        "package.json",
+    }
+    | DOCS
+    | CATALOGS
+)
+
+
+def test_d5_the_vsix_ignore_file_is_an_allowlist():
+    text = (VSCODE / ".vscodeignore").read_text()
+    lines = [x.strip() for x in text.splitlines() if x.strip() and not x.startswith("#")]
+    assert lines[0] == "**"
+    assert set(lines[1:]) == {f"!{name}" for name in SHIPPED}
+
+
+@pytest.mark.skipif(not (VSCODE / "node_modules/.bin/vsce").exists(), reason="vsce not installed")
+def test_d5_vsce_packs_only_the_shipped_files(tmp_path):
+    dst = tmp_path / "vscode"
+    shutil.copytree(
+        VSCODE, dst, ignore=shutil.ignore_patterns("node_modules", "dist"), symlinks=True
+    )
+    (dst / "dist").mkdir()
+    for name in ("extension.js", "ipc.js", "context.js"):
+        (dst / "dist" / name).write_text("x")
+    for name in DOCS | CATALOGS:
+        if not (dst / name).exists():
+            (dst / name).write_text("{}")
+    extras = (
+        "dist/extension.js.map",
+        ".env",
+        "signing.pem",
+        ".aws/credentials",
+        "coverage/lcov.info",
+        "media/.extra",
+        "media/other.txt",
+        "README.md.bak",
+        "LICENSE.extra",
+        "CHANGELOG.md.old",
+        "package.nls.other.json",
+    )
+    for name in extras:
+        path = dst / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("fixture")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("fixture")
+    (dst / "leak").symlink_to(outside)
+    listing = subprocess.run(
+        [str(VSCODE / "node_modules/.bin/vsce"), "ls", "--no-dependencies"],
+        cwd=dst,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert set(listing.stdout.splitlines()) == SHIPPED
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "1.2.3-..",
+        "1.2.3-.",
+        "1.2.3-a..b",
+        "1.2.3-.a",
+        "1.2.3-a.",
+        "1.2.3-a-b",
+        "1.2.3-",
+        "1.2",
+        "../1.2.3",
+        "1.2.3 x",
+    ],
+)
+def test_d14_package_sh_refuses_versions_the_installer_and_open_vsx_refuse(bad, tmp_path):
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    script = scripts / "package.sh"
+    shutil.copyfile(VSCODE / "scripts/package.sh", script)
+    shutil.copyfile(VSCODE / "package.json", tmp_path / "package.json")
+    archive = tmp_path / "existing.vsix"
+    archive.touch()
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    # If version validation regresses, the fixture has tools and artifacts just like a build.
+    tools = tmp_path / "node_modules/.bin"
+    tools.mkdir(parents=True)
+    for name in ("tsc", "esbuild", "vsce", "npx"):
+        (tools / name).write_text("#!/bin/sh\nexit 19\n")
+        (tools / name).chmod(0o700)
+    done = subprocess.run(
+        ["bash", str(script)],
+        env={**os.environ, "PATH": f"{tools}:{os.environ['PATH']}", "RAGON_VERSION": bad},
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert archive.is_file() and dist.is_dir()
+    assert done.returncode != 0 and "not a release version" in done.stderr, (
+        bad,
+        done.stderr[-200:],
+    )
+
+
+def test_d14_the_version_rule_is_the_installers():
+    """package.sh and ide_install.rs's is_valid_release_version agree on the prerelease tail."""
+    script = (VSCODE / "scripts" / "package.sh").read_text()
+    assert "(-[0-9A-Za-z]+(\\.[0-9A-Za-z]+)*)?$" in script
+    assert not re.search(r"\(-\[0-9A-Za-z\.\]\+\)", script)
+    rust = (ROOT / "ragon-rs" / "src" / "ide_install.rs").read_text()
+    assert "b.is_ascii_alphanumeric() || b == b'.'" in rust
