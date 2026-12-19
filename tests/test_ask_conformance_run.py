@@ -523,11 +523,29 @@ def test_a_forge_job_that_never_lands_is_recorded_not_waited_for_ever(tmp_path, 
 
 def test_no_forge_request_means_no_wait(tmp_path, monkeypatch):
     run = make_run(tmp_path, monkeypatch)[0]
-    assert run.forge_job_settled({"sends": [{"method": "POST", "path": "/api/admin/v1/x"}]}, {}) is None
+    assert (
+        run.forge_job_settled({"sends": [{"method": "POST", "path": "/api/admin/v1/x"}]}, {})
+        is None
+    )
 
 
 def base_argv():
-    return ["--home", "h", "--values", "v", "--log", "l", "--out", "o", "--url", "http://x", "--platform", "linux", "--surface", "browser"]
+    return [
+        "--home",
+        "h",
+        "--values",
+        "v",
+        "--log",
+        "l",
+        "--out",
+        "o",
+        "--url",
+        "http://x",
+        "--platform",
+        "linux",
+        "--surface",
+        "browser",
+    ]
 
 
 def test_fresh_session_makes_every_attempt_sign_in_for_itself():

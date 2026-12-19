@@ -128,7 +128,17 @@ def test_a_forge_on_row_gets_a_running_forge_and_the_next_row_does_not(seeded, a
     state = home / ".config" / "dreamference" / "forge" / "state.json"
     stage(home, CASES["45"], values)
     assert ask_docker.up and json.loads(state.read_text())["role"] == "record"
-    assert ("run", "-d", "--name", "ragon-forge", "--label", "ask-conformance=1", "busybox", "sleep", "86400") in ask_docker.calls
+    assert (
+        "run",
+        "-d",
+        "--name",
+        "ragon-forge",
+        "--label",
+        "ask-conformance=1",
+        "busybox",
+        "sleep",
+        "86400",
+    ) in ask_docker.calls
     stage(home, CASES["02"], values)
     assert not ask_docker.up
 
