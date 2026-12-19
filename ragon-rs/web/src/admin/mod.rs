@@ -1741,8 +1741,8 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
     let naming = async {
         // A group named in the words is looked up in the primary's list, to give a short name its full one.
         let limit = deadline.min(tokio::time::Instant::now() + ask::READ_TIMEOUT);
-        // With a row selected `checking` reads its list (a group row's list serves the names too); no second read.
-        if !question.words.to_lowercase().contains("group") || row.is_some() {
+        // A selected group row's list is read by `checking` and serves the names too; no second read of it.
+        if !question.words.to_lowercase().contains("group") || row.as_ref().is_some_and(|row| row.kind == "group") {
             return None;
         }
         let listed = ask::Row { kind: "group".to_string(), id: String::new() };
