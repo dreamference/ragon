@@ -2188,7 +2188,10 @@ class DreamferenceCLIController:
         start_server_parser.add_argument(
             "--moe-backend",
             default=None,
-            help="Mixture-of-experts kernel backend (e.g. marlin, flashinfer-b12x); the DGX Spark requires an SM121-safe choice",
+            help=(
+                "Mixture-of-experts kernel backend (e.g. marlin, flashinfer-b12x); "
+                "the DGX Spark requires an SM121-safe choice"
+            ),
         )
         start_server_parser.add_argument(
             "--max-num-batched-tokens",

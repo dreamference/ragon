@@ -604,7 +604,9 @@ def test_help_lists_only_what_ragon_offers(tmp_path: Path):
         if line.startswith("  ") and line.split()
     }
     assert {"exec", "resume", "update"} <= listed
-    assert set(SHOWN_SUBCOMMANDS) <= listed, f"{SHOWN_SUBCOMMANDS} missing from the help: {sorted(listed)}"
+    assert set(SHOWN_SUBCOMMANDS) <= listed, (
+        f"{SHOWN_SUBCOMMANDS} missing from the help: {sorted(listed)}"
+    )
 
 
 @needs_ragon

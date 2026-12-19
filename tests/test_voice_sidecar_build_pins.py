@@ -1,4 +1,5 @@
 """The voice sidecar's build script, archive notes, CMake and vcpkg files pin the same assets."""
+
 import json
 import re
 from pathlib import Path

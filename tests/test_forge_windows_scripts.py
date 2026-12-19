@@ -30,7 +30,13 @@ def _reproduce(tmp_path, sums):
     )
     stub.chmod(0o755)
     return subprocess.run(
-        ["bash", str(tmp_path / "reproduce.sh"), "windows-amd64", str(tmp_path / "w"), str(tmp_path / "o")],
+        [
+            "bash",
+            str(tmp_path / "reproduce.sh"),
+            "windows-amd64",
+            str(tmp_path / "w"),
+            str(tmp_path / "o"),
+        ],
         capture_output=True,
         text=True,
     )
@@ -52,7 +58,9 @@ def test_reproduce_fails_naming_both_sums_when_the_builds_differ(tmp_path):
 
 
 def test_reproduce_requires_all_three_arguments():
-    result = subprocess.run(["bash", str(NATIVE / "reproduce.sh"), "windows-amd64"], capture_output=True, text=True)
+    result = subprocess.run(
+        ["bash", str(NATIVE / "reproduce.sh"), "windows-amd64"], capture_output=True, text=True
+    )
     assert result.returncode != 0
     assert "work dir" in result.stderr
 
