@@ -2284,3 +2284,32 @@ pub(super) async fn node_resource(
         _ => super::not_found(),
     }
 }
+
+#[cfg(test)]
+mod origin_tests {
+    use super::*;
+
+    fn with(name: header::HeaderName, value: &str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(name, header::HeaderValue::from_str(value).unwrap());
+        headers
+    }
+
+    #[test]
+    fn a_form_post_is_recognised_whatever_the_case_or_charset() {
+        assert!(is_form_urlencoded(&with(header::CONTENT_TYPE, "application/x-www-form-urlencoded")));
+        assert!(is_form_urlencoded(&with(header::CONTENT_TYPE, "Application/X-WWW-Form-Urlencoded; charset=utf-8")));
+        assert!(!is_form_urlencoded(&with(header::CONTENT_TYPE, "application/json")));
+        assert!(!is_form_urlencoded(&HeaderMap::new()));
+    }
+
+    #[test]
+    fn only_the_two_known_app_origins_are_not_foreign() {
+        assert!(!foreign_app_origin(&with(header::ORIGIN, "app://-")));
+        assert!(!foreign_app_origin(&with(header::ORIGIN, " APP://ragon ")));
+        assert!(foreign_app_origin(&with(header::ORIGIN, "app://evil")));
+        assert!(foreign_app_origin(&with(header::ORIGIN, "app:other")));
+        assert!(!foreign_app_origin(&with(header::ORIGIN, "https://example.test")));
+        assert!(!foreign_app_origin(&HeaderMap::new()));
+    }
+}

@@ -694,3 +694,41 @@ pub fn router(service: Arc<Service>, protected: Router) -> Router {
         .layer(axum::middleware::from_fn_with_state(service, session_layer));
     open.merge(session)
 }
+
+#[cfg(test)]
+mod csrf_tests {
+    use super::*;
+
+    fn with(name: &'static str, values: &[&str]) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for value in values {
+            headers.append(name, HeaderValue::from_str(value).unwrap());
+        }
+        headers
+    }
+
+    #[test]
+    fn the_csrf_header_must_carry_the_token_exactly_once() {
+        assert!(csrf_presented(&with(CSRF_HEADER, &["tok"]), "tok", false));
+        assert!(!csrf_presented(&with(CSRF_HEADER, &["other"]), "tok", false));
+        assert!(!csrf_presented(&with(CSRF_HEADER, &["tok", "tok"]), "tok", false));
+        assert!(!csrf_presented(&HeaderMap::new(), "tok", false));
+    }
+
+    #[test]
+    fn a_wrong_header_is_not_rescued_by_a_matching_subprotocol() {
+        let mut headers = with(CSRF_HEADER, &["wrong"]);
+        headers.append(header::SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_str("ragon-csrf.tok").unwrap());
+        assert!(!csrf_presented(&headers, "tok", true));
+    }
+
+    #[test]
+    fn an_upgrade_may_present_the_token_as_a_subprotocol_only_when_it_is_one() {
+        let headers = with("sec-websocket-protocol", &["json, ragon-csrf.tok"]);
+        assert!(csrf_presented(&headers, "tok", true));
+        // A plain request never takes the subprotocol route.
+        assert!(!csrf_presented(&headers, "tok", false));
+        assert!(!csrf_presented(&with("sec-websocket-protocol", &["json, ragon-csrf.nope"]), "tok", true));
+        assert!(!csrf_presented(&with("sec-websocket-protocol", &["tok"]), "tok", true));
+    }
+}
