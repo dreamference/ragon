@@ -2177,7 +2177,7 @@ mod tests {
 
     /// Spec §18.3: every conformance question is screened in, on every page; none is a secret. Rows 55
     /// and 56 are not here: the screen refuses them (`pasted_credentials_commands_and_unknown_pages_…`).
-    const CONFORMANCE_WORDS: [&str; 76] = [
+    const CONFORMANCE_WORDS: [&str; 74] = [
             "Why is the second node red?",
             "Why did the second node go offline?",
             "Which model is actually serving here?",
