@@ -17,7 +17,7 @@ import path from "node:path";
 
 import { airgapped, airgappedOn, countsAsOn } from "./airgapped";
 import { MessagePrompts, askRoot, canonicalRoot, composePrompt, forgetIncognito, isFolder, linkThread, markIncognito, sweepIncognito, writeUpload, type Upload } from "./ask";
-import { BusyTracker, busyMarker, classify, codexHome, findRagon, servedModel, slowerMode, clearSlowerMode } from "./bridge";
+import { BusyTracker, HeartbeatTurns, busyMarker, classify, codexHome, findRagon, servedModel, slowerMode, clearSlowerMode } from "./bridge";
 import { ChildProcess } from "../../shared/server";
 import { POLICY, airgapThread, levelMatters, namedPrompt, threadPlace, vetOutgoing } from "../../shared/policy";
 import type { ForView, Started } from "./api";
@@ -39,6 +39,7 @@ export class AppServer {
   private child: ChildProcess | null = null;
   private generation = 0;
   private readonly pending = new Set<string>();
+  private readonly heartbeatTurns = new HeartbeatTurns();
   /** Thread openers whose new thread works in an Ask folder, by request id: answered, the folder is named after the thread. */
   private readonly openers = new Map<string, string>();
   /** The folder each thread works in, as the server named it (`threadPlace`): a thread's air-gap level is read there too. */
@@ -151,10 +152,13 @@ export class AppServer {
         this.events.deliver({ channel: "work://protocol-error", payload: line });
         return;
       case "serverRequest":
+        // A heartbeat turn's automation_update is the run's to answer, never a window's.
+        if (this.heartbeatTurns.withholds(value)) return;
         this.pending.add(kind.key);
         break;
       case "notification": {
         const params = (value as { params?: unknown }).params;
+        this.heartbeatTurns.observe(kind.method, params);
         // A request the server resolved (answered in another window, or ended with its turn) takes no answer any more.
         if (kind.method === "serverRequest/resolved" && typeof params === "object" && params !== null && "requestId" in params) {
           this.pending.delete(JSON.stringify((params as { requestId: unknown }).requestId));

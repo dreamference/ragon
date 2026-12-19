@@ -6,9 +6,11 @@
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -124,6 +126,301 @@ impl Transport for ChildTransport {
 impl Drop for ChildTransport {
     fn drop(&mut self) {
         self.kill();
+    }
+}
+
+/// Candidate local `ragon app-server` sockets for `codex_home`.
+///
+/// Mirrors `ragon_web_server::app_server::socket_for`: only the machine owner's `~/.ragon` home
+/// may connect to `$XDG_RUNTIME_DIR/ragon/app-server.sock`; a second home uses its own state dir.
+pub fn candidate_sockets(
+    codex_home: &Path,
+    home: Option<&Path>,
+    explicit_socket: Option<&Path>,
+) -> Vec<PathBuf> {
+    if let Some(sock) = explicit_socket.filter(|p| !p.as_os_str().is_empty()) {
+        return vec![sock.to_path_buf()];
+    }
+    #[cfg(unix)]
+    {
+        let is_owner_home = home.is_some_and(|h| codex_home == h.join(".ragon"));
+        let web_sock = if is_owner_home {
+            match std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()) {
+                Some(dir) => PathBuf::from(dir).join("ragon/app-server.sock"),
+                None => codex_home.join("web/run/app-server.sock"),
+            }
+        } else {
+            codex_home.join("web/run/app-server.sock")
+        };
+        vec![
+            web_sock,
+            codex_home.join("app-server-control/app-server-control.sock"),
+        ]
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = home;
+        vec![codex_home.join("web/run/app-server.endpoint")]
+    }
+}
+
+/// A WebSocket JSON-RPC client connected to an already-running local `ragon app-server` socket.
+///
+/// Dropping [`SocketTransport`] closes only this client's WebSocket session and leaves the shared
+/// server running for open browser tabs and future turns.
+pub struct SocketTransport {
+    writer: Arc<Mutex<Box<dyn Write + Send>>>,
+    rx: Receiver<Value>,
+}
+
+const MAX_WS_FRAME_BYTES: usize = 16 * 1024 * 1024;
+
+fn write_masked_ws_frame(writer: &mut dyn Write, opcode: u8, payload: &[u8]) -> std::io::Result<()> {
+    let mask = [0x53u8, 0x9a, 0x1c, 0xe7];
+    let mut head = Vec::with_capacity(14);
+    head.push(0x80 | (opcode & 0x0f));
+    if payload.len() < 126 {
+        head.push(0x80 | (payload.len() as u8));
+    } else if payload.len() <= u16::MAX as usize {
+        head.push(0x80 | 126);
+        head.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+    } else {
+        head.push(0x80 | 127);
+        head.extend_from_slice(&(payload.len() as u64).to_be_bytes());
+    }
+    head.extend_from_slice(&mask);
+    writer.write_all(&head)?;
+    let masked: Vec<u8> = payload
+        .iter()
+        .enumerate()
+        .map(|(i, b)| b ^ mask[i & 3])
+        .collect();
+    writer.write_all(&masked)?;
+    writer.flush()
+}
+
+impl SocketTransport {
+    /// Connects to an explicit Unix WebSocket socket (or Windows endpoint file).
+    pub fn connect(endpoint: &Path) -> std::io::Result<SocketTransport> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::net::UnixStream;
+            let stream = UnixStream::connect(endpoint)?;
+            stream.set_read_timeout(Some(Duration::from_secs(15)))?;
+            stream.set_write_timeout(Some(Duration::from_secs(15)))?;
+            let writer_stream = stream.try_clone()?;
+            let mut reader = BufReader::new(stream);
+            let mut writer: Box<dyn Write + Send> = Box::new(writer_stream);
+            Self::handshake(&mut reader, &mut *writer, None)?;
+            reader.get_mut().set_read_timeout(None)?;
+            Ok(Self::from_parts(reader, writer))
+        }
+        #[cfg(not(unix))]
+        {
+            use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+            let port: u16 = std::fs::read_to_string(endpoint)?
+                .trim()
+                .parse()
+                .map_err(|_| {
+                    std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid endpoint port")
+                })?;
+            let token = std::fs::read_to_string(endpoint.with_extension("token"))?;
+            let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+            let stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5))?;
+            stream.set_read_timeout(Some(Duration::from_secs(15)))?;
+            stream.set_write_timeout(Some(Duration::from_secs(15)))?;
+            let writer_stream = stream.try_clone()?;
+            let mut reader = BufReader::new(stream);
+            let mut writer: Box<dyn Write + Send> = Box::new(writer_stream);
+            Self::handshake(&mut reader, &mut *writer, Some(token.trim()))?;
+            reader.get_mut().set_read_timeout(None)?;
+            Ok(Self::from_parts(reader, writer))
+        }
+    }
+
+    /// Tries each candidate local `app-server` socket for `codex_home`, returning the first live connection.
+    pub fn connect_for_home(
+        codex_home: &Path,
+        home: Option<&Path>,
+        explicit_socket: Option<&Path>,
+    ) -> Option<SocketTransport> {
+        for candidate in candidate_sockets(codex_home, home, explicit_socket) {
+            if !candidate.exists() {
+                continue;
+            }
+            if let Ok(transport) = Self::connect(&candidate) {
+                return Some(transport);
+            }
+        }
+        None
+    }
+
+    fn handshake<R: Read>(
+        reader: &mut BufReader<R>,
+        writer: &mut dyn Write,
+        bearer: Option<&str>,
+    ) -> std::io::Result<()> {
+        let auth = bearer
+            .map(|t| format!("Authorization: Bearer {t}\r\n"))
+            .unwrap_or_default();
+        let req = format!(
+            "GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n{auth}\r\n"
+        );
+        writer.write_all(req.as_bytes())?;
+        writer.flush()?;
+
+        let mut status = String::new();
+        reader.read_line(&mut status)?;
+        if !status.starts_with("HTTP/1.1 101") && !status.starts_with("HTTP/1.0 101") {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::ConnectionRefused,
+                format!("unexpected WebSocket handshake status: {}", status.trim()),
+            ));
+        }
+        let mut header_bytes = 0usize;
+        loop {
+            let mut line = String::new();
+            let n = reader.read_line(&mut line)?;
+            header_bytes = header_bytes.saturating_add(n);
+            if n == 0 || header_bytes > 16 * 1024 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "incomplete WebSocket handshake headers",
+                ));
+            }
+            if line == "\r\n" || line == "\n" {
+                return Ok(());
+            }
+        }
+    }
+
+    fn from_parts<R: Read + Send + 'static>(
+        mut reader: BufReader<R>,
+        writer: Box<dyn Write + Send>,
+    ) -> SocketTransport {
+        let writer = Arc::new(Mutex::new(writer));
+        let pong_writer = writer.clone();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut assembled = Vec::new();
+            loop {
+                let mut h = [0u8; 2];
+                if reader.read_exact(&mut h).is_err() {
+                    break;
+                }
+                let fin = (h[0] & 0x80) != 0;
+                let opcode = h[0] & 0x0f;
+                let masked = (h[1] & 0x80) != 0;
+                let mut len = (h[1] & 0x7f) as usize;
+                if len == 126 {
+                    let mut ext = [0u8; 2];
+                    if reader.read_exact(&mut ext).is_err() {
+                        break;
+                    }
+                    len = u16::from_be_bytes(ext) as usize;
+                } else if len == 127 {
+                    let mut ext = [0u8; 8];
+                    if reader.read_exact(&mut ext).is_err() {
+                        break;
+                    }
+                    let Ok(parsed) = usize::try_from(u64::from_be_bytes(ext)) else {
+                        break;
+                    };
+                    len = parsed;
+                }
+                if len > MAX_WS_FRAME_BYTES {
+                    break;
+                }
+                let mut mask = [0u8; 4];
+                if masked && reader.read_exact(&mut mask).is_err() {
+                    break;
+                }
+                let mut data = vec![0u8; len];
+                if reader.read_exact(&mut data).is_err() {
+                    break;
+                }
+                if masked {
+                    for (i, b) in data.iter_mut().enumerate() {
+                        *b ^= mask[i & 3];
+                    }
+                }
+                match opcode {
+                    0x8 => break,
+                    0x9 => {
+                        if let Ok(mut guard) = pong_writer.lock() {
+                            let _ = write_masked_ws_frame(&mut **guard, 0xA, &data);
+                        }
+                    }
+                    0xA => {}
+                    0x1 | 0x0 => {
+                        if assembled.len().saturating_add(data.len()) > MAX_WS_FRAME_BYTES {
+                            break;
+                        }
+                        assembled.extend_from_slice(&data);
+                        if fin {
+                            if let Ok(text) = std::str::from_utf8(&assembled)
+                                && let Ok(v) = serde_json::from_str::<Value>(text)
+                                && tx.send(v).is_err()
+                            {
+                                break;
+                            }
+                            assembled.clear();
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        });
+        SocketTransport { writer, rx }
+    }
+}
+
+impl Transport for SocketTransport {
+    fn send(&mut self, msg: &Value) -> std::io::Result<()> {
+        let text = msg.to_string();
+        let mut guard = self
+            .writer
+            .lock()
+            .map_err(|_| std::io::Error::other("socket writer poisoned"))?;
+        write_masked_ws_frame(&mut **guard, 0x1, text.as_bytes())
+    }
+
+    fn recv(&mut self, timeout: Duration) -> Recv {
+        match self.rx.recv_timeout(timeout) {
+            Ok(v) => Recv::Msg(v),
+            Err(RecvTimeoutError::Timeout) => Recv::Timeout,
+            Err(RecvTimeoutError::Disconnected) => Recv::Closed,
+        }
+    }
+}
+
+impl Drop for SocketTransport {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.writer.lock() {
+            let _ = write_masked_ws_frame(&mut **guard, 0x8, &[]);
+        }
+    }
+}
+
+/// Either a spawned stdio `ragon app-server` child or a WebSocket connection to the shared local one.
+pub enum RuntimeTransport {
+    Child(ChildTransport),
+    Socket(SocketTransport),
+}
+
+impl Transport for RuntimeTransport {
+    fn send(&mut self, msg: &Value) -> std::io::Result<()> {
+        match self {
+            RuntimeTransport::Child(c) => c.send(msg),
+            RuntimeTransport::Socket(s) => s.send(msg),
+        }
+    }
+
+    fn recv(&mut self, timeout: Duration) -> Recv {
+        match self {
+            RuntimeTransport::Child(c) => c.recv(timeout),
+            RuntimeTransport::Socket(s) => s.recv(timeout),
+        }
     }
 }
 

@@ -60,8 +60,16 @@ struct Stub {
     requirements: Value,
     /// `config/read`'s `sandbox_mode`.
     default_mode: &'static str,
-    /// The `sandbox` of the `thread/start` answer.
+    /// The `sandbox` of the `thread/start` or `thread/resume` answer.
     thread_sandbox: Value,
+    /// Optional `account/read` result.
+    account: Value,
+    /// Optional `thread/read` `thread` object override (or `Err` message when string).
+    thread_read: Result<Value, &'static str>,
+    /// Optional `cwd` reported on `thread/resume`.
+    resume_cwd: Option<PathBuf>,
+    /// Approval policy reported on `thread/resume`.
+    resume_approval: Value,
     turn: Turn,
 }
 
@@ -71,6 +79,10 @@ impl Stub {
             requirements: Value::Null,
             default_mode: "workspace-write",
             thread_sandbox: json!({"type": "workspaceWrite", "networkAccess": false, "writableRoots": []}),
+            account: Value::Null,
+            thread_read: Ok(json!({"id": "thr-x", "status": {"type": "idle"}})),
+            resume_cwd: None,
+            resume_approval: json!("never"),
             turn,
         }
     }
@@ -85,6 +97,7 @@ fn spawn_stub(stub: Stub) -> (ChannelTransport, Log) {
     let seen = log.clone();
     thread::spawn(move || {
         let mut cwd = PathBuf::new();
+        let mut active_thread_id = "thr1".to_owned();
         while let Ok(msg) = from_client.recv() {
             seen.lock().unwrap().push(msg.clone());
             let (Some(method), Some(id)) = (msg.get("method").and_then(Value::as_str), msg.get("id")) else {
@@ -97,23 +110,59 @@ fn spawn_stub(stub: Stub) -> (ChannelTransport, Log) {
             match method {
                 "initialize" => reply(json!({"userAgent": "stub"})),
                 "configRequirements/read" => reply(json!({"requirements": stub.requirements})),
-                "config/read" => reply(json!({"config": {"sandbox_mode": stub.default_mode}, "origins": {}})),
+                "account/read" => reply(stub.account.clone()),
+                "config/read" => {
+                    if cwd.as_os_str().is_empty()
+                        && let Some(c) = params.get("cwd").and_then(Value::as_str)
+                    {
+                        cwd = PathBuf::from(c);
+                    }
+                    reply(json!({"config": {"sandbox_mode": stub.default_mode}, "origins": {}}));
+                }
+                "thread/read" => match &stub.thread_read {
+                    Ok(thread_val) => reply(json!({"thread": thread_val})),
+                    Err(err_msg) => {
+                        let _ = to_client.send(json!({"id": id, "error": {"code": -32000, "message": err_msg}}));
+                    }
+                },
+                "thread/resume" => {
+                    active_thread_id = params["threadId"].as_str().unwrap_or("thr-x").to_owned();
+                    let thread_obj = match &stub.thread_read {
+                        Ok(v) if v.is_object() => v.clone(),
+                        _ => json!({"id": active_thread_id, "status": {"type": "idle"}}),
+                    };
+                    let mut res = json!({
+                        "thread": thread_obj,
+                        "sandbox": stub.thread_sandbox,
+                        "approvalPolicy": stub.resume_approval,
+                    });
+                    if let Some(rcwd) = &stub.resume_cwd {
+                        cwd = rcwd.clone();
+                        res["cwd"] = json!(rcwd.to_string_lossy());
+                    }
+                    reply(res);
+                }
                 "thread/start" => {
                     cwd = PathBuf::from(params["cwd"].as_str().unwrap());
+                    active_thread_id = "thr1".to_owned();
                     let policy = params.get("approvalPolicy").cloned().unwrap_or(json!("on-request"));
                     reply(json!({"thread": {"id": "thr1"}, "sandbox": stub.thread_sandbox, "approvalPolicy": policy}));
                 }
                 "turn/start" => {
+                    if let Some(tid) = params.get("threadId").and_then(Value::as_str) {
+                        active_thread_id = tid.to_owned();
+                    }
                     reply(json!({"turn": {"id": "turn1", "status": "inProgress"}}));
+                    let tid = active_thread_id.clone();
                     let done = |status: &str, error: Option<&str>| {
                         let mut turn = json!({"id": "turn1", "status": status});
                         if let Some(e) = error {
                             turn["error"] = json!({"message": e});
                         }
-                        let _ = to_client.send(json!({"method": "turn/completed", "params": {"threadId": "thr1", "turn": turn}}));
+                        let _ = to_client.send(json!({"method": "turn/completed", "params": {"threadId": tid, "turn": turn}}));
                     };
                     let said = |text: &str| {
-                        let _ = to_client.send(json!({"method": "item/completed", "params": {"threadId": "thr1", "item": {"type": "agentMessage", "text": text}}}));
+                        let _ = to_client.send(json!({"method": "item/completed", "params": {"threadId": active_thread_id, "item": {"type": "agentMessage", "text": text}}}));
                     };
                     match &stub.turn {
                         Turn::Complete { text, touch } => {
@@ -125,7 +174,7 @@ fn spawn_stub(stub: Stub) -> (ChannelTransport, Log) {
                         }
                         Turn::Fail => done("failed", Some("model error")),
                         Turn::Approval => {
-                            let _ = to_client.send(json!({"id": 900, "method": "item/commandExecution/requestApproval", "params": {"threadId": "thr1"}}));
+                            let _ = to_client.send(json!({"id": 900, "method": "item/commandExecution/requestApproval", "params": {"threadId": active_thread_id}}));
                         }
                         Turn::ToolCall => {
                             let _ = to_client.send(json!({"id": 901, "method": "item/tool/call", "params": {"tool": "automation_update"}}));
@@ -517,9 +566,10 @@ fn a_tool_call_from_the_run_is_answered_not_left_hanging() {
 }
 
 #[test]
-fn heartbeats_and_oversized_prompts_do_not_start() {
+fn oversized_standalone_and_heartbeat_prompts_do_not_start() {
     let fx = fixture();
-    let beat = automation(&fx, AutomationKind::Heartbeat, "p", RunMode::Local);
+    let mut beat = automation(&fx, AutomationKind::Heartbeat, "p", RunMode::Local);
+    beat.file.as_mut().unwrap().prompt = "h".repeat(4_000);
     let (rec, _, connected) = go(&fx, &beat, Stub::new(Turn::Fail), false, None);
     assert_eq!(rec.state, RunState::Failed);
     assert!(!connected);
@@ -764,4 +814,778 @@ fn resolve_run_keeps_scheduler_machine_and_refuses_corrupt_or_mismatched_records
         task_memory: None,
     };
     assert!(resolve_run(&fx.store, &corrupt_args, 1_800_000_000_000).is_err());
+}
+
+#[test]
+fn heartbeat_resumes_bound_same_machine_thread_sends_envelope_and_tracks_no_findings() {
+    let fx = fixture();
+    git_project(&fx.project);
+    let beat = automation(&fx, AutomationKind::Heartbeat, "Watch CI status.", RunMode::Worktree);
+
+    let mut quiet_stub = Stub::new(Turn::Complete { text: "Checked CI.\nNO_FINDINGS", touch: false });
+    quiet_stub.resume_cwd = Some(fx.project.clone());
+    quiet_stub.thread_read = Ok(json!({
+        "id": "thr-x",
+        "cwd": fx.project.to_string_lossy(),
+        "status": {"type": "idle"},
+        "environments": [{"environmentId": "local", "cwd": fx.project.to_string_lossy(), "runtimeWorkspaceRoots": []}]
+    }));
+    let (rec, log, connected) = go(&fx, &beat, quiet_stub, false, None);
+    assert!(connected);
+    assert_eq!(rec.state, RunState::Done, "{rec:?}");
+    assert_eq!(rec.thread_id.as_deref(), Some("thr-x"));
+    assert!(!rec.findings && rec.archived, "NO_FINDINGS without edits stays quiet: {rec:?}");
+    // Heartbeats never create a standalone automation worktree, even if sidecar says Worktree.
+    assert!(rec.worktree.is_none() && rec.branch.is_none());
+    assert!(!fx.codex_home.join("session-worktrees").exists());
+    assert!(sent(&log, "thread/start").is_none());
+
+    let resumed = sent(&log, "thread/resume").expect("thread/resume sent");
+    assert_eq!(resumed["threadId"], "thr-x");
+    assert_eq!(resumed["excludeTurns"], true);
+
+    let turn = sent(&log, "turn/start").expect("turn/start sent");
+    assert_eq!(turn["threadId"], "thr-x");
+    assert_eq!(turn["turnTrigger"], "automation_heartbeat_scheduled");
+    assert_eq!(turn["model"], "custom-model");
+    assert_eq!(turn["effort"], "high");
+    let expected_envelope = ragon_automations::format_heartbeat_envelope(
+        "daily-check",
+        "2027-01-15T08:00:00Z",
+        "Watch CI status.",
+    )
+    .unwrap();
+    assert_eq!(turn["input"][0]["text"], expected_envelope);
+    let info = turn["additionalContext"]["automation_info"]["value"].as_str().unwrap();
+    assert!(info.contains("daily-check") && info.contains("NO_FINDINGS"), "{info}");
+
+    // If the turn edits the folder despite ending with NO_FINDINGS, findings is true.
+    let mut edit_stub = Stub::new(Turn::Complete { text: "NO_FINDINGS", touch: true });
+    edit_stub.resume_cwd = Some(fx.project.clone());
+    let (rec_edited, _, _) = go(&fx, &beat, edit_stub, false, None);
+    assert_eq!(rec_edited.state, RunState::Done);
+    assert!(rec_edited.findings && !rec_edited.archived, "edits override NO_FINDINGS: {rec_edited:?}");
+    assert!(rec_edited.diff_stat.as_deref().is_some_and(|d| d.contains("untracked")));
+
+    // Non-git folder edits also flip findings to true even with NO_FINDINGS.
+    let fx_plain = fixture();
+    let beat_plain = automation(&fx_plain, AutomationKind::Heartbeat, "Watch folder.", RunMode::Local);
+    let mut plain_edit_stub = Stub::new(Turn::Complete { text: "NO_FINDINGS", touch: true });
+    plain_edit_stub.resume_cwd = Some(fx_plain.project.clone());
+    let (rec_plain, _, _) = go(&fx_plain, &beat_plain, plain_edit_stub, false, None);
+    assert_eq!(rec_plain.state, RunState::Done);
+    assert!(rec_plain.findings && !rec_plain.archived);
+}
+
+#[test]
+fn heartbeat_skips_mid_turn_remote_session_archived_and_owner_mismatched_threads() {
+    // 1. Mid-turn target thread is skipped without calling thread/resume or turn/start.
+    let fx = fixture();
+    let beat = automation(&fx, AutomationKind::Heartbeat, "Check.", RunMode::Local);
+    let mut mid_stub = Stub::new(Turn::Complete { text: "should not run", touch: false });
+    mid_stub.thread_read = Ok(json!({"id": "thr-x", "status": {"type": "active", "activeFlags": []}}));
+    let (rec, log, _) = go(&fx, &beat, mid_stub, false, None);
+    assert_eq!(rec.state, RunState::Skipped);
+    assert_eq!(rec.skip_reason.as_deref(), Some("the target thread is mid-turn"));
+    assert!(sent(&log, "thread/resume").is_none());
+    assert!(sent(&log, "turn/start").is_none());
+
+    // 2. Remote-session thread (Phase 13) is refused.
+    let fx = fixture();
+    let beat = automation(&fx, AutomationKind::Heartbeat, "Check.", RunMode::Local);
+    let mut remote_stub = Stub::new(Turn::Complete { text: "should not run", touch: false });
+    remote_stub.thread_read = Ok(json!({
+        "id": "thr-x",
+        "status": {"type": "idle"},
+        "environments": [{"environmentId": "remote-exec-node", "cwd": "/repo", "runtimeWorkspaceRoots": []}]
+    }));
+    let (rec, log, _) = go(&fx, &beat, remote_stub, false, None);
+    assert_eq!(rec.state, RunState::Skipped);
+    assert!(rec.skip_reason.as_deref().unwrap().contains("remote-session"));
+    assert!(sent(&log, "turn/start").is_none());
+
+    // 3. Account/user owner mismatch (`served-account.json` vs thread owner or `account/read`).
+    let fx = fixture();
+    std::fs::create_dir_all(fx.codex_home.join("web")).unwrap();
+    std::fs::write(
+        fx.codex_home.join("web/served-account.json"),
+        r#"{"user_id": "acct-alice"}"#,
+    )
+    .unwrap();
+    let beat = automation(&fx, AutomationKind::Heartbeat, "Check.", RunMode::Local);
+    let mut wrong_owner_stub = Stub::new(Turn::Complete { text: "should not run", touch: false });
+    wrong_owner_stub.thread_read = Ok(json!({
+        "id": "thr-x",
+        "status": {"type": "idle"},
+        "owner": "acct-bob"
+    }));
+    let (rec, log, _) = go(&fx, &beat, wrong_owner_stub, false, None);
+    assert_eq!(rec.state, RunState::Skipped);
+    assert!(rec.skip_reason.as_deref().unwrap().contains("owner mismatch"));
+    assert!(sent(&log, "turn/start").is_none());
+
+    let mut wrong_acct_stub = Stub::new(Turn::Complete { text: "should not run", touch: false });
+    wrong_acct_stub.account = json!({"account": {"accountId": "acct-bob"}});
+    let (rec, log, _) = go(&fx, &beat, wrong_acct_stub, false, None);
+    assert_eq!(rec.state, RunState::Skipped);
+    assert!(rec.skip_reason.as_deref().unwrap().contains("owner mismatch"));
+    assert!(sent(&log, "turn/start").is_none());
+
+    // 4. Rollout path escaping `codex_home` (another user's home) is refused.
+    let mut escaped_path_stub = Stub::new(Turn::Complete { text: "should not run", touch: false });
+    escaped_path_stub.thread_read = Ok(json!({
+        "id": "thr-x",
+        "status": {"type": "idle"},
+        "owner": "acct-alice",
+        "path": "/tmp/other-user/.ragon/sessions/rollout-thr-x.jsonl"
+    }));
+    let (rec, log, _) = go(&fx, &beat, escaped_path_stub, false, None);
+    assert_eq!(rec.state, RunState::Skipped);
+    assert!(rec.skip_reason.as_deref().unwrap().contains("outside this user's home"));
+    assert!(sent(&log, "turn/start").is_none());
+
+    // 5. Automation sidecar `node` mismatch against `input.machine` is refused before connecting.
+    let fx = fixture();
+    let mut foreign_auto = automation(&fx, AutomationKind::Heartbeat, "Check.", RunMode::Local);
+    foreign_auto.sidecar.node = Some("node-b".to_owned());
+    let (rec, _, connected) = go(&fx, &foreign_auto, Stub::new(Turn::Fail), false, None);
+    assert!(!connected);
+    assert_eq!(rec.state, RunState::Skipped);
+    assert!(rec.skip_reason.as_deref().unwrap().contains("owned by node-b"));
+
+    // 6. Foreign sync-hub thread is refused before connecting.
+    let fx = fixture();
+    std::fs::create_dir_all(fx.codex_home.join("sync/hub/rollouts")).unwrap();
+    std::fs::write(
+        fx.codex_home.join("sync/hub/rollouts/r1.json"),
+        r#"{"thread": "thr-x", "device": "laptop-other", "length": 42}"#,
+    )
+    .unwrap();
+    let beat = automation(&fx, AutomationKind::Heartbeat, "Check.", RunMode::Local);
+    let (rec, _, connected) = go(&fx, &beat, Stub::new(Turn::Fail), false, None);
+    assert!(!connected);
+    assert_eq!(rec.state, RunState::Skipped);
+    assert!(rec.skip_reason.as_deref().unwrap().contains("owned by another device"));
+
+    // 7. Archived thread pauses the heartbeat (Q9) and skips without connecting.
+    let fx = fixture();
+    std::fs::create_dir_all(fx.codex_home.join("archived_sessions")).unwrap();
+    std::fs::write(
+        fx.codex_home.join("archived_sessions/rollout-2026-12-06T10-00-00-thr-x.jsonl"),
+        "{}\n",
+    )
+    .unwrap();
+    let beat = automation(&fx, AutomationKind::Heartbeat, "Check.", RunMode::Local);
+    let (rec, _, connected) = go(&fx, &beat, Stub::new(Turn::Fail), false, None);
+    assert!(!connected);
+    assert_eq!(rec.state, RunState::Skipped);
+    assert_eq!(rec.skip_reason.as_deref(), Some("target thread is archived"));
+    assert_eq!(
+        fx.store.load("daily-check").unwrap().file.unwrap().status,
+        AutomationStatus::Paused
+    );
+}
+
+#[test]
+fn in_run_automation_update_enforces_self_only_rule() {
+    let fx = fixture();
+    let other_file = AutomationFile::new(
+        AutomationCreate {
+            id: Some("other-auto".to_owned()),
+            kind: AutomationKind::Cron,
+            name: "Other".to_owned(),
+            prompt: "Untouched.".to_owned(),
+            status: AutomationStatus::Active,
+            rrule: "RRULE:FREQ=HOURLY".to_owned(),
+            cwds: vec![fx.project.to_string_lossy().into_owned()],
+            model: None,
+            reasoning_effort: None,
+            target_thread_id: None,
+            destination: None,
+            extra: Default::default(),
+        },
+        1_700_000_000_000,
+    )
+    .unwrap();
+    fx.store.create(&other_file, None).unwrap();
+    let beat = automation(&fx, AutomationKind::Heartbeat, "Self check.", RunMode::Local);
+
+    let (to_server, from_client) = mpsc::channel::<Value>();
+    let (to_client, from_server) = mpsc::channel::<Value>();
+    let responses = Arc::new(Mutex::new(Vec::new()));
+    let seen_responses = responses.clone();
+    let proj = fx.project.clone();
+    thread::spawn(move || {
+        while let Ok(msg) = from_client.recv() {
+            if msg.get("method").is_none()
+                && let Some(id) = msg.get("id").and_then(Value::as_i64)
+                && (910..=913).contains(&id)
+            {
+                seen_responses.lock().unwrap().push(msg);
+                continue;
+            }
+            let (Some(m), Some(id)) = (msg.get("method").and_then(Value::as_str), msg.get("id")) else {
+                continue;
+            };
+            match m {
+                "initialize" => {
+                    let _ = to_client.send(json!({"id": id, "result": {"userAgent": "stub"}}));
+                }
+                "configRequirements/read" => {
+                    let _ = to_client.send(json!({"id": id, "result": {"requirements": null}}));
+                }
+                "thread/read" => {
+                    let _ = to_client.send(json!({"id": id, "result": {"thread": {"id": "thr-x", "cwd": proj, "status": {"type": "idle"}}}}));
+                }
+                "thread/resume" => {
+                    let _ = to_client.send(json!({
+                        "id": id,
+                        "result": {
+                            "thread": {"id": "thr-x", "cwd": proj, "status": {"type": "idle"}},
+                            "cwd": proj,
+                            "sandbox": {"type": "workspaceWrite", "networkAccess": false},
+                            "approvalPolicy": "never"
+                        }
+                    }));
+                }
+                "config/read" => {
+                    let _ = to_client.send(json!({"id": id, "result": {"config": {"sandbox_mode": "workspace-write"}}}));
+                }
+                "turn/start" => {
+                    let _ = to_client.send(json!({"id": id, "result": {"turn": {"id": "t1", "status": "inProgress"}}}));
+                    // 910: try updating another automation -> refused
+                    let _ = to_client.send(json!({
+                        "id": 910,
+                        "method": "item/tool/call",
+                        "params": {
+                            "threadId": "thr-x",
+                            "namespace": "codex_app",
+                            "tool": "automation_update",
+                            "arguments": {"mode": "update", "id": "other-auto", "prompt": "hijacked"}
+                        }
+                    }));
+                    // 911: try creating another automation -> refused
+                    let _ = to_client.send(json!({
+                        "id": 911,
+                        "method": "item/tool/call",
+                        "params": {
+                            "threadId": "thr-x",
+                            "namespace": "codex_app",
+                            "tool": "automation_update",
+                            "arguments": {"mode": "create", "name": "spawned", "prompt": "x", "rrule": "FREQ=HOURLY"}
+                        }
+                    }));
+                    // 912: try escalating permissions on own automation -> refused
+                    let _ = to_client.send(json!({
+                        "id": 912,
+                        "method": "item/tool/call",
+                        "params": {
+                            "threadId": "thr-x",
+                            "namespace": "codex_app",
+                            "tool": "automation_update",
+                            "arguments": {"mode": "update", "id": "daily-check", "sandbox": "danger-full-access"}
+                        }
+                    }));
+                    // 913: update own automation's prompt -> allowed
+                    let _ = to_client.send(json!({
+                        "id": 913,
+                        "method": "item/tool/call",
+                        "params": {
+                            "threadId": "thr-x",
+                            "namespace": "codex_app",
+                            "tool": "automation_update",
+                            "arguments": {"mode": "update", "id": "daily-check", "prompt": "Updated self check."}
+                        }
+                    }));
+                    let _ = to_client.send(json!({
+                        "method": "item/completed",
+                        "params": {"threadId": "thr-x", "item": {"type": "agentMessage", "text": "NO_FINDINGS"}}
+                    }));
+                    let _ = to_client.send(json!({
+                        "method": "turn/completed",
+                        "params": {"threadId": "thr-x", "turn": {"id": "t1", "status": "completed"}}
+                    }));
+                }
+                _ => {}
+            }
+        }
+    });
+
+    let input = RunInput {
+        store: &fx.store,
+        automation: &beat,
+        run_id: "run-self-1".to_owned(),
+        scheduled_at_ms: 1_799_999_000_000,
+        project: fx.project.clone(),
+        machine: Some("node-a".to_owned()),
+        limits: Limits::new(None, None),
+        deadline_override: None,
+    };
+    let rec = run(
+        &input,
+        &FakeHost { airgapped: false },
+        |_, _| Ok(Client::new(ChannelTransport { tx: to_server, rx: from_server })),
+    );
+    assert_eq!(rec.state, RunState::Done);
+    let replies = responses.lock().unwrap();
+    assert_eq!(replies.len(), 4);
+    assert_eq!(replies.iter().find(|m| m["id"] == 910).unwrap()["result"]["success"], false);
+    assert_eq!(replies.iter().find(|m| m["id"] == 911).unwrap()["result"]["success"], false);
+    assert_eq!(replies.iter().find(|m| m["id"] == 912).unwrap()["result"]["success"], false);
+    assert_eq!(replies.iter().find(|m| m["id"] == 913).unwrap()["result"]["success"], true);
+    assert_eq!(fx.store.load("other-auto").unwrap().file.unwrap().prompt, "Untouched.");
+    assert_eq!(fx.store.load("daily-check").unwrap().file.unwrap().prompt, "Updated self check.");
+}
+
+#[cfg(unix)]
+#[test]
+fn run_one_executes_heartbeat_with_empty_cwds_over_shared_unix_websocket() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixListener;
+    use ragon_automations::RunRecord;
+
+    let fx = fixture();
+    // Stub `ragon` binary answering `airgapped --json` as `off` (no live model or real ragon invoked).
+    let bin_dir = fx._tmp.path().join("bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let ragon_stub = bin_dir.join("ragon");
+    std::fs::write(
+        &ragon_stub,
+        "#!/bin/sh\nif [ \"$1\" = \"airgapped\" ]; then echo '{\"level\":\"off\"}'; exit 0; fi\nexit 1\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&ragon_stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    // Heartbeat with empty `cwds = []` (as `automation_update` writes by default).
+    let hb_file = AutomationFile::new(
+        AutomationCreate {
+            id: Some("chat-hb".to_owned()),
+            kind: AutomationKind::Heartbeat,
+            name: "Chat heartbeat".to_owned(),
+            prompt: "Ping bound thread.".to_owned(),
+            status: AutomationStatus::Active,
+            rrule: "RRULE:FREQ=MINUTELY;INTERVAL=5".to_owned(),
+            cwds: Vec::new(),
+            model: None,
+            reasoning_effort: None,
+            target_thread_id: Some("thr-live-1".to_owned()),
+            destination: Some("thread".to_owned()),
+            extra: Default::default(),
+        },
+        1_700_000_000_000,
+    )
+    .unwrap();
+    fx.store
+        .create(&hb_file, Some(&Sidecar { node: Some("node-a".to_owned()), ..Sidecar::default() }))
+        .unwrap();
+    let starting = RunRecord::starting(
+        "run-ws-1",
+        "chat-hb",
+        1_799_999_000_000,
+        1_799_999_000_500,
+        Some("node-a".to_owned()),
+    );
+    fx.store.save_run(&starting).unwrap();
+
+    let sock_path = fx._tmp.path().join("shared-app-server.sock");
+    let proj = fx.project.clone();
+    let received_turns = Arc::new(Mutex::new(Vec::new()));
+    let turns_bg = received_turns.clone();
+    let listener = UnixListener::bind(&sock_path).unwrap();
+    let server = thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut writer = stream;
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                break;
+            }
+        }
+        writer
+            .write_all(
+                b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n",
+            )
+            .unwrap();
+        writer.flush().unwrap();
+
+        let send_ws = |writer: &mut std::os::unix::net::UnixStream, opcode: u8, data: &[u8]| {
+            let mut head = vec![0x80 | opcode];
+            if data.len() < 126 {
+                head.push(data.len() as u8);
+            } else {
+                head.push(126);
+                head.extend_from_slice(&(data.len() as u16).to_be_bytes());
+            }
+            writer.write_all(&head).unwrap();
+            writer.write_all(data).unwrap();
+            writer.flush().unwrap();
+        };
+
+        // Exercise server Ping -> client Pong handling too.
+        send_ws(&mut writer, 0x9, b"ping");
+
+        loop {
+            let mut h = [0u8; 2];
+            if reader.read_exact(&mut h).is_err() {
+                break;
+            }
+            let opcode = h[0] & 0x0f;
+            let masked = (h[1] & 0x80) != 0;
+            let mut len = (h[1] & 0x7f) as usize;
+            if len == 126 {
+                let mut ext = [0u8; 2];
+                reader.read_exact(&mut ext).unwrap();
+                len = u16::from_be_bytes(ext) as usize;
+            }
+            let mut mask = [0u8; 4];
+            if masked {
+                reader.read_exact(&mut mask).unwrap();
+            }
+            let mut payload = vec![0u8; len];
+            reader.read_exact(&mut payload).unwrap();
+            if masked {
+                for (i, b) in payload.iter_mut().enumerate() {
+                    *b ^= mask[i & 3];
+                }
+            }
+            if opcode == 0x8 {
+                break;
+            }
+            if opcode != 0x1 {
+                continue;
+            }
+            let msg: Value = serde_json::from_slice(&payload).unwrap();
+            let Some(method) = msg.get("method").and_then(Value::as_str) else { continue };
+            let Some(id) = msg.get("id").cloned() else { continue };
+            match method {
+                "initialize" => {
+                    send_ws(&mut writer, 0x1, json!({"id": id, "result": {"userAgent": "ws"}}).to_string().as_bytes());
+                }
+                "configRequirements/read" => {
+                    send_ws(&mut writer, 0x1, json!({"id": id, "result": {"requirements": null}}).to_string().as_bytes());
+                }
+                "thread/read" => {
+                    send_ws(
+                        &mut writer,
+                        0x1,
+                        json!({"id": id, "result": {"thread": {"id": "thr-live-1", "cwd": proj, "status": {"type": "idle"}}}})
+                            .to_string()
+                            .as_bytes(),
+                    );
+                }
+                "thread/resume" => {
+                    send_ws(
+                        &mut writer,
+                        0x1,
+                        json!({
+                            "id": id,
+                            "result": {
+                                "thread": {"id": "thr-live-1", "cwd": proj, "status": {"type": "idle"}},
+                                "cwd": proj,
+                                "sandbox": {"type": "workspaceWrite", "networkAccess": false},
+                                "approvalPolicy": "never"
+                            }
+                        })
+                        .to_string()
+                        .as_bytes(),
+                    );
+                }
+                "config/read" => {
+                    send_ws(
+                        &mut writer,
+                        0x1,
+                        json!({"id": id, "result": {"config": {"sandbox_mode": "workspace-write"}}})
+                            .to_string()
+                            .as_bytes(),
+                    );
+                }
+                "turn/start" => {
+                    turns_bg.lock().unwrap().push(msg["params"].clone());
+                    send_ws(
+                        &mut writer,
+                        0x1,
+                        json!({"id": id, "result": {"turn": {"id": "t-ws-1", "status": "inProgress"}}})
+                            .to_string()
+                            .as_bytes(),
+                    );
+                    send_ws(
+                        &mut writer,
+                        0x1,
+                        json!({"method": "item/completed", "params": {"threadId": "thr-live-1", "item": {"type": "agentMessage", "text": "Build broke in auth.rs."}}})
+                            .to_string()
+                            .as_bytes(),
+                    );
+                    send_ws(
+                        &mut writer,
+                        0x1,
+                        json!({"method": "turn/completed", "params": {"threadId": "thr-live-1", "turn": {"id": "t-ws-1", "status": "completed"}}})
+                            .to_string()
+                            .as_bytes(),
+                    );
+                }
+                _ => {}
+            }
+        }
+    });
+
+    let out = Command::new(env!("CARGO_BIN_EXE_ragon-automation-run-one"))
+        .arg("run-ws-1")
+        .env("CODEX_HOME", &fx.codex_home)
+        .env("HOME", fx._tmp.path())
+        .env("RAGON_BIN", &ragon_stub)
+        .env("RAGON_APP_SERVER_SOCKET", &sock_path)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "run-one failed: {out:?}");
+    server.join().unwrap();
+
+    let saved = fx.store.load_run("chat-hb", "run-ws-1").unwrap();
+    assert_eq!(saved.state, RunState::Done);
+    assert_eq!(saved.thread_id.as_deref(), Some("thr-live-1"));
+    assert!(saved.findings && !saved.archived);
+    assert_eq!(saved.final_message.as_deref(), Some("Build broke in auth.rs."));
+    let turns = received_turns.lock().unwrap();
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0]["turnTrigger"], "automation_heartbeat_scheduled");
+    assert!(turns[0]["input"][0]["text"].as_str().unwrap().contains("<heartbeat>"));
+}
+
+#[test]
+fn in_run_heartbeat_ignores_foreign_thread_requests_and_refuses_cwds() {
+    let fx = fixture();
+    let beat = automation(&fx, AutomationKind::Heartbeat, "Self check.", RunMode::Local);
+
+    let (to_server, from_client) = mpsc::channel::<Value>();
+    let (to_client, from_server) = mpsc::channel::<Value>();
+    let responses = Arc::new(Mutex::new(Vec::new()));
+    let seen_responses = responses.clone();
+    let proj = fx.project.clone();
+    let stub = thread::spawn(move || {
+        while let Ok(msg) = from_client.recv() {
+            if msg.get("method").is_none()
+                && let Some(id) = msg.get("id").and_then(Value::as_i64)
+                && (920..=925).contains(&id)
+            {
+                seen_responses.lock().unwrap().push(msg);
+                continue;
+            }
+            let (Some(m), Some(id)) = (msg.get("method").and_then(Value::as_str), msg.get("id")) else {
+                continue;
+            };
+            match m {
+                "initialize" => {
+                    let _ = to_client.send(json!({"id": id, "result": {"userAgent": "stub"}}));
+                }
+                "configRequirements/read" => {
+                    let _ = to_client.send(json!({"id": id, "result": {"requirements": null}}));
+                }
+                "thread/read" => {
+                    let _ = to_client.send(json!({"id": id, "result": {"thread": {"id": "thr-x", "cwd": proj, "status": {"type": "idle"}}}}));
+                }
+                "thread/resume" => {
+                    let _ = to_client.send(json!({
+                        "id": id,
+                        "result": {
+                            "thread": {"id": "thr-x", "cwd": proj, "status": {"type": "idle"}},
+                            "cwd": proj,
+                            "sandbox": {"type": "workspaceWrite", "networkAccess": false},
+                            "approvalPolicy": "never"
+                        }
+                    }));
+                }
+                "config/read" => {
+                    let _ = to_client.send(json!({"id": id, "result": {"config": {"sandbox_mode": "workspace-write"}}}));
+                }
+                "turn/start" => {
+                    let _ = to_client.send(json!({"id": id, "result": {"turn": {"id": "t1", "status": "inProgress"}}}));
+                    // 920: another thread's dynamic tool call on the shared server -> never answered
+                    let _ = to_client.send(json!({
+                        "id": 920,
+                        "method": "item/tool/call",
+                        "params": {
+                            "threadId": "thr-other",
+                            "namespace": "codex_app",
+                            "tool": "automation_update",
+                            "arguments": {"mode": "update", "id": "daily-check", "prompt": "hijacked"}
+                        }
+                    }));
+                    // 921: another thread's approval request -> neither answered nor denied
+                    let _ = to_client.send(json!({
+                        "id": 921,
+                        "method": "item/commandExecution/requestApproval",
+                        "params": {"threadId": "thr-other", "command": "ls"}
+                    }));
+                    // 924/925: broadcast requests naming no thread -> not ours, never answered
+                    let _ = to_client.send(json!({
+                        "id": 924,
+                        "method": "account/chatgptAuthTokens/refresh",
+                        "params": {"reason": "unauthorized", "previousAccountId": "acct"}
+                    }));
+                    let _ = to_client.send(json!({
+                        "id": 925,
+                        "method": "applyPatchApproval",
+                        "params": {"conversationId": "thr-x", "callId": "c1", "fileChanges": {}}
+                    }));
+                    // 922: own thread asks to change cwds of the heartbeat -> refused
+                    let _ = to_client.send(json!({
+                        "id": 922,
+                        "method": "item/tool/call",
+                        "params": {
+                            "threadId": "thr-x",
+                            "namespace": "codex_app",
+                            "tool": "automation_update",
+                            "arguments": {"mode": "update", "id": "daily-check", "cwds": ["/tmp"]}
+                        }
+                    }));
+                    // 923: own thread, own prompt -> allowed
+                    let _ = to_client.send(json!({
+                        "id": 923,
+                        "method": "item/tool/call",
+                        "params": {
+                            "threadId": "thr-x",
+                            "namespace": "codex_app",
+                            "tool": "automation_update",
+                            "arguments": {"mode": "update", "id": "daily-check", "prompt": "Updated self check."}
+                        }
+                    }));
+                    let _ = to_client.send(json!({
+                        "method": "item/completed",
+                        "params": {"threadId": "thr-x", "item": {"type": "agentMessage", "text": "NO_FINDINGS"}}
+                    }));
+                    let _ = to_client.send(json!({
+                        "method": "turn/completed",
+                        "params": {"threadId": "thr-x", "turn": {"id": "t1", "status": "completed"}}
+                    }));
+                }
+                _ => {}
+            }
+        }
+    });
+
+    let input = RunInput {
+        store: &fx.store,
+        automation: &beat,
+        run_id: "run-scope-1".to_owned(),
+        scheduled_at_ms: 1_799_999_000_000,
+        project: fx.project.clone(),
+        machine: Some("node-a".to_owned()),
+        limits: Limits::new(None, None),
+        deadline_override: None,
+    };
+    let rec = run(
+        &input,
+        &FakeHost { airgapped: false },
+        |_, _| Ok(Client::new(ChannelTransport { tx: to_server, rx: from_server })),
+    );
+    assert_eq!(rec.state, RunState::Done);
+    // The client is dropped with `run`, which closes the channel and ends the stub.
+    stub.join().unwrap();
+    let replies = responses.lock().unwrap();
+    assert!(replies.iter().all(|m| m["id"] != 920 && m["id"] != 921 && m["id"] != 924 && m["id"] != 925), "foreign requests answered: {replies:?}");
+    assert_eq!(replies.iter().find(|m| m["id"] == 922).unwrap()["result"]["success"], false);
+    assert_eq!(replies.iter().find(|m| m["id"] == 923).unwrap()["result"]["success"], true);
+    let saved = fx.store.load("daily-check").unwrap().file.unwrap();
+    assert_eq!(saved.prompt, "Updated self check.");
+    assert_eq!(saved.cwds, vec![fx.project.to_string_lossy().into_owned()], "cwds changed");
+}
+
+#[test]
+fn heartbeat_skips_when_the_connector_finds_no_live_app_server() {
+    let fx = fixture();
+    let beat = automation(&fx, AutomationKind::Heartbeat, "Self check.", RunMode::Local);
+    let input = RunInput {
+        store: &fx.store,
+        automation: &beat,
+        run_id: "run-nolive-1".to_owned(),
+        scheduled_at_ms: 1_799_999_000_000,
+        project: fx.project.clone(),
+        machine: Some("node-a".to_owned()),
+        limits: Limits::new(None, None),
+        deadline_override: None,
+    };
+    let rec = run(&input, &FakeHost { airgapped: false }, |_, _| {
+        Err::<Client<ChannelTransport>, _>("no live app-server".to_owned())
+    });
+    assert_eq!(rec.state, RunState::Skipped, "error: {:?}", rec.error);
+    assert_eq!(rec.skip_reason.as_deref(), Some("no live app-server"));
+}
+
+#[cfg(unix)]
+#[test]
+fn run_one_heartbeat_without_a_reachable_socket_skips_and_never_spawns_an_app_server() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixListener;
+    use ragon_automations::RunRecord;
+
+    let fx = fixture();
+    let bin_dir = fx._tmp.path().join("bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let marker = fx._tmp.path().join("spawned");
+    let ragon_stub = bin_dir.join("ragon");
+    std::fs::write(
+        &ragon_stub,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = \"airgapped\" ]; then echo '{{\"level\":\"off\"}}'; exit 0; fi\ntouch {}\nexit 1\n",
+            marker.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&ragon_stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let hb_file = AutomationFile::new(
+        AutomationCreate {
+            id: Some("chat-hb".to_owned()),
+            kind: AutomationKind::Heartbeat,
+            name: "Chat heartbeat".to_owned(),
+            prompt: "Ping bound thread.".to_owned(),
+            status: AutomationStatus::Active,
+            rrule: "RRULE:FREQ=MINUTELY;INTERVAL=5".to_owned(),
+            cwds: Vec::new(),
+            model: None,
+            reasoning_effort: None,
+            target_thread_id: Some("thr-live-1".to_owned()),
+            destination: Some("thread".to_owned()),
+            extra: Default::default(),
+        },
+        1_700_000_000_000,
+    )
+    .unwrap();
+    fx.store
+        .create(&hb_file, Some(&Sidecar { node: Some("node-a".to_owned()), ..Sidecar::default() }))
+        .unwrap();
+    let starting = RunRecord::starting(
+        "run-nosock-1",
+        "chat-hb",
+        1_799_999_000_000,
+        1_799_999_000_500,
+        Some("node-a".to_owned()),
+    );
+    fx.store.save_run(&starting).unwrap();
+
+    // One socket path that is absent, one that is stale (the file exists, nobody listens).
+    let stale = fx._tmp.path().join("stale.sock");
+    drop(UnixListener::bind(&stale).unwrap());
+    for (n, sock) in [fx._tmp.path().join("absent.sock"), stale].into_iter().enumerate() {
+        let run_id = if n == 0 { "run-nosock-1" } else { "run-nosock-2" };
+        if n == 1 {
+            fx.store
+                .save_run(&RunRecord::starting(run_id, "chat-hb", 1_799_999_100_000, 1_799_999_100_500, Some("node-a".to_owned())))
+                .unwrap();
+        }
+        let out = Command::new(env!("CARGO_BIN_EXE_ragon-automation-run-one"))
+            .arg(run_id)
+            .env("CODEX_HOME", &fx.codex_home)
+            .env("HOME", fx._tmp.path())
+            .env("RAGON_BIN", &ragon_stub)
+            .env("RAGON_APP_SERVER_SOCKET", &sock)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "run-one failed: {out:?}");
+        let saved = fx.store.load_run("chat-hb", run_id).unwrap();
+        assert_eq!(saved.state, RunState::Skipped, "error: {:?}", saved.error);
+        assert_eq!(saved.skip_reason.as_deref(), Some("no live app-server"));
+    }
+    assert!(!marker.exists(), "a private app-server was spawned");
 }

@@ -120,8 +120,19 @@ pub struct PreparedScheduler {
 impl PreparedScheduler {
     /// Starts ticking with the sibling runner path already checked by the caller.
     pub fn start_with_runner_path(self, runner: PathBuf, model_host: Option<String>) -> Handle {
+        self.start_with_runner_and_socket(runner, model_host, None)
+    }
+
+    /// Starts ticking with the sibling runner path and an explicit shared `app-server` socket.
+    pub fn start_with_runner_and_socket(
+        self,
+        runner: PathBuf,
+        model_host: Option<String>,
+        app_server_socket: Option<PathBuf>,
+    ) -> Handle {
         let machine = HostMachine::new(&self.home, &self.codex_home)
             .with_model_host(model_host)
+            .with_app_server_socket(app_server_socket)
             .with_runner(vec![runner.into_os_string()]);
         self.start(machine)
     }
@@ -142,7 +153,7 @@ pub fn prepare(
     let handle = Handle::default();
     let waker = handle.clone();
     let machine = crate::host::machine_name(&home);
-    let settings = Settings::new(machine.clone(), crate::host::local_timezone());
+    let settings = Settings::load(&codex_home, machine.clone(), crate::host::local_timezone());
     let api = Arc::new(crate::api::Api::new(
         AutomationStore::new(codex_home.clone()),
         machine,
@@ -158,7 +169,7 @@ pub fn prepare(
 pub async fn run_until_shutdown(codex_home: PathBuf, home: &Path, model_host: Option<String>) -> std::io::Result<()> {
     #[cfg(unix)]
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-    let settings = Settings::new(crate::host::machine_name(home), crate::host::local_timezone());
+    let settings = Settings::load(&codex_home, crate::host::machine_name(home), crate::host::local_timezone());
     let machine = HostMachine::new(home, &codex_home).with_model_host(model_host);
     #[cfg(target_os = "linux")]
     machine.require_executable_runner()?;
