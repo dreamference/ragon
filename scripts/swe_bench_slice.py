@@ -95,7 +95,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.out is None:
         sys.stdout.write(text)
     else:
-        args.out.write_text(text, encoding="utf-8")
+        with args.out.open("w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
     return 0
 
 
