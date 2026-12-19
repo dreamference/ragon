@@ -5,6 +5,7 @@ import json
 import os
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -27,6 +28,10 @@ from dreamference.remote.cloud_task_result import Result
 from dreamference.remote.cloud_task_sandbox import Sandbox
 from dreamference.vllm_server import model_gate_cloud as mgc
 from dreamference.vllm_server.model_gate_cloud import CloudTasks
+
+SPOOL_POSIX = (
+    "a secondary keeps its spool with fcntl and directory descriptors, which Windows lacks"
+)
 
 DIFF = "diff --git a/fix.py b/fix.py\n--- a/fix.py\n+++ b/fix.py\n@@ -1 +1 @@\n-old\n+new\n"
 COMMIT_SHA = "a" * 40
@@ -107,6 +112,7 @@ def install_fake_units(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, start_rc
     return started_units
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason=SPOOL_POSIX)
 def test_consumer_runs_spooled_job_in_admin_unit_with_redacted_secret(tmp_path, monkeypatch):
     started_units = install_fake_units(monkeypatch, tmp_path)
     state_dir = tmp_path / "gate"
@@ -148,6 +154,7 @@ def test_consumer_runs_spooled_job_in_admin_unit_with_redacted_secret(tmp_path, 
     assert list((tmp_path / "spaces").iterdir()) == []
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason=SPOOL_POSIX)
 def test_report_waits_on_node_while_primary_is_down_and_delivers_on_retry(tmp_path, monkeypatch):
     started_units = install_fake_units(monkeypatch, tmp_path)
     state_dir = tmp_path / "gate"
@@ -188,6 +195,7 @@ def test_report_waits_on_node_while_primary_is_down_and_delivers_on_retry(tmp_pa
     assert not held_file.exists()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason=SPOOL_POSIX)
 def test_terminal_rejection_and_expiry_clean_up_held_reports(tmp_path):
     state_dir = tmp_path / "gate"
     write_secondary_state(state_dir)
@@ -207,6 +215,7 @@ def test_terminal_rejection_and_expiry_clean_up_held_reports(tmp_path):
     assert list((state_dir / REPORTS_DIR).glob("*.json")) == []
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason=SPOOL_POSIX)
 def test_failed_unit_start_queues_failure_report_for_primary(tmp_path, monkeypatch):
     install_fake_units(monkeypatch, tmp_path, start_rc=1)
     state_dir = tmp_path / "gate"
@@ -313,6 +322,7 @@ def test_expiry_pauses_while_placed_node_is_away_and_across_primary_restart(tmp_
     assert tasks.report("sec-1", task3, secret3, good)[0] == 200
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason=SPOOL_POSIX)
 def test_two_gates_end_to_end_spool_unit_hold_while_down_and_deliver_on_return(
     tmp_path, monkeypatch
 ):
@@ -372,6 +382,7 @@ def test_two_gates_end_to_end_spool_unit_hold_while_down_and_deliver_on_return(
     )
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason=SPOOL_POSIX)
 def test_two_gates_node_away_pauses_expiry_on_primary_until_secondary_returns(
     tmp_path, monkeypatch
 ):
