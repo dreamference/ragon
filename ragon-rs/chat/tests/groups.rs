@@ -362,7 +362,8 @@ async fn a_change_outside_the_folder_is_flagged_in_the_diff_and_a_sibling_name_i
             _ => None,
         })
         .unwrap();
-    assert!(diff.contains("--- /srv/projectX/a (OUTSIDE the group's folder)") && diff.contains("--- b\n"), "{diff}");
+    assert!(diff.contains("was withheld") && diff.contains("--- b\n") && diff.contains("+y"), "{diff}");
+    assert!(!diff.contains("/srv/projectX") && !diff.contains("+x"), "{diff}");
 }
 
 #[tokio::test]
