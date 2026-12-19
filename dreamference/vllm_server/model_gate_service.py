@@ -3000,9 +3000,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Ragon's model gate")
     parser.add_argument("--listen", required=True, help="The address to listen on")
     parser.add_argument("--upstream", required=True, help="The upstream model server address")
-    parser.add_argument("--state", required=True, help="The state file path")
+    parser.add_argument("--state", required=True, help="The directory that holds the gate state")
     # The node's certificate; `<state>/tls`, staged there by `ModelGate.start`, unless named.
-    parser.add_argument("--tls", help="The TLS certificate and key")
+    parser.add_argument(
+        "--tls", help="The directory with server.pem, server.key and ca.pem (default: <state>/tls)"
+    )
     args = parser.parse_args(argv)
     service = ModelGateService(
         _address(args.listen),
