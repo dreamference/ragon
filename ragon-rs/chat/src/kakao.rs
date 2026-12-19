@@ -798,7 +798,7 @@ impl Shared {
                     (_, None) => None,
                     ("/approve", Some(_)) => Some(0),
                     ("/decline", Some(count)) => Some(count - 1),
-                    (_, Some(count)) => words.next().and_then(|n| n.parse::<usize>().ok()).filter(|n| *n < count),
+                    (_, Some(count)) => words.next().and_then(|n| ragon_web_server::ascii_uint::<usize>(n)).filter(|n| *n < count),
                 };
                 let Some(choice) = choice else { return reply(&[lines::render(&Line::NothingPending, lang)], &[]) };
                 if self.hub.try_send(Inbound::Answer { chat: chat_key(&user), approval: nonce.to_string(), choice }).is_err() {

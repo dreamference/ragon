@@ -184,7 +184,7 @@ async fn log(request: &Request<'_>, uri: &Uri, id: &str) -> Response {
     let invalid = || request.refuse(StatusCode::BAD_REQUEST, "invalid_request");
     let Some(given) = query(uri, &["after", "pageSize", "pageToken"]) else { return invalid() };
     let Some(size) = page_size(given.get("pageSize"), LOG_PAGE) else { return invalid() };
-    let offset = |text: &String| text.parse::<usize>().ok().filter(|line| *line <= LOG_OFFSET_MAX);
+    let offset = |text: &String| crate::ascii_uint::<usize>(text).filter(|line| *line <= LOG_OFFSET_MAX);
     let after = match given.get("after").map(offset) {
         None => 0,
         Some(Some(after)) => after,

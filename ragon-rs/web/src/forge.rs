@@ -458,14 +458,14 @@ fn clean_authority(host: &str) -> Option<String> {
         let (v6, tail) = rest.split_once(']')?;
         v6.parse::<std::net::Ipv6Addr>().ok()?;
         if !tail.is_empty() {
-            let port = tail.strip_prefix(':')?.parse::<u16>().ok().filter(|p| *p > 0)?;
+            let port = crate::ascii_uint::<u16>(tail.strip_prefix(':')?).filter(|p| *p > 0)?;
             return Some(format!("[{}]:{port}", v6.to_ascii_lowercase()));
         }
         return Some(format!("[{}]", v6.to_ascii_lowercase()));
     }
     let (name, port) = match trimmed.rsplit_once(':') {
         Some((name, port)) => {
-            let parsed = port.parse::<u16>().ok().filter(|p| *p > 0)?;
+            let parsed = crate::ascii_uint::<u16>(port).filter(|p| *p > 0)?;
             (name, Some(parsed))
         }
         None => (trimmed, None),
@@ -749,5 +749,18 @@ mod tests {
             assert!(fields["adminUrl"].is_null());
             assert_eq!(fields["linkRefused"], json!("unavailable"));
         }
+    }
+}
+
+#[cfg(test)]
+mod radix_plus_tests {
+    use super::*;
+
+    #[test]
+    fn a_signed_port_in_a_forge_host_is_refused() {
+        assert_eq!(clean_authority("example.org:8443").as_deref(), Some("example.org:8443"));
+        assert_eq!(clean_authority("example.org:+8443"), None);
+        assert_eq!(clean_authority("example.org:\u{668}443"), None);
+        assert_eq!(clean_authority("[::1]:+8443"), None);
     }
 }
