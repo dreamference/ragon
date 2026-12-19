@@ -58,7 +58,7 @@ async def one_client(codex, client, tmp_path, tag):
         return await asyncio.to_thread(go)
 
     try:
-        with app_server(
+        async with app_server(
             codex, home, "--listen", f"ws://127.0.0.1:{port}", "--ws-auth", "capability-token",
             "--ws-token-file", str(tmp_path / f"{tag}-token"), wait_for=lambda: listens(port),
         ):  # fmt: skip

@@ -86,18 +86,21 @@ def test_t10_the_front_door_answers_as_codexs_own_listener(tmp_path, quiet, sign
     async def ask(target):
         return {name: status_line(await http(target, raw)) for name, raw in requests.items()}
 
-    with app_server(
-        codex,
-        tmp_path / "home",
-        "--listen",
-        f"ws://127.0.0.1:{port}",
-        "--ws-auth",
-        "capability-token",
-        "--ws-token-file",
-        str(tmp_path / "ws-token"),
-        wait_for=listening,
-    ):
-        codex_answers = asyncio.run(ask(port))
+    async def codex_run():
+        async with app_server(
+            codex,
+            tmp_path / "home",
+            "--listen",
+            f"ws://127.0.0.1:{port}",
+            "--ws-auth",
+            "capability-token",
+            "--ws-token-file",
+            str(tmp_path / "ws-token"),
+            wait_for=listening,
+        ):
+            return await ask(port)
+
+    codex_answers = asyncio.run(codex_run())
 
     async def against_gate(gate_port, app):
         return await ask(gate_port)
@@ -141,7 +144,7 @@ async def _direct_run(codex, tmp_path):
     (tmp_path / "ws-token").write_text("direct-token", encoding="utf-8")
     port = free_port()
     try:
-        with app_server(
+        async with app_server(
             codex, home, "--listen", f"ws://127.0.0.1:{port}", "--ws-auth", "capability-token",
             "--ws-token-file", str(tmp_path / "ws-token"), wait_for=_ws_listen(port),
         ):  # fmt: skip
@@ -169,7 +172,7 @@ async def _gate_run(codex, tmp_path, script=None):
         return out
 
     try:
-        with app_server(codex, home, "--listen", f"unix://{sock}", wait_for=sock.exists):
+        async with app_server(codex, home, "--listen", f"unix://{sock}", wait_for=sock.exists):
             out = await with_gate(tmp_path / "gate", through, app_socket=str(sock))
     finally:
         await model.stop()
