@@ -186,4 +186,69 @@ mod tests {
             Err(EngineError::Refused { .. })
         ));
     }
+    #[test]
+    fn crates_request_pages_directly_and_trims_the_query() {
+        let ctx = EngineCtx::new(Default::default()).unwrap();
+        let request = Registry::Crates
+            .request(&test_query("  serde  ", 4), &ctx)
+            .unwrap()
+            .unwrap()
+            .build()
+            .unwrap();
+        let pairs: std::collections::BTreeMap<_, _> = request.url().query_pairs().collect();
+        assert_eq!(pairs["q"], "serde");
+        assert_eq!(pairs["page"], "4");
+        assert_eq!(pairs["per_page"], "10");
+        let first = Registry::Npm
+            .request(&test_query("x", 0), &ctx)
+            .unwrap()
+            .unwrap()
+            .build()
+            .unwrap();
+        assert!(
+            first
+                .url()
+                .query_pairs()
+                .any(|(k, v)| k == "from" && v == "0")
+        );
+        assert!(
+            Registry::PyPi
+                .request(&test_query(" pip ", 1), &ctx)
+                .unwrap()
+                .is_some()
+        );
+    }
+    #[test]
+    fn registry_parse_skips_bad_rows_and_rejects_wrong_shapes() {
+        let crates = Registry::Crates
+            .parse(r#"{"crates":[{"name":"../x"},{"name":"ok_1","description":"d"},{"name":""}]}"#)
+            .unwrap();
+        assert_eq!(crates.len(), 1);
+        assert_eq!(crates[0].url, "https://crates.io/crates/ok_1");
+        let npm = Registry::Npm
+            .parse(
+                r#"{"objects":[{"package":{"name":"a","links":{"npm":"https://evil.example/a"}}},
+                {"package":{"name":"b"}},
+                {"package":{"name":"c","links":{"npm":"https://www.npmjs.com/package/c"}}}]}"#,
+            )
+            .unwrap();
+        assert_eq!(npm.len(), 1);
+        assert_eq!(npm[0].title, "c");
+        assert!(matches!(
+            Registry::Crates.parse("[]"),
+            Err(EngineError::Parse(_))
+        ));
+        assert!(matches!(
+            Registry::Npm.parse("{}"),
+            Err(EngineError::Parse(_))
+        ));
+        for body in [r#"{}"#, r#"{"info":"x"}"#, r#"{"info":null}"#] {
+            assert!(matches!(
+                Registry::PyPi.parse(body),
+                Err(EngineError::Parse(_))
+            ));
+        }
+        assert!(Registry::PyPi.missing_is_empty());
+        assert!(!Registry::Crates.missing_is_empty());
+    }
 }
