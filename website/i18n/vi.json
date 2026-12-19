@@ -15,7 +15,7 @@
  "header.a06": "Hỏi đáp",
  "header.a07": "GitHub",
  "install.h101": "AI tiên phong trên phần cứng của chính bạn. Tương thích hoàn toàn với Claude và OpenAI.",
- "install.p02": "Ragon là trợ lý lập trình, trò chuyện và ứng dụng máy tính chạy trên DGX Spark của riêng bạn (hoặc máy tương thích), và — Mới trong 0.9.10 — trên Linux dùng AMD Ryzen AI Max (Mac dùng Apple silicon cùng Windows 11 dùng AMD Ryzen AI Max từ 0.9.10.1). Không gì gửi lên đám mây: không tài khoản đám mây, không hóa đơn theo lượt dùng và không theo dõi.",
+ "install.p02": "Ragon là trợ lý lập trình, trò chuyện và ứng dụng máy tính chạy trên NVIDIA DGX Spark, PC AMD Ryzen AI Max (Linux hoặc Windows 11) hoặc Mac dùng Apple silicon của riêng bạn. Không gì gửi lên đám mây: không tài khoản đám mây, không hóa đơn theo lượt dùng và không theo dõi.",
  "install.button03": "Sao chép",
  "install.span04": "# tải mô hình một lần (~20 GB), rồi bắt đầu phục vụ",
  "install.span05": "# xong rồi đấy",

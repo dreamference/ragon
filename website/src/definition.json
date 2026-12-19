@@ -1,6 +1,6 @@
 {
   "en": "Ragon is an OpenAI Codex fork that runs entirely on a desk-side NVIDIA DGX Spark (or a compatible machine), with no cloud.",
-  "zh": "Ragon 是 OpenAI Codex 的一个分支（fork），完全在桌边的 NVIDIA DGX Spark 机器上运行，无需使用云端。",
+  "zh": "Ragon 是一个完全在你自己的硬件（NVIDIA DGX Spark、AMD Ryzen AI Max PC 或 Apple silicon Mac）上运行的编程智能体，无需云端。",
   "hi": "Ragon OpenAI Codex का एक फ़ोर्क है जो पूरी तरह डेस्क के पास रखी NVIDIA DGX Spark मशीन पर चलता है और क्लाउड का इस्तेमाल नहीं करता।",
   "es": "Ragon es un fork de OpenAI Codex que se ejecuta íntegramente en un equipo NVIDIA DGX Spark junto al escritorio, sin usar la nube.",
   "ar": "Ragon هو نسخة مشتقة (fork) من OpenAI Codex تعمل بالكامل على جهاز NVIDIA DGX Spark بجانب المكتب من دون استخدام السحابة.",
@@ -8,15 +8,15 @@
   "bn": "Ragon হলো OpenAI Codex-এর একটি ফর্ক, যা ক্লাউড ব্যবহার না করে ডেস্কের পাশে রাখা NVIDIA DGX Spark মেশিনেই পুরোপুরি চলে।",
   "pt": "Ragon é um fork do OpenAI Codex que roda inteiramente em uma máquina NVIDIA DGX Spark ao lado da mesa, sem usar a nuvem.",
   "id": "Ragon adalah fork dari OpenAI Codex yang berjalan sepenuhnya di mesin NVIDIA DGX Spark di samping meja kerja tanpa menggunakan layanan awan.",
-  "ur": "Ragon، OpenAI Codex کا ایک فورک ہے جو کلاؤڈ استعمال کیے بغیر مکمل طور پر میز کے پاس رکھی NVIDIA DGX Spark مشین پر چلتا ہے۔",
-  "ru": "Ragon — форк OpenAI Codex, который целиком работает на машине NVIDIA DGX Spark рядом с рабочим столом, без использования облака.",
+  "ur": "Ragon ایک کوڈنگ ایجنٹ ہے جو مکمل طور پر آپ کے اپنے ہارڈویئر (NVIDIA DGX Spark، AMD Ryzen AI Max PC یا Apple silicon Mac) پر چلتا ہے، کلاؤڈ کے بغیر۔",
+  "ru": "Ragon — агент программирования, который работает целиком на вашем собственном оборудовании (NVIDIA DGX Spark, ПК с AMD Ryzen AI Max или Mac с Apple silicon), без облака.",
   "de": "Ragon ist ein Fork von OpenAI Codex, der vollständig auf einem NVIDIA DGX Spark-Rechner neben dem Schreibtisch läuft und keine Cloud nutzt.",
   "ja": "Ragon は OpenAI Codex のフォークで、クラウドを使わず、机のそばに置いた NVIDIA DGX Spark マシン上だけで動作します。",
   "pcm": "Ragon na OpenAI Codex fork wey dey run from start to finish for NVIDIA DGX Spark machine wey dey beside your desk, e no dey use cloud.",
   "mr": "Ragon हा OpenAI Codex चा एक फोर्क आहे, जो क्लाउडचा वापर न करता डेस्कजवळ ठेवलेल्या NVIDIA DGX Spark मशीनवरच पूर्णपणे चालतो.",
-  "vi": "Ragon là một bản fork của OpenAI Codex, chạy hoàn toàn trên máy NVIDIA DGX Spark đặt cạnh bàn làm việc mà không sử dụng đám mây.",
-  "te": "Ragon అనేది OpenAI Codex యొక్క ఫోర్క్, ఇది క్లౌడ్‌ను ఉపయోగించకుండా డెస్క్ పక్కన ఉంచిన NVIDIA DGX Spark మెషీన్‌పైనే పూర్తిగా నడుస్తుంది.",
-  "sw": "Ragon ni fork ya OpenAI Codex inayoendeshwa kikamilifu kwenye kompyuta ya NVIDIA DGX Spark iliyo kando ya dawati bila kutumia huduma za wingu.",
+  "vi": "Ragon là tác nhân lập trình chạy hoàn toàn trên phần cứng của riêng bạn (NVIDIA DGX Spark, PC AMD Ryzen AI Max hoặc Mac dùng Apple silicon), không cần đám mây.",
+  "te": "Ragon అనేది పూర్తిగా మీ స్వంత హార్డ్‌వేర్‌పై (NVIDIA DGX Spark, AMD Ryzen AI Max PC లేదా Apple silicon Mac) నడిచే కోడింగ్ ఏజెంట్, క్లౌడ్ అవసరం లేకుండా.",
+  "sw": "Ragon ni wakala wa usimbaji unaoendeshwa kikamilifu kwenye vifaa vyako mwenyewe (NVIDIA DGX Spark, Kompyuta ya AMD Ryzen AI Max au Mac ya Apple silicon), bila wingu.",
   "ha": "Ragon fork ne na OpenAI Codex wanda ke aiki gaba ɗaya a kan kwamfutar NVIDIA DGX Spark da ke gefen tebur, ba tare da amfani da sabis na girgije ba.",
-  "tr": "Ragon, bulut kullanmadan tamamen masanın yanındaki bir NVIDIA DGX Spark bilgisayarında çalışan bir OpenAI Codex fork’udur."
+  "tr": "Ragon, tamamen kendi donanımınızda (bir NVIDIA DGX Spark, bir AMD Ryzen AI Max PC veya bir Apple silicon Mac) çalışan, bulut kullanmayan bir kodlama ajanıdır."
 }
