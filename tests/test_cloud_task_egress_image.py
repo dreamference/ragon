@@ -605,6 +605,50 @@ def test_unexpected_table_readback_refuses_and_removes_namespace(layer, expected
     assert ["ip", "netns", "delete", "ragon-task-a"] in kernel.log
 
 
+@pytest.mark.parametrize(("table", "accepted"), [("ragon_task_1", True), ("ragon_task_10", False)])
+def test_second_task_requires_its_own_listed_table(table, accepted):
+    node, kernel = egress()
+    assert node.make("ragon-task-first")
+    host, _ = node.devices(1)
+    # Independent numeric-priority listing for the second slot, with nft-style indentation.
+    listing = f"""table ip {table} {{
+\tchain input {{
+\t\ttype filter hook input priority -10; policy accept;
+\t\tiifname "{host}" ip daddr {PRIMARY} tcp dport {PORT} accept
+\t\tiifname "{host}" drop
+\t}}
+
+\tchain forward {{
+\t\ttype filter hook forward priority -10; policy accept;
+\t\tiifname "{host}" ip daddr {PRIMARY} tcp dport {PORT} accept
+\t\tiifname "{host}" drop
+\t\toifname "{host}" ct state established,related accept
+\t\toifname "{host}" drop
+\t}}
+
+\tchain postrouting {{
+\t\ttype nat hook postrouting priority 100; policy accept;
+\t\tip saddr {node.addresses(1)[0]} ip daddr {PRIMARY} masquerade
+\t}}
+}}
+"""
+
+    def readback(argv, stdin=""):
+        result = kernel(argv, stdin)
+        if argv[-4:] == ["list", "table", "ip", "ragon_task_1"]:
+            return 0, listing
+        return result
+
+    node.run = readback
+    assert node.make("ragon-task-second") is accepted
+    assert node.slots == (
+        {"ragon-task-first": 0, "ragon-task-second": 1} if accepted else {"ragon-task-first": 0}
+    )
+    # The reservation removes only what this make created (by handle); the first task's table stays.
+    assert ("table:ragon_task_1" in kernel.deleted) is (not accepted)
+    assert "table:ragon_task_0" not in kernel.deleted
+
+
 # -- the slot stays reserved until the cleanup is confirmed (cross-family review of PR 376) -----------
 
 

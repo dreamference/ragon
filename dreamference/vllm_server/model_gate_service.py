@@ -189,6 +189,10 @@ READ_ONLY_PATHS: Final[tuple[str, ...]] = (
 
 HEAD_LIMIT: Final[int] = 1 << 20
 BUFFER: Final[int] = 1 << 16
+# After a refusal that left the request body unread, the client's bytes are drained up to this many,
+# for at most this long, so closing does not reset the connection and cost it the answer.
+LINGER_LIMIT: Final[int] = 4 << 20
+LINGER_SECONDS: Final[float] = 2.0
 UPSTREAM_CONNECT_TIMEOUT_S: Final[float] = 10.0
 # A refused request's body is read before the answer, so closing never resets the connection
 # under the client (which would lose the 503 and its message); bounded in size and time.
@@ -681,6 +685,32 @@ class ModelGateService:
             extra,
             head_only,
         )
+
+    @classmethod
+    async def linger(cls, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        """Half-closes after an answer sent over an unread request body, then drains that body.
+
+        Closing a socket that still holds unread bytes resets the connection on XNU (and may on
+        Linux), which can discard the answer before the client reads it; the write side is shut
+        first and a bounded amount of what the client still sends is dropped.
+
+        Args:
+            reader: The client's stream.
+            writer: The client's stream, whose answer is already written.
+        """
+
+        async def drain() -> None:
+            left = LINGER_LIMIT
+            while left > 0:
+                chunk = await reader.read(min(BUFFER, left))
+                if not chunk:
+                    return
+                left -= len(chunk)
+
+        with contextlib.suppress(asyncio.TimeoutError, ConnectionError, OSError, RuntimeError):
+            if writer.can_write_eof():
+                writer.write_eof()
+            await asyncio.wait_for(drain(), LINGER_SECONDS)
 
     @classmethod
     async def respond_raw(
@@ -1962,6 +1992,7 @@ class ModelGateService:
             if taken is None:
                 status, document = GateCloud.bad("The body is missing, chunked or too large.")
                 await self.respond(writer, status, "Bad Request", document)
+                await self.linger(reader, writer)
                 return
             data = taken
         query = dict(urllib.parse.parse_qsl(path.partition("?")[2]))
