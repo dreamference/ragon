@@ -173,7 +173,7 @@ const COMMANDS_WITHOUT_MODEL: &[&str] = &[
 pub const LAUNCHER_SUBCOMMANDS: &[&str] = &[
     "app", "night", "airgapped", "node", "apps", "browser", "ledger", "notice", "skill", "audit", "docs", "prompt", "web", "chat", "threads",
     "ide-bridge", "signal", "refine", "compat", "loop-guard", "guard", "worktree", "sync", "desk", "automations", "monitor", "delegate",
-    "uninstall", "doctor", "login", "logout", "sessions", "pair", "server", "sidecars", "relay-forward",
+    "uninstall", "doctor", "login", "logout", "sessions", "pair", "server", "sidecars", "relay-forward", "advise",
 ];
 
 /// Codex subcommands Ragon does not offer, each with the reason it gives. They are refused here,
