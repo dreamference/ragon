@@ -417,7 +417,16 @@ class Cluster:
             **peer_more,
         }
         (p["state"] / mgp.PLACEMENT_FILE).write_text(
-            json.dumps({"node_id": "P", "role": "primary", "capacity": capacity, "peers": [peer]})
+            # Placement alone, the router's off-switch: the router tests turn it on (set_router).
+            json.dumps(
+                {
+                    "node_id": "P",
+                    "role": "primary",
+                    "capacity": capacity,
+                    "peers": [peer],
+                    "router": False,
+                }
+            )
         )
         (s["state"] / mgp.PLACEMENT_FILE).write_text(
             json.dumps(
