@@ -1700,5 +1700,60 @@ mod tests {
         let unread = sidecar_rules_step("ragon-node", Err("policy.json: no budget".into()), |_, _| panic!("nothing to apply")).unwrap_err();
         assert!(unread.contains("no budget"), "{unread}");
     }
-}
 
+    #[test]
+    fn the_service_name_is_checked_when_the_options_are_read() {
+        for bad in ["", "a b", "x-SC-y", "x-sc-y", "node-SC", "a/b", "caf\u{e9}"] {
+            let e = parse(&args(&["status", "--name", bad])).unwrap_err();
+            assert!(e.contains("--name") && e.contains("no '-SC-'"), "{bad:?}: {e}");
+        }
+        assert!(parse(&args(&["status", "--name", &"a".repeat(65)])).is_err());
+        assert_eq!(parse(&args(&["status", "--name", "node_2-a"])).unwrap().name, "node_2-a");
+    }
+
+    #[test]
+    fn the_sidecars_dir_is_read_and_reaches_the_service_command_line() {
+        assert_eq!(parse(&args(&["status"])).unwrap().sidecars_dir, None);
+        assert!(parse(&args(&["status", "--sidecars-dir"])).unwrap_err().contains("needs a value"));
+        let o = parse(&args(&["start", "--sidecars-dir", "/s d/sc", "--", "e"])).unwrap();
+        assert_eq!(o.sidecars_dir, Some(PathBuf::from("/s d/sc")));
+        let run = run_args(&o, true);
+        let at = run.iter().position(|a| a == "--sidecars-dir").expect("the flag is passed on");
+        assert_eq!(run[at + 1], "/s d/sc");
+        assert_eq!(parse(&run[1..]).unwrap().sidecars_dir, o.sidecars_dir);
+        let none = parse(&args(&["start", "--", "e"])).unwrap();
+        assert!(!run_args(&none, true).iter().any(|a| a == "--sidecars-dir"));
+    }
+
+    #[test]
+    fn stop_on_drop_sets_every_flag_on_a_return_and_on_a_panic() {
+        let (a, b) = (AtomicBool::new(false), AtomicBool::new(false));
+        drop(StopOnDrop([&a, &b]));
+        assert!(a.load(Ordering::SeqCst) && b.load(Ordering::SeqCst));
+        let (c, d) = (AtomicBool::new(false), AtomicBool::new(false));
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = StopOnDrop([&c, &d]);
+            panic!("stop_on_drop test panic");
+        }));
+        assert!(r.is_err());
+        assert!(c.load(Ordering::SeqCst) && d.load(Ordering::SeqCst), "an unwinding loop must still stop its threads");
+    }
+
+    #[test]
+    fn a_panic_is_written_to_the_log_while_the_guard_is_held_and_not_after() {
+        let dir = std::env::temp_dir().join(format!("ragon-cli-panic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join(SUPERVISOR_LOG);
+        let guard = log_panics_to(log.clone());
+        let _ = std::thread::Builder::new().name("loop-under-test".into()).spawn(|| panic!("first\nsecond")).unwrap().join();
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert!(text.contains("server run: panic in thread loop-under-test:"), "{text}");
+        assert!(text.contains("first; second") && !text.contains("first\nsecond"), "{text}");
+        drop(guard);
+        let before = std::fs::read_to_string(&log).unwrap();
+        let _ = std::thread::spawn(|| panic!("after the guard")).join();
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), before, "a dropped guard stops logging");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
