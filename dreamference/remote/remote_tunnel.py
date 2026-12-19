@@ -113,7 +113,7 @@ class RemoteTunnel:
             if made.returncode != 0:
                 return None
         try:
-            return Path(str(cls.key()) + ".pub").read_text().strip()
+            return Path(str(cls.key()) + ".pub").read_text(encoding="utf-8").strip()
         except OSError:
             return None
 
@@ -219,7 +219,7 @@ class RemoteTunnel:
         """
         path = cls.unit_path()
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(cls.render_unit(dns_name, hooks))
+        path.write_text(cls.render_unit(dns_name, hooks), encoding="utf-8")
         cls._run(["systemctl", "--user", "daemon-reload"])
         enabled = cls._run(["systemctl", "--user", "enable", TUNNEL_UNIT])
         started = cls._run(["systemctl", "--user", "restart", TUNNEL_UNIT])
