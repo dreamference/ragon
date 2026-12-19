@@ -370,11 +370,11 @@ pub fn answer_reply(reference: &Reference, catalogue: &AdminCatalogue, question:
         let cited = fact.node.as_ref().map_or_else(|| fact.id.clone(), |node| format!("{}@{node}", fact.id));
         object["cite"] = json!([cited]);
     }
-    if let (Some(page), "") = (page, ask::field(&object, "go")) {
-        if page != question.page {
-            object["go"] = json!(page);
-            object["goPage"] = json!("");
-        }
+    if let (Some(page), "") = (page, ask::field(&object, "go"))
+        && page != question.page
+    {
+        object["go"] = json!(page);
+        object["goPage"] = json!("");
     }
     let mut reply = ask::checked(reference, catalogue, question, &object.to_string());
     reply.proposal = None;
