@@ -491,6 +491,17 @@ pub fn download_target(url: &str) -> Option<ValidatedUrl> {
     validate_navigation_url(url).ok()
 }
 
+/// A temporary directory whose path has no symlinks. On macOS `tempdir()` lives under
+/// `/var`, a link to `/private/var`, which `open_home`'s `O_NOFOLLOW` walk from `/` rejects;
+/// the production home never has one, so the tests start from the resolved path (as
+/// `clean.rs` does).
+#[cfg(test)]
+pub(crate) fn canonical_tempdir() -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .tempdir_in(std::env::temp_dir().canonicalize().unwrap())
+        .unwrap()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
