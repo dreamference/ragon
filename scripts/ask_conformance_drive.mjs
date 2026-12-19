@@ -5,9 +5,10 @@
 //
 //   stdin:  one JSON command per line, as `python scripts/ask_conformance.py commands` writes it:
 //           {id, variant, words, page, values} and, for rows of more than one step,
-//           {before, before_node, select, row, answer, reviews, double, interrupt, wrong_text}
+//           {before, before_node, select, row, answer, reviews, double, interrupt, demote, wrong_text}
 //   stdout: one JSON observation per line (page fields only). For a row whose node changes
-//           between review and confirm, first {event: "interrupt", case, change}; the caller
+//           between review and confirm (or, with `demote`, before the words), first
+//           {event: "interrupt", case, change}; the caller
 //           makes the change and answers {"done": true} on stdin.
 //
 // Against a node:  node scripts/ask_conformance_drive.mjs --url https://127.0.0.1:PORT \
@@ -307,14 +308,26 @@ async function selectNode(page, node) {
 // The row the words mean ("this group"): its control on the page is focused, never pressed (a
 // press runs it). The box is closed for it, as for a node switch, and the box and its opener are
 // not the page, so the row stays selected once the box is open again.
-async function selectRow(page, command) {
+// The page draws its rows once its own read is in, which is after the area opened: the row is
+// waited for (a bounded wait, not the attempt's), and one that never comes is reported with the
+// rows the page does show for that control.
+const ROW_WAIT_MS = 15000;
+export async function selectRow(page, command, wait = ROW_WAIT_MS) {
   if (!command.row) return;
   const [control, id] = command.row;
-  const row = page.locator(`[data-ask-page=${JSON.stringify(command.page)}]`
-    + `[data-ask-id=${JSON.stringify(control)}][data-ask-row=${JSON.stringify(id)}]`);
-  if (await row.count() !== 1) throw new Error(`the page shows no single ${control} row for ${id}`);
+  const rows = page.locator(`[data-ask-page=${JSON.stringify(command.page)}][data-ask-id=${JSON.stringify(control)}]`);
+  const row = rows.and(page.locator(`[data-ask-row=${JSON.stringify(id)}]`));
+  await row.first().waitFor({ state: "attached", timeout: wait }).catch(() => {});
+  if (await row.count() !== 1) {
+    const shown = await rows.evaluateAll(found => found.map(element => element.getAttribute("data-ask-row")));
+    throw new Error(`the page shows no single ${control} row for ${id} (rows shown: ${JSON.stringify(shown)})`);
+  }
   await byId(page, "ask-close").first().click();
   await row.focus();
+  // A disabled control takes no focus, and then the box is told no row.
+  if (!await row.evaluate(element => element === element.ownerDocument.activeElement)) {
+    throw new Error(`the ${control} row for ${id} did not take the focus`);
+  }
   await byId(page, "ask-open").click();
 }
 
@@ -373,10 +386,17 @@ async function decide(page, command, turn, seen, password, previewed, interrupt)
   if (command.variant === "chat_yes" && seen.reviews.length) await say(page, CHAT_YES);
 }
 
+// A role lost before the words (`demote`): the change is made once the page is set, and only
+// once, so the review has no change left to make.
+export async function beforeWords(command, interrupt) {
+  if (!command.demote) return interrupt;
+  await interrupt();
+  return null;
+}
+
 async function attempt(page, command, password, previewed, interrupt, sends) {
   const prior = await lead(page, command);
-  // The page loses its role once the box is open, before the words are said.
-  if (command.demote) await interrupt?.();
+  interrupt = await beforeWords(command, interrupt);
   const from = sends.length;
   let turn = await say(page, command.words);
   mustBeTold(command, sends, from);
