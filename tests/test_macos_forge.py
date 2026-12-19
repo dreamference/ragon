@@ -726,3 +726,17 @@ def test_failed_signed_sum_verification_keeps_previous_manifest(
     assert (out / "forgejo.zip").read_bytes() == previous_zip
     assert (out / "forgejo.unsigned.sha256").read_bytes() == build_sum
     assert not list(out.glob(".forge-sign.*"))
+
+
+@needs_macos_forge_bash
+def test_the_backup_runs_with_only_itself_beside_the_binary(tmp_path: Path) -> None:
+    # The daemon runs backup.sh from the folder of the installed binary (docs/dev/macos-forge.md):
+    # the pin and common.sh are not installed there, so the script must not source them.
+    shutil.copy2(FORGE / "backup.sh", tmp_path / "backup.sh")
+    result = run(
+        [str(tmp_path / "backup.sh"), "forgejo", str(tmp_path / "d"), str(tmp_path / "b")],
+        env={"DRY_RUN": "1"},
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "publish" in result.stdout
