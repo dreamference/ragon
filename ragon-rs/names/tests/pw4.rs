@@ -648,3 +648,36 @@ fn the_service_binary_refuses_a_non_loopback_listener_with_an_error() {
         .args(["--listen", "0.0.0.0:0", "--zone", "names.test", "--data"]).arg(&data).output().unwrap();
     assert!(!out.status.success(), "exit {:?}", out.status.code());
 }
+
+#[test]
+fn a_plus_sign_is_not_a_hex_digit_so_a_key_has_one_spelling() {
+    assert_eq!(wire::from_hex("0f"), Some(vec![0x0f]));
+    assert_eq!(wire::from_hex("+f"), None);
+    assert_eq!(wire::from_hex("-f"), None);
+    let k = SigningKey::from_bytes(&[3; 32]);
+    let sig = wire::sign(&k, "claim", "alpha-box", A1, NOW);
+    assert!(wire::verify(&pk(&k), &sig, "claim", "alpha-box", A1, NOW));
+    // The same signature spelled with a '+' in place of a leading zero never verifies as another key.
+    let plus = format!("+{}", &pk(&k)[1..]);
+    assert!(!wire::verify(&plus, &sig, "claim", "alpha-box", A1, NOW));
+}
+
+#[test]
+fn releasing_a_name_the_service_already_forgot_clears_the_local_hold() {
+    struct Gone;
+    impl Transport for Gone {
+        fn post(&self, _: &str, _: &str) -> Result<(u16, String), String> {
+            Ok((404, r#"{"ok":false,"error":"unknown","message":"no such name"}"#.into()))
+        }
+    }
+    let (base, _, _) = serve_loopback();
+    let dir = tmp("forgot");
+    let live = HttpTransport { base };
+    let n = NodeNames { dir: dir.clone(), transport: &live, airgapped_on: false };
+    n.claim("alpha-box", A1, ragon_names::http::now_secs()).unwrap();
+    assert!(n.held().is_some());
+    let gone = Gone;
+    let n = NodeNames { dir, transport: &gone, airgapped_on: false };
+    assert!(n.release(NOW).is_ok());
+    assert!(n.held().is_none());
+}

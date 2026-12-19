@@ -199,7 +199,11 @@ impl NodeNames<'_> {
             ts: now,
             signature: wire::sign(&key, "release", &held.name, "", now),
         };
-        self.call("/v1/release", serde_json::to_string(&req).map_err(|e| e.to_string())?)?;
+        let (status, text) = self.transport.post("/v1/release", &serde_json::to_string(&req).map_err(|e| e.to_string())?)?;
+        // A name the service no longer has (expired, or its store was lost) must not pin the hold.
+        if status != 404 || serde_json::from_str::<serde_json::Value>(&text).map_or(true, |v| v["error"] != "unknown") {
+            Self::answer(status, &text)?;
+        }
         std::fs::remove_file(self.held_path()).map_err(|e| e.to_string())?;
         Ok(format!("Released {}.", held.name))
     }

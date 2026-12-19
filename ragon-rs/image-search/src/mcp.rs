@@ -137,8 +137,15 @@ pub fn handle(machine: &dyn Machine, message: &Value) -> Option<Value> {
 
 /// Serves until `source` closes: one message per line in, one reply per line out.
 pub fn run(machine: &dyn Machine, source: impl BufRead, mut sink: impl Write) -> std::io::Result<()> {
-    for line in source.lines() {
-        let line = line?;
+    let mut source = source;
+    let mut raw = Vec::new();
+    loop {
+        raw.clear();
+        if source.read_until(b'\n', &mut raw)? == 0 {
+            break;
+        }
+        // A byte that is not UTF-8 is a parse error on that line, not the end of the server.
+        let line = String::from_utf8_lossy(&raw).into_owned();
         if line.trim().is_empty() {
             continue;
         }
@@ -461,5 +468,19 @@ mod tests {
         let missing = Live::new(PathBuf::from("/nonexistent/ragon"), PathBuf::from("/h"), Some(1));
         assert!(missing.air_gapped());
         assert!(!missing.start_sidecar(Instant::now() + START_TIMEOUT));
+    }
+
+    #[test]
+    fn a_line_that_is_not_utf8_is_a_parse_error_and_the_server_keeps_serving() {
+        let f = fake(false, (200, json!({})));
+        let mut input = b"\xff\xfe\n".to_vec();
+        input.extend_from_slice(br#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#);
+        input.push(b'\n');
+        let mut out = Vec::new();
+        run(&f, std::io::Cursor::new(input), &mut out).unwrap();
+        let replies: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(replies.len(), 2, "{replies:?}");
+        assert_eq!(replies[0]["error"]["code"], -32700);
+        assert_eq!(replies[1]["id"], 1);
     }
 }
