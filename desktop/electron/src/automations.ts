@@ -554,6 +554,10 @@ export function patchTomlPreservingFormat(rawToml: string, updates: Record<strin
           index = end;
           continue;
         }
+        // A value that spans lines stays as it is: its inner lines are not keys or tables of this file.
+        out.push(...lines.slice(index, end));
+        index = end;
+        continue;
       }
     }
     out.push(line);

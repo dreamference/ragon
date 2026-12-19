@@ -54,6 +54,14 @@ describe("desktop automations bridge", () => {
     );
   });
 
+  it("leaves the lines of a multi-line prompt alone when it patches the keys around it", () => {
+    const raw = ['name = "n"', 'prompt = """', "name = in the prompt", "[x] a checklist line", '"""', 'status = "ACTIVE"', "updated_at = 1", ""].join("\n");
+    const patched = patchTomlPreservingFormat(raw, { name: "m", status: "PAUSED", updated_at: 2 });
+    expect(patched).toBe(
+      ['name = "m"', 'prompt = """', "name = in the prompt", "[x] a checklist line", '"""', 'status = "PAUSED"', "updated_at = 2", ""].join("\n"),
+    );
+  });
+
   it("handles create, list, partial patch and trash delete on the local store (#36256, #24007, #23798, #36225)", () => {
     const { home, codexHome, cleanup } = tempHome();
     try {
