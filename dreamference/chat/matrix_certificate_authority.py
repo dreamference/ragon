@@ -18,8 +18,8 @@ import logging
 from pathlib import Path
 from typing import Final
 
-from dreamference.remote.remote_certificate_authority import CA_DAYS, RemoteCertificateAuthority
 from dreamference.node.service_key import set_windows_acl
+from dreamference.remote.remote_certificate_authority import CA_DAYS, RemoteCertificateAuthority
 from dreamference.remote.remote_settings import RemoteSettings
 
 LOG: Final[logging.Logger] = logging.getLogger(__name__)
