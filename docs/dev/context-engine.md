@@ -27,4 +27,4 @@ Now:
 
 Measured with vLLM serving: 223 files, ~2 GB peak, earlyoom untouched.
 
-Night Shift's `index` lock also applies: `index` refuses while a night run holds its lock ([night-shift.md](night-shift.md)).
+`index` refuses to start while indexing is paused on the node or inside the `[background]` `quiet_hours` span; Night Shift and benchmarks obey the same span ([night-shift.md](night-shift.md)).
