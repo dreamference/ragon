@@ -56,6 +56,8 @@ ragon-desk = { path = "desk" }
 ragon-safegit = { path = "safegit" }
 # The loop guard's detector: three checks on streamed text (src/loop_guard.rs).
 ragon-loop-guard = { path = "loop-guard" }
+# `ragon advise`: the hooks that consult an advisor node (src/advise.rs).
+ragon-advise = { path = "advise" }
 # `ragon web`: the web server, a crate of its own so its tests run without the Codex workspace
 # (src/web.rs). On Windows it reaches the app-server over loopback with a capability token.
 ragon-web-server = { path = "web" }
