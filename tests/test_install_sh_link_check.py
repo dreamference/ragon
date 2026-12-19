@@ -1,8 +1,8 @@
 """install.sh's engine-tarball link check must not be a `tar | grep -q` pipeline."""
 
+import io
 import subprocess
 import tarfile
-import io
 from pathlib import Path
 
 INSTALL = Path(__file__).resolve().parents[1] / "install.sh"
@@ -10,8 +10,8 @@ INSTALL = Path(__file__).resolve().parents[1] / "install.sh"
 
 def test_link_check_reads_a_listing_file_not_a_pipe():
     text = INSTALL.read_text(encoding="utf-8")
-    assert not any("tar -tv" in l and "| grep" in l for l in text.splitlines())
-    assert 'grep -Eq \'^[lh]\' "$WORK/engine.verbose.list"' in text
+    assert not any("tar -tv" in line and "| grep" in line for line in text.splitlines())
+    assert "grep -Eq '^[lh]' \"$WORK/engine.verbose.list\"" in text
 
 
 def test_the_file_form_finds_a_link_in_a_big_tarball(tmp_path):
@@ -25,11 +25,11 @@ def test_the_file_form_finds_a_link_in_a_big_tarball(tmp_path):
             info = tarfile.TarInfo(f"e/{'x' * 60}-{i}")
             info.size = 1
             t.addfile(info, io.BytesIO(b"x"))
-    script = (
-        'set -euo pipefail; tar -tvzf "$1" > "$2"; grep -Eq "^[lh]" "$2" && echo found'
-    )
+    script = 'set -euo pipefail; tar -tvzf "$1" > "$2"; grep -Eq "^[lh]" "$2" && echo found'
     out = subprocess.run(
         ["bash", "-c", script, "x", str(tgz), str(tmp_path / "l")],
-        capture_output=True, text=True, check=True,
+        capture_output=True,
+        text=True,
+        check=True,
     )
     assert out.stdout.strip() == "found"
