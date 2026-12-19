@@ -7,6 +7,8 @@ pub mod attach;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod choice;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod carry;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod clean;
 pub mod config;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
