@@ -361,22 +361,31 @@ pub(crate) fn unsafe_host_reason(host: &str, overlay_domains: &[&str]) -> Option
 }
 
 /// The host of `https://host[:port]` or `rels://host[:port]`, as the URL parser reads it
-/// (lower-case, an IDN in A-label form, IPv6 in brackets).
-fn url_host_of(address: &str) -> Option<String> {
-    let rest = address.strip_prefix("https://").or_else(|| address.strip_prefix("rels://"))?;
+/// (lower-case, an IDN in A-label form, IPv6 in brackets). Fails closed: an address that does not
+/// parse, a port that is not a number, or no host at all is an error, never a pass.
+fn url_host_of(address: &str) -> Result<String, String> {
+    let rest = address.strip_prefix("https://").or_else(|| address.strip_prefix("rels://")).ok_or("it is not an https:// or rels:// address")?;
     let rest = rest.split(['/', '?', '#']).next().unwrap_or(rest);
-    reqwest::Url::parse(&format!("https://{rest}/")).ok()?.host_str().map(str::to_string)
+    let url = reqwest::Url::parse(&format!("https://{rest}/")).map_err(|error| format!("its host or port does not parse ({error})"))?;
+    if let Some((_, port)) = rest.rsplit_once(':').filter(|(_, port)| !port.ends_with(']')) {
+        if port.is_empty() || !port.bytes().all(|c| c.is_ascii_digit()) {
+            return Err(format!("its port {port:?} is not a number"));
+        }
+    }
+    url.host_str().map(str::to_string).ok_or_else(|| "it names no host".to_string())
 }
 
 /// Both hosts of a bundle against `unsafe_host_reason`; the message names the host and the rule.
-/// Nothing has been installed when this refuses: every caller runs it before any change.
+/// Nothing has been installed when this refuses: every caller runs it before any change. A host
+/// or port that cannot be read refuses too (fail closed), so no CA is ever weighed against a
+/// host this check did not see.
 fn check_hosts(bundle: &Bundle) -> Result<(), String> {
     let domains = [bundle.overlay_domain.as_str()];
     for (role, address) in [("management", bundle.management_url.as_str()), ("relay", bundle.relay.as_str())] {
-        if address.is_empty() {
+        if address.is_empty() && role == "relay" {
             continue;
         }
-        let Some(host) = url_host_of(address) else { continue };
+        let host = url_host_of(address).map_err(|why| format!("the {role} address {address:?} is refused: {why}; nothing was installed"))?;
         if let Some(rule) = unsafe_host_reason(&host, &domains) {
             return Err(format!("the {role} host {host} {rule}; nothing was installed. Ask the node's owner to run `ragon-admin remote setup` with a public name of its own"));
         }
@@ -2530,6 +2539,33 @@ mod tests {
     }
 
     #[test]
+    fn a_relay_or_management_address_that_does_not_parse_is_refused_not_skipped() {
+        // A CA permitting the whole overlay domain, and a relay whose port does not parse: the
+        // relay host must not slip past the host rule into the CA check.
+        let wide = certificate(0x30, &[constrained(&[dns("relay.example.org"), dns("netbird.selfhosted")])]);
+        let mut json: serde_json::Value = serde_json::from_str(&bundle_text()).unwrap();
+        json["ca"] = wide.clone().into();
+        for relay in ["rels://netbird.selfhosted:notaport", "rels://netbird.selfhosted:", "rels://netbird.selfhosted:33080x", "rels://netbird.selfhosted:99999999999", "rels://:33080", "rels://[::1", "https://netbird.selfhosted:33080", "netbird.selfhosted:33080"] {
+            json["relay"] = relay.into();
+            let refused = parse_bundle(&json.to_string(), "", false).unwrap_err();
+            assert!(refused.contains("the relay") && refused.contains("nothing was installed"), "{relay}: {refused}");
+        }
+        for management in ["https://relay.example.org:port", "https://relay.example.org:", "https://:443"] {
+            json["relay"] = "rels://relay.example.org:33080".into();
+            json["management_url"] = management.into();
+            let refused = parse_bundle(&json.to_string(), "", false).unwrap_err();
+            assert!(refused.contains("the management address"), "{management}: {refused}");
+        }
+        // With a relay that does parse, the overlay-domain CA is refused by the CA check (spec §4.1).
+        let refused = constrained_ca(&wide, "relay.example.org", Some("relay.example.org")).unwrap_err();
+        assert!(refused.contains("permits") && refused.contains("netbird.selfhosted"), "{refused}");
+        json["management_url"] = "https://relay.example.org:443".into();
+        // And an overlay-domain relay host with a good port is refused by the host rule.
+        json["relay"] = "rels://relay.netbird.selfhosted:33080".into();
+        assert!(parse_bundle(&json.to_string(), "", false).unwrap_err().contains("the relay host"));
+    }
+
+    #[test]
     fn a_refused_host_installs_nothing_on_either_rejoin() {
         let home = tempfile::tempdir().unwrap();
         let file = home.path().join(ragon_node_locator::NODE_FILE);
@@ -2577,7 +2613,7 @@ mod tests {
             ("overlay_domain", "evil.example".to_string(), "not the node's own overlay name"),
             ("overlay_domain", "d.selfhosted".to_string(), "not the node's own overlay name"),
             ("overlay_name", format!("{own}.evil.example"), "not the node's own overlay name"),
-            ("management_url", "https://".to_string(), "is not an HTTPS URL"),
+            ("management_url", "https://".to_string(), "is refused"),
             ("management_url", "https://evil.example/.relay.example.org".to_string(), "is not an HTTPS URL"),
             ("ca", format!("-----END CERTIFICATE-----\n{GOOD_CA}"), "is not one certificate"),
             ("ca", format!("{GOOD_CA}\n-----"), "is not one certificate"),
