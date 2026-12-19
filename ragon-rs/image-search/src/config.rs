@@ -107,6 +107,18 @@ fn new_secret() -> Result<String, String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// Writes a new file only its owner can read: created with mode 0600 (no window in which the
+/// default umask lets others read the secret), and never through a leftover link.
+fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(path)?;
+    file.write_all(text.as_bytes())
+}
+
 /// The shared secret in `home/secret`, written once (whole, then linked into place, so two first
 /// starts agree) when none exists. The MCP tool reads the same file.
 pub fn stored_secret(home: &Path) -> Result<String, String> {
@@ -118,7 +130,7 @@ pub fn stored_secret(home: &Path) -> Result<String, String> {
     }
     std::fs::create_dir_all(home).map_err(|e| format!("cannot create {}: {e}", home.display()))?;
     let temporary = home.join(format!("secret.{}.tmp", std::process::id()));
-    std::fs::write(&temporary, new_secret()?).map_err(|e| format!("cannot write the secret: {e}"))?;
+    write_private(&temporary, &new_secret()?).map_err(|e| format!("cannot write the secret: {e}"))?;
     let linked = std::fs::hard_link(&temporary, &path);
     let _ = std::fs::remove_file(&temporary);
     if let Err(e) = linked {
@@ -191,6 +203,17 @@ mod tests {
         if !cfg!(windows) {
             assert_eq!(c.siglip_model_dir, None);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_stored_secret_is_readable_by_its_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("image-search");
+        stored_secret(&home).unwrap();
+        let mode = std::fs::metadata(home.join("secret")).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 
     #[test]
