@@ -1,6 +1,8 @@
 //! A small blocking HTTP/1.1 client for the advisor's OpenAI-style server: `GET /v1/models` (the
-//! probe) and `POST /v1/chat/completions`. The node channel's authentication is a bearer token here;
-//! the launcher's overlay transport replaces this layer behind the same two functions.
+//! probe) and `POST /v1/chat/completions`. The channel is `https` to a paired node: the connection
+//! trusts the node's pinned CA and nothing else (no system roots, no proxy, no redirect), so the node's
+//! identity, not its name or its address, says it is the paired node (AD1 F2). Plain `http` is for the
+//! same machine only (a loopback address), and the bearer token never goes over it to another.
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::net::{IpAddr, TcpStream, ToSocketAddrs};
@@ -11,34 +13,46 @@ pub struct Endpoint {
     pub host: String,
     pub port: u16,
     pub token: Option<String>,
+    pub https: bool,
+    /// The paired node's pinned CA, PEM. Required for `https`; `None` refuses the connection.
+    pub ca_pem: Option<String>,
 }
 
-/// `http://host:port` (a path is ignored). `None` for anything else.
+/// `http://host:port` or `https://host:port` (a path is ignored). `None` for anything else.
 pub fn parse_url(url: &str, token: Option<String>) -> Option<Endpoint> {
-    let rest = url.strip_prefix("http://")?;
+    let (https, rest) = match (url.strip_prefix("https://"), url.strip_prefix("http://")) {
+        (Some(rest), _) => (true, rest),
+        (None, Some(rest)) => (false, rest),
+        _ => return None,
+    };
     let authority = rest.split('/').next()?;
+    let default_port = if https { 443 } else { 80 };
     let (host, port) = match authority.rsplit_once(':') {
         Some((h, p)) if !h.ends_with(']') || h.starts_with('[') => (h.trim_matches(['[', ']']), p.parse().ok()?),
-        _ => (authority, 80),
+        _ => (authority, default_port),
     };
-    (!host.is_empty()).then(|| Endpoint { host: host.to_string(), port, token })
+    (!host.is_empty()).then(|| Endpoint { host: host.to_string(), port, token, https, ca_pem: None })
 }
 
-/// The request goes to a machine on the user's own network only (the node channel is local).
-pub fn is_local(host: &str) -> bool {
-    if let Ok(ip) = host.parse::<IpAddr>() {
-        return match ip {
-            IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
-            IpAddr::V6(v6) => {
-                let first = v6.segments()[0];
-                v6.is_loopback() || first & 0xfe00 == 0xfc00 || first & 0xffc0 == 0xfe80
-            }
-        };
+/// A loopback address literal: the one place plain `http` and a bare token are allowed, because
+/// nothing leaves the machine. A name is not trusted to mean loopback (a hosts file or a resolver
+/// decides what it means); locality of anything else comes from the pinned identity, not the name.
+pub fn is_loopback(host: &str) -> bool {
+    host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+/// Whether the endpoint may be called at all: `https` with a pinned CA that parses, or plain `http`
+/// to a loopback address. The reason when it may not.
+pub fn check(ep: &Endpoint) -> Result<(), &'static str> {
+    if ep.https {
+        let pem = ep.ca_pem.as_deref().ok_or("advisor is not a paired node: no pinned CA for its address")?;
+        reqwest::Certificate::from_pem(pem.as_bytes()).map_err(|_| "the pinned CA of the advisor node is not a certificate")?;
+        Ok(())
+    } else if is_loopback(&ep.host) {
+        Ok(())
+    } else {
+        Err("plain http is only for this machine; a node is called over https with its pinned CA")
     }
-    let host = host.to_lowercase();
-    host == "localhost"
-        || !host.contains('.')
-        || [".local", ".lan", ".internal", ".home.arpa"].iter().any(|suffix| host.ends_with(suffix))
 }
 
 #[derive(Debug)]
@@ -59,7 +73,36 @@ struct Response {
     body: String,
 }
 
+fn request_tls(ep: &Endpoint, method: &str, path: &str, body: Option<&str>, timeout: Option<Duration>) -> Result<Response, String> {
+    let pem = ep.ca_pem.as_deref().ok_or("no pinned CA")?;
+    let ca = reqwest::Certificate::from_pem(pem.as_bytes()).map_err(|e| e.to_string())?;
+    let host = if ep.host.contains(':') { format!("[{}]", ep.host) } else { ep.host.clone() };
+    let client = reqwest::blocking::Client::builder()
+        .use_rustls_tls()
+        .tls_built_in_root_certs(false)
+        .add_root_certificate(ca)
+        .no_proxy()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(timeout.unwrap_or(Duration::from_secs(10)))
+        .timeout(timeout)
+        .build()
+        .map_err(|e| e.to_string())?;
+    let url = format!("https://{host}:{}{path}", ep.port);
+    let mut call = if method == "GET" { client.get(url) } else { client.post(url).header("Content-Type", "application/json").body(body.unwrap_or("").to_string()) };
+    if let Some(token) = &ep.token {
+        call = call.bearer_auth(token);
+    }
+    let response = call.send().map_err(|e| e.to_string())?;
+    let status = response.status().as_u16();
+    Ok(Response { status, body: response.text().map_err(|e| e.to_string())? })
+}
+
 fn request(ep: &Endpoint, method: &str, path: &str, body: Option<&str>, timeout: Option<Duration>) -> Result<Response, String> {
+    check(ep).map_err(str::to_string)?;
+    if ep.https {
+        return request_tls(ep, method, path, body, timeout);
+    }
     let addr = (ep.host.as_str(), ep.port).to_socket_addrs().map_err(|e| e.to_string())?.next().ok_or("no address")?;
     let mut stream = match timeout {
         Some(t) => TcpStream::connect_timeout(&addr, t),
@@ -144,18 +187,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_local_hosts_are_called() {
-        for host in ["127.0.0.1", "192.168.1.5", "10.0.0.2", "localhost", "spark-1", "box.local", "fd00::1"] {
-            assert!(is_local(host), "{host}");
+    fn plain_http_is_for_loopback_addresses_only() {
+        for host in ["127.0.0.1", "127.9.9.9", "::1"] {
+            assert!(is_loopback(host), "{host}");
         }
-        for host in ["8.8.8.8", "example.com", "2001:db8::1"] {
-            assert!(!is_local(host), "{host}");
+        for host in ["localhost", "192.168.1.5", "10.0.0.2", "169.254.169.254", "metadata", "evil.internal", "attacker.lan", "box.local", "100.64.0.1", "8.8.8.8"] {
+            assert!(!is_loopback(host), "{host}");
+            let ep = parse_url(&format!("http://{host}:8000"), Some("secret".into())).unwrap();
+            assert!(check(&ep).is_err(), "{host}");
         }
     }
 
     #[test]
-    fn a_url_is_split_and_https_is_refused() {
+    fn a_url_is_split_and_https_needs_a_pinned_ca() {
         assert_eq!(parse_url("http://10.0.0.2:8080/x", None).map(|e| (e.host, e.port)), Some(("10.0.0.2".into(), 8080)));
-        assert!(parse_url("https://10.0.0.2", None).is_none());
+        let https = parse_url("https://spark.local", None).unwrap();
+        assert_eq!((https.https, https.port), (true, 443));
+        assert!(check(&https).is_err(), "https without a pinned CA is refused");
+        assert!(parse_url("ftp://10.0.0.2", None).is_none());
     }
 }
