@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any, Final
 
 FILE_NAME: Final[str] = "paused.json"
+RUNTIME_DIR: Final[str] = "runtime"
 VERSION: Final[int] = 1
 MAX_ROWS: Final[int] = 200
 MAX_QUERIES: Final[int] = 4096
@@ -41,7 +42,7 @@ class PauseRegistry:
 
     def __init__(self, state_dir: str | None) -> None:
         """Loads `paused.json` from the state directory; None keeps everything in memory."""
-        self.path = Path(state_dir) / FILE_NAME if state_dir else None
+        self.path = self.state_path(Path(state_dir)) if state_dir else None
         self.nodes: dict[str, dict[str, Any]] = {}
         self.rows: dict[tuple[str, str, str], list[Any]] = {}
         self.held: list[dict[str, Any]] = []
@@ -50,6 +51,12 @@ class PauseRegistry:
         self.problem: str | None = None
         self.numbers = itertools.count(1)
         self.load()
+
+    @staticmethod
+    def state_path(state_dir: Path) -> Path:
+        """`paused.json` in the writable `runtime` folder when the gate has one (its root is `:ro`)."""
+        sub = state_dir / RUNTIME_DIR
+        return (sub if sub.is_dir() and not sub.is_symlink() else state_dir) / FILE_NAME
 
     # -- paused nodes ------------------------------------------------------------------------
 
