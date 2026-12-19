@@ -596,6 +596,8 @@
 /ragon-rs/tests/remote_attach.rs                 @dreamference/nodes @dreamference/security
 /ragon-rs/src/remote_place.rs                    @dreamference/nodes
 /ragon-rs/src/remote_join_box.rs                 @dreamference/nodes
+/ragon-rs/src/remote_join_r17_proof_tests.rs     @dreamference/nodes
+/ragon-rs/remote-node/tests/ca_webpki_verifier.rs @dreamference/nodes
 /ragon-rs/src/remote_setup.rs                    @dreamference/nodes @dreamference/security
 /ragon-rs/src/remote_setup_tests.rs              @dreamference/nodes @dreamference/security
 /ragon-rs/src/remote_remove.rs                   @dreamference/nodes @dreamference/security
