@@ -1,4 +1,4 @@
-# Node-to-node calls on the Admin API (0.9.11)
+# Node-to-node calls on the Admin API
 
 How `ragon-admin` commands aimed at another node, and every node-to-node call, move from SSH to the target node's official Admin REST API. The row per operation is [`contracts/admin-api/remote-map.json`](../../contracts/admin-api/remote-map.json); `tests/test_admin_remote_map.py` fails when an operation or a caller has no row. Status: mapping only; no call is routed to the API yet. The points marked *proposed* await a decision.
 
