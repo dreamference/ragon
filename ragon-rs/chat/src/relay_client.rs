@@ -174,7 +174,7 @@ impl std::fmt::Display for SetupError {
 /// Turns the shared relay on: shows SR-3's sentence through `say`, asks for the typed reply through
 /// `ask` and goes on only for exactly `yes`; then registers one random name and saves the setup.
 /// `relay_box_configured` (hooks.json present) refuses first. Returns the skill URL.
-pub async fn setup(dir: &Path, endpoint: Option<&Endpoint>, relay_box_configured: bool, tls: &Tls, say: &dyn Fn(&str), ask: &dyn Fn(&str) -> Option<String>) -> Result<String, SetupError> {
+pub async fn setup(dir: &Path, endpoint: Option<&Endpoint>, relay_box_configured: bool, tls: &Tls, say: &(dyn Fn(&str) + Sync), ask: &(dyn Fn(&str) -> Option<String> + Sync)) -> Result<String, SetupError> {
     if relay_box_configured {
         return Err(SetupError::RelayBoxConfigured);
     }
