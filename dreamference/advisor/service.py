@@ -1,0 +1,113 @@
+"""Advisor setup, status, remove and the text-only switch."""
+
+from collections.abc import Callable
+
+from dreamference.advisor.env import AdvisorEnv
+from dreamference.advisor.link import LinkMeasure
+from dreamference.advisor.state import AdvisorState
+from dreamference.advisor.store import ModelHashError, ModelStore
+from dreamference.advisor.system import TEXT_TARGET
+
+OFF_HINT = "ragon-admin advisor text-only off"
+
+
+class AdvisorService:
+    """The product operations; every message goes through `say`."""
+
+    def __init__(self, env: AdvisorEnv, say: Callable[[str], None] = print) -> None:
+        """Binds the seams and the output line."""
+        self.env = env
+        self.say = say
+        self.store = ModelStore(env.root)
+
+    def setup(self, half: int, peer: str, keep_desktop: bool = False) -> int:
+        """Measures the link, fetches this half, switches to text-only, loads the engine.
+
+        Returns:
+            int: 0 on success, 1 when a step failed (nothing was switched before the failing step).
+        """
+        reading = self.env.probe.measure(peer)
+        refusal = LinkMeasure.refusal(reading)
+        if refusal:
+            self.say(f"❌ The link to {peer} is not good enough for the Advisor: {refusal}.")
+            return 1
+        link = f"{reading.rtt_ms:.1f} ms, {reading.mbit_s:.0f} Mbit/s"
+        try:
+            fetched = self.store.fetch(self.env.source, half)
+        except ModelHashError as error:
+            self.say(f"❌ Model download refused: {error}. Nothing was kept.")
+            return 1
+        what = f"fetched {len(fetched)} file(s)" if fetched else "already here, hashes match"
+        self.say(f"Model half {half}: {what}.")
+        state = AdvisorState.read(self.env.root)
+        state.half, state.peer, state.link = half, peer, link
+        if keep_desktop:
+            self.say("The desktop stays loaded; the Advisor has less memory to work with.")
+        else:
+            self._text_only(state, on=True)
+        self.env.engine.load(self.store.dir, half)
+        state.installed = True
+        state.write(self.env.root)
+        self.say(f"✅ Advisor is set up (half {half}, link {link}).")
+        return 0
+
+    def _text_only(self, state: AdvisorState, on: bool) -> None:
+        system = self.env.system
+        if on:
+            current = system.default_target()
+            if current == TEXT_TARGET:
+                self.say("This box already starts in text-only mode.")
+                return
+            system.set_default_target(TEXT_TARGET)
+            state.previous_target = current
+            self.say(
+                "This box now starts in text-only mode (no desktop) so the Advisor can use its "
+                f"memory. It takes effect at the next boot. To undo: {OFF_HINT}"
+            )
+        elif state.previous_target:
+            system.set_default_target(state.previous_target)
+            state.previous_target = None
+            self.say("The desktop will load again at the next boot.")
+        else:
+            self.say("Nothing to undo: this box was text-only before the Advisor.")
+
+    def text_only(self, on: bool) -> int:
+        """Switches the box to text-only (`on`) or back; records what it changed."""
+        state = AdvisorState.read(self.env.root)
+        self._text_only(state, on=on)
+        state.write(self.env.root)
+        return 0
+
+    def status(self) -> int:
+        """Prints the state. 0 healthy, 1 set up but not answering, 3 not set up."""
+        state = AdvisorState.read(self.env.root)
+        if not state.installed:
+            self.say("Advisor: not set up. Run: ragon-admin advisor setup --half {0,1} --peer NAME")
+            if self.store.present():
+                self.say("model: present (kept from an earlier setup)")
+            return 3
+        healthy = self.env.engine.healthy()
+        text_only = self.env.system.default_target() == TEXT_TARGET
+        self.say(f"Advisor: half {state.half}, peer {state.peer}, link {state.link}")
+        self.say(f"engine: {'answering' if healthy else 'NOT answering'}")
+        self.say(
+            f"model: {'present' if self.store.present() else 'missing'} ({self.store.size_bytes()} bytes)"
+        )
+        self.say(f"text-only: {'yes' if text_only else 'no'}")
+        return 0 if healthy else 1
+
+    def remove(self, purge: bool = False) -> int:
+        """Unloads the engine, undoes the switch it made, keeps the model unless `purge`."""
+        state = AdvisorState.read(self.env.root)
+        self.env.engine.unload()
+        if state.previous_target:
+            self._text_only(state, on=False)
+        state.installed = False
+        state.half = None
+        state.write(self.env.root)
+        if purge:
+            self.store.purge()
+            self.say("✅ Advisor removed; the model was deleted.")
+        else:
+            self.say("✅ Advisor removed; the model is kept (delete it with --purge).")
+        return 0
