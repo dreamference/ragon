@@ -1,0 +1,19 @@
+//! `ragon advise`: consults an advisor node from a Codex hook, never blocks a task beyond its
+//! limit and never fails a session.
+//!
+//! Rulings of 2026-12-18 that win over the spec's SSD-read design: the automatic trigger is the same
+//! failing command after two fix attempts (74), advice that was followed and still fails gets one more
+//! round, then the user is told (78), the interactive wait limit is 3 minutes with a skip key (76),
+//! a Night Shift task gets up to 20 minutes (77), there is no daily limit (46), and every call is
+//! recorded locally as times and outcomes, never content (47, 89).
+
+pub mod client;
+pub mod gate;
+pub mod hook;
+pub mod packet;
+pub mod rollout;
+pub mod schema;
+pub mod store;
+pub mod stub;
+
+pub use hook::{Env, Event, ask, run_hook};
