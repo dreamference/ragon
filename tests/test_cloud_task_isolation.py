@@ -1,5 +1,6 @@
 """Unit tests for `dreamference.remote.cloud_task_isolation` (RS-1)."""
 
+import sys
 import stat
 from pathlib import Path
 
@@ -17,10 +18,14 @@ def _make_iso(root: Path, *, ok: bool = True) -> tuple[Isolation, list[str], lis
     return iso, made, dropped
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="unsafe roots are told by POSIX modes and owners"
+)
 def test_prepare_root_creates_private_dir_and_rejects_unsafe_roots(tmp_path, monkeypatch):
     iso, _, _ = _make_iso(tmp_path / "node-a" / "jobs")
     assert iso.prepare_root() is True and iso.prepare_root() is True
-    assert stat.S_IMODE(iso.root.lstat().st_mode) == 0o700
+    if sys.platform != "win32":  # Windows has no POSIX mode bits.
+        assert stat.S_IMODE(iso.root.lstat().st_mode) == 0o700
 
     iso.root.chmod(0o750)
     assert iso.prepare_root() is False
@@ -54,7 +59,8 @@ def test_create_builds_isolated_space_and_release_tears_down(tmp_path):
     base = iso.root / "node-a_01"
     assert (space.task_id, space.netns) == ("node-a_01", "ragon-task-node-a_01")
     assert (space.root, space.work, space.home) == (base, base / "work", base / "home")
-    assert all(stat.S_IMODE(p.lstat().st_mode) == 0o700 for p in (base, space.work, space.home))
+    if sys.platform != "win32":  # Windows has no POSIX mode bits.
+        assert all(stat.S_IMODE(p.lstat().st_mode) == 0o700 for p in (base, space.work, space.home))
     assert made == ["ragon-task-node-a_01"] and iso.create("node-a_01") is None
 
     iso.release(Space(space.task_id, space.root, space.work, space.home, space.netns))
@@ -100,6 +106,9 @@ def test_create_rolls_back_on_failures_and_preserves_existing_dir(tmp_path, monk
     assert not (iso.root / "node-b").exists() and made2 == []
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="the read-only guard is told by POSIX modes and links"
+)
 def test_remove_owned_folder_and_clear_readonly_guards(tmp_path, monkeypatch):
     first, second = tmp_path / "first", tmp_path / "second"
     first.mkdir(mode=0o700)

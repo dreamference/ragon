@@ -1,5 +1,6 @@
 """Tests for primary gate cloud-task completion notices (`cloud-notices.json`, row 5)."""
 
+import sys
 import asyncio
 import json
 import os
@@ -54,7 +55,8 @@ def test_final_report_writes_bounded_private_notice_without_diff_turns_or_secret
 
     notice_path = tmp_path / mgc.NOTICES_FILE
     assert notice_path.exists()
-    assert stat.S_IMODE(notice_path.stat().st_mode) == 0o600
+    if sys.platform != "win32":  # Windows has no POSIX mode bits.
+        assert stat.S_IMODE(notice_path.stat().st_mode) == 0o600
     raw = notice_path.read_text()
     assert "CONFIDENTIAL_DIFF" not in raw
     assert "private turn body" not in raw

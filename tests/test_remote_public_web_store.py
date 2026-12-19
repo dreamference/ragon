@@ -1,5 +1,6 @@
 """The certificate folders refuse anything that could leak a key or redirect a write."""
 
+import sys
 import os
 import threading
 from pathlib import Path
@@ -46,6 +47,7 @@ def test_bad_names(name: str, store: PublicWebStore) -> None:
         store.folder(name, staging=False)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no POSIX mode bits")
 def test_a_key_is_created_with_its_final_mode(store: PublicWebStore) -> None:
     store.install(NAME, b"KEY", b"CHAIN", staging=False)
     path = store.folder(NAME, staging=False) / "serving.pem"
@@ -68,6 +70,7 @@ def test_a_replaced_pair_is_all_old_or_all_new(store: PublicWebStore) -> None:
     assert [p.name for p in store.folder(NAME, staging=False).iterdir()] == ["serving.pem"]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no POSIX mode bits")
 def test_a_key_file_open_to_others_is_refused(store: PublicWebStore) -> None:
     store.install(NAME, b"K", b"C", staging=False)
     path = store.folder(NAME, staging=False) / "serving.pem"
@@ -76,6 +79,7 @@ def test_a_key_file_open_to_others_is_refused(store: PublicWebStore) -> None:
         store.serving(NAME, staging=False)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no POSIX mode bits")
 def test_a_folder_open_to_others_is_refused_before_a_key_is_written(store: PublicWebStore) -> None:
     store.root.mkdir(parents=True)
     store.root.chmod(0o755)
@@ -161,6 +165,9 @@ def test_every_write_has_its_own_temporary_file(
     assert len(set(temporaries)) == 2
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="Windows refuses to replace a file another thread holds open"
+)
 def test_concurrent_writers_all_succeed_and_leave_no_temporary_file(store: PublicWebStore) -> None:
     store.prepare(NAME, staging=False)
     errors: list[BaseException] = []
