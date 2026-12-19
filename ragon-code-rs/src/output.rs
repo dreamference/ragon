@@ -335,8 +335,8 @@ pub fn render(answer: &Answer, page: &Page, body: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        fold_docstring, path_matches, render, repository_relative, Page, DOCSTRING_LINES,
-        SHOW_LINES,
+        canonicalize_existing_prefix, fold_docstring, path_matches, render, repository_relative,
+        Page, DOCSTRING_LINES, SHOW_LINES,
     };
     use crate::router::Answer;
 
@@ -468,5 +468,20 @@ mod tests {
                 "shapes/*.py"
             );
         }
+    }
+
+    #[test]
+    fn the_existing_prefix_of_a_path_is_resolved_and_the_missing_tail_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(real.join("a")).unwrap();
+        let got = canonicalize_existing_prefix(&real.join("a/missing/deeper.py")).unwrap();
+        assert_eq!(got, real.join("a/missing/deeper.py"));
+        assert!(canonicalize_existing_prefix(std::path::Path::new("/")).is_some());
+        // A path with a missing tail narrows like one that exists.
+        assert_eq!(
+            repository_relative(real.join("a/missing/*.py").to_str().unwrap(), &real),
+            "a/missing/*.py"
+        );
     }
 }

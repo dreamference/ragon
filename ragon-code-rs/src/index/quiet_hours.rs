@@ -100,4 +100,20 @@ mod tests {
         }
         assert_eq!(contains("", 0), Ok(false));
     }
+
+    #[test]
+    fn an_index_paused_marker_refuses_a_start_whatever_the_settings_say() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join(".config/dreamference");
+        std::fs::create_dir_all(&dir).unwrap();
+        let now = || UNIX_EPOCH + std::time::Duration::from_secs(12 * 3600);
+        assert_eq!(refusal_with_clock(home.path(), now), None);
+        std::fs::write(dir.join("index-paused"), "").unwrap();
+        assert_eq!(refusal_with_clock(home.path(), now), Some(PAUSED));
+        // The marker wins over an unreadable settings file too, and removing it lifts the pause.
+        std::fs::write(dir.join("config.toml"), "[background\nquiet_hours = ").unwrap();
+        assert_eq!(refusal_with_clock(home.path(), now), Some(PAUSED));
+        std::fs::remove_file(dir.join("index-paused")).unwrap();
+        assert_eq!(refusal_with_clock(home.path(), now), Some(UNREADABLE));
+    }
 }
