@@ -138,4 +138,28 @@ describe("Ask trusted resolution (resolve.ts)", () => {
     expect(resolveProposal(twice, { action: "account.invite", node: primaryNode.id, inputs: { account: "Beta", role: "admin" } }))
       .toMatchObject({ ok: false, reason: "inputs" });
   });
+
+  it("takes a fleet node's name or id for a node.list pick, as the server proposes it (r8 rows 49 69 70 75 88)", () => {
+    const removeNode = makeAction({
+      id: "node.remove", area: "nodes", label: "Remove node", risk: "danger",
+      inputs: { name: { label: "Node", kind: "pick:node.list" }, wipe: { label: "Wipe", kind: "bool" } },
+    });
+    // The node's picker lists fleet ids; the page in view may never have read it (an empty cache).
+    for (const picks of [() => [], () => [primaryNode.id, workerNode.id, offlineNode.id]]) {
+      const transport = makeTransport({ [primaryNode.id]: [removeNode] }, { picks });
+      for (const name of [workerNode.name, workerNode.id, offlineNode.name]) {
+        expect(resolveProposal(transport, { action: "node.remove", node: primaryNode.id, inputs: { name, wipe: true } }))
+          .toMatchObject({ ok: true, node: primaryNode, inputs: { name, wipe: true } });
+      }
+      expect(resolveProposal(transport, { action: "node.remove", node: primaryNode.id, inputs: { name: "Elsewhere", wipe: true } }))
+        .toMatchObject({ ok: false, reason: "inputs" });
+    }
+    // Two nodes with one name: the name tells neither apart, the id still does.
+    const twin: NodeInfo = { id: "node-twin", name: workerNode.name, state: "online" };
+    const twins = makeTransport({ [primaryNode.id]: [removeNode] }, { nodes: [primaryNode, workerNode, twin] });
+    expect(resolveProposal(twins, { action: "node.remove", node: primaryNode.id, inputs: { name: workerNode.name, wipe: true } }))
+      .toMatchObject({ ok: false, reason: "inputs" });
+    expect(resolveProposal(twins, { action: "node.remove", node: primaryNode.id, inputs: { name: twin.id, wipe: false } }))
+      .toMatchObject({ ok: true, inputs: { name: twin.id, wipe: false } });
+  });
 });
