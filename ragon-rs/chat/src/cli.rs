@@ -713,10 +713,9 @@ pub async fn serve_with_dirs(
             handle
         }));
     }
-    // The answers-only link of the groups (GR-9): its own sign-in, held by `ragon web` to the profile.
-    let (answers, answers_commands) = AgentHandle::channel();
-    hub = hub.with_answers_link(answers);
-    let answers_target = WebTarget { state: ragon_web_server::auth::state_dir(&environment.codex_home), ragon: Some(environment.ragon.clone()), key: None, answers: true };
+    // The answers-only link (`Hub::with_answers_link`, WebTarget.answers) is not opened here yet: the
+    // profile cannot turn off every way the model reads a file or runs a command until the pinned
+    // Codex's tool switches are verified end to end (GR9 review), so a stranger's tag starts nothing.
     let mut adapters = 0;
     let mut supervised_telegram = None;
     if let Some(config) = telegram_config {
