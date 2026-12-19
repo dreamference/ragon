@@ -122,7 +122,7 @@ impl Reference {
                 text_of(&action, "risk"),
                 if action.get("when").and_then(Value::as_array).is_some_and(|rules| !rules.is_empty()) { ", raised by its inputs" } else { "" },
                 if action.get("proposable").and_then(Value::as_bool) == Some(true) { "proposable" } else { "explain only" },
-                if inputs.is_empty() { String::new() } else { format!("; inputs {}", inputs.iter().map(|(name, spec)| input_shape(name, spec)).collect::<Vec<_>>().join(", ")) },
+                if inputs.is_empty() { String::new() } else { format!("; inputs {}", inputs.iter().map(|(name, spec)| match spec.get("help").and_then(Value::as_str).filter(|help| !help.is_empty()) { Some(help) => format!("{}: {help}", input_shape(name, spec)), None => input_shape(name, spec) }).collect::<Vec<_>>().join(", ")) },
             );
             // An action of the primary runs there whichever node is in view: the model names the node it acts on.
             let summary = match (text_of(&action, "scope").as_str(), acts_on_input(&action)) {
@@ -2126,6 +2126,19 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(2), "a silent model is cut at the deadline, not after the 3 s probe");
         let spent = LoopbackModel { addr: Some(addr), bearer: None, deadline: Some(start) };
         assert_eq!(spent.complete(vec![]).await, Err(ModelError::Busy), "nothing is begun after the deadline");
+    }
+
+    #[test]
+    fn an_actions_inputs_reach_the_prompt_with_their_help() {
+        // r7 rows 49 70 73 ("Wipe this node."): the model read only "Unpair a node ... inputs name, wipe" and
+        // answered that no action wipes; the wipe input's own help must sit beside its name.
+        let reference = reference();
+        let prompt = messages(reference, &question("nodes", "Wipe this node."), &[]);
+        let system = prompt[0]["content"].as_str().unwrap();
+        let line = system.lines().find(|line| line.contains("action node.remove:")).unwrap_or_else(|| panic!("{system}"));
+        assert!(line.contains("wipe (true or false"), "{line}");
+        assert!(line.contains("Also delete the node's Ragon data"), "{line}");
+        assert!(line.contains("The paired node"), "{line}");
     }
 
     #[test]
