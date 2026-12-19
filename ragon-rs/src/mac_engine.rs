@@ -217,11 +217,11 @@ pub fn slower_mode_line(info: &serde_json::Value) -> Option<String> {
     }
     let one = info.get("sessions").and_then(serde_json::Value::as_u64) == Some(1);
     let cap = match info.get("max_context").and_then(serde_json::Value::as_u64) {
-        Some(n) => format!(", so conversations are limited to {}K tokens of context", n / 1024),
+        Some(n) => format!("conversations are limited to {}K tokens of context and ", n / 1024),
         None => String::new(),
     };
     Some(format!(
-        "Older-Mac mode: this Mac is older Apple silicon, so answers come more slowly than on an M5{cap}{}",
+        "Older-Mac mode: the node's Mac is older Apple silicon, so {cap}answers come more slowly than on an M5{}",
         if one { ", and it serves one conversation at a time (a second one waits for the first)." } else { "." }
     ))
 }
