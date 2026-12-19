@@ -438,6 +438,10 @@ mod tests {
         let one = slower_mode_line(&json!({"gpu_path": "fallback", "sessions": 1, "max_model_len": 65536, "context_length": 65536})).unwrap();
         assert!(one.contains("limited to 64K tokens of context"), "{one}");
         assert!(one.starts_with("Older-Mac mode: ") && one.contains("one conversation at a time"), "{one}");
+        assert_eq!(
+            one,
+            "Older-Mac mode: the node's Mac is older Apple silicon, so conversations are limited to 64K tokens of context and answers come more slowly than on an M5, and it serves one conversation at a time (a second one waits for the first)."
+        );
         let two = slower_mode_line(&json!({"gpu_path": "fallback", "sessions": 2})).unwrap();
         assert!(two.starts_with("Older-Mac mode: ") && !two.contains("one conversation"), "{two}");
         // The engine's own /model_info keys (max_model_len, context_length); a bare context_length is enough.
