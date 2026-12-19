@@ -115,6 +115,8 @@ pub struct Server {
     sessions: Mutex<HashSet<String>>,
     pub(crate) public_requests: crate::public::ForwardedSessions,
     bridge_sessions: Mutex<HashSet<String>>,
+    /// Sessions of a messenger group's answers-only link: the websocket only, held to `answersOnly`.
+    answers_sessions: Mutex<std::collections::VecDeque<String>>,
     pub(crate) pairing_failures: AtomicU32,
     busy: Mutex<HashMap<u64, BusyTracker>>,
     next_tab: AtomicU64,
@@ -395,8 +397,13 @@ impl Server {
     /// `ragon_session` the request carries (auth::cookies).
     pub fn session_token<'a>(&self, headers: &'a HeaderMap) -> Option<&'a str> {
         let sessions = self.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let answers = self.answers_sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // An answers-only session is no owner session: every check of the owner's refuses it.
         auth::cookies(header_str(headers, header::COOKIE), auth::SESSION_COOKIE).find_map(|token| {
-            if sessions.contains(&auth::sha256_hex(token)) {
+            let hash = auth::sha256_hex(token);
+            if answers.contains(&hash) {
+                None
+            } else if sessions.contains(&hash) {
                 Some(token)
             } else {
                 self.public_requests.identity(token)
@@ -530,6 +537,11 @@ impl Server {
     }
 
     pub(crate) fn new_session_with(&self, bridge: bool) -> String {
+        self.new_session_as(bridge, false)
+    }
+
+    /// A session; an answers-only one is never a bridge session, so the routes a bridge may reach are shut to it.
+    fn new_session_as(&self, bridge: bool, answers: bool) -> String {
         let token = auth::random_hex(32);
         let token = if answers { format!("answers-{token}") } else { token };
         let hash = auth::sha256_hex(&token);
