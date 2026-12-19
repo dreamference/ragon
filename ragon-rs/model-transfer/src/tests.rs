@@ -308,3 +308,256 @@ fn copy_verified_checks_both_hash_kinds_and_truncation() {
     copy_verified(&mut src, Vec::new(), &sha256, 3).unwrap();
     assert_eq!(src.position(), 3);
 }
+
+const COMMIT: &str = "1234567890123456789012345678901234567890";
+
+fn digest256(data: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(data))
+}
+
+/// A source over staged blobs: each file is `(path, bytes)` in the one wanted folder.
+fn staged(dir: &Path, snapshot: &str, files: &[(&str, &[u8])]) -> Source {
+    let mut blobs = BTreeMap::new();
+    let mut members = Vec::new();
+    for (path, data) in files {
+        let hash = digest256(data);
+        let file = dir.join(&hash);
+        fs::write(&file, data).unwrap();
+        blobs.insert(hash.clone(), (file, data.len() as u64));
+        members.push((path.to_string(), hash, data.len() as u64));
+    }
+    let refs: Vec<(&str, &str, u64)> = members
+        .iter()
+        .map(|(p, h, s)| (p.as_str(), h.as_str(), *s))
+        .collect();
+    Source {
+        inventory: Inventory {
+            folders: vec![folder("org/weights", "main", snapshot, &refs)],
+        },
+        blobs,
+    }
+}
+
+fn entries(archive: Vec<u8>) -> Vec<(String, Option<String>, Vec<u8>)> {
+    let mut out = Vec::new();
+    for entry in tar::Archive::new(Cursor::new(archive)).entries().unwrap() {
+        let mut entry = entry.unwrap();
+        let name = entry.path().unwrap().to_string_lossy().into_owned();
+        let link = entry
+            .link_name()
+            .unwrap()
+            .map(|l| l.to_string_lossy().into_owned());
+        let mut body = Vec::new();
+        entry.read_to_end(&mut body).unwrap();
+        out.push((name, link, body));
+    }
+    out
+}
+
+#[test]
+fn archive_shapes_and_byte_counts_follow_the_snapshot_and_dedupe_shared_blobs() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = staged(
+        dir.path(),
+        COMMIT,
+        &[("a/x.bin", b"one"), ("y.bin", b"one"), ("z.bin", b"second")],
+    );
+    let one = digest256(b"one");
+    let origin = format!("org/weights\tmain\t{COMMIT}\n");
+    // Unique blobs (3 + 6) plus the ref file text, which holds the commit.
+    assert_eq!(source.archive_bytes(), 9 + 40);
+    assert_eq!(source.adoption_bytes(), 9 + 40 + origin.len() as u64);
+
+    let mut plain = Vec::new();
+    source.archive(&mut plain).unwrap();
+    let plain = entries(plain);
+    let names: Vec<&str> = plain.iter().map(|e| e.0.as_str()).collect();
+    assert_eq!(plain.len(), 2 + 3 + 1, "{names:?}");
+    assert!(names.contains(&"models--org--weights/refs/main"));
+    assert!(!names.iter().any(|n| n.ends_with(ORIGIN)));
+    let link = plain
+        .iter()
+        .find(|e| e.0 == format!("models--org--weights/snapshots/{COMMIT}/a/x.bin"))
+        .unwrap();
+    assert_eq!(link.1.as_deref(), Some(format!("../../../blobs/{one}").as_str()));
+    let blob = plain
+        .iter()
+        .find(|e| e.0 == format!("models--org--weights/blobs/{one}"))
+        .unwrap();
+    assert_eq!(blob.2, b"one");
+    let refs = plain.iter().find(|e| e.0.ends_with("refs/main")).unwrap();
+    assert_eq!(refs.2, COMMIT.as_bytes());
+
+    let mut adoption = Vec::new();
+    source.adoption_archive(&mut adoption).unwrap();
+    let adoption = entries(adoption);
+    assert_eq!(adoption.len(), plain.len() + 1);
+    let record = adoption
+        .iter()
+        .find(|e| e.0.ends_with(ORIGIN))
+        .expect("origin record");
+    assert_eq!(record.2, origin.as_bytes());
+
+    // A snapshot named like its revision has no ref and no origin record.
+    let direct = staged(dir.path(), "main", &[("x.bin", b"one")]);
+    assert_eq!(direct.archive_bytes(), 3);
+    assert_eq!(direct.adoption_bytes(), 3);
+    let mut out = Vec::new();
+    direct.adoption_archive(&mut out).unwrap();
+    assert_eq!(entries(out).len(), 2);
+}
+
+#[test]
+fn send_refuses_a_foreign_peer_an_unknown_blob_and_a_repeated_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = staged(dir.path(), "main", &[("x.bin", b"one")]);
+    let hash = digest256(b"one");
+    let send = |input: String| {
+        let mut out = Vec::new();
+        let result = source.send(&mut Cursor::new(input.into_bytes()), &mut out);
+        (result, out)
+    };
+
+    let (result, out) = send("HELLO\n".to_owned());
+    assert!(result.unwrap_err().to_string().contains("resumable"));
+    assert!(out.is_empty(), "nothing is sent to an unknown peer");
+
+    let unknown = format!("{HELLO}\n[\"{}\"]\n", "f".repeat(64));
+    let (result, _) = send(unknown);
+    assert!(result.unwrap_err().to_string().contains("unknown blob"));
+
+    let twice = format!("{HELLO}\n[\"{hash}\",\"{hash}\"]\n");
+    let (result, _) = send(twice);
+    assert!(result.unwrap_err().to_string().contains("twice"));
+
+    // Nothing missing: the manifest and the commit line only.
+    let (result, out) = send(format!("{HELLO}\n[]\n"));
+    result.unwrap();
+    assert!(out.ends_with(b"\nCOMMIT\n"));
+    let manifest: Inventory = serde_json::from_slice(out.split(|b| *b == b'\n').next().unwrap()).unwrap();
+    assert_eq!(manifest.folders[0].files[0].hash, hash);
+}
+
+#[test]
+fn receive_cleans_stale_checkpoint_files_and_refuses_a_missing_commit_or_too_little_space() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = staged(dir.path(), "main", &[("x.bin", b"one")]);
+    let hash = digest256(b"one");
+    let header = [serde_json::to_vec(&source.inventory).unwrap(), vec![b'\n']].concat();
+    let wanted = wanted();
+
+    let cache = tempfile::tempdir().unwrap();
+    let stale = cache.path().join("c".repeat(64));
+    fs::write(&stale, b"left over from another model").unwrap();
+    fs::write(cache.path().join("incoming.part"), b"half").unwrap();
+    fs::write(cache.path().join("notes.txt"), b"keep").unwrap();
+
+    // No COMMIT line: the copy is refused, but the verified blob stays for a retry.
+    let missing_commit = [header.as_slice(), b"one"].concat();
+    let err = receive(
+        &mut Cursor::new(missing_commit),
+        &mut Vec::new(),
+        cache.path(),
+        &wanted,
+        0,
+        0,
+    )
+    .err()
+    .unwrap();
+    assert!(err.to_string().contains("incomplete"));
+    assert!(!stale.exists());
+    assert!(!cache.path().join("incoming.part").exists());
+    assert!(cache.path().join("notes.txt").exists());
+    assert_eq!(fs::read(cache.path().join(&hash)).unwrap(), b"one");
+
+    // A line other than COMMIT after the blobs is refused by name.
+    let wrong = [header.as_slice(), b"one", b"ABORT\n"].concat();
+    let err = receive(
+        &mut Cursor::new(wrong),
+        &mut Vec::new(),
+        cache.path(),
+        &wanted,
+        0,
+        0,
+    )
+    .err()
+    .unwrap();
+    assert!(err.to_string().contains("did not commit"));
+
+    // A reserve no disk can meet is refused before the peer is asked for any blob.
+    let fresh = tempfile::tempdir().unwrap();
+    let mut reply = Vec::new();
+    let err = receive(
+        &mut Cursor::new(header.clone()),
+        &mut reply,
+        fresh.path(),
+        &wanted,
+        u64::MAX / 2,
+        0,
+    )
+    .err()
+    .unwrap();
+    assert!(err.to_string().contains("insufficient space"));
+    assert_eq!(reply, format!("{HELLO}\n").as_bytes());
+
+    // An overflowing disk need is an error, not a wrap-around.
+    let err = receive(
+        &mut Cursor::new(header.clone()),
+        &mut Vec::new(),
+        fresh.path(),
+        &wanted,
+        u64::MAX,
+        0,
+    )
+    .err()
+    .unwrap();
+    assert!(err.to_string().contains("disk limit"));
+
+    // A manifest for other folders than the ones wanted is refused.
+    let other = vec![("org/other".to_owned(), "main".to_owned())];
+    assert!(
+        receive(
+            &mut Cursor::new(header),
+            &mut Vec::new(),
+            fresh.path(),
+            &other,
+            0,
+            0
+        )
+        .is_err()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn hub_reads_follow_a_ref_and_install_refuses_to_replace_a_differing_blob() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = staged(dir.path(), COMMIT, &[("sub/x.bin", b"one")]);
+    let hub = tempfile::tempdir().unwrap();
+    source.install_hub(hub.path()).unwrap();
+    let root = hub.path().join("models--org--weights");
+    assert_eq!(fs::read_to_string(root.join("refs/main")).unwrap(), COMMIT);
+    // Installing the same thing again is a no-op, not a conflict.
+    source.install_hub(hub.path()).unwrap();
+
+    let read = Source::hub(hub.path(), &wanted()).unwrap();
+    assert_eq!(read.inventory.folders[0].snapshot, COMMIT);
+    assert_eq!(read.inventory.folders[0].files[0].path, "sub/x.bin");
+    read.verify().unwrap();
+
+    // A ref that is not a commit hash is refused.
+    fs::write(root.join("refs/main"), "not-a-commit").unwrap();
+    let err = Source::hub(hub.path(), &wanted()).err().unwrap();
+    assert!(err.to_string().contains("invalid snapshot ref"));
+    fs::write(root.join("refs/main"), COMMIT).unwrap();
+
+    // A cache blob of the wrong size, and one of the right size with other bytes, are both refused.
+    let blob = root.join("blobs").join(digest256(b"one"));
+    fs::remove_file(&blob).unwrap();
+    fs::write(&blob, b"longer than expected").unwrap();
+    let err = source.install_hub(hub.path()).unwrap_err();
+    assert!(err.to_string().contains("differs"));
+    fs::write(&blob, b"two").unwrap();
+    assert!(source.install_hub(hub.path()).is_err());
+    assert_eq!(fs::read(&blob).unwrap(), b"two", "a serving blob is never replaced");
+}
