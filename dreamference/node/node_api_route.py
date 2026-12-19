@@ -163,7 +163,7 @@ class NodeApiRoute:
                 refused = cls.SSH, "not reachable"
             else:
                 refused = cls.STOP, "the connection to it broke"
-        except (ValueError, KeyError, TypeError, AttributeError):
+        except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
             refused = cls.STOP, "its list of operations is not readable"
         return refused, listed, token
 
