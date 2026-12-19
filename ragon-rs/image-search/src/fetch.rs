@@ -300,4 +300,174 @@ mod tests {
         assert!(read_capped(&b"abcde"[..], 4).unwrap_err().0.contains("exceeds"));
         assert!(read_capped(&b""[..], 4).unwrap_err().0.contains("empty"));
     }
+
+    /// Maps made-up host names to loopback and reads IP literals as themselves.
+    struct Names(Vec<(&'static str, &'static str)>);
+
+    impl Resolver for Names {
+        fn resolve(&self, host: &str) -> std::io::Result<Vec<IpAddr>> {
+            if let Ok(ip) = host.parse() {
+                return Ok(vec![ip]);
+            }
+            match self.0.iter().find(|(name, _)| *name == host) {
+                Some((_, ip)) => Ok(vec![ip.parse().unwrap()]),
+                None => Err(std::io::Error::other("no such host")),
+            }
+        }
+    }
+
+    fn local_fetcher() -> Fetcher {
+        Fetcher { resolver: Arc::new(Names(vec![("ok.test", "127.0.0.1"), ("evil.test", "127.0.0.1")])) }
+    }
+
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\nrest";
+
+    /// Serves `routes` (path -> status line, extra headers, body) to every connection until the
+    /// process ends; returns the port.
+    fn serve(routes: Vec<(&'static str, &'static str, &'static str, Vec<u8>)>) -> u16 {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut first = String::new();
+                reader.read_line(&mut first).unwrap_or(0);
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                }
+                let path = first.split(' ').nth(1).unwrap_or("/").to_string();
+                let (status, headers, body) = routes
+                    .iter()
+                    .find(|(p, ..)| *p == path)
+                    .map(|(_, s, h, b)| (*s, *h, b.clone()))
+                    .unwrap_or(("404 Not Found", "", b"missing".to_vec()));
+                let head = format!("HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(&body);
+            }
+        });
+        port
+    }
+
+    fn get(fetcher: &Fetcher, url: String, max: usize) -> Result<Vec<u8>, Rejected> {
+        fetcher.fetch(&url, max, Duration::from_secs(5), &["ok.test".to_string()])
+    }
+
+    #[test]
+    fn a_public_looking_page_is_fetched_and_a_relative_redirect_is_followed() {
+        let port = serve(vec![
+            ("/img", "200 OK", "", PNG.to_vec()),
+            ("/hop", "302 Found", "Location: /img\r\n", Vec::new()),
+        ]);
+        let f = local_fetcher();
+        assert_eq!(get(&f, format!("http://ok.test:{port}/img"), 100).unwrap(), PNG);
+        assert_eq!(get(&f, format!("http://ok.test:{port}/hop"), 100).unwrap(), PNG);
+    }
+
+    #[test]
+    fn a_redirect_to_a_non_exempt_host_is_checked_again() {
+        let port = serve(vec![("/r", "301 Moved Permanently", "Location: http://evil.test:1/x.png\r\n", Vec::new())]);
+        let err = get(&local_fetcher(), format!("http://ok.test:{port}/r"), 100).unwrap_err();
+        assert!(err.0.contains("non-public"), "{err}");
+        let link_local = serve(vec![("/r", "307 Temporary Redirect", "Location: http://169.254.169.254/latest\r\n", Vec::new())]);
+        let err = get(&local_fetcher(), format!("http://ok.test:{link_local}/r"), 100).unwrap_err();
+        assert!(err.0.contains("non-public"), "{err}");
+        let other_scheme = serve(vec![("/r", "302 Found", "Location: ftp://ok.test/x\r\n", Vec::new())]);
+        let err = get(&local_fetcher(), format!("http://ok.test:{other_scheme}/r"), 100).unwrap_err();
+        assert!(err.0.contains("scheme"), "{err}");
+    }
+
+    #[test]
+    fn redirects_are_capped_and_need_a_location() {
+        let port = serve(vec![
+            ("/loop", "302 Found", "Location: /loop\r\n", Vec::new()),
+            ("/bare", "302 Found", "", Vec::new()),
+            ("/multi", "300 Multiple Choices", "Location: /x\r\n", Vec::new()),
+        ]);
+        let f = local_fetcher();
+        let err = get(&f, format!("http://ok.test:{port}/loop"), 100).unwrap_err();
+        assert!(err.0.contains("redirect cap"), "{err}");
+        let err = get(&f, format!("http://ok.test:{port}/bare"), 100).unwrap_err();
+        assert!(err.0.contains("without Location"), "{err}");
+        // Only the redirect statuses are followed.
+        let err = get(&f, format!("http://ok.test:{port}/multi"), 100).unwrap_err();
+        assert!(err.0.contains("HTTP 300"), "{err}");
+    }
+
+    #[test]
+    fn errors_non_images_and_oversize_bodies_are_refused() {
+        let port = serve(vec![
+            ("/html", "200 OK", "", b"<html>not an image</html>".to_vec()),
+            ("/big", "200 OK", "", [PNG, &[0u8; 64]].concat()),
+            ("/empty", "200 OK", "", Vec::new()),
+            ("/gone", "410 Gone", "", PNG.to_vec()),
+        ]);
+        let f = local_fetcher();
+        let url = |p: &str| format!("http://ok.test:{port}{p}");
+        assert!(get(&f, url("/html"), 100).unwrap_err().0.contains("not a known image"));
+        assert!(get(&f, url("/big"), 20).unwrap_err().0.contains("exceeds"));
+        assert_eq!(get(&f, url("/big"), 1000).unwrap().len(), PNG.len() + 64);
+        assert!(get(&f, url("/empty"), 20).unwrap_err().0.contains("empty"));
+        assert!(get(&f, url("/gone"), 100).unwrap_err().0.contains("HTTP 410"));
+        assert!(get(&f, url("/absent"), 100).unwrap_err().0.contains("HTTP 404"));
+    }
+
+    #[test]
+    fn address_literals_in_any_spelling_are_judged_by_their_value() {
+        let f = local_fetcher();
+        for url in [
+            "http://127.0.0.1:1/x",
+            "http://2130706433:1/x",
+            "http://0x7f.0.0.1:1/x",
+            "http://127.1:1/x",
+            "http://[::1]:1/x",
+            "http://[::ffff:127.0.0.1]:1/x",
+            "http://[fd00::1]:1/x",
+            "http://0.0.0.0:1/x",
+            "http://user:pw@10.0.0.1:1/x",
+        ] {
+            let err = f.fetch(url, 10, Duration::from_secs(1), &[]).unwrap_err();
+            assert!(err.0.contains("non-public"), "{url}: {err}");
+        }
+        assert!(f.fetch("not a url", 10, Duration::from_secs(1), &[]).unwrap_err().0.contains("bad URL"));
+        assert!(f.fetch("http://unknown.test/x", 10, Duration::from_secs(1), &[]).unwrap_err().0.contains("DNS failure"));
+        assert!(f.fetch("file:///etc/passwd", 10, Duration::from_secs(1), &[]).unwrap_err().0.contains("scheme"));
+    }
+
+    #[test]
+    fn range_edges_of_the_public_address_test() {
+        for (ip, public) in [
+            ("172.15.255.255", true),
+            ("172.16.0.0", false),
+            ("172.31.255.255", false),
+            ("172.32.0.0", true),
+            ("100.63.255.255", true),
+            ("100.64.0.0", false),
+            ("100.127.255.255", false),
+            ("100.128.0.0", true),
+            ("198.17.255.255", true),
+            ("198.19.255.255", false),
+            ("198.20.0.0", true),
+            ("223.255.255.255", true),
+            ("169.253.255.255", true),
+            ("11.0.0.0", true),
+            ("2000::1", true),
+            ("3fff:ffff::1", true),
+            ("4000::1", false),
+            ("2001:1ff::1", false),
+            ("2001:200::1", true),
+            ("2001:db7::1", true),
+            ("2001:db9::1", true),
+            ("::ffff:169.254.169.254", false),
+            ("::ffff:8.8.8.8", true),
+            ("64:ff9b::7f00:1", false),
+        ] {
+            assert_eq!(is_public(ip.parse().unwrap()), public, "{ip}");
+        }
+    }
 }
