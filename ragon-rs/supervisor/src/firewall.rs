@@ -21,7 +21,18 @@ pub const PROFILES: &[&str] = &["Private", "Domain"];
 
 /// A single-quoted PowerShell string.
 fn ps(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "''"))
+    // PowerShell ends a single-quoted string at any of its four single-quote characters, the
+    // typographic ones included (a path under a user named O’Brien), and a doubled one is the
+    // escape for itself.
+    let mut out = String::from("'");
+    for c in text.chars() {
+        out.push(c);
+        if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
+            out.push(c);
+        }
+    }
+    out.push('\'');
+    out
 }
 
 pub fn mdns_rule_name(service: &str) -> String {
@@ -235,6 +246,16 @@ pub fn apply_sidecars(service: &str, rules: &[SidecarRule]) -> Result<(), String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_typographic_quote_in_a_path_cannot_end_the_string() {
+        for quote in ['\'', '\u{2018}', '\u{2019}', '\u{201A}', '\u{201B}'] {
+            let path = format!("C:\\Users\\O{quote}Brien\\x.exe");
+            assert_eq!(ps(&path), format!("'C:\\Users\\O{quote}{quote}Brien\\x.exe'"), "{quote:?}");
+        }
+        assert_eq!(ps(""), "''");
+        assert_eq!(ps("plain"), "'plain'");
+    }
 
     #[test]
     fn the_rules_are_private_and_domain_only_and_name_their_program_and_port() {
