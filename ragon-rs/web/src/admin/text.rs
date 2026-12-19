@@ -73,3 +73,29 @@ pub fn say(key: &str, values: &[(&str, &str)]) -> String {
     }
     text
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_ask_key_has_english_text() {
+        for key in [ASK_TOO_LONG, ASK_PAGE_INPUT, ASK_STALE, ASK_MISMATCH, ASK_USED, OUTCOME_UNCONFIRMED, ASK_CONFIRM, ASK_BUSY, BUSY] {
+            assert!(!english(key).is_empty(), "{key}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_key_is_empty() {
+        assert_eq!(english("admin.nope"), "");
+        assert_eq!(say("admin.nope", &[("a", "b")]), "");
+    }
+
+    #[test]
+    fn say_fills_every_placeholder_and_leaves_others() {
+        let text = say(BUSY, &[("admin", "Ann"), ("action", "restart"), ("node", "n1")]);
+        assert!(text.starts_with("Ann is running restart on n1 since "));
+        assert!(text.contains("{since}"));
+        assert_eq!(say(BUSY, &[]), english(BUSY));
+    }
+}

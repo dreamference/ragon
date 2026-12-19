@@ -63,3 +63,40 @@ impl<'de> Visitor<'de> for JsonVisitor {
         Ok(Unique(Value::Null))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::object;
+
+    #[test]
+    fn duplicate_member_is_refused_at_every_depth() {
+        assert!(object(br#"{"a":1,"a":2}"#).is_err());
+        assert!(object(br#"{"a":{"b":1,"b":1}}"#).is_err());
+        assert!(object(br#"{"a":[{"b":1,"b":2}]}"#).is_err());
+    }
+
+    #[test]
+    fn same_key_in_different_objects_is_fine() {
+        let fields = object(br#"{"a":{"k":1},"b":{"k":2},"c":[{"k":3},{"k":4}]}"#).unwrap();
+        assert_eq!(fields.len(), 3);
+        assert_eq!(fields["c"][1]["k"], 4);
+    }
+
+    #[test]
+    fn only_a_top_level_object_is_accepted() {
+        for bytes in [&b"[]"[..], b"1", b"\"x\"", b"null", b"true", b"", b"{", b"{} x"] {
+            assert!(object(bytes).is_err(), "{:?}", String::from_utf8_lossy(bytes));
+        }
+    }
+
+    #[test]
+    fn scalar_kinds_survive_the_round_trip() {
+        let fields = object(br#"{"s":"x","t":true,"u":18446744073709551615,"i":-5,"f":1.5,"n":null}"#).unwrap();
+        assert_eq!(fields["s"], "x");
+        assert_eq!(fields["t"], true);
+        assert_eq!(fields["u"], u64::MAX);
+        assert_eq!(fields["i"], -5);
+        assert_eq!(fields["f"], 1.5);
+        assert!(fields["n"].is_null());
+    }
+}
