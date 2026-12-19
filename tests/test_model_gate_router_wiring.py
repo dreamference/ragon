@@ -11,6 +11,7 @@ import asyncio
 import base64
 import json
 import ssl
+from pathlib import Path
 
 import pytest
 import test_model_gate_placement as tgp
@@ -39,7 +40,7 @@ class RpcAppServer(AppServer):
 
     def __init__(self, path, status=b"101 Switching Protocols"):
         super().__init__(path, status)
-        self.name = str(path).rsplit("/", 1)[-1].removesuffix(".sock")
+        self.name = Path(path).name.removesuffix(".sock")
         self.started = 0
 
     def methods(self):
