@@ -238,3 +238,13 @@ def test_a_port_or_pid_of_non_ascii_digits_is_unreadable_not_a_crash(digits: str
     ):
         with pytest.raises(WindowsServiceError, match="unreadable netstat line"):
             Service.listening_sockets(line)
+
+
+def test_a_port_or_pid_of_thousands_of_ascii_digits_is_unreadable_not_a_crash() -> None:
+    digits = "9" * 5000
+    for line in (
+        f"  TCP    127.0.0.1:{digits}   0.0.0.0:0   LISTENING   4120",
+        f"  TCP    127.0.0.1:3100   0.0.0.0:0   LISTENING   {digits}",
+    ):
+        with pytest.raises(WindowsServiceError, match="unreadable netstat line"):
+            Service.listening_sockets(line)
