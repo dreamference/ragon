@@ -10,7 +10,7 @@ The everyday commands and flags:
 | `-c key=value`, `-p profile` | Override configuration, pick a profile |
 | `-a on-request`, `-s workspace-write` | Approval policy and sandbox policy |
 | `ragon login`, `ragon logout` | Sign in to or out of your local Ragon primary node ([Accounts](../nodes/accounts.md)) |
-| `ragon threads list`, `ragon threads show <id>` | Search and read your own account's earlier Ask and messenger threads (read-only, in 0.9.9.2) |
+| `ragon threads list`, `ragon threads show <id>` | Search and read your own account's earlier Ask and messenger threads (read-only) |
 | `ragon mcp`, `ragon sandbox`, `ragon completion` | MCP servers, sandbox, shell completion |
 | `ragon automations` | Manage and serve scheduled `RRULE` automations (`Night Shift` runs as the `night` kind) |
 | `ragon desk check`, `ragon desk undo` | Visual page check and workspace snapshot undo for offline `.docx`/`.xlsx`/`.pptx`/PDF work ([Your documents](../extend/documents.md)) |
