@@ -1140,6 +1140,7 @@
   "admin.ask.review.stale": "Diese Änderung wurde verworfen, weil sich Seite oder Knoten geändert haben. Fragen Sie erneut, um eine neue vorzubereiten.",
   "admin.ask.review.discarded": "Verworfen. Nichts wurde geändert.",
   "admin.ask.review.blocked": "Diese Änderung kann hier nicht vorbereitet werden. Nutzen Sie die Bedienelemente der Seite.",
+  "admin.ask.review.noMatch": "Auf diesem Node passt nichts zu dem, was diese Änderung nennt. Sagen Sie, welches gemeint ist, oder nutzen Sie die Steuerelemente der Seite.",
   "admin.ask.review.secretField": "Diese Änderung braucht ein Geheimnis oder eine Datei. Geben Sie es auf der Seite ein.",
   "admin.ask.review.typeNode": "Geben Sie {node} zur Bestätigung ein.",
   "admin.ask.review.noChatConfirm": "Worte im Chat bestätigen nie eine Änderung. Nutzen Sie Prüfen und bestätigen.",

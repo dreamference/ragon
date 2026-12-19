@@ -1140,6 +1140,7 @@
   "admin.ask.review.stale": "An watsar da wannan canji saboda shafin ko nod ya canza. Sake tambaya don shirya sabo.",
   "admin.ask.review.discarded": "An watsar. Babu abin da ya canza.",
   "admin.ask.review.blocked": "Ba za a iya shirya wannan canji a nan ba. Yi amfani da sarrafawar shafin kansa.",
+  "admin.ask.review.noMatch": "Babu abin da ya yi daidai da abin da wannan canji ya ambata a wannan kulli. Faɗi wanne kake nufi, ko ka yi amfani da sarrafawar shafin.",
   "admin.ask.review.secretField": "Wannan canji yana buƙatar sirri ko fayil. Shigar da shi a shafin.",
   "admin.ask.review.typeNode": "Rubuta {node} don tabbatarwa.",
   "admin.ask.review.noChatConfirm": "Kalmomin tattaunawa ba sa tabbatar da canji. Yi amfani da Duba ka tabbatar.",
