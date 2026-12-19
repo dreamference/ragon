@@ -154,7 +154,18 @@ pub fn path_without(value: &str, dir: &str, lookup: impl Fn(&str) -> Option<Stri
 
 /// A PowerShell single-quoted string.
 fn quoted(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "''"))
+    // PowerShell ends a single-quoted string at any of its four single-quote characters, the
+    // typographic ones included (a path under a user named O’Brien), and a doubled one is the
+    // escape for itself.
+    let mut out = String::from("'");
+    for c in text.chars() {
+        out.push(c);
+        if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
+            out.push(c);
+        }
+    }
+    out.push('\'');
+    out
 }
 
 /// The PowerShell that removes the mDNS rules whose program is in one of `dirs`, whatever their
@@ -810,6 +821,15 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_typographic_quote_in_a_path_cannot_end_the_string() {
+        for quote in ['\'', '\u{2018}', '\u{2019}', '\u{201A}', '\u{201B}'] {
+            let path = format!("C:\\Users\\O{quote}Brien\\x.exe");
+            assert_eq!(quoted(&path), format!("'C:\\Users\\O{quote}{quote}Brien\\x.exe'"), "{quote:?}");
+        }
+        assert_eq!(quoted(""), "''");
+    }
 
     /// The same pairs as tests/test_install_ps1.py, computed there in Python: the scheme is one.
     #[test]
