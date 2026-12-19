@@ -323,6 +323,15 @@ describe("Trusted resolution (18.2: the click owns the change)", () => {
     expect(resolveTarget(transport, { area: "accounts" }, primary)).toEqual({ area: "accounts", node: primary, place: "Accounts" });
   });
 
+  it("has no Developer place on a node without the source checkout (r7 row 62)", () => {
+    const bare = { ...transport, sourceCapability: () => ({ hasSource: false, codex: false, desktop: false }) } as typeof transport;
+    expect(resolveTarget(bare, { area: "settings", control: "settings.developer" }, primary, () => "Developer")).toBeNull();
+    expect(resolveTarget(bare, { area: "developer" }, primary)).toBeNull();
+    const full = { ...transport, sourceCapability: () => ({ hasSource: true, codex: true, desktop: true }) } as typeof transport;
+    expect(resolveTarget(full, { area: "settings", control: "settings.developer" }, primary, () => "Developer")).toMatchObject({ area: "settings" });
+    expect(resolveTarget(bare, { area: "accounts" }, primary)).toMatchObject({ area: "accounts" });
+  });
+
   it("fails closed on a control that does not exist there (rows 34, 63, 64)", () => {
     // Fabricated, absent on this page, absent on this node's catalogue, or malformed: unavailable, never "the page instead".
     expect(resolveTarget(transport, { area: "accounts", control: "made.up" }, primary)).toBeNull();
