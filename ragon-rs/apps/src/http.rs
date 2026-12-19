@@ -51,6 +51,53 @@ pub fn get(addr: &str, path: &str, secret: Option<&str>, timeout: Duration) -> R
     parse_response(&raw)
 }
 
+#[derive(Debug)]
+pub enum PostError {
+    Before(String),
+    Unknown(String),
+}
+
+fn post_response(input: impl Read) -> Result<(u16, String), PostError> {
+    let mut raw = Vec::new();
+    input.take(MAX_RESPONSE_BYTES as u64 + 1).read_to_end(&mut raw).map_err(|e| PostError::Unknown(e.to_string()))?;
+    if raw.len() > MAX_RESPONSE_BYTES {
+        return Err(PostError::Unknown("reply too large".into()));
+    }
+    parse_response(&raw).map_err(PostError::Unknown)
+}
+
+/// Sends `POST path` with a raw body (a file's bytes) and the description of the request in the
+/// `X-Ragon-Meta` header (percent-encoded JSON); returns the status code and the body.
+pub fn post(
+    addr: &str,
+    path: &str,
+    secret: Option<&str>,
+    meta: &str,
+    body: &[u8],
+    timeout: Duration,
+) -> Result<(u16, String), PostError> {
+    let target = addr
+        .to_socket_addrs()
+        .map_err(|error| PostError::Before(format!("bad address {addr}: {error}")))?
+        .next()
+        .ok_or_else(|| PostError::Before(format!("bad address {addr}")))?;
+    let mut stream = TcpStream::connect_timeout(&target, timeout).map_err(|error| PostError::Before(error.to_string()))?;
+    stream.set_read_timeout(Some(timeout)).map_err(|error| PostError::Before(error.to_string()))?;
+    stream.set_write_timeout(Some(timeout)).map_err(|error| PostError::Before(error.to_string()))?;
+    let mut request = format!(
+        "POST {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nAccept: application/json\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nX-Ragon-Meta: {}\r\n",
+        body.len(),
+        encode(meta)
+    );
+    if let Some(secret) = secret {
+        request.push_str(&format!("{AUTH_HEADER}: {secret}\r\n"));
+    }
+    request.push_str("\r\n");
+    stream.write_all(request.as_bytes()).map_err(|error| PostError::Unknown(error.to_string()))?;
+    stream.write_all(body).map_err(|error| PostError::Unknown(error.to_string()))?;
+    post_response(stream)
+}
+
 /// Like [`get`], for a file: the body stays bytes and at most [`MAX_DOWNLOAD_BYTES`] are read.
 pub fn download(addr: &str, path: &str, secret: Option<&str>, timeout: Duration) -> Result<Download, DownloadError> {
     let target = addr
@@ -255,6 +302,15 @@ X-Ragon-File-Name: %C3%9Cbersicht%20%E6%BC%A2%E5%AD%97%20100%25.pdf\r\nX-Ragon-F
         });
         assert_eq!(download(&addr, "/x", None, Duration::from_millis(300)), Err(DownloadError::TimedOut));
         let _ = server.join();
+    }
+
+    #[test]
+    fn oversized_post_reply_is_unknown_even_with_chunked_framing() {
+        for header in ["", "Transfer-Encoding: chunked\r\n"] {
+            let mut raw = format!("HTTP/1.1 200 OK\r\n{header}\r\n").into_bytes();
+            raw.resize(MAX_RESPONSE_BYTES + 1, b' ');
+            assert!(matches!(post_response(raw.as_slice()), Err(PostError::Unknown(e)) if e == "reply too large"));
+        }
     }
 
     #[test]
