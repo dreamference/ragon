@@ -12,6 +12,7 @@ only on the node. The server binds loopback only and sends nothing out.
 """
 
 import json
+import socket
 import sys
 from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -41,6 +42,7 @@ __all__ = [
 ]
 
 DEFAULT_HOST: Final[str] = "127.0.0.1"
+IPV6_LOOPBACK: Final[str] = "::1"
 DEFAULT_PORT: Final[int] = 9100
 MAX_BODY_BYTES: Final[int] = 64 * 1024 * 1024
 MAX_TEXT_CHARS: Final[int] = 16_384
@@ -178,8 +180,13 @@ def serve(
     Raises:
         EmbedderError: When the host is not loopback.
     """
-    if host not in ("127.0.0.1", "::1", "localhost"):
+    if host not in (DEFAULT_HOST, IPV6_LOOPBACK, "localhost"):
         raise EmbedderError("the embedder listens on loopback only")
+    if host == IPV6_LOOPBACK:
+        server_cls: type[SidecarHTTPServer] = type(
+            "_IPv6SidecarHTTPServer", (SidecarHTTPServer,), {"address_family": socket.AF_INET6}
+        )
+        return server_cls((host, port), make_handler(backend))
     return SidecarHTTPServer((host, port), make_handler(backend))
 
 
