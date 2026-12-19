@@ -1949,7 +1949,7 @@ class DreamferenceCLIController:
             ),
         )
         init_parser.add_argument(
-            "--model", default=None, help="Model name served on vLLM GB10 endpoint"
+            "--model", default=None, help="Model name served on vLLM DGX Spark endpoint"
         )
         init_parser.add_argument("--vllm-host", default=None, help="vLLM server URL")
         init_parser.add_argument(
@@ -1969,7 +1969,7 @@ class DreamferenceCLIController:
         run_parser = subparsers.add_parser("run", help="Run an autonomous coding task")
         run_parser.add_argument("prompt", type=str, help="Task prompt for AI agent")
         run_parser.add_argument(
-            "--model", default=None, help="Model name served on vLLM GB10 endpoint"
+            "--model", default=None, help="Model name served on vLLM DGX Spark endpoint"
         )
         run_parser.add_argument(
             "--draft-model", default=None, help="Speculative decoding draft model name"
@@ -1993,7 +1993,7 @@ class DreamferenceCLIController:
 
         # Command: ragon-admin status
         subparsers.add_parser(
-            "status", help="Display local GB10 hardware & agent connection status"
+            "status", help="Display local DGX Spark hardware & agent connection status"
         )
 
         # Command: ragon-admin index
@@ -2058,7 +2058,7 @@ class DreamferenceCLIController:
         )
         download_parser.add_argument("--model", default=None, help="Specific model to pre-download")
         download_parser.add_argument(
-            "--all", action="store_true", help="Pre-download all qualified GB10 models"
+            "--all", action="store_true", help="Pre-download all qualified DGX Spark models"
         )
         download_parser.add_argument(
             "--tensorize",
@@ -2101,7 +2101,7 @@ class DreamferenceCLIController:
 
         # Command: ragon-admin server start
         start_server_parser = server_subparsers.add_parser(
-            "start", help="Launch the local model server optimized for GB10 unified memory"
+            "start", help="Launch the local model server optimized for DGX Spark unified memory"
         )
         # default=None, resolved to the *configured* model in the handler. A concrete default
         # here silently outranked `ragon-admin main-model set`: the config said one model and
@@ -2188,13 +2188,13 @@ class DreamferenceCLIController:
         start_server_parser.add_argument(
             "--moe-backend",
             default=None,
-            help="Mixture-of-experts kernel backend (e.g. marlin, flashinfer-b12x); GB10 requires an SM121-safe choice",
+            help="Mixture-of-experts kernel backend (e.g. marlin, flashinfer-b12x); the DGX Spark requires an SM121-safe choice",
         )
         start_server_parser.add_argument(
             "--max-num-batched-tokens",
             type=int,
             default=None,
-            help="Max tokens per batch for chunked prefill (GB10 optimization)",
+            help="Max tokens per batch for chunked prefill (DGX Spark optimization)",
         )
         start_server_parser.add_argument(
             "--guided-decoding-backend",
@@ -2827,14 +2827,14 @@ class DreamferenceCLIController:
         node_provision_parser = node_subparsers.add_parser(
             "provision",
             help=(
-                "Set up new GB10s from this one: install Ragon, the root half, the model, "
+                "Set up new DGX Sparks from this one: install Ragon, the root half, the model, "
                 "pairing, start (FLEET spec); re-run on paired nodes, it is the fleet update"
             ),
         )
         node_provision_parser.add_argument(
             "hosts",
             nargs="*",
-            help="Host names, addresses or paired nodes; none lists unprovisioned GB10s on the network",
+            help="Host names, addresses or paired nodes; none lists unprovisioned DGX Sparks on the network",
         )
         node_provision_parser.add_argument(
             "--all", action="store_true", help="Every paired node: the fleet update"
