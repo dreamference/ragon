@@ -53,6 +53,16 @@ pub fn public_key(dirs: &RemoteDirs, ssh_keygen: &Path, run: &mut dyn FnMut(&[St
         }
     }
     let public = PathBuf::from(format!("{}.pub", key.to_string_lossy()));
+    if !public.is_file() {
+        // An interrupted keygen (or a deleted `.pub`) leaves the key without its public half, and
+        // `ssh-keygen` would not overwrite the key: read the public half back from the key.
+        let read = run(&[ssh_keygen.to_string_lossy().into_owned(), "-y".into(), "-f".into(), key.to_string_lossy().into_owned()]);
+        let line = read.stdout.trim();
+        if read.code != 0 || line.is_empty() {
+            return Err(format!("{} is missing and ssh-keygen could not read it from the key: {}", public.display(), read.stderr.trim()));
+        }
+        fs::write(&public, format!("{line}\n")).map_err(|e| format!("Could not write {}: {e}", public.display()))?;
+    }
     let text = fs::read_to_string(&public).map_err(|e| format!("Could not read {}: {e}", public.display()))?;
     let text = text.trim();
     if text.is_empty() { Err(format!("{} is empty.", public.display())) } else { Ok(text.to_string()) }
@@ -129,6 +139,21 @@ mod tests {
         // The installer's private state folder (on Windows the code refuses to make it).
         fs::create_dir_all(&dirs.state).unwrap();
         (root, dirs)
+    }
+
+    #[test]
+    fn a_key_left_without_its_public_half_is_read_back_not_failed() {
+        let (root, dirs) = scratch();
+        fs::write(dirs.tunnel_key(), "private").unwrap();
+        let mut calls: Vec<Vec<String>> = Vec::new();
+        let mut keygen = |argv: &[String]| {
+            calls.push(argv.to_vec());
+            RunOutput { code: 0, stdout: "ssh-ed25519 AAAAexample\n".into(), stderr: String::new() }
+        };
+        let line = public_key(&dirs, Path::new("ssh-keygen"), &mut keygen).unwrap();
+        assert_eq!(line, "ssh-ed25519 AAAAexample");
+        assert!(calls[0].contains(&"-y".to_string()), "reads the key, never makes a new one: {calls:?}");
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
