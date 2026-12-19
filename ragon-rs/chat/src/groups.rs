@@ -40,6 +40,20 @@ impl Role {
     }
 }
 
+/// Messengers whose bot has no group delivery as far as the vendor's documentation says (KW0's
+/// live findings are pending, MESSENGER_GROUPS GR8): WeChat's iLink bot is one to one and a
+/// KakaoTalk channel chatbot answers one-to-one chats only. A group of these is never allowed, and
+/// never answered, whatever `groups.json` says; the gap is the owner's to see (KAKAO_WECHAT KW-5).
+pub const NO_GROUP_DELIVERY: [&str; 2] = ["wechat", "kakao"];
+
+/// The line `ragon chat wechat group ...` and `ragon chat kakao group ...` give.
+pub const NO_GROUP_LINE: &str = "WeChat (iLink) and KakaoTalk channel chatbots talk one to one only: this bot cannot be added to a group there. WeCom, Telegram, Discord, Matrix and Signal have groups.";
+
+fn has_group_delivery(chat: &str) -> bool {
+    let adapter = chat.split(':').next().unwrap_or_default();
+    !NO_GROUP_DELIVERY.contains(&adapter)
+}
+
 /// One allowed group.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -269,11 +283,16 @@ impl Groups {
 
     /// Whether the bot answers in `chat` (GR-1). Anything not listed is not allowed.
     pub fn is_allowed(&self, chat: &str) -> bool {
-        self.allowed.contains_key(chat)
+        has_group_delivery(chat) && self.allowed.contains_key(chat)
+    }
+
+    /// The keys of every allowed group.
+    pub fn chats(&self) -> impl Iterator<Item = &String> {
+        self.allowed.keys()
     }
 
     pub fn group(&self, chat: &str) -> Option<&Group> {
-        self.allowed.get(chat)
+        self.allowed.get(chat).filter(|_| has_group_delivery(chat))
     }
 
     /// The folder the group's tasks run in (GR-6); None means answers only for everyone.
@@ -333,7 +352,7 @@ impl Groups {
     /// The role of `sender` in `chat` for one turn (GR-2, GR-10): `owner` is the adapter's own
     /// answer for the paired owner. Not allowed, or not named: answers only.
     pub fn role(&self, chat: &str, sender: &str, owner: bool) -> Role {
-        match self.allowed.get(chat) {
+        match self.allowed.get(chat).filter(|_| has_group_delivery(chat)) {
             Some(group) if owner || group.members.contains(sender) => Role::Member,
             _ => Role::AnswersOnly,
         }
@@ -470,6 +489,24 @@ pub fn run_command(dir: &Path, messenger: &str, words: &[String]) -> (i32, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wechat_and_kakao_groups_are_never_allowed_even_from_a_hand_edited_file() {
+        let dir = std::env::temp_dir().join(format!("ragon-chat-nogroup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for chat in ["wechat:~g1", "wechat:g1", "kakao:g1", "kakao:~g1"] {
+            assert!(!Groups::apply(&dir, &Change::Allow { chat, name: "x" }).unwrap(), "{chat}");
+            assert!(!Groups::default().clone().mark_told(chat), "no line is said in {chat}");
+        }
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("groups.json"), r#"{"allowed":{"wechat:~g1":{"name":"x","members":["u"]},"kakao:g2":{"name":"y","members":[]},"wecom:~g3":{"name":"z","members":[]}}}"#).unwrap();
+        let groups = Groups::load(&dir);
+        assert!(!groups.is_allowed("wechat:~g1") && !groups.is_allowed("kakao:g2"), "a hand-edited entry is not an allowance");
+        assert!(groups.group("wechat:~g1").is_none());
+        assert_eq!(groups.role("wechat:~g1", "u", true), Role::AnswersOnly);
+        assert!(groups.is_allowed("wecom:~g3"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn roles_follow_ids_and_unknown_groups_get_nothing() {

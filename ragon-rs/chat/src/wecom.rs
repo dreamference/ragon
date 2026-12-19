@@ -12,10 +12,11 @@
 //! - one to one: only a paired `userid` (`wecom.json` `users`, or the bound identities of a node with
 //!   accounts). Any other member gets one line a day, and on a node with accounts may redeem a
 //!   pairing code;
-//! - in a group: only a group the owner allowed (`wecom.json` `groups`); an unknown group gets one
-//!   line, then silence. A tag from a member who is not paired gets one fixed line and reaches
-//!   neither the hub nor an approval: only named members start tasks and approve. The hub's
-//!   answers-only role for everyone else is the group rows' (MESSENGER_GROUPS, GR8), not this one's.
+//! - in a group (MESSENGER_GROUPS GR8): only a message that starts with the bot's `@` reaches the
+//!   hub, as `Inbound::Group` with the sender's `userid`; every other message is dropped unread. The
+//!   hub's group model decides the rest: an unknown group gets one line, then silence; the owner and
+//!   the members the owner named (`ragon chat wecom group members add`) start tasks and approve;
+//!   everyone else who tags the bot gets answers only.
 //!
 //! A second connection with the same bot takes the first over (`disconnected_event`): this one says
 //! so in `ragon chat status` and stops, it does not fight back.
@@ -78,6 +79,8 @@ const PAIRING_ATTEMPTS: u32 = 10;
 const PAIRING_ATTEMPTS_ALL: u32 = 50;
 /// Groups told once that they are not allowed; bounded so a flood of groups cannot grow it.
 const TOLD_GROUPS: usize = 256;
+/// A tagged group message goes into the model cut at this many characters (GR-12).
+pub const GROUP_TEXT_LIMIT: usize = 8_000;
 
 /// Whether `url` is an address the Secret may be sent to: WeCom's fixed name, or a loopback stand-in
 /// (code-supplied, as the Discord Gateway's test address).
@@ -180,6 +183,13 @@ pub fn parse_callback(frame: &Value, bot_id: &str) -> Option<Incoming> {
 /// Whether a frame says another connection with this bot took this one over.
 fn is_kick(frame: &Value) -> bool {
     frame.get("cmd").and_then(Value::as_str) == Some("aibot_event_callback") && frame.pointer("/body/event/eventtype").and_then(Value::as_str) == Some("disconnected_event")
+}
+
+/// Whether a group message tags the bot: WeCom puts the bot's `@name` first in the text it
+/// delivers. Anything else is not a tag (fail closed); replies to the bot's messages are not
+/// recognised yet, since the callback's quote shape is a live finding (KW0).
+pub fn is_tag(text: &str) -> bool {
+    text.trim_start().starts_with('@')
 }
 
 /// A group message's text without the leading `@name` that tagged the bot.
@@ -644,32 +654,17 @@ impl Handler {
             }
         }
         let Some(config) = WecomConfig::load(&self.dir) else { return };
+        if let Some(group) = &message.group {
+            self.group_message(group, &message);
+            return;
+        }
         let paired = self.paired(&config);
-        let (chat, text) = match &message.group {
-            Some(group) => {
-                if !config.groups.contains(group) {
-                    if self.told.len() < TOLD_GROUPS && self.told.insert(group.clone()) {
-                        self.replier.say_if_free(&group_key(group), &message.req_id, &render(&Line::GroupUnknown, self.lang(&message.text)));
-                    }
-                    return;
-                }
-                let chat = group_key(group);
-                if !paired.contains(&message.from) {
-                    if self.refusal_due(&format!("{group}/{}", message.from)) {
-                        self.replier.say_if_free(&chat, &message.req_id, &render(&Line::NotNamed, self.lang(&message.text)));
-                    }
-                    return;
-                }
-                (chat, strip_tag(&message.text).trim().to_string())
-            }
-            None => {
-                if !paired.contains(&message.from) {
-                    self.unpaired(&message).await;
-                    return;
-                }
-                (chat_key(&message.from), message.text.trim().to_string())
-            }
-        };
+        if !paired.contains(&message.from) {
+            self.unpaired(&message).await;
+            return;
+        }
+        let chat = chat_key(&message.from);
+        let text = message.text.trim().to_string();
         lock(&self.shared).reqs.insert(chat.clone(), message.req_id.clone());
         if text.is_empty() {
             if message.unsupported && self.refusal_due(&format!("{chat}/{}", message.from)) {
@@ -690,6 +685,29 @@ impl Handler {
                 }
             }
         }
+    }
+
+    /// A message in a group (MESSENGER_GROUPS GR-3, GR-8): only a tag reaches the hub, as
+    /// `Inbound::Group` with the sender's `userid`; the hub owns the allow-list, the roles, the
+    /// approvals and the answers-only profile. A message that does not start with the bot's `@`,
+    /// and any file or picture, is dropped here unread and unstored. An unknown group is passed on
+    /// once per run (the hub says its one line and remembers it), and only while the table of told
+    /// groups has room, so a flood of groups costs nothing.
+    fn group_message(&mut self, group: &str, message: &Incoming) {
+        if message.unsupported || !is_tag(&message.text) {
+            return;
+        }
+        let chat = group_key(group);
+        let text: String = strip_tag(&message.text).trim().chars().take(GROUP_TEXT_LIMIT).collect();
+        if !crate::groups::Groups::load(&self.dir).is_allowed(&chat) {
+            if self.told.len() >= TOLD_GROUPS || !self.told.insert(group.to_string()) {
+                return;
+            }
+        } else if text.is_empty() {
+            return;
+        }
+        lock(&self.shared).reqs.insert(chat.clone(), message.req_id.clone());
+        let _ = self.hub.send(Inbound::Group { chat, sender: message.from.clone(), tagged: true, text });
     }
 
     /// A one-to-one message from a member who is not paired: on a node with accounts a pairing code
