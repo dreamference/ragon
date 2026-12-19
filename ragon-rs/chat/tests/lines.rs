@@ -18,6 +18,13 @@ fn all(code: &str) -> Vec<Line<'_>> {
         Line::Airgapped,
         Line::VersionRefused,
         Line::Failed,
+        Line::TextOnly,
+        Line::TooBig,
+        Line::CantTake,
+        Line::NotReceived,
+        Line::NotSent,
+        Line::MediaScope,
+        Line::PickNumber { request: "Pick", code },
     ]
 }
 
