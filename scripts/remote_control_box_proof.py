@@ -64,6 +64,13 @@ CHECKS = (
     "audit-end",
 )
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$")
+# The work folder is removed with `rm -rf` on both machines and sits unquoted in their shell lines:
+# a plain absolute path below a temp folder or a home folder, never a folder like / or /tmp itself.
+PARENT = ".."
+WORK = re.compile(
+    r"^/(?:tmp|var/tmp|home/[A-Za-z0-9._-]+|Users/[A-Za-z0-9._-]+)/[A-Za-z0-9._-]+"
+    r"(?:/[A-Za-z0-9._-]+)*$"
+)
 SSH = os.environ.get("SSH", "ssh")
 RSYNC = os.environ.get("RSYNC", "rsync")
 HTTP_OK = 200
@@ -507,13 +514,19 @@ class Box:
         if self.dry:
             say(f"DRY {machine}: {command}")
             return ""
-        done = subprocess.run(
-            [SSH, "-o", "BatchMode=yes", machine, command],
-            capture_output=True,
-            text=True,
-            timeout=self.left(),
-            check=False,
-        )
+        try:
+            done = subprocess.run(
+                [SSH, "-o", "BatchMode=yes", machine, command],
+                capture_output=True,
+                text=True,
+                timeout=self.left(),
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            if check:
+                raise
+            # A best-effort step (the cleanup's) that times out must not stop the steps after it.
+            return ""
         if check and done.returncode != 0:
             raise RuntimeError(f"{machine}: exit {done.returncode}: {done.stderr.strip()[-300:]}")
         return done.stdout
@@ -715,6 +728,9 @@ def run(args: argparse.Namespace) -> int:
         if not NAME.match(value):
             sys.stderr.write(f"not a machine name: {value!r}\n")
             return 2
+    if not WORK.match(args.work) or PARENT in args.work.split("/"):
+        sys.stderr.write(f"not a safe work folder: {args.work!r}\n")
+        return 2
     box = Box(args.dry_run, args.deadline)
     with tempfile.TemporaryDirectory(prefix="t15b-") as folder:
         local = Path(folder)
