@@ -19,7 +19,7 @@
 | **Nodes & Remote access** | Paired nodes, primary and member roles, workload placement, and NetBird overlay status. |
 | **Accounts & Audit** | **Invite person** (one-time role-bound invite link and QR code, shown once), password resets, role changes, credential/session stops, and the `--admin` action audit log (`ragon-admin node user log --admin`). |
 | **Sidecars & Settings** | Status and start/stop controls for local sidecars (SearXNG web search, Google service, image search, speech-to-text voice) and the node/session **Air-gap** switch (`/airgapped off` or `on`). |
-| **Keys and certificates** | Read-only TLS certificate inventory for the node's HTTPS authority, TLS listener and remote overlay (SHA-256 fingerprints, Subject Alternative Names, UTC expiry and expiring-soon alerts; certificate renewal and revocation are not offered in the 0.9.10 release), plus API key metadata and revocation (**Revoke key**, **Revoke admin key**). |
+| **Keys and certificates** | Read-only TLS certificate inventory for the node's HTTPS authority, TLS listener and remote overlay (SHA-256 fingerprints, Subject Alternative Names, UTC expiry and expiring-soon alerts; certificate renewal and revocation are not offered), plus API key metadata and revocation (**Revoke key**, **Revoke admin key**). |
 | **Host** | **Check this node** (`ragon-admin host check` pre-flight findings) and **Make a support bundle**, which builds and downloads a scrubbed diagnostic archive with keys, tokens, passwords and prompt contents stripped. |
 | **Forge** | Per-node Forgejo service health (**Forge status**) and repository disk usage (**Forge storage**). |
 | **Night Shift** | Scheduled overnight queues, recent runs, and **Scheduled Automations** status. |
@@ -33,7 +33,7 @@ Under **Sidecars** and **Settings**, an admin can inspect whether each loopback 
 
 ## Keys, certificates and scrubbed support bundles
 
-- **Keys and certificates** shows a read-only TLS certificate inventory for the selected node — the Node CA, Node TLS listener, Remote overlay CA, Remote control plane and Remote relay — with SHA-256 fingerprints, Subject Alternative Names, UTC expiry dates and alerts within the 30-day renewal window (certificate renewal and revocation are not offered in the 0.9.10 release). The same page lists user API key metadata on the primary and scoped Admin API keys without exposing raw key values, and lets an admin revoke either immediately.
+- **Keys and certificates** shows a read-only TLS certificate inventory for the selected node — the Node CA, Node TLS listener, Remote overlay CA, Remote control plane and Remote relay — with SHA-256 fingerprints, Subject Alternative Names, UTC expiry dates and alerts within the 30-day renewal window (certificate renewal and revocation are not offered). The same page lists user API key metadata on the primary and scoped Admin API keys without exposing raw key values, and lets an admin revoke either immediately.
 - **Make a support bundle** (under **Host**) collects `ragon-admin status`, `host check`, `monitor status`, unit statuses and recent service logs into one archive after passing every file through a secret and path scrubber. No private key, bearer token, API key or conversation transcript is included.
 
 ## Related pages
