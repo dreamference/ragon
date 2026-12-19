@@ -731,3 +731,6 @@
 /tests/test_model_gate_control_content_length.py @dreamference/models @dreamference/nodes
 /tests/test_gmail_service_ascii_digits.py       @dreamference/web
 /tests/test_audit_config_gaps_0911.py        @dreamference/quality
+/desktop/ui/src/admin/pages/dashboard/dashboardControls.test.ts  @dreamference/desktop
+/desktop/ui/src/admin/pages/placement/placementReserve.test.ts  @dreamference/desktop
+/desktop/ui/src/admin/pages/audit/auditDownload.test.ts  @dreamference/desktop
