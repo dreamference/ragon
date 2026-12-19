@@ -87,4 +87,50 @@ mod tests {
             Err(EngineError::Refused { .. })
         ));
     }
+
+    fn query(page: u32) -> Query {
+        Query {
+            q: "demo".into(),
+            categories: vec![],
+            language: "en-US".into(),
+            time_range: None,
+            pageno: page,
+        }
+    }
+    #[test]
+    fn forge_requests_target_each_api_with_a_clamped_page() {
+        let ctx = EngineCtx::new(Default::default()).unwrap();
+        for (forge, host, page_expected) in [
+            (Forge::GitLab, "gitlab.com", "1"),
+            (Forge::Codeberg, "codeberg.org", "1"),
+        ] {
+            let url = forge
+                .request(&query(0), &ctx)
+                .unwrap()
+                .unwrap()
+                .build()
+                .unwrap()
+                .url()
+                .clone();
+            assert_eq!(url.host_str(), Some(host));
+            assert!(
+                url.query_pairs()
+                    .any(|(k, v)| k == "page" && v == page_expected)
+            );
+            assert!(url.query_pairs().any(|(_, v)| v == "demo"));
+        }
+    }
+    #[test]
+    fn forge_parse_rejects_wrong_shapes_and_skips_rows_without_a_url() {
+        assert!(matches!(
+            Forge::GitLab.parse(r#"{"data":[]}"#),
+            Err(EngineError::Parse(_))
+        ));
+        assert!(matches!(
+            Forge::Codeberg.parse("[]"),
+            Err(EngineError::Parse(_))
+        ));
+        let rows = r#"[{"path_with_namespace":"a/b","description":"x"}]"#;
+        assert!(Forge::GitLab.parse(rows).unwrap().is_empty());
+    }
 }
