@@ -9,6 +9,8 @@ import type { IdeContext } from "./context";
 import {
   ContextSocket,
   FrameDecoder,
+  WINDOWS_PIPE_PATH,
+  isPipePath,
   MAX_CONNECTIONS,
   MAX_FRAME_BYTES,
   MAX_OUTBOUND_BYTES,
@@ -538,5 +540,40 @@ describe("red-team pass 2 fixes (D6, D7, D8)", () => {
     expect(b.result.ideContext.activeFile.path).toBe("/w/b/secret.ts");
     expect(b.result.ideContext.openTabs.map((t: { path: string }) => t.path)).toEqual(["/w/b/secret.ts"]);
     subscriptions[0].dispose();
+  });
+});
+
+describe("Windows pipe exposure (pinned safety properties)", () => {
+  // The Windows endpoint is a fixed name the terminal also uses, created by Node with libuv's default
+  // security descriptor (full control: SYSTEM, Administrators, creator; read-only: Everyone, Anonymous;
+  // medium integrity label, no-write-up). That is safe only while the server never widens it and never
+  // writes unsolicited: a read-only or low-integrity peer cannot send a request, and gets no bytes.
+  it("uses the fixed pipe name and recognises it as a pipe", () => {
+    expect(WINDOWS_PIPE_PATH).toBe("\\\\.\\pipe\\codex-ipc");
+    expect(isPipePath(WINDOWS_PIPE_PATH)).toBe(true);
+  });
+  it("never widens the pipe access (no readableAll/writableAll, no chmod of a pipe)", () => {
+    const src = fs.readFileSync(path.join(__dirname, "ipc.ts"), "utf8").replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
+    expect(src).not.toMatch(/readableAll|writableAll/);
+    expect(src).toMatch(/if \(!pipe\) \{\s*fs\.chmodSync/);
+  });
+  it("writes nothing to a peer that has not sent a request", async () => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-ipc-"));
+    const file = path.join(d, "ipc", "ipc.sock");
+    const sock = new ContextSocket(file, () => context);
+    await sock.start();
+    try {
+      const got = await new Promise<number>((resolve, reject) => {
+        let n = 0;
+        const c = net.createConnection(file);
+        c.on("data", (b) => { n += b.length; });
+        c.on("error", reject);
+        setTimeout(() => { c.destroy(); resolve(n); }, 200);
+      });
+      expect(got).toBe(0);
+    } finally {
+      sock.dispose();
+      fs.rmSync(d, { recursive: true, force: true });
+    }
   });
 });
