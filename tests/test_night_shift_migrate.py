@@ -48,6 +48,12 @@ BEST_OF_THREE: Final[int] = 3
 EXPECTED_TWO_RUNS: Final[int] = 2
 
 
+@pytest.fixture(autouse=True)
+def _linux_scheduler_platform(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pins the Linux scheduler path (systemd timer to automation cutover) on every host."""
+    monkeypatch.setattr("sys.platform", "linux")
+
+
 def _mock_systemctl(
     monkeypatch: pytest.MonkeyPatch,
     *,

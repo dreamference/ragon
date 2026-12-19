@@ -88,13 +88,35 @@ class NightShiftMigrate:
         """Checks `/proc/locks` for an active flock on `lock_path` without taking the lock."""
         try:
             st = lock_path.stat()
-            locks_text = Path("/proc/locks").read_text(encoding="utf-8")
         except OSError:
             return False
+        try:
+            locks_text = Path("/proc/locks").read_text(encoding="utf-8")
+        except OSError:
+            # No `/proc/locks` (macOS): probe with a non-blocking shared flock on a fresh open file
+            # description, which conflicts with another description's exclusive lock.
+            return cls._flock_probe_held(lock_path)
         key = f"{os.major(st.st_dev):02x}:{os.minor(st.st_dev):02x}:{st.st_ino}".lower()
         return any(
             any(field.lower() == key for field in line.split()) for line in locks_text.splitlines()
         )
+
+    @classmethod
+    def _flock_probe_held(cls, lock_path: Path) -> bool:
+        try:
+            import fcntl
+        except ImportError:
+            return False
+        try:
+            with lock_path.open("rb") as probe:
+                try:
+                    fcntl.flock(probe, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return True
+                fcntl.flock(probe, fcntl.LOCK_UN)
+        except OSError:
+            return False
+        return False
 
     @classmethod
     def _state_has_fresh_tick(cls, state_path: Path) -> bool:
