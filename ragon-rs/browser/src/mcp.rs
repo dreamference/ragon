@@ -168,6 +168,42 @@ pub fn serve() -> i32 {
     }
 }
 
+/// Adds what the session has to say to a tool result: the line about the browser choice, as
+/// Ragon's own words, and what happened to downloads and uploads, inside the untrusted frame.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn with_session_lines<G: crate::read_tools::NavigationGate>(
+    dispatcher: &crate::read_tools::BrowserDispatcher<G>,
+    mut output: ToolOutput,
+) -> ToolOutput {
+    let (notes, origin) = dispatcher
+        .session()
+        .lock()
+        .map(|mut session| {
+            if let Some(notice) = session.take_choice_notice() {
+                output.text.push_str("\n\n");
+                output.text.push_str(&notice);
+            }
+            let origin = session
+                .active_url()
+                .map(crate::read_tools::origin_for_url)
+                .unwrap_or_else(|_| "about:blank".to_owned());
+            (session.take_notes(), origin)
+        })
+        .unwrap_or_default();
+    if !notes.is_empty() {
+        // A note can carry a server-supplied file name: it stays inside the untrusted frame,
+        // never beside it (§8.1).
+        output.text.push_str("\n\n");
+        output
+            .text
+            .push_str(&crate::read_tools::frame_untrusted_page(
+                &origin,
+                &notes.join("\n"),
+            ));
+    }
+    output
+}
+
 fn serve_stdio() -> io::Result<()> {
     let home = ragon_airgapped::codex_home()
         .ok_or_else(|| io::Error::other("could not resolve CODEX_HOME"))?;
@@ -192,7 +228,8 @@ fn serve_stdio() -> io::Result<()> {
             DEFAULT_TIMEOUT,
             enabled,
             |name, arguments, call| {
-                let mut output = dispatcher
+                dispatcher.prepare_call(call);
+                let output = dispatcher
                     .dispatch_read_tool(name, arguments, call)
                     .or_else(|| {
                         act_dispatcher.dispatch_act_tool(&dispatcher, name, arguments, call)
@@ -200,30 +237,7 @@ fn serve_stdio() -> io::Result<()> {
                     .unwrap_or_else(|| {
                         ToolOutput::error(format!("{name} is not implemented yet."))
                     });
-                // What happened to downloads and uploads goes to the agent with the result.
-                let (notes, origin) = dispatcher
-                    .session()
-                    .lock()
-                    .map(|mut session| {
-                        let origin = session
-                            .active_url()
-                            .map(crate::read_tools::origin_for_url)
-                            .unwrap_or_else(|_| "about:blank".to_owned());
-                        (session.take_notes(), origin)
-                    })
-                    .unwrap_or_default();
-                if !notes.is_empty() {
-                    // A note can carry a server-supplied file name: it stays inside the
-                    // untrusted frame, never beside it (§8.1).
-                    output.text.push_str("\n\n");
-                    output
-                        .text
-                        .push_str(&crate::read_tools::frame_untrusted_page(
-                            &origin,
-                            &notes.join("\n"),
-                        ));
-                }
-                output
+                with_session_lines(&dispatcher, output)
             },
         );
     }
@@ -425,12 +439,21 @@ where
                     continue;
                 };
                 let (guard, _) = elicitor.begin_turn_call(Some(id.clone()), call_scope, turn);
-                if in_flight
-                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
-                        (count < MAX_IN_FLIGHT_CALLS).then_some(count + 1)
-                    })
-                    .is_err()
-                {
+                // A compare-exchange loop: `fetch_update` is deprecated for `try_update` on the
+                // newest toolchains, and the older ones do not have `try_update` yet.
+                let reserved = loop {
+                    let count = in_flight.load(Ordering::SeqCst);
+                    if count >= MAX_IN_FLIGHT_CALLS {
+                        break false;
+                    }
+                    if in_flight
+                        .compare_exchange(count, count + 1, Ordering::SeqCst, Ordering::SeqCst)
+                        .is_ok()
+                    {
+                        break true;
+                    }
+                };
+                if !reserved {
                     writer.write_message(&json!({
                         "jsonrpc": "2.0",
                         "id": id,

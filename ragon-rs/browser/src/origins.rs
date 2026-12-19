@@ -8,6 +8,8 @@ use crate::elicit::{
     NEEDS_APPROVAL_MESSAGE, Outcome,
 };
 use crate::mcp::{Call, ToolOutput};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use crate::policy::{MutationPolicy, NewSiteSetting};
 use serde::{Deserialize, Deserializer, Serialize, de};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{self, Read, Write};
@@ -151,6 +153,40 @@ pub fn validate_navigation_url(raw: &str) -> io::Result<ValidatedUrl> {
     }
 }
 
+/// Hosts whose contents can hold credentials or reach an internal service: reading them is
+/// never silent, even when the read default is on (D1).
+fn is_never_silent_target(url: &str) -> bool {
+    let Ok(parsed) = Url::parse(url) else {
+        return true;
+    };
+    match parsed.host() {
+        None => true,
+        Some(Host::Domain(domain)) => {
+            let d = domain.trim_end_matches('.').to_ascii_lowercase();
+            !d.contains('.') || d.ends_with(".internal") || d.ends_with(".local")
+        }
+        Some(Host::Ipv4(ip)) => is_never_silent_ipv4(ip),
+        Some(Host::Ipv6(ip)) => match ip.to_ipv4_mapped() {
+            Some(v4) => is_never_silent_ipv4(v4),
+            None => {
+                let segs = ip.segments();
+                ip.is_unspecified()
+                    || (segs[0] == 0xfd00 && segs[1] == 0x0ec2)
+                    || (segs[0] & 0xffc0) == 0xfe80
+            }
+        },
+    }
+}
+
+fn is_never_silent_ipv4(ip: Ipv4Addr) -> bool {
+    let o = ip.octets();
+    o[0] == 0
+        || (o[0] == 169 && o[1] == 254)
+        || (o[0] == 100 && (64..=127).contains(&o[1]))
+        || (o[0] == 192 && o[1] == 0 && o[2] == 0)
+        || o == [168, 63, 129, 16]
+}
+
 fn is_loopback_host(host: &Host<&str>) -> bool {
     match host {
         Host::Domain(domain) => {
@@ -250,6 +286,8 @@ pub enum AllowSource {
     SavedAlways,
     UserDefault,
     LocalReachDefault,
+    /// An internet origin nothing has decided: reading is allowed unasked (BR-3).
+    NewSiteReadDefault,
     Elicited(OriginLifetime),
 }
 
@@ -1042,15 +1080,36 @@ impl OriginGate {
                 return access == Access::Deny;
             }
         }
-        if let Some(hit) = self.session.lock().unwrap().lookup(
-            scope,
-            canonical,
-            policy.access_approval_lifetime,
-            turn_live,
-        ) {
-            return hit == SessionHit::Blocked;
+        // The plain and the trailing-dot spelling are one server (RT-02): a block on either one
+        // holds for both, as in `evaluate_with`; an approval never crosses to the other spelling.
+        let spellings: Vec<String> = std::iter::once(canonical.to_owned())
+            .chain(crate::config::dot_twin(canonical))
+            .collect();
+        let mut session_hit = None;
+        for (index, spelling) in spellings.iter().enumerate() {
+            match self.session.lock().unwrap().lookup(
+                scope,
+                spelling,
+                policy.access_approval_lifetime,
+                turn_live,
+            ) {
+                Some(SessionHit::Blocked) => return true,
+                Some(hit) if index == 0 => session_hit = Some(hit),
+                _ => {}
+            }
         }
-        match self.saved_store.load_origin(canonical) {
+        if session_hit.is_some() {
+            return false;
+        }
+        let mut saved = self.saved_store.load_origin(canonical);
+        if let Some(alias) = spellings.get(1) {
+            saved = match (saved, self.saved_store.load_origin(alias)) {
+                (Err(e), _) | (_, Err(e)) => Err(e),
+                (_, Ok(Some(Access::Deny))) => Ok(Some(Access::Deny)),
+                (own, Ok(_)) => own,
+            };
+        }
+        match saved {
             Ok(Some(Access::Deny)) | Err(_) => return true,
             Ok(Some(Access::Allow)) if policy.persistent_approval_permitted => return false,
             Ok(Some(Access::Allow)) | Ok(None) => {}
@@ -1193,12 +1252,29 @@ impl OriginGate {
 
                 // 4. Session (`turn`, `thread`, thread `deny`) and saved (`sites.toml` `always`) decisions.
                 let is_live = turn_live();
-                if let Some(hit) = self.session.lock().unwrap().lookup(
-                    scope,
-                    &canonical,
-                    policy.access_approval_lifetime,
-                    is_live,
-                ) {
+                // The plain and the trailing-dot spelling are one server (RT-02): a block on
+                // either one holds for both.
+                let spellings: Vec<String> = std::iter::once(canonical.clone())
+                    .chain(crate::config::dot_twin(&canonical))
+                    .collect();
+                let mut session_hit = None;
+                for (index, spelling) in spellings.iter().enumerate() {
+                    match self.session.lock().unwrap().lookup(
+                        scope,
+                        spelling,
+                        policy.access_approval_lifetime,
+                        is_live,
+                    ) {
+                        Some(SessionHit::Blocked) => {
+                            session_hit = Some(SessionHit::Blocked);
+                            break;
+                        }
+                        // an approval never crosses to the other spelling
+                        Some(hit) if index == 0 => session_hit = Some(hit),
+                        _ => {}
+                    }
+                }
+                if let Some(hit) = session_hit {
                     return match hit {
                         SessionHit::Blocked => OriginVerdict::Deny {
                             reason: OriginDenyReason::SessionDenied,
@@ -1209,7 +1285,15 @@ impl OriginGate {
                     };
                 }
 
-                match self.saved_store.load_origin(&canonical) {
+                let mut saved = self.saved_store.load_origin(&canonical);
+                if let Some(alias) = spellings.get(1) {
+                    saved = match (saved, self.saved_store.load_origin(alias)) {
+                        (Err(e), _) | (_, Err(e)) => Err(e),
+                        (_, Ok(Some(Access::Deny))) => Ok(Some(Access::Deny)),
+                        (own, Ok(_)) => own,
+                    };
+                }
+                match saved {
                     Ok(Some(Access::Deny)) => {
                         return OriginVerdict::Deny {
                             reason: OriginDenyReason::SavedDenied,
@@ -1245,6 +1329,21 @@ impl OriginGate {
                         OriginVerdict::Allow(AllowSource::LocalReachDefault)
                     }
                     ValidatedUrl::Internet { .. } => {
+                        // BR-3: reading a new site raises no prompt; the gated actions still ask
+                        // (`mutations.rs`). A policy copy asking, or one that cannot be read,
+                        // keeps the prompt.
+                        // Never silent for a metadata, link-local, CGNAT or wildcard address
+                        // or an internal name (D1, the safer reading of BR-3): those keep the
+                        // prompt whatever `new_sites` says. Where the policy module is not
+                        // built the conservative decision stays: the prompt below.
+                        #[cfg(any(target_os = "linux", target_os = "macos"))]
+                        if !is_never_silent_target(target.as_str())
+                            && MutationPolicy::load(&self.codex_home, &self.requirements_file)
+                                .new_sites()
+                                == NewSiteSetting::Read
+                        {
+                            return OriginVerdict::Allow(AllowSource::NewSiteReadDefault);
+                        }
                         if !is_live || self.is_scope_turn_ended(scope) {
                             return OriginVerdict::Deny {
                                 reason: OriginDenyReason::Elicited(DenyReason::TurnEnded),
@@ -1400,10 +1499,131 @@ mod tests {
         CallScope::from_params(&json!({ "_meta": meta }))
     }
 
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[test]
+    fn new_site_read_setting_cannot_grant_access_without_a_policy_reader() {
+        let home = tempfile::tempdir().unwrap();
+        let reqs = home.path().join("requirements.toml");
+        std::fs::write(home.path().join("browser-policy.toml"), "new_sites = \"read\"\n").unwrap();
+        let gate = OriginGate::with_airgap_reader(home.path().to_path_buf(), reqs, |_| {
+            ragon_airgapped::Level::Off
+        });
+        let asked = std::cell::Cell::new(false);
+        let result = gate.evaluate_with(
+            &validate_navigation_url("https://new-site.example/").unwrap(),
+            &make_scope(Some("thr-1"), Some("turn-1")),
+            || true,
+            |_| {
+                asked.set(true);
+                Outcome::Denied(DenyReason::Declined)
+            },
+        );
+        assert!(asked.get());
+        assert!(matches!(result, OriginVerdict::Deny { .. }));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_new_internet_site_is_read_without_a_prompt_unless_something_decided_otherwise() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_path_buf();
+        let reqs = home.join("requirements.toml");
+        let gate = OriginGate::with_airgap_reader(home.clone(), reqs.clone(), |_| {
+            ragon_airgapped::Level::Off
+        });
+        let scope = make_scope(Some("thr-1"), Some("turn-1"));
+        let url = |u: &str| validate_navigation_url(u).unwrap();
+        let no_prompt = |_: &ApprovalPrompt| -> Outcome { panic!("a new site must not prompt") };
+        // 1. The default: allowed, nothing asked.
+        assert_eq!(
+            gate.evaluate_with(
+                &url("https://new-site.example/a"),
+                &scope,
+                || true,
+                no_prompt
+            ),
+            OriginVerdict::Allow(AllowSource::NewSiteReadDefault)
+        );
+        // 2. A managed or user rule still wins, both ways.
+        std::fs::write(
+            &reqs,
+            "[browser_use.origins.\"https://blocked.example\"]\naccess = \"deny\"\n",
+        )
+        .unwrap();
+        assert!(matches!(
+            gate.evaluate_with(&url("https://blocked.example/"), &scope, || true, no_prompt),
+            OriginVerdict::Deny { .. }
+        ));
+        std::fs::remove_file(&reqs).unwrap();
+        // 3. `/airgapped on` still refuses it.
+        let airgapped = OriginGate::with_airgap_reader(home.clone(), reqs.clone(), |_| {
+            ragon_airgapped::Level::On
+        });
+        assert!(matches!(
+            airgapped.evaluate_with(
+                &url("https://new-site.example/"),
+                &scope,
+                || true,
+                no_prompt
+            ),
+            OriginVerdict::Deny {
+                reason: OriginDenyReason::Airgapped,
+                ..
+            }
+        ));
+        // 4. A copy of the policy asking (user or managed), or one that cannot be read, keeps the
+        // prompt; a value it does not know asks too.
+        for text in [
+            "new_sites = \"ask\"\n",
+            "new_sites = \"anything\"\n",
+            "new_sites = true\n",
+            "= broken",
+            "mystery = 1\n",
+        ] {
+            let sub = tempfile::tempdir().unwrap();
+            let h = sub.path().to_path_buf();
+            crate::policy::write_user_policy(&h, text);
+            let g = OriginGate::with_airgap_reader(h.clone(), h.join("requirements.toml"), |_| {
+                ragon_airgapped::Level::Off
+            });
+            let asked = std::cell::Cell::new(false);
+            let verdict = g.evaluate_with(
+                &url("https://new-site.example/"),
+                &scope,
+                || true,
+                |_| {
+                    asked.set(true);
+                    Outcome::Denied(DenyReason::Declined)
+                },
+            );
+            assert!(asked.get(), "{text:?} did not keep the prompt");
+            assert!(matches!(verdict, OriginVerdict::Deny { .. }), "{text:?}");
+        }
+        let managed = tempfile::tempdir().unwrap();
+        let mh = managed.path().to_path_buf();
+        std::fs::write(mh.join("browser-policy.toml"), "new_sites = \"ask\"\n").unwrap();
+        let g = OriginGate::with_airgap_reader(mh.clone(), mh.join("requirements.toml"), |_| {
+            ragon_airgapped::Level::Off
+        });
+        let asked = std::cell::Cell::new(false);
+        let _ = g.evaluate_with(
+            &url("https://new-site.example/"),
+            &scope,
+            || true,
+            |_| {
+                asked.set(true);
+                Outcome::Denied(DenyReason::Declined)
+            },
+        );
+        assert!(asked.get(), "a managed `ask` did not keep the prompt");
+    }
+
     #[test]
     fn defaults_allow_loopback_lan_link_local_and_file_while_internet_and_metadata_ask() {
         let dir = tempfile::tempdir().unwrap();
         let reqs = dir.path().join("requirements.toml");
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        crate::policy::ask_on_new_sites(dir.path());
         let gate = OriginGate::with_airgap_reader(dir.path().to_path_buf(), reqs, |_| {
             ragon_airgapped::Level::Off
         });
@@ -1585,10 +1805,48 @@ mod tests {
     }
 
     #[test]
+    fn denies_origin_holds_for_both_spellings_of_a_session_or_saved_block() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_path_buf();
+        let reqs = home.join("requirements.toml");
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        crate::policy::ask_on_new_sites(&home);
+        let store = Arc::new(MemorySavedOriginsStore::new());
+        let gate = OriginGate::with_airgap_and_store(
+            home.clone(),
+            reqs.clone(),
+            |_| ragon_airgapped::Level::Off,
+            store.clone(),
+        );
+        let scope = make_scope(Some("thr-dot"), Some("turn-1"));
+        let config = BrowserConfig::load(&home, &reqs).unwrap();
+        let denies = |origin: &str| gate.denies_origin(&config, origin, &scope, true);
+        assert!(!denies("https://nobody.example"));
+        assert!(!denies("https://nobody.example."));
+        // A saved deny written for one spelling holds for the other.
+        let policy = config.origin_access_tiers("https://saved.example").to_origin_policy();
+        store.save_origin("https://saved.example.", Access::Deny, &policy).unwrap();
+        assert!(denies("https://saved.example."));
+        assert!(denies("https://saved.example"));
+        store.save_origin("https://saved2.example", Access::Deny, &policy).unwrap();
+        assert!(denies("https://saved2.example."));
+        // A session denial of one spelling holds for the other.
+        let target = validate_navigation_url("https://sess.example./").unwrap();
+        let verdict = gate.evaluate_with(&target, &scope, || true, |_| {
+            Outcome::Denied(DenyReason::UserDenied)
+        });
+        assert!(!verdict.is_allowed());
+        assert!(denies("https://sess.example."));
+        assert!(denies("https://sess.example"));
+    }
+
+    #[test]
     fn denies_origin_follows_the_non_interactive_tiers_and_fails_closed() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().to_path_buf();
         let reqs = home.join("requirements.toml");
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        crate::policy::ask_on_new_sites(&home);
         let store = Arc::new(MemorySavedOriginsStore::new());
         let gate = OriginGate::with_airgap_and_store(
             home.clone(),
@@ -1667,6 +1925,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().to_path_buf();
         let reqs = home.join("requirements.toml");
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        crate::policy::ask_on_new_sites(&home);
         let user = home.join("config.toml");
         let gate = OriginGate::with_airgap_reader(home.clone(), reqs.clone(), |_| {
             ragon_airgapped::Level::Off
@@ -1825,6 +2085,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().to_path_buf();
         let reqs = home.join("requirements.toml");
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        crate::policy::ask_on_new_sites(&home);
         let gate = OriginGate::with_airgap_reader(home.clone(), reqs.clone(), |_| {
             ragon_airgapped::Level::Off
         });
@@ -2023,6 +2285,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("codex-home");
         let reqs = dir.path().join("requirements.toml");
+        std::fs::write(dir.path().join("browser-policy.toml"), "new_sites = \"ask\"\n").unwrap();
         let gate = OriginGate::with_airgap_reader(home.clone(), reqs.clone(), |_| {
             ragon_airgapped::Level::Off
         });
@@ -2131,6 +2394,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().to_path_buf();
         let reqs = home.join("requirements.toml");
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        crate::policy::ask_on_new_sites(&home);
         let gate = OriginGate::with_airgap_reader(home, reqs, |_| ragon_airgapped::Level::Off);
         let scope = make_scope(Some("thr-norm"), Some("turn-1"));
 
@@ -2219,5 +2484,97 @@ mod tests {
                 .is_err()
         );
         assert_eq!(std::fs::read_to_string(&outside).unwrap(), "");
+    }
+
+    // Regression tests lifted from the red-team pass (RT-01, RT-02).
+    fn rt_visit(gate: &OriginGate, url: &str) -> (OriginVerdict, bool) {
+        let asked = std::cell::Cell::new(false);
+        let target = validate_navigation_url(url).unwrap_or_else(|e| panic!("{url}: {e}"));
+        let scope = make_scope(Some("thr-1"), Some("turn-1"));
+        let verdict = gate.evaluate_with(&target, &scope, || true, |_| {
+            asked.set(true);
+            Outcome::Denied(DenyReason::Declined)
+        });
+        (verdict, asked.get())
+    }
+
+    fn rt_gate(home: &std::path::Path) -> OriginGate {
+        OriginGate::with_airgap_reader(home.to_path_buf(), home.join("requirements.toml"), |_| {
+            ragon_airgapped::Level::Off
+        })
+    }
+
+    #[test]
+    fn rt01_new_site_default_still_prompts_for_metadata_and_machine_local_aliases() {
+        let dir = tempfile::tempdir().unwrap();
+        let g = rt_gate(dir.path());
+        let mut silent = Vec::new();
+        for url in [
+            "http://169.254.169.254/latest/meta-data/",
+            "http://169.254.170.2/v2/credentials",
+            "http://[fd00:ec2::254]/latest/meta-data/",
+            "http://[::ffff:169.254.169.254]/latest/meta-data/",
+            "http://0.0.0.0:8080/",
+            "http://[::]:8080/",
+            "http://100.64.0.1/",
+            "http://168.63.129.16/metadata/instance",
+            "http://metadata.google.internal/computeMetadata/v1/",
+            "http://metadata/",
+        ] {
+            let (verdict, asked) = rt_visit(&g, url);
+            if verdict == OriginVerdict::Allow(AllowSource::NewSiteReadDefault) || !asked {
+                silent.push(url);
+            }
+        }
+        assert!(silent.is_empty(), "read without a prompt: {silent:?}");
+        // an ordinary public site is still read silently
+        let (verdict, asked) = rt_visit(&g, "https://new-site.example/");
+        assert_eq!(verdict, OriginVerdict::Allow(AllowSource::NewSiteReadDefault));
+        assert!(!asked);
+    }
+
+    #[test]
+    fn rt02_managed_deny_holds_for_the_trailing_dot_spelling() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("requirements.toml"),
+            "[browser_use.origins.\"https://blocked.example\"]\naccess = \"deny\"\n",
+        )
+        .unwrap();
+        let g = rt_gate(dir.path());
+        for url in [
+            "https://blocked.example/",
+            "https://BLOCKED.example/",
+            "https://blocked.example:443/",
+            "https://blocked.example./",
+            "https://blocked.example%2e/",
+        ] {
+            let (verdict, asked) = rt_visit(&g, url);
+            assert!(matches!(verdict, OriginVerdict::Deny { .. }), "{url}: {verdict:?}");
+            assert!(!asked, "{url}");
+        }
+    }
+
+    #[test]
+    fn rt02_a_rule_written_for_the_dotted_spelling_covers_the_plain_one() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("requirements.toml"),
+            "[browser_use.origins.\"https://blocked.example.\"]\naccess = \"deny\"\n",
+        )
+        .unwrap();
+        let g = rt_gate(dir.path());
+        let (verdict, _) = rt_visit(&g, "https://blocked.example/");
+        assert!(matches!(verdict, OriginVerdict::Deny { .. }), "{verdict:?}");
+    }
+
+    #[test]
+    fn dot_twin_toggles_one_trailing_dot_and_keeps_the_port() {
+        use crate::config::dot_twin;
+        assert_eq!(dot_twin("https://a.example."), Some("https://a.example".into()));
+        assert_eq!(dot_twin("https://a.example.:8443"), Some("https://a.example:8443".into()));
+        assert_eq!(dot_twin("https://a.example"), Some("https://a.example.".into()));
+        assert_eq!(dot_twin("http://[::1]:8080"), None);
+        assert_eq!(dot_twin("http://10.0.0.1:8080"), None);
     }
 }

@@ -244,7 +244,10 @@ const RISKY_EXTENSIONS: &[&str] = &[
     "exe", "bat", "cmd", "com", "scr", "msi", "ps1", "vbs", "js", "jse", "wsf", "jar", "sh",
     "command", "app", "dmg", "pkg", "lnk", "desktop", "appimage", "run", "bin", "dll", "reg",
     "hta", "cpl", "html", "htm", "xhtml", "svg", "mhtml", "py", "pl", "rb", "bash", "zsh", "deb",
-    "rpm", "webloc", "url", "workflow", "scpt",
+    "rpm", "webloc", "url", "workflow", "scpt", "pyw", "mjs", "cjs", "php", "pif", "chm", "iso",
+    "appx", "msix", "apk", "terminal", "action", "tool", "ksh", "csh", "fish", "xpi", "crx",
+    "vbe", "wsh", "ps1xml", "psm1", "jnlp", "gadget", "mht", "swf", "settingcontent-ms",
+    "library-ms", "scf", "slk", "pyc", "lua", "ps2",
 ];
 
 /// A file name that is safe to create inside the download directory: the last path component
@@ -489,6 +492,17 @@ pub fn user_home() -> Option<PathBuf> {
 /// Origin of a download's address, or `None` when it is not a web address.
 pub fn download_target(url: &str) -> Option<ValidatedUrl> {
     validate_navigation_url(url).ok()
+}
+
+/// A temporary directory whose path has no symlinks. On macOS `tempdir()` lives under
+/// `/var`, a link to `/private/var`, which `open_home`'s `O_NOFOLLOW` walk from `/` rejects;
+/// the production home never has one, so the tests start from the resolved path (as
+/// `clean.rs` does).
+#[cfg(test)]
+pub(crate) fn canonical_tempdir() -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .tempdir_in(std::env::temp_dir().canonicalize().unwrap())
+        .unwrap()
 }
 
 #[cfg(test)]
@@ -876,5 +890,22 @@ mod tests {
         let saved = save_download(home.path(), "a.txt", b"x").unwrap();
         assert_eq!(saved, home.path().join("Downloads/Ragon/a (1).txt"));
         assert!(!target.path().join("victim").exists());
+    }
+
+    #[test]
+    fn rt17_extensions_an_os_runs_by_name_are_neutralised() {
+        let mut missed = Vec::new();
+        for ext in [
+            "pyw", "mjs", "cjs", "php", "pif", "chm", "iso", "appx", "msix", "apk", "terminal",
+            "action", "tool", "ksh", "csh", "fish", "xpi", "crx", "vbe", "wsh", "ps1xml", "psm1",
+            "jnlp", "gadget", "mht", "swf", "settingcontent-ms", "library-ms", "scf", "slk", "pyc",
+            "pl", "lua", "ps2",
+        ] {
+            if !sanitize_filename(&format!("invoice.{ext}")).ends_with(".download") {
+                missed.push(ext);
+            }
+        }
+        assert!(missed.is_empty(), "not neutralised: {missed:?}");
+        assert_eq!(sanitize_filename("report.pdf"), "report.pdf");
     }
 }
