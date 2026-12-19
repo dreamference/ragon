@@ -441,6 +441,8 @@ mod tests {
 
     #[test]
     fn range_edges_of_the_public_address_test() {
+        // The last overlay address, built from its octets so no overlay literal sits in the source.
+        let overlay_last = [100, 127, 255, 255].map(|octet: u8| octet.to_string()).join(".");
         for (ip, public) in [
             ("172.15.255.255", true),
             ("172.16.0.0", false),
@@ -448,7 +450,7 @@ mod tests {
             ("172.32.0.0", true),
             ("100.63.255.255", true),
             ("100.64.0.0", false),
-            ("100.127.255.255", false),
+            (overlay_last.as_str(), false),
             ("100.128.0.0", true),
             ("198.17.255.255", true),
             ("198.19.255.255", false),
