@@ -32,8 +32,9 @@ from pathlib import Path
 from typing import Callable
 
 ROOT = Path(__file__).resolve().parent.parent
-# The launcher export holds the cargo workspace; the repository root has no Cargo.toml.
-CARGO_ROOT = ROOT / "ragon-rs"
+# The cargo workspace is the prepared launcher export's codex-rs directory; neither the repository
+# root nor ragon-rs/ defines a [workspace] (ragon-rs/Cargo.toml only inherits workspace fields).
+DEFAULT_WORKSPACE = Path("~/.cache/dreamference/ragon-codex/test-src/codex-rs").expanduser()
 
 # What each adapter's phone shows for an approval, and what the tester does to answer it.
 ADAPTERS: dict[str, dict[str, str]] = {
@@ -76,13 +77,26 @@ class Step:
     check: Callable[[str], bool] | None = None
 
 
-_REFUSAL = ("declin", "denied", "deny", "refus", "reject", "not approved", "unapproved", "no answer", "timed out", "cancel")
+_APPROVED = re.compile(r"^approved(\.(\s|$)|$)")
 
 
 def approved_outcome(seen: str) -> bool:
-    """True only when the reply confirms the approval went through; a refusal or an empty reply is not."""
-    low = seen.lower()
-    return "approved" in low and not any(word in low for word in _REFUSAL)
+    """True only for the bot's terminal confirmation ("Approved."); "Disapproved." and "Approved?" are not."""
+    return bool(_APPROVED.match(" ".join(seen.lower().split())))
+
+
+def workspace_problem(workspace: Path) -> str | None:
+    """None when `workspace` is a cargo workspace root that includes ragon-chat; else why not."""
+    manifest = workspace / "Cargo.toml"
+    try:
+        text = manifest.read_text(encoding="utf-8")
+    except OSError:
+        return f"{manifest} cannot be read"
+    if not re.search(r"^\s*\[workspace\]", text, re.MULTILINE):
+        return f"{manifest} defines no [workspace]"
+    if not re.search(r"""["'][^"']*chat["']""", text):
+        return f"{manifest} does not include ragon-chat"
+    return None
 
 
 def steps_for(adapter: str) -> list[Step]:
@@ -200,6 +214,7 @@ def main(argv: list[str] | None = None, console: Console | None = None) -> int:
         which.add_argument(f"--{key}", dest="adapter", action="store_const", const=key)
     parser.add_argument("--out", type=Path, default=Path("messenger-acceptance"), help="where the transcript goes")
     parser.add_argument("--ragon", default="ragon", help="the ragon command")
+    parser.add_argument("--workspace", type=Path, default=DEFAULT_WORKSPACE, help="the prepared launcher export's codex-rs directory (stand-in mode)")
     parser.add_argument("--stand-in", action="store_true", help="run the adapter's stand-in sequence instead of a phone")
     args = parser.parse_args(argv)
     console = console or Console()
@@ -208,8 +223,12 @@ def main(argv: list[str] | None = None, console: Console | None = None) -> int:
         if command is None:
             console.say(f"{ADAPTERS[args.adapter]['name']} has no stand-in sequence yet; run it live.")
             return 2
+        problem = workspace_problem(args.workspace)
+        if problem:
+            console.say(f"Cannot run the stand-in: {problem}. Prepare the launcher export or pass --workspace.")
+            return 2
         console.say("Step 1 of 1: the stand-in sequence (ping, pong, approve, decline): " + " ".join(command))
-        return subprocess.run(command, check=False, cwd=CARGO_ROOT).returncode
+        return subprocess.run(command, check=False, cwd=args.workspace).returncode
     result = run(args.adapter, console, lambda: bridge_status(args.ragon))
     json_path, md_path = write(result, args.out)
     console.say(f"Transcript: {json_path}\n            {md_path}")

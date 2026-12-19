@@ -71,16 +71,17 @@ def test_each_adapter_tells_the_tester_how_to_answer_an_approval() -> None:
     assert "Approve" in kakao and "Decline" in kakao and "YES" in wechat and "NO" in wechat
 
 
-def test_the_stand_in_mode_runs_the_adapters_conformance_test(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_stand_in_mode_runs_the_adapters_conformance_test(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    ws = str(_export(tmp_path, '[workspace]\nmembers = ["ragon-chat"]\n'))
     calls: list[list[str]] = []
 
     class Done:
         returncode = 0
 
     monkeypatch.setattr(acc.subprocess, "run", lambda command, **kw: calls.append(command) or Done())
-    assert acc.main(["--kakao", "--stand-in"], console=Tester([])) == 0
-    assert acc.main(["--wechat", "--stand-in"], console=Tester([])) == 0
-    assert acc.main(["--wecom", "--stand-in"], console=Tester([])) == 2
+    assert acc.main(["--kakao", "--stand-in", "--workspace", ws], console=Tester([])) == 0
+    assert acc.main(["--wechat", "--stand-in", "--workspace", ws], console=Tester([])) == 0
+    assert acc.main(["--wecom", "--stand-in", "--workspace", ws], console=Tester([])) == 2
     assert [c[c.index("--test") + 1] for c in calls] == ["kakao", "wechat_ilink"]
     assert all(c[-1] == "the_acceptance_sequence_ping_pong_approve_then_decline" for c in calls)
 
@@ -125,21 +126,45 @@ def test_the_docs_do_not_claim_the_new_messengers_for_a_release() -> None:
         assert not re.search(r"\b0\.9\.\d+\b", page)
 
 
-@pytest.mark.parametrize("reply", ["Declined.", "Declined: no answer in time.", "Not approved", "I refuse", "", "   ", "ok", "file1 file2"])
+@pytest.mark.parametrize("reply", ["Disapproved.", "Approved?", "Declined.", "Declined: no answer in time.", "Not approved", "I refuse", "", "   ", "ok", "file1 file2"])
 def test_an_approval_step_fails_unless_the_reply_confirms_approval(reply: str) -> None:
     result = acc.run("kakao", Tester(["pong", reply, "Declined."]), lambda: "s", now=lambda: "2026-12-07T10:00:00Z")
     assert not result.passed
     assert [r["passed"] for r in result.results][:2] == [True, False]
 
 
-def test_the_stand_in_mode_runs_cargo_in_the_workspace_directory(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def _export(tmp_path: Path, manifest: str) -> Path:
+    ws = tmp_path / "codex-rs"
+    ws.mkdir()
+    (ws / "Cargo.toml").write_text(manifest)
+    return ws
+
+
+@pytest.mark.parametrize("reply", ["Approved.", " approved ", "Approved"])
+def test_the_terminal_approved_reply_confirms(reply: str) -> None:
+    assert acc.approved_outcome(reply)
+
+
+def test_the_stand_in_mode_runs_cargo_in_the_export_workspace(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    ws = _export(tmp_path, '[workspace]\nmembers = ["ragon-chat"]\n')
     seen: list[object] = []
 
     class Done:
         returncode = 0
 
-    monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(acc.subprocess, "run", lambda command, **kw: seen.append(kw.get("cwd")) or Done())
-    assert acc.main(["--kakao", "--stand-in"], console=Tester([])) == 0
-    cwd = Path(str(seen[0]))
-    assert cwd == ROOT / "ragon-rs" and (cwd / "Cargo.toml").is_file() and not (ROOT / "Cargo.toml").exists()
+    assert acc.main(["--kakao", "--stand-in", "--workspace", str(ws)], console=Tester([])) == 0
+    assert Path(str(seen[0])) == ws
+
+
+@pytest.mark.parametrize("manifest", ['[package]\nname = "x"\nversion.workspace = true\n', '[workspace]\nmembers = ["core"]\n', None])
+def test_the_stand_in_refuses_a_directory_that_is_not_a_workspace_with_chat(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, manifest: str | None) -> None:
+    ws = _export(tmp_path, manifest) if manifest is not None else tmp_path / "missing"
+    ran: list[object] = []
+    monkeypatch.setattr(acc.subprocess, "run", lambda *a, **kw: ran.append(1))
+    assert acc.main(["--kakao", "--stand-in", "--workspace", str(ws)], console=Tester([])) == 2
+    assert not ran
+
+
+def test_the_source_ragon_rs_is_not_a_workspace_root() -> None:
+    assert acc.workspace_problem(ROOT / "ragon-rs") is not None
