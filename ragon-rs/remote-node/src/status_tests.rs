@@ -263,6 +263,7 @@ fn healthy_facts() -> Facts {
         public: None,
         relay: None,
         box_only: false,
+        ca_wide: false,
         overlay_name: "ragon-node-0123.netbird.selfhosted".into(),
         overlay_domain: "netbird.selfhosted".into(),
         tunnel: "running".into(),
@@ -345,4 +346,14 @@ fn the_lines_name_the_ssh_alias_the_renewal_and_a_squatter() {
     f.box_only = true;
     let (lines, _) = super::lines(&f);
     assert_eq!(lines.last().unwrap(), "            ragon node remote setup remote.example.org --ssh box-alias finishes it.");
+}
+
+#[test]
+fn a_wide_ca_gets_the_line_with_the_command_that_narrows_it() {
+    let mut f = healthy_facts();
+    assert!(!lines(&f).0.iter().any(|l| l.starts_with("Node CA:")), "a narrow CA says nothing");
+    f.ca_wide = true;
+    let (out, healthy) = lines(&f);
+    assert!(healthy, "a wide CA is reported, not a failure");
+    assert!(out.contains(&"Node CA:    ⚠️ remote-access CA is wide (pre-0.9.11): run `ragon node remote setup remote.example.org --narrow-ca`".to_string()), "{out:?}");
 }

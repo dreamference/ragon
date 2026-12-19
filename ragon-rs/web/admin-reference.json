@@ -18683,6 +18683,11 @@
      "help": "The domain the node's new CA may sign under (default: the parent of the box's name)"
     },
     {
+     "name": "--narrow-ca",
+     "dest": "narrow_ca",
+     "help": "Remake a wide (pre-0.9.11) CA constrained to the box's and the relay's names and reissue the certificates; every enrolled client must join again"
+    },
+    {
      "name": "--box-only",
      "dest": "box_only",
      "help": "Deploy the box and stop: nothing runs on this node (no container, tunnel or sudo)"

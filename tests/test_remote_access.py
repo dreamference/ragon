@@ -217,6 +217,132 @@ def test_a_certificate_outside_the_constraints_does_not_verify():
     )
 
 
+def _wide_constraints(cls, _names):
+    return "critical,permitted;DNS:example.org,permitted;DNS:netbird.selfhosted"
+
+
+def _make_wide_ca(monkeypatch, names):
+    with monkeypatch.context() as wide:
+        wide.setattr(RemoteCertificateAuthority, "constraints", classmethod(_wide_constraints))
+        assert RemoteCertificateAuthority.ensure(names)
+
+
+@needs_openssl
+def test_the_wide_ca_report_fires_on_an_old_ca_and_not_on_a_new_one(monkeypatch):
+    assert not RemoteCertificateAuthority.is_wide([BOX]), "no CA, nothing to report"
+    _make_wide_ca(monkeypatch, [BOX])
+    assert RemoteCertificateAuthority.is_wide([BOX])
+    assert f"ragon-admin remote setup {BOX} --narrow-ca" in RemoteCertificateAuthority.wide_notice(
+        BOX
+    )
+
+
+@needs_openssl
+def test_a_narrow_ca_is_not_wide_in_any_order_or_case():
+    assert RemoteCertificateAuthority.ensure([BOX, "edge.example.org"])
+    assert not RemoteCertificateAuthority.is_wide(["EDGE.example.org", BOX])
+    assert RemoteCertificateAuthority.is_wide([BOX])
+
+
+def _permitted(path):
+    argv = ["openssl", "x509", "-in", str(path), "-noout", "-ext", "nameConstraints"]
+    out = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", check=True).stdout
+    return [line.strip()[4:] for line in out.splitlines() if line.strip().startswith("DNS:")]
+
+
+@needs_openssl
+def test_rotating_narrows_the_ca_keeps_the_key_private_and_the_leaf_chains_to_it(monkeypatch):
+    _make_wide_ca(monkeypatch, [BOX])
+    old_key = RemoteCertificateAuthority.ca_key().read_bytes()
+    assert RemoteCertificateAuthority.rotate([BOX])
+    assert _permitted(RemoteCertificateAuthority.ca_certificate()) == [BOX]
+    assert RemoteCertificateAuthority.ca_key().read_bytes() != old_key
+    assert not RemoteCertificateAuthority.is_wide([BOX])
+    folder = RemoteCertificateAuthority.ca_key().parent
+    assert oct(RemoteCertificateAuthority.ca_key().stat().st_mode & 0o777) == "0o600"
+    assert oct(folder.stat().st_mode & 0o777) == "0o700"
+    assert not [p for p in folder.iterdir() if p.suffix == ".new"]
+    certificate, _ = RemoteCertificateAuthority.issue("control-plane", [BOX])
+    verified = subprocess.run(
+        [
+            "openssl",
+            "verify",
+            "-CAfile",
+            str(RemoteCertificateAuthority.ca_certificate()),
+            str(certificate),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    assert verified.returncode == 0, verified.stdout + verified.stderr
+
+
+@needs_openssl
+def test_a_rotation_that_cannot_be_made_keeps_the_old_pair_and_leaves_nothing(monkeypatch):
+    _make_wide_ca(monkeypatch, [BOX])
+    before = (
+        RemoteCertificateAuthority.ca_certificate().read_bytes(),
+        RemoteCertificateAuthority.ca_key().read_bytes(),
+    )
+    monkeypatch.setattr(
+        RemoteCertificateAuthority,
+        "_make",
+        classmethod(lambda cls, hosts, key, certificate: (key.write_text("half"), False)[1]),
+    )
+    assert not RemoteCertificateAuthority.rotate([BOX])
+    assert (
+        RemoteCertificateAuthority.ca_certificate().read_bytes(),
+        RemoteCertificateAuthority.ca_key().read_bytes(),
+    ) == before
+    assert not list(RemoteCertificateAuthority.ca_key().parent.glob("*.new"))
+
+
+@needs_openssl
+def test_an_interrupted_rotation_never_leaves_a_key_without_its_certificate(monkeypatch):
+    # Killed before the key moved: both new files sit beside the untouched old pair.
+    _make_wide_ca(monkeypatch, [BOX])
+    folder = RemoteCertificateAuthority.ca_key().parent
+    before = (
+        RemoteCertificateAuthority.ca_certificate().read_bytes(),
+        RemoteCertificateAuthority.ca_key().read_bytes(),
+    )
+    (folder / "ca.key.new").write_text("half")
+    (folder / "ca.crt.new").write_text("half")
+    assert RemoteCertificateAuthority.ensure([BOX])
+    assert not list(folder.glob("*.new"))
+    assert (
+        RemoteCertificateAuthority.ca_certificate().read_bytes(),
+        RemoteCertificateAuthority.ca_key().read_bytes(),
+    ) == before
+
+    # Killed between the two moves: the new key is in place, its certificate still `.new`.
+    narrow_key, narrow_certificate = folder / "narrow.key", folder / "narrow.crt"
+    assert RemoteCertificateAuthority._make([BOX], narrow_key, narrow_certificate)
+    narrow_key.replace(RemoteCertificateAuthority.ca_key())
+    narrow_certificate.replace(folder / "ca.crt.new")
+    assert not RemoteCertificateAuthority._pair_matches(
+        RemoteCertificateAuthority.ca_certificate(), RemoteCertificateAuthority.ca_key()
+    ), "the torn state"
+    assert RemoteCertificateAuthority.ensure([BOX])
+    assert RemoteCertificateAuthority._pair_matches(
+        RemoteCertificateAuthority.ca_certificate(), RemoteCertificateAuthority.ca_key()
+    )
+    assert not list(folder.glob("*.new"))
+    assert not RemoteCertificateAuthority.is_wide([BOX])
+
+    # A stray new certificate that is not the key's is dropped, never moved in.
+    stray_key, stray_certificate = folder / "stray.key", folder / "stray.crt"
+    assert RemoteCertificateAuthority._make([BOX], stray_key, stray_certificate)
+    stray_certificate.replace(folder / "ca.crt.new")
+    stray_key.unlink()
+    assert RemoteCertificateAuthority.rotate([BOX])
+    assert RemoteCertificateAuthority._pair_matches(
+        RemoteCertificateAuthority.ca_certificate(), RemoteCertificateAuthority.ca_key()
+    )
+    assert not list(folder.glob("*.new"))
+
+
 def test_an_existing_ca_is_kept(monkeypatch):
     RemoteCertificateAuthority.ca_key().parent.mkdir(parents=True)
     RemoteCertificateAuthority.ca_key().write_text("key", encoding="utf-8")
