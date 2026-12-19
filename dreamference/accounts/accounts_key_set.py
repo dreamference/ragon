@@ -353,11 +353,12 @@ class AccountsKeySet:
         if not release:
             return False
         base = release.split("-", 1)[0].split("+", 1)[0]
-        try:
-            parts = tuple(int(piece) for piece in base.split("."))
-        except ValueError:
+        pieces = base.split(".")
+        # `int()` also reads "+9", "9_0", " 9" and non-ASCII digits: only plain ASCII digits count.
+        if not all(piece.isascii() and piece.isdigit() for piece in pieces):
             return False
-        return parts[:3] >= MIN_MEMBER_RELEASE
+        parts = tuple(int(piece) for piece in pieces)
+        return len(parts) >= 3 and parts[:3] >= MIN_MEMBER_RELEASE
 
     def stage(self, now: float, automatic: bool = False, acknowledge: bool = False) -> SigningKey:
         """Creates the next key and lists it; it signs `NEXT_LEAD_S` later. Locked, after `load()`."""
