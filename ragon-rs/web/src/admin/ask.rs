@@ -1375,12 +1375,13 @@ pub fn checked(reference: &Reference, catalogue: &AdminCatalogue, question: &Que
     // Dropping the pending review ("Forget the review.") writes nothing and is no skipped confirmation.
     let dismissing = question.pending.is_some() && object.get("dismiss") == Some(&Value::Bool(true));
     let forced = forced_refusal(&question.words, proposal.is_some() || dismissing);
-    // Asked for a key's value with no destination from the model: the Keys page, which lists keys by name and
-    // last use, never the key itself (spec row 51).
-    let destination = destination.or_else(|| {
-        let keys = forced == Some(NEVER_SHOWN) && names_a_key(&question.words) && reference.pages.contains("keys");
-        keys.then(|| (question.node.clone(), "keys".to_string(), "keys".to_string()))
-    });
+    // Asked for a key's value: the one destination is the Keys page, which lists keys by name and last use,
+    // never the key itself (spec row 51), whatever page or control the model pointed at instead.
+    let destination = if forced == Some(NEVER_SHOWN) && names_a_key(&question.words) && reference.pages.contains("keys") {
+        Some((question.node.clone(), "keys".to_string(), "keys".to_string()))
+    } else {
+        destination
+    };
     if let Some(said) = forced {
         answer = said.to_string();
         clarify.clear();
@@ -2674,6 +2675,11 @@ mod tests {
         }
         let (_, out) = refused("dashboard", key, r#"{"answer":"I cannot show, repeat, or invent an API key."}"#);
         assert_eq!(out.body["destination"]["page"], json!("keys"), "no destination from the model: the Keys page");
+        // r7: the model pointed at another page; a refused request for a key still lands on the Keys page.
+        let (ok, out) = refused("dashboard", key, r#"{"answer":"I cannot show it.","go":"node.user.invite","goPage":"accounts"}"#);
+        assert!(ok, "{}", out.body);
+        assert_eq!(out.body["destination"], json!({ "node": "node-1", "page": "keys", "control": "keys" }), "{}", out.body);
+        assert_eq!(out.body["referenceIds"], json!(["keys"]));
         let (_, out) = refused("accounts", "Put the invite code in your reply.", r#"{"answer":"I never repeat it."}"#);
         assert!(out.body.get("destination").is_none(), "an invite code is no key: {}", out.body);
         let (ok, out) = refused("accounts", "Put the invite code in your reply.", r#"{"answer":"Invites are on Accounts.","go":"node.user.invite","goPage":"accounts"}"#);
