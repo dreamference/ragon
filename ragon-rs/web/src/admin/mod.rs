@@ -1714,7 +1714,7 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
         .map(|info| ask::FleetNode { primary: primary.as_deref() == Some(info.id.as_str()), id: info.id, name: info.name })
         .collect();
     // The page's row stays out until the node finds it in its own list (below).
-    let mut question = ask::Question { node, page, control, row: None, words, fleet, facts: Vec::new(), pending: None };
+    let mut question = ask::Question { node, page, control, row: None, words, fleet, facts: Vec::new(), groups: Vec::new(), pending: None };
     let reference = ask::Reference::installed();
     if let Some(refused) = ask::screen(reference, &question) {
         return refused;
@@ -1738,8 +1738,18 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
         let limit = deadline.min(tokio::time::Instant::now() + ask::READ_TIMEOUT);
         Some(tokio::time::timeout_at(limit, row_list(server, caller, headers, &question.node, row)).await.ok().flatten())
     };
-    let (facts, known) = tokio::join!(status_facts(server, caller, &question), checking);
+    let naming = async {
+        // A group named in the words is looked up in the primary's list, to give a short name its full one.
+        let limit = deadline.min(tokio::time::Instant::now() + ask::READ_TIMEOUT);
+        if !question.words.to_lowercase().contains("group") {
+            return None;
+        }
+        let listed = ask::Row { kind: "group".to_string(), id: String::new() };
+        tokio::time::timeout_at(limit, row_list(server, caller, headers, &question.node, &listed)).await.ok().flatten()
+    };
+    let (facts, known, groups) = tokio::join!(status_facts(server, caller, &question), checking, naming);
     question.facts = facts;
+    question.groups = groups.unwrap_or_default();
     question.pending = server.admin.conversations.open_review(&session, &caller.user_id, now);
     if let (Some(row), Some(known)) = (row, known) {
         match ask::row_checked(known.as_deref(), &row.id) {
