@@ -10,7 +10,7 @@ import pytest
 from dreamference.swe_bench import swe_bench_hooks
 from dreamference.swe_bench.swe_bench_hooks import SweBenchHooks
 
-CONFIG_PATH = "/home/node-a/.codex/config.toml"
+CONFIG_PATH = "/srv/codex/config.toml"
 DIRECTORY = "/work/example.invalid/issue-gate"
 
 
