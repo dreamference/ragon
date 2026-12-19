@@ -323,6 +323,16 @@ def test_client_list_pages_in_both_orders(env):
         assert call(hosts, "GET", base + bad, bearer="tok-ann")[0] == 400
 
 
+def test_a_cursor_with_a_non_finite_time_is_refused(env):
+    hosts, _, _ = env
+    _, host = enroll(hosts)
+    paired_clients(hosts, host, 3)
+    base = f"/backend-api/wham/remote/control/environments/{host['environment_id']}/clients"
+    for bad in ("nan|x", "inf|x", "-inf|x", "NaN|x"):
+        status, _ = call(hosts, "GET", base + "?cursor=" + bad, bearer="tok-ann")
+        assert status == 400, bad
+
+
 def test_revoke_and_foreign_environments(env):
     hosts, _, _ = env
     revoked = []
