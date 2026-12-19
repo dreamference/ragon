@@ -592,6 +592,22 @@ pub async fn run_cli_with_browse_supervised(
                 2
             }
         },
+        Some("wechat") => match args.get(1).map(String::as_str) {
+            Some("setup") => wechat_setup(&dir, &environment.user_config()).await,
+            Some("users") => wechat_users(&dir),
+            Some("remove") => match args.get(2) {
+                Some(which) => wechat_remove(&dir, which),
+                None => {
+                    eprintln!("{USAGE}");
+                    2
+                }
+            },
+            Some("off") => wechat_off(&dir),
+            _ => {
+                eprintln!("{USAGE}");
+                2
+            }
+        },
         Some("discord") => match args.get(1).map(String::as_str) {
             Some("setup") => discord_setup(&dir, &dirs.user_config_for(&environment)).await,
             Some("pair") => discord_pair(&dir, dirs.accounts_mode_for(&environment)),
@@ -2074,6 +2090,27 @@ approval_timeout_s = 81
         WechatConfig { bot_token: "t".into(), ilink_bot_id: "b@im.bot".into(), baseurl: "https://ilinkai.weixin.qq.com".into(), binder: "u@im.wechat".into(), consented: 1, users: vec![] }.save(&dir).unwrap();
         assert!(WechatConfig::load(&dir).is_some());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_language_setting_names_one_of_the_three_languages() {
+        assert_eq!(chat_language("[chat]\nlanguage = \"ko\"\n"), Some(wechat_ilink::Lang::Ko));
+        assert_eq!(chat_language("[chat]\nlanguage = zh\n"), Some(wechat_ilink::Lang::Zh));
+        assert_eq!(chat_language("[chat]\nlanguage = \"EN\"\n"), Some(wechat_ilink::Lang::En));
+        assert_eq!(chat_language("[chat]\nlanguage = \"fr\"\n"), None);
+        assert_eq!(chat_language("language = \"ko\"\n"), None, "only the [chat] table counts");
+    }
+
+    #[test]
+    fn wechat_commands_are_bridge_commands_only_for_setup_and_never_with_extra_words() {
+        let words = |text: &str| text.split_whitespace().map(str::to_string).collect::<Vec<_>>();
+        assert!(is_bridge_command(&words("wechat setup")));
+        assert!(!is_bridge_command(&words("wechat setup now")));
+        assert!(!is_bridge_command(&words("wechat off")));
+        assert!(!is_bridge_command(&words("wechat users")));
+        assert!(has_extra_words(&words("wechat off --yes")));
+        assert!(!has_extra_words(&words("wechat remove abc")));
+        assert!(has_extra_words(&words("wechat remove abc def")));
     }
 
     #[test]
