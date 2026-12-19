@@ -336,4 +336,26 @@ mod tests {
         let dot = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f32>();
         assert!(dot(&q, &v) > dot(&q, &other));
     }
+
+    #[test]
+    fn files_stat_names_size_and_mtime_per_file_and_marks_a_missing_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let present = dir.path().join("model.onnx");
+        std::fs::write(&present, b"12345").unwrap();
+        let missing = dir.path().join("tokenizer.json");
+        let stat = files_stat(&[present.clone(), missing]);
+        let first = stat
+            .split(' ')
+            .find(|p| p.starts_with("model.onnx:"))
+            .unwrap();
+        let fields: Vec<&str> = first.split(':').collect();
+        assert_eq!(fields[1], "5", "{stat}");
+        let (sec, nsec) = fields[2].split_once('.').unwrap();
+        assert!(sec.parse::<i64>().unwrap() > 1_000_000_000, "{stat}");
+        assert!(nsec.parse::<i64>().unwrap() < 1_000_000_000, "{stat}");
+        assert!(stat.contains("tokenizer.json:-"), "{stat}");
+        // A changed size changes the stamp, which is what makes the recorded hash stale.
+        std::fs::write(&present, b"123456789").unwrap();
+        assert!(files_stat(&[present]).contains(":9:"));
+    }
 }

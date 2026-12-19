@@ -780,4 +780,80 @@ mod tests {
             .unwrap();
         assert_eq!(admitted.cap, 2 * GIB);
     }
+
+    /// A fake host whose user-level control directory is set.
+    struct ControlHost(FakeHost, PathBuf);
+    impl Host for ControlHost {
+        fn mem_available(&self) -> u64 {
+            self.0.mem_available()
+        }
+        fn mem_total(&self) -> u64 {
+            self.0.mem_total()
+        }
+        fn earlyoom_percent(&self) -> Option<f64> {
+            self.0.earlyoom_percent()
+        }
+        fn live_scopes(&self) -> Vec<LiveScope> {
+            self.0.live_scopes()
+        }
+        fn set_slice_limits(&self, m: u64) -> Result<()> {
+            self.0.set_slice_limits(m)
+        }
+        fn can_create_scopes(&self) -> bool {
+            true
+        }
+        fn start_scope(&self, u: &str, c: u64, a: &[String], l: &Path) -> Result<Child> {
+            self.0.start_scope(u, c, a, l)
+        }
+        fn freeze(&self, u: &str) -> Result<()> {
+            self.0.freeze(u)
+        }
+        fn thaw(&self, u: &str) -> Result<()> {
+            self.0.thaw(u)
+        }
+        fn stop(&self, u: &str) -> Result<()> {
+            self.0.stop(u)
+        }
+        fn lock_dir(&self) -> PathBuf {
+            self.0.lock_dir()
+        }
+        fn index_control_dir(&self) -> Option<PathBuf> {
+            Some(self.1.clone())
+        }
+    }
+
+    #[test]
+    fn the_node_memory_ceiling_caps_an_admission_and_a_bad_setting_caps_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let control = dir.path().join("control");
+        std::fs::create_dir_all(&control).unwrap();
+        let host = ControlHost(FakeHost::new(dir.path(), 100), control.clone());
+        // No file, an absent key, a negative number and malformed TOML all leave the ceiling alone.
+        assert_eq!(node_memory_ceiling(&host), None);
+        for text in [
+            "",
+            "other = 1",
+            "code_index_memory_ceiling_mb = -5",
+            "= = =",
+        ] {
+            std::fs::write(control.join("config.toml"), text).unwrap();
+            assert_eq!(node_memory_ceiling(&host), None, "{text}");
+        }
+        // A host with no control directory has none either.
+        assert_eq!(node_memory_ceiling(&FakeHost::new(dir.path(), 100)), None);
+        std::fs::write(
+            control.join("config.toml"),
+            "code_index_memory_ceiling_mb = 512\n",
+        )
+        .unwrap();
+        assert_eq!(node_memory_ceiling(&host), Some(512 * MIB));
+        // The run gets the smaller of its kind's ceiling and the node's.
+        let admitted = admit(&host, 256 * MIB, Kind::Embed.ceiling())
+            .unwrap()
+            .unwrap();
+        assert_eq!(admitted.cap, 512 * MIB);
+        drop(admitted);
+        // A need above the node ceiling is deferred although the machine has the memory.
+        assert!(admit(&host, GIB, Kind::Embed.ceiling()).unwrap().is_err());
+    }
 }
