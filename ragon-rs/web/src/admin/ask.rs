@@ -2489,8 +2489,8 @@ mod tests {
     fn the_prompt_marks_optional_inputs_and_forbids_asking_for_them() {
         let reference = reference();
         let invite = reference.docs.iter().find(|doc| doc.id == "node.user.invite").expect("invite action doc");
-        assert!(invite.summary.contains("group (optional)") && invite.summary.contains("note (optional)"), "{}", invite.summary);
-        assert!(!invite.summary.contains("role (optional)") && !invite.summary.contains("expires (optional)"), "{}", invite.summary);
+        assert!(invite.summary.contains("group (a name node.group.list lists, optional)") && invite.summary.contains("note (text, optional)"), "{}", invite.summary);
+        assert!(invite.summary.contains("role (one of user|admin)") && invite.summary.contains("expires (duration such as 30m, 24h, 7d)"), "{}", invite.summary);
         assert!(INSTRUCTIONS.contains("never ask for one"));
     }
 
