@@ -81,10 +81,11 @@ int serve(const std::vector<std::string> &args) {
 #ifdef _WIN32
     if (auto *root = _wgetenv(L"ProgramData")) model = fs::path(root) / "Ragon" / "models" / "ggml-small.bin";
 #endif
+    fs::path data_dir;
     for (size_t i = 0; i < args.size(); ++i) {
         const std::string &key = args[i];
         if (key == "--help") {
-            std::cout << "ragon-voice [--port PORT] [--model PATH] [--device auto|cpu]\n";
+            std::cout << "ragon-voice [--port PORT] [--model PATH] [--data DIR] [--device auto|cpu]\n";
             return 0;
         }
         if (++i == args.size()) throw std::runtime_error("missing voice option value");
@@ -93,6 +94,8 @@ int serve(const std::vector<std::string> &args) {
             auto parsed = std::from_chars(value.data(), value.data() + value.size(), port);
             if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() || port < 1 || port > 65535)
                 throw std::runtime_error("invalid voice port");
+        } else if (key == "--data") {
+            data_dir = fs::u8path(value);
         } else if (key == "--model") {
             model = fs::u8path(value);
         } else if (key == "--device" && (value == "cpu" || value == "auto")) {
@@ -142,7 +145,7 @@ int serve(const std::vector<std::string> &args) {
     char address[INET_ADDRSTRLEN]{};
     if (!inet_ntop(AF_INET, &loopback, address, sizeof(address)) || !server.bind_to_port(address, port))
         throw std::runtime_error("cannot bind loopback speech port " + std::to_string(port));
-    Inference inference(modules, model.u8string(), allow_gpu);
+    Inference inference(modules, model.u8string(), allow_gpu, data_dir);
     std::mutex slot;
     using Clock = std::chrono::steady_clock;
     auto last_request = Clock::now();
