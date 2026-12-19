@@ -39,6 +39,7 @@ it was sent. `/readyz` and `/healthz` answer as Codex's listener does: 200 with 
 import argparse
 import asyncio
 import contextlib
+import hashlib
 import importlib
 import ipaddress
 import json
@@ -229,6 +230,9 @@ DROPPED_HEADERS: Final[tuple[bytes, ...]] = (
     b"proxy-connection",
     NODE_ID_HEADER.lower().encode("ascii"),
 )
+# The prefix-cache scope the launcher asserts; the gate re-derives it from the caller (§10).
+SHARE_SCOPE_HEADER: Final[str] = "X-Ragon-Share-Scope"
+SCOPE_LEN: Final[int] = 32
 # Replaced when the gate sends a body of its own, or the engine's key.
 CONTENT_LENGTH_HEADER: Final[bytes] = b"content-length"
 FRAMING_HEADERS: Final[tuple[bytes, ...]] = (CONTENT_LENGTH_HEADER, b"transfer-encoding")
@@ -583,6 +587,39 @@ class ModelGateService:
                 return None
             headers.append((name.strip().lower(), value.strip()))
         return method, path, headers
+
+    @classmethod
+    def scope_head(cls, head: bytes, user: str) -> bytes:
+        """Binds the forwarded `X-Ragon-Share-Scope` to the authenticated caller.
+
+        The client's value (which only separates one caller's repositories) is hashed together
+        with the caller's identity, so two callers never share a scope whatever they send, and a
+        header a caller forges cannot name another caller's scope. A request with no credential
+        (`user` is `-`, or empty for a route that is not checked) keeps the client's header as it
+        came. Neither the identity nor the client's value is logged.
+
+        Args:
+            head: The request line and headers, ending with an empty line.
+            user: The name `authenticate` answered with.
+
+        Returns:
+            bytes: The head with one scope header derived from the caller, or `head` unchanged.
+        """
+        if user in ("", NO_USER):
+            return head
+        name = SHARE_SCOPE_HEADER.lower().encode("ascii")
+        lines = head.split(b"\r\n")
+        client = b""
+        kept = [lines[0]]
+        for line in lines[1:]:
+            if line.partition(b":")[0].strip().lower() == name:
+                client = client or line.partition(b":")[2].strip()
+            elif line:
+                kept.append(line)
+        material = b"\0".join([b"ragon-gate-scope", user.encode("utf-8", "replace"), client])
+        scope = hashlib.sha256(material).hexdigest()[:SCOPE_LEN]
+        kept.append(f"{SHARE_SCOPE_HEADER}: {scope}".encode("ascii"))
+        return b"\r\n".join([*kept, b"", b""])
 
     @classmethod
     def rewrite_head(cls, head: bytes, key: str | None = None, length: int | None = None) -> bytes:
@@ -2154,6 +2191,7 @@ class ModelGateService:
         )
         if user is None:
             return None
+        head = self.scope_head(head, user)
         forward = await self.adapter_request(reader, writer, (method, path, head), framing)
         if forward is None:
             return None
