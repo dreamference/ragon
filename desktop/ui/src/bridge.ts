@@ -61,6 +61,10 @@ export const folderExists = (dir: string) => (host() === "electron" ? send<boole
 /** A project folder's `origin` remote, or null. */
 export const originOf = (dir: string) => send<string | null>({ type: "git/origin", dir });
 
+/** The Advisor line's state, and what `/advisor <question>` came to (electron/src/advisor.ts). */
+export interface AdvisorStatus { state: "on" | "off" | "unknown"; node: string | null; level: "auto" | "verdict" | "off" | null }
+export type AdvisorAnswer = { ok: true; text: string } | { ok: false; reason: string };
+
 export interface Airgapped {
   level: "off" | "on";
   source: string;
@@ -206,6 +210,8 @@ export const bridgeTransport: Transport = {
 export const startServer = () => send<Started>({ type: "work/start" });
 export const stopServer = () => send<void>({ type: "work/stop" });
 export const workTarget = () => send<WorkTarget>({ type: "work/target" });
+export const advisorStatus = () => send<AdvisorStatus>({ type: "work/advisor-status" });
+export const advise = (question: string, cwd: string | null) => send<AdvisorAnswer>({ type: "work/advise", question, cwd });
 export const airgapped = (thread: string | null) => send<Airgapped>({ type: "work/airgapped", thread });
 /** `ragon airgapped default <level>`: the level new threads start at; resolves with what it printed. */
 /** The node monitor's chip: its state and the items that are not ok (MONITORING §5.1). */

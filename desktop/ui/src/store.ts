@@ -17,6 +17,7 @@ import type { TurnError } from "./protocol/v2/TurnError";
 import type { TurnPlanStep } from "./protocol/v2/TurnPlanStep";
 import type { TurnStatus } from "./protocol/v2/TurnStatus";
 
+import { isAdvisorHook } from "./advisor";
 import { isAskThread } from "./ask";
 import { turnErrorText } from "./composer";
 import { isContextText, withoutContext } from "./projects";
@@ -96,6 +97,8 @@ export interface WorkState {
   queues: Record<string, QueuedSubmission[]>;
   /** Each thread's goal (`thread/goal/get`, `thread/goal/updated`, `thread/goal/cleared`). */
   goals: Record<string, ThreadGoal | null>;
+  /** The advisor's hook runs in flight (run id -> thread id): the Advisor line says "waiting" while one runs. */
+  advisorRuns: Record<string, string>;
 }
 
 export const initialState: WorkState = {
@@ -106,6 +109,7 @@ export const initialState: WorkState = {
   selected: null,
   requests: [],
   notices: [],
+  advisorRuns: {},
   queues: {},
   goals: {},
 };
@@ -361,10 +365,16 @@ function onNotification(state: WorkState, notification: ServerNotification): Wor
     }
     case "error":
       return onError(state, notification.params);
+    case "hook/started": {
+      const { threadId, run } = notification.params;
+      return isAdvisorHook(run.statusMessage) ? { ...state, advisorRuns: { ...state.advisorRuns, [run.id]: threadId } } : state;
+    }
     case "hook/completed": {
       // A hook's warning or error is said to the user (a snapshot hook that could not keep the
       // folder's Undo is the case that matters: a change then has no way back). Stop, feedback and
       // context entries are for the model, not the window.
+      const { [notification.params.run.id]: _ended, ...advisorRuns } = state.advisorRuns;
+      state = _ended === undefined ? state : { ...state, advisorRuns };
       const said = notification.params.run.entries.filter((entry) => (entry.kind === "warning" || entry.kind === "error") && entry.text.trim() !== "");
       if (said.length === 0) return state;
       const fresh = said.map((entry) => entry.text.trim());
