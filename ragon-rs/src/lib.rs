@@ -1968,11 +1968,37 @@ pub fn configure_codex_home(
     let _ = std::fs::create_dir_all(codex_home.join("skills"));
     let config_path = codex_home.join("config.toml");
     let existing = std::fs::read_to_string(&config_path).unwrap_or_default();
-    let updated = updated_config_for(&existing, &catalog_path, host, accounts)?;
+    // 0.9.9 and 0.9.10 forced `features.remote_plugin = false` into `config.toml`; lift that
+    // forced setting once when upgrading to 0.9.11 (V18 / S26) so the primary's plugin mirror is
+    // enabled by default while a user's own later `remote_plugin = false` is kept.
+    let lifted_marker = codex_home.join(".remote-plugin-lifted");
+    let base_existing = if !lifted_marker.exists() {
+        let lifted = lift_legacy_forced_remote_plugin(&existing);
+        let _ = std::fs::write(&lifted_marker, b"1\n");
+        lifted
+    } else {
+        existing.clone()
+    };
+    let updated = updated_config_for(&base_existing, &catalog_path, host, accounts)?;
     if updated != existing {
         write_atomically(&config_path, updated.as_bytes())?;
     }
     Ok(chosen_catalog)
+}
+
+/// Drops `features.remote_plugin = false` left by pre-0.9.11 launchers so Codex's default (`true`)
+/// takes effect against the primary's plugin mirror.
+fn lift_legacy_forced_remote_plugin(existing: &str) -> String {
+    let Ok(mut doc) = existing.parse::<DocumentMut>() else {
+        return existing.to_string();
+    };
+    if let Some(features) = doc.get_mut("features").and_then(|item| item.as_table_like_mut()) {
+        if features.get("remote_plugin").and_then(toml_edit::Item::as_bool) == Some(false) {
+            features.remove("remote_plugin");
+            return doc.to_string();
+        }
+    }
+    existing.to_string()
 }
 
 /// Replaces a file by writing a sibling and renaming it over the original.
@@ -2143,7 +2169,7 @@ pub fn updated_config_for(existing: &str, catalog_path: &Path, host: &str, accou
     // offered a choice that cannot work and resolved that model at every thread start ("Unknown
     // model gpt-5.6-luna", 1.7 tests). Only when absent, so a user can turn it back on.
     set_if_absent(features, "guardian_approval", false);
-    // Plugins are allowed; the vendor's remote catalogue and plugin sharing are not (plugins.rs).
+    // Plugins and the primary's mirrored plugin catalogue are allowed; plugin sharing is not (plugins.rs).
     plugins::close_vendor_features(features);
     // Codex's `non_prefixed_mcp_tool_names` names an MCP server's namespace after the server alone,
     // without `mcp__`, and ragon-tools flattens only `mcp__` namespaces into function tools (patch
@@ -3429,6 +3455,22 @@ args = ["apps", "serve", "gmail"]
                 .unwrap_or_default();
             let parsed: toml::Table = toml::from_str(&text).unwrap_or_default();
             assert_eq!(parsed["features"].get(key).and_then(toml::Value::as_bool), Some(false), "{key}");
+        }
+    }
+
+    #[test]
+    fn legacy_forced_remote_plugin_false_is_lifted_while_explicit_true_or_later_choice_is_kept() {
+        let old = "[features]\ncode_mode = true\nremote_plugin = false\nplugin_sharing = false\n";
+        let lifted = lift_legacy_forced_remote_plugin(old);
+        let parsed: toml::Table = toml::from_str(&lifted).unwrap_or_default();
+        assert!(parsed["features"].get("remote_plugin").is_none());
+        assert_eq!(parsed["features"].get("code_mode").and_then(toml::Value::as_bool), Some(true));
+        // Once lifted, updated_config leaves a user's own remote_plugin choice untouched.
+        for choice in [true, false] {
+            let text = updated_config(&format!("[features]\nremote_plugin = {choice}\n"), Path::new("/h/c.json"), "http://x:8000")
+                .unwrap_or_default();
+            let after: toml::Table = toml::from_str(&text).unwrap_or_default();
+            assert_eq!(after["features"].get("remote_plugin").and_then(toml::Value::as_bool), Some(choice));
         }
     }
 
