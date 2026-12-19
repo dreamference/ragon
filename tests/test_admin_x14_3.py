@@ -190,3 +190,22 @@ def test_update_restart_services_restart_and_node_power(
     ]
     reasons = [row["reason"] for row in NodeRebootRecord.expected(update_home)]
     assert reasons == ["reboot", "shutdown"]
+
+
+def test_a_failed_stash_keeps_the_previous_rollback_backup_whole(
+    update_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    binary = update_home / "ragon"
+    binary.write_bytes(b"current-binary")
+    backup = Path(AdminUpdatePowerActions._stash_current_binary(binary, "1.0") or "")
+    assert backup.read_bytes() == b"current-binary"
+    binary.write_bytes(b"newer-binary")
+
+    def torn_copy(src, dst, *args, **kwargs):
+        Path(dst).write_bytes(b"cur")  # the disk filled up part-way through the copy
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr("dreamference.admin.update_power_actions.shutil.copy2", torn_copy)
+    assert AdminUpdatePowerActions._stash_current_binary(binary, "1.1") is None
+    # The recorded rollback still names this file: it must still be a whole earlier binary.
+    assert backup.read_bytes() == b"current-binary"
