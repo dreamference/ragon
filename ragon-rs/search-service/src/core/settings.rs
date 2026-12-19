@@ -167,6 +167,11 @@ fn private_engine_keys(dir: &Path) -> io::Result<BTreeMap<String, String>> {
 }
 
 fn read_private(path: &Path, limit: u64) -> io::Result<String> {
+    // A folder (or a link) is refused by name before it is opened: Windows will not open a
+    // directory for reading and would report "Access is denied" instead.
+    if !fs::symlink_metadata(path)?.is_file() {
+        return Err(io::Error::other("Invalid credential file"));
+    }
     let mut options = fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
