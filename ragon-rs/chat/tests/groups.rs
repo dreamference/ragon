@@ -76,6 +76,19 @@ fn rig(tag: &str, accounts: bool) -> Rig {
 }
 
 fn rig_with(tag: &str, accounts: bool, airgapped: bool) -> Rig {
+    rig_full(tag, accounts, airgapped, None)
+}
+
+/// A rig whose hub also has the answers-only link (GR-9): its requests land in `answers`, separate from the node's own.
+fn rig_answers(tag: &str) -> (Rig, Arc<Mutex<Vec<(String, Value)>>>, Arc<Mutex<Vec<(Value, Value)>>>) {
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let replies = Arc::new(Mutex::new(Vec::new()));
+    let rig = rig_full(tag, false, false, Some((log.clone(), replies.clone())));
+    (rig, log, replies)
+}
+
+#[allow(clippy::type_complexity)]
+fn rig_full(tag: &str, accounts: bool, airgapped: bool, answers: Option<(Arc<Mutex<Vec<(String, Value)>>>, Arc<Mutex<Vec<(Value, Value)>>>)>) -> Rig {
     let dir = std::env::temp_dir().join(format!("ragon-chat-groups-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let (agent, mut commands) = AgentHandle::channel();

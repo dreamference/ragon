@@ -112,6 +112,8 @@ describe("ragon web's conformance cases from any window", () => {
       const repo: RepoContext = { repoCheckouts: new Map(), repoThreads: new Map(), bridge: false };
       const prompts = stubs(() => on, repo);
       for (const testCase of vectors.cases) {
+        // The answers-only profile is a messenger group's link to `ragon web`, never a window's: policy.test.ts runs those cases.
+        if (testCase.profile === "answers") continue;
         on = testCase.airgapped === "on";
         repo.repoCheckouts = new Map(Object.entries(testCase.repoCheckouts ?? {}));
         repo.repoThreads = new Map(Object.entries(testCase.repoThreads ?? {}));
