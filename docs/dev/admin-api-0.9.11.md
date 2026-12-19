@@ -1,4 +1,4 @@
-# Messenger group actions in 0.9.11
+# Messenger group actions
 
 The primary home owner can manage groups from the Messengers page. Select a messenger and use its stable group and member IDs. An API key cannot run these actions.
 
@@ -11,7 +11,7 @@ The primary home owner can manage groups from the Messengers page. Select a mess
 | `chat.group.member-remove` | risky | no | messenger, group, user |
 | `chat.group.member-list` | read | no | messenger, group |
 
-# Company sign-in actions in 0.9.11
+# Company sign-in actions
 
 Admins on the primary set up company sign-in, read the mode and the activation preview, switch the mode, review links and deny records, clear sign-in locks, run the periodic re-check, rotate the signing key and read the password-policy report. `node.user.list` carries `locked` and `lockedFor` for each person. Every change needs the admin second step; going to required needs every activation condition met, going back needs an acknowledgement. The client secret is write-only, and a one-time password or test link is shown once. An API key can read but never change.
 
