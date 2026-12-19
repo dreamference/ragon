@@ -111,6 +111,8 @@ toml_edit = { workspace = true }
 # in a Job Object (src/supervisor_windows.rs) or a macOS LaunchDaemon with the engine in a guarded
 # process group (src/supervisor_macos.rs); both on the crate's shared neutral core. Built on every
 # target: src/mac_engine.rs reads the supervisor's options and its tests run everywhere.
+# `ragon node serve-job` on a Mac node: the job runner behind the forced command
+# (src/node_job_macos.rs).
 ragon-supervisor = { path = "supervisor" }
 # The node's signed sidecar archive (bar W13): staged with the engine zip by `ragon update` on a
 # node, its models kept for a rollback, every sidecar's health checked before the swap is kept.

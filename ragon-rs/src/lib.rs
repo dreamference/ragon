@@ -89,6 +89,8 @@ pub mod model_registry;
 pub mod host_safety_macos;
 pub mod node_advertise_macos;
 pub mod node_advertise_windows;
+#[cfg(target_os = "macos")]
+pub mod node_job_macos;
 pub mod node_command;
 mod node_model_transfer;
 pub mod node_pairing;
@@ -492,9 +494,14 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     }
     // `server` is the Windows or Mac node's model server under its supervisor
     // (supervisor_windows.rs, supervisor_macos.rs).
+    // `server job ...` is the Mac node's job commands (ragon-supervisor/src/job_cli.rs).
     if let Some(index) = subcommand
         && user_args[index] == "server"
     {
+        #[cfg(target_os = "macos")]
+        if user_args.get(index + 1).map(String::as_str) == Some("job") {
+            std::process::exit(ragon_supervisor::job_cli::run(&user_args[index + 2..]));
+        }
         #[cfg(target_os = "macos")]
         std::process::exit(supervisor_macos::run_cli(&user_args[index + 1..]));
         #[cfg(not(target_os = "macos"))]
@@ -524,6 +531,12 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     if let Some(index) = subcommand
         && user_args[index] == "node"
     {
+        // A Mac node's forced command: the job operations, handed to the node supervisor
+        // (node_job_macos.rs; specs/DREAMFERENCE_MAC_NODE.md §4.5).
+        #[cfg(target_os = "macos")]
+        if user_args.get(index + 1).map(String::as_str) == Some("serve-job") {
+            std::process::exit(node_job_macos::run_serve_job());
+        }
         std::process::exit(node::run_cli(&user_args[index + 1..]).await);
     }
     // `apps` serves one of Ragon's apps as an MCP server, or lists them (apps.rs;
