@@ -1,7 +1,6 @@
 """The gate's own state files must land where the container can write (the gate root is `:ro`)."""
 
 import json
-import os
 import sys
 
 import pytest
@@ -21,7 +20,7 @@ def test_run_command_mounts_a_writable_runtime_folder_without_cloud(tmp_path, mo
     cmd = ModelGate.run_command(8000, "lmsysorg/sglang@sha256:abc")
     assert f"{gate_dir}:/ragon-gate:ro" in cmd
     assert f"{gate_dir / 'runtime'}:/ragon-gate/runtime:rw" in cmd
-    assert (os.stat(gate_dir / "runtime").st_mode & 0o777) == 0o700
+    assert ((gate_dir / "runtime").stat().st_mode & 0o777) == 0o700
 
 
 def test_placement_last_table_is_written_in_the_runtime_folder(tmp_path):

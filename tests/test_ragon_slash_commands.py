@@ -456,7 +456,11 @@ def codex_home(tmp_path: Path, workspace: Path) -> Path:
     # A node that enforces keys answers a model turn only for a real one: RAGON_API_KEY (or
     # OPENAI_API_KEY) from the environment is seeded when set, else a placeholder that reaches the
     # composer but not an authenticated model.
-    key = os.environ.get("RAGON_API_KEY") or os.environ.get("OPENAI_API_KEY") or "sk-test-seeded-account"
+    key = (
+        os.environ.get("RAGON_API_KEY")
+        or os.environ.get("OPENAI_API_KEY")
+        or "sk-test-seeded-account"
+    )
     (home / "auth.json").write_text(json.dumps({"OPENAI_API_KEY": key}) + "\n")
     (home / "config.toml").write_text(
         f'model_provider = "openai-custom"\n\n[projects."{workspace}"]\ntrust_level = "trusted"\n'
