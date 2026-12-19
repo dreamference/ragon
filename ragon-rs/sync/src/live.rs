@@ -566,18 +566,18 @@ mod tests {
         assert!(!leaves(&kept, &json!({ "cwd": "" })));
     }
 
-    // POSIX paths and sockets: `/srv/x` is not absolute on Windows and there are no Unix sockets.
-    #[cfg(unix)]
     #[test]
     fn the_sockets_are_codex_control_socket_and_ragon_webs() {
-        let home = Path::new("/nonexistent/home");
+        let home = if cfg!(windows) { Path::new("C:\\nonexistent\\home") } else { Path::new("/nonexistent/home") };
         let found = sockets(home);
         assert_eq!(found.len(), 2);
         assert_eq!(found[0], home.join("app-server-control/app-server-control.sock"));
         assert_ne!(found[1], found[0]);
-        // Under `$XDG_RUNTIME_DIR` when the session sets one (a hosted runner does), else in the state folder.
-        assert!(found[1].ends_with("app-server.sock"), "{}", found[1].display());
-        if !std::env::var_os("XDG_RUNTIME_DIR").is_some_and(|dir| !dir.is_empty()) {
+        // Unix: under `$XDG_RUNTIME_DIR` when the session sets one (a hosted runner does), else in the
+        // state folder. Windows has no Unix sockets: the endpoint file in the state folder.
+        let name = if cfg!(windows) { "app-server.endpoint" } else { "app-server.sock" };
+        assert!(found[1].ends_with(name), "{}", found[1].display());
+        if cfg!(windows) || !std::env::var_os("XDG_RUNTIME_DIR").is_some_and(|dir| !dir.is_empty()) {
             assert!(found[1].starts_with(home), "{}", found[1].display());
         }
     }
@@ -672,19 +672,24 @@ mod tests {
         assert_eq!(connection.send_raw(json!({})), Err("the server closed the connection".to_string()));
     }
 
-    // POSIX paths and sockets: `/srv/x` is not absolute on Windows and there are no Unix sockets.
-    #[cfg(unix)]
     #[test]
     fn the_projects_are_attached_folders_without_ask_threads() {
+        // Folders as this platform writes them: the ask marker is `<separator>ask<separator>`.
+        let folder = |parts: &[&str]| {
+            let mut path = PathBuf::from(if cfg!(windows) { "C:\\" } else { "/" });
+            path.extend(parts);
+            path.to_string_lossy().into_owned()
+        };
+        let (a, b, ask) = (folder(&["work", "a"]), folder(&["work", "b"]), folder(&["state", "ask", "one"]));
         let (connection, _outgoing) = connection();
         assert!(!connection.holds("t1"));
-        attach(&connection, "t1", "/work/b");
-        attach(&connection, "t2", "/work/a");
-        attach(&connection, "t3", "/work/b");
+        attach(&connection, "t1", &b);
+        attach(&connection, "t2", &a);
+        attach(&connection, "t3", &b);
         attach(&connection, "t4", "");
-        attach(&connection, "t5", "/state/ask/one");
+        attach(&connection, "t5", &ask);
         assert!(connection.holds("t1"));
-        assert_eq!(connection.projects(), ["/work/a", "/work/b"]);
+        assert_eq!(connection.projects(), [a, b]);
     }
 
     #[test]

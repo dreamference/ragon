@@ -198,34 +198,49 @@ mod tests {
         }
     }
 
-    // POSIX paths and sockets: `/srv/x` is not absolute on Windows and there are no Unix sockets.
-    #[cfg(unix)]
+    /// An absolute path on this platform: `/a/b` on Unix, `C:\a\b` on Windows.
+    fn abs(parts: &str) -> PathBuf {
+        let mut path = PathBuf::from(if cfg!(windows) { "C:\\" } else { "/" });
+        path.extend(parts.split('/').filter(|part| !part.is_empty()));
+        path
+    }
+
+    /// `path` as a TOML literal string, so Windows backslashes need no escaping.
+    fn literal(path: &Path) -> String {
+        format!("'{}'", path.display())
+    }
+
+    fn text_of(path: &Path) -> String {
+        path.to_string_lossy().into_owned()
+    }
+
     #[test]
     fn settings_are_off_by_default_and_read_from_the_sync_table() {
         assert_eq!(Settings::parse("", None), Settings::default());
         assert_eq!(Settings::parse("[chat]\nx = 1\n", None), Settings::default());
-        let home = Path::new("/home/u");
-        let settings = Settings::parse("[sync]\nexec = true\nexclude = [\"~/work/secret\", \"/srv/x\", \"relative\"]\n", Some(home));
+        let home = abs("home/u");
+        let (secret, srv) = (abs("home/u/work/secret"), abs("srv/x"));
+        let text = format!("[sync]\nexec = true\nexclude = [\"~/work/secret\", {}, \"relative\"]\n", literal(&srv));
+        let settings = Settings::parse(&text, Some(&home));
         assert!(settings.exec && !settings.replicate);
-        assert_eq!(settings.exclude, [PathBuf::from("/home/u/work/secret"), PathBuf::from("/srv/x")]);
-        assert!(settings.excluded("/home/u/work/secret/app"));
-        assert!(settings.excluded("/home/u/work/secret"));
-        assert!(!settings.excluded("/home/u/work/secretive"), "a folder, not a prefix of a name");
-        assert!(!settings.excluded("/home/u/work"));
+        assert_eq!(settings.exclude, [secret.clone(), srv]);
+        assert!(settings.excluded(&text_of(&secret.join("app"))));
+        assert!(settings.excluded(&text_of(&secret)));
+        assert!(!settings.excluded(&text_of(&abs("home/u/work/secretive"))), "a folder, not a prefix of a name");
+        assert!(!settings.excluded(&text_of(&abs("home/u/work"))));
     }
 
-    // POSIX paths and sockets: `/srv/x` is not absolute on Windows and there are no Unix sockets.
-    #[cfg(unix)]
     #[test]
     fn exclude_adds_a_folder_once_and_keeps_the_rest_of_the_file() {
         let dir = scratch("exclude");
         let config = dir.join("config.toml");
+        let folder = abs("w/secret");
         std::fs::write(&config, "# mine\nvllm_host = \"http://n:8000\"\n\n[chat]\nnight_repos = []\n").unwrap();
-        assert_eq!(add_exclude(&config, Path::new("/w/secret")), Ok(true));
-        assert_eq!(add_exclude(&config, Path::new("/w/secret")), Ok(false));
+        assert_eq!(add_exclude(&config, &folder), Ok(true));
+        assert_eq!(add_exclude(&config, &folder), Ok(false));
         let text = std::fs::read_to_string(&config).unwrap();
         assert!(text.starts_with("# mine\nvllm_host = \"http://n:8000\"\n"));
-        assert_eq!(Settings::parse(&text, None).exclude, [PathBuf::from("/w/secret")]);
+        assert_eq!(Settings::parse(&text, None).exclude, [folder]);
     }
 
     #[test]
@@ -238,15 +253,14 @@ mod tests {
         assert_eq!(device.port, 3100);
     }
 
-    // POSIX paths and sockets: `/srv/x` is not absolute on Windows and there are no Unix sockets.
-    #[cfg(unix)]
     #[test]
     fn exclude_takes_the_home_folder_and_paths_with_spaces_around() {
-        let home = Path::new("/home/u");
-        let settings = Settings::parse("[sync]\nexclude = [\"~\", \"  /srv/x  \"]\n", Some(home));
-        assert_eq!(settings.exclude, [PathBuf::from("/home/u"), PathBuf::from("/srv/x")]);
-        assert!(settings.excluded("/home/u/anything"));
-        assert!(settings.excluded("/srv/x/app"));
+        let home = abs("home/u");
+        let srv = abs("srv/x");
+        let settings = Settings::parse(&format!("[sync]\nexclude = [\"~\", '  {}  ']\n", srv.display()), Some(&home));
+        assert_eq!(settings.exclude, [home.clone(), srv.clone()]);
+        assert!(settings.excluded(&text_of(&home.join("anything"))));
+        assert!(settings.excluded(&text_of(&srv.join("app"))));
     }
 
     #[cfg(unix)]
