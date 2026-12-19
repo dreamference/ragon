@@ -139,7 +139,7 @@ fn query(uri: &Uri, allowed: &[&str]) -> Option<std::collections::HashMap<String
 }
 
 fn page_size(given: Option<&String>, default: usize) -> Option<usize> {
-    let size = given.map_or(Some(default), |text| text.parse().ok())?;
+    let size = given.map_or(Some(default), |text| crate::ascii_uint::<usize>(text))?;
     (1..=200).contains(&size).then_some(size)
 }
 
@@ -259,6 +259,8 @@ async fn cancel(request: &Request<'_>, headers: &HeaderMap, id: &str, body: Body
             return request.refuse(StatusCode::CONFLICT, "conflict");
         }
     }
+    // A caller that gives up mid-stop gives the claim back, so the same request ID is not "running" for ever.
+    let _unanswered = super::UnansweredNonce { admin, actor: actor.clone(), nonce: nonce.to_owned() };
     // The durable binding outlives a restart: an ID a command holds cannot cancel, and the reverse.
     match admin.bind_v1_intent(state_dir, &request_key, &intent, None, now) {
         Ok(super::V1Bind::Created | super::V1Bind::Existing(_)) => {}
