@@ -109,6 +109,7 @@ class NodeAdvertiser:
             web_port=WEB_PORT if cls.ragon_web_available() and not no_web else None,
             search_port=cls.search_port(),
             main=cls.serves_main_model(),
+            advisor=cls.serves_advisor_model(),
             remote=cls.remote_name(),
             auth_primary=NodeSettings.auth_primary(),
             platform=platform,
@@ -248,6 +249,7 @@ class NodeAdvertiser:
                 port=port,
                 version=cls.version(),
                 main=cls.is_main_model(model_key),
+                advisor=cls.is_advisor_model(model_key),
                 platform=cls.node_platform() or KEEP,
             )
         )
@@ -543,8 +545,34 @@ class NodeAdvertiser:
         """
         from dreamference.hardware.model_matrix_registry import ModelMatrixRegistry
 
-        return model_key in ModelMatrixRegistry.MATRIX and not ModelMatrixRegistry.is_diffusion(
-            model_key
+        return (
+            model_key in ModelMatrixRegistry.MATRIX
+            and not ModelMatrixRegistry.is_diffusion(model_key)
+            and ModelMatrixRegistry.role_of(model_key) == "main"
+        )
+
+    @classmethod
+    def serves_advisor_model(cls) -> bool:
+        """Tell whether this node's assigned model has role `advisor`.
+
+        Returns:
+        bool: True if the model assigned to this node is an advisor model.
+        """
+        from dreamference.config import DreamferenceConfig
+
+        return cls.is_advisor_model(DreamferenceConfig().model)
+
+    @classmethod
+    def is_advisor_model(cls, model_key: str) -> bool:
+        """Args: model_key: A model matrix key.
+
+        Returns:
+            bool: True when the matrix entry's role is `advisor`; nobody sets it.
+        """
+        from dreamference.hardware.model_matrix_registry import ModelMatrixRegistry
+
+        return model_key in ModelMatrixRegistry.MATRIX and (
+            ModelMatrixRegistry.role_of(model_key) == "advisor"
         )
 
     @classmethod
