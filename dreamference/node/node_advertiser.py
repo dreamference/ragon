@@ -63,6 +63,10 @@ def _say(text: str) -> None:
     sys.stdout.flush()
 
 
+_ROLE_MAIN = "main"
+_ROLE_ADVISOR = "advisor"
+
+
 class NodeAdvertiser:
     """Enables, disables and reports the node's advertisement."""
 
@@ -548,7 +552,7 @@ class NodeAdvertiser:
         return (
             model_key in ModelMatrixRegistry.MATRIX
             and not ModelMatrixRegistry.is_diffusion(model_key)
-            and ModelMatrixRegistry.role_of(model_key) == "main"
+            and ModelMatrixRegistry.role_of(model_key) == _ROLE_MAIN
         )
 
     @classmethod
@@ -572,7 +576,7 @@ class NodeAdvertiser:
         from dreamference.hardware.model_matrix_registry import ModelMatrixRegistry
 
         return model_key in ModelMatrixRegistry.MATRIX and (
-            ModelMatrixRegistry.role_of(model_key) == "advisor"
+            ModelMatrixRegistry.role_of(model_key) == _ROLE_ADVISOR
         )
 
     @classmethod

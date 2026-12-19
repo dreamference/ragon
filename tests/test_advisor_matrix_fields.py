@@ -16,10 +16,16 @@ from dreamference.node.node_service_file import NodeServiceFile
 
 
 def _spec(**kw):
-    base = dict(
-        name="Stub Advisor", params_b=1.0, supported_precisions=["FP8"], min_memory_gb=1,
-        max_memory_gb=2, compatible_gb10=True, notes="", hf_repo_id="stub/advisor",
-    )
+    base = {
+        "name": "Stub Advisor",
+        "params_b": 1.0,
+        "supported_precisions": ["FP8"],
+        "min_memory_gb": 1,
+        "max_memory_gb": 2,
+        "compatible_gb10": True,
+        "notes": "",
+        "hf_repo_id": "stub/advisor",
+    }
     return ModelSpec(**{**base, **kw})
 
 
@@ -65,7 +71,9 @@ def test_adv_n1_advisor_node_advertises_advisor_and_not_main(stub_matrix):
 def test_adv_n1_main_node_advertises_main_and_not_advisor(stub_matrix):
     assert NodeAdvertiser.is_main_model("stub-main") is True
     assert NodeAdvertiser.is_advisor_model("stub-main") is False
-    records = _records(NodeServiceFile.render(port=1, node_id="n", version="1", state="ready", main=True))
+    records = _records(
+        NodeServiceFile.render(port=1, node_id="n", version="1", state="ready", main=True)
+    )
     assert "main=1" in records and "advisor=1" not in records
 
 
