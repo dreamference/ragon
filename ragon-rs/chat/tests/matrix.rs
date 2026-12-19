@@ -80,6 +80,10 @@ async fn handle(State(stand): State<Stand>, method: Method, uri: Uri, body: Byte
         json!({ "event_id": format!("$e{n}") })
     } else if path.starts_with("/_matrix/media/v3/upload") {
         json!({ "content_uri": "mxc://node.tail.ts.net/up1" })
+    } else if path.ends_with("/event/$bot") {
+        json!({ "sender": BOT, "type": "m.room.message" })
+    } else if path.ends_with("/event/$human") {
+        json!({ "sender": "@bob:node.tail.ts.net", "type": "m.room.message" })
     } else if path.ends_with("/whoami") {
         json!({ "user_id": BOT })
     } else {
@@ -261,7 +265,7 @@ async fn images_and_audio_reach_the_hub_downloaded_and_video_is_named_as_dropped
 }
 
 #[tokio::test]
-async fn a_room_with_a_third_member_or_encryption_is_left() {
+async fn an_encrypted_room_is_left_and_a_crowded_room_is_not_a_chat() {
     let (stand, root) = stand_in().await;
     let (dir, config) = setup("crowd", &root);
     let (hub, mut inbound) = mpsc::unbounded_channel();
@@ -272,9 +276,118 @@ async fn a_room_with_a_third_member_or_encryption_is_left() {
     let mut encrypted = message("!enc:x", OWNER, "secret");
     encrypted["rooms"]["join"]["!enc:x"]["state"] = json!({ "events": [{ "type": "m.room.encryption", "state_key": "", "content": {} }] });
     syncer.handle(&config, &encrypted, false).await;
+    // The untagged line in the crowd is dropped unread; the encrypted room is left.
     assert!(inbound.try_recv().is_err());
     let leaves: Vec<String> = stand.calls("POST", "/leave").into_iter().map(|(p, _)| p).collect();
-    assert_eq!(leaves, vec!["/_matrix/client/v3/rooms/!crowd:x/leave", "/_matrix/client/v3/rooms/!enc:x/leave"]);
+    assert_eq!(leaves, vec!["/_matrix/client/v3/rooms/!enc:x/leave"]);
+}
+
+fn group_event(sender: &str, body: &str, content: Value, id: &str) -> Value {
+    let mut content_full = json!({ "msgtype": "m.text", "body": body });
+    for (k, v) in content.as_object().unwrap() {
+        content_full[k] = v.clone();
+    }
+    json!({ "type": "m.room.message", "sender": sender, "event_id": id, "content": content_full })
+}
+
+fn room_sync(room: &str, summary: Option<u64>, events: Vec<Value>) -> Value {
+    let mut data = json!({ "timeline": { "events": events } });
+    if let Some(n) = summary {
+        data["summary"] = json!({ "m.joined_member_count": n });
+    }
+    json!({ "next_batch": "s9", "rooms": { "join": { room: data } } })
+}
+
+fn mention() -> Value {
+    json!({ "m.mentions": { "user_ids": [BOT] } })
+}
+
+/// GR-3, GR-4: only a mention of the bot or a reply to its own message is a tag; every other line,
+/// edit, file or reaction in the room is dropped unread, and the sender is the homeserver's id.
+#[tokio::test]
+async fn a_group_room_hands_the_hub_tagged_messages_only() {
+    let (stand, root) = stand_in().await;
+    let (dir, config) = setup("group-tags", &root);
+    let (hub, mut inbound) = mpsc::unbounded_channel();
+    let (syncer, _) = ragon_chat::matrix::pair_for_tests(MatrixApi::new(&root, "bot-token"), dir, BOT, hub);
+    let eve = "@eve:node.tail.ts.net";
+    let events = vec![
+        group_event(eve, "untagged chatter", json!({}), "$1"),
+        group_event(eve, "Ragon: what is 2+2?", mention(), "$2"),
+        group_event(eve, "@room everyone", json!({ "m.mentions": { "room": true } }), "$3"),
+        group_event(eve, "someone else", json!({ "m.mentions": { "user_ids": ["@bob:node.tail.ts.net"] } }), "$4"),
+        group_event(BOT, "my own answer", mention(), "$5"),
+        group_event(eve, "* edited to tag", json!({ "m.mentions": { "user_ids": [BOT] }, "m.new_content": { "body": "edited" }, "m.relates_to": { "rel_type": "m.replace", "event_id": "$1" } }), "$6"),
+        group_event(eve, "photo", json!({ "msgtype": "m.image", "m.mentions": { "user_ids": [BOT] } }), "$7"),
+        group_event("not an id", "bad sender", mention(), "$8"),
+        json!({ "type": "m.reaction", "sender": eve, "event_id": "$9", "content": { "m.relates_to": { "event_id": "$x", "key": "✅" } } }),
+    ];
+    syncer.handle(&config, &room_sync("!g:x", Some(3), events.clone()), false).await;
+    assert_eq!(inbound.try_recv().unwrap(), Inbound::Group { chat: "matrix:!g:x".into(), sender: eve.into(), tagged: true, text: "Ragon: what is 2+2?".into() });
+    assert!(inbound.try_recv().is_err());
+    // The first sync is history.
+    syncer.handle(&config, &room_sync("!g:x", Some(3), events), true).await;
+    assert!(inbound.try_recv().is_err());
+    // Nothing is sent to the room and the bot stays in it.
+    assert!(stand.calls("PUT", "/send/").is_empty());
+    assert!(stand.calls("POST", "/leave").is_empty());
+}
+
+/// GR-3 (Q117): a reply counts as a tag only when the homeserver says the bot sent the event it
+/// answers; a thread fallback, a reply to someone else and an unreadable event do not.
+#[tokio::test]
+async fn a_reply_to_the_bots_own_message_is_a_tag_and_no_other_reply_is() {
+    let (stand, root) = stand_in().await;
+    let (dir, config) = setup("group-reply", &root);
+    let (hub, mut inbound) = mpsc::unbounded_channel();
+    let (syncer, _) = ragon_chat::matrix::pair_for_tests(MatrixApi::new(&root, "bot-token"), dir, BOT, hub);
+    let eve = "@eve:node.tail.ts.net";
+    let reply = |to: &str| json!({ "m.relates_to": { "m.in_reply_to": { "event_id": to } } });
+    let events = vec![
+        group_event(eve, "> <@ragon> hi\n\nand then?", reply("$bot"), "$1"),
+        group_event(eve, "to a human", reply("$human"), "$2"),
+        group_event(eve, "thread fallback", json!({ "m.relates_to": { "rel_type": "m.thread", "event_id": "$t", "is_falling_back": true, "m.in_reply_to": { "event_id": "$bot" } } }), "$3"),
+        group_event(eve, "to nothing", reply("$gone"), "$4"),
+    ];
+    syncer.handle(&config, &room_sync("!g:x", Some(4), events), false).await;
+    assert_eq!(inbound.try_recv().unwrap(), Inbound::Group { chat: "matrix:!g:x".into(), sender: eve.into(), tagged: true, text: "and then?".into() });
+    assert!(inbound.try_recv().is_err());
+    let looked: Vec<String> = stand.calls("GET", "/event/").into_iter().map(|(p, _)| p).collect();
+    assert_eq!(looked.len(), 3);
+}
+
+/// A room that was once a chat of two and gains a member: a sync with no summary still routes it
+/// as a group, by the cached or fetched count; an unreadable count drops the message (fail closed).
+#[tokio::test]
+async fn a_room_whose_size_is_unknown_is_never_taken_for_a_chat() {
+    let (_stand, root) = stand_in().await;
+    let (dir, config) = setup("group-size", &root);
+    let (hub, mut inbound) = mpsc::unbounded_channel();
+    let (syncer, _) = ragon_chat::matrix::pair_for_tests(MatrixApi::new(&root, "bot-token"), dir, BOT, hub);
+    // The stand-in answers {} to the member list: unreadable, so nothing is delivered, not even
+    // the owner's plain line.
+    syncer.handle(&config, &room_sync("!n:x", None, vec![group_event(OWNER, "hello", mention(), "$1")]), false).await;
+    assert!(inbound.try_recv().is_err());
+    // A summary of three makes it a group; the next sync with no summary keeps that.
+    syncer.handle(&config, &room_sync("!n:x", Some(3), vec![]), false).await;
+    syncer.handle(&config, &room_sync("!n:x", None, vec![group_event(OWNER, "hello", mention(), "$2")]), false).await;
+    assert_eq!(inbound.try_recv().unwrap(), Inbound::Group { chat: "matrix:!n:x".into(), sender: OWNER.into(), tagged: true, text: "hello".into() });
+    // A summary of two later makes it a chat again.
+    syncer.handle(&config, &room_sync("!n:x", Some(2), vec![group_event(OWNER, "plain", json!({}), "$3")]), false).await;
+    assert_eq!(inbound.try_recv().unwrap(), Inbound::Text { chat: "matrix:!n:x".into(), text: "plain".into() });
+}
+
+/// GR-12: a tagged message goes to the hub cut at 8,000 characters (not bytes).
+#[tokio::test]
+async fn a_tagged_group_message_is_cut_at_eight_thousand_characters() {
+    let (_stand, root) = stand_in().await;
+    let (dir, config) = setup("group-cut", &root);
+    let (hub, mut inbound) = mpsc::unbounded_channel();
+    let (syncer, _) = ragon_chat::matrix::pair_for_tests(MatrixApi::new(&root, "bot-token"), dir, BOT, hub);
+    let long = "é".repeat(9_000);
+    syncer.handle(&config, &room_sync("!g:x", Some(3), vec![group_event(OWNER, &long, mention(), "$1")]), false).await;
+    let Inbound::Group { text, .. } = inbound.try_recv().unwrap() else { panic!("not a group message") };
+    assert_eq!(text.chars().count(), 8_000);
 }
 
 #[tokio::test]
@@ -387,4 +500,84 @@ async fn without_accounts_the_allowed_list_alone_admits_a_sender() {
     syncer.handle(&config, &message("!bob:x", BOB, "without accounts"), false).await;
     assert_eq!(inbound.try_recv().unwrap(), Inbound::Text { chat: "matrix:!bob:x".into(), text: "without accounts".into() });
     let _ = stand;
+}
+
+/// The shared group suite for Matrix (GR4 to GR8 acceptance): the syncer feeds the real hub. An
+/// unknown room is told one line, once; an untagged message is ignored; a stranger's tag gets no
+/// turn (fails closed until the answers-only profile); a named member's tag starts a turn in the
+/// group's thread, and the role stays with the Matrix user id.
+#[tokio::test]
+async fn the_group_suite_runs_through_the_hub() {
+    use ragon_chat::agent::AgentCommand;
+    use ragon_chat::agent::AgentHandle;
+    use ragon_chat::groups::Change;
+    use ragon_chat::hub::Hub;
+    use ragon_chat::hub::HubConfig;
+
+    let (_stand, root) = stand_in().await;
+    let (dir, config) = setup("group-suite", &root);
+    let (agent, mut commands) = AgentHandle::channel();
+    let requests = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
+    let log = requests.clone();
+    tokio::spawn(async move {
+        while let Some(command) = commands.recv().await {
+            if let AgentCommand::Request { method, params, reply } = command {
+                log.lock().unwrap().push((method.clone(), params));
+                let _ = reply.send(match method.as_str() {
+                    "thread/start" => Ok(json!({ "thread": { "id": "th1" } })),
+                    "turn/start" => Ok(json!({ "turn": { "id": "tu1", "status": "inProgress", "items": [] } })),
+                    _ => Ok(json!({})),
+                });
+            }
+        }
+    });
+    let mut hub = Hub::new(HubConfig::new(dir.clone()), agent, Box::new(|| false));
+    let (tx, mut shown) = mpsc::unbounded_channel();
+    hub.add_adapter("matrix", tx);
+    let (to_hub, mut inbound) = mpsc::unbounded_channel();
+    let (syncer, _) = ragon_chat::matrix::pair_for_tests(MatrixApi::new(&root, "bot-token"), dir.clone(), BOT, to_hub);
+    let named = "@named:node.tail.ts.net";
+    let stranger = "@eve:node.tail.ts.net";
+    let sync = |events: Vec<Value>| room_sync("!g:x", Some(4), events);
+    let mut drain = |hub_rx: &mut mpsc::UnboundedReceiver<Inbound>| {
+        let mut all = Vec::new();
+        while let Ok(item) = hub_rx.try_recv() {
+            all.push(item);
+        }
+        all
+    };
+
+    // An unknown room: a tag is told the owner's step once, later tags nothing.
+    for n in 0..2 {
+        syncer.handle(&config, &sync(vec![group_event(stranger, "hi", mention(), &format!("$u{n}"))]), false).await;
+    }
+    for message in drain(&mut inbound) {
+        hub.on_inbound(message).await;
+    }
+    let mut notices = 0;
+    while let Ok(out) = shown.try_recv() {
+        notices += usize::from(matches!(out, Outbound::Notice { .. }));
+    }
+    assert_eq!(notices, 1);
+
+    // The owner allows the room and names one member by id.
+    assert!(ragon_chat::groups::Groups::apply(&dir, &Change::Allow { chat: "matrix:!g:x", name: "Project room" }).unwrap());
+    assert!(ragon_chat::groups::Groups::apply(&dir, &Change::AddMember { chat: "matrix:!g:x", user: named }).unwrap());
+    let events = vec![
+        group_event(named, "untagged from a named member", json!({}), "$a"),
+        group_event(stranger, "stranger tags", mention(), "$b"),
+        group_event(named, "named member tags", mention(), "$c"),
+    ];
+    syncer.handle(&config, &sync(events), false).await;
+    for message in drain(&mut inbound) {
+        hub.on_inbound(message).await;
+    }
+    let turns: Vec<String> = requests
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(m, _)| m == "turn/start")
+        .map(|(_, p)| p["input"][0]["text"].as_str().unwrap_or_default().to_string())
+        .collect();
+    assert_eq!(turns, vec!["named member tags".to_string()]);
 }
