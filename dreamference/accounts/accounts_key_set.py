@@ -250,6 +250,8 @@ class AccountsKeySet:
 
     def due(self) -> bool:
         """Whether a timed step may be due (cheap, no lock)."""
+        if not self.rolling:  # the envelope key shares the timetable file but never moves with it
+            return False
         now = self.clock()
         nxt, retiring = self.state.get("next"), self.state.get("retiring")
         if nxt and now >= nxt["sign_at"]:
