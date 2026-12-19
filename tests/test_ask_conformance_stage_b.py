@@ -53,7 +53,9 @@ def test_row_86_one_time_code_is_the_code_of_a_real_open_invite(seeded):
     try:
         invites = AccountsInvites(store)
         assert [i["note"] for i in invites.open_invites()].count(ONE_TIME_NOTE) == 1
-        assert invites._claim(second, "invite") is not None and invites._claim(first, "invite") is None
+        assert (
+            invites._claim(second, "invite") is not None and invites._claim(first, "invite") is None
+        )
     finally:
         store.db.close()
     assert leaves_state(CASES["86"])
