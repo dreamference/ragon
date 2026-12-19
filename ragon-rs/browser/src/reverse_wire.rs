@@ -1611,6 +1611,7 @@ mod tests {
     }
 
     // A connected stream socket exercises read, write, timeout and shutdown without a listener.
+    // Production passes a real TcpStream; the tests convert a UnixStream pair into one here.
     #[cfg(unix)]
     fn socket_pair() -> (std::net::TcpStream, std::net::TcpStream) {
         use std::os::fd::OwnedFd;
