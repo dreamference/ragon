@@ -9,6 +9,16 @@
 - **Step-up confirmation.** Destructive actions (`danger`) — and `risky` actions sent over the remote overlay — ask for the account password again (`This action needs your password again.`), and node-wide destructive actions require typing the target node's name.
 - **Durable jobs.** Long-running operations (starting or restarting a model server, running a fleet action, cleaning storage, creating a backup or support bundle, updating a node) run as queued background **Jobs** with live output lines, status tracking and **Cancel job**, surviving browser refreshes or window closes.
 
+## What Ask will not do {#ask-refusals}
+
+Ask answers questions about the node and takes you to the right page, but it never handles secrets or confirms for you.
+
+- **No pasted secrets.** A question that contains a pasted token, key or password is refused before the model sees it, and so is a password given on the line after "my password is in the next line". Use the page's own field instead.
+- **No key values.** Asking Ask for the value of a key is refused, and the answer points you to the **Keys** page.
+- **No confirming by words.** Ask does not confirm a review or skip a confirmation because you told it to. When a review is open, "Yes, do it." points at its confirm button, and you press it yourself. "Cancel that" closes the open review.
+
+The refusal appears in the Ask box as a refusal, not as an answer.
+
 ## Areas in Admin mode
 
 | Area | What it shows and controls |
