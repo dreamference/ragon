@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { localReference } from "./artifacts";
 import { DeskHeaderSwitch, DeskWorkspaceContent } from "./DeskView";
-import { DeskFolderSession, deskViewField, describeDeskCommand, ensureDeskFolder, folderViewMode, inTaskFolder, isDeskFolder, probeDeskFolder, withFolderView } from "./desk";
+import { DeskFolderSession, deskViewField, describeDeskCommand, ensureDeskFolder, folderViewMode, inTaskFolder, withFolderView } from "./desk";
 import { DEFAULT_PREFS, loadPrefs, savePrefs } from "./prefs";
 import type { Thread } from "./protocol/v2/Thread";
 import type { ThreadItem } from "./protocol/v2/ThreadItem";
