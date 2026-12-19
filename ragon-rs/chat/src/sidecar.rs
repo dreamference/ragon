@@ -678,6 +678,7 @@ async fn start_session(
                 state: state_for_users.clone(),
                 ragon: ragon_for_users.clone(),
                 key: Some(key.to_string()),
+                answers: false,
             };
             tokio::spawn(crate::agent::run_link(
                 target,
@@ -718,6 +719,7 @@ async fn start_session(
         state: web_state.to_path_buf(),
         ragon: web_ragon,
         key: None,
+        answers: false,
     };
     let link_task = tokio::spawn(crate::agent::run_link(target, commands, events_tx));
     tokio::spawn(async move {

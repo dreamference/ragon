@@ -4,8 +4,7 @@
 //! The adapter is the bot account `@ragon:<server name>`. It opens an unencrypted direct room
 //! with each allowed user (everything is on this machine, so end-to-end encryption would protect
 //! only against the machine that reads every message to answer it: §5.4), accepts invites from
-//! allowed users only, leaves encrypted rooms, treats a room with a third member as a group
-//! (only the messages that tag the bot reach the hub, as `Inbound::Group`), long-polls `/sync`,
+//! allowed users only, leaves encrypted rooms and rooms with a third member, long-polls `/sync`,
 //! shows "typing" while a turn runs, and answers approvals from ✅/❌ reactions or a `yes`/`no`
 //! reply (the hub reads the replies).
 
@@ -30,8 +29,6 @@ use crate::store::MatrixState;
 
 /// The bridge splits Matrix messages here (an event may be 64 KB in all).
 pub const MESSAGE_LIMIT: usize = 16_000;
-/// A tagged group message goes into the model cut at this many characters (GR-12).
-pub const GROUP_TEXT_LIMIT: usize = 8_000;
 const SYNC_TIMEOUT_MS: u64 = 30_000;
 const TYPING_RENEW: Duration = Duration::from_secs(20);
 
@@ -291,25 +288,6 @@ impl MatrixApi {
         answer.get("room_id").and_then(Value::as_str).map(str::to_string).ok_or(MatrixError { errcode: "M_UNKNOWN".to_string(), error: "no room id".to_string() })
     }
 
-    /// How many users are joined to `room` now, from the homeserver itself (not from a sync's
-    /// summary, which a later sync leaves out when nothing changed).
-    pub async fn joined_count(&self, room: &str) -> Result<usize, MatrixError> {
-        let path = format!("/_matrix/client/v3/rooms/{}/joined_members", encode(room));
-        let answer = self.request(reqwest::Method::GET, &path, None, Self::short()).await?;
-        answer
-            .get("joined")
-            .and_then(Value::as_object)
-            .map(serde_json::Map::len)
-            .ok_or(MatrixError { errcode: "M_UNKNOWN".to_string(), error: "no member list".to_string() })
-    }
-
-    /// The sender of one event of `room`, as the homeserver records it.
-    pub async fn event_sender(&self, room: &str, event: &str) -> Result<String, MatrixError> {
-        let path = format!("/_matrix/client/v3/rooms/{}/event/{}", encode(room), encode(event));
-        let answer = self.request(reqwest::Method::GET, &path, None, Self::short()).await?;
-        answer.get("sender").and_then(Value::as_str).map(str::to_string).ok_or(MatrixError { errcode: "M_UNKNOWN".to_string(), error: "no sender".to_string() })
-    }
-
     pub async fn sync(&self, since: Option<&str>) -> Result<Value, MatrixError> {
         let filter = json!({
             "presence": { "not_types": ["*"] },
@@ -348,27 +326,6 @@ fn without_reply_fallback(body: &str) -> String {
     body.split_once("\n\n").map(|(_, rest)| rest.to_string()).unwrap_or_default()
 }
 
-/// Whether `id` is a Matrix user id as the group model stores it: `@local:server`, no spaces or
-/// control characters, at most 128 bytes. Anything else is not forwarded as a group sender.
-fn user_id_ok(id: &str) -> bool {
-    id.len() <= 128 && id.starts_with('@') && id.contains(':') && !id.chars().any(|c| c.is_control() || c.is_whitespace())
-}
-
-/// Whether the message is an edit (`m.replace`): an edit is never a new message and never a tag,
-/// so a stranger cannot add the bot's mention to an old message afterwards (GR-3).
-fn is_edit(content: &Value) -> bool {
-    content.pointer("/m.relates_to/rel_type").and_then(Value::as_str) == Some("m.replace") || content.get("m.new_content").is_some()
-}
-
-/// The event a message really replies to: not the fallback a thread message carries.
-fn reply_target(content: &Value) -> Option<&str> {
-    let relates = content.get("m.relates_to")?;
-    if relates.get("is_falling_back").and_then(Value::as_bool).unwrap_or(false) {
-        return None;
-    }
-    relates.pointer("/m.in_reply_to/event_id").and_then(Value::as_str)
-}
-
 /// The approval a reaction answers: ✅ or 👍 approves (the first option), ❌ or 👎 declines (the last).
 fn reaction_choice(key: &str, options: usize) -> Option<usize> {
     let key = key.trim_end_matches('\u{fe0f}');
@@ -386,8 +343,6 @@ pub struct Syncer {
     posted: Posted,
     /// Whether the node has accounts: then a sender also needs a binding (`ragon pair matrix`).
     accounts: bool,
-    /// Joined-member counts of the rooms seen, so a room's kind survives a sync with no summary.
-    sizes: Mutex<HashMap<String, usize>>,
 }
 
 impl Syncer {
@@ -488,14 +443,12 @@ impl Syncer {
                 self.refuse_encrypted(room).await;
                 continue;
             }
-            // A room with more than two members is a group (MESSENGER_GROUPS GR-3, GR-4). Its size is
-            // the sync's summary, else the homeserver's member list; when neither can be read the
-            // room is skipped, never taken for a one-to-one chat.
-            let Some(size) = self.room_size(room, data).await else { continue };
-            if size > 2 {
-                if !first {
-                    self.group_events(config, room, data).await;
-                }
+            if data.pointer("/summary/m.joined_member_count").and_then(Value::as_u64).is_some_and(|count| count > 2) {
+                let _ = self
+                    .api
+                    .send(room, json!({ "msgtype": "m.notice", "body": "Ragon talks one to one only, so it is leaving this room." }))
+                    .await;
+                self.api.leave(room).await;
                 continue;
             }
             if first {
@@ -579,72 +532,6 @@ impl Syncer {
                     _ => {}
                 }
             }
-        }
-    }
-
-    /// The joined-member count of `room`: the sync's summary when it carries one, the cached count
-    /// when no member event came with this sync, else the homeserver's list.
-    async fn room_size(&self, room: &str, data: &Value) -> Option<usize> {
-        let summary = data.pointer("/summary/m.joined_member_count").and_then(Value::as_u64).map(|n| usize::try_from(n).unwrap_or(usize::MAX));
-        let membership_changed = ["state", "timeline"].iter().any(|section| {
-            data.pointer(&format!("/{section}/events"))
-                .and_then(Value::as_array)
-                .is_some_and(|events| events.iter().any(|e| e.get("type").and_then(Value::as_str) == Some("m.room.member")))
-        });
-        let mut sizes = self.sizes.lock().await;
-        if let Some(count) = summary {
-            sizes.insert(room.to_string(), count);
-            return Some(count);
-        }
-        if !membership_changed && let Some(count) = sizes.get(room) {
-            return Some(*count);
-        }
-        sizes.remove(room);
-        match self.api.joined_count(room).await {
-            Ok(count) => {
-                sizes.insert(room.to_string(), count);
-                Some(count)
-            }
-            Err(err) => {
-                eprintln!("ragon chat: Matrix: could not count the members of {room}: {err}");
-                None
-            }
-        }
-    }
-
-    /// The tagged messages of a group room, handed to the hub as `Inbound::Group` (GR-3): the
-    /// sender is the homeserver's own `sender` field, never a display name. Anything that is not
-    /// a tagged plain-text message from another user is dropped here unread: untagged messages,
-    /// edits, the bot's own, files, reactions.
-    async fn group_events(&self, config: &MatrixConfig, room: &str, data: &Value) {
-        let Some(timeline) = data.pointer("/timeline/events").and_then(Value::as_array) else { return };
-        for event in timeline {
-            let sender = event.get("sender").and_then(Value::as_str).unwrap_or_default();
-            if sender == config.user_id || !user_id_ok(sender) || event.get("type").and_then(Value::as_str) != Some("m.room.message") {
-                continue;
-            }
-            let content = &event["content"];
-            if content.get("msgtype").and_then(Value::as_str) != Some("m.text") || is_edit(content) {
-                continue;
-            }
-            let mentioned = content
-                .pointer("/m.mentions/user_ids")
-                .and_then(Value::as_array)
-                .is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(config.user_id.as_str())));
-            let tagged = if mentioned {
-                true
-            } else if let Some(target) = reply_target(content) {
-                // A reply counts only when the homeserver says the bot sent what it answers.
-                self.api.event_sender(room, target).await.is_ok_and(|from| from == config.user_id)
-            } else {
-                false
-            };
-            if !tagged {
-                continue;
-            }
-            let body = content.get("body").and_then(Value::as_str).unwrap_or_default();
-            let text: String = without_reply_fallback(body).trim().chars().take(GROUP_TEXT_LIMIT).collect();
-            let _ = self.hub.send(Inbound::Group { chat: chat_key(room), sender: sender.to_string(), tagged, text });
         }
     }
 
@@ -774,7 +661,7 @@ pub(crate) async fn start_client(
 pub fn pair_for_tests(api: MatrixApi, dir: PathBuf, user_id: &str, hub: mpsc::UnboundedSender<Inbound>) -> (Syncer, Renderer) {
     let posted: Posted = Arc::default();
     let renderer = Renderer { api: api.clone(), user_id: user_id.to_string(), posted: posted.clone(), typing: Mutex::default() };
-    (Syncer { api, dir, hub, posted, accounts: true, sizes: Mutex::default() }, renderer)
+    (Syncer { api, dir, hub, posted, accounts: true }, renderer)
 }
 
 #[cfg(test)]

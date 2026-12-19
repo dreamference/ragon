@@ -118,6 +118,7 @@ fn private_file(path: &Path, options: &mut OpenOptions) -> io::Result<File> {
 }
 
 fn valid_chat(chat: &str) -> bool {
+    if let Some(id) = crate::wecom::group_of(chat) { return crate::wecom::valid_id(id); }
     chat.split_once(':').is_some_and(|(messenger, id)| MESSENGERS.contains(&messenger) && valid_id(id))
 }
 
@@ -129,6 +130,8 @@ impl PendingAudit {
     fn valid(&self) -> bool {
         valid_chat(&self.chat) && match self.change.as_str() {
             "allow" | "disallow" => self.user.is_empty(),
+            "folder-set" => valid_folder(&self.user),
+            "folder-clear" => self.user.is_empty(),
             "member-add" | "member-remove" => valid_id(&self.user),
             _ => false,
         }
@@ -204,9 +207,12 @@ impl Groups {
         if bytes.len() > MAX_STORE_BYTES {
             return Err(invalid_store());
         }
-        let groups: Groups = serde_json::from_slice(&bytes).map_err(|_| invalid_store())?;
+        let mut groups: Groups = serde_json::from_slice(&bytes).map_err(|_| invalid_store())?;
+        // Older files could list these messengers despite their one-to-one-only delivery.
+        groups.allowed.retain(|chat, _| has_group_delivery(chat));
+        groups.told.retain(|chat| has_group_delivery(chat));
         if groups.allowed.iter().any(|(chat, group)| {
-            !valid_chat(chat) || !valid_name(&group.name) || group.members.iter().any(|id| !valid_id(id))
+            !valid_chat(chat) || !valid_name(&group.name) || group.folder.as_deref().is_some_and(|p| !valid_folder(p)) || group.thread.as_deref().is_some_and(|id| !valid_id(id) || group.folder.is_none()) || group.members.iter().any(|id| !valid_id(id))
         }) || groups.told.iter().any(|chat| !valid_chat(chat) || groups.allowed.contains_key(chat))
             || groups.pending.as_ref().is_some_and(|record| !record.valid())
         {
@@ -412,6 +418,8 @@ impl Groups {
                 Change::Disallow { chat } => (groups.disallow(chat), "disallow", chat, ""),
                 Change::AddMember { chat, user } => (groups.add_member(chat, user), "member-add", chat, user.trim()),
                 Change::RemoveMember { chat, user } => (groups.remove_member(chat, user), "member-remove", chat, user.trim()),
+                Change::SetFolder { chat, folder } => (groups.set_folder(chat, Some(folder)), "folder-set", chat, folder.trim()),
+                Change::ClearFolder { chat } => (groups.set_folder(chat, None), "folder-clear", chat, ""),
             };
             if done {
                 let log = PendingAudit::log(dir)?;
@@ -500,7 +508,7 @@ mod tests {
             assert!(!Groups::default().clone().mark_told(chat), "no line is said in {chat}");
         }
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("groups.json"), r#"{"allowed":{"wechat:~g1":{"name":"x","members":["u"]},"kakao:g2":{"name":"y","members":[]},"wecom:~g3":{"name":"z","members":[]}}}"#).unwrap();
+        std::fs::write(dir.join("groups.json"), r#"{"told":[],"allowed":{"wechat:~g1":{"name":"x","members":["u"]},"kakao:g2":{"name":"y","members":[]},"wecom:~g3":{"name":"z","members":[]}}}"#).unwrap();
         let groups = Groups::load(&dir);
         assert!(!groups.is_allowed("wechat:~g1") && !groups.is_allowed("kakao:g2"), "a hand-edited entry is not an allowance");
         assert!(groups.group("wechat:~g1").is_none());

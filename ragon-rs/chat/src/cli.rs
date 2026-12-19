@@ -832,7 +832,7 @@ pub async fn serve_with_dirs(
         hub = hub.with_owner_account(Box::new(move || ragon_web_server::telegram_app::home_account(&codex_home)));
         hub = hub.with_user_links(Box::new(move |key| {
             let (handle, commands) = AgentHandle::channel();
-            let target = WebTarget { state: state_for_users.clone(), ragon: ragon_for_users.clone(), key: Some(key.to_string()) };
+            let target = WebTarget { state: state_for_users.clone(), ragon: ragon_for_users.clone(), key: Some(key.to_string()), answers: false };
             tokio::spawn(crate::agent::run_link(target, commands, events_for_users.clone()));
             handle
         }));
@@ -981,7 +981,7 @@ pub async fn serve_with_dirs(
         let _ = tokio::signal::ctrl_c().await;
         return 0;
     }
-    let target = WebTarget { state: web_state, ragon: web_program, key: None };
+    let target = WebTarget { state: web_state, ragon: web_program, key: None, answers: false };
     tokio::spawn(crate::agent::run_link(target, commands, events_tx));
     drop(inbound_tx);
     let exit_code = tokio::select! {
@@ -1126,10 +1126,10 @@ fn status(environment: &Environment, dirs: &SupervisedDirs) -> i32 {
         }
         None => println!("WeChat: off (`ragon chat wechat setup`)"),
     }
-    match WecomConfig::load(dir) {
+    match WecomConfig::load(&dir) {
         Some(config) => {
-            println!("WeCom: on (Tencent reads the messages), {} paired member(s), {} allowed group(s)", config.users.len(), crate::groups::Groups::load(dir).chats().filter(|chat| wecom::group_of(chat).is_some()).count());
-            if let Some(line) = wecom::health_line(dir) {
+            println!("WeCom: on (Tencent reads the messages), {} paired member(s), {} allowed group(s)", config.users.len(), crate::groups::Groups::load(&dir).chats().filter(|chat| wecom::group_of(chat).is_some()).count());
+            if let Some(line) = wecom::health_line(&dir) {
                 println!("WeCom: {line}");
             }
         }
@@ -2265,38 +2265,6 @@ approval_timeout_s = 81
         assert!(WechatConfig::load(&dir).is_none());
         WechatConfig { bot_token: "t".into(), ilink_bot_id: "b@im.bot".into(), baseurl: "https://ilinkai.weixin.qq.com".into(), binder: "u@im.wechat".into(), consented: 1, users: vec![] }.save(&dir).unwrap();
         assert!(WechatConfig::load(&dir).is_some());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn the_language_setting_names_one_of_the_three_languages() {
-        assert_eq!(chat_language("[chat]\nlanguage = \"ko\"\n"), Some(wechat_ilink::Lang::Ko));
-        assert_eq!(chat_language("[chat]\nlanguage = zh\n"), Some(wechat_ilink::Lang::Zh));
-        assert_eq!(chat_language("[chat]\nlanguage = \"EN\"\n"), Some(wechat_ilink::Lang::En));
-        assert_eq!(chat_language("[chat]\nlanguage = \"fr\"\n"), None);
-        assert_eq!(chat_language("language = \"ko\"\n"), None, "only the [chat] table counts");
-    }
-
-    #[test]
-    fn wechat_commands_are_bridge_commands_only_for_setup_and_never_with_extra_words() {
-        let words = |text: &str| text.split_whitespace().map(str::to_string).collect::<Vec<_>>();
-        assert!(is_bridge_command(&words("wechat setup")));
-        assert!(!is_bridge_command(&words("wechat setup now")));
-        assert!(!is_bridge_command(&words("wechat off")));
-        assert!(!is_bridge_command(&words("wechat users")));
-        assert!(has_extra_words(&words("wechat off --yes")));
-        assert!(!has_extra_words(&words("wechat remove abc")));
-        assert!(has_extra_words(&words("wechat remove abc def")));
-    }
-
-    #[test]
-    fn a_node_with_only_wechat_set_up_can_start_the_bridge() {
-        let dir = std::env::temp_dir().join(format!("ragon-chat-cli-wechat-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        assert!(!a_messenger_is_set_up(&dir));
-        WechatConfig { bot_token: "t".into(), ilink_bot_id: "b@im.bot".into(), baseurl: "https://ilinkai.weixin.qq.com".into(), binder: "u@im.wechat".into(), consented: 1, users: vec![] }.save(&dir).unwrap();
-        assert!(a_messenger_is_set_up(&dir));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

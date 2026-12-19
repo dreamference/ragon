@@ -150,8 +150,30 @@ fn rig_full(tag: &str, accounts: bool, airgapped: bool, answers: Option<(Arc<Mut
                 AgentCommand::Web { path, body, reply } => {
                     log.lock().unwrap().push((format!("web {path}"), body.unwrap_or(Value::Null)));
                     let thread = path.strip_prefix("/api/airgapped?thread=").unwrap_or_default();
-                    let answer = level_for_agent.lock().unwrap().clone();
-                    let _ = if answer == "none" { reply.send(Err("no answer".to_string())) } else { reply.send(Ok(json!({ "level": answer, "thread": thread }))) };
+                    let answer = match path.as_str() {
+                        "/api/automations" => {
+                            let stale = log.lock().unwrap().iter().filter(|(method, _)| method == "web /api/automations").count() > 1;
+                            json!({ "automations": [
+                            { "id": "moving", "file": { "cwds": [if stale { "/srv/other" } else { "/srv/project" }] } },
+                            { "id": "mine", "file": { "cwds": ["/srv/project"] } },
+                            { "id": "mixed", "file": { "cwds": ["/srv/project", "/srv/other"] } },
+                            { "id": "empty", "file": { "cwds": [] } },
+                            { "id": "other", "file": { "cwds": ["/srv/elsewhere"] } },
+                            { "id": "foreign", "foreign": true, "file": { "cwds": ["/srv/project"] } } ] }) },
+                        _ => {
+                            let level = level_for_agent.lock().unwrap().clone();
+                            if level == "none" {
+                                let _ = reply.send(Err("no answer".to_string()));
+                                continue;
+                            }
+                            json!({ "level": level, "thread": thread })
+                        }
+                    };
+                    let _ = reply.send(Ok(answer));
+                }
+                AgentCommand::WebRequest { method, path, body, reply } => {
+                    log.lock().unwrap().push((format!("web {path}"), json!({ "method": method, "body": body })));
+                    let _ = reply.send(Ok(json!({})));
                 }
                 AgentCommand::MadeFiles { thread, reply, .. } => {
                     log.lock().unwrap().push(("made_files".to_string(), json!({ "threadId": thread })));
@@ -166,6 +188,35 @@ fn rig_full(tag: &str, accounts: bool, airgapped: bool, answers: Option<(Arc<Mut
     config.draft_interval = std::time::Duration::from_millis(10);
     let air_for_hub = air.clone();
     let mut hub = Hub::new(config, agent, Box::new(move || air_for_hub.load(std::sync::atomic::Ordering::SeqCst)));
+    if let Some((log, replies)) = answers {
+        let (link, mut commands) = AgentHandle::channel();
+        tokio::spawn(async move {
+            let mut threads = 0;
+            while let Some(command) = commands.recv().await {
+                match command {
+                    AgentCommand::Request { method, params, reply } => {
+                        log.lock().unwrap().push((method.clone(), params.clone()));
+                        let result = match method.as_str() {
+                            "thread/start" => {
+                                threads += 1;
+                                Ok(json!({ "thread": { "id": format!("an{threads}") } }))
+                            }
+                            "turn/start" => Ok(json!({ "turn": { "id": "tu1", "status": "inProgress", "items": [] } })),
+                            _ => Ok(json!({})),
+                        };
+                        let _ = reply.send(result);
+                    }
+                    AgentCommand::MadeFiles { thread, reply, .. } => {
+                        log.lock().unwrap().push(("made_files".to_string(), json!({ "threadId": thread })));
+                        let _ = reply.send(Ok(Vec::new()));
+                    }
+                    AgentCommand::Respond { id, result } => replies.lock().unwrap().push((id, result)),
+                    _ => {}
+                }
+            }
+        });
+        hub = hub.with_answers_link(link);
+    }
     if accounts {
         let closed: Box<dyn Fn(&str) -> AgentHandle + Send + Sync> = Box::new(|_| AgentHandle::channel().0);
         hub = hub.with_user_links(closed);
@@ -731,4 +782,8 @@ async fn a_strangers_turn_does_not_survive_a_reconnection() {
     let seen = answers.lock().unwrap().clone();
     assert!(seen.iter().all(|(m, _)| m != "thread/resume" && m != "thread/turns/list"), "the answers link cannot resume or read a thread: {seen:?}");
     assert!(rig.params("thread/resume").iter().all(|p| p["threadId"] != "an1"));
+}
+
+async fn settle() {
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 }

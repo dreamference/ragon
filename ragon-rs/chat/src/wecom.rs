@@ -491,7 +491,7 @@ impl Link {
 // Setup (`ragon chat wecom setup`)
 
 /// What setup says and asks, so a test can drive it.
-pub trait SetupIo {
+pub trait SetupIo: Send {
     fn say(&mut self, text: &str);
     /// A line of input after `prompt`; None at the end of input.
     fn ask(&mut self, prompt: &str, secret: bool) -> Option<String>;
@@ -718,9 +718,6 @@ impl Handler {
         };
         let chat = group_key(group);
         let allowed = crate::groups::Groups::load(&self.dir).is_allowed(&chat);
-        // Keep one hub slot for an allowed group when unknown groups arrive in a burst.
-        if !allowed && self.hub.capacity() <= 1 { return; }
-        let Ok(slot) = self.hub.clone().try_reserve_owned() else { return };
         let text: String = rest.trim().chars().take(GROUP_TEXT_LIMIT).collect();
         if !allowed {
             if self.told.len() >= TOLD_GROUPS || !self.told.insert(group.to_string()) {

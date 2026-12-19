@@ -613,14 +613,6 @@ impl Open {
     }
 }
 
-impl Open {
-    /// A question that takes any text (its only option is the decline): a typed answer is the
-    /// user's own words and must reach the hub untouched.
-    fn free_text(&self) -> bool {
-        self.options == 1
-    }
-}
-
 /// What the poller and the renderer share: the latest `context_token` of each paired chat, and
 /// the open approvals with their codes.
 #[derive(Default)]

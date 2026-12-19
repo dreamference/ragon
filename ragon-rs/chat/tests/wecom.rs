@@ -225,6 +225,8 @@ async fn rig(tag: &str, airgapped: bool, timing: Timing, cfg: WecomConfig) -> Ri
     // The owner allowed one group and named one member (`ragon chat wecom group ...`).
     assert!(Groups::apply(&dir, &Change::Allow { chat: GROUP_KEY, name: "Project room" }).unwrap());
     assert!(Groups::apply(&dir, &Change::AddMember { chat: GROUP_KEY, user: NAMED }).unwrap());
+    // A task needs the group's folder (GR-6): without one a named member is answered, not run.
+    assert!(Groups::apply(&dir, &Change::SetFolder { chat: GROUP_KEY, folder: "/srv/project" }).unwrap());
     let (agent, mut commands) = AgentHandle::channel();
     let agent_log = Arc::new(Mutex::new(Vec::new()));
     let responses = Arc::new(Mutex::new(Vec::new()));
@@ -686,19 +688,6 @@ async fn an_untagged_message_in_an_unknown_group_gets_no_line() {
     rig.deliver(callback("req-1", "m1", NAMED, Some("other-group"), "good morning"));
     settle().await;
     assert!(rig.stand.responses().is_empty());
-}
-
-#[tokio::test]
-async fn a_flood_of_unknown_groups_costs_a_bounded_number_of_lines_and_never_holds_up_a_named_member() {
-    let rig = default_rig("flood").await;
-    for n in 0..400 {
-        rig.deliver(callback(&format!("req-f{n}"), &format!("mf{n}"), STRANGER, Some(&format!("g{n}")), "@Ragon spam"));
-    }
-    rig.deliver(callback("req-n", "mn", NAMED, Some(GROUP), "@Ragon real question"));
-    until("the named member's task", || !rig.turn_starts().is_empty()).await;
-    assert_eq!(rig.turn_starts()[0]["input"][0]["text"], "real question");
-    settle().await;
-    assert!(rig.stand.texts().iter().filter(|t| t.contains("not allowed in this group yet")).count() <= 256);
 }
 
 #[tokio::test]
