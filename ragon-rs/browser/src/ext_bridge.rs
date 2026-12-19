@@ -32,6 +32,8 @@ const GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 pub enum LinkError {
     /// The peer did not look like the paired extension; nothing was accepted from it.
     Rejected(&'static str),
+    /// The peer passed the upgrade checks but did not prove the secret.
+    BadProof,
     /// Too many failed attempts since pairing; pair again.
     Locked,
     /// The link broke the protocol or the deadline passed; it is closed.
@@ -206,8 +208,13 @@ impl ExtensionServer {
             }
         };
         stream.set_nonblocking(false).map_err(|_| LinkError::Closed("socket"))?;
-        let result = ExtensionLink::handshake(stream, self.port, &self.token, deadline);
-        if result.is_err() {
+        // a silent connection holds the single accept loop for 5 s at most
+        let handshake_by = deadline.min(Instant::now() + Duration::from_secs(5));
+        let result = ExtensionLink::handshake(stream, self.port, &self.token, handshake_by);
+        // Only a peer that got as far as a wrong proof counts toward the lock: a web page's
+        // loopback connection (wrong Origin, Host or path) fails before any secret is involved
+        // and must not be able to lock the pairing.
+        if matches!(result, Err(LinkError::BadProof)) {
             self.failures += 1;
         }
         result
@@ -290,7 +297,8 @@ impl ExtensionLink {
             && cnonce.len() == 32
             && cnonce.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase());
         if !well_formed || !same(mac, &hmac_sha256_hex(token, &format!("ext|{nonce}|{cnonce}"))) {
-            return Err(link.fail("peer does not know the pairing secret"));
+            let _ = link.fail("peer does not know the pairing secret");
+            return Err(LinkError::BadProof);
         }
         let mine = hmac_sha256_hex(token, &format!("srv|{nonce}|{cnonce}"));
         link.send(&json!({ "type": "welcome", "mac": mine }).to_string(), deadline)?;
@@ -797,7 +805,7 @@ mod tests {
                 let mut e = Ext::connect(port, Some(EXT_ORIGIN), None, WS_PATH).unwrap();
                 e.handshake(&"00".repeat(32))
             });
-            assert!(matches!(srv.accept(soon()), Err(LinkError::Rejected(_))));
+            assert!(matches!(srv.accept(soon()), Err(LinkError::BadProof)));
             assert!(!t.join().unwrap());
         }
         let t = thread::spawn(move || {
@@ -807,6 +815,24 @@ mod tests {
         assert!(matches!(srv.accept(soon()), Err(LinkError::Locked)));
         drop(srv);
         let _ = t.join();
+    }
+
+    #[test]
+    fn web_page_connections_cannot_lock_the_pairing() {
+        let mut srv = ExtensionServer::bind_with(TOKEN.to_owned()).unwrap();
+        let port = srv.port();
+        for _ in 0..(MAX_FAILED_HANDSHAKES * 2) {
+            let t = thread::spawn(move || Ext::connect(port, Some("https://evil.example"), None, WS_PATH).unwrap().head());
+            assert!(matches!(srv.accept(soon()), Err(LinkError::Rejected(_))));
+            t.join().unwrap();
+        }
+        let t = thread::spawn(move || {
+            let mut e = Ext::connect(port, Some(EXT_ORIGIN), None, WS_PATH).unwrap();
+            assert!(e.handshake(TOKEN));
+            e
+        });
+        assert!(srv.accept(soon()).is_ok());
+        t.join().unwrap();
     }
 
     #[test]
