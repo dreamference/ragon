@@ -33,6 +33,7 @@ AUTH_PRIMARY: Final[str] = "primary"
 # The TXT record keys `update()` checks in the installed file.
 NODE_RECORD: Final[str] = "node"
 MAIN_RECORD: Final[str] = "main"
+ADVISOR_RECORD: Final[str] = "advisor"
 
 
 class NodeServiceFile:
@@ -56,6 +57,7 @@ class NodeServiceFile:
         auth_primary: bool = False,
         platform: str | None = None,
         display_name: str | None = None,
+        advisor: bool = False,
     ) -> str:
         """Renders the service file.
 
@@ -75,6 +77,8 @@ class NodeServiceFile:
                 (specs/DREAMFERENCE_AUTH.md §7).
             platform: The node's GPU platform (`gb10`, `strix-halo-linux`); None leaves it out.
             display_name: Optional name set explicitly for bridge refusal messages.
+            advisor: Whether the node's model has role `advisor`; adds `advisor=1` and takes
+                `main=1` out, so a client never picks the node as its coder.
 
         Returns:
             str: The file's exact text. The instance name is the host name (`%h`).
@@ -87,7 +91,9 @@ class NodeServiceFile:
         if search_port is not None:
             records.append(f"search={search_port}")
         records.append(f"state={state}")
-        if main:
+        if advisor:
+            records.append("advisor=1")
+        elif main:
             records.append("main=1")
         if remote:
             records.append(f"remote={remote}")
@@ -233,6 +239,7 @@ class NodeServiceFile:
         forge: object = KEEP,
         auth_primary: bool | None = None,
         platform: object = KEEP,
+        advisor: bool | None = None,
     ) -> bool | None:
         """Changes records of the installed file and leaves the others as they are.
 
@@ -247,6 +254,7 @@ class NodeServiceFile:
             forge: The forge's (role, port), or None to stop advertising it; `KEEP` leaves it.
             auth_primary: Whether `auth=primary` is advertised; None leaves it as it is.
             platform: The node's GPU platform, or None to stop advertising it; `KEEP` leaves it.
+            advisor: Whether `advisor=1` is advertised; None leaves it as it is.
 
         Returns:
             Optional[bool]: None when the node is not advertised (nothing to do), True when the
@@ -284,6 +292,7 @@ class NodeServiceFile:
             if platform is KEEP
             else (str(platform) if platform else None),
             display_name=current.get(DISPLAY_NAME_RECORD),
+            advisor=(ADVISOR_RECORD in current) if advisor is None else advisor,
         )
         try:
             if cls.service_path.read_text(encoding="utf-8") == text:
