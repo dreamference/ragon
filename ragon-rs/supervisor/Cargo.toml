@@ -9,7 +9,7 @@
 # supervisor) are the macOS parts. A crate of its own so
 # `cargo test` in a copy of this folder needs no Codex workspace; versions are the Codex
 # workspace's, so building inside it adds no second copy of any crate. The launcher runs it on
-# Windows and macOS (src/supervisor_windows.rs, src/supervisor_macos.rs, `ragon server ...`).
+# Windows and macOS (src/supervisor_windows.rs, src/supervisor_macos.rs, src/node_job_macos.rs, `ragon server ...`).
 [package]
 name = "ragon-supervisor"
 version = "0.1.0"

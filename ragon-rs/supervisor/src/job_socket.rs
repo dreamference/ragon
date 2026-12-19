@@ -1,0 +1,399 @@
+//! The supervisor's local Unix socket for node jobs (specs/DREAMFERENCE_MAC_NODE.md §4.5):
+//! `ragon node serve-job` (started by sshd as the job user) hands requests over this socket to the
+//! running supervisor instead of writing into the node's state folder itself. Only connections from
+//! the configured job user's uid (or the supervisor's own uid when none is named) are served,
+//! checked by peer credentials whatever the file's mode.
+//!
+//! Every request is one line (`submit`, `list`, `status`, `logs`, `fetched`, `cancel`); the answer
+//! starts with `ok` or `error <percent-encoded reason>`, backed by the shared [`Store`].
+
+use std::fs::{self, File};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
+
+use crate::job_cli;
+use crate::job_exec;
+use crate::jobs::{self, NodePolicy, OUTPUT_LOG, Store};
+use crate::json::{self, Value};
+
+/// The default socket file name inside the jobs folder.
+pub const SOCKET_NAME: &str = "supervisor.sock";
+
+/// Maximum unix domain socket path length with margin (`sun_path` is 104 bytes on macOS).
+pub const MAX_SOCKET_PATH_LEN: usize = 100;
+
+/// Percent-encodes everything outside a plain ASCII token so an error reason fits on one word.
+pub fn encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for b in text.bytes() {
+        if b.is_ascii_alphanumeric() || b"._/-=:,+@".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// The inverse of [`encode`]; malformed escapes stay as written.
+pub fn decode(word: &str) -> String {
+    let bytes = word.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3])
+            && let Ok(v) = u8::from_str_radix(hex, 16)
+        {
+            out.push(v);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn answer_error(reason: &str) -> Vec<u8> {
+    format!("error {}\n", encode(reason)).into_bytes()
+}
+
+/// Wakes the job runner as soon as a submission or cancel arrives on the socket.
+#[derive(Default)]
+pub struct Wake {
+    state: Mutex<bool>,
+    cvar: Condvar,
+}
+
+impl Wake {
+    pub fn notify(&self) {
+        let mut pending = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        *pending = true;
+        self.cvar.notify_all();
+    }
+
+    pub fn wait_timeout(&self, timeout: Duration) {
+        let mut pending = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !*pending {
+            let (guard, _) = self.cvar.wait_timeout(pending, timeout).unwrap_or_else(|e| e.into_inner());
+            pending = guard;
+        }
+        *pending = false;
+    }
+}
+
+/// Serves the job store over a Unix domain socket.
+pub struct SocketServer {
+    pub store: Store,
+    /// The only uid served on the socket; None serves the supervisor's own uid.
+    pub job_uid: Option<u32>,
+    /// `xcode-select` checked before accepting a job; defaults to [`NodePolicy::default`]'s.
+    pub xcode_select: Option<PathBuf>,
+    pub wake: Arc<Wake>,
+}
+
+impl SocketServer {
+    pub fn new(store: Store) -> Self {
+        Self {
+            store,
+            job_uid: None,
+            xcode_select: NodePolicy::default().xcode_select,
+            wake: Arc::new(Wake::default()),
+        }
+    }
+
+    /// Answers one request line (without its trailing newline).
+    pub fn handle(&self, line: &str) -> Vec<u8> {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        match words.as_slice() {
+            ["submit", airgap, encoded] => self.submit(airgap, encoded),
+            ["list"] => self.list(),
+            ["status", id] if jobs::is_job_id(id) => match self.store.read(id) {
+                Some(record) => format!("ok\n{}\n", record.to_json()).into_bytes(),
+                None => answer_error("no such job"),
+            },
+            ["fetched", id] if jobs::is_job_id(id) => {
+                if self.store.read(id).is_none() {
+                    return answer_error("no such job");
+                }
+                match self.store.mark_fetched(id, &job_exec::now()) {
+                    Ok(true) => b"ok\n".to_vec(),
+                    Ok(false) => answer_error("the job has not finished"),
+                    Err(e) => answer_error(&e),
+                }
+            }
+            ["cancel", id] if jobs::is_job_id(id) => {
+                if self.store.read(id).is_none() {
+                    return answer_error("no such job");
+                }
+                match self.store.cancel(id, &job_exec::now()) {
+                    Ok(true) => {
+                        self.wake.notify();
+                        b"ok\n".to_vec()
+                    }
+                    Ok(false) => answer_error("the job is not running"),
+                    Err(e) => answer_error(&e),
+                }
+            }
+            ["logs", id] if jobs::is_job_id(id) => self.logs(id, 0),
+            ["logs", id, offset] if jobs::is_job_id(id) => match offset.parse::<u64>() {
+                Ok(off) => self.logs(id, off),
+                Err(_) => answer_error("offset must be a number"),
+            },
+            ["status" | "fetched" | "cancel" | "logs", ..] => answer_error("no such job"),
+            [] => answer_error("empty request"),
+            _ => answer_error("the job socket takes submit, status, logs, list, cancel and fetched"),
+        }
+    }
+
+    fn submit(&self, airgap: &str, encoded: &str) -> Vec<u8> {
+        let parsed = job_cli::base64_url_decode(encoded)
+            .and_then(|bytes| String::from_utf8(bytes).map_err(|_| "the request is not UTF-8".to_string()))
+            .and_then(|text| json::parse(&text).map_err(|e| format!("the request is not JSON: {e}")));
+        let request = match parsed {
+            Ok(request) => request,
+            Err(reason) => return answer_error(&reason),
+        };
+        let policy = NodePolicy {
+            airgap: if airgap == "off" { "off".into() } else { "on".into() },
+            can_airgap: true,
+            xcode_select: self.xcode_select.clone(),
+        };
+        match self.store.submit(&request, &policy, &job_exec::now()) {
+            Ok(record) => {
+                self.wake.notify();
+                format!("ok\n{}\n", record.to_json()).into_bytes()
+            }
+            Err(reason) => answer_error(&reason),
+        }
+    }
+
+    fn list(&self) -> Vec<u8> {
+        job_exec::prune(&self.store, job_exec::unix_now());
+        let mut records = self.store.records();
+        records.sort_by(|a, b| {
+            let key = |r: &Value| r.get("submitted").and_then(Value::as_str).unwrap_or("").to_string();
+            key(a).cmp(&key(b))
+        });
+        let mut out = b"ok\n".to_vec();
+        for record in records {
+            out.extend(job_cli::list_entry(&record).to_json().into_bytes());
+            out.push(b'\n');
+        }
+        out
+    }
+
+    fn logs(&self, id: &str, offset: u64) -> Vec<u8> {
+        if self.store.read(id).is_none() {
+            return answer_error("no such job");
+        }
+        let Ok(dir) = self.store.job_dir(id) else { return answer_error("no such job") };
+        let bytes = match File::open(dir.join(OUTPUT_LOG)) {
+            Ok(mut file) => {
+                if let Err(e) = file.seek(SeekFrom::Start(offset)) {
+                    return answer_error(&e.to_string());
+                }
+                let mut buf = Vec::new();
+                if let Err(e) = file.take(1 << 20).read_to_end(&mut buf) {
+                    return answer_error(&e.to_string());
+                }
+                buf
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => return answer_error(&e.to_string()),
+        };
+        let mut out = format!("ok {}\n", bytes.len()).into_bytes();
+        out.extend(bytes);
+        out
+    }
+
+    /// Binds `socket` (mode 0660) and serves requests until `stop` is set.
+    pub fn serve(self: &Arc<Self>, socket: &Path, stop: &AtomicBool) -> io::Result<()> {
+        if let Some(parent) = socket.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let _ = fs::remove_file(socket);
+        let listener = UnixListener::bind(socket)?;
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(socket, fs::Permissions::from_mode(0o660))?;
+        listener.set_nonblocking(true)?;
+        let allowed = self.job_uid.unwrap_or_else(current_uid);
+        while !stop.load(Ordering::SeqCst) {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    let server = Arc::clone(self);
+                    std::thread::spawn(move || {
+                        let _ = server.serve_one(stream, allowed);
+                    });
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                Err(e) => {
+                    let _ = fs::remove_file(socket);
+                    return Err(e);
+                }
+            }
+        }
+        let _ = fs::remove_file(socket);
+        Ok(())
+    }
+
+    fn serve_one(&self, mut stream: UnixStream, allowed: u32) -> io::Result<()> {
+        stream.set_nonblocking(false)?;
+        let mut line = String::new();
+        BufReader::new(stream.try_clone()?).take(1 << 20).read_line(&mut line)?;
+        if peer_uid(&stream) != Some(allowed) {
+            return stream.write_all(&answer_error("this socket serves the node's job user only"));
+        }
+        stream.write_all(&self.handle(line.trim_end()))
+    }
+}
+
+/// Sends one line over `socket` and reads the full answer.
+pub fn request(socket: &Path, line: &str) -> io::Result<Vec<u8>> {
+    let mut stream = UnixStream::connect(socket)?;
+    stream.write_all(line.as_bytes())?;
+    stream.write_all(b"\n")?;
+    stream.shutdown(std::net::Shutdown::Write)?;
+    let mut out = Vec::new();
+    stream.read_to_end(&mut out)?;
+    Ok(out)
+}
+
+fn split_header(answer: &[u8]) -> Result<(&str, &[u8]), String> {
+    let newline = answer.iter().position(|&b| b == b'\n').unwrap_or(answer.len());
+    let first = std::str::from_utf8(&answer[..newline]).map_err(|_| "non-UTF-8 socket header".to_string())?;
+    let rest = if newline < answer.len() { &answer[newline + 1..] } else { &[][..] };
+    if let Some(reason) = first.strip_prefix("error ") {
+        return Err(decode(reason));
+    }
+    Ok((first, rest))
+}
+
+/// Parses an `ok\n<json>` answer.
+pub fn parse_json_answer(answer: &[u8]) -> Result<Value, String> {
+    let (first, rest) = split_header(answer)?;
+    if first != "ok" {
+        return Err(format!("unexpected answer: {first}"));
+    }
+    let text = std::str::from_utf8(rest).map_err(|_| "non-UTF-8 record".to_string())?;
+    json::parse(text.trim()).map_err(|e| format!("bad JSON answer: {e}"))
+}
+
+/// Parses an `ok\n` answer with no payload.
+pub fn parse_unit_answer(answer: &[u8]) -> Result<(), String> {
+    let (first, _) = split_header(answer)?;
+    if first == "ok" { Ok(()) } else { Err(format!("unexpected answer: {first}")) }
+}
+
+/// Parses an `ok\n<line>\n...` answer (`list`).
+pub fn parse_lines_answer(answer: &[u8]) -> Result<Vec<String>, String> {
+    let (first, rest) = split_header(answer)?;
+    if first != "ok" {
+        return Err(format!("unexpected answer: {first}"));
+    }
+    let text = std::str::from_utf8(rest).map_err(|_| "non-UTF-8 list".to_string())?;
+    Ok(text.lines().filter(|l| !l.trim().is_empty()).map(String::from).collect())
+}
+
+/// Parses an `ok <len>\n<bytes>` answer (`logs`).
+pub fn parse_logs_answer(answer: &[u8]) -> Result<&[u8], String> {
+    let (first, rest) = split_header(answer)?;
+    let Some(size_str) = first.strip_prefix("ok ") else {
+        return Err(format!("unexpected logs answer: {first}"));
+    };
+    let size: usize = size_str.parse().map_err(|_| format!("bad logs size: {size_str}"))?;
+    Ok(&rest[..size.min(rest.len())])
+}
+
+unsafe extern "C" {
+    fn getuid() -> u32;
+}
+
+pub fn current_uid() -> u32 {
+    // SAFETY: getuid has no preconditions and cannot fail.
+    unsafe { getuid() }
+}
+
+#[cfg(any(target_os = "macos", target_os = "freebsd"))]
+pub fn peer_uid(stream: &UnixStream) -> Option<u32> {
+    use std::os::fd::AsRawFd;
+    unsafe extern "C" {
+        fn getpeereid(fd: i32, uid: *mut u32, gid: *mut u32) -> i32;
+    }
+    let (mut uid, mut gid) = (u32::MAX, u32::MAX);
+    // SAFETY: valid socket descriptor and out-pointers.
+    (unsafe { getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) } == 0).then_some(uid)
+}
+
+#[cfg(target_os = "linux")]
+pub fn peer_uid(stream: &UnixStream) -> Option<u32> {
+    use std::os::fd::AsRawFd;
+    #[repr(C)]
+    struct Ucred {
+        pid: i32,
+        uid: u32,
+        gid: u32,
+    }
+    unsafe extern "C" {
+        fn getsockopt(fd: i32, level: i32, name: i32, value: *mut std::ffi::c_void, len: *mut u32) -> i32;
+    }
+    const SOL_SOCKET: i32 = 1;
+    const SO_PEERCRED: i32 = 17;
+    let mut cred = Ucred { pid: 0, uid: u32::MAX, gid: u32::MAX };
+    let mut len = std::mem::size_of::<Ucred>() as u32;
+    // SAFETY: valid descriptor, out-pointer sized as stated.
+    let rc = unsafe {
+        getsockopt(stream.as_raw_fd(), SOL_SOCKET, SO_PEERCRED, (&mut cred as *mut Ucred).cast(), &mut len)
+    };
+    (rc == 0).then_some(cred.uid)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "freebsd", target_os = "linux")))]
+pub fn peer_uid(_stream: &UnixStream) -> Option<u32> {
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn percent_encoding_round_trips() {
+        for sample in ["plain", "two words\nand %25", "run `xcode-select --install`"] {
+            assert_eq!(decode(&encode(sample)), sample);
+        }
+        assert_eq!(decode("bad%ZZescape"), "bad%ZZescape");
+    }
+
+    #[test]
+    fn peer_credentials_refuse_another_uid() {
+        let dir = PathBuf::from("/tmp").join(format!("rsj-sock-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join(SOCKET_NAME);
+        let mut server = SocketServer::new(Store::new(dir.join("jobs")));
+        server.job_uid = Some(current_uid().wrapping_add(1));
+        let server = Arc::new(server);
+        let stop = Arc::new(AtomicBool::new(false));
+        let handle = {
+            let (server, socket, stop) = (Arc::clone(&server), socket.clone(), Arc::clone(&stop));
+            std::thread::spawn(move || server.serve(&socket, &stop))
+        };
+        while !socket.exists() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let err = parse_lines_answer(&request(&socket, "list").unwrap()).unwrap_err();
+        assert!(err.contains("job user only"), "{err}");
+        stop.store(true, Ordering::SeqCst);
+        handle.join().unwrap().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
