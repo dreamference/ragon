@@ -361,7 +361,10 @@ mod tests {
     }
 
     fn scratch(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("ragon-app-server-test-{tag}-{}", std::process::id()));
+        // A UNIX socket path may hold 103 bytes on macOS, which a per-user TMPDIR under /var/folders
+        // (canonicalised to /private/var) leaves too little room for, so the scratch sits in /tmp.
+        let base = if cfg!(windows) { std::env::temp_dir() } else { PathBuf::from("/tmp") };
+        let dir = base.join(format!("ragon-as-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
