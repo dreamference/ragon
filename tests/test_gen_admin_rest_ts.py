@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+from pathlib import Path
 
 import pytest
 
@@ -25,7 +26,8 @@ POLICY = {
 
 def _load() -> object:
     spec = importlib.util.spec_from_file_location(
-        "gen_admin_rest_ts", "scripts/gen_admin_rest_ts.py"
+        "gen_admin_rest_ts",
+        Path(__file__).resolve().parent.parent / "scripts" / "gen_admin_rest_ts.py",
     )
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
