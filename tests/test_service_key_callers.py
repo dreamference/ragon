@@ -118,3 +118,14 @@ def test_a_key_file_that_is_not_utf8_is_no_key_not_a_crash():
     set_windows_acl(path, private=True)
     assert ServiceKey.read() is None
     assert ServiceKey.environment() == {}
+
+
+def test_a_leftover_temporary_file_with_loose_mode_never_holds_the_new_key():
+    path = ServiceKey.path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    stale = path.with_name(path.name + ".tmp")
+    stale.write_text("old", encoding="utf-8")
+    stale.chmod(0o644)
+    ServiceKey.write(KEY)
+    assert is_private_path(path)
+    assert ServiceKey.read() == KEY
