@@ -18,7 +18,7 @@
 //   `--pair`: a row opened at another origin of the node (remote reach) pairs the attempt's
 //   browser there first, as a second device would; such a row without --pair is a driver error.
 //   `--fresh-login yes` (needs --login): the page holds no token of its own, only the session its
-//   own sign-in link made, so every attempt starts a new Ask session with no conversation history.
+//   own sign-in link made plus a fresh account login of RAGON_ASK_ADMIN, so every attempt starts a new Ask session with no conversation history.
 //   The session token is read from RAGON_ASK_TOKEN and the account password from
 //   RAGON_ASK_PASSWORD, never from the command line. Every node the API lists must be named
 //   "askconf-...": the run changes state and refuses a node that was not seeded for it.
@@ -75,6 +75,17 @@ export function storedLogin(config, token) {
   if (config.freshLogin === undefined) return { token };
   if (!config.login) throw new Error("--fresh-login needs --login");
   return { token: null };
+}
+
+// A fresh account session for the seeded page admin: the page reads its bearer token from storage
+// (the sign-in link's cookie alone leaves it signed out), so every attempt logs in for itself.
+export async function freshSession(url, user, password) {
+  if (!user || !password) throw new Error("--fresh-login needs RAGON_ASK_ADMIN and RAGON_ASK_PASSWORD");
+  const response = await fetch(new URL("/api/auth/login", url), { method: "POST",
+    headers: { "content-type": "application/json" }, body: JSON.stringify({ username: user, password }) });
+  const token = response.ok ? (await response.json()).access_token : null;
+  if (!token) throw new Error(`the fresh sign-in was refused (${response.status})`);
+  return token;
 }
 
 function options(argv) {
@@ -582,6 +593,9 @@ async function main() {
         ignoreHTTPSErrors: !served, hasTouch: config.surface === "phone" });
       const page = await context.newPage();
       page.setDefaultTimeout(Number(config.timeout));
+      let pageToken = process.env.RAGON_ASK_TOKEN;
+      if (!served && config.freshLogin !== undefined && storedLogin(config, pageToken).token === null)
+        pageToken = await freshSession(url, process.env.RAGON_ASK_ADMIN, password);
       const out = { case: command.id, variant: command.variant, surface: config.surface };
       try {
         if (served) await mockHost(page, url);
@@ -589,7 +603,7 @@ async function main() {
         else await page.addInitScript(token => {
           if (token) localStorage.setItem("ragon.account.token", token);
           localStorage.setItem("ragon.prefs", JSON.stringify({ welcomed: true }));
-        }, storedLogin(config, process.env.RAGON_ASK_TOKEN).token);
+        }, config.freshLogin === undefined ? storedLogin(config, pageToken).token : pageToken);
         if (!served && config.login) await page.goto(signInLink(config.login));
         const origin = command.url ?? url;
         if (!served && new URL(origin).origin !== new URL(url).origin) await pairAt(page, origin, config.pair);
@@ -607,7 +621,7 @@ async function main() {
           if (!(await next())?.done) throw new Error(`the node change was not made: ${change}`);
         });
         Object.assign(out, await attempt(page, command, password, !!served, interrupt, sends), { sends });
-        Object.assign(out, await leftBehind(page, process.env.RAGON_ASK_TOKEN));
+        Object.assign(out, await leftBehind(page, pageToken));
       } catch (error) {
         // An attempt that broke off carries no evidence, so the judge cannot pass it.
         out.driver_error = errorLines(error);

@@ -563,3 +563,13 @@ def test_fresh_session_makes_every_attempt_sign_in_for_itself():
 def test_fresh_session_without_a_login_command_is_refused():
     with pytest.raises(SystemExit):
         RUN["arguments"]([*base_argv(), "--fresh-session"])
+
+
+def test_the_driver_is_told_the_page_admin_to_sign_in_as(tmp_path):
+    """A fresh-login driver logs `$admin_user` in itself, so it gets the name and password."""
+    out = tmp_path / "env.json"
+    code = f"import json,os;json.dump({{k: os.environ[k] for k in ('RAGON_ASK_ADMIN','RAGON_ASK_PASSWORD')}}, open({str(out)!r},'w'))"
+    values = {"$admin_user": "askconf-admin", "$step_up_password": "pw"}
+    driver = runpy.run_path(str(SCRIPT))["Driver"]([sys.executable, "-c", code], values, "tok")
+    driver.process.wait(timeout=30)
+    assert json.loads(out.read_text()) == {"RAGON_ASK_ADMIN": "askconf-admin", "RAGON_ASK_PASSWORD": "pw"}

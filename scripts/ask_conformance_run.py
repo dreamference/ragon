@@ -114,6 +114,7 @@ class Driver:
         """Starts it with the page's token and the seeded admin's password."""
         env = dict(os.environ, RAGON_ASK_PASSWORD=str(values.get("$step_up_password", "")))
         env["RAGON_ASK_TOKEN"] = token
+        env["RAGON_ASK_ADMIN"] = str(values.get("$admin_user", ""))
         self.process = subprocess.Popen(
             argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env, text=True
         )
