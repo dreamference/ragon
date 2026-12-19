@@ -57,6 +57,9 @@ pub struct ChatSettings {
     /// on another device finished, or an approval waits there. The same default as the report, for
     /// the same reason: a notice names the thread's title.
     pub sync_notices_to: Vec<String>,
+    /// The folder desk tasks started from a phone run in (DESK_WORK DK-7), chosen here on the
+    /// primary and never by a message. None: `/desk` is refused.
+    pub desk_folder: Option<String>,
 }
 
 impl Default for ChatSettings {
@@ -70,6 +73,7 @@ impl Default for ChatSettings {
             night_report_to: vec!["signal".to_string(), "matrix".to_string()],
             automation_report_to: vec!["signal".to_string(), "matrix".to_string()],
             sync_notices_to: vec!["signal".to_string(), "matrix".to_string()],
+            desk_folder: None,
         }
     }
 }
@@ -121,6 +125,9 @@ impl ChatSettings {
         }
         if let Some(to) = strings("sync_notices_to") {
             settings.sync_notices_to = to.into_iter().map(|m| m.to_ascii_lowercase()).collect();
+        }
+        if let Some(folder) = chat.get("desk_folder").and_then(toml::Value::as_str).filter(|f| !f.trim().is_empty()) {
+            settings.desk_folder = Some(folder.to_string());
         }
         settings
     }
