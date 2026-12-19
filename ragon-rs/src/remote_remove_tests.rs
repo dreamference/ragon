@@ -9,7 +9,7 @@ fn args(words: &[&str]) -> Vec<String> {
 
 fn ca_pem(root: &Path) -> Vec<u8> {
     let dirs = RemoteDirs::unix(root);
-    ca::ensure(&dirs, "example.org").unwrap();
+    ca::ensure(&dirs, &["remote.example.org", "relay.example.org"]).unwrap();
     std::fs::read(ca::ca_certificate(&dirs)).unwrap()
 }
 
