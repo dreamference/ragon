@@ -398,7 +398,9 @@ class RemoteWindowsService:
             local = fields[1]
             host, separator, port_text = local.rpartition(":")
             host = host.strip("[]")
-            if not separator or not port_text.isdigit() or not fields[4].isdigit():
+            if not separator or not all(
+                t.isascii() and t.isdigit() for t in (port_text, fields[4])
+            ):
                 raise WindowsServiceError(f"unreadable netstat line: {raw.strip()[:80]}")
             port = int(port_text)
             if port > _PORT_MAX:
