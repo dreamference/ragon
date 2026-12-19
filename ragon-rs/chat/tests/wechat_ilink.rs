@@ -577,8 +577,10 @@ async fn on_a_node_with_accounts_only_a_bound_identity_talks() {
 }
 
 async fn open_approval(rig: &mut Rig, task_id: u64, request_id: u64) -> String {
+    // Wait for a NEW turn: an earlier turn of the same test already satisfies "any turn started".
+    let before = rig.turn_starts().len();
     rig.poll(batch(&format!("t{task_id}"), vec![msg(task_id, USER, "do something", &format!("ctx-{task_id}"))])).await;
-    until("the thread", || !rig.turn_starts().is_empty()).await;
+    until("the thread", || rig.turn_starts().len() > before).await;
     rig.events.send(json!({ "id": request_id, "method": "item/commandExecution/requestApproval", "params": { "threadId": "th1", "command": "rm -rf build", "reason": "clean", "cwd": "/w" } })).unwrap();
     until("the approval text", || rig.stand.sent_texts().iter().any(|t| t.contains("Reply YES or NO (code "))).await;
     let text = rig.stand.sent_texts().into_iter().find(|t| t.contains("Reply YES or NO (code ")).unwrap();
@@ -1463,6 +1465,29 @@ async fn late_pairing_reply_cannot_recreate_a_binding_after_off() {
         release.notify_one();
     });
     assert!(result.is_err());
+    assert!(!dir.join("bindings.json").exists());
+}
+
+/// The WeChat redeem reply is bounded like WeCom's: a chunked body past the cap is refused and nothing is bound.
+#[tokio::test]
+async fn oversized_chunked_wechat_pairing_reply_cannot_write_a_binding() {
+    use axum::{Router, body::{Body, Bytes}, routing::post};
+    use ragon_chat::bindings::{pair, write_primary};
+    let app = Router::new().route("/ragon/v1/bindings/redeem", post(|| async {
+        let chunks = vec![Bytes::from_static(br#"{"username":"member","key":"key"}"#), Bytes::from(vec![b' '; 65536])];
+        Body::from_stream(futures::stream::iter(chunks.into_iter().map(Ok::<_, std::io::Error>)))
+    }));
+    let socket = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let endpoint = format!("http://{}", socket.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+    let home = scratch("pair-big");
+    let dir = home.join("chat");
+    let settings = home.join(".config/dreamference");
+    std::fs::create_dir_all(&settings).unwrap();
+    std::fs::write(settings.join("service-key"), "test-key").unwrap();
+    write_primary(&dir, &endpoint, "node", None).unwrap();
+    config(&endpoint).save(&dir).unwrap();
+    assert!(pair(&dir, &home, "wechat", "ABC234", USER, "wechat:member").await.is_err());
     assert!(!dir.join("bindings.json").exists());
 }
 
