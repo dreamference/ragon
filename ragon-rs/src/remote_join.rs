@@ -74,6 +74,7 @@ const USAGE: &str = "Usage: ragon node remote join --code <8 digits> [--node <na
        ragon node remote join --bundle-file <file>\n\
        ragon node remote setup <box's DNS name> [--ssh <destination>] [--ca-scope <domain>] [--yes]   (Windows: an administrator terminal)\n\
        ragon node remote code | peers | status | revoke <peer>\n\
+       ragon node remote remove [--purge] [--yes]   (--purge: the control plane, the CA and every enrolment too)\n\
        ragon node remote tunnel\n\
     Windows node on this LAN: ragon node remote code\n\
     Linux node managed with ragon-admin:\n\
