@@ -337,4 +337,9 @@ describe("a failed cancel is only shown while the job can still be cancelled", (
   it("keeps it while the job still runs", () => {
     expect(parseJobRecord({ id: "j1", node: "primary", state: "running" }, id => id, previous)?.cancelError).toBe(previous.cancelError);
   });
+  it("keeps it for a job in an unrecognised state, which counts as active", () => {
+    const parsed = parseJobRecord({ id: "j1", node: "primary", state: "bogus-state" }, id => id, previous);
+    expect(parsed?.state).toBe("unknown");
+    expect(parsed?.cancelError).toBe(previous.cancelError);
+  });
 });
