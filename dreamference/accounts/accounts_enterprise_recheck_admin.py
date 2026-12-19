@@ -51,7 +51,7 @@ class AccountsEnterpriseRecheckAdmin:
         interval = steps.add_parser(
             "interval", help=f"Hours between checks, {MIN_HOURS}..{MAX_HOURS}"
         )
-        interval.add_argument("hours", type=int)
+        interval.add_argument("hours", type=int, help="Hours between rechecks")
         steps.add_parser("confirm", help="End the people a held round refused")
         steps.add_parser("release", help="Drop a held round: nobody is ended")
         off = steps.add_parser("off", help="Switch the re-check off (permanent amber line)")

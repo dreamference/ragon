@@ -76,7 +76,7 @@ class AccountsAdmin:
         listing = sub.add_parser("list", help="Users with role, service flag, created and last use")
         listing.add_argument("--sessions", action="store_true", help="Also every token and binding")
         add = sub.add_parser("add", help="Create a user; the password is read without echo")
-        add.add_argument("name")
+        add.add_argument("name", help="The account name")
         add.add_argument(
             "--no-password",
             action="store_true",
@@ -93,18 +93,18 @@ class AccountsAdmin:
             ("unbind", "Remove a user's binding of a chat identity and revoke its key"),
         ):
             bind = sub.add_parser(verb, help=text)
-            bind.add_argument("name")
-            bind.add_argument("kind")
-            bind.add_argument("identity")
+            bind.add_argument("name", help="The account name")
+            bind.add_argument("kind", help="The kind of identity to bind")
+            bind.add_argument("identity", help="The identity to bind to the account")
         for verb, text in (
             ("reset", "Print a one-time password; the next sign-in must set a new one"),
             ("remove", "Remove a user and revoke tokens, keys and bindings"),
             ("promote", "Make a user an admin"),
             ("demote", "Make an admin a plain user"),
         ):
-            sub.add_parser(verb, help=text).add_argument("name")
+            sub.add_parser(verb, help=text).add_argument("name", help="The account name")
         key = sub.add_parser("key", help="Mint an API key (shown once) or revoke one by name")
-        key.add_argument("name")
+        key.add_argument("name", help="The account name")
         key.add_argument("--name", dest="key_name", default="default", help="The key's name")
         key.add_argument("--revoke", default=None, help="Revoke the key of this name")
         key.add_argument(
@@ -116,7 +116,7 @@ class AccountsAdmin:
             help="Write the unit and root script that give a further account its own Unix user,"
             " home and `ragon web` (runs nothing; prints the command to run as root)",
         )
-        home.add_argument("name")
+        home.add_argument("name", help="The account name")
         home.add_argument("--port", type=int, required=True, help="Its ragon web's loopback port")
         home.add_argument("--install", type=Path, default=None, help="Default: the ragon on PATH")
         home.add_argument("--out", type=Path, default=None, help="Default: accounts/homes/<id>")
@@ -128,7 +128,7 @@ class AccountsAdmin:
         )
         log.add_argument("--days", type=int, default=90, help="With --admin: how many days back")
         usage = sub.add_parser("usage", help="Requests and tokens per user per day and client kind")
-        usage.add_argument("--days", type=int, default=7)
+        usage.add_argument("--days", type=int, default=7, help="How many days back")
         usage.add_argument(
             "--unauthenticated",
             action="store_true",
@@ -140,7 +140,9 @@ class AccountsAdmin:
         )
         legacy.add_argument("--end", action="store_true", help="Sign every one of them out")
         sub.add_parser("export", help="Print users, roles and key hashes as JSON (never tokens)")
-        sub.add_parser("import", help="Import an export").add_argument("file")
+        sub.add_parser("import", help="Import an export").add_argument(
+            "file", help="The export file to import"
+        )
 
     @classmethod
     def add_unlock_parser(

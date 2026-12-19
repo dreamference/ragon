@@ -2940,7 +2940,11 @@ class DreamferenceCLIController:
             add_help=False,
             help="Measure the running model server (forwards to ragon-profile)",
         )
-        profile_parser.add_argument("profile_args", nargs=argparse.REMAINDER)
+        profile_parser.add_argument(
+            "profile_args",
+            nargs=argparse.REMAINDER,
+            help="Arguments passed through to the profile command",
+        )
 
         # Command: ragon-admin desktop {run,build,status}
         #
@@ -3119,7 +3123,9 @@ class DreamferenceCLIController:
         matrix_push_parser = matrix_subparsers.add_parser(
             "push", help="Let push notifications leave the machine (event ids only), or not"
         )
-        matrix_push_parser.add_argument("state", choices=["on", "off"])
+        matrix_push_parser.add_argument(
+            "state", choices=["on", "off"], help="Turn the push notifications on or off"
+        )
         matrix_remove_parser = matrix_subparsers.add_parser(
             "remove", help="Delete the homeserver, every account and every message"
         )
