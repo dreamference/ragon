@@ -204,6 +204,10 @@ _ARG_PREPARE: Final[str] = "prepare"
 _ARG_PROVISION: Final[str] = "provision"
 _ARG_REMOVE: Final[str] = "remove"
 _ARG_SEARXNG: Final[str] = "searxng"
+_ARG_ADVISOR: Final[str] = "advisor"
+_ADVISOR_SETUP: Final[str] = "setup"
+_ADVISOR_REMOVE: Final[str] = "remove"
+_ADVISOR_TEXT_ONLY: Final[str] = "text-only"
 _ARG_SERVER: Final[str] = "server"
 _ARG_SERVE_JOB: Final[str] = "serve-job"
 _ARG_ADMIN_HOP: Final[str] = "admin-hop"
@@ -3050,6 +3054,32 @@ class DreamferenceCLIController:
             "status", help="Show each search engine's state (ok, failing, suspended)"
         )
 
+        # Command: ragon-admin advisor (the Advisor pair: setup, status, remove)
+        advisor_parser = subparsers.add_parser(
+            "advisor", help="Set up, check or remove the Advisor (two-box larger model)"
+        )
+        advisor_subparsers = advisor_parser.add_subparsers(dest="advisor_command")
+        advisor_setup_parser = advisor_subparsers.add_parser(
+            "setup",
+            help="Measure the link, fetch this box's half of the model, switch to text-only",
+        )
+        advisor_setup_parser.add_argument("--half", type=int, choices=(0, 1), required=True)
+        advisor_setup_parser.add_argument("--peer", required=True, help="The other advisor box")
+        advisor_setup_parser.add_argument(
+            "--keep-desktop", action="store_true", help="Do not switch the box to text-only"
+        )
+        advisor_subparsers.add_parser("status", help="Show the Advisor's state")
+        advisor_remove_parser = advisor_subparsers.add_parser(
+            "remove", help="Remove the Advisor; the model stays on disk"
+        )
+        advisor_remove_parser.add_argument(
+            "--purge", action="store_true", help="Also delete the model"
+        )
+        advisor_text_parser = advisor_subparsers.add_parser(
+            "text-only", help="Switch this box to text-only (on) or back to the desktop (off)"
+        )
+        advisor_text_parser.add_argument("state", choices=("on", "off"))
+
         # Command: ragon-admin google (the service behind Gmail, Drive and Calendar in /apps)
         google_parser = subparsers.add_parser(
             "google", help="Manage the local Google service (Gmail, Drive, Calendar)"
@@ -3342,6 +3372,7 @@ class DreamferenceCLIController:
             "server": (server_parser, "server_command"),
             "desktop": (desktop_parser, "desktop_command"),
             "searxng": (searxng_parser, "searxng_command"),
+            "advisor": (advisor_parser, "advisor_command"),
             "docs": (docs_parser, "docs_command"),
             _ARG_BROWSER: (browser_parser, "browser_command"),
             "google": (google_parser, "google_command"),
@@ -5746,6 +5777,19 @@ class DreamferenceCLIController:
             from dreamference.cli.searxng_command import SearxngCommand
 
             sys.exit(SearxngCommand.run(args.searxng_command))
+
+        elif args.command == _ARG_ADVISOR:
+            from dreamference.cli.advisor_command import AdvisorCommand
+
+            words = [args.advisor_command or ""]
+            if words[0] == _ADVISOR_SETUP:
+                words += ["--half", str(args.half), "--peer", args.peer]
+                words += ["--keep-desktop"] if args.keep_desktop else []
+            elif words[0] == _ADVISOR_REMOVE and args.purge:
+                words.append("--purge")
+            elif words[0] == _ADVISOR_TEXT_ONLY:
+                words.append(args.state)
+            sys.exit(AdvisorCommand.run([w for w in words if w]))
 
         elif args.command == _ARG_GOOGLE:
             cls._run_google(args.google_command)
