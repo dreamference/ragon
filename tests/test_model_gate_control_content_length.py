@@ -3,6 +3,7 @@
 import asyncio
 
 import pytest
+
 from dreamference.vllm_server.model_gate_control import ModelGateControl
 
 
@@ -30,6 +31,10 @@ def test_a_plain_digit_length_reads_that_many_bytes():
     assert _body(b"2") == b"{}"
 
 
-@pytest.mark.parametrize("length", ["\u00b2".encode("latin-1"), b"+2", b"2_0", b"-2", b"2.0", b"0x2", b"9" * 5000], ids=range(7))
+@pytest.mark.parametrize(
+    "length",
+    ["\u00b2".encode("latin-1"), b"+2", b"2_0", b"-2", b"2.0", b"0x2", b"9" * 5000],
+    ids=range(7),
+)
 def test_any_other_length_is_refused_not_raised(length):
     assert _body(length) is None
