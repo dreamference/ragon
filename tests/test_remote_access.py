@@ -2296,10 +2296,9 @@ def test_serving_restarts_the_control_plane_and_waits_for_the_new_leaf(monkeypat
     assert RemotePublicCertificate.serve(BOX, certificate.read_text(), key.read_text())
     assert restarts == [1]
     crt, tls_key = RemotePublicCertificate.served_files()
-    assert (
-        oct(tls_key.stat().st_mode & 0o777) == "0o600"
-        and crt.read_text() == certificate.read_text()
-    )
+    # Windows has no POSIX mode bits: the key's 0600 is checked only where chmod means something.
+    assert sys.platform == "win32" or oct(tls_key.stat().st_mode & 0o777) == "0o600"
+    assert crt.read_text() == certificate.read_text()
     monkeypatch.setattr(
         RemotePublicCertificate, "_served_der", classmethod(lambda cls, h, p, n: b"old")
     )
