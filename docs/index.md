@@ -13,8 +13,7 @@ Ragon is an OpenAI Codex fork that runs entirely on a desk-side NVIDIA DGX Spark
 
 Your own AI coding agent. On your desk. Nothing leaves. Ragon turns a supported machine into a private AI that codes, searches and answers for you, with no cloud account, no API bill and no telemetry.
 
-!!! note "0.9.10 was released in December 2026"
-    The release installer installs **0.9.10.1** (DGX Spark and Linux on AMD Ryzen AI Max nodes, plus Linux, macOS and Windows clients, the Windows engine package, and from 0.9.10.1 the Apple silicon Mac and Windows 11 nodes).
+The release installer installs **0.9.10.1** (DGX Spark and Linux on AMD Ryzen AI Max nodes, plus Linux, macOS and Windows clients, the Windows engine package, and from 0.9.10.1 the Apple silicon Mac and Windows 11 nodes).
 
 ## Main paths { .visually-hidden }
 
