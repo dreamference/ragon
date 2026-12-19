@@ -307,7 +307,7 @@ async fn wecom_setup(dir: &Path, user_config: &Path) -> i32 {
 }
 
 fn wecom_users(dir: &Path) -> i32 {
-    match WecomConfig::load(dir) {
+    match WecomConfig::load(&dir) {
         Some(config) if !config.users.is_empty() => {
             config.users.iter().for_each(|user| println!("{user}"));
             0
@@ -324,7 +324,7 @@ fn wecom_users(dir: &Path) -> i32 {
 }
 
 fn wecom_groups(dir: &Path) -> i32 {
-    match WecomConfig::load(dir) {
+    match WecomConfig::load(&dir) {
         Some(config) if !config.groups.is_empty() => {
             config.groups.iter().for_each(|group| println!("{group}"));
             0
@@ -1059,10 +1059,10 @@ fn status(environment: &Environment, dirs: &SupervisedDirs) -> i32 {
         }
         None => println!("WeChat: off (`ragon chat wechat setup`)"),
     }
-    match WecomConfig::load(dir) {
+    match WecomConfig::load(&dir) {
         Some(config) => {
             println!("WeCom: on (Tencent reads the messages), {} paired member(s), {} allowed group(s)", config.users.len(), config.groups.len());
-            if let Some(line) = wecom::health_line(dir) {
+            if let Some(line) = wecom::health_line(&dir) {
                 println!("WeCom: {line}");
             }
         }
