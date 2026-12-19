@@ -298,6 +298,9 @@ fn group_has_live_processes(group: libc::pid_t) -> io::Result<bool> {
         pids.resize(pids.len() * 2, 0);
     }
     for pid in pids {
+        if pid <= 0 {
+            continue;
+        }
         let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
         let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
         // SAFETY: info is writable for size bytes and is read only after libproc fills it.
