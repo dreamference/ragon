@@ -738,3 +738,4 @@
 /desktop/ui/src/admin/pages/dashboard/dashboardControls.test.ts  @dreamference/desktop
 /desktop/ui/src/admin/pages/placement/placementReserve.test.ts  @dreamference/desktop
 /desktop/ui/src/admin/pages/audit/auditDownload.test.ts  @dreamference/desktop
+/ide/vscode/test/ide-link/                        @dreamference/desktop
