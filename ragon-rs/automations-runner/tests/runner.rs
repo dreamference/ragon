@@ -63,6 +63,7 @@ struct Stub {
     /// The `sandbox` of the `thread/start` answer.
     thread_sandbox: Value,
     turn: Turn,
+    warning_record: Option<PathBuf>,
 }
 
 impl Stub {
@@ -72,6 +73,7 @@ impl Stub {
             default_mode: "workspace-write",
             thread_sandbox: json!({"type": "workspaceWrite", "networkAccess": false, "writableRoots": []}),
             turn,
+            warning_record: None,
         }
     }
 }
@@ -99,6 +101,10 @@ fn spawn_stub(stub: Stub) -> (ChannelTransport, Log) {
                 "configRequirements/read" => reply(json!({"requirements": stub.requirements})),
                 "config/read" => reply(json!({"config": {"sandbox_mode": stub.default_mode}, "origins": {}})),
                 "thread/start" => {
+                    if let Some(path) = &stub.warning_record {
+                        let record: ragon_automations::RunRecord = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+                        assert!(record.final_message.unwrap_or_default().contains("large.pdf is over 200 MiB"));
+                    }
                     cwd = PathBuf::from(params["cwd"].as_str().unwrap());
                     let policy = params.get("approvalPolicy").cloned().unwrap_or(json!("on-request"));
                     reply(json!({"thread": {"id": "thr1"}, "sandbox": stub.thread_sandbox, "approvalPolicy": policy}));
@@ -809,6 +815,50 @@ fn a_desk_run_that_cannot_be_snapshotted_does_not_start() {
     let (rec, log, _) = go(&fx, &auto, Stub::new(Turn::Complete { text: "report", touch: true }), false, None);
     assert_eq!(rec.state, ragon_automations::RunState::Failed);
     assert!(rec.error.as_deref().unwrap_or("").contains("undo snapshot"), "{:?}", rec.error);
+    assert!(sent(&log, "thread/start").is_none());
+    assert!(!fx.project.join("found.txt").exists());
+}
+
+#[test]
+fn a_saturated_task_history_cannot_start_a_desk_run() {
+    let fx = fixture();
+    let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
+    let store = ragon_desk::undo::SnapshotStore::open(&fx.codex_home, &fx.project).unwrap();
+    store.snapshot(Some("seed")).unwrap();
+    let path = store.store_dir().join("snapshots.json");
+    let mut meta: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    meta["started_tasks"] = json!((0..4096).map(|id| id.to_string()).collect::<Vec<_>>());
+    std::fs::write(path, serde_json::to_vec(&meta).unwrap()).unwrap();
+    let (rec, log, _) = go(&fx, &auto, Stub::new(Turn::Complete { text: "report", touch: true }), false, None);
+    assert_eq!(rec.state, ragon_automations::RunState::Failed);
+    assert!(rec.error.unwrap_or_default().contains("no retained undo baseline"));
+    assert!(sent(&log, "thread/start").is_none());
+    assert!(!fx.project.join("found.txt").exists());
+}
+
+#[test]
+fn desk_exclusions_are_published_before_thread_start() {
+    let fx = fixture();
+    let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
+    std::fs::File::create(fx.project.join("large.pdf")).unwrap().set_len(ragon_desk::undo::MAX_FILE_BYTES + 1).unwrap();
+    let mut stub = Stub::new(Turn::Complete { text: "report", touch: true });
+    stub.warning_record = Some(fx.store.run_record_path("daily-check", "run-1"));
+    let (rec, _, _) = go(&fx, &auto, stub, false, None);
+    assert_eq!(rec.state, ragon_automations::RunState::Done);
+    assert!(rec.findings && !rec.archived);
+    let message = rec.final_message.unwrap();
+    assert!(message.contains("large.pdf is over 200 MiB") && message.ends_with("report"));
+}
+
+#[test]
+fn too_many_undo_exclusions_stop_the_run_before_work() {
+    let fx = fixture();
+    let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
+    for id in 0..33 {
+        std::fs::File::create(fx.project.join(format!("{id}.pdf"))).unwrap().set_len(ragon_desk::undo::MAX_FILE_BYTES + 1).unwrap();
+    }
+    let (rec, log, _) = go(&fx, &auto, Stub::new(Turn::Complete { text: "report", touch: true }), false, None);
+    assert!(rec.error.unwrap_or_default().contains("32 files"));
     assert!(sent(&log, "thread/start").is_none());
     assert!(!fx.project.join("found.txt").exists());
 }
