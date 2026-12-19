@@ -302,15 +302,15 @@ const SERVE_ASK_FOR_S: u64 = 30;
 /// on it: `serve`, `telegram serve`, and the local `pair` codes. `None` when it never answered;
 /// the bridge then goes by its folder and changes nothing in it.
 async fn node_accounts(args: &[String]) -> Option<bool> {
-    let serve = args.first().map(String::as_str) == Some("serve")
-        || (args.first().map(String::as_str) == Some("telegram") && args.get(1).map(String::as_str) == Some("serve"));
     let pair = matches!(args.first().map(String::as_str), Some("telegram" | "discord")) && args.get(1).map(String::as_str) == Some("pair");
-    if !serve && !pair {
-        return None;
-    }
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(if serve { SERVE_ASK_FOR_S } else { 0 });
+    let (ask_for_s, attempt_s) = match gate_ask_policy(args) {
+        Some(policy) => policy,
+        None if pair => (0, 15),
+        None => return None,
+    };
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(ask_for_s);
     loop {
-        let host = tokio::time::timeout(std::time::Duration::from_secs(15), crate::node::resolve_host(false)).await;
+        let host = tokio::time::timeout(std::time::Duration::from_secs(attempt_s), crate::node::resolve_host(false)).await;
         if let Ok(Ok(host)) = host
             && let Some(answer) = crate::auth::gate_accounts(&host).await
         {
@@ -323,9 +323,35 @@ async fn node_accounts(args: &[String]) -> Option<bool> {
     }
 }
 
+/// Seconds one ask of the gate may take for the supervised `telegram serve`: it asks before it binds
+/// its health port, and the supervisor kills a bridge that is silent for `start_timeout_s` (30).
+const TELEGRAM_SERVE_ASK_S: u64 = 8;
+
+/// `(seconds to keep asking, seconds per ask)` for a `serve` command; `None` for any other command.
+/// `telegram serve` asks once, briefly: the sidecar must answer its health probe inside the
+/// supervisor's start deadline whether or not the web gate is up yet (it then goes by its folder).
+fn gate_ask_policy(args: &[String]) -> Option<(u64, u64)> {
+    let first = args.first().map(String::as_str);
+    if first == Some("telegram") && args.get(1).map(String::as_str) == Some("serve") {
+        return Some((0, TELEGRAM_SERVE_ASK_S));
+    }
+    (first == Some("serve")).then_some((SERVE_ASK_FOR_S, 15))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn telegram_serve_asks_the_gate_once_and_briefly_so_it_binds_inside_the_start_deadline() {
+        let args = |words: &[&str]| words.iter().map(|word| word.to_string()).collect::<Vec<_>>();
+        let (keep_asking, per_ask) = gate_ask_policy(&args(&["telegram", "serve", "--port", "3192"])).unwrap();
+        assert_eq!(keep_asking, 0);
+        assert!(keep_asking + per_ask < 30, "the descriptor's start_timeout_s is 30");
+        assert_eq!(gate_ask_policy(&args(&["serve"])), Some((SERVE_ASK_FOR_S, 15)));
+        assert_eq!(gate_ask_policy(&args(&["telegram", "pair"])), None);
+        assert_eq!(gate_ask_policy(&args(&["status"])), None);
+    }
 
     #[test]
     fn write_full_access_creates_table_and_preserves_existing_settings_and_comments() {
