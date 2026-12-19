@@ -39,10 +39,15 @@ def test_rows_01_to_45_left_unstaged_are_exactly_these_and_say_why():
 def test_the_models_row_is_staged_once_the_reference_has_the_control(tmp_path, monkeypatch):
     ids = json.loads(stage_a.REFERENCE_IDS.read_text(encoding="utf-8"))
     ids["controls"].append("main-model.set.modelName")
+    case = {
+        **CASES["33"],
+        "expect": {**CASES["33"]["expect"], "target": "main-model.set.modelName"},
+    }
     published = tmp_path / "reference_ids.json"
     published.write_text(json.dumps(ids), encoding="utf-8")
     monkeypatch.setattr(stage_a, "REFERENCE_IDS", published)
-    assert plan(CASES["33"]) is None
+    assert plan(CASES["33"]) == stage_a.gaps(CASES["33"])
+    assert plan(case) is None
     assert plan(CASES["34"]) is None
 
 

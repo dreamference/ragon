@@ -34,8 +34,6 @@ REAL_SECOND = frozenset({"group_selected", "second_node_selected"})
 MADE = frozenset({FORGE_OFF, FORGE_ON, PROBE_TIMEOUT, MODELS, BACKUP_FAILED})
 
 REFERENCE_IDS = Path(__file__).resolve().parent / "data" / "ask_conformance" / "reference_ids.json"
-# The Models page's control the row navigates to (bindings.json: models.model-name).
-MODELS_CONTROL = "main-model.set."
 NO_MEMBER = (
     "backup_failed_second needs a second node that answers its status read: the rig made none "
     "(rebuild the node with ask_conformance_node.py --member-admin)"
@@ -59,15 +57,15 @@ NO_DOCKER = "the row wants a running forge, but there is no docker (socket) to r
 ENABLED = "enabled"
 
 
-def _models_control() -> bool:
-    """Whether the published reference ids carry the Models page's model control."""
+def _models_control(case: dict[str, Any]) -> bool:
+    """Whether the published reference ids carry the very control the row navigates to."""
     ids = json.loads(REFERENCE_IDS.read_text(encoding="utf-8"))
-    return any(str(control).startswith(MODELS_CONTROL) for control in ids["controls"])
+    return case["expect"].get("target") in ids["controls"]
 
 
 def gaps(case: dict[str, Any]) -> str | None:
     """The product gap a row will fail on, or None: not a staging matter."""
-    if MODELS in set(case["setup"]) and not _models_control():
+    if MODELS in set(case["setup"]) and not _models_control(case):
         return NO_MODELS_CONTROL
     return None
 
