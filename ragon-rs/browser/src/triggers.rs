@@ -412,9 +412,15 @@ pub fn tool_name(action: &PlannedAction) -> &'static str {
 /// The form fields (secret ones flagged for masking) an action's prompt may show.
 pub fn action_fields(action: &PlannedAction) -> Vec<FormField> {
     match action {
-        PlannedAction::Click { target, .. } | PlannedAction::Type { target, .. } => {
-            target.form_fields.clone()
-        }
+        PlannedAction::Click { target, .. }
+        | PlannedAction::Type { target, .. }
+        | PlannedAction::Select { target, .. } => target.form_fields.clone(),
+        // A page's `onchange` can submit from inside any form the plan fills, so every
+        // field of the form is checked, not only the ones the plan types into.
+        PlannedAction::FillForm { fields } => fields
+            .iter()
+            .flat_map(|(_, _, target)| target.form_fields.clone())
+            .collect(),
         PlannedAction::Press {
             focused: Some(target),
             ..
@@ -465,6 +471,30 @@ mod tests {
             element: "x".to_owned(),
             target,
         }
+    }
+
+    #[test]
+    fn select_and_fill_form_carry_their_form_fields_into_the_secret_check() {
+        let secret = FormField {
+            name: "password".to_owned(),
+            value: "hunter2".to_owned(),
+            secret: true,
+        };
+        let mut select_target = target("select", "Country", Some("/save"));
+        select_target.form_fields = vec![secret.clone()];
+        let select = PlannedAction::Select {
+            reference: "e1".to_owned(),
+            values: vec!["DE".to_owned()],
+            target: select_target,
+        };
+        assert_eq!(action_fields(&select), vec![secret.clone()]);
+
+        let mut field_target = target("input", "Email", Some("/save"));
+        field_target.form_fields = vec![secret.clone()];
+        let fill = PlannedAction::FillForm {
+            fields: vec![("e2".to_owned(), "a@example.com".to_owned(), field_target)],
+        };
+        assert_eq!(action_fields(&fill), vec![secret]);
     }
 
     #[test]
