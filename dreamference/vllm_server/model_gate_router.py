@@ -68,6 +68,8 @@ INTERNAL_PREFIX: Final[str] = "ragon-router:"
 MAX_PENDING: Final[int] = 1024
 MAX_HELD: Final[int] = 256
 REDIAL_S: Final[tuple[float, ...]] = (1.0, 2.0, 4.0, 8.0, 16.0, 30.0)
+SETTLE_S: Final[float] = 1.0
+RESUME_TRIES: Final[int] = 5
 # Input to a paused session that is kept and delivered when its node returns (owner ruling S25).
 HELD_METHODS: Final[frozenset[str]] = frozenset(
     {
@@ -192,6 +194,7 @@ class Settings:
     redial: tuple[float, ...] = REDIAL_S
     max_held: int = MAX_HELD
     clock: Callable[[], float] = time.time
+    settle: float = SETTLE_S
 
 
 def pause_text(node_id: str, since: float) -> str:
@@ -214,6 +217,12 @@ def retrying(thread: str, turn: str, text: str) -> dict[str, Any]:
             "turnId": turn,
         },
     }
+
+
+def fingerprint(method: str, params: Any) -> str:  # noqa: ANN401
+    """What a server request asks, so a reused id (a restarted node counts from 0) is told apart."""
+    raw = json.dumps([method, params], sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(raw.encode()).hexdigest()
 
 
 def status_changed(thread: str, status: Any) -> dict[str, Any]:  # noqa: ANN401
@@ -648,6 +657,8 @@ class Router:
         self.held_numbers: set[int] = set()
         self.subscribed: set[str] = set()
         self.last_turn: dict[str, str] = {}
+        self.asked: dict[int, tuple[str, str | None]] = {}
+        self.replayed: set[int] = set()
 
     # -- the connection ------------------------------------------------------------------------
 
@@ -798,8 +809,12 @@ class Router:
             if len(self.held) < self.settings.max_held:
                 self.held.append((node_id, "answer", (value, answer)))
                 self.held_numbers.add(value)
+            else:  # not kept: unmapped, so the node's replay asks the client again
+                self.server_ids.pop(value, None)
+                self.asked.pop(value, None)
             return
         del self.server_ids[value]
+        self.asked.pop(value, None)
         held = self.upstreams.get(node_id)
         if held is None or held.gone:
             return
@@ -975,6 +990,12 @@ class Router:
             if waiter is not None and not waiter.done():
                 waiter.set_result(None)
         await self.fail_pending(held.node_id)
+        if held.node_id == self.settings.home and self.state != "ready":
+            # Without the home node's handshake the client can never be served.
+            self.closing.set()
+            with contextlib.suppress(Exception):
+                await self.client.close()
+            return
         # Its server requests stay mapped: a node keeps pending approvals across a disconnect and
         # replays them on `thread/resume` (Appendix A §3), so the client is not asked twice.
         await self.pause(held.node_id)
@@ -1097,8 +1118,13 @@ class Router:
             return
         if not self.may_request(held, method, message.get("params")):
             return
-        if self.reverse_ids.get((held.node_id, key)) in self.server_ids:
-            return
+        params = message.get("params")
+        known = self.reverse_ids.get((held.node_id, key))
+        if known in self.server_ids:
+            if self.asked.get(known, ("",))[0] == fingerprint(method, params):
+                await self.replayed_request(held, known)
+                return
+            await self.forget_request(known)  # the id now names another request: a restart
         if len(self.server_ids) >= MAX_SERVER_REQUESTS:
             await self.send_to(
                 held, error_of(message["id"], OVERLOADED, "Server overloaded; retry later.")
@@ -1109,6 +1135,7 @@ class Router:
             del self.reverse_ids[next(iter(self.reverse_ids))]
         self.server_ids[number] = (held.node_id, message["id"])
         self.reverse_ids[(held.node_id, key)] = number
+        self.asked[number] = (fingerprint(method, params), thread_id_of(params))
         await self.to_client({**message, "id": number})
 
     async def node_notification(self, held: Upstream, method: str, params: Any) -> None:  # noqa: ANN401
@@ -1157,6 +1184,7 @@ class Router:
         if number is None:
             return
         self.server_ids.pop(number, None)
+        self.asked.pop(number, None)
         await self.to_client(
             {"method": "serverRequest/resolved", "params": {**params, "requestId": number}}
         )
@@ -1244,13 +1272,25 @@ class Router:
     async def resume(self, held: Upstream) -> bool:
         """The node is back: re-subscribe its threads, deliver the held input in order, unpause."""
         node_id = held.node_id
+        self.replayed = {n for n in self.replayed if self.server_ids.get(n, ("",))[0] != node_id}
         for thread in self.threads_on(node_id):
-            answer = await self.ask(held, "thread/resume", {"threadId": thread})
+            answer = await self.resume_thread(held, thread)
             if held.gone:
                 return False
             await self.after_resume(node_id, thread, answer)
+        # The node replays its pending server requests after each resume; a held answer goes out
+        # when its request comes back the same (`replayed_request`). What a node no longer asks
+        # (it restarted) is resolved for the client.
+        await asyncio.sleep(self.settings.settle)
+        if held.gone:
+            return False
+        for number in [n for n, owner in self.server_ids.items() if owner[0] == node_id]:
+            if number not in self.replayed:
+                await self.forget_request(number)
         while True:
-            entry = next((item for item in self.held if item[0] == node_id), None)
+            entry = next(
+                (item for item in self.held if item[0] == node_id and item[1] == "request"), None
+            )
             if entry is None:
                 break
             self.held.remove(entry)
@@ -1258,6 +1298,56 @@ class Router:
                 return False
         self.paused.pop(node_id, None)
         return True
+
+    async def resume_thread(self, held: Upstream, thread: str) -> dict[str, Any] | None:
+        """`thread/resume`, retried while Codex says the thread is closing (-32600, retry)."""
+        answer = None
+        for _ in range(RESUME_TRIES):
+            answer = await self.ask(held, "thread/resume", {"threadId": thread})
+            error = (answer or {}).get("error")
+            text = error.get("message") if isinstance(error, dict) else None
+            if not (isinstance(text, str) and "is closing" in text) or held.gone:
+                return answer
+            await asyncio.sleep(self.settings.settle / 2)
+        return answer
+
+    async def replayed_request(self, held: Upstream, number: int) -> None:
+        """A pending request the node asked again after a return: its held answer goes out now."""
+        self.replayed.add(number)
+        entry = next(
+            (item for item in self.held if item[1] == "answer" and item[2][0] == number), None
+        )
+        if entry is None:
+            return
+        self.held.remove(entry)
+        await self.deliver(held, entry)
+
+    async def forget_request(self, number: int) -> None:
+        """A request the node no longer has: resolved for the client; a held answer is not sent."""
+        owner = self.server_ids.pop(number, None)
+        _, thread = self.asked.pop(number, ("", None))
+        self.replayed.discard(number)
+        if owner is None:
+            return
+        entry = next(
+            (item for item in self.held if item[1] == "answer" and item[2][0] == number), None
+        )
+        params: dict[str, Any] = {"requestId": number}
+        if thread is not None:
+            params["threadId"] = thread
+        await self.to_client({"method": "serverRequest/resolved", "params": params})
+        if entry is None:
+            return
+        self.held.remove(entry)
+        self.held_numbers.discard(number)
+        if thread is not None:
+            text = (
+                f"Node {owner[0]} restarted while it was away; "
+                "the answer given meanwhile was not delivered."
+            )
+            notice = retrying(thread, self.last_turn.get(thread, ""), text)
+            notice["params"]["willRetry"] = False
+            await self.to_client(notice)
 
     async def after_resume(
         self,
@@ -1286,6 +1376,7 @@ class Router:
             number, answer = payload
             self.held_numbers.discard(number)
             self.server_ids.pop(number, None)
+            self.asked.pop(number, None)
             return await self.send_to(held, answer)
         key, request_id, method, params = payload
         self.pending[(node_id, key)] = (request_id, method)
