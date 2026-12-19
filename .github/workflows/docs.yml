@@ -54,6 +54,18 @@ jobs:
       - name: Build (strict)
         run: mkdocs build --strict
 
+      # The RBRB numbers live in their own repository, dreamference/rbrb (owner, 2026-12-19); docs/rbrb.json in this
+      # tree is only the seed. The live file is read here, so the front page follows the data without a commit in
+      # this repository. A failed or malformed download keeps the seed.
+      - name: RBRB data on the front page
+        run: |
+          live="${RUNNER_TEMP}/rbrb.json"
+          if curl -fsSL --max-time 30 -o "$live" https://raw.githubusercontent.com/dreamference/rbrb/main/docs/rbrb.json \
+            && python -c 'import json, sys; assert json.load(open(sys.argv[1]))["points"]' "$live"; then
+            cp "$live" docs/rbrb.json
+            python website/src/website_builder.py > /dev/null
+          fi
+
       # The front page names the latest release (website/src/release.txt). A release publish re-runs this
       # workflow; the tag is read before the pages are rebuilt, so the page follows each release.
       - name: Latest release on the front page
