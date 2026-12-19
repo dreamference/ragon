@@ -275,3 +275,81 @@ def test_the_native_anonymity_hook_and_patterns_are_pythons():
         )
     generic = (CRATE / "src" / "anonymity-generic.pcre").read_text(encoding="utf-8")
     assert generic == "\n".join(ForgeAnonymity.generic_patterns()) + "\n"
+
+
+def _pe_normalize():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("pe_normalize", NATIVE / "pe_normalize.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_pe_normalize_rejects_a_file_with_a_bad_pe_signature_or_a_debug_rva_off_every_section():
+    import struct
+
+    module = _pe_normalize()
+    good = _pe(1, b"a" * 16, b"code")
+    no_signature = bytearray(good)
+    no_signature[0x40:0x44] = b"XX\0\0"
+    with pytest.raises(ValueError, match="PE signature"):
+        module.normalize(bytes(no_signature), 0)
+    off_section = bytearray(good)
+    # data directory 6 (debug) points at an RVA no section holds
+    struct.pack_into("<II", off_section, 0x40 + 24 + 112 + 6 * 8, 0x9000, 56)
+    with pytest.raises(ValueError, match="no section"):
+        module.normalize(bytes(off_section), 0)
+
+
+def test_pe_normalize_main_rewrites_the_file_in_place_and_refuses_wrong_arguments(tmp_path):
+    exe = tmp_path / "forgejo.exe"
+    exe.write_bytes(_pe(111, b"a" * 16, b"code"))
+    script = str(NATIVE / "pe_normalize.py")
+    done = subprocess.run(
+        [sys.executable, script, str(exe), "1765000000"],
+        capture_output=True, text=True, encoding="utf-8", check=False, timeout=60,
+    )
+    assert done.returncode == 0, done.stderr
+    assert exe.read_bytes() == _pe_normalize().normalize(_pe(111, b"a" * 16, b"code"), 1765000000)
+    before = exe.read_bytes()
+    bad = subprocess.run(
+        [sys.executable, script, str(exe)],
+        capture_output=True, text=True, encoding="utf-8", check=False, timeout=60,
+    )
+    assert bad.returncode == 2 and "pe_normalize.py" in bad.stderr
+    assert exe.read_bytes() == before
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="forge/windows stage.sh is a POSIX bash script")
+def test_stage_refuses_an_unknown_target_a_missing_forgejo_and_a_wrong_zip_sum(tmp_path):
+    forgejo = tmp_path / "forgejo.exe"
+    forgejo.write_text("forgejo", encoding="utf-8")
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    pin_values = pin()
+    # a cached zip whose sum differs from the pin: the script must not use it (it then tries the
+    # download, which a bogus tag fails), and must not lay out anything
+    (cache / f"MinGit-{pin_values['MINGIT_VERSION']}-busybox-64-bit.zip").write_bytes(b"tampered")
+    fake_pin = tmp_path / "forge.pin"
+    fake_pin.write_text(
+        (NATIVE / "forge.pin").read_text(encoding="utf-8")
+        + "\nMINGIT_TAG=v0.0.0.not-a-release\n",
+        encoding="utf-8",
+    )
+    env = {**os.environ, "RAGON_FORGE_PIN": str(fake_pin), "MINGIT_CACHE": str(cache),
+           "HTTPS_PROXY": "http://127.0.0.1:9", "https_proxy": "http://127.0.0.1:9"}
+
+    def run(*args):
+        return subprocess.run(
+            ["bash", str(NATIVE / "stage.sh"), *args],
+            env=env, capture_output=True, text=True, encoding="utf-8", check=False, timeout=60,
+        )
+
+    unknown = run("linux-amd64", str(tmp_path / "o1"), str(forgejo), "-")
+    assert unknown.returncode == 2 and "unknown target" in unknown.stderr
+    missing = run("windows-amd64", str(tmp_path / "o2"), str(tmp_path / "nope.exe"), "-")
+    assert missing.returncode == 1 and "is missing" in missing.stderr
+    tampered = run("windows-amd64", str(tmp_path / "o3"), str(forgejo), "-")
+    assert tampered.returncode != 0
+    assert not (tmp_path / "o3" / "forge" / "bin").exists()
