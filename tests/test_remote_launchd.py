@@ -14,6 +14,8 @@ from dreamference.remote.remote_launchd import LABEL, LISTENER_LABEL, LaunchdErr
 
 GOLDEN = Path(__file__).parent / "golden" / "launchd"
 NAME = "relay.example.net"
+PUBLIC = "chat.example.org"
+NOT_FOUND = (113, "", 'Could not find service "x" in domain for user gui: 501')
 
 
 @pytest.fixture(autouse=True)
@@ -77,7 +79,7 @@ def test_a_bad_name_is_refused_before_anything_is_written(bad, monkeypatch):
     calls = _calls(monkeypatch)
     _key()
     with pytest.raises(LaunchdError):
-        RemoteLaunchd.install(bad)
+        RemoteLaunchd.install(bad, PUBLIC)
     assert not RemoteLaunchd.plist_path().exists() and calls == []
 
 
@@ -86,7 +88,7 @@ def test_a_key_that_is_not_mode_0600_stops_the_install(mode, monkeypatch):
     calls = _calls(monkeypatch)
     _key(mode=mode)
     with pytest.raises(LaunchdError, match="mode"):
-        RemoteLaunchd.install(NAME)
+        RemoteLaunchd.install(NAME, PUBLIC)
     assert not RemoteLaunchd.plist_path().exists() and calls == []
 
 
@@ -95,10 +97,10 @@ def test_a_key_folder_open_to_others_a_missing_key_or_a_linked_key_stops_the_ins
 ):
     _calls(monkeypatch)
     with pytest.raises(LaunchdError, match="missing"):
-        RemoteLaunchd.install(NAME)
+        RemoteLaunchd.install(NAME, PUBLIC)
     _key(folder=0o755)
     with pytest.raises(LaunchdError, match="folder"):
-        RemoteLaunchd.install(NAME)
+        RemoteLaunchd.install(NAME, PUBLIC)
     key = _key()
     key.unlink()
     target = _home / "elsewhere"
@@ -106,13 +108,13 @@ def test_a_key_folder_open_to_others_a_missing_key_or_a_linked_key_stops_the_ins
     target.chmod(0o600)
     Path(key).symlink_to(target)
     with pytest.raises(LaunchdError, match="regular"):
-        RemoteLaunchd.install(NAME)
+        RemoteLaunchd.install(NAME, PUBLIC)
 
 
 def test_install_writes_the_plist_then_loads_and_starts_it(monkeypatch):
     calls = _calls(monkeypatch)
     _key()
-    assert RemoteLaunchd.install(NAME) is True
+    assert RemoteLaunchd.install(NAME, PUBLIC) is True
     assert RemoteLaunchd.plist_path().read_bytes() == RemoteLaunchd.render_plist(NAME)
     verbs = [(c[1], c[-1].rsplit("/", 1)[-1].removesuffix(".plist")) for c in calls]
     assert verbs == [
@@ -120,18 +122,20 @@ def test_install_writes_the_plist_then_loads_and_starts_it(monkeypatch):
         for label in (LISTENER_LABEL, LABEL)
         for verb in ("bootout", "bootstrap", "kickstart")
     ]
-    assert (
-        RemoteLaunchd.plist_path(LISTENER_LABEL).read_bytes()
-        == RemoteLaunchd.render_listener_plist()
-    )
+    assert RemoteLaunchd.plist_path(
+        LISTENER_LABEL
+    ).read_bytes() == RemoteLaunchd.render_listener_plist(PUBLIC)
     assert all(c[0] == "launchctl" for c in calls)
     assert not list(RemoteLaunchd.plist_path().parent.glob("*.new"))
 
 
 def test_a_launchctl_failure_is_not_success(monkeypatch):
-    _calls(monkeypatch, code=5)
+    _calls(
+        monkeypatch,
+        script=lambda argv: NOT_FOUND if argv[1] in ("print", "bootout") else (5, "", ""),
+    )
     _key()
-    assert RemoteLaunchd.install(NAME) is False
+    assert RemoteLaunchd.install(NAME, PUBLIC) is False
 
 
 def test_a_symlinked_plist_path_is_refused(monkeypatch, _home):
@@ -141,14 +145,14 @@ def test_a_symlinked_plist_path_is_refused(monkeypatch, _home):
     path.parent.mkdir(parents=True)
     Path(path).symlink_to(_home / "victim")
     with pytest.raises(LaunchdError, match="plain file"):
-        RemoteLaunchd.install(NAME)
+        RemoteLaunchd.install(NAME, PUBLIC)
     assert not (_home / "victim").exists()
 
 
 def test_remove_unloads_and_deletes_and_keeps_the_key(monkeypatch):
     calls = _calls(monkeypatch)
     key = _key()
-    RemoteLaunchd.install(NAME)
+    RemoteLaunchd.install(NAME, PUBLIC)
     RemoteLaunchd.remove()
     assert not RemoteLaunchd.plist_path().exists() and key.is_file()
     assert calls[-1][1] == "bootout"
@@ -158,7 +162,7 @@ def test_remove_unloads_and_deletes_and_keeps_the_key(monkeypatch):
 def test_a_failed_bootout_of_a_still_loaded_job_keeps_the_plist_and_raises(monkeypatch):
     _calls(monkeypatch)
     _key()
-    RemoteLaunchd.install(NAME)
+    RemoteLaunchd.install(NAME, PUBLIC)
     # bootout fails and `print` still finds the job: it is loaded, so nothing may be deleted
     _calls(
         monkeypatch,
@@ -174,15 +178,15 @@ def test_a_failed_bootout_of_a_still_loaded_job_keeps_the_plist_and_raises(monke
 def test_a_failed_bootout_of_an_already_absent_job_still_removes_the_plists(monkeypatch):
     _calls(monkeypatch)
     _key()
-    RemoteLaunchd.install(NAME)
-    _calls(monkeypatch, script=lambda argv: (113, "", "not found"))
+    RemoteLaunchd.install(NAME, PUBLIC)
+    _calls(monkeypatch, script=lambda argv: NOT_FOUND)
     RemoteLaunchd.remove()
     assert not RemoteLaunchd.plist_path().exists()
     assert not RemoteLaunchd.plist_path(LISTENER_LABEL).exists()
 
 
 def test_the_listener_is_its_own_user_agent_started_at_sign_in():
-    record = plistlib.loads(RemoteLaunchd.render_listener_plist())
+    record = plistlib.loads(RemoteLaunchd.render_listener_plist(PUBLIC))
     assert record["Label"] == LISTENER_LABEL and record["RunAtLoad"] and record["KeepAlive"]
     assert record["LimitLoadToSessionType"] == "Aqua" and "UserName" not in record
 
@@ -199,7 +203,7 @@ def test_state_reads_launchds_word_and_never_guesses(monkeypatch):
     _calls(monkeypatch)
     assert RemoteLaunchd.state() == "absent"
     _key()
-    RemoteLaunchd.install(NAME)
+    RemoteLaunchd.install(NAME, PUBLIC)
     _calls(monkeypatch, out=f"{LABEL} = {{\n\tstate = running\n}}")
     assert RemoteLaunchd.state() == "running"
     _calls(monkeypatch, out="nothing useful")
@@ -279,3 +283,133 @@ def test_exit_1_with_diagnostics_or_partial_output_is_inconclusive(monkeypatch):
         RemoteLaunchd.scan()
     _calls(monkeypatch, code=0, out=BEFORE)
     assert RemoteLaunchd.scan() == BEFORE
+
+
+def _scripted(monkeypatch, fail_verb=None, fail_label=None, loaded=()):
+    # launchctl stand-in: every call is logged; `fail_verb` fails for `fail_label`; `print` answers
+    # from `loaded` (labels launchd still knows) and else with the explicit not-found result.
+    calls = []
+
+    def script(argv):
+        calls.append(argv)
+        label = argv[-1].rsplit("/", 1)[-1].removesuffix(".plist")
+        if argv[1] == fail_verb and label == fail_label:
+            return (5, "", "failed")
+        if argv[1] == "bootout":
+            return NOT_FOUND if label not in loaded else (5, "", "Boot-out failed")
+        if argv[1] == "print":
+            return (0, "", "") if label in loaded else NOT_FOUND
+        return (0, "", "")
+
+    _calls(monkeypatch, script=script)
+    return calls
+
+
+def test_the_listener_agent_runs_the_foreground_public_serve_with_the_configured_name(monkeypatch):
+    words = RemoteLaunchd.listener_arguments(PUBLIC)
+    assert words[1:] == ["web", "serve", "--public", PUBLIC, "--public-port", "3443"]
+    record = plistlib.loads(RemoteLaunchd.render_listener_plist(PUBLIC))
+    assert record["ProgramArguments"] == words
+    assert "public-listener" not in " ".join(words)
+    for bad in ("", "a b.example", "-oFoo.bar", "10.0.0.1", "x.example\n--lan"):
+        with pytest.raises(LaunchdError):
+            RemoteLaunchd.listener_arguments(bad)
+
+
+def test_the_public_name_must_differ_from_the_boxs_name(monkeypatch):
+    calls = _scripted(monkeypatch)
+    _key()
+    with pytest.raises(LaunchdError):
+        RemoteLaunchd.install(NAME, NAME)
+    assert calls == [] and not RemoteLaunchd.plist_path(LISTENER_LABEL).exists()
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        (1, "", "Operation not permitted"),
+        (5, "", "Bootstrap failed: 5"),
+        (113, "", "domain does not exist"),
+    ],
+)
+def test_only_the_explicit_not_found_result_proves_the_job_absent(result, monkeypatch):
+    _scripted(monkeypatch)
+    _key()
+    RemoteLaunchd.install(NAME, PUBLIC)
+    _calls(
+        monkeypatch,
+        script=lambda argv: (5, "", "failed") if argv[1] == "bootout" else result,
+    )
+    with pytest.raises(LaunchdError):
+        RemoteLaunchd.remove()
+    assert RemoteLaunchd.plist_path().is_file()
+    assert RemoteLaunchd.plist_path(LISTENER_LABEL).is_file()
+
+
+def test_a_listener_failure_stops_before_the_tunnel_and_leaves_nothing(monkeypatch):
+    calls = _scripted(monkeypatch, fail_verb="bootstrap", fail_label=LISTENER_LABEL)
+    _key()
+    assert RemoteLaunchd.install(NAME, PUBLIC) is False
+    assert not any(c[-1].rsplit("/", 1)[-1].removesuffix(".plist") == LABEL for c in calls)
+    assert not RemoteLaunchd.plist_path(LISTENER_LABEL).exists()
+    assert not RemoteLaunchd.plist_path().exists()
+    assert not list(RemoteLaunchd.plist_path().parent.glob("*.new"))
+
+
+def test_a_tunnel_failure_after_the_listener_started_undoes_the_listener_too(monkeypatch):
+    calls = _scripted(monkeypatch, fail_verb="kickstart", fail_label=LABEL)
+    _key()
+    assert RemoteLaunchd.install(NAME, PUBLIC) is False
+    assert not RemoteLaunchd.plist_path(LISTENER_LABEL).exists()
+    assert not RemoteLaunchd.plist_path().exists()
+    start = next(i for i, c in enumerate(calls) if c[1] == "kickstart" and c[-1].endswith(LABEL))
+    undone = [c[-1] for c in calls[start:] if c[1] == "bootout"]
+    assert undone == [
+        f"{RemoteLaunchd.domain()}/{LABEL}",
+        f"{RemoteLaunchd.domain()}/{LISTENER_LABEL}",
+    ]
+
+
+def test_a_failed_pair_restores_the_earlier_plists(monkeypatch):
+    _scripted(monkeypatch)
+    _key()
+    assert RemoteLaunchd.install(NAME, PUBLIC) is True
+    before = {
+        label: RemoteLaunchd.plist_path(label).read_bytes() for label in (LABEL, LISTENER_LABEL)
+    }
+    _scripted(monkeypatch, fail_verb="bootstrap", fail_label=LABEL)
+    assert RemoteLaunchd.install(NAME, "other.example.org") is False
+    for label, data in before.items():
+        assert RemoteLaunchd.plist_path(label).read_bytes() == data
+
+
+def test_an_exception_during_install_undoes_this_attempt(monkeypatch):
+    _scripted(monkeypatch)
+    _key()
+    monkeypatch.setattr(
+        RemoteLaunchd,
+        "_install_one",
+        classmethod(
+            lambda cls, label, data: (
+                (_ for _ in ()).throw(OSError("disk"))
+                if label == LABEL
+                else RemoteLaunchd.plist_path(label).write_bytes(data) and True
+            )
+        ),
+    )
+    with pytest.raises(OSError):
+        RemoteLaunchd.install(NAME, PUBLIC)
+    assert not RemoteLaunchd.plist_path(LISTENER_LABEL).exists()
+
+
+def test_an_undo_that_cannot_unload_keeps_the_plist_and_raises(monkeypatch):
+    _scripted(
+        monkeypatch,
+        fail_verb="kickstart",
+        fail_label=LABEL,
+        loaded=(LISTENER_LABEL,),
+    )
+    _key()
+    with pytest.raises(LaunchdError, match="could not unload"):
+        RemoteLaunchd.install(NAME, PUBLIC)
+    assert RemoteLaunchd.plist_path(LISTENER_LABEL).is_file()
