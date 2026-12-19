@@ -71,6 +71,17 @@ def test_parameters_the_engine_rejects_are_removed_with_a_note():
     assert Compat.sanitize("/v1/responses", b"not json") == (b"not json", None)
 
 
+def test_the_session_key_reaches_the_engine():
+    """ragon-serve binds a conversation's session by `prompt_cache_key` (M4 §1); dropping it cost
+    every phone call a full re-read of its prompt on a shared node."""
+    body = json.dumps({"model": "m", "prompt_cache_key": "thread-1", "store": False, "input": []}).encode()
+    cleaned, note = Compat.sanitize("/v1/responses", body)
+    assert json.loads(cleaned)["prompt_cache_key"] == "thread-1"
+    assert "prompt_cache_key" not in (note or "")
+    keyed = json.dumps({"model": "m", "prompt_cache_key": "chat-1", "messages": []}).encode()
+    assert Compat.sanitize("/v1/chat/completions", keyed) == (keyed, None)
+
+
 def test_the_limit_headers_say_nothing_is_reached():
     headers = dict(Compat.limit_headers(now=1000))
     assert headers["x-codex-primary-used-percent"] == "0"
