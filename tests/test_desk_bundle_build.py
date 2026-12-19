@@ -251,6 +251,42 @@ def test_archive_members_cannot_escape(tmp_path: Path) -> None:
         B.extract_archive(archive, tmp_path / "out2")
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the fixture makes symlinks")
+@pytest.mark.parametrize("target", TARGETS)
+def test_only_the_windows_bundle_drops_node_bin_links(tmp_path: Path, target: str) -> None:
+    """A Linux npm run links node_modules/.bin; a stock Windows account cannot unpack links."""
+    pins, offline = make_fixtures(tmp_path, target)
+    bin_dir = offline / "node_modules" / ".bin"
+    bin_dir.mkdir()
+    (bin_dir / "sre").symlink_to("../jszip/LICENSE.markdown")
+    (bin_dir / "image-size").symlink_to("../jszip/LICENSE.markdown")
+    source = B.Source(offline, tmp_path / "cache")
+    root = B.stage_bundle(target, pins, source, tmp_path / "stage", "unused-cc")
+    tar_path = tmp_path / "bundle.tar"
+    B.write_tar(root, tar_path)
+    with tarfile.open(tar_path) as archive:
+        members = archive.getmembers()
+    node_links = [m.name for m in members if m.issym() and m.name.startswith("node/")]
+    if target == B.WINDOWS:
+        assert not [m.name for m in members if m.issym() or m.islnk()]
+        assert not [m.name for m in members if "/.bin" in m.name]
+    else:
+        assert sorted(node_links) == [
+            "node/node_modules/.bin/image-size",
+            "node/node_modules/.bin/sre",
+        ]
+
+
+def test_a_windows_bundle_with_any_other_link_is_refused(tmp_path: Path) -> None:
+    modules = tmp_path / "node_modules"
+    (modules / "a").mkdir(parents=True)
+    (modules / "a" / "x").write_text("x", encoding="utf-8")
+    (modules / "a" / "y").symlink_to("x")
+    with pytest.raises(B.GateError, match="links"):
+        B._no_links_for_windows(modules, B.WINDOWS)
+    B._no_links_for_windows(modules, "x86_64-unknown-linux-gnu")
+
+
 @NEEDS_ZSTD
 @pytest.mark.parametrize("target", TARGETS)
 def test_build_writes_a_deterministic_archive_and_checksum(tmp_path: Path, target: str) -> None:

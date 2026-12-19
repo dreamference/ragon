@@ -18,3 +18,6 @@ ragon-airgapped = { path = "../airgapped" }
 ragon-node-locator = { path = "../node-locator" }
 serde_json = { workspace = true }
 toml = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.182"

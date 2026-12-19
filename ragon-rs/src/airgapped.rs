@@ -1517,4 +1517,5 @@ mod tests {
         prune_older_than(&dir, Duration::ZERO, SystemTime::now() + Duration::from_secs(5));
         assert!(!dir.join("a").exists());
     }
+
 }

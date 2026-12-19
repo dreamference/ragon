@@ -144,6 +144,10 @@ pub fn dynamic_tools() -> Value {
     }])
 }
 
+fn user_home() -> Option<PathBuf> {
+    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from)
+}
+
 fn iso(ms: i64) -> String {
     DateTime::<Utc>::from_timestamp_millis(ms)
         .unwrap_or_default()
@@ -323,6 +327,22 @@ where
     }
     let before = git.then(|| worktree::snapshot(&thread_cwd));
 
+    // DK-6: a scheduled desk task has the undo snapshot a live one has. A run that cannot be
+    // undone does not start.
+    if !git && crate::desk::is_desk_folder(project, user_home().as_deref()) {
+        let notices = match crate::desk::snapshot_before_run(input.store.codex_home(), project, &input.run_id) {
+            Ok(notices) => notices,
+            Err(error) => return ctx.fail(format!("could not take the undo snapshot of the desk folder: {error}")),
+        };
+        if !notices.is_empty() {
+            ctx.rec.final_message = Some(notices.join("\n"));
+            ctx.rec.findings = true;
+            if let Err(error) = input.store.save_run(&ctx.rec) {
+                return ctx.fail(format!("could not publish undo warnings before the run: {error}"));
+            }
+        }
+    }
+
     let memory_path = match input.store.ensure_memory_file(&input.automation.id) {
         Ok(p) => p,
         Err(e) => {
@@ -419,11 +439,18 @@ where
         ctx.rec.diff_stat = Some(worktree::diff_stat(&thread_cwd));
     }
     let final_text = end.final_message.trim().to_owned();
-    ctx.rec.final_message = (!final_text.is_empty()).then(|| final_text.clone());
-    ctx.rec.findings = match end.state {
-        RunState::Done => has_findings(changed, &final_text),
-        _ => true,
-    };
+    if let Some(warning) = ctx.rec.final_message.as_mut() {
+        if !final_text.is_empty() {
+            warning.push_str("\n\n");
+            warning.push_str(&final_text);
+        }
+    } else {
+        ctx.rec.final_message = (!final_text.is_empty()).then(|| final_text.clone());
+        ctx.rec.findings = match end.state {
+            RunState::Done => has_findings(changed, &final_text),
+            _ => true,
+        };
+    }
     ctx.rec.archived = !ctx.rec.findings;
     ctx.end(end.state, end.error)
 }

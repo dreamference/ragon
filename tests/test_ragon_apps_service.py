@@ -456,9 +456,25 @@ def test_the_reader_has_no_way_to_write():
 
     import dreamference.chat.google_workspace_reader as reader
 
+    # The one write the reader has: a NEW file uploaded to Drive (DESK_WORK §8.1a), behind the
+    # launcher's per-call approval. Everything else in the module stays read-only.
     source = inspect.getsource(reader)
+    upload = inspect.getsource(reader.GoogleWorkspaceReader.drive_upload)
+    assert source.count('method="POST"') == 1 and upload.count('method="POST"') == 1
+    rest = source.replace(upload, "")
     for verb in ('method="POST"', "method='POST'", "PATCH", "DELETE", "PUT", "data="):
-        assert verb not in source, verb
+        assert verb not in rest, verb
+    for verb in ("PATCH", "DELETE", "PUT"):
+        assert verb not in upload, verb
+
+    # ...and the service reaches it only through `_send`: no browser, the secret required.
+    from dreamference.chat import gmail_search_service as service
+
+    send = inspect.getsource(service._RequestHandler._send)
+    assert 'self.headers.get("Origin") is not None' in send
+    assert send.index("Origin") < send.index("self._authorised()")
+    assert inspect.getsource(service.GmailSearchService.upload_file).count("drive_upload") == 1
+    assert source.count("def drive_upload") == 1
 
 
 # ------------------------------------------------------------------- the service's endpoints
