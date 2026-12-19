@@ -152,6 +152,17 @@ impl Host {
             && Command::new("systemctl").args(["is-active", "--quiet", &instance.unit_name()]).status().map(|s| s.success()).unwrap_or(false)
     }
 
+    /// Whether the instance's unit stopped because Signal refused this device (exit 78, a
+    /// configuration hold: it is not restarted and is not a crash). A scratch root has no units.
+    pub fn unit_unlinked(&self, instance: &Instance) -> bool {
+        self.root == Path::new("/")
+            && Command::new("systemctl")
+                .args(["show", "--property=ExecMainStatus", "--value", &instance.unit_name()])
+                .output()
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim() == unit::UNLINKED_EXIT.to_string())
+                .unwrap_or(false)
+    }
+
     /// The instance's public `status.json` (0644, no secret and no text, §7), while it runs.
     pub fn status_of(&self, instance: &Instance) -> Option<serde_json::Value> {
         serde_json::from_str(&std::fs::read_to_string(self.path(&instance.runtime_dir()).join("status.json")).ok()?).ok()
@@ -824,7 +835,7 @@ fn run_status(args: &[String], host: &Host) -> i32 {
         println!("Ragon over Signal: {} bridges", instances.len());
         for instance in &instances {
             let status = host.status_of(instance);
-            println!("  {}", status_line(instance, status.as_ref(), host.unit_active(instance), serve::now_ms()));
+            println!("  {}", status_line(instance, status.as_ref(), host.unit_active(instance), !host.unit_active(instance) && host.unit_unlinked(instance), serve::now_ms()));
         }
         println!("`ragon signal status --name NAME` shows one in detail.");
         return 0;
@@ -837,7 +848,8 @@ fn run_status(args: &[String], host: &Host) -> i32 {
     let active = host.unit_active(&instance);
     let label = if instance.is_first() { String::new() } else { format!(" `{instance}`") };
     let Ok(text) = std::fs::read_to_string(runtime_dir.join("status.json")) else {
-        println!("Ragon over Signal{label}: {}", if active { "starting" } else { "not running (`ragon signal setup` sets it up)" });
+        let unlinked = !active && host.unit_unlinked(&instance);
+        println!("Ragon over Signal{label}: {}", if active { "starting" } else { stopped_text(unlinked) });
         return if active { 0 } else { 3 };
     };
     let status: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
@@ -875,9 +887,19 @@ fn run_status(args: &[String], host: &Host) -> i32 {
     0
 }
 
+/// What `status` says of a bridge that is not running: waiting to be linked again after exit 78
+/// (a configuration hold with its next step), else not set up.
+pub fn stopped_text(unlinked: bool) -> &'static str {
+    if unlinked {
+        "waiting to be linked again: Signal refused this device (unlinked from the phone, or the account registered again). `ragon signal remove` deletes its old keys, then `ragon signal setup` links it again"
+    } else {
+        "not running (`ragon signal setup` sets it up)"
+    }
+}
+
 /// One instance's line in `status` with several (§18.3): its name, mode, the user it serves,
 /// whether it runs, and its last owner message. The status file holds no account id and no text.
-pub fn status_line(instance: &Instance, status: Option<&serde_json::Value>, active: bool, now_ms: u64) -> String {
+pub fn status_line(instance: &Instance, status: Option<&serde_json::Value>, active: bool, unlinked: bool, now_ms: u64) -> String {
     let text = |key: &str| status.and_then(|s| s.get(key)).and_then(|v| v.as_str()).map(str::to_string);
     let running = active && status.and_then(|s| s.get("running")).and_then(serde_json::Value::as_bool).unwrap_or(false);
     let last = status
@@ -890,7 +912,7 @@ pub fn status_line(instance: &Instance, status: Option<&serde_json::Value>, acti
         instance.name(),
         text("mode").unwrap_or_else(|| "?".to_string()),
         text("user").unwrap_or_else(|| "-".to_string()),
-        if running { "running" } else if active { "starting" } else { "not running" },
+        if running { "running" } else if active { "starting" } else if unlinked { "needs link" } else { "not running" },
     )
 }
 
@@ -2022,10 +2044,22 @@ mod tests {
     fn the_status_line_names_no_account() {
         let work = Instance::parse("work").unwrap();
         let status = serde_json::json!({"running": true, "mode": "linked", "instance": "work", "user": "owner", "lastOwnerMessageMs": 1_000});
-        let line = status_line(&work, Some(&status), true, 1_000 + 5 * 60_000);
+        let line = status_line(&work, Some(&status), true, false, 1_000 + 5 * 60_000);
         assert!(line.starts_with("work") && line.contains("linked") && line.contains("owner") && line.contains("running") && line.contains("5 min ago"), "{line}");
-        let line = status_line(&work, None, false, 0);
+        let line = status_line(&work, None, false, false, 0);
         assert!(line.contains("not running") && line.contains("no message yet"), "{line}");
+        let line = status_line(&work, None, false, true, 0);
+        assert!(line.contains("needs link") && !line.contains("not running"), "{line}");
+    }
+
+    #[test]
+    fn an_unlinked_bridge_reads_as_a_configuration_hold_with_its_next_step() {
+        let held = stopped_text(true);
+        assert!(held.contains("waiting to be linked again") && held.contains("ragon signal setup"), "{held}");
+        for word in ["crash", "failed", "restarting"] {
+            assert!(!held.contains(word), "{held}");
+        }
+        assert!(stopped_text(false).starts_with("not running"));
     }
 
     #[test]
