@@ -40,7 +40,14 @@ impl Drop for Scratch {
 }
 
 fn scratch(tag: &str) -> Scratch {
-    let dir = std::env::temp_dir().join(format!("pw8-{tag}-{}", auth::random_hex(16)));
+    // A UNIX socket path holds 103 bytes on macOS, which its per-user temp directory leaves too little
+    // room for, so the scratch sits in /tmp wherever there is one.
+    let base = if cfg!(windows) || !std::path::Path::new("/tmp").is_dir() {
+        std::env::temp_dir()
+    } else {
+        std::path::PathBuf::from("/tmp")
+    };
+    let dir = base.join(format!("pw8-{tag}-{}", auth::random_hex(16)));
     std::fs::create_dir(&dir).unwrap();
     Scratch(dir)
 }
