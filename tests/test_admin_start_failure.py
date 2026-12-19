@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from unittest import mock
 
 import pytest
 
@@ -89,9 +90,11 @@ def _server_args(**more):
     from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
     from tests.test_ragon_serve_engine import split_at_image
 
-    command = VLLMServerManager().build_launch_command(
-        model=DEFAULT_MODEL_ALIAS, engine="ragon", **more
-    )
+    # Building the command asks for a Docker daemon, which a macOS host need not have.
+    with mock.patch.object(VLLMServerManager, "is_docker_available", return_value=True):
+        command = VLLMServerManager().build_launch_command(
+            model=DEFAULT_MODEL_ALIAS, engine="ragon", **more
+        )
     return split_at_image(command, QWEN38_RAGON_IMAGE)[1]
 
 

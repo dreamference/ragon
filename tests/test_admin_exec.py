@@ -2922,6 +2922,8 @@ def test_a44_host_setup_runs_only_verified_helper_verbs(monkeypatch):
     )
     assert setup_start["ok"] is True
     setup_job = setup_start["job"]
+    # `execute_job` reads the real platform; host setup is a Linux job, so macOS needs it pinned.
+    monkeypatch.setattr("sys.platform", "linux")
     assert AdminRunner.execute_job(setup_job) == 0
     assert root_calls == [(["/usr/local/sbin/ragon-node-root", "sysstat"], "sudo -n")]
     setup_record = AdminJobs.read(setup_job)
