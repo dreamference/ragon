@@ -443,18 +443,19 @@ class CloudJobConsumer:
             yield False
             return
         fd: int | None = None
+        held = True
         try:
-            flags = os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
-            fd = os.open(CONSUMER_LOCK, flags, 0o600, dir_fd=dfd)
             try:
+                flags = os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+                fd = os.open(CONSUMER_LOCK, flags, 0o600, dir_fd=dfd)
                 import fcntl
 
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except ImportError:
                 pass
-            yield True
-        except OSError:
-            yield False
+            except OSError:
+                held = False
+            yield held
         finally:
             if fd is not None:
                 os.close(fd)
