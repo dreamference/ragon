@@ -67,6 +67,7 @@ CONTROL_SOURCES: Final[tuple[Path, ...]] = tuple(
         "model_gate_control.py",
     )
 )
+PAUSE_SOURCE: Final[Path] = Path(__file__).with_name("model_gate_pause.py")
 
 ENGINE_BIND_ADDRESS: Final[str] = "127.0.0.1"
 PUBLIC_BIND_ADDRESS: Final[str] = "0.0.0.0"
@@ -221,6 +222,7 @@ class ModelGate:
             COMPAT_SOURCE,
             PLACEMENT_SOURCE,
             *CONTROL_SOURCES,
+            PAUSE_SOURCE,
         ):
             shutil.copyfile(source, GATE_DIR / source.name)
         cls.stage_tls()

@@ -109,6 +109,7 @@ if TYPE_CHECKING:  # the names annotations use; the module itself is imported ab
 # Answered by the gate itself, never forwarded: what the gate is doing, as JSON.
 PROBE_PATH: Final[str] = "/ragon-gate"
 METRICS_PATH: Final[str] = "/metrics"
+MAX_COURIERS: Final[int] = 64  # router deliveries of input whose client has gone, at once
 
 # Methods, framings and status values the code compares against.
 METHOD_GET: Final[str] = "GET"
@@ -344,6 +345,8 @@ class ModelGateService:
         self.control = gate_control.ModelGateControl(
             accounts, self.auth.fetch, self.respond, self.log
         )
+        self.pause_registry: Any = None  # the router's paused nodes (S25), loaded with the router
+        self.couriers: dict[tuple[str, str], asyncio.Task] = {}
         self.ids: list[str] = []
         self.ids_at = 0.0
 
@@ -1414,14 +1417,22 @@ class ModelGateService:
         async def opener(node_id: str) -> Any:  # noqa: ANN401
             return spare.pop() if node_id == home and spare else await dialer.open(node_id)
 
+        if self.pause_registry is None:
+            self.pause_registry = module.PauseRegistry(self.state_dir)
+        if self.pause_registry.problem:
+            self.log(f"router: {self.pause_registry.problem}")
         settings = module.Settings(
             home=home,
             nodes=allowed,
             opener=opener,
             place=self.routed_place(config, user),
+            registry=self.pause_registry,
+            account=user,
         )
         client = module.WsLink(reader, writer, server_side=True)
         counted = False
+        # The user authenticated just now: input their gone connections left can go out.
+        self.start_couriers(module, config, user)
         try:
             writer.write(accepted)
             await writer.drain()
@@ -1429,14 +1440,54 @@ class ModelGateService:
             self.log(f"session attached (router) user={user} from {peer_address}")
             self.count_session(decision.target, 1)
             counted = True
-            await module.Router(client, settings).run()
+            router = module.Router(client, settings)
+            await router.run()
             self.log(f"session closed user={user} from {peer_address}")
+            if router.left_input:
+                self.start_couriers(module, config, user)
         finally:
             if counted:
                 self.count_session(decision.target, -1)
             for left in spare:
                 await left.close()
             await client.close()
+
+    def start_couriers(self, module: Any, config: "Config", user: str) -> None:  # noqa: ANN401
+        """Delivers, per gone connection and node, the input a user left for a paused node.
+
+        Only for a user who authenticated in this process (an attach starts it), on that user's
+        own tickets; input left before a gate restart waits for its user's next attach.
+        """
+        allowed = frozenset(
+            node
+            for node in (config.node_id, *config.peers)
+            if self.placement.node_allows_user(config, node, user, [])
+        )
+        for pair in self.pause_registry.orphans(user):
+            conn, node_id = pair
+            if pair in self.couriers or len(self.couriers) >= MAX_COURIERS:
+                continue
+            if node_id not in allowed:  # the rules no longer let this account use the node
+                continue
+            dialer = module.Dialer(
+                config.node_id,
+                self.app_server_socket,
+                {peer_id: peer.target for peer_id, peer in config.peers.items()},
+                self.routed_tickets(config, user, ({}, allowed)),
+            )
+            settings = module.Settings(
+                home=node_id,
+                nodes=allowed,
+                opener=dialer.open,
+                registry=self.pause_registry,
+                account=user,
+            )
+            task = asyncio.ensure_future(
+                module.Router(module.NullLink(), settings).carry_left(conn, node_id)
+            )
+            self.couriers[pair] = task
+            task.add_done_callback(lambda _done, key=pair: self.couriers.pop(key, None))
+            self.log(f"router: delivering input left for {node_id} by user={user}")
 
     def routed_tickets(
         self, config: "Config", user: str, given: tuple[dict[str, str | None], frozenset[str]]
