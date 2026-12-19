@@ -7,7 +7,8 @@ router is transport-neutral: a `Link` carries parsed messages (`WsLink` is the W
 tests use in-memory ones), so nothing reaches an upstream that the router did not parse and check.
 
 Stdlib only; it is staged beside the gate's service like `model_gate_placement.py`. The gate loads it
-only for a primary whose `placement.json` says `"router": true`; without that nothing here runs.
+for a primary with peers unless its `placement.json` says `"router": false` (the off-switch), and
+for a primary without peers only when the file says `"router": true`; otherwise nothing here runs.
 
 The rules (each one fails closed):
 

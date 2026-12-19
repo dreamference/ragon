@@ -2,7 +2,8 @@
 
 Two gates run in this process on loopback with test certificates (the placement test's cluster),
 each in front of a stand-in app-server that speaks JSON-RPC over WebSocket. The primary's
-`placement.json` says `"router": true`; a client attaches with a bearer and talks JSON-RPC. No
+`placement.json` turns the router on (it is on by default with peers; the placement tests' cluster
+says `"router": false`); a client attaches with a bearer and talks JSON-RPC. No
 network beyond loopback, no account, no model. The unit tests of the handshake and of the dialer
 use a scripted TLS server. Without the wiring none of this exists.
 """
@@ -151,9 +152,9 @@ def test_a_router_attach_answers_101_without_extensions_and_hides_the_codex_home
     assert answer["result"]["codexHome"] == "/ragon"
 
 
-def test_without_the_router_flag_the_attach_is_carried_byte_for_byte_as_before(tmp_path):
+def test_with_the_router_off_the_attach_is_carried_byte_for_byte_as_before(tmp_path):
     async def go():
-        async with cluster(tmp_path) as c:
+        async with cluster(tmp_path) as c:  # the cluster's primary says "router": false
             _reader, writer, head = await attach_at(c.nodes["P"], ALICE)
             writer.write(frame(TEXT, b"not json at all", masked=True))
             await writer.drain()
@@ -164,6 +165,33 @@ def test_without_the_router_flag_the_attach_is_carried_byte_for_byte_as_before(t
     head, frames, _ = run(go())
     assert head.startswith(b"HTTP/1.1 101 ")
     assert frames == [(TEXT, b"not json at all")]  # a router would have refused it
+
+
+def test_a_primary_with_peers_routes_when_the_file_does_not_say(tmp_path):
+    async def go():
+        async with cluster(tmp_path) as c:
+            path = c.nodes["P"]["state"] / mgp.PLACEMENT_FILE
+            document = json.loads(path.read_text())
+            del document["router"]
+            path.write_text(json.dumps(document))
+            reader, writer, head = await attach_at(c.nodes["P"], ALICE)
+            info = {"clientInfo": {"name": "t", "version": "1"}}
+            answer = await call(reader, writer, 1, "initialize", info)
+            writer.close()
+            return head, answer
+
+    head, answer = run(go())
+    assert head.startswith(b"HTTP/1.1 101 ")
+    assert answer["result"]["codexHome"] == "/ragon"  # the router's answer, not the node's own
+
+
+def test_the_router_switch_defaults_on_for_a_primary_with_peers_only():
+    peer = {"node_id": "S", "host": "h", "port": 1, "ca_file": "c", "key": tgp.KEY_HEX}
+    primary = {"node_id": "P", "role": "primary", "peers": [peer]}
+    assert mgp.GatePlacement.parse(primary).router is True
+    assert mgp.GatePlacement.parse({**primary, "router": False}).router is False
+    assert mgp.GatePlacement.parse({"node_id": "P", "role": "primary"}).router is False
+    assert mgp.GatePlacement.parse({"node_id": "P", "role": "primary", "peers": []}).router is False
 
 
 @pytest.mark.parametrize("value", ["yes", 1, None, "true"])
