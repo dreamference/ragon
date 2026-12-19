@@ -37,6 +37,7 @@ def manager(monkeypatch):
     monkeypatch.setattr(NativeJobUnits, "run", classmethod(run))
     monkeypatch.setattr(NativeJobUnits, "admin_bin", "")
     monkeypatch.setattr(os, "getuid", lambda: 501, raising=False)
+    monkeypatch.setattr(NativeJobUnits, "_console_owner", staticmethod(lambda: 501))
     return calls, answers
 
 
@@ -63,7 +64,7 @@ def test_launchd_starts_stops_and_reads_a_job(monkeypatch, manager):
         JOB,
     ]
     assert plistlib.loads(definition.read_bytes())["EnvironmentVariables"] == {"HOME": str(Path.home())}
-    assert calls == [["launchctl", "bootstrap", "user/501", str(definition)]]
+    assert calls == [["launchctl", "bootstrap", "gui/501", str(definition)]]
     for printed, answer in (
         ("\tstate = running\n\tlast exit code = (never exited)\n", "active"),
         ("\tstate = spawn scheduled\n\tlast exit code = (never exited)\n", "active"),
@@ -82,6 +83,18 @@ def test_launchd_starts_stops_and_reads_a_job(monkeypatch, manager):
     assert _state("inactive", "darwin") == "gone"
     answers["print"] = (5, "")
     assert _state("", "darwin") == "unknown"
+    calls.clear()
+    AdminJobs.systemctl(["stop", "--no-block", UNIT])
+    assert calls == [["launchctl", "bootout", f"gui/501/ai.ragon.admin-job.{JOB}"]]
+
+
+def test_launchd_uses_the_user_domain_without_a_console_login(monkeypatch, manager):
+    calls, _ = manager
+    _on(monkeypatch, "darwin")
+    monkeypatch.setattr(NativeJobUnits, "_console_owner", staticmethod(lambda: 0))
+    AdminJobs.systemctl(["start", "--no-block", UNIT])
+    assert calls[0][:3] == ["launchctl", "bootstrap", "user/501"]
+    monkeypatch.setattr(NativeJobUnits, "_console_owner", staticmethod(lambda: None))
     calls.clear()
     AdminJobs.systemctl(["stop", "--no-block", UNIT])
     assert calls == [["launchctl", "bootout", f"user/501/ai.ragon.admin-job.{JOB}"]]

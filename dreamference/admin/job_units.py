@@ -153,10 +153,26 @@ class NativeJobUnits:
     def _answer(code: int, output: str = "", error: str = "") -> subprocess.CompletedProcess:
         return subprocess.CompletedProcess([], code, output, error)
 
+    @staticmethod
+    def _console_owner() -> int | None:
+        try:
+            return os.stat("/dev/console").st_uid
+        except OSError:
+            return None
+
+    @classmethod
+    def _launchd_domain(cls) -> str:
+        """The launchd domain for this user's job units.
+
+        With a console login the user domain answers `bootstrap` with "5: Input/output error" (macOS 12),
+        so the login's `gui` domain is used; with none, the `user` domain is all there is.
+        """
+        uid = os.getuid()
+        return f"gui/{uid}" if cls._console_owner() == uid else f"user/{uid}"
+
     @classmethod
     def _launchd(cls, verb: str, job: str, definition: Path) -> subprocess.CompletedProcess:
-        # The user domain exists without a graphical login, so a node reached over SSH has it too.
-        domain = f"user/{os.getuid()}"
+        domain = cls._launchd_domain()
         label = LAUNCHD_PREFIX + job
         service = f"{domain}/{label}"
         if verb == START:
