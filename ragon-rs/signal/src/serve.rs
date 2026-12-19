@@ -416,6 +416,10 @@ pub(crate) async fn serve_inner(
                 };
                 if daemon.airgap_known {
                     daemon.on_signal(params).await;
+                } else if daemon.unallowed_group(&params) {
+                    // Read and dropped: a group the owner has not allowed is not even held.
+                    let downloaded = envelope::attachment_ids(&params);
+                    daemon.forget(&downloaded);
                 } else {
                     let downloaded = envelope::attachment_ids(&params);
                     let pending = hold_message(params, daemon.held.len(), &daemon.config, &daemon.state_dir, &mut daemon.group_memory, now_ms());
