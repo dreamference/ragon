@@ -279,3 +279,68 @@ Risk is the class before any `when` rule raises it. Inputs show the field kinds 
 | `diag.bundle` | read | yes | `node`: `pick:node.list` |
 | `fleet.export` | risky | no (can resolve to danger) | `passphrase`: `secret`; `accounts`: `bool` |
 | `fleet.import` | danger | no (danger) | `file`: `upload:json:16777216`; `passphrase`: `secret` |
+
+## Resources outside the catalogue
+
+The calls above are the catalogue actions. The v1 REST interface (`/api/admin/v1`, described by
+`reference/admin-rest-v1.openapi.json` and served at `GET /api/admin/v1/openapi.json`) has
+51 more operations that are not catalogue actions: the session, access, account, assistant and
+operation resources. The rows name the operation ID used in the description. "Credential" says
+whether the call needs one; a no is open to an unsigned caller.
+
+| Call | Operation | Credential | Meaning |
+|---|---|---|---|
+| `GET /session` | `session` | no | who the caller is: the signed-in session or key, its scope and step-up state |
+| `GET /nodes` | `nodes` | yes | the nodes of the group and who is here |
+| `GET /nodes/{nodeId}/capabilities` | `capabilities` | yes | what the node can do, for the page to show or hide controls |
+| `GET /nodes/{nodeId}/choices/{list}` | `choices` | yes | the values a `pick:` field offers (the list name is in the path) |
+| `GET /nodes/{nodeId}/removed-accounts` | `removedAccounts` | yes | accounts removed and still restorable |
+| `GET /nodes/{nodeId}/fleet-limits` | `fleetLimits` | yes | the per-node limits of the fleet |
+| `GET /nodes/{nodeId}/backups` | `listBackups` | yes | the backups a restore can pick from |
+| `GET /nodes/{nodeId}/regular-keys` | `regularKeys` | yes | the model keys of the node, without their secrets |
+| `GET /nodes/{nodeId}/forge/admin-link` | `forgeAdminLink` | yes | a one-time link into the forge admin |
+| `GET /nodes/{nodeId}/feedback` | `feedback` | yes | feedback sent from the node |
+| `GET /nodes/{nodeId}/operations` | `operations` | yes | the operations of the node, newest first |
+| `GET /nodes/{nodeId}/operations/{id}` | `getOperation` | yes | one operation: `state`, `result`, `error` |
+| `POST /nodes/{nodeId}/operations/{id}:cancel` | `cancelOperation` | yes | ask a cancellable operation to stop |
+| `GET /nodes/{nodeId}/operations/{id}/log` | `operationLog` | yes | the log of one operation |
+| `GET /nodes/{nodeId}/operations/{id}/artifact` | `operationArtifact` | yes | the file an operation produced |
+| `POST /session/step-ups` | `stepUp` | yes | exchange a second-step answer for a short step-up token |
+| `POST /session:unlock` | `unlock` | yes | unlock a locked session |
+| `POST /assistant/answers` | `askAdmin` | yes | put a plain-language request to the assistant; it answers with a proposal to review |
+| `GET /assistant/reference` | `adminReference` | yes | the reference the assistant answers from |
+| `POST /access/logins` | `signIn` | no | sign in with a name and password (no credential needed) |
+| `POST /access/refresh` | `refreshLogin` | no | trade a refresh token for new credentials (no credential needed) |
+| `POST /access/session` | `attachSession` | yes | attach a granted login to the browser session |
+| `DELETE /access/session` | `signOut` | yes | end the browser session |
+| `POST /access/device-approvals` | `approveDevice` | yes | approve a device that asked for access |
+| `POST /access/authorizations` | `authorizeClient` | yes | authorise a client that asked for access |
+| `POST /access/open-links:redeem` | `redeemLink` | no | redeem an open link (no credential needed) |
+| `POST /access/pairings:redeem` | `redeemPair` | no | redeem a pairing code (no credential needed) |
+| `GET /access/devices` | `devices` | yes | the paired devices |
+| `POST /access/pairings` | `newPair` | yes | start a pairing: returns a code |
+| `POST /access/phone-pairings` | `newPhonePair` | yes | start a phone pairing |
+| `PATCH /access/devices/{id}` | `deviceScope` | yes | change what a paired device may do |
+| `DELETE /access/devices/{id}` | `revokeDevice` | yes | revoke a paired device |
+| `GET /access/status` | `accessStatus` | yes | whether access is open and how |
+| `POST /account/token` | `accountToken` | no | exchange an account login for tokens (no credential needed) |
+| `POST /account:sign-out` | `revokeRefresh` | no | sign out: revoke the refresh token (no credential needed) |
+| `GET /account` | `ownProfile` | yes | your own account |
+| `DELETE /account` | `deleteSelf` | yes | delete your own account |
+| `GET /account/sessions` | `ownSessions` | yes | your sessions |
+| `DELETE /account/sessions` | `clearSessions` | yes | end all your sessions |
+| `DELETE /account/sessions/{id}` | `clearSession` | yes | end one of your sessions |
+| `GET /account/keys` | `ownKeys` | yes | your own model keys |
+| `POST /account/keys` | `newKey` | yes | create a model key; the secret is shown once |
+| `DELETE /account/keys/{id}` | `revokeOwnKey` | yes | revoke one of your keys |
+| `GET /account/bindings` | `bindings` | yes | your linked messenger accounts |
+| `POST /account/bindings` | `newBinding` | yes | link a messenger account |
+| `DELETE /account/bindings/{id}` | `unlink` | yes | unlink a messenger account |
+| `POST /account/password` | `changePassword` | yes | change your password |
+| `GET /account/usage` | `ownUsage` | yes | your own usage |
+| `GET /openapi.json` | `getDescription` | no | this OpenAPI description (no credential needed; contains no node or account data) |
+| `POST /access/devices/{id}:change-scope` | `deviceScopeForm` | yes | the form-post twin of changing a device scope, for pages without script |
+| `POST /access/devices/{id}:revoke` | `deviceRevokeForm` | yes | the form-post twin of revoking a device, for pages without script |
+
+The messenger group calls are catalogue actions listed in `admin-api-0.9.11.md`; the REST
+interface exposes them under `/nodes/{nodeId}/messenger-groups`.
