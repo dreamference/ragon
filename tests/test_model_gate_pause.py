@@ -7,6 +7,7 @@ fails on the parent commit.
 
 import json
 import stat
+import sys
 
 from dreamference.vllm_server import model_gate_pause as mgp
 
@@ -37,7 +38,8 @@ def test_the_file_is_private_and_a_restart_keeps_the_pause_rows_and_held_input(t
     second = registry.hold(("u", "c1"), ("B", "turn/steer", steer("second")), INIT)
     assert first and second and first != second
     path = tmp_path / mgp.FILE_NAME
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    if sys.platform != "win32":  # Windows has no POSIX mode bits.
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
     again = mgp.PauseRegistry(str(tmp_path))
     assert again.since("B") == 100.0
     assert again.rows_of("u", "B", "q") == [{"id": "b1"}, {"id": "b2"}]
