@@ -1581,7 +1581,7 @@ mod setup_command {
         let _terminal = input.map(|input| {
             let (mut master, mut slave) = (-1, -1);
             // openpty initializes both descriptors on success and transfers ownership to us.
-            assert_eq!(unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null(), std::ptr::null()) }, 0);
+            assert_eq!(unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) }, 0);
             let mut master = unsafe { File::from_raw_fd(master) };
             command.stdin(unsafe { File::from_raw_fd(slave) });
             master.write_all(input.as_bytes()).unwrap();
