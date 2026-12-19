@@ -41,6 +41,7 @@ KEY_BITS: Final[int] = 2048
 ACCESS_LIFETIME_S: Final[int] = 3600
 # The next key is listed this long before it signs: a secondary re-reads the JWKS hourly.
 NEXT_LEAD_S: Final[int] = 3600
+MIN_RELEASE_PARTS: Final[int] = 3
 # The retiring key stays listed for the access-token lifetime plus five minutes.
 RETIRE_AFTER_S: Final[int] = ACCESS_LIFETIME_S + 300
 DEFAULT_AUTO_DAYS: Final[int] = 90
@@ -361,7 +362,7 @@ class AccountsKeySet:
             parts = tuple(int(piece) for piece in pieces)
         except ValueError:  # a piece of thousands of digits is over int()'s limit
             return False
-        return len(parts) >= 3 and parts[:3] >= MIN_MEMBER_RELEASE
+        return len(parts) >= MIN_RELEASE_PARTS and parts[:MIN_RELEASE_PARTS] >= MIN_MEMBER_RELEASE
 
     def stage(self, now: float, automatic: bool = False, acknowledge: bool = False) -> SigningKey:
         """Creates the next key and lists it; it signs `NEXT_LEAD_S` later. Locked, after `load()`."""
