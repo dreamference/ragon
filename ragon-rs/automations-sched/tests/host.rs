@@ -434,6 +434,8 @@ fn host_machine_heartbeat_admission_checks_mid_turn_owner_remote_session_and_thr
                 std::thread::sleep(std::time::Duration::from_millis(10));
                 continue;
             };
+            // BSD and macOS hand the accepted socket the listener's non-blocking mode; Linux does not.
+            stream.set_nonblocking(false).unwrap();
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             let mut writer = stream;
             loop {

@@ -860,7 +860,7 @@ fn check_live_thread_admission(
             .unwrap_or_else(|_| codex_home.to_path_buf());
         let resolved = rollout_path
             .canonicalize()
-            .unwrap_or_else(|_| normalize_lexical(rollout_path));
+            .unwrap_or_else(|_| canonicalize_existing_prefix(&normalize_lexical(rollout_path)));
         if resolved.starts_with(canon_home.join("archived_sessions")) {
             return Some("target thread is archived".to_string());
         }
@@ -872,6 +872,20 @@ fn check_live_thread_admission(
         }
     }
     None
+}
+
+/// Canonicalises the longest existing ancestor of `path` and re-appends the missing tail, so a
+/// rollout that is not on disk yet still compares under a symlinked home (macOS `/tmp`, `/var`).
+fn canonicalize_existing_prefix(path: &Path) -> PathBuf {
+    for ancestor in path.ancestors() {
+        if let Ok(real) = ancestor.canonicalize() {
+            return match path.strip_prefix(ancestor) {
+                Ok(tail) => real.join(tail),
+                Err(_) => path.to_path_buf(),
+            };
+        }
+    }
+    path.to_path_buf()
 }
 
 fn normalize_lexical(path: &Path) -> PathBuf {
