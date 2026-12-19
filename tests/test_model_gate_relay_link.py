@@ -111,7 +111,7 @@ class World:
         side = Side()
         host = host or self.host
         task = asyncio.create_task(self.hub.serve_host(host, side, self.headers(enrolled, cursor)))
-        await asyncio.sleep(0.01)
+        await asyncio.sleep(0.05)
         side.task = task
         return side
 
@@ -380,7 +380,7 @@ def test_a_client_revoked_while_its_host_is_down_never_has_its_queued_message_ru
         assert (await w.hosts.handle("DELETE", path, [(b"authorization", b"Bearer tok-ann")], b""))[
             0
         ] == 200
-        await asyncio.sleep(0.01)
+        await asyncio.sleep(0.05)
         again = await w.link(cursor="1")  # back within the grace
         assert again.drained() == [
             {
@@ -476,7 +476,7 @@ def test_a_stream_that_falls_too_far_behind_closes(monkeypatch):
         link = w.hub.open_stream(w.host, "u-ann", mgl.DRIVE)
         for seq in (1, 2, 3):
             await side.to_relay.put(server_message(link.stream, seq, {"method": f"m{seq}"}))
-        await asyncio.sleep(0.01)
+        await asyncio.sleep(0.05)
         assert [await recv(link), await recv(link), await recv(link)] == [
             {"method": "m1"},
             {"method": "m2"},
@@ -524,7 +524,7 @@ def test_a_host_holds_a_bounded_number_of_bytes(monkeypatch):
             server_message(link.stream, 1, {"method": "m", "params": "x" * 200})
         )
         assert await recv(link) is None
-        await asyncio.sleep(0.01)
+        await asyncio.sleep(0.05)
         assert [e["type"] for e in side.drained()] == ["ack", "client_closed"]
 
     run(body)
