@@ -3906,12 +3906,24 @@ async fn ask_dismisses_the_session_s_pending_review_when_the_administrator_drops
         words: "Make a regular invite good for a day.".into(),
     };
     conversations.remember(&session_key(ANA), "Make a regular invite good for a day.", "Review it.", Some(review));
-    let (status, body) = send(&env, &ask(json!({ "node": N1, "page": "accounts", "question": "Cancel that invite." }))).await;
+    for n in 0..90 {
+        conversations.remember(&session_key(ANA), &format!("old question {n}"), "answer", None);
+    }
+    // A card already closed on the page is absent from that request, even while the server's copy is live.
+    let (_, closed) = send(&env, &ask(json!({ "node": N1, "page": "accounts", "pendingReview": "none", "question": "Cancel that invite." }))).await;
+    assert!(json_of(&closed).get("dismiss").is_none());
+    let (status, body) = send(&env, &ask(json!({ "node": N1, "page": "accounts", "pendingReview": "rv-pending", "question": "Cancel that invite." }))).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let reply = json_of(&body);
     assert_eq!((reply["dismiss"].clone(), reply["review"].clone()), (json!(true), Value::Null), "{reply}");
     let asked = seen.lock().unwrap().iter().filter(|request| request.contains("chat/completions")).cloned().collect::<Vec<_>>();
     assert!(asked.iter().any(|request| request.contains(&format!("PENDING REVIEW: node.user.invite on {N1}"))), "the model is told the review is open");
+    let request = asked.last().unwrap().split(" | ").nth(1).unwrap();
+    let messages = json_of(request)["messages"].as_array().unwrap().clone();
+    let system = messages[0]["content"].as_str().unwrap();
+    assert!(system.contains(r#"PENDING REVIEW PARAMETERS: {"expires":"24h","role":"user"}"#));
+    assert!(system.contains("CURRENT PAGE: accounts") && system.contains("fact.dashboard.state"));
+    assert!(request.contains("old question 89") && !request.contains("old question 84"));
     assert!(conversations.review(&session_key(ANA), "u1", "rv-pending", now).is_none(), "the session no longer holds it");
     only_status_reads(&env); // nothing written, nothing revoked: status reads only
 

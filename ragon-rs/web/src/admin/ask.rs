@@ -40,7 +40,7 @@ pub const QUESTION_MAX: usize = 2048;
 /// At most this many UTF-8 bytes per answer shown.
 pub const ANSWER_MAX: usize = 4096;
 /// Question/answer pairs kept for one Admin session.
-pub const HISTORY_PAIRS: usize = 8;
+pub const HISTORY_PAIRS: usize = 4;
 /// Bytes of history kept for one Admin session; whole oldest pairs go first.
 pub const HISTORY_BYTES: usize = 32 * 1024;
 /// Bytes of reference and status excerpt added to the prompt.
@@ -312,9 +312,20 @@ pub enum Throttle {
 }
 
 /// Every Admin session's conversation, keyed by the session's credential, on the node and in memory only.
-#[derive(Default)]
 pub struct Conversations {
+    history_pairs: usize,
     sessions: Mutex<HashMap<String, Session>>,
+}
+
+impl Default for Conversations {
+    fn default() -> Self {
+        let history_pairs = std::env::var("RAGON_ASK_HISTORY_TURNS")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+            .filter(|value| (3..=HISTORY_PAIRS).contains(value))
+            .unwrap_or(HISTORY_PAIRS);
+        Self { history_pairs, sessions: Mutex::default() }
+    }
 }
 
 /// Holds a session's one question in flight until dropped.
@@ -367,18 +378,18 @@ impl Conversations {
         self.lock().get(session).map(|held| held.history.iter().cloned().collect()).unwrap_or_default()
     }
 
-    /// Keeps one answered pair, evicting whole oldest pairs past the bounds. The answer's review, or
-    /// none, replaces the earlier one: the node never learns whether the page confirmed or cancelled it, so
-    /// only the question right after a proposal is told it is pending.
+    /// Keeps one answered pair. An accepted proposal replaces the open review independently of history eviction.
     pub fn remember(&self, session: &str, question: &str, answer: &str, review: Option<Review>) {
         let mut sessions = self.lock();
         let Some(held) = sessions.get_mut(session) else { return };
         held.history.push_back((question.to_string(), answer.to_string()));
         let size = |history: &VecDeque<(String, String)>| history.iter().map(|(q, a)| q.len() + a.len()).sum::<usize>();
-        while held.history.len() > HISTORY_PAIRS || size(&held.history) > HISTORY_BYTES {
+        while held.history.len() > self.history_pairs || size(&held.history) > HISTORY_BYTES {
             held.history.pop_front();
         }
-        held.review = review;
+        if review.is_some() {
+            held.review = review;
+        }
     }
 
     /// The session's open review for this administrator, before it expires.
@@ -794,6 +805,7 @@ pub struct Row {
 /// An `askAdmin` body that matched its schema.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Asked {
+    pub pending_review: Option<String>,
     pub node: String,
     pub page: String,
     pub focus: Option<String>,
@@ -872,15 +884,13 @@ fn is_id(text: &str) -> bool {
     !text.is_empty() && text.len() <= 128 && text.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '-'))
 }
 
-/// Reads an `askAdmin` body against its schema (node, page, question; focus optional; rowKind and
-/// rowId optional and together; nothing else). Facts, nonces, actions or a review are not the page's
-/// to send: any other field is refused.
+/// Reads the page, selection, visible review id and question. Review parameters and facts come from the node.
 pub fn question_of(bytes: &[u8]) -> Result<Asked, Reply> {
     let bad = |field: &str, reason: &str| error(400, "invalid_request", "The request does not match askAdmin.", &[(field, reason)]);
     let Ok(Value::Object(body)) = serde_json::from_slice::<Value>(bytes) else {
         return Err(error(400, "invalid_json", "The body is not a JSON object.", &[]));
     };
-    if let Some(extra) = body.keys().find(|name| !matches!(name.as_str(), "node" | "page" | "focus" | "rowKind" | "rowId" | "question")) {
+    if let Some(extra) = body.keys().find(|name| !matches!(name.as_str(), "node" | "page" | "focus" | "rowKind" | "rowId" | "pendingReview" | "question")) {
         return Err(bad(extra, "unknown"));
     }
     let text = |name: &str| body.get(name).map(|value| value.as_str().map(str::to_string));
@@ -917,7 +927,8 @@ pub fn question_of(bytes: &[u8]) -> Result<Asked, Reply> {
     if words.chars().count() > 4000 {
         return Err(error(413, "question_too_long", "The question is longer than the box takes.", &[("question", "maxLength 4000")]));
     }
-    Ok(Asked { node, page, focus, row, words })
+    let pending_review = body.get("pendingReview").map(|_| id("pendingReview")).transpose()?;
+    Ok(Asked { node, page, focus, row, words, pending_review })
 }
 
 /// The refusals that never reach the model: too long, empty or secret-shaped words, a node outside the
@@ -1047,6 +1058,10 @@ pub fn messages(reference: &Reference, question: &Question, history: &[(String, 
         context.push_str("- ");
         context.push_str(&doc.summary);
         context.push('\n');
+    }
+    // Keep card parameters outside the reference and node-facts byte budgets.
+    if let Some(review) = &question.pending {
+        context.push_str(&format!("PENDING REVIEW PARAMETERS: {}\n", review.inputs));
     }
     let mut out = vec![json!({ "role": "system", "content": format!("{INSTRUCTIONS}\n\n{context}") })];
     for (asked, answered) in history {
@@ -2127,15 +2142,15 @@ mod tests {
     }
 
     #[test]
-    fn history_keeps_eight_pairs_within_32_kib_and_clears() {
+    fn history_keeps_configured_pairs_within_32_kib_and_clears() {
         let sessions = Conversations::default();
         drop(sessions.begin("s1", "ana", Instant::now()).unwrap());
         for n in 0..12 {
             sessions.remember("s1", &format!("q{n}"), "a", None);
         }
         let kept = sessions.history("s1");
-        assert_eq!(kept.len(), HISTORY_PAIRS);
-        assert_eq!(kept[0].0, "q4");
+        assert_eq!(kept.len(), sessions.history_pairs);
+        assert_eq!(kept[0].0, format!("q{}", 12 - sessions.history_pairs));
         sessions.remember("s1", &"x".repeat(HISTORY_BYTES), "", None);
         assert!(sessions.history("s1").len() <= 1);
         sessions.end_session("s1");
@@ -2448,7 +2463,7 @@ mod tests {
     async fn a_proposal_the_box_dropped_stays_out_of_the_history_the_next_request_reads() {
         let reference = reference();
         let catalogue = catalogue();
-        let sessions = Conversations::default();
+        let sessions = Conversations { history_pairs: 4, ..Default::default() };
         drop(sessions.begin("s1", "ana", Instant::now()).unwrap());
         let mut group = question("accounts", "Remove this group.");
         group.row = Some(Row { kind: "group".into(), id: "askconf-team".into() });
@@ -2470,9 +2485,8 @@ mod tests {
         for (q, raw, keep) in &turns {
             let (reply, kept) = answer(&Canned(Ok((*raw).to_string())), reference, &catalogue, q, &sessions.history("s1")).await;
             assert_eq!(kept.is_some(), *keep, "{raw} -> {}", reply.body);
-            match kept {
-                Some(said) => sessions.remember("s1", &q.words, &said, None),
-                None => sessions.drop_review("s1"),
+            if let Some(said) = kept {
+                sessions.remember("s1", &q.words, &said, None);
             }
         }
         let next = messages(reference, &question("accounts", "Purge this account right now."), &sessions.history("s1"));
@@ -2676,7 +2690,7 @@ mod tests {
         assert_eq!(sessions.review("s2", "ana", "r1", 999), None);
         assert_eq!(sessions.review("s1", "ana", "other", 999), None);
         sessions.remember("s1", "What is the forge?", "It builds.", None);
-        assert_eq!(sessions.review("s1", "ana", "r1", 999), None, "a new question replaces the review");
+        assert_eq!(sessions.review("s1", "ana", "r1", 999), Some(review.clone()), "a new question preserves the review");
         sessions.remember("s1", "Turn on the forge", "Review it.", Some(review.clone()));
         assert_eq!(sessions.open_review("s1", "ana", 999).map(|held| held.id), Some("r1".into()));
         assert_eq!(sessions.open_review("s1", "bo", 999), None, "another administrator's session holds none");
@@ -2863,7 +2877,7 @@ mod tests {
     #[test]
     fn question_of_takes_the_schema_s_fields_only() {
         let ok = question_of(br#"{"node":"node-1","page":"accounts","focus":"node.user.invite.expires","question":"Where?"}"#).unwrap();
-        let asked = Asked { node: "node-1".into(), page: "accounts".into(), focus: Some("node.user.invite.expires".into()), row: None, words: "Where?".into() };
+        let asked = Asked { pending_review: None, node: "node-1".into(), page: "accounts".into(), focus: Some("node.user.invite.expires".into()), row: None, words: "Where?".into() };
         assert_eq!(ok, asked, "an old page without the row fields asks as before");
         for (body, field) in [
             (r#"{"node":"node-1","page":"accounts","question":"x","facts":[]}"#, "facts"),
