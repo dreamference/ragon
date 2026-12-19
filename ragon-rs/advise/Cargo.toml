@@ -1,0 +1,25 @@
+# `ragon advise` (specs/DREAMFERENCE_RAGON_ADVISOR_NODE.md section 3): the hook logic that decides
+# when to consult an advisor node, builds the packet, calls it with a hard wait limit and fails open.
+# Its own crate with serde_json as the only dependency, so its tests (which run against the stub
+# advisor in src/stub.rs) need nothing of the launcher.
+[package]
+name = "ragon-advise"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[lib]
+name = "ragon_advise"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ragon-advise-stub"
+path = "src/bin/stub.rs"
+
+[[bin]]
+name = "ragon-advise-probe"
+path = "src/bin/probe.rs"
+
+[dependencies]
+serde_json = { workspace = true }
