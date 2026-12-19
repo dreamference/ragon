@@ -62,7 +62,8 @@ def test_download_then_present_and_ensure_skips_network(tmp_path):
     assert _run(tmp_path, Dl.download, "m", opener=opener) is True
     link = tmp_path / "models--node-a" / "snapshots" / "rev1" / "w.bin"
     assert link.read_bytes() == DATA
-    assert (link.parent.parent.parent / "blobs" / SHA).stat().st_mode & 0o777 == 0o644
+    if sys.platform != "win32":  # Windows has no POSIX mode bits.
+        assert (link.parent.parent.parent / "blobs" / SHA).stat().st_mode & 0o777 == 0o644
     assert _run(tmp_path, Dl.is_present, "m") is True
     assert _run(tmp_path, Dl.ensure, "m", opener=opener) is True
     assert opener.call_count == 1

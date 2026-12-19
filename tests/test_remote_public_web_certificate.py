@@ -4,6 +4,7 @@ No socket, no real authority, no real name: the authority is `StandInAuthority`,
 answer to the HTTP-01 fetch is read from the node's own challenge folder, the clock is the test's.
 """
 
+import sys
 import json
 import re
 import stat
@@ -97,10 +98,12 @@ def test_staging_certificate_is_issued_through_the_challenge_and_installed(rig: 
     assert not (rig.store.root / "production" / NAME).exists()
     assert rig.store.serving(NAME, staging=False) is None
     # Secrets are 0600 in 0700 folders.
-    assert mode(rig.store.root) == 0o700
-    assert mode(folder) == 0o700
-    assert mode(folder / "serving.pem") == 0o600
-    assert mode(rig.store.root / "staging" / "account.key") == 0o600
+    if sys.platform != "win32":  # Windows has no POSIX mode bits.
+        assert mode(rig.store.root) == 0o700
+        assert mode(folder) == 0o700
+        assert mode(folder / "serving.pem") == 0o600
+    if sys.platform != "win32":  # Windows has no POSIX mode bits.
+        assert mode(rig.store.root / "staging" / "account.key") == 0o600
     assert not [p for p in rig.store.root.rglob("*") if p.name.endswith(".new")]
 
 
@@ -402,6 +405,7 @@ def test_no_certificate_means_no_report(rig: Rig) -> None:
     assert rig.certificate.report(NAME) is None
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the refusal is a chmod, which Windows ignores")
 def test_a_store_that_refuses_is_a_failed_renewal_not_a_refusal(rig: Rig) -> None:
     rig.certificate.obtain(NAME)
     rig.now += 70 * DAY_S

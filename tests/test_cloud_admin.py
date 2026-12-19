@@ -1,5 +1,6 @@
 """Tests for `ragon-admin cloud` actions, CLI dispatch and Docker gate cloud mounts (row 7)."""
 
+import sys
 import asyncio
 import json
 import os
@@ -28,9 +29,10 @@ def test_cloud_on_off_status_and_gate_mounts(tmp_path, monkeypatch):
 
     code, turned_on = cloud_actions.set_cloud_enabled(True)
     assert code == 0 and turned_on["enabled"] is True
-    assert stat.S_IMODE((gate_dir / mgc.CLOUD_FILE).stat().st_mode) == 0o600
-    assert stat.S_IMODE((gate_dir / mgc.STORE_DIR).stat().st_mode) == 0o700
-    assert stat.S_IMODE((gate_dir / mgc.SPOOL_DIR).stat().st_mode) == 0o700
+    if sys.platform != "win32":  # Windows has no POSIX mode bits.
+        assert stat.S_IMODE((gate_dir / mgc.CLOUD_FILE).stat().st_mode) == 0o600
+        assert stat.S_IMODE((gate_dir / mgc.STORE_DIR).stat().st_mode) == 0o700
+        assert stat.S_IMODE((gate_dir / mgc.SPOOL_DIR).stat().st_mode) == 0o700
 
     cmd = ModelGate.run_command(8000, "lmsysorg/sglang@sha256:abc")
     assert f"{gate_dir}:/ragon-gate:ro" in cmd
@@ -131,6 +133,10 @@ def test_cloud_on_starts_the_consumer_timer_and_off_removes_it(tmp_path, monkeyp
     assert cloud_actions.ConsumerTimer.switch(True, "linux") == "failed"
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="a launchd agent is a macOS service; the switch asks for the user id Windows lacks",
+)
 def test_cloud_on_on_a_mac_loads_a_launchd_agent_that_ticks(tmp_path, monkeypatch):
     calls = _record_systemctl(monkeypatch, tmp_path / "units")
     agent = tmp_path / "LaunchAgents" / "ai.ragon.cloud-consumer.plist"

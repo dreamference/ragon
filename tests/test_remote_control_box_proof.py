@@ -101,7 +101,8 @@ def test_the_stand_and_one_legs_controller_pass_against_a_scripted_host(tmp_path
             assert stand.poll() is None, stand.stderr.read()
             asyncio.run(asyncio.sleep(0.1))
         ready = json.loads(ready_file.read_text())
-        assert oct(ready_file.stat().st_mode & 0o777) == "0o600"
+        if sys.platform != "win32":  # Windows has no POSIX mode bits.
+            assert oct(ready_file.stat().st_mode & 0o777) == "0o600"
         ca = tmp_path / "ca.pem"
         ca.write_text(ready["ca"])
         front = proof.Front("localhost", ready["port"], str(ca), ready["entries"])
