@@ -113,7 +113,9 @@ class RemoteCertificateAuthority:
         """
         hosts = cls.hosts(hosts)
         if cls.ca_certificate().is_file() and cls.ca_key().is_file():
-            cls._recover()
+            with (cls.ca_key().parent / "issue.lock").open("a") as lock:
+                FileLock.lock(lock)  # a rotation in progress finishes first
+                cls._recover()
             cls.protect(cls.ca_key().parent, cls.ca_key())
             return True
         cls.protect(cls.ca_key().parent)
