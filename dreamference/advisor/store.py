@@ -3,33 +3,11 @@
 import hashlib
 import os
 import shutil
-from collections.abc import Iterable
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
 
-
-class ModelHashError(Exception):
-    """A fetched file does not match its manifest hash."""
-
-
-@dataclass(frozen=True)
-class ManifestEntry:
-    """One model file: its relative name, SHA-256 and the half that needs it (None: both)."""
-
-    name: str
-    sha256: str
-    half: int | None = None
-
-
-class ModelSource(Protocol):
-    """Where the model comes from; the product's is Hugging Face, tests inject their own."""
-
-    def manifest(self) -> list[ManifestEntry]:
-        """Every file of the model with its hash."""
-
-    def open(self, name: str) -> Iterable[bytes]:
-        """The file's bytes in chunks."""
+from dreamference.advisor.manifest_entry import ManifestEntry
+from dreamference.advisor.model_hash_error import ModelHashError
+from dreamference.advisor.model_source import ModelSource
 
 
 class ModelStore:

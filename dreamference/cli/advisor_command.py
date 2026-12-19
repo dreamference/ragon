@@ -2,7 +2,7 @@
 
 import argparse
 import subprocess
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Final
 
@@ -10,11 +10,13 @@ from dreamference.advisor import (
     AdvisorEngine,
     AdvisorEnv,
     AdvisorService,
-    LinkReading,
-    ManifestEntry,
     StubAdvisorEngine,
     SystemdHost,
 )
+from dreamference.cli.advisor_parser import AdvisorParser
+from dreamference.cli.advisor_unavailable_probe import AdvisorUnavailableProbe
+from dreamference.cli.advisor_unavailable_source import AdvisorUnavailableSource
+from dreamference.cli.advisor_usage_error import AdvisorUsageError
 
 USAGE: Final[str] = (
     "usage: ragon-admin advisor {setup --half {0,1} --peer NAME [--keep-desktop],"
@@ -23,31 +25,6 @@ USAGE: Final[str] = (
 USAGE_EXIT: Final[int] = 2
 STATE_REL: Final[str] = ".local/share/dreamference/advisor"
 STATE_ON: Final[str] = "on"
-UNAVAILABLE: Final[str] = "The Advisor engine is not part of this build yet."
-
-
-class _UsageError(Exception):
-    pass
-
-
-class _Parser(argparse.ArgumentParser):
-    def error(self, message: str) -> None:  # type: ignore[override]
-        raise _UsageError(message)
-
-
-class _UnavailableSource:
-    """The model source of a build without the engine: refuses with a clear line."""
-
-    def manifest(self) -> list[ManifestEntry]:
-        raise RuntimeError(UNAVAILABLE)
-
-    def open(self, name: str) -> Iterable[bytes]:
-        raise RuntimeError(UNAVAILABLE)
-
-
-class _UnavailableProbe:
-    def measure(self, peer: str) -> LinkReading:
-        raise RuntimeError(UNAVAILABLE)
 
 
 class AdvisorCommand:
@@ -60,15 +37,15 @@ class AdvisorCommand:
         return AdvisorEnv(
             root=Path.home() / STATE_REL,
             engine=engine,
-            source=_UnavailableSource(),
+            source=AdvisorUnavailableSource(),
             system=SystemdHost(),
-            probe=_UnavailableProbe(),
+            probe=AdvisorUnavailableProbe(),
         )
 
     @staticmethod
     def _parser() -> argparse.ArgumentParser:
-        parser = _Parser(prog="ragon-admin advisor", add_help=False)
-        sub = parser.add_subparsers(dest="sub", parser_class=_Parser, required=True)
+        parser = AdvisorParser(prog="ragon-admin advisor", add_help=False)
+        sub = parser.add_subparsers(dest="sub", parser_class=AdvisorParser, required=True)
         setup = sub.add_parser("setup")
         setup.add_argument("--half", type=int, choices=(0, 1), required=True)
         setup.add_argument("--peer", required=True)
@@ -93,7 +70,7 @@ class AdvisorCommand:
         """
         try:
             args = cls._parser().parse_args(list(argv))
-        except _UsageError:
+        except AdvisorUsageError:
             print(USAGE)
             return USAGE_EXIT
         service = AdvisorService(env or cls.default_env())

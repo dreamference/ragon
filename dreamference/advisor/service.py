@@ -5,8 +5,9 @@ from collections.abc import Callable
 
 from dreamference.advisor.env import AdvisorEnv
 from dreamference.advisor.link import LinkMeasure
+from dreamference.advisor.model_hash_error import ModelHashError
 from dreamference.advisor.state import AdvisorState
-from dreamference.advisor.store import ModelHashError, ModelStore
+from dreamference.advisor.store import ModelStore
 from dreamference.advisor.system import TEXT_TARGET
 
 OFF_HINT = "ragon-admin advisor text-only off"
@@ -60,7 +61,9 @@ class AdvisorService:
                 self.say("This box already starts in text-only mode.")
                 return
             state.previous_target = current
-            state.write(self.env.root)  # recorded before the switch, so a later failure can still be undone
+            state.write(
+                self.env.root
+            )  # recorded before the switch, so a later failure can still be undone
             try:
                 system.set_default_target(TEXT_TARGET)
             except Exception:
@@ -103,7 +106,9 @@ class AdvisorService:
         self.say(
             f"model: {'present' if self.store.present() else 'missing'} ({self.store.size_bytes()} bytes)"
         )
-        self.say(f"text-only: {'unknown (systemctl did not answer)' if text_only is None else 'yes' if text_only else 'no'}")
+        self.say(
+            f"text-only: {'unknown (systemctl did not answer)' if text_only is None else 'yes' if text_only else 'no'}"
+        )
         return 0 if healthy else 1
 
     def remove(self, purge: bool = False) -> int:

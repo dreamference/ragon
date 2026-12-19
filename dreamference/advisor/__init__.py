@@ -1,12 +1,19 @@
 """The Advisor product surface: setup, status, remove behind an engine seam (rows I-cmd)."""
 
-from dreamference.advisor.engine import AdvisorEngine, StubAdvisorEngine
+from dreamference.advisor.engine import AdvisorEngine
 from dreamference.advisor.env import AdvisorEnv
-from dreamference.advisor.link import LinkMeasure, LinkProbe, LinkReading
+from dreamference.advisor.link import LinkMeasure
+from dreamference.advisor.link_probe import LinkProbe
+from dreamference.advisor.link_reading import LinkReading
+from dreamference.advisor.manifest_entry import ManifestEntry
+from dreamference.advisor.model_hash_error import ModelHashError
+from dreamference.advisor.model_source import ModelSource
 from dreamference.advisor.service import AdvisorService
 from dreamference.advisor.state import AdvisorState
-from dreamference.advisor.store import ManifestEntry, ModelHashError, ModelSource, ModelStore
-from dreamference.advisor.system import HostSystem, SystemdHost
+from dreamference.advisor.store import ModelStore
+from dreamference.advisor.stub_engine import StubAdvisorEngine
+from dreamference.advisor.system import HostSystem
+from dreamference.advisor.systemd_host import SystemdHost
 
 __all__ = [
     "AdvisorEngine",
