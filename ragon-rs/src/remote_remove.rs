@@ -6,7 +6,7 @@
 //! the certificate's renewal, the node's own peer, its CA in the trust store and the remote folders'
 //! contents go too. The control plane's confinement (its firewall rules) is never touched here.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -68,17 +68,21 @@ fn clear_contents(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Switches the sidecars off in the supervisor's settings, then asks each one that runs to stop and
-/// waits until the supervisor reports it stopped.
+/// Switches the sidecars off in the supervisor's settings, then asks each one to stop, whatever
+/// the state file says (one starting, not answering or waiting to restart reads as not healthy
+/// there, and only the request holds it), and waits until the supervisor took the request and the
+/// process ended. A node whose supervisor is not running runs none of them.
 fn stop_sidecars(state: &Path, ids: &[&str], within: Duration) -> Result<(), String> {
-    // Read before the switch: a sidecar switched off reads "switched off" whatever it still runs.
-    let running: Vec<&str> = ids.iter().copied().filter(|id| !switch::not_running(&switch::state_of(state, id))).collect();
     switch::switch(state, ids, false)?;
-    for id in running {
-        switch::request(state, false, id)?;
-        switch::wait_for(state, id, switch::not_running, within)?;
+    for id in ids {
+        switch::stop(state, id, within)?;
     }
     Ok(())
+}
+
+/// A program from the Windows system folder, never from the search path.
+fn system32(system_root: Option<&Path>, program: &str) -> String {
+    system_root.map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from(r"C:\Windows")).join("System32").join(program).display().to_string()
 }
 
 /// The SHA-1 thumbprint of a PEM certificate, upper-case hex: the name `certutil -delstore` and
@@ -98,8 +102,9 @@ fn leave_steps(
     netbird: Option<&str>,
     ca_file: &Path,
     ca_pem: &[u8],
-    node_id: &str,
+    node_id: Option<&str>,
     linux_tool: Option<&str>,
+    system_root: Option<&Path>,
 ) -> Result<(Vec<Vec<String>>, Vec<Vec<String>>), String> {
     let argv = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<String>>();
     let root: &[&str] = if os == "windows" { &[] } else { &["sudo"] };
@@ -114,7 +119,7 @@ fn leave_steps(
     let untrust = match os {
         "windows" => {
             let print = thumbprint(ca_pem).ok_or("the node's CA is not one PEM certificate")?;
-            vec![argv(&["certutil", "-delstore", "Root", &print])]
+            vec![argv(&[&system32(system_root, "certutil.exe"), "-delstore", "Root", &print])]
         }
         "darwin" => {
             let print = thumbprint(ca_pem).ok_or("the node's CA is not one PEM certificate")?;
@@ -122,6 +127,7 @@ fn leave_steps(
         }
         // The anchor the join installed (`trust_commands`), by the same name, then the bundle rebuilt.
         _ => {
+            let node_id = node_id.ok_or("this node's id is missing (the trust-store anchor is named after it)")?;
             let install = super::super::trust_commands(os, ca_file, node_id, linux_tool)?;
             let target = install.first().and_then(|step| step.last()).ok_or("no trust-store anchor")?;
             let mut steps = vec![argv(&["sudo", "rm", "-f", target])];
@@ -132,10 +138,63 @@ fn leave_steps(
     Ok((netbird_steps, untrust))
 }
 
+/// Where the trust store is read back after the removal (certutil's `-delstore` exits 0 when
+/// nothing matched): the command whose output names the CA while it is still trusted, or, on
+/// Linux, the anchor file the join installed.
+#[derive(Debug, PartialEq, Eq)]
+enum TrustCheck {
+    Command(Vec<String>),
+    Anchor(PathBuf),
+}
+
+fn trust_check(os: &str, ca_file: &Path, ca_pem: &[u8], node_id: Option<&str>, linux_tool: Option<&str>, system_root: Option<&Path>) -> Result<(TrustCheck, String), String> {
+    let print = thumbprint(ca_pem).ok_or("the node's CA is not one PEM certificate")?;
+    let argv = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<String>>();
+    let check = match os {
+        "windows" => TrustCheck::Command(argv(&[&system32(system_root, "certutil.exe"), "-store", "Root", &print])),
+        "darwin" => TrustCheck::Command(argv(&["/usr/bin/security", "find-certificate", "-a", "-Z", "/Library/Keychains/System.keychain"])),
+        _ => {
+            let node_id = node_id.ok_or("this node's id is missing (the trust-store anchor is named after it)")?;
+            let install = super::super::trust_commands(os, ca_file, node_id, linux_tool)?;
+            let target = install.first().and_then(|step| step.last()).ok_or("no trust-store anchor")?;
+            TrustCheck::Anchor(PathBuf::from(target))
+        }
+    };
+    Ok((check, print))
+}
+
+/// Whether a trust-store listing still names the certificate with SHA-1 thumbprint `print`: a
+/// `Cert Hash(sha1):` line (certutil, whatever its language) or a `SHA-1 hash:` line (security),
+/// its hex compared without spaces or case.
+fn names_thumbprint(listing: &str, print: &str) -> bool {
+    let wanted = print.to_ascii_lowercase();
+    listing.lines().filter(|line| line.to_ascii_lowercase().replace('-', "").contains("sha1")).any(|line| {
+        let tail = line.rsplit_once(':').map_or(line, |(_, hex)| hex);
+        let hex: String = tail.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_ascii_lowercase();
+        hex == wanted
+    })
+}
+
+/// Reads the trust store back: Ok(true) while the CA is still in it.
+fn still_trusted(check: &TrustCheck, print: &str) -> Result<bool, String> {
+    match check {
+        TrustCheck::Anchor(path) => Ok(path.exists()),
+        TrustCheck::Command(argv) => {
+            let out = std::process::Command::new(&argv[0])
+                .args(&argv[1..])
+                .stdin(std::process::Stdio::null())
+                .output()
+                .map_err(|e| format!("{}: {e}", argv[0]))?;
+            Ok(names_thumbprint(&String::from_utf8_lossy(&out.stdout), print))
+        }
+    }
+}
+
 /// The certificate's daily renewal: the scheduled task on Windows, the user timer elsewhere.
 fn remove_renewal() -> Result<(), String> {
     if cfg!(windows) {
-        let schtasks = |args: Vec<String>| std::process::Command::new("schtasks").args(args).output();
+        let program = public_cert_task::schtasks(std::env::var_os("SystemRoot").map(PathBuf::from).as_deref());
+        let schtasks = |args: Vec<String>| std::process::Command::new(&program).args(args).output();
         let query = schtasks(public_cert_task::query_args()).map_err(|e| format!("schtasks: {e}"))?;
         let state = public_cert_task::task_state(query.status.code().unwrap_or(1), &String::from_utf8_lossy(&query.stdout));
         if state == "absent" {
@@ -152,8 +211,10 @@ fn remove_renewal() -> Result<(), String> {
     Ok(())
 }
 
-/// The node's own peer leaves the overlay; Err names what is left.
-fn leave(dirs: &RemoteDirs, node_id: &str) -> Result<(), String> {
+/// The node's own peer leaves the overlay (when the record says it joined) and its CA the trust
+/// store; Err names what is left. NetBird's steps are each allowed to fail (as on Linux); the CA is
+/// taken out only while the store still holds it, and the store is read back afterwards.
+fn leave(dirs: &RemoteDirs, node_id: Option<&str>, enrolled: bool) -> Result<(), String> {
     let os = super::super::os_name();
     let netbird = super::super::ClientFacts::here(os)
         .and_then(|facts| super::super::choose_client(os, &facts))
@@ -162,12 +223,21 @@ fn leave(dirs: &RemoteDirs, node_id: &str) -> Result<(), String> {
         .map(|client| client.path().to_string());
     let ca_file = ca::ca_certificate(dirs);
     let pem = std::fs::read(&ca_file).map_err(|e| format!("{}: {e}", ca_file.display()))?;
-    let (netbird_steps, untrust) = leave_steps(os, netbird.as_deref(), &ca_file, &pem, node_id, super::super::linux_tool())?;
-    for step in &netbird_steps {
+    let root = std::env::var_os("SystemRoot").map(PathBuf::from);
+    let tool = super::super::linux_tool();
+    let (netbird_steps, untrust) = leave_steps(os, netbird.as_deref(), &ca_file, &pem, node_id, tool, root.as_deref())?;
+    let (check, print) = trust_check(os, &ca_file, &pem, node_id, tool, root.as_deref())?;
+    for step in netbird_steps.iter().filter(|_| enrolled) {
         println!("   {}", step.join(" "));
         let _ = std::process::Command::new(&step[0]).args(&step[1..]).status();
     }
-    super::super::run_steps("🔐 The node's CA leaves this system's trust store", &untrust)
+    if still_trusted(&check, &print)? {
+        super::super::run_steps("🔐 The node's CA leaves this system's trust store", &untrust)?;
+        if still_trusted(&check, &print)? {
+            return Err("the trust store still holds the node's CA after its removal".into());
+        }
+    }
+    Ok(())
 }
 
 /// What the record says the run must undo.
@@ -236,14 +306,12 @@ pub(super) fn run(args: &RemoveArgs) -> Result<(), Failure> {
             left.push(format!("the certificate's renewal ({why})"));
         }
         let mut left_overlay = false;
-        if undo.enrolled {
-            // The CA's trust-store anchor is named after the node's id: without it nothing is removed.
-            let left_peer = match super::setup::node_id().filter(|id| super::super::is_node_id(id)) {
-                Some(node_id) => leave(&dirs, &node_id).err(),
-                None => Some("this node's id is missing".to_string()),
-            };
-            if let Some(why) = left_peer {
-                // The CA file goes with the folders; its thumbprint is what the trust store knows it by.
+        // The CA may be in the trust store whenever its file is here: a setup that failed after the
+        // join trusted it leaves no peer in the record, and an unreadable record names nothing.
+        if undo.enrolled || ca::ca_certificate(&dirs).is_file() {
+            let node_id = super::setup::node_id().filter(|id| super::super::is_node_id(id));
+            if let Err(why) = leave(&dirs, node_id.as_deref(), undo.enrolled) {
+                // The CA file stays with the folders; its thumbprint is what the trust store knows it by.
                 let print = std::fs::read(ca::ca_certificate(&dirs)).ok().and_then(|pem| thumbprint(&pem));
                 let print = print.map(|p| format!("; the CA's SHA-1 thumbprint is {p}")).unwrap_or_default();
                 left.push(format!("the node's own peer on the overlay and its CA in the trust store ({why}{print})"));
