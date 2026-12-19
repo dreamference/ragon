@@ -1,5 +1,8 @@
-"""0.9.11 changes in audit and config that had no test: nested settings tables, key search,
-the Windows lock path (run with a stand-in `msvcrt`), session stop and scratch-tree removal."""
+"""0.9.11 changes in audit and config that had no test.
+
+Nested settings tables, key search,
+the Windows lock path (run with a stand-in `msvcrt`), session stop and scratch-tree removal.
+"""
 
 from __future__ import annotations
 
@@ -44,9 +47,7 @@ def _event(**over):
 
 def test_sidecars_fields_are_stored_in_the_nested_search_table(tmp_path: Path):
     path = tmp_path / "config.toml"
-    out = AdminSettings.set(
-        "sidecars", {"searchGeneral": False, "searchCacheSeconds": 90}, path
-    )
+    out = AdminSettings.set("sidecars", {"searchGeneral": False, "searchCacheSeconds": 90}, path)
     assert "error" not in out
     data = ConfigFileStorageManager.load_config_dict(path)
     assert data["sidecars"]["search"] == {"general": False, "cache_seconds": 90}

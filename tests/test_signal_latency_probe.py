@@ -6,10 +6,14 @@ import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 
-SPEC = importlib.util.spec_from_file_location("signal_latency_probe", Path(__file__).resolve().parents[1] / "scripts" / "signal_latency_probe.py")
+SPEC = importlib.util.spec_from_file_location(
+    "signal_latency_probe",
+    Path(__file__).resolve().parents[1] / "scripts" / "signal_latency_probe.py",
+)
 probe = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = probe
 SPEC.loader.exec_module(probe)
@@ -27,7 +31,12 @@ def test_percentile_is_nearest_rank_and_safe_when_empty():
 
 
 def test_summary_splits_first_calls_from_follow_ups_per_variant():
-    rows = [sample("with", 0, 10), sample("with", 1, 1), sample("with", 2, 2), sample("without", 1, 20)]
+    rows = [
+        sample("with", 0, 10),
+        sample("with", 1, 1),
+        sample("with", 2, 2),
+        sample("without", 1, 20),
+    ]
     summary = probe.summarize(rows)
     assert summary["with"]["first ttft"]["n"] == 1
     assert summary["with"]["follow-up ttft"]["p95"] == 2
@@ -40,7 +49,9 @@ def test_budgets_apply_to_the_keyed_run_only():
     assert "follow-up" in probe.check_budgets(bad_follow)[0]
     bad_first = probe.summarize([sample("with", 0, probe.FIRST_QUESTION_TTFT_BUDGET_S + 1)])
     assert "first-question" in probe.check_budgets(bad_first)[0]
-    assert probe.check_budgets(probe.summarize([sample("with", 0, 29), sample("with", 1, 4.9)])) == []
+    assert (
+        probe.check_budgets(probe.summarize([sample("with", 0, 29), sample("with", 1, 4.9)])) == []
+    )
     # The unkeyed run is the slow baseline being compared against: it is never held to the budgets.
     assert probe.check_budgets(probe.summarize([sample("without", 1, 99)])) == []
     assert (probe.FOLLOW_UP_TTFT_BUDGET_S, probe.FIRST_QUESTION_TTFT_BUDGET_S) == (5.0, 30.0)
@@ -48,16 +59,24 @@ def test_budgets_apply_to_the_keyed_run_only():
 
 def test_arguments_parse_with_the_phone_like_defaults_and_refuse_bad_ones():
     args = probe.parse_args(["http://127.0.0.1:1/"])
-    assert (args.url, args.workers, args.questions, args.calls, args.prompt_tokens) == ("http://127.0.0.1:1", 3, 3, 3, 16_000)
+    assert (args.url, args.workers, args.questions, args.calls, args.prompt_tokens) == (
+        "http://127.0.0.1:1",
+        3,
+        3,
+        3,
+        16_000,
+    )
     assert (args.tool_gap_s, args.question_gap_s, args.variants) == (1.0, 40.0, ["without", "with"])
-    assert probe.parse_args(["http://h", "--variant", "with", "--workers", "0"]).variants == ["with"]
+    assert probe.parse_args(["http://h", "--variant", "with", "--workers", "0"]).variants == [
+        "with"
+    ]
     for bad in (["ftp://h"], ["http://h", "--calls", "0"], ["http://h", "--tool-gap", "-1"], []):
         with pytest.raises(SystemExit):
             probe.parse_args(bad)
 
 
 class Stub(BaseHTTPRequestHandler):
-    bodies = []
+    bodies: ClassVar[list] = []
 
     def log_message(self, *a):
         pass
@@ -69,7 +88,11 @@ class Stub(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
         for word in ("one", "two"):
-            self.wfile.write(b"data: " + json.dumps({"choices": [{"delta": {"content": word}}]}).encode() + b"\n\n")
+            self.wfile.write(
+                b"data: "
+                + json.dumps({"choices": [{"delta": {"content": word}}]}).encode()
+                + b"\n\n"
+            )
             self.wfile.flush()
         self.wfile.write(b"data: [DONE]\n\n")
 
@@ -84,7 +107,23 @@ def server():
 
 
 def test_a_run_against_a_stub_server_keys_only_the_keyed_variant(server, capsys):
-    argv = [server, "--workers", "1", "--questions", "2", "--calls", "2", "--prompt-tokens", "40", "--tool-gap", "0", "--question-gap", "0", "--warmup", "0"]
+    argv = [
+        server,
+        "--workers",
+        "1",
+        "--questions",
+        "2",
+        "--calls",
+        "2",
+        "--prompt-tokens",
+        "40",
+        "--tool-gap",
+        "0",
+        "--question-gap",
+        "0",
+        "--warmup",
+        "0",
+    ]
     assert probe.main(argv) == 0
     out = capsys.readouterr().out
     assert "follow-up ttft" in out and "budgets kept" in out

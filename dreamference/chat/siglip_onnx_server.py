@@ -203,7 +203,7 @@ def main(argv: list[str]) -> int:
     if not all(path.is_file() for path in files):
         sys.stderr.write("the model folder lacks text.onnx, vision.onnx or tokenizer.json\n")
         return 2
-    backend = OnnxSiglipBackend.load(*(str(path) for path in files), model_id="siglip")
+    backend = OnnxSiglipBackend.load(str(files[0]), str(files[1]), str(files[2]), "siglip")
     server = serve(backend, DEFAULT_HOST, int(options.get("--port", DEFAULT_PORT)))
     try:
         server.serve_forever()

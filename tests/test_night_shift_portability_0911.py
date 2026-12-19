@@ -25,9 +25,7 @@ def test_probe_flock_sees_only_an_exclusive_holder(tmp_path: Path) -> None:
     assert NightShiftMigrate._probe_flock(tmp_path / "missing.lock") is False
 
 
-def test_lock_held_falls_back_to_the_probe_without_proc_locks(
-    tmp_path: Path, monkeypatch
-) -> None:
+def test_lock_held_falls_back_to_the_probe_without_proc_locks(tmp_path: Path, monkeypatch) -> None:
     lock = tmp_path / "runner.lock"
     lock.write_text("x")
     monkeypatch.delattr(os, "major")  # macOS has no os.major
