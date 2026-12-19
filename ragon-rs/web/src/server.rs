@@ -1197,7 +1197,7 @@ async fn transcribe(State(server): State<Arc<Server>>, request: Request) -> Resp
         return json_response(StatusCode::UNSUPPORTED_MEDIA_TYPE, json!({ "error": "send the recording as audio/*" }));
     };
     let too_large = || json_response(StatusCode::PAYLOAD_TOO_LARGE, json!({ "error": format!("The limit is {} MB.", sidecars::AUDIO_CAP >> 20) }));
-    let declared = header_str(request.headers(), header::CONTENT_LENGTH).and_then(|value| value.parse::<u64>().ok());
+    let declared = header_str(request.headers(), header::CONTENT_LENGTH).and_then(|value| crate::ascii_uint::<u64>(value));
     if declared.is_some_and(|length| length > sidecars::AUDIO_CAP) {
         return too_large();
     }
@@ -1572,7 +1572,7 @@ async fn ask_files(State(server): State<Arc<Server>>, Query(query): Query<HashMa
     let Some(folder) = ask::folder_of(&server.ask_root(), thread) else {
         return json_response(StatusCode::NOT_FOUND, json!({ "error": "not an Ask thread" }));
     };
-    let since = query.get("since").and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+    let since = query.get("since").and_then(|s| crate::ascii_uint::<u64>(s)).unwrap_or(0);
     json_response(StatusCode::OK, json!({ "files": crate::ask_files::changed_since(&folder, since) }))
 }
 
@@ -1723,7 +1723,7 @@ fn form_urlencoded_pairs(raw: &str) -> HashMap<String, String> {
         let mut index = 0;
         while index < bytes.len() {
             if bytes[index] == b'%'
-                && let Some(code) = bytes.get(index + 1..index + 3).and_then(|hex| std::str::from_utf8(hex).ok()).and_then(|hex| u8::from_str_radix(hex, 16).ok())
+                && let Some(code) = bytes.get(index + 1..index + 3).and_then(|hex| std::str::from_utf8(hex).ok()).filter(|hex| hex.bytes().all(|byte| byte.is_ascii_hexdigit())).and_then(|hex| u8::from_str_radix(hex, 16).ok())
             {
                 out.push(code);
                 index += 3;
@@ -2237,7 +2237,7 @@ async fn upload(State(server): State<Arc<Server>>, Query(query): Query<HashMap<S
     let Some(folder) = ask::folder_of(&server.ask_root(), thread) else {
         return page_refusal(StatusCode::NOT_FOUND, &req_headers, "/api/upload", "Attachments go to an Ask thread, and that is not one.\n");
     };
-    let declared = header_str(&req_headers, header::CONTENT_LENGTH).and_then(|value| value.parse::<u64>().ok());
+    let declared = header_str(&req_headers, header::CONTENT_LENGTH).and_then(|value| crate::ascii_uint::<u64>(value));
     if declared.is_some_and(|length| length > cap) {
         return page_refusal(StatusCode::PAYLOAD_TOO_LARGE, &req_headers, "/api/upload", &format!("The limit is {} MB.\n", cap >> 20));
     }
@@ -2625,5 +2625,18 @@ mod tests {
         assert_eq!(r.status(), StatusCode::CREATED);
         assert_eq!(r.headers()[header::CONTENT_TYPE], "application/json");
         assert!(html(StatusCode::OK, "").headers()[header::CONTENT_TYPE].to_str().unwrap().starts_with("text/html"));
+    }
+}
+
+#[cfg(test)]
+mod radix_plus_tests {
+    use super::*;
+
+    #[test]
+    fn a_plus_or_non_ascii_percent_escape_is_left_as_text() {
+        assert_eq!(form_urlencoded_pairs("a=%41").get("a").map(String::as_str), Some("A"));
+        assert_eq!(form_urlencoded_pairs("a=%2BF").get("a").map(String::as_str), Some("+F"));
+        assert_eq!(form_urlencoded_pairs("a=%+F").get("a").map(String::as_str), Some("% F"));
+        assert_eq!(form_urlencoded_pairs("a=%\u{661}1").get("a").map(String::as_str), Some("%\u{661}1"));
     }
 }

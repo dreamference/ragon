@@ -1784,7 +1784,7 @@ pub fn reference_page(reference: &Reference, user_id: &str, query: Option<&str>)
     for pair in query.unwrap_or_default().split('&').filter(|pair| !pair.is_empty()) {
         let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
         match key {
-            "pageSize" => match value.parse::<usize>() {
+            "pageSize" => match crate::ascii_uint::<usize>(value).ok_or(()) {
                 Ok(n) if (1..=200).contains(&n) => size = n,
                 _ => return error(400, "invalid_request", "pageSize is 1 to 200.", &[("pageSize", "range")]),
             },
