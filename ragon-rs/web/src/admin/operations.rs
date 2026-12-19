@@ -357,3 +357,23 @@ pub(super) async fn serve(
         },
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_second_page_of_operations_holds_when_a_row_is_an_unreadable_job() {
+        let jobs = [
+            json!({"id": "a1", "action": "labs.set", "started": "2026-01-01T00:00:02Z", "state": "running"}),
+            json!({"id": "b2", "action": "labs.set", "started": "2026-01-01T00:00:01Z", "unknown": true}),
+        ];
+        let rows = || jobs.iter().map(|job| project(job, "n1", 100)).collect::<Vec<_>>();
+        let scope = "scope".to_string();
+        let first = discovery::page_rows(Some(1), None, &scope, "operations", rows(), 100).unwrap();
+        let token = first["nextPageToken"].as_str().unwrap().to_string();
+        // The next request projects the same jobs again.
+        let second = discovery::page_rows(Some(1), Some(&token), &scope, "operations", rows(), 101);
+        assert!(second.is_some(), "the cursor of page one must open page two");
+    }
+}

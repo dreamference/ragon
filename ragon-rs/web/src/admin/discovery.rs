@@ -64,7 +64,18 @@ pub(super) fn page_rows(
     if !(1..=200).contains(&size) {
         return None;
     }
-    let snapshot = rest::intent_digest("page", &json!([actor, path, size, rows]));
+    // The request id of an unreadable row's error is new on every request: it is no part of the rows' identity.
+    let stable: Vec<Value> = rows
+        .iter()
+        .map(|row| {
+            let mut row = row.clone();
+            if let Some(error) = row.get_mut("error").and_then(Value::as_object_mut) {
+                error.remove("requestId");
+            }
+            row
+        })
+        .collect();
+    let snapshot = rest::intent_digest("page", &json!([actor, path, size, stable]));
     let sign = |offset, expiry| rest::intent_digest("cursor", &json!([snapshot, offset, expiry]));
     let start = if let Some(token) = page_token {
         let mut parts = token.split('.');

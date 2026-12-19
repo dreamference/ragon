@@ -491,6 +491,9 @@ impl Admin {
 
     fn v1_intent_key(&self, state_dir: &Path) -> [u8; 32] {
         *self.v1_key.get_or_init(|| {
+            // A state directory not made yet must not leave a key that lives only in this process:
+            // after a restart every bound request id would read as a changed intent.
+            let _ = std::fs::create_dir_all(state_dir);
             let path = state_dir.join("admin-v1-intent.key");
             if let Ok(existing) = std::fs::read(&path)
                 && existing.len() == 32
@@ -3834,6 +3837,15 @@ async fn run(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_v1_intent_key_is_kept_across_a_restart_even_when_the_state_dir_is_new() {
+        let dir = std::env::temp_dir().join(format!("ragon-v1-key-{}", rand::random::<u64>())).join("state");
+        let first = Admin::default().v1_intent_key(&dir);
+        let second = Admin::default().v1_intent_key(&dir);
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+        assert_eq!(first, second);
+    }
+
     use super::*;
 
     #[test]
