@@ -1,0 +1,107 @@
+"""Night Shift portability helpers added in 0.9.11: flock probe, Windows lock holder, stamps, /proc."""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+from datetime import datetime
+from pathlib import Path
+
+from dreamference.night_shift import NightShiftHost, NightShiftRecurring
+from dreamference.night_shift.night_shift_migrate import NightShiftMigrate
+from dreamference.night_shift.night_shift_queue import NightShiftQueue
+from dreamference.night_shift.night_shift_task_run import NightShiftTaskRun
+
+
+def test_probe_flock_sees_only_an_exclusive_holder(tmp_path: Path) -> None:
+    lock = tmp_path / "runner.lock"
+    lock.write_text("x")
+    assert NightShiftMigrate._probe_flock(lock) is False
+    with lock.open("rb") as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        assert NightShiftMigrate._probe_flock(lock) is True
+    assert NightShiftMigrate._probe_flock(lock) is False
+    assert NightShiftMigrate._probe_flock(tmp_path / "missing.lock") is False
+
+
+def test_lock_held_falls_back_to_the_probe_without_proc_locks(
+    tmp_path: Path, monkeypatch
+) -> None:
+    lock = tmp_path / "runner.lock"
+    lock.write_text("x")
+    monkeypatch.delattr(os, "major")  # macOS has no os.major
+    assert NightShiftMigrate.lock_held(lock) is False
+    with lock.open("rb") as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        assert NightShiftMigrate.lock_held(lock) is True
+
+
+def test_windows_locked_holder_is_read_past_the_locked_first_byte(tmp_path: Path) -> None:
+    lock = tmp_path / "runner.lock"
+    lock.write_bytes(b"\nA SWE-bench run\n")
+    assert NightShiftQueue._read_windows_locked_holder(lock) == "A SWE-bench run"
+    lock.write_bytes(b"\n\n")
+    assert NightShiftQueue._read_windows_locked_holder(lock) == "a run"
+    assert NightShiftQueue._read_windows_locked_holder(tmp_path / "gone.lock") == "a run"
+
+
+def test_runner_holder_on_a_denied_read_names_a_run_off_windows(
+    tmp_path: Path, monkeypatch
+) -> None:
+    (tmp_path / "runner.lock").write_text("a Night Shift run\n")
+    monkeypatch.setattr(NightShiftQueue, "runner_active", classmethod(lambda _c, _d=None: True))
+    assert NightShiftQueue.runner_holder(tmp_path) == "a Night Shift run"
+
+    def denied(_self: Path, *_a: object, **_k: object) -> str:
+        raise PermissionError
+
+    monkeypatch.setattr(Path, "read_text", denied)
+    assert NightShiftQueue.runner_holder(tmp_path) == "a run"
+
+
+def test_a_new_template_is_stamped_after_every_existing_one(tmp_path: Path) -> None:
+    night = tmp_path / "night"
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    first = NightShiftRecurring.add(night, repo, "one", "daily")
+    path = next(NightShiftRecurring.folder(night).iterdir())
+    record = json.loads(path.read_text(encoding="utf-8"))
+    record["created"] = "2999-01-01T00:00:00.000000+00:00"
+    path.write_text(json.dumps(record), encoding="utf-8")
+    second = NightShiftRecurring.add(night, repo, "two", "daily")
+    assert first["created"] < "2999"
+    assert datetime.fromisoformat(second["created"]) > datetime.fromisoformat(record["created"])
+    assert [t["task"] for t in NightShiftRecurring.templates(night)] == ["one", "two"]
+
+
+def test_a_template_with_a_bad_stamp_does_not_break_stamping(tmp_path: Path) -> None:
+    night = tmp_path / "night"
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    NightShiftRecurring.add(night, repo, "one", "daily")
+    path = next(NightShiftRecurring.folder(night).iterdir())
+    record = json.loads(path.read_text(encoding="utf-8"))
+    record["created"] = "not a date"
+    path.write_text(json.dumps(record), encoding="utf-8")
+    stamp = NightShiftRecurring._created(night)
+    assert datetime.fromisoformat(stamp).tzinfo is not None
+
+
+def test_an_unreadable_proc_yields_no_interactive_sessions(monkeypatch) -> None:
+    monkeypatch.setattr(Path, "iterdir", lambda _self: (_ for _ in ()).throw(OSError()))
+    assert NightShiftHost._proc_entries() == []
+    assert NightShiftHost.interactive_ragon_pids("/nonexistent/ragon") == []
+
+
+def test_rmtree_force_removes_read_only_files_and_ignores_a_missing_folder(
+    tmp_path: Path,
+) -> None:
+    folder = tmp_path / "scratch" / "objects"
+    folder.mkdir(parents=True)
+    obj = folder / "pack"
+    obj.write_text("x")
+    obj.chmod(0o444)
+    NightShiftTaskRun._rmtree_force(tmp_path / "scratch")
+    assert not (tmp_path / "scratch").exists()
+    NightShiftTaskRun._rmtree_force(tmp_path / "scratch")
