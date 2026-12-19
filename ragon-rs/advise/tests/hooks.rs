@@ -363,7 +363,7 @@ fn nothing_goes_wrong_when_the_advisor_is_absent_off_or_the_input_is_bad() {
     assert_eq!(run_hook(Event::PostToolUse, &missing, &b.env, &|_, _| String::new()), None);
     b.env.url = Some("http://8.8.8.8:1".into());
     assert_eq!(hook(&b, Event::PostToolUse, &lines, false), None);
-    assert!(session_log(&b)[0].contains("not on the local network"));
+    assert!(session_log(&b)[0].contains("plain http is only for this machine"));
     assert_eq!(stub.completions(), 0);
 }
 
@@ -399,4 +399,35 @@ fn ad1_f3_air_gap_on_still_consults_the_paired_node() {
     b.env.paired = true;
     stuck_ok(&hook(&b, Event::PostToolUse, &failing_rollout(3), false));
     assert!(!stub.requests().is_empty());
+}
+
+// ---- AD1 F2: https to a paired node's pinned identity; plain http for this machine only ----------
+
+#[test]
+fn ad1_f2_no_hostname_makes_an_address_local_and_no_token_goes_in_clear() {
+    let stub = Stub::start(Mode::Normal, vec![ADVICE.into()]);
+    let port = stub.url().rsplit(':').next().unwrap().trim_end_matches('/').to_string();
+    for host in ["localhost", "169.254.169.254", "metadata", "evil.internal", "attacker.lan", "10.1.2.3", "192.168.1.9"] {
+        let mut b = session_box(&stub);
+        b.env.url = Some(format!("http://{host}:{port}"));
+        b.env.token = Some("secret".into());
+        let started = Instant::now();
+        assert_eq!(hook(&b, Event::PostToolUse, &failing_rollout(3), false), None, "{host}");
+        assert!(started.elapsed() < Duration::from_secs(1), "{host}: refused before any connection");
+        let log = session_log(&b);
+        assert!(log.len() == 1 && log[0].contains("plain http is only for this machine"), "{host}: {log:?}");
+    }
+    assert!(stub.requests().is_empty(), "nothing, not even a probe with the token, reached the stub");
+}
+
+#[test]
+fn ad1_f2_an_https_address_without_the_paired_nodes_pinned_ca_is_refused() {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let mut b = session_box(&stub);
+    b.env.url = Some("https://spark.local:8000".into());
+    assert_eq!(hook(&b, Event::PostToolUse, &failing_rollout(3), false), None);
+    assert!(session_log(&b)[0].contains("no pinned CA"), "{:?}", session_log(&b));
+    std::fs::write(b.dir.join("ca.pem"), "not a certificate").unwrap();
+    b.env.ca_file = Some(b.dir.join("ca.pem"));
+    assert!(ragon_advise::ask(&b.env, "why?", &b.dir).is_err());
 }
