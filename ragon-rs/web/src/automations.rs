@@ -1278,13 +1278,17 @@ fn send_owner_once(
     path: &str,
     payload: &[u8],
 ) -> Result<RawOwnerReply, OwnerSendError> {
-    let addr = resolve_allowed_endpoint_addr(&pairing.endpoint)?;
-    if !pairing.endpoint.https && !is_loopback_ip(addr.ip()) {
+    let addrs = resolve_allowed_endpoint_addrs(&pairing.endpoint)?;
+    if !pairing.endpoint.https && !addrs.iter().all(|addr| is_loopback_ip(addr.ip())) {
         return Err(OwnerSendError::DestinationAuth);
     }
 
-    let mut tcp = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)
-        .map_err(|_| OwnerSendError::Offline)?;
+    // `localhost` may resolve to `::1` first while the owner listens on `127.0.0.1` only (macOS lists
+    // `::1` first), so every vetted address is tried in order and the first that connects is used.
+    let mut tcp = addrs
+        .iter()
+        .find_map(|addr| TcpStream::connect_timeout(addr, CONNECT_TIMEOUT).ok())
+        .ok_or(OwnerSendError::Offline)?;
     let peer = tcp.peer_addr().map_err(|_| OwnerSendError::DestinationAuth)?;
     if !is_allowed_node_ip(peer.ip()) || (!pairing.endpoint.https && !is_loopback_ip(peer.ip())) {
         return Err(OwnerSendError::DestinationAuth);
@@ -1618,7 +1622,7 @@ fn parse_pinned_roots(pem: &[u8]) -> Result<rustls::RootCertStore, String> {
     Ok(roots)
 }
 
-fn resolve_allowed_endpoint_addr(endpoint: &OwnerEndpoint) -> Result<SocketAddr, OwnerSendError> {
+fn resolve_allowed_endpoint_addrs(endpoint: &OwnerEndpoint) -> Result<Vec<SocketAddr>, OwnerSendError> {
     let clean_host = endpoint
         .host
         .trim_start_matches('[')
@@ -1636,7 +1640,7 @@ fn resolve_allowed_endpoint_addr(endpoint: &OwnerEndpoint) -> Result<SocketAddr,
     if !endpoint.https && !addrs.iter().all(|a| is_loopback_ip(a.ip())) {
         return Err(OwnerSendError::DestinationAuth);
     }
-    Ok(addrs[0])
+    Ok(addrs)
 }
 
 fn is_allowed_node_ip(ip: IpAddr) -> bool {

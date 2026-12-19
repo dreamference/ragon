@@ -438,10 +438,11 @@ fn node_search_skips_a_non_executable_but_a_declared_runtime_must_run() {
     let run = |declared, path: &std::ffi::OsStr| {
         node_command(declared).env("PATH", path).args(["-c", "echo found"]).output()
     };
-    // Root can execute any regular file with an execute bit. For an ordinary owner,
-    // group execute permission alone cannot make its own file executable.
+    // Root can execute any regular file with an execute bit. For an ordinary owner on Linux,
+    // group execute permission alone cannot make its own file executable; macOS lets it run,
+    // so there only the mode without any execute bit is checked.
     // SAFETY: geteuid has no preconditions or side effects.
-    let modes: &[u32] = if unsafe { libc::geteuid() } == 0 { &[0o644] } else { &[0o644, 0o654] };
+    let modes: &[u32] = if cfg!(target_os = "macos") || unsafe { libc::geteuid() } == 0 { &[0o644] } else { &[0o644, 0o654] };
     for &mode in modes {
         std::fs::set_permissions(&shadow, std::fs::Permissions::from_mode(mode)).unwrap();
         assert_eq!(run(Some(shadow.clone()), &both).unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
