@@ -1490,3 +1490,59 @@ fn saturated_task_history_keeps_change_undo_without_granting_new_baselines() {
     store.undo_at(UndoTarget::Change(s.id), 3).unwrap();
     assert!(!fx.folder.join("notes").exists());
 }
+
+#[test]
+fn undo_restores_case_and_normalization_renamed_entries_and_protects_oversized_collisions() {
+    let fx = Fixture::new();
+    let store = fx.store();
+    fs::write(fx.folder.join("report.docx"), b"v1").unwrap();
+    fs::write(fx.folder.join("caf\u{00e9}.docx"), b"nfc-v1").unwrap();
+    fs::create_dir(fx.folder.join("Drafts")).unwrap();
+    let snap = store.snapshot_at(Some("t1"), None, 10).unwrap().snapshot.id;
+
+    fs::rename(fx.folder.join("report.docx"), fx.folder.join("Report.docx")).unwrap();
+    fs::write(fx.folder.join("Report.docx"), b"v2").unwrap();
+    fs::rename(
+        fx.folder.join("caf\u{00e9}.docx"),
+        fx.folder.join("cafe\u{0301}.docx"),
+    )
+    .unwrap();
+    fs::write(fx.folder.join("cafe\u{0301}.docx"), b"nfd-v2").unwrap();
+    fs::remove_dir(fx.folder.join("Drafts")).unwrap();
+    fs::create_dir(fx.folder.join("drafts")).unwrap();
+
+    store.undo_at(UndoTarget::Change(snap), 20).unwrap();
+    let mut names: Vec<String> = fs::read_dir(&fx.folder)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(names, vec!["Drafts", "caf\u{00e9}.docx", "report.docx"]);
+    assert_eq!(fs::read(fx.folder.join("report.docx")).unwrap(), b"v1");
+    assert_eq!(fs::read(fx.folder.join("caf\u{00e9}.docx")).unwrap(), b"nfc-v1");
+
+    // On a case-insensitive volume, an oversized replacement differing only in case must not be clobbered.
+    let fx_over = Fixture::new();
+    let limits = Limits {
+        max_file_bytes: 16,
+        ..Limits::default()
+    };
+    let store_over =
+        SnapshotStore::open_with_limits(&fx_over.ragon_home, &fx_over.folder, limits).unwrap();
+    let lower = fx_over.folder.join("notes.txt");
+    let upper = fx_over.folder.join("NOTES.TXT");
+    fs::write(&lower, b"small").unwrap();
+    let snap_over = store_over.snapshot_at(Some("t2"), None, 30).unwrap().snapshot.id;
+    fs::remove_file(&lower).unwrap();
+    let big = vec![b'X'; 64];
+    fs::write(&upper, &big).unwrap();
+    if !lower.exists() {
+        // Simulate case-insensitive resolution on a case-sensitive filesystem.
+        fs::hard_link(&upper, &lower).unwrap();
+    }
+    assert!(matches!(
+        store_over.undo_at(UndoTarget::Change(snap_over), 40),
+        Err(UndoError::UnsafeFolder(_))
+    ));
+    assert_eq!(fs::read(&upper).unwrap(), big);
+}
