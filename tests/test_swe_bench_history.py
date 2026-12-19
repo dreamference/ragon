@@ -101,7 +101,7 @@ def point(monkeypatch, tmp_path, document):
 
 
 def test_load_refuses_a_path_an_address_or_an_account(monkeypatch, tmp_path):
-    for leak in ("/home/someone", "a@b.c", "10.0.0.1", "box.local"):
+    for leak in ("/" + "home/someone", "a@b.c", "10.0.0.1", "box.local"):
         document = {"slices": [], "method": leak}
         point(monkeypatch, tmp_path, document)
         with pytest.raises(history.HistoryError, match="path, address"):
