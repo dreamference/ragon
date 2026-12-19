@@ -2392,6 +2392,15 @@ pub(crate) fn store_save_run(store: &AutomationStore, record: &RunRecord) -> Res
     )
 }
 
+/// True when a stored run record names the folder and file it was found in,
+/// and both ids are well formed: a record that says otherwise was edited.
+pub(crate) fn run_record_matches(rec: &RunRecord, automation_id: &str, file_stem: &str) -> bool {
+    validate_automation_id(&rec.run_id).is_ok()
+        && validate_automation_id(&rec.automation_id).is_ok()
+        && rec.run_id == file_stem
+        && rec.automation_id == automation_id
+}
+
 pub(crate) fn store_load_run(
     store: &AutomationStore,
     automation_id: &str,
@@ -2406,7 +2415,14 @@ pub(crate) fn store_load_run(
         )));
     }
     let bytes = fs::read(&path)?;
-    serde_json::from_slice(&bytes).map_err(|e| AutomationError::Json(e.to_string()))
+    let rec: RunRecord =
+        serde_json::from_slice(&bytes).map_err(|e| AutomationError::Json(e.to_string()))?;
+    if !run_record_matches(&rec, automation_id, run_id) {
+        return Err(AutomationError::NotFound(format!(
+            "run '{run_id}' for automation '{automation_id}'"
+        )));
+    }
+    Ok(rec)
 }
 
 pub(crate) fn store_find_run(store: &AutomationStore, run_id: &str) -> Result<RunRecord> {
@@ -2427,8 +2443,11 @@ pub(crate) fn store_find_run(store: &AutomationStore, run_id: &str) -> Result<Ru
             let candidate = store.run_record_path(&id, run_id);
             if candidate.is_file() {
                 let bytes = fs::read(&candidate)?;
-                return serde_json::from_slice(&bytes)
-                    .map_err(|e| AutomationError::Json(e.to_string()));
+                let rec: RunRecord = serde_json::from_slice(&bytes)
+                    .map_err(|e| AutomationError::Json(e.to_string()))?;
+                if run_record_matches(&rec, &id, run_id) {
+                    return Ok(rec);
+                }
             }
         }
     }
@@ -2478,6 +2497,10 @@ pub(crate) fn store_list_runs(
             let Ok(rec) = serde_json::from_slice::<RunRecord>(&bytes) else {
                 continue;
             };
+            let stem = path.file_stem().and_then(|e| e.to_str()).unwrap_or("");
+            if !run_record_matches(&rec, &id, stem) {
+                continue;
+            }
             if let Some(floor) = after_ms {
                 let stamp = rec
                     .ended_at_ms

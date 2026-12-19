@@ -664,6 +664,12 @@ impl Api {
     /// touched. `linked_only` also demands a registered linked (never main) worktree, for discard.
     fn validate_run_paths(&self, record: &RunRecord, linked_only: bool) -> Result<(), ApiResponse> {
         let refuse = |what: &str| Err(error(409, format!("not touched: the run's {what} is not one Ragon created")));
+        if validate_automation_id(&record.run_id).is_err() {
+            return refuse("id");
+        }
+        if validate_automation_id(&record.automation_id).is_err() {
+            return refuse("automation id");
+        }
         if let Some(raw) = record.worktree.as_deref() {
             let sub = match record.night_task_id.as_deref() {
                 Some(task) if validate_automation_id(task).is_ok() => PathBuf::from("night/worktrees").join(task),
