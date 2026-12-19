@@ -894,4 +894,65 @@ mod tests {
         assert!(!is_unchained_desk_check_or_undo("python3 write.py"));
         assert!(!is_unchained_desk_check_or_undo("rm -f report.docx"));
     }
+
+    #[test]
+    fn shell_words_split_on_blanks_and_keep_quoted_text_whole() {
+        let split = |text: &str| split_simple_shell_words(text);
+        assert_eq!(split("a b"), Some(vec!["a".to_string(), "b".to_string()]));
+        assert_eq!(split("  a \t b  "), Some(vec!["a".to_string(), "b".to_string()]));
+        assert_eq!(split(""), Some(vec![]));
+        assert_eq!(split("   "), Some(vec![]));
+        assert_eq!(split(r#"a "b c" 'd e'"#), Some(vec!["a".to_string(), "b c".to_string(), "d e".to_string()]));
+        assert_eq!(split("a '' b"), Some(vec!["a".to_string(), String::new(), "b".to_string()]), "an empty quoted word is a word");
+        assert_eq!(split(r#"x"y"z"#), Some(vec!["xyz".to_string()]), "quotes join with their neighbours");
+        assert_eq!(split(r#"a "it's" b"#), Some(vec!["a".to_string(), "it's".to_string(), "b".to_string()]));
+        assert_eq!(split(r#""C:\dir\f.docx""#), Some(vec![r"C:\dir\f.docx".to_string()]), "a backslash inside quotes is text");
+    }
+
+    #[test]
+    fn shell_words_refuse_anything_a_shell_would_act_on() {
+        for bad in [
+            "a; b", "a & b", "a | b", "a > b", "a < b", "a $x", "a `b`", "a\nb", "a\rb", "(a)", "{a}", r"a\ b", "a 'b", r#"a "b"#,
+            // an operator is refused even inside quotes: the filter is conservative
+            r#"a "b;c""#, "a '$HOME'",
+        ] {
+            assert_eq!(split_simple_shell_words(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_desk_command_with_a_quoted_operator_or_a_wrong_shape_still_gets_its_snapshot() {
+        assert!(!is_unchained_desk_check_or_undo(r#"ragon desk check "a;b.docx""#));
+        assert!(!is_unchained_desk_check_or_undo("ragon desk check"));
+        assert!(!is_unchained_desk_check_or_undo("ragon desk check a b"));
+        assert!(!is_unchained_desk_check_or_undo("ragon desk"));
+        assert!(!is_unchained_desk_check_or_undo("ragon desk redo"));
+        assert!(!is_unchained_desk_check_or_undo("ragon server desk undo"));
+        assert!(!is_unchained_desk_check_or_undo("sudo ragon desk undo"));
+        assert!(!is_unchained_desk_check_or_undo("FOO=1 ragon desk undo"));
+        assert!(!is_unchained_desk_check_or_undo("ragonx desk undo"));
+        assert!(!is_unchained_desk_check_or_undo(""));
+        assert!(is_unchained_desk_check_or_undo("RAGON.EXE desk snapshot"));
+        assert!(is_unchained_desk_check_or_undo("./target/ragon desk look-hook"));
+    }
+
+    #[test]
+    fn a_project_marker_matches_by_name_or_by_suffix_without_regard_to_case() {
+        for name in ["package.json", "Cargo.toml", "MAKEFILE", "git~1", ".git", "app.xcodeproj", "App.XcWorkspace"] {
+            assert!(matches_project_marker(&name.to_ascii_lowercase()), "{name}");
+        }
+        for name in ["notes.txt", "report.docx", "package.json.bak", "xpackage.json", ".xcodeproj", ".gitignore", ""] {
+            assert!(!matches_project_marker(&name.to_ascii_lowercase()), "{name}");
+        }
+        assert!(has_project_suffix("a.sln", ".sln"));
+        assert!(!has_project_suffix(".sln", ".sln"), "a bare suffix has no stem");
+    }
+
+    #[test]
+    fn every_listed_project_file_marks_a_folder_as_a_project() {
+        for marker in PROJECT_FILES {
+            let name = marker.strip_prefix('*').map_or_else(|| (*marker).to_string(), |suffix| format!("demo{suffix}"));
+            assert!(matches_project_marker(&name.to_ascii_lowercase()), "{marker}");
+        }
+    }
 }
