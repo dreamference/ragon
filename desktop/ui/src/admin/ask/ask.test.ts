@@ -523,6 +523,22 @@ describe("answer adapter on the official Admin REST v1 (askAdmin, adminReference
       { operation: "askAdmin", inputs: { node: "primary", page: "accounts", question: "What is this tag for?", rowKind: "tag", rowId: "gpu" } },
     ]);
   });
+  it("keeps the facts a question back or a destination cites (r7 rows 01 02 40 46 87, 03-16)", () => {
+    const entries = installed.map(referenceEntry).filter(entry => entry !== undefined);
+    const node = "480d6581-c0b9-4619-b9c1-b01109984e4c";
+    const cite = { id: "fact.dashboard.problems", node, value: "no problems reported", source: "dashboard.summary", observedAt: "2026-12-19T08:16:15Z" };
+    // Row 01 as the r7 node answered it: the model cited the dashboard's problems and asked which node.
+    const asked = askReply({ status: 200, body: { summary: "The dashboard reports no problems.\nWhich node do you mean?", clarify: "Which node do you mean?",
+      referenceIds: [], review: null, citations: [cite] } }, ctx, entries);
+    expect(asked).toMatchObject({ kind: "question", evidence: [{ area: "dashboard", observedAt: "2026-12-19T08:16:15Z" }] });
+    // Row 03: an answer that also points somewhere keeps the fact it cites beside the link.
+    const pointed = askReply({ status: 200, body: { summary: "No model is served.", referenceIds: ["fact.dashboard.served-model"], review: null,
+      destination: { node: "second", page: "dashboard", control: "fact.dashboard.served-model" },
+      citations: [{ ...cite, id: "fact.dashboard.served-model", value: "no model is served" }] } }, ctx, entries);
+    expect(pointed).toMatchObject({ kind: "destination", evidence: [{ area: "dashboard" }] });
+    expect(askReply({ status: 200, body: { summary: "Which?", clarify: "Which?", referenceIds: [], review: null, citations: [] } }, ctx, entries))
+      .toEqual({ kind: "question", text: "Which?" });
+  });
   it("reads the node route's checked fields beside Proposal (ask.rs): withheld, clarify, destination, citations", () => {
     const entries = installed.map(referenceEntry).filter(entry => entry !== undefined);
     const ok = (body: Record<string, unknown>) => askReply({ status: 200, body: { referenceIds: [], review: null, citations: [], ...body } }, ctx, entries);
