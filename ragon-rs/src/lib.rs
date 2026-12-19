@@ -888,7 +888,9 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     // A Mac node in the slower mode says so (mac_engine.rs; docs/nodes/mac.md "Slower mode").
     if let Ok(client) = proxy::direct_client(Duration::from_secs(2)) {
         vision::set_image_input(vision::served_image_input(&client, &host).await);
-        if let Some(line) = mac_engine::served_slower_mode_line(&client, &host).await {
+        let slower = mac_engine::served_slower_mode_line(&client, &host).await;
+        mac_engine::record_slower_mode(&codex_home, slower.as_deref());
+        if let Some(line) = slower {
             notice::say(&line);
         }
     }
