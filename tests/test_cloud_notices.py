@@ -1,10 +1,10 @@
 """Tests for primary gate cloud-task completion notices (`cloud-notices.json`, row 5)."""
 
-import sys
 import asyncio
 import json
 import os
 import stat
+import sys
 
 from test_cloud_gate_routes import REPO
 

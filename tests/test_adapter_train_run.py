@@ -1,7 +1,7 @@
 """Unit tests for dreamference.hardware.adapter_train_run."""
 
-import sys
 import json
+import sys
 from pathlib import Path
 
 import pytest
