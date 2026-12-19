@@ -98,6 +98,10 @@ MESSAGES: Final[dict[str, str]] = {
         "The model server on port {port} is being stopped and started again with its configured"
         " options (a few minutes). Its output goes to {log}. Check again to see it running."
     ),
+    "restart_failed": (
+        "The model server could not be restarted: {reason} The code was used up;"
+        f" make a new one at the node with: {MINT_COMMAND}"
+    ),
     "promoted": "This node is the primary now. When the old primary comes back, it joins as a secondary.",
     "bad_input": "The request could not be read.",
 }
@@ -460,7 +464,10 @@ class Emergency:
         if refused:
             return {"ok": False, "error": refused}
         port = self.model_port()
-        self.spawn(restart_argv(port))
+        try:
+            self.spawn(restart_argv(port))
+        except OSError as error:
+            return {"ok": False, "error": MESSAGES["restart_failed"].format(reason=error)}
         summary = MESSAGES["restarting"].format(port=port, log=RESTART_LOG)
         return {"ok": True, "summary": summary}
 
