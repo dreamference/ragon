@@ -77,6 +77,26 @@ def _verbs(calls) -> list[str]:
     return [_key(call) for call in calls if _key(call) != "whoami"]
 
 
+@pytest.mark.parametrize(
+    ("platform", "name", "who"),
+    [
+        ("darwin", "launchd.plist", None),
+        ("win32", "task.xml", '"nt service\\ragon-node","S-1-5-18"'),
+    ],
+)
+def test_a_definition_that_cannot_be_written_is_an_answer_not_a_crash(
+    monkeypatch, manager, platform, name, who
+):
+    _, answers = manager
+    if who:
+        answers["whoami"] = (0, who)
+    _on(monkeypatch, platform)
+    (AdminJobs.job_dir(JOB) / name).mkdir()  # a write to it fails with an OSError
+    answered = AdminJobs.systemctl(["start", "--no-block", UNIT])
+    assert answered.returncode == 1
+    assert answered.stderr
+
+
 def test_launchd_starts_stops_and_reads_a_job(monkeypatch, manager):
     calls, answers = manager
     _on(monkeypatch, "darwin")
@@ -502,6 +522,14 @@ def test_a_member_job_that_cannot_start_leaves_no_definition(member):
     assert "Access is denied" in answered.stderr
     assert not (AdminJobs.job_dir(JOB) / "process.json").exists()
     assert _state("inactive", "win32") == "gone"
+
+
+def test_a_member_job_whose_definition_cannot_be_written_is_stopped(member):
+    _, process = member
+    (AdminJobs.job_dir(JOB) / "process.json").mkdir()  # a write to it fails with an OSError
+    answered = AdminJobs.systemctl(["start", UNIT])
+    assert answered.returncode == 1
+    assert process["stopped"] and process["stopped"][0][:2] == (4242, 777)  # no orphan left
 
 
 def test_an_unreadable_process_definition_keeps_the_hold(member):
