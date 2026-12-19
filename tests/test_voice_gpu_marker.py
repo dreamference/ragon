@@ -19,8 +19,17 @@ def test_gpu_marker_rules(tmp_path):
         pytest.skip("no C++ compiler")
     exe = tmp_path / "gpu_marker_test"
     build = subprocess.run(
-        [compiler, "-std=c++17", "-Wall", "-Wextra", "-o", str(exe), str(VOICE / "gpu_marker_test.cpp")],
-        capture_output=True, text=True,
+        [
+            compiler,
+            "-std=c++17",
+            "-Wall",
+            "-Wextra",
+            "-o",
+            str(exe),
+            str(VOICE / "gpu_marker_test.cpp"),
+        ],
+        capture_output=True,
+        text=True,
     )
     assert build.returncode == 0, build.stderr
     run = subprocess.run([str(exe), str(tmp_path)], capture_output=True, text=True)
@@ -39,6 +48,8 @@ def test_marker_is_windows_only_in_the_service():
         for line_no, line in enumerate(source.splitlines()):
             if call in line:
                 before = source.splitlines()[:line_no]
-                depth_win = [l for l in before if l.startswith("#ifdef _WIN32") or l.startswith("#endif")]
+                depth_win = [ln for ln in before if ln.startswith(("#ifdef _WIN32", "#endif"))]
                 # the nearest preprocessor directive above the call must open a _WIN32 block
-                assert depth_win and depth_win[-1].startswith("#ifdef _WIN32"), f"{call} outside _WIN32: {line}"
+                assert depth_win and depth_win[-1].startswith("#ifdef _WIN32"), (
+                    f"{call} outside _WIN32: {line}"
+                )
