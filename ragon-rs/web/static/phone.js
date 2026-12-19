@@ -100,14 +100,20 @@
     const body = { environment_id: $("env").value.trim(), branch: $("branch").value.trim() || "main", prompt: $("prompt").value };
     const r = await fetch("/api/phone/cloud-task", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     const j = await r.json().catch(() => ({}));
-    say($("taskout"), r.ok ? "Started: " + (j.id || j.task_id || "ok") : (j.error || "Refused"));
+    const why = j.error && typeof j.error === "object" ? j.error.message : j.error;
+    say($("taskout"), r.ok ? "Started: " + ((j.task && j.task.id) || j.id || "ok") : (r.status === 429 ? "Too many tasks. " : "") + (why || "Refused"));
   }
   async function start() {
     const r = await fetch("/api/phone/route");
     if (!r.ok) { say($("route"), "Sign in first."); return; }
     const j = await r.json();
     say($("route"), "Connected by " + j.route);
-    $("risk").hidden = j.route !== "internet";
+    // The internet route shows the risk sentence the node sends and nothing opens without it.
+    if (j.route === "internet") {
+      if (!j.risk) { say($("route"), "The internet route cannot be used: no risk notice."); return; }
+      say($("risk"), j.risk);
+      $("risk").hidden = false;
+    }
     $("refresh").onclick = () => sessions().catch((e) => say($("route"), e.message));
     $("send").onclick = () => speak().catch((e) => say($("route"), e.message));
     $("task").onclick = () => task().catch((e) => say($("taskout"), e.message));
