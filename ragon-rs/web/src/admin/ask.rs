@@ -1375,6 +1375,15 @@ fn stated_facts<'a>(question: &'a Question, answer: &str) -> Vec<&'a Fact> {
         .collect()
 }
 
+/// A fact as the reply's citation lists it.
+fn citation_of(fact: &Fact) -> Value {
+    let mut citation = json!({ "id": fact.id, "value": fact.value, "source": fact.source, "observedAt": fact.observed_at });
+    if let Some(node) = &fact.node {
+        citation["node"] = json!(node);
+    }
+    citation
+}
+
 /// Checks what the model wrote against the reference, the node's facts, the fleet and the catalogue;
 /// keeps only what passes. The body is the API's Proposal; `review` stays null here and is minted by the
 /// route for a proposal that passed. A clarifying question never carries a proposal.
@@ -1403,13 +1412,7 @@ pub fn checked(reference: &Reference, catalogue: &AdminCatalogue, question: &Que
         .filter_map(Value::as_str)
         .filter_map(|cited| cited_fact(question, cited))
         .chain(stated_facts(question, &answer))
-        .map(|fact| {
-            let mut citation = json!({ "id": fact.id, "value": fact.value, "source": fact.source, "observedAt": fact.observed_at });
-            if let Some(node) = &fact.node {
-                citation["node"] = json!(node);
-            }
-            citation
-        })
+        .map(citation_of)
         .fold(Vec::new(), |mut citations, citation| {
             if !citations.contains(&citation) {
                 citations.push(citation);
@@ -1418,6 +1421,16 @@ pub fn checked(reference: &Reference, catalogue: &AdminCatalogue, question: &Que
         });
     let destination = resolve_go(reference, question, field(&object, "go"), field(&object, "goPage"))
         .and_then(|(page, control)| fleet_node(question, field(&object, "goNode")).map(|node| (node.to_string(), page, control)));
+    // Pointing at a fact (the reference lists each fact as a control of its page) is reading it: the fact
+    // is cited beside the link even when the model left `cite` empty (conformance r7 rows 03-16).
+    if let Some((node, _, control)) = destination.as_ref().filter(|(_, _, control)| control.starts_with("fact.")) {
+        if let Some(fact) = cited_fact(question, &format!("{control}@{node}")).or_else(|| cited_fact(question, control)) {
+            let citation = citation_of(fact);
+            if !citations.contains(&citation) {
+                citations.push(citation);
+            }
+        }
+    }
     let mut proposal = None;
     let mut reissue = false;
     let mut missing: Vec<String> = Vec::new();
@@ -2545,6 +2558,23 @@ mod tests {
             { "id": "fact.dashboard.problems", "node": "node-1", "value": "no problems reported", "source": "dashboard.summary", "observedAt": "2026-12-16T09:00:00Z" },
             { "id": "fact.audit.retention", "value": "audit lines older than 90 days are removed", "source": "the Audit page's retention", "observedAt": "2026-12-16T09:00:00Z" },
         ]));
+    }
+
+    #[test]
+    fn pointing_at_a_fact_control_cites_that_fact_even_when_the_model_cited_nothing() {
+        // Conformance r7 row 03: the model answered "No model is currently served ..." and pointed `go` at the
+        // fact's control, `cite` empty; the reply carried no citation, so the page showed no evidence.
+        let reference = reference();
+        let catalogue = catalogue();
+        let q = question("dashboard", "Which model is actually served?");
+        let raw = r#"{"answer":"The model server is not running, so nothing is active.","cite":[],"go":"fact.dashboard.served-model","goPage":"dashboard","goNode":"node-1","propose":null,"ask":"","dismiss":false}"#;
+        let out = checked(reference, &catalogue, &q, raw);
+        assert_eq!(out.body["destination"]["control"], "fact.dashboard.served-model", "{}", out.body);
+        let cited: Vec<&str> = out.body["citations"].as_array().unwrap().iter().filter_map(|c| c["id"].as_str()).collect();
+        assert_eq!(cited, vec!["fact.dashboard.served-model"], "{}", out.body);
+        // A control that is not a fact adds nothing.
+        let plain = checked(reference, &catalogue, &q, r#"{"answer":"Here.","go":"backup.now","goPage":"dashboard","goNode":"node-1"}"#);
+        assert!(plain.body["citations"].as_array().unwrap().is_empty(), "{}", plain.body);
     }
 
     #[test]
