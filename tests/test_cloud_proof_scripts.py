@@ -68,7 +68,49 @@ def test_row4_probe_dry_run_lists_its_probes_and_runs_nothing(tmp_path, platform
     assert lines and all(line.split()[1] == "DRY" for line in lines)
     names = {line.split()[2] for line in lines}
     if platform == "darwin":
-        assert {"write-user-home", "read-user-home", "net-outside", "net-model-port"} <= names
+        assert {
+            "write-user-home",
+            "read-user-home",
+            "net-outside",
+            "net-model-port",
+            "ragon-runs",
+        } <= names
         assert "sandbox-exec" in done.stdout and str(Path.home()) not in done.stdout
     else:
         assert {"windows-gate", "net-outside", "read-user-home"} <= names
+
+
+def _probe(tmp_path, codes):
+    """The probe module with `run` answering from `codes`, one exit code per command."""
+    import importlib.util
+    import types
+
+    spec = importlib.util.spec_from_file_location("row4_probe_under_test", ROW4)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    args = types.SimpleNamespace(dry_run=False, out=str(tmp_path / "row4.txt"))
+    probe = module.Probe(args)
+    answers = iter(codes)
+    probe.run = lambda argv: next(answers)
+    return module, probe
+
+
+@pytest.mark.parametrize(
+    "codes, allowed, refusal, verdict",
+    [
+        ((0, 3), False, 3, "PASS"),  # control works, the sandbox refuses with exit 3
+        ((1, 3), False, 3, "INCONCLUSIVE"),  # no control: a refusal proves nothing
+        ((0, 1), False, 3, "FAIL"),  # exit 1 is an error (the launcher failed), not a refusal
+        ((0, 0), False, 3, "FAIL"),  # the sandbox let it through
+        ((0, 51), False, None, "PASS"),  # a system command: any non-zero after a good control
+        ((0,), True, 3, "PASS"),  # an allow probe has no control
+        ((3,), True, 3, "FAIL"),
+    ],
+)
+def test_row4_probe_counts_only_exit_3_as_refused_and_needs_a_control(
+    tmp_path, codes, allowed, refusal, verdict
+):
+    _module, probe = _probe(tmp_path, codes)
+    probe.expect("p", ["sandboxed"], allowed=allowed, control=["bare"], refusal=refusal)
+    assert probe.lines[-1].split()[1] == verdict
+    assert probe.close() == (0 if verdict == "PASS" else 1)
