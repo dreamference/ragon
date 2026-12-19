@@ -265,10 +265,15 @@ fn renew(stage: &Stage<'_>, transport: &mut impl Transport) -> Result<String, Re
             "No management token: the control plane was set up before, and its token is lost. `ragon node remote remove --purge` starts over",
         ));
     };
-    let renewed = management::owner_id(transport, &token).and_then(|user| management::renew_token(transport, &token, &user, stage.today));
+    let renewed = management::owner_id(transport, &token).and_then(|user| management::new_token(transport, &token, &user, stage.today).map(|made| (user, made)));
     match renewed {
-        Ok(new) => {
+        Ok((user, (new, keep))) => {
+            // The old token goes only once the new one is on disk: deleting it first would lose
+            // the way in should the write fail or the process stop between the two.
             write_state(stage.dirs, ADMIN_TOKEN, &new)?;
+            if let Some(keep) = keep {
+                management::prune_tokens(transport, &new, &user, &keep);
+            }
             Ok(new)
         }
         Err(_) => Ok(token),
@@ -290,8 +295,12 @@ fn bootstrap(stage: &Stage<'_>, transport: &mut impl Transport, processes: &mut 
     let first = management::first_setup(transport, proof, &control_plane::node_peer_name(stage.node_id), &password)?;
     // The one-day token is kept at once: should the renewal fail, a rerun renews it.
     write_state(stage.dirs, ADMIN_TOKEN, &first.token)?;
-    let token = management::renew_token(transport, &first.token, &first.user_id, stage.today)?;
+    let (token, keep) = management::new_token(transport, &first.token, &first.user_id, stage.today)?;
     write_state(stage.dirs, ADMIN_TOKEN, &token)?;
+    // The day token and the older ones are deleted only once the year token is on disk.
+    if let Some(keep) = keep {
+        management::prune_tokens(transport, &token, &first.user_id, &keep);
+    }
     Ok(token)
 }
 
