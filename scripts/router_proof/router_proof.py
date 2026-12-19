@@ -213,8 +213,13 @@ class Proof:
         if not await self.resume_and_fork():
             return False
         self.before = listed(await self.client.call("thread/list", {}))
-        both = set(self.threads.values()) <= set(self.before)
-        self.check("t17 merged list shows both threads", both, f"{len(self.before)} rows")
+        missing = sorted(name for name, thread in self.threads.items() if thread not in self.before)
+        both = not missing
+        self.check(
+            "t17 merged list shows both threads",
+            both,
+            f"{len(self.before)} rows, missing {missing}",
+        )
         return self.check("t17 threads differ", self.threads["P"] != self.threads["S"]) and both
 
     async def resume_and_fork(self) -> bool:
@@ -227,7 +232,10 @@ class Proof:
             return False
         self.threads["S fork"] = fork
         read = await self.client.call("thread/read", {"threadId": fork})
-        return self.check("t17 the fork answers", "result" in read, str(read.get("error")))
+        if not self.check("t17 the fork answers", "result" in read, str(read.get("error"))):
+            return False
+        turn = await self.turn(fork, f"{self.stamp} S fork: answer with one word")
+        return turn is not None and await self.completed(turn, "the S fork", self.wait_s)
 
     async def p_answers(self, when: str) -> bool:
         """The P thread answers a read."""
@@ -335,7 +343,6 @@ async def prove(
     try:
         if not await proof.t17():
             return False
-        os.environ["PROOF_THREAD_S"] = proof.threads["S"]  # for the on-ready command (the TUI)
         if hooks.get("on_ready") is not None and not await hooks["on_ready"]():
             proof.check("tui: started", False, "the on-ready command failed")
         breaks, mends = hooks.get("break"), hooks.get("mend")
