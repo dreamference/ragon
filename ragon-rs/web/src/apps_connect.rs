@@ -152,3 +152,84 @@ async fn callback(State(state): State<Arc<ConnectState>>, uri: Uri) -> Response 
         Err(_) => plain(StatusCode::BAD_GATEWAY, "The account was not connected.\n"),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Nothing;
+    impl ConnectService for Nothing {
+        fn begin<'a>(&'a self, _app: &'a str, _redirect: &'a str) -> Reply<'a, (String, String)> {
+            Box::pin(async { Err("no".to_string()) })
+        }
+        fn complete<'a>(&'a self, _state: &'a str, _code: &'a str) -> Reply<'a, ()> {
+            Box::pin(async { Err("no".to_string()) })
+        }
+    }
+
+    fn state() -> Arc<ConnectState> {
+        ConnectState::new("box.example", Arc::new(Nothing))
+    }
+
+    #[test]
+    fn redirect_names_the_public_callback() {
+        assert_eq!(state().redirect(), "https://box.example/apps/callback");
+    }
+
+    #[test]
+    fn a_state_is_taken_once() {
+        let s = state();
+        assert!(s.remember("abc"));
+        assert!(s.take("abc"));
+        assert!(!s.take("abc"));
+        assert!(!s.take("never-issued"));
+    }
+
+    #[test]
+    fn the_table_is_full_at_max_pending() {
+        let s = state();
+        for i in 0..MAX_PENDING {
+            assert!(s.remember(&format!("s{i}")));
+        }
+        assert!(!s.remember("one-more"));
+        assert!(s.take("s0"));
+        assert!(s.remember("one-more"));
+    }
+
+    #[test]
+    fn an_expired_state_is_refused_and_pruned() {
+        let s = state();
+        let old = Instant::now().checked_sub(STATE_TTL + Duration::from_secs(1));
+        let Some(old) = old else { return };
+        s.pending.lock().unwrap().insert("old".to_string(), old);
+        assert!(!s.take("old"));
+        for i in 0..MAX_PENDING - 1 {
+            assert!(s.remember(&format!("s{i}")));
+        }
+        s.pending.lock().unwrap().insert("old2".to_string(), old);
+        assert!(s.remember("fresh"), "expired entries must not count against the limit");
+        assert!(!s.pending.lock().unwrap().contains_key("old2"));
+    }
+
+    #[test]
+    fn value_ok_limits_characters_and_length() {
+        assert!(value_ok("4/0Aab-c._~+=%"));
+        assert!(!value_ok(""));
+        assert!(!value_ok("a b"));
+        assert!(!value_ok("a<b"));
+        assert!(!value_ok("a&b"));
+        assert!(value_ok(&"a".repeat(MAX_VALUE)));
+        assert!(!value_ok(&"a".repeat(MAX_VALUE + 1)));
+    }
+
+    #[test]
+    fn query_of_parses_and_caps_the_uri() {
+        let uri: Uri = "/apps/callback?state=s1&code=c1".parse().unwrap();
+        let q = query_of(&uri);
+        assert_eq!(q.get("state").map(String::as_str), Some("s1"));
+        assert_eq!(q.get("code").map(String::as_str), Some("c1"));
+        let long: Uri = format!("/x?state={}", "a".repeat(MAX_URI_BYTES)).parse().unwrap();
+        assert!(query_of(&long).is_empty());
+        assert!(query_of(&"/x".parse::<Uri>().unwrap()).is_empty());
+    }
+}
