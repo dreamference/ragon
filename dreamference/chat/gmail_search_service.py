@@ -174,6 +174,7 @@ MAX_RESULT_LIMIT: Final[int] = 20
 MAX_BODY_CHARACTERS: Final[int] = 20_000
 MAX_ATTACHMENT_SAVE_BYTES: Final[int] = 25 * 1024 * 1024
 ATTACHMENT_INFIX: Final[str] = "/attachment/"
+MAX_LENGTH_DIGITS: Final[int] = 9
 DRIVE_SAVE_SEGMENT: Final[str] = "save"
 
 SERVICE_PORT: Final[int] = 8000
@@ -1697,7 +1698,9 @@ class _RequestHandler(BaseHTTPRequestHandler):
         """Reads the request's body as text."""
         raw = (self.headers.get("Content-Length") or "0").strip()
         # A sign or a non-ASCII digit is no length (`read(-1)` would wait for the peer to close).
-        content_length = int(raw) if raw.isascii() and raw.isdigit() and len(raw) <= 9 else 0
+        content_length = (
+            int(raw) if raw.isascii() and raw.isdigit() and len(raw) <= MAX_LENGTH_DIGITS else 0
+        )
         return self.rfile.read(content_length).decode("utf-8")
 
     def _app_asked(self, query: dict[str, list[str]]) -> str:

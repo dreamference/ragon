@@ -27,7 +27,11 @@ def server():
 @pytest.mark.parametrize("number", ["\u00b2", "\u0663", "\uff12", "1_0", "+1"])
 def test_an_attachment_number_of_non_ascii_digits_is_not_a_number(server, number):
     # The request line is latin-1 on the wire: a client may send these bytes unescaped.
-    path = ("/message/abc" + gmail.ATTACHMENT_INFIX + number).encode("utf-8")
+    path = (
+        b"/message/abc"
+        + gmail.ATTACHMENT_INFIX.encode()
+        + number.encode("latin-1", "backslashreplace")
+    )
     with socket.create_connection(("127.0.0.1", server), timeout=5) as sock:
         sock.sendall(
             b"GET "
