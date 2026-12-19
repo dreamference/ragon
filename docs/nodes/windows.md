@@ -70,7 +70,7 @@ The HIP backend in 0.9.10 serves text and structured JSON requests only, and ans
 
 ```powershell
 sc.exe query ragon-node
-ragon server status
+ragon server status --name ragon-node
 ragon audit egress
 ```
 
