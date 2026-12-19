@@ -872,7 +872,8 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     // An HTTPS gate is asked with the node's pinned CA, or this machine's own CA on a node, from
     // the first request on: the wait trusts nothing else (auth::trust_pinned_ca; AUTH §6).
     let _ = auth::trust_pinned_ca(&host, &codex_home).await;
-    let (model, adapters) = wait_for_model_within(&host, model_wait_limit(bare_remote.is_some()), Duration::from_secs(1)).await?;
+    let (model, adapters) =
+        wait_for_model_within(&host, model_wait_limit(bare_remote.is_some()), Duration::from_secs(1)).await?;
     // The session's adapter (adapter.rs; specs/DREAMFERENCE_RAGON_ADAPTERS.md §10.3): one the
     // server does not list falls back to the base with a notice, never an error.
     let resumed = adapter::resumed_thread(command, &user_args, subcommand);
@@ -1723,10 +1724,6 @@ fn model_wait_limit(bare_remote: bool) -> Duration {
     if bare_remote { REMOTE_WAIT } else { MAX_WAIT }
 }
 
-async fn wait_for_model(host: &str) -> anyhow::Result<(ServedModel, Vec<adapter::Adapter>)> {
-    wait_for_model_within(host, MAX_WAIT, Duration::from_secs(1)).await
-}
-
 /// How often the wait prints its progress line.
 const PROGRESS_EVERY: Duration = Duration::from_secs(10);
 
@@ -1808,7 +1805,11 @@ async fn wait_for_model_within(
         };
         let elapsed = started.elapsed();
         if elapsed >= limit {
-            let advice = if limit == REMOTE_WAIT { remote_down_advice(host, limit) } else { server_down_advice(host, limit) };
+            let advice = if limit == REMOTE_WAIT {
+                remote_down_advice(host, limit)
+            } else {
+                server_down_advice(host, limit)
+            };
             eprintln!("{advice}");
             bail!("model server at {host}: {reason:#}");
         }
@@ -3653,7 +3654,7 @@ args = ["apps", "serve", "gmail"]
         let gate = format!("https://fixture.local:{port}");
         assert_eq!(auth::secure_gate(&address, &home, "fixture", "fixture").await.unwrap(),
                    auth::Secured::Https(gate.clone()));
-        let (model, _) = wait_for_model(&gate).await.unwrap();
+        let (model, _) = wait_for_model_within(&gate, MAX_WAIT, Duration::from_secs(1)).await.unwrap();
         assert_eq!(model.id, "stub");
         assert!(auth::start(&gate, &home, true).await.unwrap());
         assert_eq!(std::env::var_os(auth::CA_ENV).unwrap(), pin.into_os_string());
