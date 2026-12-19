@@ -72,6 +72,8 @@ TASK_STATUS_NO_CHANGE: Final[str] = "no-change"
 TASK_STATUS_INTERRUPTED: Final[str] = "interrupted"
 TASK_STATUS_STALLED: Final[str] = "stalled"
 TASK_CANCEL_STATUSES: Final[frozenset[str]] = frozenset({"cancelled", "cancel-requested"})
+EVENT_THREAD_STARTED: Final[str] = "thread.started"
+DECISION_DROPPED: Final[str] = "dropped"
 
 TIMER_MARKER_PREFIX: Final[str] = "# Night Shift window: "
 AUTOMATION_ID_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
@@ -977,6 +979,67 @@ class NightShiftAutomations:
         return record
 
     @classmethod
+    def _chosen_log_suffix(cls, result: dict[str, Any]) -> str:
+        best_of = result.get("best_of")
+        if isinstance(best_of, dict):
+            chosen = best_of.get("chosen")
+            if isinstance(chosen, int) and not isinstance(chosen, bool) and chosen >= 1:
+                return f"-a{chosen}"
+        return ""
+
+    @classmethod
+    def _thread_id_from_jsonl(cls, log_path: Path) -> str | None:
+        try:
+            raw_lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            return None
+        for raw in raw_lines:
+            if EVENT_THREAD_STARTED not in raw:
+                continue
+            try:
+                event = json.loads(raw)
+            except ValueError:
+                continue
+            tid = event.get("thread_id") if isinstance(event, dict) else None
+            if event.get("type") == EVENT_THREAD_STARTED and isinstance(tid, str) and tid.strip():
+                return tid.strip()
+        return None
+
+    @classmethod
+    def _session_from_logs(cls, night_dir: Path, task_id: str, suffix: str) -> str | None:
+        logs_dir = night_dir / "logs"
+        candidates = (
+            [logs_dir / f"{task_id}{suffix}.jsonl", logs_dir / f"{task_id}.jsonl"]
+            if suffix
+            else [logs_dir / f"{task_id}.jsonl"]
+        )
+        for log_path in candidates:
+            if log_path.is_file():
+                found = cls._thread_id_from_jsonl(log_path)
+                if found:
+                    return found
+        return None
+
+    @classmethod
+    def _last_message_from_logs(cls, night_dir: Path, task_id: str, suffix: str) -> str | None:
+        logs_dir = night_dir / "logs"
+        candidates = (
+            [logs_dir / f"{task_id}{suffix}.last.txt", logs_dir / f"{task_id}.last.txt"]
+            if suffix
+            else [logs_dir / f"{task_id}.last.txt"]
+        )
+        for path in candidates:
+            if not path.is_file():
+                continue
+            try:
+                text = path.read_text(encoding="utf-8", errors="replace").strip()
+            except OSError:
+                continue
+            if text:
+                return text
+        return None
+
+    @classmethod
     def _populate_optional_run_fields(
         cls,
         record: dict[str, Any],
@@ -986,26 +1049,43 @@ class NightShiftAutomations:
         task: dict[str, Any],
         result: dict[str, Any],
     ) -> None:
+        suffix = cls._chosen_log_suffix(result)
         session_id = task.get("session") or result.get("session")
-        if isinstance(session_id, str) and session_id.strip():
-            record["thread_id"] = session_id.strip()
+        resolved_session = (
+            session_id.strip()
+            if isinstance(session_id, str) and session_id.strip()
+            else cls._session_from_logs(night_dir, task_id, suffix)
+        )
+        if resolved_session:
+            record["thread_id"] = resolved_session
         worktree_dir = night_dir / "worktrees" / task_id
         if worktree_dir.is_dir():
             record["worktree"] = str(worktree_dir)
         branch_raw = result.get("branch") or task.get("branch")
-        if status == TASK_STATUS_DONE and branch_raw:
+        if status == TASK_STATUS_DONE and branch_raw and task.get("decision") != DECISION_DROPPED:
             record["branch"] = str(branch_raw)
         diff_stat = result.get("diff_stat")
         if isinstance(diff_stat, str) and diff_stat.strip():
             record["diff_stat"] = diff_stat
         last_msg = result.get("last_message")
-        final_msg = (
+        from_logs = (
             last_msg.strip()
             if isinstance(last_msg, str) and last_msg.strip()
-            else f"{task.get('task', '')} ({status})".strip()
+            else cls._last_message_from_logs(night_dir, task_id, suffix)
         )
+        final_msg = from_logs or f"{task.get('task', '')} ({status})".strip()
         if final_msg:
             record["final_message"] = final_msg
+
+    @classmethod
+    def _preserve_user_flags(cls, run_path: Path, record: dict[str, Any]) -> None:
+        existing = cls._read_json_dict(run_path)
+        if existing is None:
+            return
+        record["read"] = bool(existing.get("read", False))
+        record["pinned"] = bool(existing.get("pinned", False))
+        if existing.get("archived") is True:
+            record["archived"] = True
 
     @classmethod
     def record_worked_tasks(
@@ -1017,10 +1097,7 @@ class NightShiftAutomations:
         scheduled_at_ms: int | None = None,
     ) -> list[str]:
         """Writes a `night-shift` `RunRecord` for each worked task, linked via `night_task_id` (§4.8)."""
-        has_window = (
-            codex_home / "automations" / WINDOW_AUTOMATION_ID / "automation.toml"
-        ).is_file()
-        if not has_window and os.environ.get("RAGON_AUTOMATION_ID") != WINDOW_AUTOMATION_ID:
+        if not tasks:
             return []
 
         now = cls.now_ms()
@@ -1035,12 +1112,57 @@ class NightShiftAutomations:
                 if record is None:
                     continue
                 run_id = str(record["run_id"])
+                run_path = runs_dir / f"{run_id}.json"
+                cls._preserve_user_flags(run_path, record)
                 cls.atomic_write_bytes(
-                    runs_dir / f"{run_id}.json",
+                    run_path,
                     (json.dumps(record, indent=2) + "\n").encode("utf-8"),
                 )
                 written.append(run_id)
         return written
+
+    @classmethod
+    def archive_task_runs(cls, codex_home: Path, task_ids: set[str] | frozenset[str]) -> list[str]:
+        """Marks `night-shift` run records matching `task_ids` as archived (§4.6, §4.8)."""
+        if not task_ids:
+            return []
+        runs_dir = codex_home / "ragon-automations" / WINDOW_AUTOMATION_ID / "runs"
+        if not runs_dir.is_dir():
+            return []
+        updated: list[str] = []
+        with cls.store_lock(codex_home):
+            for path in sorted(runs_dir.glob("*.json")):
+                record = cls._read_json_dict(path)
+                if record is None:
+                    continue
+                ntid = record.get("night_task_id")
+                if isinstance(ntid, str) and ntid in task_ids and not record.get("archived"):
+                    record["archived"] = True
+                    cls.atomic_write_bytes(
+                        path,
+                        (json.dumps(record, indent=2) + "\n").encode("utf-8"),
+                    )
+                    updated.append(str(record.get("run_id", path.stem)))
+        return updated
+
+    @classmethod
+    def drop_task_branch_in_run(cls, codex_home: Path, task_id: str) -> bool:
+        """Clears `branch` and archives the `night-shift` run record when a task branch is dropped."""
+        if not AUTOMATION_ID_RE.fullmatch(task_id):
+            return False
+        runs_dir = codex_home / "ragon-automations" / WINDOW_AUTOMATION_ID / "runs"
+        if not runs_dir.is_dir():
+            return False
+        run_id = f"night-{task_id}"[:MAX_AUTOMATION_ID_CHARS]
+        path = runs_dir / f"{run_id}.json"
+        with cls.store_lock(codex_home):
+            record = cls._read_json_dict(path)
+            if record is None:
+                return False
+            record.pop("branch", None)
+            record["archived"] = True
+            cls.atomic_write_bytes(path, (json.dumps(record, indent=2) + "\n").encode("utf-8"))
+        return True
 
     @classmethod
     def _map_task_status(
