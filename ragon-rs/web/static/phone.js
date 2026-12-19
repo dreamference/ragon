@@ -7,6 +7,10 @@
   const APPROVALS = ["item/commandExecution/requestApproval", "item/fileChange/requestApproval"];
   let ws = null, calls = 1, rpc = 1, thread = null;
   const waiting = new Map(), pending = new Map();
+  // Everything the node sends is filed by thread id: a log and the approvals still waiting. Only the
+  // attached thread is drawn, so an event of one session never shows under another's title.
+  const logs = new Map(), approvals = new Map();
+  const threadOf = (m) => { const p = m.params || {}; return p.threadId || (p.thread && p.thread.id) || ""; };
 
   function say(node, text) { node.textContent = text; }
   // One frame of the relay's tab protocol: {call, message} out, {answer, result|error} back.
@@ -30,9 +34,16 @@
       const w = pending.get(m.id); pending.delete(m.id);
       m.error ? w.reject(new Error(m.error.message || "refused")) : w.resolve(m.result);
     } else if (APPROVALS.includes(m.method) && m.id !== undefined) {
-      showApproval(m);
+      const t = threadOf(m);
+      if (!approvals.has(t)) approvals.set(t, new Map());
+      approvals.get(t).set(m.id, m);
+      if (t && t === thread) showApproval(m);
+      else say($("route"), "An approval is waiting in another session.");
     } else if (m.method === "item/agentMessage/delta" && m.params) {
-      $("log").textContent += m.params.delta || "";
+      const t = threadOf(m);
+      if (!t) return;
+      logs.set(t, (logs.get(t) || "") + (m.params.delta || ""));
+      if (t === thread) $("log").textContent = logs.get(t);
     }
   }
   function connect() {
@@ -40,7 +51,12 @@
       const scheme = location.protocol === "https:" ? "wss:" : "ws:";
       ws = new WebSocket(scheme + "//" + location.host + "/ws");
       ws.onerror = () => reject(new Error("no connection"));
-      ws.onclose = () => { ws = null; };
+      ws.onclose = () => {
+        ws = null;
+        for (const [, w] of waiting) w.reject(new Error("disconnected"));
+        waiting.clear();
+        say($("route"), "Disconnected: pending approvals are still waiting; reload to answer them.");
+      };
       ws.onmessage = (event) => {
         let f; try { f = JSON.parse(event.data); } catch (_) { return; }
         if (f.answer !== undefined && waiting.has(f.answer)) {
@@ -69,9 +85,23 @@
     say(what, p.command || p.reason || message.method);
     const yes = document.createElement("button"); say(yes, "Approve");
     const no = document.createElement("button"); say(no, "Decline"); no.className = "no";
-    const answer = (decision) => { call({ type: "work/send", message: { id: message.id, result: { decision } } }).catch(() => {}); box.remove(); };
+    const note = document.createElement("div"); note.className = "note";
+    // The card stays until the node confirmed the answer; a refusal or a dropped connection is shown on it.
+    const answer = async (decision) => {
+      yes.disabled = no.disabled = true; say(note, "Sending...");
+      try {
+        if (!ws) throw new Error("disconnected");
+        await call({ type: "work/send", message: { id: message.id, result: { decision } } });
+        const t = threadOf(message);
+        if (approvals.has(t)) approvals.get(t).delete(message.id);
+        box.remove();
+      } catch (e) {
+        yes.disabled = no.disabled = false;
+        say(note, "Not sent: " + (e && e.message ? e.message : "refused") + ". The approval is still waiting.");
+      }
+    };
     yes.onclick = () => answer("accept"); no.onclick = () => answer("decline");
-    box.append(what, yes, no); $("approvals").append(box);
+    box.append(what, yes, no, note); $("approvals").append(box);
   }
 
   async function sessions() {
@@ -88,7 +118,9 @@
   async function attach(id, name) {
     await ready();
     await send("thread/resume", { threadId: id });
-    thread = id; $("open").hidden = false; say($("title"), name); say($("log"), "");
+    thread = id; $("open").hidden = false; say($("title"), name);
+    say($("log"), logs.get(id) || ""); $("approvals").textContent = "";
+    for (const m of (approvals.get(id) || new Map()).values()) showApproval(m);
   }
   async function speak() {
     const text = $("say").value.trim();
