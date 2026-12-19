@@ -1,6 +1,5 @@
 """The audit routes of an administrator's read-only watch (ruling S23), over the real handler."""
 
-import sys
 import csv
 import json
 import stat

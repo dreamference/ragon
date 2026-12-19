@@ -308,14 +308,22 @@ def test_pe_normalize_main_rewrites_the_file_in_place_and_refuses_wrong_argument
     script = str(NATIVE / "pe_normalize.py")
     done = subprocess.run(
         [sys.executable, script, str(exe), "1765000000"],
-        capture_output=True, text=True, encoding="utf-8", check=False, timeout=60,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+        timeout=60,
     )
     assert done.returncode == 0, done.stderr
     assert exe.read_bytes() == _pe_normalize().normalize(_pe(111, b"a" * 16, b"code"), 1765000000)
     before = exe.read_bytes()
     bad = subprocess.run(
         [sys.executable, script, str(exe)],
-        capture_output=True, text=True, encoding="utf-8", check=False, timeout=60,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+        timeout=60,
     )
     assert bad.returncode == 2 and "pe_normalize.py" in bad.stderr
     assert exe.read_bytes() == before
@@ -333,17 +341,26 @@ def test_stage_refuses_an_unknown_target_a_missing_forgejo_and_a_wrong_zip_sum(t
     (cache / f"MinGit-{pin_values['MINGIT_VERSION']}-busybox-64-bit.zip").write_bytes(b"tampered")
     fake_pin = tmp_path / "forge.pin"
     fake_pin.write_text(
-        (NATIVE / "forge.pin").read_text(encoding="utf-8")
-        + "\nMINGIT_TAG=v0.0.0.not-a-release\n",
+        (NATIVE / "forge.pin").read_text(encoding="utf-8") + "\nMINGIT_TAG=v0.0.0.not-a-release\n",
         encoding="utf-8",
     )
-    env = {**os.environ, "RAGON_FORGE_PIN": str(fake_pin), "MINGIT_CACHE": str(cache),
-           "HTTPS_PROXY": "http://127.0.0.1:9", "https_proxy": "http://127.0.0.1:9"}
+    env = {
+        **os.environ,
+        "RAGON_FORGE_PIN": str(fake_pin),
+        "MINGIT_CACHE": str(cache),
+        "HTTPS_PROXY": "http://127.0.0.1:9",
+        "https_proxy": "http://127.0.0.1:9",
+    }
 
     def run(*args):
         return subprocess.run(
             ["bash", str(NATIVE / "stage.sh"), *args],
-            env=env, capture_output=True, text=True, encoding="utf-8", check=False, timeout=60,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+            timeout=60,
         )
 
     unknown = run("linux-amd64", str(tmp_path / "o1"), str(forgejo), "-")

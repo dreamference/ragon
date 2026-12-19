@@ -35,10 +35,14 @@ def test_units_wire_the_alert_and_the_six_hour_timer():
 def test_install_writes_units_then_enables_the_timer(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     calls = []
-    monkeypatch.setattr(PublicWebTimer, "_run", staticmethod(lambda argv: calls.append(argv) or _done(argv)))
+    monkeypatch.setattr(
+        PublicWebTimer, "_run", staticmethod(lambda argv: calls.append(argv) or _done(argv))
+    )
     assert PublicWebTimer.install() is True
     folder = PublicWebTimer.unit_dir()
-    assert sorted(p.name for p in folder.iterdir()) == sorted([SERVICE_UNIT, ALERT_UNIT, TIMER_UNIT])
+    assert sorted(p.name for p in folder.iterdir()) == sorted(
+        [SERVICE_UNIT, ALERT_UNIT, TIMER_UNIT]
+    )
     assert calls == [
         ["systemctl", "--user", "daemon-reload"],
         ["systemctl", "--user", "enable", "--now", TIMER_UNIT],
@@ -48,7 +52,9 @@ def test_install_writes_units_then_enables_the_timer(tmp_path, monkeypatch):
 def test_install_reports_a_failing_systemctl_and_stops_after_it(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     calls = []
-    monkeypatch.setattr(PublicWebTimer, "_run", staticmethod(lambda argv: calls.append(argv) or _done(argv, 1)))
+    monkeypatch.setattr(
+        PublicWebTimer, "_run", staticmethod(lambda argv: calls.append(argv) or _done(argv, 1))
+    )
     assert PublicWebTimer.install() is False
     assert len(calls) == 1
 
@@ -64,7 +70,9 @@ def test_run_turns_a_missing_systemctl_into_127(monkeypatch):
 
 def test_state_is_the_word_or_unknown(monkeypatch):
     for out, want in (("active\n", "active"), ("", "unknown")):
-        monkeypatch.setattr(PublicWebTimer, "_run", staticmethod(lambda argv, o=out: _done(argv, 3, o)))
+        monkeypatch.setattr(
+            PublicWebTimer, "_run", staticmethod(lambda argv, o=out: _done(argv, 3, o))
+        )
         assert PublicWebTimer.state() == want
 
 

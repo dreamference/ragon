@@ -72,7 +72,7 @@ def test_admin_pages_feedback_and_next_cursor(tmp_path):
     assert len(second["entries"]) == 2 and second["next"] is None
 
 
-@pytest.mark.parametrize("offset", ["-1", "abc", "123456", "１"])
+@pytest.mark.parametrize("offset", ["-1", "abc", "123456", "\uff11"])
 def test_bad_offsets_are_rejected(tmp_path, offset):
     status, _, body = _policy(tmp_path, ADMIN).feedback_route(_get(f"offset={offset}"), b"")
     assert (status, body["error"]) == (400, "invalid_offset")
@@ -83,7 +83,11 @@ def test_a_blank_offset_means_the_first_page(tmp_path):
 
 
 def test_update_switch_is_readable_by_anyone_and_off_by_default(tmp_path):
-    assert _policy(tmp_path, None).update_route({":method": "GET"}, b"") == (200, {}, {"enabled": False})
+    assert _policy(tmp_path, None).update_route({":method": "GET"}, b"") == (
+        200,
+        {},
+        {"enabled": False},
+    )
 
 
 def test_only_a_human_admin_changes_the_switch(tmp_path):
@@ -104,7 +108,10 @@ def test_the_switch_needs_a_real_boolean(tmp_path, body):
 
 def test_register_primary_only_for_its_own_node(tmp_path):
     policy = _policy(tmp_path, ADMIN)
-    assert policy.register({}, {"site_role": "primary"}, "node-a")[2] == {"node_id": "node-a", "site_role": "primary"}
+    assert policy.register({}, {"site_role": "primary"}, "node-a")[2] == {
+        "node_id": "node-a",
+        "site_role": "primary",
+    }
     status, _, body = policy.register({}, {"site_role": "primary"}, "node-b")
     assert (status, body["error"]) == (403, "registration_refused")
     assert policy.register({}, {"site_role": "bogus"}, "node-a")[0] == 403
@@ -117,13 +124,17 @@ def test_register_requires_an_admin(tmp_path):
 
 def test_secondary_joins_only_over_the_overlay_peer_address(tmp_path, monkeypatch):
     site = "peer." + NodePairing.overlay_domain()
-    monkeypatch.setattr(NodePairing, "_monitor_overlay_peers", classmethod(lambda cls, names: {site: "100.64.0.9"}))
+    monkeypatch.setattr(
+        NodePairing,
+        "_monitor_overlay_peers",
+        classmethod(lambda cls, names: {site: "100.101.102.103"}),
+    )
     policy = _policy(tmp_path, ADMIN)
     policy.register({}, {"site_role": "primary"}, "node-a")
     fields = {"site_role": "secondary", "site": site}
     status, _, body = policy.register({"x-ragon-site-peer": "100.64.0.1"}, fields, "node-b")
     assert (status, body["error"]) == (403, "registration_refused")
-    assert policy.register({"x-ragon-site-peer": "100.64.0.9"}, fields, "node-b")[0] == 200
+    assert policy.register({"x-ragon-site-peer": "100.101.102.103"}, fields, "node-b")[0] == 200
     for bad in ("", None, "plain-host"):
         out = policy.register({}, {"site_role": "secondary", "site": bad}, "node-c")
         assert out[0] == 403

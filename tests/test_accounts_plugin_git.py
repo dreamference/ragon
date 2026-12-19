@@ -35,7 +35,15 @@ def _tar(members) -> bytes:
 
 @pytest.mark.parametrize(
     "subpath",
-    ["HEAD", "info/refs", "packed-refs", "objects/info/packs", LOOSE, f"objects/pack/pack-{SHA}.pack", f"objects/pack/pack-{SHA}.idx"],
+    [
+        "HEAD",
+        "info/refs",
+        "packed-refs",
+        "objects/info/packs",
+        LOOSE,
+        f"objects/pack/pack-{SHA}.pack",
+        f"objects/pack/pack-{SHA}.idx",
+    ],
 )
 def test_allowed_subpaths(subpath):
     assert AccountsPluginGit.allowed_subpath(subpath)
@@ -43,9 +51,22 @@ def test_allowed_subpaths(subpath):
 
 @pytest.mark.parametrize(
     "subpath",
-    ["", "config", "../HEAD", "objects/../HEAD", "./HEAD", "HEAD/", "info\\refs", "objects/aa/" + "b" * 37,
-     "objects/AA/" + "B" * 38, f"objects/{SHA[:2]}/{SHA[2:]}/x", "objects/pack/pack-xyz.pack",
-     f"objects/pack/pack-{SHA}.keep", "objects//" + "b" * 38, "refs/heads/main"],
+    [
+        "",
+        "config",
+        "../HEAD",
+        "objects/../HEAD",
+        "./HEAD",
+        "HEAD/",
+        "info\\refs",
+        "objects/aa/" + "b" * 37,
+        "objects/AA/" + "B" * 38,
+        f"objects/{SHA[:2]}/{SHA[2:]}/x",
+        "objects/pack/pack-xyz.pack",
+        f"objects/pack/pack-{SHA}.keep",
+        "objects//" + "b" * 38,
+        "refs/heads/main",
+    ],
 )
 def test_refused_subpaths(subpath):
     assert not AccountsPluginGit.allowed_subpath(subpath)
@@ -78,7 +99,9 @@ def test_unpack_refuses_links_and_enforces_caps(tmp_path, monkeypatch):
         AccountsPluginGit._unpack_bundle_into(_tar([("l", "link")]), tmp_path / "o1")
     monkeypatch.setattr(mod, "BUNDLE_MEMBER_CAP", 2)
     with pytest.raises(ValueError, match="member limit"):
-        AccountsPluginGit._unpack_bundle_into(_tar([("a", b"1"), ("b", b"1"), ("c", b"1")]), tmp_path / "o2")
+        AccountsPluginGit._unpack_bundle_into(
+            _tar([("a", b"1"), ("b", b"1"), ("c", b"1")]), tmp_path / "o2"
+        )
     monkeypatch.setattr(mod, "BUNDLE_MEMBER_CAP", 100)
     monkeypatch.setattr(mod, "BUNDLE_BYTES_CAP", 3)
     with pytest.raises(ValueError, match="byte limit"):
@@ -112,7 +135,9 @@ def test_bare_repository_is_built_cached_and_pruned(tmp_path):
 @needs_git
 def test_read_object_serves_only_allowed_existing_files(tmp_path):
     git = AccountsPluginGit(tmp_path / "cache")
-    plugins = {"alpha": {"bundle": _tar([("plugin.json", b"{}")]), "installation_policy": "REQUIRED"}}
+    plugins = {
+        "alpha": {"bundle": _tar([("plugin.json", b"{}")]), "installation_policy": "REQUIRED"}
+    }
     content_type, head = git.read_object("HEAD", "d", plugins)
     assert content_type.startswith("text/plain") and head.startswith(b"ref: refs/heads/main")
     assert git.read_object("config", "d", plugins) is None
@@ -127,13 +152,17 @@ def test_read_object_serves_only_allowed_existing_files(tmp_path):
 @needs_git
 def test_marketplace_file_lists_each_plugin_with_defaults(tmp_path):
     git = AccountsPluginGit(tmp_path / "cache")
-    plugins = {"b": {"bundle": _tar([("x", b"1")])}, "a": {"bundle": _tar([("x", b"1")]), "category": "Dev"}}
+    plugins = {
+        "b": {"bundle": _tar([("x", b"1")])},
+        "a": {"bundle": _tar([("x", b"1")]), "category": "Dev"},
+    }
     bare = git.ensure_bare_repo("d", plugins)
     import subprocess
 
     out = subprocess.run(
         ["git", "--git-dir", str(bare), "show", "main:.agents/plugins/marketplace.json"],
-        capture_output=True, check=True,
+        capture_output=True,
+        check=True,
     ).stdout
     entries = json.loads(out)["plugins"]
     assert [e["name"] for e in entries] == ["a", "b"]

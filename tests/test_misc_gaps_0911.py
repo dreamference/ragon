@@ -7,8 +7,7 @@ import socket
 from pathlib import Path
 from unittest import mock
 
-from dreamference.config import AdminSettings
-from dreamference.config import host_mount_sources
+from dreamference.config import AdminSettings, host_mount_sources
 from dreamference.config.host_mount_sources import HostMountSources
 from dreamference.mcp_server.request_deadline import RequestDeadline
 from dreamference.swe_bench import swe_bench_issue_gate
@@ -17,9 +16,7 @@ from dreamference.swe_bench.swe_bench_issue_gate import SweBenchIssueGate
 
 def test_nested_table_settings_round_trip_under_sidecars_search(tmp_path: Path) -> None:
     path = tmp_path / "config.toml"
-    out = AdminSettings.set(
-        "sidecars", {"searchGeneral": False, "searchCacheSeconds": 90}, path
-    )
+    out = AdminSettings.set("sidecars", {"searchGeneral": False, "searchCacheSeconds": 90}, path)
     assert "error" not in out
     text = path.read_text(encoding="utf-8")
     assert "[sidecars.search]" in text or "[sidecars]" in text
@@ -30,7 +27,10 @@ def test_nested_table_settings_round_trip_under_sidecars_search(tmp_path: Path) 
 
 
 def test_nested_table_defaults_when_no_file(tmp_path: Path) -> None:
-    got = {f["name"]: f["value"] for f in AdminSettings.get("sidecars", tmp_path / "none.toml")["fields"]}
+    got = {
+        f["name"]: f["value"]
+        for f in AdminSettings.get("sidecars", tmp_path / "none.toml")["fields"]
+    }
     assert got == {"searchGeneral": True, "searchVerticals": True, "searchCacheSeconds": 30}
 
 
@@ -88,12 +88,15 @@ def test_locked_state_acquires_then_releases_the_lock(tmp_path: Path) -> None:
 
 def test_not_yours_message_without_pwd_names_the_environment_user(tmp_path: Path) -> None:
     real = __import__
+
     def fake(name, *a, **k):
         if name in ("pwd", "grp"):
             raise ImportError(name)
         return real(name, *a, **k)
-    with mock.patch("builtins.__import__", fake), mock.patch.dict(
-        os.environ, {"USERNAME": "winuser"}
+
+    with (
+        mock.patch("builtins.__import__", fake),
+        mock.patch.dict(os.environ, {"USERNAME": "winuser"}),
     ):
         msg = HostMountSources.not_yours_message(tmp_path)
     assert "winuser" in msg and str(tmp_path) in msg and "chown" not in msg
