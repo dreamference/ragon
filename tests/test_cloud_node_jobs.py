@@ -809,3 +809,12 @@ def test_overlong_command_output_never_yields_a_completed_report(tmp_path, monke
     jobs, runner, _ = node(tmp_path)
     assert jobs.run(job(), lambda doc: True).status == "failed"
     assert not any("diff" in call["argv"] for call in runner.calls)
+
+
+def test_the_node_runner_refuses_an_id_or_branch_with_a_trailing_newline(tmp_path):
+    jobs, runner, spaces = node(tmp_path)
+    assert jobs.isolation.create("task_a\n") is None
+    assert jobs.isolation.create("task_a\r\n") is None
+    for over in ({"task_id": "task_b\n"}, {"branch": "main\n"}):
+        assert jobs.run(job(**over), lambda doc: True).status == "failed"
+    assert runner.calls == [] and spaces.made == []
