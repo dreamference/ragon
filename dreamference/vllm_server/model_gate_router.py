@@ -804,7 +804,9 @@ class Router:
         node_id, upstream_id = self.server_ids[value]
         answer = {"id": upstream_id}
         answer.update({name: message[name] for name in ("result", "error") if name in message})
-        if node_id in self.paused:
+        back = self.upstreams.get(node_id)
+        asked_again = value in self.replayed and back is not None and not back.gone
+        if node_id in self.paused and not asked_again:
             # Kept, with its id still mapped, so the node's replay after resume is not asked again.
             if len(self.held) < self.settings.max_held:
                 self.held.append((node_id, "answer", (value, answer)))
@@ -1222,6 +1224,9 @@ class Router:
             return
         since = self.settings.clock()
         self.paused[node_id] = since
+        # A replay seen before this outage is no longer the node's question: an answer given now
+        # is held until the node asks again.
+        self.replayed = {n for n in self.replayed if self.server_ids.get(n, ("",))[0] != node_id}
         text = pause_text(node_id, since)
         for thread in self.threads_on(node_id):
             await self.to_client(status_changed(thread, {"type": "systemError"}))
@@ -1287,6 +1292,18 @@ class Router:
         for number in [n for n, owner in self.server_ids.items() if owner[0] == node_id]:
             if number not in self.replayed:
                 await self.forget_request(number)
+        if not await self.deliver_held(held):
+            return False
+        self.paused.pop(node_id, None)
+        return True
+
+    async def deliver_held(self, held: Upstream) -> bool:
+        """The node's held input in order, then any held answer whose request it asked again.
+
+        `client_response` sends an answer to a request already asked again at once; the second
+        pass is the safety net, so no answer is stranded by the unpause.
+        """
+        node_id = held.node_id
         while True:
             entry = next(
                 (item for item in self.held if item[0] == node_id and item[1] == "request"), None
@@ -1296,7 +1313,14 @@ class Router:
             self.held.remove(entry)
             if not await self.deliver(held, entry):
                 return False
-        self.paused.pop(node_id, None)
+        for entry in [
+            item
+            for item in self.held
+            if item[0] == node_id and item[1] == "answer" and item[2][0] in self.replayed
+        ]:
+            self.held.remove(entry)
+            if not await self.deliver(held, entry):
+                return False
         return True
 
     async def resume_thread(self, held: Upstream, thread: str) -> dict[str, Any] | None:
