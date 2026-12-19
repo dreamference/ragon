@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Final
 
 from dreamference.remote.remote_certificate_authority import CA_DAYS, RemoteCertificateAuthority
+from dreamference.node.service_key import set_windows_acl
 from dreamference.remote.remote_settings import RemoteSettings
 
 LOG: Final[logging.Logger] = logging.getLogger(__name__)
@@ -105,6 +106,7 @@ class MatrixCertificateAuthority(RemoteCertificateAuthority):
         folder = cls.ca_key().parent
         folder.mkdir(parents=True, exist_ok=True)
         folder.chmod(0o700)
+        set_windows_acl(folder, private=True)
         result = cls._run(
             [
                 "openssl",
@@ -137,6 +139,7 @@ class MatrixCertificateAuthority(RemoteCertificateAuthority):
             )
             return False
         cls.ca_key().chmod(0o600)
+        set_windows_acl(cls.ca_key(), private=True)
         return True
 
     @classmethod
