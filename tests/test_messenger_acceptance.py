@@ -57,7 +57,7 @@ def test_a_wrong_answer_fails_the_run_and_the_exit_code_says_so(tmp_path: Path) 
 
 def test_the_transcript_and_status_are_written_with_tokens_masked(tmp_path: Path) -> None:
     secret = "A" * 40
-    result = acc.run("kakao", Tester(["pong " + secret, "ok", "declined"]), lambda: f"skill https://x.test/kakao/{secret}")
+    result = acc.run("kakao", Tester(["pong " + secret, "Approved.", "declined"]), lambda: f"skill https://x.test/kakao/{secret}")
     json_path, md_path = acc.write(result, tmp_path)
     for path in (json_path, md_path):
         assert secret not in path.read_text() and "[masked]" in path.read_text()
@@ -123,3 +123,23 @@ def test_the_docs_do_not_claim_the_new_messengers_for_a_release() -> None:
     for name in ("kakaotalk", "wechat", "wecom"):
         page = (ROOT / "docs" / "apps" / "messengers" / f"{name}.md").read_text()
         assert not re.search(r"\b0\.9\.\d+\b", page)
+
+
+@pytest.mark.parametrize("reply", ["Declined.", "Declined: no answer in time.", "Not approved", "I refuse", "", "   ", "ok", "file1 file2"])
+def test_an_approval_step_fails_unless_the_reply_confirms_approval(reply: str) -> None:
+    result = acc.run("kakao", Tester(["pong", reply, "Declined."]), lambda: "s", now=lambda: "2026-12-07T10:00:00Z")
+    assert not result.passed
+    assert [r["passed"] for r in result.results][:2] == [True, False]
+
+
+def test_the_stand_in_mode_runs_cargo_in_the_workspace_directory(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    seen: list[object] = []
+
+    class Done:
+        returncode = 0
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(acc.subprocess, "run", lambda command, **kw: seen.append(kw.get("cwd")) or Done())
+    assert acc.main(["--kakao", "--stand-in"], console=Tester([])) == 0
+    cwd = Path(str(seen[0]))
+    assert cwd == ROOT / "ragon-rs" and (cwd / "Cargo.toml").is_file() and not (ROOT / "Cargo.toml").exists()

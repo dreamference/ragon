@@ -32,6 +32,8 @@ from pathlib import Path
 from typing import Callable
 
 ROOT = Path(__file__).resolve().parent.parent
+# The launcher export holds the cargo workspace; the repository root has no Cargo.toml.
+CARGO_ROOT = ROOT / "ragon-rs"
 
 # What each adapter's phone shows for an approval, and what the tester does to answer it.
 ADAPTERS: dict[str, dict[str, str]] = {
@@ -74,6 +76,15 @@ class Step:
     check: Callable[[str], bool] | None = None
 
 
+_REFUSAL = ("declin", "denied", "deny", "refus", "reject", "not approved", "unapproved", "no answer", "timed out", "cancel")
+
+
+def approved_outcome(seen: str) -> bool:
+    """True only when the reply confirms the approval went through; a refusal or an empty reply is not."""
+    low = seen.lower()
+    return "approved" in low and not any(word in low for word in _REFUSAL)
+
+
 def steps_for(adapter: str) -> list[Step]:
     facts = ADAPTERS[adapter]
     name = facts["name"]
@@ -87,8 +98,8 @@ def steps_for(adapter: str) -> list[Step]:
         Step(
             "approve",
             f'Send: {APPROVAL_TASK} Then, when the bot asks for approval: {facts["approve"]}',
-            "Type what the bot said after you approved (it should say it is approved, or show the listing)",
-            lambda seen: bool(seen.strip()),
+            'Type what the bot said after you approved (it should say "Approved")',
+            approved_outcome,
         ),
         Step(
             "decline",
@@ -198,7 +209,7 @@ def main(argv: list[str] | None = None, console: Console | None = None) -> int:
             console.say(f"{ADAPTERS[args.adapter]['name']} has no stand-in sequence yet; run it live.")
             return 2
         console.say("Step 1 of 1: the stand-in sequence (ping, pong, approve, decline): " + " ".join(command))
-        return subprocess.run(command, check=False).returncode
+        return subprocess.run(command, check=False, cwd=CARGO_ROOT).returncode
     result = run(args.adapter, console, lambda: bridge_status(args.ragon))
     json_path, md_path = write(result, args.out)
     console.say(f"Transcript: {json_path}\n            {md_path}")
