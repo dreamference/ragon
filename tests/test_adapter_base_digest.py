@@ -63,7 +63,7 @@ def test_file_hash_reads_content_for_non_blob_links(tmp_path):
 
 def test_file_hash_hashes_plain_file(tmp_path):
     path = tmp_path / "config.json"
-    path.write_text("{}\n", encoding="utf-8")
+    path.write_bytes(b"{}\n")  # bytes: write_text would turn the newline into CRLF on Windows
     assert AdapterBaseDigest.file_hash(path) == hashlib.sha256(b"{}\n").hexdigest()
 
 
