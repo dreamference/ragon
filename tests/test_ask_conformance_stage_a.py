@@ -148,3 +148,8 @@ def test_a_real_forge_container_is_never_removed_by_the_rig(seeded, ask_docker):
         stage(home, CASES["45"], values)
     stage(home, CASES["02"], values)
     assert not any(call[0] == "rm" for call in ask_docker.calls)
+
+
+def test_row_65s_group_is_the_one_its_words_name(seeded):
+    _, values = seeded
+    assert "Beta" in CASES["65"]["words"] and values["$group_b"].endswith("Beta")

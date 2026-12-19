@@ -439,12 +439,21 @@ def arguments(argv: list[str]) -> argparse.Namespace:
     # The Ask box asks the node's model gate at 127.0.0.1:8000, whatever the environment says.
     parser.add_argument("--model-port", type=int, default=0, help="the port the proxy takes")
     parser.add_argument("--reset")
+    parser.add_argument(
+        "--fresh-session",
+        action="store_true",
+        help="every attempt signs in for itself (needs `-- --login CMD`): no shared Ask session",
+    )
     parser.add_argument("--only", help="comma-separated row ids: drive only these (a smoke run)")
     cut = argv.index(TO_DRIVER) if TO_DRIVER in argv else len(argv)
     options = parser.parse_args(argv[:cut])
     if not (options.values or options.reset):
         parser.error("--values, or --reset to start the node and make them")
     options.driver, options.driver_args = DRIVER, argv[cut + 1 :]
+    if options.fresh_session:
+        if "--login" not in options.driver_args:
+            parser.error("--fresh-session needs the driver's --login COMMAND after --")
+        options.driver_args = [*options.driver_args, "--fresh-login", "yes"]
     return options
 
 

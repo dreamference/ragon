@@ -524,3 +524,19 @@ def test_a_forge_job_that_never_lands_is_recorded_not_waited_for_ever(tmp_path, 
 def test_no_forge_request_means_no_wait(tmp_path, monkeypatch):
     run = make_run(tmp_path, monkeypatch)[0]
     assert run.forge_job_settled({"sends": [{"method": "POST", "path": "/api/admin/v1/x"}]}, {}) is None
+
+
+def base_argv():
+    return ["--home", "h", "--values", "v", "--log", "l", "--out", "o", "--url", "http://x", "--platform", "linux", "--surface", "browser"]
+
+
+def test_fresh_session_makes_every_attempt_sign_in_for_itself():
+    options = RUN["arguments"]([*base_argv(), "--fresh-session", "--", "--login", "cmd"])
+    assert options.driver_args[-2:] == ["--fresh-login", "yes"] and "--login" in options.driver_args
+    plain = RUN["arguments"]([*base_argv(), "--", "--login", "cmd"])
+    assert "--fresh-login" not in plain.driver_args
+
+
+def test_fresh_session_without_a_login_command_is_refused():
+    with pytest.raises(SystemExit):
+        RUN["arguments"]([*base_argv(), "--fresh-session"])

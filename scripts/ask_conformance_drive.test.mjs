@@ -1,6 +1,6 @@
 // node --test scripts/ask_conformance_drive.test.mjs
 // The driver changes state, so it must refuse any node that was not seeded for the run.
-import { beforeWords, selectRow, patiently, errorLines, targetOf, landed } from "./ask_conformance_drive.mjs";
+import { beforeWords, selectRow, patiently, errorLines, targetOf, landed, storedLogin } from "./ask_conformance_drive.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -427,4 +427,10 @@ test("a confirm that ended at once is not confirmed again", async () => {
   await page.getByTestId("ask-confirm").click();
   await landed(page, results$, 0, "pw");
   assert.deepEqual(log, ["confirm"]);
+});
+
+test("a fresh-login attempt keeps no shared token and needs a login command", () => {
+  assert.deepEqual(storedLogin({}, "tok"), { token: "tok" });
+  assert.deepEqual(storedLogin({ freshLogin: "yes", login: "cmd" }, "tok"), { token: null });
+  assert.throws(() => storedLogin({ freshLogin: "yes" }, "tok"), /needs --login/);
 });
