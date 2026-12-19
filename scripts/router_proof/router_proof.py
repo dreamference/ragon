@@ -319,16 +319,25 @@ class Proof:
 
 
 async def outage_run(proof: Proof, breaks: Hook, mends: Hook, on_paused: Hook | None) -> bool:
-    """break, check the pause, hold input, mend, check delivery."""
+    """break, check the pause, hold input, mend, check delivery.
+
+    S is mended whatever happens after the break: a dropped link or any other error in a check
+    must not leave the secondary broken.
+    """
     if not proof.check("break S", await breaks(), "the break command failed"):
         return False
-    if not await proof.paused():
-        await mends()
-        return False
-    held = await proof.outage(on_paused)
-    if not proof.check("mend S", await mends(), "the mend command failed") or held is None:
-        return False
-    return await proof.delivered(held) and await proof.kept()
+    mended = False
+    try:
+        if not await proof.paused():
+            return False
+        held = await proof.outage(on_paused)
+        mended = True
+        if not proof.check("mend S", await mends(), "the mend command failed") or held is None:
+            return False
+        return await proof.delivered(held) and await proof.kept()
+    finally:
+        if not mended:
+            await mends()
 
 
 async def prove(
