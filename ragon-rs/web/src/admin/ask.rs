@@ -32,6 +32,9 @@ use tokio::io::AsyncWriteExt;
 use crate::policy::AdminCatalogue;
 use crate::policy::AdminLists;
 
+#[path = "ask_picker.rs"]
+mod picker;
+
 /// The generated reference, carried in the binary like `policy.json`.
 pub const REFERENCE_JSON: &str = include_str!("../../admin-reference.json");
 
@@ -422,11 +425,14 @@ pub enum ModelError {
     Down,
     /// It answers but is saturated or too slow.
     Busy,
+    /// A structured completion did not satisfy the installed catalogue.
+    Invalid,
 }
 
 /// The node's model, behind a seam so tests answer for it.
 pub trait Model: Send + Sync {
-    fn complete<'a>(&'a self, messages: Vec<Value>) -> BoxFuture<'a, Result<String, ModelError>>;
+    fn complete<'a>(&'a self, messages: Vec<Value>) -> BoxFuture<'a, Result<String, ModelError>> { self.generate(messages, None) }
+    fn generate<'a>(&'a self, messages: Vec<Value>, format: Option<Value>) -> BoxFuture<'a, Result<String, ModelError>>;
 }
 
 /// The node's model gate: the engine's public port on loopback (the gate on a Linux node, which
@@ -505,12 +511,13 @@ pub fn completion_body(model: &str, messages: Vec<Value>) -> Value {
 }
 
 impl Model for LoopbackModel {
-    fn complete<'a>(&'a self, messages: Vec<Value>) -> BoxFuture<'a, Result<String, ModelError>> {
+    fn generate<'a>(&'a self, messages: Vec<Value>, format: Option<Value>) -> BoxFuture<'a, Result<String, ModelError>> {
         Box::pin(async move {
             // Ask the server which model it serves, never the configuration.
             let (_, models) = self.exchange("GET", "/v1/models", None, PROBE_TIMEOUT).await?;
             let model = models.pointer("/data/0/id").and_then(Value::as_str).ok_or(ModelError::Down)?.to_string();
-            let body = completion_body(&model, messages);
+            let mut body = completion_body(&model, messages);
+            if let Some(format) = format { body["response_format"] = format; }
             let (_, answer) = self.exchange("POST", "/v1/chat/completions", Some(&body), MODEL_TIMEOUT).await?;
             answer.pointer("/choices/0/message/content").and_then(Value::as_str).map(str::to_string).ok_or(ModelError::Down)
         })
@@ -1404,6 +1411,10 @@ fn citation_of(fact: &Fact) -> Value {
 /// keeps only what passes. The body is the API's Proposal; `review` stays null here and is minted by the
 /// route for a proposal that passed. A clarifying question never carries a proposal.
 pub fn checked(reference: &Reference, catalogue: &AdminCatalogue, question: &Question, raw: &str) -> Reply {
+    checked_reply(reference, catalogue, question, raw, true)
+}
+
+fn checked_reply(reference: &Reference, catalogue: &AdminCatalogue, question: &Question, raw: &str, legacy: bool) -> Reply {
     let object = model_object(raw);
     let mut answer = cut(field(&object, "answer"), ANSWER_MAX);
     let mut clarify = cut(field(&object, "ask"), ANSWER_MAX / 4);
@@ -1491,7 +1502,7 @@ pub fn checked(reference: &Reference, catalogue: &AdminCatalogue, question: &Que
     // The same words again while their review is still held (a reloaded page lost the card, the session
     // kept the review): the model points at a button that is not on the page (conformance r7 rows 48 50 71 72
     // 74, 'already pending review' with no card). The held proposal is offered again, as a new review.
-    let reissued = proposal.is_none() && clarify.is_empty() && !object.get("propose").is_some_and(Value::is_object) && object.get("dismiss") != Some(&Value::Bool(true));
+    let reissued = legacy && proposal.is_none() && clarify.is_empty() && !object.get("propose").is_some_and(Value::is_object) && object.get("dismiss") != Some(&Value::Bool(true));
     if let (true, Some(held)) = (reissued, question.pending.as_ref()) {
         let same_row = question.row.as_ref().is_none_or(|row| held.inputs.as_object().is_some_and(|inputs| inputs.values().any(|value| value.as_str() == Some(row.id.as_str()))));
         if normal_words(&held.words) == normal_words(&question.words) && same_row && question.fleet.iter().any(|node| node.id == held.node) {
@@ -1522,7 +1533,7 @@ pub fn checked(reference: &Reference, catalogue: &AdminCatalogue, question: &Que
     // (Ask conformance rows 03 to 16). A fact named by `go` is cited instead. Words that ask where, to find or
     // to open something, a refusal, a proposal and a question back keep their destination.
     let refusing = forced.is_some() || object.get("refuse") == Some(&Value::Bool(true));
-    if !refusing && proposal.is_none() && clarify.is_empty() && missing.is_empty() && asks_plainly(&question.words) {
+    if legacy && !refusing && proposal.is_none() && clarify.is_empty() && missing.is_empty() && asks_plainly(&question.words) {
         if let Some((node, page, control)) = destination.take() {
             if reference.controls.iter().any(|known| known.page == page && known.id == control && known.kind == "fact") {
                 let named = format!("{control}@{node}");
@@ -1712,12 +1723,13 @@ pub async fn answer(model: &dyn Model, reference: &Reference, catalogue: &AdminC
         let kept = Some(history_turn(&reply));
         return (reply, kept);
     }
-    match model.complete(messages(reference, question, history)).await {
-        Ok(raw) => {
-            let reply = checked(reference, catalogue, question, &raw);
+    match picker::reply(model, reference, catalogue, question, history).await {
+        Ok((raw, legacy)) => {
+            let reply = checked_reply(reference, catalogue, question, &raw, legacy);
             let kept = (!dropped_proposal(&raw, &reply)).then(|| history_turn(&reply));
             (reply, kept)
         }
+        Err(ModelError::Invalid) => (error(502, "invalid_model_reply", "The model could not prepare a checked reply.", &[]), None),
         Err(ModelError::Busy) => (retry_later(error(503, "model_busy", "The node's model is busy; ask again shortly.", &[]), BUSY_RETRY_S), None),
         Err(ModelError::Down) => (error(503, "model_unavailable", "The node's model is not running; the reference still answers from this page.", &[]), None),
     }
@@ -1855,14 +1867,52 @@ mod tests {
     struct Canned(Result<String, ModelError>);
 
     impl Model for Canned {
-        fn complete<'a>(&'a self, _messages: Vec<Value>) -> BoxFuture<'a, Result<String, ModelError>> {
+        fn generate<'a>(&'a self, _messages: Vec<Value>, format: Option<Value>) -> BoxFuture<'a, Result<String, ModelError>> {
+            if self.0.is_ok() && format.is_some() { return Box::pin(async { Ok(r#"{"match":"outside"}"#.into()) }); }
             let out = match &self.0 {
                 Ok(text) => Ok(text.clone()),
                 Err(ModelError::Busy) => Err(ModelError::Busy),
                 Err(ModelError::Down) => Err(ModelError::Down),
+                Err(ModelError::Invalid) => Err(ModelError::Invalid),
             };
             Box::pin(async move { out })
         }
+    }
+
+    #[tokio::test]
+    async fn catalogue_picker_binds_the_kind_and_action_before_writing() {
+        struct Pick(Value);
+        impl Model for Pick {
+            fn generate<'a>(&'a self, _: Vec<Value>, format: Option<Value>) -> BoxFuture<'a, Result<String, ModelError>> {
+                let schema = format.unwrap();
+                let result = match schema["json_schema"]["name"].as_str().unwrap() {
+                    "catalogue_match" => self.0.clone(),
+                    "reply_content" => {
+                        let fields = &schema["json_schema"]["schema"]["properties"];
+                        assert!(fields.get("propose").is_none() && fields.get("ask").is_none());
+                        json!({"answer":"Review the details.","ask":"Which optional group?","propose":{"action":"forge.on"},"go":"accounts"})
+                    }
+                    _ => panic!("unexpected schema"),
+                };
+                Box::pin(async move { Ok(result.to_string()) })
+            }
+        }
+        let mut q = question("accounts", "Create a user invite for one hour.");
+        let cat = catalogue();
+        for (inputs, needs_clarification) in [(json!({"role":"user","expires":"1h"}),false),(json!({"role":"user"}),true)] {
+            let model = Pick(json!({"match":"action:node.user.invite","node":"","inputs":inputs}));
+            let (reply, _) = answer(&model, reference(), &cat, &q, &[]).await;
+            assert_eq!(reply.body.get("clarify").is_some(), needs_clarification);
+            assert_eq!(reply.proposal.as_ref().map(|p| p.action.as_str()), (!needs_clarification).then_some("node.user.invite"));
+        }
+        q.facts.extend(status_facts("node-1","forge.status",&Read::Answer(json!({"ok":true,"fields":{"enabled":true,"running":true}})),"now"));
+        let model = Pick(json!({"match":"action:forge.on","node":"node-1","inputs":{}}));
+        let (reply, _) = answer(&model, reference(), &cat, &q, &[]).await;
+        assert!(reply.proposal.is_none());
+        assert_eq!(reply.body["citations"][0]["id"], "fact.forge.service-state");
+        let (reply, _) = answer(&Pick(json!({"match":"page:accounts"})), reference(), &cat, &q, &[]).await;
+        assert!(reply.proposal.is_none() && reply.body.get("clarify").is_none());
+        assert_eq!(reply.body["destination"]["page"], "accounts");
     }
 
     #[test]

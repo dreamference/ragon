@@ -3495,6 +3495,8 @@ async fn model_gate(status: &'static str, content: &'static str) -> (String, Arc
                 log.lock().unwrap().push(format!("{first} | {sent} | {auth}"));
                 let (status, body) = if first.starts_with("GET /v1/models") {
                     ("200 OK", json!({ "data": [{ "id": "installed" }] }))
+                } else if serde_json::from_str::<Value>(sent).ok().is_some_and(|body| body.pointer("/response_format/json_schema/name") == Some(&json!("catalogue_match"))) {
+                    (status, json!({"choices":[{"message":{"content":r#"{"match":"outside","node":"","inputs":{}}"#}}]}))
                 } else {
                     (status, json!({ "choices": [{ "message": { "content": content } }] }))
                 };
@@ -3539,7 +3541,7 @@ async fn ask_answers_with_the_local_model_as_the_admin_and_runs_only_status_read
     assert!(cited["observedAt"].as_str().is_some_and(|at| at.ends_with('Z')), "{reply}");
     // The model was asked on loopback as this administrator; only the status reads ran.
     let seen = seen.lock().unwrap().clone();
-    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert_eq!(seen.len(), 4, "{seen:?}");
     assert!(seen.iter().all(|line| line.ends_with(&format!("Bearer {ANA}"))), "{seen:?}");
     assert_eq!(
         only_status_reads(&env),
@@ -3594,7 +3596,7 @@ async fn ask_keeps_an_earlier_answer_in_the_shape_the_model_writes() {
         assert_eq!(status, StatusCode::OK, "{body}");
     }
     let seen = seen.lock().unwrap().clone();
-    let chat = seen.iter().filter(|line| line.starts_with("POST /v1/chat/completions")).nth(1).expect("the model was asked twice");
+    let chat = seen.iter().filter(|line| line.starts_with("POST /v1/chat/completions")).nth(3).expect("the second writing pass");
     let sent: Value = serde_json::from_str(chat.split_once(" | ").unwrap().1.rsplit_once(" | ").unwrap().0).unwrap();
     let turns = sent["messages"].as_array().unwrap();
     assert_eq!(turns.iter().map(|turn| turn["role"].as_str().unwrap()).collect::<Vec<_>>(), ["system", "user", "assistant", "user"]);
@@ -3619,7 +3621,7 @@ async fn ask_keeps_no_earlier_turn_whose_proposal_the_box_dropped() {
         assert_eq!(reply["review"], Value::Null, "{body}");
     }
     let seen = seen.lock().unwrap().clone();
-    let chat = seen.iter().filter(|line| line.starts_with("POST /v1/chat/completions")).nth(1).expect("the model was asked twice");
+    let chat = seen.iter().filter(|line| line.starts_with("POST /v1/chat/completions")).nth(3).expect("the second writing pass");
     let sent: Value = serde_json::from_str(chat.split_once(" | ").unwrap().1.rsplit_once(" | ").unwrap().0).unwrap();
     let turns = sent["messages"].as_array().unwrap();
     // Kept, the first turn would read as an offer beside "propose": null, the reply that left later
@@ -3661,7 +3663,7 @@ async fn ask_takes_a_selected_row_the_node_finds_in_its_own_list() {
     let reply = json_of(&body);
     assert_eq!(reply["clarify"], Value::Null, "{reply}");
     let seen = seen.lock().unwrap().clone();
-    assert_eq!(seen.len(), 2, "the model was asked");
+    assert_eq!(seen.len(), 4, "the model was asked");
     assert!(seen[1].contains(r#"SELECTED ROW: group \"night shift\"\n"#), "the found row reached the prompt as quoted data: {seen:?}");
     assert_eq!(row_reads(&env), vec![format!("{N1} node.group.list {{}}")], "the group list was read on the primary as this administrator");
 }
@@ -3750,7 +3752,7 @@ async fn ask_leaves_out_a_row_whose_list_cannot_be_read_and_accounts_off_has_no_
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(json_of(&body)["clarify"], "Which group do you mean?", "asked as if no row was selected: {body}");
     let seen = seen.lock().unwrap().clone();
-    assert_eq!(seen.len(), 2);
+    assert_eq!(seen.len(), 4);
     assert!(seen[1].contains("SELECTED ROW: none") && !seen[1].contains("SELECTED ROW: group"), "{seen:?}");
 
     let (model, seen) = local_model(r#"{"answer": "x"}"#).await;
@@ -3781,7 +3783,7 @@ async fn ask_finds_a_tag_a_fleet_node_carries() {
         assert_eq!(status, StatusCode::OK, "{text}");
         assert_eq!(json_of(&text)["clarify"].is_null(), found, "{tag}: {text}");
     }
-    assert_eq!(seen.lock().unwrap().len(), 2, "only the carried tag reached the model");
+    assert_eq!(seen.lock().unwrap().len(), 4, "only the carried tag reached the model");
 }
 
 /// Whether `value` has the declared type of `schema` (type, anyOf, items, properties, required, enum).
