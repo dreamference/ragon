@@ -53,6 +53,9 @@ def test_windows_locked_holder_is_read_past_the_locked_first_byte(tmp_path: Path
     assert NightShiftQueue._read_windows_locked_holder(tmp_path / "gone.lock") == "a run"
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="the off-Windows branch; Windows reads the locked holder"
+)
 def test_runner_holder_on_a_denied_read_names_a_run_off_windows(
     tmp_path: Path, monkeypatch
 ) -> None:
