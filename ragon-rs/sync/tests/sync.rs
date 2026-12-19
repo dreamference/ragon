@@ -295,6 +295,8 @@ async fn a_withdrawal_that_could_not_reach_the_hub_is_tried_again() {
     assert!(store.threads().is_empty());
 }
 
+// Drives a `/bin/sh` stand-in for `ragon`: there is no shell script to run on Windows.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_deletion_anywhere_is_a_deletion_everywhere() {
     let scratch = scratch("delete");
@@ -331,6 +333,8 @@ async fn a_deletion_anywhere_is_a_deletion_everywhere() {
     assert!(store.record(THREAD).is_none());
 }
 
+// Drives a `/bin/sh` stand-in for `ragon`: there is no shell script to run on Windows.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_watch_device_may_read_but_not_delete_and_archiving_reaches_the_owner() {
     let scratch = scratch("scopes");
