@@ -205,3 +205,12 @@ fn the_record_says_what_to_undo() {
     let u = undo(None);
     assert_eq!((u.dns_name, u.ssh_to, u.enrolled), (None, None, false), "a folder without a record: no box, no peer");
 }
+
+#[test]
+fn remove_refuses_up_front_off_windows() {
+    assert_eq!(unsupported_platform("windows"), None);
+    for os in ["linux", "macos"] {
+        let why = unsupported_platform(os).unwrap();
+        assert!(why.contains(os) && why.contains("Nothing was changed") && why.contains("ragon-admin remote remove"), "{why}");
+    }
+}
