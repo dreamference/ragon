@@ -218,11 +218,11 @@ describe("public Account page in French (findings 1 and 3)", () => {
   ])("says why the server's relay refused (%s) in French on both pages", async (reason, key) => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const refusal = { error: { code: "accounts_unavailable", reason, message: "fixture relay diagnostic" } };
-    const account = page(accountJs, "/account", url => url === "/oauth/token" ? [503, refusal] : [401, {}]);
-    const login = page(loginJs, "/login", url => url === "/api/auth/login" ? [503, refusal] : [404, {}]);
+    const account = page(accountJs, "/account", url => url === "/api/admin/v1/account/token" ? [503, refusal] : [401, {}]);
+    const login = page(loginJs, "/login", url => url === "/api/admin/v1/access/logins" ? [503, refusal] : [404, {}]);
     await settle();
     account.byId("signin").on.submit({ preventDefault() {} });
-    login.byId("do-signin").on.click();
+    login.byId("signin-form").on.submit({ preventDefault() {} });
     await settle();
     expect(account.byId("status").textContent).toBe(fr(`access.js.${key}`));
     expect(login.byId("message").textContent).toBe(fr(`access.js.${key}`));
