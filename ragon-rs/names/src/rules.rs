@@ -108,3 +108,67 @@ fn public_v6(a: Ipv6Addr) -> bool {
         || (s[0] & 0xfe00) == 0xfc00 // unique local
         || (s[0] & 0xffc0) == 0xfe80) // link local
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_has_three_to_thirty_two_lowercase_characters() {
+        assert_eq!(check_name("ab"), Err(NameError::Length));
+        assert_eq!(check_name(&"a".repeat(33)), Err(NameError::Length));
+        assert_eq!(check_name("abc"), Ok(()));
+        assert_eq!(check_name(&"a".repeat(32)), Ok(()));
+        assert_eq!(check_name("Alpha"), Err(NameError::Charset));
+        assert_eq!(check_name("al_pha"), Err(NameError::Charset));
+        assert_eq!(check_name("alphé"), Err(NameError::Charset));
+        assert_eq!(check_name("al.pha"), Err(NameError::Charset));
+    }
+
+    #[test]
+    fn hyphens_and_punycode_lookalikes_are_refused() {
+        assert_eq!(check_name("-alpha"), Err(NameError::Hyphen));
+        assert_eq!(check_name("alpha-"), Err(NameError::Hyphen));
+        assert_eq!(check_name("al--pha"), Err(NameError::Hyphen));
+        assert_eq!(check_name("xn--abc"), Err(NameError::Hyphen));
+        assert_eq!(check_name("al-pha-1"), Ok(()));
+    }
+
+    #[test]
+    fn a_reserved_name_is_refused_with_or_without_hyphens() {
+        assert_eq!(check_name("github"), Err(NameError::Reserved));
+        assert_eq!(check_name("g-i-t-h-u-b"), Err(NameError::Reserved));
+        assert_eq!(check_name("ragon-admin"), Err(NameError::Reserved));
+        assert_eq!(check_name("ns1"), Err(NameError::Reserved));
+        assert_eq!(check_name("github1"), Ok(()));
+    }
+
+    #[test]
+    fn every_reserved_word_is_lowercase_hyphen_free_of_doubles_and_unique() {
+        let mut seen = std::collections::HashSet::new();
+        for w in RESERVED {
+            assert!(seen.insert(*w), "{w} is listed twice");
+            assert!(w.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'), "{w}");
+            assert!(!w.contains("--") && !w.starts_with('-') && !w.ends_with('-'), "{w}");
+        }
+    }
+
+    #[test]
+    fn only_public_addresses_are_accepted() {
+        for ok in ["8.8.8.8", "1.1.1.1", "100.63.255.255", "100.128.0.1", "2606:4700::1111"] {
+            assert!(check_address(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "10.0.0.1", "172.16.0.1", "192.168.1.1", "127.0.0.1", "169.254.1.1", "0.0.0.0", "0.1.2.3",
+            "100.64.0.1", "100.127.255.255", "224.0.0.1", "240.0.0.1", "255.255.255.255",
+            "::1", "::", "ff02::1", "fc00::1", "fd12::1", "fe80::1", "::ffff:10.0.0.1",
+            "::ffff:127.0.0.1", "::ffff:100.64.0.1",
+        ] {
+            assert!(check_address(bad).is_err(), "{bad}");
+        }
+        assert!(check_address("::ffff:8.8.8.8").is_ok());
+        assert_eq!(check_address("example.com"), Err("the address is not an IP address"));
+        assert!(check_address("8.8.8.8 ").is_err());
+        assert!(check_address("").is_err());
+    }
+}

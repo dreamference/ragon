@@ -144,3 +144,97 @@ pub(crate) fn publish(path: &std::path::Path, bytes: &[u8], exclusive: bool) -> 
 pub fn write_private(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
     publish(path, bytes, false).map_err(|e| e.to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rec(name: &str, key: &str) -> Record {
+        Record { name: name.into(), address: "8.8.8.8".into(), public_key: key.into(), updated: 7 }
+    }
+
+    fn dir(label: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("ragon-names-store-{label}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    #[test]
+    fn put_get_remove_and_count_key_in_memory() {
+        let mut s = Store::in_memory();
+        assert!(s.is_empty());
+        s.put(rec("alpha", "AB")).unwrap();
+        s.put(rec("beta", "ab")).unwrap();
+        s.put(rec("gamma", "cd")).unwrap();
+        assert_eq!(s.len(), 3);
+        assert_eq!(s.get("alpha").unwrap().public_key, "ab");
+        assert_eq!(s.count_key("ab"), 2);
+        assert_eq!(s.count_key("AB"), 0);
+        assert_eq!(s.remove("alpha").unwrap().unwrap().name, "alpha");
+        assert_eq!(s.remove("alpha").unwrap(), None);
+        assert_eq!(s.all().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["beta", "gamma"]);
+    }
+
+    #[test]
+    fn the_store_persists_and_reopens_with_lowercase_keys() {
+        let d = dir("reopen");
+        let path = d.join("names.json");
+        {
+            let mut s = Store::open(path.clone()).unwrap();
+            assert!(s.is_empty());
+            s.put(rec("alpha", "ABCD")).unwrap();
+            s.put(rec("beta", "ef")).unwrap();
+            s.remove("beta").unwrap();
+        }
+        let s = Store::open(path).unwrap();
+        assert_eq!(s.len(), 1);
+        assert_eq!(s.get("alpha").unwrap(), &rec("alpha", "abcd"));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_file_with_uppercase_keys_is_read_as_lowercase() {
+        let d = dir("upper");
+        let path = d.join("names.json");
+        std::fs::write(&path, r#"[{"name":"alpha","address":"8.8.8.8","public_key":"ABCD","updated":1}]"#).unwrap();
+        let s = Store::open(path).unwrap();
+        assert_eq!(s.count_key("abcd"), 1);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_damaged_or_extended_file_is_an_error_not_an_empty_store() {
+        let d = dir("damaged");
+        let path = d.join("names.json");
+        std::fs::write(&path, "not json").unwrap();
+        assert!(Store::open(path.clone()).is_err());
+        std::fs::write(&path, r#"[{"name":"a","address":"b","public_key":"c","updated":1,"email":"x"}]"#).unwrap();
+        assert!(Store::open(path.clone()).is_err());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn an_oversized_store_file_is_refused() {
+        let d = dir("big");
+        let path = d.join("names.json");
+        std::fs::write(&path, vec![b' '; STORE_BYTES as usize + 1]).unwrap();
+        assert!(Store::open(path).is_err());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_failed_write_leaves_the_table_as_it_was() {
+        let d = dir("fail");
+        let path = d.join("names.json");
+        let mut s = Store::open(path).unwrap();
+        s.put(rec("alpha", "ab")).unwrap();
+        std::fs::remove_dir_all(&d).unwrap();
+        assert!(s.put(rec("beta", "cd")).is_err());
+        assert!(s.get("beta").is_none());
+        assert!(s.put(Record { updated: 99, ..rec("alpha", "ab") }).is_err());
+        assert_eq!(s.get("alpha").unwrap().updated, 7);
+        assert!(s.remove("alpha").is_err());
+        assert!(s.get("alpha").is_some());
+    }
+}
