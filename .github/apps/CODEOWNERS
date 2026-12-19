@@ -151,7 +151,10 @@
 /scripts/release_asset_check.py                 @dreamference/release
 /scripts/package_windows_engine.ps1             @dreamference/release
 /scripts/plugin_mirror.py                       @dreamference/release
+/scripts/plugin_mirror_proof.sh                 @dreamference/release
+/scripts/plugin_mirror_proof.py                 @dreamference/release
 /tests/test_plugin_mirror.py                    @dreamference/release
+/tests/test_plugin_mirror_proof.py             @dreamference/release
 /scripts/mac_engine_stage.py                    @dreamference/release
 /scripts/mac_clients_stage.py                   @dreamference/release
 /scripts/release_benchmark.py                   @dreamference/release
