@@ -981,17 +981,18 @@ impl BrowserSession {
         self.is_attached_runtime().then(|| Arc::clone(&self.carry))
     }
 
-    /// Notes that the conversation was shown the content of the active tab (every tab for
-    /// `all`), in the user's own browser.
-    pub(crate) fn record_reads(&self, thread: Option<&str>, all: bool) {
+    /// Test only: what a concurrent call that navigated the active tab leaves behind.
+    #[cfg(test)]
+    pub(crate) fn test_move_active_tab(&mut self, url: &str) {
+        let idx = self.active_tab.expect("an active tab");
+        self.tabs[idx].url = url.to_owned();
+    }
+
+    /// Notes that the conversation was shown every page in `urls` (the tab list).
+    pub(crate) fn record_read_urls(&self, thread: Option<&str>, urls: &[&str]) {
         if !self.is_attached_runtime() {
             return;
         }
-        let urls: Vec<&str> = if all {
-            self.tabs.iter().map(|tab| tab.url.as_str()).collect()
-        } else {
-            self.active_tab.and_then(|i| self.tabs.get(i)).map(|tab| tab.url.as_str()).into_iter().collect()
-        };
         if let Ok(mut carry) = self.carry.lock() {
             for url in urls {
                 carry.record_read(thread, url);
@@ -2688,6 +2689,10 @@ pub struct BrowserDispatcher<G: NavigationGate = ConfigNavigationGate> {
     gate: G,
     shot_counters: Mutex<HashMap<String, u64>>,
     poll_interval: Duration,
+    /// Test hook: runs once, with the session lock, right after a read handler returned and its
+    /// lock was released: where a concurrent call can move the active tab.
+    #[cfg(test)]
+    pub(crate) after_read_handler: Mutex<Option<Box<dyn FnOnce(&mut BrowserSession) + Send>>>,
 }
 
 impl BrowserDispatcher<ConfigNavigationGate> {
@@ -2705,6 +2710,8 @@ impl BrowserDispatcher<ConfigNavigationGate> {
             session: Mutex::new(BrowserSession::with_choice(choice)),
             gate,
             shot_counters: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            after_read_handler: Mutex::new(None),
             poll_interval: DEFAULT_POLL_INTERVAL,
         }
     }
@@ -2717,6 +2724,8 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
             session: Mutex::new(session),
             gate,
             shot_counters: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            after_read_handler: Mutex::new(None),
             poll_interval: DEFAULT_POLL_INTERVAL,
         }
     }
@@ -2758,13 +2767,14 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
             "browser_close" => Some(self.handle_close(call)),
             _ => None,
         };
-        // Whatever a tool showed the model counts as read (§7.1 carry-over): the page the tab is
-        // on after the call, every agent tab for the tab list.
-        if output.as_ref().is_some_and(|out| !out.is_error) && name != "browser_close" {
-            if let Ok(session) = self.session.lock() {
-                session.record_reads(call.scope().thread_id.as_deref(), name == "browser_tabs");
-            }
+        #[cfg(test)]
+        if let Some(hook) = self.after_read_handler.lock().unwrap().take() {
+            hook(&mut self.session.lock().unwrap());
         }
+        // The carry-over record (§7.1) is written by each handler, under the session lock it
+        // rendered with, from the URL it rendered. It is never re-read from the active tab
+        // here: the lock is released between the handler and this point, and a concurrent call
+        // may have moved the tab (obx4-p1).
         output
     }
 
@@ -2922,6 +2932,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
             return denied;
         }
 
+        self.record_rendered(call, &final_url);
         let origin = origin_for_url(&final_url);
         ToolOutput::ok(format_snapshot_frame(
             &origin,
@@ -2929,6 +2940,13 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
             Some(&title),
             &snap,
         ))
+    }
+
+    /// Records the page a read handler rendered, taking the session lock only for the record.
+    fn record_rendered<W: Write>(&self, call: &Call<'_, W>, url: &str) {
+        if let Ok(session) = self.session.lock() {
+            session.record_read_url(call.scope().thread_id.as_deref(), url);
+        }
     }
 
     fn verify_final_url<W: Write>(
@@ -3092,6 +3110,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
             return denied;
         }
 
+        self.record_rendered(call, &final_url);
         let origin = origin_for_url(&final_url);
         ToolOutput::ok(format_snapshot_frame(
             &origin,
@@ -3115,6 +3134,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
         };
         match session.capture_tab_snapshot(tab_index, max_tokens) {
             Ok((url, title, snap)) => {
+                session.record_read_url(call.scope().thread_id.as_deref(), &url);
                 let origin = origin_for_url(&url);
                 ToolOutput::ok(format_snapshot_frame(&origin, &url, Some(&title), &snap))
             }
@@ -3186,6 +3206,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
             .get(tab_index)
             .map(|t| t.url.clone())
             .unwrap_or_else(|| "about:blank".to_owned());
+        session.record_read_url(call.scope().thread_id.as_deref(), &current_url);
         let origin = origin_for_url(&current_url);
         let body = if snap.text.is_empty() {
             format!("no matching elements for {:?}", needle)
@@ -3207,6 +3228,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
         };
         match session.read_tab_markdown(tab_index) {
             Ok((url, title, markdown, _truncated)) => {
+                session.record_read_url(call.scope().thread_id.as_deref(), &url);
                 let origin = origin_for_url(&url);
                 let body = if markdown.is_empty() && !title.is_empty() {
                     format!("# {title}")
@@ -3262,6 +3284,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
             };
             return match session.capture_tab_snapshot(tab_index, None) {
                 Ok((url, title, snap)) => {
+                    session.record_read_url(call.scope().thread_id.as_deref(), &url);
                     let origin = origin_for_url(&url);
                     ToolOutput::ok(format_snapshot_frame(&origin, &url, Some(&title), &snap))
                 }
@@ -3294,6 +3317,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
                     .as_deref()
                     .is_none_or(|needle| !combined_haystack.contains(needle));
                 if text_matched && gone_matched {
+                    session.record_read_url(call.scope().thread_id.as_deref(), &url);
                     let origin = origin_for_url(&url);
                     return ToolOutput::ok(format_snapshot_frame(
                         &origin,
@@ -3383,6 +3407,8 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
                         lines.push(format!("[{idx}]{marker} {} — {:?}", tab.url, tab.title));
                     }
                 }
+                let urls: Vec<&str> = session.tabs.iter().map(|tab| tab.url.as_str()).collect();
+                session.record_read_urls(call.scope().thread_id.as_deref(), &urls);
                 ToolOutput::ok(frame_untrusted_page(&active_origin, &lines.join("\n")))
             }
             "new" => {
@@ -3425,6 +3451,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
                 session.active_tab = Some(idx);
                 match session.capture_tab_snapshot(idx, None) {
                     Ok((url, title, snap)) => {
+                        session.record_read_url(call.scope().thread_id.as_deref(), &url);
                         let origin = origin_for_url(&url);
                         ToolOutput::ok(format_snapshot_frame(&origin, &url, Some(&title), &snap))
                     }
@@ -3586,7 +3613,17 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
                     Err(err) => return ToolOutput::error(err.to_string()),
                 };
             match captured["data"].as_str() {
-                Some(data) if !data.is_empty() => data.to_owned(),
+                Some(data) if !data.is_empty() => {
+                    let shot_url = session
+                        .tabs
+                        .iter()
+                        .find(|tab| tab.session_id == session_id)
+                        .map(|tab| tab.url.clone());
+                    if let Some(url) = shot_url {
+                        session.record_read_url(call.scope().thread_id.as_deref(), &url);
+                    }
+                    data.to_owned()
+                }
                 _ => return ToolOutput::error("missing PNG data in captureScreenshot reply"),
             }
         };
@@ -3685,6 +3722,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
             return ToolOutput::error(no_open_tab().to_string());
         };
         let origin = origin_for_url(&tab.url);
+        let console_url = tab.url.clone();
         let dropped = std::mem::replace(&mut tab.dropped_console, 0);
         let drained: Vec<ConsoleEntry> = tab.console.drain(..).collect();
 
@@ -3705,6 +3743,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
         if output.is_empty() {
             output.push_str("no console messages or failed requests");
         }
+        session.record_read_url(call.scope().thread_id.as_deref(), &console_url);
         ToolOutput::ok(frame_untrusted_page(&origin, &output))
     }
 
