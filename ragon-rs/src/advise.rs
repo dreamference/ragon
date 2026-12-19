@@ -11,7 +11,11 @@ use std::path::Path;
 const USAGE: &str = "Usage: ragon advise --hook <PostToolUse|Stop> (a Codex hook: JSON on stdin) | ragon advise --status | ragon advise \"<question>\"";
 
 pub fn run_cli(args: &[String]) -> i32 {
-    let env = ragon_advise::Env::from_process();
+    let mut env = ragon_advise::Env::from_process();
+    // Air-gap `on` (any tier, the thread's seal included) limits a consult to the paired local node.
+    // Read fresh in this process: a failure to read is not "off" (AD1 F3).
+    let thread = std::env::var("CODEX_THREAD_ID").ok();
+    env.airgap = crate::airgapped::resolve(thread.as_deref()).level == crate::airgapped::Level::On;
     match args.first().map(String::as_str) {
         Some("--hook") => {
             let Some(event) = args.get(1).and_then(|name| ragon_advise::Event::parse(name)) else {
