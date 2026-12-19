@@ -1060,7 +1060,12 @@ if [ "$MAC_NODE" = 1 ]; then
     if grep -Eq '^/|(^|/)\.\.(/|$)' "$WORK/engine.list"; then
         fail "$engine has a member outside its own folder ($(grep -Em 1 '^/|(^|/)\.\.(/|$)' "$WORK/engine.list")). Nothing was installed."
     fi
-    if tar -tvzf "$WORK/$engine" 2>/dev/null | grep -Eq '^[lh]'; then
+    # The listing goes to a file first: under pipefail, `tar | grep -q` is a race, because grep -q
+    # leaves at the first link and tar's SIGPIPE then fails the pipeline, so a big tarball with a
+    # link in it would pass this check.
+    tar -tvzf "$WORK/$engine" > "$WORK/engine.verbose.list" 2>/dev/null \
+        || fail "$engine is not a readable tarball. Nothing was installed."
+    if grep -Eq '^[lh]' "$WORK/engine.verbose.list"; then
         fail "$engine has a link member, which an engine tarball never has. Nothing was installed."
     fi
     ENGINE="$engine"
