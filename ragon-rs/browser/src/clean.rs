@@ -176,7 +176,13 @@ impl CleanBrowser {
         // SAFETY: The unreaped child reserves this positive, private process group ID.
         if unsafe { libc::killpg(group, libc::SIGKILL) } == -1 {
             let error = io::Error::last_os_error();
-            if error.raw_os_error() != Some(libc::ESRCH) {
+            // On Darwin/XNU `killpg` returns `EPERM` when only the unreaped zombie leader
+            // remains in `group`; `wait_for_group_exit` below still verifies the group is empty.
+            #[cfg(target_os = "macos")]
+            let group_gone = matches!(error.raw_os_error(), Some(libc::ESRCH | libc::EPERM));
+            #[cfg(not(target_os = "macos"))]
+            let group_gone = error.raw_os_error() == Some(libc::ESRCH);
+            if !group_gone {
                 return Err(error);
             }
         }
