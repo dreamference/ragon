@@ -143,6 +143,13 @@ def test_a_node_with_no_account_tells_its_own_machine_it_may_make_the_first(node
     status, body = ask(node, "GET", "/ragon/v1/setup")
     assert status == 200
     assert body["setup"] is True and body["local"] is True
+    assert body["accounts"] is True
+
+
+def test_setup_local_is_loopback_only_and_says_accounts_stay_on_once_an_account_exists(node):
+    first_account(node)
+    body = ask(node, "GET", "/ragon/v1/setup")[1]
+    assert body["setup"] is False and body["accounts"] is True and body["local"] is True
 
 
 def test_the_first_account_is_made_by_the_first_run_form_path_at_either_address(node):

@@ -52,7 +52,10 @@ export async function webSession(): Promise<Session | null> {
   if (!token) {
     // The web server does not serve /ragon/v1/info (it is the gate's own document): never probe it.
     const setup = await fetch("/ragon/v1/setup", { cache: "no-store" });
-    if (!setup.ok || (await setup.json()).local !== true) return null;
+    if (!setup.ok) return null;
+    // `local` alone only says the caller is the node's loopback; the setup document must also say accounts are off.
+    const doc = await setup.json();
+    if (doc.accounts !== false || doc.local !== true) return null;
     return { accounts: false, local: true, signedIn: false, reachable: true, apiKey: false, role: null, user: null };
   }
   if (token.startsWith("sk-ragon-")) return null;

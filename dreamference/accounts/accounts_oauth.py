@@ -926,6 +926,9 @@ class AccountsOauth:
         """
         return {
             "setup": self.store.first_account_open(),
+            # This service is the accounts gate: a caller of /setup is always on a node with accounts.
+            # `local` only says the caller is the node's own loopback, whatever the accounts state.
+            "accounts": True,
             "local": self.is_local(headers),
             "node": self.store.primary_name,
             # The desktop and the terminal show the company choice only when it can be started.
