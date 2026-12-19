@@ -11,7 +11,7 @@ export function fakeBrowser() {
   let nextId = 100;
   const tabs = new Map(); const windows = new Map();
   const log = [];
-  const ev = { created: emitter(), updated: emitter(), removed: emitter(), wremoved: emitter() };
+  const ev = { created: emitter(), detached: emitter(), updated: emitter(), removed: emitter(), wremoved: emitter() };
   const api = {
     log,
     windows: {
@@ -20,7 +20,7 @@ export function fakeBrowser() {
       remove: async (id) => { log.push(["windows.remove", id]); windows.delete(id); for (const [k, t] of tabs) if (t.windowId === id) tabs.delete(k); },
     },
     tabs: {
-      onCreated: ev.created, onUpdated: ev.updated, onRemoved: ev.removed,
+      onCreated: ev.created, onDetached: ev.detached, onUpdated: ev.updated, onRemoved: ev.removed,
       get: async (id) => { const t = tabs.get(id); if (!t) throw new Error("no tab"); return { ...t }; },
       create: async ({ windowId, url }) => { const t = { id: ++nextId, url, windowId, title: "" }; tabs.set(t.id, t); log.push(["tabs.create", url]); return { ...t }; },
       update: async (id, { url }) => { tabs.get(id).url = url; log.push(["tabs.update", id, url]); return {}; },

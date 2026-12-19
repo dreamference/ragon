@@ -96,7 +96,7 @@ test("a redirect of an agent tab to an internal page blanks it and reports", asy
   const { sock, api } = await connected();
   const o = await cmd(sock, { id: 1, thread: "a", cmd: "open_scope", args: { url: "https://a.test/" } });
   const tab = o.result.tabs[0];
-  api.ev.updated.fire(tab, { url: "about:config" }, {});
+  api.ev.updated.fire(tab, { url: "about:config" }, api.tabsMap.get(tab));
   await settle();
   assert.ok(api.log.some((l) => l[0] === "tabs.update" && l[2] === "about:blank"));
   assert.ok(sock.out.map((s) => JSON.parse(s)).some((m) => m.event === "navigation_refused"));
@@ -110,7 +110,11 @@ test("pop-ups: one adopted per command, the rest closed", async () => {
   const o = await cmd(sock, { id: 1, thread: "a", cmd: "open_scope", args: { url: "https://a.test/" } });
   const tab = o.result.tabs[0];
   await cmd(sock, { id: 2, thread: "a", cmd: "tabs" });
-  api.ev.created.fire({ id: 501, openerTabId: tab }); api.ev.created.fire({ id: 502, openerTabId: tab });
+  for (const id of [501, 502]) {
+    const popup = { id, openerTabId: tab, windowId: o.result.window };
+    api.tabsMap.set(id, popup);
+    api.ev.created.fire(popup);
+  }
   await settle();
   assert.ok(sock.out.map((s) => JSON.parse(s)).some((m) => m.event === "popup_adopted" && m.tab === 501));
   assert.ok(api.log.some((l) => l[0] === "tabs.remove" && l[1] === 502));
@@ -140,4 +144,90 @@ test("a stale socket cannot drive a newer link", async () => {
 test("the mac agrees with the server's (same vector as ext_bridge.rs)", async () => {
   const token = "0123456789abcdef".repeat(4);
   assert.equal(await hmacHex(subtle, token, `ext|${"11".repeat(16)}|${"22".repeat(16)}`), "d394a6990283e1625edc2568a9b0b534ed27da382d15150d59d0f8120f034c5a");
+});
+
+test("a moved tab cannot be listed, scripted, redirected or closed", async () => {
+  for (const action of ["tabs", "snapshot", "close_tab"]) {
+    const { sock, api } = await connected();
+    const scope = await cmd(sock, { id: 1, thread: "a", cmd: "open_scope" });
+    const tab = scope.result.tabs[0];
+    const moved = api.tabsMap.get(tab);
+    moved.windowId++;
+    moved.title = "private tab title";
+    const start = api.log.length;
+    const result = await cmd(sock, { id: 2, thread: "a", cmd: action, args: action === "tabs" ? {} : { tab } });
+    assert.equal(JSON.stringify(result).includes(moved.title), false);
+    if (action !== "tabs") assert.equal(result.ok, false);
+    api.ev.updated.fire(tab, { url: "about:config" }, moved);
+    await settle();
+    assert.deepEqual(api.log.slice(start), []);
+  }
+});
+
+test("a popup in a different window is neither adopted nor closed", async () => {
+  const { sock, api, b } = await connected();
+  const scope = await cmd(sock, { id: 1, thread: "a", cmd: "open_scope" });
+  await cmd(sock, { id: 2, thread: "a", cmd: "tabs" });
+  const start = api.log.length;
+  for (const id of [501, 502]) {
+    api.ev.created.fire({ id, openerTabId: scope.result.tabs[0], windowId: scope.result.window + 1 });
+  }
+  await settle();
+  assert.deepEqual(b.scopes.tabs("a"), scope.result.tabs);
+  assert.deepEqual(api.log.slice(start), []);
+});
+
+test("disconnect during creation releases the window before a new pairing uses the thread", async () => {
+  const { sock, api, b } = await connected();
+  const create = api.windows.create;
+  let finish;
+  const entered = new Promise((resolve) => {
+    api.windows.create = async (args) => {
+      const window = await create(args);
+      return new Promise((release) => { finish = () => release(window); resolve(); });
+    };
+  });
+  sock.deliver(JSON.stringify({ id: 1, thread: "a", cmd: "open_scope" }));
+  await entered;
+  b.disconnect();
+  b.connect(CODE);
+  const next = FakeSocket.last;
+  finish();
+  assert.ok((await serverHandshake(next, TOKEN)).ok);
+  assert.deepEqual(b.scopes.threads(), []);
+  assert.equal(api.log.filter(([op]) => op === "windows.remove").length, 1);
+  api.windows.create = create;
+  assert.ok((await cmd(next, { id: 1, thread: "a", cmd: "open_scope" })).ok);
+});
+
+test("oversized frames and a full inbound queue drop the link before dispatch", async () => {
+  for (const frames of [[" ".repeat(1024 * 1024 + 1)], Array(80).fill(JSON.stringify({ id: 1, thread: "a", cmd: "open_scope" }))]) {
+    const { sock, api } = await connected();
+    for (const frame of frames) sock.deliver(frame);
+    await settle();
+    assert.equal(sock.closed, true);
+    assert.deepEqual(api.log, []);
+  }
+});
+
+test("oversized snapshot is refused without returning page data", async () => {
+  const { sock, api } = await connected();
+  const o = await cmd(sock, { id: 1, thread: "a", cmd: "open_scope" });
+  api.pageAnswer = () => ({ text: "private-page".repeat(100000) });
+  const result = await cmd(sock, { id: 2, thread: "a", cmd: "snapshot", args: { tab: o.result.tabs[0] } });
+  assert.equal(result.ok, false);
+  assert.equal(JSON.stringify(result).includes("private-page"), false);
+});
+
+test("tab listing uses the dispatcher's tab identifier and refuses excess tabs", async () => {
+  const { sock, api } = await connected();
+  const o = await cmd(sock, { id: 1, thread: "a", cmd: "open_scope" });
+  const listed = await cmd(sock, { id: 2, thread: "a", cmd: "tabs" });
+  assert.equal(listed.result.tabs[0].id, o.result.tabs[0]);
+  const open = () => cmd(sock, { id: 3, thread: "a", cmd: "open_tab", args: { url: "about:blank" } });
+  assert.ok((await open()).ok);
+  assert.ok((await open()).ok);
+  const start = api.log.length;
+  assert.equal((await open()).ok, false);
+  assert.deepEqual(api.log.slice(start), []);
 });

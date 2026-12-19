@@ -73,12 +73,25 @@ struct ThreadState {
     approved_origin: Option<String>,
     /// Ref -> (kind, secret) of the active tab's last snapshot.
     refs: HashMap<String, (String, bool)>,
-    /// Origins whose page text this thread has read since its last carry-over answer.
+    /// Every origin whose page text this thread has read. Never cleared by an answer: each
+    /// source stays a source for every later destination (§7.1).
     read_origins: BTreeSet<String>,
+    /// The (source, destination) pairs the person has approved in this thread. A pair is asked
+    /// once; an approval for one destination says nothing of another source or destination.
+    approved_pairs: BTreeSet<(String, String)>,
     lost: bool,
 }
 
 impl ThreadState {
+    // Refuse the new page instead of evicting an origin needed for a later approval.
+    fn remember_origin(&mut self, origin: String) -> Result<(), ToolOutput> {
+        if !self.read_origins.contains(&origin) && self.read_origins.len() >= 64 {
+            return Err(ToolOutput::error("browser origin history limit reached"));
+        }
+        self.read_origins.insert(origin);
+        Ok(())
+    }
+
     fn forget_page(&mut self) {
         self.approved_origin = None;
         self.refs.clear();
@@ -330,8 +343,8 @@ impl<T: ExtTransport> ExtensionDispatcher<T> {
             }
             st.approved_origin = Some(origin.clone());
         }
+        st.remember_origin(origin)?;
         st.refs = snap.elements.iter().map(|(r, k, _, s)| (r.clone(), (k.clone(), *s))).collect();
-        st.read_origins.insert(origin);
         Ok(snap)
     }
 
@@ -370,6 +383,14 @@ impl<T: ExtTransport> ExtensionDispatcher<T> {
         }
         if let Err(denied) = gate.check_navigation(&target, call) {
             return denied;
+        }
+        let target_origin = origin_for_url(target.as_str());
+        // §7.1 carry-over: navigating with a query string on another origin than the ones read
+        // asks about the pair first, for a new tab as for the current one, whatever the access rule.
+        if target.as_str().split('#').next().is_some_and(|u| u.contains('?'))
+            && let Err(e) = Self::carry_over_to(st, &target_origin, call)
+        {
+            return e;
         }
         let url = target.as_str().to_owned();
         let step = if !st.scope_open {
@@ -506,12 +527,26 @@ impl<T: ExtTransport> ExtensionDispatcher<T> {
                 }
                 let listed = answer.result.get("tabs").and_then(Value::as_array).cloned().unwrap_or_default();
                 let mut body = String::new();
-                for (i, id) in st.tabs.iter().enumerate() {
-                    let entry = listed.iter().find(|t| t.get("id").and_then(Value::as_u64) == Some(*id));
+                for (i, id) in st.tabs.clone().into_iter().enumerate() {
+                    let entry = listed.iter().find(|t| t.get("id").and_then(Value::as_u64) == Some(id));
                     let title = entry.and_then(|t| t.get("title")).and_then(Value::as_str).unwrap_or("");
                     let url = entry.and_then(|t| t.get("url")).and_then(Value::as_str).unwrap_or("(no address)");
                     let mark = if st.active == Some(i) { "*" } else { " " };
-                    body.push_str(&format!("{mark} {i}: {title} ({url})\n"));
+                    // The tab may have moved (a redirect, a script) since the gate looked at it:
+                    // its title and address are shown only while the gate, as it stands now, lets
+                    // that origin through without a question (a once-only grant or a changed
+                    // policy no longer does). Otherwise nothing of it is returned.
+                    let shown = entry.is_none()
+                        || validate_navigation_url(url).is_ok_and(|t| url_allowed(t.as_str()) && gate.permits_without_asking(&t, call));
+                    if shown {
+                        // what is displayed has been read: its origin joins the carry-over sources (§7.1)
+                        if entry.is_some() {
+                            if let Err(e) = st.remember_origin(origin_for_url(url)) { return e; }
+                        }
+                        body.push_str(&format!("{mark} {i}: {title} ({url})\n"));
+                    } else {
+                        body.push_str(&format!("{mark} {i}: (withheld: this tab is on an address the agent has not been let to see)\n"));
+                    }
                 }
                 ToolOutput::ok(frame_untrusted_page("about:blank", &cap(&body, SNAPSHOT_MAX_CHARS)))
             }
@@ -571,8 +606,18 @@ impl<T: ExtTransport> ExtensionDispatcher<T> {
         let Some(here) = st.approved_origin.clone() else {
             return Err(ToolOutput::error(STALE));
         };
+        Self::carry_over_to(st, &here, call)
+    }
+
+    /// The question for acting on `here`, whichever origin the thread read before.
+    fn carry_over_to<W: Write>(st: &mut ThreadState, here: &str, call: &Call<'_, W>) -> Result<(), ToolOutput> {
+        let here = here.to_owned();
+        st.remember_origin(here.clone())?;
         let sources: Vec<String> = st.read_origins.iter().filter(|o| **o != here).cloned().collect();
         for source in sources {
+            if st.approved_pairs.contains(&(source.clone(), here.clone())) {
+                continue;
+            }
             let Some(prompt) = ApprovalPrompt::carry_over(&source, &here) else {
                 return Err(ToolOutput::error("not sent: the origins could not be named"));
             };
@@ -580,9 +625,8 @@ impl<T: ExtTransport> ExtensionDispatcher<T> {
             if !outcome.is_approved() {
                 return Err(ToolOutput::denied(outcome));
             }
+            st.approved_pairs.insert((source, here.clone()));
         }
-        st.read_origins.clear();
-        st.read_origins.insert(here);
         Ok(())
     }
 
