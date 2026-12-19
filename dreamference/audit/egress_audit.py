@@ -159,6 +159,25 @@ REMOTE_TUNNEL_UNIT: Final[str] = "ragon-remote-tunnel.service"
 # loopback proxy socket `ragon-admin matrix start` enables in front of the homeserver. Named the
 # same way when on; off, nothing of either runs.
 CHAT_UNIT: Final[str] = "ragon-chat.service"
+# KakaoTalk, WeChat and WeCom (specs/DREAMFERENCE_RAGON_MESSENGERS_KAKAO_WECHAT.md §12.1): one declared
+# exception per adapter that is on (`"enabled": true` in its chat config file), none by default.
+KAKAO_WECHAT_EXCEPTIONS: Final[tuple[tuple[str, str], ...]] = (
+    (
+        "kakao.json",
+        f"KakaoTalk (Kakao reads the messages; inbound via hooks.<domain>) enabled ({CHAT_UNIT}): "
+        "`ragon chat serve` connects outside this trace. `ragon chat stop` turns it off.",
+    ),
+    (
+        "wechat.json",
+        f"WeChat (Tencent iLink reads the messages) enabled ({CHAT_UNIT}): `ragon chat serve` connects "
+        "outside this trace. `ragon chat stop` turns it off.",
+    ),
+    (
+        "wecom.json",
+        f"WeCom (Tencent reads the messages) enabled ({CHAT_UNIT}): `ragon chat serve` connects "
+        "outside this trace. `ragon chat stop` turns it off.",
+    ),
+)
 MATRIX_PROXY_UNIT: Final[str] = "ragon-matrix-proxy.socket"
 
 # How long `ragon web serve` may take to listen.
@@ -979,6 +998,12 @@ class EgressAudit:
                 f"({', '.join(DISCORD_HOSTS)}). "
                 "`ragon chat discord off` or `ragon chat stop` turns it off."
             )
+        for config_file, line in KAKAO_WECHAT_EXCEPTIONS:
+            if (
+                cls._unit_enabled(CHAT_UNIT, user=True)
+                and cls._chat_file(config_file).get("enabled") is True
+            ):
+                lines.append(line)
         if cls._unit_enabled(MATRIX_PROXY_UNIT, user=True):
             push = bool(cls._chat_file("matrix-admin.json").get("push"))
             lines.append(

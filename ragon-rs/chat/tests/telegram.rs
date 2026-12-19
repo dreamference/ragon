@@ -1217,7 +1217,7 @@ async fn repo_turns_send_no_content_to_telegram_or_discord() {
         }
     });
     tokio::spawn(ragon_chat::agent::run_link(
-        WebTarget { state: state_dir.clone(), ragon: None, key: None },
+        WebTarget { state: state_dir.clone(), ragon: None, key: None, answers: false },
         commands,
         link_tx,
     ));

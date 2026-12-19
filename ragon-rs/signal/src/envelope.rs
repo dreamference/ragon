@@ -25,10 +25,27 @@ pub enum Body {
     Direct { text: String, attachments: Vec<Attachment> },
     /// A message the account's owner sent to their own Note to Self from another device (linked mode).
     NoteToSelf { text: String, attachments: Vec<Attachment> },
-    /// A message to a group: never acted on.
-    Group,
+    /// A message to a group. The bridge reads it only to decide (`groups::decide`); a group the
+    /// owner has not allowed is dropped unstored, and the owner's own conversation never sees it.
+    Group(GroupMessage),
     /// Anything else: receipts, typing, calls, stories, reactions, other sync messages.
     Other,
+}
+
+/// What a group message carries, reduced to what the tag decision needs (MESSENGER_GROUPS §6).
+/// No attachment is kept: group files are not read.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GroupMessage {
+    /// signal-cli's group id; empty when the envelope named none, which no allow list matches.
+    pub group_id: String,
+    pub text: String,
+    /// The account ids (ACI) of the people the message mentions.
+    pub mentions: Vec<String>,
+    /// Who wrote the message this one quotes, by account id, and when it was sent.
+    pub quote_author: Option<String>,
+    pub quote_timestamp: Option<u64>,
+    /// The quoted message's text, as the quoting client sent it.
+    pub quote_text: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -83,7 +100,34 @@ pub fn attachment_ids(params: &Value) -> Vec<String> {
     ids
 }
 
-fn is_group(message: &Value) -> bool {
+/// The group's id, `groupInfo.groupId` or `groupV2.id`; None when it is not a group message.
+fn group_of(message: &Value) -> Option<GroupMessage> {
+    if !is_group(message) {
+        return None;
+    }
+    let id = message.pointer("/groupInfo/groupId").or_else(|| message.pointer("/groupV2/id")).and_then(Value::as_str).unwrap_or_default();
+    let text = message.get("message").and_then(Value::as_str).unwrap_or_default();
+    // A mention is one object-replacement character in the text; the person is in `mentions`.
+    let text: String = text.chars().filter(|&c| c != '\u{fffc}').skip_while(|c| c.is_whitespace()).take(crate::group_turns::INPUT_KEEP).collect();
+    let text = text.trim_end().to_owned();
+    let mentions = message
+        .get("mentions")
+        .and_then(Value::as_array)
+        .filter(|list| list.len() <= 256)
+        .map(|list| list.iter().filter_map(|m| m.get("uuid").and_then(Value::as_str).filter(|s| crate::groups::valid_id(s))).map(str::to_string).collect())
+        .unwrap_or_default();
+    let quote = message.get("quote").filter(|q| !q.is_null());
+    Some(GroupMessage {
+        group_id: if crate::groups::valid_id(id) { id.to_owned() } else { String::new() },
+        text,
+        mentions,
+        quote_author: quote.and_then(|q| q.get("authorUuid").or_else(|| q.get("author")).and_then(Value::as_str)).map(str::to_string),
+        quote_timestamp: quote.and_then(|q| q.get("id")).and_then(Value::as_u64),
+        quote_text: None,
+    })
+}
+
+pub(crate) fn is_group(message: &Value) -> bool {
     message.get("groupInfo").is_some_and(|g| !g.is_null()) || message.get("groupV2").is_some_and(|g| !g.is_null())
 }
 
@@ -114,8 +158,8 @@ pub fn parse(params: &Value, own: OwnAccount) -> Option<Envelope> {
     let source_number = envelope.get("sourceNumber").and_then(Value::as_str).map(str::to_string);
     let source_device = envelope.get("sourceDevice").and_then(Value::as_u64);
     let body = if let Some(data) = envelope.get("dataMessage").filter(|d| !d.is_null()) {
-        if is_group(data) {
-            Body::Group
+        if let Some(group) = group_of(data) {
+            Body::Group(group)
         } else if data.get("reaction").is_some_and(|r| !r.is_null()) || data.get("remoteDelete").is_some_and(|r| !r.is_null()) {
             Body::Other
         } else {
@@ -125,8 +169,8 @@ pub fn parse(params: &Value, own: OwnAccount) -> Option<Envelope> {
         }
     } else if let Some(sent) = envelope.pointer("/syncMessage/sentMessage").filter(|s| !s.is_null()) {
         let to_self = own.is_destination(sent);
-        if is_group(sent) {
-            Body::Group
+        if let Some(group) = group_of(sent) {
+            Body::Group(group)
         } else if to_self {
             let text = sent.get("message").and_then(Value::as_str).unwrap_or_default().to_string();
             let attachments = attachments(sent);
@@ -193,7 +237,7 @@ mod tests {
     #[test]
     fn groups_receipts_and_reactions_are_not_messages() {
         let group = json!({"envelope": {"sourceUuid": "x", "timestamp": 1, "dataMessage": {"message": "hi", "groupInfo": {"groupId": "g"}}}});
-        assert_eq!(parse(&group, OwnAccount::default()).unwrap().body, Body::Group);
+        assert!(matches!(parse(&group, OwnAccount::default()).unwrap().body, Body::Group(_)));
         let receipt = json!({"envelope": {"sourceUuid": "x", "timestamp": 1, "receiptMessage": {"isRead": true}}});
         assert_eq!(parse(&receipt, OwnAccount::default()).unwrap().body, Body::Other);
         let reaction = json!({"envelope": {"sourceUuid": "x", "timestamp": 1, "dataMessage": {"reaction": {"emoji": "👍"}}}});
@@ -219,7 +263,7 @@ mod tests {
         // A message to a group the owner is in, sent from the phone: not Note to Self.
         let to_group = json!({"envelope": {"sourceUuid": "me", "timestamp": 8,
             "syncMessage": {"sentMessage": {"message": "hi all", "groupInfo": {"groupId": "g"}, "timestamp": 8}}}});
-        assert_eq!(parse(&to_group, me).unwrap().body, Body::Group);
+        assert!(matches!(parse(&to_group, me).unwrap().body, Body::Group(_)));
         // Someone else's message to the owner reaches a linked device as a data message: Direct,
         // which the gate never acts on in linked mode.
         let incoming = json!({"envelope": {"sourceUuid": "friend", "timestamp": 9, "dataMessage": {"message": "hey"}}});
@@ -251,10 +295,10 @@ mod tests {
     fn a_v2_group_is_a_group_and_a_null_group_is_none() {
         let me = OwnAccount { uuid: Some("me"), number: None };
         let v2 = json!({"envelope": {"sourceUuid": "x", "timestamp": 1, "dataMessage": {"message": "hi", "groupV2": {"id": "g"}}}});
-        assert_eq!(parse(&v2, me).unwrap().body, Body::Group);
+        assert!(matches!(parse(&v2, me).unwrap().body, Body::Group(_)));
         let v2_synced = json!({"envelope": {"sourceUuid": "me", "timestamp": 2,
             "syncMessage": {"sentMessage": {"destinationUuid": "me", "message": "hi all", "groupV2": {"id": "g"}, "timestamp": 2}}}});
-        assert_eq!(parse(&v2_synced, me).unwrap().body, Body::Group);
+        assert!(matches!(parse(&v2_synced, me).unwrap().body, Body::Group(_)));
         let no_group = json!({"envelope": {"sourceUuid": "x", "timestamp": 3, "dataMessage": {"message": "hi", "groupInfo": null, "groupV2": null}}});
         assert!(matches!(parse(&no_group, me).unwrap().body, Body::Direct { .. }));
     }

@@ -257,6 +257,15 @@ CERT_LIST: Final[str] = "cert.list"
 CERT_RENEW: Final[str] = "cert.renew"
 CERT_REVOKE: Final[str] = "cert.revoke"
 _CERT_STATE_AVAILABLE: Final[str] = "available"
+GROUP_OUTPUT_LIMIT: Final[int] = 16 * 1024
+GROUP_COMMANDS: Final[dict[str, tuple[str, ...]]] = {
+    "chat.group.allow": ("allow",),
+    "chat.group.disallow": ("disallow",),
+    "chat.group.list": ("list",),
+    "chat.group.member-add": ("members", "add"),
+    "chat.group.member-remove": ("members", "remove"),
+    "chat.group.member-list": ("members", "list"),
+}
 _OWNER_ACTOR_ID: Final[str] = "owner"
 _CERT_SERVICES: Final[tuple[str, ...]] = (
     "model_gate_ca",
@@ -327,6 +336,12 @@ _SIDECAR_SECRET_PREFIXES: Final[tuple[str, ...]] = (
 )
 NO_SECRET_OUTPUT: Final[frozenset[str]] = frozenset(
     {
+        "chat.group.allow",
+        "chat.group.disallow",
+        "chat.group.list",
+        "chat.group.member-add",
+        "chat.group.member-remove",
+        "chat.group.member-list",
         "host.root-helper.install",
         "host.root-helper.remove",
         "admin.key.list",
@@ -408,6 +423,8 @@ class AdminRunner:
     @classmethod
     def handler(cls, action: str) -> Handler | None:
         """The result function of an action that has one of its own."""
+        if action in GROUP_COMMANDS:
+            return lambda inputs: cls.group_command(action, inputs)
         if action == DASHBOARD:
             return cls.dashboard_summary
         if action == ENERGY:
@@ -447,6 +464,38 @@ class AdminRunner:
             or AdminBackups.runner_handlers().get(action)
             or AdminAccounts.runner_handlers().get(action)
         )
+
+    @classmethod
+    def group_command(cls, action: str, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """Runs the primary owner's vetted request through the audited chat CLI."""
+        import subprocess
+        import tempfile
+
+        from dreamference.runner.codex_branded_builder import CodexBrandedBuilder
+
+        if not cls.current_admin() or not AdminAccounts().owns_primary():
+            return cls._refused("Group controls require the primary owner.", refused="ownership")
+        args = [CodexBrandedBuilder.executable_path(), "chat", inputs["messenger"], "group"]
+        args.extend(GROUP_COMMANDS[action])
+        args.extend(inputs[field] for field in ("group", "user") if field in inputs)
+        with tempfile.TemporaryFile() as output:
+            completed = subprocess.run(
+                args,
+                stdin=subprocess.DEVNULL,
+                stdout=output,
+                stderr=subprocess.DEVNULL,
+                timeout=15,
+                check=False,
+            )
+            output.seek(0)
+            data = output.read(GROUP_OUTPUT_LIMIT + 1)
+        if len(data) > GROUP_OUTPUT_LIMIT:
+            return cls._refused("Group list exceeds the display limit.", refused="size")
+        return {
+            "ok": completed.returncode == 0,
+            "summary": data.decode("utf-8").strip(),
+            "fields": {},
+        }
 
     @classmethod
     def labs_list(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
