@@ -21,8 +21,30 @@ pub const INTERRUPT: u8 = 3;
 pub const SOCKET_TIMEOUT: Duration = Duration::from_millis(250);
 const MAX_ACTIVE_TURNS: usize = 16;
 
+/// Raises Darwin's 256-descriptor soft `RLIMIT_NOFILE` ceiling so concurrent browser pipes,
+/// turn sockets, and `O_NOFOLLOW` directory walks do not fail closed with `EMFILE`.
+#[cfg(target_os = "macos")]
+pub(crate) fn ensure_macos_fd_headroom() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let mut lim = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: `lim` is a valid out-pointer for `getrlimit`, and `rlim_cur <= rlim_max`.
+        unsafe {
+            if libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) == 0 && lim.rlim_cur < 4096 {
+                lim.rlim_cur = lim.rlim_max.min(4096);
+                let _ = libc::setrlimit(libc::RLIMIT_NOFILE, &lim);
+            }
+        }
+    });
+}
+
 /// Resolve a turn socket without allowing either identifier to select a path.
 pub fn socket_path(channel: &str, turn_id: &str) -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    ensure_macos_fd_headroom();
     let channel = Path::new(channel);
     let nonce = channel.file_name()?.to_str()?;
     if !channel.is_absolute() || nonce.len() != 24 || !nonce.bytes().all(|c| c.is_ascii_hexdigit())
@@ -230,6 +252,34 @@ pub(crate) fn run_hook(channel: &str) -> i32 {
         Err(err) => {
             eprintln!("ragon browser turn-ended: {err}");
             1
+        }
+    }
+}
+
+#[cfg(test)]
+mod darwin_sun_len_tests {
+    use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn darwin_var_folders_turn_socket_fits_xnu_sun_len() {
+        let sun_cap = std::mem::size_of_val(&unsafe { std::mem::zeroed::<libc::sockaddr_un>() }.sun_path);
+        assert_eq!(sun_cap, 104);
+        for base in [
+            tempfile::tempdir().unwrap().path().to_path_buf(),
+            tempfile::Builder::new()
+                .tempdir_in(std::env::temp_dir().canonicalize().unwrap())
+                .unwrap()
+                .keep(),
+        ] {
+            let ch = base.join("0123456789abcdef01234567");
+            let sock = socket_path(ch.to_str().unwrap(), "turn-max-length-check-0123456789abcdef").unwrap();
+            let len = sock.as_os_str().len();
+            assert!(len < sun_cap, "turn socket len {len} >= SUN_LEN {sun_cap}: {}", sock.display());
+            let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+            let _client = std::os::unix::net::UnixStream::connect(&sock).unwrap();
+            drop(listener);
+            let _ = std::fs::remove_dir_all(&base);
         }
     }
 }
