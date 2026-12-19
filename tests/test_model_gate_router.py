@@ -430,6 +430,21 @@ def test_a_placement_that_fails_or_names_a_stranger_means_the_home_node(chosen):
     run(go())
 
 
+def test_a_request_with_empty_params_reaches_the_node_with_its_params_field():
+    async def go():
+        nodes, rig = make()
+        async with rig:
+            await rig.start()
+            started = await rig.driver.call("thread/start", {})
+            assert "result" in started
+            sent = [
+                m for n in nodes.values() for m in n.received if m.get("method") == "thread/start"
+            ]
+            assert sent and all(m.get("params") == {} for m in sent)
+
+    run(go())
+
+
 def test_an_unknown_thread_goes_to_the_locator_and_a_stranger_from_it_is_not_followed():
     async def go():
         async def locate(thread_id):

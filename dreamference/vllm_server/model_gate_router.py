@@ -888,7 +888,7 @@ class Router:
             return
         self.pending[(node_id, key)] = (request_id, method)
         frame: dict[str, Any] = {"id": request_id, "method": method}
-        if params:
+        if params is not None:
             frame["params"] = params
         if not await self.send_to(held, frame):
             await self.fail_pending(node_id)
@@ -1466,7 +1466,7 @@ class Router:
             self.registry.take(token)  # off the disk before it is sent: never delivered twice
         self.pending[(node_id, key)] = (request_id, method)
         frame: dict[str, Any] = {"id": request_id, "method": method}
-        if params:
+        if params is not None:
             frame["params"] = params
         if not await self.send_to(held, frame):
             await self.fail_pending(node_id)
