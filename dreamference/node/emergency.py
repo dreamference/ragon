@@ -301,7 +301,7 @@ def parse_primary_url(url: object) -> tuple[str, int] | None:
     host, _, port_text = rest.partition(":")
     port = DEFAULT_MODEL_PORT
     if port_text:
-        if not port_text.isdigit() or not 0 < int(port_text) <= MAX_PORT:
+        if not (port_text.isascii() and port_text.isdigit()) or not 0 < int(port_text) <= MAX_PORT:
             return None
         port = int(port_text)
     if not host or not all(ch.isalnum() or ch in HOST_PUNCTUATION for ch in host):

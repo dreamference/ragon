@@ -108,3 +108,13 @@ def test_the_build_s_imports_do_not_load_the_accounts_package():
     )
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert out.stdout.strip() == "False", out.stderr
+
+
+def test_a_key_file_that_is_not_utf8_is_no_key_not_a_crash():
+    path = ServiceKey.path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(("\ufeff" + KEY + "\n").encode("utf-16"))
+    path.chmod(0o600)
+    set_windows_acl(path, private=True)
+    assert ServiceKey.read() is None
+    assert ServiceKey.environment() == {}
