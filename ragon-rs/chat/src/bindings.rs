@@ -800,4 +800,41 @@ mod tests {
         srv.abort();
         let _ = std::fs::remove_dir_all(&scratch);
     }
+
+    fn bound(chat: &str) -> Binding {
+        Binding { username: "ada".into(), key: "sk-ragon-1".into(), chat: chat.into() }
+    }
+
+    #[test]
+    fn remove_kind_drops_only_that_kinds_identities_and_counts_them() {
+        let mut bindings = Bindings::default();
+        bindings.bind("kakao", "a", bound("kakao:a"));
+        bindings.bind("kakao", "b", bound("kakao:b"));
+        bindings.bind("telegram", "1", bound("telegram:1"));
+        assert_eq!(bindings.remove_kind("kakao"), 2);
+        assert_eq!(bindings.len(), 1);
+        assert!(bindings.get("telegram", "1").is_some());
+        assert_eq!(bindings.remove_kind("kakao"), 0);
+        // The prefix includes the colon: a kind that merely starts with the same letters stays.
+        bindings.bind("telegram2", "9", bound("telegram2:9"));
+        assert_eq!(bindings.remove_kind("telegram"), 1);
+        assert!(bindings.get("telegram2", "9").is_some());
+    }
+
+    #[test]
+    fn drop_kind_rewrites_the_file_without_that_kind_and_keeps_the_others() {
+        let dir = dir();
+        let mut bindings = Bindings::default();
+        bindings.bind("kakao", "a", bound("kakao:a"));
+        bindings.bind("telegram", "1", bound("telegram:1"));
+        bindings.save(&dir).unwrap();
+        drop_kind(&dir, "kakao").unwrap();
+        let loaded = Bindings::load(&dir);
+        assert!(loaded.get("kakao", "a").is_none());
+        assert_eq!(loaded.get("telegram", "1").unwrap().key, "sk-ragon-1");
+        // Dropping a kind nobody holds is not an error and changes nothing.
+        drop_kind(&dir, "kakao").unwrap();
+        assert_eq!(Bindings::load(&dir).len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
