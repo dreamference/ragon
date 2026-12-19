@@ -3,7 +3,6 @@
 import json
 import locale
 import os
-import time
 from datetime import datetime
 
 from dreamference.hardware import gpu_platform
@@ -19,7 +18,9 @@ def _state(night):
 def test_rollouts_include_a_file_written_exactly_at_the_end_of_the_period(tmp_path):
     sessions = tmp_path / "sessions"
     sessions.mkdir()
-    edge, early, late = (sessions / n for n in ("rollout-edge.jsonl", "rollout-early.jsonl", "rollout-late.jsonl"))
+    edge, early, late = (
+        sessions / n for n in ("rollout-edge.jsonl", "rollout-early.jsonl", "rollout-late.jsonl")
+    )
     for path, stamp in ((edge, 500.0), (early, 499.0), (late, 501.0)):
         path.write_text("{}\n")
         os.utime(path, (stamp, stamp))
