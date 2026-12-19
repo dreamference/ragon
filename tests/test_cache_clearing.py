@@ -63,7 +63,10 @@ def test_paths_resolved_from_home_at_import_are_redirected_in_tests():
         codex_branded_builder.INSTALL_DIR,
         codex_branded_builder.PATH_LINK,
     ):
-        assert not str(path).startswith(REAL_HOME + os.sep), path
+        # On Windows the redirected home is a temp directory under the real home (AppData\Local\Temp),
+        # so "not under the real home" cannot tell them apart there; the redirect is the HOME check.
+        if not os.environ["HOME"].startswith(REAL_HOME + os.sep):
+            assert not str(path).startswith(REAL_HOME + os.sep), path
         assert str(path).startswith(os.environ["HOME"]), path
 
 
