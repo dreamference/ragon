@@ -1,8 +1,8 @@
-// The Admin UI is styled from the desktop app's tokens (../styles.css) and defines none of its own.
+// The Admin UI is styled from the shared design sheet's tokens (ragon-rs/web/static/design.css) and defines none of its own.
 import { describe, expect, it } from "vitest";
 import adminCss from "./admin.css?raw";
 import shell from "./AdminShell.tsx?raw";
-import stylesCss from "../styles.css?raw";
+import stylesCss from "../../../../ragon-rs/web/static/design.css?raw";
 
 describe("admin style", () => {
   it("is loaded beside the shared stylesheet and declares no custom properties", () => {
