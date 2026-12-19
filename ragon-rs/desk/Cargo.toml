@@ -1,3 +1,8 @@
+# Its own workspace root, so `cargo generate-lockfile` and `cargo test` in this directory (the macOS
+# workflow) stop at this manifest instead of the launcher manifest in ragon-rs/, which inherits from
+# the Codex workspace root that is absent there. Inside the Codex build it is still a path member.
+[workspace]
+
 [package]
 name = "ragon-desk"
 version = "0.1.0"
