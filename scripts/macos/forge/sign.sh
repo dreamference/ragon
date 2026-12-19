@@ -37,12 +37,13 @@ else
         exit 1
     fi
     ln -P "$out/forgejo" "$scratch/input"
-    [[ -f "$scratch/input" && ! -L "$scratch/input" ]]
+    # bash 3.2 (macOS /bin/bash) does not let a failing standalone [[ ]] trip set -e: test with ||.
+    [[ -f "$scratch/input" && ! -L "$scratch/input" ]] || { echo "forge binary must be a regular file" >&2; exit 1; }
     cp -p "$scratch/input" "$scratch/forgejo"
     if [[ ! -e "$unsigned" ]]; then
         # Pin the build manifest while comparing it to the known, fixed-size checksum record.
         ln -P "$manifest" "$scratch/build-sum"
-        [[ -f "$scratch/build-sum" && ! -L "$scratch/build-sum" ]]
+        [[ -f "$scratch/build-sum" && ! -L "$scratch/build-sum" ]] || { echo "forge checksum must be a regular file" >&2; exit 1; }
         (cd "$scratch" && shasum -a 256 forgejo > forgejo.unsigned.sha256)
         cmp "$scratch/build-sum" "$scratch/forgejo.unsigned.sha256"
         ln "$scratch/forgejo.unsigned.sha256" "$out/"
@@ -57,7 +58,7 @@ if [[ "${DRY_RUN:-0}" == "1" ]]; then
 else
     (cd "$scratch" && shasum -a 256 forgejo > forgejo.sha256 && shasum -a 256 -c forgejo.sha256 > /dev/null)
 fi
-step ditto -c -k --keepParent "$scratch/forgejo" "$scratch/forgejo.zip"
+step ditto -c -k "$scratch/forgejo" "$scratch/forgejo.zip"
 if [[ "${DRY_RUN:-0}" != "1" ]]; then
     mv -f "$scratch/forgejo" "$scratch/forgejo.sha256" "$scratch/forgejo.zip" "$out/"
 fi
