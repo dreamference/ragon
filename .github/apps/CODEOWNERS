@@ -710,6 +710,7 @@
 /tests/test_accounts_plugin_mirror.py            @dreamference/nodes @dreamference/security
 /tests/test_plugin_mirror_t18.py                 @dreamference/agent @dreamference/nodes
 /tests/test_sidecar_conformance_web.py            @dreamference/quality
+/tests/test_voice_sidecar_source_matches_descriptor.py @dreamference/quality
 /tests/data/sidecar_conformance/README.md       @dreamference/quality
 
 /dreamference/remote/remote_public_web_admin.py @dreamference/nodes @dreamference/security
