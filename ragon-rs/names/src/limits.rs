@@ -87,3 +87,72 @@ impl Counters {
         self.events.len()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn count_only_sees_events_inside_the_window() {
+        let mut c = Counters::default();
+        for t in [0, 100, 3_000, 3_500] {
+            assert!(c.add(Kind::AddrRequest, "a", t, 10));
+        }
+        assert_eq!(c.count(Kind::AddrRequest, "a", 3_600, HOUR), 3);
+        assert_eq!(c.count(Kind::AddrRequest, "a", 3_600, DAY), 4);
+        assert_eq!(c.count(Kind::AddrRequest, "b", 3_600, DAY), 0);
+        assert_eq!(c.count(Kind::AddrClaim, "a", 3_600, DAY), 0);
+        // A clock behind the events does not underflow.
+        assert_eq!(c.count(Kind::AddrRequest, "a", 0, HOUR), 4);
+    }
+
+    #[test]
+    fn a_full_table_refuses_a_new_subject_but_not_a_known_one() {
+        let mut c = Counters::default();
+        assert!(c.add(Kind::KeyRequest, "k1", 0, 2));
+        assert!(c.add(Kind::KeyRequest, "k2", 0, 2));
+        assert!(!c.add(Kind::KeyRequest, "k3", 10, 2));
+        assert!(c.add(Kind::KeyRequest, "k1", 10, 2));
+        // The same subject under another kind is a new entry.
+        assert!(!c.add(Kind::AddrClaim, "k1", 10, 2));
+        assert_eq!(c.subjects(), 2);
+    }
+
+    #[test]
+    fn a_full_table_makes_room_by_dropping_day_old_subjects() {
+        let mut c = Counters::default();
+        assert!(c.add(Kind::AddrRequest, "old", 0, 1));
+        assert!(!c.add(Kind::AddrRequest, "new", DAY - 1, 1));
+        assert!(c.add(Kind::AddrRequest, "new", DAY, 1));
+        assert_eq!(c.subjects(), 1);
+        assert_eq!(c.count(Kind::AddrRequest, "old", DAY, DAY), 0);
+    }
+
+    #[test]
+    fn one_subject_keeps_at_most_8192_events() {
+        let mut c = Counters::default();
+        for _ in 0..8192 {
+            assert!(c.add(Kind::AddrFailure, "a", 5, 10));
+        }
+        assert!(!c.add(Kind::AddrFailure, "a", 5, 10));
+        assert_eq!(c.count(Kind::AddrFailure, "a", 5, DAY), 8192);
+        assert!(c.add(Kind::AddrFailure, "a", 5 + DAY, 10));
+    }
+
+    #[test]
+    fn gc_drops_empty_subjects_and_keeps_live_ones() {
+        let mut c = Counters::default();
+        c.add(Kind::AddrRequest, "a", 0, 10);
+        c.add(Kind::AddrRequest, "b", DAY - 1, 10);
+        c.gc(DAY);
+        assert_eq!(c.subjects(), 1);
+        assert_eq!(c.count(Kind::AddrRequest, "b", DAY, DAY), 1);
+    }
+
+    #[test]
+    fn the_defaults_are_the_documented_ones() {
+        let d = LimitConfig::default();
+        assert_eq!((d.addr_requests_per_hour, d.addr_claims_per_day, d.addr_failures_per_day), (60, 5, 10));
+        assert_eq!((d.key_requests_per_hour, d.max_names_per_key, d.max_subjects), (20, 3, 100_000));
+    }
+}
