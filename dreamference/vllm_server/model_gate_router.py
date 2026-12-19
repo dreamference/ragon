@@ -1467,6 +1467,64 @@ class Router:
             return False
         return True
 
+    # -- the courier: input whose client has gone (row 4b) -----------------------------------
+
+    async def carry_left(self, conn: str, node_id: str) -> None:
+        """Delivers the input a gone connection left for a node, in order, then closes.
+
+        The router stands in for that connection: its `initialize` is replayed, the threads the
+        input names are resumed, and each request goes out under a router-owned id; answers and
+        anything else the node sends are discarded (the client is a `NullLink`). The node is
+        dialled with the backoff until it answers or the gate stops. The connection is marked
+        live meanwhile, so no second courier picks the same input.
+        """
+        init = self.registry.initialize_of(conn)
+        if not isinstance(init, dict):
+            return
+        self.initialize, self.state, self.client_initialized = init, "ready", True
+        self.registry.attach(conn)
+        delays = self.settings.redial
+        attempt = 0
+        try:
+            while not self.closing.is_set() and self.registry.waiting(conn, node_id):
+                if attempt:
+                    await asyncio.sleep(delays[min(attempt - 1, len(delays) - 1)])
+                attempt += 1
+                with contextlib.suppress(*NETWORK_ERRORS):
+                    await self.carry_attempt(conn, await self.upstream(node_id, redial=True))
+        finally:
+            self.registry.detach(conn)
+            await self.shutdown()
+
+    async def carry_attempt(self, conn: str, held: Upstream) -> None:
+        """One delivery round on an opened node: resume the threads, send the requests in order."""
+        entries = self.registry.waiting(conn, held.node_id)
+        for thread in dict.fromkeys(thread_id_of(entry["params"]) for entry in entries):
+            if isinstance(thread, str) and self.learn(held.node_id, thread):
+                await self.resume_thread(held, thread)
+        for entry in entries:
+            if not await self.carry_one(held, entry):
+                return
+
+    async def carry_one(self, held: Upstream, entry: dict[str, Any]) -> bool:
+        """Sends one left-behind request; False (and kept) when it could not be sent."""
+        taken = self.registry.take(entry["token"])  # off the disk first: never sent twice
+        if taken is None:
+            return True
+        name = f"{INTERNAL_PREFIX}{next(self.internal)}"
+        waiter = asyncio.get_running_loop().create_future()
+        self.waiters[(held.node_id, name)] = waiter
+        try:
+            frame = {"id": name, "method": taken["method"], "params": taken["params"]}
+            if not await self.send_to(held, frame):
+                self.registry.put_back(taken)
+                return False
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(waiter, self.settings.node_timeout)
+            return True
+        finally:
+            self.waiters.pop((held.node_id, name), None)
+
     # -- lists ---------------------------------------------------------------------------------
 
     async def merged_list(
@@ -1788,6 +1846,27 @@ class Router:
         elif self.threads.get(identity, node_id) != node_id:
             return False
         return Order.after(method, position(item), boundary)
+
+
+class NullLink:
+    """The client side of a courier: takes everything, says nothing, until it is closed."""
+
+    def __init__(self) -> None:
+        """Open until `close`."""
+        self.closed = asyncio.Event()
+
+    async def send(self, message: dict[str, Any]) -> None:
+        """Discards the message (nobody is attached)."""
+        del message
+
+    async def recv(self) -> dict[str, Any] | None:
+        """Waits for `close`; there is never a message."""
+        await self.closed.wait()
+        return None
+
+    async def close(self) -> None:
+        """Ends `recv`."""
+        self.closed.set()
 
 
 class WsLink:

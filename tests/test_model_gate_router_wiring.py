@@ -653,3 +653,50 @@ def test_only_a_complete_upgrade_within_the_header_budget_is_accepted():
     assert mgr.Handshake.verify(exact, KEY)
     assert not mgr.Handshake.verify(exact.replace(b"Field: ", b"Field:  "), KEY)
     assert not mgr.Handshake.verify(head[:-2], KEY)
+
+
+# -- row 4b: input left before a restart goes out on its own user's next attach ----------------
+
+
+def test_input_left_for_a_node_goes_out_on_the_users_next_attach_and_never_for_another_user(
+    tmp_path,
+):
+    async def go():
+        async with cluster(tmp_path) as c:
+            set_router(c)
+            steer = {"threadId": "S-old", "input": "kept across the restart"}
+            left = {
+                "version": 1,
+                "nodes": {},
+                "rows": [],
+                "held": [
+                    {
+                        "token": "t1",
+                        "account": "alice",
+                        "conn": "gone",
+                        "node": "S",
+                        "method": "turn/steer",
+                        "params": steer,
+                        "size": 10,
+                    }
+                ],
+                "clients": {"gone": {"clientInfo": {"name": "old", "version": "1"}}},
+            }
+            path = c.nodes["P"]["state"] / "paused.json"
+            path.write_text(json.dumps(left))
+            _, bob, _ = await routed(c, BOB)
+            await asyncio.sleep(0.3)
+            after_bob = list(c.nodes["S"]["app"].methods())
+            _, alice, _ = await routed(c)
+            app = c.nodes["S"]["app"]
+            await until(lambda: "turn/steer" in app.methods())
+            await until(lambda: json.loads(path.read_text())["held"] == [])
+            heads = list(app.heads)
+            bob.close()
+            alice.close()
+            return after_bob, app.methods(), heads
+
+    after_bob, methods, heads = run(go())
+    assert "turn/steer" not in after_bob
+    assert methods == ["initialize", "initialized", "thread/resume", "turn/steer"]
+    assert all(b"authorization" not in head.lower() for head in heads)  # a ticket, no bearer
