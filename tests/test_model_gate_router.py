@@ -2833,8 +2833,8 @@ def test_a_client_attached_after_the_pause_lists_the_paused_sessions_marked_and_
         nodes, (one, late, other) = shared_rigs(3, registry, {2: "v"})
         async with one:
             await one.start()
-            await one.driver.call("thread/list", {"limit": 2})
             await one.driver.call("thread/list", {})
+            await one.driver.call("thread/list", {"limit": 1})  # a narrower page adds, not replaces
             await one.driver.call("thread/loaded/list", {})
             await drop(one, nodes, "B")
         async with late, other:
@@ -2862,6 +2862,36 @@ def test_a_client_attached_after_the_pause_lists_the_paused_sessions_marked_and_
             await other.start()
             mine = listed(await other.driver.call("thread/list", {}))
             assert [row[0] for row in mine] == ["a3", "a2", "a1"]
+
+    run(go())
+
+
+def test_a_late_client_waits_for_a_paused_node_once_not_on_every_list():
+    async def go():
+        registry = mgr.PauseRegistry(None)
+        registry.pause("B", 100.0, "unreachable")
+        nodes, (rig,) = shared_rigs(1, registry)
+        dials = []
+
+        async def hanging(name):
+            if name == "B":
+                dials.append(name)
+                await asyncio.sleep(5)  # a host that is down: the dial times out
+            return await nodes[name].open()
+
+        rig.router.settings.opener = hanging
+        rig.router.settings.node_timeout = 0.2
+        rig.router.settings.redial = (5.0,)
+        async with rig:
+            await rig.start()
+            await rig.driver.call("thread/list", {})
+            loop = asyncio.get_running_loop()
+            began = loop.time()
+            await rig.driver.call("thread/list", {})
+            await rig.driver.call("thread/read", {"threadId": "b1"})
+            assert loop.time() - began < 0.15
+            assert dials == ["B"]
+            assert "B" in rig.router.paused
 
     run(go())
 
