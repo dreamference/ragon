@@ -136,6 +136,22 @@ def test_every_value_handed_to_the_elevated_script_is_a_parameter_of_it():
     assert 'if ($Value.EndsWith("\\")) { $Value += "\\" }' in outer
 
 
+def test_a_typographic_quote_in_a_value_is_never_read_as_powershell():
+    """A path may hold U+2018/U+2019/U+201C/U+201D, which the PowerShell parser reads as quotes.
+
+    Values reach the elevated script as `-File` arguments (Win32 argument quoting: only an ASCII
+    double quote and a backslash before one matter) and every one is a bound [string] parameter, so
+    none is parsed as PowerShell. A construct that parses text as code would read the curly quotes as
+    quotes, so none may appear outside the usage comment.
+    """
+    outer = script()
+    body = outer.split("#>", 1)[1]
+    code = "\n".join(line for line in body.splitlines() if not line.lstrip().startswith("#"))
+    for parses_text in ("Invoke-Expression", "-EncodedCommand", "[scriptblock]::Create", " -Command ", "| iex"):
+        assert parses_text not in code, parses_text
+    assert '-NoProfile -ExecutionPolicy Bypass -File `"$Script`"' in outer
+
+
 def test_a_session_without_a_desktop_is_said_as_such_and_only_for_the_prompt():
     """Over SSH (session 0) the prompt cannot appear; an administrator there needs none (row 4)."""
     text = script()
