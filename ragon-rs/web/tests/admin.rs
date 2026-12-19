@@ -1085,6 +1085,19 @@ async fn a_request_the_catalogue_refuses_runs_nothing_and_logs_no_input() {
 // T22: the change lock and presence.
 
 #[tokio::test]
+async fn a_request_dropped_mid_run_gives_the_node_lock_back() {
+    let env = env("t22-drop", true, &[]).await;
+    // The runner never answers: the caller gives up (a client timeout or a closed connection).
+    env.reads.lock().unwrap().insert(format!("{N1} chat.stop"), None);
+    let dropped = tokio::time::timeout(std::time::Duration::from_millis(300), send(&env, &Spec::post("run", run_body(N1, "chat.stop", json!({}), 1)))).await;
+    assert!(dropped.is_err(), "the request was meant to hang");
+    // Nothing is running on the node any more: another change must not be told it is busy.
+    *env.answer.lock().unwrap() = RunAnswer::Done { result: json!({ "ok": true }) };
+    let next = send(&env, &Spec::post("run", run_body(N1, "chat.start", json!({}), 2)).as_token(BO)).await;
+    assert_eq!(next.0, StatusCode::OK, "{}", next.1);
+}
+
+#[tokio::test]
 async fn a_second_changing_action_on_a_node_is_refused_with_the_holders_name() {
     let env = env("t22", true, &[]).await;
     *env.answer.lock().unwrap() = RunAnswer::Started { job: "aaaaaaaaaaaaaaaa".into(), member: false };
