@@ -417,16 +417,16 @@ function Reply({ turn, t, resolve, go, send, transport, session, actions, openJo
     return Number.isNaN(date.getTime()) ? undefined
       : new Intl.DateTimeFormat(document.documentElement.lang || undefined, { dateStyle: "short", timeStyle: "short" }).format(date);
   };
+  const evidenceList = (evidence?: AskTarget[]) => evidence?.length ? <ul className="ask-evidence">{evidence.map((target, index) => <li key={index}>
+    {place(target, "ask-evidence", where => {
+      const time = when(target.observedAt);
+      return time ? t("admin.ask.evidence", { place: where, time }) : t("admin.ask.evidenceUndated", { place: where });
+    })}</li>)}</ul> : null;
   switch (reply.kind) {
     case "answer":
-      return <>{said}{notes}
-        {reply.evidence?.length ? <ul className="ask-evidence">{reply.evidence.map((target, index) => <li key={index}>
-          {place(target, "ask-evidence", where => {
-            const time = when(target.observedAt);
-            return time ? t("admin.ask.evidence", { place: where, time }) : t("admin.ask.evidenceUndated", { place: where });
-          })}</li>)}</ul> : null}</>;
+      return <>{said}{notes}{evidenceList(reply.evidence)}</>;
     case "destination":
-      return <>{said}{notes}{place(reply.target, "ask-destination", where => t("admin.ask.goTo", { place: where }))}</>;
+      return <>{said}{notes}{evidenceList(reply.evidence)}{place(reply.target, "ask-destination", where => t("admin.ask.goTo", { place: where }))}</>;
     case "refusal":
       return <>{said}{notes}{reply.target ? place(reply.target, "ask-destination", where => t("admin.ask.goTo", { place: where }))
         : null}</>;
@@ -435,7 +435,7 @@ function Reply({ turn, t, resolve, go, send, transport, session, actions, openJo
       return <>{said ?? <p>{t("admin.ask.chooseNode")}</p>}{notes}
         {choices.length > 0 && <div className="ask-choices" role="group" aria-label={t("admin.ask.chooseNode")}>
           {choices.map(choice => <button type="button" key={choice.id} onClick={() => send(choice.name)}><bdi>{choice.name}</bdi></button>)}
-        </div>}</>;
+        </div>}{evidenceList(reply.evidence)}</>;
     }
     case "proposal":
       return <>{said}{notes}
