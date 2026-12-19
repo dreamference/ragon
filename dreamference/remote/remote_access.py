@@ -241,8 +241,13 @@ class RemoteAccess:
                 f"❌ {dns_name!r} is not a DNS name. Give the box's public name, e.g. remote.example.org."
             )
             return None, 2
-        if not RemoteSettings.in_scope(dns_name, scope):
-            print(f"❌ {dns_name} is not under the CA scope {scope}.")
+        reason = RemoteSettings.unsafe_host_reason(dns_name) or (
+            None
+            if RemoteSettings.in_scope(dns_name, scope)
+            else f"is not under the CA scope {scope}"
+        )
+        if reason:
+            print(f"❌ {dns_name} {reason}. Nothing was set up.")
             return None, 2
         node_id = cls._node_id()
         if not node_id:
@@ -978,6 +983,10 @@ class RemoteAccess:
             .lower()
             .rstrip(".")
         )
+        reason = RemoteSettings.unsafe_host_reason(relay_name)
+        if reason:
+            print(f"❌ {relay_name} {reason}. No client would join through it.")
+            return 2
         if not RemoteRelayCertificate.valid_name(relay_name, dns_name):
             print(f"❌ {relay_name!r} cannot be the relay's name: it must differ from {dns_name}.")
             return 2
@@ -1259,6 +1268,17 @@ class RemoteAccess:
             Optional[Dict[str, Any]]: The bundle, or None.
         """
         options = options or BundleOptions()
+        overlay_domain = record.get("overlay_domain", OVERLAY_DOMAIN)
+        for role, host in (
+            ("management", record["dns_name"]),
+            ("relay", RemoteSettings.relay_name(record["dns_name"])),
+        ):
+            reason = RemoteSettings.unsafe_host_reason(host, (overlay_domain,))
+            if reason:
+                print(
+                    f"❌ The {role} host {host} {reason}; no client would join, so no bundle was made."
+                )
+                return None
         tls = ModelGateTls.directory()
         # Older nodes may not have issued one or both certificates yet.
         gate_ca = tls / CA_CERT
