@@ -27,7 +27,7 @@ set -uo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd "$here/../.." && pwd)
-GATE_FILES="service adapters guard tls listener auth compat placement router pause"
+GATE_FILES="service adapters guard tls listener auth compat placement control_access relay relay_link router control pause"
 WORK="work/router-proof"
 SOCKET='/run/user/$(id -u)/ragon/app-server.sock'
 
