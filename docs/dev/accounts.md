@@ -1,6 +1,6 @@
 # Accounts: the service, the launcher half, the patches and the cap
 
-The specification is `specs/DREAMFERENCE_AUTH.md`; the user guide is [accounts](../accounts.md). This note says where the pieces are and what to keep when touching them.
+The specification is `specs/DREAMFERENCE_AUTH.md`; the user guide is [accounts](../nodes/accounts.md). This note says where the pieces are and what to keep when touching them.
 
 ## The accounts service (Python, `dreamference/accounts/`)
 
