@@ -34,7 +34,7 @@ class Tester(acc.Console):
         return self.answers.pop(0) if self.answers else ""
 
 
-GOOD = ["pong", "Approved. file1 file2", "Declined."]
+GOOD = ["pong", "Approved.", "Declined."]
 
 
 @pytest.mark.parametrize("adapter", ["kakao", "wechat", "wecom"])
@@ -126,7 +126,7 @@ def test_the_docs_do_not_claim_the_new_messengers_for_a_release() -> None:
         assert not re.search(r"\b0\.9\.\d+\b", page)
 
 
-@pytest.mark.parametrize("reply", ["Disapproved.", "Approved?", "Declined.", "Declined: no answer in time.", "Not approved", "I refuse", "", "   ", "ok", "file1 file2"])
+@pytest.mark.parametrize("reply", ["Disapproved.", "Approved?", "Approved. Declined.", "Approved. file1 file2", "Approved: denied", "Declined.", "Declined: no answer in time.", "Not approved", "I refuse", "", "   ", "ok", "file1 file2"])
 def test_an_approval_step_fails_unless_the_reply_confirms_approval(reply: str) -> None:
     result = acc.run("kakao", Tester(["pong", reply, "Declined."]), lambda: "s", now=lambda: "2026-12-07T10:00:00Z")
     assert not result.passed
@@ -157,7 +157,7 @@ def test_the_stand_in_mode_runs_cargo_in_the_export_workspace(monkeypatch: pytes
     assert Path(str(seen[0])) == ws
 
 
-@pytest.mark.parametrize("manifest", ['[package]\nname = "x"\nversion.workspace = true\n', '[workspace]\nmembers = ["core"]\n', None])
+@pytest.mark.parametrize("manifest", ['[package]\nname = "x"\nversion.workspace = true\n', '[workspace]\nmembers = ["core"]\n', '[workspace]\nmembers = []\n# chat\n', '[workspace]\nmembers = ["core"]\n[workspace.dependencies]\nragon-chat = { path = "chat" }\n', '[workspace]\nmembers = ["chat"]\nexclude = ["chat"]\n', '[workspace\nmembers = ["chat"', None])
 def test_the_stand_in_refuses_a_directory_that_is_not_a_workspace_with_chat(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, manifest: str | None) -> None:
     ws = _export(tmp_path, manifest) if manifest is not None else tmp_path / "missing"
     ran: list[object] = []
