@@ -24,6 +24,8 @@ use crate::{
 pub(crate) const NOT_CONFIGURED: i32 = 78;
 const SETUP_REPORTED: &str = ".matrix-awaiting-setup";
 const PERIOD: Duration = Duration::from_secs(2);
+/// Polls in a row that find no enrollment before a running service is stopped for it.
+const MISSES: u32 = 3;
 
 pub(crate) fn matches(args: &[String]) -> bool {
     args.first().is_some_and(|s| s == "serve") && args.get(1).is_some_and(|s| s == "--matrix-node")
@@ -248,10 +250,24 @@ async fn changed<F: Future<Output = Option<Peer>>>(
     discover: &impl Fn() -> F,
     current: &Peer,
 ) {
+    // One failed look (a state file read while it is rewritten, a status call that timed out) is not
+    // a lost enrollment: killing a running homeserver for it would restart it for nothing. A different
+    // identity or missing setup files change it at once; only no answer waits for `MISSES` in a row.
+    let mut missed = 0;
     loop {
         tokio::time::sleep(PERIOD).await;
-        if discover().await.as_ref() != Some(current) || !matches!(args.provisioned(), Ok(true)) {
+        if !matches!(args.provisioned(), Ok(true)) {
             return;
+        }
+        match discover().await {
+            Some(seen) if &seen == current => missed = 0,
+            Some(_) => return,
+            None => {
+                missed += 1;
+                if missed >= MISSES {
+                    return;
+                }
+            }
         }
     }
 }
@@ -933,5 +949,41 @@ mod tests {
         assert_eq!(running_port(&card(json!({})), "m", "other"), None);
         assert_eq!(running_port(&card(json!({})), "missing", "http"), None);
         assert_eq!(running_port(&json!({"m": {}}), "m", "http"), None, "a map is not a card list");
+    #[tokio::test]
+    async fn one_failed_enrollment_probe_does_not_restart_the_running_homeserver() {
+        use std::{fs, os::unix::fs::PermissionsExt, sync::atomic::{AtomicUsize, Ordering}};
+        let tmp = tempfile::tempdir().unwrap();
+        for file in ["tls.crt", "tls.key", "registration-token"] {
+            fs::write(tmp.path().join(file), "fixture").unwrap();
+        }
+        let script = tmp.path().join("server");
+        fs::write(&script, "#!/bin/sh\nprintf '%s\\n' \"$$\" >> \"$0.log\"\nexec sleep 90\n").unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+        let health = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap().local_addr().unwrap().port();
+        let args = Args { service: Service::Homeserver(script.clone()), health, data: tmp.path().into(), state: tmp.path().join("sidecars-state.json") };
+        let environment = Environment { home: tmp.path().join("web"), codex_home: tmp.path().join("web/.ragon"), ragon: tmp.path().join("unused"), accounts: None };
+        let peer = Peer { ip: Ipv4Addr::new(100, 64, 0, 8), name: "matrix.invalid".into(), client_port: health };
+        // The enrollment answers once to start, then misses one poll (a state file read mid-rewrite, a
+        // status call that timed out), then answers again.
+        let calls = AtomicUsize::new(0);
+        let discover = || {
+            let n = calls.fetch_add(1, Ordering::SeqCst);
+            std::future::ready((n != 1).then(|| peer.clone()))
+        };
+        let log = tmp.path().join("server.log");
+        let watch = async {
+            tokio::time::sleep(Duration::from_secs(9)).await;
+            let starts = fs::read_to_string(&log).unwrap_or_default().lines().count();
+            assert_eq!(starts, 1, "a single missed probe must not kill and restart the homeserver");
+        };
+        tokio::select! {
+            result = drive_with_peer(&args, &environment, discover) => panic!("the node stopped: {result:?}"),
+            () = watch => {}
+        }
+        if let Ok(text) = fs::read_to_string(&log) {
+            for pid in text.lines() {
+                let _ = std::process::Command::new("kill").arg(pid).status();
+            }
+        }
     }
 }
