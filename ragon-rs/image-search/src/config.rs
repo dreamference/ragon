@@ -30,7 +30,7 @@ pub const STATE_FILE: &str = "node/sidecars-state.json";
 /// The model's folder name in the node's model store.
 pub const SIGLIP_MODEL_NAME: &str = "siglip-base-patch16-224";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Config {
     pub port: u16,
     pub home: PathBuf,
@@ -42,6 +42,24 @@ pub struct Config {
     pub vision_model: String,
     pub engine_status_file: Option<PathBuf>,
     pub secret: String,
+}
+
+/// `Debug` shows every setting but the shared secret, so a logged or asserted `Config` never leaks it.
+impl std::fmt::Debug for Config {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Config")
+            .field("port", &self.port)
+            .field("home", &self.home)
+            .field("data_dir", &self.data_dir)
+            .field("searxng_url", &self.searxng_url)
+            .field("siglip_url", &self.siglip_url)
+            .field("siglip_model_dir", &self.siglip_model_dir)
+            .field("vision_url", &self.vision_url)
+            .field("vision_model", &self.vision_model)
+            .field("engine_status_file", &self.engine_status_file)
+            .field("secret", &"<redacted>")
+            .finish()
+    }
 }
 
 pub(crate) fn non_empty(env: &BTreeMap<String, String>, key: &str) -> Option<String> {
@@ -191,6 +209,15 @@ mod tests {
         if !cfg!(windows) {
             assert_eq!(c.siglip_model_dir, None);
         }
+    }
+
+    #[test]
+    fn debug_output_does_not_carry_the_secret() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = Config::from_env(&env(&[]), None, Some(dir.path().join("image-search"))).unwrap();
+        let shown = format!("{c:?}");
+        assert!(!shown.contains(&c.secret));
+        assert!(shown.contains("<redacted>"));
     }
 
     #[test]
