@@ -254,7 +254,7 @@ def test_archive_members_cannot_escape(tmp_path: Path) -> None:
 @pytest.mark.skipif(sys.platform == "win32", reason="the fixture makes symlinks")
 @pytest.mark.parametrize("target", TARGETS)
 def test_only_the_windows_bundle_drops_node_bin_links(tmp_path: Path, target: str) -> None:
-    """npm on a Linux runner links node_modules/.bin; a stock Windows account cannot unpack links."""
+    """A Linux npm run links node_modules/.bin; a stock Windows account cannot unpack links."""
     pins, offline = make_fixtures(tmp_path, target)
     bin_dir = offline / "node_modules" / ".bin"
     bin_dir.mkdir()
@@ -271,7 +271,10 @@ def test_only_the_windows_bundle_drops_node_bin_links(tmp_path: Path, target: st
         assert not [m.name for m in members if m.issym() or m.islnk()]
         assert not [m.name for m in members if "/.bin" in m.name]
     else:
-        assert sorted(node_links) == ["node/node_modules/.bin/image-size", "node/node_modules/.bin/sre"]
+        assert sorted(node_links) == [
+            "node/node_modules/.bin/image-size",
+            "node/node_modules/.bin/sre",
+        ]
 
 
 def test_a_windows_bundle_with_any_other_link_is_refused(tmp_path: Path) -> None:
