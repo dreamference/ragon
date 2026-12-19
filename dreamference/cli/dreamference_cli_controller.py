@@ -2102,7 +2102,7 @@ class DreamferenceCLIController:
             choices=("ragon", "sglang"),
             default=None,
             help="Engine to serve the model with (default: server_engine in the config, else the "
-            "model's own: ragon-serve for the default model since 0.9.0; SGLang with `sglang`).",
+            "model's own: ragon-serve for the default model; SGLang with `sglang`).",
         )
         start_server_parser.add_argument(
             "--no-gate",
