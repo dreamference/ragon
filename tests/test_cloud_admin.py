@@ -1,11 +1,11 @@
 """Tests for `ragon-admin cloud` actions, CLI dispatch and Docker gate cloud mounts (row 7)."""
 
-import sys
 import asyncio
 import json
 import os
 import plistlib
 import stat
+import sys
 
 import pytest
 

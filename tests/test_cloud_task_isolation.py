@@ -1,7 +1,7 @@
 """Unit tests for `dreamference.remote.cloud_task_isolation` (RS-1)."""
 
-import sys
 import stat
+import sys
 from pathlib import Path
 
 import pytest

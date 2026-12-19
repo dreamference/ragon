@@ -1,7 +1,7 @@
 """The certificate folders refuse anything that could leak a key or redirect a write."""
 
-import sys
 import os
+import sys
 import threading
 from pathlib import Path
 
