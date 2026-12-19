@@ -22,5 +22,26 @@ The everyday commands and flags:
 | `ragon browser serve`, `ragon browser clear` | Controlled headless browser MCP server started by `ragon` (disabled at `/airgapped on`), and clearing its browser profile |
 | `ragon server start|stop|status`, `ragon audit egress` | Windows and Mac node model-server supervisor controls (on Linux use `ragon-admin server start`), and the loopback egress audit ([Nodes](../nodes/overview.md)) |
 
+### `ragon server` on a Windows or Mac node
+
+`ragon server <start|stop|status|run|install|uninstall>` takes these options (the same text `ragon server` prints when a command is wrong):
+
+| Option | What it does |
+|---|---|
+| `--name N` | The service name (letters, digits, `_` and `-`) |
+| `--state-dir D` | The folder with `status.txt`, `engine.log` and the `stop` file |
+| `--host H`, `--port P` | Where the model server listens |
+| `--wait S`, `--start-timeout S` | Waits in seconds (a number) |
+| `--account A` | The account name to use for the service |
+| `--service` | `run` as the Windows service starts it |
+| `--jobs-dir D` | Also run the node's jobs from this folder (not on macOS) |
+| `--advertise NODE_ID` | Advertise this node on the local network while `run` supervises |
+| `--launchd daemon\|agent` | macOS: install as a LaunchDaemon or a LaunchAgent |
+| `--sidecars-dir D` | The folder of installed sidecar descriptors, which `run` starts and watches |
+
+`ragon server job <submit|list|status|logs|fetched|cancel|exec|runner|prune>` manages the node's jobs (`--jobs-dir D` picks the folder; `ragon server job --help` lists the rest). `ragon server sidecar <start|stop> <id>` and `ragon server sidecar <firewall|prepare>` control the sidecars.
+
+Example: `ragon server status --state-dir D` prints `key: value` lines and exits 0 when the server is healthy, 3 when not.
+
 Configuration and saved sessions live in `~/.ragon` (or `$CODEX_HOME`). If another tool left
 sessions in `~/.codex`, the first run copies them and your settings across, never a cloud sign-in.
