@@ -27,9 +27,13 @@ LOOPBACK: Final[frozenset[str]] = frozenset({"localhost", "127.0.0.1", "::1"})
 MAC_PATH: Final[str] = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin"
 MACH_SERVICES: Final[tuple[str, ...]] = (
     "com.apple.system.opendirectoryd.libinfo", "com.apple.system.notification_center",
-    "com.apple.logd", "com.apple.trustd", "com.apple.SecurityServer",
+    "com.apple.logd", "com.apple.trustd",
     "com.apple.system.logger", "com.apple.bsd.dirhelper",
 )  # fmt: skip
+# No keychain service (`com.apple.SecurityServer`): a task has no use for the user's keychain.
+# Homebrew's own data (databases, caches, logs of the services it runs) stays unreadable; its
+# programs and libraries stay readable.
+UNREADABLE: Final[tuple[str, ...]] = ("/opt/homebrew/var",)
 MAX_PORT: Final[int] = 65535
 DEL: Final[str] = "\x7f"
 DARWIN: Final[str] = "darwin"
@@ -59,7 +63,9 @@ SEATBELT: Final[str] = (
     + """  (subpath (param "WORK")) (subpath (param "HOME")) (literal (param "TOOLS")))
 (allow file-write* (subpath (param "WORK")) (subpath (param "HOME"))
   (literal "/dev/null") (literal "/dev/dtracehelper"))
-(deny network*)
+"""
+    + "".join(f'(deny file-read* (subpath "{path}"))\n' for path in UNREADABLE)
+    + """(deny network*)
 """
 )
 NETWORK_RULE: Final[str] = '(allow network-outbound (remote ip "localhost:{port}"))\n'

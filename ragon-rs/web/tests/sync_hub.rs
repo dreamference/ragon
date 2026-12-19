@@ -348,3 +348,42 @@ async fn sync_probe_answers_structured_off_without_404_or_writing_disk() {
     let (on_status, on_body) = ask(&on_server, "GET", "/api/sync", &on_owner, "").await;
     assert_eq!((on_status, on_body), (StatusCode::OK, json!({ "enabled": true })));
 }
+
+#[tokio::test]
+async fn sync_notices_route_serves_primary_gate_cloud_task_notices() {
+    let (scratch, server) = world("cloud-notices-route", true);
+    let gate_dir = scratch.dir.join("user/.local/state/dreamference/model-gate");
+    std::fs::create_dir_all(&gate_dir).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    std::fs::write(
+        gate_dir.join("cloud-notices.json"),
+        serde_json::to_string(&json!({
+            "seq": 1,
+            "items": [{
+                "id": 1,
+                "task_id": "task_abc123",
+                "node_id": "sec-1",
+                "status": "completed",
+                "environment_label": "acme",
+                "title": "do not leak without preview",
+                "at": now,
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let owner = sign_in(&server).await;
+    let (status, body) = ask(&server, "GET", "/api/sync/notices?after=0", &owner, "").await;
+    assert_eq!(status, StatusCode::OK);
+    let items = body["notices"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["kind"], "cloud_task");
+    assert_eq!(items[0]["text"], "Cloud task done: acme (task_abc123) · open");
+    let latest = body["latest"].as_u64().unwrap();
+    let (_, again) = ask(&server, "GET", &format!("/api/sync/notices?after={latest}"), &owner, "").await;
+    assert_eq!(again["notices"], json!([]));
+}

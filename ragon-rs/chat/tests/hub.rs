@@ -122,6 +122,10 @@ fn rig_with(tag: &str, script: Script, airgap: Box<dyn Fn() -> bool + Send>, twe
                             json!({ "notices": [{ "seq": 4, "text": "Turn finished: Old" }], "latest": 4 })
                         } else if path.ends_with("after=4") {
                             json!({ "notices": [{ "seq": 5, "thread": "t", "device": "lap", "kind": "approval", "text": "Approval needed: Fix the login" }], "latest": 5 })
+                        } else if path.ends_with("after=10") {
+                            json!({ "notices": [{ "seq": 11, "thread": "task_1", "device": "sec-1", "kind": "cloud_task", "text": "Cloud task done: acme (task_1) · open" }], "latest": 11 })
+                        } else if path.ends_with("after=11") {
+                            json!({ "notices": [], "latest": 11 })
                         } else {
                             json!({ "notices": [], "latest": 5 })
                         }
@@ -1135,6 +1139,35 @@ async fn a_sync_notice_is_passed_on_once_to_the_messengers_named() {
         assert!(!matches!(&out, Outbound::Notice { text, .. } if text.contains("Approval needed") || text.contains("Turn finished")), "Telegram only when named");
     }
     assert_eq!(std::fs::read_to_string(rig.dir.join("sync-notice-seen")).unwrap(), "5");
+}
+
+#[tokio::test]
+async fn a_cloud_task_notice_is_passed_on_once_through_the_bridge_outbound_path() {
+    let mut rig = rig("cloud-task-notices", default_script(), false, |config| {
+        let _ = std::fs::create_dir_all(&config.dir);
+        std::fs::write(config.dir.join("sync-notice-seen"), "10").unwrap();
+        config.report_interval = Duration::from_millis(150);
+    });
+    rig.inbound.send(text("matrix:!r:x", "hello")).unwrap();
+    rig.inbound.send(text(CHAT, "hello")).unwrap();
+    settle().await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let mut passed = Vec::new();
+    while let Ok(out) = rig.matrix.try_recv() {
+        if let Outbound::Notice { text, .. } = out
+            && text.contains("Cloud task done")
+        {
+            passed.push(text);
+        }
+    }
+    assert_eq!(
+        passed,
+        ["Cloud task done: acme (task_1) · open (open Other devices in Ragon)"]
+    );
+    while let Ok(out) = rig.telegram.try_recv() {
+        assert!(!matches!(&out, Outbound::Notice { text, .. } if text.contains("Cloud task done")));
+    }
+    assert_eq!(std::fs::read_to_string(rig.dir.join("sync-notice-seen")).unwrap(), "11");
 }
 
 /// Pending Mini App launch-pair requests (`GET /api/telegram/pending-pairs`, CHAT_REPOS §12.1 G2)

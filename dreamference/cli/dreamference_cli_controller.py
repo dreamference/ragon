@@ -82,6 +82,15 @@ BENCHMARK_SERVER_POINTER: Final[str] = (
 PROFILE_BINARY_NAME: Final[str] = "ragon-profile"
 # `ragon-admin remote` (dreamference/remote/).
 REMOTE_COMMAND: Final[str] = "remote"
+CLOUD_COMMAND: Final[str] = "cloud"
+_CLOUD_ON: Final[str] = "on"
+_CLOUD_OFF: Final[str] = "off"
+_CLOUD_STATUS: Final[str] = "status"
+_CLOUD_TICK: Final[str] = "tick"
+_CLOUD_ENVS: Final[str] = "environments"
+_CLOUD_ADD: Final[str] = "add"
+_CLOUD_LIST: Final[str] = "list"
+_CLOUD_REMOVE: Final[str] = "remove"
 # Literals the argument dispatch compares against, named once.
 _SERVER_ERROR_MARKER: Final[str] = "391"
 _ARG_ANTARTIFACT: Final[str] = "<antArtifact"
@@ -3288,6 +3297,7 @@ class DreamferenceCLIController:
         web_public_subparsers.add_parser(
             "renew", help="What the renewal timer runs: renew when due, send the expiry notice"
         )
+        cloud_parser = cls._add_cloud_parser(subparsers)
 
         # Kept on the parser so run_cli can print a group's help when no subcommand is given.
         # Without it `ragon-admin server` (or clear, model, …) matched no branch and exited 0
@@ -3309,6 +3319,7 @@ class DreamferenceCLIController:
             "voice": (voice_parser, "voice_command"),
             "matrix": (matrix_parser, "matrix_command"),
             "remote": (remote_parser, "remote_command"),
+            CLOUD_COMMAND: (cloud_parser, "cloud_command"),
         }
         if diffusion_model_parser is not None:
             parser.command_groups["diffusion-model"] = (  # type: ignore[attr-defined]
@@ -3316,6 +3327,99 @@ class DreamferenceCLIController:
                 "diffusion_model_command",
             )
         return parser
+
+    @classmethod
+    def _add_cloud_parser(
+        cls,
+        subparsers: "argparse._SubParsersAction[argparse.ArgumentParser]",
+    ) -> argparse.ArgumentParser:
+        """Add `ragon-admin cloud` subcommands (`on`, `off`, `status`, `tick`, `environments`).
+
+        Args:
+            subparsers: Top-level subparsers action.
+
+        Returns:
+            argparse.ArgumentParser: The `cloud` group parser.
+        """
+        cloud_parser = subparsers.add_parser(
+            CLOUD_COMMAND,
+            help="Turn cloud tasks on or off on this node and manage task environments",
+        )
+        subs = cloud_parser.add_subparsers(dest="cloud_command")
+        for verb, desc in (
+            (_CLOUD_ON, "Enable cloud tasks on this node's gate"),
+            (_CLOUD_OFF, "Disable cloud tasks on this node's gate"),
+            (_CLOUD_STATUS, "Show cloud-task switch, role, environments and queues"),
+            (_CLOUD_TICK, "Claim waiting spooled jobs and retry held reports once"),
+        ):
+            sub = subs.add_parser(verb, help=desc)
+            sub.add_argument("--json", action="store_true", help="Emit JSON output")
+        env_parser = subs.add_parser(_CLOUD_ENVS, help="Manage primary cloud-task environments")
+        env_subs = env_parser.add_subparsers(dest="cloud_env_command")
+        add_p = env_subs.add_parser(_CLOUD_ADD, help="Register a named git repository environment")
+        add_p.add_argument("label", help="Environment label")
+        add_p.add_argument("repo_url", help="Remote git repository URL")
+        add_p.add_argument("--setup", default="", help="Optional bounded setup script")
+        add_p.add_argument("--json", action="store_true", help="Emit JSON output")
+        list_p = env_subs.add_parser(_CLOUD_LIST, help="List registered environments")
+        list_p.add_argument("--json", action="store_true", help="Emit JSON output")
+        rm_p = env_subs.add_parser(_CLOUD_REMOVE, help="Remove an unused environment")
+        rm_p.add_argument("env_id", help="Environment identifier (env_<hex>)")
+        rm_p.add_argument("--json", action="store_true", help="Emit JSON output")
+        return cloud_parser
+
+    @classmethod
+    def _run_cloud_cli(cls, args: argparse.Namespace) -> int:
+        """Dispatch `ragon-admin cloud` subcommands and print the outcome."""
+        import json
+
+        from dreamference.admin import cloud_actions
+
+        verb = getattr(args, "cloud_command", None) or ""
+        if verb in (_CLOUD_ON, _CLOUD_OFF):
+            code, doc = cloud_actions.set_cloud_enabled(verb == _CLOUD_ON)
+            if code == 0:
+                timer = cloud_actions.ConsumerTimer.switch(verb == _CLOUD_ON)
+                doc["consumer_timer"] = timer
+                if timer == cloud_actions.TIMER_FAILED:
+                    # Nothing would claim the jobs: undo the switch instead of saying "on".
+                    cloud_actions.set_cloud_enabled(False)
+                    code = 1
+                    doc.update(
+                        ok=False,
+                        enabled=False,
+                        error="The job consumer's timer did not start; cloud tasks stay off.",
+                    )
+        elif verb == _CLOUD_STATUS:
+            code, doc = cloud_actions.cloud_status()
+        elif verb == _CLOUD_TICK:
+            code, doc = cloud_actions.consumer_tick()
+        elif verb == _CLOUD_ENVS:
+            code, doc = cls._run_cloud_env_cli(args)
+        else:
+            print("usage: ragon-admin cloud {on,off,status,tick,environments}")
+            return 2
+        if getattr(args, "json", False):
+            print(json.dumps(doc))
+        elif not doc.get("ok"):
+            print(f"error: {doc.get('error', 'cloud command failed')}")
+        else:
+            print(json.dumps(doc, indent=2))
+        return code
+
+    @staticmethod
+    def _run_cloud_env_cli(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
+        """Dispatch `ragon-admin cloud environments {add,list,remove}`."""
+        from dreamference.admin import cloud_actions
+
+        sub = getattr(args, "cloud_env_command", None) or ""
+        if sub == _CLOUD_ADD:
+            return cloud_actions.environment_add(args.label, args.repo_url, args.setup)
+        if sub == _CLOUD_LIST:
+            return cloud_actions.environment_list()
+        if sub == _CLOUD_REMOVE:
+            return cloud_actions.environment_remove(args.env_id)
+        return 2, {"ok": False, "error": "usage: ragon-admin cloud environments {add,list,remove}"}
 
     @classmethod
     def _add_browser_parser(
@@ -5677,6 +5781,9 @@ class DreamferenceCLIController:
                 )
                 sys.exit(2)
             sys.exit(action())
+
+        elif args.command == CLOUD_COMMAND:
+            sys.exit(cls._run_cloud_cli(args))
 
         elif args.command == _ARG_WEB and getattr(args, "web_command", None) == _ARG_PUBLIC:
             sys.exit(cls._web_public(args))

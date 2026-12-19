@@ -234,6 +234,15 @@ def test_seatbelt_network_names_loopback_only_never_every_host(tmp_path):
     assert "*:" not in profile and "mDNSResponder" not in profile  # no any-host, no DNS socket
 
 
+def test_seatbelt_keeps_homebrew_data_and_the_keychain_out_of_reach(tmp_path):
+    argv = plat.seatbelt_argv(space(tmp_path), ["x"], port=None, tools="/usr", exists=YES)
+    profile = argv[argv.index("-p") + 1]
+    assert "com.apple.SecurityServer" not in profile
+    # Seatbelt takes the last rule that matches: the deny comes after the read allowance.
+    deny = profile.index('(deny file-read* (subpath "/opt/homebrew/var"))')
+    assert deny > profile.index("(allow file-read*\n") and '(subpath "/opt/homebrew")' in profile
+
+
 def test_seatbelt_has_no_bare_mach_lookup_or_process_exec(tmp_path):
     argv = plat.seatbelt_argv(space(tmp_path), ["x"], port=None, tools="/usr", exists=YES)
     profile = argv[argv.index("-p") + 1]

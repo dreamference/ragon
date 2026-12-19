@@ -58,6 +58,8 @@ pub const EVENT_CAP: usize = 256 << 10;
 pub const TEXT_CAP: usize = 100_000;
 /// Notices kept.
 const NOTICES: usize = 200;
+/// Largest primary gate `cloud-notices.json` file read.
+const CLOUD_NOTICES_CAP: u64 = 256 << 10;
 /// Commands remembered after they were answered, for their senders to read.
 const DONE_KEPT: usize = 500;
 
@@ -195,6 +197,7 @@ pub struct Notice {
 struct Inner {
     seq: u64,
     next_command: u64,
+    cloud_seen: u64,
     threads: HashMap<String, ThreadLive>,
     hosts: HashMap<String, Host>,
     commands: Vec<Command>,
@@ -223,24 +226,37 @@ pub struct Presence {
 }
 
 /// The hub's live state. In memory but for the offline queue, which is `queue.json` in the hub's
-/// folder.
+/// folder, plus the primary gate's `cloud-notices.json` when configured.
 #[derive(Debug)]
 pub struct Live {
     queue_file: PathBuf,
+    cloud_notices_file: Option<PathBuf>,
+    preview_config: Option<PathBuf>,
     inner: Mutex<Inner>,
     changed: tokio::sync::watch::Sender<u64>,
 }
 
 impl Live {
     pub fn new(hub_dir: PathBuf) -> Live {
+        Self::with_cloud_notices(hub_dir, None, None)
+    }
+
+    pub fn with_cloud_notices(
+        hub_dir: PathBuf,
+        cloud_notices_file: Option<PathBuf>,
+        preview_config: Option<PathBuf>,
+    ) -> Live {
         let queue_file = hub_dir.join("queue.json");
         let mut inner = Inner::default();
         if let Some(queued) = std::fs::read_to_string(&queue_file).ok().and_then(|text| serde_json::from_str::<Vec<Command>>(&text).ok()) {
             inner.next_command = queued.iter().map(|command| command.id).max().unwrap_or(0);
             inner.commands = queued;
         }
+        if let Some(path) = cloud_notices_file.as_deref() {
+            inner.cloud_seen = stale_cloud_cursor(path, now_secs());
+        }
         let (changed, _) = tokio::sync::watch::channel(0);
-        Live { queue_file, inner: Mutex::new(inner), changed }
+        Live { queue_file, cloud_notices_file, preview_config, inner: Mutex::new(inner), changed }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -578,11 +594,53 @@ impl Live {
 
     /// Notices after `after`, and the newest number.
     pub fn notices(&self, after: u64) -> (Vec<Notice>, u64) {
-        let inner = self.lock();
+        let mut inner = self.lock();
+        self.ingest_cloud_notices(&mut inner);
         let latest = inner.notices.back().map_or(0, |notice| notice.seq);
         // A cursor past this run's numbers is from before a restart: every notice since is new.
         let after = if after > inner.seq { 0 } else { after };
         (inner.notices.iter().filter(|notice| notice.seq > after).cloned().collect(), latest)
+    }
+
+    fn ingest_cloud_notices(&self, inner: &mut Inner) {
+        let Some(path) = self.cloud_notices_file.as_deref() else { return };
+        let Some((file_seq, items)) = read_cloud_notices(path) else { return };
+        if file_seq < inner.cloud_seen {
+            inner.cloud_seen = 0;
+        }
+        let preview = notify_preview_enabled(self.preview_config.as_deref());
+        for item in items {
+            let Some(id) = item.get("id").and_then(Value::as_u64) else { continue };
+            if id <= inner.cloud_seen {
+                continue;
+            }
+            inner.cloud_seen = id;
+            let Some(task_id) = item.get("task_id").and_then(Value::as_str).filter(|s| !s.is_empty()) else { continue };
+            let device = item.get("node_id").and_then(Value::as_str).unwrap_or_default().to_string();
+            let status = item.get("status").and_then(Value::as_str).unwrap_or("completed");
+            let env = item.get("environment_label").and_then(Value::as_str).unwrap_or_default().trim();
+            let title = item.get("title").and_then(Value::as_str).unwrap_or_default().trim();
+            let verb = if status == "failed" { "Cloud task failed" } else { "Cloud task done" };
+            let text = if preview && !title.is_empty() {
+                format!("{verb}: {title} · open")
+            } else if !env.is_empty() {
+                format!("{verb}: {env} ({task_id}) · open")
+            } else {
+                format!("{verb}: {task_id} · open")
+            };
+            self.bump(inner);
+            let seq = inner.seq;
+            inner.notices.push_back(Notice {
+                seq,
+                thread: task_id.to_string(),
+                device,
+                kind: "cloud_task".to_string(),
+                text,
+            });
+            while inner.notices.len() > NOTICES {
+                inner.notices.pop_front();
+            }
+        }
     }
 
     /// Forgets a deleted thread.
@@ -593,6 +651,42 @@ impl Live {
         self.save_queue(&inner);
         self.bump(&mut inner);
     }
+}
+
+fn read_cloud_notices(path: &std::path::Path) -> Option<(u64, Vec<Value>)> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > CLOUD_NOTICES_CAP {
+        return None;
+    }
+    let raw = std::fs::read_to_string(path).ok()?;
+    let doc: Value = serde_json::from_str(&raw).ok()?;
+    let seq = doc.get("seq").and_then(Value::as_u64)?;
+    let items = doc.get("items").and_then(Value::as_array)?.clone();
+    Some((seq, items))
+}
+
+fn stale_cloud_cursor(path: &std::path::Path, now: u64) -> u64 {
+    let Some((_, items)) = read_cloud_notices(path) else { return 0 };
+    let window = NOTICE_EVERY.as_secs();
+    items
+        .iter()
+        .filter(|item| {
+            let at = item.get("at").and_then(Value::as_f64).unwrap_or(0.0);
+            at <= 0.0 || now.saturating_sub(at as u64) > window
+        })
+        .filter_map(|item| item.get("id").and_then(Value::as_u64))
+        .max()
+        .unwrap_or(0)
+}
+
+fn notify_preview_enabled(path: Option<&std::path::Path>) -> bool {
+    let Some(path) = path else { return false };
+    let Ok(raw) = std::fs::read_to_string(path) else { return false };
+    let Ok(doc) = toml::from_str::<toml::Value>(&raw) else { return false };
+    doc.get("sync")
+        .and_then(|sync| sync.get("notify_preview"))
+        .and_then(toml::Value::as_bool)
+        .unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -1073,5 +1167,79 @@ mod tests {
         assert!(live.command_state(queued.id).is_none(), "a message queued for a deleted thread is dropped");
         assert_eq!(live.command_state(taken.id).unwrap().state, "delivered", "one the host already has is its to answer");
         assert!(live.follow(T, 0).events.is_empty() && live.follow(T, 0).pending.is_empty());
+    }
+
+    #[test]
+    fn cloud_task_notices_hide_prompt_title_unless_notify_preview_is_on_and_skip_stale_history() {
+        let dir = scratch("cloud-notices");
+        let notices_file = dir.join("cloud-notices.json");
+        let config_file = dir.join("config.toml");
+        let now = now_secs();
+        std::fs::write(
+            &notices_file,
+            serde_json::to_string(&json!({
+                "seq": 2,
+                "items": [
+                    {
+                        "id": 1,
+                        "task_id": "task_old",
+                        "node_id": "sec-1",
+                        "status": "completed",
+                        "environment_label": "acme",
+                        "title": "old secret prompt",
+                        "at": now.saturating_sub(900),
+                    },
+                    {
+                        "id": 2,
+                        "task_id": "task_fresh",
+                        "node_id": "sec-1",
+                        "status": "completed",
+                        "environment_label": "acme",
+                        "title": "secret prompt title",
+                        "at": now,
+                    }
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let live = Live::with_cloud_notices(
+            dir.join("hub"),
+            Some(notices_file.clone()),
+            Some(config_file.clone()),
+        );
+        let (first, cursor) = live.notices(0);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].kind, "cloud_task");
+        assert_eq!(first[0].thread, "task_fresh");
+        assert_eq!(first[0].text, "Cloud task done: acme (task_fresh) · open");
+        assert!(!first[0].text.contains("secret prompt"));
+        assert!(live.notices(cursor).0.is_empty());
+
+        std::fs::write(&config_file, "[sync]\nnotify_preview = true\n").unwrap();
+        std::fs::write(
+            &notices_file,
+            serde_json::to_string(&json!({
+                "seq": 3,
+                "items": [
+                    {
+                        "id": 3,
+                        "task_id": "task_preview",
+                        "node_id": "sec-2",
+                        "status": "failed",
+                        "environment_label": "acme",
+                        "title": "fix the flaky login",
+                        "at": now,
+                    }
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let (second, next_cursor) = live.notices(cursor);
+        assert_eq!(second.len(), 1);
+        assert_eq!(second[0].text, "Cloud task failed: fix the flaky login · open");
+        assert!(live.notices(next_cursor).0.is_empty());
     }
 }
