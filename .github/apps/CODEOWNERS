@@ -717,3 +717,4 @@
 /desktop/ui/src/slowerMode.ts                @dreamference/desktop
 /desktop/ui/src/slowerMode.test.ts           @dreamference/desktop
 /tests/test_ask_conformance_fixture.py        @dreamference/quality
+/tests/test_model_gate_control_content_length.py @dreamference/models @dreamference/nodes
