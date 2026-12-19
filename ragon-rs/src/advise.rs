@@ -60,20 +60,23 @@ pub fn run_cli(args: &[String]) -> i32 {
 /// Launcher glue: the browse is the real mDNS one, so only the pure parts are tested (tests/resolve.rs).
 fn status(env: &ragon_advise::Env) -> String {
     use ragon_advise::resolve;
+    use crate::node::Browser;
     let config = std::env::var("RAGON_ADVISOR_NODE").ok().filter(|v| !v.trim().is_empty());
     let remembered = resolve::recall(&env.home);
-    let browse = || -> Vec<resolve::Peer> {
-        use crate::node::Browser;
-        crate::node::MdnsBrowser
-            .browse(None)
-            .into_iter()
-            .map(|advert| resolve::Peer { name: advert.node.name.clone(), url: advert.node.model_url(), advisor: advert.advisor })
-            .collect()
-    };
-    let inputs = resolve::Inputs { config_node: config.as_deref(), remembered: remembered.as_deref(), paired: &[], browse: &browse };
+    // One bounded browse. An advertisement is unauthenticated (AD1 F1): only a node whose identity
+    // is pinned (it is paired) can be the advisor; any other advertiser is a suggestion to pair.
+    let adverts = crate::node::MdnsBrowser.browse(None);
+    let codex_home = ragon_airgapped::codex_home();
+    let is_paired = |id: &str| codex_home.as_deref().is_some_and(|home| !id.trim().is_empty() && crate::auth::pin::path(home, id).is_file());
+    let peer = |advert: &crate::node::Advert| resolve::Peer { name: advert.node.name.clone(), url: advert.node.model_url(), advisor: advert.advisor };
+    let paired: Vec<resolve::Peer> = adverts.iter().filter(|advert| is_paired(&advert.node.node)).map(peer).collect();
+    let unpaired: Vec<resolve::Peer> = adverts.iter().filter(|advert| !is_paired(&advert.node.node)).map(peer).collect();
+    let browse = || unpaired.clone();
+    let inputs = resolve::Inputs { config_node: config.as_deref(), remembered: remembered.as_deref(), paired: &paired, browse: &browse };
     let resolved = resolve::resolve(&inputs);
     if let Some(found) = &resolved {
         resolve::remember(&env.home, &found.peer.name);
     }
-    resolve::status(resolved.as_ref(), env.level)
+    let suggestion = if resolved.is_none() { resolve::suggest(&inputs) } else { None };
+    resolve::status_with(resolved.as_ref(), env.level, suggestion.as_ref())
 }
