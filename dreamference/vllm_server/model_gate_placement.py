@@ -53,6 +53,8 @@ PLACEMENT_FILE: Final[str] = "placement.json"
 MAINTENANCE_FILE: Final[str] = "maintenance.json"
 MODELS_FILE: Final[str] = "account-models.json"
 LAST_FILE: Final[str] = "placement-last.json"
+# The writable sub-mount of the gate's read-only state folder (same name as the cloud store).
+STORE_DIR: Final[str] = "cloud-store"
 PLACE_PATH: Final[str] = "/ragon/v1/sessions/place"
 STATUS_PATH: Final[str] = "/ragon/v1/sessions/status"
 # The user's own view of placement and the one-shot choice of a node (account bearer, primary only).
@@ -607,11 +609,16 @@ class GatePlacement:
 
     # -- the primary's rule ----------------------------------------------------------------
 
+    def store_dir(self) -> Path:
+        """The writable sub-mount of a read-only gate state folder when it exists, else the folder."""
+        sub = self.state_dir / STORE_DIR
+        return sub if sub.is_dir() and not sub.is_symlink() else self.state_dir
+
     def last_table(self) -> dict[str, str]:
         """Where each account last attached (kept in a file, so a restart keeps it)."""
         if self.last is None:
             try:
-                data = self.read_state(self.state_dir / LAST_FILE)
+                data = self.read_state(self.store_dir() / LAST_FILE)
             except (OSError, ValueError, RecursionError):
                 data = {}
             self.last = (
@@ -628,10 +635,10 @@ class GatePlacement:
         while len(table) >= TABLE_LIMIT:
             table.pop(next(iter(table)))
         table[user] = node_id
-        target = self.state_dir / LAST_FILE
+        target = self.store_dir() / LAST_FILE
         with (
             contextlib.suppress(OSError),
-            tempfile.NamedTemporaryFile(mode="w", dir=self.state_dir, delete=False) as staging,
+            tempfile.NamedTemporaryFile(mode="w", dir=target.parent, delete=False) as staging,
         ):
             try:
                 json.dump(table, staging)

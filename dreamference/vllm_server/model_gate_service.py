@@ -1439,7 +1439,7 @@ class ModelGateService:
             return spare.pop() if node_id == home and spare else await dialer.open(node_id)
 
         if self.pause_registry is None:
-            self.pause_registry = module.PauseRegistry(self.state_dir)
+            self.pause_registry = self.open_pause_registry(module)
         if self.pause_registry.problem:
             self.log(f"router: {self.pause_registry.problem}")
         settings = module.Settings(
@@ -1472,6 +1472,10 @@ class ModelGateService:
             for left in spare:
                 await left.close()
             await client.close()
+
+    def open_pause_registry(self, module: Any) -> Any:  # noqa: ANN401
+        """The pause registry, kept in the writable store when the state folder is read-only."""
+        return module.PauseRegistry(str(self.placement.store_dir()))
 
     def start_couriers(self, module: Any, config: "Config", user: str) -> None:  # noqa: ANN401
         """Delivers, per gone connection and node, the input a user left for a paused node.

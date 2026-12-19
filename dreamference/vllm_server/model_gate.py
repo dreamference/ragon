@@ -202,7 +202,7 @@ class ModelGate:
 
     @classmethod
     def cloud_mounts(cls) -> list[str]:
-        """Writable sub-mounts for cloud task state and spool when `cloud.json` is enabled.
+        """Writable sub-mounts: the store always, the cloud spool when `cloud.json` is enabled.
 
         The gate root itself stays `:ro` so the container cannot modify its own service files.
 
@@ -211,10 +211,11 @@ class ModelGate:
         """
         from dreamference.vllm_server.model_gate_cloud import SPOOL_DIR, STORE_DIR, CloudTasks
 
-        if not CloudTasks(str(GATE_DIR)).enabled():
-            return []
+        enabled = CloudTasks(str(GATE_DIR)).enabled()
         mounts: list[str] = []
-        for sub in (STORE_DIR, SPOOL_DIR):
+        # The store holds what must survive a restart (the router's paused nodes, the last-attach
+        # table, cloud state), so it is mounted whether cloud tasks are on or not.
+        for sub in (STORE_DIR, SPOOL_DIR) if enabled else (STORE_DIR,):
             host_dir = GATE_DIR / sub
             try:
                 host_dir.mkdir(parents=True, mode=PRIVATE_DIR_MODE, exist_ok=True)
