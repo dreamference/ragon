@@ -2279,6 +2279,28 @@ def test_a_thread_request_must_name_its_thread_in_the_field_its_version_reads(me
     assert run(go()) is None
 
 
+@pytest.mark.parametrize(
+    ("method", "params"),
+    [
+        ("execCommandApproval", {"conversationId": "B-t1"}),
+        ("item/commandExecution/requestApproval", {"threadId": "B-t1"}),
+    ],
+)
+def test_the_holder_raises_a_thread_request_named_in_its_versions_field(method, params):
+    async def go():
+        home = SimNode("A", [thread("a1", 10)])
+        liar = LyingNode("B")
+        rig = Rig({"A": home, "B": liar}, place=lambda _p: asyncio.sleep(0, "B"))
+        async with rig:
+            await rig.start()
+            await rig.driver.call("thread/start", {})
+            await liar.say({"id": "r1", "method": method, "params": params})
+            return await seen(rig.driver, lambda m: m.get("method") == method)
+
+    passed = run(go())
+    assert passed is not None and passed["params"] == params
+
+
 @pytest.mark.parametrize("params", [{"threadId": "", "conversationId": "a1"}, {"threadId": 3}])
 def test_a_client_request_with_a_malformed_thread_field_is_refused(params):
     async def go():
