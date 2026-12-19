@@ -215,3 +215,25 @@ def test_signal_setup_start_stop_trust_remove_and_delivery(
     assert deliv_ans["ok"] is True
     assert deliv_ans["fields"]["mode"] == "edit"
     assert calls[-1][0] == ["/bin/ragon-stub", "signal", "delivery", "edit", "--name", "work"]
+
+
+def test_signal_trust_with_a_padded_instance_name_checks_the_instance_it_trusts(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    root = _seed_signal_root(tmp_path)
+    status = root / "run/ragon-signal-work/status.json"
+    status.write_text(json.dumps({"untrustedIdentities": ["work-aci-9"]}), encoding="utf-8")
+    monkeypatch.setattr(AdminSignalServerActions, "SIGNAL_ROOT", root)
+    monkeypatch.setattr(
+        AdminSignalServerActions, "_ragon_executable", staticmethod(lambda: "/bin/ragon-stub")
+    )
+    calls: list[list[str]] = []
+
+    def _fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        calls.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, returncode=0, stdout=b"ok\n", stderr=b"")
+
+    monkeypatch.setattr("dreamference.admin.signal_server_actions.subprocess.run", _fake_run)
+    answer = AdminSignalServerActions.signal_trust({"name": " work ", "identity": "work-aci-9"})
+    assert answer["ok"] is True
+    assert calls[-1] == ["/bin/ragon-stub", "signal", "trust", "--name", "work"]

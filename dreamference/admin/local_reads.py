@@ -669,6 +669,8 @@ class AdminLocalReads:
             freed = _bounded_dir_bytes(cache_tmp)
             if cache_tmp.is_dir() and not cache_tmp.is_symlink():
                 shutil.rmtree(cache_tmp, ignore_errors=True)
+                # The removal ignores its errors: count only what is really gone.
+                freed = max(0, freed - _bounded_dir_bytes(cache_tmp))
         elif kind == CLEAN_ROTATED_LOGS:
             freed = cls._clean_rotated_logs(_state_dir() / "logs")
         elif kind == CLEAN_UNUSED_IMAGES:
