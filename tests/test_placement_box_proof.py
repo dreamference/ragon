@@ -188,3 +188,20 @@ def test_a_stopped_gate_is_started_again_after_an_interruption(monkeypatch):
     assert fleet.up["node-a"] is True
     assert "interrupted" in proof.failed
     assert proof.stopped == []
+
+
+def test_a_gate_whose_stop_timed_out_is_started_again(monkeypatch):
+    # The stop reached the node but ssh gave up waiting (code 124): the gate is down all the same.
+    monkeypatch.setattr(proof_script.time, "sleep", lambda _s: None)
+    fleet = Fleet()
+
+    def run(argv, timeout):
+        done = fleet.run(argv, timeout)
+        if argv[0] == "ssh" and argv[-1].split()[2] == "stop":
+            return proof_script.Result(124, "")
+        return done
+
+    args = [*ARGS, "--cases", "closed-gate"]
+    proof = proof_script.Proof(proof_script.parse(args), run=run, session=fleet.session)
+    assert proof_script.main(args, proof) == 1
+    assert fleet.up["node-b"] is True

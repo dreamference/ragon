@@ -155,9 +155,11 @@ class Proof:
     def gate(self, host: str, action: str) -> Result:
         """Stops, starts or queries the model gate on a node; remembers what it stopped."""
         command = self.args.gate_command.format(action=action, unit=self.args.gate_unit)
-        result = self.ssh(host, command)
-        if action == STOP and result.code == 0 and host not in self.stopped:
+        # Remembered before the command runs and whatever it answers: a stop that timed out over
+        # ssh may still have reached the node, and a start of a gate that runs is harmless.
+        if action == STOP and host not in self.stopped:
             self.stopped.append(host)
+        result = self.ssh(host, command)
         if action == START and result.code == 0 and host in self.stopped:
             self.stopped.remove(host)
         return result
