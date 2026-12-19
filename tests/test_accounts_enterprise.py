@@ -295,6 +295,10 @@ def test_switching_off_refuses_a_sign_in_under_way(node):
         ({"exp": None}, "no-exp"),
         ({"exp": True}, "no-exp"),
         ({"iat": None}, "no-iat"),
+        ({"exp": float("nan")}, "no-exp"),
+        ({"exp": float("inf")}, "no-exp"),
+        ({"iat": float("nan")}, "no-iat"),
+        ({"nbf": float("nan")}, "no-nbf"),
     ],
 )
 def test_wrong_claims_are_refused(node, claims, reason):
