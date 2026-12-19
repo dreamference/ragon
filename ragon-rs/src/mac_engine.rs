@@ -452,6 +452,7 @@ mod tests {
 
     #[test]
     fn the_slower_mode_label_is_left_for_the_ui_and_removed_when_it_no_longer_applies() {
+        use serde_json::json;
         let dir = std::env::temp_dir().join(format!("slower-mode-file-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let line = slower_mode_line(&json!({"gpu_path": "fallback", "sessions": 1}));
