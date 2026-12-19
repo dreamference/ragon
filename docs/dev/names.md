@@ -19,4 +19,4 @@ dependency; no other crate builds against it. Tests: `cargo test --release` in `
   line per name, TTL 60). A provider adapter is a later row.
 - **Node:** `client::run` handles `claim <name> --address <ip>`, `update --address <ip>`, `release`; it
   refuses at `/airgapped on` before connecting and says names are public first. Wiring it under
-  `ragon-admin web public name ...` belongs to PW1 (the command group does not exist yet).
+  `ragon-admin web public name ...` belongs to PW1 (`ragon-admin web public` exists, but has no `name` subcommand yet).
