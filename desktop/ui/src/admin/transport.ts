@@ -180,6 +180,10 @@ export const needsStepUp = (answer: Result | StepUpRequired): answer is StepUpRe
 export class AdminAnswerError extends Error {
   constructor(message: string, readonly status: number, readonly needsPassword = false, readonly refused?: string) { super(message); }
 }
+/** The page has no Web Crypto (a plain-http origin that is not loopback): the step-up hash cannot be built, so nothing is sent. */
+export class InsecureOriginError extends Error {
+  constructor() { super("Web Crypto is unavailable on this origin"); }
+}
 export type ReadAction = "audit.search" | "audit.export" | "dashboard.summary" | "metrics.history" | "alerts.list";
 export interface AdminTransport {
   nodes: NodeInfo[];

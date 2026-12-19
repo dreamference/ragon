@@ -253,6 +253,7 @@ export const en = localized({
     locked: "Nothing was changed: too many wrong passwords. Try again in ten minutes.",
     noPassword: "Nothing was changed: your account has no password to check. Set one on your Account page first.",
     unavailable: "Nothing was changed: your password could not be checked right now. Try again shortly.",
+    insecureOrigin: "Nothing was changed: this page was opened over plain http, where the browser cannot prepare the password check. Open this node at its https address, or on the node itself, and try again.",
   },
   nameCheck: (node: string) => msg("Type {node} to confirm.", { node }),
   disconnect: (node: string) => msg("Your connection to {node} will drop. The page reconnects when it is back.", { node }),
