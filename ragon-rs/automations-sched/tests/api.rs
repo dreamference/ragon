@@ -169,7 +169,7 @@ fn runs_actions_and_reports() {
     assert_eq!(call(&rig, "POST", "/api/automations/runs/run-1/pin", &[], Value::Null).body["run"]["pinned"], true);
     assert_eq!(call(&rig, "POST", "/api/automations/runs/run-1/archive", &[], Value::Null).body["run"]["archived"], true);
     assert_eq!(call(&rig, "POST", "/api/automations/runs/run-9/read", &[], Value::Null).status, 404);
-    assert_eq!(call(&rig, "POST", "/api/automations/runs/run-1/apply", &[], Value::Null).status, 501);
+    assert_eq!(call(&rig, "POST", "/api/automations/runs/run-1/apply", &[], Value::Null).status, 409);
 
     // Default notify = findings: only run-1.
     let reports = call(&rig, "GET", "/api/automations/reports", &[], Value::Null);
@@ -384,4 +384,102 @@ fn primary_adapter_validates_local_mutations_patch_owner_and_owners_id() {
     assert_eq!(call_primary(&rig, &clean_peers, "POST", "/api/automations/owners/other", json!({})).status, 404);
     assert_eq!(call_primary(&rig, &clean_peers, "DELETE", "/api/automations/owners", Value::Null).status, 200);
     assert!(rig.store.load("owners").is_err());
+}
+
+fn git_cmd(dir: &std::path::Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=Ragon", "-c", "user.email=ragon@localhost", "-c", "commit.gpgsign=false"])
+        .args(args)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .expect("git");
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+#[test]
+fn apply_diff_and_discard_with_snapshot() {
+    let rig = rig();
+    let work = TempDir::new().unwrap();
+    let repo = work.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git_cmd(&repo, &["init", "-q"]);
+    std::fs::write(repo.join("lib.rs"), "pub fn answer() -> i32 { 41 }\n").unwrap();
+    git_cmd(&repo, &["add", "-A"]);
+    git_cmd(&repo, &["commit", "-q", "-m", "initial"]);
+
+    let mut auto = standalone("fix-answer");
+    auto["cwds"] = json!([repo.to_string_lossy()]);
+    assert_eq!(call(&rig, "POST", "/api/automations", &[], auto).status, 201);
+
+    let wt = work.path().join("wt-run-42");
+    let branch = "automation/fix-answer/run-42";
+    git_cmd(&repo, &["worktree", "add", "-q", wt.to_str().unwrap(), "-b", branch, "HEAD"]);
+    // Uncommitted tracked edit + untracked file in the run's worktree (§4.4 step 7: nothing committed).
+    std::fs::write(wt.join("lib.rs"), "pub fn answer() -> i32 { 42 }\n").unwrap();
+    std::fs::write(wt.join("notes.txt"), "added note\n").unwrap();
+
+    let mut rec = finished("run-42", "fix-answer", NOW, true);
+    rec.worktree = Some(wt.to_string_lossy().into_owned());
+    rec.branch = Some(branch.to_string());
+    rec.diff_stat = Some("1 file changed, 1 insertion(+), 1 deletion(-)\n1 untracked file(s)".to_string());
+    rig.store.save_run(&rec).unwrap();
+
+    // Diff route shows both tracked and untracked changes.
+    let diff_res = call(&rig, "GET", "/api/automations/runs/run-42/diff", &[], Value::Null);
+    assert_eq!(diff_res.status, 200);
+    let diff_str = diff_res.body["diff"].as_str().unwrap();
+    assert!(diff_str.contains("+pub fn answer() -> i32 { 42 }"), "{diff_str}");
+    assert!(diff_str.contains("+added note"), "{diff_str}");
+
+    // Refuses an unrelated directory on apply.
+    let other = work.path().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    git_cmd(&other, &["init", "-q"]);
+    assert_eq!(
+        call(&rig, "POST", "/api/automations/runs/run-42/apply", &[], json!({ "cwd": other.to_string_lossy() })).status,
+        403
+    );
+
+    // Conflict in target checkout leaves files untouched.
+    std::fs::write(repo.join("lib.rs"), "pub fn answer() -> i32 { 99 }\n").unwrap();
+    let conflict = call(&rig, "POST", "/api/automations/runs/run-42/apply", &[], Value::Null);
+    assert_eq!(conflict.status, 409, "{:?}", conflict.body);
+    assert_eq!(std::fs::read_to_string(repo.join("lib.rs")).unwrap(), "pub fn answer() -> i32 { 99 }\n");
+    assert!(!repo.join("notes.txt").exists());
+
+    // Clean checkout applies uncommitted changes cleanly without committing.
+    git_cmd(&repo, &["checkout", "--", "lib.rs"]);
+    let applied = call(&rig, "POST", "/api/automations/runs/run-42/apply", &[], Value::Null);
+    assert_eq!(applied.status, 200, "{:?}", applied.body);
+    assert_eq!(applied.body["applied"], true);
+    assert_eq!(std::fs::read_to_string(repo.join("lib.rs")).unwrap(), "pub fn answer() -> i32 { 42 }\n");
+    assert_eq!(std::fs::read_to_string(repo.join("notes.txt")).unwrap(), "added note\n");
+    assert_eq!(git_cmd(&repo, &["rev-list", "--count", "HEAD"]), "1", "nothing committed by apply");
+
+    // Pinned run refuses discard; unpinning allows discard after snapshotting refs/ragon/snapshots/run-42.
+    assert_eq!(call(&rig, "POST", "/api/automations/runs/run-42/pin", &[], Value::Null).status, 200);
+    let refused_pin = call(&rig, "POST", "/api/automations/runs/run-42/discard", &[], Value::Null);
+    assert_eq!(refused_pin.status, 409);
+    assert!(wt.exists());
+
+    assert_eq!(call(&rig, "POST", "/api/automations/runs/run-42/pin", &[], json!({ "value": false })).status, 200);
+    let discarded = call(&rig, "POST", "/api/automations/runs/run-42/discard", &[], Value::Null);
+    assert_eq!(discarded.status, 200, "{:?}", discarded.body);
+    assert_eq!(discarded.body["discarded"], true);
+    assert_eq!(discarded.body["snapshot_ref"], "refs/ragon/snapshots/run-42");
+    assert!(discarded.body["run"]["worktree"].is_null());
+    assert!(discarded.body["run"]["branch"].is_null());
+    assert!(!wt.exists(), "worktree removed");
+    let branches = git_cmd(&repo, &["branch", "--list", branch]);
+    assert!(branches.is_empty(), "branch removed: {branches}");
+
+    // Snapshot ref preserved the uncommitted + untracked work, and diff still renders from snapshot!
+    let snap_show = git_cmd(&repo, &["show", "--stat", "refs/ragon/snapshots/run-42"]);
+    assert!(snap_show.contains("lib.rs") && snap_show.contains("notes.txt"), "{snap_show}");
+    let after_discard_diff = call(&rig, "GET", "/api/automations/runs/run-42/diff", &[], Value::Null);
+    assert_eq!(after_discard_diff.status, 200);
+    assert!(after_discard_diff.body["diff"].as_str().unwrap().contains("+added note"));
 }
