@@ -67,7 +67,7 @@ That trace is now `ragon-admin audit egress` ([egress-audit.md](egress-audit.md)
 
 ## The share scope header
 
-Every launch passes `-c model_providers.openai-custom.http_headers.X-Ragon-Share-Scope="<hash>"` (`ragon-rs/src/share_scope.rs`), so Codex sends `X-Ragon-Share-Scope` on every request to the model server; it needs no patch, and a per-launch override rather than `config.toml` because the repository follows the working folder. The value is the first 32 hex characters of SHA-256 over the node id (else the user id) and the repository: the normalized `origin` URL, else the git toplevel's canonical path. Nothing readable leaves the machine. The engine (ragon-serve, P4c) shares a cached prefix only between requests with the same scope, and requests without the header only with each other; SGLang and vLLM ignore the header. The launcher's own `/v1/models` calls carry none, as they touch no cache.
+Every launch passes `-c model_providers.ragon.http_headers.X-Ragon-Share-Scope="<hash>"` (`ragon-rs/src/share_scope.rs`), so Codex sends `X-Ragon-Share-Scope` on every request to the model server; it needs no patch, and a per-launch override rather than `config.toml` because the repository follows the working folder. The value is the first 32 hex characters of SHA-256 over the node id (else the user id) and the repository: the normalized `origin` URL, else the git toplevel's canonical path. Nothing readable leaves the machine. The engine (ragon-serve, P4c) shares a cached prefix only between requests with the same scope, and requests without the header only with each other; SGLang and vLLM ignore the header. The launcher's own `/v1/models` calls carry none, as they touch no cache.
 
 ## Accounts
 
