@@ -709,4 +709,126 @@ mod tests {
         std::fs::create_dir(&requirements).unwrap();
         assert!(BrowserConfig::load(home, &requirements).is_err());
     }
+
+    fn tier_config(user: &str, managed: &str) -> (tempfile::TempDir, BrowserConfig) {
+        let files = tempfile::tempdir().unwrap();
+        let home = files.path();
+        let requirements = home.join("requirements.toml");
+        std::fs::write(home.join("config.toml"), user).unwrap();
+        std::fs::write(&requirements, managed).unwrap();
+        let config = BrowserConfig::load(home, &requirements).unwrap();
+        (files, config)
+    }
+
+    #[test]
+    fn origin_access_tiers_keep_each_tier_apart_and_match_origin_policy_access() {
+        let (_files, config) = tier_config(
+            r#"
+            [browser_use.default_origin_policy]
+            access = "deny"
+            [browser_use.origins."https://a.example"]
+            access = "allow"
+            [browser_use.origins."https://b.example"]
+            access = "allow"
+            "#,
+            r#"
+            [browser_use.default_origin_policy]
+            access = "allow"
+            [browser_use.origins."https://b.example"]
+            access = "deny"
+            "#,
+        );
+        let a = config.origin_access_tiers("https://a.example");
+        assert_eq!(a.managed_origin_access, None);
+        assert_eq!(a.managed_default_access, Some(Access::Allow));
+        assert_eq!(a.user_origin_access, Some(Access::Allow));
+        assert_eq!(a.user_default_access, Some(Access::Deny));
+        let b = config.origin_access_tiers("https://b.example");
+        assert_eq!(b.managed_origin_access, Some(Access::Deny));
+        let other = config.origin_access_tiers("https://c.example");
+        assert_eq!(other.user_origin_access, None);
+        assert_eq!(other.user_default_access, Some(Access::Deny));
+        for origin in [
+            "https://a.example",
+            "https://b.example",
+            "https://c.example",
+        ] {
+            assert_eq!(
+                config.origin_access_tiers(origin).to_origin_policy().access,
+                config.origin_policy(origin).access,
+                "{origin}"
+            );
+        }
+    }
+
+    #[test]
+    fn to_origin_policy_orders_managed_origin_managed_default_user_origin_user_default() {
+        let tiers = OriginAccessTiers {
+            managed_origin_access: None,
+            managed_default_access: None,
+            user_origin_access: None,
+            user_default_access: Some(Access::Deny),
+            access_approval_lifetime: ApprovalLifetime::Turn,
+            persistent_approval_permitted: false,
+        };
+        let policy = |t: OriginAccessTiers| t.to_origin_policy();
+        assert_eq!(policy(tiers).access, Some(Access::Deny));
+        let tiers = OriginAccessTiers {
+            user_origin_access: Some(Access::Allow),
+            ..tiers
+        };
+        assert_eq!(policy(tiers).access, Some(Access::Allow));
+        let tiers = OriginAccessTiers {
+            managed_default_access: Some(Access::Deny),
+            ..tiers
+        };
+        assert_eq!(policy(tiers).access, Some(Access::Deny));
+        let tiers = OriginAccessTiers {
+            managed_origin_access: Some(Access::Allow),
+            ..tiers
+        };
+        assert_eq!(policy(tiers).access, Some(Access::Allow));
+        let out = policy(tiers);
+        assert_eq!(out.downloads, None);
+        assert_eq!(out.access_approval_lifetime, ApprovalLifetime::Turn);
+        assert!(!out.persistent_approval_permitted);
+    }
+
+    #[test]
+    fn origin_access_tiers_persistence_and_lifetime_come_from_managed_rules_only() {
+        let (_files, config) = tier_config(
+            "",
+            r#"
+            [browser_use.default_origin_policy]
+            access_approval_lifetime = "turn"
+            [browser_use.origins."https://p.example"]
+            persistent_approval = false
+            [browser_use.origins."https://t.example"]
+            access_approval_lifetime = "thread"
+            "#,
+        );
+        let a = config.origin_access_tiers("https://a.example");
+        assert_eq!(a.access_approval_lifetime, ApprovalLifetime::Turn);
+        assert!(a.persistent_approval_permitted);
+        assert!(
+            !config
+                .origin_access_tiers("https://p.example")
+                .persistent_approval_permitted
+        );
+        assert_eq!(
+            config
+                .origin_access_tiers("https://t.example")
+                .access_approval_lifetime,
+            ApprovalLifetime::Thread
+        );
+        let (_files, config) = tier_config(
+            "",
+            "[browser_use]\nallow_global_persistent_approval = false\n",
+        );
+        assert!(
+            !config
+                .origin_access_tiers("https://x.example")
+                .persistent_approval_permitted
+        );
+    }
 }
