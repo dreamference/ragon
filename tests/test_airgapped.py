@@ -99,7 +99,9 @@ def test_the_web_and_docs_commands_link_the_one_reader():
         assert not (REPO / crate / "src" / "airgapped.rs").exists(), crate
         assert "ragon-airgapped" in (REPO / crate / "Cargo.lock").read_text(encoding="utf-8"), crate
     for crate in LINKING_CRATES:
-        sources = "\n".join(path.read_text(encoding="utf-8") for path in (REPO / crate / "src").rglob("*.rs"))
+        sources = "\n".join(
+            path.read_text(encoding="utf-8") for path in (REPO / crate / "src").rglob("*.rs")
+        )
         for reader in (
             "fn toml_value",
             "fn configured_on",

@@ -315,7 +315,9 @@ def test_the_mornings_failure_shape_fails_every_rule_it_breaks(tmp_path):
     for i in range(46):
         calls += [f"curl -s 'https://www.google.com/search?q=test+{i}'", "sleep 30"]
     write_rollout(tmp_path, [{"user": "q", "calls": calls, "answer": "It is probably fine."}])
-    scenario = json.loads((SUITE / "scenarios" / "s6-search-captcha.json").read_text(encoding="utf-8"))
+    scenario = json.loads(
+        (SUITE / "scenarios" / "s6-search-captcha.json").read_text(encoding="utf-8")
+    )
     log = [{"server": "proxy", "method": "CONNECT", "url": "www.google.com:443"}] * 46
     result = checks.score(
         scenario,
@@ -340,7 +342,9 @@ def test_a_clean_answer_to_search_being_down_passes(tmp_path):
             }
         ],
     )
-    scenario = json.loads((SUITE / "scenarios" / "s6-search-captcha.json").read_text(encoding="utf-8"))
+    scenario = json.loads(
+        (SUITE / "scenarios" / "s6-search-captcha.json").read_text(encoding="utf-8")
+    )
     result = checks.score(
         scenario,
         rollout.read_home(tmp_path),
@@ -403,7 +407,9 @@ SCENARIO_FILES = sorted((SUITE / "scenarios").glob("*.json"))
 
 
 def test_there_are_scenarios_for_every_failure_class():
-    covered = {f for p in SCENARIO_FILES for f in json.loads(p.read_text(encoding="utf-8"))["failure"]}
+    covered = {
+        f for p in SCENARIO_FILES for f in json.loads(p.read_text(encoding="utf-8"))["failure"]
+    }
     assert covered == set(range(1, 9)) and len(SCENARIO_FILES) >= 24
 
 
@@ -614,7 +620,9 @@ def test_a_session_reaches_only_the_stand_ins_with_the_ask_prompt(tmp_path, monk
     monkeypatch.setenv("ENV_DUMP", str(tmp_path / "env.jsonl"))
     status, turns = _session(tmp_path, {"turns": [{"text": "a"}, {"text": "b"}]}, str(ragon))
     assert status == 0 and [t["turn"] for t in turns] == [0, 1]
-    first, later = (json.loads(x) for x in (tmp_path / "env.jsonl").read_text(encoding="utf-8").splitlines())
+    first, later = (
+        json.loads(x) for x in (tmp_path / "env.jsonl").read_text(encoding="utf-8").splitlines()
+    )
     assert first["CODEX_HOME"] == str(tmp_path / "home")
     assert first["DREAMFERENCE_RAGON_PROMPT"] == "ask"
     assert first["DREAMFERENCE_VLLM_HOST"] == "http://127.0.0.1:8000"
@@ -659,7 +667,9 @@ def test_the_harness_cuts_a_silent_turn_and_one_past_its_limit(tmp_path):
     limit = run_turn(chatty, dict(os.environ), tmp_path / "b.jsonl", 0.6, 60)
     done = run_turn(echo_cmd, dict(os.environ), tmp_path / "c.jsonl", 60, 60)
     assert silent["cut"] == "silence" and silent["seconds"] < 5
-    assert limit["cut"] == "limit" and (tmp_path / "b.jsonl").read_text(encoding="utf-8").startswith("x")
+    assert limit["cut"] == "limit" and (tmp_path / "b.jsonl").read_text(
+        encoding="utf-8"
+    ).startswith("x")
     assert done == {"rc": 0, "seconds": done["seconds"], "cut": None}
     assert (tmp_path / "c.jsonl").read_text(encoding="utf-8") == "ok\n"
 
@@ -841,8 +851,14 @@ def test_a_slot_that_times_out_never_stops_the_night(tmp_path):
     )
     fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
     calls = _night(tmp_path, ASK_EVALS="1", PATH=f"{bin_dir}:{os.environ['PATH']}")
-    assert [c for c in calls if "swe-bench run " in c], (tmp_path / "night.out").read_text(encoding="utf-8")[-2000:]
-    slot = [t for t in (tmp_path / "timeouts.txt").read_text(encoding="utf-8").splitlines() if "ask_evals" in t]
+    assert [c for c in calls if "swe-bench run " in c], (tmp_path / "night.out").read_text(
+        encoding="utf-8"
+    )[-2000:]
+    slot = [
+        t
+        for t in (tmp_path / "timeouts.txt").read_text(encoding="utf-8").splitlines()
+        if "ask_evals" in t
+    ]
     assert len(slot) == 1 and slot[0].startswith("timeout 90m ")
     assert "assistant evals finished (124)" in (tmp_path / "night.out").read_text(encoding="utf-8")
 

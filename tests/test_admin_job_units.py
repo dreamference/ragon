@@ -773,16 +773,16 @@ def test_the_log_of_both_pipes_is_drained_without_select_on_windows(monkeypatch)
 
 
 def test_windows_unit_output_folds_crlf_even_when_a_chunk_ends_between_the_two(monkeypatch):
-    monkeypatch.setattr(NativeJobUnits, "platform", classmethod(lambda cls: "win32"))
+    monkeypatch.setattr(os, "name", "nt")
     decoder = AdminJobs._unit_output_decoder()
     text = decoder.decode(b"one\r", final=False) + decoder.decode(b"\ntwo\r\n", final=False)
     assert text + decoder.decode(b"", final=True) == "one\ntwo\n"
-    monkeypatch.setattr(NativeJobUnits, "platform", classmethod(lambda cls: "linux"))
+    monkeypatch.setattr(os, "name", "posix")
     assert AdminJobs._unit_output_decoder().decode(b"a\r\n") == "a\r\n"
 
 
 def test_windows_unit_output_scrubs_a_secret_split_across_crlf_chunks(monkeypatch):
-    monkeypatch.setattr(NativeJobUnits, "platform", classmethod(lambda cls: "win32"))
+    monkeypatch.setattr(os, "name", "nt")
     lines: list[str] = []
     monkeypatch.setattr(
         AdminJobs, "_append_log", classmethod(lambda cls, job, new, hidden=None: lines.extend(new))

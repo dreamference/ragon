@@ -42,7 +42,7 @@ from threading import Thread
 from typing import Any, ClassVar, Final, TypeGuard, TypeVar, cast
 
 from dreamference.admin import catalogue
-from dreamference.admin.job_units import WINDOWS, NativeJobUnits
+from dreamference.admin.job_units import NativeJobUnits
 from dreamference.config.file_lock import FileLock
 from dreamference.node.service_key import set_windows_acl
 
@@ -149,6 +149,9 @@ TEXT: Final[dict[str, str]] = {
     "already_ended": "the job already ended ({state})",
     "no_such_job": "no such job on this node",
 }
+
+
+WINDOWS_OS_NAME = "nt"
 
 
 class AdminJobs:
@@ -1481,8 +1484,9 @@ class AdminJobs:
         cls, read_fds: Sequence[int], job_id: str, hidden: Mapping[str, Any]
     ) -> None:
         """Drains captured unit stdout and stderr pipes into the serialized job log."""
-        if os.name == "nt" and len(read_fds) > 1:
-            # Windows selects only on sockets (whatever service manager the job is told it has): one thread per pipe, each blocking on its read.
+        if os.name == WINDOWS_OS_NAME and len(read_fds) > 1:
+            # Windows selects only on sockets (whatever manager the job is told it has):
+            # one thread per pipe, each blocking on its read.
             readers = [
                 Thread(target=cls._drain_unit_output, args=((fd,), job_id, hidden), daemon=True)
                 for fd in read_fds
@@ -1514,7 +1518,7 @@ class AdminJobs:
     def _unit_output_decoder() -> codecs.IncrementalDecoder:
         """Returns: a UTF-8 decoder for unit output; on Windows it folds the CRLF a text-mode child writes."""
         decoder = codecs.getincrementaldecoder("utf-8")("replace")
-        if os.name == "nt":
+        if os.name == WINDOWS_OS_NAME:
             return cast(
                 codecs.IncrementalDecoder, IncrementalNewlineDecoder(decoder, translate=True)
             )
@@ -1523,7 +1527,7 @@ class AdminJobs:
     @staticmethod
     def _ready(selector: selectors.BaseSelector) -> list[tuple[selectors.SelectorKey, int]]:
         """Returns: the pipes to read now; on Windows the thread's one pipe, whose read blocks."""
-        if os.name == "nt":
+        if os.name == WINDOWS_OS_NAME:
             return [(key, selectors.EVENT_READ) for key in list(selector.get_map().values())]
         return selector.select()
 

@@ -100,7 +100,11 @@ def test_release_check_script_is_valid_bash():
 
 
 def test_release_check_ids_are_64_token_ids():
-    ids = [int(x) for x in IDS.read_text(encoding="utf-8").replace("\n", "").replace(" ", "").split(",") if x]
+    ids = [
+        int(x)
+        for x in IDS.read_text(encoding="utf-8").replace("\n", "").replace(" ", "").split(",")
+        if x
+    ]
     assert len(ids) == 64
     assert all(i >= 0 for i in ids)
 
@@ -168,7 +172,9 @@ def _mock_runner(path: Path, seen: Path) -> None:
 
 def test_wrong_ids_fail_non_zero_and_the_reference_passes(tmp_path):
     """The local wrapper sends the expected ids to the remote check; a wrong id must fail it."""
-    reference = ",".join(IDS.read_text(encoding="utf-8").replace("\n", "").replace(" ", "").split(","))
+    reference = ",".join(
+        IDS.read_text(encoding="utf-8").replace("\n", "").replace(" ", "").split(",")
+    )
     runner, seen = tmp_path / "fake-ssh", tmp_path / "seen.txt"
     _mock_runner(runner, seen)
     env = {"AMD_LINUX_SSH": str(runner), "REFERENCE_IDS": reference}

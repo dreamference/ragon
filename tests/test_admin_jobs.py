@@ -65,7 +65,9 @@ def manager(monkeypatch):
         jobs_dir = AdminJobs.jobs_dir.__func__
 
         def render_unit(cls, admin_bin):
-            monkeypatch.setattr(cls, "jobs_dir", classmethod(lambda c: PurePosixPath("/var/lib/ragon/jobs")))
+            monkeypatch.setattr(
+                cls, "jobs_dir", classmethod(lambda c: PurePosixPath("/var/lib/ragon/jobs"))
+            )
             try:
                 return render(cls, admin_bin)
             finally:
