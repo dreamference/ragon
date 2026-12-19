@@ -27,6 +27,13 @@ def seeded(tmp_path, monkeypatch):
     values = seed(home) | {"$node_primary": "askconf-node-1", "$name_primary": "askconf-a"}
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
+    # `hide_source` replaces `has_source` on the real classes for good; setting each one here first
+    # makes monkeypatch put the original back, so no later test sees a node without source.
+    from dreamference.chat.desktop_runner import DesktopRunner
+    from dreamference.runner.codex_branded_builder import CodexBrandedBuilder
+
+    for owner in (CodexBrandedBuilder, DesktopRunner):
+        monkeypatch.setattr(owner, "has_source", owner.__dict__["has_source"])
     return home, values
 
 
