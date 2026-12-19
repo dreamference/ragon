@@ -3048,3 +3048,11 @@ def test_the_peer_list_hands_the_squatting_warning_to_an_app_that_asks_for_the_u
     body = _function_body(source, "pub fn peers_json(")
     assert '"warning": OVERLAY_SQUAT_WARNING' in body
     assert "any peer of the network may take a name like this" in source
+
+
+@pytest.mark.parametrize("name", ["203.0.113.5", "10.0.0.1.", "box.12345"])
+def test_setup_inputs_refuses_an_address_as_the_boxs_dns_name(seams, monkeypatch, capsys, name):
+    """REMOTE_ACCESS §2: no address is written down, the box's included; a dotted number is not a name."""
+    monkeypatch.setattr(RemoteAccess, "_node_id", classmethod(lambda cls: NODE_ID))
+    assert RemoteAccess._setup_inputs(name, None, "0.0.0") == (None, 2)
+    assert "is not a DNS name" in capsys.readouterr().out
