@@ -186,3 +186,24 @@ fn the_control_plane_serves_the_node_ca_leaf_unless_it_serves_the_public_certifi
     assert_eq!(std::fs::read_to_string(&served.0).unwrap(), "LEAF\n");
     let _ = std::fs::remove_dir_all(home);
 }
+
+#[test]
+fn a_box_name_the_clients_join_would_refuse_is_refused_before_anything_is_set_up() {
+    let (home, dirs) = scratch("unsafe-host");
+    for (name, rule) in [
+        ("203.0.113.7", "not a DNS name"),
+        ("1.2.3", "not a DNS name"),
+        ("ragon-box.example.org", "starts with ragon- or mightling-"),
+        ("mightling-box.example.org", "starts with ragon- or mightling-"),
+        ("netbird.selfhosted", "is the overlay domain"),
+        ("remote.netbird.selfhosted", "lies under the overlay domain"),
+        ("selfhosted", "not a DNS name"),
+    ] {
+        let refused = inputs(&dirs, name, None, None, Some(NODE), None).unwrap_err();
+        assert_eq!(refused.0, 2, "{name}: {}", refused.1);
+        assert!(refused.1.contains(rule), "{name}: {}", refused.1);
+    }
+    assert!(inputs(&dirs, "remote.example.org", None, None, Some(NODE), None).is_ok());
+    assert!(inputs(&dirs, "ragon.example.org", None, None, Some(NODE), None).is_ok(), "only the prefix `ragon-` is a node's");
+    let _ = std::fs::remove_dir_all(home);
+}

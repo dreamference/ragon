@@ -114,6 +114,18 @@ pub fn read_private(dirs: &RemoteDirs, name: &str) -> Option<String> {
     (!text.is_empty()).then(|| text.to_string())
 }
 
+/// A secret that cannot be remade (the relay secret, the store key) as [`read_private`] reads it,
+/// except that a file which is there but cannot be read (not UTF-8, no access, a sharing
+/// violation) is an error, never "absent": reading it as absent would make a new one over it, and
+/// a new store key leaves the store unreadable.
+fn read_kept(dirs: &RemoteDirs, name: &str) -> Result<Option<String>, Refused> {
+    match std::fs::read_to_string(dirs.state.join(name)) {
+        Ok(text) => Ok(Some(text.trim().to_string()).filter(|text| !text.is_empty())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(refused(format!("Cannot read {name} in {}: {e}; it is not replaced, because a new one would lose what the old one protects", dirs.state.display()))),
+    }
+}
+
 /// Writes a private file whole: a new temporary file beside it (0600 on Unix from its creation),
 /// synced, then renamed over it, so a reader never sees half a file and a failed write keeps the
 /// old one (`RemoteSettings.write_private`).
@@ -178,7 +190,7 @@ pub fn base64(bytes: &[u8]) -> String {
 /// them (private: it holds both). Returns the relay secret, which the box's relay shares.
 pub fn write_files(stage: &Stage<'_>) -> Result<String, Refused> {
     let dirs = stage.dirs;
-    let secret = match read_private(dirs, RELAY_SECRET) {
+    let secret = match read_kept(dirs, RELAY_SECRET)? {
         Some(secret) => secret,
         None => {
             let secret = hex(&random(SECRET_BYTES)?);
@@ -186,7 +198,7 @@ pub fn write_files(stage: &Stage<'_>) -> Result<String, Refused> {
             secret
         }
     };
-    let store_key = match read_private(dirs, STORE_KEY) {
+    let store_key = match read_kept(dirs, STORE_KEY)? {
         Some(key) => key,
         None => {
             let key = base64(&random(STORE_KEY_BYTES)?);

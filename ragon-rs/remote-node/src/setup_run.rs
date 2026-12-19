@@ -57,8 +57,13 @@ pub fn inputs(
         .to_ascii_lowercase()
         .trim_matches('.')
         .to_string();
-    if !box_deploy::valid_dns_name(&dns_name) || !dns_name.contains('.') {
-        return Err((2, format!("{dns_name:?} is not a DNS name. Give the box's public name, e.g. remote.example.org.")));
+    // A dotted address has a numeric last label: no top-level domain is numeric (the Linux check).
+    let numeric_tld = dns_name.rsplit('.').next().is_some_and(|label| !label.is_empty() && label.bytes().all(|b| b.is_ascii_digit()));
+    if !box_deploy::valid_dns_name(&dns_name) || !dns_name.contains('.') || numeric_tld {
+        return Err((2, format!("{dns_name:?} is not a DNS name (an address is refused: remote access writes none down). Give the box's public name, e.g. remote.example.org.")));
+    }
+    if let Some(rule) = unsafe_host_reason(&dns_name) {
+        return Err((2, format!("{dns_name} {rule}. Nothing was set up.")));
     }
     if !ca::in_scope(&dns_name, &scope) {
         return Err((2, format!("{dns_name} is not under the CA scope {scope}.")));
@@ -89,6 +94,26 @@ pub fn inputs(
 
 /// What `setup` will change, said before anything is done (the Linux `plan_lines`, with the
 /// supervisor's sidecars where Linux has a container and a user unit).
+/// Which rule the box's name breaks (`RemoteSettings.unsafe_host_reason`, spec §4.1 step 2, R17 F1):
+/// a name only a node's overlay name may have (`ragon-`, `mightling-`), or one equal to, under or
+/// above the overlay domain, which the node's CA would then sign for. The client's join refuses
+/// the same names, so a box under one could never be enrolled. `name` is lower-case, no trailing dot.
+fn unsafe_host_reason(name: &str) -> Option<String> {
+    if NODE_PEER_PREFIXES.iter().any(|prefix| name.starts_with(prefix)) {
+        return Some("starts with ragon- or mightling-, a name only a node's overlay name may have".to_string());
+    }
+    let domain = OVERLAY_DOMAIN;
+    if name == domain {
+        Some(format!("is the overlay domain {domain}"))
+    } else if name.ends_with(&format!(".{domain}")) {
+        Some(format!("lies under the overlay domain {domain}"))
+    } else if domain.ends_with(&format!(".{name}")) {
+        Some(format!("lies above the overlay domain {domain}"))
+    } else {
+        None
+    }
+}
+
 pub fn plan_lines(inputs: &Inputs) -> Vec<String> {
     let dns = &inputs.dns_name;
     vec![
