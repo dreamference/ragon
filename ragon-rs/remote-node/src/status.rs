@@ -296,6 +296,8 @@ pub struct Facts {
     pub public: Option<PublicFacts>,
     pub relay: Option<RelayFacts>,
     pub box_only: bool,
+    /// The node CA permits more than the control plane's and relay's names (made before 0.9.11).
+    pub ca_wide: bool,
     pub overlay_name: String,
     pub overlay_domain: String,
     /// [`sidecar_word`] of `netbird-tunnel` and `netbird-server`.
@@ -326,6 +328,9 @@ pub fn lines(f: &Facts) -> (Vec<String>, bool) {
     }
     healthy &= f.own == Handshake::Verified && f.other == Handshake::Closed;
     out.push(format!("Port 443:   {}", port_line(f.own, f.other, f.public.is_some())));
+    if f.ca_wide {
+        out.push(format!("Node CA:    ⚠️ {}", crate::ca::wide_notice(&f.dns_name)));
+    }
     if let Some(days) = f.ca_days {
         out.push(format!(
             "{}: valid {days} more days{}",

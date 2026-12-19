@@ -1,4 +1,4 @@
-//! `ragon node remote setup <box's DNS name> [--ssh <destination>] [--ca-scope <domain>] [--yes]`
+//! `ragon node remote setup <box's DNS name> [--ssh <destination>] [--ca-scope <domain>] [--narrow-ca] [--yes]`
 //! (REMOTE_ACCESS §2) on a node without Python: the Linux `RemoteAccess.setup` with the supervisor's
 //! sidecars where Linux has a container and a systemd user unit. The stages run in the Linux order:
 //! the box's facts, the certificates, the control plane ([`ragon_remote_node::setup::control_plane`]),
@@ -29,17 +29,20 @@ pub struct SetupArgs {
     pub dns_name: String,
     pub ssh: Option<String>,
     pub ca_scope: Option<String>,
+    /// Remake a wide (pre-0.9.11) CA constrained to the control plane's and relay's names.
+    pub narrow_ca: bool,
     pub yes: bool,
 }
 
 impl SetupArgs {
-    /// `<dns-name> [--ssh <destination>] [--ca-scope <domain>] [--yes]`, in any order.
+    /// `<dns-name> [--ssh <destination>] [--ca-scope <domain>] [--narrow-ca] [--yes]`, in any order.
     pub fn parse(args: &[String]) -> Option<Self> {
         let mut out = SetupArgs::default();
         let mut it = args.iter();
         while let Some(arg) = it.next() {
             match arg.as_str() {
                 "--yes" | "-y" if !out.yes => out.yes = true,
+                "--narrow-ca" if !out.narrow_ca => out.narrow_ca = true,
                 "--ssh" if out.ssh.is_none() => out.ssh = Some(it.next().filter(|v| !v.starts_with('-'))?.clone()),
                 "--ca-scope" if out.ca_scope.is_none() => {
                     out.ca_scope = Some(it.next().filter(|v| !v.starts_with('-'))?.clone());
@@ -236,7 +239,16 @@ pub(super) fn run(args: &SetupArgs) -> Result<(), Failure> {
 
     println!("🔐 Certificates…");
     let relay_name = setup_run::relay_name(existing.as_ref(), &run.dns_name).to_string();
-    ca::ensure(&dirs, &[&run.dns_name, &relay_name]).map_err(|e| fail(1, e.to_string()))?;
+    let hosts = [run.dns_name.as_str(), relay_name.as_str()];
+    if ca::is_wide(&dirs, &hosts) {
+        if args.narrow_ca {
+            println!("🔐 Remaking the CA for {}; every enrolled client must join again.", ca::permitted_for(&hosts).join(", "));
+            ca::rotate(&dirs, &hosts).map_err(|e| fail(1, e.to_string()))?;
+        } else {
+            println!("⚠️  {}", ca::wide_notice(&run.dns_name));
+        }
+    }
+    ca::ensure(&dirs, &hosts).map_err(|e| fail(1, e.to_string()))?;
     let control = ca::issue(&dirs, "control-plane", &[&run.dns_name]).map_err(|e| fail(1, e.to_string()))?;
     let relay = ca::issue(&dirs, "relay", &[&run.dns_name]).map_err(|e| fail(1, e.to_string()))?;
     let public = existing.as_ref().and_then(|r| r.get("public_certificate")).is_some_and(Value::truthy);

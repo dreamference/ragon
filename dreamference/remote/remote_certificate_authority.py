@@ -14,6 +14,7 @@ the seam the tests replace.
 """
 
 import datetime
+import fcntl
 import logging
 import subprocess
 from collections.abc import Sequence
@@ -109,10 +110,25 @@ class RemoteCertificateAuthority:
         """
         hosts = cls.hosts(hosts)
         if cls.ca_certificate().is_file() and cls.ca_key().is_file():
+            cls._recover()
             return True
         folder = cls.ca_key().parent
         folder.mkdir(parents=True, exist_ok=True)
         folder.chmod(0o700)
+        return cls._make(hosts, cls.ca_key(), cls.ca_certificate())
+
+    @classmethod
+    def _make(cls, hosts: list[str], key: Path, certificate: Path) -> bool:
+        """Makes a CA key and certificate constrained to `hosts` at the given paths.
+
+        Args:
+            hosts: The names the CA may sign.
+            key: Where the private key is written (mode 0600 afterwards).
+            certificate: Where the certificate is written.
+
+        Returns:
+            bool: Whether openssl made them.
+        """
         result = cls._run(
             [
                 "openssl",
@@ -128,9 +144,9 @@ class RemoteCertificateAuthority:
                 "-subj",
                 "/O=Ragon/CN=Ragon node CA",
                 "-keyout",
-                str(cls.ca_key()),
+                str(key),
                 "-out",
-                str(cls.ca_certificate()),
+                str(certificate),
                 "-addext",
                 "basicConstraints=critical,CA:TRUE,pathlen:0",
                 "-addext",
@@ -142,19 +158,16 @@ class RemoteCertificateAuthority:
         if result.returncode != 0:
             LOG.error(f"❌ openssl could not make the node's CA: {result.stderr.strip()[:300]}")
             return False
-        cls.ca_key().chmod(0o600)
+        key.chmod(0o600)
         return True
 
     @classmethod
-    def permits(cls, dns_name: str) -> bool:
-        """Whether the existing CA may sign a name.
-
-        Args:
-            dns_name: The box's public DNS name.
+    def permitted_names(cls) -> list[str] | None:
+        """The DNS names the existing CA's name constraints permit.
 
         Returns:
-            bool: Whether the existing CA may sign that name (its constraints name it or a domain
-            above it). False when there is no CA.
+            list[str] | None: Lower-case, without the leading dot; None when there is no CA or
+            openssl cannot read it.
         """
         result = cls._run(
             [
@@ -168,17 +181,124 @@ class RemoteCertificateAuthority:
             ]
         )
         if result.returncode != 0:
-            return False
-        permitted = [
-            line.strip()[4:]
+            return None
+        return [
+            line.strip()[4:].lower()
             for line in result.stdout.splitlines()
             if line.strip().startswith("DNS:")
         ]
-        name = dns_name.lower().rstrip(".")
-        return any(
-            name == entry.lower() or name.endswith("." + entry.lower().lstrip("."))
-            for entry in permitted
+
+    @classmethod
+    def is_wide(cls, names: Sequence[str]) -> bool:
+        """Whether the existing CA permits a name besides `names` (a CA from before 0.9.11 does).
+
+        Args:
+            names: The names it should permit.
+
+        Returns:
+            bool: False when there is no CA or it cannot be read.
+        """
+        permitted = cls.permitted_names()
+        wanted = {name.lower() for name in names}
+        return permitted is not None and any(entry not in wanted for entry in permitted)
+
+    @classmethod
+    def wide_notice(cls, dns_name: str) -> str:
+        """What `remote status` and `remote setup` say about a wide CA.
+
+        Args:
+            dns_name: The control plane's name.
+
+        Returns:
+            str: The warning, with the exact command.
+        """
+        return (
+            "remote-access CA is wide (pre-0.9.11): run "
+            f"`ragon-admin remote setup {dns_name} --narrow-ca`"
         )
+
+    @classmethod
+    def rotate(cls, hosts: str | Sequence[str]) -> bool:
+        """Remakes the CA constrained to `hosts`, replacing the old one (a new key, 0600 in 0700).
+
+        Both files are made beside the pair in use (`ca.key.new`, `ca.crt.new`) and move in only
+        when both exist, under the CA's lock; a crash between the two moves is finished by the
+        next call (`_recover`), so the key never stays without its certificate. The caller
+        reissues the leaves under it; every enrolled client installs the new certificate again,
+        and until then does not trust the node.
+
+        Args:
+            hosts: The names the new CA may sign.
+
+        Returns:
+            bool: Whether the new CA is in place.
+        """
+        folder = cls.ca_key().parent
+        folder.mkdir(parents=True, exist_ok=True)
+        folder.chmod(0o700)
+        new_key, new_certificate = cls._new_files()
+        with (folder / "issue.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            cls._recover()
+            if not cls._make(cls.hosts(hosts), new_key, new_certificate):
+                new_key.unlink(missing_ok=True)
+                new_certificate.unlink(missing_ok=True)
+                return False
+            new_key.replace(cls.ca_key())
+            new_certificate.replace(cls.ca_certificate())
+        return True
+
+    @classmethod
+    def _new_files(cls) -> tuple[Path, Path]:
+        """The files a new CA is made in before it replaces the pair in use."""
+        folder = cls.ca_key().parent
+        return folder / "ca.key.new", folder / "ca.crt.new"
+
+    @classmethod
+    def _recover(cls) -> None:
+        """Brings the CA folder back to a consistent state after an interrupted `rotate`.
+
+        While the new key is still beside the old one nothing was replaced: the half-made files
+        go. Once the key is in place, the new certificate that belongs to it is moved in after it
+        (or removed if it is not that key's).
+        """
+        new_key, new_certificate = cls._new_files()
+        if new_key.exists():
+            new_key.unlink(missing_ok=True)
+            new_certificate.unlink(missing_ok=True)
+        elif new_certificate.exists():
+            if cls._pair_matches(new_certificate, cls.ca_key()):
+                new_certificate.replace(cls.ca_certificate())
+            else:
+                new_certificate.unlink(missing_ok=True)
+
+    @classmethod
+    def _pair_matches(cls, certificate: Path, key: Path) -> bool:
+        """Whether a certificate file holds the public half of a key file."""
+        public = cls._run(["openssl", "x509", "-in", str(certificate), "-noout", "-pubkey"])
+        derived = cls._run(["openssl", "pkey", "-in", str(key), "-pubout"])
+        return (
+            public.returncode == 0
+            and derived.returncode == 0
+            and public.stdout.strip() == derived.stdout.strip()
+        )
+
+    @classmethod
+    def permits(cls, dns_name: str) -> bool:
+        """Whether the existing CA may sign a name.
+
+        Args:
+            dns_name: The box's public DNS name.
+
+        Returns:
+            bool: Whether the existing CA may sign that name (its constraints name it or a domain
+            above it). False when there is no CA.
+        """
+        permitted = cls.permitted_names()
+        if permitted is None:
+            return False
+        name = dns_name.lower().rstrip(".")
+        return any(name == entry or name.endswith("." + entry.lstrip(".")) for entry in permitted)
 
     @classmethod
     def issue(cls, label: str, names: list[str]) -> tuple[Path, Path] | None:

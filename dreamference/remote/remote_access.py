@@ -181,6 +181,7 @@ class RemoteAccess:
         ssh_to: str | None = None,
         box_only: bool = False,
         ca_scope: str | None = None,
+        narrow_ca: bool = False,
     ) -> int:
         """Sets up remote access, or brings it up to date.
 
@@ -192,6 +193,8 @@ class RemoteAccess:
             box_only: Deploy the box and stop: nothing runs on the node.
             ca_scope: The domain a new CA may sign under; by default the parent of the box's name
                 (`remote.dreamference.ai` → `dreamference.ai`). Ignored once the CA exists.
+            narrow_ca: Remake a wide (pre-0.9.11) CA constrained to the control plane's and the
+                relay's names and reissue the certificates; every enrolled client must join again.
 
         Returns:
             int: The exit status.
@@ -200,6 +203,7 @@ class RemoteAccess:
         if run is None:
             return code
         run["yes"] = yes
+        run["narrow_ca"] = narrow_ca
         for line in cls.plan_lines(
             run["dns_name"], run["overlay_name"], run["ssh_to"], box_only, run["scope"]
         ):
@@ -329,9 +333,17 @@ class RemoteAccess:
             bool: Whether all exist afterwards.
         """
         print("🔐 Certificates…")
-        if not RemoteCertificateAuthority.ensure(
-            list(dict.fromkeys([run["dns_name"], RemoteSettings.relay_name(run["dns_name"])]))
-        ):
+        names = list(dict.fromkeys([run["dns_name"], RemoteSettings.relay_name(run["dns_name"])]))
+        if RemoteCertificateAuthority.is_wide(names):
+            if run.get("narrow_ca"):
+                print(
+                    f"🔐 Remaking the CA for {', '.join(names)}; every enrolled client must join again."
+                )
+                if not RemoteCertificateAuthority.rotate(names):
+                    return False
+            else:
+                print(f"⚠️  {RemoteCertificateAuthority.wide_notice(run['dns_name'])}")
+        if not RemoteCertificateAuthority.ensure(names):
             return False
         run["control"] = RemoteCertificateAuthority.issue("control-plane", [run["dns_name"]])
         run["relay"] = RemoteCertificateAuthority.issue("relay", [run["dns_name"]])
@@ -767,6 +779,10 @@ class RemoteAccess:
             RemoteSettings.path("certs", "control-plane.crt")
         )
         public = RemoteSettings.public_certificate()
+        if RemoteCertificateAuthority.is_wide(
+            list(dict.fromkeys([dns_name, RemoteSettings.relay_name(dns_name)]))
+        ):
+            print(f"Node CA:    ⚠️ {RemoteCertificateAuthority.wide_notice(dns_name)}")
         if expiry is not None:
             days = int((expiry.timestamp() - time.time()) // 86400)
             print(
