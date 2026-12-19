@@ -1,5 +1,6 @@
 """Advisor setup, status, remove and the text-only switch."""
 
+import subprocess
 from collections.abc import Callable
 
 from dreamference.advisor.env import AdvisorEnv
@@ -58,8 +59,14 @@ class AdvisorService:
             if current == TEXT_TARGET:
                 self.say("This box already starts in text-only mode.")
                 return
-            system.set_default_target(TEXT_TARGET)
             state.previous_target = current
+            state.write(self.env.root)  # recorded before the switch, so a later failure can still be undone
+            try:
+                system.set_default_target(TEXT_TARGET)
+            except Exception:
+                state.previous_target = None
+                state.write(self.env.root)
+                raise
             self.say(
                 "This box now starts in text-only mode (no desktop) so the Advisor can use its "
                 f"memory. It takes effect at the next boot. To undo: {OFF_HINT}"
@@ -87,13 +94,16 @@ class AdvisorService:
                 self.say("model: present (kept from an earlier setup)")
             return 3
         healthy = self.env.engine.healthy()
-        text_only = self.env.system.default_target() == TEXT_TARGET
+        try:
+            text_only: bool | None = self.env.system.default_target() == TEXT_TARGET
+        except (OSError, subprocess.SubprocessError):
+            text_only = None  # status must not need systemctl
         self.say(f"Advisor: half {state.half}, peer {state.peer}, link {state.link}")
         self.say(f"engine: {'answering' if healthy else 'NOT answering'}")
         self.say(
             f"model: {'present' if self.store.present() else 'missing'} ({self.store.size_bytes()} bytes)"
         )
-        self.say(f"text-only: {'yes' if text_only else 'no'}")
+        self.say(f"text-only: {'unknown (systemctl did not answer)' if text_only is None else 'yes' if text_only else 'no'}")
         return 0 if healthy else 1
 
     def remove(self, purge: bool = False) -> int:

@@ -1,6 +1,7 @@
 """`ragon-admin advisor {setup,status,remove,text-only}` against a stub engine and injected seams."""
 
 import hashlib
+import subprocess
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -222,3 +223,46 @@ def test_the_controller_dispatches_the_group(monkeypatch, tmp_path):
         ["remove", "--purge"],
         ["text-only", "off"],
     ]
+
+
+class FailingEngine(StubAdvisorEngine):
+    def load(self, model_dir, half) -> None:
+        raise RuntimeError("engine refused to load")
+
+
+class BrokenSystem(FakeSystem):
+    def default_target(self) -> str:
+        raise FileNotFoundError("systemctl")
+
+    def set_default_target(self, target: str) -> None:
+        raise subprocess.CalledProcessError(1, "systemctl")
+
+
+def test_a_failed_engine_load_after_the_switch_can_still_be_undone(env, capsys):
+    env.engine = FailingEngine()
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
+    assert env.system.target == TEXT
+    assert run(env, "text-only", "off") == 0
+    assert env.system.target == DESKTOP
+
+
+def test_a_failed_engine_load_is_undone_by_remove(env):
+    env.engine = FailingEngine()
+    run(env, "setup", "--half", "0", "--peer", "p")
+    assert run(env, "remove") == 0
+    assert env.system.target == DESKTOP
+
+
+def test_systemctl_errors_are_told_not_raised(env, capsys):
+    env.system = BrokenSystem()
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
+    assert "❌" in capsys.readouterr().out
+    assert run(env, "text-only", "on") == 1
+
+
+def test_status_does_not_need_systemctl(env, capsys):
+    run(env, "setup", "--half", "0", "--keep-desktop", "--peer", "p")
+    env.system = BrokenSystem()
+    capsys.readouterr()
+    assert run(env, "status") == 0
+    assert "text-only: unknown" in capsys.readouterr().out
