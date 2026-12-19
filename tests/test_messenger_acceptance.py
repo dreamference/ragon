@@ -7,6 +7,7 @@ sentence the bridge itself shows.
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -39,7 +40,7 @@ class Tester(acc.Console):
 GOOD = ["pong", "Approved.", "Declined."]
 
 
-@pytest.mark.parametrize("adapter", ["kakao", "wechat", "wecom"])
+@pytest.mark.parametrize("adapter", ["wechat", "wecom"])
 def test_a_good_run_passes_every_step_and_prints_each_step_before_asking(adapter: str) -> None:
     tester = Tester(GOOD)
     result = acc.run(adapter, tester, lambda: "Bridge: running", now=lambda: "2026-12-07T10:00:00Z")
@@ -66,7 +67,7 @@ def test_the_transcript_and_status_are_written_with_tokens_masked(tmp_path: Path
     secret = "A" * 40
     result = acc.run(
         "kakao",
-        Tester(["pong " + secret, "Approved.", "declined"]),
+        Tester(["pong " + secret, "it ran", "yes", "request declined", "yes"]),
         lambda: f"skill https://x.test/kakao/{secret}",
     )
     json_path, md_path = acc.write(result, tmp_path)
@@ -154,9 +155,12 @@ def test_the_docs_do_not_claim_the_new_messengers_for_a_release() -> None:
         "file1 file2",
     ],
 )
-def test_an_approval_step_fails_unless_the_reply_confirms_approval(reply: str) -> None:
+@pytest.mark.parametrize("adapter", ["wechat", "wecom"])
+def test_an_approval_step_fails_unless_the_reply_confirms_approval(
+    adapter: str, reply: str
+) -> None:
     result = acc.run(
-        "kakao",
+        adapter,
         Tester(["pong", reply, "Declined."]),
         lambda: "s",
         now=lambda: "2026-12-07T10:00:00Z",
@@ -283,8 +287,9 @@ def test_ping_needs_the_expected_answer(reply: str) -> None:
 @pytest.mark.parametrize(
     "reply", ["Not declined", "Approved. Declined.", "Declined: no answer in time.", "denied?"]
 )
-def test_decline_must_be_the_terminal_user_decision(reply: str) -> None:
-    result = acc.run("kakao", Tester(["pong", "Approved.", reply]), lambda: "status")
+@pytest.mark.parametrize("adapter", ["wechat", "wecom"])
+def test_decline_must_be_the_terminal_user_decision(adapter: str, reply: str) -> None:
+    result = acc.run(adapter, Tester(["pong", "Approved.", reply]), lambda: "status")
     assert result.results[-1]["passed"] is False
     assert not result.passed
 
@@ -312,3 +317,224 @@ def test_the_stand_in_refuses_a_directory_that_is_not_a_workspace_with_chat(
 
 def test_the_source_ragon_rs_is_not_a_workspace_root() -> None:
     assert acc.workspace_problem(ROOT / "ragon-rs") is not None
+
+
+@pytest.mark.parametrize(
+    ("output", "refusal"),
+    [
+        ("it ran", "I did not run it: you declined."),
+        ("목록입니다", "명령을 실행하지 않았습니다."),
+        ("目录", "没有运行命令。"),
+    ],
+)
+def test_kakao_records_phone_observations_and_separate_confirmations(
+    tmp_path: Path, output: str, refusal: str
+) -> None:
+    tester = Tester(["pong", output, " Y ", refusal, "YES"])
+    result = acc.run("kakao", tester, lambda: "status")
+    assert result.passed
+    assert [line for line in tester.log if line.startswith("ASK")] == [
+        "ASK > ",
+        "ASK > ",
+        "ASK Did the command run and did its output arrive? [y/N] ",
+        "ASK > ",
+        "ASK Did the bot report that the command was not run? [y/N] ",
+    ]
+    json_path, md_path = acc.write(result, tmp_path)
+    for step, seen in zip(
+        json.loads(json_path.read_text())["steps"][1:], (output, refusal), strict=True
+    ):
+        assert step["seen"] == seen and step["confirmed"] is True
+    assert md_path.read_text().count("Tester confirmed the outcome: yes") == 2
+
+
+@pytest.mark.parametrize("index", [1, 3])
+@pytest.mark.parametrize(
+    ("seen", "answer"), [("  ", "y"), ("result", ""), ("result", "n"), ("result", "yes?")]
+)
+def test_kakao_requires_both_observation_and_affirmation(
+    index: int, seen: str, answer: str
+) -> None:
+    answers = ["pong", "it ran", "yes", "거절했습니다", "y"]
+    answers[index : index + 2] = [seen, answer]
+    result = acc.run("kakao", Tester(answers), lambda: "status")
+    step = result.results[(index + 1) // 2]
+    assert step["passed"] is False and not result.passed
+    assert step["confirmed"] is (answer == "y")
+
+
+def test_kakao_expectations_match_what_the_adapter_forwards() -> None:
+    source = (ROOT / "ragon-rs/chat/src/kakao.rs").read_text()
+    arm = source.split("Outbound::ApprovalClosed", 1)[1].split("Outbound::TurnEnded", 1)[0]
+    assert re.fullmatch(
+        r"\s*\{\s*id,\s*\.\.\s*\}\s*=>\s*\{\s*chat\.approvals\.remove\(&id\);\s*"
+        r"chat\.outbox\.retain\([^;]+\);\s*return;\s*\}\s*",
+        arm,
+    )
+    stand_in = (ROOT / "ragon-rs/chat/tests/kakao.rs").read_text()
+    assert '["simpleText"]["text"], "it ran")' in stand_in
+    approve, decline = acc.steps_for("kakao")[1:]
+    assert approve.confirm and approve.check("it ran")
+    assert decline.confirm and decline.check("명령을 실행하지 않았습니다.")
+
+
+def test_partial_confirmation_times_out_and_late_input_cannot_confirm(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    read_fd, write_fd = os.pipe()
+    with os.fdopen(read_fd) as source, os.fdopen(write_fd, "wb", buffering=0) as writer:
+        monkeypatch.setattr(acc.sys, "stdin", source)
+        monkeypatch.setattr(acc.Console, "ANSWER_TIMEOUT", 0.05)
+        writer.write(b"pong\nit ran\ny")
+        console = acc.Console()
+        result = acc.run("kakao", console, lambda: "status")
+        assert [step["passed"] for step in result.results] == [True, False, False]
+        assert result.results[1]["confirmed"] is False
+        writer.write(b"es\n")
+        assert console.ask("> ") == ""
+
+
+@pytest.mark.parametrize("invalid", [b"x" * 17, b"\xff"])
+def test_console_refuses_invalid_or_oversized_input_and_its_tail(
+    monkeypatch: pytest.MonkeyPatch, invalid: bytes
+) -> None:
+    read_fd, write_fd = os.pipe()
+    with (
+        os.fdopen(read_fd, encoding="utf-8") as source,
+        os.fdopen(write_fd, "wb", buffering=0) as writer,
+    ):
+        monkeypatch.setattr(acc.sys, "stdin", source)
+        monkeypatch.setattr(acc.Console, "MAX_ANSWER_BYTES", 16)
+        writer.write(invalid + b"\nyes\n")
+        console = acc.Console()
+        assert console.ask("> ") == ""
+        assert console.ask("> ") == ""
+
+
+@pytest.mark.parametrize("invalid", ['"chat"', '["ok", 1]'])
+def test_malformed_exclusions_refused_before_metadata(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, invalid: str
+) -> None:
+    ws = _export(tmp_path, f'[workspace]\nmembers = ["chat"]\nexclude = {invalid}\n')
+    monkeypatch.setattr(
+        acc.subprocess, "run", lambda *a, **kw: pytest.fail("invalid exclusions reached Cargo")
+    )
+    assert "invalid workspace exclusions" in acc.workspace_problem(ws)
+
+
+@pytest.mark.parametrize("problem", ["other root", "unsuccessful metadata"])
+def test_invalid_metadata_cannot_dispatch_even_with_a_resolved_member(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, problem: str
+) -> None:
+    ws = _export(tmp_path, '[workspace]\nmembers = ["chat"]\n')
+    _cargo(monkeypatch, ws, [_package(ws, "chat")])
+    cargo = acc.subprocess.run
+
+    def metadata(command, **kwargs):
+        assert command[1] == "metadata"
+        done = cargo(command, **kwargs)
+        graph = json.loads(done.stdout)
+        if problem == "other root":
+            graph["workspace_root"] = str(ws.parent)
+        return subprocess.CompletedProcess(
+            command, int(problem == "unsuccessful metadata"), json.dumps(graph)
+        )
+
+    monkeypatch.setattr(acc.subprocess, "run", metadata)
+    assert acc.main(["--wechat", "--stand-in", "--workspace", str(ws)], Tester([])) == 2
+
+
+@pytest.mark.parametrize("blocked", ["metadata", "test"])
+def test_cargo_deadlines_refuse_a_stalled_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, blocked: str
+) -> None:
+    ws = _export(tmp_path, '[workspace]\nmembers = ["chat"]\n')
+    _cargo(monkeypatch, ws, [_package(ws, "chat")])
+    cargo = acc.subprocess.run
+    commands = []
+
+    def stalled(command, **kwargs):
+        commands.append(command[1])
+        timeout = kwargs.get("timeout")
+        if command[1] == blocked and timeout is not None:
+            assert 0 < timeout <= 1800
+            raise subprocess.TimeoutExpired(command, timeout)
+        return cargo(command, **kwargs)
+
+    monkeypatch.setattr(acc.subprocess, "run", stalled)
+    assert acc.main(["--kakao", "--stand-in", "--workspace", str(ws)], Tester([])) == 2
+    assert commands == (["metadata"] if blocked == "metadata" else ["metadata", "test"])
+
+
+@pytest.mark.parametrize("suffix", ["json", "md"])
+@pytest.mark.parametrize("symlink", [True, False])
+def test_transcripts_never_overwrite_an_existing_name_or_leave_a_partial_pair(
+    tmp_path: Path, suffix: str, symlink: bool
+) -> None:
+    out = tmp_path / "output"
+    out.mkdir()
+    existing = out / f"acceptance-wechat-stamp.{suffix}"
+    protected = tmp_path / "prior" if symlink else existing
+    protected.write_text("original")
+    if symlink:
+        existing.symlink_to(protected)
+    with pytest.raises(FileExistsError):
+        acc.write(acc.Run("wechat", "stamp"), out)
+    assert list(out.iterdir()) == [existing]
+    assert protected.read_text() == "original" and existing.is_symlink() == symlink
+
+
+def test_transcript_rejects_a_symlink_in_the_output_directory(tmp_path: Path) -> None:
+    unrelated = tmp_path / "other"
+    unrelated.mkdir()
+    alias = tmp_path / "alias"
+    alias.symlink_to(unrelated, target_is_directory=True)
+    tester = Tester(["pong", "it ran", "yes", "request declined", "yes"])
+    assert (
+        acc.main(["--kakao", "--out", str(alias / "new"), "--ragon", "/nonexistent/ragon"], tester)
+        == 2
+    )
+    assert "Cannot save the transcript" in tester.log[-1]
+    assert not list(unrelated.iterdir())
+
+
+def test_directory_swap_cannot_redirect_either_transcript(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out, moved, unrelated = (tmp_path / name for name in ("out", "original", "other"))
+    out.mkdir()
+    unrelated.mkdir()
+    original_open = os.open
+
+    def swap(path, flags, *args, **kwargs):
+        if str(path).endswith(".json"):
+            out.rename(moved)
+            out.symlink_to(unrelated, target_is_directory=True)
+        return original_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(acc.os, "open", swap)
+    with pytest.raises(OSError):
+        acc.write(acc.Run("wechat", "stamp"), out)
+    assert not list(moved.iterdir())
+    assert not list(unrelated.iterdir())
+
+
+def test_replaced_transcript_is_refused_and_rollback_preserves_the_replacement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    victim = tmp_path / "existing"
+    victim.write_text("original")
+    report = tmp_path / "acceptance-kakao-stamp.json"
+    original_open = os.open
+
+    def swap(path, flags, *args, **kwargs):
+        if str(path).endswith(".md"):
+            report.unlink()
+            report.symlink_to(victim)
+        return original_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(acc.os, "open", swap)
+    with pytest.raises(OSError, match="destination changed"):
+        acc.write(acc.Run("kakao", "stamp"), tmp_path)
+    assert report.is_symlink() and victim.read_text() == "original"
+    assert not list(tmp_path.glob("*.md"))
