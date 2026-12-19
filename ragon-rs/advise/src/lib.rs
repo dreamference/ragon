@@ -11,9 +11,10 @@ pub mod client;
 pub mod gate;
 pub mod hook;
 pub mod packet;
+pub mod resolve;
 pub mod rollout;
 pub mod schema;
 pub mod store;
 pub mod stub;
 
-pub use hook::{Env, Event, ask, run_hook};
+pub use hook::{Env, Event, Level, ask, run_hook};
