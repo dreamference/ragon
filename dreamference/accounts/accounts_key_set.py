@@ -357,7 +357,10 @@ class AccountsKeySet:
         # `int()` also reads "+9", "9_0", " 9" and non-ASCII digits: only plain ASCII digits count.
         if not all(piece.isascii() and piece.isdigit() for piece in pieces):
             return False
-        parts = tuple(int(piece) for piece in pieces)
+        try:
+            parts = tuple(int(piece) for piece in pieces)
+        except ValueError:  # a piece of thousands of digits is over int()'s limit
+            return False
         return len(parts) >= 3 and parts[:3] >= MIN_MEMBER_RELEASE
 
     def stage(self, now: float, automatic: bool = False, acknowledge: bool = False) -> SigningKey:
