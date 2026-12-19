@@ -627,7 +627,9 @@ class CloudTasks:
             if self._update_pause(task, task.get("node_id") in away, now):
                 changed = True
         if changed:
-            self.save(state)
+            # A store that cannot be written must not fail the request that ran this sync.
+            with contextlib.suppress(OSError):
+                self.save(state)
 
     @staticmethod
     def _update_pause(task: dict[str, Any], is_away: bool, now: float) -> bool:
@@ -779,7 +781,12 @@ class CloudTasks:
         status, turns, diff, error = checked
         now = self.clock()
         task.update(status=status, turns=turns, diff=diff, error=error, updated_at=now)
-        self.save(state)
+        try:
+            self.save(state)
+        except OSError:
+            return 503, {
+                "error": {"message": "Cloud tasks are unavailable.", "code": "unavailable"}
+            }
         self.record_notice(task, now)
         return HTTP_OK, {"ok": True}
 
