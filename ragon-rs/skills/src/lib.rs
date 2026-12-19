@@ -619,4 +619,14 @@ mod tests {
         assert!(!fixture.home.join(".ragon/skills/pdf").exists());
         assert!(fixture.home.join(".claude/skills/pdf/SKILL.md").is_file());
     }
+
+    #[test]
+    fn start_says_so_when_ragons_own_skills_cannot_be_written_and_carries_on() {
+        let fixture = Fixture::new("start-builtin-blocked");
+        std::fs::write(builtin::folder(&fixture.codex_home), "in the way").unwrap();
+        fixture.skill(".ragon/skills/mine", "mine", "");
+        let started = start(&fixture.machine(), false, "t1");
+        assert!(started.lines.iter().any(|line| line.starts_with("Skills: ragon's own skills could not be written")), "{:?}", started.lines);
+        assert!(!fixture.codex_home.join("skills/from-ragon/doc").exists());
+    }
 }
