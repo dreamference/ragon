@@ -371,14 +371,18 @@ impl ExtensionLink {
         }
         let (name, args) = command.parts()?;
         let id = self.next_id;
+        if id > (1_u64 << 53) - 1 {
+            return Err(self.close("command id limit reached"));
+        }
         self.next_id += 1;
         self.send(&json!({ "id": id, "thread": thread, "cmd": name, "args": args }).to_string(), deadline)?;
         loop {
             let m = self.receive_json(deadline)?;
             if m.get("type").and_then(Value::as_str) == Some("event") {
-                if self.events.len() < MAX_QUEUED_EVENTS {
-                    self.events.push_back(m);
+                if self.events.len() >= MAX_QUEUED_EVENTS {
+                    return Err(self.close("event queue full"));
                 }
+                self.events.push_back(m);
                 continue;
             }
             if m.get("id").and_then(Value::as_u64) != Some(id) {
@@ -747,6 +751,23 @@ pub(crate) mod tests {
         let a = link.call("t1", &Command::Tabs, soon()).unwrap();
         assert!(a.untrusted);
         agent.join().unwrap();
+    }
+
+    #[test]
+    fn event_overflow_closes_the_link_instead_of_delivering_an_uncertain_answer() {
+        let (mut link, mut ext) = linked();
+        for _ in 0..MAX_QUEUED_EVENTS {
+            link.events.push_back(json!({"type": "event"}));
+        }
+        let peer = thread::spawn(move || {
+            ext.read().unwrap();
+            ext.send(json!({"type": "event", "event": "window_closed"}));
+            ext
+        });
+        let result = link.call("t1", &Command::Tabs, soon());
+        assert_eq!(result, Err(LinkError::Closed("event queue full")));
+        assert!(!link.is_open());
+        drop(peer.join().unwrap());
     }
 
     #[test]

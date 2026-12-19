@@ -78,6 +78,13 @@ fn read_line_bounded(reader: &mut BufReader<UnixStream>) -> io::Result<Option<St
     }
 }
 
+/// The trust decision, kept apart from the OS calls so it can be tested. The peer must be this
+/// user AND be proven the trusted server: `same_exe` is `Some(true)` only when the peer's
+/// executable is this one, and `None` when the platform cannot say (the route stays closed).
+fn peer_trusted(peer_uid: u32, own_uid: u32, same_exe: Option<bool>) -> bool {
+    peer_uid == own_uid && same_exe == Some(true)
+}
+
 /// Whether the process on the other end of `stream` is this user's own `ragon` (the same
 /// executable as this one). Any process of the same user can open the socket file; only the
 /// server's own gates make a command safe, so a connection from anything else is dropped.
@@ -88,23 +95,26 @@ fn peer_is_ragon(stream: &UnixStream) -> bool {
     let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
     // SAFETY: `cred` and `len` are valid for the call and sized as SO_PEERCRED expects.
     let rc = unsafe { libc::getsockopt(stream.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, (&mut cred as *mut libc::ucred).cast(), &mut len) };
-    if rc != 0 || cred.uid != euid() || cred.pid <= 0 {
+    if rc != 0 || cred.pid <= 0 {
         return false;
     }
     let same = |a: &str, b: &str| match (fs::metadata(a), fs::metadata(b)) {
         (Ok(x), Ok(y)) => x.dev() == y.dev() && x.ino() == y.ino(),
         _ => false,
     };
-    same(&format!("/proc/{}/exe", cred.pid), "/proc/self/exe")
+    peer_trusted(cred.uid, euid(), Some(same(&format!("/proc/{}/exe", cred.pid), "/proc/self/exe")))
 }
 
-/// macOS: the peer's user is checked; its executable is not (a later row on the Mac box).
+/// macOS: only the peer's user can be read here, which does not show that the peer is the trusted
+/// server, so the route stays closed there until the peer's executable is authenticated (a later
+/// row on the Mac box: audit token and code signature).
 #[cfg(target_os = "macos")]
 fn peer_is_ragon(stream: &UnixStream) -> bool {
     use std::os::fd::AsRawFd;
     let (mut uid, mut gid): (libc::uid_t, libc::gid_t) = (0, 0);
     // SAFETY: both out-pointers are valid for the call.
-    unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) == 0 && uid == euid() }
+    let ok = unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) == 0 };
+    ok && peer_trusted(uid, euid(), None)
 }
 
 /// The pairing side: listens on the socket and relays validated commands to the link.
@@ -144,6 +154,12 @@ impl Broker {
     /// Serves clients, each on its own thread, until the link closes or `stop` says so. Requests
     /// reach the link one at a time.
     pub fn serve(&self, link: &mut dyn ExtTransport, stop: &(dyn Fn() -> bool + Sync)) -> io::Result<()> {
+        self.serve_with(link, stop, &peer_is_ragon)
+    }
+
+    /// `serve` with the peer check named. Production passes `peer_is_ragon`; the transport tests
+    /// pass a stand-in so they hold on every platform, and the authentication has its own tests.
+    pub(crate) fn serve_with(&self, link: &mut dyn ExtTransport, stop: &(dyn Fn() -> bool + Sync), peer_ok: &(dyn Fn(&UnixStream) -> bool + Sync)) -> io::Result<()> {
         let link = Mutex::new(link);
         let alive = || !stop() && link.lock().unwrap_or_else(|p| p.into_inner()).is_open();
         std::thread::scope(|scope| {
@@ -151,7 +167,7 @@ impl Broker {
                 match self.listener.accept() {
                     Ok((stream, _)) => {
                         stream.set_nonblocking(false)?;
-                        if !peer_is_ragon(&stream) {
+                        if !peer_ok(&stream) {
                             continue; // dropped: not this user's ragon
                         }
                         scope.spawn(|| {
@@ -332,13 +348,30 @@ mod tests {
     use crate::ext_tools::tests::{Fake, page};
     use std::os::unix::fs::symlink;
 
-    fn serve_in_thread(home: &Path, fake: Fake) -> (std::thread::JoinHandle<()>, std::sync::Arc<std::sync::atomic::AtomicBool>) {
+    type Served = (std::thread::JoinHandle<()>, std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+    /// The transport under test: any peer is let in, so these tests hold on every platform.
+    fn serve_in_thread(home: &Path, fake: Fake) -> Served {
+        serve_checked(home, fake, false)
+    }
+
+    /// The production peer authentication (`Broker::serve`), whatever the platform decides.
+    fn serve_authenticated(home: &Path, fake: Fake) -> Served {
+        serve_checked(home, fake, true)
+    }
+
+    fn serve_checked(home: &Path, fake: Fake, production_auth: bool) -> Served {
         let broker = Broker::bind(home).unwrap();
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stop2 = stop.clone();
         let handle = std::thread::spawn(move || {
             let mut fake = fake;
-            broker.serve(&mut fake, &|| stop2.load(std::sync::atomic::Ordering::SeqCst)).unwrap();
+            let stop = || stop2.load(std::sync::atomic::Ordering::SeqCst);
+            if production_auth {
+                broker.serve(&mut fake, &stop).unwrap();
+            } else {
+                broker.serve_with(&mut fake, &stop, &|_| true).unwrap();
+            }
         });
         (handle, stop)
     }
@@ -469,7 +502,7 @@ mod tests {
     fn a_program_that_is_not_ragon_gets_nothing_through() {
         let home = tempfile::tempdir().unwrap();
         let fake = Fake::default();
-        let (handle, stop) = serve_in_thread(home.path(), fake.clone());
+        let (handle, stop) = serve_authenticated(home.path(), fake.clone());
         let script = "import socket,sys\ns=socket.socket(socket.AF_UNIX)\ns.connect(sys.argv[1])\ns.settimeout(3)\ntry:\n    s.sendall(b'{\"thread\":\"thr-1\",\"cmd\":\"tabs\",\"args\":{}}\\n')\n    print(len(s.recv(100)))\nexcept Exception:\n    print(0)\n";
         let out = std::process::Command::new("python3").arg("-c").arg(script).arg(socket_path(home.path())).output();
         if let Ok(out) = out {
@@ -503,5 +536,60 @@ mod tests {
         assert!(Command::from_wire("snapshot", &json!({"tab": "1"})).is_err());
         assert!(Command::from_wire("snapshot", &json!([])).is_err());
         assert!(Command::from_wire("type", &json!({"tab": 1, "ref": "e1"})).is_err());
+    }
+
+    #[test]
+    fn a_same_user_peer_that_is_not_proven_the_server_is_denied() {
+        assert!(peer_trusted(1000, 1000, Some(true)));
+        assert!(!peer_trusted(1000, 1000, Some(false)), "same user, other program");
+        assert!(!peer_trusted(1000, 1000, None), "same user, executable unknown (macOS today)");
+        assert!(!peer_trusted(1001, 1000, Some(true)), "other user");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_same_user_other_program_gets_no_answer_from_the_broker() {
+        let home = tempfile::tempdir().unwrap();
+        let fake = Fake::default();
+        let log = fake.clone();
+        let (handle, stop) = serve_authenticated(home.path(), fake);
+        // another executable of the same user connects and sends a valid command
+        let sock = socket_path(home.path());
+        let out = std::process::Command::new("python3")
+            .args(["-c", "import socket,sys\ns=socket.socket(socket.AF_UNIX);s.settimeout(3);s.connect(sys.argv[1])\ns.sendall(b'{\"thread\":\"thr-1\",\"cmd\":\"tabs\",\"args\":{}}\\n')\ntry:\n print(repr(s.recv(100)))\nexcept Exception as e:\n print('none')"])
+            .arg(&sock)
+            .output();
+        let Ok(out) = out else {
+            stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            handle.join().unwrap();
+            panic!("python3 is needed for the wrong-client test");
+        };
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(said.trim() == "b''" || said.trim() == "none", "the wrong client got {said}");
+        assert!(log.log().is_empty(), "nothing reached the link");
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        handle.join().unwrap();
+    }
+
+    /// The production check against this very process, which is the same executable and user:
+    /// Linux proves that and serves it; macOS cannot yet prove the peer and serves nobody.
+    #[test]
+    fn the_production_peer_check_serves_the_own_executable_only_where_it_can_prove_it() {
+        let home = tempfile::tempdir().unwrap();
+        let fake = Fake::default();
+        let log = fake.clone();
+        let (handle, stop) = serve_authenticated(home.path(), fake);
+        let mut own = BrokerClient::connect(home.path()).unwrap();
+        let answer = own.call("thr-1", &Command::Tabs, Instant::now());
+        if cfg!(target_os = "linux") {
+            answer.expect("the same executable is served on Linux");
+            assert_eq!(log.log().len(), 1);
+        } else {
+            assert!(answer.is_err(), "no peer is proven the server on this platform: denied");
+            assert!(log.log().is_empty(), "nothing reached the link");
+        }
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        drop(own);
+        handle.join().unwrap();
     }
 }
