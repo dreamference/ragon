@@ -1119,3 +1119,83 @@ fn linked_pairing_directory_cannot_receive_codes_or_be_cleared() {
     assert_eq!(std::fs::read_dir(marker.parent().unwrap()).unwrap().count(), 1);
     assert_eq!(std::fs::read(marker).unwrap(), b"keep");
 }
+
+// -- latency: message in, first output, answer out -----------------------------------------------
+//
+// Kakao has no edit and no typing call: the first thing the user sees is the skill reply itself
+// (`useCallback`), the second is the "still working" callback near the window's end, the third the
+// answer through the callback. Each is timed against the stand-ins above; the hub is a fake that
+// answers when the test says so. Wall-clock bounds are 500 ms or more and best of three, because
+// the stack is real loopback TLS and HTTP.
+
+const BOUND: Duration = Duration::from_millis(500);
+
+/// Runs `one` three times and keeps the fastest: a loaded box slows a run, never speeds it up.
+async fn best_of_three<F, Fut>(mut one: F) -> Duration
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Duration>,
+{
+    let mut best = Duration::MAX;
+    for _ in 0..3 {
+        best = best.min(one().await);
+    }
+    best
+}
+
+#[tokio::test]
+async fn latency_a_message_is_acknowledged_and_reaches_the_hub_inside_the_bound() {
+    let took = best_of_three(|| async {
+        let mut w = world().await;
+        let (url, _) = w.callback_url();
+        let started = Instant::now();
+        let answer = w.say("alice", "hello", Some(&url)).await;
+        assert!(answer.uses_callback(), "{:?}", answer.body);
+        // The turn starts when the hub has the text: it is forwarded before the reply is built.
+        let inbound = w.forwarded().expect("forwarded to the hub by the time the reply is out");
+        assert_eq!(inbound, Inbound::Text { chat: "kakao:alice".into(), text: "hello".into() });
+        started.elapsed()
+    })
+    .await;
+    assert!(took < BOUND, "message -> hub + first reply took {took:?}, budget {BOUND:?}");
+}
+
+#[tokio::test]
+async fn latency_the_answer_is_posted_soon_after_the_hub_gives_it() {
+    let took = best_of_three(|| async {
+        let mut w = world().await;
+        let (url, path) = w.callback_url();
+        assert!(w.say("alice", "hello", Some(&url)).await.uses_callback());
+        assert!(w.forwarded().is_some());
+        let started = Instant::now();
+        w.hub_says(message("the answer"));
+        w.hub_says(Outbound::TurnEnded { chat: "kakao:alice".into() });
+        until("the callback", || w.callbacks.count(&path) == 1).await;
+        let took = started.elapsed();
+        assert_eq!(w.callbacks.body(&path).unwrap()["template"]["outputs"][0]["simpleText"]["text"], "the answer");
+        took
+    })
+    .await;
+    assert!(took < BOUND, "hub answer -> callback took {took:?}, budget {BOUND:?}");
+}
+
+#[tokio::test]
+async fn latency_a_turn_still_running_says_so_at_the_configured_time_and_not_before() {
+    let mut w = world().await;
+    let (url, path) = w.callback_url();
+    let started = Instant::now();
+    assert!(w.say("alice", "slow one", Some(&url)).await.uses_callback());
+    until("the still-working callback", || w.callbacks.count(&path) == 1).await;
+    let after = started.elapsed();
+    let (due, tick) = (Duration::from_millis(900), Duration::from_millis(40));
+    assert!(after >= due - tick, "the notice came at {after:?}, before its time ({due:?})");
+    assert!(after < due + Duration::from_millis(1500), "the notice came at {after:?}, far past its time ({due:?})");
+}
+
+#[test]
+fn latency_the_default_windows_leave_the_notice_before_the_callback_url_dies() {
+    let options = Options::new(&KakaoConfig::new(BOT));
+    assert!(options.still_working_after < options.callback_window, "the notice must come first");
+    assert!(options.callback_window < Duration::from_secs(300), "the callback is spent before Kakao's five minutes");
+    assert!(options.still_working_after >= Duration::from_secs(60), "not a nag: the notice is for long turns");
+}
