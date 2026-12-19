@@ -19,8 +19,9 @@
 #               is back and checks that S's units and port 8000 come back as they were
 # Each phase is one run that fits one 60-minute hold. The bearer comes from RAGON_PROOF_TOKEN, else
 # a key named router-proof is minted for --user on the accounts primary and revoked at exit.
-# --codex PATH also runs an unmodified Codex TUI (tmux) on S's thread and checks that it shows the
-# pause line. At exit both proof gates are stopped and ~/work/router-proof is removed; the proof's
+# --codex PATH also runs an unmodified Codex TUI (tmux) on the latest thread, the fork on S (a
+# remote `codex resume <id>` looks the id up among local sessions, so it resumes with --last), and
+# checks that it shows the pause line. At exit both proof gates are stopped and ~/work/router-proof is removed; the proof's
 # threads stay on the nodes. Output names the nodes only as P and S. --dry-run prints every
 # command (hosts shown as P, S, A) and runs nothing.
 set -uo pipefail
@@ -47,7 +48,7 @@ host_of() { case "$1" in P) echo "$RP_PRIMARY" ;; S) echo "$RP_SECONDARY" ;; A) 
 on() { # on ROLE COMMAND... : runs a command on a node (or prints it with --dry-run)
   local role="$1"; shift
   if [ "${RP_DRY:-0}" = 1 ]; then echo "[dry-run] $role: $*" | mask; return 0; fi
-  if [ "$role" = A ] && [ "$RP_ACCOUNTS" = local ]; then bash -c "$*"; return; fi
+  if [ "$role" = A ] && [ "$RP_ACCOUNTS" = local ]; then bash -c "$*"; return $?; fi  # $?: in the exit trap a bare return gives the trap's status
   ssh -o BatchMode=yes -o ConnectTimeout=15 "$(host_of "$role")" "$@"
 }
 
@@ -87,11 +88,24 @@ back_after_reboot() { # waits (bounded) for S to come back with a new boot id, i
 }
 
 tui_ready() {
-  [ "${RP_DRY:-0}" = 1 ] && { echo "[dry-run] local: tmux codex resume <S thread> --remote wss://P:$RP_PORT/"; return 0; }
+  [ "${RP_DRY:-0}" = 1 ] && { echo "[dry-run] local: tmux codex resume --last (the S fork) --remote wss://127.0.0.1 tunnel to P:$RP_PORT/"; return 0; }
+  # Codex reaches P through an ssh tunnel on loopback: the proof certificate carries the loopback
+  # address, and a Codex build without the system's resolver cannot look up an mDNS name.
+  local lport=$((RP_PORT + 1))
+  ssh -o BatchMode=yes -o ExitOnForwardFailure=yes -N -L "127.0.0.1:$lport:$RP_PADDR:$RP_PORT" \
+    "$RP_PRIMARY" < /dev/null > /dev/null 2>&1 &
+  echo $! > "$RP_LOCAL/tunnel.pid"
+  for _ in $(seq 20); do ss -ltn | grep -q "127.0.0.1:$lport " && break; sleep 1; done
+  # a Codex home of its own: the provider has the node's name (resume finds the thread by it) and
+  # needs no sign-in; the turns run on the node, never here
+  mkdir -p "$RP_LOCAL/codex-home" && printf '%s\n' 'model_provider = "ragon"' '[model_providers.ragon]' \
+    'name = "ragon"' 'base_url = "http://127.0.0.1:9/v1"' 'requires_openai_auth = false' \
+    > "$RP_LOCAL/codex-home/config.toml"
   tmux new-session -d -s router-proof-tui -x 200 -y 50 \
-    "RAGON_PROOF_TOKEN=\$(cat $RP_LOCAL/token) CODEX_CA_CERTIFICATE=$RP_LOCAL/ca-p.pem \
-SSL_CERT_FILE=$RP_LOCAL/ca-p.pem $RP_CODEX resume $PROOF_THREAD_S --remote wss://$RP_PADDR:$RP_PORT/ \
---remote-auth-token-env RAGON_PROOF_TOKEN" && sleep 10 && tmux has-session -t router-proof-tui
+    "CODEX_HOME=$RP_LOCAL/codex-home RAGON_PROOF_TOKEN=\$(cat $RP_LOCAL/token) CODEX_CA_CERTIFICATE=$RP_LOCAL/ca-p.pem \
+SSL_CERT_FILE=$RP_LOCAL/ca-p.pem $RP_CODEX resume --all --include-non-interactive --last --remote wss://127.0.0.1:$lport/ \
+--remote-auth-token-env RAGON_PROOF_TOKEN 2> $RP_LOCAL/tui.err" && sleep 10 && tmux has-session -t router-proof-tui \
+    || { tail -n 2 "$RP_LOCAL/tui.err" 2>/dev/null | mask; return 1; }
 }
 
 tui_paused() {
@@ -101,6 +115,7 @@ tui_paused() {
     tmux capture-pane -p -t router-proof-tui 2>/dev/null | grep -q "is unreachable since" && return 0
     sleep 1
   done
+  tmux capture-pane -p -t router-proof-tui 2>/dev/null | grep -v '^ *$' | tail -n 8 | mask
   return 1
 }
 
@@ -153,11 +168,16 @@ export RP_PRIMARY RP_SECONDARY RP_PADDR RP_SADDR RP_PORT RP_ACCOUNTS RP_DRY RP_L
 key_minted=0
 cleanup() {
   [ -n "$codex" ] && [ "$RP_DRY" = 0 ] && tmux kill-session -t router-proof-tui 2>/dev/null
+  [ -s "$RP_LOCAL/tunnel.pid" ] && kill "$(cat "$RP_LOCAL/tunnel.pid")" 2>/dev/null
   if [ "$RP_DRY" = 1 ]; then echo "[dry-run] P, S: stop the proof gate (by its pid), remove ~/$WORK"
   else for role in P S; do gate_down "$role" >/dev/null 2>&1; on "$role" "rm -rf $WORK" >/dev/null 2>&1; done; fi
   if [ "$key_minted" = 1 ]; then
-    on A "PATH=\$HOME/.local/bin:\$PATH ragon-admin node user key '$user' --revoke router-proof" >/dev/null \
-      && echo "PROOF INFO the proof's key is revoked" || echo "PROOF FAIL cleanup: revoke the key router-proof of the user by hand"
+    local out
+    if out=$(on A "PATH=\$HOME/.local/bin:\$PATH ragon-admin node user key '$user' --revoke router-proof" 2>&1); then
+      echo "PROOF INFO the proof's key is revoked"
+    else
+      echo "PROOF FAIL cleanup: revoke the key router-proof of the user by hand ($(echo "$out" | tail -n 1))" | mask
+    fi
   fi
   rm -rf "$RP_LOCAL"
 }
