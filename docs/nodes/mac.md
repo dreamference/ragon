@@ -1,6 +1,6 @@
 # Apple silicon Mac
 
-<p><strong class="new-0910">New in 0.9.10.1</strong> The macOS client and desktop app, which use a node over your network, ship from 0.9.10; the Mac node is available from 0.9.10.1 (December 2026). From 0.9.10.1, Ragon runs the model directly on an Apple silicon Mac (<strong>M5 Max</strong> and <strong>M5 Pro</strong>) with full node support; this page describes that node, measured on 0.9.10 engine builds.</p>
+<p>The macOS client and desktop app, which use a node over your network, ship from 0.9.10; the Mac node is available from 0.9.10.1. Ragon runs the model directly on an Apple silicon Mac (<strong>M5 Max</strong> and <strong>M5 Pro</strong>) with full node support; this page describes that node, measured on 0.9.10 engine builds.</p>
 
 The speed table below is generated from dated measurements (10 December 2026 on build `dfa377f5`, rows marked `†` on `f797cfb5`, against Splash 1.7.4) and shows how Ragon on Metal compares with Splash, the fastest competing Mac server measured on the same machines.
 
