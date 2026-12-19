@@ -3594,7 +3594,9 @@ async fn ask_keeps_an_earlier_answer_in_the_shape_the_model_writes() {
         assert_eq!(status, StatusCode::OK, "{body}");
     }
     let seen = seen.lock().unwrap().clone();
-    let chat = seen.iter().filter(|line| line.starts_with("POST /v1/chat/completions")).nth(1).expect("the model was asked twice");
+    // Each question is answered, then asked again by the second pass (`ask::check`) for the dropped
+    // proposal; the second question's own request is the second that is not the pass's.
+    let chat = seen.iter().filter(|line| line.starts_with("POST /v1/chat/completions") && !line.contains("CHECK FAILED")).nth(1).expect("the model was asked twice");
     let sent: Value = serde_json::from_str(chat.split_once(" | ").unwrap().1.rsplit_once(" | ").unwrap().0).unwrap();
     let turns = sent["messages"].as_array().unwrap();
     assert_eq!(turns.iter().map(|turn| turn["role"].as_str().unwrap()).collect::<Vec<_>>(), ["system", "user", "assistant", "user"]);
@@ -3619,12 +3621,31 @@ async fn ask_keeps_no_earlier_turn_whose_proposal_the_box_dropped() {
         assert_eq!(reply["review"], Value::Null, "{body}");
     }
     let seen = seen.lock().unwrap().clone();
-    let chat = seen.iter().filter(|line| line.starts_with("POST /v1/chat/completions")).nth(1).expect("the model was asked twice");
+    // Each question is answered, then asked again by the second pass (`ask::check`) for the dropped
+    // proposal; the second question's own request is the second that is not the pass's.
+    let chat = seen.iter().filter(|line| line.starts_with("POST /v1/chat/completions") && !line.contains("CHECK FAILED")).nth(1).expect("the model was asked twice");
     let sent: Value = serde_json::from_str(chat.split_once(" | ").unwrap().1.rsplit_once(" | ").unwrap().0).unwrap();
     let turns = sent["messages"].as_array().unwrap();
     // Kept, the first turn would read as an offer beside "propose": null, the reply that left later
     // requests without a review card (conformance r6).
     assert_eq!(turns.iter().map(|turn| turn["role"].as_str().unwrap()).collect::<Vec<_>>(), ["system", "user"]);
+}
+
+#[tokio::test]
+async fn ask_checks_a_reply_once_and_keeps_no_trace_of_the_second_pass_in_the_history() {
+    // A dropped proposal fails the second pass: the model is asked again once, with the rules it broke.
+    let (model, seen) = local_model(r#"{"answer": "I can propose turning the forge on.", "propose": {"action": "forge.on", "node": "node-1", "inputs": {"shell": "yes"}}}"#).await;
+    let env = env_with_model("ask-self-check", true, &[], Some(model)).await;
+    for words in ["Turn the forge on with a shell.", "And now?"] {
+        let (status, body) = send(&env, &ask(ask_body(words))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    let seen = seen.lock().unwrap().clone();
+    let chats: Vec<&String> = seen.iter().filter(|line| line.starts_with("POST /v1/chat/completions")).collect();
+    assert!(chats.len() >= 3 && chats[1].contains("CHECK FAILED") && chats[1].contains("cannot be offered"), "{chats:?}");
+    // The next question's own request carries neither the fault turn nor the attempt set aside.
+    let next = chats.iter().filter(|line| !line.contains("CHECK FAILED")).nth(1).expect("the second question");
+    assert!(!next.contains("CHECK"), "{next}");
 }
 
 /// `askAdmin` on the Accounts page with a selected row.
@@ -3781,7 +3802,9 @@ async fn ask_finds_a_tag_a_fleet_node_carries() {
         assert_eq!(status, StatusCode::OK, "{text}");
         assert_eq!(json_of(&text)["clarify"].is_null(), found, "{tag}: {text}");
     }
-    assert_eq!(seen.lock().unwrap().len(), 2, "only the carried tag reached the model");
+    // One question reached the model (the second pass may ask it again; `ask::check`).
+    let asked = seen.lock().unwrap().iter().filter(|line| line.starts_with("POST /v1/chat/completions") && !line.contains("CHECK FAILED") && !line.contains("CHECK: does")).count();
+    assert_eq!(asked, 1, "only the carried tag reached the model");
 }
 
 /// Whether `value` has the declared type of `schema` (type, anyOf, items, properties, required, enum).
