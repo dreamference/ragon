@@ -2954,11 +2954,11 @@ def _address(text: str) -> tuple[str, int]:
 def main(argv: list[str] | None = None) -> int:
     """Runs the gate: `--listen 0.0.0.0:8000 --upstream 127.0.0.1:18000 --state /ragon-gate`."""
     parser = argparse.ArgumentParser(description="Ragon's model gate")
-    parser.add_argument("--listen", required=True)
-    parser.add_argument("--upstream", required=True)
-    parser.add_argument("--state", required=True)
+    parser.add_argument("--listen", required=True, help="The address to listen on")
+    parser.add_argument("--upstream", required=True, help="The upstream model server address")
+    parser.add_argument("--state", required=True, help="The state file path")
     # The node's certificate; `<state>/tls`, staged there by `ModelGate.start`, unless named.
-    parser.add_argument("--tls")
+    parser.add_argument("--tls", help="The TLS certificate and key")
     args = parser.parse_args(argv)
     service = ModelGateService(
         _address(args.listen),
