@@ -215,7 +215,10 @@ class PauseRegistry:
             body = json.dumps(self.snapshot(), separators=(",", ":")).encode()
             descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             with os.fdopen(descriptor, "wb") as handle:
-                os.fchmod(handle.fileno(), 0o600)
+                if hasattr(
+                    os, "fchmod"
+                ):  # Windows has none: the file's folder ACL keeps it private
+                    os.fchmod(handle.fileno(), 0o600)
                 handle.write(body)
                 handle.flush()
                 os.fsync(handle.fileno())
