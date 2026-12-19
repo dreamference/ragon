@@ -4721,3 +4721,51 @@ async fn only_an_admin_receives_the_expired_public_certificate_warning() {
     std::fs::remove_file(state).unwrap();
     assert!(!send(&env, &Spec::get("nodes")).await.1.contains("publicCertificateWarning"));
 }
+
+/// `OneRunning`, except that stopping a job never answers: the caller gives up first.
+struct HangingCancel(OneRunning);
+
+impl ragon_web_server::admin::jobs::JobBoard for HangingCancel {
+    fn list(&self, node: Option<&str>) -> ragon_web_server::admin::Boxed<Result<Vec<Value>, ragon_web_server::admin::jobs::JobError>> {
+        self.0.list(node)
+    }
+    fn job(&self, id: &str) -> ragon_web_server::admin::Boxed<Result<Value, ragon_web_server::admin::jobs::JobError>> {
+        self.0.job(id)
+    }
+    fn allow_cancel(&self, request_key: &str) -> ragon_web_server::admin::Boxed<Result<(), ragon_web_server::admin::jobs::JobError>> {
+        self.0.allow_cancel(request_key)
+    }
+    fn cancel(&self, _node: &str, _id: &str, _by_id: &str, _by_name: &str) -> ragon_web_server::admin::Boxed<Result<Value, ragon_web_server::admin::jobs::JobError>> {
+        Box::pin(std::future::pending())
+    }
+    fn log(&self, node: &str, id: &str, from: usize) -> ragon_web_server::admin::Boxed<Result<ragon_web_server::admin::jobs::LogChunk, ragon_web_server::admin::jobs::JobError>> {
+        self.0.log(node, id, from)
+    }
+}
+
+#[tokio::test]
+async fn a_cancel_dropped_mid_stop_does_not_keep_its_request_id_busy() {
+    let env = env("rest-cancel-drop", true, &[]).await;
+    let tickets: Arc<Mutex<Vec<String>>> = Arc::default();
+    env.server.admin.jobs.set_board(Arc::new(HangingCancel(OneRunning(tickets.clone()))));
+    let cancel = || rest_post(N1, "operations/aaaaaaaaaaaaaaaa:cancel", json!({}), 950);
+    let dropped = tokio::time::timeout(std::time::Duration::from_millis(300), send(&env, &cancel())).await;
+    assert!(dropped.is_err(), "the cancel was meant to hang");
+    // The client retries the same request ID against a board that answers: it is not "still running".
+    env.server.admin.jobs.set_board(Arc::new(OneRunning(tickets)));
+    let (status, body) = send(&env, &cancel()).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+}
+
+#[tokio::test]
+async fn a_signed_page_size_on_the_operations_routes_is_refused() {
+    let env = env("rest-ops-page-size", true, &[]).await;
+    let tickets: Arc<Mutex<Vec<String>>> = Arc::default();
+    env.server.admin.jobs.set_board(Arc::new(OneRunning(tickets)));
+    for path in ["operations?pageSize=%2B5", "operations/aaaaaaaaaaaaaaaa/log?pageSize=%2B5"] {
+        let (status, body) = send(&env, &Spec::get(&format!("v1/nodes/{N1}/{path}"))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {body}");
+    }
+    let (status, body) = send(&env, &Spec::get(&format!("v1/nodes/{N1}/operations?pageSize=5"))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
