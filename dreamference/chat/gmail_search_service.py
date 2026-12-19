@@ -1918,7 +1918,9 @@ class _RequestHandler(BaseHTTPRequestHandler):
             return
         self._reply(
             200,
-            self.service.send_file(meta, data) if path == SEND_PATH else self.service.upload_file(meta, data),
+            self.service.send_file(meta, data)
+            if path == SEND_PATH
+            else self.service.upload_file(meta, data),
         )
 
     def do_POST(self) -> None:
