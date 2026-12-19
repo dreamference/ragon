@@ -2464,7 +2464,9 @@ class ModelGateService:
         remaining = 2 * limit
         try:
             while remaining > 0:
-                piece = await asyncio.wait_for(reader.read(min(BUFFER, remaining)), REFUSED_DRAIN_IDLE_S)
+                piece = await asyncio.wait_for(
+                    reader.read(min(BUFFER, remaining)), REFUSED_DRAIN_IDLE_S
+                )
                 if not piece:
                     return
                 remaining -= len(piece)
