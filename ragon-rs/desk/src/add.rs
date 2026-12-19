@@ -520,6 +520,32 @@ fn earlier_install(extra: &Path, dist: &str) -> Vec<(PathBuf, HashSet<PathBuf>)>
 
 /// Moves the staged files into `extra`, replacing an earlier install of the same distribution and
 /// refusing to overwrite anything else.
+fn is_owned_target(extra: &Path, relative: &Path, owned: &HashSet<&PathBuf>) -> bool {
+    if owned.contains(&relative.to_path_buf()) {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let Ok(target_meta) = fs::symlink_metadata(extra.join(relative)) {
+            let id = (target_meta.dev(), target_meta.ino());
+            return owned.iter().any(|path| {
+                fs::symlink_metadata(extra.join(path))
+                    .is_ok_and(|meta| (meta.dev(), meta.ino()) == id)
+            });
+        }
+        false
+    }
+    #[cfg(not(unix))]
+    {
+        let wanted = relative.to_string_lossy();
+        owned.iter().any(|path| {
+            path.to_string_lossy().eq_ignore_ascii_case(&wanted)
+                && fs::symlink_metadata(extra.join(path)).is_ok()
+        })
+    }
+}
+
 fn place(staging: &Path, extra: &Path, files: &[PathBuf], dist: &str) -> Result<(), String> {
     let earlier = earlier_install(extra, dist);
     let owned: HashSet<&PathBuf> = earlier.iter().flat_map(|(_, files)| files.iter()).collect();
@@ -532,7 +558,7 @@ fn place(staging: &Path, extra: &Path, files: &[PathBuf], dist: &str) -> Result<
             ancestor.push(part);
             match fs::symlink_metadata(extra.join(&ancestor)) {
                 Ok(meta) if meta.is_dir() => {}
-                Ok(_) if owned.contains(&ancestor) => {}
+                Ok(_) if is_owned_target(extra, &ancestor, &owned) => {}
                 Ok(_) => {
                     return Err(format!(
                         "{} is not a folder in the desk packages and belongs to something else; nothing was installed",
@@ -546,7 +572,7 @@ fn place(staging: &Path, extra: &Path, files: &[PathBuf], dist: &str) -> Result<
     }
     for file in files {
         let target = extra.join(file);
-        if fs::symlink_metadata(&target).is_ok() && !owned.contains(file) {
+        if fs::symlink_metadata(&target).is_ok() && !is_owned_target(extra, file, &owned) {
             return Err(format!("{} already exists in the desk packages and belongs to something else; nothing was installed", file.display()));
         }
     }
@@ -926,6 +952,29 @@ mod tests {
         assert_eq!(run_add(&env, &strings(&["nothere"])), 1);
         assert!(!desk.join("extra/evil").exists());
         assert!(!desk.join("extra/.add-download").exists());
+    }
+
+    #[test]
+    fn wheel_upgrade_allows_case_renamed_owned_files_and_refuses_other_packages() {
+        let dir = tempfile::tempdir().unwrap();
+        let extra = dir.path().join("extra");
+        fs::create_dir_all(&extra).unwrap();
+
+        let whl_v1 = dir.path().join("pkg_a-1.0.0-py3-none-any.whl");
+        fs::write(&whl_v1, wheel_bytes("pkg_a", "1.0.0", &[("shared/Helper.py", b"v = 1\n")], None, &[])).unwrap();
+        install_wheel(&whl_v1, &extra, Some("pkg_a")).unwrap();
+
+        if extra.join("shared/helper.py").exists() {
+            let other = dir.path().join("pkg_b-1.0.0-py3-none-any.whl");
+            fs::write(&other, wheel_bytes("pkg_b", "1.0.0", &[("shared/helper.py", b"v = 9\n")], None, &[])).unwrap();
+            assert!(install_wheel(&other, &extra, Some("pkg_b")).is_err());
+            assert_eq!(fs::read(extra.join("shared/Helper.py")).unwrap(), b"v = 1\n");
+        }
+
+        let whl_v2 = dir.path().join("pkg_a-2.0.0-py3-none-any.whl");
+        fs::write(&whl_v2, wheel_bytes("pkg_a", "2.0.0", &[("shared/helper.py", b"v = 2\n")], None, &[])).unwrap();
+        install_wheel(&whl_v2, &extra, Some("pkg_a")).unwrap();
+        assert_eq!(fs::read(extra.join("shared/helper.py")).unwrap(), b"v = 2\n");
     }
 
     #[test]
