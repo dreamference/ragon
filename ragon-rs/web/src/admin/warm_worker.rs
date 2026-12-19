@@ -22,6 +22,9 @@ use crate::policy::AdminCatalogue;
 
 const GREETING_CAP: u64 = 4096;
 const DEFAULT_QUEUE_LIMIT: usize = 32;
+/// ETXTBSY retries when spawning the worker (see `spawn_retrying_busy`): up to ~5 s in total.
+const SPAWN_BUSY_RETRIES: u32 = 100;
+const SPAWN_BUSY_BACKOFF: Duration = Duration::from_millis(50);
 const INITIAL_PROBE_TIMEOUT: Duration = Duration::from_millis(3000);
 const MAX_INITIAL_PROBE_TIMEOUTS: u8 = 3;
 const DEFAULT_STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
@@ -46,6 +49,11 @@ const PURE_INSTRUCTION_READS: &[&str] = &[
 ];
 
 /// Whether `request` is a bounded side-effect-free read eligible for the warm read-only worker.
+fn is_text_file_busy(err: &std::io::Error) -> bool {
+    // ETXTBSY is 26 on Linux and macOS; Windows has no such error.
+    cfg!(unix) && err.raw_os_error() == Some(26)
+}
+
 pub fn is_warm_read(catalogue: &AdminCatalogue, request: &RunRequest) -> bool {
     if request.job
         || request.step_up
@@ -305,10 +313,31 @@ impl WarmReadWorker {
         command
     }
 
+    /// Spawns the worker, retrying while exec reports ETXTBSY ("text file busy").
+    ///
+    /// Linux refuses to exec a file that any process still holds open for writing. In a
+    /// multithreaded process another thread's fork can briefly inherit the write descriptor of a
+    /// freshly written executable (an installer just replaced it, or a test just wrote it), so the
+    /// exec fails until that child reaches its own exec and the descriptor closes (close-on-exec).
+    /// The condition clears by itself within microseconds to milliseconds; every other error is
+    /// final and returned at once.
+    async fn spawn_retrying_busy(home: &Path, executable: &Path) -> std::io::Result<Child> {
+        let mut attempts = 0u32;
+        loop {
+            match Self::build_command(home, executable).spawn() {
+                Err(err) if is_text_file_busy(&err) && attempts < SPAWN_BUSY_RETRIES => {
+                    attempts += 1;
+                    tokio::time::sleep(SPAWN_BUSY_BACKOFF).await;
+                }
+                other => return other,
+            }
+        }
+    }
+
     async fn spawn_ready(&self, ever_ready: bool) -> Result<WorkerProc, SpawnFailure> {
         let executable = (self.resolver)();
-        let mut child = Self::build_command(&self.home, &executable)
-            .spawn()
+        let mut child = Self::spawn_retrying_busy(&self.home, &executable)
+            .await
             .map_err(|_| SpawnFailure::Unavailable)?;
         let Some(stdin) = child.stdin.take() else {
             let _ = child.kill().await;
