@@ -68,9 +68,11 @@ function validInput(transport: AdminTransport, node: NodeInfo, kind: string | st
     if (typeof value !== "string") return false;
     return (picks ?? transport.picks(node.id, type.slice(5))).includes(value);
   }
+  if (type.startsWith("one:")) return typeof value === "string" && type.slice(4).split("|").includes(value);
   if (textKind(type)) {
+    const limit = /^text:(\d+)$/.exec(type);
     return typeof value === "string" && value.length > 0 && byteLength(value) <= 1024
-      && !/[\u0000-\u001f\u007f]/.test(value);
+      && (!limit || [...value].length <= Number(limit[1])) && !value.startsWith("-") && !/[\u0000-\u001f\u007f]/.test(value);
   }
   return false;
 }
