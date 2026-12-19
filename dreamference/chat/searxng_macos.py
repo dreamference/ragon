@@ -100,7 +100,14 @@ class SearxngMacDaemon:
     @classmethod
     def uses_packed_runtime(cls, plist_bytes: bytes, layout: Layout) -> bool:
         """Tells whether the plist's interpreter is the bundle's own packed Python."""
-        return Path(cls.interpreter_of(plist_bytes)) == layout.python and layout.python.exists()
+        interpreter = Path(cls.interpreter_of(plist_bytes))
+        if not interpreter.is_absolute() or not interpreter.is_file():
+            return False
+        try:
+            packed = layout.check()
+        except LayoutError:
+            return False
+        return interpreter.resolve() == packed.resolve()
 
     @classmethod
     def write_settings(cls, data_dir: Path) -> str:

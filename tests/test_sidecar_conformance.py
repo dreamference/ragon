@@ -297,6 +297,7 @@ def test_production_allowance_and_status_with_external_services_faked(monkeypatc
     from dreamference.forge import forge_service as forge
 
     adapter = sc.LivePlatform("linux")
+    monkeypatch.setattr(speech_sidecar.sys, "platform", "linux")
     monkeypatch.setattr(forge.ForgeSettings, "role", lambda: "primary")
     monkeypatch.setattr(forge.ForgeContainer, "running", lambda: running)
     monkeypatch.setattr(speech_sidecar.SpeechSidecar, "state", lambda: "running" if running else "")
