@@ -871,15 +871,12 @@ async fn update_release() -> anyhow::Result<()> {
             .collect(),
         None => Vec::new(),
     };
-    if !binaries_due {
-        let node_result = match &node {
-            Some(node) => crate::node_update::update(node, tag, &assets, &download, &all_sums, &node_binaries).await,
-            None => Ok(()),
-        };
-        finish_app(staged_app, &work, tag)?;
-        return node_result;
-    }
-    let plugin_mirror: Option<Vec<u8>> = {
+    // The release's plugin mirror, for the primary that serves it (V18, S26): fetched and checked
+    // when the client or the node is updated, written beside the install folder before anything
+    // is replaced, and moved into place once the binaries are in.
+    let plugin_mirror: Option<Vec<u8>> = if !binaries_due && node.is_none() {
+        None
+    } else {
         const MIRROR_ASSET: &str = "plugins-mirror.tar.zst";
         let listed = parse_sums(&String::from_utf8_lossy(&all_sums)).remove(MIRROR_ASSET);
         let carried = assets.contains_key(MIRROR_ASSET);
@@ -918,21 +915,34 @@ async fn update_release() -> anyhow::Result<()> {
             (None, false) => None,
         }
     };
+    let staged_mirror = match stage_plugin_mirror(install_dir, plugin_mirror) {
+        Ok(staged) => staged,
+        Err(error) => {
+            let _ = std::fs::remove_dir_all(&work);
+            return Err(error);
+        }
+    };
+    if !binaries_due {
+        place_plugin_mirror(staged_mirror);
+        let node_result = match &node {
+            Some(node) => crate::node_update::update(node, tag, &assets, &download, &all_sums, &node_binaries).await,
+            None => Ok(()),
+        };
+        finish_app(staged_app, &work, tag)?;
+        return node_result;
+    }
     if let Err(error) = install_binaries_async(
         install_dir, &exe_name, latest, RAGON_VERSION, binaries,
     )
     .await
     {
+        if let Some((stage, _)) = &staged_mirror {
+            let _ = std::fs::remove_file(stage);
+        }
         let _ = std::fs::remove_dir_all(&work);
         return Err(error);
     }
-    if let (Some(bytes), Some(parent)) = (plugin_mirror, install_dir.parent()) {
-        let stage = parent.join(".plugins-mirror.tar.zst.new");
-        let dest = parent.join("plugins-mirror.tar.zst");
-        if std::fs::write(&stage, &bytes).is_ok() {
-            let _ = std::fs::rename(&stage, &dest);
-        }
-    }
+    place_plugin_mirror(staged_mirror);
     if cfg!(windows) {
         println!("ℹ️  Windows builds are a preview and are not signed: Smart App Control must be off to run them.");
     }
@@ -943,6 +953,37 @@ async fn update_release() -> anyhow::Result<()> {
     };
     finish_app(staged_app, &work, tag)?;
     node_result
+}
+
+/// Writes the checked plugin mirror beside the install folder as `.plugins-mirror.tar.zst.new`.
+///
+/// Returns the staged file and its destination, or None when the release carries no mirror or
+/// the install folder has no parent. A failed write is an error: nothing has been replaced yet.
+fn stage_plugin_mirror(install_dir: &Path, bytes: Option<Vec<u8>>) -> anyhow::Result<Option<(PathBuf, PathBuf)>> {
+    let (Some(bytes), Some(parent)) = (bytes, install_dir.parent()) else {
+        return Ok(None);
+    };
+    let stage = parent.join(".plugins-mirror.tar.zst.new");
+    if let Err(error) = std::fs::write(&stage, &bytes) {
+        let _ = std::fs::remove_file(&stage);
+        return Err(error).with_context(|| format!("could not write {}; nothing was installed", stage.display()));
+    }
+    Ok(Some((stage, parent.join("plugins-mirror.tar.zst"))))
+}
+
+/// Moves a staged plugin mirror into place, and says so when it cannot: the primary then keeps
+/// serving the mirror it had.
+fn place_plugin_mirror(staged: Option<(PathBuf, PathBuf)>) {
+    let Some((stage, dest)) = staged else {
+        return;
+    };
+    if let Err(error) = std::fs::rename(&stage, &dest) {
+        let _ = std::fs::remove_file(&stage);
+        eprintln!(
+            "⚠️  could not place the plugin mirror at {} ({error}); the primary keeps the mirror it had",
+            dest.display()
+        );
+    }
 }
 
 /// Installs the staged desktop app, if any, records its release, and removes the work folder.
