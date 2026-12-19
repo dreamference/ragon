@@ -701,3 +701,4 @@
 /ragon-rs/web/src/public_restart.rs @dreamference/web
 /ragon-rs/web/src/public_wiring.rs @dreamference/web
 /ragon-rs/web/tests/public_wiring.rs @dreamference/web
+/tests/test_ask_conformance_fixture.py        @dreamference/quality

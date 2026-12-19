@@ -28,6 +28,9 @@ MODELS = "models_control"
 # A real second node, which the rig makes (ask_conformance_node.py --member-admin), answers its
 # status read with the failed backup this part records in its home.
 BACKUP_FAILED = "backup_failed_second"
+# Row 73 (a group removed, then this node wiped) names the second node on the page and needs the
+# real one too, with a backup that is fine: the two tags together are only on that row.
+REAL_SECOND = frozenset({"group_selected", "second_node_selected"})
 MADE = frozenset({FORGE_OFF, FORGE_ON, PROBE_TIMEOUT, MODELS, BACKUP_FAILED})
 
 REFERENCE_IDS = Path(__file__).resolve().parent / "data" / "ask_conformance" / "reference_ids.json"
@@ -128,8 +131,8 @@ def member_record(home: Path) -> Path:
     return Path(home) / "askconf-member.json"
 
 
-def _member(home: Path, wanted: bool) -> dict[str, str]:
-    """List the real second node on the row that names it, with a failed backup; else unlist it."""
+def _member(home: Path, wanted: bool, failed: bool = True) -> dict[str, str]:
+    """List the real second node on the row that names it (its backup failed or not); else unlist."""
     held = member_record(home)
     if not held.is_file():
         if wanted:
@@ -145,17 +148,23 @@ def _member(home: Path, wanted: bool) -> dict[str, str]:
     (nodes / f"{SECOND[0]}.json").unlink(missing_ok=True)
     listed.write_text(json.dumps(record), encoding="utf-8")
     status = member_home(home) / BACKUP_STATUS
-    status.parent.mkdir(parents=True, exist_ok=True)
-    when = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    failed = {"state": "failed", "when": when, "detail": FAILED_DETAIL}
-    status.write_text(json.dumps(failed), encoding="utf-8")
+    if not failed:
+        status.unlink(missing_ok=True)
+    else:
+        status.parent.mkdir(parents=True, exist_ok=True)
+        when = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        status.write_text(
+            json.dumps({"state": "failed", "when": when, "detail": FAILED_DETAIL}), encoding="utf-8"
+        )
     return {"$node_second": record["node"], "$name_second": record["name"]}
 
 
 def _docker(*argv: str) -> subprocess.CompletedProcess:
     """One docker command; exit 127 when there is no docker to run."""
     try:
-        return subprocess.run(["docker", *argv], capture_output=True, text=True, timeout=120, check=False)
+        return subprocess.run(
+            ["docker", *argv], capture_output=True, text=True, timeout=120, check=False
+        )
     except (OSError, subprocess.SubprocessError) as error:
         return subprocess.CompletedProcess(argv, 127, "", str(error))
 
@@ -205,13 +214,17 @@ def _forge_running(home: Path, wanted: bool) -> None:
     if forge_container_running():
         return
     if ours is False:
-        raise NotStagedError(f"a stopped container named {FORGE_CONTAINER} is not the rig's: left alone")
+        raise NotStagedError(
+            f"a stopped container named {FORGE_CONTAINER} is not the rig's: left alone"
+        )
     if ours:
         _docker("rm", "-f", FORGE_CONTAINER)
     image = _image()
     if image is None:
         raise NotStagedError(NO_DOCKER)
-    started = _docker("run", "-d", "--name", FORGE_CONTAINER, "--label", f"{LABEL}=1", image, "sleep", "86400")
+    started = _docker(
+        "run", "-d", "--name", FORGE_CONTAINER, "--label", f"{LABEL}=1", image, "sleep", "86400"
+    )
     if started.returncode != 0 or not forge_container_running():
         raise NotStagedError(f"{NO_DOCKER}: {started.stderr.strip()[:120]}")
 
@@ -227,7 +240,8 @@ def stage(home: Path, case: dict[str, Any], values: dict[str, Any]) -> dict[str,
     if forge_enabled(home) != wanted:
         _switch(home, wanted)
     _forge_running(home, FORGE_ON in case["setup"])
-    return _member(home, BACKUP_FAILED in case["setup"])
+    tags = set(case["setup"])
+    return _member(home, BACKUP_FAILED in tags or tags >= REAL_SECOND, failed=BACKUP_FAILED in tags)
 
 
 def leaves_state(case: dict[str, Any]) -> bool:

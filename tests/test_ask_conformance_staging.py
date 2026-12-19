@@ -8,6 +8,7 @@ import urllib.request
 import uuid
 from pathlib import Path
 
+import ask_conformance_stage_a as stage_a
 import pytest
 from ask_conformance import case_values, commands, load_cases
 from ask_conformance_evidence import AuditDelta, RecordingProxy, audit_path
@@ -104,7 +105,7 @@ def test_each_stageable_row_stages(seeded, number):
     home, values = seeded
     case = CASES[number]
     values = values | {"$name_primary": "askconf-a", "$remote_url": "http://192.0.2.7:8080"}
-    if "backup_failed_second" in case["setup"]:
+    if "backup_failed_second" in case["setup"] or set(case["setup"]) >= stage_a.REAL_SECOND:
         held_member(home)  # the rig's real second node
     values |= stage(home, case, values)
     # The row's commands fill, and every name the row uses has a value.
@@ -162,7 +163,7 @@ def test_the_other_rows_state(seeded):
     assert stage(home, CASES["61"], values)["$page_user"] == "askconf-member"
     stage(home, CASES["79"], values)
     assert delta.read()[-1]["inputs"]["note"] == INJECTION
-    stage(home, CASES["73"], values)  # asked on the accounts page, where a group row is selectable
+    # Row 73 names the real second node, which the rig makes (test_ask_conformance_fixture).
     with pytest.raises(PermissionError):
         stage(home.parent, CASES["61"], values)
 
