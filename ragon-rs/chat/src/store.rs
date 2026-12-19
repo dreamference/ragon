@@ -955,4 +955,36 @@ mod tests {
         assert_eq!(TelegramConfig::load_from_roots(&data_dir, std::slice::from_ref(&node_dir)), None);
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn secret_paths_lists_the_data_dir_first_then_each_root_without_repeats() {
+        let dir = PathBuf::from("data");
+        let root = PathBuf::from("node");
+        let paths = TelegramConfig::secret_paths(&dir, &[root.clone(), root.clone()]);
+        assert_eq!(
+            paths,
+            vec![
+                dir.join("secrets").join(TELEGRAM_BOT_TOKEN_SECRET),
+                root.join("secrets").join(TELEGRAM_BOT_TOKEN_SECRET),
+                root.join(".config").join("dreamference").join("secrets").join(TELEGRAM_BOT_TOKEN_SECRET),
+            ]
+        );
+        // A root equal to the data dir adds nothing for its own secrets folder.
+        assert_eq!(TelegramConfig::secret_paths(&dir, std::slice::from_ref(&dir)).len(), 2);
+        assert_eq!(TelegramConfig::secret_paths(&dir, &[]), vec![TelegramConfig::secret_path(&dir)]);
+    }
+
+    #[test]
+    fn users_in_and_has_json_token_read_telegram_json_alone() {
+        let dir = scratch("users-in");
+        assert!(TelegramConfig::users_in(&dir).is_empty() && !TelegramConfig::has_json_token(&dir));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(TelegramConfig::path(&dir), r#"{"token":"  ","users":[7,"x",9]}"#).unwrap();
+        assert_eq!(TelegramConfig::users_in(&dir), vec![7, 9], "non-integer entries are skipped");
+        assert!(!TelegramConfig::has_json_token(&dir), "a blank token is no token");
+        std::fs::write(TelegramConfig::path(&dir), r#"{"token":"1:abc"}"#).unwrap();
+        assert!(TelegramConfig::has_json_token(&dir));
+        assert!(TelegramConfig::users_in(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
