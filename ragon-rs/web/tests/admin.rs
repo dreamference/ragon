@@ -3607,6 +3607,26 @@ async fn ask_keeps_an_earlier_answer_in_the_shape_the_model_writes() {
     assert_eq!((&earlier["propose"], earlier["ask"].as_str()), (&Value::Null, Some("")));
 }
 
+#[tokio::test]
+async fn ask_keeps_no_earlier_turn_whose_proposal_the_box_dropped() {
+    // node.remove is explain only: the box drops the proposal and shows the offer without a card.
+    let (model, seen) = local_model(r#"{"answer": "I can propose wiping this node.", "propose": {"action": "node.remove", "inputs": {"wipe": true}}}"#).await;
+    let env = env_with_model("ask-history-dropped", true, &[], Some(model)).await;
+    for words in ["Wipe this node.", "Wipe this node."] {
+        let (status, body) = send(&env, &ask(ask_body(words))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let reply: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(reply["review"], Value::Null, "{body}");
+    }
+    let seen = seen.lock().unwrap().clone();
+    let chat = seen.iter().filter(|line| line.starts_with("POST /v1/chat/completions")).nth(1).expect("the model was asked twice");
+    let sent: Value = serde_json::from_str(chat.split_once(" | ").unwrap().1.rsplit_once(" | ").unwrap().0).unwrap();
+    let turns = sent["messages"].as_array().unwrap();
+    // Kept, the first turn would read as an offer beside "propose": null, the reply that left later
+    // requests without a review card (conformance r6).
+    assert_eq!(turns.iter().map(|turn| turn["role"].as_str().unwrap()).collect::<Vec<_>>(), ["system", "user"]);
+}
+
 /// `askAdmin` on the Accounts page with a selected row.
 fn ask_row(kind: &str, id: &str) -> Value {
     json!({ "node": N1, "page": "accounts", "question": "Make a day-long user invite for this group.", "rowKind": kind, "rowId": id })
