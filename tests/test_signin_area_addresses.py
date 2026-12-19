@@ -261,7 +261,7 @@ def test_the_readiness_wait_trusts_the_nodes_pinned_certificate_before_it_asks()
     """
     source = (ROOT / "ragon-rs" / "src" / "lib.rs").read_text(encoding="utf-8")
     body = source.split("pub async fn prepare_args", 1)[1]
-    wait = body.find("wait_for_model(&host)")
+    wait = body.find("wait_for_model_within(&host")
     assert wait > 0
     before = body[:wait]
     assert "trust_node_ca" in before or "trust_pinned_ca" in before or "auth::pin" in before, (
