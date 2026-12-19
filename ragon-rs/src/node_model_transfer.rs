@@ -222,3 +222,59 @@ pub(crate) fn receive_windows(key: &str, tag: &str, probe: bool) -> i32 {
         Ok(())
     })())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(parts: &[&str]) -> Vec<String> {
+        parts.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_model_key_outside_the_registry_has_no_folders_and_is_refused() {
+        assert!(wanted("no-such-model").is_err());
+        let key = ModelRegistry::bundled().unwrap().default_model;
+        assert!(!wanted(&key).unwrap().is_empty());
+    }
+
+    #[test]
+    fn model_sync_version_answers_2_for_an_unknown_key_and_0_for_the_default() {
+        assert_eq!(command(&args(&["model-sync-version", "no-such-model"])), Some(2));
+        let key = ModelRegistry::bundled().unwrap().default_model;
+        assert_eq!(command(&args(&["model-sync-version", &key])), Some(0));
+    }
+
+    #[test]
+    fn other_argument_shapes_are_not_this_modules_commands() {
+        assert_eq!(command(&[]), None);
+        assert_eq!(command(&args(&["model-sync-version"])), None);
+        assert_eq!(command(&args(&["model-sync-version", "k", "extra"])), None);
+        assert_eq!(command(&args(&["unknown", "k"])), None);
+        // sync-model only runs on Windows, model-upload and model-download only on unix.
+        if cfg!(not(windows)) {
+            assert_eq!(command(&args(&["sync-model", "peer", "k"])), None);
+        }
+        if cfg!(windows) {
+            assert_eq!(command(&args(&["model-upload", "k", "hub"])), None);
+            assert_eq!(command(&args(&["model-download", "k", "hub"])), None);
+        }
+    }
+
+    #[test]
+    fn status_maps_ok_to_0_and_an_error_to_1() {
+        assert_eq!(status(Ok(())), 0);
+        assert_eq!(status(Err("boom".into())), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn model_upload_and_download_of_an_unknown_key_fail_without_touching_the_hub() {
+        let hub = tempfile::tempdir().unwrap();
+        let hub_path = hub.path().to_str().unwrap();
+        for cmd in ["model-upload", "model-download"] {
+            assert_eq!(command(&args(&[cmd, "no-such-model", hub_path])), Some(1));
+        }
+        assert_eq!(std::fs::read_dir(hub.path()).unwrap().count(), 0);
+    }
+}
