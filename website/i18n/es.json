@@ -15,7 +15,7 @@
  "header.a06": "FAQ",
  "header.a07": "GitHub",
  "install.h101": "IA de vanguardia en tu propio hardware. Totalmente compatible con Claude y OpenAI.",
- "install.p02": "Ragon es un asistente de programación, chat y aplicación de escritorio que funciona en tu propio DGX Spark (o equipo compatible), AMD Ryzen AI Max (Linux o Windows 11) o Mac con Apple silicon. Nada se envía a la nube: sin cuenta en la nube, sin factura por uso y sin rastreo.",
+ "install.p02": "Ragon es un asistente de programación, chat y aplicación de escritorio que funciona por completo en tu propio hardware (un NVIDIA DGX Spark, un PC con AMD Ryzen AI Max o un Mac con Apple silicon). Nada se envía a la nube: sin cuenta en la nube, sin factura por uso y sin rastreo.",
  "install.button03": "Copiar",
  "install.span04": "# descarga el modelo una sola vez (~20 GB) y lo pone en marcha",
  "install.span05": "# y ya está",
