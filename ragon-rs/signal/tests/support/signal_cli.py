@@ -1,6 +1,7 @@
 """Local JSON-RPC stand-in for the Rust bridge tests."""
 
 import json
+import os
 import sys
 import threading
 import time
@@ -22,7 +23,11 @@ def send(value):
 def incoming():
     """Deliver queued envelopes after the bridge has started."""
     time.sleep(2)
+    stamp = os.environ.get("SIGNAL_FIXTURE_STAMP")
     for message in json.loads(messages):
+        if stamp:
+            # When the envelope is handed to the bridge, in epoch ms, for the latency test.
+            Path(stamp).write_text(str(time.time_ns() // 1_000_000), encoding="utf-8")
         send(message)
 
 
