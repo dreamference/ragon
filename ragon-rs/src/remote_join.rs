@@ -3849,3 +3849,7 @@ mod tests {
 #[cfg(all(test, windows))]
 #[path = "remote_join_box.rs"]
 mod box_proof;
+
+#[cfg(test)]
+#[path = "remote_join_r17_proof_tests.rs"]
+mod r17_proof_tests;
