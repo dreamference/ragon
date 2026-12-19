@@ -4,7 +4,6 @@
 # so this file changes nothing until rollout Phase 2 moves it to .github/CODEOWNERS, after the
 # teams exist in the organisation. scripts/as_team.py reads it today to say which teams must
 # review a change.
-#
 # Syntax is GitHub's: a pattern, then one or more owners. The last matching line wins, so the
 # fallback comes first and the narrowest paths come last. Every owner is a GitHub team; the
 # teams' bots (dreamference-<team>[bot]) cannot be code owners, because GitHub allows only users
@@ -849,7 +848,6 @@
 /tests/login_home_driver.js   @dreamference/quality
 /tests/test_login_home_company_handoff.py   @dreamference/quality
 /tests/test_release_windows_sidecars_required.py  @dreamference/release
-/tests/test_cloud_sandbox_linux_ready.py         @dreamference/quality
 /tests/test_accounts_cli_binary.py  @dreamference/nodes @dreamference/security
 /tests/test_accounts_enterprise_browser.py  @dreamference/nodes @dreamference/security
 /tests/enterprise_signin_driver.js  @dreamference/nodes @dreamference/security
@@ -857,3 +855,4 @@
 /tests/test_remote_public_web_settings_edges.py   @dreamference/quality
 /tests/test_mac_engine_stage_cli_pin.py        @dreamference/quality
 /tests/test_fit_embed_main.py                  @dreamference/quality
+/desktop/ui/src/admin/pages/jobs/retryable.test.ts @dreamference/desktop
