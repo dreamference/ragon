@@ -609,3 +609,40 @@ fn night_records_need_the_task_branch_and_a_hex_base() {
     let _ = call(&rig, "POST", "/api/automations/runs/run-5/apply", &[], Value::Null);
     assert!(!out_file.exists(), "a non-hex base never reaches git");
 }
+
+#[test]
+fn edited_record_ids_are_refused_without_touching_worktrees_or_branches() {
+    let (rig, work, repo, _) = managed_rig("run-9");
+    let wt = work.path().join("my-feature-wt");
+    git_cmd(&repo, &["worktree", "add", "-q", wt.to_str().unwrap(), "-b", "my-feature", "HEAD"]);
+    git_cmd(&repo, &["branch", "automation/fix-answer/run-9"]);
+    std::fs::write(wt.join("lib.rs"), "two\n").unwrap();
+
+    // run_id replaced by an absolute path inside runs/run-9.json.
+    let mut rec = finished("run-9", "fix-answer", NOW, true);
+    rec.run_id = wt.to_string_lossy().into_owned();
+    rec.worktree = Some(wt.to_string_lossy().into_owned());
+    let runs = rig.store.runs_dir("fix-answer");
+    std::fs::create_dir_all(&runs).unwrap();
+    std::fs::write(runs.join("run-9.json"), serde_json::to_string(&rec).unwrap()).unwrap();
+    for (what, status) in run_calls(&rig, "run-9") {
+        assert!(status == 404 || status == 409, "{what}: {status}");
+    }
+    assert!(wt.exists(), "worktree kept");
+    assert_eq!(std::fs::read_to_string(repo.join("lib.rs")).unwrap(), "one\n");
+
+    // A record in a foreign folder naming another automation, or a slash id.
+    std::fs::remove_file(runs.join("run-9.json")).unwrap();
+    let foreign = rig.store.runs_dir("foreign-b");
+    std::fs::create_dir_all(&foreign).unwrap();
+    for claimed in ["fix-answer", "nested/slash"] {
+        let mut rec = finished("run-9", "fix-answer", NOW, true);
+        rec.automation_id = claimed.into();
+        rec.branch = Some(format!("automation/{claimed}/run-9"));
+        std::fs::write(foreign.join("run-9.json"), serde_json::to_string(&rec).unwrap()).unwrap();
+        for (what, status) in run_calls(&rig, "run-9") {
+            assert!(status == 404 || status == 409, "{claimed} {what}: {status}");
+        }
+        assert!(!git_cmd(&repo, &["branch", "--list", "automation/fix-answer/run-9"]).is_empty());
+    }
+}
