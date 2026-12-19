@@ -925,4 +925,113 @@ mod tests {
         bot_srv.abort();
         let _ = std::fs::remove_dir_all(&scratch);
     }
+
+    #[test]
+    fn options_have_defaults_and_every_flag_needs_its_value() {
+        let defaults = SidecarOptions::parse(&[]).unwrap();
+        assert!(defaults.data_dir.is_none() && defaults.state_dir.is_none() && defaults.web_state.is_none());
+        let opts = SidecarOptions::parse(&words(&["--web-state", "/w", "--api-root", "https://x.test"])).unwrap();
+        assert_eq!(opts.web_state, Some(PathBuf::from("/w")));
+        assert_eq!(opts.api_root, "https://x.test");
+        for bad in [
+            &["--port"][..],
+            &["--port", "70000"],
+            &["--port", "-1"],
+            &["--port", ""],
+            &["--data-dir"],
+            &["--data-dir", ""],
+            &["--data-dir", "--port"],
+            &["--state-dir", "--x"],
+            &["--web-state"],
+            &["--api-root", ""],
+            &["--api-root", "--port"],
+            &["stray"],
+        ] {
+            assert!(SidecarOptions::parse(&words(bad)).is_err(), "{bad:?}");
+        }
+        for help in ["-h", "--help"] {
+            assert_eq!(SidecarOptions::parse(&words(&[help])).unwrap_err(), USAGE);
+        }
+        assert!(SidecarOptions::parse(&words(&["--port", "1", "--token", "x"])).unwrap_err().contains("secret store"), "a secret later on the line is still refused");
+    }
+
+    #[test]
+    fn the_supervisors_air_gap_word_is_read_loosely_and_only_for_on() {
+        for on in ["1", "true", "TRUE", " on ", "Yes"] {
+            assert!(supervisor_env_airgapped(Some(on)), "{on:?}");
+        }
+        for off in ["0", "false", "off", "no", "", "2", "enabled"] {
+            assert!(!supervisor_env_airgapped(Some(off)), "{off:?}");
+        }
+        assert!(!supervisor_env_airgapped(None));
+    }
+
+    #[test]
+    fn the_web_state_folder_is_explicit_then_the_nodes_then_the_default() {
+        let dir = std::env::temp_dir().join(format!("ragon-tg-webstate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let node = dir.join("node");
+        let home = dir.join("home");
+        std::fs::create_dir_all(&node).unwrap();
+        let default = ragon_web_server::auth::state_dir(&home);
+        assert_eq!(resolve_web_state(Some(Path::new("/x")), Some(&node), &home), PathBuf::from("/x"));
+        assert_eq!(resolve_web_state(None, Some(&node), &home), default, "a node without a web folder falls back");
+        assert_eq!(resolve_web_state(None, None, &home), default);
+        std::fs::create_dir_all(node.join("web")).unwrap();
+        assert_eq!(resolve_web_state(None, Some(&node), &home), node.join("web").join(".ragon").join("web"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_sidecar_is_found_in_a_list_a_wrapped_list_or_a_map() {
+        let running = |text: &str, id: &str| extract_sidecar_running(&serde_json::from_str::<Value>(text).unwrap(), id);
+        assert_eq!(running(r#"[{"id":"a","state":"healthy"},{"id":"b","state":"stopped"}]"#, "a"), Some(true));
+        assert_eq!(running(r#"[{"id":"a","state":"healthy"},{"id":"b","state":"stopped"}]"#, "b"), Some(false));
+        assert_eq!(running(r#"[{"id":"a"}]"#, "c"), None);
+        assert_eq!(running(r#"{"sidecars":[{"id":"a","state":"starting"}]}"#, "a"), Some(true));
+        assert_eq!(running(r#"{"sidecars":[{"id":"a","running":false,"state":"running"}]}"#, "a"), Some(false), "the flag beats the state word");
+        assert_eq!(running(r#"{"a":{"state":"running"}}"#, "a"), Some(true));
+        assert_eq!(running(r#"{"a":"running"}"#, "a"), None, "a map entry that is not an object says nothing");
+        assert_eq!(running(r#"{"a":{}}"#, "a"), Some(false), "an entry with neither flag nor state is not running");
+        assert_eq!(running("5", "a"), None);
+    }
+
+    #[test]
+    fn a_state_file_that_is_unreadable_does_not_hide_the_next_one() {
+        let dir = std::env::temp_dir().join(format!("ragon-tg-state2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("sidecars.json"), "not json").unwrap();
+        std::fs::write(dir.join("sidecars-state.json"), r#"[{"id":"x","running":true}]"#).unwrap();
+        assert_eq!(sidecar_running_in_state(&dir, "x"), Some(true));
+        std::fs::write(dir.join("sidecars.json"), r#"[{"id":"y","running":true}]"#).unwrap();
+        assert_eq!(sidecar_running_in_state(&dir, "x"), Some(true), "a state file without the id defers to the other");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_status_detail_names_the_state_and_the_paired_count() {
+        let detail = |s, c, a, r: Option<RuntimeState>, n| format_status_detail(s, c, a, r.as_ref(), n);
+        assert_eq!(detail(true, true, false, None, 3), "off (secondary node)");
+        assert_eq!(detail(true, false, true, Some(RuntimeState::Unauthorized), 3), "off (secondary node)", "secondary beats everything");
+        assert_eq!(detail(false, false, false, Some(RuntimeState::Retrying), 3), "off");
+        assert_eq!(detail(false, true, true, Some(RuntimeState::Unauthorized), 3), "paused (air-gapped)");
+        assert_eq!(detail(false, true, false, Some(RuntimeState::PausedAirgapped), 3), "paused (air-gapped)");
+        assert_eq!(detail(false, true, false, Some(RuntimeState::Unauthorized), 3), "refused: Telegram refused the bot token");
+        assert_eq!(detail(false, true, false, Some(RuntimeState::Answering("bot".into())), 2), "on (less private), @bot, 2 paired user(s)");
+        assert_eq!(detail(false, true, false, Some(RuntimeState::Answering(String::new())), 0), "on (less private), 0 paired user(s)");
+        assert_eq!(detail(false, true, false, Some(RuntimeState::Retrying), 1), "on (less private), retrying, 1 paired user(s)");
+        assert_eq!(detail(false, true, false, Some(RuntimeState::Connecting), 1), "on (less private), connecting, 1 paired user(s)");
+        assert_eq!(detail(false, true, false, None, 1), "on (less private), connecting, 1 paired user(s)");
+    }
+
+    #[test]
+    fn only_start_and_stop_are_sent_to_the_supervisor() {
+        for action in ["restart", "", "Start", "start; rm"] {
+            let err = control_sidecar(Path::new("/nonexistent/ragon"), None, action, "x").unwrap_err();
+            assert!(err.starts_with("invalid sidecar action"), "{action:?}: {err}");
+        }
+        let err = control_sidecar(Path::new("/nonexistent/ragon"), None, "stop", "x").unwrap_err();
+        assert!(err.starts_with("could not run"), "{err}");
+    }
 }
