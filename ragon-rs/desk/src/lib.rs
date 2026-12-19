@@ -7,6 +7,7 @@ pub mod fetch;
 pub mod folder;
 pub mod look;
 pub mod office;
+pub mod office_install;
 pub mod python;
 pub mod setup;
 pub mod shell_path;
@@ -35,7 +36,7 @@ pub fn run_with(args: &[String], codex_home: Option<&Path>, verifier: Option<Sum
         Some("look-hook") if args.len() == 1 => look::run_hook(codex_home),
         Some("snapshot") if args.len() == 1 => snapshot::run_hook(codex_home),
         Some("setup") => match process_env(codex_home, verifier) {
-            Ok(env) => setup::run_setup(&env, &args[1..], &office::NotYetAvailable),
+            Ok(env) => setup::run_setup(&env, &args[1..], &office_install::OfficeInstaller::official()),
             Err(code) => code,
         },
         Some("shell-path") => shell_path::run_shell_path(&args[1..], codex_home),
