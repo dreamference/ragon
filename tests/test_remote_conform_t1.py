@@ -11,6 +11,8 @@ import ssl
 from pathlib import Path
 
 import pytest
+
+pytest.importorskip("termios", reason="the container stand drives a pty, which Windows lacks")
 import remote_conform_t1_containers as t1
 
 pytestmark = pytest.mark.skipif(shutil.which("openssl") is None, reason="needs openssl")
