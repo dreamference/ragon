@@ -87,4 +87,88 @@ mod tests {
             Ok(())
         );
     }
+
+    #[test]
+    fn every_challenge_marker_is_caught_in_any_case_after_leading_white_space() {
+        for marker in [
+            r#"<form id="challenge-form">"#,
+            "<title>Access Denied</title>",
+            r#"<div class="cf-chl-widget">"#,
+            r#"<div class="G-Recaptcha">"#,
+            r#"<div class="h-captcha">"#,
+            "<title>CAPTCHA required</title>",
+        ] {
+            let body = format!("  \r\n<html>{marker}</html>");
+            assert_eq!(
+                check_challenge(body.as_bytes()),
+                Err(EngineError::Refused { retry_after: None }),
+                "{marker}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_ordinary_page_or_a_marker_outside_html_is_not_a_challenge() {
+        assert_eq!(
+            check_challenge(b"<html><title>Results</title></html>"),
+            Ok(())
+        );
+        assert_eq!(check_challenge(b""), Ok(()));
+        assert_eq!(check_challenge(b"   "), Ok(()));
+        assert_eq!(
+            check_challenge(br#"{"note":"<title>captcha"}"#),
+            Ok(()),
+            "a JSON body is never scanned"
+        );
+        assert_eq!(check_challenge(b"plain text g-recaptcha"), Ok(()));
+    }
+
+    #[test]
+    fn a_body_that_is_not_utf8_is_still_scanned_without_panicking() {
+        let mut body = b"<html>".to_vec();
+        body.extend_from_slice(&[0xff, 0xfe]);
+        body.extend_from_slice(b"<div class=\"h-captcha\">");
+        assert_eq!(
+            check_challenge(&body),
+            Err(EngineError::Refused { retry_after: None })
+        );
+    }
+
+    #[test]
+    fn the_provider_language_is_the_primary_subtag_in_lower_case_else_english() {
+        assert_eq!(language("de"), "de");
+        assert_eq!(language("zh-CN"), "zh");
+        assert_eq!(language("pt_BR"), "pt");
+        assert_eq!(language("fil"), "fil");
+        for fallback in ["", "all", "auto", "d", "deutsch", "EN", "en1", "-us"] {
+            assert_eq!(language(fallback), "en", "{fallback:?}");
+        }
+    }
+
+    #[test]
+    fn only_http_and_https_urls_with_a_host_and_no_credentials_are_web_urls() {
+        assert!(web_url("https://example.org/a?b=c#d").is_some());
+        assert!(web_url("http://127.0.0.1:8080/").is_some());
+        for bad in [
+            "",
+            "example.org",
+            "ftp://example.org/",
+            "javascript:alert(1)",
+            "data:text/html,x",
+            "file:///etc/passwd",
+            "https://u@example.org/",
+            "https://u:p@example.org/",
+        ] {
+            assert!(web_url(bad).is_none(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_decode_failure_never_echoes_the_body() {
+        let error = decode::<Vec<u32>>(b"secret-api-key").unwrap_err();
+        assert_eq!(
+            error,
+            EngineError::Parse("invalid general search response".into())
+        );
+    }
 }
