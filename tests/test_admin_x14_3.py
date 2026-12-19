@@ -190,3 +190,30 @@ def test_update_restart_services_restart_and_node_power(
     ]
     reasons = [row["reason"] for row in NodeRebootRecord.expected(update_home)]
     assert reasons == ["reboot", "shutdown"]
+
+
+def test_failed_stash_keeps_the_previous_rollback_backup_intact(
+    update_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy that dies midway must not truncate the backup that `update.rollback` restores."""
+    import dreamference.admin.update_power_actions as module
+
+    binary = update_home / "bin" / "ragon"
+    binary.parent.mkdir()
+    binary.write_bytes(b"release-one")
+    assert AdminUpdatePowerActions._stash_current_binary(binary, "1") is not None
+    backup = binary.with_name(".ragon.rollback")
+    assert backup.read_bytes() == b"release-one"
+
+    binary.write_bytes(b"release-two")
+    real_copy = module.shutil.copy2
+
+    def dying_copy(src: Any, dst: Any, **kwargs: Any) -> Any:
+        Path(dst).write_bytes(b"rele")  # partial write, then the disk fills
+        raise OSError("no space left")
+
+    monkeypatch.setattr(module.shutil, "copy2", dying_copy)
+    assert AdminUpdatePowerActions._stash_current_binary(binary, "2") is None
+    monkeypatch.setattr(module.shutil, "copy2", real_copy)
+    assert backup.read_bytes() == b"release-one"
+    assert not list(binary.parent.glob(".ragon.rollback*.tmp"))
