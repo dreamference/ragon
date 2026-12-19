@@ -746,3 +746,9 @@
 /desktop/ui/src/admin/pages/audit/auditDownload.test.ts  @dreamference/desktop
 /ide/vscode/test/ide-link/                        @dreamference/desktop
 /tests/test_audit_runner_gaps_0911_b.py       @dreamference/quality
+/tests/test_desk_office.py                       @dreamference/quality
+/ragon-rs/automations-runner/src/desk.rs         @dreamference/agent
+/ragon-rs/desk-env/bin/desk_office.py            @dreamference/agent
+/ragon-rs/desk-env/bin/desk_office_pins.py       @dreamference/agent
+/ragon-rs/web/src/desk_phone.rs                  @dreamference/web
+/tests/test_desk_send_verbs.py                   @dreamference/quality

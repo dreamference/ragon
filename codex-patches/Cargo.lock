@@ -12943,6 +12943,7 @@ dependencies = [
 name = "ragon-apps"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "ragon-airgapped",
  "ragon-node-locator",
  "serde_json",
@@ -13084,6 +13085,7 @@ dependencies = [
  "codex-core",
  "codex-exec-server",
  "codex-extension-api",
+ "codex-features",
  "codex-http-client",
  "codex-login",
  "codex-mcp-extension",

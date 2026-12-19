@@ -13,6 +13,8 @@ pub enum Input {
     Night(String),
     /// `/auto` and what follows it: scheduled automations from the phone (AUTOMATIONS §3.3).
     Auto(String),
+    /// `/desk` and the task after it: a desk task in the folder chosen on the node (DESK_WORK DK-7).
+    Desk(String),
     /// Only while an approval is pending; otherwise "yes" is a question like any other.
     Yes,
     No,
@@ -29,6 +31,7 @@ pub const HELP: &str = "Write a question and Ragon answers it in this conversati
 /use N — continue thread N\n\
 /night add <task> — queue a task for Night Shift tonight, with this thread's last exchange; /night status — the queue\n\
 /auto list — scheduled automations; /auto show|pause|resume|run <id>\n\
+/desk <task> — a desk task (a document, spreadsheet or slides) in the desk folder chosen on your machine; a file it makes is offered back, and sent only on YES\n\
 /help — this list\n\n\
 When Ragon asks to run something, reply YES or NO.";
 
@@ -62,6 +65,9 @@ pub fn parse(text: &str, approval_pending: bool) -> Input {
     }
     if lower == "/auto" || lower.starts_with("/auto ") {
         return Input::Auto(trimmed["/auto".len()..].trim().to_string());
+    }
+    if lower == "/desk" || lower.starts_with("/desk ") {
+        return Input::Desk(trimmed["/desk".len()..].trim().to_string());
     }
     if let Some(number) = lower.strip_prefix("/use ")
         && let Ok(n) = number.trim().parse::<usize>()
@@ -105,5 +111,8 @@ mod tests {
         assert_eq!(parse("/auto list", false), Input::Auto("list".to_string()));
         assert_eq!(parse("/auto run daily-check", false), Input::Auto("run daily-check".to_string()));
         assert_eq!(parse("/automate", false), Input::Question("/automate".to_string()));
+        assert_eq!(parse("/desk", false), Input::Desk(String::new()));
+        assert_eq!(parse("/desk  Summarise notes.docx ", false), Input::Desk("Summarise notes.docx".to_string()));
+        assert_eq!(parse("/desktop", false), Input::Question("/desktop".to_string()));
     }
 }
