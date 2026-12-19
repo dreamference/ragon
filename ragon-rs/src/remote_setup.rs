@@ -108,7 +108,13 @@ impl Supervised {
 
 impl stage::Processes for Supervised {
     fn stop_tunnel(&mut self) -> Result<(), String> {
-        if switch::not_running(&switch::state_of(&self.state, TUNNEL_SIDECAR)) {
+        // Switched off first: a setup that fails or is cut short leaves it off at the node's next
+        // start too, never in front of a control plane without its owner. `run` switches it on
+        // again after the stage's Ok.
+        // Read before the switch: a sidecar switched off reads "switched off" whatever it still runs.
+        let running = !switch::not_running(&switch::state_of(&self.state, TUNNEL_SIDECAR));
+        switch::switch(&self.state, &[TUNNEL_SIDECAR], false)?;
+        if !running {
             return Ok(());
         }
         switch::request(&self.state, false, TUNNEL_SIDECAR)?;
