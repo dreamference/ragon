@@ -3200,6 +3200,7 @@ mod tests {
                 while !stop_bg.load(Ordering::SeqCst) {
                     match listener.accept() {
                         Ok((mut stream, _)) => {
+                            stream.set_nonblocking(false).unwrap();
                             let mut cmd = [0u8; 1];
                             if stream.read_exact(&mut cmd).is_ok() {
                                 match cmd[0] {
@@ -5865,7 +5866,7 @@ mod tests {
         attached: bool,
         click_nav: &[(u32, &str)],
     ) -> MutationFixture {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::downloads::canonical_tempdir();
         let channel = channel_in(dir.path());
         let turn = FakeTurnOwner::start(&channel, "turn-1");
         let mut root = ax_root("Notes");
