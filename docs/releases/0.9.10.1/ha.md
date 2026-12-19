@@ -4,7 +4,7 @@
 
 ### Abin da kake samu
 
-- **Nodin Windows:** `install.ps1 -Role node` yana shigar da nodi a matsayin sabis na Windows wanda ke farawa tare da kwamfutar, ko da babu wanda ya shiga. Abokan ciniki suna samun sa a cibiyar sadarwa ta sirri, suna haɗawa da shi, suna gudanar da ayyuka a kansa kuma suna ba shi ayyukan Night Shift; nodin DGX Spark na iya kwafa samfurinsa zuwa gare shi (`sync-model`, yana ci gaba ta hash bayan katsewa). Sabis ɗin yana dakatar da injin idan ƙwaƙwalwar kwamfutar ta yi ƙaranci, kuma yana sake kunna shi idan ƙwaƙwalwa ta dawo.
+- **Nodin Windows:** `install.ps1 -Role node` yana shigar da nodi a matsayin sabis na Windows wanda ke farawa tare da kwamfutar, ko da babu wanda ya shiga. Abokan ciniki suna samun sa a cibiyar sadarwa ta sirri, suna haɗawa da shi, suna gudanar da ayyuka a kansa kuma suna ba shi ayyukan Night Shift; nodin DGX Spark na iya kwafa samfurinsa zuwa gare shi (`node sync-model`, yana ci gaba ta hash bayan katsewa). Sabis ɗin yana dakatar da injin idan ƙwaƙwalwar kwamfutar ta yi ƙaranci, kuma yana sake kunna shi idan ƙwaƙwalwa ta dawo.
 - **Nodin Mac mai Apple silicon:** `install.sh --role node` a kan macOS 27.2 ko sabo yana shigar da nodi a matsayin sabis na tsarin da ke farawa tare da Mac, ko da babu wanda ya shiga, kuma yana ba da samfurin ga cibiyar sadarwarka ta gida a tashar `8000`.
 - **Haɗawa da Night Shift daga kowane abokin ciniki:** abokan ciniki na Linux, macOS da Windows suna haɗawa da nodi kuma suna ba shi ayyukan Night Shift da `ragon` kaɗai, ba tare da `ragon-admin` ba.
 
