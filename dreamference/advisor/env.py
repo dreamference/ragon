@@ -4,8 +4,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from dreamference.advisor.engine import AdvisorEngine
-from dreamference.advisor.link import LinkProbe
-from dreamference.advisor.store import ModelSource
+from dreamference.advisor.link_probe import LinkProbe
+from dreamference.advisor.model_source import ModelSource
 from dreamference.advisor.system import HostSystem
 
 

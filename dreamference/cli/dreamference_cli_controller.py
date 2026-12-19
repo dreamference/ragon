@@ -204,6 +204,9 @@ _ARG_PROVISION: Final[str] = "provision"
 _ARG_REMOVE: Final[str] = "remove"
 _ARG_SEARXNG: Final[str] = "searxng"
 _ARG_ADVISOR: Final[str] = "advisor"
+_ADVISOR_SETUP: Final[str] = "setup"
+_ADVISOR_REMOVE: Final[str] = "remove"
+_ADVISOR_TEXT_ONLY: Final[str] = "text-only"
 _ARG_SERVER: Final[str] = "server"
 _ARG_SERVE_JOB: Final[str] = "serve-job"
 _ARG_ADMIN_HOP: Final[str] = "admin-hop"
@@ -3056,7 +3059,8 @@ class DreamferenceCLIController:
         )
         advisor_subparsers = advisor_parser.add_subparsers(dest="advisor_command")
         advisor_setup_parser = advisor_subparsers.add_parser(
-            "setup", help="Measure the link, fetch this box's half of the model, switch to text-only"
+            "setup",
+            help="Measure the link, fetch this box's half of the model, switch to text-only",
         )
         advisor_setup_parser.add_argument("--half", type=int, choices=(0, 1), required=True)
         advisor_setup_parser.add_argument("--peer", required=True, help="The other advisor box")
@@ -5763,12 +5767,12 @@ class DreamferenceCLIController:
             from dreamference.cli.advisor_command import AdvisorCommand
 
             words = [args.advisor_command or ""]
-            if words[0] == "setup":
+            if words[0] == _ADVISOR_SETUP:
                 words += ["--half", str(args.half), "--peer", args.peer]
                 words += ["--keep-desktop"] if args.keep_desktop else []
-            elif words[0] == "remove" and args.purge:
+            elif words[0] == _ADVISOR_REMOVE and args.purge:
                 words.append("--purge")
-            elif words[0] == "text-only":
+            elif words[0] == _ADVISOR_TEXT_ONLY:
                 words.append(args.state)
             sys.exit(AdvisorCommand.run([w for w in words if w]))
 

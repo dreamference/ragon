@@ -1401,6 +1401,40 @@ Start SearXNG on 127.0.0.1:8888 (recreates one made on Docker's default bridge).
 
 Show each search engine's state (ok, failing, suspended).
 
+### `ragon-admin advisor`
+
+Set up, check or remove the Advisor (two-box larger model).
+
+#### `ragon-admin advisor setup`
+
+Measure the link, fetch this box's half of the model, switch to text-only.
+
+| Option | Description |
+|---|---|
+| `--half` | One of: `0`, `1`. |
+| `--peer` | The other advisor box. |
+| `--keep-desktop` | Do not switch the box to text-only. |
+
+#### `ragon-admin advisor status`
+
+Show the Advisor's state.
+
+#### `ragon-admin advisor remove`
+
+Remove the Advisor; the model stays on disk.
+
+| Option | Description |
+|---|---|
+| `--purge` | Also delete the model. |
+
+#### `ragon-admin advisor text-only`
+
+Switch this box to text-only (on) or back to the desktop (off).
+
+| Option | Description |
+|---|---|
+| `state` | One of: `on`, `off`. |
+
 ### `ragon-admin google`
 
 Manage the local Google service (Gmail, Drive, Calendar).
