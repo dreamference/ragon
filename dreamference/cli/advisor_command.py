@@ -1,6 +1,7 @@
 """`ragon-admin advisor {setup,status,remove,text-only}`: the product surface of the Advisor pair."""
 
 import argparse
+import subprocess
 from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 from typing import Final
@@ -104,6 +105,6 @@ class AdvisorCommand:
         }
         try:
             return handlers[args.sub]()
-        except RuntimeError as error:
+        except (RuntimeError, OSError, subprocess.SubprocessError) as error:
             print(f"❌ {error}")
             return 1
