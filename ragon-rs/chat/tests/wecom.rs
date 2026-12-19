@@ -157,7 +157,7 @@ fn stand_secret(stand: &Stand) {
 }
 
 fn fast() -> Timing {
-    Timing { heartbeat: Duration::from_millis(100), draft_every: Duration::from_millis(10), end_grace: Duration::from_millis(300), rate_limit: 30, rate_window: Duration::from_secs(60), backoff_start: Duration::from_millis(20) }
+    Timing { heartbeat: Duration::from_millis(100), draft_every: Duration::from_millis(10), end_grace: Duration::from_millis(300), refusal_every: Duration::from_secs(30), rate_limit: 30, rate_window: Duration::from_secs(60), backoff_start: Duration::from_millis(20) }
 }
 
 /// A message callback as the service sends it.
@@ -508,8 +508,10 @@ async fn an_approval_from_a_member_the_owner_has_not_named_is_refused_in_a_group
     for (n, text) in ["@Ragon yes".to_string(), format!("@Ragon yes {code}"), format!("@Ragon {code}")].iter().enumerate() {
         rig.deliver(callback(&format!("req-s{n}"), &format!("ms{n}"), STRANGER, Some(GROUP), text));
     }
-    until("the refusals", || rig.stand.texts().iter().filter(|t| t.as_str() == "Only members the owner has named can start tasks or answer approvals here.").count() == 3).await;
+    until("the refusal", || rig.stand.texts().iter().any(|t| t.as_str() == "Only members the owner has named can start tasks or answer approvals here.")).await;
     settle().await;
+    let refusals = rig.stand.texts().iter().filter(|t| t.starts_with("Only members the owner has named")).count();
+    assert_eq!(refusals, 1, "three tags in a row are told once, not three times");
     assert!(rig.responses.lock().unwrap().is_empty(), "the agent was never answered by the stranger");
     // The refusals go to the group's conversation under the stranger's own request.
     assert!(rig.stand.responses().iter().any(|f| f["headers"]["req_id"] == "req-s0"));
@@ -569,6 +571,18 @@ async fn an_unknown_group_gets_one_line_then_silence_even_from_a_named_member() 
     settle().await;
     assert_eq!(rig.stand.texts().len(), 1, "{:?}", rig.stand.texts());
     assert!(rig.turn_starts().is_empty());
+}
+
+#[tokio::test]
+async fn a_flood_of_tags_from_an_unnamed_member_costs_one_line_and_never_holds_up_a_named_member() {
+    let rig = default_rig("flood").await;
+    for n in 0..200 {
+        rig.deliver(callback(&format!("req-f{n}"), &format!("mf{n}"), STRANGER, Some(GROUP), "@Ragon spam"));
+    }
+    rig.deliver(callback("req-n", "mn", NAMED, Some(GROUP), "@Ragon real question"));
+    until("the named member's task", || !rig.turn_starts().is_empty()).await;
+    assert_eq!(rig.turn_starts()[0]["input"][0]["text"], "real question");
+    assert_eq!(rig.stand.texts().iter().filter(|t| t.starts_with("Only members the owner has named")).count(), 1);
 }
 
 #[tokio::test]
