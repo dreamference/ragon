@@ -75,7 +75,7 @@ is not a preview.
   otherwise `sudo apt install tesseract-ocr`. It reads every installed language; add one with
   `sudo apt install tesseract-ocr-<code>` (for example `tesseract-ocr-por`).
 
-- **Account isolation and cross-chat history** (available in 0.9.9.2): every messenger pairing belongs to a local Ragon account ([Accounts](../../nodes/accounts.md)), keeping each person's threads and files separate on a shared node. Within your own account, a conversation in one messenger can search and read earlier Ask threads and phone conversations read-only (`ragon threads list`, `ragon threads show`).
+- **Account isolation and cross-chat history**: every messenger pairing belongs to a local Ragon account ([Accounts](../../nodes/accounts.md)), keeping each person's threads and files separate on a shared node. Within your own account, a conversation in one messenger can search and read earlier Ask threads and phone conversations read-only (`ragon threads list`, `ragon threads show`).
 - **Fleet health notices**: bridges paired to an `admin` account receive concise node and fleet health notices from [Node monitoring](../../nodes/monitoring.md).
 - **Signal and attachments.** For images in Note to Self to reach Ragon, the bridge lets
   signal-cli download the attachments your account receives (Signal offers no way to fetch one

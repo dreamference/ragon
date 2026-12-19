@@ -34,22 +34,22 @@ What `-Role node` sets up:
 - **Windows node service (`ragon-node`)**: supervised by `ragon-supervisor` so the model server starts automatically with Windows and recovers cleanly after pressure.
 - **Terminal agent, web UI and desktop app**: `ragon`, `ragon web`, `ragon-app`, `ragon server start|stop|status` and `ragon audit egress` (Winsock loopback verification) are installed for your Windows account.
 
-## Capabilities in 0.9.10
+## Capabilities
 
 - **Text and coding agent turns**: serves the default `qwen3.8-27b-nvfp4-dflash2` model to local terminals, the desktop app, VS Code and LAN clients.
-- **Structured output**: JSON schema and constrained output are built into `ragon-serve.exe` (`28/28` CTest pass including grammar and structured suites; 8-hour composed soak in final testing).
-- **Image input**: refused in 0.9.10 with an HTTP 400 error (`"images are not supported on the HIP backend"`); text and structured requests are unaffected.
+- **Structured output**: JSON schema and constrained output are built into `ragon-serve.exe` (`28/28` CTest pass including grammar and structured suites).
+- **Image input**: refused with an HTTP 400 error (`"images are not supported on the HIP backend"`); text and structured requests are unaffected.
 
 ## Measured figures
 
-> Measured 6 December 2026; final figures come with the release. The 8-hour composed soak and full W2 re-verification on the folded single-session trim head are in final testing.
+> Measured 6 December 2026.
 
 | Metric | Measured on Windows 11 (`gfx1151`) |
 | --- | --- |
 | Model load time | **6.00 s** |
 | Idle memory at 32K context (after single-session trim) | **24.74 GiB** with drafter (`22.14 GiB` without drafter) |
-| Resident memory after 32K prompt | **27.76 GiB** on pre-trim W2 build (`26.48 GiB` single-rep check after trim; folded-head W2 in final testing) |
-| Resident memory after 100K prompt | **42.84 GiB** on pre-trim W2 build (folded-head W2 in final testing) |
+| Resident memory after 32K prompt | **27.76 GiB** on pre-trim W2 build (`26.48 GiB` single-rep check after trim) |
+| Resident memory after 100K prompt | **42.84 GiB** on pre-trim W2 build |
 | Post-pressure memory recovery | Within the 2 % recovery bar |
 
 ## Troubleshooting {#troubleshooting}
@@ -64,7 +64,7 @@ Until Windows code signing is in place, Windows 11 Smart App Control blocks unsi
 
 ### An image request fails with an HTTP 400 error
 
-The HIP backend in 0.9.10 serves text and structured JSON requests only, and answers image attachments with an HTTP 400 error (`"images are not supported on the HIP backend"`).
+The HIP backend serves text and structured JSON requests only, and answers image attachments with an HTTP 400 error (`"images are not supported on the HIP backend"`).
 
 ### Check the Windows node service
 
