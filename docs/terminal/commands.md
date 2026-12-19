@@ -11,7 +11,7 @@ The everyday commands and flags:
 | `-a on-request`, `-s workspace-write` | Approval policy and sandbox policy |
 | `-m model`, `-C dir`, `-i file`, `--search`, `--worktree` | Pick a model, set the working folder, attach an image, allow web search, work in a worktree |
 | `ragon login`, `ragon logout` | Sign in to or out of your local Ragon primary node ([Accounts](../nodes/accounts.md)) |
-| `ragon threads list`, `ragon threads show <id>` | Search and read your own account's earlier Ask and messenger threads (read-only, in 0.9.9.2) |
+| `ragon threads list`, `ragon threads show <id>` | Search and read your own account's earlier Ask and messenger threads (read-only) |
 | `ragon mcp`, `ragon plugin`, `ragon sandbox`, `ragon completion` | MCP servers, plugins, sandbox, shell completion |
 | `ragon agents`, `ragon queue`, `ragon archive`, `ragon unarchive`, `ragon delete` | Browse sessions, queue a message for one, archive or delete one |
 | `ragon app`, `ragon update`, `ragon uninstall`, `ragon doctor` | Open the desktop app, update, remove the install, diagnose it |

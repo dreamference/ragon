@@ -7,17 +7,13 @@ description: What is planned for Ragon?
 
 Work that is planned or designed for upcoming releases. Nothing here is a commitment to a date beyond what is explicitly announced.
 
-Already shipped in 0.9.9.2: the code index (`ragon-code`, offered to the agent
-as tools), the local document index (`ragon-docs`, [Your documents](../extend/documents.md)), Gmail, Google
-Drive and Calendar in `/apps`, local node accounts ([Accounts](../nodes/accounts.md)), the desktop app's Work window (including review, git worktrees and
-settings pages), setting up more DGX Spark machines (`ragon-admin node provision`), and observation masking with
-a per-output cap (built, off by default).
+## Planned for Apple silicon and AMD nodes
 
 Available now: node platforms (Linux on AMD Ryzen AI Max alongside DGX Spark, and Apple silicon Mac on M5 Max and M5 Pro and Windows 11 on AMD Ryzen AI Max; see [Nodes](../nodes/overview.md)), paged KV and copy-on-write true fork in `ragon-serve`, [Admin mode](../apps/admin.md) in `ragon web` and the desktop app, the [VS Code extension](../ide.md) (`dreamference.ragon`), Scheduled Automations (`ragon automations`), offline Desk work for `.docx`/`.xlsx`/`.pptx`/PDF files (`ragon desk`), and controlled headless browser sessions (`ragon browser`).
 
-## Planned for 0.9.11 on Apple silicon and AMD nodes
+## Planned for Apple silicon and AMD nodes
 
-- **Image input on Apple silicon Macs**: the Mac node (0.9.10.1) serves text requests and refuses image attachments with HTTP 400; vision support on Metal arrives in **0.9.11**.
+- **Image input on Apple silicon Macs**: the Mac node serves text requests and refuses image attachments with HTTP 400; vision support on Metal is planned.
 - **Faster Metal prompt reading and multi-stream decoding**: closing the remaining prompt-reading and four-stream decode gaps on M5 Max and M5 Pro.
 - **Image input on HIP nodes**: vision support for Windows 11 and Linux on AMD Ryzen AI Max (`gfx1151`).
 
