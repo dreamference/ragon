@@ -4,7 +4,7 @@ Developer notes behind the diffusion line in `AGENTS.md`. Specs: `specs/DREAMFER
 
 ## Switched off
 
-`DIFFUSION_ENABLED = False` in `hardware/model_matrix_registry.py`: the only diffusion model that fits beside the main one, Tiny-A2D 0.5B, was measured unusable in every role tried (RAGON_FAST_TOOLS §1, RAGON_COMPACTION §9.3). While it is off:
+The `diffusion_sidecar` Labs switch (`[labs]` table, read by `ModelMatrixRegistry.diffusion_enabled()`) is off by default: the only diffusion model that fits beside the main one, Tiny-A2D 0.5B, was measured unusable in every role tried (RAGON_FAST_TOOLS §1, RAGON_COMPACTION §9.3). While it is off:
 
 - `server start` starts no sidecar and silently removes one an older Ragon left (it runs with `--restart unless-stopped`); `server stop`/`remove` do the same;
 - `model list`, `model download --all` and `docs/` leave the model out;
@@ -12,7 +12,7 @@ Developer notes behind the diffusion line in `AGENTS.md`. Specs: `specs/DREAMFER
 - `endpoints` prints no diffusion URL, and `diffusion-model` is not a command;
 - the `--diffusion-*` flags are still accepted, with their help suppressed.
 
-The code below is kept for a capable diffusion model later (FAST_TOOLS §3), and setting the constant to `True` restores all of it. What follows describes it as it works when switched on.
+The code below is kept for a capable diffusion model later (FAST_TOOLS §3), and switching the Labs switch on restores all of it. What follows describes it as it works when switched on.
 
 ## Every configuration names a diffusion model beside the main one
 
