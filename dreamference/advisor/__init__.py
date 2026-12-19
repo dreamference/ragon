@@ -8,6 +8,9 @@ from dreamference.advisor.link_reading import LinkReading
 from dreamference.advisor.manifest_entry import ManifestEntry
 from dreamference.advisor.model_hash_error import ModelHashError
 from dreamference.advisor.model_source import ModelSource
+from dreamference.advisor.pair import AdvisorPair
+from dreamference.advisor.pair_refused_error import PairRefusedError
+from dreamference.advisor.peer import Peer
 from dreamference.advisor.service import AdvisorService
 from dreamference.advisor.state import AdvisorState
 from dreamference.advisor.store import ModelStore
@@ -18,6 +21,7 @@ from dreamference.advisor.systemd_host import SystemdHost
 __all__ = [
     "AdvisorEngine",
     "AdvisorEnv",
+    "AdvisorPair",
     "AdvisorService",
     "AdvisorState",
     "HostSystem",
@@ -28,6 +32,8 @@ __all__ = [
     "ModelHashError",
     "ModelSource",
     "ModelStore",
+    "PairRefusedError",
+    "Peer",
     "StubAdvisorEngine",
     "SystemdHost",
 ]
