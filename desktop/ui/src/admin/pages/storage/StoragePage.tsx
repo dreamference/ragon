@@ -63,7 +63,8 @@ function NodeStorage({ node, session, transport }: Props) {
         return;
       }
       setSummary(answer.summary);
-      setUsage(await readUsage(transport, node.id));
+      // The clean-up already ran: a failed re-read keeps the old figures and the success message.
+      await readUsage(transport, node.id).then(next => { if (next) setUsage(next); }, () => undefined);
     } catch { setSummary(text.cleanFailed); }
     finally { setBusy(false); }
   }

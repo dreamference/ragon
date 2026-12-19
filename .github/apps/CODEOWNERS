@@ -341,6 +341,7 @@
 /desktop/ui/src/admin/pages/signin/answers.test.tsx @dreamference/desktop
 /desktop/ui/src/admin/pages/labs/labs.test.ts     @dreamference/desktop
 /desktop/ui/src/admin/pages/labs/labsSource.ts    @dreamference/desktop
+/desktop/ui/src/admin/pages/storage/nodeSwitch.test.tsx @dreamference/desktop
 /desktop/ui/src/admin/accessAccount.test.ts       @dreamference/desktop
 /desktop/ui/src/admin/accessPair.test.ts          @dreamference/desktop
 /desktop/ui/src/admin/accessLive.test.ts          @dreamference/desktop
