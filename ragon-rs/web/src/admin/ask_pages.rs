@@ -61,8 +61,9 @@ pub const FILES: [(&str, &str); 21] = [
 /// What code decided before the model is asked: the reply kind and the action or page it is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pick<'a> {
-    /// Answer in words, with a button to `page`'s control when there is one (None: the current page).
-    Answer { page: Option<&'a str> },
+    /// Answer in words, with a button to `page`'s control when there is one (None: the current page);
+    /// `action`, when the question is about one, brings its family's page (what it does, what is refused).
+    Answer { page: Option<&'a str>, action: Option<&'a str> },
     /// Ask for what the action still needs (None: code knows no action, only that something is missing).
     Clarify { action: Option<&'a str> },
     /// Propose this catalogue action.
@@ -139,7 +140,7 @@ pub fn family(action: &str) -> Option<&'static Page> {
 pub fn system(reference: &Reference, question: &Question, pick: Pick<'_>) -> String {
     let mut out = String::from(kind_page("core"));
     let (kind, action, page) = match pick {
-        Pick::Answer { page } => ("answer", None, page.unwrap_or(&question.page)),
+        Pick::Answer { page, action } => ("answer", action, page.or_else(|| action.and_then(family).map(|family| family.home)).unwrap_or(&question.page)),
         Pick::Clarify { action } => ("clarify", action, action.and_then(family).map_or(question.page.as_str(), |family| family.home)),
         Pick::Propose { action } => ("propose", Some(action), family(action).map_or(question.page.as_str(), |family| family.home)),
     };
@@ -269,11 +270,13 @@ mod tests {
         assert!(!picked.contains("THIS REPLY ANSWERS IN WORDS") && !picked.contains("Enterprise sign-in"), "no other page");
         assert!(picked.contains("FLEET:\n- node-1 named \"Primary\" (primary)\n"), "the page context is in");
         assert!(picked.len() * 2 < whole.len(), "picked {} bytes, whole {}", picked.len(), whole.len());
-        let answer = system(reference, &question("backups", "Where do backups go?"), Pick::Answer { page: None });
+        let answer = system(reference, &question("backups", "Where do backups go?"), Pick::Answer { page: None, action: None });
         assert!(answer.contains("THIS REPLY ANSWERS IN WORDS") && answer.contains("on page backups"), "{answer}");
         assert!(!answer.contains("THIS REPLY PROPOSES"), "{answer}");
         let clarify = system(reference, &question("nodes", "Reboot the other one."), Pick::Clarify { action: Some("node.reboot") });
         assert!(clarify.contains("THIS REPLY ASKS ONE QUESTION") && clarify.contains("node.reboot"), "{clarify}");
+        let about = system(reference, &question("accounts", "Can I rename a group?"), Pick::Answer { page: None, action: Some("node.group.set") });
+        assert!(about.contains("THIS REPLY ANSWERS IN WORDS") && about.contains("There is no rename"), "an answer about an action reads its family page");
     }
 
     #[test]
@@ -281,7 +284,7 @@ mod tests {
         let reference = Reference::installed();
         let asked = question("forge", "And now on node-2?");
         let history = vec![("Is the forge running?".to_string(), "{\"answer\":\"Yes.\"}".to_string())];
-        let out = messages(reference, &asked, &history, Pick::Answer { page: Some("forge") });
+        let out = messages(reference, &asked, &history, Pick::Answer { page: Some("forge"), action: None });
         let roles: Vec<&str> = out.iter().map(|message| message["role"].as_str().unwrap()).collect();
         assert_eq!(roles, ["system", "user", "assistant", "user"]);
         assert_eq!(out[3]["content"], "And now on node-2?");
