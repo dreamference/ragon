@@ -46,4 +46,4 @@ An **administrator** may *watch* another account's linked host, read-only, to he
 ragon --remote <primary address> --watch <host id>
 ```
 
-A watcher reads stored threads and live progress. It cannot send input, answer an approval, write a file or run a command, and cannot resume a thread. The primary writes an audit line when the watch starts and one when it ends (reason, and the threads read); both appear in the Admin audit ([Admin](../apps/admin.md)). A watch ends by itself, with the reason `revoked`, within about a minute of the account losing its administrator role. An API key or service account cannot watch.
+A watch is read-only: the administrator sees the account's threads and progress but cannot change anything. Each watch writes an audit line on the primary.
