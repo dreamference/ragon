@@ -23,6 +23,7 @@ interface Case {
   repoThreads?: Record<string, string>;
   repoFullAccess?: string[];
   bridge?: boolean;
+  browserSwitchable?: boolean;
   workspaceSandbox?: Partial<WorkspaceSandbox>;
 }
 
@@ -67,6 +68,7 @@ describe("the policy", () => {
     let repoThreads = new Map<string, string>();
     let repoFullAccess = new Set<string>();
     let bridge = false;
+    let browserSwitchable = false;
     let workspace: WorkspaceSandbox = { networkAccess: false, writableRoots: [], excludeTmpdirEnvVar: false, excludeSlashTmp: false };
     const stub: PromptSource = {
       composed: (name) => `PROMPT:${name}`,
@@ -77,6 +79,7 @@ describe("the policy", () => {
       repoThreadCwd: (threadId) => repoThreads.get(threadId) ?? null,
       repoThreadFullAccess: (threadId) => repoFullAccess.has(threadId),
       isBridge: () => bridge,
+      browserSwitchable: () => browserSwitchable,
       workspaceSandbox: () => workspace,
       workFolder: (cwd) => cwd.startsWith("WORK/"),
     };
@@ -87,6 +90,7 @@ describe("the policy", () => {
       repoThreads = new Map(Object.entries(testCase.repoThreads ?? {}));
       repoFullAccess = new Set(testCase.repoFullAccess ?? []);
       bridge = Boolean(testCase.bridge);
+      browserSwitchable = Boolean(testCase.browserSwitchable);
       // The user's workspace sandbox (`workspaceSandbox`), no network and no extra roots when absent.
       workspace = { networkAccess: false, writableRoots: [], excludeTmpdirEnvVar: false, excludeSlashTmp: false, ...testCase.workspaceSandbox };
       const pending = new Set(testCase.pending ?? []);

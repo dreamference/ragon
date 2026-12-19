@@ -23,12 +23,15 @@ clap = { workspace = true }
 codex-analytics = { workspace = true }
 codex-config = { workspace = true }
 codex-core = { workspace = true }
+codex-exec-server = { workspace = true }
 codex-extension-api = { workspace = true }
 # The name-to-address binding and pin-only roots of a session over the overlay (patch 0047).
 codex-http-client = { workspace = true }
 codex-models-manager = { workspace = true }
 # Codex's compaction prompt, which summary_cap.rs bounds in length.
 codex-prompts = { workspace = true }
+codex-utils-absolute-path = { workspace = true }
+codex-utils-cli = { workspace = true }
 codex-utils-home-dir = { workspace = true }
 ed25519-dalek = { workspace = true }
 flate2 = { workspace = true }
@@ -97,6 +100,7 @@ openssl-sys = { workspace = true, features = ["vendored"] }
 
 # `/node` ignores Ctrl-C while its child has the terminal (src/node_command.rs).
 [target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["fs", "process"] }
 libc = { workspace = true }
 # `ragon chat`: the messenger bridge, a client of `ragon web` (src/chat.rs). Unix only for now.
 ragon-chat = { path = "chat" }
@@ -147,8 +151,6 @@ clap = { workspace = true, features = ["derive"] }
 codex-mcp-extension = { workspace = true }
 # The loop guard's tests run its stream to the end without a runtime.
 futures = { workspace = true, features = ["executor"] }
-# How Codex resolves its session-flags layer's path, the source of a `-c` hook's trust key.
-codex-utils-absolute-path = { workspace = true }
 # Codex's own parser of agent role files, to check the ones compat_agents.rs writes.
 codex-agent-roles = { workspace = true }
 # A custom profile's sandbox, decided exactly as Codex decides it (src/airgapped.rs's tests, patch 0019).

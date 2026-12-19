@@ -7,10 +7,10 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
 import launcher from "../../../ragon-rs/src/adapter.rs?raw";
-import { ModelPicker } from "./ComposerView";
+import { Composer, ModelPicker, type ComposerProps } from "./ComposerView";
 
 import {
-  PromptHistory, reviewTarget, activeTrigger, collaborationMode, applyCompletion, composeInput, effortChoices, effortFor, enterSends, keyAnswer,
+  BROWSER_MENTION, browserChipText, browserState, browserCompletion, browserMentioned, PromptHistory, reviewTarget, activeTrigger, collaborationMode, applyCompletion, composeInput, effortChoices, effortFor, enterSends, keyAnswer,
   lastUserTurn, matchCommands, matchSkills, mentionPath, modelEntries, parseShell, parseSlash, rememberModel, slashSkills, THIRD_PARTY_ADAPTER_WARNING, userTexts,
 } from "./composer";
 import { DEFAULT_PREFS, cleanAppearance, sanitize } from "./prefs";
@@ -328,3 +328,71 @@ describe("the Codex app's other commands and the skills in the / menu (DESKTOP Â
   });
 });
 
+
+describe("@Browser in the composer (BU28, P4.6)", () => {
+  it("is offered for the start of the word Browser, in any case", () => {
+    expect(BROWSER_MENTION).toBe("@Browser");
+    for (const query of ["", "b", "Br", "browser", "BROW"]) expect(browserCompletion(query)).toBe(true);
+    for (const query of ["browsers", "x", "src/"]) expect(browserCompletion(query)).toBe(false);
+  });
+
+  it("is found in a message as a word of its own", () => {
+    expect(browserMentioned("@Browser open the docs")).toBe(true);
+    expect(browserMentioned("please @Browser check this")).toBe(true);
+    expect(browserMentioned("mail me@browser.example")).toBe(false);
+    expect(browserMentioned("@Browsers")).toBe(false);
+    expect(browserMentioned("no mention")).toBe(false);
+  });
+
+  it("completes in the `@` word like a file does", () => {
+    const trigger = activeTrigger("look @Br", 8);
+    expect(trigger).toMatchObject({ kind: "@", query: "Br" });
+    expect(applyCompletion("look @Br", trigger!, BROWSER_MENTION)).toEqual({ text: "look @Browser ", caret: 14 });
+  });
+
+  it("says in plain words whether the mention takes effect", () => {
+    expect(browserChipText("on")).toContain("Browser use is on for this chat");
+    expect(browserChipText("switchable")).toContain("turns it on for this chat only");
+    expect(browserChipText("later")).toContain("Start a new chat with @Browser");
+    expect(browserChipText("off")).toContain("administrator's policy");
+    expect(browserChipText("off")).toContain("cannot turn it on");
+    for (const state of ["on", "switchable", "later", "off"] as const) expect(browserChipText(state)).not.toMatch(/thread|config|MCP|feature/i);
+  });
+
+  it("turns on for a new chat only where the user's own settings are what keeps it off", () => {
+    const none = new Set<string>();
+    expect(browserState(true, false, null, none)).toBe("on");
+    expect(browserState(false, true, null, none)).toBe("switchable");
+    expect(browserState(false, true, "t1", none)).toBe("later");
+    expect(browserState(false, true, "t1", new Set(["t1"]))).toBe("on");
+    // A managed or flagged "off" leaves no launcher note: it stays off, whatever a chat did before.
+    expect(browserState(false, false, null, none)).toBe("off");
+    expect(browserState(false, false, "t1", none)).toBe("off");
+  });
+
+  const props = (extra: Partial<ComposerProps>): ComposerProps => ({
+    draft: "@Browser open example.org", setDraft: () => {}, placeholder: "Ask", running: false, sending: false,
+    enterBehaviour: "enter", followUp: "steer", root: "/work/app", context: { view: "work", hasThread: true },
+    history: new PromptHistory(), threadTexts: [], attachments: [], onRemoveAttachment: () => {}, queue: [],
+    onSteerQueued: () => {}, onDropQueued: () => {}, onEditQueued: () => {}, onMoveQueued: () => {},
+    approvalOpen: false, onApprovalKey: () => {}, onSend: () => {}, onStop: () => {}, onEditPrevious: () => {},
+    onCommand: () => {}, onFiles: () => {}, onPaste: () => {}, searchFiles: async () => [], skills: [], leading: null,
+    onAttach: () => {}, onWorkInProject: null, models: [], model: null, effort: null, recentModels: [], picker: "closed",
+    setPicker: () => {}, onPick: () => {}, plan: null, onTogglePlan: () => {}, ...extra,
+  });
+
+  it("shows the note under the message in Work and nothing in Ask", () => {
+    const work = renderToStaticMarkup(createElement(Composer, props({ browser: "on" })));
+    expect(work).toContain("browser-chip on");
+    expect(work).toContain("Browser use is on for this chat");
+    const off = renderToStaticMarkup(createElement(Composer, props({ browser: "off" })));
+    expect(off).toContain("browser-chip off");
+    expect(off).toContain("cannot turn it on");
+    const switchable = renderToStaticMarkup(createElement(Composer, props({ browser: "switchable" })));
+    expect(switchable).toContain("browser-chip switchable");
+    const ask = renderToStaticMarkup(createElement(Composer, props({ browser: null, root: null, context: { view: "ask", hasThread: false } })));
+    expect(ask).not.toContain("browser-chip");
+    const unnamed = renderToStaticMarkup(createElement(Composer, props({ browser: "on", draft: "open example.org" })));
+    expect(unnamed).not.toContain("browser-chip");
+  });
+});

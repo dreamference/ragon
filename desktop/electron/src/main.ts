@@ -25,6 +25,7 @@ import { auditPreview, type WorkTarget } from "./args";
 import { webUrl } from "./links";
 import { AdminSession } from "./admin-connection";
 import { AdminForwarder } from "./admin-forward";
+import { browserStatusIn } from "./ask";
 import { codexHome, findRagon } from "./bridge";
 import { officePreview } from "./office";
 import { findEditors, openCommand, openOrReveal, terminalCommand, type Editor } from "./editors";
@@ -592,6 +593,10 @@ export async function main(options: MainOptions): Promise<void> {
     // The account messages carry a password: the shared policy names their every field (desktopAccount).
     if (POLICY.desktopAccount.has(message.type)) vetDesktopAccount(message);
     switch (message.type) {
+      case "work/browser-status": {
+        const home = codexHome();
+        return home ? browserStatusIn(home) : { dataBase64: null, switchable: false };
+      }
       case "work/start": {
         const started = server.start();
         syncHost?.start();

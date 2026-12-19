@@ -44,6 +44,7 @@ pub mod adapter;
 pub mod airgapped;
 #[cfg(unix)]
 mod browser_turns;
+pub mod browser_first_run;
 pub mod app;
 pub mod apps;
 pub mod audit;
@@ -947,6 +948,8 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     let args = docs_index::with_tools(args, &docs_block);
     // One MCP server per declared app (apps.rs).
     let args = apps::with_servers(args, &declared_apps);
+    let app_server = subcommand.is_some_and(|index| user_args[index] == "app-server");
+    let args = with_browser_server(args, &user_args, &codex_home, tui, app_server, Default::default()).await;
     // `image_search`, when image search is set up on this node and the air gap is not `on` (images.rs).
     let images_admin = images::offered(configured.level == airgapped::Level::On, host_is_local(&host));
     let args = images::with_server(args, images_admin.as_deref());
@@ -971,7 +974,6 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     // model has to be named as configuration there or its threads get Codex's fallback model and
     // not Ragon's prompt (specs/DREAMFERENCE_RAGON_DESKTOP.md §5). The session's adapter
     // too, as for the TUI; the desktop app names the model in each `turn/start` anyway.
-    let app_server = subcommand.is_some_and(|index| user_args[index] == "app-server");
     // What the loop guard does depends on the kind of process (loop_guard.rs): `exec`, which is how
     // SWE-bench and Night Shift run the agent, is left as it was unless an arm switches it on.
     let process = if app_server {
@@ -992,6 +994,185 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     let args = compat_tui::with_settings(args, &plugins::vendor_settings());
     let args = compat_hooks::with_hooks(args, hook_plan, &codex_home);
     Ok(if app_server { with_configured_model(args, &session_model) } else { args })
+}
+
+/// Browser use belongs to the terminal and the desktop's stdio app-server (§4.5).
+/// Scheduled automations also use stdio and export RAGON_AUTOMATION_ID (AUTOMATIONS §4.4).
+/// The shared socket app-server serves callers such as the web egress audit.
+fn browser_session(tui: bool, app_server: bool, automation: bool, user_args: &[String]) -> bool {
+    !automation
+        && (tui || (app_server && option_values(user_args, &["--listen"]).last().is_none_or(|url| url == "stdio://")))
+}
+
+const BROWSER_MCP_SERVER: &str = "ragon_browser";
+
+/// Environment variables `ragon browser serve` must see beyond Codex's short allow-list: where the
+/// home, configuration and air-gap seals live (§9.2), and the Unix display, profile and user
+/// systemd variables a headed or attached browser and its memory scope need (§5.1–§5.5).
+const BROWSER_FORWARDED_ENV: &[&str] = &[
+    "HOME",
+    "XDG_RUNTIME_DIR",
+    "XDG_CONFIG_HOME",
+    "CODEX_HOME",
+    "DREAMFERENCE_CONFIG_PATH",
+    "DREAMFERENCE_RAGON_AIRGAPPED",
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "XAUTHORITY",
+    "DBUS_SESSION_BUS_ADDRESS",
+];
+
+async fn with_browser_server(
+    args: Vec<OsString>,
+    user_args: &[String],
+    codex_home: &Path,
+    tui: bool,
+    app_server: bool,
+    loader: codex_config::LoaderOverrides,
+) -> Vec<OsString> {
+    let user_args = user_args.split(|arg| arg == "--").next().unwrap_or_default();
+    let automation = std::env::var_os("RAGON_AUTOMATION_ID").is_some();
+    if !browser_session(tui, app_server, automation, user_args) {
+        return args;
+    }
+    let cli_args: Vec<String> = args
+        .iter()
+        .skip(1)
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .take_while(|arg| arg != "--")
+        .collect();
+    let raw_overrides: Vec<String> = option_values(&cli_args, &["-c", "--config"]).map(str::to_string).collect();
+    let Ok(parsed_overrides) = codex_utils_cli::CliConfigOverrides { raw_overrides }.parse_overrides() else {
+        return args;
+    };
+    let cli_layer = codex_config::build_cli_overrides_layer(&parsed_overrides);
+    if cli_layer
+        .get("mcp_servers")
+        .and_then(|servers| servers.get(BROWSER_MCP_SERVER))
+        .is_some()
+    {
+        return args;
+    }
+    let cwd = tui.then(|| code_index::session_dir(user_args));
+    let state = browser_use_state(codex_home, cwd, user_args, loader).await.unwrap_or(BrowserUse::Blocked);
+    if state != BrowserUse::On {
+        // The app reads the first-run note to know browser use is on: off, no note (BU28).
+        browser_first_run::withdraw(codex_home);
+        // `@Browser` in Work (§10.3): where only the user's own settings have it off (no managed
+        // requirement, no flag), the desktop app's server declares the browser's server switched
+        // off, and says so in `browser/switchable.json`; the policy layer may switch both on for
+        // one thread, never for a blocked one.
+        if state == BrowserUse::OffBySettings && app_server {
+            if let Ok(binary) = std::env::current_exe() {
+                if let Some(binary) = binary.to_str() {
+                    browser_first_run::mark_switchable(codex_home);
+                    return compat_tui::with_settings(args, &browser_declaration(binary, false));
+                }
+            }
+        }
+        browser_first_run::unmark_switchable(codex_home);
+        return args;
+    }
+    browser_first_run::unmark_switchable(codex_home);
+    let Ok(binary) = std::env::current_exe() else { return args };
+    let Some(binary) = binary.to_str() else { return args };
+    // The first-run message of an attended session: once per browser and system (BU28, §9.1).
+    let probe = browser_first_run::Probe::real(airgapped::resolve(None).level == airgapped::Level::On);
+    // Delivered as a start-up notice, which the TUI shows inside the session (its first frame
+    // covers stderr), and republished so the hook carries it; recorded as seen only afterwards.
+    browser_first_run::announce(codex_home, tui, &probe, &|text| {
+        notice::say(text);
+        notice::publish(codex_home, tui);
+    });
+    let mut settings = browser_declaration(binary, true);
+    if cli_layer.get("mcp_optional_startup_grace_ms").is_none() {
+        settings.push(format!("mcp_optional_startup_grace_ms={}", code_index::STARTUP_GRACE_MS));
+    }
+    compat_tui::with_settings(args, &settings)
+}
+
+/// What decides browser use for a session: the user's own settings, or a managed requirement or
+/// flag (`Blocked`) that the thread may not override.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BrowserUse {
+    On,
+    OffBySettings,
+    Blocked,
+}
+
+/// The `-c` settings that declare the browser's MCP server (`enabled` false: declared, switched off).
+fn browser_declaration(binary: &str, enabled: bool) -> Vec<String> {
+    let quoted = |text: &str| toml::Value::String(text.to_string()).to_string();
+    let forwarded: Vec<String> = BROWSER_FORWARDED_ENV.iter().map(|name| quoted(name)).collect();
+    let mut settings = vec![
+        format!("mcp_servers.{BROWSER_MCP_SERVER}.command={}", quoted(binary)),
+        format!("mcp_servers.{BROWSER_MCP_SERVER}.args=[\"browser\", \"serve\"]"),
+        format!("mcp_servers.{BROWSER_MCP_SERVER}.env_vars=[{}]", forwarded.join(", ")),
+    ];
+    if !enabled {
+        settings.push(format!("mcp_servers.{BROWSER_MCP_SERVER}.enabled=false"));
+    }
+    settings
+}
+
+async fn browser_use_state(
+    codex_home: &Path,
+    cwd: Option<PathBuf>,
+    user_args: &[String],
+    mut loader: codex_config::LoaderOverrides,
+) -> anyhow::Result<BrowserUse> {
+    use codex_config::{NoopThreadConfigLoader, ProfileV2Name, loader::load_config_layers_state};
+    use codex_utils_absolute_path::AbsolutePathBuf;
+    use codex_utils_cli::CliConfigOverrides;
+
+    let mut raw_overrides: Vec<String> = option_values(user_args, &["-c", "--config"]).map(str::to_string).collect();
+    // A flag or `-c` naming the feature is the caller's own choice: no thread switches it back.
+    let by_flag = option_values(user_args, &["--enable", "--disable"]).any(|name| name == "browser_use")
+        || raw_overrides.iter().any(|raw| raw.trim_start().starts_with("features.browser_use"));
+    for (flag, enabled) in [("--enable", true), ("--disable", false)] {
+        if option_values(user_args, &[flag]).any(|name| name == "browser_use") {
+            raw_overrides.push(format!("features.browser_use={enabled}"));
+        }
+    }
+    let overrides = CliConfigOverrides { raw_overrides }.parse_overrides().map_err(anyhow::Error::msg)?;
+    if let Some(name) = option_values(user_args, &["-p", "--profile"]).last() {
+        let profile: ProfileV2Name = name.parse()?;
+        loader.user_config_path = Some(AbsolutePathBuf::resolve_path_against_base(
+            format!("{profile}.config.toml"),
+            codex_home,
+        ));
+        loader.user_config_profile = Some(profile);
+    }
+    let stack = load_config_layers_state(
+        codex_exec_server::LOCAL_FS.as_ref(),
+        codex_home,
+        cwd.map(AbsolutePathBuf::from_absolute_path).transpose()?,
+        &overrides,
+        loader,
+        &NoopThreadConfigLoader,
+    )
+    .await?;
+    let requirements = stack.requirements_toml();
+    if requirements.allow_browser_and_computer_use == Some(false) {
+        return Ok(BrowserUse::Blocked);
+    }
+    if let Some(required) = requirements
+        .feature_requirements
+        .as_ref()
+        .and_then(|features| features.entries.get("browser_use"))
+    {
+        return Ok(if *required { BrowserUse::On } else { BrowserUse::Blocked });
+    }
+    let config = stack.effective_config();
+    let on = config
+        .get("features")
+        .and_then(|features| features.get("browser_use"))
+        .is_none_or(|enabled| enabled.as_bool() == Some(true));
+    Ok(match (on, by_flag) {
+        (true, _) => BrowserUse::On,
+        (false, false) => BrowserUse::OffBySettings,
+        (false, true) => BrowserUse::Blocked,
+    })
 }
 
 /// Names the model as `-c model="<id>"`, for subcommands that read only `-c` overrides from the
@@ -1971,6 +2152,166 @@ mod tests {
 
     fn strings(args: &[&str]) -> Vec<String> {
         args.iter().map(|arg| (*arg).to_string()).collect()
+    }
+
+    #[test]
+    fn browser_sessions_include_the_tui_and_desktop_and_exclude_unattended_launches() {
+        let session = |tui, app_server, args: &[&str]| browser_session(tui, app_server, false, &strings(args));
+        assert!(session(true, false, &[]));
+        assert!(session(true, false, &["resume"]));
+        assert!(session(true, false, &["fork"]));
+        assert!(session(false, true, &["app-server"]));
+        assert!(session(false, true, &["app-server", "--listen=stdio://"]));
+        assert!(!session(false, false, &["exec", "--enable", "browser_use"]));
+        assert!(!session(false, false, &["review"]));
+        assert!(!session(false, true, &["app-server", "--listen", "unix:///tmp/ragon.sock"]));
+        assert!(!session(false, true, &["app-server", "--listen=ws://localhost:3100"]));
+        assert!(!browser_session(false, true, true, &strings(&["app-server"])));
+    }
+
+    #[test]
+    async fn browser_declaration_is_session_local_and_respects_the_switch() -> anyhow::Result<()> {
+        use codex_config::LoaderOverrides;
+
+        let home = tempfile::tempdir()?;
+        let config = home.path().join("config.toml");
+        let requirements = home.path().join("requirements.toml");
+        let loader = LoaderOverrides {
+            system_requirements_path: Some(requirements.clone()),
+            ..LoaderOverrides::without_managed_config_for_tests()
+        };
+        let declare = |input: &[&str], tui, app_server| {
+            let args = std::iter::once(OsString::from("ragon")).chain(input.iter().map(OsString::from)).collect();
+            let user_args = input.iter().map(|arg| (*arg).to_string()).collect::<Vec<_>>();
+            let loader = loader.clone();
+            let home = home.path();
+            async move { with_browser_server(args, &user_args, home, tui, app_server, loader).await }
+        };
+        let app = ["app-server"];
+        let declared = declare(&app, false, true).await;
+        let command = format!(
+            "mcp_servers.ragon_browser.command={}",
+            toml::Value::String(std::env::current_exe()?.to_string_lossy().into_owned()),
+        );
+        let expected_env = [
+            "HOME",
+            "XDG_RUNTIME_DIR",
+            "XDG_CONFIG_HOME",
+            "CODEX_HOME",
+            "DREAMFERENCE_CONFIG_PATH",
+            "DREAMFERENCE_RAGON_AIRGAPPED",
+            "DISPLAY",
+            "WAYLAND_DISPLAY",
+            "XAUTHORITY",
+            "DBUS_SESSION_BUS_ADDRESS",
+        ];
+        let env_vars = format!(
+            "mcp_servers.ragon_browser.env_vars=[{}]",
+            expected_env
+                .iter()
+                .map(|name| toml::Value::String((*name).to_string()).to_string())
+                .collect::<Vec<_>>()
+                .join(", "),
+        );
+        let grace = format!("mcp_optional_startup_grace_ms={}", code_index::STARTUP_GRACE_MS);
+        assert_eq!(declared[1], "-c");
+        assert_eq!(declared[2], command.as_str());
+        assert_eq!(declared[4], "mcp_servers.ragon_browser.args=[\"browser\", \"serve\"]");
+        assert_eq!(declared[6], env_vars.as_str());
+        assert_eq!(declared[8], grace.as_str());
+        assert_eq!(declared.last().unwrap(), "app-server");
+        assert!(!config.exists());
+
+        for caller_override in [
+            &["-c", "mcp_servers.ragon_browser.url=\"http://127.0.0.1:9000/mcp\"", "app-server"][..],
+            &["--config=mcp_servers.ragon_browser.command=\"/custom/browser\"", "app-server"][..],
+            &["-c", "mcp_servers.ragon_browser={url=\"http://127.0.0.1:9000/mcp\"}", "app-server"][..],
+        ] {
+            let expected: Vec<OsString> =
+                std::iter::once(OsString::from("ragon")).chain(caller_override.iter().map(OsString::from)).collect();
+            assert_eq!(declare(caller_override, false, true).await, expected);
+        }
+        let other_server = declare(&["-c", "mcp_servers.ragon_apps.enabled=false", "app-server"], false, true).await;
+        assert_eq!(other_server[2], command.as_str());
+        assert_eq!(other_server[8], grace.as_str());
+        let prompt_mention = declare(&["--", "mcp_servers.ragon_browser.command"], true, false).await;
+        assert_eq!(prompt_mention[2], command.as_str());
+
+        let pre_set_grace = with_browser_server(
+            vec!["ragon".into(), "-c".into(), grace.clone().into(), "app-server".into()],
+            &strings(&app),
+            home.path(),
+            false,
+            true,
+            loader.clone(),
+        )
+        .await;
+        assert_eq!(
+            pre_set_grace
+                .iter()
+                .filter(|arg| arg.to_string_lossy().contains("mcp_optional_startup_grace_ms"))
+                .count(),
+            1,
+        );
+        let caller_grace = declare(&["-c", "mcp_optional_startup_grace_ms=5000", "app-server"], false, true).await;
+        assert_eq!(
+            caller_grace
+                .iter()
+                .filter(|arg| arg.to_string_lossy().contains("mcp_optional_startup_grace_ms"))
+                .count(),
+            1,
+        );
+        assert!(caller_grace.contains(&OsString::from("mcp_optional_startup_grace_ms=5000")));
+
+        assert_eq!(declare(&["--disable", "browser_use"], true, false).await, ["ragon", "--disable", "browser_use"]);
+
+        std::fs::write(&config, "[features]\nbrowser_use = false\n")?;
+        // Off in the user's own settings: the desktop app's server declares the browser's server
+        // switched off, so a thread may switch it on (§10.3); the terminal gets nothing.
+        let switchable = declare(&app, false, true).await;
+        assert_eq!(switchable[2], command.as_str());
+        assert!(switchable.contains(&OsString::from("mcp_servers.ragon_browser.enabled=false")));
+        assert!(home.path().join("browser/switchable.json").exists());
+        assert_eq!(declare(&[], true, false).await, ["ragon"]);
+        assert!(!home.path().join("browser/switchable.json").exists(), "the terminal withdraws it");
+        // A flag naming the feature is the caller's own choice: nothing is declared.
+        assert_eq!(declare(&["--disable", "browser_use", "app-server"], false, true).await, ["ragon", "--disable", "browser_use", "app-server"]);
+        assert!(!home.path().join("browser/switchable.json").exists());
+        assert_eq!(
+            declare(&["--enable", "browser_use", "exec"], false, false).await,
+            ["ragon", "--enable", "browser_use", "exec"],
+        );
+        assert_eq!(declare(&["--enable", "browser_use", "app-server"], false, true).await[2], command.as_str());
+        std::fs::write(&requirements, "[features]\nbrowser_use = false\n")?;
+        assert_eq!(
+            declare(&["--enable", "browser_use", "app-server"], false, true).await,
+            ["ragon", "--enable", "browser_use", "app-server"],
+        );
+
+        std::fs::remove_file(&config)?;
+        for managed in [
+            "allow_browser_and_computer_use = false\n",
+            "allow_browser_and_computer_use = false\n[features]\nbrowser_use = true\n",
+        ] {
+            std::fs::write(&requirements, managed)?;
+            assert_eq!(declare(&app, false, true).await, ["ragon", "app-server"]);
+            assert_eq!(
+                declare(&["--enable", "browser_use", "app-server"], false, true).await,
+                ["ragon", "--enable", "browser_use", "app-server"],
+            );
+            assert_eq!(declare(&[], true, false).await, ["ragon"]);
+        }
+
+        std::fs::write(&requirements, "allow_browser_and_computer_use = true\n")?;
+        assert_eq!(declare(&app, false, true).await[2], command.as_str());
+        std::fs::write(&config, "[features]\nbrowser_use = false\n")?;
+        assert!(declare(&app, false, true).await.contains(&OsString::from("mcp_servers.ragon_browser.enabled=false")));
+        std::fs::write(&requirements, "allow_browser_and_computer_use = true\n[features]\nbrowser_use = false\n")?;
+        assert_eq!(
+            declare(&["--enable", "browser_use", "app-server"], false, true).await,
+            ["ragon", "--enable", "browser_use", "app-server"],
+        );
+        Ok(())
     }
 
     #[test]

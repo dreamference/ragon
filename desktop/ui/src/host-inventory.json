@@ -361,6 +361,9 @@
   "work/attach": {
    "ide": "real"
   },
+  "work/browser-status": {
+   "ide": "none"
+  },
   "work/send": {
    "ide": "real"
   },

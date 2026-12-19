@@ -10,5 +10,5 @@ export default defineConfig({
   build: { outDir: "dist", emptyOutDir: true, target: "es2022", sourcemap: false },
   // `css`: the look's test (src/styles.test.ts) reads the stylesheet as text, which Vitest
   // otherwise empties.
-  test: { environment: "node", include: ["src/**/*.test.ts"], css: { include: [/styles\.css/] } },
+  test: { environment: "node", include: ["src/**/*.test.ts", "src/**/*.test.tsx"], css: { include: [/styles\.css/] } },
 });
