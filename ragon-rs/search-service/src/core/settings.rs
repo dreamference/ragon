@@ -243,4 +243,201 @@ mod tests {
             );
         }
     }
+
+    fn private_file(path: &Path, content: &[u8]) {
+        fs::write(path, content).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    }
+
+    const GOOD: &str = r#"{"brave":"b","yep":"y","google cse":"g","google cse cx":"cx"}"#;
+
+    #[test]
+    fn the_settings_default_to_everything_on_with_a_thirty_second_cache() {
+        let config: Config = toml::from_str("").unwrap();
+        assert!(config.sidecars.search.is_none());
+        let s = Settings::default();
+        assert!(
+            s.general
+                && s.verticals
+                && s.enabled_engines.is_none()
+                && s.disabled_engines.is_empty()
+        );
+        assert_eq!(s.cache_seconds, 30);
+    }
+
+    #[test]
+    fn a_partial_search_table_keeps_the_defaults_for_the_rest_and_ignores_other_sidecars() {
+        let config: Config = toml::from_str(
+            "[sidecars.other]\nx = 1\n[sidecars.search]\nverticals = false\ndisabled_engines = [\"a\", \"b\"]\n",
+        )
+        .unwrap();
+        let s = config.sidecars.search.unwrap();
+        assert!(s.general && !s.verticals);
+        assert_eq!(
+            (s.cache_seconds, s.disabled_engines.as_slice()),
+            (30, &["a".to_string(), "b".to_string()][..])
+        );
+        assert!(toml::from_str::<Config>("[sidecars.search]\ncache_seconds = \"x\"").is_err());
+    }
+
+    #[test]
+    fn a_credential_record_needs_all_four_printable_bounded_fields_and_no_others() {
+        let dir = tempdir().unwrap();
+        let try_record = |text: &str| {
+            private_file(&dir.path().join(RECORD), text.as_bytes());
+            let mut keys = Keys::new();
+            let result = load_provider_record(dir.path(), &mut keys);
+            (result.map_err(|e| e.to_string()), keys)
+        };
+        assert_eq!(try_record(GOOD).0.unwrap(), true);
+        let invalid = "Invalid search provider credential record";
+        for bad in [
+            r#"{"brave":"b","yep":"y","google cse":"g"}"#.to_string(),
+            r#"{"brave":"b","yep":"y","google cse":"g","google cse cx":"cx","extra":"e"}"#
+                .to_string(),
+            r#"{"brave":"","yep":"y","google cse":"g","google cse cx":"cx"}"#.to_string(),
+            r#"{"brave":"a b","yep":"y","google cse":"g","google cse cx":"cx"}"#.to_string(),
+            r#"{"brave":"b\n","yep":"y","google cse":"g","google cse cx":"cx"}"#.to_string(),
+            r#"{"brave":"b\u00e9","yep":"y","google cse":"g","google cse cx":"cx"}"#.to_string(),
+            format!(
+                r#"{{"brave":"{}","yep":"y","google cse":"g","google cse cx":"cx"}}"#,
+                "k".repeat(513)
+            ),
+            r#"{"brave":1,"yep":"y","google cse":"g","google cse cx":"cx"}"#.to_string(),
+            "not json".to_string(),
+        ] {
+            let (result, keys) = try_record(&bad);
+            assert_eq!(result.unwrap_err(), invalid, "{bad}");
+            assert!(keys.is_empty(), "nothing is loaded from a rejected record");
+        }
+        let at_limit = format!(
+            r#"{{"brave":"{}","yep":"y","google cse":"g","google cse cx":"cx"}}"#,
+            "k".repeat(512)
+        );
+        assert_eq!(try_record(&at_limit).0.unwrap(), true);
+    }
+
+    #[test]
+    fn the_first_root_holding_the_record_wins_and_later_roots_are_not_read() {
+        let (empty, first, second) = (tempdir().unwrap(), tempdir().unwrap(), tempdir().unwrap());
+        private_file(&first.path().join(RECORD), GOOD.as_bytes());
+        private_file(&second.path().join(RECORD), b"broken");
+        let roots = [
+            empty.path().into(),
+            first.path().into(),
+            second.path().into(),
+        ];
+        let mut keys = Keys::from([
+            ("brave".into(), "old".into()),
+            ("other".into(), "kept".into()),
+        ]);
+        apply_provider_record(&roots, &mut keys).unwrap();
+        assert_eq!(
+            (keys["brave"].as_str(), keys["other"].as_str(), keys.len()),
+            ("b", "kept", 5)
+        );
+        let mut keys = Keys::new();
+        let reversed = [second.path().into(), first.path().into()];
+        assert!(
+            apply_provider_record(&reversed, &mut keys).is_err(),
+            "a broken record stops the load"
+        );
+        assert!(keys.is_empty());
+        apply_provider_record(&[], &mut keys).unwrap();
+    }
+
+    #[test]
+    fn the_legacy_key_folder_reads_private_files_by_name_trimmed_and_skips_dot_files() {
+        let dir = tempdir().unwrap();
+        private_file(&dir.path().join("brave"), b"  secret-1 \n");
+        private_file(&dir.path().join("google cse cx"), b"cx");
+        private_file(&dir.path().join(".hidden"), b"x");
+        let keys = private_engine_keys(dir.path()).unwrap();
+        assert_eq!(
+            keys,
+            Keys::from([
+                ("brave".into(), "secret-1".into()),
+                ("google cse cx".into(), "cx".into())
+            ])
+        );
+        assert!(
+            private_engine_keys(&dir.path().join("missing"))
+                .unwrap()
+                .is_empty(),
+            "no folder, no keys"
+        );
+    }
+
+    #[test]
+    fn the_legacy_key_folder_refuses_odd_names_too_many_files_and_unreadable_entries() {
+        let odd = tempdir().unwrap();
+        private_file(&odd.path().join("a/b".replace('/', "_")), b"x");
+        private_file(&odd.path().join("name$"), b"x");
+        assert_eq!(
+            private_engine_keys(odd.path()).unwrap_err().to_string(),
+            "Invalid credential inventory"
+        );
+        let long = tempdir().unwrap();
+        private_file(&long.path().join("n".repeat(65)), b"x");
+        assert_eq!(
+            private_engine_keys(long.path()).unwrap_err().to_string(),
+            "Invalid credential inventory"
+        );
+        let many = tempdir().unwrap();
+        for i in 0..129 {
+            private_file(&many.path().join(format!("k{i}")), b"x");
+        }
+        assert_eq!(
+            private_engine_keys(many.path()).unwrap_err().to_string(),
+            "Invalid credential inventory"
+        );
+        let nested = tempdir().unwrap();
+        fs::create_dir(nested.path().join("sub")).unwrap();
+        assert_eq!(
+            private_engine_keys(nested.path()).unwrap_err().to_string(),
+            "Invalid credential file"
+        );
+    }
+
+    #[test]
+    fn a_credential_file_is_cut_at_its_limit_and_trimmed() {
+        let dir = tempdir().unwrap();
+        let f = dir.path().join("f");
+        private_file(&f, &[b'a'; 10]);
+        assert_eq!(read_private(&f, 10).unwrap().len(), 10);
+        assert_eq!(
+            read_private(&f, 9).unwrap_err().to_string(),
+            "Credential too large"
+        );
+        private_file(&f, b"\n\n");
+        assert_eq!(read_private(&f, 10).unwrap(), "");
+        private_file(&f, &[0xff, 0xfe]);
+        assert!(read_private(&f, 10).is_err(), "not UTF-8");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_or_group_readable_credential_is_refused() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = tempdir().unwrap();
+        let real = dir.path().join("real");
+        private_file(&real, b"x");
+        symlink(&real, dir.path().join("link")).unwrap();
+        assert!(read_private(&dir.path().join("link"), 10).is_err());
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o640)).unwrap();
+        assert_eq!(
+            read_private(&real, 10).unwrap_err().to_string(),
+            "Credential file must be private"
+        );
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o604)).unwrap();
+        assert!(read_private(&real, 10).is_err(), "world-readable");
+        assert!(
+            read_private(dir.path(), 10).is_err(),
+            "a directory is not a credential"
+        );
+    }
 }
