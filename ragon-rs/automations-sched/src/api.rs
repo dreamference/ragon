@@ -784,7 +784,7 @@ impl Api {
                 .and_then(|r| r.get("branch"))
                 .and_then(Value::as_str)
                 .or_else(|| parsed.get("branch").and_then(Value::as_str))
-                .filter(|s| !s.is_empty())
+                .filter(|s| is_night_branch(s))
                 .map(str::to_owned)
         } else {
             None
@@ -850,7 +850,7 @@ impl Api {
     fn night_task_meta(&self, record: &RunRecord) -> (Option<PathBuf>, Option<String>, Option<u64>) {
         let Some(task_id) = record.night_task_id.as_deref() else { return (None, None, None) };
         let Some((parsed, _)) = self.read_night_task_json(task_id, true) else { return (None, None, None) };
-        let repo = parsed.get("repo").and_then(Value::as_str).filter(|s| !s.is_empty()).map(PathBuf::from);
+        let repo = parsed.get("repo").and_then(Value::as_str).filter(|s| Path::new(s).is_absolute()).map(PathBuf::from);
         let base = parsed.get("base").and_then(Value::as_str).filter(|s| is_object_id(s)).map(str::to_owned);
         let chosen = parsed
             .get("result")
@@ -867,7 +867,7 @@ impl Api {
         validate_automation_id(task_id).ok()?;
         let path = self.store.codex_home().join("night/tasks").join(format!("{task_id}.json"));
         let parsed = serde_json::from_str::<Value>(&std::fs::read_to_string(path).ok()?).ok()?;
-        parsed.get("result")?.get("branch")?.as_str().filter(|s| !s.is_empty()).map(str::to_owned)
+        parsed.get("result")?.get("branch")?.as_str().filter(|s| is_night_branch(s)).map(str::to_owned)
     }
 
     /// One check shared by apply, discard and diff: a run record only names a worktree and a branch
@@ -923,7 +923,7 @@ impl Api {
         }
         if let Some(branch) = record.branch.as_deref() {
             let ok = if record.night_task_id.is_some() {
-                self.night_task_branch(record).as_deref() == Some(branch)
+                is_night_branch(branch) && self.night_task_branch(record).as_deref() == Some(branch)
             } else {
                 branch == format!("automation/{}/{}", record.automation_id, record.run_id)
             };
@@ -1728,6 +1728,19 @@ fn git_with_stdin(dir: &Path, args: &[&str], input: &[u8]) -> Result<Output, Str
 }
 
 /// A full object id (SHA-1 or SHA-256), never anything that git could read as an option.
+/// A branch Night Shift manages: `night/<name>` in `git check-ref-format` shape (never `-`-leading,
+/// no `..`, `@{`, control characters or ref-special characters, no empty, dotted or `.lock` parts).
+fn is_night_branch(s: &str) -> bool {
+    let Some(rest) = s.strip_prefix("night/") else { return false };
+    if s.len() > 200 || rest.is_empty() || s.ends_with('.') || s.contains("..") || s.contains("@{") {
+        return false;
+    }
+    if s.bytes().any(|b| b <= b' ' || b == 0x7f || b"~^:?*[\\".contains(&b)) {
+        return false;
+    }
+    rest.split('/').all(|part| !part.is_empty() && !part.starts_with('.') && !part.ends_with(".lock"))
+}
+
 fn is_object_id(s: &str) -> bool {
     (40..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
