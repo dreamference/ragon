@@ -84,9 +84,8 @@ impl SidecarOptions {
                     let raw = iter
                         .next()
                         .ok_or_else(|| format!("--port needs a port number\n{USAGE}"))?;
-                    opts.port = raw
-                        .parse::<u16>()
-                        .map_err(|_| format!("invalid --port {raw:?}\n{USAGE}"))?;
+                    opts.port = ragon_web_server::ascii_uint::<u16>(&raw)
+                        .ok_or_else(|| format!("invalid --port {raw:?}\n{USAGE}"))?;
                 }
                 "--data-dir" => {
                     let dir = iter
@@ -1090,5 +1089,18 @@ mod tests {
         assert_eq!(handle.await.unwrap(), 0);
         bot_srv.abort();
         let _ = std::fs::remove_dir_all(&scratch);
+    }
+}
+
+#[cfg(test)]
+mod radix_plus_tests {
+    use super::*;
+
+    #[test]
+    fn a_signed_port_is_refused() {
+        let args = |port: &str| vec!["--port".to_string(), port.to_string()];
+        assert!(SidecarOptions::parse(&args("8080")).is_ok());
+        assert!(SidecarOptions::parse(&args("+8080")).is_err());
+        assert!(SidecarOptions::parse(&args("\u{668}080")).is_err());
     }
 }
