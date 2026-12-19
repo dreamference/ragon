@@ -258,8 +258,15 @@ pub fn control_plane(
             let made = bootstrap(stage, transport, processes, &proof);
             // Whatever happened, the first start (the one with the setup switch) does not stay.
             let stopped = processes.stop_server();
-            let token = made?;
-            stopped.map_err(|why| refused(format!("The control plane's first start would not stop: {why}")))?;
+            let token = match (made, stopped) {
+                (Ok(token), Ok(())) => token,
+                (Ok(_), Err(why)) => return Err(refused(format!("The control plane's first start would not stop: {why}"))),
+                (Err(error), Ok(())) => return Err(error),
+                // Both failed: the first start, which may hand out a setup token, still runs; say so.
+                (Err(error), Err(why)) => {
+                    return Err(refused(format!("{}; and the control plane's first start would not stop: {why}", error.0)));
+                }
+            };
             processes.start_supervised().map_err(|why| refused(format!("The control plane did not start again: {why}")))?;
             match wait_ready(transport, stage.ready_within) {
                 Some(false) => Ok(token),

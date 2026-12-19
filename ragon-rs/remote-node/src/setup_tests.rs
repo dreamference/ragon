@@ -21,6 +21,7 @@ struct World {
     made: usize,
     mute: bool,
     fail_renewal: bool,
+    stuck_first: bool,
     calls: Vec<String>,
 }
 
@@ -86,6 +87,9 @@ impl Processes for Procs {
     fn stop_server(&mut self) -> Result<(), String> {
         let mut w = self.0.borrow_mut();
         w.calls.push("stop server".into());
+        if w.stuck_first && w.running == Some(Running::First) {
+            return Err("the process would not exit".into());
+        }
         w.running = None;
         Ok(())
     }
@@ -247,6 +251,20 @@ fn a_failed_renewal_after_the_first_setup_keeps_the_day_token_and_stops_the_firs
     assert_eq!(node.file(ADMIN_TOKEN).as_deref(), Some("day-token-secret"), "a rerun renews it");
     assert_eq!(world.borrow().running, None, "the first start, with its setup switch, is stopped");
     assert_eq!(processes(&calls(&world)).last(), Some(&"stop server"));
+}
+
+#[test]
+fn a_first_start_that_cannot_be_stopped_is_said_even_when_its_setup_also_failed() {
+    let node = Node::new("stuck");
+    let world = Shared::default();
+    {
+        let mut w = world.borrow_mut();
+        w.fail_renewal = true;
+        w.stuck_first = true;
+    }
+    let err = node.run(&world, proven).unwrap_err();
+    assert!(err.0.contains("would not stop") && err.0.contains("would not exit"), "{}", err.0);
+    assert_eq!(world.borrow().running, Some(Running::First), "the first start, with its setup switch, still runs");
 }
 
 #[test]
