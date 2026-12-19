@@ -3,6 +3,7 @@
 `openssl` runs for real, in a scratch `HOME`; nothing else is touched.
 """
 
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -10,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from dreamference.chat.matrix_certificate_authority import MatrixCertificateAuthority
+from dreamference.node.service_key import is_private_path
 from dreamference.remote import RemoteCertificateAuthority
 
 pytestmark = pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl is not installed")
@@ -23,6 +25,14 @@ BOX = "remote.example.org"
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     return tmp_path
+
+
+def _assert_private(path: Path, mode: int) -> None:
+    """POSIX: the mode; Windows (chmod is a no-op on NTFS): an owner-only ACL."""
+    if os.name == "nt":
+        assert is_private_path(path)
+    else:
+        assert oct(path.stat().st_mode & 0o777) == oct(mode)
 
 
 def _openssl(*args: str) -> subprocess.CompletedProcess:
@@ -42,14 +52,14 @@ def test_the_leaf_chains_to_the_matrix_ca_and_covers_the_name():
         f"DNS:{NAME}"
         in _openssl("x509", "-in", str(certificate), "-noout", "-ext", "subjectAltName").stdout
     )
-    assert oct(key.stat().st_mode & 0o777) == "0o600"
+    _assert_private(key, 0o600)
 
 
 def test_the_ca_is_private_p256_pathlen_zero_and_permits_only_the_matrix_name():
     assert MatrixCertificateAuthority.ensure_ca([NAME])
     ca = MatrixCertificateAuthority.ca_certificate()
-    assert oct(MatrixCertificateAuthority.ca_key().stat().st_mode & 0o777) == "0o600"
-    assert oct(ca.parent.stat().st_mode & 0o777) == "0o700"
+    _assert_private(MatrixCertificateAuthority.ca_key(), 0o600)
+    _assert_private(ca.parent, 0o700)
     assert ca.parent != RemoteCertificateAuthority.ca_certificate().parent, "beside, not the same"
     text = _openssl("x509", "-in", str(ca), "-noout", "-text").stdout
     assert "prime256v1" in text and "pathlen:0" in text and "CA:TRUE" in text
