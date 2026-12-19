@@ -1689,7 +1689,7 @@ class GmailSearchService:
     def _http_server(cls, address: tuple[str, int], secret: str | None) -> ThreadingHTTPServer:
         """Binds the HTTP service and returns it to its owner for shutdown."""
         expected = secret or os.environ.get("RAGON_GMAIL_SECRET", "")
-        ThreadingHTTPServer(("0.0.0.0", port), cls._make_handler(expected)).serve_forever()
+        return ThreadingHTTPServer(address, cls._make_handler(expected))
 
 
 class _RequestHandler(BaseHTTPRequestHandler):
