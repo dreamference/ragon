@@ -2,7 +2,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
-import { BrowserApprovalCard, BrowserCard } from "./BrowserCard";
+import { BrowserApprovalCard, BrowserCard } from "./BrowserCard.tsx";
 import {
   BROWSER_TOOL_NAMES,
   type McpToolCallItem,

@@ -1,6 +1,6 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { BrowserFirstRunCard } from "./BrowserFirstRun";
+import { BrowserFirstRunCard } from "./BrowserFirstRun.tsx";
 import { describe, expect, it } from "vitest";
 import { decodeFirstRun, firstRunToShow, parseFirstRun, withSeen } from "./browserFirstRun";
 

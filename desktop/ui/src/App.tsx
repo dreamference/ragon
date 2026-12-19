@@ -119,7 +119,7 @@ import {
 } from "./repos";
 import { PathMenu, pathOf, type PathAction, type PathMenuState } from "./PathMenu";
 import { QuestionCard } from "./QuestionCard";
-import { BrowserFirstRunCard } from "./BrowserFirstRun";
+import { BrowserFirstRunCard } from "./BrowserFirstRun.tsx";
 import { decodeFirstRun, firstRunToShow, parseFirstRun, withSeen, type BrowserFirstRun } from "./browserFirstRun";
 import { gettingStartedSteps, GettingStarted, showsWelcome, WelcomeDialog, type WelcomeChoice } from "./WelcomeDialog";
 import { accountView, chipText, isGate, type AccountState } from "./account";
@@ -131,7 +131,7 @@ import { AdminShell, ModeSwitch } from "./admin/AdminShell";
 import { connectAdmin, webAdminMessage } from "./admin/production";
 import { canAdmin, mockPrimary, webSession, type AdminTransport, type Session } from "./admin/transport";
 import { AskFiles } from "./AskFiles";
-import { BrowserCard } from "./BrowserCard";
+import { BrowserCard } from "./BrowserCard.tsx";
 import { type BrowserModeState, isBrowserToolCall, threadBrowserModes, vettedBrowserShotPath } from "./browserCard";
 import { toolView, type ToolView } from "./toolitems";
 import { latestFindings } from "./findings";
