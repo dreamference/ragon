@@ -113,8 +113,8 @@ pub fn plan(env: &Environment, target: &Target) -> Result<Plan, String> {
 
 /// What carries a plan out. Tests give it a recording stand-in.
 pub trait System {
-    fn read(&self, path: &Path) -> Option<String>;
-    fn write(&self, path: &Path, text: &str) -> Result<(), String>;
+    /// Installs the definition atomically. Returns false if it already matched.
+    fn install(&self, home: &Path, path: &Path, text: &str) -> Result<bool, String>;
     fn run(&self, argv: &[String]) -> Result<(), String>;
 }
 
@@ -122,15 +122,14 @@ pub trait System {
 pub struct Host;
 
 impl System for Host {
-    fn read(&self, path: &Path) -> Option<String> {
-        std::fs::read_to_string(path).ok()
+    #[cfg(unix)]
+    fn install(&self, home: &Path, path: &Path, text: &str) -> Result<bool, String> {
+        install_definition(home, path, text).map_err(|error| format!("could not install {}: {error}", path.display()))
     }
 
-    fn write(&self, path: &Path, text: &str) -> Result<(), String> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|err| format!("could not create {}: {err}", parent.display()))?;
-        }
-        std::fs::write(path, text).map_err(|err| format!("could not write {}: {err}", path.display()))
+    #[cfg(not(unix))]
+    fn install(&self, _home: &Path, _path: &Path, _text: &str) -> Result<bool, String> {
+        Err("unit installation requires a supported service manager".to_owned())
     }
 
     fn run(&self, argv: &[String]) -> Result<(), String> {
@@ -142,6 +141,83 @@ impl System for Host {
             .map_err(|err| format!("could not run {program}: {err}"))?;
         if status.success() { Ok(()) } else { Err(format!("`{}` failed ({status})", argv.join(" "))) }
     }
+}
+
+/// Unit files contain only the executable, paths and fixed service-manager directives.
+#[cfg(unix)]
+const MAX_UNIT_BYTES: usize = 64 * 1024;
+
+#[cfg(unix)]
+fn install_definition(home: &Path, path: &Path, text: &str) -> std::io::Result<bool> {
+    use rustix::fs::{Mode, OFlags, mkdirat, openat};
+    use rustix::io::Errno;
+    use std::fs::File;
+    use std::io::{Error, ErrorKind, Read};
+    use std::path::Component;
+
+    if text.len() > MAX_UNIT_BYTES {
+        return Err(Error::new(ErrorKind::InvalidData, "service definition exceeds size limit"));
+    }
+    let invalid_path = || Error::new(ErrorKind::InvalidInput, "expected a unit path below the home directory");
+    let relative = path.strip_prefix(home).map_err(|_| invalid_path())?;
+    let name = relative.file_name().ok_or_else(invalid_path)?;
+    let dir_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW;
+    let mut parent = File::open(home)?;
+    for part in relative.parent().ok_or_else(invalid_path)?.components() {
+        let Component::Normal(folder) = part else { return Err(invalid_path()) };
+        let next = match openat(&parent, folder, dir_flags, Mode::empty()) {
+            Err(Errno::NOENT) => {
+                match mkdirat(&parent, folder, Mode::RWXU) {
+                    Ok(()) | Err(Errno::EXIST) => {}
+                    Err(err) => return Err(err.into()),
+                }
+                openat(&parent, folder, dir_flags, Mode::empty())?
+            }
+            result => result?,
+        };
+        parent = File::from(next);
+    }
+    let read = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    match openat(&parent, name, read, Mode::empty()) {
+        Ok(fd) => {
+            let existing = File::from(fd);
+            if !existing.metadata()?.is_file() {
+                return Err(Error::new(ErrorKind::InvalidData, "expected a regular unit file"));
+            }
+            let mut bytes = Vec::new();
+            existing.take(MAX_UNIT_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+            if bytes.len() > MAX_UNIT_BYTES {
+                return Err(Error::new(ErrorKind::InvalidData, "existing unit exceeds size limit"));
+            }
+            if bytes == text.as_bytes() {
+                return Ok(false);
+            }
+        }
+        Err(Errno::NOENT) => {}
+        Err(err) => return Err(err.into()),
+    }
+
+    // Open, replace and clean up relative to the same pinned directory.
+    let staging = format!(".ragon-unit-{:032x}.tmp", rand::random::<u128>());
+    replace_unit(&parent, name, &staging, text)
+}
+
+#[cfg(unix)]
+fn replace_unit(parent: &std::fs::File, name: &std::ffi::OsStr, staging: &str, text: &str) -> std::io::Result<bool> {
+    use rustix::fs::{AtFlags, Mode, OFlags, openat, renameat, unlinkat};
+    use std::io::Write;
+    let create = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let mut file = std::fs::File::from(openat(parent, staging, create, Mode::RUSR | Mode::WUSR)?);
+    let result = (|| {
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        renameat(parent, staging, parent, name)?;
+        Ok(true)
+    })();
+    if result.is_err() {
+        let _ = unlinkat(parent, staging, AtFlags::empty());
+    }
+    result
 }
 
 /// The scheduler program beside this program, or the one `RAGON_AUTOMATIONS_SERVE` names.
@@ -178,12 +254,12 @@ pub fn enable(env: &Environment, target: &Target, system: &dyn System, dry_run: 
     for (path, text) in &plan.files {
         if dry_run {
             out.push_str(&format!("would write {}\n{text}\n", path.display()));
-        } else if system.read(path).as_deref() == Some(text.as_str()) {
-            out.push_str(&format!("{} is already as it should be\n", path.display()));
-        } else if let Err(why) = system.write(path, text) {
-            return Output::err(1, format!("ragon automations enable: {why}\n"));
         } else {
-            out.push_str(&format!("wrote {}\n", path.display()));
+            match system.install(&env.home, path, text) {
+                Ok(true) => out.push_str(&format!("wrote {}\n", path.display())),
+                Ok(false) => out.push_str(&format!("{} is already as it should be\n", path.display())),
+                Err(why) => return Output::err(1, format!("ragon automations enable: {why}\n")),
+            }
         }
     }
     for step in &plan.steps {
@@ -207,4 +283,22 @@ pub fn run(env: &Environment, dry_run: bool) -> Output {
         return Output::err(1, "ragon automations enable: `ragon-automations-serve` is not installed beside this program (set RAGON_AUTOMATIONS_SERVE to its absolute path)\n");
     };
     enable(env, &Target { platform: Platform::current(), serve_program, uid: current_uid() }, &Host, dry_run)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_staging_collision_changes_neither_the_entry_nor_the_unit() {
+        let home = tempfile::tempdir().unwrap();
+        let parent = std::fs::File::open(home.path()).unwrap();
+        let staged = home.path().join("stage");
+        std::fs::write(&staged, "existing").unwrap();
+        let unit = home.path().join("unit");
+        std::fs::write(&unit, "old").unwrap();
+        let result = replace_unit(&parent, unit.file_name().unwrap(), "stage", "new");
+        assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(staged).unwrap(), b"existing");
+        assert_eq!(std::fs::read(unit).unwrap(), b"old");
+    }
 }
