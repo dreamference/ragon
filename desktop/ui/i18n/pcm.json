@@ -1140,6 +1140,7 @@
   "admin.ask.review.stale": "We throw dis change away because di page or node don change. Aks again to prepare new one.",
   "admin.ask.review.discarded": "We don throw am away. Notin change.",
   "admin.ask.review.blocked": "We no fit prepare dis change here. Use di page own controls.",
+  "admin.ask.review.noMatch": "Nothing for dis node match wetin dis change call. Tell us which one you mean, or use di page own controls.",
   "admin.ask.review.secretField": "Dis change need secret or file. Put am for di page.",
   "admin.ask.review.typeNode": "Type {node} make you confirm am.",
   "admin.ask.review.noChatConfirm": "Wetin you write for chat no dey ever confirm change. Use Check am and confirm.",

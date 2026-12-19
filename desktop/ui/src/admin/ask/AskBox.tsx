@@ -375,14 +375,17 @@ function AskPanelBody({ store, text, phone, area, node, model, field, row, close
  * The reply's outcome in the conformance vocabulary (rel11-ask-conf): answer, navigate, propose, clarify,
  * refuse, unavailable (a place or action that does not resolve), busy, down (the model) or dismiss (a proposal a newer proposal superseded or the administrator dropped). `data-reply` keeps the raw kind.
  */
-function replyCase(turn: Turn, resolve: (target: AskTarget) => unknown, transport: AdminTransport): string {
+export function replyCase(turn: Turn, resolve: (target: AskTarget) => unknown, transport: AdminTransport): string {
   const reply = turn.reply as AskReply | { kind: "failed" } | undefined;
   switch (reply?.kind) {
     case "answer": return "answer";
     case "destination": return resolve(reply.target) ? "navigate" : "unavailable";
-    case "proposal":
+    case "proposal": {
       if (turn.proposal === "discarded") return "dismiss";
-      return resolveProposal(transport, reply.proposal).ok ? "propose" : "unavailable";
+      // A name or value the node's lists do not hold (a group that is not there) is a question back, not a place that is unavailable.
+      const resolved = resolveProposal(transport, reply.proposal);
+      return resolved.ok ? "propose" : resolved.reason === "inputs" ? "clarify" : "unavailable";
+    }
     case "question": return "clarify";
     case "busy": case "throttled": return "busy";
     case "down": return "down";

@@ -1140,6 +1140,7 @@
   "admin.ask.review.stale": "由于页面或节点已更改，此更改已被放弃。请重新提问以准备新的更改。",
   "admin.ask.review.discarded": "已放弃。没有任何更改。",
   "admin.ask.review.blocked": "无法在此准备此更改。请使用页面自己的控件。",
+  "admin.ask.review.noMatch": "此节点上没有与此更改所指内容匹配的项。请说明你指的是哪一个，或使用页面自带的控件。",
   "admin.ask.review.secretField": "此更改需要机密或文件。请在页面上输入。",
   "admin.ask.review.typeNode": "输入 {node} 以确认。",
   "admin.ask.review.noChatConfirm": "聊天中的文字永远不能确认更改。请使用“检查并确认”。",

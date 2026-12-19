@@ -1140,6 +1140,7 @@
   "admin.ask.review.stale": "This change was discarded because the page or node changed. Ask again to prepare a new one.",
   "admin.ask.review.discarded": "Discarded. Nothing changed.",
   "admin.ask.review.blocked": "This change cannot be prepared here. Use the page's own controls.",
+  "admin.ask.review.noMatch": "Nothing on this node matches what this change names. Say which one you mean, or use the page's own controls.",
   "admin.ask.review.secretField": "This change needs a secret or a file. Enter it on the page.",
   "admin.ask.review.typeNode": "Type {node} to confirm.",
   "admin.ask.review.noChatConfirm": "Words in the chat never confirm a change. Use Review and confirm.",

@@ -1140,6 +1140,7 @@
   "admin.ask.review.stale": "Esta alteração foi descartada porque a página ou o nó mudou. Pergunte de novo para preparar outra.",
   "admin.ask.review.discarded": "Descartado. Nada mudou.",
   "admin.ask.review.blocked": "Esta alteração não pode ser preparada aqui. Use os controles da própria página.",
+  "admin.ask.review.noMatch": "Nada neste nó corresponde ao que esta alteração nomeia. Diga qual você quer dizer ou use os controles da própria página.",
   "admin.ask.review.secretField": "Esta alteração precisa de um segredo ou de um arquivo. Informe-o na página.",
   "admin.ask.review.typeNode": "Digite {node} para confirmar.",
   "admin.ask.review.noChatConfirm": "Palavras no chat nunca confirmam uma alteração. Use Revisar e confirmar.",
