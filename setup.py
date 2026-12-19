@@ -62,6 +62,9 @@ setup(
             "ruff==0.16.10",
             "mypy==2.4.0",
             "pytest-xdist==3.8.0",
+            # Test coverage (scripts/coverage.py, docs/dev/coverage.md).
+            "pytest-cov==7.1.0",
+            "coverage==7.17.0",
             "python-docx>=1.2.0",
             "openpyxl>=3.1.5",
             "python-pptx>=1.0.2",
