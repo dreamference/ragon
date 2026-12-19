@@ -3677,7 +3677,7 @@ async fn ask_answers_no_such_row_for_an_id_the_node_does_not_have_and_asks_no_mo
         // A row of another kind than group: its own lists, and the group list once for a group named in the words.
         ("account", "eng", vec![users.clone(), denied.clone(), groups.clone()]),
         ("account", "svc", vec![users.clone(), denied.clone(), groups.clone()]),
-        ("tag", "gpu", vec![]),
+        ("tag", "gpu", vec![groups.clone()]),
     ]
     .into_iter()
     .enumerate()
