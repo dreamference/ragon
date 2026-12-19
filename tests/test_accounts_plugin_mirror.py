@@ -306,6 +306,27 @@ def test_detail_ticket_bundle_skill_and_per_user_install_isolation(tmp_path: Pat
     assert status == HTTP_OK and inst_after["plugins"] == []
 
 
+@pytest.mark.skipif(shutil.which("git") is None, reason="git not installed")
+def test_git_repository_needs_sign_in_and_keeps_one_cached_snapshot(tmp_path: Path) -> None:
+    """Refuse ``plugins.git`` without a caller and prune repositories of earlier snapshots."""
+    oauth, tok_a, _, archive, local_dir = _primary_setup(tmp_path)
+    _write_mirror_archive(archive)
+    refs = "/ragon/v1/plugins.git/info/refs"
+    for route in (refs, "/ragon/v1/plugins.git", "/ragon/v1/plugins.git/HEAD"):
+        status, _, body = oauth.handle("GET", route, {}, b"")
+        assert status == HTTP_UNAUTHORIZED and "error" in body, route
+    auth = {"authorization": f"Bearer {tok_a}", "host": "spark-1.local:8000"}
+    assert oauth.handle("GET", refs, auth, b"")[0] == HTTP_OK
+    cache_root = oauth.plugins.git.cache_root
+    first = sorted(path.name for path in cache_root.glob("*.git"))
+    assert len(first) == 1
+    local_dir.mkdir(parents=True)
+    (local_dir / "local-tool.tar.gz").write_bytes(_make_plugin_bundle("local-tool", "0.3.0"))
+    assert oauth.handle("GET", refs, auth, b"")[0] == HTTP_OK
+    second = sorted(path.name for path in cache_root.glob("*.git"))
+    assert len(second) == 1 and second != first
+
+
 def test_airgap_and_tampered_archive_fail_closed(tmp_path: Path) -> None:
     """Verify ``/airgapped on`` hides catalogues/blocks installs and tampered archives fail closed."""
     airgapped_flag = [True]
@@ -322,7 +343,7 @@ def test_airgap_and_tampered_archive_fail_closed(tmp_path: Path) -> None:
         oauth.handle("POST", "/backend-api/ps/plugins/alpha/install", auth, b"")[0]
         == HTTP_FORBIDDEN
     )
-    assert oauth.handle("GET", "/ragon/v1/plugins.git/HEAD", {}, b"")[0] == HTTP_FORBIDDEN
+    assert oauth.handle("GET", "/ragon/v1/plugins.git/HEAD", auth, b"")[0] == HTTP_FORBIDDEN
 
     # Turn airgap off, then corrupt the archive on disk -> fail closed (503).
     airgapped_flag[0] = False
@@ -345,12 +366,29 @@ def test_http_accounts_service_serves_dumb_git_clone_and_secondary_forwards(
     thread.start()
     try:
         git_url = f"http://127.0.0.1:{port}/ragon/v1/plugins.git"
+        git_env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "GIT_TERMINAL_PROMPT": "0"}
+        refused = subprocess.run(
+            ["git", "clone", "-q", git_url, str(tmp_path / "refused")],
+            check=False,
+            capture_output=True,
+            timeout=20,
+            env=git_env,
+        )
+        assert refused.returncode != 0 and not (tmp_path / "refused" / "plugins").exists()
         cloned = tmp_path / "cloned-plugins"
         subprocess.run(
-            ["git", "clone", "-q", git_url, str(cloned)],
+            [
+                "git",
+                "-c",
+                f"http.extraHeader=Authorization: Bearer {tok_a}",
+                "clone",
+                "-q",
+                git_url,
+                str(cloned),
+            ],
             check=True,
             timeout=20,
-            env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "GIT_TERMINAL_PROMPT": "0"},
+            env=git_env,
         )
         assert (cloned / ".agents/plugins/marketplace.json").is_file()
         assert (cloned / "plugins/alpha/.codex-plugin/plugin.json").is_file()

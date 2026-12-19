@@ -203,7 +203,14 @@ class AccountsPluginGit:
             self._run_git(["--git-dir", str(staged_bare), "update-server-info"], work_root)
             if not target.exists():
                 staged_bare.replace(target)
+        self._prune_except(target)
         return target if (target / "HEAD").is_file() else None
+
+    def _prune_except(self, keep: Path) -> None:
+        """Remove cached repositories of earlier snapshots so the cache holds one repository."""
+        for stale in self.cache_root.glob("*.git"):
+            if stale != keep and stale.is_dir():
+                shutil.rmtree(stale, ignore_errors=True)
 
     def read_object(
         self, subpath: str, snapshot_digest: str, plugins: dict[str, dict[str, Any]]

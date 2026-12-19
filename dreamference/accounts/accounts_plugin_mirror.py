@@ -529,15 +529,19 @@ class AccountsPluginMirror:
             return extracted.read().decode("utf-8", errors="replace") if extracted else None
 
     def handle(self, method: str, route: str, headers: dict[str, str]) -> "Answer":
-        """Dispatch a ``/backend-api/ps/plugins/*``, ``/plugins/featured`` or ``.git`` request."""
-        if route == GIT_PREFIX or route.startswith(GIT_PREFIX + "/"):
-            return self._handle_git(method, route)
+        """Dispatch a ``/backend-api/ps/plugins/*``, ``/plugins/featured`` or ``.git`` request.
+
+        Only a ticketed bundle download is answered without sign-in (its HMAC ticket is the
+        credential); the Git repository carries the node's own plugins and needs a caller.
+        """
         if route.startswith(PS_PREFIX + "/") and BUNDLE_INFIX in route:
             return self._handle_ticket_bundle(method, route[len(PS_PREFIX) + 1 :])
 
         found = self.oauth.caller(headers)
         if found is None:
             return self.oauth.unauthorized()
+        if route == GIT_PREFIX or route.startswith(GIT_PREFIX + "/"):
+            return self._handle_git(method, route)
         user = found[0]
         query = urllib.parse.parse_qs(headers.get(":query", ""))
 
