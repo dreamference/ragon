@@ -283,6 +283,22 @@ fn the_secrets_and_the_configuration_are_private_and_the_configuration_holds_the
 }
 
 #[test]
+fn a_store_key_that_cannot_be_read_is_never_replaced_by_a_new_one() {
+    let node = Node::new("unreadable-key");
+    write_files(&node.stage()).unwrap();
+    // Present but not UTF-8: the same read error a locked or unreadable file gives.
+    for name in [STORE_KEY, RELAY_SECRET] {
+        let path = node.dirs.state.join(name);
+        std::fs::write(&path, [0xff, 0xfe, 0xfd]).unwrap();
+        let refused = write_files(&node.stage()).unwrap_err();
+        assert!(refused.0.contains(name), "{}", refused.0);
+        assert_eq!(std::fs::read(&path).unwrap(), [0xff, 0xfe, 0xfd], "{name} is left as it was");
+        std::fs::remove_file(&path).unwrap();
+        write_files(&node.stage()).unwrap();
+    }
+}
+
+#[test]
 fn base64_is_the_standard_padded_form() {
     for (raw, encoded) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foob", "Zm9vYg=="), ("fooba", "Zm9vYmE="), ("foobar", "Zm9vYmFy")] {
         assert_eq!(base64(raw.as_bytes()), encoded);
