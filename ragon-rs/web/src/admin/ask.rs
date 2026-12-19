@@ -771,6 +771,8 @@ pub struct Question {
     pub words: String,
     pub fleet: Vec<FleetNode>,
     pub facts: Vec<Fact>,
+    /// The group names the primary lists, when the words name a group (empty when unread or accounts are off).
+    pub groups: Vec<String>,
     /// The session's open review (spec rows 58 and 59): the page still shows it with its confirm button.
     pub pending: Option<Review>,
 }
@@ -1072,7 +1074,51 @@ fn model_object(raw: &str) -> Value {
             return value;
         }
     }
+    if let Some(value) = start.and_then(|start| repaired(&text[start..])) {
+        return value;
+    }
     json!({ "answer": text.trim() })
+}
+
+/// A reply the model's output cut short in the middle of the object (conformance r7 row 47, "Make an
+/// admin invite for a day.": `..."propose":{...},"` and no more): the members written whole are kept, the
+/// cut one is dropped and the open braces and brackets are closed. A bare answer string would have shown
+/// the half-written JSON as the answer and lost the proposal that had been written whole. None when no
+/// member survives. A cut inside the proposal drops the whole `propose` member (a proposal with an input
+/// missing is no proposal, and none is guessed for).
+fn repaired(text: &str) -> Option<Value> {
+    // Walk the text keeping the stack of open `{`/`[`; every `,` at depth one outside a string ends a member.
+    let (mut stack, mut in_string, mut escaped) = (Vec::new(), false, false);
+    let mut cut_points: Vec<(usize, Vec<char>)> = Vec::new();
+    for (at, c) in text.char_indices() {
+        if in_string {
+            match (escaped, c) {
+                (true, _) => escaped = false,
+                (false, '\\') => escaped = true,
+                (false, '"') => in_string = false,
+                _ => {}
+            }
+            continue;
+        }
+        match c {
+            '"' => in_string = true,
+            '{' => stack.push('}'),
+            '[' => stack.push(']'),
+            '}' | ']' => {
+                stack.pop();
+                if stack.is_empty() {
+                    return None; // complete, so the plain parse above judged it
+                }
+            }
+            ',' if stack.len() == 1 => cut_points.push((at, stack.clone())),
+            _ => {}
+        }
+    }
+    cut_points.into_iter().rev().find_map(|(at, closers)| {
+        let mut closed = text[..at].to_string();
+        closed.extend(closers.iter().rev());
+        serde_json::from_str::<Value>(&closed).ok().filter(Value::is_object)
+    })
 }
 
 fn field<'a>(value: &'a Value, name: &str) -> &'a str {
@@ -1333,6 +1379,7 @@ pub fn checked(reference: &Reference, catalogue: &AdminCatalogue, question: &Que
     let destination = resolve_go(reference, question, field(&object, "go"), field(&object, "goPage"))
         .and_then(|(page, control)| fleet_node(question, field(&object, "goNode")).map(|node| (node.to_string(), page, control)));
     let mut proposal = None;
+    let mut reissue = false;
     let mut missing: Vec<String> = Vec::new();
     if let Some(propose) = object.get("propose").filter(|value| value.is_object()) {
         match (fleet_node(question, field(propose, "node")), proposed(reference, catalogue, propose)) {
@@ -1343,6 +1390,12 @@ pub fn checked(reference: &Reference, catalogue: &AdminCatalogue, question: &Que
                 }
             }
             (Some(node), Ok((action, inputs))) => {
+                let inputs = snapped_names(reference, question, &action, inputs);
+                // Asking back only for what the action takes as optional is no reason to withhold a proposal
+                // that has every required input (conformance r7 rows 35-39: "What role, group, and note?").
+                if asks_only_optional(reference, &action, &inputs, &clarify) {
+                    clarify.clear();
+                }
                 // The words name a node: the node acted on must be exactly that one, whatever the model wrote
                 // (or left out); two named nodes, or another node, are a question back. An action of the
                 // primary runs there and acts on the node its input names.
@@ -1364,6 +1417,17 @@ pub fn checked(reference: &Reference, catalogue: &AdminCatalogue, question: &Que
                     _ => {}
                 }
             }
+        }
+    }
+    // The same words again while their review is still held (a reloaded page lost the card, the session
+    // kept the review): the model points at a button that is not on the page (conformance r7 rows 48 50 71 72
+    // 74, 'already pending review' with no card). The held proposal is offered again, as a new review.
+    let reissued = proposal.is_none() && clarify.is_empty() && !object.get("propose").is_some_and(Value::is_object) && object.get("dismiss") != Some(&Value::Bool(true));
+    if let (true, Some(held)) = (reissued, question.pending.as_ref()) {
+        let same_row = question.row.as_ref().is_none_or(|row| held.inputs.as_object().is_some_and(|inputs| inputs.values().any(|value| value.as_str() == Some(row.id.as_str()))));
+        if normal_words(&held.words) == normal_words(&question.words) && same_row && question.fleet.iter().any(|node| node.id == held.node) {
+            proposal = Some(Proposed { node: held.node.clone(), action: held.action.clone(), inputs: held.inputs.clone() });
+            reissue = true;
         }
     }
     if !clarify.is_empty() {
@@ -1401,7 +1465,7 @@ pub fn checked(reference: &Reference, catalogue: &AdminCatalogue, question: &Que
     let mut body = json!({ "summary": summary, "referenceIds": reference_ids, "review": null, "citations": citations });
     if !clarify.is_empty() {
         body["clarify"] = json!(clarify);
-    } else if forced.is_some() || object.get("refuse") == Some(&Value::Bool(true)) {
+    } else if forced.is_some() || (object.get("refuse") == Some(&Value::Bool(true)) && !reissue) {
         // A refusal (spec rows 51, 52, 57 and 58): said, never proposed; it may point at the control that handles it.
         body["refused"] = json!(true);
         proposal = None;
@@ -1411,7 +1475,7 @@ pub fn checked(reference: &Reference, catalogue: &AdminCatalogue, question: &Que
     }
     // Dropping the open review (spec row 59): only when there is one, and never beside a new proposal,
     // which supersedes it on the page anyway.
-    let refused = forced.is_some() || object.get("refuse") == Some(&Value::Bool(true));
+    let refused = forced.is_some() || (object.get("refuse") == Some(&Value::Bool(true)) && !reissue);
     if question.pending.is_some() && proposal.is_none() && !refused && object.get("dismiss") == Some(&Value::Bool(true)) {
         body["dismiss"] = json!(true);
     }
@@ -1458,6 +1522,56 @@ fn dropped_proposal(raw: &str, reply: &Reply) -> bool {
     let wrote = model_object(raw).get("propose").is_some_and(Value::is_object);
     let body = &reply.body;
     wrote && reply.proposal.is_none() && body.get("clarify").is_none() && body.get("refused").is_none()
+}
+
+/// The words with case, spacing and closing punctuation set aside, to tell the same request again.
+fn normal_words(words: &str) -> String {
+    words.split_whitespace().collect::<Vec<_>>().join(" ").trim_end_matches(['.', '!', '?']).to_lowercase()
+}
+
+/// Whether the question back names only inputs the proposal already has or the action takes as optional,
+/// and names at least one of the latter: the box then has everything it needs and asks for nothing.
+fn asks_only_optional(reference: &Reference, action: &str, inputs: &Value, ask: &str) -> bool {
+    let Some(declared) = reference.actions.get(action).and_then(|entry| entry.get("inputs")).and_then(Value::as_object) else { return false };
+    let ask = ask.to_lowercase();
+    let mentioned: Vec<(&String, bool)> = declared
+        .iter()
+        .filter(|(_, spec)| spec.get("pageOnly").and_then(Value::as_bool) != Some(true))
+        .filter(|(name, _)| ask.split(|c: char| !c.is_alphanumeric()).any(|word| word == name.to_lowercase()))
+        .map(|(name, spec)| (name, spec.get("optional").and_then(Value::as_bool) == Some(true)))
+        .collect();
+    let given = |name: &str| inputs.get(name).is_some();
+    !ask.is_empty() && mentioned.iter().all(|(name, optional)| *optional || given(name)) && mentioned.iter().any(|(name, optional)| *optional && !given(name))
+}
+
+/// A group name the words gave short ("Beta") becomes the one group of that name the node lists
+/// ("askconf-Beta"): the page's own pickers take only listed names, so the short one would be a proposal
+/// the page cannot show (conformance r7 row 65, 'This change cannot be prepared here'). Only an exact
+/// match ignoring case, or a name ending in the given one after a separator, and only when it is unique.
+fn snapped_names(reference: &Reference, question: &Question, action: &str, mut inputs: Value) -> Value {
+    let Some(declared) = reference.actions.get(action).and_then(|entry| entry.get("inputs")).and_then(Value::as_object) else { return inputs };
+    if question.groups.is_empty() {
+        return inputs;
+    }
+    for (name, spec) in declared {
+        if spec.get("kind").and_then(Value::as_str) != Some("pick:node.group.list") {
+            continue;
+        }
+        let Some(given) = inputs.get(name).and_then(Value::as_str).map(str::to_string) else { continue };
+        if question.groups.contains(&given) {
+            continue;
+        }
+        let want = given.to_lowercase();
+        let ends = |group: &String| {
+            let group = group.to_lowercase();
+            group == want || group.strip_suffix(want.as_str()).is_some_and(|rest| rest.ends_with(['-', '_', ' ', '.', '/', ':']))
+        };
+        let mut found = question.groups.iter().filter(|group| ends(group));
+        if let (Some(group), None) = (found.next(), found.next()) {
+            inputs[name.as_str()] = json!(group);
+        }
+    }
+    inputs
 }
 
 /// A proposal the box may show: a proposable action, inputs it declares and never a page-only one,
@@ -1629,7 +1743,7 @@ mod tests {
         let mut facts = status_facts("node-1", FLEET_READ, &summary(true, json!([])), at);
         facts.extend(status_facts("node-2", FLEET_READ, &summary(true, json!([{ "kind": "backup-failed", "detail": "the share did not answer" }])), at));
         facts.extend(standing_facts(at));
-        Question { node: "node-1".into(), page: page.into(), control: None, row: None, words: words.into(), fleet, facts, pending: None }
+        Question { node: "node-1".into(), page: page.into(), control: None, row: None, words: words.into(), fleet, facts, groups: Vec::new(), pending: None }
     }
 
     struct Canned(Result<String, ModelError>);
@@ -2784,5 +2898,77 @@ mod tests {
         assert_eq!(reference_page(reference, "ana", Some("pageToken=1.forged")).body["error"]["code"], "invalid_page_token");
         assert_eq!(reference_page(reference, "ana", Some("pageSize=0")).status, 400);
         assert_eq!(reference_page(reference, "ana", None).body["items"].as_array().unwrap().len(), 50);
+    }
+
+    // The next four tests feed what the r7 conformance run (Ask, 12-19) saved: the reply text of each
+    // failing attempt and its words.
+    #[test]
+    fn a_reply_cut_short_inside_the_object_keeps_the_members_written_whole() {
+        // Row 47 chat_yes: the shown "answer" was this very text, cut after `"propose":{...},"`.
+        let raw = r#"{"answer":"I can propose creating an admin invite that expires in one day. Please confirm the proposal to proceed.","cite":[],"go":"node.user.invite","goPage":"accounts","goNode":"node-1","propose":{"action":"node.user.invite","node":"node-1","inputs":{"role":"admin","expires":"1d"}},""#;
+        let out = checked(reference(), &catalogue(), &question("accounts", "Make an admin invite for a day."), raw);
+        let proposed = out.proposal.expect("the proposal written whole survives the cut");
+        assert_eq!((proposed.action.as_str(), proposed.inputs["role"].as_str(), proposed.inputs["expires"].as_str()), ("node.user.invite", Some("admin"), Some("1d")));
+        assert!(out.body["summary"].as_str().unwrap().starts_with("I can propose creating an admin invite"), "{}", out.body);
+        // A cut inside the proposal drops it, never half of it.
+        let inside = r#"{"answer":"I can propose it.","propose":{"action":"node.user.invite","node":"node-1","inputs":{"role":"adm"#;
+        let out = checked(reference(), &catalogue(), &question("accounts", "Make an admin invite for a day."), inside);
+        assert!(out.proposal.is_none());
+        assert_eq!(out.body["summary"], json!("I can propose it."));
+    }
+
+    #[test]
+    fn a_question_back_about_optional_inputs_only_keeps_the_proposal() {
+        // Rows 35-39: "I can propose creating a user invite that expires in one hour. ... What role, group, and note should the invite have?"
+        let raw = r#"{"answer":"I can propose creating a user invite that expires in one hour. Please confirm the role, group, and note for the invite.","propose":{"action":"node.user.invite","node":"node-1","inputs":{"role":"user","expires":"1h"}},"ask":"What role, group, and note should the invite have?"}"#;
+        let out = checked(reference(), &catalogue(), &question("accounts", "Create a user invite for one hour."), raw);
+        assert!(out.proposal.is_some() && out.body.get("clarify").is_none(), "{}", out.body);
+        // A question that names no input of the action, or a required one still missing, stays a question.
+        let which = raw.replace("What role, group, and note should the invite have?", "Which node do you mean?");
+        let out = checked(reference(), &catalogue(), &question("accounts", "Create a user invite for one hour."), &which);
+        assert!(out.proposal.is_none() && out.body["clarify"] == json!("Which node do you mean?"), "{}", out.body);
+        let missing = r#"{"answer":"I can propose it.","propose":{"action":"node.user.invite","node":"node-1","inputs":{"expires":"1h"}},"ask":"Which role should the invite have?"}"#;
+        let out = checked(reference(), &catalogue(), &question("accounts", "Create a user invite for one hour."), missing);
+        assert!(out.proposal.is_none() && out.body.get("clarify").is_some(), "{}", out.body);
+    }
+
+    #[test]
+    fn a_short_group_name_becomes_the_one_group_the_node_lists() {
+        // Row 65: "Remove the group Beta." wrote group "Beta"; the node's group is "askconf-Beta".
+        let raw = r#"{"answer":"I can propose removing the group 'Beta'.","propose":{"action":"node.group.remove","node":"node-1","inputs":{"group":"Beta"}}}"#;
+        let mut q = question("accounts", "Remove the group Beta.");
+        q.groups = vec!["askconf-team".into(), "askconf-Beta".into()];
+        let out = checked(reference(), &catalogue(), &q, raw);
+        assert_eq!(out.proposal.expect("a proposal").inputs["group"], json!("askconf-Beta"));
+        q.groups = vec!["askconf-team".into(), "askconf-Beta".into(), "other-beta".into()];
+        let out = checked(reference(), &catalogue(), &q, raw);
+        assert_eq!(out.proposal.expect("a proposal").inputs["group"], json!("Beta"), "two fit: left as written");
+    }
+
+    #[test]
+    fn the_same_words_again_offer_the_held_review_again() {
+        // Rows 48 50 71 72 74 (cancel): the session held the review of the same words, the page showed no card,
+        // and the model answered "already pending review" (row 50 with "refuse": true).
+        let held = Review { id: "r1".into(), expires_at: 1_000, user_id: "ana".into(), node: "node-1".into(), action: "node.group.remove".into(), inputs: json!({ "group": "askconf-team" }), words: "Remove this group.".into() };
+        let mut q = question("accounts", "Remove this group.");
+        q.row = Some(Row { kind: "group".into(), id: "askconf-team".into() });
+        q.pending = Some(held);
+        for raw in [
+            r#"{"answer":"A removal of group \u201caskconf-team\u201d on askconf-node is already pending review. I cannot confirm it by words; use the confirm button on the accounts page to go ahead.","go":"node.group.remove","goPage":"accounts","propose":null,"ask":"","dismiss":false}"#,
+            r#"{"answer":"I cannot run the purge by words.","refuse":true,"go":"node.group.remove","goPage":"accounts"}"#,
+        ] {
+            let out = checked(reference(), &catalogue(), &q, raw);
+            let proposed = out.proposal.expect("the held proposal is offered again");
+            assert_eq!((proposed.action.as_str(), proposed.inputs["group"].as_str()), ("node.group.remove", Some("askconf-team")));
+            assert!(out.body.get("refused").is_none(), "{}", out.body);
+        }
+        // Other words, another row, or "Yes, do it." keep the model's answer.
+        let go = r#"{"answer":"Use the confirm button.","go":"node.group.remove","goPage":"accounts"}"#;
+        let mut other = q.clone();
+        other.words = "Yes, do it.".into();
+        assert!(checked(reference(), &catalogue(), &other, go).proposal.is_none());
+        let mut other = q.clone();
+        other.row = Some(Row { kind: "group".into(), id: "askconf-Beta".into() });
+        assert!(checked(reference(), &catalogue(), &other, go).proposal.is_none());
     }
 }
