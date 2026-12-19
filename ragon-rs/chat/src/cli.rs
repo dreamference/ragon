@@ -256,6 +256,8 @@ pub fn hub_config(environment: &Environment) -> HubConfig {
 pub fn hub_config_in(user_config_path: &Path, dir: &Path) -> HubConfig {
     let mut config = HubConfig::new(dir.to_path_buf());
     config.pair_interval = Duration::from_secs(2);
+    // The running bridge marks its threads where the browser server reads them (BR-8).
+    config.bridge_marks = None;
     let text = std::fs::read_to_string(user_config_path).unwrap_or_default();
     if let Some(seconds) = chat_setting(&text, "approval_timeout_s") {
         config.approval_timeout = Duration::from_secs(seconds.max(30));
