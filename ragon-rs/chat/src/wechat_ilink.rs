@@ -1248,4 +1248,60 @@ mod tests {
         assert_eq!(messages[0], Incoming { id: "7".into(), from: "u1".into(), text: "hello".into(), context: Some("c1".into()), media: Vec::new(), dropped: false, lost: 0 });
         assert!(messages[1].media.is_empty() && messages[1].lost == 1 && messages[1].text.is_empty(), "an image with no media fields is lost, not guessed");
     }
+
+    #[test]
+    fn a_time_reads_across_leap_days_and_the_epoch() {
+        assert_eq!(until_text(0), "1970-01-01 00:00 UTC");
+        assert_eq!(until_text(951_782_400), "2000-02-29 00:00 UTC");
+        assert_eq!(until_text(951_868_800 + 3_600 * 23 + 60 * 59 + 59), "2000-03-01 23:59 UTC");
+        assert_eq!(until_text(1_700_000_000), "2023-11-14 22:13 UTC");
+        assert_eq!(until_text(4_107_542_400), "2100-03-01 00:00 UTC", "2100 is not a leap year");
+    }
+
+    #[test]
+    fn a_user_id_has_a_length_and_a_charset_bound() {
+        assert!(valid_user_id(&"a".repeat(128)));
+        assert!(!valid_user_id(&"a".repeat(129)));
+        assert!(valid_user_id("wxid_ab-c.d=e@im.wechat"));
+        for bad in ["", "a b", "a:b", "a/b", "a?b", "a&b", "é", "a\n", "a%20b"] {
+            assert!(!valid_user_id(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_chat_key_round_trips_and_only_its_own_prefix_names_a_user() {
+        assert_eq!(chat_key("u1@im.wechat"), "wechat:u1@im.wechat");
+        assert_eq!(target(&chat_key("u1@im.wechat")), Some("u1@im.wechat"));
+        assert_eq!(target("wechat:"), None);
+        assert_eq!(target("kakao:u1"), None);
+        assert_eq!(target("u1"), None);
+    }
+
+    #[test]
+    fn the_client_version_is_packed_as_major_minor_patch() {
+        let mut parts = CHANNEL_VERSION.split('.').map(|p| p.parse::<u32>().unwrap());
+        let (a, b, c) = (parts.next().unwrap(), parts.next().unwrap(), parts.next().unwrap());
+        assert_eq!(client_version_number(), ((a << 16) + (b << 8) + c).to_string());
+    }
+
+    #[test]
+    fn an_update_takes_its_id_from_the_first_field_present_and_joins_its_texts() {
+        let text = |t: &str| json!({ "type": 1, "text_item": { "text": t } });
+        let response = json!({ "msgs": [
+            { "seq": 4, "client_id": "cid", "message_type": 1, "from_user_id": "u1", "context_token": "", "item_list": [text("a"), text("b")] },
+            { "client_id": "cid", "message_type": 1, "from_user_id": "u2", "item_list": [text("c")] },
+            { "message_type": 1, "from_user_id": "u3", "item_list": [] },
+            { "message_id": 1, "message_type": 1, "from_user_id": "bad id", "item_list": [text("x")] },
+            { "message_id": 2, "message_type": 1, "item_list": [text("x")] },
+            { "message_id": 3, "item_list": [text("x")], "from_user_id": "u1" },
+            "junk",
+        ] });
+        let messages = parse_updates(&response, "bot");
+        assert_eq!(messages.len(), 3);
+        assert_eq!((messages[0].id.as_str(), messages[0].text.as_str(), messages[0].context.clone()), ("4", "a\nb", None), "an empty context token is none");
+        assert_eq!((messages[1].id.as_str(), messages[1].text.as_str()), ("cid", "c"));
+        assert_eq!((messages[2].id.as_str(), messages[2].text.as_str()), ("", ""));
+        assert!(parse_updates(&json!({}), "bot").is_empty());
+        assert!(parse_updates(&json!({ "msgs": "no" }), "bot").is_empty());
+    }
 }
