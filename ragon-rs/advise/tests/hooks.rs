@@ -375,3 +375,28 @@ fn the_event_names_codex_uses_are_accepted() {
     assert_eq!(Event::parse("Stop"), Some(Event::Stop));
     assert_eq!(Event::parse("SessionStart"), None);
 }
+
+// ---- AD1 F3: air-gap `on` limits a consult to the paired local node -----------------------------
+
+#[test]
+fn ad1_f3_air_gap_on_refuses_an_address_that_is_not_a_paired_node_before_any_request() {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let mut b = session_box(&stub);
+    b.env.airgap = true;
+    assert_eq!(hook(&b, Event::PostToolUse, &failing_rollout(3), false), None);
+    assert!(stub.requests().is_empty(), "nothing is sent, not even the probe: {:?}", stub.requests().len());
+    let log = session_log(&b);
+    assert!(log.len() == 1 && log[0].contains("air-gap is on"), "{log:?}");
+    assert_eq!(ragon_advise::ask(&b.env, "why?", &b.dir).unwrap_err(), "air-gap is on: only the paired local node is consulted");
+    assert!(stub.requests().is_empty());
+}
+
+#[test]
+fn ad1_f3_air_gap_on_still_consults_the_paired_node() {
+    let stub = Stub::start(Mode::Normal, vec![ADVICE.into()]);
+    let mut b = session_box(&stub);
+    b.env.airgap = true;
+    b.env.paired = true;
+    stuck_ok(&hook(&b, Event::PostToolUse, &failing_rollout(3), false));
+    assert!(!stub.requests().is_empty());
+}
