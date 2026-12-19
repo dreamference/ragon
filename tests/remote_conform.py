@@ -32,11 +32,19 @@ def binary(name: str) -> str:
     return path
 
 
-def environment(home: Path) -> dict:
-    """A process environment that sees only `home`."""
+def environment(home: Path, model_port: int | None = None) -> dict:
+    """A process environment that sees only `home`.
+
+    `model_port`: the ragon launcher puts the app-server's model provider at the node's model server,
+    not at the config's `model_provider` (specs/DREAMFERENCE_RAGON_NODE.md §6.1). Tier 1 of that
+    order, `DREAMFERENCE_VLLM_HOST`, names the mock model as the node's model server; Codex ignores it.
+    """
     keep = {k: v for k, v in os.environ.items() if k in ("PATH", "LANG", "TZ")}
     (home / "codex").mkdir(parents=True, exist_ok=True)
-    return {**keep, "HOME": str(home), "CODEX_HOME": str(home / "codex"), "RUST_LOG": "off"}
+    env = {**keep, "HOME": str(home), "CODEX_HOME": str(home / "codex"), "RUST_LOG": "off"}
+    if model_port is not None:
+        env["DREAMFERENCE_VLLM_HOST"] = f"127.0.0.1:{model_port}"
+    return env
 
 
 def run(path: str, args: list[str], home: Path, timeout: int = 20) -> tuple[int, str]:
@@ -71,13 +79,19 @@ def free_port() -> int:
 
 @contextlib.contextmanager
 def app_server(
-    path: str, home: Path, *args: str, wait_for=None, timeout: float = 15, prefix: tuple = ()
+    path: str,
+    home: Path,
+    *args: str,
+    wait_for=None,
+    timeout: float = 15,
+    prefix: tuple = (),
+    model_port: int | None = None,
 ):
     """A running `app-server` with `args`; `wait_for()` returns true once it listens."""
     log = tempfile.TemporaryFile()  # noqa: SIM115 (closed in the finally below)
     proc = subprocess.Popen(
         [*prefix, path, "app-server", *args],
-        env=environment(home),
+        env=environment(home, model_port),
         stdin=subprocess.DEVNULL,
         stdout=log,
         stderr=subprocess.STDOUT,
@@ -149,9 +163,26 @@ class MockModel:
         self.server.close()
         await self.server.wait_closed()
 
+    @staticmethod
+    async def _answer_listing(writer):
+        body = json.dumps(
+            {"object": "list", "data": [{"id": "mock", "object": "model", "max_model_len": 32768}]}
+        ).encode()
+        writer.write(
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+            + str(len(body)).encode()
+            + b"\r\nConnection: close\r\n\r\n"
+            + body
+        )
+        await writer.drain()
+
     async def _serve(self, reader, writer):
         try:
             head = await reader.readuntil(b"\r\n\r\n")
+            if head.startswith(b"GET /v1/models"):
+                # The ragon launcher asks the node's model server which model it serves, then starts.
+                await self._answer_listing(writer)
+                return
             length = 0
             for line in head.split(b"\r\n"):
                 if line.lower().startswith(b"content-length:"):
