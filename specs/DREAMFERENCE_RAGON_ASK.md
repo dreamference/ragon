@@ -1,6 +1,6 @@
 # Ragon Ask and the Ragon web server
 
-For 0.9.11, every Admin function uses the [official Admin REST API](DREAMFERENCE_RAGON_ADMIN_REST_API.md), including the Admin Ask box.
+For 0.9.11, every Admin function uses the [official Admin REST API](DREAMFERENCE_RAGON_ADMIN_REST_API.md), including the Admin Ask box. The box has three reply kinds (owner ruling 2026-12-19): an **answer**, always in words, which may carry **one page link** rendered as a button in the browser, on a phone and in the desktop app; a **clarify**; and a **propose** (a review card). There is no navigate kind: Ask never changes the page by itself, only the administrator's press of the link does ([ADMIN_UI §18.1](DREAMFERENCE_RAGON_ADMIN_UI.md#181-opening-the-box-and-answering)). The reply on the wire is unchanged: the link is the answer's `destination`, and a reply with a `destination` always has a non-empty `summary`.
 
 **Status:** built (§16 to §19). The decision: **one web UI, `ragon web`, with Ragon's own pieces behind it.** This spec describes what the browser UI offers, Ask threads, and search over the user's own files.
 **Builds on:**
