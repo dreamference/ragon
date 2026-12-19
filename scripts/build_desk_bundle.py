@@ -407,6 +407,7 @@ def install_node_modules(source: Source, pins: Path, target: str, node: Path, wo
         if not fixture.is_dir():
             raise GateError("offline directory has no node_modules")
         shutil.copytree(fixture, node / "node_modules", symlinks=True)
+        _no_links_for_windows(node / "node_modules", target)
         return
     work.mkdir(parents=True, exist_ok=True)
     for name in ("package.json", "package-lock.json"):
@@ -418,6 +419,22 @@ def install_node_modules(source: Source, pins: Path, target: str, node: Path, wo
     command = ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"]
     subprocess.run(command, cwd=work, env=env, check=True)
     shutil.move(str(work / "node_modules"), str(node / "node_modules"))
+    _no_links_for_windows(node / "node_modules", target)
+
+
+def _no_links_for_windows(modules: Path, target: str) -> None:
+    """Make the Windows bundle carry no symlink: a stock Windows account may not create one.
+
+    npm links ``node_modules/.bin`` by the builder's platform (Linux), not the target's. The
+    ``.bin`` folder is only a convenience for ``npx``-style launches; the desk runs the package
+    entry scripts by path, so for Windows it is dropped. Any other link left is a build error.
+    """
+    if target != WINDOWS:
+        return
+    shutil.rmtree(modules / ".bin", ignore_errors=True)
+    links = sorted(p.relative_to(modules).as_posix() for p in modules.rglob("*") if p.is_symlink())
+    if links:
+        raise GateError(f"the Windows bundle would carry links: {', '.join(links[:5])}")
 
 
 def build_windows_tool(source: Source, out: Path, compiler: str) -> None:
