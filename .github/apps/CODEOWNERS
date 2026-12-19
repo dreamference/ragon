@@ -513,6 +513,8 @@
 /ragon-rs/tests/remote_attach.rs                 @dreamference/nodes @dreamference/security
 /ragon-rs/src/remote_place.rs                    @dreamference/nodes
 /ragon-rs/src/remote_join_box.rs                 @dreamference/nodes
+/ragon-rs/src/remote_setup.rs                    @dreamference/nodes @dreamference/security
+/ragon-rs/src/remote_setup_tests.rs              @dreamference/nodes @dreamference/security
 /scripts/remote_acceptance/                     @dreamference/nodes @dreamference/security
 /scripts/remote_control_box_proof.py              @dreamference/nodes @dreamference/security
 /scripts/cloud_proof/                           @dreamference/nodes @dreamference/security
