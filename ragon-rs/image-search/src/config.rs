@@ -141,15 +141,19 @@ fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
 /// starts agree) when none exists. The MCP tool reads the same file.
 pub fn stored_secret(home: &Path) -> Result<String, String> {
     let path = home.join("secret");
+    let mut blank = false;
     if let Ok(existing) = std::fs::read_to_string(&path) {
         if !existing.trim().is_empty() {
             return Ok(existing.trim().to_string());
         }
+        blank = true;
     }
     std::fs::create_dir_all(home).map_err(|e| format!("cannot create {}: {e}", home.display()))?;
     let temporary = home.join(format!("secret.{}.tmp", std::process::id()));
     write_private(&temporary, &new_secret()?).map_err(|e| format!("cannot write the secret: {e}"))?;
-    let linked = std::fs::hard_link(&temporary, &path);
+    // A link cannot replace a file, so an empty one (a crash between create and write) is
+    // replaced by renaming; otherwise the empty value would be read back as the secret.
+    let linked = if blank { std::fs::rename(&temporary, &path) } else { std::fs::hard_link(&temporary, &path) };
     let _ = std::fs::remove_file(&temporary);
     if let Err(e) = linked {
         if !path.exists() {
@@ -283,5 +287,99 @@ mod tests {
         assert!(Config::from_env(&env(&[(PORT_ENV, "x")]), None, Some(dir.path().into())).is_err());
         let both = env(&[(SECRET_ENV, "a"), (SECRET_FILE_ENV, "/none")]);
         assert_eq!(Config::from_env(&both, None, Some(dir.path().into())).unwrap().secret, "a");
+    }
+
+    fn node_with_state(text: &str) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(STATE_FILE).parent().unwrap()).unwrap();
+        std::fs::write(dir.path().join(STATE_FILE), text).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_sidecar_port_comes_from_either_state_file_shape() {
+        let list = node_with_state(r#"[{"id":"a","port":1111}]"#);
+        let wrapped =
+            node_with_state(r#"{"sidecars":[{"id":"a","ports":{"http":2222},"port":9}]}"#);
+        assert_eq!(sidecar_http_port(list.path(), "a"), Some(1111));
+        // `ports.http` wins over the legacy `port`.
+        assert_eq!(sidecar_http_port(wrapped.path(), "a"), Some(2222));
+        assert_eq!(sidecar_http_port(list.path(), "other"), None);
+    }
+
+    #[test]
+    fn a_supervised_caller_waits_for_a_running_sidecar() {
+        let dir = node_with_state(
+            r#"[{"id":"up","state":"running","port":1},{"id":"starting","state":"starting","port":2},{"id":"bare","port":3}]"#,
+        );
+        for (id, healthy, want) in [
+            ("up", true, Some(1)),
+            ("starting", true, None),
+            ("bare", true, None),
+            ("starting", false, Some(2)),
+            ("bare", false, Some(3)),
+        ] {
+            assert_eq!(
+                sidecar_port(dir.path(), id, healthy),
+                want,
+                "{id} {healthy}"
+            );
+        }
+    }
+
+    #[test]
+    fn unusable_state_files_and_ports_give_no_port() {
+        for text in [
+            "",
+            "not json",
+            "{}",
+            r#"{"sidecars":{}}"#,
+            r#"[{"id":"a","port":0}]"#,
+            r#"[{"id":"a","port":65536}]"#,
+            r#"[{"id":"a","port":-1}]"#,
+            r#"[{"id":"a","port":"80"}]"#,
+            r#"[{"id":"a"}]"#,
+            r#"[{"port":80}]"#,
+        ] {
+            assert_eq!(
+                sidecar_http_port(node_with_state(text).path(), "a"),
+                None,
+                "{text}"
+            );
+        }
+        let missing = tempfile::tempdir().unwrap();
+        assert_eq!(sidecar_http_port(missing.path(), "a"), None);
+        // A port of 0 in `ports.http` does not fall back to the legacy field.
+        let zero = node_with_state(r#"[{"id":"a","ports":{"http":0},"port":5}]"#);
+        assert_eq!(sidecar_http_port(zero.path(), "a"), None);
+    }
+
+    #[test]
+    fn the_stored_secret_is_reused_trimmed_and_rewritten_when_blank() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("deep").join("home");
+        let made = stored_secret(&home).unwrap();
+        assert_eq!(made.len(), 64);
+        assert!(made.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_eq!(stored_secret(&home).unwrap(), made);
+        std::fs::write(home.join("secret"), "  kept\n").unwrap();
+        assert_eq!(stored_secret(&home).unwrap(), "kept");
+        // A blank file is no secret: a new one replaces it.
+        std::fs::write(home.join("secret"), "\n").unwrap();
+        let again = stored_secret(&home).unwrap();
+        assert_eq!(again.len(), 64);
+        assert_ne!(again, made);
+        assert_eq!(stored_secret(&home).unwrap(), again);
+        let leftovers = std::fs::read_dir(&home).unwrap().count();
+        assert_eq!(leftovers, 1, "no temporary file is left behind");
+    }
+
+    #[test]
+    fn empty_environment_values_count_as_unset() {
+        let e = env(&[("A", ""), ("B", "x")]);
+        assert_eq!(non_empty(&e, "A"), None);
+        assert_eq!(non_empty(&e, "B").as_deref(), Some("x"));
+        assert_eq!(non_empty(&e, "C"), None);
+        assert_eq!(home_dir(&env(&[(HOME_ENV, "")])), home_dir(&env(&[])));
     }
 }
