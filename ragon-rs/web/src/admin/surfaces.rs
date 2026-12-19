@@ -878,7 +878,7 @@ pub(super) async fn pre_admit(
                 }
             };
             let state = &server.config.state_dir;
-            if ask::is_bridge_device(name) && server.served_account().is_some() {
+            if ask::is_bridge_device(&auth::clean_device_name(name)) && server.served_account().is_some() {
                 return err(
                     StatusCode::FORBIDDEN,
                     "bridge_pairs_through_account",

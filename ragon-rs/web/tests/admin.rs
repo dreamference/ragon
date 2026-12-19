@@ -4675,3 +4675,24 @@ async fn only_an_admin_receives_the_expired_public_certificate_warning() {
     std::fs::remove_file(state).unwrap();
     assert!(!send(&env, &Spec::get("nodes")).await.1.contains("publicCertificateWarning"));
 }
+
+#[tokio::test]
+async fn rest_pairing_refuses_a_bridge_name_that_only_cleaning_reveals() {
+    let env = env("rest-pair-bridge-name", false, &["node.local"]).await;
+    let state_dir = env.server.config.state_dir.clone();
+    std::fs::write(state_dir.join(server::SERVED_ACCOUNT), json!({ "user_id": "u1" }).to_string()).unwrap();
+    for name in ["signal-bridge", " signal-bridge", "signal-bridge\t", "signal-\u{7}bridge"] {
+        let code = auth::issue_pairing_code(&state_dir).unwrap();
+        let redeem = Request::builder()
+            .method("POST")
+            .uri("/api/admin/v1/access/pairings:redeem")
+            .header(header::HOST, HOST)
+            .header(header::ORIGIN, "http://127.0.0.1:3100")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({ "code": code, "name": name }).to_string()))
+            .unwrap();
+        let resp = server::router(env.server.clone()).oneshot(redeem).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{name:?}");
+    }
+    assert!(auth::load_devices(&state_dir).is_empty());
+}
