@@ -53,6 +53,7 @@ PLACEMENT_FILE: Final[str] = "placement.json"
 MAINTENANCE_FILE: Final[str] = "maintenance.json"
 MODELS_FILE: Final[str] = "account-models.json"
 LAST_FILE: Final[str] = "placement-last.json"
+RUNTIME_DIR: Final[str] = "runtime"
 PLACE_PATH: Final[str] = "/ragon/v1/sessions/place"
 STATUS_PATH: Final[str] = "/ragon/v1/sessions/status"
 # The user's own view of placement and the one-shot choice of a node (account bearer, primary only).
@@ -607,11 +608,16 @@ class GatePlacement:
 
     # -- the primary's rule ----------------------------------------------------------------
 
+    def last_path(self) -> Path:
+        """The last-node file, in the writable `runtime` folder when there is one (root is `:ro`)."""
+        sub = self.state_dir / RUNTIME_DIR
+        return (sub if sub.is_dir() and not sub.is_symlink() else self.state_dir) / LAST_FILE
+
     def last_table(self) -> dict[str, str]:
         """Where each account last attached (kept in a file, so a restart keeps it)."""
         if self.last is None:
             try:
-                data = self.read_state(self.state_dir / LAST_FILE)
+                data = self.read_state(self.last_path())
             except (OSError, ValueError, RecursionError):
                 data = {}
             self.last = (
@@ -628,10 +634,10 @@ class GatePlacement:
         while len(table) >= TABLE_LIMIT:
             table.pop(next(iter(table)))
         table[user] = node_id
-        target = self.state_dir / LAST_FILE
+        target = self.last_path()
         with (
             contextlib.suppress(OSError),
-            tempfile.NamedTemporaryFile(mode="w", dir=self.state_dir, delete=False) as staging,
+            tempfile.NamedTemporaryFile(mode="w", dir=target.parent, delete=False) as staging,
         ):
             try:
                 json.dump(table, staging)
