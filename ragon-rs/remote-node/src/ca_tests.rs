@@ -61,7 +61,7 @@ fn subject_parts(certificate: &X509Certificate<'_>) -> Vec<String> {
 fn the_ca_has_the_linux_shape() {
     let scratch = Scratch::new();
     let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
-    ensure_at(&scratch.dirs, "example.org", now).unwrap();
+    ensure_at(&scratch.dirs, &["remote.example.org"], now).unwrap();
     let der = der_of(&ca_certificate(&scratch.dirs));
     let (_, ca) = X509Certificate::from_der(&der).unwrap();
 
@@ -83,7 +83,7 @@ fn the_ca_has_the_linux_shape() {
     assert!(critical(&ca, &OID_X509_EXT_NAME_CONSTRAINTS));
     assert_eq!(
         permitted_names(&fs::read(ca_certificate(&scratch.dirs)).unwrap()).unwrap(),
-        ["example.org", "netbird.selfhosted"]
+        ["remote.example.org"]
     );
     let constraints = ca.name_constraints().unwrap().unwrap().value;
     assert!(constraints.excluded_subtrees.is_none());
@@ -102,7 +102,7 @@ fn the_ca_has_the_linux_shape() {
 fn keys_are_0600_in_0700_folders() {
     use std::os::unix::fs::PermissionsExt;
     let scratch = Scratch::new();
-    ensure(&scratch.dirs, "example.org").unwrap();
+    ensure(&scratch.dirs, &["remote.example.org"]).unwrap();
     let (_, leaf_key) = issue(&scratch.dirs, "relay", &["remote.example.org"]).unwrap();
     let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(&ca_dir(&scratch.dirs)), 0o700);
@@ -114,9 +114,9 @@ fn keys_are_0600_in_0700_folders() {
 #[test]
 fn an_existing_ca_is_kept_whatever_it_was_made_for() {
     let scratch = Scratch::new();
-    ensure(&scratch.dirs, "example.org").unwrap();
+    ensure(&scratch.dirs, &["remote.example.org"]).unwrap();
     let before = (fs::read(ca_certificate(&scratch.dirs)).unwrap(), fs::read(ca_key(&scratch.dirs)).unwrap());
-    ensure(&scratch.dirs, "other.net").unwrap();
+    ensure(&scratch.dirs, &["remote.other.net"]).unwrap();
     let after = (fs::read(ca_certificate(&scratch.dirs)).unwrap(), fs::read(ca_key(&scratch.dirs)).unwrap());
     assert_eq!(before, after);
     assert!(!permits(&scratch.dirs, "remote.other.net"));
@@ -126,11 +126,11 @@ fn an_existing_ca_is_kept_whatever_it_was_made_for() {
 fn permits_follows_the_constraints() {
     let scratch = Scratch::new();
     assert!(!permits(&scratch.dirs, "remote.example.org"), "no CA, no name");
-    ensure(&scratch.dirs, "example.org").unwrap();
-    for name in ["example.org", "remote.example.org", "Remote.Example.ORG.", "a.b.example.org", "ragon-1.netbird.selfhosted"] {
+    ensure(&scratch.dirs, &["remote.example.org"]).unwrap();
+    for name in ["remote.example.org", "Remote.Example.ORG.", "a.remote.example.org"] {
         assert!(permits(&scratch.dirs, name), "{name}");
     }
-    for name in ["example.com", "badexample.org", "example.org.evil.net", "selfhosted"] {
+    for name in ["example.org", "example.com", "badexample.org", "other.example.org", "remote.example.org.evil.net", "ragon-1.netbird.selfhosted", "selfhosted"] {
         assert!(!permits(&scratch.dirs, name), "{name}");
     }
     fs::write(ca_certificate(&scratch.dirs), b"not a certificate").unwrap();
@@ -146,14 +146,16 @@ fn scope_rules_match_the_python() {
     assert!(in_scope("remote.example.org", "example.org"));
     assert!(in_scope("example.org.", ".Example.org"));
     assert!(!in_scope("badexample.org", "example.org"));
-    assert_eq!(permitted_for(".Example.org"), ["example.org", "netbird.selfhosted"]);
+    assert_eq!(permitted_for(".Remote.Example.org", None), ["remote.example.org"]);
+    assert_eq!(permitted_for("remote.example.org", Some("remote.example.org")), ["remote.example.org"]);
+    assert_eq!(permitted_for("remote.example.org", Some("Relay.Example.org.")), ["remote.example.org", "relay.example.org"]);
 }
 
 #[test]
 fn a_leaf_has_the_linux_shape_and_chains_to_the_ca() {
     let scratch = Scratch::new();
     let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
-    ensure_at(&scratch.dirs, "example.org", now).unwrap();
+    ensure_at(&scratch.dirs, &["remote.example.org", "relay.example.org"], now).unwrap();
     let (certificate, key) =
         issue_at(&scratch.dirs, "control-plane", &["remote.example.org", "relay.example.org"], now).unwrap();
     assert_eq!(certificate, certs_dir(&scratch.dirs).join("control-plane.crt"));
@@ -201,7 +203,7 @@ fn a_leaf_has_the_linux_shape_and_chains_to_the_ca() {
 #[test]
 fn a_failed_issue_keeps_the_pair_in_use() {
     let scratch = Scratch::new();
-    ensure(&scratch.dirs, "example.org").unwrap();
+    ensure(&scratch.dirs, &["remote.example.org"]).unwrap();
     let (certificate, key) = issue(&scratch.dirs, "relay", &["remote.example.org"]).unwrap();
     let before = (fs::read(&certificate).unwrap(), fs::read(&key).unwrap());
     fs::write(ca_key(&scratch.dirs), b"-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n").unwrap();
@@ -217,7 +219,7 @@ fn a_failed_issue_keeps_the_pair_in_use() {
 fn ensure_certificate_renews_when_due_or_short_of_a_name() {
     let scratch = Scratch::new();
     let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
-    ensure_at(&scratch.dirs, "example.org", start).unwrap();
+    ensure_at(&scratch.dirs, &["remote.example.org"], start).unwrap();
     let (certificate, _) = ensure_certificate_at(&scratch.dirs, "matrix", &["ragon-1.netbird.selfhosted"], 60, start).unwrap();
     let first = fs::read(&certificate).unwrap();
 
@@ -256,14 +258,14 @@ fn openssl_accepts_the_leaves_and_enforces_the_constraints() {
         return;
     };
     let scratch = Scratch::new();
-    ensure(&scratch.dirs, "example.org").unwrap();
+    ensure(&scratch.dirs, &["remote.example.org"]).unwrap();
     let ca = ca_certificate(&scratch.dirs);
     let (good, _) = issue(&scratch.dirs, "control-plane", &["remote.example.org"]).unwrap();
     let (ok, why) = verify(&ca, &good, "remote.example.org");
     assert!(ok, "{why}");
     let (overlay, _) = issue(&scratch.dirs, "matrix", &["ragon-1.netbird.selfhosted"]).unwrap();
     let (ok, why) = verify(&ca, &overlay, "ragon-1.netbird.selfhosted");
-    assert!(ok, "{why}");
+    assert!(!ok, "the overlay's domain is not permitted (R17 M1): {why}");
     let (bad, _) = issue(&scratch.dirs, "evil", &["bank.example.com"]).unwrap();
     let (ok, why) = verify(&ca, &bad, "bank.example.com");
     assert!(!ok, "a name outside the constraints must be refused: {why}");
@@ -293,7 +295,7 @@ fn a_ca_made_by_the_linux_openssl_command_issues_here() {
     assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
     assert!(permits(&scratch.dirs, "remote.example.org"));
     assert!(!permits(&scratch.dirs, "example.com"));
-    ensure(&scratch.dirs, "example.org").unwrap();
+    ensure(&scratch.dirs, &["remote.example.org"]).unwrap();
     let (leaf, _) = issue(&scratch.dirs, "relay", &["remote.example.org"]).unwrap();
     let (ok, why) = verify(&ca_certificate(&scratch.dirs), &leaf, "remote.example.org");
     assert!(ok, "{why}");
@@ -314,8 +316,8 @@ fn certs_left(dirs: &RemoteDirs) -> Vec<String> {
 #[test]
 fn a_ca_key_from_another_ca_is_refused_before_signing() {
     let (ours, other) = (Scratch::new(), Scratch::new());
-    ensure(&ours.dirs, "example.org").unwrap();
-    ensure(&other.dirs, "example.org").unwrap();
+    ensure(&ours.dirs, &["remote.example.org"]).unwrap();
+    ensure(&other.dirs, &["remote.example.org"]).unwrap();
     let (certificate, key) = issue(&ours.dirs, "relay", &["remote.example.org"]).unwrap();
     let before = (fs::read(&certificate).unwrap(), fs::read(&key).unwrap());
     // A valid P-256 key, but another CA's: rcgen alone would sign with it under our CA's name.
@@ -337,7 +339,7 @@ fn a_ca_key_from_another_ca_is_refused_before_signing() {
 fn an_interrupted_publish_is_completed_not_kept() {
     let scratch = Scratch::new();
     let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
-    ensure_at(&scratch.dirs, "example.org", start).unwrap();
+    ensure_at(&scratch.dirs, &["remote.example.org"], start).unwrap();
     let names = ["remote.example.org"];
     let (certificate, key) = issue_at(&scratch.dirs, "relay", &names, start).unwrap();
     let old_certificate = fs::read(&certificate).unwrap();
@@ -366,7 +368,7 @@ fn an_interrupted_publish_is_completed_not_kept() {
 fn a_mismatched_pair_is_reissued_and_half_made_files_are_dropped() {
     let scratch = Scratch::new();
     let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
-    ensure_at(&scratch.dirs, "example.org", start).unwrap();
+    ensure_at(&scratch.dirs, &["remote.example.org"], start).unwrap();
     let names = ["remote.example.org"];
     let (certificate, key) = issue_at(&scratch.dirs, "relay", &names, start).unwrap();
     let (_, other_key) = issue_at(&scratch.dirs, "control-plane", &names, start).unwrap();
@@ -392,7 +394,7 @@ fn a_mismatched_pair_is_reissued_and_half_made_files_are_dropped() {
 #[test]
 fn concurrent_issues_leave_one_consistent_pair() {
     let scratch = Scratch::new();
-    ensure(&scratch.dirs, "example.org").unwrap();
+    ensure(&scratch.dirs, &["remote.example.org"]).unwrap();
     let dirs = &scratch.dirs;
     std::thread::scope(|threads| {
         for _ in 0..8 {
@@ -466,7 +468,7 @@ fn box_proof_windows_keys_stay_in_the_installers_private_folder() {
     let empty = std::env::temp_dir().join(format!("ragon-unprovisioned-{}", std::process::id()));
     fs::create_dir_all(&empty).unwrap();
     let unprovisioned = RemoteDirs::windows(&empty);
-    let error = ensure(&unprovisioned, "example.org").unwrap_err();
+    let error = ensure(&unprovisioned, &["remote.example.org"]).unwrap_err();
     assert!(error.to_string().contains("install"), "{error}");
     assert!(!unprovisioned.state.exists(), "nothing created before provisioning");
     fs::remove_dir_all(&empty).unwrap();
@@ -476,7 +478,7 @@ fn box_proof_windows_keys_stay_in_the_installers_private_folder() {
     let had_ca = ca_dir(&dirs).exists();
     let had_certs = certs_dir(&dirs).exists();
     if !had_ca {
-        ensure(&dirs, "example.org").unwrap();
+        ensure(&dirs, &["remote.example.org"]).unwrap();
     }
     let label = format!("proof-{}", std::process::id());
     let (certificate, key) = issue(&dirs, &label, &["proof.example.org"]).unwrap();
@@ -499,4 +501,84 @@ fn box_proof_windows_keys_stay_in_the_installers_private_folder() {
     if !had_ca {
         let _ = fs::remove_dir_all(ca_dir(&dirs));
     }
+}
+
+/// A CA made before 0.9.11: the scope and the overlay's domain, as the old code wrote them.
+fn make_wide_ca(scratch: &Scratch, now: SystemTime) {
+    ensure_at(&scratch.dirs, &["example.org", "netbird.selfhosted"], now).unwrap();
+}
+
+#[test]
+fn a_new_ca_permits_only_the_control_plane_and_the_relay_in_its_certificate() {
+    let scratch = Scratch::new();
+    let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    ensure_at(&scratch.dirs, &permitted_for("remote.example.org", Some("remote.example.org")), now).unwrap();
+    let pem = fs::read(ca_certificate(&scratch.dirs)).unwrap();
+    assert_eq!(permitted_names(&pem).unwrap(), ["remote.example.org"]);
+    let der = der_of(&ca_certificate(&scratch.dirs));
+    let (_, ca) = X509Certificate::from_der(&der).unwrap();
+    let constraints = ca.name_constraints().unwrap().unwrap();
+    assert!(constraints.critical);
+    assert!(constraints.value.excluded_subtrees.is_none());
+    assert!(!is_wide(&scratch.dirs, &["remote.example.org"]));
+
+    let split = Scratch::new();
+    ensure_at(&split.dirs, &permitted_for("remote.example.org", Some("relay.example.org")), now).unwrap();
+    assert_eq!(permitted_names(&fs::read(ca_certificate(&split.dirs)).unwrap()).unwrap(), ["remote.example.org", "relay.example.org"]);
+}
+
+#[test]
+fn the_wide_ca_report_fires_on_an_old_ca_and_not_on_a_new_one() {
+    let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    let names = permitted_for("remote.example.org", None);
+    let old = Scratch::new();
+    assert!(!is_wide(&old.dirs, &names), "no CA, nothing to report");
+    make_wide_ca(&old, now);
+    assert!(is_wide(&old.dirs, &names));
+    assert!(wide_notice("remote.example.org").contains("ragon node remote setup remote.example.org --narrow-ca"));
+    let new = Scratch::new();
+    ensure_at(&new.dirs, &names, now).unwrap();
+    assert!(!is_wide(&new.dirs, &names));
+    // A relay name still in use is part of the narrow set; one no longer used makes the CA wide.
+    let both = permitted_for("remote.example.org", Some("relay.example.org"));
+    ensure_at(&old.dirs, &both, now).unwrap();
+    assert!(is_wide(&old.dirs, &names), "a relay name the CA no longer needs is wide");
+}
+
+#[test]
+fn rotating_narrows_the_ca_keeps_the_key_private_and_reissued_leaves_chain_to_it() {
+    let scratch = Scratch::new();
+    let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    make_wide_ca(&scratch, now);
+    let (old_certificate, old_key) = (fs::read(ca_certificate(&scratch.dirs)).unwrap(), fs::read(ca_key(&scratch.dirs)).unwrap());
+    let (leaf, _) = issue_at(&scratch.dirs, "control-plane", &["remote.example.org"], now).unwrap();
+    let old_leaf = fs::read(&leaf).unwrap();
+
+    let names = permitted_for("remote.example.org", None);
+    rotate_at(&scratch.dirs, &names, now).unwrap();
+    let pem = fs::read(ca_certificate(&scratch.dirs)).unwrap();
+    assert_eq!(permitted_names(&pem).unwrap(), ["remote.example.org"]);
+    assert_ne!(pem, old_certificate);
+    assert_ne!(fs::read(ca_key(&scratch.dirs)).unwrap(), old_key, "a new key");
+    assert!(!is_wide(&scratch.dirs, &names));
+    let left: Vec<_> = fs::read_dir(ca_dir(&scratch.dirs)).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    assert!(left.iter().all(|n| !n.ends_with(".new")), "no .new file left: {left:?}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&ca_key(&scratch.dirs)), 0o600);
+        assert_eq!(mode(&ca_dir(&scratch.dirs)), 0o700);
+    }
+
+    // The old leaf no longer chains; the reissued one does, and carries the new CA's key id.
+    let (new_leaf, _) = issue_at(&scratch.dirs, "control-plane", &["remote.example.org"], now).unwrap();
+    assert_ne!(fs::read(&new_leaf).unwrap(), old_leaf);
+    let (ca_der, leaf_der) = (der_of(&ca_certificate(&scratch.dirs)), der_of(&new_leaf));
+    let (_, new_ca) = X509Certificate::from_der(&ca_der).unwrap();
+    let (_, leaf) = X509Certificate::from_der(&leaf_der).unwrap();
+    assert!(leaf.verify_signature(Some(new_ca.public_key())).is_ok(), "the reissued leaf chains to the new CA");
+    let stale_der = pem_der(&old_leaf, "CERTIFICATE").unwrap();
+    let (_, stale) = X509Certificate::from_der(&stale_der).unwrap();
+    assert!(stale.verify_signature(Some(new_ca.public_key())).is_err(), "the old leaf does not");
 }

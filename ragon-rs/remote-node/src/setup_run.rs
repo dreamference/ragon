@@ -95,8 +95,7 @@ pub fn plan_lines(inputs: &Inputs) -> Vec<String> {
         format!("Remote access through {dns} (NetBird {NETBIRD_VERSION}). This will:"),
         "  On this node:".into(),
         format!(
-            "    - make the node's certificate authority (name-constrained to {} and {OVERLAY_DOMAIN}) if there is none, and certificates from it",
-            inputs.scope
+            "    - make the node's certificate authority (name-constrained to {dns} and, while the relay uses it, the relay's name) if there is none, and certificates from it"
         ),
         "    - run NetBird's management and signal as the node's sidecar netbird-server, on loopback, behind its firewall blocks".into(),
         format!("    - keep an SSH tunnel to {dns} (the node's sidecar netbird-tunnel)"),
@@ -152,6 +151,16 @@ pub fn relay_files(dirs: &RemoteDirs, dns_name: &str, relay_name: &str, node_ca:
     }
     let public = crate::public_cert::files(dirs, relay_name, false);
     if public.0.is_file() && public.1.is_file() { public } else { node_ca }
+}
+
+/// Whether the relay's certificate comes from the node CA: the relay has the box's name, or has
+/// its own name without a public certificate yet (spec §2).
+pub fn relay_uses_node_ca(dirs: &RemoteDirs, dns_name: &str, relay_name: &str) -> bool {
+    if relay_name == dns_name {
+        return true;
+    }
+    let public = crate::public_cert::files(dirs, relay_name, false);
+    !(public.0.is_file() && public.1.is_file())
 }
 
 /// The overlay name the node holds already, when the record says it enrolled (or was checking

@@ -19,9 +19,15 @@ fn setup_takes_the_box_name_and_its_options_in_any_order() {
             dns_name: "remote.example.org".into(),
             ssh: Some("box-alias".into()),
             ca_scope: Some("example.org".into()),
-            yes: true
+            yes: true,
+            ..Default::default()
         })
     );
+    assert_eq!(
+        SetupArgs::parse(&args(&["remote.example.org", "--narrow-ca"])),
+        Some(SetupArgs { dns_name: "remote.example.org".into(), narrow_ca: true, ..Default::default() })
+    );
+    assert_eq!(SetupArgs::parse(&args(&["remote.example.org", "--narrow-ca", "--narrow-ca"])), None);
     for bad in [
         &[][..],
         &["--yes"][..],

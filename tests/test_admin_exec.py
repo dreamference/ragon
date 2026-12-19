@@ -3354,7 +3354,7 @@ def _setup_a53_node_fixture(tmp_path, monkeypatch):
             "ssh": planted_secret,
         }
     )
-    assert RemoteCertificateAuthority.ensure(box_host)
+    assert RemoteCertificateAuthority.ensure([box_host])
     control = RemoteCertificateAuthority.issue("control-plane", [box_host])
     relay = RemoteCertificateAuthority.issue("relay", [box_host])
     assert control is not None and relay is not None

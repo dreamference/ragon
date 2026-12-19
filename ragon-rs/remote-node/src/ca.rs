@@ -5,8 +5,9 @@
 //! Made once by `remote setup`. The control plane's certificate and the relay's are issued from it,
 //! and every enrolled client installs its certificate in the system trust store, the only store
 //! NetBird's client reads. A root in a system store could vouch for any site, so this one is
-//! name-constrained: it may sign only its scope (by default the parent of the box's DNS name, and
-//! names under it) and the overlay's domain. A client's TLS stack refuses a certificate it signed
+//! name-constrained: it may sign only the control plane's own DNS name and, while the relay still
+//! uses a certificate from this CA, the relay's name (spec §1, R17 M1); never the overlay's domain
+//! or a parent domain. A client's TLS stack refuses a certificate it signed
 //! for anything else, so a stolen CA key cannot impersonate another site to an enrolled machine.
 //!
 //! Kept exactly as the Linux design: EC P-256 keys (PKCS#8 PEM, as `openssl req -newkey` writes
@@ -43,7 +44,6 @@ use rcgen::{
 use x509_parser::extensions::GeneralName;
 use x509_parser::prelude::{FromDer, X509Certificate};
 
-use crate::control_plane::OVERLAY_DOMAIN;
 use crate::paths::RemoteDirs;
 
 /// How long the CA is valid, in days (`CA_DAYS` of the Python).
@@ -124,19 +124,27 @@ pub fn in_scope(dns_name: &str, scope: &str) -> bool {
     name == base || name.ends_with(&format!(".{base}"))
 }
 
-/// The names a new CA permits (`constraints` of the Python): its scope and the overlay's domain.
-pub fn permitted_for(scope: &str) -> Vec<String> {
-    vec![scope.trim_matches('.').to_ascii_lowercase(), OVERLAY_DOMAIN.to_string()]
+/// The names a new CA permits (spec §1 "The CA", R17 M1): the control plane's own name and, while
+/// the relay still uses a certificate from this CA, the relay's own name (one entry when they are
+/// the same). Never the overlay's domain or a parent domain.
+pub fn permitted_for(dns_name: &str, relay_name: Option<&str>) -> Vec<String> {
+    let mut names = vec![dns_name.trim_matches('.').to_ascii_lowercase()];
+    if let Some(relay) = relay_name.map(|r| r.trim_matches('.').to_ascii_lowercase()) {
+        if !names.contains(&relay) {
+            names.push(relay);
+        }
+    }
+    names
 }
 
 /// Makes the CA if there is none. An existing CA is kept, whatever it was made for: `remote setup`
-/// checks that first ([`permits`]).
-pub fn ensure(dirs: &RemoteDirs, scope: &str) -> Result<(), CaError> {
-    ensure_at(dirs, scope, SystemTime::now())
+/// checks that first ([`permits`]); a wide one is remade only by [`rotate`].
+pub fn ensure<S: AsRef<str>>(dirs: &RemoteDirs, names: &[S]) -> Result<(), CaError> {
+    ensure_at(dirs, names, SystemTime::now())
 }
 
 /// [`ensure`] at a given time (for the tests).
-pub fn ensure_at(dirs: &RemoteDirs, scope: &str, now: SystemTime) -> Result<(), CaError> {
+pub fn ensure_at<S: AsRef<str>>(dirs: &RemoteDirs, names: &[S], now: SystemTime) -> Result<(), CaError> {
     let (certificate, key) = (ca_certificate(dirs), ca_key(dirs));
     if certificate.is_file() && key.is_file() {
         return Ok(());
@@ -146,6 +154,14 @@ pub fn ensure_at(dirs: &RemoteDirs, scope: &str, now: SystemTime) -> Result<(), 
     if certificate.is_file() && key.is_file() {
         return Ok(());
     }
+    let (key_pem, certificate_pem) = make_ca(names, now)?;
+    write_private(&key, key_pem.as_bytes())?;
+    write_public(&certificate, certificate_pem.as_bytes())?;
+    Ok(())
+}
+
+/// A new CA's key and certificate (PEM), constrained to `names`.
+fn make_ca<S: AsRef<str>>(names: &[S], now: SystemTime) -> Result<(String, String), CaError> {
     let signing_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)
         .map_err(|e| CaError::Certificate(format!("could not make the node CA's key: {e}")))?;
     let mut params = CertificateParams::default();
@@ -155,15 +171,50 @@ pub fn ensure_at(dirs: &RemoteDirs, scope: &str, now: SystemTime) -> Result<(), 
     params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
     params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
     params.name_constraints = Some(NameConstraints {
-        permitted_subtrees: permitted_for(scope).into_iter().map(GeneralSubtree::DnsName).collect(),
+        permitted_subtrees: names.iter().map(|n| GeneralSubtree::DnsName(n.as_ref().to_string())).collect(),
         excluded_subtrees: Vec::new(),
     });
     let made = params
         .self_signed(&signing_key)
         .map_err(|e| CaError::Certificate(format!("could not make the node's CA: {e}")))?;
-    write_private(&key, signing_key.serialize_pem().as_bytes())?;
-    write_public(&certificate, made.pem().as_bytes())?;
-    Ok(())
+    Ok((signing_key.serialize_pem(), made.pem()))
+}
+
+/// Whether the existing CA permits any name besides `names` (a CA made before 0.9.11 permits the
+/// scope and the overlay's domain). False when there is no CA or it cannot be read.
+pub fn is_wide<S: AsRef<str>>(dirs: &RemoteDirs, names: &[S]) -> bool {
+    let Ok(pem) = fs::read(ca_certificate(dirs)) else { return false };
+    let Some(permitted) = permitted_names(&pem) else { return false };
+    permitted.iter().any(|entry| !names.iter().any(|name| name.as_ref().eq_ignore_ascii_case(entry)))
+}
+
+/// What to say where the node reports remote state, when the CA is wide.
+pub fn wide_notice(dns_name: &str) -> String {
+    format!("remote-access CA is wide (pre-0.9.11): run `ragon node remote setup {dns_name} --narrow-ca`")
+}
+
+/// Remakes the CA constrained to `names`, replacing the old one (a new key, mode 0600 in the 0700
+/// folder). The caller reissues the leaves under it ([`issue`]) and every enrolled client
+/// installs the new certificate again; until then they do not trust the node.
+pub fn rotate<S: AsRef<str>>(dirs: &RemoteDirs, names: &[S]) -> Result<(), CaError> {
+    rotate_at(dirs, names, SystemTime::now())
+}
+
+/// [`rotate`] at a given time (for the tests).
+pub fn rotate_at<S: AsRef<str>>(dirs: &RemoteDirs, names: &[S], now: SystemTime) -> Result<(), CaError> {
+    let (certificate, key) = (ca_certificate(dirs), ca_key(dirs));
+    private_folder(&dirs.state, &ca_dir(dirs))?;
+    let _lock = issue_lock(dirs)?;
+    let (key_pem, certificate_pem) = make_ca(names, now)?;
+    let (new_key, new_certificate) = (key.with_extension("key.new"), certificate.with_extension("crt.new"));
+    write_private(&new_key, key_pem.as_bytes())
+        .and_then(|()| write_public(&new_certificate, certificate_pem.as_bytes()))
+        .and_then(|()| replace(&new_key, &key))
+        .and_then(|()| replace(&new_certificate, &certificate))
+        .inspect_err(|_| {
+            let _ = fs::remove_file(&new_key);
+            let _ = fs::remove_file(&new_certificate);
+        })
 }
 
 /// The names the CA's `nameConstraints` permit, lower-case, from its PEM. None when the

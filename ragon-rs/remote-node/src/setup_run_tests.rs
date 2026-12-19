@@ -49,8 +49,8 @@ fn a_rerun_keeps_the_ssh_alias_and_a_new_name_needs_a_ca_that_may_sign_it() {
     assert_eq!(run.destination(), "box-alias");
     assert_eq!(ok(&dirs, "remote.example.org", Some("other-alias"), Some(&existing)).ssh_to.as_deref(), Some("other-alias"));
     assert_eq!(ok(&dirs, "box.example.org", None, Some(&existing)).ssh_to, None, "the alias belongs to the old name");
-    crate::ca::ensure(&dirs, "example.org").unwrap();
-    assert!(inputs(&dirs, "box.example.org", None, None, Some(NODE), Some(&existing)).is_ok(), "the CA may sign it");
+    crate::ca::ensure(&dirs, &["remote.example.org"]).unwrap();
+    assert_eq!(inputs(&dirs, "box.example.org", None, None, Some(NODE), Some(&existing)).unwrap_err().0, 1, "the CA permits only the box's own name");
     let moved = inputs(&dirs, "remote.other.org", None, None, Some(NODE), Some(&existing)).unwrap_err();
     assert_eq!(moved.0, 1);
     assert!(moved.1.contains("ragon node remote remove --purge, then ragon node remote setup remote.other.org"), "{}", moved.1);
@@ -66,7 +66,7 @@ fn the_plan_names_the_sidecars_the_box_and_the_alias() {
     assert!(lines.iter().any(|l| l.contains("SSH tunnel to remote.example.org (the node's sidecar netbird-tunnel)")));
     assert!(lines.iter().any(|l| l.contains(&format!("join the overlay as ragon-{NODE}.netbird.selfhosted"))));
     assert!(lines.iter().any(|l| l == "  On remote.example.org, over your SSH (ssh box-alias, root or passwordless sudo):"));
-    assert!(lines.iter().any(|l| l.contains("name-constrained to example.org and netbird.selfhosted")));
+    assert!(lines.iter().any(|l| l.contains("name-constrained to remote.example.org and, while the relay uses it, the relay's name")));
     let _ = std::fs::remove_dir_all(home);
 }
 

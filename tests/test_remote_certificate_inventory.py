@@ -74,7 +74,7 @@ def overlay(local_node):
         "ssh": SECRET,
     }
     RemoteSettings.write(record)
-    assert RemoteCertificateAuthority.ensure(BOX)
+    assert RemoteCertificateAuthority.ensure([BOX])
     control = RemoteCertificateAuthority.issue("control-plane", [BOX])
     assert control is not None
     relay = RemoteCertificateAuthority.issue("relay", [BOX])
@@ -113,8 +113,8 @@ def test_inventory_uses_issuer_scope_for_the_configured_name(overlay, box_only):
 
 def test_overlay_anchor_requires_critical_dns_scope(local_node, monkeypatch):
     issuer = RemoteCertificateAuthority
-    monkeypatch.setattr(issuer, "constraints", lambda scope: f"permitted;DNS:{scope}")
-    assert issuer.ensure("example.test")
+    monkeypatch.setattr(issuer, "constraints", lambda names: "permitted;DNS:" + names[0])
+    assert issuer.ensure(["example.test"])
     assert issuer.permits(BOX)
     RemoteSettings.write({"dns_name": BOX, "overlay_name": RemoteSettings.overlay_name(NODE_ID)})
     row = inventory()[OVERLAY_CA]
@@ -294,7 +294,7 @@ def test_overlay_anchor_excluded_subtree_takes_precedence_over_permitted_scope(
         "constraints",
         lambda scope: f"critical,permitted;DNS:.{scope},excluded;DNS:{BOX}",
     )
-    assert issuer.ensure("example.test")
+    assert issuer.ensure(["example.test"])
     assert issuer.permits(BOX)
     RemoteSettings.write({"dns_name": BOX, "overlay_name": RemoteSettings.overlay_name(NODE_ID)})
     row = inventory()[OVERLAY_CA]

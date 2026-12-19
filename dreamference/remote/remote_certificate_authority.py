@@ -4,10 +4,12 @@ Made once by `ragon-admin remote setup`, with `openssl` (no Python dependency is
 control plane's certificate and the relay's are issued from it, and every enrolled client installs
 its certificate in the system trust store, which is the only way NetBird's client trusts a private
 CA. A root in a system store could vouch for any site, so this one is **name-constrained**: it may
-only sign the box's DNS name (and names under it) and the overlay's domain. A certificate it signed
-for anything else is refused by the client's TLS stack, so a stolen CA key cannot be used to
+sign the control plane's own DNS name and, while the relay still uses a certificate from this CA,
+the relay's name (spec §1, R17 M1); never the overlay's domain or a parent domain. A certificate it
+signed for anything else is refused by the client's TLS stack, so a stolen CA key cannot be used to
 impersonate a bank to an enrolled laptop. The price: a box with a different DNS name needs a new CA
-and a new enrolment of every client; a replacement box under the same name needs neither.
+and a new enrolment of every client; a replacement box under the same name needs neither. A CA made
+before 0.9.11 is wider; `remote setup --narrow-ca` remakes it (`rotate`).
 
 Keys are EC P-256, the CA's mode 0600 in a 0700 folder. Every `openssl` call goes through `_run`,
 the seam the tests replace.
@@ -19,7 +21,7 @@ import subprocess
 from pathlib import Path
 from typing import Final
 
-from dreamference.remote.remote_settings import OVERLAY_DOMAIN, RemoteSettings
+from dreamference.remote.remote_settings import RemoteSettings
 
 # Failures go to standard error through this logger; the console-facing `RemoteAccess` prints
 # the rest (specs/DREAMFERENCE_PYTHON_QUALITY.md §3.9).
@@ -61,36 +63,34 @@ class RemoteCertificateAuthority:
         return RemoteSettings.path("ca", "ca.key")
 
     @classmethod
-    def constraints(cls, scope: str) -> str:
+    def names_for(cls, dns_name: str, relay_name: str | None = None) -> list[str]:
+        """The names a CA permits.
+
+        Args:
+            dns_name: The control plane's name.
+            relay_name: The relay's name while its certificate comes from this CA, else None.
+
+        Returns:
+            list[str]: The control plane's name and, when it differs, the relay's; lower-case.
+        """
+        names = [dns_name.strip(".").lower()]
+        relay = relay_name.strip(".").lower() if relay_name else None
+        return [*names, relay] if relay and relay not in names else names
+
+    @classmethod
+    def constraints(cls, names: list[str]) -> str:
         """The CA's name constraints.
 
         Args:
-            scope: The domain it may sign under (`remote setup --ca-scope`; by default the parent
-                of the box's name, so a later box under the same domain needs no new CA).
+            names: The names it may sign, each with the names under it ([`names_for`]).
 
         Returns:
-            str: The `nameConstraints` extension's value: the scope and the overlay's domain.
+            str: The `nameConstraints` extension's value.
         """
-        return f"critical,permitted;DNS:{scope},permitted;DNS:{OVERLAY_DOMAIN}"
+        return "critical," + ",".join(f"permitted;DNS:{name}" for name in names)
 
     @classmethod
-    def ensure(cls, scope: str) -> bool:
-        """Makes the CA if there is none.
-
-        An existing CA is kept, whatever name it was made for: `remote setup` checks that first
-        (`permits`).
-
-        Args:
-            scope: The domain a new CA is constrained to.
-
-        Returns:
-            bool: True when a CA exists afterwards.
-        """
-        if cls.ca_certificate().is_file() and cls.ca_key().is_file():
-            return True
-        folder = cls.ca_key().parent
-        folder.mkdir(parents=True, exist_ok=True)
-        folder.chmod(0o700)
+    def _make(cls, names: list[str], key: Path, certificate: Path) -> bool:
         result = cls._run(
             [
                 "openssl",
@@ -106,21 +106,122 @@ class RemoteCertificateAuthority:
                 "-subj",
                 "/O=Ragon/CN=Ragon node CA",
                 "-keyout",
-                str(cls.ca_key()),
+                str(key),
                 "-out",
-                str(cls.ca_certificate()),
+                str(certificate),
                 "-addext",
                 "basicConstraints=critical,CA:TRUE,pathlen:0",
                 "-addext",
                 "keyUsage=critical,keyCertSign,cRLSign",
                 "-addext",
-                f"nameConstraints={cls.constraints(scope)}",
+                f"nameConstraints={cls.constraints(names)}",
             ]
         )
         if result.returncode != 0:
             LOG.error(f"❌ openssl could not make the node's CA: {result.stderr.strip()[:300]}")
             return False
-        cls.ca_key().chmod(0o600)
+        key.chmod(0o600)
+        return True
+
+    @classmethod
+    def ensure(cls, names: list[str]) -> bool:
+        """Makes the CA if there is none.
+
+        An existing CA is kept, whatever name it was made for: `remote setup` checks that first
+        (`permits`); a wide one is remade only by `rotate`.
+
+        Args:
+            names: The names a new CA is constrained to ([`names_for`]).
+
+        Returns:
+            bool: True when a CA exists afterwards.
+        """
+        if cls.ca_certificate().is_file() and cls.ca_key().is_file():
+            return True
+        folder = cls.ca_key().parent
+        folder.mkdir(parents=True, exist_ok=True)
+        folder.chmod(0o700)
+        return cls._make(names, cls.ca_key(), cls.ca_certificate())
+
+    @classmethod
+    def permitted_names(cls) -> list[str] | None:
+        """The names the existing CA permits.
+
+        Returns:
+            list[str] | None: The DNS names of its `nameConstraints`, lower-case; None when there is
+            no CA or it cannot be read.
+        """
+        result = cls._run(
+            [
+                "openssl",
+                "x509",
+                "-in",
+                str(cls.ca_certificate()),
+                "-noout",
+                "-ext",
+                "nameConstraints",
+            ]
+        )
+        if result.returncode != 0:
+            return None
+        return [
+            line.strip()[4:].lower()
+            for line in result.stdout.splitlines()
+            if line.strip().startswith("DNS:")
+        ]
+
+    @classmethod
+    def is_wide(cls, names: list[str]) -> bool:
+        """Whether the existing CA permits a name besides `names` (a CA from before 0.9.11 does).
+
+        Args:
+            names: The names it should permit.
+
+        Returns:
+            bool: False when there is no CA or it cannot be read.
+        """
+        permitted = cls.permitted_names()
+        wanted = {name.lower() for name in names}
+        return permitted is not None and any(entry not in wanted for entry in permitted)
+
+    @classmethod
+    def wide_notice(cls, dns_name: str) -> str:
+        """What `remote status` and `remote setup` say about a wide CA.
+
+        Args:
+            dns_name: The control plane's name.
+
+        Returns:
+            str: The warning, with the exact command.
+        """
+        return (
+            "remote-access CA is wide (pre-0.9.11): run "
+            f"`ragon-admin remote setup {dns_name} --narrow-ca`"
+        )
+
+    @classmethod
+    def rotate(cls, names: list[str]) -> bool:
+        """Remakes the CA constrained to `names`, replacing the old one (a new key, 0600 in 0700).
+
+        The caller reissues the leaves under it; every enrolled client installs the new certificate
+        again, and until then does not trust the node.
+
+        Args:
+            names: The names the new CA may sign ([`names_for`]).
+
+        Returns:
+            bool: Whether the new CA is in place.
+        """
+        folder = cls.ca_key().parent
+        folder.mkdir(parents=True, exist_ok=True)
+        folder.chmod(0o700)
+        new_key, new_certificate = folder / "ca.key.new", folder / "ca.crt.new"
+        if not cls._make(names, new_key, new_certificate):
+            new_key.unlink(missing_ok=True)
+            new_certificate.unlink(missing_ok=True)
+            return False
+        new_key.replace(cls.ca_key())
+        new_certificate.replace(cls.ca_certificate())
         return True
 
     @classmethod

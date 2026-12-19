@@ -120,7 +120,7 @@ def test_everything_from_netbird_is_pinned_by_digest():
 
 @needs_openssl
 def test_the_ca_is_name_constrained_and_signs_only_what_it_may():
-    assert RemoteCertificateAuthority.ensure(BOX)
+    assert RemoteCertificateAuthority.ensure([BOX])
     assert oct(RemoteCertificateAuthority.ca_key().stat().st_mode & 0o777) == "0o600"
     text = subprocess.run(
         [
@@ -138,7 +138,7 @@ def test_the_ca_is_name_constrained_and_signs_only_what_it_may():
     assert (
         "Name Constraints: critical" in text
         and f"DNS:{BOX}" in text
-        and "DNS:netbird.selfhosted" in text
+        and "netbird.selfhosted" not in text
     )
     assert "pathlen:0" in text
     assert RemoteCertificateAuthority.permits(BOX)
@@ -168,7 +168,7 @@ def test_the_ca_is_name_constrained_and_signs_only_what_it_may():
 @needs_openssl
 def test_a_certificate_for_the_overlay_name_is_kept_until_it_is_due():
     name = "ragon-1.netbird.selfhosted"
-    assert RemoteCertificateAuthority.ensure(BOX)
+    assert RemoteCertificateAuthority.ensure([BOX])
     first = RemoteCertificateAuthority.ensure_certificate("matrix", [name])
     assert first is not None
     before = first[0].read_text(encoding="utf-8")
@@ -180,7 +180,7 @@ def test_a_certificate_for_the_overlay_name_is_kept_until_it_is_due():
 
 @needs_openssl
 def test_a_reissue_that_cannot_be_signed_keeps_the_old_key_and_certificate(monkeypatch):
-    RemoteCertificateAuthority.ensure(BOX)
+    RemoteCertificateAuthority.ensure([BOX])
     certificate, key = RemoteCertificateAuthority.issue("control-plane", [BOX])
     before = (certificate.read_bytes(), key.read_bytes())
     real = RemoteCertificateAuthority._run.__func__
@@ -197,7 +197,7 @@ def test_a_reissue_that_cannot_be_signed_keeps_the_old_key_and_certificate(monke
 
 @needs_openssl
 def test_a_certificate_outside_the_constraints_does_not_verify():
-    RemoteCertificateAuthority.ensure(BOX)
+    RemoteCertificateAuthority.ensure([BOX])
     certificate, _ = RemoteCertificateAuthority.issue("stray", ["www.bank.example"])
     verified = subprocess.run(
         [
@@ -217,6 +217,103 @@ def test_a_certificate_outside_the_constraints_does_not_verify():
     )
 
 
+def _permitted(path):
+    argv = ["openssl", "x509", "-in", str(path), "-noout", "-ext", "nameConstraints"]
+    out = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", check=True).stdout
+    return [line.strip()[4:] for line in out.splitlines() if line.strip().startswith("DNS:")]
+
+
+@needs_openssl
+def test_a_new_ca_permits_only_the_control_plane_and_the_relay_it_certifies():
+    names = RemoteCertificateAuthority.names_for(BOX, BOX)
+    assert names == [BOX], "one entry when the relay has the control plane's name"
+    assert RemoteCertificateAuthority.ensure(names)
+    assert _permitted(RemoteCertificateAuthority.ca_certificate()) == [BOX]
+    assert (
+        "critical"
+        in subprocess.run(
+            [
+                "openssl",
+                "x509",
+                "-in",
+                str(RemoteCertificateAuthority.ca_certificate()),
+                "-noout",
+                "-ext",
+                "nameConstraints",
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=True,
+        ).stdout
+    )
+    assert RemoteCertificateAuthority.names_for(BOX, "Edge.Example.org.") == [
+        BOX,
+        "edge.example.org",
+    ]
+    assert not RemoteCertificateAuthority.is_wide(names)
+
+
+@needs_openssl
+def test_the_wide_ca_report_fires_on_an_old_ca_and_not_on_a_new_one(monkeypatch):
+    names = [BOX]
+    assert not RemoteCertificateAuthority.is_wide(names), "no CA, nothing to report"
+    with monkeypatch.context() as wide:
+        wide.setattr(
+            RemoteCertificateAuthority,
+            "constraints",
+            classmethod(
+                lambda cls, _names: (
+                    "critical,permitted;DNS:example.org,permitted;DNS:netbird.selfhosted"
+                )
+            ),
+        )
+        assert RemoteCertificateAuthority.ensure(names)
+    assert RemoteCertificateAuthority.is_wide(names)
+    assert f"ragon-admin remote setup {BOX} --narrow-ca" in RemoteCertificateAuthority.wide_notice(
+        BOX
+    )
+
+
+@needs_openssl
+def test_rotating_narrows_the_ca_keeps_the_key_private_and_the_leaf_chains_to_it(monkeypatch):
+    with monkeypatch.context() as wide:
+        wide.setattr(
+            RemoteCertificateAuthority,
+            "constraints",
+            classmethod(
+                lambda cls, _names: (
+                    "critical,permitted;DNS:example.org,permitted;DNS:netbird.selfhosted"
+                )
+            ),
+        )
+        assert RemoteCertificateAuthority.ensure([BOX])
+    old_key = RemoteCertificateAuthority.ca_key().read_bytes()
+    assert RemoteCertificateAuthority.rotate([BOX])
+    assert _permitted(RemoteCertificateAuthority.ca_certificate()) == [BOX]
+    assert RemoteCertificateAuthority.ca_key().read_bytes() != old_key
+    assert not RemoteCertificateAuthority.is_wide([BOX])
+    assert oct(RemoteCertificateAuthority.ca_key().stat().st_mode & 0o777) == "0o600"
+    assert oct(RemoteCertificateAuthority.ca_key().parent.stat().st_mode & 0o777) == "0o700"
+    assert not [
+        p for p in RemoteCertificateAuthority.ca_key().parent.iterdir() if p.suffix == ".new"
+    ]
+    certificate, _ = RemoteCertificateAuthority.issue("control-plane", [BOX])
+    verified = subprocess.run(
+        [
+            "openssl",
+            "verify",
+            "-CAfile",
+            str(RemoteCertificateAuthority.ca_certificate()),
+            str(certificate),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    assert verified.returncode == 0, verified.stdout + verified.stderr
+
+
 def test_an_existing_ca_is_kept(monkeypatch):
     RemoteCertificateAuthority.ca_key().parent.mkdir(parents=True)
     RemoteCertificateAuthority.ca_key().write_text("key", encoding="utf-8")
@@ -226,12 +323,12 @@ def test_an_existing_ca_is_kept(monkeypatch):
         "_run",
         classmethod(lambda cls, argv, input_text=None: pytest.fail("openssl ran")),
     )
-    assert RemoteCertificateAuthority.ensure("another.example.org")
+    assert RemoteCertificateAuthority.ensure(["another.example.org"])
 
 
 @needs_openssl
 def test_the_cas_folders_are_private_and_names_compare_as_dns_names_do():
-    assert RemoteCertificateAuthority.ensure(BOX)
+    assert RemoteCertificateAuthority.ensure([BOX])
     certificate, _ = RemoteCertificateAuthority.issue("control-plane", [BOX])
     for folder in (RemoteCertificateAuthority.ca_key().parent, certificate.parent):
         assert oct(folder.stat().st_mode & 0o777) == "0o700", folder.name
@@ -275,13 +372,13 @@ def test_permits_reads_only_the_dns_entries_of_a_ca_openssl_could_read(monkeypat
 def test_a_failed_openssl_run_is_a_failure_not_a_ca_or_a_date(monkeypatch):
     calls = _openssl_says(monkeypatch, "notAfter=Jan  1 00:00:00 2030 GMT", code=1)
     assert RemoteCertificateAuthority.expiry(pathlib.Path("leaf.crt")) is None
-    assert not RemoteCertificateAuthority.ensure(BOX)
+    assert not RemoteCertificateAuthority.ensure([BOX])
     assert RemoteCertificateAuthority.issue("relay", [BOX]) is None
     calls.clear()
     RemoteCertificateAuthority.ca_certificate().write_text(
         "a certificate with no key", encoding="utf-8"
     )
-    assert not RemoteCertificateAuthority.ensure(BOX) and calls[0][:3] == [
+    assert not RemoteCertificateAuthority.ensure([BOX]) and calls[0][:3] == [
         "openssl",
         "req",
         "-x509",
@@ -378,8 +475,8 @@ def test_the_ca_scope_is_the_parent_of_the_box_name_unless_set():
     assert RemoteSettings.default_ca_scope("dreamference.ai") == "dreamference.ai"
     assert RemoteSettings.in_scope("remote.dreamference.ai", "dreamference.ai")
     assert not RemoteSettings.in_scope("remote.dreamference.ai.evil.org", "dreamference.ai")
-    assert RemoteCertificateAuthority.constraints("dreamference.ai") == (
-        "critical,permitted;DNS:dreamference.ai,permitted;DNS:netbird.selfhosted"
+    assert RemoteCertificateAuthority.constraints(["remote.dreamference.ai"]) == (
+        "critical,permitted;DNS:remote.dreamference.ai"
     )
 
 
@@ -1002,7 +1099,7 @@ def test_setup_does_everything_in_order_and_records_names_only(seams):
     assert ("join", "https://relay.example.org:443", "KEY") in seams
     # Started plainly, once more allowing `/api/setup`'s token, then plainly again.
     assert [entry[1] for entry in seams if entry[0] == "start"] == [False, True, False]
-    assert ("ca", "example.org") in seams
+    assert ("ca", ["relay.example.org"]) in seams
     assert len(RemoteSettings.read_private("store-key")) == 44
     record = RemoteSettings.read()
     assert record["ca_scope"] == "example.org"
@@ -1596,7 +1693,7 @@ def _one_connection_server(certificate=None, key=None):
 
 @needs_openssl
 def test_a_handshake_tells_the_node_from_a_stranger_and_from_nothing(tmp_path):
-    RemoteCertificateAuthority.ensure(BOX)
+    RemoteCertificateAuthority.ensure([BOX])
     ca = RemoteCertificateAuthority.ca_certificate()
     node_certificate, node_key = RemoteCertificateAuthority.issue("control-plane", [BOX])
     assert (
@@ -2297,7 +2394,7 @@ def test_obtain_registers_sets_caa_then_runs_lego_with_the_renewal_window(monkey
 
 @needs_openssl
 def test_serving_restarts_the_control_plane_and_waits_for_the_new_leaf(monkeypatch):
-    RemoteCertificateAuthority.ensure(BOX)
+    RemoteCertificateAuthority.ensure([BOX])
     certificate, key = RemoteCertificateAuthority.issue("control-plane", [BOX])
     der = ssl.PEM_cert_to_DER_cert(certificate.read_text(encoding="utf-8"))
     monkeypatch.setattr(RemoteControlPlane, "running", classmethod(lambda cls: True))
@@ -2340,7 +2437,7 @@ def test_the_restart_keeps_the_container_as_it_is(monkeypatch):
 
 @needs_openssl
 def test_fingerprint_and_description_read_the_leaf(monkeypatch):
-    RemoteCertificateAuthority.ensure(BOX)
+    RemoteCertificateAuthority.ensure([BOX])
     certificate, _ = RemoteCertificateAuthority.issue("control-plane", [BOX])
     chain = certificate.read_text(
         encoding="utf-8"
@@ -2357,7 +2454,7 @@ def test_fingerprint_and_description_read_the_leaf(monkeypatch):
 
 @needs_openssl
 def test_with_the_public_certificate_443_must_serve_exactly_the_installed_leaf(monkeypatch):
-    RemoteCertificateAuthority.ensure(BOX)
+    RemoteCertificateAuthority.ensure([BOX])
     ca = RemoteCertificateAuthority.ca_certificate()
     certificate, key = RemoteCertificateAuthority.issue("control-plane", [BOX])
     # The node's CA stands in for the system store here.

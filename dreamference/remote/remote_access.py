@@ -145,14 +145,16 @@ class RemoteAccess:
             [
                 "  On this node, files only (nothing runs here, no sudo):",
                 "    - the node's certificate authority (name-constrained to "
-                f"{scope or dns_name} and {OVERLAY_DOMAIN}) if there is none, and certificates from it",
+                f"{dns_name} and, while the relay uses it, the relay's name) if there is none, "
+                "and certificates from it",
                 "    - the relay's shared secret and the tunnel's SSH key",
             ]
             if box_only
             else [
                 "  On this node:",
                 "    - make the node's certificate authority (name-constrained to "
-                f"{scope or dns_name} and {OVERLAY_DOMAIN}) if there is none, and certificates from it",
+                f"{dns_name} and, while the relay uses it, the relay's name) if there is none, "
+                "and certificates from it",
                 "    - run NetBird's management and signal as the container dreamference-remote, on loopback",
                 f"    - keep an SSH tunnel to {dns_name} (user unit {TUNNEL_UNIT})",
                 "    - install NetBird's client and the CA (one sudo) and join the overlay as "
@@ -181,6 +183,7 @@ class RemoteAccess:
         ssh_to: str | None = None,
         box_only: bool = False,
         ca_scope: str | None = None,
+        narrow_ca: bool = False,
     ) -> int:
         """Sets up remote access, or brings it up to date.
 
@@ -191,7 +194,10 @@ class RemoteAccess:
                 name; remembered in `remote.json` for `status` and `remove`.
             box_only: Deploy the box and stop: nothing runs on the node.
             ca_scope: The domain a new CA may sign under; by default the parent of the box's name
-                (`remote.dreamference.ai` → `dreamference.ai`). Ignored once the CA exists.
+                (`remote.dreamference.ai` → `dreamference.ai`); it no longer widens the CA, which permits
+                only the control plane's and the relay's names.
+            narrow_ca: Remake a wide (pre-0.9.11) CA constrained to those names; every enrolled
+                client must join again.
 
         Returns:
             int: The exit status.
@@ -200,6 +206,7 @@ class RemoteAccess:
         if run is None:
             return code
         run["yes"] = yes
+        run["narrow_ca"] = narrow_ca
         for line in cls.plan_lines(
             run["dns_name"], run["overlay_name"], run["ssh_to"], box_only, run["scope"]
         ):
@@ -326,10 +333,28 @@ class RemoteAccess:
             bool: Whether all exist afterwards.
         """
         print("🔐 Certificates…")
-        if not RemoteCertificateAuthority.ensure(run["scope"]):
+        dns_name = run["dns_name"]
+        relay_name = RemoteSettings.relay_name(dns_name)
+        # The relay's own name is permitted only while its certificate still comes from this CA.
+        on_node_ca = relay_name == dns_name or not all(
+            path.is_file() for path in RemotePublicCertificate.files(relay_name)
+        )
+        names = RemoteCertificateAuthority.names_for(dns_name, relay_name if on_node_ca else None)
+        if RemoteCertificateAuthority.is_wide(names):
+            if run.get("narrow_ca"):
+                print(
+                    f"🔐 Remaking the CA for {', '.join(names)}; every enrolled client must join again."
+                )
+                if not RemoteCertificateAuthority.rotate(names):
+                    return False
+            else:
+                print(f"⚠️  {RemoteCertificateAuthority.wide_notice(dns_name)}")
+        if not RemoteCertificateAuthority.ensure(names):
             return False
-        run["control"] = RemoteCertificateAuthority.issue("control-plane", [run["dns_name"]])
-        run["relay"] = RemoteCertificateAuthority.issue("relay", [run["dns_name"]])
+        run["control"] = RemoteCertificateAuthority.issue("control-plane", [dns_name])
+        run["relay"] = RemoteCertificateAuthority.issue(
+            "relay", [relay_name if on_node_ca else dns_name]
+        )
         if run["control"] is None or run["relay"] is None:
             return False
         run["secret"] = RemoteSettings.read_private("relay-secret") or secrets.token_hex(
@@ -762,6 +787,14 @@ class RemoteAccess:
             RemoteSettings.path("certs", "control-plane.crt")
         )
         public = RemoteSettings.public_certificate()
+        relay_name = RemoteSettings.relay_name(dns_name)
+        on_node_ca = relay_name == dns_name or not all(
+            path.is_file() for path in RemotePublicCertificate.files(relay_name)
+        )
+        if RemoteCertificateAuthority.is_wide(
+            RemoteCertificateAuthority.names_for(dns_name, relay_name if on_node_ca else None)
+        ):
+            print(f"Node CA:    ⚠️ {RemoteCertificateAuthority.wide_notice(dns_name)}")
         if expiry is not None:
             days = int((expiry.timestamp() - time.time()) // 86400)
             print(

@@ -322,6 +322,8 @@ fn status(dirs: &RemoteDirs, record: &Record) -> Result<(), Failure> {
             .ok()
             .and_then(|mut transport| management::peers(&mut transport, token)),
     };
+    let relay_name = record.relay_name.as_deref().map(str::trim).filter(|name| !name.is_empty()).unwrap_or(dns);
+    let relay_on_node_ca = ragon_remote_node::setup_run::relay_uses_node_ca(dirs, dns, relay_name);
     let facts = Facts {
         dns_name: dns.to_string(),
         ssh: record.ssh_to().map(str::to_string),
@@ -332,6 +334,7 @@ fn status(dirs: &RemoteDirs, record: &Record) -> Result<(), Failure> {
         public,
         relay,
         box_only: record.box_only,
+        ca_wide: ca::is_wide(dirs, &ca::permitted_for(dns, relay_on_node_ca.then_some(relay_name))),
         overlay_name: record.overlay_name.clone(),
         overlay_domain: if record.overlay_domain.is_empty() { OVERLAY_DOMAIN.into() } else { record.overlay_domain.clone() },
         tunnel: status::sidecar_word(sidecars.as_deref(), status::TUNNEL_SIDECAR),
