@@ -25,7 +25,7 @@ First run: write the config, index the workspace, then check the install, downlo
 
 | Option | Description |
 |---|---|
-| `--model` | Model name served on vLLM GB10 endpoint. |
+| `--model` | Model name served on vLLM DGX Spark endpoint. |
 | `--vllm-host` | vLLM server URL. |
 | `--draft-model` | Speculative decoding draft model name. |
 | `--agent` | Primary AI agent runner. One of: `codex`, `cline`, `continue`, `openhands`. |
@@ -38,7 +38,7 @@ Run an autonomous coding task.
 | Option | Description |
 |---|---|
 | `prompt` | Task prompt for AI agent. |
-| `--model` | Model name served on vLLM GB10 endpoint. |
+| `--model` | Model name served on vLLM DGX Spark endpoint. |
 | `--draft-model` | Speculative decoding draft model name. |
 | `--agent` | Primary AI agent runner. One of: `codex`, `cline`, `continue`, `openhands`. |
 | `--hf-token` | HuggingFace API access token. |
@@ -47,7 +47,7 @@ Run an autonomous coding task.
 
 ### `ragon-admin status`
 
-Display local GB10 hardware & agent connection status.
+Display local DGX Spark hardware & agent connection status.
 
 ### `ragon-admin index`
 
@@ -77,7 +77,7 @@ Pre-download LLM & draft model weights into local HuggingFace cache.
 | Option | Description |
 |---|---|
 | `--model` | Specific model to pre-download. |
-| `--all` | Pre-download all qualified GB10 models. |
+| `--all` | Pre-download all qualified DGX Spark models. |
 | `--tensorize`, `--no-tensorize` | Auto-convert model to tensorize format after download (default: False) |
 
 ### `ragon-admin main-model`
@@ -126,7 +126,7 @@ Manage the model server container (start, stop, remove).
 
 #### `ragon-admin server start`
 
-Launch the local model server optimized for GB10 unified memory.
+Launch the local model server optimized for DGX Spark unified memory.
 
 | Option | Description |
 |---|---|
@@ -145,8 +145,8 @@ Launch the local model server optimized for GB10 unified memory.
 | `--enable-auto-tool-choice` | Enable automatic tool choice for function calling (default: enabled) |
 | `--tool-call-parser` | Tool call parser name (default: from the model's registry recipe, e.g. hermes, qwen3_xml) |
 | `--reasoning-parser` | Reasoning-channel parser for models that emit separate thinking output (e.g. qwen3) |
-| `--moe-backend` | Mixture-of-experts kernel backend (e.g. marlin, flashinfer-b12x); GB10 requires an SM121-safe choice. |
-| `--max-num-batched-tokens` | Max tokens per batch for chunked prefill (GB10 optimization) |
+| `--moe-backend` | Mixture-of-experts kernel backend (e.g. marlin, flashinfer-b12x); the DGX Spark requires an SM121-safe choice. |
+| `--max-num-batched-tokens` | Max tokens per batch for chunked prefill (DGX Spark optimization) |
 | `--guided-decoding-backend` | Structured-outputs backend for deterministic JSON/tool calls (auto, xgrammar, guidance). Unset leaves vLLM's own default. |
 | `--tensorize`, `--no-tensorize` | Save and load model in tensorize (.tensors) format (default: False) |
 | `--docker-image` | Docker image for vLLM. Unset uses the model's own docker_image recipe entry, then the pinned default. |
@@ -968,7 +968,7 @@ Show, pin (<node id>) or take (--self) the authentication primary.
 
 #### `ragon-admin node migrate`
 
-0.9.9 upgrade on the primary: take the role, register the service accounts.
+Upgrade step on the primary: take the role, register the service accounts.
 
 | Option | Description |
 |---|---|
@@ -1162,11 +1162,11 @@ Print the plugs and the nodes they power.
 
 #### `ragon-admin node provision`
 
-Set up new GB10s from this one: install Ragon, the root half, the model, pairing, start (FLEET spec); re-run on paired nodes, it is the fleet update.
+Set up new DGX Sparks from this one: install Ragon, the root half, the model, pairing, start (FLEET spec); re-run on paired nodes, it is the fleet update.
 
 | Option | Description |
 |---|---|
-| `hosts` | Host names, addresses or paired nodes; none lists unprovisioned GB10s on the network. |
+| `hosts` | Host names, addresses or paired nodes; none lists unprovisioned DGX Sparks on the network. |
 | `--all` | Every paired node: the fleet update. |
 | `--user` | The account on the machines (default: this user's name) |
 | `--model` | The model each node is assigned (default: this machine's configured model) |
