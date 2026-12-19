@@ -97,7 +97,7 @@ that count for the install.
 - **32 GiB hosts**: starting the model server on a 32 GiB machine is refused in plain words naming the installed memory, the host reserve and what the model needs.
 - **Host-memory check on carve-out machines**: because the GPU carve-out already sits outside Linux `MemTotal`, `ragon-admin host setup` sizes `vm.min_free_kbytes` to 1 % of Linux RAM (at least 64 MiB, capped at 2 GiB on unified-memory hosts) and `ragon-admin host check` verifies available Linux RAM against host-side buffers rather than counting carve-out model weights twice (final rebase onto the release head is in final testing).
 
-> Measured 6 December 2026; final figures come with the release. The full-stage live gate is in final testing.
+> Measured on this page's figures; the full-stage live gate is in final testing.
 
 | Metric | Measured on Ubuntu 24.04 (`gfx1151`) |
 | --- | --- |
