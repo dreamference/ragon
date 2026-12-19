@@ -267,4 +267,19 @@ mod tests {
             "CAPTCHA: Automated Queries and Access Denied Robustness"
         );
     }
+
+    #[test]
+    fn normalize_arxiv_url_upgrades_http_and_rejects_non_http() {
+        assert_eq!(
+            normalize_arxiv_url("  http://arxiv.org/abs/2401.00001v1 ").as_deref(),
+            Some("https://arxiv.org/abs/2401.00001v1")
+        );
+        assert_eq!(
+            normalize_arxiv_url("https://arxiv.org/abs/2401.00001").as_deref(),
+            Some("https://arxiv.org/abs/2401.00001")
+        );
+        assert_eq!(normalize_arxiv_url("javascript:alert(1)"), None);
+        assert_eq!(normalize_arxiv_url("ftp://arxiv.org/abs/1"), None);
+        assert_eq!(normalize_arxiv_url(""), None);
+    }
 }
