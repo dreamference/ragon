@@ -9,7 +9,7 @@
   "faq.q4": "¿Sale algo alguna vez a internet?",
   "faq.a4": "Solo lo que usted o el asistente piden: una búsqueda web a través de un servicio de búsqueda que se ejecuta en su propio equipo, y las descargas la primera vez que se usa. Con <code>/airgapped on</code>, todo eso se desactiva.",
   "faq.q5": "¿Qué modelo se ejecuta?",
-  "faq.a5": "Qwen3.8-27B, servido por nuestro motor ragon-serve con un pequeño asistente de predicción llamado drafter (NVFP4 en DGX Spark; Novedad en 0.9.10: HIP en AMD Ryzen AI Max; desde 0.9.10.1, Metal con proyecciones Q4 y Neural Engine activos por defecto en Apple silicon). Novedad en 0.9.10: KV paginada, bifurcación real y salida estructurada JSON-schema integradas (salida estructurada en Metal en pruebas finales), y <code>--auto-prefix</code> desactivado por defecto. Los nodos AMD y Apple silicon rechazan entradas de imagen (la entrada de imagen en Mac llega en 0.9.11).",
+  "faq.a5": "Qwen3.8-27B, servido por nuestro motor ragon-serve con un pequeño asistente de predicción llamado drafter (NVFP4 en DGX Spark; Novedad en 0.9.10: HIP en AMD Ryzen AI Max; desde 0.9.10.1, Metal con proyecciones Q4 y Neural Engine activos por defecto en Apple silicon). Novedad en 0.9.10: KV paginada, bifurcación real y salida estructurada JSON-schema integradas, y <code>--auto-prefix</code> desactivado por defecto. Los nodos AMD y Apple silicon rechazan entradas de imagen (la entrada de imagen en Mac llega en 0.9.11).",
   "faq.q6": "¿Puedo usar un portátil como cliente?",
   "faq.a6": "Sí. Activa el nodo en tu DGX Spark — o (Novedad en 0.9.10) en un equipo Linux AMD Ryzen AI Max —, instala el cliente en tu portátil y vincúlalos en tu red local.",
   "faq.q7": "¿Puedo usar Ragon desde un navegador?",
