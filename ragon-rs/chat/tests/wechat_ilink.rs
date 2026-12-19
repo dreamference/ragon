@@ -119,6 +119,12 @@ async fn ilink(State(stand): State<Stand>, method: Method, uri: Uri, headers: He
             if param == "HUGE" {
                 return vec![0u8; wechat_media::padded_len(wechat_media::LIMIT) + 16].into_response();
             }
+            if param == "HUGE_CHUNKED" {
+                // No Content-Length: only the streamed cap can stop it.
+                let total = wechat_media::padded_len(wechat_media::LIMIT) + 16;
+                let chunks = (0..total / 65536 + 1).map(move |i| Ok::<_, std::io::Error>(Bytes::from(vec![0u8; 65536.min(total - i * 65536)])));
+                return axum::body::Body::from_stream(futures::stream::iter(chunks)).into_response();
+            }
             return match stand.cdn.lock().unwrap().get(&param) {
                 Some(bytes) => bytes.clone().into_response(),
                 None => StatusCode::NOT_FOUND.into_response(),
@@ -980,12 +986,16 @@ async fn nothing_over_20_mb_is_taken_or_sent_and_one_line_says_so() {
     rig.poll(batch("c2", vec![media_msg(2, "ctx-2", vec![file_item("HUGE", "y.bin")])])).await;
     until("the second line", || rig.stand.sent_texts().iter().filter(|t| t.contains("20 MB")).count() == 2).await;
     settle().await;
+    // The same without a declared length: the streamed cap cuts it off.
+    rig.poll(batch("c3", vec![media_msg(3, "ctx-3", vec![file_item("HUGE_CHUNKED", "z.bin")])])).await;
+    until("the chunked line", || rig.stand.sent_texts().iter().filter(|t| t.contains("20 MB")).count() == 3).await;
+    settle().await;
     assert!(rig.uploads.lock().unwrap().is_empty() && rig.turn_starts().is_empty());
     // Outbound: over the limit sends the line and asks iLink for nothing.
     let mut renderer = out_renderer(&rig);
     renderer.render(Outbound::File { chat: chat(), name: "z.bin".into(), bytes: vec![0; wechat_media::LIMIT + 1] }).await;
     assert!(rig.stand.calls_to("/ilink/bot/getuploadurl").is_empty());
-    assert_eq!(rig.stand.sent_texts().iter().filter(|t| t.contains("20 MB")).count(), 3);
+    assert_eq!(rig.stand.sent_texts().iter().filter(|t| t.contains("20 MB")).count(), 4);
 }
 
 #[tokio::test]
