@@ -78,7 +78,12 @@ class AccountsEnterpriseAdmin:
         )
         secret.add_argument("--file", type=Path, help="Read the secret from this file")
         ca = sub.add_parser("ca", help="Import the provider's CA certificate (PEM)")
-        ca.add_argument("file", nargs="?", type=Path)
+        ca.add_argument(
+            "file",
+            nargs="?",
+            type=Path,
+            help="The certificate authority file (default: read it from standard input)",
+        )
         ca.add_argument("--clear", action="store_true", help="Trust the system's CAs only")
         sub.add_parser("endpoints", help="Read the issuer's discovery document and show it")
         sub.add_parser("approve", help="Approve the endpoints last shown by `endpoints`")

@@ -41,7 +41,7 @@ class AccountsEnterpriseLinkAdmin:
             "temp-password",
             help="Give an account a temporary password, changed at its next sign-in",
         )
-        temp.add_argument("name")
+        temp.add_argument("name", help="The account name")
         sub.add_parser("denied", help="Removed accounts whose company sign-in is refused")
         sub.add_parser(
             "password-policy",
@@ -54,7 +54,7 @@ class AccountsEnterpriseLinkAdmin:
         approve = sub.add_parser(
             "approve-link", help="Approve a link made before the client registration changed"
         )
-        approve.add_argument("name")
+        approve.add_argument("name", help="The account name")
         for command in (temp, clear, approve):
             command.add_argument("--admin", required=True, help="Your admin account: second step")
 
