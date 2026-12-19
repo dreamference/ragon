@@ -37,8 +37,10 @@ export function isJobCancellable(job: Pick<Job, "state" | "action" | "cancellabl
 export function isJobRetryable(job: Pick<Job, "state" | "action" | "inputs">): boolean {
   if (job.state !== "failed" && job.state !== "interrupted") return false;
   if (!job.action || !job.inputs) return false;
+  // The Admin API records a secret as "<secret>" and an upload as "<upload>", alone or one per list item.
+  const redacted = (item: unknown) => item === "<secret>" || item === "<upload>";
   for (const value of Object.values(job.inputs)) {
-    if (value === "<secret>") return false;
+    if (redacted(value) || (Array.isArray(value) && value.some(redacted))) return false;
   }
   return true;
 }
