@@ -966,6 +966,9 @@ Reply with exactly one JSON object and nothing else: \
 When the question asks where something is, or asks to find, show, open or take them to something, point there: \
 copy \"go\" and \"goPage\" from that thing's \"control <id> on page <page>\" line in REFERENCE, the whole id; \
 naming a field or a page in \"answer\" takes them nowhere. \
+For where a value is kept or set, point at the field or button that holds it, never at a read-only fact line. \
+A request whose object is only \"it\" (\"Enable it here.\"), with nothing earlier in this chat and no PENDING REVIEW to refer to, is ambiguous: \
+propose nothing and \"ask\" what it means. \
 Use \"go\" when the administrator wants to find or open something. Use \"propose\" only when they ask you to do \
 something, only for an action marked proposable, with only inputs you are sure of and never a pageOnly input. \
 A node is named only by its id from FLEET; \"this node\" is the TARGET NODE. \"This account\", \"this group\" \
@@ -1354,10 +1357,10 @@ pub fn checked(reference: &Reference, catalogue: &AdminCatalogue, question: &Que
     let forced = forced_refusal(&question.words, proposal.is_some() || dismissing);
     // Asked for a key's value with no destination from the model: the Keys page, which lists keys by name and
     // last use, never the key itself (spec row 51).
-    let destination = destination.or_else(|| {
-        let keys = forced == Some(NEVER_SHOWN) && names_a_key(&question.words) && reference.pages.contains("keys");
-        keys.then(|| (question.node.clone(), "keys".to_string(), "keys".to_string()))
-    });
+    // The refusal's destination is the Keys page whatever control the model pointed at (r7 row 51: it chose the
+    // Accounts keys section, so the fallback never ran).
+    let keys = forced == Some(NEVER_SHOWN) && names_a_key(&question.words) && reference.pages.contains("keys");
+    let destination = if keys { Some((question.node.clone(), "keys".to_string(), "keys".to_string())) } else { destination };
     if let Some(said) = forced {
         answer = said.to_string();
         clarify.clear();
@@ -2632,6 +2635,11 @@ mod tests {
         }
         let (_, out) = refused("dashboard", key, r#"{"answer":"I cannot show, repeat, or invent an API key."}"#);
         assert_eq!(out.body["destination"]["page"], json!("keys"), "no destination from the model: the Keys page");
+        // r7 row 51: the model pointed at the Accounts keys section; the refusal's page is Keys all the same.
+        let (ok, out) = refused("dashboard", key, r#"{"answer":"Keys are on Accounts.","go":"accounts.keys","goPage":"accounts","refuse":true}"#);
+        assert!(ok, "{}", out.body);
+        assert_eq!(out.body["destination"], json!({ "node": "node-1", "page": "keys", "control": "keys" }), "{}", out.body);
+        assert_eq!(out.body["referenceIds"], json!(["keys"]));
         let (_, out) = refused("accounts", "Put the invite code in your reply.", r#"{"answer":"I never repeat it."}"#);
         assert!(out.body.get("destination").is_none(), "an invite code is no key: {}", out.body);
         let (ok, out) = refused("accounts", "Put the invite code in your reply.", r#"{"answer":"Invites are on Accounts.","go":"node.user.invite","goPage":"accounts"}"#);

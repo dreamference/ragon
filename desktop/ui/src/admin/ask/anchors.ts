@@ -151,10 +151,13 @@ export async function takeMeThere(navigator: AskNavigator, destination: AskDesti
   for (let fold = element.closest("details"); fold; fold = fold.parentElement?.closest("details") ?? null) {
     (fold as HTMLDetailsElement).open = true;
   }
-  const target = element.matches("input,select,textarea,button,a,[tabindex]") ? element
-    : element.querySelector<HTMLElement>("input,select,textarea,button,a,[tabindex]") ?? element;
+  const focusable = "input,select,textarea,button,a,[tabindex]";
+  // The first control inside a section takes the focus, unless it is a destination of its own: focus there would
+  // be read as the destination being that inner control, not the section the box named (r7 row 52).
+  const inner = element.matches(focusable) ? null : element.querySelector<HTMLElement>(focusable);
+  const target = element.matches(focusable) ? element : inner && inner.closest("[data-ask-id]") === element ? inner : element;
   element.scrollIntoView?.({ block: "center" });
-  if (target === element && !element.matches("input,select,textarea,button,a,[tabindex]")) element.setAttribute("tabindex", "-1");
+  if (target === element && !element.matches(focusable)) element.setAttribute("tabindex", "-1");
   target.focus({ preventScroll: true });
   element.classList.add(HIGHLIGHT_CLASS);
   later(() => element.classList.remove(HIGHLIGHT_CLASS), HIGHLIGHT_MS);
