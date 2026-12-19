@@ -24,6 +24,22 @@ fn project_name(query: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(b))
 }
 
+// PyPI answers a non-canonical name with a redirect, and the transport treats any
+// redirect as a refusal that suspends the engine. Ask for the PEP 503 form instead.
+fn normalized_project(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for b in name.bytes() {
+        if matches!(b, b'-' | b'_' | b'.') {
+            if !out.ends_with('-') {
+                out.push('-');
+            }
+        } else {
+            out.push(b.to_ascii_lowercase() as char);
+        }
+    }
+    out
+}
+
 impl Provider for Registry {
     fn id(&self) -> &'static str {
         match self {
@@ -49,7 +65,10 @@ impl Provider for Registry {
                 ("from", &((u64::from(page(q)) - 1) * 10).to_string()),
             ]),
             Self::PyPi if page(q) == 1 && project_name(query) => {
-                ctx.get(&format!("https://pypi.org/pypi/{query}/json"))
+                ctx.get(&format!(
+                    "https://pypi.org/pypi/{}/json",
+                    normalized_project(query)
+                ))
             }
             Self::PyPi => return Ok(None),
         };
@@ -145,6 +164,28 @@ mod tests {
             .build()
             .unwrap();
         assert_eq!(exact.url().as_str(), "https://pypi.org/pypi/pip/json");
+    }
+    #[test]
+    fn pypi_is_asked_for_the_canonical_name_because_a_redirect_would_suspend_it() {
+        let ctx = EngineCtx::new(Default::default()).unwrap();
+        for (typed, canonical) in [
+            ("Django", "django"),
+            ("typing_extensions", "typing-extensions"),
+            ("Zope.Interface", "zope-interface"),
+            ("a-_.b", "a-b"),
+        ] {
+            let url = Registry::PyPi
+                .request(&test_query(typed, 1), &ctx)
+                .unwrap()
+                .unwrap()
+                .build()
+                .unwrap();
+            assert_eq!(
+                url.url().as_str(),
+                format!("https://pypi.org/pypi/{canonical}/json"),
+                "{typed}"
+            );
+        }
     }
     #[test]
     fn registry_metadata_points_to_the_project() {
