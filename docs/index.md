@@ -7,7 +7,7 @@ description: Ragon is a coding agent on your own NVIDIA DGX Spark, AMD Ryzen AI 
 
 # Introduction
 
-Ragon is a coding agent on your own NVIDIA DGX Spark, AMD Ryzen AI Max machine or Apple silicon Mac. No cloud. It is an OpenAI Codex fork and open source under the AGPL.
+Ragon is an OpenAI Codex fork that runs entirely on a desk-side NVIDIA DGX Spark (or a compatible machine), with no cloud. It is open source under the AGPL.
 
 [Ragon product page →](https://ragon.dreamference.ai/) · The source is on [GitHub](https://github.com/dreamference/ragon).
 
