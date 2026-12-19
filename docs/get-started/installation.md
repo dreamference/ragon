@@ -88,7 +88,7 @@ Before installing a node in 0.9.10, you can check your hardware offline with `fi
 
 ## Updating a release {#updating-a-release}
 
-`ragon update` replaces the programs: `ragon`, its helpers (`ragon-search`, `ragon-fetch`, `ragon-code`, `ragon-docs`, the Signal bridge) and the desktop app. It does not change `ragon-admin`, the Python package on a node, so after `ragon update` on a node `ragon-admin --version` still shows the old release. To bring `ragon-admin` to the same release, run the release installer again; it installs the release's package into the node's existing Python environment:
+`ragon update` replaces the programs: `ragon`, its helpers (`ragon-search`, `ragon-fetch`, `ragon-code`, `ragon-docs`, the Signal bridge) and the desktop app. On a client or node it also fetches the release's copy of the plugin catalogue, checks it and places it next to the install folder; if that step fails, `ragon update` says so and, when the write failed, installs nothing. It does not change `ragon-admin`, the Python package on a node, so after `ragon update` on a node `ragon-admin --version` still shows the old release. To bring `ragon-admin` to the same release, run the release installer again; it installs the release's package into the node's existing Python environment:
 
 ```bash
 curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role node

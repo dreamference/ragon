@@ -43,6 +43,13 @@ ragon-admin remote peers      # the devices that have joined
 longer reach the DGX Spark. `ragon-admin remote remove` takes the relay and the tunnel down but keeps your
 enrolments; add `--purge` to delete everything.
 
+On a Mac or Windows primary, where `ragon-admin` is not installed, the same three steps are
+`ragon node remote setup <the relay box's DNS name> [--ssh <alias>] [--yes]`, `ragon node remote status`
+and `ragon node remote remove [--purge] [--yes]`. They do what the `ragon-admin remote` commands do and
+can be run again at any time. The box's name must be a DNS name: an IP address is refused. `remove` without
+`--purge` keeps the control plane, the certificate authority and every enrolment; with `--purge` they go too,
+and the authority is taken out of the machine's trust store.
+
 Nothing in remote access stores an address for a device: `ragon` and `ragon-admin` find the DGX Spark by
 its name in the overlay every time.
 
