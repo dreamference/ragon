@@ -169,6 +169,9 @@ ACCOUNT_PREFIXES: Final[tuple[str, ...]] = (
     "/ragon/v1/bindings",
     "/ragon/v1/nodes",
     "/ragon/v1/usage",
+    "/ragon/v1/plugins.git",
+    "/backend-api/ps/plugins",
+    "/backend-api/plugins/featured",
 )
 
 RUN_FILE: Final[str] = "run.json"

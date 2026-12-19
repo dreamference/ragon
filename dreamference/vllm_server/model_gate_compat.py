@@ -69,9 +69,6 @@ EMPTY_LIST_TAILS: Final[tuple[str, ...]] = (
     "connectors",
     "connectors/directory/list",
     "plugins",
-    "plugins/list",
-    "plugins/featured",
-    "plugins/installed",
 )
 EMPTY_SETTINGS_TAILS: Final[tuple[str, ...]] = ("settings/user",)
 # The reset credits a usage reader lists (GET only; `.../consume` stays unknown): with unlimited
