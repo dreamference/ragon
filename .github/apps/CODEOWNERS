@@ -715,3 +715,4 @@
 /ragon-rs/web/tests/public_wiring.rs @dreamference/web
 /desktop/ui/src/slowerMode.ts                @dreamference/desktop
 /desktop/ui/src/slowerMode.test.ts           @dreamference/desktop
+/tests/test_ask_conformance_fixture.py        @dreamference/quality

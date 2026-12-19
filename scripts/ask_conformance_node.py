@@ -449,6 +449,9 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         help=f"the second node's ragon-admin, or {AUTO} for the rig's own",
     )
+    parser.add_argument(
+        "--teardown", action="store_true", help="with --stop: also remove the second node's home"
+    )
     parser.add_argument("--remote-reach", action="store_true", help="also print $remote_url")
     parser.add_argument("--member-name", default=MEMBER_NAME)
     parser.add_argument("--sshd", default=SSHD)
@@ -456,7 +459,9 @@ def main(argv: list[str] | None = None) -> int:
     options.home = options.home.resolve()
     if options.stop:
         stop(options.home)
-        stop(stage_a.member_home(options.home))
+        if options.teardown:
+            # The run's end: the second node is a throwaway, so its home goes (a marked one only).
+            remove_member(options.home)
         return 0
     if not (options.url and options.log and options.serve):
         parser.error("--url, --log and --serve are needed to rebuild")
