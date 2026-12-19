@@ -362,6 +362,8 @@
 /dreamference/chat/telegram_bridge_sidecar.py   @dreamference/messengers
 /tests/test_telegram_bridge_sidecar.py          @dreamference/messengers
 /scripts/messenger_live/                        @dreamference/messengers
+/scripts/messenger_acceptance.py                @dreamference/messengers
+/tests/test_messenger_acceptance.py             @dreamference/messengers
 
 # Night Shift
 /dreamference/night_shift/                      @dreamference/night-shift

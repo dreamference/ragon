@@ -34,3 +34,18 @@ A message becomes a chat on the node, like [Telegram](telegram.md). Approvals ap
 | `ragon chat kakao users` | Lists the paired users. |
 | `ragon chat kakao remove <key>` | Removes one user. |
 | `ragon chat kakao off` | Turns KakaoTalk off. |
+
+## The shared relay (no relay box)
+
+Kakao has to reach your node from the internet. Without a relay box of your own, the shared relay run by the Ragon project can carry it; it is off unless you turn it on.
+
+### What the shared relay reads
+
+The shared relay run by the Ragon project reads your KakaoTalk messages and the answers while it passes them on. It stores none of them. Use your own relay box to keep them from it.
+
+In plain words: the shared relay ends the connection with Kakao for the project's names, so every KakaoTalk message to your node, and every answer back, is plain text inside the relay's process for a moment. It also sees the name called, the time, the sizes and the address of Kakao's servers. It writes none of that to disk and its logs hold counts only, but whoever runs the relay, or anyone who takes over its host, can read those messages while they pass, and a change to the relay's code could keep them. It then sends them on to your node over your node's own outbound tunnel. That is the project's choice for users with no relay box, and the cost is stated here, not softened.
+
+- `ragon chat kakao relay on` shows that sentence, asks you to type `yes`, and refuses to go on without it. Nothing connects before that.
+- `ragon chat kakao relay status` repeats it.
+- `ragon chat kakao relay off` ends the relay and frees your name.
+
