@@ -196,6 +196,15 @@ fn html_challenge(bytes: &[u8]) -> bool {
         return false;
     }
     let lower = String::from_utf8_lossy(bytes).to_ascii_lowercase();
+    // A feed is data: its channel title echoes the query and its items quote
+    // headlines, so the marker text in it is not a challenge page.
+    let head = &lower[..lower.floor_char_boundary(512)];
+    if ["<rss", "<feed", "<pubmedarticleset"]
+        .iter()
+        .any(|root| head.contains(root))
+    {
+        return false;
+    }
     [
         "anomaly-modal",
         "cf-chl-",
@@ -295,6 +304,14 @@ mod credential_tests {
         ));
         assert!(!html_challenge(br#"{"snippet":"verify you are human"}"#));
         assert!(!html_challenge(br#"<a href="/result">Card</a>"#));
+    }
+
+    #[test]
+    fn a_news_feed_that_quotes_a_marker_phrase_is_not_a_challenge() {
+        let rss = br#"<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>"verify you are human" - Google News</title><item><title>Why sites ask you to verify you are human</title></item></channel></rss>"#;
+        assert!(!html_challenge(rss));
+        let atom = br#"<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom"><entry><summary>a g-recaptcha study</summary></entry></feed>"#;
+        assert!(!html_challenge(atom));
     }
 
     #[test]
