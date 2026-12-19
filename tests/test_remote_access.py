@@ -378,10 +378,12 @@ def test_the_ca_scope_is_the_parent_of_the_box_name_unless_set():
     assert RemoteSettings.default_ca_scope("dreamference.ai") == "dreamference.ai"
     assert RemoteSettings.in_scope("remote.dreamference.ai", "dreamference.ai")
     assert not RemoteSettings.in_scope("remote.dreamference.ai.evil.org", "dreamference.ai")
-    assert RemoteCertificateAuthority.constraints(["remote.dreamference.ai", "relay.dreamference.ai"]) == (
-        "critical,permitted;DNS:remote.dreamference.ai,permitted;DNS:relay.dreamference.ai"
-    )
-    assert RemoteCertificateAuthority.hosts(["Remote.X.org.", "remote.x.org", ""]) == ["remote.x.org"]
+    assert RemoteCertificateAuthority.constraints(
+        ["remote.dreamference.ai", "relay.dreamference.ai"]
+    ) == ("critical,permitted;DNS:remote.dreamference.ai,permitted;DNS:relay.dreamference.ai")
+    assert RemoteCertificateAuthority.hosts(["Remote.X.org.", "remote.x.org", ""]) == [
+        "remote.x.org"
+    ]
 
 
 def test_a_box_outside_the_given_scope_is_refused(seams, capsys):
@@ -1399,6 +1401,69 @@ def test_remote_access_setup_inputs_refuses_an_ssh_destination_that_is_an_addres
 def test_setup_wants_a_dns_name(seams, name):
     assert RemoteAccess.setup(name, yes=True) == 2
     assert seams == []
+
+
+UNSAFE_HOSTS = [
+    ("ragon-ab.netbird.selfhosted", "starts with ragon-"),
+    ("mightling-ab.example.org", "starts with ragon- or mightling-"),
+    ("netbird.selfhosted", "is the overlay domain"),
+    ("vpn.netbird.selfhosted", "lies under the overlay domain"),
+    ("VPN.NetBird.Selfhosted.", "lies under the overlay domain"),
+    ("b\u00fccher.netbird.selfhosted", "lies under the overlay domain"),
+    ("xn--bcher-kva.netbird.selfhosted", "lies under the overlay domain"),
+    ("203.0.113.7", "IP address"),
+    ("2001:db8::1", "IP address"),
+    ("[2001:db8::1]", "IP address"),
+    ("localhost", "single label"),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("host,rule", UNSAFE_HOSTS)
+def test_an_unsafe_management_host_is_refused_by_setup_naming_its_rule(seams, capsys, host, rule):
+    assert RemoteAccess._setup_inputs(host, None, None) == (None, 2)
+    out = capsys.readouterr().out
+    assert (rule in out and "Nothing was set up" in out) or "is not a DNS name" in out
+    assert seams == []
+
+
+@pytest.mark.parametrize("host,rule", UNSAFE_HOSTS[:8])
+def test_the_one_host_rule_names_each_rule(host, rule):
+    assert rule in (RemoteSettings.unsafe_host_reason(host) or "")
+
+
+def test_the_one_host_rule_knows_the_bundles_own_overlay_domain():
+    assert "lies under the overlay domain mesh.example.org" in RemoteSettings.unsafe_host_reason(
+        "hub.mesh.example.org", ("mesh.example.org",)
+    )
+    assert "lies above the overlay domain mesh.example.org" in RemoteSettings.unsafe_host_reason(
+        "example.org", ("mesh.example.org.",)
+    )
+    for good in (
+        "relay.example.org",
+        "Relay.Example.Org.",
+        "remote.dreamference.ai",
+        "b\u00fccher.example.org",
+    ):
+        assert RemoteSettings.unsafe_host_reason(good, ("mesh.example.org",)) is None, good
+
+
+def test_the_relay_name_and_the_bundle_refuse_the_same_hosts(monkeypatch, capsys):
+    monkeypatch.setattr(RemoteSettings, "read", classmethod(lambda cls: {"dns_name": BOX}))
+    assert RemoteAccess.certificate_relay(name="relay.netbird.selfhosted") == 2
+    assert "lies under the overlay domain" in capsys.readouterr().out
+    minted = []
+    monkeypatch.setattr(
+        RemoteControlPlane, "setup_key", classmethod(lambda cls, *a, **k: minted.append(a))
+    )
+    for dns_name, rule in (
+        ("hub.netbird.selfhosted", "lies under"),
+        ("203.0.113.7", "IP address"),
+    ):
+        record = {"dns_name": dns_name, "overlay_name": "ragon-ab.netbird.selfhosted"}
+        assert RemoteAccess.bundle(record, "t", "ab", "c") is None
+        out = capsys.readouterr().out
+        assert "management host" in out and rule in out and "no bundle was made" in out
+    assert minted == [], "no setup key was minted for a refused host"
 
 
 def test_setup_refuses_on_a_machine_that_is_not_a_node(seams, monkeypatch):
@@ -3056,5 +3121,10 @@ def test_the_new_ca_permits_only_the_control_plane_and_the_relay_hosts():
     assert RemoteCertificateAuthority.ensure([BOX, "relay.example.org"])
     for name in (BOX, "relay.example.org"):
         assert RemoteCertificateAuthority.permits(name), name
-    for name in ("example.org", "other.example.org", "netbird.selfhosted", "ragon-1.netbird.selfhosted"):
+    for name in (
+        "example.org",
+        "other.example.org",
+        "netbird.selfhosted",
+        "ragon-1.netbird.selfhosted",
+    ):
         assert not RemoteCertificateAuthority.permits(name), name
