@@ -248,6 +248,8 @@ def test_windows_platform_keeps_legacy_scheduler_path_until_phase_12(
     codex_home = tmp_path / "win-home"
     monkeypatch.setenv("CODEX_HOME", str(codex_home))
     monkeypatch.setattr("sys.platform", "win32")
+    # shutil.which reads the Windows-only API under a win32 platform; macOS has none.
+    monkeypatch.setattr("shutil.which", lambda *_args, **_kwargs: None)
     commands = _mock_systemctl(monkeypatch)
     monkeypatch.setattr(NightShiftScheduler, "lingering", classmethod(lambda cls: True))
 
