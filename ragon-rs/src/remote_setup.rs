@@ -113,7 +113,7 @@ impl stage::Processes for Supervised {
         // again after the stage's Ok. The stop is asked for whatever the state file says: one
         // waiting to restart reads as not running and only the request holds it.
         switch::switch(&self.state, &[TUNNEL_SIDECAR], false)?;
-        switch::stop(&self.state, TUNNEL_SIDECAR, SIDECAR_WAIT).map(drop)
+        held(&self.state, TUNNEL_SIDECAR)
     }
 
     fn start_supervised(&mut self) -> Result<(), String> {
@@ -143,7 +143,7 @@ impl stage::Processes for Supervised {
             let _ = child.kill();
             let _ = child.wait();
         }
-        switch::stop(&self.state, SERVER_SIDECAR, SIDECAR_WAIT)?;
+        held(&self.state, SERVER_SIDECAR)?;
         self.port_free()
     }
 }
@@ -172,6 +172,18 @@ impl box_deploy::Registry for Registry {
             return Err(format!("{url}: {}", response.status()));
         }
         Ok(response.bytes().map_err(|e| e.to_string())?.to_vec())
+    }
+}
+
+/// Stops a sidecar and holds it: Ok only once the supervisor took the request and the process
+/// ended. Setup never goes on without the supervisor: a request nobody took may still be taken
+/// late, and the tunnel must be held while the control plane makes its owner.
+fn held(state: &Path, id: &str) -> Result<(), String> {
+    match switch::stop(state, id, SIDECAR_WAIT)? {
+        switch::Stopped::Done => Ok(()),
+        switch::Stopped::NoSupervisor => Err(format!(
+            "the node's supervisor did not take the stop request for {id} (is the node running? `ragon server status`)"
+        )),
     }
 }
 

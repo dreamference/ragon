@@ -257,7 +257,7 @@ fn the_supervised_start_restarts_a_running_control_plane() {
 fn the_first_start_is_this_processes_child_and_never_outlives_the_stage() {
     let root = tempfile::tempdir().unwrap();
     let state = root.path().join("node");
-    std::fs::create_dir_all(&state).unwrap();
+    let _supervisor = FakeSupervisor::start(root.path(), &[SERVER_SIDECAR, TUNNEL_SIDECAR]);
     let log = root.path().join("first.log");
     let mut processes = Supervised { state, log: log.clone(), first: None };
     let command = control_plane::Command {
@@ -289,6 +289,11 @@ fn a_supervisor_that_does_not_answer_is_named() {
     assert!(late.contains("is the node running?"), "{late}");
     let refused = start_sidecar(&state, SERVER_SIDECAR).unwrap_err();
     assert!(refused.contains("did not take the start request"), "{refused}");
+    let mut processes = Supervised { state: state.clone(), log: root.path().join("first.log"), first: None };
+    let unheld = processes.stop_tunnel().unwrap_err();
+    assert!(unheld.contains("did not take the stop request for netbird-tunnel"), "setup never goes on unheld: {unheld}");
+    let unheld = processes.stop_server().unwrap_err();
+    assert!(unheld.contains("did not take the stop request for netbird-server"), "{unheld}");
     assert_eq!(state.read_dir().unwrap().count(), 1, "no request left behind");
 }
 
