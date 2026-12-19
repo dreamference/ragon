@@ -7,7 +7,7 @@ route to anything but this host: no federation, no URL previews, no push gateway
 can be reached, not because a setting says so. The host reaches it through a loopback proxy (two
 user units running systemd's own `systemd-socket-proxyd`), and the phone, on a node with remote
 access, through a TLS unit on the overlay address (a certificate for the node's overlay name from
-its own CA, `serve_on_overlay`), otherwise through `tailscale serve` in front of that proxy, under
+the node's per-node Matrix CA, `serve_on_overlay`), otherwise through `tailscale serve` in front of that proxy, under
 the node's tailnet name. That name is the Matrix server name, which is
 permanent (every account's id ends in it), so it is chosen once, kept in `matrix-admin.json`, and a
 later `start` refuses when Tailscale reports another one.
@@ -292,7 +292,7 @@ class MatrixHomeserver:
         Returns:
             bool: True when the homeserver is offered on the overlay.
         """
-        from dreamference.remote.remote_certificate_authority import RemoteCertificateAuthority
+        from dreamference.chat.matrix_certificate_authority import MatrixCertificateAuthority
 
         if cls._run(["socat", "-V"], timeout=30).returncode != 0:
             LOG.error(
@@ -306,9 +306,9 @@ class MatrixHomeserver:
                 "(`ragon-admin remote status`)?"
             )
             return False
-        issued = RemoteCertificateAuthority.ensure_certificate(TLS_CERTIFICATE_LABEL, [name])
+        issued = MatrixCertificateAuthority.ensure_certificate(TLS_CERTIFICATE_LABEL, [name])
         if issued is None:
-            LOG.error("❌ The node's CA could not issue the homeserver's certificate.")
+            LOG.error("❌ The node's Matrix CA could not issue the homeserver's certificate.")
             return False
         directory = pathlib.Path(cls.unit_dir())
         directory.mkdir(exist_ok=True, parents=True)
@@ -323,6 +323,10 @@ class MatrixHomeserver:
         if not all(cls._run(step, timeout=60).returncode == 0 for step in steps):
             LOG.error("❌ Could not start the TLS unit (systemd user units).")
             return False
+        _say(
+            "🔐 The phone must trust the homeserver's own CA (it signs only this name): "
+            f"{MatrixCertificateAuthority.ca_certificate()}"
+        )
         return True
 
     @classmethod
