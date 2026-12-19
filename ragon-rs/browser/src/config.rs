@@ -732,4 +732,32 @@ mod tests {
         std::fs::create_dir(&requirements).unwrap();
         assert!(BrowserConfig::load(home, &requirements).is_err());
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_settings_file_that_is_a_link_a_pipe_or_oversized_is_refused() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real.toml");
+        std::fs::write(&real, "key = \"value\"\n").unwrap();
+        assert!(read_document::<toml::Table>(&real).is_ok());
+        // A symbolic link to a valid file is not followed.
+        let link = dir.path().join("link.toml");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(read_document::<toml::Table>(&link).is_err());
+        // A FIFO is refused without blocking on a writer.
+        let fifo = dir.path().join("fifo.toml");
+        let c_path = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        // SAFETY: c_path is a valid NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+        assert!(read_document::<toml::Table>(&fifo).is_err());
+        // Exactly the limit is read; one byte more is refused.
+        let limit = 1024 * 1024;
+        let at_limit = dir.path().join("at-limit.toml");
+        std::fs::write(&at_limit, format!("#{}", "a".repeat(limit - 1))).unwrap();
+        assert!(read_document::<toml::Table>(&at_limit).is_ok());
+        let over = dir.path().join("over.toml");
+        std::fs::write(&over, format!("#{}", "a".repeat(limit))).unwrap();
+        assert!(read_document::<toml::Table>(&over).is_err());
+    }
 }
