@@ -62,6 +62,7 @@ STATE_LIMIT: Final[int] = 64 << 20
 CONFIG_LIMIT: Final[int] = 64 << 10
 CREATE_LIMIT: Final[int] = 1 << 20
 JOB_LIMIT_S: Final[float] = 3600.0
+STATUS_STEP_S: Final[float] = 5.0
 LIST_MAX: Final[int] = 100
 LIST_DEFAULT: Final[int] = 20
 PARENT: Final[str] = ".."
@@ -542,12 +543,85 @@ class CloudTasks:
 
     # -- the node job -----------------------------------------------------------------------
 
-    def expire(self, state: dict[str, Any]) -> None:
-        """End every task that has run past its limit as an error (kept in memory; saved on change)."""
+    def running_nodes(self) -> set[str]:
+        """The node ids currently holding an in-progress task (empty when off or unreadable)."""
+        if not self.enabled():
+            return set()
+        try:
+            state = self.load()
+        except (OSError, ValueError):
+            return set()
+        return {
+            task["node_id"]
+            for task in state["tasks"].values()
+            if isinstance(task, dict)
+            and task.get("status") == RUNNING
+            and isinstance(task.get("node_id"), str)
+        }
+
+    def note_restart(self) -> None:
+        """Pause in-progress task clocks across a primary restart until each node is seen again."""
+        if not self.enabled():
+            return
+        with contextlib.suppress(OSError, ValueError):
+            state = self.load()
+            changed = False
+            for task in state["tasks"].values():
+                if (
+                    isinstance(task, dict)
+                    and task.get("status") == RUNNING
+                    and task.get("paused_at") is None
+                ):
+                    task["paused_at"] = float(task.get("last_up_at", task["created_at"]))
+                    changed = True
+            if changed:
+                self.save(state)
+
+    def sync_away(self, away: set[str]) -> None:
+        """Pause expiry while a task's placed node is away, and resume when it returns (S25)."""
+        try:
+            state = self.load()
+        except (OSError, ValueError):
+            return
         now = self.clock()
         changed = False
         for task in state["tasks"].values():
-            if task["status"] in (PENDING, RUNNING) and now - task["created_at"] >= JOB_LIMIT_S:
+            if not isinstance(task, dict) or task.get("status") != RUNNING:
+                continue
+            if self._update_pause(task, task.get("node_id") in away, now):
+                changed = True
+        if changed:
+            self.save(state)
+
+    @staticmethod
+    def _update_pause(task: dict[str, Any], is_away: bool, now: float) -> bool:
+        """Update one running task's pause bookkeeping; True when the stored record changed."""
+        paused_at = task.get("paused_at")
+        if is_away:
+            if paused_at is not None:
+                return False
+            task["paused_at"] = float(task.get("last_up_at", task["created_at"]))
+            return True
+        if paused_at is not None:
+            task["paused_s"] = float(task.get("paused_s", 0.0)) + max(0.0, now - float(paused_at))
+            task["paused_at"] = None
+            task["last_up_at"] = now
+            return True
+        last_up = float(task.get("last_up_at", task["created_at"]))
+        if now - last_up >= STATUS_STEP_S:
+            task["last_up_at"] = now
+            return True
+        return False
+
+    def expire(self, state: dict[str, Any]) -> None:
+        """End every unpaused task that has run past its limit as an error (saved on change)."""
+        now = self.clock()
+        changed = False
+        for task in state["tasks"].values():
+            if task["status"] not in (PENDING, RUNNING) or task.get("paused_at") is not None:
+                continue
+            elapsed = now - float(task["created_at"]) - float(task.get("paused_s", 0.0))
+            if elapsed >= JOB_LIMIT_S:
                 task.update(
                     status=FAILED,
                     error="The node job did not finish in time.",
@@ -595,7 +669,15 @@ class CloudTasks:
             "report_secret": secret,
         }
         # Running before the hand-over, so a fast node's report is not refused as "not running".
-        task.update(status=RUNNING, node_id=node, updated_at=self.clock())
+        now = self.clock()
+        task.update(
+            status=RUNNING,
+            node_id=node,
+            updated_at=now,
+            last_up_at=now,
+            paused_at=None,
+            paused_s=0.0,
+        )
         self.save(state)
         accepted = await launch(node, job)
         self.settle(user, identifier, RUNNING if accepted else FAILED)
@@ -630,6 +712,15 @@ class CloudTasks:
             return 503, {
                 "error": {"message": "Cloud tasks are unavailable.", "code": "unavailable"}
             }
+        candidate = state["tasks"].get(identifier)
+        if (
+            isinstance(candidate, dict)
+            and candidate.get("status") == RUNNING
+            and candidate.get("node_id") == node_id
+            and candidate.get("paused_at") is not None
+            and hmac.compare_digest(candidate["report_digest"], digest(secret))
+        ):
+            self._update_pause(candidate, False, self.clock())
         self.expire(state)
         task = state["tasks"].get(identifier)
         if (
