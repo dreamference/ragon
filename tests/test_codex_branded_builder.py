@@ -2428,3 +2428,22 @@ def test_a_loopback_http_base_address_is_a_valid_backend_origin_and_nothing_else
     text = tests.read_text(encoding="utf-8")
     assert "a_non_loopback_http_effective_base_url_is_still_refused" in text
     assert "a_discovered_or_required_http_origin_is_refused_even_on_loopback" in text
+
+
+def test_the_export_has_one_workspace_root(stand_in_codex):
+    # desk and safegit carry their own `[workspace]` table for standalone builds; in the export
+    # that made several workspace roots and cargo refused every build.
+    crate = Path(builder_module.RAGON_CRATE_DIR)
+    for name in ("desk", "safegit", "other"):
+        (crate / name).mkdir()
+        (crate / name / "Cargo.toml").write_text(
+            f"# note\n[workspace]\n\n[package]\nname = \"{name}\"\n", encoding="utf-8"
+        )
+    export = stand_in_codex / "export"
+    assert CodexBrandedBuilder.prepare_source(str(export))
+    ragon = export / "codex-rs" / "ragon"
+    for name in ("desk", "safegit"):
+        text = (ragon / name / "Cargo.toml").read_text(encoding="utf-8")
+        assert "[workspace]" not in text
+        assert f'name = "{name}"' in text
+    assert "[workspace]" in (ragon / "other" / "Cargo.toml").read_text(encoding="utf-8")
