@@ -29,6 +29,7 @@ pub mod repo_notice;
 pub mod sidecar;
 pub mod store;
 pub mod telegram;
+pub mod wecom;
 pub mod wechat_ilink;
 pub mod wechat_media;
 
