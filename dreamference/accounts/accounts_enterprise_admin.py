@@ -193,10 +193,17 @@ class AccountsEnterpriseAdmin:
         if web_origin is not None:
             origin = EnterpriseProvider.check_url(web_origin.rstrip("/"), "web origin")
             if urllib.parse.urlsplit(origin).path:
-                raise EnterpriseError("bad-url", "The web origin has no path.")
+                raise EnterpriseError(
+                    "bad-url",
+                    "The web origin must be just scheme and host (for example https://ragon.example.org), without a "
+                    "path. Repeat the command with the path removed.",
+                )
             changes["web_origin"] = origin
         if not changes:
-            raise EnterpriseError("nothing", "Name what to set.")
+            raise EnterpriseError(
+                "nothing",
+                "Nothing to set. Give at least one of --issuer, --client-id, --label or --web-origin.",
+            )
         return changes
 
     @classmethod
@@ -214,7 +221,11 @@ class AccountsEnterpriseAdmin:
             try:
                 text = path.read_text()[: MAX_SECRET + 1]
             except (OSError, UnicodeDecodeError) as error:
-                raise EnterpriseError("secret", "The secret file cannot be read.") from error
+                raise EnterpriseError(
+                    "secret",
+                    f"The secret file {path} cannot be read ({error.__class__.__name__}). Check the path and that you"
+                    f" may read it, or pipe the secret in instead.",
+                ) from error
         elif sys.stdin.isatty():
             text = getpass.getpass("Client secret: ")
         else:
@@ -225,7 +236,11 @@ class AccountsEnterpriseAdmin:
     def checked_secret(cls, text: str) -> str:
         """The secret, once it is one non-empty line of bounded length."""
         if not text or len(text) > MAX_SECRET or NEWLINE in text:
-            raise EnterpriseError("secret", "The secret must be one non-empty line.")
+            raise EnterpriseError(
+                "secret",
+                f"The secret must be one non-empty line of at most {MAX_SECRET} characters. Copy it again without"
+                f" line breaks, or give it with --file.",
+            )
         return text
 
     @classmethod
@@ -240,14 +255,18 @@ class AccountsEnterpriseAdmin:
     def do_ca(cls, args: argparse.Namespace, state: AccountsEnterpriseStore) -> int:
         """`sso ca`."""
         if args.clear == (args.file is not None):
-            raise EnterpriseError("ca", "Give a PEM file, or --clear.")
+            raise EnterpriseError("ca", "Give exactly one of a PEM file (--file) or --clear.")
         pem = ""
         if args.file is not None:
             try:
                 pem = args.file.read_text()[:MAX_CA]
                 EnterpriseHttp.tls_context(pem)
             except (OSError, ValueError, ssl.SSLError) as error:
-                raise EnterpriseError("ca", "That is not a PEM certificate file.") from error
+                raise EnterpriseError(
+                    "ca",
+                    f"{args.file} is not a readable PEM certificate file (it must start with -----BEGIN "
+                    f"CERTIFICATE-----). Export the CA again as PEM, or use --clear to trust the system CAs.",
+                ) from error
         state.edit(ca=pem)
         cls.audit(state, "ca-staged")
         cls.say("✅ CA staged; discover and approve the endpoints again.")
@@ -259,7 +278,10 @@ class AccountsEnterpriseAdmin:
         del args
         config = state.staged_or_active()
         if config is None or not config["issuer"]:
-            raise EnterpriseError("not-configured", "Set the issuer first.")
+            raise EnterpriseError(
+                "not-configured",
+                "No issuer is set. Run `ragon-admin node sso set --issuer <https url>` first.",
+            )
         provider = EnterpriseProvider(EnterpriseHttp(AccountsEnterpriseFlow.airgapped))
         found = provider.discover(config["issuer"], config["ca"])
         if found != config["endpoints"]:
@@ -309,7 +331,10 @@ class AccountsEnterpriseAdmin:
             or not config["sealed_secret"]
         ):
             raise EnterpriseError(
-                "not-configured", "Set the issuer, client ID and secret and approve the endpoints."
+                "not-configured",
+                "The settings are not complete. Run `ragon-admin node sso show` to see what is missing: "
+                "set the issuer and client ID (`sso set`), stage the secret (`sso secret`), "
+                "then `sso endpoints` and `sso approve`.",
             )
         ticket = state.make_ticket(config["revision"])
         redirect = AccountsEnterpriseFlow.redirect_uri(config, state.accounts.primary_name)
