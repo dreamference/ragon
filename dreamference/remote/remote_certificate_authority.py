@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Final
 
 from dreamference.config.file_lock import FileLock
+from dreamference.node.service_key import set_windows_acl
 from dreamference.remote.remote_settings import RemoteSettings
 
 # Failures go to standard error through this logger; the console-facing `RemoteAccess` prints
@@ -115,6 +116,7 @@ class RemoteCertificateAuthority:
         folder = cls.ca_key().parent
         folder.mkdir(parents=True, exist_ok=True)
         folder.chmod(0o700)
+        set_windows_acl(folder, private=True)
         return cls._make(hosts, cls.ca_key(), cls.ca_certificate())
 
     @classmethod
@@ -159,6 +161,7 @@ class RemoteCertificateAuthority:
             LOG.error(f"❌ openssl could not make the node's CA: {result.stderr.strip()[:300]}")
             return False
         key.chmod(0o600)
+        set_windows_acl(key, private=True)
         return True
 
     @classmethod
@@ -314,6 +317,7 @@ class RemoteCertificateAuthority:
         folder = RemoteSettings.path("certs")
         folder.mkdir(parents=True, exist_ok=True)
         folder.chmod(0o700)
+        set_windows_acl(folder, private=True)
         key, request, certificate = (
             folder / f"{label}.key",
             folder / f"{label}.csr",
@@ -343,6 +347,7 @@ class RemoteCertificateAuthority:
             LOG.error(f"❌ openssl could not make the {label} key: {made.stderr.strip()[:300]}")
             return None
         new_key.chmod(0o600)
+        set_windows_acl(new_key, private=True)
         extensions = "\n".join(
             [
                 "subjectAltName=" + ",".join(f"DNS:{name}" for name in names),
