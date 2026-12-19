@@ -378,10 +378,12 @@ def test_the_ca_scope_is_the_parent_of_the_box_name_unless_set():
     assert RemoteSettings.default_ca_scope("dreamference.ai") == "dreamference.ai"
     assert RemoteSettings.in_scope("remote.dreamference.ai", "dreamference.ai")
     assert not RemoteSettings.in_scope("remote.dreamference.ai.evil.org", "dreamference.ai")
-    assert RemoteCertificateAuthority.constraints(["remote.dreamference.ai", "relay.dreamference.ai"]) == (
-        "critical,permitted;DNS:remote.dreamference.ai,permitted;DNS:relay.dreamference.ai"
-    )
-    assert RemoteCertificateAuthority.hosts(["Remote.X.org.", "remote.x.org", ""]) == ["remote.x.org"]
+    assert RemoteCertificateAuthority.constraints(
+        ["remote.dreamference.ai", "relay.dreamference.ai"]
+    ) == ("critical,permitted;DNS:remote.dreamference.ai,permitted;DNS:relay.dreamference.ai")
+    assert RemoteCertificateAuthority.hosts(["Remote.X.org.", "remote.x.org", ""]) == [
+        "remote.x.org"
+    ]
 
 
 def test_a_box_outside_the_given_scope_is_refused(seams, capsys):
@@ -3064,5 +3066,10 @@ def test_the_new_ca_permits_only_the_control_plane_and_the_relay_hosts():
     assert RemoteCertificateAuthority.ensure([BOX, "relay.example.org"])
     for name in (BOX, "relay.example.org"):
         assert RemoteCertificateAuthority.permits(name), name
-    for name in ("example.org", "other.example.org", "netbird.selfhosted", "ragon-1.netbird.selfhosted"):
+    for name in (
+        "example.org",
+        "other.example.org",
+        "netbird.selfhosted",
+        "ragon-1.netbird.selfhosted",
+    ):
         assert not RemoteCertificateAuthority.permits(name), name
