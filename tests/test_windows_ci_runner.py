@@ -125,3 +125,12 @@ def test_a_second_instance_keeps_the_first_able_to_log_on() -> None:
         in text
     )
     assert "sc.exe" not in text
+
+
+def test_the_setup_never_clears_the_folder_of_another_runner_service() -> None:
+    # A second instance named differently but left on the default folder would remove the first
+    # instance's live runner folder: the set-up refuses first.
+    text = (RUNNER_DIR / "setup.ps1").read_text()
+    guard = text.index("is the folder of the runner service")
+    assert guard < text.index("Remove-Item -Recurse -Force $RunnerDir")
+    assert '$_.Name -ne $service -and $_.PathName' in text
