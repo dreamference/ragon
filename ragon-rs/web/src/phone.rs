@@ -27,6 +27,17 @@ pub const PHONE_JS: &str = include_str!("../static/phone.js");
 pub const INTERNET_MARKER: &str = "phone-internet";
 /// The marker naming the primary's loopback address (`127.0.0.1:PORT`) for cloud tasks.
 pub const PRIMARY_MARKER: &str = "phone-primary";
+/// The internet-route risk sentence the page shows, and the only place it is written. RS15 owns the
+/// final wording (the remote-sessions docs and PUBLIC_WEB carry the same sentence word for word, a
+/// test there compares them); until then this is the stand-in. The page takes it from
+/// `/api/phone/route` and shows nothing else on the internet route when it is empty.
+pub const RISK_SENTENCE: &str = "You are on the internet route. Anyone who can sign in to this account can do from here what they can do on the LAN, including approvals and Full Access.";
+
+/// The risk sentence for a route: set on the internet route only, empty otherwise.
+pub fn risk_for(route: Route) -> &'static str {
+    if route == Route::Internet { RISK_SENTENCE } else { "" }
+}
+
 /// The longest prompt a phone may send.
 pub const PROMPT_MAX: usize = 16 << 10;
 
@@ -112,11 +123,18 @@ pub fn cloud_task_body(input: &Value) -> Result<Value, &'static str> {
     let environment = input.get("environment_id").and_then(Value::as_str).unwrap_or("");
     let prompt = input.get("prompt").and_then(Value::as_str).unwrap_or("");
     let branch = input.get("branch").and_then(Value::as_str).unwrap_or("main");
-    let id_ok = |s: &str| !s.is_empty() && s.len() <= 128 && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'));
+    // The primary's own rules (RS4, `model_gate_cloud.py`): an environment id is `[A-Za-z0-9_-]{1,64}`;
+    // a branch starts with a letter or digit and is `[A-Za-z0-9._/-]{1,200}` without `..`.
+    let id_ok = |s: &str| (1..=64).contains(&s.len()) && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
+    let branch_ok = |s: &str| {
+        (1..=200).contains(&s.len())
+            && s.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '/' | '_' | '-'))
+    };
     if !id_ok(environment) {
         return Err("environment_id is missing or not an id");
     }
-    if !id_ok(branch) || branch.contains("..") {
+    if !branch_ok(branch) || branch.contains("..") {
         return Err("branch is not a branch name");
     }
     if prompt.trim().is_empty() || prompt.len() > PROMPT_MAX {
@@ -204,6 +222,31 @@ mod tests {
         assert_eq!(decide(Route::Internet, true, false, true, false), Ok(()));
         assert_eq!(decide(Route::Lan, true, true, false, true), Err(Refusal::WatchOnly));
         assert_eq!(decide(Route::Lan, true, true, false, false), Ok(()));
+    }
+
+    #[test]
+    fn the_risk_sentence_belongs_to_the_internet_route_only() {
+        assert_eq!(risk_for(Route::Internet), RISK_SENTENCE);
+        assert!(!RISK_SENTENCE.is_empty());
+        assert_eq!(risk_for(Route::Lan), "");
+        assert_eq!(risk_for(Route::Overlay), "");
+        // One source: the page holds no copy of its own.
+        assert!(!PHONE_HTML.contains(RISK_SENTENCE) && !PHONE_JS.contains(RISK_SENTENCE));
+    }
+
+    #[test]
+    fn a_cloud_task_body_matches_the_primarys_rules() {
+        for bad in ["a.b", "a/b", &"e".repeat(65)] {
+            assert!(cloud_task_body(&json!({ "environment_id": bad, "prompt": "p" })).is_err(), "{bad}");
+        }
+        for bad in [".hidden", "-x", "/abs", "a..b", &"b".repeat(201)] {
+            assert!(cloud_task_body(&json!({ "environment_id": "e", "prompt": "p", "branch": bad })).is_err(), "{bad}");
+        }
+        assert!(cloud_task_body(&json!({ "environment_id": "env_1-a", "prompt": "p", "branch": "feat/x_1.2" })).is_ok());
+        let body = cloud_task_body(&json!({ "environment_id": "e", "prompt": "hi" })).unwrap();
+        assert_eq!(body["input_items"][0]["content"][0]["text"], "hi");
+        assert_eq!(body["input_items"][0]["type"], "message");
+        assert_eq!(body["input_items"][0]["role"], "user");
     }
 
     #[test]

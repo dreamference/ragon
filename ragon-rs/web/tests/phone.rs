@@ -153,7 +153,13 @@ async fn the_page_is_served_on_the_lan_and_the_overlay_and_the_internet_only_whe
     std::fs::write(server.config.state_dir.join(phone::INTERNET_MARKER), "").unwrap();
     let (status, body) = call(&server, by("internet", "GET", "/api/phone/route", Some(&cookie), Body::empty())).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["route"], "internet");
+    let told: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(told["route"], "internet");
+    assert_eq!(told["risk"], phone::RISK_SENTENCE, "the internet route carries the risk sentence");
+    let (_, lan) = call(&server, by("lan", "GET", "/api/phone/route", Some(&cookie), Body::empty())).await;
+    assert_eq!(serde_json::from_str::<Value>(&lan).unwrap()["risk"], "", "no risk sentence off the internet route");
+    let (_, script) = call(&server, by("internet", "GET", "/phone.js", Some(&cookie), Body::empty())).await;
+    assert!(script.contains("no risk notice"), "the page must refuse to open without the sentence");
     let (status, _) = call(&server, by("internet", "GET", "/phone", None, Body::empty())).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     // A client on the LAN cannot pose as the overlay or the LAN by a header: forwarded is internet.
@@ -190,7 +196,7 @@ async fn fake_primary() -> (String, tokio::sync::oneshot::Receiver<String>) {
                 break;
             }
         }
-        let answer = r#"{"task":{"id":"task_1"}}"#;
+        let answer = r#"{"task":{"id":"task_1"},"id":"task_1"}"#;
         stream
             .write_all(format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}", answer.len()).as_bytes())
             .await
@@ -216,7 +222,7 @@ async fn a_cloud_task_goes_to_the_primary_with_checked_fields_and_no_credential(
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     let (address, received) = fake_primary().await;
     std::fs::write(server.config.state_dir.join(phone::PRIMARY_MARKER), &address).unwrap();
-    for bad in [json!({ "environment_id": "e", "prompt": "" }), json!({ "environment_id": "a b", "prompt": "p" })] {
+    for bad in [json!({ "environment_id": "e", "prompt": "" }), json!({ "environment_id": "a b", "prompt": "p" }), json!({ "environment_id": "a.b", "prompt": "p" }), json!({ "environment_id": "e", "prompt": "p", "branch": ".x" })] {
         let (status, _) = call(&server, by("lan", "POST", "/api/phone/cloud-task", Some(&cookie), task(bad))).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
     }
@@ -230,6 +236,22 @@ async fn a_cloud_task_goes_to_the_primary_with_checked_fields_and_no_credential(
     assert_eq!(body["new_task"]["environment_id"], "env-1");
     assert_eq!(body["input_items"][0]["content"][0]["text"], "fix the build");
     assert!(!seen.contains("dropped"));
+    assert_eq!(body["new_task"]["branch"], "main");
+    // The primary's own refusal reaches the page with its status and its error shape (RS4: 429).
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    std::fs::write(server.config.state_dir.join(phone::PRIMARY_MARKER), listener.local_addr().unwrap().to_string()).unwrap();
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut buffer = [0u8; 8192];
+        let _ = stream.read(&mut buffer).await;
+        let answer = r#"{"error":{"message":"Too many tasks.","code":"too_many_tasks"}}"#;
+        let _ = stream
+            .write_all(format!("HTTP/1.1 429 Too Many Requests\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}", answer.len()).as_bytes())
+            .await;
+    });
+    let (status, answer) = call(&server, by("lan", "POST", "/api/phone/cloud-task", Some(&cookie), task(json!({ "environment_id": "env-1", "prompt": "p" })))).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{answer}");
+    assert_eq!(serde_json::from_str::<Value>(&answer).unwrap()["error"]["code"], "too_many_tasks");
 }
 
 #[tokio::test]
