@@ -170,7 +170,11 @@ mod tests {
             // A release export has no desktop sources; the checkout runs the comparison.
             return;
         };
-        let block = text.split("export const PROJECT_FILES = [").nth(1).and_then(|rest| rest.split("] as const").next()).unwrap();
+        // The window no longer carries a copy of the list (it opens every folder in the Work view);
+        // when it does not, there is nothing to compare.
+        let Some(block) = text.split("export const PROJECT_FILES = [").nth(1).and_then(|rest| rest.split("] as const").next()) else {
+            return;
+        };
         let window: Vec<&str> = block.lines().filter_map(|line| line.trim().strip_prefix('"')?.split('"').next()).collect();
         assert_eq!(window, PROJECT_FILES.to_vec());
     }
