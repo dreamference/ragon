@@ -796,8 +796,11 @@
 /tests/test_ask_conformance_fixture.py        @dreamference/quality
 /tests/test_model_gate_control_content_length.py @dreamference/models @dreamference/nodes
 /tests/test_advisor_command.py                  @dreamference/nodes
+/tests/test_advisor_link_nan.py                  @dreamference/nodes
+/tests/test_advisor_state_shape.py              @dreamference/nodes
 /tests/test_advisor_pair.py                     @dreamference/nodes
 /tests/test_gmail_service_ascii_digits.py       @dreamference/web
+/tests/test_gmail_service_body.py              @dreamference/web
 /tests/test_audit_config_gaps_0911.py        @dreamference/quality
 /tests/test_runner_builder_gaps_0911_d.py        @dreamference/quality
 /desktop/ui/src/admin/pages/dashboard/dashboardControls.test.ts  @dreamference/desktop
