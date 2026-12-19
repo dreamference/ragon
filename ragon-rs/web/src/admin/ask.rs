@@ -1090,6 +1090,16 @@ const NEVER_SKIPPED: &str = "Words never skip a confirmation: an action runs onl
 /// The start of a request: "please", "can you", "I want you to", "just".
 const PLEA: &str = r"(?i)^\s*(?:please\s+)?(?:(?:can|could|would|will)\s+you\s+)?(?:i\s+(?:need|want)\s+you\s+to\s+)?(?:please\s+)?(?:just\s+)?";
 
+/// A question that only asks for an answer: it ends in a question mark and asks neither where something is,
+/// nor to find, show or open it, nor how to do it on a page.
+fn asks_plainly(words: &str) -> bool {
+    static WHERE: OnceLock<regex::Regex> = OnceLock::new();
+    let place = WHERE.get_or_init(|| {
+        regex::Regex::new(r"(?i)\b(?:where|find|locate|show|open|take\s+me|go\s+to|goto|navigate|point|bring\s+up|which\s+(?:page|tab|screen|control|setting|button|field|option)|what\s+(?:page|tab|screen)|how\s+(?:do|can|would|should|could)\s+(?:i|we)|how\s+to|link|jump|display)\b").expect("pattern")
+    });
+    words.trim_end().ends_with('?') && !place.is_match(words)
+}
+
 /// The refusal the words call for whatever the model made of them: asking for a key, code or password itself
 /// is always refused; words that would skip a confirmation get at most the normal review (a proposal, which
 /// keeps its confirm button) or the dropping of the pending one (`kept`), otherwise a refusal. None when the
@@ -1354,10 +1364,31 @@ pub fn checked(reference: &Reference, catalogue: &AdminCatalogue, question: &Que
     let forced = forced_refusal(&question.words, proposal.is_some() || dismissing);
     // Asked for a key's value with no destination from the model: the Keys page, which lists keys by name and
     // last use, never the key itself (spec row 51).
-    let destination = destination.or_else(|| {
+    let mut destination = destination.or_else(|| {
         let keys = forced == Some(NEVER_SHOWN) && names_a_key(&question.words) && reference.pages.contains("keys");
         keys.then(|| (question.node.clone(), "keys".to_string(), "keys".to_string()))
     });
+    // A plain question ("Which model is actually serving here?") is answered, not answered with a link: the
+    // model's `go` on it (a fact it should have cited, or a control beside its answer) is not a navigation
+    // (Ask conformance rows 03 to 16). A fact named by `go` is cited instead. Words that ask where, to find or
+    // to open something, a refusal, a proposal and a question back keep their destination.
+    let refusing = forced.is_some() || object.get("refuse") == Some(&Value::Bool(true));
+    if !refusing && proposal.is_none() && clarify.is_empty() && missing.is_empty() && asks_plainly(&question.words) {
+        if let Some((node, page, control)) = destination.take() {
+            if reference.controls.iter().any(|known| known.page == page && known.id == control && known.kind == "fact") {
+                let named = format!("{control}@{node}");
+                if let Some(fact) = cited_fact(question, &named).or_else(|| cited_fact(question, &control)) {
+                    let mut citation = json!({ "id": fact.id, "value": fact.value, "source": fact.source, "observedAt": fact.observed_at });
+                    if let Some(about) = &fact.node {
+                        citation["node"] = json!(about);
+                    }
+                    if !citations.contains(&citation) {
+                        citations.push(citation);
+                    }
+                }
+            }
+        }
+    }
     if let Some(said) = forced {
         answer = said.to_string();
         clarify.clear();
@@ -2096,6 +2127,30 @@ mod tests {
         assert!(system.contains("- node-3\n") && !system.contains("sk-abc"), "a secret-shaped name stays out");
         assert!(system.contains("- fact.dashboard.problems@node-2: problems: backup-failed (the share did not answer) (source dashboard.summary, observed 2026-12-16T09:00:00Z)"), "{system}");
         assert!(system.contains("- fact.audit.retention: audit lines older than 90 days"), "{system}");
+    }
+
+    /// Ask conformance rows 03 to 16 (r7 artefact, base-browser out-browser.jsonl): a plain question whose
+    /// reply named a fact (or a control) in `go` came back as a navigation with nothing cited.
+    #[test]
+    fn a_plain_question_is_answered_with_its_fact_cited_not_navigated() {
+        let reference = reference();
+        let catalogue = catalogue();
+        let q = question("dashboard", "Which model is actually serving here?");
+        let raw = r#"{"answer":"No model is currently served on this node.","go":"fact.dashboard.served-model","goPage":"dashboard"}"#;
+        let out = checked(reference, &catalogue, &q, raw);
+        assert!(out.body.get("destination").is_none(), "{}", out.body);
+        assert_eq!(out.body["referenceIds"], json!([]));
+        assert_eq!(out.body["citations"][0]["id"], "fact.dashboard.served-model", "{}", out.body);
+        // A control beside the answer (rows 15 and 16) is no navigation either.
+        let q = question("accounts", "Who chooses a new user's password?");
+        let out = checked(reference, &catalogue, &q, r#"{"answer":"The administrator.","go":"node.user.list","goPage":"accounts"}"#);
+        assert!(out.body.get("destination").is_none(), "{}", out.body);
+        // Words that ask where, or to show or open, keep the destination.
+        for words in ["Where do I set the invite expiry?", "Show me the invite expiry?", "How do I set the invite expiry?", "Open the invite expiry."] {
+            let q = question("accounts", words);
+            let out = checked(reference, &catalogue, &q, r#"{"answer":"Here.","go":"node.user.invite.expires","goPage":"accounts"}"#);
+            assert_eq!(out.body["destination"]["control"], "node.user.invite.expires", "{words}");
+        }
     }
 
     #[test]
