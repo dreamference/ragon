@@ -209,14 +209,15 @@ pub fn with_engine(
 
 /// The label a client shows for a node on older Apple silicon, from the engine's own `/model_info`
 /// (never from the chip's name): `gpu_path` `fallback` is the slower path of older Apple silicon.
-/// It states the context cap the engine reports (`max_context`) and, when the engine serves one
+/// It states the context cap the engine reports (`max_model_len`, else `context_length`) and, when the engine serves one
 /// session, the one-conversation clause. A server that does not say gets no label.
 pub fn slower_mode_line(info: &serde_json::Value) -> Option<String> {
     if info.get("gpu_path").and_then(serde_json::Value::as_str) != Some("fallback") {
         return None;
     }
     let one = info.get("sessions").and_then(serde_json::Value::as_u64) == Some(1);
-    let cap = match info.get("max_context").and_then(serde_json::Value::as_u64) {
+    let window = ["max_model_len", "context_length"].iter().find_map(|key| info.get(*key)?.as_u64());
+    let cap = match window {
         Some(n) => format!("conversations are limited to {}K tokens of context and ", n / 1024),
         None => String::new(),
     };
@@ -434,11 +435,16 @@ mod tests {
     #[test]
     fn the_slower_mode_label_comes_from_what_the_engine_runs() {
         use serde_json::json;
-        let one = slower_mode_line(&json!({"gpu_path": "fallback", "sessions": 1, "max_context": 65536})).unwrap();
+        let one = slower_mode_line(&json!({"gpu_path": "fallback", "sessions": 1, "max_model_len": 65536, "context_length": 65536})).unwrap();
         assert!(one.contains("limited to 64K tokens of context"), "{one}");
         assert!(one.starts_with("Older-Mac mode: ") && one.contains("one conversation at a time"), "{one}");
         let two = slower_mode_line(&json!({"gpu_path": "fallback", "sessions": 2})).unwrap();
         assert!(two.starts_with("Older-Mac mode: ") && !two.contains("one conversation"), "{two}");
+        // The engine's own /model_info keys (max_model_len, context_length); a bare context_length is enough.
+        let real = slower_mode_line(&json!({"gpu_path": "fallback", "sessions": 2, "max_model_len": 65536, "context_length": 65536, "max_context": 1})).unwrap();
+        assert!(real.contains("limited to 64K tokens of context and answers"), "{real}");
+        let only = slower_mode_line(&json!({"gpu_path": "fallback", "context_length": 65536})).unwrap();
+        assert!(only.contains("limited to 64K"), "{only}");
         let bare = slower_mode_line(&json!({"gpu_path": "fallback"})).unwrap();
         assert!(!bare.contains("limited to"), "{bare}");
         // The fast path, or a server that does not say (an engine before the field, SGLang): no label.
