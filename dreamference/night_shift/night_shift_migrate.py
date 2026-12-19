@@ -85,7 +85,10 @@ class NightShiftMigrate:
 
     @classmethod
     def lock_held(cls, lock_path: Path) -> bool:
-        """Checks `/proc/locks` for an active flock on `lock_path` without taking the lock."""
+        """Checks `/proc/locks` for an active flock on `lock_path` without taking the lock.
+
+        Where `/proc/locks` cannot be read (macOS), falls back to a non-blocking flock probe.
+        """
         try:
             st = lock_path.stat()
         except OSError:

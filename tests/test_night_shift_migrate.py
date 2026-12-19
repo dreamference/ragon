@@ -1216,3 +1216,42 @@ def test_record_worked_tasks_extracts_best_of_session_and_syncs_archive_and_drop
     settled_drop = json.loads(drop_run.read_text(encoding="utf-8"))
     assert "branch" not in settled_drop
     assert settled_drop["archived"] is True
+
+
+def _proc_locks_unreadable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Makes only the `/proc/locks` read fail (as on macOS); `lock_held` itself stays real."""
+    real_read_text = Path.read_text
+
+    def read_text(self: Path, *args: Any, **kwargs: Any) -> str:
+        if str(self) == "/proc/locks":
+            raise FileNotFoundError(str(self))
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+
+
+def test_lock_held_falls_back_to_a_flock_probe_when_proc_locks_is_unreadable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fcntl = pytest.importorskip("fcntl")
+    _proc_locks_unreadable(monkeypatch)
+    lock_path = tmp_path / "runner.lock"
+    lock_path.write_bytes(b"")
+    assert NightShiftMigrate.lock_held(lock_path) is False
+    with lock_path.open("rb") as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert NightShiftMigrate.lock_held(lock_path) is True
+        fcntl.flock(holder, fcntl.LOCK_UN)
+    assert NightShiftMigrate.lock_held(lock_path) is False
+    assert NightShiftMigrate.lock_held(tmp_path / "missing.lock") is False
+
+
+def test_flock_probe_sees_a_held_and_a_free_lock_without_proc_locks(tmp_path: Path) -> None:
+    fcntl = pytest.importorskip("fcntl")
+    lock_path = tmp_path / "probe.lock"
+    lock_path.write_bytes(b"")
+    assert NightShiftMigrate._flock_probe_held(lock_path) is False
+    with lock_path.open("rb") as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert NightShiftMigrate._flock_probe_held(lock_path) is True
+    assert NightShiftMigrate._flock_probe_held(lock_path) is False
