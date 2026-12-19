@@ -249,3 +249,28 @@ def test_the_reference_carries_no_secret_shaped_value(reference):
     for shape in SECRET_SHAPES:
         assert not re.search(shape, text), shape
     assert reference["version"] == 2
+
+
+ASK_PAGES: Final[pathlib.Path] = ROOT / "ragon-rs" / "web" / "prompts" / "admin-ask"
+ADMIN_SPEC: Final[pathlib.Path] = ROOT / "specs" / "DREAMFERENCE_RAGON_ADMIN_UI.md"
+
+
+def _plain(words: str) -> str:
+    return " ".join(re.findall(r"[a-z0-9]+", words.lower()))
+
+
+def test_the_ask_pages_worked_examples_are_not_conformance_rows() -> None:
+    """The pages teach by their own examples: none repeats the words of a §18.3 conformance row."""
+    rows = {
+        _plain(match.group(1))
+        for match in re.finditer(r"^\| \d\d \| ([^|]+) \|", ADMIN_SPEC.read_text(encoding="utf-8"), re.M)
+    }
+    assert len(rows) > 60, "the §18.3 table is read"
+    examples = [
+        re.sub(r"^\[[^\]]*\]\s*", "", line[3:])
+        for page in sorted(ASK_PAGES.glob("*.md"))
+        for line in page.read_text(encoding="utf-8").splitlines()
+        if line.startswith("Q: ")
+    ]
+    assert len(examples) >= 30, "every family page has its examples"
+    assert [words for words in examples if _plain(words) in rows] == []
