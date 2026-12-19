@@ -448,6 +448,7 @@
 /dreamference/cli/emergency_cmds.py               @dreamference/nodes @dreamference/security
 /dreamference/node/emergency.py                   @dreamference/nodes @dreamference/security
 /tests/test_node_emergency.py                     @dreamference/nodes @dreamference/security
+/tests/test_node_emergency_probe.py                     @dreamference/nodes @dreamference/security
 /tests/test_monitor_fleet_config.py          @dreamference/nodes
 /tests/test_node_monitor_status.py           @dreamference/nodes @dreamference/security
 /tests/test_admin_peer_info.py               @dreamference/nodes
