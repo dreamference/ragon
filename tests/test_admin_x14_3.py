@@ -395,3 +395,45 @@ def test_update_run_really_runs_ragon_update_and_reports_its_exit(
     ragon.write_text('#!/bin/sh\necho "boom"; exit 1\n')
     failed = _run("update.run", {})
     assert failed["ok"] is False and failed["summary"] == "boom"
+
+
+@pytest.mark.parametrize("update_ok", [True, False])
+def test_an_update_that_changes_nothing_keeps_the_older_rollback_backup(
+    update_home: Path, monkeypatch: pytest.MonkeyPatch, update_ok: bool
+) -> None:
+    """A second `update.run` (already current, or failed) must not overwrite the 0.9.10 backup."""
+
+    def script(version: str) -> str:
+        return (
+            f"@echo ragon {version}\r\n"
+            if sys.platform == "win32"
+            else (f"#!/bin/sh\necho 'ragon {version}'\n")
+        )
+
+    fake_bin = update_home / ("ragon.cmd" if sys.platform == "win32" else "ragon")
+    fake_bin.write_text(script("0.9.10"))
+    fake_bin.chmod(0o755)
+    monkeypatch.setattr(
+        AdminUpdatePowerActions, "_ragon_executable", staticmethod(lambda: str(fake_bin))
+    )
+
+    def first(binary: str) -> tuple[bool, str]:
+        Path(binary).write_text(script("0.9.11"))
+        return True, "Updated to 0.9.11."
+
+    monkeypatch.setattr(AdminUpdatePowerActions, "UPDATE_RUNNER", first)
+    assert _run("update.run", {})["fields"]["version"] == "0.9.11"
+
+    monkeypatch.setattr(
+        AdminUpdatePowerActions,
+        "UPDATE_RUNNER",
+        lambda _binary: (update_ok, "Already current." if update_ok else "offline"),
+    )
+    again = _run("update.run", {})
+    assert again["ok"] is update_ok
+
+    rolled = _run("update.rollback", {"nodes": [LOCAL_NODE]})
+    assert rolled["ok"] is True
+    assert rolled["fields"]["items"][0]["version"] == "0.9.10"
+    assert "0.9.10" in fake_bin.read_text()
+    assert not list(fake_bin.parent.glob(".ragon*.keep"))
