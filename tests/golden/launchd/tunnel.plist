@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>KeepAlive</key>
+	<true/>
+	<key>Label</key>
+	<string>ai.dreamference.ragon-remote-tunnel</string>
+	<key>LimitLoadToSessionType</key>
+	<string>Aqua</string>
+	<key>ProcessType</key>
+	<string>Background</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/bin/ssh</string>
+		<string>-N</string>
+		<string>-i</string>
+		<string>$HOME/.config/dreamference/remote/tunnel_ed25519</string>
+		<string>-F</string>
+		<string>/dev/null</string>
+		<string>-o</string>
+		<string>BatchMode=yes</string>
+		<string>-o</string>
+		<string>IdentitiesOnly=yes</string>
+		<string>-o</string>
+		<string>ExitOnForwardFailure=yes</string>
+		<string>-o</string>
+		<string>ServerAliveInterval=15</string>
+		<string>-o</string>
+		<string>ServerAliveCountMax=3</string>
+		<string>-o</string>
+		<string>StrictHostKeyChecking=yes</string>
+		<string>-o</string>
+		<string>UserKnownHostsFile=$HOME/.config/dreamference/remote/known_hosts</string>
+		<string>-R</string>
+		<string>127.0.0.1:8444:127.0.0.1:3443</string>
+		<string>-R</string>
+		<string>127.0.0.1:8480:127.0.0.1:3480</string>
+		<string>ragon-tunnel@relay.example.net</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>StandardErrorPath</key>
+	<string>$HOME/Library/Logs/ragon-remote-tunnel.log</string>
+	<key>StandardOutPath</key>
+	<string>$HOME/Library/Logs/ragon-remote-tunnel.log</string>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+</dict>
+</plist>
