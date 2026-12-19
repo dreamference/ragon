@@ -125,3 +125,33 @@ def test_row4_probe_counts_only_exit_3_as_refused_and_needs_a_control(
     probe.expect("p", ["sandboxed"], allowed=allowed, control=["bare"], refusal=refusal)
     assert probe.lines[-1].split()[1] == verdict
     assert probe.close() == (0 if verdict == "PASS" else 1)
+
+
+def _fake_ssh(tmp_path, failing):
+    """A stand-in `ssh` that fails a command containing ``failing`` and answers `inactive` to the timer."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    ssh = bin_dir / "ssh"
+    ssh.write_text(
+        '#!/bin/bash\ncase "$*" in *"is-active"*) echo inactive; exit 3 ;; '
+        f'*{failing}*) exit 1 ;; esac\nexit 0\n'
+    )
+    ssh.chmod(0o755)
+    return bin_dir
+
+
+@needs_bash
+def test_t16_cleanup_fails_when_the_environment_was_not_removed(tmp_path):
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "state.env").write_text("T16_ENV=env_1\n")
+    env = {"PATH": f"{_fake_ssh(tmp_path, '*environments*remove')}:/usr/bin:/bin", "HOME": str(tmp_path)}
+    done = subprocess.run(
+        ["bash", str(T16), "--primary", NODES[0], "--secondary", NODES[1], "--phase", "cleanup",
+         "--out", str(out)],
+        capture_output=True, text=True, timeout=60, cwd=tmp_path, check=False, env=env,
+    )  # fmt: skip
+    record = (out / "results.txt").read_text()
+    assert "T16 FAIL environment-removed" in record
+    assert "T16 PASS environment-removed" not in record
+    assert done.returncode == 1

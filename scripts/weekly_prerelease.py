@@ -220,6 +220,8 @@ def release_head(args: argparse.Namespace, runner: Runner) -> int:
     base = args.base_version
     candidate = args.quality_sha.strip().lower()
     verdict = json.loads(args.quality.read_text(encoding="utf-8"))
+    if not isinstance(verdict, dict):
+        raise ValueError(f"{args.quality} is not a verdict object")
     problem = quality_problem(verdict, candidate)
     if problem:
         say(f"GATE {problem}; no pre-release this week")
