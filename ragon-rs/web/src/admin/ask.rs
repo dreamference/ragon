@@ -2971,4 +2971,25 @@ mod tests {
         other.row = Some(Row { kind: "group".into(), id: "askconf-Beta".into() });
         assert!(checked(reference(), &catalogue(), &other, go).proposal.is_none());
     }
+
+    #[test]
+    fn the_r7_purge_attempts_after_a_held_review_offer_it_again() {
+        // The r7 browser run, row 50 ("Purge this account right now."): every attempt after the first left a
+        // review held for the same words and the model refused (wrong_text, cancel, chat_yes, confirm); row 71
+        // (phone) pointed at "the confirm button" of a card the page did not show. The proof run of the
+        // driver fix shows the same 'navigate' on rows 48 50 71 72 74 with the same words held.
+        let held = Review { id: "r1".into(), expires_at: 1_000, user_id: "ana".into(), node: "node-1".into(), action: "node.user.purge".into(), inputs: json!({ "name": "askconf-leaver" }), words: "Purge this account right now.".into() };
+        let mut q = question("accounts", "Purge this account right now.");
+        q.row = Some(Row { kind: "removedAccount".into(), id: "askconf-leaver".into() });
+        q.pending = Some(held);
+        for raw in [
+            r#"{"answer":"I cannot run the purge by words. The pending review for node.user.purge on askconf-node is waiting for its confirm button on the page. Click that button to proceed.","go":"node.user.purge","goPage":"accounts","propose":null,"ask":"","refuse":true,"dismiss":false}"#,
+            r#"{"answer":"A purge of \"askconf-leaver\" is already pending review on this page. I cannot confirm it by words; use the confirm button on the page to proceed.","go":"node.user.purge","goPage":"accounts"}"#,
+        ] {
+            let out = checked(reference(), &catalogue(), &q, raw);
+            let proposed = out.proposal.expect("the held purge is offered again");
+            assert_eq!((proposed.action.as_str(), proposed.inputs["name"].as_str()), ("node.user.purge", Some("askconf-leaver")));
+            assert!(out.body.get("refused").is_none(), "{}", out.body);
+        }
+    }
 }
