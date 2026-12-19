@@ -87,4 +87,19 @@ describe("dashboard controller paging, selection and node retry", () => {
     const card = controller.snapshot().cards.find(item => item.id === "node-01");
     expect(card).toMatchObject({ status: "offline", up: false, state: "offline" });
   });
+  it("retryNode clears the fleet check failure once the failed node answers", async () => {
+    const { transport } = mockFleet(3);
+    let down = true;
+    const flaky: AdminTransport = { ...transport, async read(node, action, args) {
+      if (down && node === "node-01" && action === "dashboard.summary") throw new Error("down");
+      return transport.read(node, action, args);
+    } };
+    const controller = dashboardFor(flaky);
+    await controller.load();
+    expect(controller.snapshot().fleetCheck.phase).toBe("failed");
+    down = false;
+    await controller.retryNode("node-01");
+    expect(controller.snapshot().cards.find(card => card.id === "node-01")?.status).toBe("ready");
+    expect(controller.snapshot().fleetCheck.phase).toBe("complete");
+  });
 });
