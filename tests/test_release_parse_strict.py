@@ -14,3 +14,9 @@ def test_a_release_is_plain_ascii_dotted_digits(check):
     assert all(check(text) for text in GOOD)
     assert not check(None)
     assert not check("")
+
+
+@pytest.mark.parametrize("check", [AccountsKeySet.can_reread, AccountsEnterprisePreview.can_enforce])
+def test_a_release_of_thousands_of_digits_is_refused_not_raised(check):
+    assert check("0.9." + "1" * 5000) is False
+    assert check("1" * 5000 + ".0.0") is False
