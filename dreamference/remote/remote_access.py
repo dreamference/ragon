@@ -145,14 +145,14 @@ class RemoteAccess:
             [
                 "  On this node, files only (nothing runs here, no sudo):",
                 "    - the node's certificate authority (name-constrained to "
-                f"{scope or dns_name} and {OVERLAY_DOMAIN}) if there is none, and certificates from it",
+                f"{dns_name} and the relay's name, nothing else) if there is none, and certificates from it",
                 "    - the relay's shared secret and the tunnel's SSH key",
             ]
             if box_only
             else [
                 "  On this node:",
                 "    - make the node's certificate authority (name-constrained to "
-                f"{scope or dns_name} and {OVERLAY_DOMAIN}) if there is none, and certificates from it",
+                f"{dns_name} and the relay's name, nothing else) if there is none, and certificates from it",
                 "    - run NetBird's management and signal as the container dreamference-remote, on loopback",
                 f"    - keep an SSH tunnel to {dns_name} (user unit {TUNNEL_UNIT})",
                 "    - install NetBird's client and the CA (one sudo) and join the overlay as "
@@ -315,7 +315,7 @@ class RemoteAccess:
 
     @classmethod
     def _stage_certificates(cls, run: dict[str, Any]) -> bool:
-        """The CA (once, under its scope), the two certificates and the relay's secret.
+        """The CA (once, for the control plane's host and the relay's), the two certificates and the relay's secret.
 
         Args:
             run: The run's facts, given `control`, `relay` and `secret` here.
@@ -324,7 +324,9 @@ class RemoteAccess:
             bool: Whether all exist afterwards.
         """
         print("🔐 Certificates…")
-        if not RemoteCertificateAuthority.ensure(run["scope"]):
+        if not RemoteCertificateAuthority.ensure(
+            list(dict.fromkeys([run["dns_name"], RemoteSettings.relay_name(run["dns_name"])]))
+        ):
             return False
         run["control"] = RemoteCertificateAuthority.issue("control-plane", [run["dns_name"]])
         run["relay"] = RemoteCertificateAuthority.issue("relay", [run["dns_name"]])

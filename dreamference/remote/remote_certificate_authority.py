@@ -16,10 +16,11 @@ the seam the tests replace.
 import datetime
 import logging
 import subprocess
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Final
 
-from dreamference.remote.remote_settings import OVERLAY_DOMAIN, RemoteSettings
+from dreamference.remote.remote_settings import RemoteSettings
 
 # Failures go to standard error through this logger; the console-facing `RemoteAccess` prints
 # the rest (specs/DREAMFERENCE_PYTHON_QUALITY.md §3.9).
@@ -61,31 +62,52 @@ class RemoteCertificateAuthority:
         return RemoteSettings.path("ca", "ca.key")
 
     @classmethod
-    def constraints(cls, scope: str) -> str:
+    def hosts(cls, hosts: str | Sequence[str]) -> list[str]:
+        """The names a new CA is made for, lower-case, without a trailing dot, once each.
+
+        Args:
+            hosts: One host name or several.
+
+        Returns:
+            list[str]: The control plane's host and the relay's, in the order given.
+        """
+        names = [hosts] if isinstance(hosts, str) else list(hosts)
+        out: list[str] = []
+        for name in names:
+            name = name.strip().lower().strip(".")
+            if name and name not in out:
+                out.append(name)
+        return out
+
+    @classmethod
+    def constraints(cls, hosts: Sequence[str]) -> str:
         """The CA's name constraints.
 
         Args:
-            scope: The domain it may sign under (`remote setup --ca-scope`; by default the parent
-                of the box's name, so a later box under the same domain needs no new CA).
+            hosts: The control plane's host and the relay's (spec §4.1, row R17 M1): exactly
+                these, so a root in a client's system store can vouch for nothing else. No scope
+                and no overlay domain.
 
         Returns:
-            str: The `nameConstraints` extension's value: the scope and the overlay's domain.
+            str: The `nameConstraints` extension's value.
         """
-        return f"critical,permitted;DNS:{scope},permitted;DNS:{OVERLAY_DOMAIN}"
+        return "critical," + ",".join(f"permitted;DNS:{name}" for name in hosts)
 
     @classmethod
-    def ensure(cls, scope: str) -> bool:
+    def ensure(cls, hosts: str | Sequence[str]) -> bool:
         """Makes the CA if there is none.
 
         An existing CA is kept, whatever name it was made for: `remote setup` checks that first
         (`permits`).
 
         Args:
-            scope: The domain a new CA is constrained to.
+            hosts: The control plane's host and the relay's, the only names a new CA is
+                constrained to.
 
         Returns:
             bool: True when a CA exists afterwards.
         """
+        hosts = cls.hosts(hosts)
         if cls.ca_certificate().is_file() and cls.ca_key().is_file():
             return True
         folder = cls.ca_key().parent
@@ -114,7 +136,7 @@ class RemoteCertificateAuthority:
                 "-addext",
                 "keyUsage=critical,keyCertSign,cRLSign",
                 "-addext",
-                f"nameConstraints={cls.constraints(scope)}",
+                f"nameConstraints={cls.constraints(hosts)}",
             ]
         )
         if result.returncode != 0:

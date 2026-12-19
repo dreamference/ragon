@@ -5,8 +5,8 @@
 //! Made once by `remote setup`. The control plane's certificate and the relay's are issued from it,
 //! and every enrolled client installs its certificate in the system trust store, the only store
 //! NetBird's client reads. A root in a system store could vouch for any site, so this one is
-//! name-constrained: it may sign only its scope (by default the parent of the box's DNS name, and
-//! names under it) and the overlay's domain. A client's TLS stack refuses a certificate it signed
+//! name-constrained: it may sign only the control plane's host and the relay's (from 0.9.11, row R17
+//! M1; the scope and the overlay's domain are no longer permitted). A client's TLS stack refuses a certificate it signed
 //! for anything else, so a stolen CA key cannot impersonate another site to an enrolled machine.
 //!
 //! Kept exactly as the Linux design: EC P-256 keys (PKCS#8 PEM, as `openssl req -newkey` writes
@@ -43,7 +43,6 @@ use rcgen::{
 use x509_parser::extensions::GeneralName;
 use x509_parser::prelude::{FromDer, X509Certificate};
 
-use crate::control_plane::OVERLAY_DOMAIN;
 use crate::paths::RemoteDirs;
 
 /// How long the CA is valid, in days (`CA_DAYS` of the Python).
@@ -124,19 +123,28 @@ pub fn in_scope(dns_name: &str, scope: &str) -> bool {
     name == base || name.ends_with(&format!(".{base}"))
 }
 
-/// The names a new CA permits (`constraints` of the Python): its scope and the overlay's domain.
-pub fn permitted_for(scope: &str) -> Vec<String> {
-    vec![scope.trim_matches('.').to_ascii_lowercase(), OVERLAY_DOMAIN.to_string()]
+/// The names a new CA permits (`constraints` of the Python): exactly the control plane's host and
+/// the relay's, no scope, no overlay domain (spec §4.1, row R17 M1). A CA in a client's system store
+/// is then good for those two hosts and their subtrees, never for an overlay name.
+pub fn permitted_for(hosts: &[&str]) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for host in hosts {
+        let host = host.trim_matches('.').to_ascii_lowercase();
+        if !names.contains(&host) {
+            names.push(host);
+        }
+    }
+    names
 }
 
 /// Makes the CA if there is none. An existing CA is kept, whatever it was made for: `remote setup`
 /// checks that first ([`permits`]).
-pub fn ensure(dirs: &RemoteDirs, scope: &str) -> Result<(), CaError> {
-    ensure_at(dirs, scope, SystemTime::now())
+pub fn ensure(dirs: &RemoteDirs, hosts: &[&str]) -> Result<(), CaError> {
+    ensure_at(dirs, hosts, SystemTime::now())
 }
 
 /// [`ensure`] at a given time (for the tests).
-pub fn ensure_at(dirs: &RemoteDirs, scope: &str, now: SystemTime) -> Result<(), CaError> {
+pub fn ensure_at(dirs: &RemoteDirs, hosts: &[&str], now: SystemTime) -> Result<(), CaError> {
     let (certificate, key) = (ca_certificate(dirs), ca_key(dirs));
     if certificate.is_file() && key.is_file() {
         return Ok(());
@@ -155,7 +163,7 @@ pub fn ensure_at(dirs: &RemoteDirs, scope: &str, now: SystemTime) -> Result<(), 
     params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
     params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
     params.name_constraints = Some(NameConstraints {
-        permitted_subtrees: permitted_for(scope).into_iter().map(GeneralSubtree::DnsName).collect(),
+        permitted_subtrees: permitted_for(hosts).into_iter().map(GeneralSubtree::DnsName).collect(),
         excluded_subtrees: Vec::new(),
     });
     let made = params
