@@ -250,7 +250,11 @@ async def serve_gate(args: argparse.Namespace, work: Path, accounts_port: int, r
     out.touch(mode=0o600)
     out.write_text(json.dumps(ready))
     stop = asyncio.Event()
-    asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stop.set)
+    loop = asyncio.get_running_loop()
+    try:
+        loop.add_signal_handler(signal.SIGTERM, stop.set)
+    except NotImplementedError:  # Windows loops have no signal handlers: use the plain handler
+        signal.signal(signal.SIGTERM, lambda *_: loop.call_soon_threadsafe(stop.set))
     await stop.wait()
     gate.server.close()
 
