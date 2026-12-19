@@ -492,3 +492,35 @@ def test_every_case_page_is_an_admin_area_the_menu_links_by_its_id():
     shell = (ADMIN_UI / "AdminShell.tsx").read_text(encoding="utf-8")
     assert "data-admin-control={`area-${id}`}" in shell
     assert 'aria-current={activeArea === id ? "page" : undefined}' in shell
+
+
+def forge_states(*services):
+    queue = list(services)
+    return lambda: {"forge": {"service": queue.pop(0) if len(queue) > 1 else queue[0]}}
+
+
+def test_a_forge_job_is_waited_for_before_the_state_is_judged(tmp_path, monkeypatch):
+    run = make_run(tmp_path, monkeypatch)[0]
+    slept = []
+    run.state = forge_states("off", "off", "on")
+    monkeypatch.setitem(type(run).forge_job_settled.__globals__, "FORGE_SLEEP", slept.append)
+    seen = {"sends": [{"method": "POST", "path": "/api/admin/v1/nodes/n/forge"}]}
+    job = run.forge_job_settled(seen, {"forge": {"service": "off"}})
+    assert (job["settled"], job["to"]) == (True, "on") and len(slept) == 2
+
+
+def test_a_forge_job_that_never_lands_is_recorded_not_waited_for_ever(tmp_path, monkeypatch):
+    run = make_run(tmp_path, monkeypatch)[0]
+    ticks = iter(range(0, 1000, 20))
+    run.state = forge_states("off")
+    glob = type(run).forge_job_settled.__globals__
+    monkeypatch.setitem(glob, "FORGE_SLEEP", lambda seconds: None)
+    monkeypatch.setitem(glob, "FORGE_CLOCK", lambda: next(ticks))
+    seen = {"sends": [{"method": "POST", "path": "/api/admin/v1/nodes/n/forge"}]}
+    job = run.forge_job_settled(seen, {"forge": {"service": "off"}})
+    assert job["settled"] is False and job["waited_s"] >= glob["FORGE_WAIT_S"]
+
+
+def test_no_forge_request_means_no_wait(tmp_path, monkeypatch):
+    run = make_run(tmp_path, monkeypatch)[0]
+    assert run.forge_job_settled({"sends": [{"method": "POST", "path": "/api/admin/v1/x"}]}, {}) is None
