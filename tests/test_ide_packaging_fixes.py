@@ -151,3 +151,24 @@ def test_d14_the_version_rule_is_the_installers():
     assert not re.search(r"\(-\[0-9A-Za-z\.\]\+\)", script)
     rust = (ROOT / "ragon-rs" / "src" / "ide_install.rs").read_text()
     assert "b.is_ascii_alphanumeric() || b == b'.'" in rust
+
+
+def test_the_bundle_resolves_smol_toml_from_the_extension_install():
+    # src/node.ts pulls in desktop/electron/src/ask.ts, which imports smol-toml; esbuild resolves
+    # from the importing file, and desktop/electron has no node_modules in a clean checkout.
+    import json
+
+    build = json.loads((VSCODE / "package.json").read_text())["scripts"]["build"]
+    assert "--alias:smol-toml=./node_modules/smol-toml" in build
+
+
+@pytest.mark.skipif(
+    not (VSCODE / "node_modules" / "esbuild").is_dir()
+    or (ROOT / "desktop" / "electron" / "node_modules").exists()
+    or not shutil.which("npm"),
+    reason="needs ide/vscode installed and desktop/electron NOT installed (a clean checkout)",
+)
+def test_npm_run_build_works_in_a_clean_checkout():
+    r = subprocess.run(["npm", "run", "build"], cwd=VSCODE, capture_output=True, text=True, timeout=300)
+    assert r.returncode == 0, r.stdout[-800:] + r.stderr[-800:]
+    assert (VSCODE / "dist" / "extension.js").is_file()
