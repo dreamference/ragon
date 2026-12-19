@@ -41,7 +41,7 @@ async def direct(codex, tmp_path, scenario, items=None, approval="never"):
         return rpc
 
     try:
-        with app_server(
+        async with app_server(
             codex, home, "--listen", f"ws://127.0.0.1:{port}", "--ws-auth", "capability-token",
             "--ws-token-file", str(token_file), wait_for=lambda: listens(port),
         ):  # fmt: skip
@@ -72,7 +72,7 @@ async def gated(codex, tmp_path, scenario, items=None, approval="never", prefix=
         return await scenario(attach, home, model)
 
     try:
-        with app_server(
+        async with app_server(
             codex, home, "--listen", f"unix://{sock}", wait_for=sock.exists, prefix=prefix
         ):
             return await with_gate(tmp_path / "gate", body, app_socket=str(sock))
