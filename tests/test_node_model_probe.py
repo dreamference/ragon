@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -38,6 +39,9 @@ def _result(payload, code=0):
     return subprocess.CompletedProcess([], code, stdout=payload, stderr="")
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="the probe refuses links with O_NOFOLLOW, which Windows lacks"
+)
 def test_read_regular_bytes_limits_and_refuses_symlinks(tmp_path):
     small = tmp_path / "small"
     small.write_bytes(b"abc")

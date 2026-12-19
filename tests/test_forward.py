@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import sys
 from pathlib import Path
 
 import pytest
@@ -84,6 +85,7 @@ class FakeServer:
         raise StopServingError
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no unix-socket server in asyncio")
 def test_serve_unix_replaces_stale_socket_and_sets_ready(monkeypatch, tmp_path) -> None:
     sock = tmp_path / "s.sock"
     sock.write_text("stale")

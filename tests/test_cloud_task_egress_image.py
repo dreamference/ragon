@@ -420,6 +420,7 @@ def test_a_namespace_that_fails_gives_no_space_and_no_folder(tmp_path):
     assert not list((tmp_path / "jobs").iterdir())
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="runs the POSIX programs true and false")
 def test_the_real_runner_is_without_a_shell_and_a_missing_program_is_127():
     assert subprocess_runner(["true"], "")[0] == 0
     assert subprocess_runner(["false"], "")[0] == 1

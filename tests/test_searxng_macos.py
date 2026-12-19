@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 
+pytest.importorskip("fcntl", reason="the LaunchDaemon installer is macOS-only and locks with fcntl")
+
 from dreamference.chat.searxng_macos import (
     LABEL,
     Layout,
