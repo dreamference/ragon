@@ -122,9 +122,11 @@ export function parseJobRecord(
   const progress =
     typeof obj.progress === "number" && Number.isFinite(obj.progress)
       ? Math.max(0, Math.min(100, Math.round(obj.progress)))
-      : previous?.progress;
+      : state === "done" ? undefined : previous?.progress;
   const stage =
-    typeof obj.stage === "string" && obj.stage.trim() ? obj.stage.trim() : previous?.stage;
+    typeof obj.stage === "string" && obj.stage.trim()
+      ? obj.stage.trim()
+      : state === "done" ? undefined : previous?.stage;
 
   const resultObj = asObject(obj.result);
   const resultSummary =
