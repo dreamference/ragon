@@ -108,7 +108,9 @@ def test_staging_certificate_is_issued_through_the_challenge_and_installed(rig: 
 
 
 def test_a_long_valid_name_is_requested_by_san_only_and_issued(rig: Rig) -> None:
-    long_name = ".".join(["a" * 60] * 3) + ".example.org"
+    # Over 64 bytes (no common name) yet short enough that the name's own folder stays under
+    # Windows' 260-character path limit (LongPathsEnabled=0) beneath the temp directory.
+    long_name = ".".join(["a" * 60, "a" * 20]) + ".example.org"
     assert 64 < len(long_name) <= 253
     rig.name = long_name
     rig.certificate.obtain(long_name, staging=True)
