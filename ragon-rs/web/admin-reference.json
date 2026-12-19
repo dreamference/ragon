@@ -2415,7 +2415,7 @@
      "kind": "pick:server.engines",
      "optional": true,
      "pageOnly": false,
-     "help": "Engine to serve the model with (default: server_engine in the config, else the model's own: ragon-serve for the default model since 0.9.0; SGLang with `sglang`).",
+     "help": "Engine to serve the model with (default: server_engine in the config, else the model's own: ragon-serve for the default model; SGLang with `sglang`).",
      "helpKey": "server.start.engine"
     },
     "noGate": {
@@ -15545,7 +15545,7 @@
     {
      "name": "--engine",
      "dest": "engine",
-     "help": "Engine to serve the model with (default: server_engine in the config, else the model's own: ragon-serve for the default model since 0.9.0; SGLang with `sglang`).",
+     "help": "Engine to serve the model with (default: server_engine in the config, else the model's own: ragon-serve for the default model; SGLang with `sglang`).",
      "choices": [
       "ragon",
       "sglang"
