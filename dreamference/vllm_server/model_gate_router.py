@@ -31,8 +31,15 @@ The rules (each one fails closed):
   after this client answered (it goes to every client, F11).
 - Global notifications (account, config, rate limits, host name) are sent once, from the home node.
 - A notification naming a thread that another node holds is dropped.
-- When the home upstream dies the client is closed; a lost other upstream answers its pending
-  requests with -32603. Every wait is bounded.
+- A node that drops out (the home node included) PAUSES its threads (owner ruling S25); they
+  never move to another node. Requests in flight to it answer -32603 (their result is unknown).
+  Every subscribed thread of it gets `thread/status/changed` systemError and Codex's retrying
+  `error` line with the reason and the time (UTC). Input to a paused thread (`HELD_METHODS` and
+  approval answers) is held in order, bounded (-32001 beyond); anything else answers the pause
+  sentence at once. The node is dialled again with a backoff for as long as the connection lives;
+  when it answers, the handshake is replayed, each thread is re-subscribed with `thread/resume`,
+  the held input is delivered in order and the thread's own status is shown again. A new thread
+  is never placed on a paused node. Only the client going away ends the connection.
 """
 
 import asyncio
@@ -45,6 +52,7 @@ import json
 import re
 import secrets
 import struct
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -58,6 +66,24 @@ OVERLOADED: Final[int] = -32001
 FIXED_CODEX_HOME: Final[str] = "/ragon"
 INTERNAL_PREFIX: Final[str] = "ragon-router:"
 MAX_PENDING: Final[int] = 1024
+MAX_HELD: Final[int] = 256
+REDIAL_S: Final[tuple[float, ...]] = (1.0, 2.0, 4.0, 8.0, 16.0, 30.0)
+# Input to a paused session that is kept and delivered when its node returns (owner ruling S25).
+HELD_METHODS: Final[frozenset[str]] = frozenset(
+    {
+        "turn/start",
+        "turn/steer",
+        "turn/interrupt",
+        "review/start",
+        "thread/compact/start",
+        "thread/name/set",
+        "thread/archive",
+        "thread/unarchive",
+        "thread/rollback",
+        "thread/unsubscribe",
+        "thread/start",
+    }
+)
 MAX_SERVER_REQUESTS: Final[int] = 1024
 MAX_THREADS: Final[int] = 65536
 MAX_PAGE: Final[int] = 200
@@ -163,6 +189,36 @@ class Settings:
     place: Placer | None = None
     codex_home: str = FIXED_CODEX_HOME
     node_timeout: float = NODE_TIMEOUT_S
+    redial: tuple[float, ...] = REDIAL_S
+    max_held: int = MAX_HELD
+    clock: Callable[[], float] = time.time
+
+
+def pause_text(node_id: str, since: float) -> str:
+    """The sentence every client sees for a paused session: the reason and since when (UTC)."""
+    stamp = time.strftime("%H:%M", time.gmtime(since))
+    return (
+        f"Paused: node {node_id} is unreachable since {stamp} UTC. "
+        "Your input is kept and runs when the node returns."
+    )
+
+
+def retrying(thread: str, turn: str, text: str) -> dict[str, Any]:
+    """Codex's `error` notification with `willRetry`: clients show it as a status, not a failure."""
+    return {
+        "method": "error",
+        "params": {
+            "error": {"message": text, "codexErrorInfo": None, "additionalDetails": None},
+            "willRetry": True,
+            "threadId": thread,
+            "turnId": turn,
+        },
+    }
+
+
+def status_changed(thread: str, status: Any) -> dict[str, Any]:  # noqa: ANN401
+    """Codex's `thread/status/changed` notification."""
+    return {"method": "thread/status/changed", "params": {"threadId": thread, "status": status}}
 
 
 def key_of(value: Any) -> tuple[str, Any] | None:  # noqa: ANN401
@@ -586,6 +642,12 @@ class Router:
         self.client_lock = asyncio.Lock()
         self.tasks: set[asyncio.Task] = set()
         self.closing = asyncio.Event()
+        # S25: a node that drops out pauses its threads; input to them waits here, in order.
+        self.paused: dict[str, float] = {}
+        self.held: list[tuple[str, str, Any]] = []
+        self.held_numbers: set[int] = set()
+        self.subscribed: set[str] = set()
+        self.last_turn: dict[str, str] = {}
 
     # -- the connection ------------------------------------------------------------------------
 
@@ -726,12 +788,21 @@ class Router:
         value = message.get("id")
         if isinstance(value, bool) or not isinstance(value, int) or value not in self.server_ids:
             return
-        node_id, upstream_id = self.server_ids.pop(value)
+        if value in self.held_numbers:
+            return
+        node_id, upstream_id = self.server_ids[value]
+        answer = {"id": upstream_id}
+        answer.update({name: message[name] for name in ("result", "error") if name in message})
+        if node_id in self.paused:
+            # Kept, with its id still mapped, so the node's replay after resume is not asked again.
+            if len(self.held) < self.settings.max_held:
+                self.held.append((node_id, "answer", (value, answer)))
+                self.held_numbers.add(value)
+            return
+        del self.server_ids[value]
         held = self.upstreams.get(node_id)
         if held is None or held.gone:
             return
-        answer = {"id": upstream_id}
-        answer.update({name: message[name] for name in ("result", "error") if name in message})
         await self.send_to(held, answer)
 
     async def dispatch(
@@ -757,12 +828,13 @@ class Router:
             node_id = await self.placed(params)
         else:
             node_id = self.settings.home
+        if method == "thread/unsubscribe" and thread is not None:
+            self.subscribed.discard(thread)
         try:
             held = await self.upstream(node_id)
         except NETWORK_ERRORS:
-            self.client_ids.discard(key)
-            text = "The node holding this request is not reachable."
-            await self.to_client(error_of(request_id, INTERNAL_ERROR, text))
+            await self.pause(node_id)
+            await self.while_paused(node_id, request_id, key, (method, params))
             return
         self.pending[(node_id, key)] = (request_id, method)
         frame: dict[str, Any] = {"id": request_id, "method": method}
@@ -791,14 +863,17 @@ class Router:
     async def placed(self, params: dict[str, Any]) -> str:
         """The node a new thread goes to; the home node when the hook fails or names a stranger."""
         if self.settings.place is None:
-            return self.settings.home
+            return await self.unpaused(self.settings.home)
         try:
             chosen = await asyncio.wait_for(self.settings.place(params), self.settings.node_timeout)
         except NETWORK_ERRORS:
-            return self.settings.home
-        if isinstance(chosen, str) and chosen in self.settings.nodes:
+            return await self.unpaused(self.settings.home)
+        if isinstance(chosen, str) and chosen in self.settings.nodes and chosen not in self.paused:
             return chosen
-        return self.settings.home
+        if self.settings.home not in self.paused:
+            return self.settings.home
+        live = sorted(self.settings.nodes - set(self.paused))
+        return live[0] if live else self.settings.home
 
     # -- the upstreams -------------------------------------------------------------------------
 
@@ -808,7 +883,7 @@ class Router:
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
 
-    async def upstream(self, node_id: str, replay: bool = True) -> Upstream:
+    async def upstream(self, node_id: str, replay: bool = True, redial: bool = False) -> Upstream:
         """The opened upstream of a node; opens it (once, shared) when needed.
 
         Raises:
@@ -816,6 +891,9 @@ class Router:
         """
         if node_id not in self.settings.nodes:
             msg = "node not allowed"
+            raise ConnectionError(msg)
+        if node_id in self.paused and not redial:
+            msg = "node paused"
             raise ConnectionError(msg)
         held = self.upstreams.get(node_id)
         if held is not None and held.ready and not held.gone:
@@ -897,14 +975,9 @@ class Router:
             if waiter is not None and not waiter.done():
                 waiter.set_result(None)
         await self.fail_pending(held.node_id)
-        for number in [n for n, owner in self.server_ids.items() if owner[0] == held.node_id]:
-            del self.server_ids[number]
-        for slot in [slot for slot in self.reverse_ids if slot[0] == held.node_id]:
-            del self.reverse_ids[slot]
-        if held.node_id == self.settings.home:
-            self.closing.set()
-            with contextlib.suppress(Exception):
-                await self.client.close()
+        # Its server requests stay mapped: a node keeps pending approvals across a disconnect and
+        # replays them on `thread/resume` (Appendix A §3), so the client is not asked twice.
+        await self.pause(held.node_id)
 
     async def fail_pending(self, node_id: str) -> None:
         """Answers every request waiting on a node with -32603."""
@@ -912,7 +985,11 @@ class Router:
             request_id, _ = self.pending.pop(slot)
             self.client_ids.discard(slot[1])
             await self.to_client(
-                error_of(request_id, INTERNAL_ERROR, "The node holding this request went away.")
+                error_of(
+                    request_id,
+                    INTERNAL_ERROR,
+                    f"Node {node_id} went away while handling this request; its result is unknown.",
+                )
             )
 
     async def read_upstream(self, held: Upstream) -> None:
@@ -952,13 +1029,22 @@ class Router:
         if slot is None or key is None:
             return
         self.client_ids.discard(key)
-        answer = dict(message)
+        await self.node_answer(held, slot, dict(message))
+
+    async def node_answer(
+        self, held: Upstream, slot: tuple[Any, str], answer: dict[str, Any]
+    ) -> None:
+        """A node's answer to a client request: learnt from, checked, then handed to the client."""
         if slot[1] == "initialize":
             self.initialized_answer(answer)
         elif "result" in answer and not self.learned(held.node_id, slot[1], answer["result"]):
             answer = error_of(
                 answer["id"], INTERNAL_ERROR, "The node named a thread it does not hold."
             )
+        elif "result" in answer and slot[1] in LEARNING_METHODS:
+            for thread in threads_of(slot[1], answer["result"]):
+                if len(self.subscribed) < MAX_THREADS:
+                    self.subscribed.add(thread)
         await self.to_client(answer)
         if slot[1] == "initialize" and self.state == "ready" and self.early_initialized:
             await self.client_notification("initialized")
@@ -1040,6 +1126,8 @@ class Router:
             await self.node_resolved(held, params)
             return
         if self.may_notify(held, method, params):
+            if method == "turn/started":
+                self.remember_turn(params)
             await self.to_client(out)
 
     def may_notify(self, held: Upstream, method: str, params: Any) -> bool:  # noqa: ANN401
@@ -1072,6 +1160,142 @@ class Router:
         await self.to_client(
             {"method": "serverRequest/resolved", "params": {**params, "requestId": number}}
         )
+
+    # -- S25: a node that drops out pauses its threads ---------------------------------------
+
+    def remember_turn(self, params: Any) -> None:  # noqa: ANN401
+        """Keeps the last turn id of a thread, for the pause line's `turnId`."""
+        thread = thread_id_of(params)
+        turn = params.get("turn") if isinstance(params, dict) else None
+        ident = turn.get("id") if isinstance(turn, dict) else None
+        if isinstance(thread, str) and isinstance(ident, str):
+            if thread not in self.last_turn and len(self.last_turn) >= MAX_THREADS:
+                return
+            self.last_turn[thread] = ident
+
+    def threads_on(self, node_id: str) -> list[str]:
+        """The threads this connection is subscribed to that the node holds."""
+        return sorted(t for t in self.subscribed if self.threads.get(t) == node_id)
+
+    async def unpaused(self, node_id: str) -> str:
+        """The node itself unless it is paused; then the first live one (a new thread never waits)."""
+        if node_id not in self.paused:
+            return node_id
+        live = sorted(self.settings.nodes - set(self.paused))
+        return live[0] if live else node_id
+
+    async def pause(self, node_id: str) -> None:
+        """Pauses a node's threads: every subscribed thread is told the state, reason and time.
+
+        Nothing is deleted and nothing moves to another node. The node is dialled again with a
+        backoff for as long as the connection lives.
+        """
+        if node_id in self.paused or self.closing.is_set():
+            return
+        since = self.settings.clock()
+        self.paused[node_id] = since
+        text = pause_text(node_id, since)
+        for thread in self.threads_on(node_id):
+            await self.to_client(status_changed(thread, {"type": "systemError"}))
+            await self.to_client(retrying(thread, self.last_turn.get(thread, ""), text))
+        self.spawn(self.redial(node_id))
+
+    async def while_paused(
+        self,
+        node_id: str,
+        request_id: Any,  # noqa: ANN401
+        key: tuple,
+        call: tuple[str, dict[str, Any]],
+    ) -> None:
+        """A request for a paused node: input is held in order, anything else answers at once."""
+        method, params = call
+        since = self.paused.get(node_id)
+        if since is None:
+            self.client_ids.discard(key)
+            text = "The node holding this request is not reachable."
+            await self.to_client(error_of(request_id, INTERNAL_ERROR, text))
+            return
+        if method not in HELD_METHODS:
+            self.client_ids.discard(key)
+            await self.to_client(error_of(request_id, INTERNAL_ERROR, pause_text(node_id, since)))
+            return
+        if len(self.held) >= self.settings.max_held:
+            self.client_ids.discard(key)
+            await self.to_client(
+                error_of(request_id, OVERLOADED, "Server overloaded; retry later.")
+            )
+            return
+        self.held.append((node_id, "request", (key, request_id, method, params)))
+
+    async def redial(self, node_id: str) -> None:
+        """Dials a paused node again until it answers and its threads are resumed."""
+        delays = self.settings.redial
+        attempt = 0
+        while not self.closing.is_set() and node_id in self.paused:
+            await asyncio.sleep(delays[min(attempt, len(delays) - 1)])
+            attempt += 1
+            try:
+                held = await self.upstream(node_id, redial=True)
+            except NETWORK_ERRORS:
+                continue
+            if await self.resume(held):
+                return
+
+    async def resume(self, held: Upstream) -> bool:
+        """The node is back: re-subscribe its threads, deliver the held input in order, unpause."""
+        node_id = held.node_id
+        for thread in self.threads_on(node_id):
+            answer = await self.ask(held, "thread/resume", {"threadId": thread})
+            if held.gone:
+                return False
+            await self.after_resume(node_id, thread, answer)
+        while True:
+            entry = next((item for item in self.held if item[0] == node_id), None)
+            if entry is None:
+                break
+            self.held.remove(entry)
+            if not await self.deliver(held, entry):
+                return False
+        self.paused.pop(node_id, None)
+        return True
+
+    async def after_resume(
+        self,
+        node_id: str,
+        thread: str,
+        answer: dict[str, Any] | None,
+    ) -> None:
+        """Tells the client the thread's own status again, or why it could not be reopened."""
+        result = (answer or {}).get("result")
+        nested = result.get("thread") if isinstance(result, dict) else None
+        status = nested.get("status") if isinstance(nested, dict) else None
+        if isinstance(result, dict):
+            await self.to_client(status_changed(thread, status or {"type": "idle"}))
+            return
+        error = (answer or {}).get("error")
+        reason = error.get("message") if isinstance(error, dict) else "no answer"
+        text = f"Node {node_id} is back, but this session could not be reopened: {reason}"
+        notice = retrying(thread, self.last_turn.get(thread, ""), text)
+        notice["params"]["willRetry"] = False
+        await self.to_client(notice)
+
+    async def deliver(self, held: Upstream, entry: tuple[str, str, Any]) -> bool:
+        """Sends one held request or approval answer to the node that is back."""
+        node_id, kind, payload = entry
+        if kind == "answer":
+            number, answer = payload
+            self.held_numbers.discard(number)
+            self.server_ids.pop(number, None)
+            return await self.send_to(held, answer)
+        key, request_id, method, params = payload
+        self.pending[(node_id, key)] = (request_id, method)
+        frame: dict[str, Any] = {"id": request_id, "method": method}
+        if params:
+            frame["params"] = params
+        if not await self.send_to(held, frame):
+            await self.fail_pending(node_id)
+            return False
+        return True
 
     # -- lists ---------------------------------------------------------------------------------
 
