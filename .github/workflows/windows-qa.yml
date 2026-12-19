@@ -187,6 +187,7 @@ jobs:
         run: |
           set -euo pipefail
           npm ci
+          npm run typecheck
           npm test
       - name: Main process unit tests and typecheck
         working-directory: desktop/electron
