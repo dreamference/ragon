@@ -2,10 +2,6 @@
 # dependency beyond the standard library, so the sandbox helper (patch 0019), the launcher and the
 # web and docs commands (by path dependency) all decide it the same way; Python and the desktop app
 # ask `ragon airgapped --json`. Its conformance cases are cases.json.
-# Its own workspace root, so a crate that depends on it by path can build outside the Codex workspace
-# (the desk crate's macOS check).
-[workspace]
-
 [package]
 name = "ragon-airgapped"
 version = "0.1.0"
