@@ -973,8 +973,10 @@ function classifyPromptMessage(rawMessage: string, isHandoff: boolean): {
   fieldsText: string | null;
 } {
   const cleaned = stripControlAndBidi(rawMessage, true).trim();
-  const originMatch = /\bhttps?:\/\/[^\s:;?)]+|file:\/\//i.exec(cleaned);
-  const origin = originMatch ? originFromUrl(originMatch[0]) ?? originMatch[0] : null;
+  // A port is part of the origin (`http://localhost:3000`); only the colon that ends the heading is cut.
+  const originMatch = /\bhttps?:\/\/[^\s;?)]+|file:\/\//i.exec(cleaned);
+  const originText = originMatch ? originMatch[0].replace(/:+$/, "") : null;
+  const origin = originText ? originFromUrl(originText) ?? originText : null;
 
   let message = cleaned;
   let fieldsText: string | null = null;
