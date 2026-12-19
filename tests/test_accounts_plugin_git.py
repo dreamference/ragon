@@ -3,6 +3,7 @@
 import io
 import json
 import shutil
+import subprocess
 import tarfile
 
 import pytest
@@ -168,3 +169,41 @@ def test_marketplace_file_lists_each_plugin_with_defaults(tmp_path):
     assert [e["name"] for e in entries] == ["a", "b"]
     assert entries[0]["category"] == "Dev" and entries[1]["category"] == "General"
     assert entries[1]["policy"] == {"installation": "AVAILABLE", "authentication": "ON_INSTALL"}
+
+
+def _mode_bundle(members: dict) -> bytes:
+    """A .tar.gz with `name -> (content, mode)`."""
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w:gz") as tar:
+        for name, (data, mode) in members.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            info.mode = mode
+            tar.addfile(info, io.BytesIO(data))
+    return raw.getvalue()
+
+
+def _cloned(tmp_path, members):
+    """Materializes one plugin and clones it the way a client would (from the bare repo)."""
+    store = AccountsPluginGit(tmp_path / "cache")
+    bare = store.ensure_bare_repo("a" * 64, {"demo": {"bundle": _mode_bundle(members)}})
+    assert bare is not None
+    out = tmp_path / "clone"
+    subprocess.run(["git", "clone", "-q", str(bare), str(out)], check=True, capture_output=True)
+    return out / "plugins" / "demo"
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
+def test_an_executable_member_stays_executable(tmp_path):
+    plugin = _cloned(tmp_path, {"bin/run.sh": (b"#!/bin/sh\n", 0o755), "a.txt": (b"x", 0o644)})
+    assert (plugin / "bin" / "run.sh").stat().st_mode & 0o111
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
+def test_a_gitignore_in_the_bundle_does_not_drop_its_files(tmp_path):
+    plugin = _cloned(
+        tmp_path,
+        {".gitignore": (b"dist/\n*.log\n", 0o644), "dist/main.js": (b"1", 0o644), "x.log": (b"2", 0o644)},
+    )
+    assert (plugin / "dist" / "main.js").read_bytes() == b"1"
+    assert (plugin / "x.log").read_bytes() == b"2"

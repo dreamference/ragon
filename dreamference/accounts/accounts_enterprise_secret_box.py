@@ -8,6 +8,7 @@ another's place.
 
 import base64
 import os
+import secrets
 from pathlib import Path
 from typing import Final
 
@@ -34,7 +35,7 @@ class EnterpriseSecretBox:
         """The key, written with mode 0600 from its first byte when there is none."""
         if not self.path.exists():
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            made = self.path.with_name(f"{self.path.name}.{os.getpid()}.new")
+            made = self.path.with_name(f"{self.path.name}.{os.getpid()}.{secrets.token_hex(4)}.new")
             fd = os.open(made, os.O_CREAT | os.O_EXCL | os.O_WRONLY, SECRET_KEY_MODE)
             with os.fdopen(fd, "wb") as handle:
                 handle.write(os.urandom(SECRET_KEY_BYTES))

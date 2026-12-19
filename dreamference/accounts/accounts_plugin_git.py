@@ -24,6 +24,7 @@ PACK_SUFFIXES: Final[tuple[str, ...]] = (".pack", ".idx")
 HEX_LOWER_RE: Final[re.Pattern[str]] = re.compile(r"^[0-9a-f]+$")
 SAFE_PACK_RE: Final[re.Pattern[str]] = re.compile(r"^pack-[0-9a-f]{40,64}\.(?:pack|idx)$")
 BACKSLASH: Final[str] = "\\"
+EXEC_BITS: Final[int] = 0o111
 DOT_PARTS: Final[frozenset[str]] = frozenset({"", ".", ".."})
 EXACT_TEXT_FILES: Final[frozenset[str]] = frozenset(
     {"HEAD", "info/refs", "packed-refs", "objects/info/packs"}
@@ -117,6 +118,8 @@ class AccountsPluginGit:
                 target = dest / trimmed
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(extracted.read())
+                if member.mode & EXEC_BITS:
+                    target.chmod(target.stat().st_mode | EXEC_BITS)
 
     @classmethod
     def _run_git(cls, args: list[str], cwd: Path) -> None:
@@ -196,7 +199,7 @@ class AccountsPluginGit:
                 encoding="utf-8",
             )
             self._run_git(["init", "-q", "-b", "main"], worktree)
-            self._run_git(["add", "."], worktree)
+            self._run_git(["add", "-f", "."], worktree)
             self._run_git(["commit", "-q", "-m", "Plugin mirror snapshot"], worktree)
             staged_bare = work_root / "bare.git"
             self._run_git(["clone", "--bare", "-q", str(worktree), str(staged_bare)], work_root)
