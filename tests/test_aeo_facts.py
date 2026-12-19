@@ -24,9 +24,9 @@ DATE_PATTERN: Final[re.Pattern[str]] = re.compile(r"\d{4}-\d{2}-\d{2}")
 RELEASE_PATTERN: Final[re.Pattern[str]] = re.compile(r"\d+\.\d+\.\d+")
 # D9: context size is stated as both figures, everywhere.
 CONTEXT_WORDING: Final[str] = "up to 262K; 196,608 in the default setup"
-# §3: the questions Q1 to Q12; Q2 is the definition sentence and Q9 the comparison pages.
+# §3: the questions Q1 to Q12 (Q12, the development share, is no longer published); Q2 is the definition sentence and Q9 the comparison pages.
 QUESTIONS_WITH_FACTS: Final[frozenset[str]] = frozenset(
-    {"Q1", "Q3", "Q6", "Q7", "Q8", "Q10", "Q11", "Q12"}
+    {"Q1", "Q3", "Q6", "Q7", "Q8", "Q10", "Q11"}
 )
 
 
