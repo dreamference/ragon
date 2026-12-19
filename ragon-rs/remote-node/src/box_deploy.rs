@@ -28,7 +28,7 @@ use ragon_supervisor::json::{self, Value};
 use sha2::{Digest, Sha256};
 
 use crate::paths::RemoteDirs;
-use crate::public_cert::RunOutput;
+use crate::public_cert::{Drained, RunOutput};
 
 /// Each upload stages in a new folder under this prefix with a random name: a fixed name in /tmp
 /// would let another user on the box plant or swap what root installs.
@@ -396,9 +396,7 @@ impl Ssh for SystemSsh {
                 let _ = stdin.write_all(&bytes);
             });
         }
-        let (mut out, mut err) = (child.stdout.take(), child.stderr.take());
-        let out_reader = std::thread::spawn(move || read_all(out.as_mut()));
-        let err_reader = std::thread::spawn(move || read_all(err.as_mut()));
+        let (out_reader, err_reader) = (Drained::start(child.stdout.take()), Drained::start(child.stderr.take()));
         let deadline = std::time::Instant::now() + timeout;
         let code = loop {
             match child.try_wait() {
@@ -411,16 +409,8 @@ impl Ssh for SystemSsh {
                 }
             }
         };
-        RunOutput { code, stdout: out_reader.join().unwrap_or_default(), stderr: err_reader.join().unwrap_or_default() }
+        RunOutput { code, stdout: out_reader.finish(), stderr: err_reader.finish() }
     }
-}
-
-fn read_all(stream: Option<&mut impl Read>) -> String {
-    let mut bytes = Vec::new();
-    if let Some(stream) = stream {
-        let _ = stream.read_to_end(&mut bytes);
-    }
-    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 /// An HTTPS GET with an `Accept` header and an optional bearer token. The implementation (the
