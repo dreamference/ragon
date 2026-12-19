@@ -21,6 +21,7 @@ import subprocess
 from pathlib import Path
 from typing import Final
 
+from dreamference.remote.remote_launchd_error import LaunchdError
 from dreamference.remote.remote_public_route import RemotePublicRoute
 from dreamference.remote.remote_settings import BOX_TUNNEL_USER
 from dreamference.remote.remote_tunnel import RemoteTunnel
@@ -43,10 +44,6 @@ _POWER_EVENT: Final[re.Pattern[str]] = re.compile(r"\s(Sleep|Wake|DarkWake)\b")
 _SLEEP: Final[str] = "Sleep"
 _LISTEN: Final[str] = "LISTEN"
 _LOOPBACK: Final[frozenset[str]] = frozenset({"127.0.0.1", "[::1]", "localhost"})
-
-
-class LaunchdError(Exception):
-    """The agent cannot be written or loaded safely; nothing was changed."""
 
 
 class RemoteLaunchd:
