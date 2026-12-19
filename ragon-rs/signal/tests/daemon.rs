@@ -1103,3 +1103,69 @@ async fn a_dedicated_bridge_still_counts_a_group_message_as_ignored_and_does_not
     assert!(!group_files_text(&state).contains("secret-five"));
     daemon.abort();
 }
+
+/// Budget: wall time from signal-cli handing the bridge an owner's envelope to `ragon web` seeing
+/// `turn/start`. It covers the thread opening round trip on loopback; the bridge adds no sleep or
+/// poll interval, so anything near a second means one crept into the receive path.
+const RECEIVE_TO_TURN_START_BUDGET_MS: u64 = 500;
+
+#[tokio::test]
+async fn the_receive_path_hands_the_turn_to_ragon_web_within_the_budget() {
+    let dir = Scratch(std::env::temp_dir().join(format!("ragon-signal-latency-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&dir.0);
+    let state = dir.0.join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let log = dir.0.join("signal-cli.log");
+    let stamp = dir.0.join("delivered-ms");
+    let now = now_ms();
+    let messages = vec![json!({"jsonrpc":"2.0","method":"receive","params":{"envelope":{"sourceUuid":"me","sourceDevice":1,"timestamp":now,"serverReceivedTimestamp":now + 100,"serverDeliveredTimestamp":now + 200,"syncMessage":{"sentMessage":{"destinationNumber":"+15559999","destinationUuid":"me","message":"what is 2+2?","timestamp":now}}}}})];
+    let (seen_tx, mut seen) = tokio::sync::mpsc::unbounded_channel();
+    let port = fake_ragon_web(seen_tx, "off").await;
+    let started = Arc::new(Mutex::new(None::<u64>));
+    {
+        let started = started.clone();
+        tokio::spawn(async move {
+            while let Some(message) = seen.recv().await {
+                if message["message"]["method"] == "turn/start" {
+                    *started.lock().unwrap() = Some(now_ms());
+                }
+            }
+        });
+    }
+    Config {
+        mode: Mode::Linked { own_device: 4 },
+        account: "+15559999".to_string(),
+        own_uuid: Some("me".to_string()),
+        owner: Some(Owner { aci: "me".to_string(), fingerprint: String::new() }),
+        binding: None,
+        port,
+        node: "test-node".to_string(),
+        signal_cli: support::python(),
+        signal_cli_args: support::fixture(Some(&log), &messages, true),
+        signal_cli_env: vec![("SIGNAL_FIXTURE_STAMP".to_string(), stamp.to_string_lossy().into_owned())],
+        signal_cli_version: "0.14.9".to_string(),
+        vision: false,
+        instance: None,
+        user: None,
+        delivery: Delivery::Messages,
+    }
+    .save(&state)
+    .unwrap();
+    ragon_signal::state::save_cookie(&state, "ragon_device=test").unwrap();
+    let daemon = {
+        let state = state.clone();
+        tokio::spawn(async move { ragon_signal::serve::serve(&state, None).await })
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let reached = loop {
+        if let Some(at) = *started.lock().unwrap() {
+            break at;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "no turn/start; signal-cli saw: {:?}", requests(&log));
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    };
+    let delivered: u64 = std::fs::read_to_string(&stamp).unwrap().trim().parse().unwrap();
+    let took = reached.saturating_sub(delivered);
+    assert!(took <= RECEIVE_TO_TURN_START_BUDGET_MS, "receive to turn/start took {took} ms, budget {RECEIVE_TO_TURN_START_BUDGET_MS} ms");
+    daemon.abort();
+}

@@ -2128,6 +2128,84 @@ mod tests {
         assert_eq!(statuses(&b.on_tick(now + 12)), vec![StatusLine::Stream("Yes".to_string())]);
     }
 
+    // Latency guards (the bridge's own part of a question's time is zero; the rest is model time).
+    // Each budget is a bridge-added delay in ms, read off the `now` the test passes in.
+
+    /// Budget: a question the bridge accepts is acted on in the same call, so no tick (up to a
+    /// second in the driver) sits between receipt and the agent's turn.
+    const DISPATCH_DELAY_MS: u64 = 0;
+    /// Budget: the turn's answer leaves in the call that reports the turn's end.
+    const ANSWER_DELAY_MS: u64 = 0;
+
+    fn started_turns(actions: &[Action]) -> usize {
+        actions.iter().filter(|a| matches!(a, Action::StartTurn { .. } | Action::StartThread | Action::StartAskThread | Action::ResumeThread(_))).count()
+    }
+
+    #[test]
+    fn a_question_is_acted_on_in_the_call_that_accepts_it_with_no_tick() {
+        let mut b = connected_messages();
+        let t = 50_000;
+        // First question: the thread opens in the same call, and the turn in the call that answers it.
+        let first = b.on_message(msg("what is 2+2?", t), t + DISPATCH_DELAY_MS);
+        assert!(first.contains(&Action::StartThread), "no tick needed to open the thread: {first:?}");
+        let ready = b.on_agent(AgentEvent::ThreadReady { thread: "t1".to_string() }, t + DISPATCH_DELAY_MS);
+        assert!(ready.iter().any(|a| matches!(a, Action::StartTurn { .. })), "{ready:?}");
+        b.on_agent(AgentEvent::TurnStarted { thread: "t1".to_string(), turn: "u1".to_string() }, t);
+        b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), error: None }, t + 1);
+        // Follow-up on the loaded thread: the turn starts in the same call.
+        let again = b.on_message(msg("and 3+3?", t + 10), t + 10);
+        assert_eq!(started_turns(&again), 1, "{again:?}");
+        assert!(again.iter().any(|a| matches!(a, Action::StartTurn { thread, .. } if thread == "t1")), "{again:?}");
+    }
+
+    /// Budget: in `messages` delivery the progress message goes out at exactly this long after
+    /// the question was accepted, not a tick later (the driver ticks once a second).
+    const PROGRESS_AT_MS: u64 = MESSAGES_PROGRESS_MS;
+
+    #[test]
+    fn the_progress_message_goes_out_at_exactly_twenty_seconds_from_acceptance() {
+        let mut b = connected_messages();
+        let t0 = 7_000;
+        b.on_message(msg("a long one", 1), t0);
+        b.on_agent(AgentEvent::ThreadReady { thread: "t1".to_string() }, t0);
+        b.on_agent(AgentEvent::TurnStarted { thread: "t1".to_string(), turn: "u1".to_string() }, t0);
+        assert_eq!(PROGRESS_AT_MS, 20_000);
+        assert!(notices(&b.on_tick(t0 + PROGRESS_AT_MS - 1)).is_empty(), "not early");
+        let at = b.on_tick(t0 + PROGRESS_AT_MS);
+        assert_eq!(notices(&at).len(), 1, "exactly on time, from a single tick: {at:?}");
+    }
+
+    /// Budget: under `edit` delivery the first words are shown by the tick of the very ms the
+    /// first Delta arrived, long before the turn ends.
+    const FIRST_WORDS_DELAY_MS: u64 = 0;
+
+    #[test]
+    fn under_edit_delivery_the_first_words_are_shown_on_the_first_delta() {
+        let mut b = connected();
+        b.on_message(msg("birthplace of portugal?", 1), 0);
+        b.on_agent(AgentEvent::ThreadReady { thread: "t1".to_string() }, 0);
+        b.on_agent(AgentEvent::TurnStarted { thread: "t1".to_string(), turn: "u1".to_string() }, 0);
+        let at = 4_000;
+        let mut shown = b.on_agent(AgentEvent::Delta { thread: "t1".to_string(), text: "The birth".to_string() }, at);
+        shown.extend(b.on_tick(at + FIRST_WORDS_DELAY_MS));
+        assert!(statuses(&shown).contains(&StatusLine::Stream("The birth".to_string())), "the turn is still running: {shown:?}");
+        assert!(b.is_busy());
+    }
+
+    #[test]
+    fn the_final_answer_leaves_in_the_call_that_reports_the_turns_end() {
+        for mut b in [connected(), connected_messages()] {
+            b.on_message(msg("q", 1), 0);
+            b.on_agent(AgentEvent::ThreadReady { thread: "t1".to_string() }, 0);
+            b.on_agent(AgentEvent::TurnStarted { thread: "t1".to_string(), turn: "u1".to_string() }, 0);
+            b.on_agent(AgentEvent::Delta { thread: "t1".to_string(), text: "done".to_string() }, 100);
+            let end = 100_000;
+            let done = b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), error: None }, end + ANSWER_DELAY_MS);
+            assert_eq!(replies(&done), vec!["done"], "no tick between the turn's end and the send: {done:?}");
+            assert!(!b.is_busy());
+        }
+    }
+
     fn no_edit_actions(actions: &[Action]) -> bool {
         !actions.iter().any(|a| matches!(a, Action::Status(_)))
     }
