@@ -69,8 +69,8 @@ def free_port() -> int:
         return probe.getsockname()[1]
 
 
-@contextlib.contextmanager
-def app_server(
+@contextlib.asynccontextmanager
+async def app_server(
     path: str, home: Path, *args: str, wait_for=None, timeout: float = 15, prefix: tuple = ()
 ):
     """A running `app-server` with `args`; `wait_for()` returns true once it listens."""
@@ -89,7 +89,9 @@ def app_server(
                 log.seek(0)
                 tail = log.read()[-400:].decode("utf-8", "replace")
                 raise AssertionError(f"app-server did not come up (exit {proc.poll()}): {tail}")
-            time.sleep(0.05)
+            # Never block: the mock model is served by this same loop, and the app-server probes it
+            # before it listens.
+            await asyncio.sleep(0.05)
         yield proc
     finally:
         log.close()
