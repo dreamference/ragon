@@ -1971,6 +1971,8 @@ async fn automation_update_handles_utf8_until_partial_cron_thread_and_strict_pho
     );
     assert_eq!(rig.log.responses.lock().unwrap().last().unwrap().0, json!(604));
     assert_eq!(rig.log.responses.lock().unwrap().last().unwrap().1["success"], true);
+}
+
 // ---- BR-8: tasks from a phone bridge use the clean browser, and the phone answers the browser's approvals ----
 
 const BROWSER_ASK: &str = "mcpServer/elicitation/request";
