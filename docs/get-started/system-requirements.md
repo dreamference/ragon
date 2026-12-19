@@ -1,28 +1,19 @@
 # System requirements
 
-You can run the AI model on a supported machine or use Ragon as a client that connects to another
-machine running the model. The machine that runs the model is called a node.
+Ragon runs the model on a machine called a node. Any other computer can use Ragon as a client that connects to a node.
 
-## Run the model today (0.9.9.2)
+## What you need
 
-Ragon runs the model on **DGX Spark and compatible machines with 128 GB of unified memory**.
-Compatible machines use the same NVIDIA chip and ship with DGX OS 7, based on Ubuntu version 24.04.
-They include the Acer Veriton GN100, ASUS Ascent GX10, Dell Pro Max with NVIDIA Grace Blackwell,
-Gigabyte AI TOP ATOM, HP ZGX Nano, Lenovo ThinkStation PGX and MSI EdgeXpert.
-
-See [how to install a node](installation.md#install-node).
-
-## Run the model on more machines
-
-<p>Ragon supports Linux on AMD Ryzen AI Max nodes; the Apple silicon Mac and Windows 11 nodes are available from 0.9.10.1:</p>
-
-| Platform | Hardware | Memory tiers | Images & structured output in 0.9.10 |
+| Machine | Memory | Operating system | Free disk (default model) |
 | --- | --- | --- | --- |
-| **macOS** (node in 0.9.10.1) | Apple silicon **M5** family (**M5 Max** and **M5 Pro** at 64 GB+; `fit.sh` and `install.sh` accept any Apple M5 on macOS 27.2 or newer, while M1–M4 with at least 48 GB are accepted on the slower fallback; M5: full speed; older Apple silicon with enough memory: supported, slower (proven on M2 Ultra; other chips expected, not proven)) | **64 GB** entry tier · **128 GB** full tier | Image requests refused with HTTP 400 (image input arrives in 0.9.11); structured JSON output off by default on macOS in 0.9.10 |
-| **Windows 11** (node in 0.9.10.1) | **AMD Ryzen AI Max+ 395** with Radeon 8060S (`gfx1151`), x86-64 | **64 GB** entry tier · **128 GB** full tier | Structured output supported; image requests refused with HTTP 400 |
-| **Linux** (Ubuntu 24.04) | **AMD Ryzen AI Max+ 395** with Radeon 8060S (`gfx1151`), x86-64 | **64 GB** entry tier (36–40 GB firmware carve-out) · **128 GB** full tier (64 GB carve-out) | Structured output supported; image requests refused with HTTP 400 |
+| **NVIDIA DGX Spark** and compatible machines | **128 GB** unified (full tier) | DGX OS 7 (Ubuntu 24.04) | 44 GB |
+| **Apple silicon Mac**: M5 family at full speed, measured on M5 Max and M5 Pro (older Apple silicon with at least 48 GB is accepted, slower) | **64 GB** entry tier · **128 GB** full tier | macOS 27.2 or newer | 44 GB |
+| **AMD Ryzen AI Max+ 395** (Radeon 8060S, `gfx1151`), x86-64 | **64 GB** entry tier · **128 GB** full tier | Ubuntu 24.04 or Windows 11 | 44 GB |
+| **Any other computer** (client only) | none for the model | Linux (`arm64`, `x86-64`), macOS (Apple silicon and Intel), Windows 11 (`x64`, `arm64`) | small |
 
-See [Apple silicon Mac](../nodes/mac.md) for the Mac node guide and benchmarks, and [Linux on AMD Ryzen AI Max](../nodes/amd-linux.md) for the Linux AMD setup guide (including the firmware graphics memory setting it needs).
+Compatible DGX Spark machines (Acer Veriton GN100, ASUS Ascent GX10, Dell Pro Max with NVIDIA Grace Blackwell, Gigabyte AI TOP ATOM, HP ZGX Nano, Lenovo ThinkStation PGX, MSI EdgeXpert) use the same NVIDIA chip as the DGX Spark and ship with DGX OS 7. The disk figure is the default model's download (source: `release/fit-table.json`); [Will it run on your machine?](will-it-run.md) checks your free disk for you.
+
+See [how to install a node](installation.md#install-node), [Apple silicon Mac](../nodes/mac.md) for the Mac node guide and benchmarks, and [Linux on AMD Ryzen AI Max](../nodes/amd-linux.md) for the Linux AMD setup guide (including the firmware graphics memory setting it needs).
 
 ## Memory tiers and 32 GiB refusal
 

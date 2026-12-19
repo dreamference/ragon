@@ -2,7 +2,7 @@
 title: What is Ragon?
 hide:
   - toc
-description: Ragon is an OpenAI Codex fork that runs entirely on a desk-side NVIDIA DGX Spark (or a compatible machine), with no cloud.
+description: Ragon is a coding agent on your own NVIDIA DGX Spark, AMD Ryzen AI Max or Apple silicon Mac. No cloud.
 ---
 
 # Introduction
@@ -12,8 +12,6 @@ Ragon is an OpenAI Codex fork that runs entirely on a desk-side NVIDIA DGX Spark
 [Ragon product page →](https://ragon.dreamference.ai/) · The source is on [GitHub](https://github.com/dreamference/ragon).
 
 Your own AI coding agent. On your desk. Nothing leaves. Ragon turns a supported machine into a private AI that codes, searches and answers for you, with no cloud account, no API bill and no telemetry.
-
-The release installer installs **0.9.10.1** (DGX Spark and Linux on AMD Ryzen AI Max nodes, plus Linux, macOS and Windows clients, the Windows engine package, and from 0.9.10.1 the Apple silicon Mac and Windows 11 nodes).
 
 ## Main paths { .visually-hidden }
 
@@ -71,13 +69,13 @@ The release installer installs **0.9.10.1** (DGX Spark and Linux on AMD Ryzen AI
 
 </div>
 
-Ragon serves a strong open model on your own node — an NVIDIA DGX Spark, AMD Ryzen AI Max machines on Ubuntu 24.04 LTS (64 GB+), Apple silicon Macs (M5 Max and M5 Pro, 64 GB+) and Windows 11 on AMD Ryzen AI Max from 0.9.10.1 — and puts its agent in front of it: in a terminal, in a browser, in a desktop window, in VS Code and on your phone.
+Ragon serves a strong open model on your own node — an NVIDIA DGX Spark, AMD Ryzen AI Max machines on Ubuntu 24.04 LTS (64 GB+), Apple silicon Macs (M5 Max and M5 Pro, 64 GB+) and Windows 11 on AMD Ryzen AI Max — and puts its agent in front of it: in a terminal, in a browser, in a desktop window, in VS Code and on your phone.
 
 ## Choose where to start
 
 | Path | Use it when | Where it runs |
 |---|---|---|
-| [Installation](get-started/installation.md) | You want to install Ragon on a node or client | DGX Spark, Linux AMD nodes; Mac and Windows AMD nodes from 0.9.10.1 |
+| [Installation](get-started/installation.md) | You want to install Ragon on a node or client | DGX Spark, Linux AMD, Apple silicon Mac and Windows AMD nodes |
 | [Will it run on your machine?](get-started/will-it-run.md) | You want to check your chip, OS and memory before installing | `fit.sh` / `fit.ps1` or [System requirements](get-started/system-requirements.md) |
 | [Terminal agent](terminal/overview.md) | You work in a repository from a shell | Any node, or a Linux, Mac or Windows client |
 | [Web UI](apps/web.md), [desktop app](apps/desktop/use.md) and [VS Code](ide.md) | You want Ask, Work and Admin in a window or editor | Browser, `ragon-app` on Linux/macOS/Windows, or VS Code |
