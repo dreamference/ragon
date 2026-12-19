@@ -416,9 +416,9 @@ pub async fn run_cli(args: &[String], environment: &Environment, dirs: &Supervis
             return 1;
         }
     };
-    run_with_listener(listener, options, environment.clone(), dirs.clone(), async {
+    run_with_listener_asking(listener, options, environment.clone(), dirs.clone(), async {
         let _ = tokio::signal::ctrl_c().await;
-    })
+    }, GATE_ASK.get().cloned())
     .await
 }
 
@@ -431,6 +431,68 @@ pub async fn run_with_listener(
     dirs: SupervisedDirs,
     shutdown: impl Future<Output = ()>,
 ) -> i32 {
+    run_with_listener_asking(listener, options, environment, dirs, shutdown, None).await
+}
+
+/// What asks the node's web gate once whether it has accounts (`None`: no answer yet).
+pub type GateAsk = Arc<dyn Fn() -> std::pin::Pin<Box<dyn Future<Output = Option<bool>> + Send>> + Send + Sync>;
+
+static GATE_ASK: std::sync::OnceLock<GateAsk> = std::sync::OnceLock::new();
+
+/// Registers how the bridge re-asks the gate after it has bound (the binary sets it before `run_cli`).
+pub fn set_gate_ask(ask: GateAsk) {
+    let _ = GATE_ASK.set(ask);
+}
+
+/// First and longest pause between two re-asks of a gate that has not answered.
+const REASK_FIRST: Duration = Duration::from_secs(2);
+const REASK_MAX: Duration = Duration::from_secs(60);
+
+/// Asks `ask` again and again (2 s, doubling to 60 s) until it answers, then sends the answer.
+fn reask_gate(ask: GateAsk, first: Duration, max: Duration) -> oneshot::Receiver<bool> {
+    let (tx, rx) = oneshot::channel();
+    tokio::spawn(async move {
+        let mut pause = first;
+        loop {
+            if let Some(answer) = ask().await {
+                let _ = tx.send(answer);
+                return;
+            }
+            tokio::time::sleep(pause).await;
+            pause = (pause * 2).min(max);
+        }
+    });
+    rx
+}
+
+/// [`run_with_listener`] that, when the gate had no answer before the bind (`environment.accounts`
+/// is `None`), re-asks it in the background and, once it answers, restarts the session in the
+/// mode the answer gives. The listener stays bound throughout.
+pub async fn run_with_listener_asking(
+    listener: TcpListener,
+    options: SidecarOptions,
+    environment: Environment,
+    dirs: SupervisedDirs,
+    shutdown: impl Future<Output = ()>,
+    ask: Option<GateAsk>,
+) -> i32 {
+    run_with_listener_pacing(listener, options, environment, dirs, shutdown, ask, (REASK_FIRST, REASK_MAX)).await
+}
+
+async fn run_with_listener_pacing(
+    listener: TcpListener,
+    options: SidecarOptions,
+    environment: Environment,
+    dirs: SupervisedDirs,
+    shutdown: impl Future<Output = ()>,
+    ask: Option<GateAsk>,
+    (reask_first, reask_max): (Duration, Duration),
+) -> i32 {
+    let mut gate = environment.accounts;
+    let mut late = match (gate, ask) {
+        (None, Some(ask)) => Some(reask_gate(ask, reask_first, reask_max)),
+        _ => None,
+    };
     let node_dir = dirs
         .node_dir
         .clone()
@@ -463,7 +525,7 @@ pub async fn run_with_listener(
         ragon_node_locator::NodeRole::Secondary { .. }
     );
     let initial_config = TelegramConfig::load_supervised(&data_dir, &secret_roots);
-    let initial_accounts = crate::bindings::accounts_mode(&data_dir, environment.accounts);
+    let initial_accounts = crate::bindings::accounts_mode(&data_dir, gate);
     let initial_paired = initial_config
         .as_ref()
         .map_or(0, |c| paired_user_count(&data_dir, initial_accounts, c));
@@ -497,6 +559,17 @@ pub async fn run_with_listener(
                 http_task.abort();
                 return 0;
             }
+            Ok(answer) = async { match late.as_mut() { Some(rx) => rx.await, None => std::future::pending().await } } => {
+                late = None;
+                let before = crate::bindings::accounts_mode(&data_dir, gate);
+                gate = Some(answer);
+                settled_once = false;
+                eprintln!("ragon chat: the web gate answered after the bind");
+                if crate::bindings::accounts_mode(&data_dir, gate) != before && let Some(session) = active.take() {
+                    // The next tick starts the session again in the new mode.
+                    session.stop();
+                }
+            }
             _ = tick.tick() => {
                 let is_secondary = matches!(
                     ragon_node_locator::node_role(&environment.home),
@@ -521,13 +594,13 @@ pub async fn run_with_listener(
                     }
                     if let Some(cfg) = &config {
                         if !settled_once {
-                            if let Some(line) = crate::bindings::settle_pairings(&data_dir, environment.accounts) {
+                            if let Some(line) = crate::bindings::settle_pairings(&data_dir, gate) {
                                 eprintln!("{line}");
                             }
                             settled_once = true;
                         }
-                        let accounts = crate::bindings::accounts_mode(&data_dir, environment.accounts);
-                        eprintln!("{}", mode_line(environment.accounts, accounts));
+                        let accounts = crate::bindings::accounts_mode(&data_dir, gate);
+                        eprintln!("{}", mode_line(gate, accounts));
                         active = Some(start_session(
                             cfg,
                             &options,
@@ -543,7 +616,7 @@ pub async fn run_with_listener(
                     }
                 }
 
-                let accounts = crate::bindings::accounts_mode(&data_dir, environment.accounts);
+                let accounts = crate::bindings::accounts_mode(&data_dir, gate);
                 let paired = config
                     .as_ref()
                     .map_or(0, |c| paired_user_count(&data_dir, accounts, c));
@@ -919,6 +992,99 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(40)).await;
         }
         assert!(back_off, "sidecar did not return to off after token removal");
+
+        let _ = stop_tx.send(());
+        assert_eq!(handle.await.unwrap(), 0);
+        bot_srv.abort();
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+    /// A gate that answers only after the bind: the bridge binds first, asks again with a backoff,
+    /// and starts its session again in the mode the answer gives, without the listener closing.
+    #[tokio::test]
+    async fn a_late_gate_answer_restarts_the_session_in_the_new_mode_without_unbinding() {
+        let scratch = std::env::temp_dir().join(format!("ragon-tg-reask-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        let data_dir = scratch.join("ProgramData/Ragon/bridge-telegram");
+        let node_dir = scratch.join("ProgramData/Ragon");
+        let home = scratch.join("home");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(home.join(".config/dreamference")).unwrap();
+        crate::store::write_private(&node_dir.join("secrets/telegram-bot-token"), "999888:secret-bot-token\n").unwrap();
+
+        let get_me = Arc::new(AtomicUsize::new(0));
+        let get_me_srv = get_me.clone();
+        let bot_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let bot_root = format!("http://127.0.0.1:{}", bot_listener.local_addr().unwrap().port());
+        let bot_srv = tokio::spawn(async move {
+            let app = axum::Router::new().route(
+                "/{bot}/{method}",
+                axum::routing::post(move |axum::extract::Path((_bot, method)): axum::extract::Path<(String, String)>| {
+                    let get_me = get_me_srv.clone();
+                    async move {
+                        match method.as_str() {
+                            "getMe" => {
+                                get_me.fetch_add(1, Ordering::SeqCst);
+                                axum::Json(json!({ "ok": true, "result": { "id": 1, "is_bot": true, "username": "win_node_bot" } }))
+                            }
+                            "getUpdates" => {
+                                tokio::time::sleep(Duration::from_millis(40)).await;
+                                axum::Json(json!({ "ok": true, "result": [] }))
+                            }
+                            _ => axum::Json(json!({ "ok": true, "result": true })),
+                        }
+                    }
+                }),
+            );
+            let _ = axum::serve(bot_listener, app).await;
+        });
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let env = Environment { codex_home: home.join(".ragon"), home: home.clone(), ragon: scratch.join("bin/ragon"), accounts: None };
+        let dirs = SupervisedDirs { chat_dir: Some(data_dir.clone()), node_dir: Some(node_dir.clone()), state_dir: Some(node_dir.join("state")) };
+        let opts = SidecarOptions {
+            port,
+            data_dir: Some(data_dir.clone()),
+            state_dir: Some(node_dir.join("state")),
+            web_state: Some(scratch.join("web-state")),
+            api_root: bot_root,
+            poll_interval: Duration::from_millis(30),
+        };
+        let asks = Arc::new(AtomicUsize::new(0));
+        let asks_in = asks.clone();
+        let ask: GateAsk = Arc::new(move || {
+            let asks = asks_in.clone();
+            Box::pin(async move { (asks.fetch_add(1, Ordering::SeqCst) >= 2).then_some(true) })
+        });
+        let (stop_tx, stop_rx) = oneshot::channel::<()>();
+        let handle = tokio::spawn(run_with_listener_pacing(
+            listener,
+            opts,
+            env,
+            dirs,
+            async move {
+                let _ = stop_rx.await;
+            },
+            Some(ask),
+            (Duration::from_millis(30), Duration::from_millis(120)),
+        ));
+
+        let client = reqwest::Client::new();
+        let mut restarted = false;
+        for _ in 0..100 {
+            if get_me.load(Ordering::SeqCst) >= 2 {
+                restarted = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+        assert!(restarted, "the session did not start again after the late answer");
+        assert!(asks.load(Ordering::SeqCst) >= 3, "the gate was asked again until it answered");
+        let health = client.get(format!("http://127.0.0.1:{port}/healthz")).send().await.unwrap();
+        assert!(health.status().is_success(), "the listener stayed bound");
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(asks.load(Ordering::SeqCst), 3, "it stops asking once answered");
+        assert_eq!(get_me.load(Ordering::SeqCst), 2, "one start before the answer, one after");
 
         let _ = stop_tx.send(());
         assert_eq!(handle.await.unwrap(), 0);
