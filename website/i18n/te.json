@@ -15,7 +15,7 @@
  "header.a06": "ప్రశ్నలు",
  "header.a07": "GitHub",
  "install.h101": "మీ సొంత హార్డ్‌వేర్‌పై అత్యాధునిక AI. Claude మరియు OpenAI లతో పూర్తిగా అనుకూలం.",
- "install.p02": "Ragon మీ DGX Spark (లేదా అనుకూల మెషీన్) మరియు — 0.9.10లో కొత్తది — AMD Ryzen AI Max ఉన్న Linux పై (Apple silicon Mac, AMD Ryzen AI Max ఉన్న Windows 11 0.9.10.1 నుండి) నడిచే కోడింగ్ సహాయకుడు, చాట్ మరియు డెస్క్‌టాప్ యాప్. క్లౌడ్‌కు ఏమీ పంపబడదు: క్లౌడ్ ఖాతా, బిల్లు, ట్రాకింగ్ లేవు.",
+ "install.p02": "Ragon మీ NVIDIA DGX Spark, AMD Ryzen AI Max PC (Linux లేదా Windows 11) లేదా Apple silicon Mac పై నడిచే కోడింగ్ సహాయకుడు, చాట్ మరియు డెస్క్‌టాప్ యాప్. క్లౌడ్‌కు ఏమీ పంపబడదు: క్లౌడ్ ఖాతా, బిల్లు, ట్రాకింగ్ లేవు.",
  "install.button03": "కాపీ",
  "install.span04": "# మోడల్‌ను ఒక్కసారి డౌన్‌లోడ్ చేస్తుంది (~20 GB), తర్వాత సర్వ్ చేస్తుంది",
  "install.span05": "# అంతే",

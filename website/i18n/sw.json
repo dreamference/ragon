@@ -15,7 +15,7 @@
  "header.a06": "Maswali",
  "header.a07": "GitHub",
  "install.h101": "AI ya kisasa zaidi kwenye vifaa unavyomiliki. Inaoana kikamilifu na Claude na OpenAI.",
- "install.p02": "Ragon ni msaidizi wa msimbo, gumzo na programu ya mezani inayoendeshwa kwenye DGX Spark yako (au mashine inayooana), na — Mpya katika 0.9.10 — kwenye Linux zenye AMD Ryzen AI Max (Mac za Apple silicon na Windows 11 yenye AMD Ryzen AI Max kuanzia 0.9.10.1). Hakuna kinachotumwa kwenye wingu: hakuna akaunti ya wingu, bili kwa kila matumizi wala ufuatiliaji.",
+ "install.p02": "Ragon ni msaidizi wa msimbo, gumzo na programu ya mezani inayoendeshwa kwenye NVIDIA DGX Spark, Kompyuta ya AMD Ryzen AI Max (Linux au Windows 11) au Mac ya Apple silicon. Hakuna kinachotumwa kwenye wingu: hakuna akaunti ya wingu, bili kwa kila matumizi wala ufuatiliaji.",
  "install.button03": "Nakili",
  "install.span04": "# inapakua modeli mara moja (~20 GB), kisha inaihudumia",
  "install.span05": "# ndiyo yote",

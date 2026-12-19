@@ -15,7 +15,7 @@
  "header.a06": "عمومی سوالات",
  "header.a07": "GitHub",
  "install.h101": "آپ کے اپنے ہارڈویئر پر جدید ترین AI۔ Claude اور OpenAI کے ساتھ مکمل طور پر ہم آہنگ۔",
- "install.p02": "Ragon ایک کوڈنگ مددگار، چیٹ معاون اور ڈیسک ٹاپ ایپ ہے جو آپ کے اپنے DGX Spark (یا ہم آہنگ مشین) اور — 0.9.10 میں نیا — AMD Ryzen AI Max والے Linux پر (Apple silicon Mac اور AMD Ryzen AI Max والا Windows 11 0.9.10.1 سے) چلتی ہے۔ کلاؤڈ کو کچھ نہیں بھیجا جاتا: نہ کلاؤڈ اکاؤنٹ، نہ ہر استعمال کا بل اور نہ ٹریکنگ۔",
+ "install.p02": "Ragon ایک کوڈنگ مددگار، چیٹ معاون اور ڈیسک ٹاپ ایپ ہے جو آپ کے اپنے NVIDIA DGX Spark، AMD Ryzen AI Max PC (Linux یا Windows 11) یا Apple silicon Mac پر چلتی ہے۔ کلاؤڈ کو کچھ نہیں بھیجا جاتا: نہ کلاؤڈ اکاؤنٹ، نہ ہر استعمال کا بل اور نہ ٹریکنگ۔",
  "install.button03": "کاپی",
  "install.span04": "# ماڈل ایک بار ڈاؤن لوڈ کرتا ہے (~20 GB)، پھر اسے چلاتا ہے",
  "install.span05": "# بس یہی",
