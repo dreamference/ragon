@@ -234,7 +234,7 @@ class AdminEnterpriseRecheck:
                 found = keyset.rotate_and_retire_now(acknowledged)
             elif action == ACT_KEY_AUTO:
                 days = str(inputs.get("days") or "").strip().lower()
-                if days != OFF and not days.isdigit():
+                if days != OFF and not (days.isascii() and days.isdigit() and len(days) <= 4):
                     raise EnterpriseError("days", TEXT["key_days"])
                 found = keyset.set_auto(
                     None if days == OFF else int(days), str(inputs.get("reason") or "")

@@ -259,7 +259,7 @@ class AdminResultAdapters:
             if not page_token.startswith(CURSOR_PREFIX):
                 raise ValueError("invalid pageToken")
             tail = page_token[len(CURSOR_PREFIX) :]
-            if not tail.isdigit():
+            if not (tail.isascii() and tail.isdigit() and len(tail) <= 9):
                 raise ValueError("invalid pageToken")
             offset = int(tail)
             if offset > len(items) and len(items) > 0:

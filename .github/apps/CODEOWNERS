@@ -586,6 +586,7 @@
 /tests/test_admin_exec.py                         @dreamference/security @dreamference/web
 /tests/test_admin_api_disposable.py               @dreamference/security @dreamference/web
 /tests/test_admin_availability.py                @dreamference/security @dreamference/web
+/tests/test_admin_ascii_digits.py                @dreamference/security @dreamference/web
 /tests/test_admin_local_reads.py                 @dreamference/security @dreamference/web
 /tests/test_admin_x15_results_1.py               @dreamference/security @dreamference/web
 /tests/test_admin_api_examples.py                 @dreamference/docs
