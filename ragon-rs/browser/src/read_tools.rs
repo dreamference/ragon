@@ -2630,7 +2630,14 @@ fn real_choice(codex_home: &Path, requirements: &Path) -> LazyBrowserRuntime {
             let setting = crate::policy::MutationPolicy::load(&home, &requirements).browser();
             let airgapped =
                 crate::origins::resolve_airgap_level(thread_id) == ragon_airgapped::Level::On;
-            Situation::from_env(|name| std::env::var_os(name), airgapped, setting)
+            let env_thread = std::env::var("CODEX_THREAD_ID").unwrap_or_default();
+            let ids: Vec<&str> = thread_id
+                .filter(|id| !id.is_empty())
+                .into_iter()
+                .chain(Some(env_thread.as_str()).filter(|id| !id.is_empty()))
+                .collect();
+            let bridge = ragon_airgapped::bridge_thread(&ids);
+            Situation::from_env(|name| std::env::var_os(name), airgapped, bridge, setting)
         },
         Seams::real(&user_home),
     )
@@ -7966,6 +7973,7 @@ mod tests {
                 attended: true,
                 screen: true,
                 airgapped: false,
+                bridge: false,
                 setting: crate::policy::BrowserSetting::User,
             },
             seams,
@@ -8034,6 +8042,7 @@ mod tests {
                     attended: true,
                     screen: true,
                     airgapped: *live.lock().unwrap(),
+                    bridge: false,
                     setting: crate::policy::BrowserSetting::User,
                 }
             },
@@ -8081,6 +8090,7 @@ mod tests {
                 attended: true,
                 screen: false,
                 airgapped: false,
+                bridge: false,
                 setting: crate::policy::BrowserSetting::User,
             },
             Seams {
