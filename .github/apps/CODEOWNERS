@@ -378,6 +378,7 @@
 /docs/dev/swe-bench/                            @dreamference/benchmarks
 
 # Nodes & Remote Access
+/dreamference/advisor/                          @dreamference/nodes
 /dreamference/node/                             @dreamference/nodes
 /dreamference/node/node_model_probe.py           @dreamference/nodes
 /dreamference/node/node_admin_runtime.py         @dreamference/nodes
@@ -433,6 +434,7 @@
 /tests/test_amd_linux_node_gate.py              @dreamference/nodes @dreamference/quality
 /dreamference/cli/fleet_config.py                 @dreamference/nodes
 /dreamference/cli/peer_command.py                 @dreamference/nodes
+/dreamference/cli/advisor_command.py              @dreamference/nodes
 /dreamference/cli/emergency_cmds.py               @dreamference/nodes @dreamference/security
 /dreamference/node/emergency.py                   @dreamference/nodes @dreamference/security
 /tests/test_node_emergency.py                     @dreamference/nodes @dreamference/security
@@ -721,4 +723,5 @@
 /desktop/ui/src/slowerMode.test.ts           @dreamference/desktop
 /tests/test_ask_conformance_fixture.py        @dreamference/quality
 /tests/test_model_gate_control_content_length.py @dreamference/models @dreamference/nodes
+/tests/test_advisor_command.py                  @dreamference/nodes
 /tests/test_gmail_service_ascii_digits.py       @dreamference/web
