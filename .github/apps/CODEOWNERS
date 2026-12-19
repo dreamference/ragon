@@ -745,3 +745,4 @@
 /desktop/ui/src/admin/pages/audit/auditDownload.test.ts  @dreamference/desktop
 /ide/vscode/test/ide-link/                        @dreamference/desktop
 /tests/test_audit_runner_gaps_0911_b.py       @dreamference/quality
+/desktop/ui/src/admin/pages/energy/dailySort.test.tsx @dreamference/desktop

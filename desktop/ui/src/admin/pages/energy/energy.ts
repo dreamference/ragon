@@ -109,6 +109,6 @@ export async function saveQuietHours(transport: AdminTransport, node: string, sp
   if (span && !validQuietHours(span.from, span.to)) throw new Error("time");
   const { from, to } = span ?? { from: "00:00", to: "00:00" };
   const answer = await transport.run({ node, action: "quiet-hours.set", inputs: { node, from, to } });
-  if (needsStepUp(answer) || answer.ok === false) throw new Error("quiet-hours.set");
+  if (needsStepUp(answer) || answer.greyed || answer.ok === false) throw new Error("quiet-hours.set");
   return answer.summary;
 }

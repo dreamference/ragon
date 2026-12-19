@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { AdminLayout } from "../../AdminShell";
 import { connectAdmin, webAdminMessage } from "../../production";
 import { JobDrawer } from "./JobsPage";
+import { parseJobRecord } from "./jobs";
 import type { Session } from "../../transport";
 
 const admin: Session = {
@@ -323,5 +324,17 @@ describe("an operation's log over v1", () => {
     await webAdminMessage({ type: "admin/v1/operationLog", node, job: id, after: "200" });
     vi.unstubAllGlobals();
     expect(seen).toEqual([`/api/admin/v1/nodes/${node}/operations/${id}/log?pageSize=200&after=200`]);
+  });
+});
+
+describe("a failed cancel is only shown while the job can still be cancelled", () => {
+  const previous = { id: "j1", node: "primary", label: "Backup", state: "running" as const, log: [], cancelError: "The cancel did not reach the node." };
+  it.each(["done", "failed", "cancelled", "interrupted"] as const)("drops the cancel error once the job is %s", state => {
+    const parsed = parseJobRecord({ id: "j1", node: "primary", state }, id => id, previous);
+    expect(parsed?.state).toBe(state === "done" ? "done" : state);
+    expect(parsed?.cancelError).toBeUndefined();
+  });
+  it("keeps it while the job still runs", () => {
+    expect(parseJobRecord({ id: "j1", node: "primary", state: "running" }, id => id, previous)?.cancelError).toBe(previous.cancelError);
   });
 });

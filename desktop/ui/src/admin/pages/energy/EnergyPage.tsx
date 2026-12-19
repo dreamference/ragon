@@ -126,7 +126,7 @@ function EnergyDailySection({
     EnergyDailySortColumn,
     (a: EnergyReadings["perDay"][number], b: EnergyReadings["perDay"][number], dir: SortDirection) => number
   > = {
-    day: (a, b, dir) => compareText(utcDay(a.day), utcDay(b.day), dir),
+    day: (a, b, dir) => compareNullableNumber(a.day, b.day, dir),
     wh: (a, b, dir) => compareNullableNumber(a.wh, b.wh, dir),
   };
 
