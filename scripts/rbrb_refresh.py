@@ -7,8 +7,8 @@ The data checkout is a clone of dreamference/rbrb (--data-dir; default $RBRB_DAT
 the public data lives there, not in the main tree (owner, 2026-12-19). Does nothing when `rbrb-gate` is not on PATH.
 Only the aggregate week numbers of the export are read (the ledger stays private). The commit and revert counts are
 taken from this repository's origin/main. It never pushes itself and never touches this repository's tree: the
-as_team.py flush runs it once a day (the first flush from 21:00 UTC), on a data checkout reset to the RBRB
-repository's origin/main, and pushes the resulting commit there; a refused push is retried by the next flush.
+as_team.py flush runs it once a day (the first flush from 21:00 UTC) from a throwaway worktree of origin/main, on a
+data checkout reset to the RBRB repository's origin/main, and pushes the resulting commit there; a refused push is retried by the next flush.
 """
 
 import argparse

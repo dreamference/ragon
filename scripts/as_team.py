@@ -57,6 +57,7 @@ import socket
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -1691,13 +1692,13 @@ def refresh_rbrb(
 ) -> None:
     """The flush's first step: once a day, write the running RBRB week into dreamference/rbrb and push it there.
 
-    Nothing is written to this repository: the scripts run from ``root`` (counting the week's commits on its fetched
-    origin/main), and the data checkout, a clone of the RBRB repository, is reset to that repository's origin/main
-    before each refresh. A commit goes to its main with a fast-forward-only push; a refusal or a network failure
+    Nothing is written to this repository: the scripts run from a throwaway detached worktree of its fetched
+    origin/main (the checkout the flush runs from may be old; its HEAD, index and working tree stay as they are), and
+    the data checkout, a clone of the RBRB repository, is reset to that repository's origin/main before each refresh. A commit goes to its main with a fast-forward-only push; a refusal or a network failure
     prints one line and the next flush retries. A failure never stops the flush.
 
     Args:
-        root: The checkout whose scripts run (the repository root by default).
+        root: The checkout the scripts' worktree is made from (the repository root by default).
         data: The RBRB data checkout (``rbrb_data_dir()`` by default); cloned from ``remote`` when absent.
         remote: The RBRB repository.
         now: The current time, in UTC.
@@ -1731,13 +1732,22 @@ def refresh_rbrb(
         print("rbrb refresh: failed (checkout)")
         return
     before = git("rev-parse", "HEAD").stdout.strip()
-    script = root / "scripts" / "rbrb_refresh.py"
-    done = subprocess.run(
-        [sys.executable, str(script), "--commit", "--data-dir", str(data)],
-        cwd=root,
-        capture_output=True,
-        text=True,
-    )
+    work = Path(tempfile.mkdtemp(prefix="rbrb-refresh-"))
+    tree = work / "tree"
+    try:
+        if git("worktree", "add", "-q", "--detach", str(tree), "origin/main", cwd=root).returncode:
+            print("rbrb refresh: failed (worktree)")
+            return
+        script = tree / "scripts" / "rbrb_refresh.py"
+        done = subprocess.run(
+            [sys.executable, str(script), "--commit", "--data-dir", str(data)],
+            cwd=tree,
+            capture_output=True,
+            text=True,
+        )
+    finally:
+        git("worktree", "remove", "--force", str(tree), cwd=root)
+        shutil.rmtree(work, ignore_errors=True)
     if done.returncode != 0:
         print("rbrb refresh: failed")
         return

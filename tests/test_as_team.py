@@ -1319,12 +1319,14 @@ def test_refresh_rbrb_pushes_to_the_rbrb_repository_and_leaves_this_one_alone(
 ) -> None:
     origin, rbrb = _rbrb_origins(tmp_path, repo, COMMITTING_SCRIPT)
     head, published = git(repo, "rev-parse", "HEAD"), git(origin, "rev-parse", "main")
+    # The checkout the flush runs from may be old or dirty: the scripts of origin/main run, not its own.
+    (repo / "scripts" / "rbrb_refresh.py").write_text("raise SystemExit(1)\n")
     data = tmp_path / "cache" / "rbrb-data"
     as_team.refresh_rbrb(repo, data, str(rbrb), now=_evening)
     assert "pushed to dreamference/rbrb" in capsys.readouterr().out
     assert git(rbrb, "log", "-1", "--format=%s", "main") == "docs: RBRB 2026-W51 so far"
     assert git(repo, "rev-parse", "HEAD") == head
-    assert git(repo, "status", "--porcelain") == ""
+    assert git(repo, "status", "--porcelain") == "M scripts/rbrb_refresh.py"  # left as it was
     assert git(origin, "rev-parse", "main") == published  # nothing goes to this repository's main
     assert len(git(repo, "worktree", "list").splitlines()) == 1
 
