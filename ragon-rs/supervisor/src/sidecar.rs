@@ -726,6 +726,9 @@ pub struct Loaded {
     pub refused: Vec<String>,
     /// The policy's `gpu_budget_mb` for the node's tier (the fleet's GPU ledger; `None`: no limit).
     pub gpu_budget_mb: Option<u64>,
+    /// The policy's `budget_mb` for the node's tier: what a sidecar switched on later must fit in,
+    /// with the fleet as it runs ([`crate::fleet::Fleet::with_budget`]).
+    pub budget_mb: Option<u64>,
 }
 
 /// Reads the descriptors' folder (every `*.json` but `policy.json`, in name order) and the
@@ -746,19 +749,15 @@ pub fn load_with(
     extra: impl FnOnce(&Policy, &Settings) -> Vec<Plan>,
 ) -> Result<Loaded, String> {
     let read = |p: &Path| std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()));
-    let policy = Policy::parse(&read(&dir.join(POLICY_FILE))?, POLICY_FILE)?;
-    let settings = match std::fs::read_to_string(settings_path) {
-        Ok(text) => Settings::parse(&text, &settings_path.display().to_string())?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Settings::default(),
-        Err(e) => return Err(format!("{}: {e}", settings_path.display())),
-    };
+    let (policy, settings) = policy_and_settings(dir, settings_path)?;
     let mut names: Vec<PathBuf> = std::fs::read_dir(dir)
         .map_err(|e| format!("{}: {e}", dir.display()))?
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.extension().is_some_and(|x| x == "json") && p.file_name().is_some_and(|n| n != POLICY_FILE))
         .collect();
     names.sort();
-    let mut loaded = Loaded { gpu_budget_mb: policy.gpu_budget_mb(tier), ..Loaded::default() };
+    let mut loaded =
+        Loaded { gpu_budget_mb: policy.gpu_budget_mb(tier), budget_mb: Some(policy.budget_mb(tier)), ..Loaded::default() };
     for path in names {
         let what = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let plan = read(&path)
@@ -791,6 +790,37 @@ pub fn load_with(
     }
     fit_budget(&mut loaded, &policy, &settings, tier);
     Ok(loaded)
+}
+
+/// The policy in DIR and the settings file (a missing settings file is no choice at all).
+fn policy_and_settings(dir: &Path, settings_path: &Path) -> Result<(Policy, Settings), String> {
+    let path = dir.join(POLICY_FILE);
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let policy = Policy::parse(&text, POLICY_FILE)?;
+    let settings = match std::fs::read_to_string(settings_path) {
+        Ok(text) => Settings::parse(&text, &settings_path.display().to_string())?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Settings::default(),
+        Err(e) => return Err(format!("{}: {e}", settings_path.display())),
+    };
+    Ok((policy, settings))
+}
+
+/// Whether the settings switch sidecar ID on now (its `enabled`, else the policy's): read again at
+/// each start or stop request, as `ragon node remote setup` and `remove` switch their sidecars in
+/// the settings while the node runs ([`crate::fleet::Fleet::with_switch`]). Only the switch is read:
+/// a port or share the settings also change is taken at the node's next start.
+pub fn switched_on(dir: &Path, settings_path: &Path, id: &str) -> Result<bool, String> {
+    let (policy, settings) = policy_and_settings(dir, settings_path)?;
+    Ok(settings.choices.get(id).and_then(|c| c.enabled).unwrap_or(policy.rule(id).enabled))
+}
+
+/// The line a sidecar the budget has no room for is refused with, at the start ([`load`]) and when
+/// it is switched on later (src/fleet.rs).
+pub fn over_budget_line(id: &str, share_mb: u64, tier: Tier, budget_mb: u64) -> String {
+    format!(
+        "{id}: not started: with its {share_mb} MB share the sidecars would exceed the {} GB tier's {budget_mb} MB",
+        tier.key()
+    )
 }
 
 /// What the plans may hold at once: every `always` share, and the largest `on_demand` one (one
@@ -832,13 +862,7 @@ fn fit_budget(loaded: &mut Loaded, policy: &Policy, settings: &Settings, tier: T
             break;
         };
         let plan = loaded.plans.remove(i);
-        loaded.refused.push(format!(
-            "{}: not started: with its {} MB share the sidecars would exceed the {} GB tier's {} MB",
-            plan.id,
-            plan.share_bytes >> 20,
-            tier.key(),
-            budget >> 20
-        ));
+        loaded.refused.push(over_budget_line(&plan.id, plan.share_bytes >> 20, tier, budget >> 20));
     }
 }
 
