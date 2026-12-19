@@ -3183,6 +3183,12 @@ class DreamferenceCLIController:
             "(default: the parent of the box's name)",
         )
         remote_setup_parser.add_argument(
+            "--narrow-ca",
+            action="store_true",
+            help="Remake a wide (pre-0.9.11) CA constrained to the box's and the relay's names "
+            "and reissue the certificates; every enrolled client must join again",
+        )
+        remote_setup_parser.add_argument(
             "--box-only",
             action="store_true",
             help="Deploy the box and stop: nothing runs on this node "
@@ -5780,6 +5786,7 @@ class DreamferenceCLIController:
                     ssh_to=args.ssh_to,
                     box_only=args.box_only,
                     ca_scope=args.ca_scope,
+                    narrow_ca=args.narrow_ca,
                 ),
                 "status": RemoteAccess.status,
                 "remove": lambda: RemoteAccess.remove(purge=args.purge, yes=args.yes),

@@ -72,7 +72,7 @@ pub const WINTUN_SHA256: &str = "07c256185d6ee3652e09fa55c0b673e2624b565e02c4b90
 const USAGE: &str = "Usage: ragon node remote join --code <8 digits> [--node <name>]\n\
        ragon node remote watch --listen <loopback-address:port>\n\
        ragon node remote join --bundle-file <file>\n\
-       ragon node remote setup <box's DNS name> [--ssh <destination>] [--ca-scope <domain>] [--yes]   (Windows: an administrator terminal)\n\
+       ragon node remote setup <box's DNS name> [--ssh <destination>] [--ca-scope <domain>] [--narrow-ca] [--yes]   (Windows: an administrator terminal)\n\
        ragon node remote code | peers | status | revoke <peer>\n\
        ragon node remote remove [--purge] [--yes]   (--purge: the control plane, the CA and every enrolment too)\n\
        ragon node remote tunnel\n\
@@ -224,7 +224,7 @@ pub fn constrained_ca(pem: &str, management_host: &str, relay_host: Option<&str>
     let wide = || {
         let relay = relay.as_deref().filter(|relay| *relay != management).map(|relay| format!(" and the relay host {relay}")).unwrap_or_default();
         format!(
-            "the CA in the bundle permits {}, more than the management host {management}{relay}; this node still holds an older, wider CA. On the node run `ragon-admin remote remove --purge`, then `ragon-admin remote setup` again, and join again. Nothing was installed",
+            "the CA in the bundle permits {}, more than the management host {management}{relay}; this node still holds an older, wider CA. On the node run `ragon-admin remote setup <the box's name> --narrow-ca` (it remakes the CA and reissues the certificates), or, as the fallback, `ragon-admin remote remove --purge` and then `ragon-admin remote setup`; then join again. Nothing was installed",
             entries.join(", ")
         )
     };
@@ -2339,7 +2339,9 @@ mod tests {
         ] {
             let subtrees: Vec<Vec<u8>> = entries.iter().map(|name| dns(name)).collect();
             let error = constrained_ca(&certificate(0x30, &[constrained(&subtrees)]), "remote.example.org", Some("remote.example.org")).unwrap_err();
-            assert!(error.contains("ragon-admin remote remove --purge") && error.contains("Nothing was installed"), "{label}: {error}");
+            assert!(error.contains("--narrow-ca") && error.contains("Nothing was installed"), "{label}: {error}");
+            let (first, fallback) = (error.find("--narrow-ca").unwrap(), error.find("remove --purge").expect("the fallback"));
+            assert!(first < fallback, "{label}: the narrowing step comes before the purge: {error}");
         }
     }
 
