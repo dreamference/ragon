@@ -175,6 +175,7 @@ MAX_BODY_CHARACTERS: Final[int] = 20_000
 MAX_ATTACHMENT_SAVE_BYTES: Final[int] = 25 * 1024 * 1024
 ATTACHMENT_INFIX: Final[str] = "/attachment/"
 MAX_LENGTH_DIGITS: Final[int] = 9
+MAX_POST_BODY_BYTES: Final[int] = 1024 * 1024
 DRIVE_SAVE_SEGMENT: Final[str] = "save"
 
 SERVICE_PORT: Final[int] = 8000
@@ -1701,7 +1702,10 @@ class _RequestHandler(BaseHTTPRequestHandler):
         content_length = (
             int(raw) if raw.isascii() and raw.isdigit() and len(raw) <= MAX_LENGTH_DIGITS else 0
         )
-        return self.rfile.read(content_length).decode("utf-8")
+        if content_length > MAX_POST_BODY_BYTES:
+            return ""  # these bodies are a small JSON object: never hold the thread for more
+        # Undecodable bytes become U+FFFD, so the JSON parse refuses them with a 400.
+        return self.rfile.read(content_length).decode("utf-8", errors="replace")
 
     def _app_asked(self, query: dict[str, list[str]]) -> str:
         """Names the app a request is for, Gmail unless it names another known one."""
