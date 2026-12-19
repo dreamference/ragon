@@ -3,6 +3,7 @@
 // model's text. An id that does not resolve here gets the unavailable state, not a link or a card.
 import { areas, type Area } from "../english";
 import { inputRisk, type Action, type AdminTransport, type Inputs, type NodeInfo } from "../transport";
+import { nodeSourceCapability } from "../pages/developer/developer";
 import { byteLength } from "./session";
 import type { AskProposal, AskTarget } from "./port";
 
@@ -40,6 +41,9 @@ export function resolveTarget(transport: AdminTransport, target: AskTarget, curr
   if (!isArea(target.area)) return null;
   const node = target.node === undefined ? current : transport.nodes.find(item => item.id === target.node);
   if (!node) return null;
+  // The Developer tools build from the source checkout: a node known to have none has no such place (r7 row 62).
+  const developer = target.area === "developer" || (typeof target.control === "string" && /^settings\.developer(\.|$)/.test(target.control));
+  if (developer && nodeSourceCapability(transport, node)?.hasSource === false) return null;
   if (target.control === undefined) return { area: target.area, node, place: areas[target.area] };
   const control = target.control;
   if (typeof control !== "string" || !/^[a-z0-9][a-z0-9._-]{0,127}$/i.test(control)) return null;

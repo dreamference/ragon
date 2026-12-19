@@ -991,6 +991,9 @@ Reply with exactly one JSON object and nothing else: \
 When the question asks where something is, or asks to find, show, open or take them to something, point there: \
 copy \"go\" and \"goPage\" from that thing's \"control <id> on page <page>\" line in REFERENCE, the whole id; \
 naming a field or a page in \"answer\" takes them nowhere. \
+For where a value is kept or set, point at the field or button that holds it, never at a read-only fact line. \
+A request whose object is only \"it\" (\"Enable it here.\"), with nothing earlier in this chat and no PENDING REVIEW to refer to, is ambiguous: \
+propose nothing and \"ask\" what it means. \
 Use \"go\" when the administrator wants to find or open something. Use \"propose\" only when they ask you to do \
 something, only for an action marked proposable, with only inputs you are sure of and never a pageOnly input. \
 A node is named only by its id from FLEET; \"this node\" is the TARGET NODE. \"This account\", \"this group\" \
