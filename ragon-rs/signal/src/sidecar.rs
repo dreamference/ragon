@@ -117,4 +117,18 @@ mod tests {
         assert!(matches!(result, Err(Stop::Failed(_))));
         std::fs::remove_dir_all(state).unwrap();
     }
+
+    #[tokio::test]
+    async fn health_is_unavailable_only_while_starting_and_status_names_each_phase() {
+        for (phase, code, detail) in [
+            (Phase::AwaitingSetup, StatusCode::OK, "awaiting setup"),
+            (Phase::Starting, StatusCode::SERVICE_UNAVAILABLE, "starting"),
+            (Phase::Running, StatusCode::OK, "running"),
+        ] {
+            let (_tx, rx) = watch::channel(phase);
+            assert_eq!(health(State(rx.clone())).await, code, "{detail}");
+            let Json(body) = status(State(rx)).await;
+            assert_eq!(body, json!({ "detail": detail }));
+        }
+    }
 }
