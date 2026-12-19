@@ -127,6 +127,11 @@ def snapshot(get: Callable[[str], Any], node_id: str) -> dict[str, dict[str, Any
     }
 
 
+def reference_ids(get: Callable[[str], Any]) -> set[str]:
+    """The ids the install's own Ask reference registers (adminReference), whatever this checkout says."""
+    return {str(item["id"]) for item in _items(get, "/assistant/reference")}
+
+
 class RecordingProxy:
     """Stands between the node and its model server and keeps every request the model got."""
 

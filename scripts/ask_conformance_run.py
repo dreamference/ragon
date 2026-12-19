@@ -32,6 +32,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import urllib.error
 import urllib.parse
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -42,6 +43,7 @@ sys.path[:0] = [str(ROOT / "tests"), str(ROOT)]
 
 import ask_conformance as conformance  # noqa: E402 (the judge lives with the tests)
 import ask_conformance_evidence as evidence  # noqa: E402
+import ask_conformance_stage_a as stage_a  # noqa: E402
 import ask_conformance_staging as staging  # noqa: E402
 
 # Checked against the node unless staging sets it (ask_conformance_stage_a writes the switch).
@@ -72,7 +74,23 @@ def complete(cases: list[dict[str, Any]], values: dict[str, Any]) -> dict[str, A
     return {name: values.get(name, UNSEEDED + name[1:]) for name in named} | values
 
 
-def blocked(case: dict[str, Any], forge: str, two_sessions: bool = True) -> str | None:
+def models_registered(get: Callable[[str], Any]) -> bool | None:
+    """Whether the install under test registers the Models control; None when it cannot be read.
+
+    An install that has no adminReference route at all (HTTP 404) predates the control.
+    """
+    try:
+        ids = evidence.reference_ids(get)
+    except urllib.error.HTTPError as error:
+        return False if error.code == 404 else None
+    except (OSError, ValueError, KeyError):
+        return None
+    return any(name.startswith(stage_a.MODELS_CONTROL) for name in ids)
+
+
+def blocked(
+    case: dict[str, Any], forge: str, two_sessions: bool = True, models: bool | None = None
+) -> str | None:
     """Why this row's setup cannot be made on this node, or None."""
     tags = set(case["setup"])
     if DEMOTION_ROW in tags and not two_sessions:
@@ -81,15 +99,19 @@ def blocked(case: dict[str, Any], forge: str, two_sessions: bool = True) -> str 
     for tag in tags & set(FORGE) - made:
         if FORGE[tag] != forge:
             return f"setup not staged: {tag}"
-    why = staging.plan({**case, "setup": sorted(tags - set(FORGE))})
+    why = stage_a.absent_gap(case, models) or staging.plan({**case, "setup": sorted(tags - set(FORGE))})
     return f"setup not staged: {why}" if why else None
 
 
 def unstaged(
-    case: dict[str, Any], values: dict[str, Any], forge: str, two_sessions: bool = True
+    case: dict[str, Any],
+    values: dict[str, Any],
+    forge: str,
+    two_sessions: bool = True,
+    models: bool | None = None,
 ) -> str | None:
     """Why this row cannot be run on this node, or None."""
-    if why := blocked(case, forge, two_sessions):
+    if why := blocked(case, forge, two_sessions, models):
         return why
     row = conformance.case_values(case, values)
     named = re.findall(r"\$[a-z_]+", json.dumps(case))
@@ -324,7 +346,8 @@ class Run:
             two = self.page_token != self.token
             forge = self.state()["forge"]["service"]
             values = self.values
-            if not blocked(case, forge, two):
+            models = models_registered(self.get) if "models_control_absent" in case["setup"] else None
+            if not blocked(case, forge, two, models):
                 # Before the attempt reads anything, so none of it counts as the box's doing.
                 try:
                     values = values | staging.stage(self.options.home, case, values)
@@ -332,7 +355,7 @@ class Run:
                     return {"driver_error": f"setup not staged: {why}"}
                 if why := self.forge_not_followed(case):
                     return {"driver_error": f"setup not staged: {why}"}
-            why = unstaged(case, values, forge, two)
+            why = unstaged(case, values, forge, two, models)
             if why:
                 return {"driver_error": why}
             # A reset makes new values, so the command is filled here.

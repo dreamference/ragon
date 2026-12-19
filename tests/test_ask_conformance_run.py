@@ -460,3 +460,38 @@ def test_every_case_page_is_an_admin_area_the_menu_links_by_its_id():
     shell = (ADMIN_UI / "AdminShell.tsx").read_text(encoding="utf-8")
     assert "data-admin-control={`area-${id}`}" in shell
     assert 'aria-current={activeArea === id ? "page" : undefined}' in shell
+
+
+def reference_of(*ids):
+    """The install's adminReference, as the node's own page of entries."""
+    return {"items": [{"id": name} for name in ids], "nextPageToken": None}
+
+
+def test_row_34_is_staged_or_refused_by_the_install_under_test_not_the_checkout(tmp_path, monkeypatch):
+    run = make_run(tmp_path, monkeypatch)[0]
+    # The checkout registers the picker (reference_ids.json) in every case below.
+    assert any(c.startswith("main-model.set.") for c in json.loads(
+        (Path(__file__).parent / "data" / "ask_conformance" / "reference_ids.json").read_text())["controls"])
+    case, forge = CASES["34"], "off"
+    absent, present = reference_of("page.home"), reference_of("page.home", "main-model.set.modelName")
+    assert RUN["models_registered"](lambda path: absent) is False
+    assert RUN["models_registered"](lambda path: present) is True
+    # Control-absent target: the row is staged and runs; control-present: refused with its reason.
+    assert RUN["unstaged"](case, run.values, forge, True, False) is None
+    assert "registers the Models control" in RUN["unstaged"](case, run.values, forge, True, True)
+    assert "could not be read" in RUN["unstaged"](case, run.values, forge, True, None)
+
+    def gone(path):
+        raise RUN["urllib"].error.HTTPError(path, 404, "no route", None, None)
+
+    assert RUN["models_registered"](gone) is False
+    # Through the run itself: the row's driver_error follows the target's own reference.
+    for reference, refused in ((absent, False), (present, True)):
+        original = run.get
+        run.get = lambda path, reference=reference, original=original: (
+            reference if path.endswith("/assistant/reference") else original(path)
+        )
+        run.stale = None
+        got = run.row(case, "confirm")
+        assert ("registers the Models control" in str(got.get("driver_error"))) is refused, got
+        run.get = original

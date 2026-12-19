@@ -45,8 +45,12 @@ NO_MODELS_CONTROL = (
     "models_control: this release has no Models page control (main-model.set has no control "
     "in reference_ids.json), so no node state can stage it"
 )
+NO_REFERENCE = (
+    "models_control_absent: the install's reference could not be read, so whether it has the "
+    "Models control is not known"
+)
 MODELS_PRESENT = (
-    "models_control_absent: this install's reference registers the Models control "
+    "models_control_absent: the install under test registers the Models control "
     "(main-model.set.modelName), so only an install built before it can stage the row"
 )
 
@@ -69,12 +73,23 @@ def gaps(case: dict[str, Any]) -> str | None:
 
 def plan(case: dict[str, Any]) -> str | None:
     """Why this case still cannot be staged, or None when nothing here stands in its way."""
-    # Row 33 needs no node state: it runs, and while the product has no Models control it fails
-    # on that gap (`gaps`), rather than being left out as "not staged". Row 34 is the reverse: once
-    # the control is in the reference, the absence it needs is not this install's.
-    if MODELS_ABSENT in set(case["setup"]) and _models_control():
-        return MODELS_PRESENT
+    # Row 34 asks for an install without the Models control. Whether the install under test lacks
+    # it is the install's to tell (`absent_gap`, from its own reference), not this checkout's.
+    del case
     return None
+
+
+def absent_gap(case: dict[str, Any], registered: bool | None) -> str | None:
+    """Why a row that needs the Models control absent cannot run on this install, or None.
+
+    `registered` is whether the install's own reference carries the control; None when the run
+    could not read it.
+    """
+    if MODELS_ABSENT not in set(case["setup"]):
+        return None
+    if registered is None:
+        return NO_REFERENCE
+    return MODELS_PRESENT if registered else None
 
 
 def forge_config(home: Path) -> Path:

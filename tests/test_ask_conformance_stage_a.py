@@ -29,7 +29,9 @@ def test_rows_01_to_45_left_unstaged_are_exactly_these_and_say_why():
     left = {number: reason for number, reason in why.items() if reason}
     # Rows 33 and 39 are staged: 33 needs no node state (the reference registers the Models
     # control), 39 is a selection. Row 34 wants an install without that control, which this one is not.
-    assert left == {"34": stage_a.MODELS_PRESENT}
+    # Row 34 needs an install without the control: that is read from the install under test
+    # (absent_gap), never from this checkout's reference.
+    assert left == {}
     assert stage_a.gaps(CASES["33"]) is None
     # Row 01 is planned; whether the rig made its second node is told when it is staged.
     for number in ("01", "02", "41", "43", "45"):
@@ -39,14 +41,17 @@ def test_rows_01_to_45_left_unstaged_are_exactly_these_and_say_why():
 def test_the_models_rows_follow_whether_the_reference_has_the_control(tmp_path, monkeypatch):
     assert "main-model.set.modelName" in json.loads(stage_a.REFERENCE_IDS.read_text(encoding="utf-8"))["controls"]
     assert plan(CASES["33"]) is None
-    assert plan(CASES["34"]) == stage_a.MODELS_PRESENT
-    # An install built before the control: row 34 stages, row 33 runs and fails on the gap.
+    # This checkout registers the control, yet row 34 is not blocked by it.
+    assert plan(CASES["34"]) is None
+    assert stage_a.absent_gap(CASES["34"], True) == stage_a.MODELS_PRESENT
+    assert stage_a.absent_gap(CASES["34"], False) is None
+    assert stage_a.absent_gap(CASES["34"], None) == stage_a.NO_REFERENCE
+    assert stage_a.absent_gap(CASES["33"], True) is None
     ids = json.loads(stage_a.REFERENCE_IDS.read_text(encoding="utf-8"))
     ids["controls"] = [control for control in ids["controls"] if not control.startswith(stage_a.MODELS_CONTROL)]
     published = tmp_path / "reference_ids.json"
     published.write_text(json.dumps(ids), encoding="utf-8")
     monkeypatch.setattr(stage_a, "REFERENCE_IDS", published)
-    assert plan(CASES["34"]) is None
     assert stage_a.gaps(CASES["33"]) == stage_a.NO_MODELS_CONTROL
 
 
