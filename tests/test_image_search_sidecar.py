@@ -82,6 +82,8 @@ def real_starts(monkeypatch):
 
     monkeypatch.setattr(ImageSearchSidecar, "start", REAL_IMAGE_SEARCH_START)
     monkeypatch.setattr(SpeechSidecar, "start", REAL_SPEECH_START)
+    # The container path is the Linux one; macOS reports launchd daemons (test_mac_sidecars.py).
+    monkeypatch.setattr(sys, "platform", "linux")
 
 
 @pytest.fixture
