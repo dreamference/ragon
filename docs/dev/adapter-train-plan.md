@@ -137,7 +137,7 @@ adapter train <name> --repo PATH [--test-cmd CMD] [--language LANG]
 | # | Question | Default if no answer |
 | --- | --- | --- |
 | D1 | Trust for an adapter the person trained: reuse `third-party` (typed name), or add a `local` class signed by a node-local key | Reuse `third-party`; no change to the signing model. `local` is a later lane if the owner wants it |
-| D2 | Must a local adapter ship a drafter adapter (§7.2 says every *published* one does) | No: local adapters run with the base drafter, and the drafter stage is opt-in (`--drafter`); required only to publish |
+| D2 | Must a local adapter ship a drafter adapter (§7.2 says every *published* one does) | No: local adapters run with the base drafter, and the drafter stage is opt-in; required only to publish |
 | D3 | Local adapters losing more than 5% decode speed | Warn in the eval report and at install; refuse nothing. Publishing keeps the 5% bar |
 | D4 | Rented GPUs | Allowed only as an SSH host the person names, with typed consent on the first upload; refused at `/airgapped on`; Ragon integrates with no cloud provider |
 | D5 | Repository text in the mix | Off in v1; turned on only if E1 shows it helps on the first-party run |
