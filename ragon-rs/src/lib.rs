@@ -1040,6 +1040,8 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     // The test guard and the finish check, when switched on, for every session, `exec` included
     // (guard.rs); before the notice, which shows their lines.
     guard::register(&codex_home, tui);
+    // The advisor's hooks and RAGON_ADVISOR_NODE, when an advisor node resolves (advise.rs).
+    advise::register(&codex_home, tui);
     let one_shot = subcommand
         .and_then(|index| command.find_subcommand(&user_args[index]))
         .is_some_and(|found| matches!(found.get_name(), "exec" | "review"));
