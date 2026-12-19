@@ -172,4 +172,10 @@ mod tests {
         assert_eq!(ssh_program(false, None, None), PathBuf::from("/usr/bin/ssh"));
         assert_eq!(ssh_program(false, None, Some(PathBuf::from("/opt/bin/ssh"))), PathBuf::from("/opt/bin/ssh"));
     }
+
+    #[test]
+    fn windows_without_a_system_folder_uses_the_default_windows_folder_and_ignores_a_path_ssh() {
+        let ssh = ssh_program(true, None, Some(PathBuf::from("/opt/bin/ssh")));
+        assert_eq!(ssh, PathBuf::from(r"C:\Windows").join("System32").join("OpenSSH").join("ssh.exe"));
+    }
 }
