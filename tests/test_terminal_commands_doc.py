@@ -8,8 +8,24 @@ DOC = ROOT / "docs" / "terminal" / "commands.md"
 LIB = ROOT / "ragon-rs" / "src" / "lib.rs"
 # Codex's own subcommands (`ragon --help`) that the launcher passes through.
 CODEX = {
-    "agents", "exec", "review", "login", "logout", "mcp", "plugin", "completion", "update", "doctor",
-    "sandbox", "apply", "resume", "queue", "archive", "delete", "unarchive", "fork",
+    "agents",
+    "exec",
+    "review",
+    "login",
+    "logout",
+    "mcp",
+    "plugin",
+    "completion",
+    "update",
+    "doctor",
+    "sandbox",
+    "apply",
+    "resume",
+    "queue",
+    "archive",
+    "delete",
+    "unarchive",
+    "fork",
 }
 # Documented but not in the launcher yet: `ragon ide install` (ticket in the rel11 cli-docs-parity report).
 KNOWN_GAPS = {"ide"}
@@ -26,3 +42,30 @@ def test_every_documented_ragon_command_exists() -> None:
     named = set(re.findall(r"`ragon ([a-z][a-z-]*)", DOC.read_text(encoding="utf-8")))
     assert named, "no commands found in commands.md"
     assert not named - known, f"commands.md names unknown commands: {sorted(named - known)}"
+
+
+# Commands a user needs that the page once left out.
+REQUIRED = {
+    "agents",
+    "queue",
+    "archive",
+    "unarchive",
+    "delete",
+    "plugin",
+    "app",
+    "update",
+    "uninstall",
+    "doctor",
+    "skill",
+    "prompt",
+    "worktree",
+}
+
+
+def test_commands_page_lists_the_everyday_commands() -> None:
+    text = DOC.read_text(encoding="utf-8")
+    named = set(re.findall(r"`ragon ([a-z][a-z-]*)", text))
+    assert not REQUIRED - named, f"commands.md omits: {sorted(REQUIRED - named)}"
+    assert "`ragon browser clear`" in text
+    server = next(line for line in text.splitlines() if "`ragon server" in line)
+    assert "Mac" in server, "ragon server runs on the Mac node too"
