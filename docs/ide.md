@@ -36,7 +36,7 @@ turn.
 ### From Open VSX
 
 In an editor that uses Open VSX, open the Extensions view and search for **Ragon**
-(`dreamference.ragon`), or install it from a terminal once Ragon 0.9.10 is installed:
+(`dreamference.ragon`), or install it from a terminal once Ragon is installed:
 
 ```bash
 ragon ide install
