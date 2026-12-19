@@ -3029,6 +3029,7 @@ mod tests {
             proto: 1,
             state: "ready".into(),
             main,
+            advisor: false,
         }
     }
 
