@@ -168,6 +168,8 @@ export interface ContextSocketOptions {
 export class ContextSocket {
   private server: net.Server | null = null;
   private disposed = false;
+  /** Connected peers, destroyed on dispose: a Windows pipe server's close() waits for them otherwise. */
+  private readonly peers = new Set<net.Socket>();
   /** Inode of the socket file this instance created, so `dispose` never removes another instance's file. */
   private ino: number | null = null;
 
@@ -255,6 +257,8 @@ export class ContextSocket {
     if (!pipe) await this.clearStaleSocket();
     if (this.disposed) return;
     const server = net.createServer((socket) => {
+      this.peers.add(socket);
+      socket.once("close", () => this.peers.delete(socket));
       const decoder = new FrameDecoder();
       socket.setTimeout(this.options.idleTimeoutMs ?? IDLE_TIMEOUT_MS, () => socket.destroy());
       socket.on("data", (chunk) => {
@@ -324,6 +328,8 @@ export class ContextSocket {
     }
     this.server?.close();
     this.server = null;
+    for (const peer of this.peers) peer.destroy();
+    this.peers.clear();
     if (aside !== null) {
       try {
         fs.renameSync(aside, this.socketPath);
