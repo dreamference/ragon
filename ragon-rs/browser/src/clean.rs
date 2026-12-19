@@ -185,7 +185,13 @@ impl CleanBrowser {
         // SAFETY: The unreaped child reserves this positive, private process group ID.
         if unsafe { libc::killpg(group, libc::SIGKILL) } == -1 {
             let error = io::Error::last_os_error();
-            if error.raw_os_error() != Some(libc::ESRCH) {
+            // On Darwin/XNU `killpg` returns `EPERM` when only the unreaped zombie leader
+            // remains in `group`; `wait_for_group_exit` below still verifies the group is empty.
+            #[cfg(target_os = "macos")]
+            let group_gone = matches!(error.raw_os_error(), Some(libc::ESRCH | libc::EPERM));
+            #[cfg(not(target_os = "macos"))]
+            let group_gone = error.raw_os_error() == Some(libc::ESRCH);
+            if !group_gone {
                 return Err(error);
             }
         }
@@ -294,6 +300,9 @@ fn group_has_live_processes(group: libc::pid_t) -> io::Result<bool> {
         pids.resize(pids.len() * 2, 0);
     }
     for pid in pids {
+        if pid <= 0 {
+            continue;
+        }
         let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
         let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
         // SAFETY: info is writable for size bytes and is read only after libproc fills it.
