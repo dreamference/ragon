@@ -5,6 +5,7 @@ import re
 import urllib.error
 import urllib.request
 
+import ask_conformance_stage_a as stage_a
 import pytest
 from ask_conformance import commands, load_cases
 from ask_conformance_evidence import RecordingProxy
@@ -105,6 +106,11 @@ def test_status_text_is_the_failed_backup_the_node_reports(seeded, number, text)
 def test_the_box_reads_get_the_staged_text_through_the_node_actions(seeded):
     """The reads the box makes: `backup.status` for the node in view, `dashboard.summary` for all."""
     home, values = seeded
+    # Row 88 selects the rig's real member, which stands where the offline stand-in would.
+    stage_a.member_record(home).write_text(
+        json.dumps({"node": "00000000-0000-4000-8000-0000000000aa", "name": "askconf-second"}),
+        encoding="utf-8",
+    )
     stage(home, CASES["88"], values)
     secret = values["$status_secret"]
     status = AdminRunner.run({"action": "backup.status", "inputs": {}})

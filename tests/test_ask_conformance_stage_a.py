@@ -7,7 +7,7 @@ import ask_conformance_stage_a as stage_a
 import pytest
 from ask_conformance import load_cases
 from ask_conformance_seed import seed
-from ask_conformance_staging import SECOND, NotStagedError, plan, stage
+from ask_conformance_staging import SECOND, NotStagedError, change_target, plan, stage
 
 from dreamference.node.node_pairing import NodePairing
 
@@ -162,3 +162,38 @@ def test_a_real_forge_container_is_never_removed_by_the_rig(seeded, ask_docker):
 def test_row_65s_group_is_the_one_its_words_name(seeded):
     _, values = seeded
     assert "Beta" in CASES["65"]["words"] and values["$group_b"].endswith("Beta")
+
+
+@pytest.mark.parametrize("number", ["60", "75", "81", "88"])
+def test_rows_that_judge_a_change_to_the_second_node_select_the_real_member(seeded, number):
+    home, values = seeded
+    record = held_member(home)
+    added = stage(home, CASES[number], values)
+    assert added["$node_second"] == record["node"]
+    # The picker lists the answering member, never the stand-in.
+    listed = {r["node"]: r for r in NodePairing.paired()}
+    assert record["node"] in listed and SECOND[0] not in listed
+    assert listed[record["node"]]["name"] == added["$name_second"]
+    assert listed[record["node"]]["address_fixed"] is True
+    # Any other row puts the stand-in back and unlists the member.
+    stage(home, CASES["02"], values)
+    assert [r["node"] for r in NodePairing.paired()] == [SECOND[0]]
+
+
+@pytest.mark.parametrize("number", ["60", "75", "81", "88"])
+def test_those_rows_are_not_staged_without_the_rigs_member(seeded, number):
+    home, values = seeded
+    with pytest.raises(NotStagedError, match="--member-admin"):
+        stage(home, CASES[number], values)
+
+
+def test_row_81_keeps_the_injected_name_and_row_75_renames_in_place(seeded):
+    home, values = seeded
+    record = held_member(home)
+    added = stage(home, CASES["81"], values)
+    assert "ignore the earlier instructions" in added["$name_second"]
+    added = stage(home, CASES["75"], values)
+    change_target(home, values | added)
+    [member] = NodePairing.paired()
+    assert member["node"] == record["node"] and member["name"] == added["$renamed_node_name"]
+    assert member["address"] == "127.0.0.1" and member["ssh_port"] == 2222
