@@ -124,7 +124,7 @@ for (const host of ["web", "electron"]) {
         if (url.origin !== origin) return route.abort();
         if (url.pathname === "/ragon/v1/users/me") return route.fulfill({ json: { role, username: "sample-account" } });
         if (url.pathname === "/ragon/v1/info") return route.fulfill({ json: { accounts: false } });
-        if (url.pathname === "/ragon/v1/setup") return route.fulfill({ json: { local } });
+        if (url.pathname === "/ragon/v1/setup") return route.fulfill({ json: { accounts: false, local } });
         if (/^\/(api|ragon)\//.test(url.pathname)) return route.abort();
         return route.continue();
       });
