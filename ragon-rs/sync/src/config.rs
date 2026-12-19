@@ -120,7 +120,13 @@ impl Settings {
 }
 
 fn home() -> Option<PathBuf> {
-    std::env::var_os("HOME").filter(|home| !home.is_empty()).map(PathBuf::from)
+    pick_home(std::env::var_os("HOME"), std::env::var_os("USERPROFILE"))
+}
+
+/// `HOME`, then (Windows only, where a normal login has no `HOME`) `USERPROFILE`.
+fn pick_home(home: Option<std::ffi::OsString>, userprofile: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    let userprofile = if cfg!(windows) { userprofile } else { None };
+    home.filter(|home| !home.is_empty()).or_else(|| userprofile.filter(|home| !home.is_empty())).map(PathBuf::from)
 }
 
 /// `~/x` and absolute paths; anything relative names no folder.
@@ -128,6 +134,11 @@ fn expand(path: &str, home: Option<&Path>) -> Option<PathBuf> {
     let path = path.trim();
     if let Some(rest) = path.strip_prefix("~/") {
         return home.map(|home| home.join(rest));
+    }
+    if cfg!(windows) {
+        if let Some(rest) = path.strip_prefix("~\\") {
+            return home.map(|home| home.join(rest));
+        }
     }
     if path == "~" {
         return home.map(Path::to_path_buf);
@@ -181,6 +192,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn home_prefers_home_and_falls_back_to_userprofile_only_on_windows() {
+        let some = |v: &str| Some(std::ffi::OsString::from(v));
+        assert_eq!(pick_home(some("/h"), some("/u")), Some(PathBuf::from("/h")));
+        assert_eq!(pick_home(None, None), None);
+        assert_eq!(pick_home(some(""), None), None);
+        let fallback = pick_home(None, some("/u"));
+        assert_eq!(fallback, if cfg!(windows) { Some(PathBuf::from("/u")) } else { None });
+        assert_eq!(pick_home(some(""), some("/u")), fallback);
+    }
+
+    #[test]
+    fn tilde_forms_expand_against_home() {
+        let home = scratch("tilde");
+        let h = Some(home.as_path());
+        assert_eq!(expand("~", h), Some(home.clone()));
+        assert_eq!(expand("~/work", h), Some(home.join("work")));
+        assert_eq!(expand(" ~/work ", h), Some(home.join("work")));
+        assert_eq!(expand("~/work", None), None);
+        assert_eq!(expand("~x", h), None);
+        if cfg!(windows) {
+            assert_eq!(expand("~\\work", h), Some(home.join("work")));
+        } else {
+            assert_eq!(expand("~\\work", h), None);
+        }
     }
 
     #[test]
