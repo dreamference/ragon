@@ -278,6 +278,9 @@ pub async fn run_cli(args: &[String]) -> i32 {
         return 1;
     }
     let accounts = node_accounts(args).await;
+    if accounts.is_none() {
+        ragon_chat::sidecar::set_gate_ask(std::sync::Arc::new(|| Box::pin(ask_gate_once(TELEGRAM_SERVE_ASK_S))));
+    }
     ragon_chat::run_cli_supervised(
         args,
         ragon_chat::Environment {
@@ -297,6 +300,15 @@ pub async fn run_cli(args: &[String]) -> i32 {
 
 /// Seconds `serve` keeps asking a gate that does not answer: the bridge's unit may start before it.
 const SERVE_ASK_FOR_S: u64 = 30;
+
+/// One ask of the web gate, giving up after `attempt_s` seconds.
+async fn ask_gate_once(attempt_s: u64) -> Option<bool> {
+    let host = tokio::time::timeout(std::time::Duration::from_secs(attempt_s), crate::node::resolve_host(false)).await;
+    match host {
+        Ok(Ok(host)) => crate::auth::gate_accounts(&host).await,
+        _ => None,
+    }
+}
 
 /// What the node's gate says of accounts (`auth::gate_accounts`), for the subcommands that depend
 /// on it: `serve`, `telegram serve`, and the local `pair` codes. `None` when it never answered;
