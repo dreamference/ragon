@@ -46,6 +46,7 @@ CHANGES: Final[frozenset[str]] = frozenset(
 ACTIONS: Final[frozenset[str]] = READS | CHANGES
 CLIENT: Final[str] = "admin-api"
 OFF: Final[str] = "off"
+MAX_DAYS_DIGITS: Final[int] = 4
 MIN_HOURS: Final[int] = 1
 MAX_HOURS: Final[int] = 24
 TEXT: Final[dict[str, str]] = {
@@ -234,7 +235,9 @@ class AdminEnterpriseRecheck:
                 found = keyset.rotate_and_retire_now(acknowledged)
             elif action == ACT_KEY_AUTO:
                 days = str(inputs.get("days") or "").strip().lower()
-                if days != OFF and not (days.isascii() and days.isdigit() and len(days) <= 4):
+                if days != OFF and not (
+                    days.isascii() and days.isdigit() and len(days) <= MAX_DAYS_DIGITS
+                ):
                     raise EnterpriseError("days", TEXT["key_days"])
                 found = keyset.set_auto(
                     None if days == OFF else int(days), str(inputs.get("reason") or "")

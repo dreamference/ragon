@@ -1,6 +1,7 @@
 """Digit-only admin inputs are plain ASCII digits: `str.isdigit()` also says yes to "²" and "٩٠"."""
 
 import pytest
+
 from dreamference.admin.result_adapters import AdminResultAdapters
 
 ODD = ["\u00b2", "\u0669\u0660", "\uff19\uff10", "9" * 5000, "1_0", "+5", " 5", "-1", ""]
