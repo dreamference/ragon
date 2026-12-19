@@ -165,7 +165,7 @@ class NightShiftQueue:
         """
         night_dir.mkdir(parents=True, exist_ok=True)
         # Opened for appending: truncating here would erase the name of a run that holds it.
-        with Path(night_dir / "runner.lock").open("a") as handle:
+        with Path(night_dir / "runner.lock").open("a", encoding="utf-8") as handle:
             try:
                 FileLock.lock(handle, wait=False)
             except BlockingIOError:
