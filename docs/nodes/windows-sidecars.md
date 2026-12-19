@@ -1,6 +1,6 @@
 # Windows node sidecars
 
-<p><strong>Planned for 0.9.11</strong> This page describes the design. Windows node sidecars are not part of 0.9.10; see [Windows on AMD Ryzen AI Max](windows.md) for what 0.9.10 does.</p>
+**Planned for 0.9.11** This page describes the design. Windows node sidecars are not part of 0.9.10; see [Windows on AMD Ryzen AI Max](windows.md) for what 0.9.10 does.
 
 The engine stays native on Windows. The sidecars and the forge run in one WSL2 distribution named `Ragon`, which the node installer imports from a tarball the release ships (x64 for x64 nodes, arm64 for Arm). Docker Desktop is never required: the distribution runs Docker Engine itself.
 
