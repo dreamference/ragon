@@ -48,6 +48,12 @@ BEST_OF_THREE: Final[int] = 3
 EXPECTED_TWO_RUNS: Final[int] = 2
 
 
+@pytest.fixture(autouse=True)
+def _linux_scheduler_platform(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pins the Linux scheduler path (systemd timer to automation cutover) on every host."""
+    monkeypatch.setattr("sys.platform", "linux")
+
+
 def _mock_systemctl(
     monkeypatch: pytest.MonkeyPatch,
     *,
@@ -242,6 +248,8 @@ def test_windows_platform_keeps_legacy_scheduler_path_until_phase_12(
     codex_home = tmp_path / "win-home"
     monkeypatch.setenv("CODEX_HOME", str(codex_home))
     monkeypatch.setattr("sys.platform", "win32")
+    # shutil.which reads the Windows-only API under a win32 platform; macOS has none.
+    monkeypatch.setattr("shutil.which", lambda *_args, **_kwargs: None)
     commands = _mock_systemctl(monkeypatch)
     monkeypatch.setattr(NightShiftScheduler, "lingering", classmethod(lambda cls: True))
 
@@ -1120,3 +1128,130 @@ def test_night_runner_writes_per_task_run_records_linked_to_task_ids(
         )["status"]
         == "ACTIVE"
     )
+
+
+def test_record_worked_tasks_extracts_best_of_session_and_syncs_archive_and_drop(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from dreamference.night_shift import NightShiftAdmin, NightShiftArchive, NightShiftAutofill
+    from dreamference.night_shift.autofill_candidate import AutofillCandidate
+
+    codex_home = tmp_path / "ragon-home"
+    night_dir = codex_home / "night"
+    (night_dir / "tasks").mkdir(parents=True)
+    (night_dir / "logs").mkdir(parents=True)
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+
+    task_id = "20261001-0200-b02"
+    old_stamp = "2026-10-01T02:30:00+00:00"
+    task_payload = {
+        "id": task_id,
+        "repo": str(tmp_path / "repo"),
+        "base": "abc1234",
+        "branch": f"night/{task_id}",
+        "task": "[autofill:ci-test:tests/test_x.py::test_y]\nFix flaky test",
+        "status": "done",
+        "history": [
+            {"at": "2026-10-01T02:00:00+00:00", "status": "queued"},
+            {"at": old_stamp, "status": "done"},
+        ],
+        "result": {
+            "branch": f"night/{task_id}",
+            "best_of": {"n": 3, "ran": 3, "chosen": 2},
+            "diff_stat": " 1 file changed, 2 insertions(+)",
+        },
+    }
+    (night_dir / "tasks" / f"{task_id}.json").write_text(json.dumps(task_payload), encoding="utf-8")
+    (night_dir / "logs" / f"{task_id}-a2.last.txt").write_text(
+        "Stabilized flaky test.\n", encoding="utf-8"
+    )
+    (night_dir / "logs" / f"{task_id}-a2.jsonl").write_text(
+        json.dumps({"type": "thread.started", "thread_id": "thread-best-2"}) + "\n",
+        encoding="utf-8",
+    )
+
+    # Manual `night run` without `automations/night-shift` still writes run records with best-of session & message.
+    written = NightShiftAutomations.record_worked_tasks(codex_home, night_dir, [task_payload])
+    assert written == [f"night-{task_id}"]
+    run_path = codex_home / "ragon-automations" / "night-shift" / "runs" / f"night-{task_id}.json"
+    saved = json.loads(run_path.read_text(encoding="utf-8"))
+    assert saved["thread_id"] == "thread-best-2"
+    assert saved["final_message"] == "Stabilized flaky test."
+    assert saved["archived"] is False
+
+    # Autofill reader ignores completed tasks and works cleanly alongside `ragon-automations/night-shift/runs/`.
+    NightShiftAutomations.write_window(codex_home, WINDOW_CUSTOM, active=True)
+    assert NightShiftAutofill.queued_keys(night_dir) == set()
+    chosen, skipped = NightShiftAutofill.pick(
+        night_dir,
+        [AutofillCandidate("ci-test:tests/test_x.py::test_y", "ci", "t", "d", "pytest", "ok")],
+        1,
+        date(2026, 12, 6),
+    )
+    assert len(chosen) == 1 and skipped == []
+
+    # `ragon-admin night archive` marks the matching `night-shift` run record archived too.
+    outcome = NightShiftArchive.archive(night_dir, weeks=4, now=datetime(2026, 12, 6, tzinfo=UTC))
+    assert outcome is not None and outcome.tasks == [task_id]
+    assert json.loads(run_path.read_text(encoding="utf-8"))["archived"] is True
+
+    # Dropping a finished task's branch via `NightShiftAdmin.decide` clears `branch` and archives its run record.
+    drop_id = "20261205-0300-d01"
+    drop_payload = {
+        "id": drop_id,
+        "repo": str(tmp_path / "repo"),
+        "task": "Drop candidate",
+        "status": "done",
+        "history": [{"at": "2026-12-05T03:10:00+00:00", "status": "done"}],
+        "result": {},
+    }
+    (night_dir / "tasks" / f"{drop_id}.json").write_text(json.dumps(drop_payload), encoding="utf-8")
+    NightShiftAutomations.record_worked_tasks(codex_home, night_dir, [drop_payload])
+    drop_run = codex_home / "ragon-automations" / "night-shift" / "runs" / f"night-{drop_id}.json"
+    raw_drop = json.loads(drop_run.read_text(encoding="utf-8"))
+    raw_drop["branch"] = f"night/{drop_id}"
+    drop_run.write_text(json.dumps(raw_drop), encoding="utf-8")
+    assert NightShiftAdmin.decide(night_dir, drop_id, "dropped")["decision"] == "dropped"
+    settled_drop = json.loads(drop_run.read_text(encoding="utf-8"))
+    assert "branch" not in settled_drop
+    assert settled_drop["archived"] is True
+
+
+def _proc_locks_unreadable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Makes only the `/proc/locks` read fail (as on macOS); `lock_held` itself stays real."""
+    real_read_text = Path.read_text
+
+    def read_text(self: Path, *args: Any, **kwargs: Any) -> str:
+        if str(self) == "/proc/locks":
+            raise FileNotFoundError(str(self))
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+
+
+def test_lock_held_falls_back_to_a_flock_probe_when_proc_locks_is_unreadable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fcntl = pytest.importorskip("fcntl")
+    _proc_locks_unreadable(monkeypatch)
+    lock_path = tmp_path / "runner.lock"
+    lock_path.write_bytes(b"")
+    assert NightShiftMigrate.lock_held(lock_path) is False
+    with lock_path.open("rb") as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert NightShiftMigrate.lock_held(lock_path) is True
+        fcntl.flock(holder, fcntl.LOCK_UN)
+    assert NightShiftMigrate.lock_held(lock_path) is False
+    assert NightShiftMigrate.lock_held(tmp_path / "missing.lock") is False
+
+
+def test_flock_probe_sees_a_held_and_a_free_lock_without_proc_locks(tmp_path: Path) -> None:
+    fcntl = pytest.importorskip("fcntl")
+    lock_path = tmp_path / "probe.lock"
+    lock_path.write_bytes(b"")
+    assert NightShiftMigrate._flock_probe_held(lock_path) is False
+    with lock_path.open("rb") as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert NightShiftMigrate._flock_probe_held(lock_path) is True
+    assert NightShiftMigrate._flock_probe_held(lock_path) is False

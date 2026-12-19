@@ -7,9 +7,11 @@ import { describe, expect, it } from "vitest";
 
 import { AutomationRunBanner } from "./AutomationRunBanner";
 import {
+  applyTargetCwd,
   archivableReadRuns,
   automationBadgeState,
   filterInboxRuns,
+  mergeNightTasksIntoRuns,
   mutationPathForOwner,
   resolveAutomationPermissions,
   sortAllRuns,
@@ -298,11 +300,12 @@ describe("Inbox filtering, unread sidebar dot, 3-skips notice and run actions (�
       }),
     );
 
-    expect(inboxHtml).toContain("Mark inbox read");
+    expect(inboxHtml).toContain("Mark all as read");
     expect(inboxHtml).toContain("Archive all read");
     expect(inboxHtml).toContain("Skipped 3× in a row");
     expect(inboxHtml).toContain("skipped 3 times in a row; the last reason: model down");
     expect(inboxHtml).toContain("Night Shift");
+    expect(inboxHtml).toContain(">Open in Work<");
     expect(inboxHtml).toContain(">Apply<");
     expect(inboxHtml).toContain(">Discard<");
     expect(inboxHtml).toContain(">Unpin<");
@@ -367,5 +370,95 @@ describe("Work thread AutomationRunBanner (§4.6)", () => {
     expect(msgHtml).toMatch(/<button[^>]*disabled=""[^>]*>Discard<\/button>/);
     expect(msgHtml).toContain(">Unpin<");
     expect(msgHtml).toContain(">Archive<");
+  });
+
+  it("unifies Night Shift run records and legacy night/tasks once without duplication and scopes applyTargetCwd (§4.6, §4.8)", () => {
+    const persistedNight = sampleRun({
+      run_id: "night-20261205-0100-aaa",
+      automation_id: "night-shift",
+      night_task_id: "20261205-0100-aaa",
+      scheduled_at_ms: Date.parse("2026-12-05T01:00:00Z"),
+      started_at_ms: Date.parse("2026-12-05T01:05:00Z"),
+      ended_at_ms: Date.parse("2026-12-05T03:00:00Z"),
+      branch: "night/20261205-0100-aaa",
+      worktree: null,
+      final_message: "Made retry test deterministic.",
+      read: false,
+    });
+    const tasks = [
+      {
+        id: "20261205-0100-aaa",
+        repo: "/work/backend",
+        task: "Make the retry test deterministic\nMore details",
+        status: "done",
+        branch: "night/20261205-0100-aaa",
+        at: "2026-12-05T03:00:00Z",
+        result: { branch: "night/20261205-0100-aaa", last_message: "Made retry test deterministic." },
+      },
+      {
+        id: "20261204-0100-bbb",
+        repo: "/work/frontend",
+        task: "Legacy pre-migration fix",
+        status: "done",
+        branch: "night/20261204-0100-bbb",
+        at: "2026-12-04T03:00:00Z",
+        result: { branch: "night/20261204-0100-bbb", last_message: "Fixed legacy layout." },
+      },
+      {
+        id: "20261204-0200-ccc",
+        repo: "/work/frontend",
+        task: "No-op check",
+        status: "no-change",
+        branch: null,
+        at: "2026-12-04T04:00:00Z",
+        result: null,
+      },
+    ];
+
+    const merged = mergeNightTasksIntoRuns([persistedNight], tasks, null, ["20261204-0100-bbb"]);
+    expect(merged).toHaveLength(3);
+    expect(filterInboxRuns(merged).map((r) => r.run_id)).toEqual([
+      "night-20261205-0100-aaa",
+      "night-20261204-0100-bbb",
+    ]);
+    // Legacy task marked read via nightRead preference carries read=true into unified inbox.
+    expect(unreadInboxCount(merged)).toBe(1);
+
+    // Night Shift runs do not forward an unrelated active workspace cwd to /apply.
+    expect(applyTargetCwd(merged[0], null, "/work/unrelated")).toBeNull();
+    const multiRepoAuto = sampleAutomation({
+      id: "multi",
+      file: { ...sampleAutomation({ id: "multi" }).file!, cwds: ["/work/a", "/work/b"] },
+    });
+    expect(applyTargetCwd(sampleRun({ run_id: "r1" }), multiRepoAuto, "/work/b")).toBe("/work/b");
+    expect(applyTargetCwd(sampleRun({ run_id: "r1" }), multiRepoAuto, "/work/other")).toBeNull();
+
+    const nightHtml = renderToStaticMarkup(
+      createElement(AutomationRunsSection, {
+        runs: merged,
+        automations: [],
+        tab: "inbox",
+        onTabChange: noop,
+        expandedRunId: "night-20261205-0100-aaa",
+        onToggleExpand: noop,
+        defaultCwd: "/work/unrelated",
+        onOpenInWork: noop,
+        onMarkRead: noop,
+        onMarkAllRead: noop,
+        onArchiveAllRead: noop,
+        onToggleArchive: noop,
+        onTogglePin: noop,
+        onApply: noop,
+        onDiscard: noop,
+        onRunUpdated: noop,
+        notice: noop,
+      }),
+    );
+
+    expect(nightHtml).toContain("Make the retry test deterministic");
+    expect(nightHtml).toContain("Legacy pre-migration fix");
+    expect(nightHtml).toContain("backend");
+    expect(nightHtml).toContain("Night Shift");
+    expect(nightHtml).not.toContain("No-op check");
   });
 });

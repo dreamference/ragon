@@ -100,6 +100,26 @@ console.log("Queued.");
     expect(await nightStatus(home, "linux")).toEqual({ timer: "on", window: "01:00-07:00" });
     fs.writeFileSync(path.join(units, "ragon-night.timer"), "[Timer]\nOnCalendar=daily\n");
     expect(await nightStatus(home, "linux")).toEqual({ timer: "on", window: null });
+
+    // Built-in `night-shift` automation (§4.8) reports timer on when ACTIVE, off when PAUSED with no timer, and falls back to timer on --undo.
+    fs.rmSync(path.join(units, "ragon-night.timer"));
+    const codexHome = path.join(home, ".ragon");
+    fs.mkdirSync(path.join(codexHome, "automations", "night-shift"), { recursive: true });
+    fs.mkdirSync(path.join(codexHome, "ragon-automations", "night-shift"), { recursive: true });
+    fs.writeFileSync(
+      path.join(codexHome, "automations", "night-shift", "automation.toml"),
+      'version = 1\nid = "night-shift"\nkind = "cron"\nname = "Night Shift"\nprompt = "Run"\nstatus = "ACTIVE"\nrrule = "FREQ=DAILY;BYHOUR=1;BYMINUTE=30"\ncwds = []\ncreated_at = 1000\nupdated_at = 1000\n',
+    );
+    fs.writeFileSync(path.join(codexHome, "ragon-automations", "night-shift", "ragon.toml"), 'kind = "night"\nrole = "window"\nwindow_end = "06:45"\n');
+    expect(await nightStatus(home, "linux", codexHome)).toEqual({ timer: "on", window: "01:30-06:45" });
+
+    fs.writeFileSync(
+      path.join(codexHome, "automations", "night-shift", "automation.toml"),
+      'version = 1\nid = "night-shift"\nkind = "cron"\nname = "Night Shift"\nprompt = "Run"\nstatus = "PAUSED"\nrrule = "FREQ=DAILY;BYHOUR=1;BYMINUTE=30"\ncwds = []\ncreated_at = 1000\nupdated_at = 1000\n',
+    );
+    expect(await nightStatus(home, "linux", codexHome)).toEqual({ timer: "off", window: null });
+    fs.writeFileSync(path.join(units, "ragon-night.timer"), "# Night Shift window: 02:00-06:00\n[Timer]\nOnCalendar=*-*-* 02:00:00\n");
+    expect(await nightStatus(home, "linux", codexHome)).toEqual({ timer: "on", window: "02:00-06:00" });
   });
 });
 
