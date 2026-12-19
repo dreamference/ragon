@@ -1,14 +1,49 @@
 #include "inference.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <stdexcept>
+#include <fstream>
 #include <thread>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 #include "ggml-backend.h"
 
 namespace {
+// A voice that crashed (SEH fault in the GPU path) leaves this file; a restart then serves CPU only.
+// Delete the file to re-enable the GPU. RAGON_VOICE_GPU_MARKER overrides the location.
+std::filesystem::path marker_path() {
+    if (const char *env = std::getenv("RAGON_VOICE_GPU_MARKER"); env && *env) return std::filesystem::u8path(env);
+    std::error_code ec;
+    auto dir = std::filesystem::temp_directory_path(ec);
+    return (ec ? std::filesystem::path(".") : dir) / "ragon-voice-gpu-crashed";
+}
+#ifdef _WIN32
+struct GuardedCall {
+    Inference *self;
+    bool (*fn)(void *);
+    void *arg;
+    bool result = false;
+    bool crashed = false;
+};
+bool call_seh(GuardedCall &call) {
+    __try {
+        call.result = call.fn(call.arg);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        call.crashed = true;
+        call.result = false;
+    }
+    return call.result;
+}
+DWORD WINAPI guarded_thread(LPVOID param) {
+    call_seh(*static_cast<GuardedCall *>(param));
+    return 0;
+}
+#endif
 #ifdef VULKAN_MODULE
 // The pinned Whisper API can return a valid CPU context after a GPU initialization error.
 // It exposes that fallback through its log callback, including on context creation.
@@ -45,7 +80,12 @@ int admitted_device(ggml_backend_reg_t vulkan) {
 }
 
 Inference::Inference(const std::filesystem::path &modules, const std::string &path, bool allow_gpu)
-    : model(path) {
+    : model(path), marker(marker_path()) {
+    std::error_code marker_ec;
+    if (allow_gpu && std::filesystem::exists(marker, marker_ec)) {
+        std::cerr << "Voice: a previous run crashed in the GPU path (" << marker.u8string() << "); using CPU\n";
+        allow_gpu = false;
+    }
     // Load only the packaged backends beside this executable. Never search the working directory.
     if (!ggml_backend_load((modules / CPU_MODULE).u8string().c_str()))
         throw std::runtime_error("could not load the packaged CPU backend");
@@ -104,17 +144,54 @@ bool Inference::run(const std::vector<float> &pcm, const std::string &prompt, st
     return true;
 }
 
+bool Inference::run_guarded(const std::vector<float> &pcm, const std::string &prompt, std::string &text,
+                            bool &crashed) {
+    crashed = false;
+#ifdef _WIN32
+    // httplib workers have the 1 MB default stack; the Vulkan path needs more. Run on an 16 MB thread.
+    struct Args { Inference *self; const std::vector<float> *pcm; const std::string *prompt; std::string *text; } args{
+        this, &pcm, &prompt, &text};
+    GuardedCall call{this, [](void *p) {
+        auto *a = static_cast<Args *>(p);
+        try {
+            return a->self->run(*a->pcm, *a->prompt, *a->text);
+        } catch (const std::exception &) {
+            return false;
+        }
+    }, &args};
+    HANDLE thread = CreateThread(nullptr, size_t(16) << 20, guarded_thread, &call, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
+    if (!thread) return run(pcm, prompt, text);
+    WaitForSingleObject(thread, INFINITE);
+    CloseHandle(thread);
+    crashed = call.crashed;
+    return call.result;
+#else
+    return run(pcm, prompt, text);
+#endif
+}
+
 std::string Inference::transcribe(const std::vector<float> &pcm, const std::string &prompt) {
     std::string text;
-    try {
-        if (run(pcm, prompt, text)) return text;
-    } catch (const std::exception &) {
-        if (!using_gpu()) throw;
+    bool crashed = false;
+    bool gpu_now = using_gpu();
+    if (gpu_now) {
+        // Written before the GPU call and removed after it: a hardware fault leaves it behind.
+        std::ofstream(marker, std::ios::trunc) << "gpu inference in progress\n";
     }
-    if (using_gpu()) {
-        std::cerr << "Voice: GPU inference failed; retrying on CPU\n";
+    try {
+        if (run_guarded(pcm, prompt, text, crashed)) {
+            if (gpu_now) { std::error_code ec; std::filesystem::remove(marker, ec); }
+            return text;
+        }
+    } catch (const std::exception &) {
+        if (!gpu_now) throw;
+    }
+    if (gpu_now) {
+        // A fault leaves the marker in place so a restarted voice stays on CPU.
+        if (!crashed) { std::error_code ec; std::filesystem::remove(marker, ec); }
+        std::cerr << (crashed ? "Voice: GPU inference faulted; retrying on CPU\n" : "Voice: GPU inference failed; retrying on CPU\n");
         text.clear();
-        if (load(-1) && run(pcm, prompt, text)) return text;
+        if (load(-1) && run_guarded(pcm, prompt, text, crashed)) return text;
     }
     throw std::runtime_error("speech inference failed");
 }
