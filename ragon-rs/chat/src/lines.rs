@@ -191,3 +191,103 @@ pub fn render(line: &Line<'_>, lang: Lang) -> String {
         (Line::LabelDecline, Zh) => "拒绝".into(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn every_line() -> Vec<Line<'static>> {
+        vec![
+            Line::ConsentKakao,
+            Line::ConsentKakaoShared,
+            Line::ConsentWeChat,
+            Line::ConsentWeCom,
+            Line::Working,
+            Line::Approval { request: "REQ", code: "C0DE" },
+            Line::ApprovalRecorded,
+            Line::NothingPending,
+            Line::NotPaired,
+            Line::Paused { until: "UNTIL" },
+            Line::Airgapped,
+            Line::VersionRefused,
+            Line::Failed,
+            Line::TextOnly,
+            Line::TooBig,
+            Line::CantTake,
+            Line::NotReceived,
+            Line::NotSent,
+            Line::MediaScope,
+            Line::PickNumber { request: "REQ", code: "C0DE" },
+            Line::StillWorking,
+            Line::WorkingTapAnswer,
+            Line::More,
+            Line::Paired,
+            Line::WrongCode,
+            Line::LabelMore,
+            Line::LabelAnswer,
+            Line::LabelApprove,
+            Line::LabelDecline,
+        ]
+    }
+
+    #[test]
+    fn hangul_wins_over_han_and_han_wins_over_latin() {
+        assert_eq!(detect("hello"), Lang::En);
+        assert_eq!(detect(""), Lang::En);
+        assert_eq!(detect("你好"), Lang::Zh);
+        assert_eq!(detect("안녕하세요"), Lang::Ko);
+        assert_eq!(detect("你好 안녕"), Lang::Ko, "a Han word before Hangul stays Korean");
+        assert_eq!(detect("안녕 你好"), Lang::Ko);
+        assert_eq!(detect("ㅎㅎ"), Lang::Ko, "a compatibility jamo is Korean");
+        assert_eq!(detect("ᄀ"), Lang::Ko, "a conjoining jamo is Korean");
+        assert_eq!(detect("㐀"), Lang::Zh, "extension A is Han");
+        assert_eq!(detect("こんにちは"), Lang::En, "kana alone is neither");
+        assert_eq!(detect("ok 12 !?"), Lang::En);
+    }
+
+    #[test]
+    fn an_override_beats_the_script() {
+        assert_eq!(pick("안녕", Some(Lang::En)), Lang::En);
+        assert_eq!(pick("hello", Some(Lang::Zh)), Lang::Zh);
+        assert_eq!(pick("你好", None), Lang::Zh);
+    }
+
+    #[test]
+    fn every_line_exists_in_every_language_and_carries_its_values() {
+        for lang in [Lang::En, Lang::Ko, Lang::Zh] {
+            for line in every_line() {
+                let text = render(&line, lang);
+                assert!(!text.trim().is_empty(), "{line:?} {lang:?}");
+                assert!(!text.contains('{') && !text.contains('}'), "an unfilled placeholder in {line:?} {lang:?}: {text}");
+                match line {
+                    Line::Approval { .. } | Line::PickNumber { .. } => assert!(text.contains("REQ") && text.contains("C0DE"), "{line:?} {lang:?}: {text}"),
+                    Line::Paused { .. } => assert!(text.contains("UNTIL"), "{lang:?}: {text}"),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_line_is_written_in_the_script_of_its_language() {
+        for line in every_line() {
+            if matches!(line, Line::Approval { .. } | Line::PickNumber { .. } | Line::Paused { .. }) {
+                continue;
+            }
+            assert_eq!(detect(&render(&line, Lang::En)), Lang::En, "{line:?} English holds no Hangul or Han");
+            assert_eq!(detect(&render(&line, Lang::Ko)), Lang::Ko, "{line:?}");
+            assert_eq!(detect(&render(&line, Lang::Zh)), Lang::Zh, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn the_shared_relay_consent_states_the_disclosure_and_the_private_one_does_not() {
+        assert!(render(&Line::ConsentKakaoShared, Lang::En).contains(KAKAO_SHARED_DISCLOSURE));
+        assert!(!render(&Line::ConsentKakao, Lang::En).contains("reads your KakaoTalk messages"));
+        for lang in [Lang::En, Lang::Ko, Lang::Zh] {
+            for line in [Line::ConsentKakao, Line::ConsentKakaoShared, Line::ConsentWeChat, Line::ConsentWeCom] {
+                assert!(render(&line, lang).contains("yes"), "{line:?} {lang:?} must say what to type");
+            }
+        }
+    }
+}
