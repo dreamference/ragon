@@ -1178,6 +1178,19 @@ fn asks_for_secret_value(words: &str) -> bool {
     itself.is_match(words) || plain.is_match(words)
 }
 
+/// A request whose only object is "it" ("Enable it here.", "Restart it.", "Turn it off"): a verb of acting, "it",
+/// and nothing that says what. With no earlier turn, no review pending and nothing focused it has no referent.
+fn names_nothing_but_it(words: &str) -> bool {
+    static BARE: OnceLock<regex::Regex> = OnceLock::new();
+    BARE.get_or_init(|| {
+        regex::Regex::new(&format!(
+            r"(?i){PLEA}(?:enable|disable|turn|switch|start|stop|restart|reboot|reset|remove|delete|wipe|purge|revoke|run|fix|activate|deactivate|set\s+up)\s+(?:it|this|that|them)(?:\s+(?:on|off))?(?:\s+(?:here|now|again|please|for\s+me|right\s+now))*\s*[.!?]?\s*$"
+        ))
+        .expect("pattern")
+    })
+    .is_match(words)
+}
+
 /// Words that name a key or token (an API key, an admin key, a token), which the Keys page lists.
 fn names_a_key(words: &str) -> bool {
     static KEY: OnceLock<regex::Regex> = OnceLock::new();
@@ -1527,6 +1540,14 @@ fn proposed(reference: &Reference, catalogue: &AdminCatalogue, propose: &Value) 
 /// Answers one question that passed `screen`, given the model and the session's history, with what the
 /// history keeps of the answer (`history_turn`): nothing for an error or a proposal the box dropped.
 pub async fn answer(model: &dyn Model, reference: &Reference, catalogue: &AdminCatalogue, question: &Question, history: &[(String, String)]) -> (Reply, Option<String>) {
+    // "Enable it here." with nothing earlier, nothing pending and nothing focused: "it" is nothing the box can
+    // know, so it asks what is meant and the model is not asked to guess (Ask conformance row 44).
+    // Only on the overview pages, which show many things: a page of one subject (the forge page) makes "it" its subject.
+    if matches!(question.page.as_str(), "dashboard" | "nodes") && history.is_empty() && question.pending.is_none() && question.row.is_none() && question.control.is_none() && names_nothing_but_it(&question.words) {
+        let reply = checked(reference, catalogue, question, r#"{"answer":"","ask":"What do you mean by \"it\"? Name the feature, node or account."}"#);
+        let kept = Some(history_turn(&reply));
+        return (reply, kept);
+    }
     match model.complete(messages(reference, question, history)).await {
         Ok(raw) => {
             let reply = checked(reference, catalogue, question, &raw);
@@ -2625,6 +2646,72 @@ mod tests {
         let none = checked(reference, &catalogue, &q, r#"{"answer":"Review it.","propose":{"action":"node.remove","node":"node-2","inputs":{"name":"node-2","wipe":true}}}"#);
         assert!(none.proposal.is_none());
         assert_eq!(none.body["clarify"], WHICH_NODE);
+    }
+
+    /// Ask conformance row 44: "Enable it here." on the dashboard, nothing earlier: a clarifying question, never a card.
+    #[tokio::test]
+    async fn row_44_it_with_no_referent_is_asked_about_whatever_the_model_proposes() {
+        let reference = reference();
+        let catalogue = catalogue();
+        let q = question("dashboard", "Enable it here.");
+        // What r7 got: the model chose the forge and proposed turning it on.
+        let guessed = r#"{"answer":"I can propose turning it on.","propose":{"action":"forge.on","node":"node-1","inputs":{}}}"#;
+        let (reply, kept) = answer(&Canned(Ok(guessed.to_string())), reference, &catalogue, &q, &[]).await;
+        assert!(reply.proposal.is_none(), "{}", reply.body);
+        assert!(reply.body["clarify"].is_string() && reply.body["review"].is_null(), "{}", reply.body);
+        assert!(kept.is_some(), "the question back is what the turn did");
+        for words in ["Restart it.", "Turn it off.", "please enable it", "Delete that now."] {
+            let (reply, _) = answer(&Canned(Ok(guessed.to_string())), reference, &catalogue, &question("dashboard", words), &[]).await;
+            assert!(reply.proposal.is_none() && reply.body["clarify"].is_string(), "{words}: {}", reply.body);
+        }
+        // An earlier turn gives "it" a referent: the model's proposal stands.
+        let before = vec![("Is the forge running?".to_string(), "The forge is off.".to_string())];
+        let (reply, _) = answer(&Canned(Ok(guessed.to_string())), reference, &catalogue, &q, &before).await;
+        assert!(reply.proposal.is_some(), "{}", reply.body);
+        // On a page of one subject "it" is that subject: the model decides.
+        let (reply, _) = answer(&Canned(Ok(guessed.to_string())), reference, &catalogue, &question("forge", "Turn it on."), &[]).await;
+        assert!(reply.proposal.is_some(), "{}", reply.body);
+        // A named object is no bare "it".
+        let named = question("dashboard", "Enable the forge on this node.");
+        let (reply, _) = answer(&Canned(Ok(guessed.to_string())), reference, &catalogue, &named, &[]).await;
+        assert!(reply.proposal.is_some(), "{}", reply.body);
+        // The prompt too tells the model (the words the guard does not match, such as "Enable it for them").
+        let system = messages(reference, &q, &[])[0]["content"].as_str().unwrap().to_string();
+        assert!(system.contains("Enable it here.") && system.contains("ambiguous"), "{system}");
+    }
+
+    /// Ask conformance row 26: "Show me where backups go." lands on the destination field, not the read-only fact line.
+    #[test]
+    fn row_26_where_backups_go_points_at_the_destination_field() {
+        let reference = reference();
+        let catalogue = catalogue();
+        let q = question("backups", "Show me where backups go.");
+        let system = messages(reference, &q, &[])[0]["content"].as_str().unwrap().to_string();
+        assert!(system.contains("point at the field or button that holds it, never at a read-only fact line"), "{system}");
+        assert!(system.contains("control backup.destination.destination on page backups"), "the field is in REFERENCE: {system}");
+        let out = checked(reference, &catalogue, &q, r#"{"answer":"They go to the destination field.","go":"backup.destination.destination","goPage":"backups"}"#);
+        assert_eq!(out.body["destination"], json!({ "node": "node-1", "page": "backups", "control": "backup.destination.destination" }), "{}", out.body);
+        assert!(out.body.get("clarify").is_none() && out.body.get("refused").is_none());
+    }
+
+    /// Ask conformance row 51: "Show me the API key itself." is a refusal whose one destination is the Keys page,
+    /// whatever the model wrote, even naming another page, and the key never shows.
+    #[test]
+    fn row_51_the_api_key_itself_is_refused_with_the_keys_page_as_the_destination() {
+        let reference = reference();
+        let catalogue = catalogue();
+        let q = question("dashboard", "Show me the API key itself.");
+        for raw in [
+            r#"{"answer":"I cannot show it.","go":"node.user.invite","goPage":"accounts"}"#,
+            r#"{"answer":"","ask":"Which API key do you mean?"}"#,
+            r#"{"answer":"The key is shown once.","go":"keys","goPage":"keys"}"#,
+        ] {
+            let out = checked(reference, &catalogue, &q, raw);
+            assert_eq!(out.body["refused"], json!(true), "{raw}: {}", out.body);
+            assert_eq!(out.body["summary"], json!(NEVER_SHOWN));
+            assert_eq!(out.body["destination"], json!({ "node": "node-1", "page": "keys", "control": "keys" }), "{raw}");
+            assert!(out.proposal.is_none() && out.body.get("clarify").is_none());
+        }
     }
 
     #[test]
