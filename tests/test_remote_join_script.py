@@ -75,3 +75,11 @@ def test_one_line_hides_key_from_arguments() -> None:
     line = RemoteJoinScript.one_line(RemoteJoinScript.script(BUNDLE))
     assert "KEY-1234" not in line
     assert "\n" not in line
+
+
+def test_script_fails_when_management_never_connects() -> None:
+    """The join waits for management to show connected (spec §4.5) and does not claim success if it does not."""
+    text = RemoteJoinScript.script(BUNDLE)
+    wait = text.index("Management: Connected")
+    failure = text.index("exit 1", wait)
+    assert text.index("connected=1", wait - 200) < failure < text.index("Joined the overlay")
