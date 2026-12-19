@@ -98,7 +98,17 @@ pub fn rollback(store: &Path) -> Result<usize, String> {
     let Ok(text) = std::fs::read_to_string(journal(store)) else {
         return Ok(0);
     };
-    let v: Value = serde_json::from_str(&text).map_err(|e| format!("the model journal is not JSON: {e}"))?;
+    let v: Value = match serde_json::from_str(&text) {
+        Ok(v) => v,
+        // The journal is written whole before any model moves, so a torn one (power cut while it
+        // was being written) beside nothing else in `.rollback` means no model was touched:
+        // drop it, or `pending` stays true and no later update can ever apply.
+        Err(_) if std::fs::read_dir(store.join(ROLLBACK)).is_ok_and(|d| d.count() == 1) => {
+            std::fs::remove_dir_all(store.join(ROLLBACK)).map_err(|e| format!("could not remove {}: {e}", store.join(ROLLBACK).display()))?;
+            return Ok(0);
+        }
+        Err(e) => return Err(format!("the model journal is not JSON: {e}")),
+    };
     let list = |key: &str| -> Vec<String> {
         v.get(key)
             .and_then(Value::as_array)
@@ -188,6 +198,18 @@ mod tests {
         assert_eq!(rollback(&s).unwrap(), 1);
         assert_eq!(std::fs::read(s.join("whisper/small.bin")).unwrap(), b"old");
         assert!(!s.join(INCOMING).exists());
+        std::fs::remove_dir_all(s).unwrap();
+    }
+
+    #[test]
+    fn a_torn_journal_with_nothing_moved_does_not_block_every_later_update() {
+        let s = store();
+        std::fs::create_dir_all(s.join(ROLLBACK)).unwrap();
+        std::fs::write(s.join(".rollback/journal.json"), r#"{"replaced":["whisper/sm"#).unwrap();
+        assert!(pending(&s));
+        assert_eq!(rollback(&s).unwrap(), 0);
+        assert!(!pending(&s));
+        assert_eq!(std::fs::read(s.join("whisper/small.bin")).unwrap(), b"old");
         std::fs::remove_dir_all(s).unwrap();
     }
 
