@@ -4331,6 +4331,32 @@ async fn x13_refusals_unknown_routes_downloads_and_replays_are_charged_as_they_s
 }
 
 #[tokio::test]
+async fn x13_a_scoped_key_reading_or_cancelling_operations_is_rate_limited() {
+    let env = env("x13-operations", true, &[]).await;
+    let store = Arc::new(KeyStore::new(env.server.admin.clock.clone(), None));
+    env.server.admin.set_parts(move |parts| parts.keys = store);
+    env.server.admin.jobs.set_board(Arc::new(TwoStarters));
+    let operate = rest_key(&env, "operate", &["chat.stop"], 2).await;
+    env.server.admin.set_rate_limits(x13_small());
+    let mut codes = Vec::new();
+    for _ in 0..6 {
+        let mut list = Spec::get(&format!("v1/nodes/{N1}/operations")).as_token(operate);
+        list.origin = None;
+        codes.push(send(&env, &list).await.0);
+    }
+    assert_eq!(&codes[..3], &[StatusCode::OK; 3]);
+    assert_eq!(codes[5], StatusCode::TOO_MANY_REQUESTS, "{codes:?}");
+    env.server.admin.set_rate_limits(x13_small());
+    let mut cancels = Vec::new();
+    for n in 0..4u32 {
+        let mut cancel = rest_post(N1, "operations/bbbbbbbbbbbbbbbb:cancel", json!({}), 60 + n);
+        cancel.origin = None;
+        cancels.push(send(&env, &cancel.as_token(operate)).await.0);
+    }
+    assert_eq!(cancels[3], StatusCode::TOO_MANY_REQUESTS, "{cancels:?}");
+}
+
+#[tokio::test]
 async fn x13_the_accounts_off_owner_is_one_credential_whatever_header_it_adds() {
     let env = env("x13-owner", false, &[]).await;
     env.server.admin.set_rate_limits(x13_small());
