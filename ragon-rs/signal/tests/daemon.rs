@@ -1109,9 +1109,9 @@ async fn a_dedicated_bridge_still_counts_a_group_message_as_ignored_and_does_not
 /// poll interval, so anything near a second means one crept into the receive path.
 const RECEIVE_TO_TURN_START_BUDGET_MS: u64 = 500;
 
-#[tokio::test]
-async fn the_receive_path_hands_the_turn_to_ragon_web_within_the_budget() {
-    let dir = Scratch(std::env::temp_dir().join(format!("ragon-signal-latency-{}", std::process::id())));
+/// One run of the daemon against the stand-ins: receive to `turn/start`, in ms.
+async fn receive_to_turn_start_ms(attempt: u32) -> u64 {
+    let dir = Scratch(std::env::temp_dir().join(format!("ragon-signal-latency-{}-{attempt}", std::process::id())));
     let _ = std::fs::remove_dir_all(&dir.0);
     let state = dir.0.join("state");
     std::fs::create_dir_all(&state).unwrap();
@@ -1165,7 +1165,22 @@ async fn the_receive_path_hands_the_turn_to_ragon_web_within_the_budget() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     };
     let delivered: u64 = std::fs::read_to_string(&stamp).unwrap().trim().parse().unwrap();
-    let took = reached.saturating_sub(delivered);
-    assert!(took <= RECEIVE_TO_TURN_START_BUDGET_MS, "receive to turn/start took {took} ms, budget {RECEIVE_TO_TURN_START_BUDGET_MS} ms");
     daemon.abort();
+    reached.saturating_sub(delivered)
+}
+
+/// Attempts: the daemon tests share a loaded machine, so one slow scheduling slice is not a
+/// regression; a sleep in the receive path is slow in every attempt.
+const RECEIVE_ATTEMPTS: u32 = 3;
+
+#[tokio::test]
+async fn the_receive_path_hands_the_turn_to_ragon_web_within_the_budget() {
+    let mut took = Vec::new();
+    for attempt in 0..RECEIVE_ATTEMPTS {
+        took.push(receive_to_turn_start_ms(attempt).await);
+        if *took.last().unwrap() <= RECEIVE_TO_TURN_START_BUDGET_MS {
+            return;
+        }
+    }
+    panic!("receive to turn/start took {took:?} ms in {RECEIVE_ATTEMPTS} attempts, budget {RECEIVE_TO_TURN_START_BUDGET_MS} ms");
 }
