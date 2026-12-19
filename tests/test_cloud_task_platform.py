@@ -1,5 +1,7 @@
 """Cloud tasks on macOS and Windows nodes (remote sessions RS9, RS-1, RS-7): sandboxes on stand-ins."""
 
+import sys
+
 import pytest
 
 from dreamference.remote import cloud_task_platform as plat
@@ -273,6 +275,7 @@ def test_the_tasks_path_is_fixed_not_the_nodes(tmp_path, platform, monkeypatch):
     assert "evil" not in env["PATH"] and "/home/user" not in env["PATH"]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the Seatbelt tools root is a POSIX path")
 def test_tools_root_is_the_binary_never_its_folder_or_the_disk():
     assert plat.tools_root("ragon") == "/usr"
     assert plat.tools_root("/opt/ragon/bin/ragon") == "/opt/ragon/bin/ragon"
