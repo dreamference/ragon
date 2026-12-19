@@ -16,12 +16,14 @@ folder under `--runs`, never under `/tmp` (Codex refuses its helper aliases ther
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 from pathlib import Path
@@ -38,6 +40,9 @@ if TYPE_CHECKING:
 
 SCENARIOS: Final[Path] = HERE / "scenarios"
 DEFAULT_RUNS: Final[Path] = Path.home() / ".cache" / "dreamference" / "ask-evals" / "runs"
+DARWIN_PLATFORM: Final[str] = "darwin"
+# sockaddr_un.sun_path holds 104 bytes on Darwin (103 + NUL) and 108 on Linux (107 + NUL).
+UNIX_SOCKET_LIMIT: Final[int] = 104 if sys.platform == DARWIN_PLATFORM else 108
 
 
 def load(only: str | None) -> list[dict]:
@@ -122,7 +127,12 @@ def score_run(scenario: dict, run_dir: Path) -> dict:
 def start_forwarder(port: int) -> tuple[subprocess.Popen, str]:
     """Starts the Unix-socket forwarder to the model port; returns the process and its socket path."""
     runtime = os.environ.get("XDG_RUNTIME_DIR") or str(Path.home() / ".cache")
-    path = str(Path(runtime) / f"ask-evals-{os.getpid()}.sock")
+    name = f"ask-evals-{os.getpid()}.sock"
+    path = str(Path(runtime) / name)
+    if len(path.encode()) >= UNIX_SOCKET_LIMIT:
+        short_dir = Path(tempfile.mkdtemp(prefix="ask-evals-", dir="/tmp"))
+        short_dir.chmod(0o700)
+        path = str(short_dir / name)
     process = subprocess.Popen(
         [
             sys.executable,
@@ -296,15 +306,23 @@ def _stop(
         hold.__exit__()
     if forwarder:
         forwarder.terminate()
-    if socket_path and Path(socket_path).exists():
-        Path(socket_path).unlink()
+    if socket_path:
+        sock = Path(socket_path)
+        if sock.exists():
+            sock.unlink()
+        if (
+            sock.parent.name.startswith("ask-evals-")
+            and sock.parent.parent.resolve() == Path("/tmp").resolve()
+        ):
+            with contextlib.suppress(OSError):
+                sock.parent.rmdir()
 
 
 def main(argv: list[str] | None = None) -> int:
     """Runs, plans or rescores the suite; returns the exit status."""
     args = _parse(argv)
     scenarios = _scenarios(args)
-    reps = [int(r) for r in args.reps.split(",")]
+    reps = [int(r) for r in args.reps.split(",") if r]
     if args.plan:
         return _print_plan(scenarios, reps)
     out = Path(args.out)
