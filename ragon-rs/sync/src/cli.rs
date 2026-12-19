@@ -502,6 +502,32 @@ fn exclude(folder: &str) -> i32 {
     }
 }
 
+/// The stop request besides Ctrl-C: SIGTERM on unix, the console close event on Windows.
+#[cfg(unix)]
+fn terminate_signal() -> Option<tokio::signal::unix::Signal> {
+    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok()
+}
+
+#[cfg(windows)]
+fn terminate_signal() -> Option<tokio::signal::windows::CtrlClose> {
+    tokio::signal::windows::ctrl_close().ok()
+}
+
+#[cfg(not(any(unix, windows)))]
+fn terminate_signal() -> Option<NoSignal> {
+    None
+}
+
+#[cfg(not(any(unix, windows)))]
+struct NoSignal;
+
+#[cfg(not(any(unix, windows)))]
+impl NoSignal {
+    async fn recv(&mut self) -> Option<()> {
+        None
+    }
+}
+
 /// The agent's loop: a cycle a second until stopped, finding the hub again after five failures in
 /// a row (the node moved, or `ragon web` restarted on another address).
 async fn run_agent(environment: &Environment, once: bool) -> i32 {
@@ -522,7 +548,7 @@ async fn run_agent(environment: &Environment, once: bool) -> i32 {
     // started again when the hub is found somewhere else.
     let mut host: Option<(String, tokio::task::JoinHandle<()>)> = None;
     let mut failures = 0u32;
-    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+    let mut terminate = terminate_signal();
     loop {
         // Mid-edit or broken, the file keeps the last settings that read.
         if let Ok(settings) = Settings::load_checked() {

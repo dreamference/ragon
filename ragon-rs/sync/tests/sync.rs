@@ -57,10 +57,19 @@ fn fake_ragon(dir: &Path, codex_home: &Path) -> PathBuf {
         ),
     )
     .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&path);
     path
 }
+
+/// Mark a stand-in script runnable (unix only; Windows has no execute bit).
+#[cfg(unix)]
+fn make_executable(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[cfg(not(unix))]
+fn make_executable(_path: &Path) {}
 
 fn calls(dir: &Path) -> Vec<String> {
     std::fs::read_to_string(dir.join("calls")).unwrap_or_default().lines().map(str::to_string).collect()
@@ -497,8 +506,7 @@ async fn an_archive_codex_did_not_carry_out_is_not_published_back_over_the_hubs(
     // A `ragon` whose `archive` succeeds and moves nothing (a loaded thread, say).
     let ragon = scratch.dir.join("still-ragon");
     std::fs::write(&ragon, "#!/bin/sh\nexit 0\n").unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&ragon, std::fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&ragon);
     write(&rollout_path(&laptop, THREAD), &format!("{}{}", meta_line(THREAD, "vscode", "/w"), said("UserMessage", "one")));
     let mut agent = agent(&laptop, &ragon, Settings::default());
     let hub_client = client(&hub, &laptop);
@@ -701,8 +709,7 @@ async fn a_deletion_codex_could_not_carry_out_is_reported_and_still_holds() {
     let (laptop, _) = device(&scratch.dir, &hub, "laptop");
     let ragon = scratch.dir.join("failing-ragon");
     std::fs::write(&ragon, "#!/bin/sh\nexit 1\n").unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&ragon, std::fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&ragon);
     let path = rollout_path(&laptop, THREAD);
     write(&path, &format!("{}{}", meta_line(THREAD, "cli", "/w"), said("UserMessage", "one")));
     let mut agent = agent(&laptop, &ragon, Settings::default());
