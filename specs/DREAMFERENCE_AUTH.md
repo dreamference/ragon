@@ -464,6 +464,8 @@ Nothing is stored in clear except usernames, names and counters. Access tokens a
 
 Every model route (`/v1/responses`, `/v1/chat/completions`, `/v1/embeddings`, the Responses WebSocket) is checked the same way (owner 2026-11-19). The gate reads the credential before it rewrites the request head (`rewrite_head`, `dreamference/vllm_server/model_gate_service.py:378-408`) and adds `user=<name>` and the client kind to its request log line, beside the job header (`JOB_HEADER`, `:137`). Identifying the user in the log is the 1.0 goal.
 
+**Share scope.** The gate does not trust the client's `X-Ragon-Share-Scope`: for a request with a valid credential it forwards a hash of the caller's identity and the client's value (so callers never share a prefix-cache scope and one caller keeps its per-repository scopes); a request with no credential, while enforcement is off, is forwarded as it came.
+
 **Carriers.** `Authorization: Bearer <token or key>` and the `api-key: <key>` header (owner 2026-11-19). A credential in the URL query is refused with the 401 shape and never logged.
 
 **The check.** A JWT is verified locally (signature, `exp`, `iss`); then the session, and for a key the key, is looked up in the accounts service (§7), whose answer `(valid, user id, username, role)` is kept 60 s, keyed by the SHA-256 of the credential. On a secondary the lookup is the live call to the primary.
