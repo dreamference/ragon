@@ -566,6 +566,8 @@ mod tests {
         assert!(!leaves(&kept, &json!({ "cwd": "" })));
     }
 
+    // POSIX paths and sockets: `/srv/x` is not absolute on Windows and there are no Unix sockets.
+    #[cfg(unix)]
     #[test]
     fn the_sockets_are_codex_control_socket_and_ragon_webs() {
         let home = Path::new("/nonexistent/home");
@@ -670,6 +672,8 @@ mod tests {
         assert_eq!(connection.send_raw(json!({})), Err("the server closed the connection".to_string()));
     }
 
+    // POSIX paths and sockets: `/srv/x` is not absolute on Windows and there are no Unix sockets.
+    #[cfg(unix)]
     #[test]
     fn the_projects_are_attached_folders_without_ask_threads() {
         let (connection, _outgoing) = connection();
