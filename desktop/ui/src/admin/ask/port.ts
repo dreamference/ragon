@@ -35,6 +35,7 @@ export interface AskContext {
   field?: string;
   row?: AskRow;
   locale: AdminLocale;
+  pendingReview?: string;
   history: readonly AskPair[];
 }
 
