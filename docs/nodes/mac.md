@@ -63,28 +63,29 @@ The first two are recorded as "not in 0.9.10 scope" by the Mac node's acceptance
 
 ## Slower mode on older Apple silicon {#slower-mode}
 
-On Apple silicon older than the M5 (M1 to M4) the engine runs its slower path, because those chips lack the matrix units its fast path uses (proven on M2 Ultra; other chips expected, not proven): the same model and the same weights, with answers coming more slowly than on an M5. Ragon labels such a node **Slower mode**.
+On Apple silicon older than the M5 (M1 to M4) the engine runs its slower path, because those chips lack the matrix units its fast path uses (proven on M2 Ultra; other chips expected, not proven): the same model and the same weights, with answers coming more slowly than on an M5. On that class the context is capped at 64K tokens (the largest size that keeps the whole timing table within its bar; 128K is not offered there), and Ragon labels such a node **Older-Mac mode**.
 
-The node runs in one of three modes, set when it is installed:
+The node runs in one of four modes, set when it is installed:
 
 | Mode | What it does |
 | --- | --- |
-| `standard` | Serves as many conversations at once as the memory's tier plans (two from 64 GB). |
-| `slower` | Serves **one conversation at a time**: a second conversation waits for the first instead of sharing the GPU with it, so each answer comes at the speed of one conversation. |
+| `standard` | Serves the memory's recipe: as many conversations at once as its tier plans (two from 64 GB) and its full context. |
+| `older` | `standard` with the context capped at **64K tokens**. |
+| `slower` | `older`, serving **one conversation at a time**: a second conversation waits for the first instead of sharing the GPU with it, so each answer comes at the speed of one conversation. |
 | `slower-fp8` | `slower`, with the projection weights kept in FP8 as shipped (`RAGON_METAL_PROJ=fp8`) instead of the Mac's 4-bit format. |
 
-The release decides which mode the installer gives older chips (in this release: `standard`); an M5 always installs `standard`. To choose the mode yourself, set `RAGON_MAC_MODE` for the installer; the node keeps it until you install again:
+The release decides which mode the installer gives older chips (in this release: `older`); an M5 always installs `standard`. To choose the mode yourself, set `RAGON_MAC_MODE` for the installer; the node keeps it until you install again:
 
 ```bash
 curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | RAGON_MAC_MODE=slower bash -s -- --role node
 ```
 
-`ragon server run|install|start` read the same variable (`standard` or `slower`) when you run the node by hand.
+`ragon server run|install|start` read the same variable (`standard`, `older` or `slower`) when you run the node by hand.
 
 What you see:
 
-- **The installer** prints `⚠️  Slower mode: one conversation at a time (a second one waits for the first) (slower)` in its checks, and names the mode in the node daemon's line.
-- **`ragon`** on any computer that uses the node prints, when a session starts: `Slower mode: the node's Mac is older Apple silicon, so answers come more slowly than on an M5, and it serves one conversation at a time (a second one waits for the first).` In the `standard` mode the line ends after "than on an M5." The label comes from what the node's engine reports it runs (`gpu_path` `fallback` in its `/model_info`), never from the chip's name, so an engine that does not report it shows no label.
+- **The installer** prints `⚠️  Older-Mac mode: this Mac is older Apple silicon, so conversations are limited to 64K tokens of context (older)` in its checks (the `slower` modes add ", and it serves one conversation at a time (a second one waits for the first)"), and names the mode in the node daemon's line.
+- **`ragon`** on any computer that uses the node prints, when a session starts: `Older-Mac mode: this Mac is older Apple silicon, so answers come more slowly than on an M5, so conversations are limited to 64K tokens of context.` (the cap is the engine's reported `max_context`; in the `slower` mode the line continues ", and it serves one conversation at a time (a second one waits for the first)."). The label comes from what the node's engine reports it runs (`gpu_path` `fallback` in its `/model_info`), never from the chip's name, so an engine that does not report it shows no label.
 
 ## Where it is slower today
 
