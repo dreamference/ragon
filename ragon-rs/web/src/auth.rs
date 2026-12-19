@@ -221,9 +221,9 @@ fn take_code(dir: &Path, code: &str) -> bool {
         return false;
     }
     let path = dir.join(sha256_hex(code));
-    // On Windows several requests may each delete the same file (a delete only marks it), so a
-    // rename to a name of this request's own takes the code: of renames at once, one finds it.
-    #[cfg(windows)]
+    // Several requests may each delete the same file (a Windows delete only marks it, and APFS lets
+    // concurrent unlinks of one name all succeed), so a rename to a name of this request's own takes
+    // the code: of renames at once, one finds it.
     let path = {
         let claimed = path.with_extension(format!("taken-{}", random_hex(8)));
         if std::fs::rename(&path, &claimed).is_err() {
