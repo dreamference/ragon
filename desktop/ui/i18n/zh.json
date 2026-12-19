@@ -1911,5 +1911,6 @@
   "admin.usage.usageText.scope": "来自主节点的集群汇总。日期采用 UTC。",
   "admin.usage.usageText.period": "{from} 至 {to}（UTC）· 按{by}",
   "admin.palette.palette.search": "搜索命令",
-  "admin.palette.palette.hint": "上下键切换，Enter 选择，Escape 关闭。"
+  "admin.palette.palette.hint": "上下键切换，Enter 选择，Escape 关闭。",
+  "admin.shell.en.refusal.insecureOrigin": "未做任何更改：此页面通过普通 http 打开，浏览器无法准备密码校验。请通过该节点的 https 地址或在节点本机上打开，然后重试。"
 }

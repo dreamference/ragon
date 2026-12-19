@@ -1911,5 +1911,6 @@
   "admin.usage.usageText.scope": "প্রাইমারি থেকে বহরের মোট হিসাব। তারিখ UTC-তে।",
   "admin.usage.usageText.period": "{from} থেকে {to} (UTC) · {by}",
   "admin.palette.palette.search": "কমান্ড খুঁজুন",
-  "admin.palette.palette.hint": "উপর ও নিচ দিয়ে বাছুন, Enter নির্বাচন করে, Escape বন্ধ করে।"
+  "admin.palette.palette.hint": "উপর ও নিচ দিয়ে বাছুন, Enter নির্বাচন করে, Escape বন্ধ করে।",
+  "admin.shell.en.refusal.insecureOrigin": "কিছুই পরিবর্তন হয়নি: এই পৃষ্ঠাটি সাধারণ http-তে খোলা হয়েছিল, যেখানে ব্রাউজার পাসওয়ার্ড যাচাই প্রস্তুত করতে পারে না। এই নোডটি তার https ঠিকানায়, বা নোডেই খুলে আবার চেষ্টা করুন।"
 }

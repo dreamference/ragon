@@ -1911,5 +1911,6 @@
   "admin.usage.usageText.scope": "Сводные показатели флота с основного узла. Даты указаны в UTC.",
   "admin.usage.usageText.period": "с {from} по {to} (UTC) · {by}",
   "admin.palette.palette.search": "Поиск команд",
-  "admin.palette.palette.hint": "Стрелки вверх и вниз выбирают, Enter подтверждает, Escape закрывает."
+  "admin.palette.palette.hint": "Стрелки вверх и вниз выбирают, Enter подтверждает, Escape закрывает.",
+  "admin.shell.en.refusal.insecureOrigin": "Ничего не изменено: эта страница открыта по обычному http, где браузер не может подготовить проверку пароля. Откройте этот узел по его https-адресу или на самом узле и повторите попытку."
 }

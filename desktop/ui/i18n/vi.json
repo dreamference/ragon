@@ -1911,5 +1911,6 @@
   "admin.usage.usageText.scope": "Tổng hợp toàn cụm từ nút chính. Ngày tính theo UTC.",
   "admin.usage.usageText.period": "{from} đến {to} (UTC) · {by}",
   "admin.palette.palette.search": "Tìm kiếm lệnh",
-  "admin.palette.palette.hint": "Lên và xuống để di chuyển, Enter để chọn, Escape để đóng."
+  "admin.palette.palette.hint": "Lên và xuống để di chuyển, Enter để chọn, Escape để đóng.",
+  "admin.shell.en.refusal.insecureOrigin": "Không có gì thay đổi: trang này được mở qua http thường, nơi trình duyệt không thể chuẩn bị bước kiểm tra mật khẩu. Hãy mở nút này ở địa chỉ https của nó, hoặc ngay trên nút, rồi thử lại."
 }

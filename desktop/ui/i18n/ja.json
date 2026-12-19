@@ -1911,5 +1911,6 @@
   "admin.usage.usageText.scope": "プライマリからのフリート合計。日付は UTC です。",
   "admin.usage.usageText.period": "{from} 〜 {to}（UTC）· {by}",
   "admin.palette.palette.search": "コマンドを検索",
-  "admin.palette.palette.hint": "上下キーで移動、Enter で選択、Escape で閉じます。"
+  "admin.palette.palette.hint": "上下キーで移動、Enter で選択、Escape で閉じます。",
+  "admin.shell.en.refusal.insecureOrigin": "何も変更されませんでした。このページは通常の http で開かれたため、ブラウザーはパスワード確認を準備できません。このノードを https のアドレスで、またはノード上で開いて、もう一度お試しください。"
 }

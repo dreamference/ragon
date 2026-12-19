@@ -1911,5 +1911,6 @@
   "admin.usage.usageText.scope": "ప్రైమరీ నుండి ఫ్లీట్ మొత్తాలు. తేదీలు UTC లో ఉంటాయి.",
   "admin.usage.usageText.period": "{from} నుండి {to} (UTC) · {by}",
   "admin.palette.palette.search": "కమాండ్‌లను వెతుకు",
-  "admin.palette.palette.hint": "పైకి క్రిందికి కదిలించండి, Enter ఎంచుకుంటుంది, Escape మూసివేస్తుంది."
+  "admin.palette.palette.hint": "పైకి క్రిందికి కదిలించండి, Enter ఎంచుకుంటుంది, Escape మూసివేస్తుంది.",
+  "admin.shell.en.refusal.insecureOrigin": "ఏదీ మారలేదు: ఈ పేజీ సాధారణ http ద్వారా తెరవబడింది, అక్కడ బ్రౌజర్ పాస్‌వర్డ్ తనిఖీని సిద్ధం చేయలేదు. ఈ నోడ్‌ను దాని https చిరునామాలో, లేదా నోడ్‌లోనే తెరిచి, మళ్లీ ప్రయత్నించండి."
 }
