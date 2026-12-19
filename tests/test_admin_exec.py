@@ -2836,6 +2836,9 @@ def test_a44_host_check_and_root_helper_actions(monkeypatch):
 def test_a44_host_setup_runs_only_verified_helper_verbs(monkeypatch):
     import subprocess
 
+    # host.setup is Linux-only: a macOS or Windows host reports "needs Linux" before any step runs.
+    monkeypatch.setattr(AdminRunner, "platform_name", classmethod(lambda cls: "linux"))
+
     from dreamference.admin.jobs import AdminJobs
     from dreamference.node.node_identity import NodeIdentity
     from dreamference.vllm_server.host_root_helper import HostRootHelper
@@ -3412,3 +3415,30 @@ def test_a53_cert_list_fail_closed_and_mutations_stay_parked(tmp_path, monkeypat
     assert job_revoke["ok"] is False and job_revoke["refused"] == "cert_lifecycle_unavailable"
     assert (tls_dir / SERVER_CERT).is_file() and (tls_dir / SERVER_KEY).is_file()
     assert (tls_dir / CA_CERT).is_file() and RemotePublicCertificate.served_files()[0].is_file()
+
+
+def test_group_control_runs_the_audited_cli_only_on_the_primary(monkeypatch):
+    import subprocess
+
+    from dreamference.admin.accounts import AdminAccounts
+
+    calls = []
+
+    def record(args, **options):
+        calls.append(args[1:])
+        options["stdout"].write(b"Named.")
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(subprocess, "run", record)
+    request = {
+        "action": "chat.group.member-add",
+        "inputs": {"messenger": "matrix", "group": "matrix:!room", "user": "member"},
+    }
+    assert not AdminRunner.run(request, platform="linux", airgapped=False)["ok"]
+    request["admin"] = {"id": "owner", "username": "owner"}
+    monkeypatch.setattr(AdminAccounts, "owns_primary", lambda self: False)
+    assert not AdminRunner.run(request, platform="linux", airgapped=False)["ok"]
+    assert calls == []
+    monkeypatch.setattr(AdminAccounts, "owns_primary", lambda self: True)
+    assert AdminRunner.run(request, platform="linux", airgapped=False)["ok"]
+    assert calls == [["chat", "matrix", "group", "members", "add", "matrix:!room", "member"]]

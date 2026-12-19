@@ -1172,6 +1172,112 @@ async fn a_watch_device_reads_and_follows_threads_and_changes_nothing() {
     serving.await.unwrap().unwrap();
 }
 
+/// GR-9 end to end: a session signed in with `profile=answers` is held to the profile on the real
+/// websocket (relay.rs applies it to real traffic, not only to the Policy stub) and opens no HTTP route.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answers_only_session_is_held_to_its_profile_on_the_real_websocket() {
+    let scratch = scratch("ws-answers");
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let config = config(&scratch.dir, port, Vec::new());
+    let mut app_server = fake_app_server(&config.socket).await;
+    let server = Server::new(config).unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let serving = tokio::spawn(server::serve(server.clone(), vec![listener], async move {
+        let _ = stopped.await;
+    }));
+
+    let cookie = ragon_web_server::ask_client::sign_in_answers(&server.config.state_dir, port).await.unwrap();
+    // No HTTP route opens for it.
+    for uri in ["/", "/api/threads/files", "/api/night/status", "/api/airgapped"] {
+        let get = Request::builder().uri(uri).header(header::HOST, format!("{}:{port}", std::net::Ipv4Addr::LOCALHOST)).header(header::COOKIE, &cookie).body(Body::empty()).unwrap();
+        let status = call(&server, get).await.0;
+        assert!(status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN || status == StatusCode::SEE_OTHER, "{uri}: {status}");
+    }
+
+    let tcp = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await.unwrap();
+    let mut upgrade = format!("ws://{}:{port}/ws", std::net::Ipv4Addr::LOCALHOST).into_client_request_with_origin(port);
+    upgrade.headers_mut().insert(header::COOKIE, cookie.parse().unwrap());
+    let (websocket, _) = tokio_tungstenite::client_async(upgrade, tcp).await.unwrap();
+    let (sink, stream) = websocket.split();
+    let mut browser = Browser { sink, stream, next: 0 };
+    let started = browser.call(json!({ "type": "work/start" })).await;
+    assert!(started.get("error").is_none(), "{started}");
+
+    // What the profile does not name is refused and never reaches the app-server.
+    for (id, (method, params)) in [
+        ("thread/resume", json!({ "threadId": "ask-1" })),
+        ("thread/list", json!({})),
+        ("command/exec", json!({ "command": ["cat", "/etc/passwd"] })),
+        ("fs/readFile", json!({ "path": "/etc/passwd" })),
+        ("thread/shellCommand", json!({ "threadId": "ask-1", "command": "id" })),
+        ("turn/start", json!({ "threadId": "ask-1", "input": [{ "type": "text", "text": "x", "text_elements": [] }] })),
+        ("thread/start", json!({ "prompt": "chat-work", "cwd": "/" })),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let refused = browser.call(json!({ "type": "work/send", "message": { "id": 20 + id, "method": method, "params": params } })).await;
+        assert!(refused.get("error").is_some(), "{method}: {refused}");
+    }
+    let approval = browser.call(json!({ "type": "work/send", "message": { "id": 0, "result": { "decision": "accept" } } })).await;
+    assert!(approval.get("error").is_some(), "{approval}");
+    assert!(tokio::time::timeout(Duration::from_millis(500), app_server.recv()).await.is_err(), "nothing reached the app-server");
+
+    // What it may send is rebuilt: its own folder, read-only, no approvals, whatever it asked.
+    let start = json!({ "type": "work/send", "message": { "id": 40, "method": "thread/start", "params": {
+        "prompt": "ask", "cwd": "/", "sandbox": "danger-full-access", "approvalPolicy": "on-request" } } });
+    let started = browser.call(start).await;
+    assert_eq!(started["result"], Value::Null, "{started}");
+    let (frame, reply) = next_frame(&mut app_server).await;
+    assert_eq!(frame["method"], "thread/start", "{frame}");
+    assert_eq!(frame["params"]["sandbox"], "read-only", "{frame}");
+    assert_eq!(frame["params"]["approvalPolicy"], "never", "{frame}");
+    assert!(frame["params"]["cwd"].as_str().is_some_and(|cwd| cwd.rsplit('/').next().unwrap().starts_with("answers-")), "{frame}");
+
+    reply.send(json!({"id":40,"result":{"thread":{"id":"created-thread"}}})).unwrap();
+    assert_eq!(browser.message().await["id"], 40);
+    let name = json!({"type":"work/send","message":{"method":"thread/name/set","id":41,
+        "params":{"threadId":"created-thread","name":"Question"}}});
+    assert!(browser.call(name.clone()).await.get("error").is_none());
+    assert_eq!(next_frame(&mut app_server).await.0["method"], "thread/name/set");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let search = server.config.launch.ragon.with_file_name("ragon-search");
+        std::fs::write(&search, "#!/bin/sh\nprintf '%s' '{\"results\":[{\"title\":\"Fixture\"}]}'\n").unwrap();
+        std::fs::set_permissions(&search, std::fs::Permissions::from_mode(0o700)).unwrap();
+        reply.send(json!({"method":"turn/started","params":{"threadId":"created-thread","turn":{"id":"live"}}})).unwrap();
+        let invoke = |id| json!({"method":"item/tool/call","id":id,"params":{
+            "tool":"ragon_search","threadId":"created-thread","turnId":"live","arguments":{"query":"question"}
+        }});
+        reply.send(invoke(501)).unwrap();
+        let (found, _) = next_frame(&mut app_server).await;
+        assert_eq!(found["result"]["success"], true);
+        let cwd = Path::new(frame["params"]["cwd"].as_str().unwrap());
+        std::fs::write(cwd.join("dreamference.toml"), "ragon_airgapped = 'on'\n").unwrap();
+        reply.send(invoke(502)).unwrap();
+        let (closed, _) = next_frame(&mut app_server).await;
+        assert_eq!(closed["result"]["success"], false);
+        assert!(closed["result"]["contentItems"].as_array().unwrap().is_empty());
+    }
+    let other_cookie = ragon_web_server::ask_client::sign_in_answers(&server.config.state_dir, port).await.unwrap();
+    let tcp = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await.unwrap();
+    let mut request = format!("ws://localhost:{port}/ws").into_client_request_with_origin(port);
+    request.headers_mut().insert(header::COOKIE, other_cookie.parse().unwrap());
+    request.headers_mut().insert(header::HOST, format!("{}:{port}", std::net::Ipv4Addr::LOCALHOST).parse().unwrap());
+    let (ws, _) = tokio_tungstenite::client_async(request, tcp).await.unwrap();
+    let (sink, stream) = ws.split();
+    let mut other = Browser {sink, stream, next:0};
+    assert!(other.call(json!({"type":"work/start"})).await.get("error").is_none());
+    assert!(other.call(name).await.get("error").is_some());
+    assert!(tokio::time::timeout(Duration::from_millis(100), app_server.recv()).await.is_err());
+
+    let _ = stop.send(());
+    serving.await.unwrap().unwrap();
+}
+
 /// Every route that takes a request other than a read, as `(method, route, a URI it answers)`; `ANY`
 /// stands for a route that takes every method. A new route of the kind fails the test below until
 /// it is listed here, and so is decided for a `watch` device.
@@ -1352,7 +1458,7 @@ async fn a_watch_device_is_refused_everything_but_a_read_at_the_router() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_closed_tab_lets_go_of_the_server() {
     let scratch = scratch("ws-closed");
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let config = config(&scratch.dir, port, Vec::new());
     let _app_server = fake_app_server(&config.socket).await;
@@ -1365,8 +1471,8 @@ async fn a_closed_tab_lets_go_of_the_server() {
     let before = Arc::strong_count(&server);
 
     let (_, token) = auth::add_device(&server.config.state_dir, "phone").unwrap();
-    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-    let mut upgrade = format!("ws://127.0.0.1:{port}/ws").into_client_request_with_origin(port);
+    let tcp = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await.unwrap();
+    let mut upgrade = format!("ws://{}:{port}/ws", std::net::Ipv4Addr::LOCALHOST).into_client_request_with_origin(port);
     upgrade.headers_mut().insert(header::COOKIE, format!("{}={token}", auth::DEVICE_COOKIE).parse().unwrap());
     let (websocket, _) = tokio_tungstenite::client_async(upgrade, tcp).await.unwrap();
     let (mut sink, stream) = websocket.split();
@@ -1391,7 +1497,7 @@ async fn a_closed_tab_lets_go_of_the_server() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_device_narrowed_or_revoked_with_its_tab_open_is_held_to_it_on_the_next_message() {
     let scratch = scratch("ws-revoke");
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let config = config(&scratch.dir, port, Vec::new());
     let mut app_server = fake_app_server(&config.socket).await;
@@ -1404,8 +1510,8 @@ async fn a_device_narrowed_or_revoked_with_its_tab_open_is_held_to_it_on_the_nex
     let state = server.config.state_dir.clone();
     let (_, token) = auth::add_device(&state, "phone").unwrap();
     let cookie = format!("{}={token}", auth::DEVICE_COOKIE);
-    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-    let mut upgrade = format!("ws://127.0.0.1:{port}/ws").into_client_request_with_origin(port);
+    let tcp = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await.unwrap();
+    let mut upgrade = format!("ws://{}:{port}/ws", std::net::Ipv4Addr::LOCALHOST).into_client_request_with_origin(port);
     upgrade.headers_mut().insert(header::COOKIE, cookie.parse().unwrap());
     let (websocket, _) = tokio_tungstenite::client_async(upgrade, tcp).await.unwrap();
     let (sink, stream) = websocket.split();
@@ -1439,7 +1545,7 @@ async fn a_device_narrowed_or_revoked_with_its_tab_open_is_held_to_it_on_the_nex
 #[cfg_attr(not(unix), ignore = "its stand-in programs are /bin/sh scripts")]
 async fn with_nothing_listening_the_server_starts_the_app_server_and_reports_why_it_failed() {
     let scratch = scratch("spawn");
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let server = Server::new(config(&scratch.dir, port, Vec::new())).unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
@@ -1447,8 +1553,8 @@ async fn with_nothing_listening_the_server_starts_the_app_server_and_reports_why
         let _ = stopped.await;
     }));
     let cookie = sign_in(&server).await;
-    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-    let mut upgrade = format!("ws://127.0.0.1:{port}/ws").into_client_request_with_origin(port);
+    let tcp = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await.unwrap();
+    let mut upgrade = format!("ws://{}:{port}/ws", std::net::Ipv4Addr::LOCALHOST).into_client_request_with_origin(port);
     upgrade.headers_mut().insert(header::COOKIE, cookie.parse().unwrap());
     let (websocket, _) = tokio_tungstenite::client_async(upgrade, tcp).await.unwrap();
     let (sink, stream) = websocket.split();
@@ -1474,7 +1580,7 @@ async fn with_nothing_listening_the_server_starts_the_app_server_and_reports_why
 #[cfg_attr(not(unix), ignore = "its stand-in programs are /bin/sh scripts")]
 async fn ragon_web_ask_signs_in_like_a_browser_and_runs_one_ask_thread() {
     let scratch = scratch("askcli");
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let config = config(&scratch.dir, port, Vec::new());
     let mut app_server = fake_app_server(&config.socket).await;
@@ -1601,7 +1707,7 @@ async fn stored_images_are_served_by_their_names_and_nothing_else() {
 #[tokio::test]
 async fn a_recording_is_passed_to_speech_to_text_and_the_text_comes_back() {
     let scratch = scratch("speech");
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let mut settings = config(&scratch.dir, 3100, Vec::new());
     settings.speech_addr = listener.local_addr().unwrap().to_string();
     let server = Server::new(settings).unwrap();
@@ -1753,7 +1859,7 @@ async fn discords_front_is_a_public_name_but_never_serves_telegrams_launch_pairi
 async fn git_through_the_front_is_not_passed_on_whatever_host_the_front_forwards() {
     let scratch = scratch("gitfront");
     // A stand-in forge that answers every connection, never the machine's own.
-    let forge = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let forge = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let forge_url = format!("http://{}", forge.local_addr().unwrap());
     tokio::spawn(async move {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -2347,7 +2453,7 @@ async fn the_node_certificate_serves_https_beside_plain_http_on_one_port() {
     let ca = node_certificate(&folder);
     let config_tls = tls::load(&folder).unwrap().expect("the node's certificate");
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let server = Server::new(config(&scratch.dir, port, Vec::new())).unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
@@ -2356,8 +2462,8 @@ async fn the_node_certificate_serves_https_beside_plain_http_on_one_port() {
     }));
 
     // A silent client and a broken handshake hold up nobody.
-    let _silent = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-    let mut broken = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let _silent = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await.unwrap();
+    let mut broken = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await.unwrap();
     broken.write_all(b"\x16\x03\x01\x00\x05hello").await.unwrap();
 
     // HTTPS, verified against the node's CA only.
@@ -2370,7 +2476,7 @@ async fn the_node_certificate_serves_https_beside_plain_http_on_one_port() {
         .with_no_client_auth();
     let connector = tokio_rustls::TlsConnector::from(Arc::new(client));
     for name in ["localhost", "127.0.0.1"] {
-        let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let tcp = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await.unwrap();
         let name = rustls::pki_types::ServerName::try_from(name.to_string()).unwrap();
         let secure = tokio::time::timeout(Duration::from_secs(10), connector.connect(name, tcp)).await.unwrap().unwrap();
         let line = tokio::time::timeout(Duration::from_secs(10), status_line(secure)).await.unwrap();
@@ -2378,7 +2484,7 @@ async fn the_node_certificate_serves_https_beside_plain_http_on_one_port() {
     }
 
     // Plain HTTP on the same port, as an older client speaks it.
-    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let tcp = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await.unwrap();
     let line = tokio::time::timeout(Duration::from_secs(10), status_line(tcp)).await.unwrap();
     assert!(line.starts_with("HTTP/1.1 "), "{line}");
 

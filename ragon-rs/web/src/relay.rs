@@ -93,6 +93,8 @@ pub struct Shared {
     /// Thread openers whose new thread works in an Ask folder, by request id: answered, the folder
     /// is named after the thread.
     pub openers: Mutex<HashMap<String, PathBuf>>,
+    /// Answers thread IDs returned for this connection’s own openers.
+    answer_threads: Mutex<HashMap<String, Option<String>>>,
     /// Thread openers for `chat-work` threads (and forks of `chat-work` threads) in a repository
     /// checkout, by request id: answered, the checkout's `app_threads` list is updated in
     /// `$CODEX_HOME/chat-repos/index.json`.
@@ -116,6 +118,7 @@ impl Shared {
             pending: Mutex::new(HashSet::new()),
             internal_ids: Mutex::new(HashSet::new()),
             openers: Mutex::new(HashMap::new()),
+            answer_threads: Mutex::default(),
             repo_openers: Mutex::new(HashMap::new()),
             places: Mutex::new(HashMap::new()),
             turn_start_threads: Mutex::new(HashMap::new()),
@@ -133,6 +136,7 @@ struct Tab {
     reader: Option<JoinHandle<()>>,
     shared: Arc<Shared>,
     bridge: bool,
+    answers: bool,
     watch: bool,
 }
 
@@ -141,12 +145,12 @@ fn event(channel: &str, payload: Value) -> Value {
 }
 
 pub async fn run_tab(socket: WebSocket, server: Arc<Server>) {
-    run_tab_with_bridge(socket, server, None, false, false).await;
+    run_tab_with_bridge(socket, server, None, false, false, false).await;
 }
 
 pub async fn run_tab_for_device(socket: WebSocket, server: Arc<Server>, device_name: Option<String>) {
     let bridge = device_name.as_deref().is_some_and(ask::is_bridge_device);
-    run_tab_with_bridge(socket, server, None, bridge, false).await;
+    run_tab_with_bridge(socket, server, None, bridge, false, false).await;
 }
 
 /// `device_token`: the cookie of the paired device the tab was opened with, looked up again for
@@ -157,6 +161,7 @@ pub async fn run_tab_with_bridge(
     server: Arc<Server>,
     device_token: Option<String>,
     bridge: bool,
+    answers: bool,
     watch: bool,
 ) {
     let (mut to_browser, mut from_browser) = socket.split();
@@ -193,6 +198,7 @@ pub async fn run_tab_with_bridge(
         reader: None,
         shared: Arc::new(Shared::for_tab(tab_id)),
         bridge,
+        answers,
         watch,
     };
     while let Some(Ok(frame)) = from_browser.next().await {
@@ -291,6 +297,7 @@ impl Tab {
         self.timer_task = Some(timer_task);
 
         let (server, shared, out, tab, tx_deliver) = (self.server.clone(), self.shared.clone(), self.out.clone(), self.id, upstream_tx);
+        let answers = self.answers;
         self.reader = Some(tokio::spawn(async move {
             while let Some(Ok(frame)) = stream.next().await {
                 let text = match frame {
@@ -298,9 +305,32 @@ impl Tab {
                     UpstreamMessage::Close(_) => break,
                     _ => continue,
                 };
+                if answers {
+                    // The restricted link consumes its own tool requests inside the server.
+                    // Await each search here so a single connection cannot queue child processes.
+                    if text.len() > 256 * 1024 {
+                        break;
+                    }
+                    if let Ok(value) = serde_json::from_str::<Value>(&text)
+                        && value["method"] == "item/tool/call"
+                    {
+                        let params = &value["params"];
+                        let thread = params["threadId"].as_str().unwrap_or_default();
+                        let active = shared.answer_threads.lock().unwrap_or_else(|p| p.into_inner())
+                            .get(thread).cloned().flatten();
+                        let cwd = ask::folder_of(&server.ask_root(), thread);
+                        let sealed = cwd.is_none() || crate::server::thread_airgapped_on(None, None)
+                            || crate::server::thread_airgapped_on(Some(thread), cwd.as_deref());
+                        let result = ask::answer_search(&server.config.launch.ragon, params, active.as_deref(), sealed).await;
+                        let _ = tx_deliver.send(UpstreamMessage::text(json!({"id":value["id"], "result":result}).to_string()));
+                        continue;
+                    }
+                }
                 deliver(&server, &shared, &out, tab, &text, &tx_deliver);
             }
             shared.pending.lock().unwrap_or_else(|p| p.into_inner()).clear();
+            shared.answer_threads.lock().unwrap_or_else(|p| p.into_inner()).clear();
+            shared.openers.lock().unwrap_or_else(|p| p.into_inner()).clear();
             shared.internal_ids.lock().unwrap_or_else(|p| p.into_inner()).clear();
             server.forget_tab(tab);
             let _ = out.send(event("work://exit", Value::Null));
@@ -352,7 +382,7 @@ impl Tab {
             .pointer("/params/threadId")
             .and_then(Value::as_str)
             .and_then(|thread| self.shared.places.lock().unwrap_or_else(|p| p.into_inner()).get(thread).cloned());
-        let prompts = ask::MessagePrompts {
+        let mut prompts = ask::MessagePrompts {
             root: &ask_root,
             composed,
             created: Mutex::new(None),
@@ -360,7 +390,24 @@ impl Tab {
             thread_folder,
         }
         .with_bridge(self.bridge)
+        .with_answers_only(self.answers)
         .with_server(&self.server);
+        if self.answers {
+            let openers = self.shared.openers.lock().unwrap_or_else(|p| p.into_inner());
+            let owned = self.shared.answer_threads.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(id) = message.get("id") {
+                if !(id.is_i64() || id.as_str().is_some_and(|s| s.len() <= 128))
+                    || openers.contains_key(&id.to_string())
+                {
+                    return Err("invalid or outstanding answers request id".into());
+                }
+            }
+            if message["method"] == "thread/start" && openers.len() + owned.len() >= 128 {
+                return Err("too many answers threads".into());
+            }
+            prompts.owned_thread = message.pointer("/params/threadId").and_then(Value::as_str)
+                .filter(|id| owned.contains_key(*id)).map(str::to_owned);
+        }
         let vetted = {
             let mut pending = self.shared.pending.lock().unwrap_or_else(|p| p.into_inner());
             policy.vet_outgoing(&message, &mut pending, &prompts)?
@@ -424,6 +471,8 @@ impl Tab {
             reader.abort();
             let _ = reader.await;
             self.shared.pending.lock().unwrap_or_else(|p| p.into_inner()).clear();
+            self.shared.answer_threads.lock().unwrap_or_else(|p| p.into_inner()).clear();
+            self.shared.openers.lock().unwrap_or_else(|p| p.into_inner()).clear();
             self.shared.internal_ids.lock().unwrap_or_else(|p| p.into_inner()).clear();
             self.server.forget_tab(self.id);
             if announce {
@@ -812,6 +861,18 @@ pub fn deliver(
             }
         }
         Incoming::Notification { method } => {
+            if method == "turn/started"
+                && let (Some(thread), Some(turn)) = (value.pointer("/params/threadId").and_then(Value::as_str),
+                    value.pointer("/params/turn/id").and_then(Value::as_str).filter(|id| ask::valid_thread_id(id)))
+                && let Some(slot) = shared.answer_threads.lock().unwrap_or_else(|p| p.into_inner()).get_mut(thread)
+            {
+                *slot = Some(turn.to_owned());
+            }
+            if matches!(method.as_str(), "turn/completed" | "thread/closed")
+                && let Some(id) = value.pointer("/params/threadId").and_then(Value::as_str)
+            {
+                shared.answer_threads.lock().unwrap_or_else(|p| p.into_inner()).remove(id);
+            }
             server.observe_busy(tab, &method, value.get("params"));
             handle_notification_repo_limits(server, shared, &method, value.get("params"), upstream_tx);
         }
@@ -821,7 +882,13 @@ pub fn deliver(
             if let Some(folder) = folder
                 && let Some(thread) = value.pointer("/result/thread/id").and_then(Value::as_str)
             {
-                let _ = ask::link_thread(&server.ask_root(), thread, &folder);
+                let root = server.ask_root();
+                if ask::link_thread(&root, thread, &folder).is_ok()
+                    && folder.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("answers-"))
+                    && ask::folder_of(&root, thread).as_deref() == Some(folder.as_path())
+                {
+                    shared.answer_threads.lock().unwrap_or_else(|p| p.into_inner()).insert(thread.to_owned(), None);
+                }
             }
             let repo_folder = shared
                 .repo_openers
