@@ -3,7 +3,7 @@ import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { FrameDecoder, WINDOWS_PIPE_PATH, defaultSocketPath, encodeFrame, isPipePath, startContextSocket } from "./ipc";
+import { DARWIN_SUN_PATH_MAX, FrameDecoder, WINDOWS_PIPE_PATH, defaultSocketPath, encodeFrame, isPipePath, startContextSocket } from "./ipc";
 
 /**
  * IE-8: the terminal's `/ide` link. The client side below sends the exact frame the TUI sends
@@ -118,6 +118,46 @@ describe("the TUI's /ide link against a running extension (IE-8)", () => {
     await waitReady(file);
     subscriptions[0].dispose();
     await expect(tuiAsk(file, "/w")).rejects.toBeDefined();
+  });
+
+  it("serves context when the editor opens an unresolved symlink root and the TUI asks by realpath", async () => {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-ide-sym-"));
+    dirs.push(scratch);
+    const realWs = path.join(scratch, "WorkspaceDir");
+    const linkWs = path.join(scratch, "ws-link");
+    fs.mkdirSync(path.join(realWs, "src"), { recursive: true });
+    fs.writeFileSync(path.join(realWs, "src", "main.ts"), "line0\nline1\n    selected text\n");
+    fs.symlinkSync(realWs, linkWs, "dir");
+
+    const folderUri = uri(linkWs);
+    const doc = uri(path.join(linkWs, "src", "main.ts"));
+    const range = { start: pos(2, 4), end: pos(2, 17) };
+    const symEditor = {
+      window: {
+        activeTextEditor: {
+          document: { uri: doc, offsetAt: (p: { line: number; character: number }) => p.line * 20 + p.character, getText: () => "selected text" },
+          selection: range,
+          selections: [range],
+        },
+        tabGroups: { all: [{ tabs: [{ label: "main.ts", input: { uri: doc } }] }] },
+      },
+      languages: { getDiagnostics: () => [] },
+      workspace: {
+        asRelativePath: () => "src/main.ts",
+        workspaceFolders: [{ uri: folderUri }],
+        getWorkspaceFolder: () => ({ uri: folderUri }),
+      },
+    };
+
+    const file = endpoint();
+    startContextSocket({ subscriptions }, symEditor, { socketPath: file });
+    await waitReady(file);
+
+    const tuiRoot = (fs.realpathSync.native ?? fs.realpathSync)(linkWs);
+    const reply = await tuiAsk(file, tuiRoot);
+    expect(reply).toMatchObject({ type: "response", requestId: "tui-1", resultType: "success" });
+    expect(reply.result.ideContext.activeFile.path).toBe("src/main.ts");
+    expect(Buffer.byteLength(defaultSocketPath(path.join(scratch, "long-home-" + "x".repeat(40)), "darwin"))).toBeLessThanOrEqual(DARWIN_SUN_PATH_MAX);
   });
 });
 

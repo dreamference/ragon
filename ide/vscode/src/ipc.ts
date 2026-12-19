@@ -13,7 +13,7 @@ import * as fs from "node:fs";
 import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
-import { MAX_SELECTION_CHARS, collectContext, truncateChars, type EditorApi, type IdeContext, type Range } from "./context";
+import { MAX_SELECTION_CHARS, canonicalPath, collectContext, truncateChars, type EditorApi, type IdeContext, type Range } from "./context";
 
 export const IPC_VERSION = 0;
 export const IDE_CONTEXT_METHOD = "ide-context";
@@ -126,11 +126,11 @@ export function toWireContext(context: IdeContext): unknown {
 
 export type ContextProvider = (workspaceRoot: string | undefined) => IdeContext | null;
 
-/** True when `requested` is one of the window's open workspace roots (compared as resolved paths). */
+/** True when `requested` is one of the window's open workspace roots (compared as canonical paths). */
 export function workspaceRootAllowed(requested: unknown, roots: readonly string[]): boolean {
   if (typeof requested !== "string" || requested === "") return false;
-  const wanted = path.resolve(requested);
-  return roots.filter((root) => path.resolve(root) === wanted).length === 1;
+  const wanted = canonicalPath(requested);
+  return roots.filter((root) => root !== "" && canonicalPath(root) === wanted).length === 1;
 }
 
 /**
@@ -179,10 +179,51 @@ export function isPipePath(p: string): boolean {
   return /^\\\\[.?]\\pipe\\/i.test(p);
 }
 
-export function defaultSocketPath(codexHome?: string, platform: string = process.platform): string {
+/** Usable `sockaddr_un.sun_path` bytes excluding trailing NUL: 103 on Darwin/BSD (104-byte sun_path), 107 on Linux (108-byte sun_path). */
+export const DARWIN_SUN_PATH_MAX = 103;
+export const LINUX_SUN_PATH_MAX = 107;
+
+export function maxUnixSocketBytes(platform: string = process.platform): number {
+  return platform === "linux" || platform === "android" ? LINUX_SUN_PATH_MAX : DARWIN_SUN_PATH_MAX;
+}
+
+function shortenDarwinPrivatePrefix(p: string, platform: string = process.platform): string {
+  if (platform !== "darwin") return p;
+  if (p.startsWith("/private/tmp/")) return `/tmp/${p.slice("/private/tmp/".length)}`;
+  if (p.startsWith("/private/var/")) return `/var/${p.slice("/private/var/".length)}`;
+  return p;
+}
+
+export function defaultSocketPath(
+  codexHome?: string,
+  platform: string = process.platform,
+  tmpDir?: string,
+): string {
   if (platform === "win32") return WINDOWS_PIPE_PATH;
-  const home = codexHome ?? process.env.CODEX_HOME ?? path.join(os.homedir(), ".ragon");
-  return path.join(home, "ipc", "ipc.sock");
+  const home = codexHome ?? (process.env.CODEX_HOME || undefined) ?? path.join(os.homedir(), ".ragon");
+  const primary = path.join(home, "ipc", "ipc.sock");
+  const limit = maxUnixSocketBytes(platform);
+  // The TUI canonicalizes CODEX_HOME (`Path::canonicalize`, expanding macOS `/var` -> `/private/var`)
+  // before checking `sun_path` length, falling back to `$TMPDIR/codex-ipc/ipc-<uid>.sock` when too long.
+  const canonicalPrimary =
+    platform === process.platform ? path.join(canonicalPath(home), "ipc", "ipc.sock") : primary;
+  const darwinExpanded =
+    platform === "darwin" && /^\/(?:var|tmp)(?:\/|$)/.test(primary) ? `/private${primary}` : primary;
+  if (
+    Buffer.byteLength(primary) <= limit &&
+    Buffer.byteLength(canonicalPrimary) <= limit &&
+    Buffer.byteLength(darwinExpanded) <= limit
+  ) {
+    return primary;
+  }
+  const uid = typeof process.getuid === "function" ? process.getuid() : 0;
+  const leaf = uid === 0 ? "ipc.sock" : `ipc-${uid}.sock`;
+  const baseTmp = tmpDir ?? os.tmpdir();
+  const fallback = path.join(baseTmp, "codex-ipc", leaf);
+  if (Buffer.byteLength(fallback) <= limit) return fallback;
+  const shortened = shortenDarwinPrivatePrefix(fallback, platform);
+  if (Buffer.byteLength(shortened) <= limit) return shortened;
+  return path.posix.join("/tmp", "codex-ipc", leaf);
 }
 
 export interface ContextSocketOptions {
@@ -202,12 +243,19 @@ export class ContextSocket {
   private readonly peers = new Set<net.Socket>();
   /** Inode of the socket file this instance created, so `dispose` never removes another instance's file. */
   private ino: number | null = null;
+  /** Effective Unix bind path (shortening `/private/{tmp,var}/` on Darwin when needed to fit `sun_path`). */
+  private readonly bindPath: string;
 
   constructor(
     private readonly socketPath: string,
     private readonly provider: ContextProvider,
     private readonly options: ContextSocketOptions = {},
-  ) {}
+  ) {
+    this.bindPath =
+      !isPipePath(socketPath) && Buffer.byteLength(socketPath) > maxUnixSocketBytes()
+        ? shortenDarwinPrivatePrefix(socketPath)
+        : socketPath;
+  }
 
   async start(): Promise<void> {
     if (isPipePath(this.socketPath)) {
@@ -216,11 +264,18 @@ export class ContextSocket {
       if (this.disposed) this.dispose();
       return;
     }
-    const dir = path.dirname(this.socketPath);
+    const limit = maxUnixSocketBytes();
+    if (Buffer.byteLength(this.bindPath) > limit) {
+      throw new Error(`refusing to listen on ${this.socketPath}: Unix socket path exceeds ${limit} bytes`);
+    }
+    const dir = path.dirname(this.bindPath);
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const stat = fs.statSync(dir);
+    const stat = fs.lstatSync(dir);
     const uid = typeof process.getuid === "function" ? process.getuid() : stat.uid;
-    const reason = unsafeDirectoryReason({ uid: stat.uid, mode: stat.mode, isDirectory: stat.isDirectory() }, uid);
+    const reason = unsafeDirectoryReason(
+      { uid: stat.uid, mode: stat.mode, isDirectory: !stat.isSymbolicLink() && stat.isDirectory() },
+      uid,
+    );
     if (reason !== null) throw new Error(`refusing to listen in ${dir}: ${reason}`);
     if ((stat.mode & 0o077) !== 0) fs.chmodSync(dir, 0o700); // ours, not writable by others, but readable: tighten
     const release = await this.acquireLock();
@@ -237,7 +292,7 @@ export class ContextSocket {
    * A lock whose pid is gone, or that is older than LOCK_STALE_MS, is stale and removed. Returns the release function.
    */
   private async acquireLock(): Promise<() => void> {
-    const lock = `${this.socketPath}.lock`;
+    const lock = `${this.bindPath}.lock`;
     const deadline = Date.now() + LOCK_WAIT_MS;
     for (;;) {
       try {
@@ -283,7 +338,7 @@ export class ContextSocket {
 
   /** Probes the path, removes a dead socket file, listens and fixes the mode. Runs under the lock. */
   private async listen(): Promise<void> {
-    const pipe = isPipePath(this.socketPath);
+    const pipe = isPipePath(this.bindPath);
     if (!pipe) await this.clearStaleSocket();
     if (this.disposed) return;
     const server = net.createServer((socket) => {
@@ -331,10 +386,10 @@ export class ContextSocket {
     server.maxConnections = this.options.maxConnections ?? MAX_CONNECTIONS;
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
-      server.listen(this.socketPath, () => {
+      server.listen(this.bindPath, () => {
         if (!pipe) {
-          fs.chmodSync(this.socketPath, 0o600);
-          this.ino = fs.statSync(this.socketPath).ino;
+          fs.chmodSync(this.bindPath, 0o600);
+          this.ino = fs.statSync(this.bindPath).ino;
         }
         resolve();
       });
@@ -344,14 +399,14 @@ export class ContextSocket {
 
   /** Removes a leftover socket file; throws when a live listener (another window or product) owns the path. */
   private async clearStaleSocket(): Promise<void> {
-    if (!fs.existsSync(this.socketPath)) return;
+    if (!fs.existsSync(this.bindPath)) return;
     const outcome = await new Promise<string>((resolve) => {
-      const probe = net.createConnection(this.socketPath);
+      const probe = net.createConnection(this.bindPath);
       probe.once("connect", () => { probe.destroy(); resolve("live"); });
       probe.once("error", (e: NodeJS.ErrnoException) => resolve(e.code ?? "error"));
     });
-    if (outcome === "live") throw new Error(`${this.socketPath} is already served by another editor`);
-    if (outcome === "ECONNREFUSED" || outcome === "ENOENT") fs.rmSync(this.socketPath, { force: true });
+    if (outcome === "live") throw new Error(`${this.bindPath} is already served by another editor`);
+    if (outcome === "ECONNREFUSED" || outcome === "ENOENT") fs.rmSync(this.bindPath, { force: true });
   }
 
   /** Closes the listener. Node unlinks the listening path on close, so a file that is no longer ours is moved aside meanwhile. */
@@ -362,9 +417,9 @@ export class ContextSocket {
     let aside: string | null = null;
     if (ino !== null) {
       try {
-        if (fs.statSync(this.socketPath).ino !== ino) {
-          aside = `${this.socketPath}.${process.pid}.keep`;
-          fs.renameSync(this.socketPath, aside);
+        if (fs.statSync(this.bindPath).ino !== ino) {
+          aside = `${this.bindPath}.${process.pid}.keep`;
+          fs.renameSync(this.bindPath, aside);
         }
       } catch {
         aside = null; // already gone
@@ -376,7 +431,7 @@ export class ContextSocket {
     this.peers.clear();
     if (aside !== null) {
       try {
-        fs.renameSync(aside, this.socketPath);
+        fs.renameSync(aside, this.bindPath);
       } catch {
         // nothing to restore
       }
