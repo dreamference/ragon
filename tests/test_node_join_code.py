@@ -257,3 +257,49 @@ def test_r2_blocking_2_pairing_grant_is_consumed_on_first_match() -> None:
     code = JoinCode.mint()["code"]
     assert JoinCode.redeem(code, "box-9", KEY, PRIMARY) is not None
     assert [JoinCode.pairing_granted("box-9", KEY) for _ in range(3)] == [True, False, False]
+
+
+def test_windows_lock_retries_until_free_and_always_unlocks(monkeypatch) -> None:
+    import sys
+    import types
+
+    from dreamference.node import join_code
+
+    events: list[str] = []
+    busy = [2]
+
+    def locking(_fd: int, mode: int, _size: int) -> None:
+        if mode == 1:  # LK_NBLCK
+            events.append("try")
+            if busy[0]:
+                busy[0] -= 1
+                raise OSError("held")
+        else:
+            events.append("unlock")
+
+    fake = types.SimpleNamespace(LK_NBLCK=1, LK_UNLCK=0, locking=locking)
+    monkeypatch.setitem(sys.modules, "msvcrt", fake)
+    monkeypatch.setattr(join_code.time, "sleep", lambda _s: events.append("sleep"))
+    monkeypatch.setattr(join_code, "WINDOWS_OS", join_code.os.name)
+    with JoinCode._locked():
+        events.append("body")
+    assert events == ["try", "sleep", "try", "sleep", "try", "body", "unlock"]
+
+
+def test_windows_lock_is_released_when_the_body_raises(monkeypatch) -> None:
+    import sys
+    import types
+
+    from dreamference.node import join_code
+
+    events: list[str] = []
+    fake = types.SimpleNamespace(
+        LK_NBLCK=1, LK_UNLCK=0, locking=lambda _f, mode, _s: events.append(str(mode))
+    )
+    monkeypatch.setitem(sys.modules, "msvcrt", fake)
+    monkeypatch.setattr(join_code, "WINDOWS_OS", join_code.os.name)
+    with pytest.raises(RuntimeError), JoinCode._locked():
+        raise RuntimeError("boom")
+    assert events == ["1", "0"]
+    with JoinCode._locked():  # the in-process lock was freed too
+        pass
