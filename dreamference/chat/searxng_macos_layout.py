@@ -37,6 +37,8 @@ class Layout:
             LayoutError: The interpreter is absent, resolves outside the bundle (a link to the
                 system's Python), or `searx` is in none of the runtime's site-packages.
         """
+        if not self.root.is_absolute():
+            raise LayoutError(f"bundle root must be an absolute path: {self.root}")
         root = self.root.resolve()
         if not self.python.is_file():
             raise LayoutError(f"no packed interpreter at {self.python}")
