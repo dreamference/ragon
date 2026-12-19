@@ -14,13 +14,13 @@ the seam the tests replace.
 """
 
 import datetime
-import fcntl
 import logging
 import subprocess
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Final
 
+from dreamference.config.file_lock import FileLock
 from dreamference.remote.remote_settings import RemoteSettings
 
 # Failures go to standard error through this logger; the console-facing `RemoteAccess` prints
@@ -238,7 +238,7 @@ class RemoteCertificateAuthority:
         folder.chmod(0o700)
         new_key, new_certificate = cls._new_files()
         with (folder / "issue.lock").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            FileLock.lock(lock)
             cls._recover()
             if not cls._make(cls.hosts(hosts), new_key, new_certificate):
                 new_key.unlink(missing_ok=True)
