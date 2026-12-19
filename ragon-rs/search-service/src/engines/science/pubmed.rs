@@ -136,7 +136,9 @@ where
         return Err(EngineError::Refused { retry_after: None });
     }
     pacer.acquire("pubmed").await;
-    let esearch_bytes = transport(esearch_req).await?;
+    let esearch_result = transport(esearch_req).await;
+    pacer.note_completed("pubmed");
+    let esearch_bytes = esearch_result?;
     check_refusal_body(&esearch_bytes, ExpectedEnvelope::Json)?;
     let ids = parse_esearch_ids(&esearch_bytes)?;
     if ids.is_empty() {
