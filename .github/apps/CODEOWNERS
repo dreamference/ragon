@@ -349,6 +349,7 @@
 /ragon-rs/src/signal.rs                          @dreamference/messengers
 /ragon-rs/src/threads.rs                         @dreamference/messengers
 /dreamference/chat/matrix_homeserver.py         @dreamference/messengers
+/dreamference/chat/matrix_certificate_authority.py @dreamference/messengers
 /dreamference/chat/telegram_bridge_sidecar.py   @dreamference/messengers
 /tests/test_telegram_bridge_sidecar.py          @dreamference/messengers
 /scripts/messenger_live/                        @dreamference/messengers
