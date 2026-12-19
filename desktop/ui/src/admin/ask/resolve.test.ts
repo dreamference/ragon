@@ -125,6 +125,10 @@ describe("Ask trusted resolution (resolve.ts)", () => {
     const transport = makeTransport({ [primaryNode.id]: [inviteAccount] }, { picks: () => groups });
     const say = (account: string) => resolveProposal(transport,
       { action: "account.invite", node: primaryNode.id, inputs: { account, role: "admin" } });
+    const calls: string[] = [];
+    const counting = { ...transport, picks: (node: string, list: string) => { calls.push(list); return transport.picks(node, list); } };
+    resolveProposal(counting, { action: "account.invite", node: primaryNode.id, inputs: { account: "Beta", role: "admin" } });
+    expect(calls).toEqual(["accounts.list"]);
     const beta = say("Beta");
     expect(beta.ok && beta.inputs.account).toBe("askconf-Beta");
     const listed = say("askconf-team");
