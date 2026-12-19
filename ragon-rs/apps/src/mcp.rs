@@ -677,13 +677,14 @@ fn sendable_file_between(folder: &Path, name: &str, cap: usize, between: &dyn Fn
     if !plain {
         return Err("file must be the name of a file in the working folder, with no folder or path.".into());
     }
-    let target = folder.join(name);
+    let canonical_folder = folder.canonicalize().map_err(|error| format!("The working folder cannot be read: {error}"))?;
+    let target = canonical_folder.join(name);
     let meta = std::fs::symlink_metadata(&target).map_err(|_| format!("There is no file {name} in the working folder."))?;
     if !meta.file_type().is_file() {
         return Err(format!("{name} is not a plain file of the working folder (links and folders are refused)."));
     }
     let resolved = target.canonicalize().map_err(|error| format!("{name} cannot be read: {error}"))?;
-    if resolved.parent() != Some(folder) {
+    if resolved.parent() != Some(canonical_folder.as_path()) {
         return Err(format!("{name} is not inside the working folder."));
     }
     between(&target);
