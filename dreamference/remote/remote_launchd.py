@@ -60,7 +60,7 @@ _LISTEN_LINE: Final[re.Pattern[str]] = re.compile(
     r"^\S+\s+\d+\s+\S+\s+.*\bTCP\s+(?P<name>\S+)\s+\(LISTEN\)\s*$"
 )
 _STATE_LINE: Final[re.Pattern[str]] = re.compile(
-    r"^\t?state[ \t]*=[ \t]*(?P<state>\S+)[ \t]*$", re.MULTILINE
+    r"^\t?state[ \t]*=[ \t]*(?P<state>\S+(?: \S+)*)[ \t]*$", re.MULTILINE
 )
 _POWER_EVENT: Final[re.Pattern[str]] = re.compile(r"\s(Sleep|Wake|DarkWake)\b")
 _SLEEP: Final[str] = "Sleep"
