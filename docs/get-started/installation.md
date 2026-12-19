@@ -3,9 +3,6 @@
 Ragon runs AI on your own machine: no cloud account is needed. Pick your system below. Each section has
 one command, what happens next, and the first command to run.
 
-!!! note "Release version today"
-    0.9.10 was released in December 2026. Sections and options that are new in 0.9.10 carry a <span class="new-0910">New in 0.9.10</span> badge below.
-
 !!! info "Before you paste a command"
     - **Signed checksums.** `install.sh` and `install.ps1` verify an Ed25519 signature on the release's
       `SHA256SUMS` and refuse a release that is not signed.
