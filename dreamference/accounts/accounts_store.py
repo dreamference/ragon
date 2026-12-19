@@ -43,7 +43,7 @@ NO_CREDENTIAL: Final[str] = (
 )
 ROLE_ADMIN: Final[str] = "admin"
 ROLE_USER: Final[str] = "user"
-USERNAME_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9._-]{1,32}$")
+USERNAME_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9._-]{1,32}\Z")
 MAX_PASSWORD_LENGTH: Final[int] = 256
 MAX_ADMIN_KEY_LIFE: Final[int] = 90 * 86400
 KEY_PREFIX: Final[str] = "sk-ragon-"

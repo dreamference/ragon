@@ -445,3 +445,9 @@ def test_http_accounts_service_serves_dumb_git_clone_and_secondary_forwards(
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_a_page_query_of_thousands_of_digits_is_refused_not_a_server_error() -> None:
+    huge = "9" * 5000
+    assert AccountsPluginMirror._paginate([], {"pageToken": [huge]}) is None
+    assert AccountsPluginMirror._paginate([], {"limit": [huge]}) is None

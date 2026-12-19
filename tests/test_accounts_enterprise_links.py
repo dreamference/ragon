@@ -692,3 +692,14 @@ def run(primary: Primary, *words: str) -> int:
     subs = parser.add_subparsers(dest="node_command")
     AccountsEnterpriseAdmin.add_parser(subs)
     return AccountsEnterpriseAdmin.run(parser.parse_args(["sso", *words]), primary.store)
+
+
+def test_a_trailing_newline_does_not_dodge_the_name_collision(primary):
+    primary.store.create_user("Dana", PASSWORD)
+    started, _ = primary.sign_in()
+
+    status, refusal = primary.choose(started, "dana\n")
+
+    assert status in (400, 409), refusal
+    assert primary.flow.links.link_of(ISSUER, SUBJECT) is None
+    assert sorted(primary.people()) == ["Dana", "root"]
