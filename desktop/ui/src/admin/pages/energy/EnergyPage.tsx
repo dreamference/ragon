@@ -3,7 +3,6 @@ import { askAnchor } from "../../ask/anchors";
 import { CheckStatus, useCheck } from "../../CheckStatus";
 import {
   compareNullableNumber,
-  compareText,
   nextSort,
   paginateRows,
   SortHeader,
