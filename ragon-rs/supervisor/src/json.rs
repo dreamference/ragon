@@ -309,6 +309,10 @@ impl Parser<'_> {
     fn hex4(&mut self) -> Result<u32, String> {
         let digits = self.bytes.get(self.pos..self.pos + 4).ok_or("unexpected end in \\u escape")?;
         let text = std::str::from_utf8(digits).map_err(|_| "bad \\u escape".to_string())?;
+        // `from_str_radix` takes a leading `+`: "\\u+041" would read as `A`, which JSON does not allow.
+        if !digits.iter().all(u8::is_ascii_hexdigit) {
+            return Err(format!("bad \\u escape at byte {}", self.pos));
+        }
         let code = u32::from_str_radix(text, 16).map_err(|_| format!("bad \\u escape at byte {}", self.pos))?;
         self.pos += 4;
         Ok(code)
@@ -415,5 +419,82 @@ mod tests {
         v.set("c", Value::Null);
         assert_eq!(v.to_json(), r#"{"a": "x", "b": 2, "c": null}"#);
         assert!(!Value::str("").truthy() && Value::num(1).truthy() && !Value::Array(vec![]).truthy());
+    }
+
+    #[test]
+    fn a_unicode_escape_is_four_hex_digits_and_nothing_else() {
+        assert_eq!(parse(r#""\u0041""#).unwrap(), Value::str("A"));
+        assert_eq!(parse(r#""\u00e9\u00E9""#).unwrap(), Value::str("éé"));
+        for bad in [r#""\u+041""#, r#""\u-041""#, r#""\u 041""#, r#""\u004""#, r#""\u004g""#, r#""\u""#, r#""\u00é""#, r#""\ud83d\u+e00""#] {
+            assert!(parse(bad).is_err(), "{bad} parsed");
+        }
+    }
+
+    #[test]
+    fn surrogates_pair_up_and_a_lone_one_becomes_the_replacement_character() {
+        assert_eq!(parse(r#""\ud83d\ude00""#).unwrap(), Value::str("😀"));
+        assert_eq!(parse(r#""\ud83dx""#).unwrap(), Value::str("\u{FFFD}x"), "a high surrogate with no partner");
+        assert_eq!(parse(r#""\ude00""#).unwrap(), Value::str("\u{FFFD}"), "a low surrogate on its own");
+        assert!(parse(r#""\ud83d\u0041""#).is_err(), "a high surrogate followed by a non-low escape");
+    }
+
+    #[test]
+    fn string_escapes_and_raw_text_round_trip() {
+        assert_eq!(parse(r#""a\"\\\/\b\f\n\r\tz""#).unwrap(), Value::str("a\"\\/\u{8}\u{c}\n\r\tz"));
+        for bad in [r#""\x""#, r#""\"#, "\"\\", "\"a\tb\"", "\"a\nb\""] {
+            assert!(parse(bad).is_err(), "{bad:?} parsed");
+        }
+        let tricky = Value::str("q\" b\\ n\n r\r t\t c\u{1} \u{1f} é 😀 /");
+        assert_eq!(parse(&tricky.to_json()).unwrap(), tricky);
+        assert_eq!(Value::str("\u{1}\u{7f}").to_json(), "\"\\u0001\u{7f}\"");
+    }
+
+    #[test]
+    fn a_repeated_key_keeps_the_last_value_in_the_first_place() {
+        let v = parse(r#"{"a": 1, "b": 2, "a": 3}"#).unwrap();
+        assert_eq!(v, Value::Object(vec![("a".into(), Value::num(3)), ("b".into(), Value::num(2))]));
+    }
+
+    #[test]
+    fn numbers_are_whole_only_when_they_are_whole_and_in_range() {
+        let n = |text: &str| parse(text).unwrap().as_u64();
+        assert_eq!(n("0"), Some(0));
+        assert_eq!(n("-0"), Some(0));
+        assert_eq!(n("12"), Some(12));
+        assert_eq!(n("1e3"), Some(1000));
+        assert_eq!(n("2.5"), None);
+        assert_eq!(n("-1"), None);
+        assert_eq!(n("1e30"), None);
+        assert_eq!(n("1e999"), None, "an infinite number is not a whole number");
+        assert_eq!(parse("-12.5e-1").unwrap(), Value::num(-1.25));
+        for bad in ["-", "1e", "--1", "1-2", "1.2.3", "+1", ".5", "0x10", "NaN", "Infinity", "-Infinity"] {
+            assert!(parse(bad).is_err(), "{bad} parsed");
+        }
+        assert_eq!(Value::num(f64::NAN).to_json(), "null");
+        assert_eq!(Value::num(f64::INFINITY).to_json(), "null");
+        assert_eq!(Value::num(-0.0).to_json(), "0");
+        assert_eq!(Value::num(1.5).to_json(), "1.5");
+        assert_eq!(Value::num(1e16).to_json(), "10000000000000000");
+    }
+
+    #[test]
+    fn whitespace_is_only_the_four_json_blanks_and_nesting_stops_at_sixty_four() {
+        assert!(parse(" \t\r\n[ 1 , 2 ]\n").is_ok());
+        for bad in ["\u{c}1", "\u{a0}1", "1\u{b}", "[1,\u{85}2]"] {
+            assert!(parse(bad).is_err(), "{bad:?} parsed");
+        }
+        assert!(parse(&("[".repeat(64) + &"]".repeat(64))).is_ok());
+        assert!(parse(&("[".repeat(65) + &"]".repeat(65))).is_err());
+        assert!(parse(&format!("{}1{}", "{\"a\":".repeat(64), "}".repeat(64))).is_ok());
+        assert!(parse(&format!("{}1{}", "{\"a\":".repeat(65), "}".repeat(65))).is_err());
+        assert!(parse("[[],[],{}]").is_ok(), "siblings do not add up as depth");
+        assert!(parse(&format!("[{}]", vec!["[]"; 200].join(","))).is_ok());
+    }
+
+    #[test]
+    fn the_pretty_form_indents_and_round_trips() {
+        let v = parse(r#"{"a": [1, {"b": []}], "c": {}}"#).unwrap();
+        assert_eq!(v.to_json_pretty(), "{\n  \"a\": [\n    1,\n    {\n      \"b\": []\n    }\n  ],\n  \"c\": {}\n}\n");
+        assert_eq!(parse(&v.to_json_pretty()).unwrap(), v);
     }
 }
