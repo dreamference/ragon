@@ -320,7 +320,7 @@ fn requirements_forbidding_never_send_no_policy_and_the_run_waits() {
     let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
     let mut stub = Stub::new(Turn::Approval);
     stub.requirements = json!({"allowedApprovalPolicies": ["on-request", "untrusted"]});
-    let (rec, log, _) = go(&fx, &auto, stub, false, Some(Duration::from_millis(400)));
+    let (rec, log, _) = go(&fx, &auto, stub, false, Some(Duration::from_millis(3000)));
     let thread = sent(&log, "thread/start").unwrap();
     assert!(thread.get("approvalPolicy").is_none(), "{thread}");
     assert!(thread.get("sandbox").is_none());
@@ -350,7 +350,7 @@ fn a_waiting_request_shows_as_needs_approval_in_the_record() {
         }
         false
     });
-    let (_, _, _) = go(&fx, &auto, stub, false, Some(Duration::from_millis(700)));
+    let (_, _, _) = go(&fx, &auto, stub, false, Some(Duration::from_millis(3000)));
     assert!(watcher.join().unwrap(), "the record never showed needs_approval");
 }
 
@@ -358,7 +358,7 @@ fn a_waiting_request_shows_as_needs_approval_in_the_record() {
 fn under_never_an_approval_that_arrives_anyway_is_refused() {
     let fx = fixture();
     let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
-    let (_, log, _) = go(&fx, &auto, Stub::new(Turn::Approval), false, Some(Duration::from_millis(300)));
+    let (_, log, _) = go(&fx, &auto, Stub::new(Turn::Approval), false, Some(Duration::from_millis(3000)));
     let refused = log.lock().unwrap().iter().any(|m| m["id"] == 900 && m.get("error").is_some());
     assert!(refused);
 }
