@@ -830,8 +830,10 @@ def test_status_says_when_no_gate_answers():
 # -- `server start` puts the engine behind it -----------------------------------------------------
 
 
-def test_behind_the_gate_the_engine_listens_on_loopback_at_the_internal_port():
+def test_behind_the_gate_the_engine_listens_on_loopback_at_the_internal_port(monkeypatch):
     mgr = VLLMServerManager()
+    # Docker is a host fact; this test is about the launch flags, not about Docker being installed.
+    monkeypatch.setattr(mgr, "is_docker_available", lambda: True)
     gated = mgr.build_launch_command(model="qwen3.8-27b-nvfp4-dflash2", gate=True)
     plain = mgr.build_launch_command(model="qwen3.8-27b-nvfp4-dflash2")
 
