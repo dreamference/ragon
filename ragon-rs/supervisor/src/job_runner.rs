@@ -147,7 +147,9 @@ impl<S: Spawner> Runner<S> {
         while !stop.load(Ordering::SeqCst) {
             let due = Instant::now() + self.tick();
             while Instant::now() < due && !stop.load(Ordering::SeqCst) {
-                wake.wait_timeout(due.saturating_duration_since(Instant::now()).min(Duration::from_millis(100)));
+                if wake.wait_timeout(due.saturating_duration_since(Instant::now()).min(Duration::from_millis(100))) {
+                    break;
+                }
             }
         }
         self.shutdown();
@@ -550,6 +552,37 @@ mod tests {
         r
     }
 
+
+    /// A submission that arrives over the socket starts the next pass at once, not at the end of the
+    /// idle second the last pass asked for.
+    #[cfg(unix)]
+    #[test]
+    fn a_wake_runs_the_next_pass_at_once() {
+        let store = temp_store("wake");
+        let spawner = FakeSpawner::default();
+        let mut runner = Runner::new(store.clone(), spawner.clone(), vec!["x".into()], Sandbox::None);
+        let stop = Arc::new(AtomicBool::new(false));
+        let wake = Arc::new(crate::job_socket::Wake::default());
+        let waited = std::thread::spawn({
+            let (stop, wake, store) = (stop.clone(), wake.clone(), store.clone());
+            move || {
+                // The first pass is over and the runner is waiting out its idle second.
+                std::thread::sleep(Duration::from_millis(300));
+                submit(&store, "a", "2026-11-25T10:00:00Z", "10m");
+                let sent = Instant::now();
+                wake.notify();
+                while spawner.0.lock().unwrap().is_empty() && sent.elapsed() < Duration::from_secs(5) {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                let took = sent.elapsed();
+                stop.store(true, Ordering::SeqCst);
+                took
+            }
+        });
+        runner.run_with_wake(&stop, &wake);
+        let took = waited.join().unwrap();
+        assert!(took < Duration::from_millis(500), "the job started {took:?} after the wake");
+    }
     #[test]
     fn lanes_queue_one_job_each() {
         let store = temp_store("lanes");

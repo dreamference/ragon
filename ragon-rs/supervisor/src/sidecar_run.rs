@@ -141,6 +141,8 @@ impl crate::core::Engine for SidecarProcess {
                 }
             }
         }
+        // Placed in a value of the environment as in an argument (the descriptor page names both).
+        let env = env.into_iter().map(|(k, v)| (k, crate::sidecar::place_gpu(&v, granted))).collect();
         self.child.args = args;
         self.child.env = env;
         self.asked_at = None;
@@ -1814,6 +1816,46 @@ mod tests {
         assert!(cards.contains("\"gpu\":\"granted\"") && cards.contains("\"gpu\":\"denied\""), "{cards}");
         fleet.stop_all();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `{gpu_device}` is accepted in an environment value (the descriptor page lists it for `args`
+    /// and `env`), so the child must be handed it resolved, not as the literal placeholder.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn gpu_device_is_placed_in_an_environment_value_too() {
+        let dir = std::env::temp_dir().join(format!("sidecar-gpu-env-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (state, sidecars) = (dir.join("node"), dir.join("sidecars"));
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::create_dir_all(&sidecars).unwrap();
+        std::fs::write(
+            sidecars.join(sidecar::POLICY_FILE),
+            r#"{"budget_mb": {"64": 8192, "128": 8192}, "gpu_budget_mb": {"64": 4096, "128": 4096},
+                "default": {"share_mb": 512, "shed_rank": 5}}"#,
+        )
+        .unwrap();
+        let seen = dir.join("device.seen");
+        let script = format!("echo \"$DEVICE\" > {0}.part && mv {0}.part {0}; exec sleep 30", seen.display());
+        let text = format!(
+            r#"{{"schema": 1, "id": "voice-env", "program": "/bin/sh", "args": ["-c", {script:?}],
+               "env": {{"DEVICE": "{{gpu_device}}"}},
+               "health": {{"kind": "process"}}, "gpu": {{"vram_reserve_mb": 1280}}, "stop_grace_s": 1}}"#
+        );
+        std::fs::write(sidecars.join("voice-env.json"), text).unwrap();
+        let mut fleet = build(&state, Some(&sidecars), Vec::new(), None, &|line| panic!("{line}"));
+        let mut now = Instant::now();
+        for _ in 0..50 {
+            fleet.tick(now);
+            if seen.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            now += Duration::from_millis(100);
+        }
+        let told = std::fs::read_to_string(&seen).unwrap_or_default().trim().to_string();
+        fleet.stop_all();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(told, "auto");
     }
 
     use crate::fleet::{Answer, Hold};
