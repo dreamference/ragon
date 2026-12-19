@@ -308,3 +308,125 @@ fn copy_verified_checks_both_hash_kinds_and_truncation() {
     copy_verified(&mut src, Vec::new(), &sha256, 3).unwrap();
     assert_eq!(src.position(), 3);
 }
+
+#[cfg(unix)]
+mod hub_cache {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    const SNAP: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    fn sha(bytes: &[u8]) -> String {
+        format!("{:x}", Sha256::digest(bytes))
+    }
+
+    /// A cache with one repo: a linked blob, a plain file and a nested link.
+    fn cache(root: &Path) -> io::Result<String> {
+        let repo = root.join("models--org--weights");
+        let snap = repo.join("snapshots").join(SNAP);
+        fs::create_dir_all(snap.join("sub"))?;
+        fs::create_dir_all(repo.join("blobs"))?;
+        fs::create_dir_all(repo.join("refs"))?;
+        fs::write(repo.join("refs/main"), format!("{SNAP}\n"))?;
+        let blob = sha(b"weights");
+        fs::write(repo.join("blobs").join(&blob), b"weights")?;
+        symlink(format!("../../blobs/{blob}"), snap.join("model.bin"))?;
+        symlink(format!("../../../blobs/{blob}"), snap.join("sub/again.bin"))?;
+        fs::write(snap.join("config.json"), b"{}")?;
+        Ok(blob)
+    }
+
+    #[test]
+    fn hub_reads_a_cache_through_its_ref_and_hashes_plain_files() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let blob = cache(dir.path())?;
+        let source = Source::hub(dir.path(), &wanted())?;
+        let folder = &source.inventory.folders[0];
+        assert_eq!((folder.revision.as_str(), folder.snapshot.as_str()), ("main", SNAP));
+        let files: Vec<_> = folder
+            .files
+            .iter()
+            .map(|m| (m.path.as_str(), m.hash.as_str(), m.size))
+            .collect();
+        let json = sha(b"{}");
+        assert_eq!(
+            files,
+            vec![
+                ("config.json", json.as_str(), 2),
+                ("model.bin", blob.as_str(), 7),
+                ("sub/again.bin", blob.as_str(), 7),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn hub_rejects_a_bad_ref_and_a_link_leaving_the_blobs() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        cache(dir.path())?;
+        let repo = dir.path().join("models--org--weights");
+        fs::write(repo.join("refs/main"), "not-a-snapshot")?;
+        let err = Source::hub(dir.path(), &wanted()).err().unwrap();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains("invalid snapshot ref"));
+
+        fs::write(repo.join("refs/main"), SNAP)?;
+        let outside = dir.path().join("outside");
+        fs::write(&outside, b"x")?;
+        symlink(&outside, repo.join("snapshots").join(SNAP).join("evil"))?;
+        let err = Source::hub(dir.path(), &wanted()).err().unwrap();
+        assert!(err.to_string().contains("leaves the repository's blobs"));
+        Ok(())
+    }
+
+    #[test]
+    fn install_hub_rebuilds_the_cache_and_is_repeatable() -> io::Result<()> {
+        let from = tempfile::tempdir()?;
+        let blob = cache(from.path())?;
+        let source = Source::hub(from.path(), &wanted())?;
+        let to = tempfile::tempdir()?;
+        source.install_hub(to.path())?;
+        source.install_hub(to.path())?;
+        let repo = to.path().join("models--org--weights");
+        assert_eq!(fs::read_to_string(repo.join("refs/main"))?, SNAP);
+        let snap = repo.join("snapshots").join(SNAP);
+        assert_eq!(fs::read(snap.join("sub/again.bin"))?, b"weights");
+        assert_eq!(
+            fs::read_link(snap.join("model.bin"))?,
+            Path::new(&format!("../../blobs/{blob}"))
+        );
+        assert_eq!(
+            fs::read_link(snap.join("sub/again.bin"))?,
+            Path::new(&format!("../../../blobs/{blob}"))
+        );
+        // No staging directory is left behind.
+        assert_eq!(fs::read_dir(repo.join("snapshots"))?.count(), 1);
+        // The result reads back as the same inventory.
+        let again = Source::hub(to.path(), &wanted())?;
+        assert_eq!(
+            serde_json::to_string(&again.inventory).unwrap(),
+            serde_json::to_string(&source.inventory).unwrap()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn install_hub_refuses_an_existing_blob_that_differs() -> io::Result<()> {
+        let from = tempfile::tempdir()?;
+        let blob = cache(from.path())?;
+        let source = Source::hub(from.path(), &wanted())?;
+        let to = tempfile::tempdir()?;
+        let blobs = to.path().join("models--org--weights/blobs");
+        fs::create_dir_all(&blobs)?;
+        // Same size, different bytes: the digest check must catch it.
+        fs::write(blobs.join(&blob), b"WEIGHTS")?;
+        let err = source.install_hub(to.path()).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        // Wrong size is refused before any digest is read.
+        fs::write(blobs.join(&blob), b"short")?;
+        let err = source.install_hub(to.path()).unwrap_err();
+        assert!(err.to_string().contains("differs from the verified copy"));
+        assert!(!to.path().join("models--org--weights/snapshots").join(SNAP).exists());
+        Ok(())
+    }
+}
