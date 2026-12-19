@@ -32,6 +32,7 @@ import urllib.request
 import pytest
 
 from dreamference.node import NodeServiceFile
+from dreamference.node.service_key import is_private_path
 from dreamference.remote import (
     RemoteAccess,
     RemoteBox,
@@ -259,8 +260,12 @@ def test_rotating_narrows_the_ca_keeps_the_key_private_and_the_leaf_chains_to_it
     assert RemoteCertificateAuthority.ca_key().read_bytes() != old_key
     assert not RemoteCertificateAuthority.is_wide([BOX])
     folder = RemoteCertificateAuthority.ca_key().parent
-    assert oct(RemoteCertificateAuthority.ca_key().stat().st_mode & 0o777) == "0o600"
-    assert oct(folder.stat().st_mode & 0o777) == "0o700"
+    if os.name == "nt":  # chmod is a no-op on NTFS: the owner-only ACL is the check there
+        assert is_private_path(RemoteCertificateAuthority.ca_key())
+        assert is_private_path(folder)
+    else:
+        assert oct(RemoteCertificateAuthority.ca_key().stat().st_mode & 0o777) == "0o600"
+        assert oct(folder.stat().st_mode & 0o777) == "0o700"
     assert not [p for p in folder.iterdir() if p.suffix == ".new"]
     certificate, _ = RemoteCertificateAuthority.issue("control-plane", [BOX])
     verified = subprocess.run(
