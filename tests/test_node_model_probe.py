@@ -97,6 +97,7 @@ def test_direct_config_compares_isolated_settings(monkeypatch):
 
 
 def test_current_requires_matching_record_and_pins(monkeypatch, paired):
+    monkeypatch.setattr(probe, "sys", SimpleNamespace(platform="linux"))
     paired.record.write_text(json.dumps({"node": NODE, "user": "u", "ssh_port": 22}))
     monkeypatch.setattr(probe, "_pinned_keys", lambda _a: ["ssh-ed25519 AAAA"])
     record = {"node": NODE, "user": "u", "ssh_port": 22}
@@ -105,6 +106,13 @@ def test_current_requires_matching_record_and_pins(monkeypatch, paired):
     assert PairedModelTrust.current({}) is None
     monkeypatch.setattr(probe, "_pinned_keys", lambda _a: [])
     assert PairedModelTrust.current(record) is None
+
+
+def test_current_is_none_off_linux(monkeypatch, paired):
+    paired.record.write_text(json.dumps({"node": NODE, "user": "u", "ssh_port": 22}))
+    monkeypatch.setattr(probe, "_pinned_keys", lambda _a: ["ssh-ed25519 AAAA"])
+    monkeypatch.setattr(probe, "sys", SimpleNamespace(platform="darwin"))
+    assert PairedModelTrust.current({"node": NODE, "user": "u", "ssh_port": 22}) is None
 
 
 def test_publish_then_enrolled_port_round_trip(monkeypatch, paired):
