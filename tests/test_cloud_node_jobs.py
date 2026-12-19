@@ -819,3 +819,17 @@ def test_the_node_runner_refuses_an_id_or_branch_with_a_trailing_newline(tmp_pat
     for over in ({"task_id": "task_b\n"}, {"branch": "main\n"}):
         assert jobs.run(job(**over), lambda doc: True).status == "failed"
     assert runner.calls == [] and spaces.made == []
+
+
+def test_a_folder_that_cannot_be_removed_still_reports_the_finished_task(tmp_path, monkeypatch):
+    """A task that leaves a read-only tree makes the clean-up fail: the primary still gets the report."""
+    jobs, _, _ = node(tmp_path)
+
+    def refuse(space):
+        raise PermissionError(13, "Permission denied", "f")
+
+    monkeypatch.setattr(jobs.isolation, "release", refuse)
+    sent: list[dict] = []
+    outcome = jobs.run(job(), lambda document: sent.append(document) or True)
+    assert sent == [outcome.document()]
+    assert outcome.document()["status"] == "completed"

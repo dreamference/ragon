@@ -652,3 +652,49 @@ def test_overflowing_dns_response_fails_before_changes(monkeypatch):
     stream = Stream(b" " * (limit + 1) + b'{"result":[{"id":"zone"}]}')
     monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: stream)
     assert HooksCertificate._cloudflare("GET", "/zones?name=example.test")[0] == 0
+
+
+def test_a_secret_that_cannot_be_written_fails_the_node_files_and_leaves_none(
+    monkeypatch, tmp_path
+):
+    """A full disk at the secret is a failed step (False), never a traceback with the files kept."""
+    written: list[str] = []
+    monkeypatch.setattr(
+        RemotePublicCertificate,
+        "files",
+        classmethod(lambda cls, name: (tmp_path / "c", tmp_path / "k")),
+    )
+    monkeypatch.setattr(
+        RemoteHooks, "_read_file", staticmethod(lambda path, limit, private=False: "x")
+    )
+    monkeypatch.setattr(
+        RemoteSettings, "write_private", classmethod(lambda cls, n, t: written.append(n))
+    )
+
+    def disk_full(cls):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(RemoteHooks, "make_secret", classmethod(disk_full))
+    removed: list[bool] = []
+    monkeypatch.setattr(
+        RemoteHooks, "remove_node_files", classmethod(lambda cls: removed.append(True) or True)
+    )
+    assert RemoteHooks.write_node_files(HOOKS) is False
+    assert removed == [True], "the copied certificate and key are taken away again"
+
+
+def test_removing_a_name_leaves_the_certificate_of_a_longer_name_alone(monkeypatch, tmp_path):
+    """`hooks.example.org` must not take `hooks.example.org.au`'s files with its own."""
+    folder = tmp_path / "certificates"
+    folder.mkdir()
+    mine = [folder / f"{HOOKS}{ext}" for ext in (".crt", ".key", ".issuer.crt", ".json")]
+    other = [folder / f"{HOOKS}.au{ext}" for ext in (".crt", ".key")]
+    for path in (*mine, *other):
+        path.write_text("x")
+    monkeypatch.setattr(
+        RemotePublicCertificate, "folder", classmethod(lambda cls, staging: tmp_path)
+    )
+    assert RemoteHooks.remove_certificate(HOOKS)
+    assert not any(path.exists() for path in mine)
+    assert all(path.exists() for path in other)
+    assert RemoteHooks.certificate_files(HOOKS, staging=False) == []

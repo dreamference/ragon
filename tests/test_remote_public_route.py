@@ -22,6 +22,7 @@ from dreamference.remote.remote_public_route import (
     PUBLIC_REMOVED_MARK,
 )
 from dreamference.remote.remote_public_route_error import PublicRouteError
+from dreamference.remote.remote_settings import RemoteSettings
 from tests.remote_haproxy_standin import StandInHaproxy, client_hello, server_name_of
 
 BOX = "relay.example.org"
@@ -690,3 +691,35 @@ def test_box_loopback_ports_of_the_features_are_distinct() -> None:
 
     ports = [BOX_TUNNEL_PORT, BOX_HOOKS_TUNNEL_PORT, PUBLIC_TUNNEL_PORT, PUBLIC_HTTP_TUNNEL_PORT]
     assert len(set(ports)) == len(ports)
+
+
+def test_setup_keeps_the_hooks_route_when_hooks_are_on(monkeypatch, _secret_file):
+    """`remote hooks on` then `web public setup`: the box keeps the hooks backend and its permitlisten."""
+    import io
+    import tarfile
+
+    from dreamference.remote.remote_settings import BOX_HOOKS_TUNNEL_PORT
+
+    hooks = "hooks.example.org"
+    monkeypatch.setattr(RemoteSettings, "read", classmethod(lambda cls: {"hooks_name": hooks}))
+    calls = _seam(monkeypatch)
+    assert RemotePublicRoute.setup(BOX, PUBLIC, KEY)
+    with tarfile.open(fileobj=io.BytesIO(calls[0][1]), mode="r:gz") as tar:
+        cfg = tar.extractfile("haproxy.cfg").read().decode()
+        keys = tar.extractfile("authorized_keys").read().decode()
+    assert f"use_backend hooks if {{ req.ssl_sni -i {hooks} }}" in cfg
+    assert f"backend hooks\n    server tunnel 127.0.0.1:{BOX_HOOKS_TUNNEL_PORT}" in cfg
+    assert f'permitlisten="127.0.0.1:{BOX_HOOKS_TUNNEL_PORT}"' in keys
+
+
+def test_setup_adds_no_hooks_route_when_hooks_are_off(monkeypatch, _secret_file):
+    import io
+    import tarfile
+
+    monkeypatch.setattr(RemoteSettings, "read", classmethod(lambda cls: {"dns_name": BOX}))
+    calls = _seam(monkeypatch)
+    assert RemotePublicRoute.setup(BOX, PUBLIC, KEY)
+    with tarfile.open(fileobj=io.BytesIO(calls[0][1]), mode="r:gz") as tar:
+        cfg = tar.extractfile("haproxy.cfg").read().decode()
+        keys = tar.extractfile("authorized_keys").read().decode()
+    assert "hooks" not in cfg and "8445" not in keys
