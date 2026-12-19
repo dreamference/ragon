@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { BusyTracker, busyMarker, classify, findRagon, servedModel, slowerMode } from "./bridge";
+import { BusyTracker, busyMarker, classify, clearSlowerMode, findRagon, servedModel, slowerMode } from "./bridge";
 import { vetOutgoing as vet, type PromptSource } from "../../shared/policy";
 
 /** No prompt is named in these cases, and no thread is an Ask thread. */
@@ -104,6 +104,12 @@ describe("the bridge", () => {
     expect(slowerMode(dir)).toBeNull();
     fs.writeFileSync(path.join(dir, "slower_mode.txt"), "Slower mode: the node's Mac is older Apple silicon.\n");
     expect(slowerMode(dir)).toBe("Slower mode: the node's Mac is older Apple silicon.");
+    clearSlowerMode(dir);
+    expect(slowerMode(dir)).toBeNull();
+    expect(() => clearSlowerMode(dir)).not.toThrow();
+    // The launcher writes it after the server started: a read then sees it.
+    fs.writeFileSync(path.join(dir, "slower_mode.txt"), "Older-Mac mode: x\n");
+    expect(slowerMode(dir)).toBe("Older-Mac mode: x");
     fs.rmSync(dir, { recursive: true, force: true });
   });
 

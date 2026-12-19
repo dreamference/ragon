@@ -13,8 +13,7 @@ export interface SlowerModeLabel {
 export function slowerModeLabel(line: string | null | undefined): SlowerModeLabel | null {
   const detail = typeof line === "string" ? line.trim() : "";
   if (!detail.startsWith("Older-Mac mode")) return null;
-  return {
-    text: detail.includes("one conversation") ? "Older-Mac mode: older Mac, one conversation at a time" : "Older-Mac mode: older Mac",
-    detail,
-  };
+  const cap = /limited to (\d+K) tokens of context/.exec(detail)?.[1];
+  const text = ["Older-Mac mode", cap ? `${cap} context` : "older Mac"].join(": ") + (detail.includes("one conversation") ? ", one conversation at a time" : "");
+  return { text, detail };
 }
