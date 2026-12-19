@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { AdminLayout } from "../../AdminShell";
 import { connectAdmin, webAdminMessage } from "../../production";
 import { JobDrawer } from "./JobsPage";
+import { parseJobRecord } from "./jobs";
 import type { Session } from "../../transport";
 
 const admin: Session = {
@@ -323,5 +324,16 @@ describe("an operation's log over v1", () => {
     await webAdminMessage({ type: "admin/v1/operationLog", node, job: id, after: "200" });
     vi.unstubAllGlobals();
     expect(seen).toEqual([`/api/admin/v1/nodes/${node}/operations/${id}/log?pageSize=200&after=200`]);
+  });
+});
+
+describe("parseJobRecord carry-over", () => {
+  it("drops the running progress and stage once the job is done", () => {
+    const running = parseJobRecord({ id: "j1", node: "n1", action: "backup.run", state: "running", progress: 40, stage: "copy" }, id => id);
+    expect(running?.progress).toBe(40);
+    const done = parseJobRecord({ id: "j1", state: "done", result: { summary: "Backed up" } }, id => id, running ?? undefined);
+    expect(done?.state).toBe("done");
+    expect(done?.progress).toBeUndefined();
+    expect(done?.stage).toBeUndefined();
   });
 });
