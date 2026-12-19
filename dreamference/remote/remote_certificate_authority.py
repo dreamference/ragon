@@ -195,7 +195,7 @@ class RemoteCertificateAuthority:
             x509.Certificate | None: The certificate, or None when missing or unreadable.
         """
         try:
-            return x509.load_pem_x509_certificate(path.read_bytes())
+            return x509.load_pem_x509_certificate(Path(path).read_bytes())
         except (OSError, ValueError):
             return None
 
