@@ -159,7 +159,28 @@ pub struct ExtensionRoute {
     current: Mutex<Option<Current>>,
     generation: Mutex<u64>,
     timing: Option<(Duration, Duration)>,
-    situation: Box<dyn Fn(Option<&str>) -> crate::choice::Situation + Send + Sync>,
+    airgapped: Box<dyn Fn(Option<&str>) -> bool + Send + Sync>,
+    /// Whether a person is at the session and the `browser` setting: the same facts the normal
+    /// chooser (`choice::choose_runtime`) decides on, read before any broker is tried.
+    /// Per conversation: a phone-bridge task is never given the user's own browser (BR-8).
+    situation: Box<dyn Fn(&str) -> crate::choice::Situation + Send + Sync>,
+}
+
+fn real_situation(
+    home: std::path::PathBuf,
+    marks: Option<std::path::PathBuf>,
+    var: impl Fn(&str) -> Option<std::ffi::OsString> + Send + Sync + 'static,
+) -> Box<dyn Fn(&str) -> crate::choice::Situation + Send + Sync> {
+    Box::new(move |thread| {
+        crate::read_tools::session_situation_with(
+            &home,
+            &system_requirements_file(),
+            Some(thread),
+            &var,
+            false,
+            |ids| crate::read_tools::marks_say_bridge(marks.as_deref(), ids),
+        )
+    })
 }
 
 fn real_airgap(thread: Option<&str>) -> bool {
@@ -172,16 +193,25 @@ fn is_browser_tool(name: &str) -> bool {
 
 impl ExtensionRoute {
     pub fn new(home: std::path::PathBuf) -> Self {
-        let source = home.clone();
-        let requirements = system_requirements_file();
-        Self {
-            home,
-            picks: Mutex::new(HashMap::new()),
-            current: Mutex::new(None),
-            generation: Mutex::new(0),
-            timing: None,
-            situation: Box::new(move |thread| crate::read_tools::session_situation(&source, &requirements, thread)),
-        }
+        let home_for_policy = home.clone();
+        Self { home, picks: Mutex::new(HashMap::new()), current: Mutex::new(None), generation: Mutex::new(0), timing: None, airgapped: Box::new(real_airgap), situation: real_situation(home_for_policy, ragon_airgapped::bridge_marks_dir(), |n| std::env::var_os(n)) }
+    }
+
+    /// The production situation reader, with the marks folder and the environment given.
+    #[cfg(test)]
+    pub fn with_environment(
+        mut self,
+        marks: Option<std::path::PathBuf>,
+        var: impl Fn(&str) -> Option<std::ffi::OsString> + Send + Sync + 'static,
+    ) -> Self {
+        self.situation = real_situation(self.home.clone(), marks, var);
+        self
+    }
+
+    #[cfg(test)]
+    pub fn with_airgap(mut self, reader: impl Fn(Option<&str>) -> bool + Send + Sync + 'static) -> Self {
+        self.airgapped = Box::new(reader);
+        self
     }
 
     #[cfg(test)]
@@ -642,6 +672,38 @@ mod tests {
     #[test]
     fn a_clean_browser_policy_keeps_a_paired_firefox_out() {
         paired_but_not_eligible(true, true, BrowserSetting::Clean);
+    }
+
+    #[test]
+    fn a_phone_bridge_thread_never_reaches_a_paired_firefox() {
+        let marks = tempfile::tempdir().unwrap();
+        ragon_airgapped::mark_bridge_thread_in(marks.path(), "thr-1").unwrap();
+        // The conversation the call carries.
+        paired_but_not_eligible_with(true, true, BrowserSetting::User, |r| r.with_bridge_marks(Some(marks.path().to_path_buf()), None));
+        // The thread id the process was started with.
+        let other = tempfile::tempdir().unwrap();
+        ragon_airgapped::mark_bridge_thread_in(other.path(), "launch-thread").unwrap();
+        paired_but_not_eligible_with(true, true, BrowserSetting::User, |r| r.with_bridge_marks(Some(other.path().to_path_buf()), Some("launch-thread")));
+    }
+
+    #[test]
+    fn the_production_situation_reads_the_bridge_marks_for_the_conversation() {
+        let marks = tempfile::tempdir().unwrap();
+        ragon_airgapped::mark_bridge_thread_in(marks.path(), "thr-1").unwrap();
+        let attended = |n: &str| -> Option<std::ffi::OsString> {
+            match n {
+                n if n == crate::turn::CHANNEL_ENV => Some("1".into()),
+                "DISPLAY" => Some(":0".into()),
+                _ => None,
+            }
+        };
+        let m = marks.path().to_path_buf();
+        paired_but_not_eligible_with(true, true, BrowserSetting::User, |r| r.with_environment(Some(m), attended));
+    }
+
+    #[test]
+    fn with_no_folder_for_the_bridge_marks_a_paired_firefox_is_not_used() {
+        paired_but_not_eligible_with(true, true, BrowserSetting::User, |r| r.with_bridge_marks(None, None));
     }
 
     #[test]
