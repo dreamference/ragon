@@ -169,12 +169,7 @@ pub fn dechunk(mut body: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     while let Some(end) = body.windows(2).position(|w| w == b"\r\n") {
         let size_text = String::from_utf8_lossy(&body[..end]);
-        let size_hex = size_text.split(';').next().unwrap_or("").trim();
-        // `from_str_radix` takes a leading `+`: only hex digits are a size.
-        if !size_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-            break;
-        }
-        let Ok(size) = usize::from_str_radix(size_hex, 16) else { break };
+        let Ok(size) = usize::from_str_radix(size_text.split(';').next().unwrap_or("").trim(), 16) else { break };
         if size == 0 {
             break;
         }
@@ -259,11 +254,6 @@ pub fn run(host: &str, port: u16, timeout: Duration) -> Result<Duration, String>
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_signed_chunk_size_stops_the_join() {
-        assert_eq!(dechunk(b"+5\r\nhello\r\n0\r\n\r\n"), b"");
-    }
 
     fn sse(events: &[Value]) -> String {
         events

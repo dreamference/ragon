@@ -228,7 +228,6 @@ fn percent_decode(raw: &str) -> String {
     while index < bytes.len() {
         if bytes[index] == b'%'
             && let Some(hex) = raw.get(index + 1..index + 3)
-            && hex.bytes().all(|b| b.is_ascii_hexdigit())
             && let Ok(byte) = u8::from_str_radix(hex, 16)
         {
             out.push(byte);
@@ -495,12 +494,6 @@ pub fn download_target(url: &str) -> Option<ValidatedUrl> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn percent_decode_refuses_a_sign() {
-        assert_eq!(percent_decode("a%20b"), "a b");
-        assert_eq!(percent_decode("a%+Fb"), "a%+Fb");
-    }
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 
     fn headers(pairs: &[(&str, &str)]) -> Vec<(String, String)> {

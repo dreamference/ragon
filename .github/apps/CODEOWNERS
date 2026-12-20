@@ -179,7 +179,6 @@
 /dreamference/runner/agent_privilege_guard.py     @dreamference/security @dreamference/agent
 /tests/test_agent_no_new_privileges.py           @dreamference/quality
 /ragon-rs/src/update.rs                          @dreamference/release
-/ragon-rs/src/desk_release.rs                     @dreamference/release
 /ragon-rs/src/node_update.rs                      @dreamference/release
 /ragon-rs/src/release_signature.rs               @dreamference/release @dreamference/security
 /dreamference/release_signature.py              @dreamference/release @dreamference/security
@@ -523,7 +522,6 @@
 /ragon-rs/model-transfer/src/hub.rs              @dreamference/nodes
 /ragon-rs/model-transfer/src/windows.rs          @dreamference/nodes
 /ragon-rs/model-transfer/src/tests.rs            @dreamference/nodes
-/ragon-rs/model-transfer/src/tests_errors.rs     @dreamference/nodes
 /dreamference/vllm_server/model_gate*.py        @dreamference/nodes @dreamference/models
 /dreamference/vllm_server/wifi_power_save.py    @dreamference/nodes
 /dreamference/vllm_server/network_retry_forever.py    @dreamference/nodes
@@ -757,4 +755,3 @@
 /tests/test_audit_runner_gaps_0911_b.py       @dreamference/quality
 /tests/test_build_wsl_distribution.py          @dreamference/release
 /tests/test_install_wsl_ps1.py                @dreamference/release
-/desktop/ui/src/admin/pages/energy/dailySort.test.tsx @dreamference/desktop

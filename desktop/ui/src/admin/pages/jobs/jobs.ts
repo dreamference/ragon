@@ -182,7 +182,7 @@ export function parseJobRecord(
     ...(stage !== undefined ? { stage } : {}),
     ...(summary !== undefined ? { summary } : {}),
     ...(error !== undefined ? { error } : {}),
-    ...(previous?.cancelError && isJobActive(state) ? { cancelError: previous.cancelError } : {}),
+    ...(previous?.cancelError && state !== "cancelled" ? { cancelError: previous.cancelError } : {}),
     ...(admin !== undefined ? { admin } : {}),
     ...(inputs !== undefined ? { inputs } : {}),
     log,

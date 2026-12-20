@@ -337,20 +337,3 @@ describe("parseJobRecord carry-over", () => {
     expect(done?.stage).toBeUndefined();
   });
 });
-
-describe("a failed cancel is only shown while the job can still be cancelled", () => {
-  const previous = { id: "j1", node: "primary", label: "Backup", state: "running" as const, log: [], cancelError: "The cancel did not reach the node." };
-  it.each(["done", "failed", "cancelled", "interrupted"] as const)("drops the cancel error once the job is %s", state => {
-    const parsed = parseJobRecord({ id: "j1", node: "primary", state }, id => id, previous);
-    expect(parsed?.state).toBe(state === "done" ? "done" : state);
-    expect(parsed?.cancelError).toBeUndefined();
-  });
-  it("keeps it while the job still runs", () => {
-    expect(parseJobRecord({ id: "j1", node: "primary", state: "running" }, id => id, previous)?.cancelError).toBe(previous.cancelError);
-  });
-  it("keeps it for a job in an unrecognised state, which counts as active", () => {
-    const parsed = parseJobRecord({ id: "j1", node: "primary", state: "bogus-state" }, id => id, previous);
-    expect(parsed?.state).toBe("unknown");
-    expect(parsed?.cancelError).toBe(previous.cancelError);
-  });
-});

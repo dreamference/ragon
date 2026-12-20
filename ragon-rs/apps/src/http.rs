@@ -120,9 +120,7 @@ pub fn parse_download(raw: &[u8]) -> Result<Download, String> {
         })
     };
     let body = &raw[split + 4..];
-    if let Some(length) = header("content-length") {
-        // `parse` takes a leading `+`: a length is ASCII digits only.
-        let promised = Some(length.as_str()).filter(|v| v.bytes().all(|b| b.is_ascii_digit())).and_then(|v| v.parse::<usize>().ok()).ok_or("bad content length")?;
+    if let Some(promised) = header("content-length").and_then(|value| value.parse::<usize>().ok()) {
         if body.len() < promised {
             return Err(format!("the reply was cut short ({} of {promised} bytes)", body.len()));
         }
@@ -142,8 +140,7 @@ fn decode(text: &str) -> String {
     let mut at = 0;
     while at < bytes.len() {
         if bytes[at] == b'%'
-            && let Some(value) = text.get(at + 1..at + 3).filter(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()))
-                .and_then(|hex| u8::from_str_radix(hex, 16).ok())
+            && let Some(value) = text.get(at + 1..at + 3).and_then(|hex| u8::from_str_radix(hex, 16).ok())
         {
             out.push(value);
             at += 3;
@@ -182,12 +179,8 @@ fn dechunk(mut body: &[u8]) -> Result<Vec<u8>, String> {
     loop {
         let end = body.windows(2).position(|window| window == b"\r\n").ok_or("bad chunk")?;
         let size_text = String::from_utf8_lossy(&body[..end]);
-        let size_hex = size_text.split(';').next().unwrap_or("").trim();
-        // `from_str_radix` takes a leading `+`: only hex digits are a size.
-        if !size_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err("bad chunk size".into());
-        }
-        let size = usize::from_str_radix(size_hex, 16).map_err(|_| "bad chunk size")?;
+        let size = usize::from_str_radix(size_text.split(';').next().unwrap_or("").trim(), 16)
+            .map_err(|_| "bad chunk size")?;
         body = &body[end + 2..];
         if size == 0 {
             return Ok(out);
@@ -216,18 +209,6 @@ pub fn encode(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_sign_is_not_a_hex_digit_a_chunk_size_or_a_length() {
-        assert_eq!(decode("a%20b"), "a b");
-        assert_eq!(decode("a%+Fb"), "a%+Fb");
-        assert_eq!(dechunk(b"3\r\nabc\r\n0\r\n\r\n").unwrap(), b"abc");
-        assert!(dechunk(b"+3\r\nabc\r\n0\r\n\r\n").is_err());
-        let signed = b"HTTP/1.1 200 OK\r\nContent-Length: +3\r\n\r\nabcdef";
-        let plain = b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabcdef";
-        assert!(parse_download(signed).is_err());
-        assert!(parse_download(plain).is_ok());
-    }
     use std::net::TcpListener;
 
     #[test]

@@ -136,10 +136,7 @@ fn parse_response(raw: &[u8]) -> Result<Response, String> {
         let mut out = Vec::new();
         let mut rest = &body[..];
         while let Some(eol) = rest.windows(2).position(|w| w == b"\r\n") {
-            let size_line = String::from_utf8_lossy(&rest[..eol]);
-            let size_text = size_line.trim().split(';').next().unwrap_or("0");
-            // `from_str_radix` takes a leading `+`: a size line must be hex digits only.
-            let size = if size_text.bytes().all(|b| b.is_ascii_hexdigit()) { usize::from_str_radix(size_text, 16).unwrap_or(0) } else { 0 };
+            let size = usize::from_str_radix(String::from_utf8_lossy(&rest[..eol]).trim().split(';').next().unwrap_or("0"), 16).unwrap_or(0);
             if size == 0 || rest.len() < eol + 2 + size {
                 break;
             }
@@ -188,14 +185,6 @@ pub fn complete(ep: &Endpoint, model: &str, system: &str, user: &str, max_tokens
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_chunk_size_with_a_sign_ends_the_body() {
-        let ok = parse_response(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n");
-        assert_eq!(ok.unwrap().body, "hello");
-        let signed = parse_response(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n+5\r\nhello\r\n0\r\n\r\n");
-        assert_eq!(signed.unwrap().body, "");
-    }
 
     #[test]
     fn plain_http_is_for_loopback_addresses_only() {

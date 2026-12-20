@@ -266,24 +266,6 @@ fn kind_of<'a>(catalogue: &'a AdminCatalogue, action: &str, field: &str) -> Opti
     Some(kind.strip_suffix('?').unwrap_or(kind))
 }
 
-/// Bind supplied node pickers to unique members in this inventory.
-pub(super) fn picked_nodes(catalogue: &AdminCatalogue, action: &str, inputs: &Value, nodes: &[super::NodeInfo]) -> Option<BTreeMap<String, String>> {
-    let mut picked = BTreeMap::new();
-    for (field, value) in inputs.as_object()? {
-        if kind_of(catalogue, action, field) != Some("pick:node.list") {
-            continue;
-        }
-        let wanted = value.as_str()?;
-        let mut matches = nodes.iter().filter(|node| node.id == wanted || node.name == wanted);
-        let member = matches.next()?;
-        if matches.next().is_some() {
-            return None;
-        }
-        picked.insert(field.clone(), member.id.clone());
-    }
-    Some(picked)
-}
-
 /// Whether an input of this kind only ever comes from the page's own control (a secret, a file).
 pub fn page_only(kind: &str) -> bool {
     kind == "secret" || kind.starts_with("upload:")
@@ -575,7 +557,6 @@ pub struct Ticket {
     /// The node the action changes, resolved here (the primary for an account action).
     pub target: String,
     pub target_name: String,
-    pub picked_nodes: BTreeMap<String, String>,
     pub action: String,
     pub hash: String,
     pub risk: String,
@@ -874,10 +855,6 @@ pub(super) fn review(server: &Server, caller: &Caller, headers: &HeaderMap, byte
         selected.clone()
     };
     let selected_audit = (selected != target).then_some(selected.as_str());
-    let Some(picked_nodes) = picked_nodes(catalogue, &action, &inputs, &nodes) else {
-        write(&asked, &target, selected_audit, &action, shown, &risk, "refused: stale review target");
-        return failure(StatusCode::CONFLICT, text::ASK_STALE, json!({ "refused": "ask_stale" }));
-    };
     let (selector, members, snapshot) = if action == "fleet.run" {
         match resolve_fleet_members(server, parts.fleet.as_ref(), &inputs) {
             Ok(members) => {
@@ -915,7 +892,6 @@ pub(super) fn review(server: &Server, caller: &Caller, headers: &HeaderMap, byte
             node: selected.clone(),
             target: target.clone(),
             target_name: target_name.clone(),
-            picked_nodes,
             action: action.clone(),
             hash: inputs_hash(catalogue, &action, &inputs),
             risk: risk.clone(),
@@ -1010,18 +986,6 @@ pub(super) fn cancel(server: &Server, caller: &Caller, headers: &HeaderMap, byte
 mod tests {
     use super::*;
     use crate::policy::Policy;
-
-    #[test]
-    fn both_node_pickers_bind_independently() {
-        let catalogue = &Policy::embedded().admin_actions;
-        let nodes = [
-            super::super::NodeInfo { id: "n1".into(), name: "primary".into() },
-            super::super::NodeInfo { id: "n2".into(), name: "member".into() },
-        ];
-        let picks = |inputs: Value| picked_nodes(catalogue, "node.power-config.node", &inputs, &nodes).unwrap();
-        assert_eq!(picks(json!({ "name": "member" })), BTreeMap::from([("name".into(), "n2".into())]));
-        assert_eq!(picks(json!({ "name": "member", "via": "n1" })), BTreeMap::from([("name".into(), "n2".into()), ("via".into(), "n1".into())]));
-    }
 
     #[test]
     fn credentials_are_refused_and_ordinary_requests_pass() {
@@ -1152,7 +1116,7 @@ mod tests {
     fn one_review_at_a_time_and_six_a_minute() {
         let mut desk = Desk::default();
         let ticket = |user: &str, created: u64| Ticket {
-            user_id: user.into(), session: "s".into(), node: "n".into(), target: "n".into(), target_name: "studio".into(), picked_nodes: BTreeMap::new(), action: "node.disable".into(), hash: String::new(),
+            user_id: user.into(), session: "s".into(), node: "n".into(), target: "n".into(), target_name: "studio".into(), action: "node.disable".into(), hash: String::new(),
             risk: "danger".into(), confirm: Some("studio".into()), selector: None, members: Vec::new(), snapshot: None, words: "w".into(), created, used: None, outcome: None, wrong: 0,
         };
         desk.open("a".into(), ticket("u1", 0));

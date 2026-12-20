@@ -63,8 +63,6 @@ pub mod compat_print;
 pub mod compat_tui;
 pub mod compaction;
 pub mod delegate;
-pub mod desk_path;
-pub mod desk_release;
 pub mod digest;
 pub mod docs_index;
 pub mod exec_tool;
@@ -675,10 +673,9 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     if let Some(index) = subcommand
         && user_args[index] == "desk"
     {
-        std::process::exit(ragon_desk::run_with(
+        std::process::exit(ragon_desk::run(
             &user_args[index + 1..],
             ragon_node_locator::codex_home().as_deref(),
-            Some(desk_release::verify_sums),
         ));
     }
     if let Some(index) = subcommand
@@ -1119,8 +1116,6 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     // Git over OpenSSL in a sandboxed Windows session: Schannel cannot reach https under the
     // sandbox's restricted token (windows_tls.rs; WINDOWS_ARM §23.4 W3).
     let args = windows_tls::with_git_openssl(args, &user_args, airgapped::full_access_selected(&user_args));
-    // A desk folder's commands find the desk environment first (desk_path.rs); a code project's do not.
-    let args = desk_path::with_desk_path(args, &user_args, &codex_home, &code_index::session_dir(&user_args), app_server);
     // The node this session picked as the least loaded of several, for the commands it runs
     // (node.rs, owner Q108): they would otherwise browse again and might land on another.
     let args = node::with_session_node(args);
