@@ -107,6 +107,9 @@ pub struct WireTransport<O: Outbound> {
     out: O,
     slots: Mutex<HashMap<String, Slot>>,
     generation: AtomicU64,
+    /// The epoch of the live attachment (0: none). A call registers a slot only for this epoch, so
+    /// one admitted before a detach but registering after its sweep fails instead of waiting.
+    live_epoch: AtomicU64,
 }
 
 impl<O: Outbound> WireTransport<O> {
@@ -115,6 +118,7 @@ impl<O: Outbound> WireTransport<O> {
             out,
             slots: Mutex::new(HashMap::new()),
             generation: AtomicU64::new(0),
+            live_epoch: AtomicU64::new(0),
         }
     }
 
@@ -172,9 +176,15 @@ impl<O: Outbound> Transport for Arc<WireTransport<O>> {
         if frame.len() > MAX_CALL_FRAME {
             return Err(TransportError::Refused);
         }
+        let epoch = request.get("epoch").and_then(Value::as_u64).unwrap_or(0);
         let (tx, rx) = sync_channel(1);
         {
             let mut slots = self.slots();
+            // Checked under the slots lock: a detach clears the epoch before its sweep takes this
+            // lock, so a call is either seen by the sweep or refused here.
+            if epoch == 0 || self.live_epoch.load(Ordering::SeqCst) != epoch {
+                return Err(TransportError::Detached);
+            }
             if slots.contains_key(id) {
                 return Err(TransportError::Refused);
             }
@@ -251,7 +261,9 @@ impl<O: Outbound> NodeSession<O> {
                     return Err(FrameError::Refused); // a client names no session but its own
                 }
                 let g = self.wire.bump();
+                let previous = self.wire.live_epoch.swap(epoch, Ordering::SeqCst);
                 if !self.bridge.on_attached(session_id, epoch) {
+                    self.wire.live_epoch.store(previous, Ordering::SeqCst);
                     return Err(FrameError::Refused);
                 }
                 self.wire.fail_before(g, TransportError::Detached); // calls of the earlier attachment
@@ -274,6 +286,7 @@ impl<O: Outbound> NodeSession<O> {
     /// The connection dropped (or the client detached): every call, running or later, now fails.
     pub fn on_closed(&self) {
         let g = self.wire.bump();
+        self.wire.live_epoch.store(0, Ordering::SeqCst);
         self.bridge.on_detached();
         // `<= g`: a call that passed the attached check before the detach and registered its slot
         // after the bump (generation g) is ended too, not left to wait for a reply.
@@ -916,6 +929,21 @@ mod tests {
         }
         assert_eq!(r.to_client.log.lock().unwrap().len(), before);
         assert_eq!(r.acted.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_call_admitted_before_a_detach_but_registering_after_its_sweep_fails_at_once() {
+        let r = plain(Outcome::Approved(Grant::Once));
+        r.client.0.attach().unwrap();
+        let epoch = r.node.0.wire.live_epoch.load(Ordering::SeqCst);
+        assert_ne!(epoch, 0);
+        r.node.0.on_closed(); // the detach and its sweep finish first
+        let before = r.to_client.log.lock().unwrap().len();
+        let request = json!({"session_id": r.node.0.session_id, "epoch": epoch, "call_id": "late-1", "tool": "browser_open", "arguments": {"url": "https://example.com"}});
+        let out = r.node.0.wire.roundtrip(&request, Duration::from_secs(30));
+        assert!(matches!(out, Err(TransportError::Detached)));
+        assert_eq!(r.node.0.waiting(), 0);
+        assert_eq!(r.to_client.log.lock().unwrap().len(), before);
     }
 
     #[test]
