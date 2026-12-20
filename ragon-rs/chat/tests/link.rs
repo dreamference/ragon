@@ -24,6 +24,7 @@ use serde_json::Value;
 use serde_json::json;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 struct Scratch {
     dir: PathBuf,
@@ -42,14 +43,14 @@ fn scratch(tag: &str) -> Scratch {
     Scratch { dir }
 }
 
-/// `ragon prompt show <name> --composed` prints a marker; anything else fails.
+/// `ragon prompt show <name> --composed` prints a marker, `ragon night add` queues; anything else fails.
 fn fake_ragon(dir: &Path) -> PathBuf {
     #[cfg(windows)]
     {
         let path = dir.join("ragon.cmd");
         std::fs::write(
             &path,
-            "@echo off\r\nif \"%~1\"==\"prompt\" if \"%~2\"==\"show\" if \"%~4\"==\"--composed\" (\r\n  <nul set /p =\"COMPOSED:%~3\"\r\n  exit /b 0\r\n)\r\necho unexpected: %* 1>&2\r\nexit /b 7\r\n",
+            "@echo off\r\nif \"%~1\"==\"prompt\" if \"%~2\"==\"show\" if \"%~4\"==\"--composed\" (\r\n  <nul set /p =\"COMPOSED:%~3\"\r\n  exit /b 0\r\n)\r\nif \"%~1\"==\"night\" if \"%~2\"==\"add\" (\r\n  echo Queued 20151021-1300-abc on branch night/20151021-1300-abc.\r\n  echo task %~3\r\n  exit /b 0\r\n)\r\necho unexpected: %* 1>&2\r\nexit /b 7\r\n",
         )
         .unwrap();
         path
@@ -59,7 +60,7 @@ fn fake_ragon(dir: &Path) -> PathBuf {
         let path = dir.join("ragon");
         std::fs::write(
             &path,
-            "#!/bin/sh\nif [ \"$1\" = prompt ] && [ \"$2\" = show ] && [ \"$4\" = --composed ]; then printf 'COMPOSED:%s' \"$3\"; exit 0; fi\necho \"unexpected: $*\" >&2\nexit 7\n",
+            "#!/bin/sh\nif [ \"$1\" = prompt ] && [ \"$2\" = show ] && [ \"$4\" = --composed ]; then printf 'COMPOSED:%s' \"$3\"; exit 0; fi\nif [ \"$1 $2\" = \"night add\" ]; then echo \"Queued 20151021-1300-abc on branch night/20151021-1300-abc.\"; echo \"task $3\"; exit 0; fi\necho \"unexpected: $*\" >&2\nexit 7\n",
         )
         .unwrap();
         #[cfg(unix)]
@@ -300,22 +301,40 @@ async fn a_403_on_a_bound_link_is_reported_once_and_not_retried_in_a_loop() {
 
 const OWNER_KEY: &str = "sk-ragon-bk-owner";
 const OTHER_KEY: &str = "sk-ragon-bk-other";
+/// A key of the served account whose first Accounts lookup fails (503) and later ones succeed.
+const FLAKY_KEY: &str = "sk-ragon-bk-flaky";
+/// A key nobody has asked about before the lookup counts: unknown to Accounts.
+const UNSEEN_KEY: &str = "sk-ragon-bk-unseen";
+/// Lookups the stand-in has answered, by the key asked about.
+type Lookups = std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, usize>>>;
 
 /// A stand-in accounts service for `GET /ragon/v1/users/me`: a binding key of the account this home
 /// serves (user 7), a binding key of another account (user 8), anything else unknown (401).
-/// Returns its address.
-async fn accounts_stand_in() -> String {
+/// Returns its address and the count of lookups per key.
+async fn accounts_stand_in() -> (String, Lookups) {
     use tokio::io::AsyncReadExt;
     use tokio::io::AsyncWriteExt;
     let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();
+    let lookups = Lookups::default();
+    let counted = lookups.clone();
     tokio::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
+            let counted = counted.clone();
             tokio::spawn(async move {
                 let mut buffer = [0u8; 4096];
                 let n = stream.read(&mut buffer).await.unwrap_or(0);
                 let text = String::from_utf8_lossy(&buffer[..n]).into_owned();
-                let (status, body) = if text.starts_with("GET /ragon/v1/users/me ") && text.contains(&format!("Bearer {OWNER_KEY}")) {
+                let key = text.split("Bearer ").nth(1).and_then(|rest| rest.split_whitespace().next()).unwrap_or("").to_string();
+                let seen = {
+                    let mut hits = counted.lock().unwrap();
+                    let seen = hits.entry(key).or_insert(0);
+                    *seen += 1;
+                    *seen
+                };
+                let (status, body) = if text.starts_with("GET /ragon/v1/users/me ") && text.contains(&format!("Bearer {FLAKY_KEY}")) && seen == 1 {
+                    ("503 Service Unavailable", json!({ "error": "unavailable" }))
+                } else if text.starts_with("GET /ragon/v1/users/me ") && (text.contains(&format!("Bearer {OWNER_KEY}")) || text.contains(&format!("Bearer {FLAKY_KEY}"))) {
                     ("200 OK", json!({ "username": "owner-user", "user_id": "7", "role": "user", "key_name": "bridge-0123456789abcdef", "binding_verified": true }))
                 } else if text.starts_with("GET /ragon/v1/users/me ") && text.contains(&format!("Bearer {OTHER_KEY}")) {
                     ("200 OK", json!({ "username": "other-user", "user_id": "8", "role": "user", "key_name": "bridge-fedcba9876543210", "binding_verified": true }))
@@ -328,21 +347,7 @@ async fn accounts_stand_in() -> String {
             });
         }
     });
-    addr
-}
-
-/// `ragon` stand-in: the composed prompt, and `night add` queueing.
-#[cfg(unix)]
-fn fake_ragon_with_night(dir: &Path) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
-    let path = dir.join("ragon");
-    std::fs::write(
-        &path,
-        "#!/bin/sh\nif [ \"$1\" = prompt ] && [ \"$2\" = show ] && [ \"$4\" = --composed ]; then printf 'COMPOSED:%s' \"$3\"; exit 0; fi\nif [ \"$1 $2\" = \"night add\" ]; then echo \"Queued 20151021-1300-abc on branch night/20151021-1300-abc.\"; echo \"task $3\"; exit 0; fi\necho \"unexpected: $*\" >&2\nexit 7\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    path
+    (addr, lookups)
 }
 
 /// Accounts on, as `ragon chat` runs on an accounts node: a chat bound to the account this `ragon web`
@@ -350,9 +355,27 @@ fn fake_ragon_with_night(dir: &Path) -> PathBuf {
 /// message starts that account's turn and the reply comes back to the chat, and every bridge operation
 /// (upload, the files an agent made and one of them, Night Shift queueing, automations) succeeds with its
 /// real result. Dropping `/ws` from the guard's Bearer check, or any of the bridge paths, breaks it.
-#[cfg(unix)]
-#[tokio::test(flavor = "multi_thread")]
-async fn a_bound_chat_message_becomes_the_accounts_turn_and_its_bridge_operations_succeed() {
+///
+/// The bridge's air-gap-dependent calls need the level off in the server's environment; the test runs
+/// in a child process of itself that starts with it, so nothing writes the environment of a running
+/// multithreaded runtime.
+#[test]
+fn a_bound_chat_message_becomes_the_accounts_turn_and_its_bridge_operations_succeed() {
+    const CHILD: &str = "RAGON_LINK_TEST_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap().block_on(a_bound_chat_body());
+        return;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["a_bound_chat_message_becomes_the_accounts_turn_and_its_bridge_operations_succeed", "--exact", "--nocapture", "--test-threads=1"])
+        .env(CHILD, "1")
+        .env(ragon_airgapped::ENV_VAR, "off")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+}
+
+async fn a_bound_chat_body() {
     let scratch = scratch("bound");
     let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -367,9 +390,10 @@ async fn a_bound_chat_message_becomes_the_accounts_turn_and_its_bridge_operation
     let night = codex_home.join("night");
     std::fs::create_dir_all(night.join("tasks")).unwrap();
     std::fs::write(night.join("tasks/old.json"), json!({ "id": "old", "repo": repo.canonicalize().unwrap(), "status": "queued", "task": "Earlier task" }).to_string()).unwrap();
+    let (accounts, _) = accounts_stand_in().await;
     let config = Config {
-        launch: Launch { ragon: fake_ragon_with_night(&scratch.dir), env: Vec::new(), log: state_dir.join("app-server.log") },
-        accounts_addr: accounts_stand_in().await,
+        launch: Launch { ragon: fake_ragon(&scratch.dir), env: Vec::new(), log: state_dir.join("app-server.log") },
+        accounts_addr: accounts.clone(),
         ..Config::for_test(&scratch.dir, codex_home.clone(), address.port())
     };
     let mut app_server = fake_app_server(&config.socket).await;
@@ -440,8 +464,6 @@ async fn a_bound_chat_message_becomes_the_accounts_turn_and_its_bridge_operation
     assert_eq!(next_out(&mut out).await, Outbound::Message { chat: "matrix:!room:example".into(), markdown: "Done.".into() });
 
     // The bridge's other calls, each as the chat's binding key, each with its real result.
-    // SAFETY: the other tests in this file never read the air-gap variable.
-    unsafe { std::env::set_var(ragon_airgapped::ENV_VAR, "off") };
     let saved = bridge.upload("thr-1", "notes.txt", false, b"hello".to_vec()).await.unwrap();
     assert_eq!(PathBuf::from(&saved.path), folder.join("notes.txt"));
     assert_eq!(std::fs::read(folder.join("notes.txt")).unwrap(), b"hello");
@@ -477,9 +499,10 @@ async fn another_accounts_binding_key_gets_403_at_the_socket_and_the_chat_is_tol
     let state_dir = auth::state_dir(&codex_home);
     std::fs::create_dir_all(&state_dir).unwrap();
     std::fs::write(state_dir.join("served-account.json"), json!({ "user_id": "7", "username": "owner-user" }).to_string()).unwrap();
+    let (accounts, lookups) = accounts_stand_in().await;
     let config = Config {
         launch: Launch { ragon: fake_ragon(&scratch.dir), env: Vec::new(), log: state_dir.join("app-server.log") },
-        accounts_addr: accounts_stand_in().await,
+        accounts_addr: accounts.clone(),
         ..Config::for_test(&scratch.dir, codex_home.clone(), address.port())
     };
     let server = Server::new(config).unwrap();
@@ -539,11 +562,35 @@ async fn another_accounts_binding_key_gets_403_at_the_socket_and_the_chat_is_tol
     assert!(!error.contains(ragon_chat::agent::FORBIDDEN_ERROR) && error.contains("401"), "{error}");
     assert!(unknown_events.try_recv().is_err(), "an unknown key is no 403");
 
-    // Another account's key opens no HTTP route of the bridge: 401 as for any credential `ragon web` does not serve.
+    // A failed Accounts lookup is no account mismatch: the served account's own key whose first
+    // lookup fails (503) is refused with the 401 of any unverified credential, not the 403 of
+    // another account (which makes a chat back off for ten minutes), and costs one lookup. An
+    // unknown key costs one lookup too.
     let http = reqwest::Client::new();
+    let upgrade = |key: &str| {
+        let mut request = format!("ws://{address}/ws").into_client_request().unwrap();
+        request.headers_mut().insert("authorization", format!("Bearer {key}").parse().unwrap());
+        request.headers_mut().insert("origin", format!("http://127.0.0.1:{}", address.port()).parse().unwrap());
+        request
+    };
+    let refusal = |result| match result {
+        Err(tokio_tungstenite::tungstenite::Error::Http(response)) => response.status().as_u16(),
+        other => panic!("expected an HTTP refusal, got {other:?}"),
+    };
+    let hits = |key: &str| lookups.lock().unwrap().get(key).copied().unwrap_or(0);
+    assert_eq!(refusal(tokio_tungstenite::connect_async(upgrade(FLAKY_KEY)).await), 401, "a failed lookup is no wrong account");
+    assert_eq!(hits(FLAKY_KEY), 1, "one lookup for the failed key");
+    assert_eq!(refusal(tokio_tungstenite::connect_async(upgrade(UNSEEN_KEY)).await), 401);
+    assert_eq!(hits(UNSEEN_KEY), 1, "one lookup for an unknown key");
+    assert_eq!(refusal(tokio_tungstenite::connect_async(upgrade(OTHER_KEY)).await), 403);
+
+    // No other credential opens an HTTP route of the bridge either: missing, unknown and another
+    // account's key all get 401.
     for path in ["/api/ask/files?thread=thr-1", "/api/night/status", "/api/automations"] {
-        let status = http.get(format!("http://{address}{path}")).bearer_auth(OTHER_KEY).send().await.unwrap().status();
-        assert_eq!(status.as_u16(), 401, "{path} with another account's key");
+        let url = format!("http://{address}{path}");
+        assert_eq!(http.get(&url).send().await.unwrap().status().as_u16(), 401, "{path} without a key");
+        assert_eq!(http.get(&url).bearer_auth("sk-ragon-nobody").send().await.unwrap().status().as_u16(), 401, "{path} with an unknown key");
+        assert_eq!(http.get(&url).bearer_auth(OTHER_KEY).send().await.unwrap().status().as_u16(), 401, "{path} with another account's key");
     }
 
     let _ = stop.send(());
