@@ -555,3 +555,5 @@ mod tests_stream;
 mod tests_commit;
 #[cfg(all(test, unix))]
 mod tests_hub;
+#[cfg(test)]
+mod tests_hub_install;

@@ -4,7 +4,6 @@
 # so this file changes nothing until rollout Phase 2 moves it to .github/CODEOWNERS, after the
 # teams exist in the organisation. scripts/as_team.py reads it today to say which teams must
 # review a change.
-#
 # Syntax is GitHub's: a pattern, then one or more owners. The last matching line wins, so the
 # fallback comes first and the narrowest paths come last. Every owner is a GitHub team; the
 # teams' bots (dreamference-<team>[bot]) cannot be code owners, because GitHub allows only users
@@ -570,6 +569,7 @@
 /ragon-rs/model-transfer/src/tests_errors.rs     @dreamference/nodes
 /ragon-rs/model-transfer/src/tests_commit.rs     @dreamference/nodes
 /ragon-rs/model-transfer/src/tests_stream.rs     @dreamference/nodes
+/ragon-rs/model-transfer/src/tests_hub_install.rs @dreamference/nodes
 /dreamference/vllm_server/model_gate*.py        @dreamference/nodes @dreamference/models
 /dreamference/vllm_server/wifi_power_save.py    @dreamference/nodes
 /dreamference/vllm_server/network_retry_forever.py    @dreamference/nodes
