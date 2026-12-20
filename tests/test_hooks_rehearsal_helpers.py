@@ -114,9 +114,29 @@ def test_a_failed_step_removes_what_was_created_and_publishes_nothing():
     tag = built[built.index("-t") + 1]
     runs = [a for a, _ in calls if a[0] == "run"]
     assert runs  # containers were actually launched
-    assert not any("-p" in a or "--publish" in a or "-P" in a for a in runs)
+    assert not any(
+        x == "-p" or x == "-P" or x == "--publish-all" or x.startswith(("--publish", "-p="))
+        for a in runs
+        for x in a
+    )
     assert (("image", "rm", tag), False) in calls  # exactly the built tag, check=False
     names = {a[a.index("--name") + 1] for a in runs}
     removed = {a[2] for a, c in calls if a[:2] == ("rm", "-f") and not c}
     assert names == removed
-    assert any(a[:2] == ("network", "rm") and not c for a, c in calls)
+    created = next(a for a, _ in calls if a[:2] == ("network", "create"))
+    assert (("network", "rm", created[-1]), False) in calls  # that exact network, check=False
+    assert [a for a, _ in calls if a[:2] == ("network", "rm")] == [("network", "rm", created[-1])]
+
+
+def test_a_failed_network_create_is_not_cleaned_up():
+    calls = []
+
+    def fake(*args, data=None, check=True):
+        calls.append((args, check))
+        if args[:2] == ("network", "create"):
+            raise subprocess.CalledProcessError(1, "docker")
+        return SimpleNamespace(stdout=b"", returncode=0)
+
+    with patch.object(hr, "docker", fake), pytest.raises(subprocess.CalledProcessError):
+        hr.main()
+    assert not any(a[:2] == ("network", "rm") for a, _ in calls)
