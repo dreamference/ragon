@@ -203,3 +203,25 @@ def test_the_release_build_tests_every_ragon_rs_package() -> None:
     selected = set(re.findall(r"-p (\S+)", step["run"]))
     assert packages - selected == set(), "ragon-rs packages missing from the release's cargo test"
     assert selected - packages == set(), "the release's cargo test names packages that do not exist"
+
+
+def test_the_e2e_step_leaves_no_spec_a_reason_to_skip_but_the_gate_fixtures() -> None:
+    """The e2e guard fails on any skip outside the fixture-bound specs, so the step must feed the look and theme specs."""
+    run = next(
+        step["run"]
+        for step in yaml.safe_load((WORKFLOWS / "release-build.yml").read_text())["jobs"]["desktop"]["steps"]
+        if step.get("name") == "Electron e2e specs"
+    )
+    assert 'export RAGON_LOOK_DIR="$RUNNER_TEMP/look"' in run
+    assert run.index("RAGON_LOOK_DIR") < run.index("npm run e2e")
+    assert run.index("RAGON_E2E_CHROME") < run.index("npm run e2e")
+    exempt = re.search(r"grep -vE '([^']+)'", run)
+    assert exempt is not None
+    assert set(exempt.group(1).split("|")) == {"gate-signin", "node-pieces", "node-chat"}
+    # Every spec that skips on an env var is either fed here or exempt above.
+    skipping = {
+        path.stem.removesuffix(".e2e")
+        for path in (ROOT / "desktop" / "electron" / "e2e").glob("*.e2e.ts")
+        if re.search(r"test\.skip\([^)]*(RAGON_GATE_E7_DIR|RAGON_E2E_NODE|\bout\b|dir\b)", path.read_text())
+    }
+    assert skipping - {"gate-signin", "node-pieces", "node-chat", "look", "theme"} == set()
