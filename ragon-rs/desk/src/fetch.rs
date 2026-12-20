@@ -292,3 +292,64 @@ mod tests {
         assert!(HttpFetcher.fetch("http://example.com/a", &mut Vec::new(), 4).is_err());
     }
 }
+
+#[cfg(test)]
+mod helper_tests {
+    use super::*;
+
+    /// A transport that answers every URL from one canned result.
+    struct Canned(Result<Option<&'static [u8]>, &'static str>);
+
+    impl Fetcher for Canned {
+        fn fetch(&self, _: &str, out: &mut (dyn Write + Send), _: u64) -> Result<Fetched, String> {
+            match self.0 {
+                Ok(Some(bytes)) => {
+                    out.write_all(bytes).map_err(|error| error.to_string())?;
+                    Ok(Fetched::Done { sha256: sha256_hex(bytes), bytes: bytes.len() as u64 })
+                }
+                Ok(None) => Ok(Fetched::Missing),
+                Err(message) => Err(message.to_string()),
+            }
+        }
+    }
+
+    #[test]
+    fn fetch_bytes_maps_missing_to_none_and_keeps_errors() {
+        assert_eq!(fetch_bytes(&Canned(Ok(Some(b"abc"))), "u", 9), Ok(Some(b"abc".to_vec())));
+        assert_eq!(fetch_bytes(&Canned(Ok(None)), "u", 9), Ok(None));
+        assert_eq!(fetch_bytes(&Canned(Err("boom")), "u", 9), Err("boom".to_string()));
+    }
+
+    #[test]
+    fn sha256_file_matches_the_in_memory_digest_across_chunks() {
+        let dir = tempfile::tempdir().unwrap();
+        let big: Vec<u8> = (0..(3 * (1 << 16) + 17)).map(|index| (index % 251) as u8).collect();
+        let path = dir.path().join("big");
+        std::fs::write(&path, &big).unwrap();
+        assert_eq!(sha256_file(&path).unwrap(), sha256_hex(&big));
+        let empty = dir.path().join("empty");
+        std::fs::write(&empty, b"").unwrap();
+        assert_eq!(sha256_file(&empty).unwrap(), sha256_hex(b""));
+        assert!(sha256_file(&dir.path().join("absent")).is_err());
+    }
+
+    #[test]
+    fn a_sha256_is_exactly_sixty_four_hex_digits() {
+        assert!(is_sha256(&"aF09".repeat(16)));
+        assert!(!is_sha256(&"a".repeat(63)));
+        assert!(!is_sha256(&"a".repeat(65)));
+        assert!(!is_sha256(&format!("{}g", "a".repeat(63))));
+        assert!(!is_sha256(""));
+    }
+
+    #[test]
+    fn sums_parsing_lowercases_ignores_nameless_lines_and_keeps_the_last_duplicate() {
+        let first = "1".repeat(64);
+        let text = format!("{}\n{}  same\n{first}  same\n\n", "c".repeat(64), "A".repeat(64));
+        let sums = parse_sums(&text);
+        assert_eq!(sums.len(), 1, "{sums:?}");
+        assert_eq!(sums.get("same"), Some(&first));
+        let upper = parse_sums(&format!("{}  up\n", "AB".repeat(32)));
+        assert_eq!(upper.get("up"), Some(&"ab".repeat(32)));
+    }
+}

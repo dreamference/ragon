@@ -135,3 +135,32 @@ pub(crate) mod testing {
         format!("{}  {name}\n", fetch::sha256_hex(bytes))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_follow_the_target_and_the_desk_lives_under_the_data_directory() {
+        let home = Path::new("/data/codex");
+        let mut env = testing::env_without_network(home, false);
+        env.target = "aarch64-apple-darwin".to_string();
+        assert_eq!(env.archive_name(), "ragon-desk-aarch64-apple-darwin.tar.zst");
+        assert_eq!(env.sums_name(), "ragon-aarch64-apple-darwin.sha256sums");
+        assert_eq!(env.desk_root(), home.join("desk"));
+    }
+
+    #[test]
+    fn the_host_target_is_named_as_update_names_it() {
+        let target = host_target().expect("a supported test platform");
+        let (arch, system) = target.split_once('-').unwrap();
+        assert!(matches!(arch, "aarch64" | "x86_64"), "{target}");
+        let expected = match std::env::consts::OS {
+            "linux" => "unknown-linux-gnu",
+            "macos" => "apple-darwin",
+            _ => "pc-windows-msvc",
+        };
+        assert_eq!(system, expected);
+        assert_eq!(arch, std::env::consts::ARCH);
+    }
+}
