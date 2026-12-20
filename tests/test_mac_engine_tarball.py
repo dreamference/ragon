@@ -281,3 +281,23 @@ def test_only_real_macho_files_are_checked_with_otool_and_codesign(tmp_path):
         (tmp_path / name).write_bytes(body)
         assert not met.is_macho(tmp_path / name)
     assert not met.is_macho(klass) and not met.is_macho(tmp_path / "missing")
+
+
+def test_rpath_dependencies_resolve_inside_the_bundle(tmp_path):
+    # The pinned _tkinter extension loads @rpath/libtcl9tk9.0.dylib with LC_RPATH @loader_path/../..
+    root = tmp_path / "root"
+    ext = root / "sidecars/python/lib/python3.12/lib-dynload/_tkinter.so"
+    ext.parent.mkdir(parents=True)
+    ext.touch()
+    (root / "sidecars/python/lib/libtcl9tk9.0.dylib").touch()
+    dep, rp = "@rpath/libtcl9tk9.0.dylib", ["@loader_path/../.."]
+    met.check_dependency("x", dep, ext, rp, root)
+    with pytest.raises(SystemExit, match="not in the tarball"):
+        met.check_dependency("x", dep, ext, [], root)
+    with pytest.raises(SystemExit, match="not in the tarball"):
+        met.check_dependency("x", "@rpath/libnone.dylib", ext, rp, root)
+    (tmp_path / "outside.dylib").touch()
+    with pytest.raises(SystemExit, match="outside the tarball"):
+        met.check_dependency("x", "@rpath/outside.dylib", ext, ["@loader_path/../../../../../.."], root)
+    with pytest.raises(SystemExit, match="still loads"):
+        met.check_dependency("x", "/opt/homebrew/lib/libz.dylib", ext, rp, root)

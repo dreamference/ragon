@@ -330,6 +330,21 @@ def stage_serve(serve: Path, stage: Path, identity: str = "-", keychain: str | N
     (stage / SERVE).chmod(0o755)
 
 
+def check_dependency(name: str, dep: str, path: Path, rpaths: list[str], root: Path) -> None:
+    """One load command of an extracted file: a system library, or a library inside `root`.
+    @rpath entries are resolved through the file's own LC_RPATH entries.
+    """
+    if is_system(dep):
+        return
+    if not dep.startswith(("@executable_path/../lib/", "@loader_path/", "@rpath/")):
+        raise SystemExit(f"{name} still loads {dep}")
+    target = resolve(dep, path, rpaths)
+    if target is None or not target.exists():
+        raise SystemExit(f"{name} loads {dep}, which is not in the tarball")
+    if not os.path.realpath(target).startswith(os.path.realpath(root) + os.sep):
+        raise SystemExit(f"{name} loads {dep}, which resolves outside the tarball")
+
+
 def verify(tarball: Path, sums_text: str | None = None) -> None:
     """Unpacks into a temporary directory and checks it as install.sh and dyld will."""
     if sums_text is not None:
@@ -350,14 +365,9 @@ def verify(tarball: Path, sums_text: str | None = None) -> None:
                 path = root / name
                 if not path.is_file() or not is_macho(path):
                     continue
+                rpaths = otool_rpaths(path)
                 for dep in otool_deps(path, name.startswith(LIB_DIR + "/")):
-                    if is_system(dep):
-                        continue
-                    if not dep.startswith(("@executable_path/../lib/", "@loader_path/")):
-                        raise SystemExit(f"{name} still loads {dep}")
-                    target = resolve(dep, path, [])
-                    if target is None or not target.exists():
-                        raise SystemExit(f"{name} loads {dep}, which is not in the tarball")
+                    check_dependency(name, dep, path, rpaths, root)
                 run(["codesign", "--verify", "--strict", str(path)])
             # dyld itself: the serve's --help loads every library and exits.
             env = dict(os.environ, DYLD_PRINT_LIBRARIES="1")
