@@ -93,12 +93,19 @@ export function SigninSection({ node, session, transport, openJob }: {
         setPending(item);
         return;
       }
+      // A refusal, a greyed (unavailable) answer or ok:false changed nothing: say so as a problem, never as done.
+      if (answer.ok === false || answer.greyed === true || answer.refused !== undefined) {
+        setMessage("");
+        setProblem(answer.summary || text.failed);
+        return;
+      }
       setMessage(answer.summary);
       setProblem("");
       setAcknowledged(false);
       if (answer.once && Object.keys(answer.once).length > 0) setOnce(answer.once);
       if (answer.job) openJob(answer.job);
-      await refresh();
+      // The change is made: a failed re-read keeps the old figures and the done message.
+      await refresh().catch(() => undefined);
     } catch {
       setProblem(text.failed);
     } finally {
