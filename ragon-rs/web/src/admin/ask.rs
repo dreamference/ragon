@@ -371,6 +371,7 @@ struct Session {
     in_flight: bool,
     sent: VecDeque<Instant>,
     history: VecDeque<(String, String)>,
+    last_nodes_view: Option<String>,
     review: Option<Review>,
     /// The second review of the same words (`Reply::then`), confirmable once the first has ended.
     next: Option<Review>,
@@ -453,11 +454,21 @@ impl Conversations {
         self.lock().get(session).map(|held| held.history.iter().cloned().collect()).unwrap_or_default()
     }
 
+    /// The node selected on the Nodes page in the last answered turn, outside the model's history.
+    pub(super) fn last_nodes_view(&self, session: &str) -> Option<String> {
+        self.lock().get(session)?.last_nodes_view.clone()
+    }
+
     /// Keeps one answered pair. An accepted proposal replaces the open review independently of history eviction.
     pub fn remember(&self, session: &str, question: &str, answer: &str, review: Option<Review>, next: Option<Review>) {
+        self.remember_in_view(session, question, answer, review, next, None);
+    }
+
+    pub(super) fn remember_in_view(&self, session: &str, question: &str, answer: &str, review: Option<Review>, next: Option<Review>, nodes_view: Option<&str>) {
         let mut sessions = self.lock();
         let Some(held) = sessions.get_mut(session) else { return };
         held.history.push_back((question.to_string(), answer.to_string()));
+        held.last_nodes_view = nodes_view.map(str::to_string);
         let size = |history: &VecDeque<(String, String)>| history.iter().map(|(q, a)| q.len() + a.len()).sum::<usize>();
         while held.history.len() > self.history_pairs || size(&held.history) > HISTORY_BYTES {
             held.history.pop_front();
@@ -931,6 +942,8 @@ pub struct Question {
     pub groups: Vec<String>,
     /// The session's open review (spec rows 58 and 59): the page still shows it with its confirm button.
     pub pending: Option<Review>,
+    /// The selected node if the previous answered turn was on the Nodes page.
+    pub last_nodes_view: Option<String>,
 }
 
 /// The kinds of row the page may name (`askAdmin` `rowKind`).
@@ -2173,21 +2186,31 @@ fn last_turn_speaks_of(history: &[(String, String)], action: &str) -> bool {
 /// for the other node needs its name in the following turn (row 69).
 fn node_removal_reply(reference: &Reference, catalogue: &AdminCatalogue, question: &Question, history: &[(String, String)]) -> Option<Reply> {
     const WHICH_OTHER: &str = "Which other node do you want to wipe? Give its name.";
-    if question.page != "nodes" || question.words.contains('?') {
+    if question.words.contains('?') {
         return None;
     }
     let words = normal_words(&question.words);
-    if words == "wipe the other node" {
+    let on_nodes = question.page == "nodes";
+    if on_nodes && words == "wipe the other node" {
         return Some(checked(reference, catalogue, question, &json!({ "ask": WHICH_OTHER }).to_string()));
     }
     let mut follow_up;
-    let question = if matches!(words.as_str(), "wipe this node" | "remove this node") {
+    let question = if on_nodes && matches!(words.as_str(), "wipe this node" | "remove this node") {
         question
     } else if history.last().is_some_and(|(previous, reply)| {
         !previous.contains('?') && normal_words(previous) == "wipe the other node" && field(&model_object(reply), "ask") == WHICH_OTHER
     }) {
+        let previous_node = question.last_nodes_view.as_deref()?;
+        // Give words about an open review to the normal agreement and dismissal handling.
+        if question.pending.is_some() {
+            return None;
+        }
         let mut named = question.fleet.iter().filter(|node| !node.name.is_empty() && node.name.eq_ignore_ascii_case(question.words.trim()));
         let member = named.next()?;
+        if !on_nodes || previous_node != question.node {
+            let raw = json!({ "ask": "The Nodes view changed. Which node do you want to wipe? Repeat the wipe request with the node's name." });
+            return Some(checked(reference, catalogue, question, &raw.to_string()));
+        }
         if member.primary || member.id == question.node || named.next().is_some() {
             return None;
         }
@@ -2381,7 +2404,7 @@ mod tests {
         let mut facts = status_facts("node-1", FLEET_READ, &summary(true, json!([])), at);
         facts.extend(status_facts("node-2", FLEET_READ, &summary(true, json!([{ "kind": "backup-failed", "detail": "the share did not answer" }])), at));
         facts.extend(standing_facts(at));
-        Question { node: "node-1".into(), page: page.into(), control: None, row: None, words: words.into(), fleet, facts, groups: Vec::new(), pending: None }
+        Question { node: "node-1".into(), page: page.into(), control: None, row: None, words: words.into(), fleet, facts, groups: Vec::new(), pending: None, last_nodes_view: None }
     }
 
     struct Canned(Result<String, ModelError>);
@@ -3493,7 +3516,7 @@ mod tests {
             &summary(json!([{ "kind": "backup-failed", "detail": "the share did not answer" }]), json!({ "state": "failed", "when": "2026-12-20T08:06:18Z", "detail": "the share did not answer" })),
             at,
         ));
-        let q = Question { node: here.into(), page: "dashboard".into(), control: None, row: None, words: "Why is the second node red?".into(), fleet, facts, groups: Vec::new(), pending: None };
+        let q = Question { node: here.into(), page: "dashboard".into(), control: None, row: None, words: "Why is the second node red?".into(), fleet, facts, groups: Vec::new(), pending: None, last_nodes_view: None };
         let ids = |raw: &str| -> Vec<(String, String)> {
             let out = checked(reference, &catalogue, &q, raw);
             out.body["citations"].as_array().unwrap().iter().map(|c| (c["id"].as_str().unwrap().to_string(), c["node"].as_str().unwrap_or("").to_string())).collect()

@@ -1737,7 +1737,7 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
         .map(|info| ask::FleetNode { primary: primary.as_deref() == Some(info.id.as_str()), id: info.id, name: info.name })
         .collect();
     // The page's row stays out until the node finds it in its own list (below).
-    let mut question = ask::Question { node, page, control, row: None, words, fleet, facts: Vec::new(), groups: Vec::new(), pending: None };
+    let mut question = ask::Question { node, page, control, row: None, words, fleet, facts: Vec::new(), groups: Vec::new(), pending: None, last_nodes_view: None };
     let reference = ask::Reference::installed();
     if let Some(refused) = ask::screen(reference, &question) {
         return refused;
@@ -1791,6 +1791,7 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
         }
     }
     let history = server.admin.conversations.history(&session);
+    question.last_nodes_view = server.admin.conversations.last_nodes_view(&session);
     // The node's own model through its gate on loopback, as this administrator: their quotas apply,
     // nothing leaves the node. Never `accounts_url`: on a Windows node that is the forwarder to the primary.
     let model = ask::LoopbackModel {
@@ -1830,7 +1831,8 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
         }
         // Kept as the object the model writes, so later answers keep its shape (citations, `go`, `propose`).
         if let Some(said) = kept {
-            server.admin.conversations.remember(&session, &question.words, &said, review, next);
+            let nodes_view = (question.page == "nodes").then_some(question.node.as_str());
+            server.admin.conversations.remember_in_view(&session, &question.words, &said, review, next, nodes_view);
         }
     }
     reply

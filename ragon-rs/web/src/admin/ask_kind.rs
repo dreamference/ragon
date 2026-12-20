@@ -720,7 +720,7 @@ mod tests {
             FleetNode { id: "node-2".into(), name: "Second".into(), primary: false },
             FleetNode { id: "node-3".into(), name: "Third".into(), primary: false },
         ];
-        Question { node: "node-1".into(), page: page.into(), control: None, row: None, words: words.into(), fleet, facts: Vec::new(), groups: Vec::new(), pending: None }
+        Question { node: "node-1".into(), page: page.into(), control: None, row: None, words: words.into(), fleet, facts: Vec::new(), groups: Vec::new(), pending: None, last_nodes_view: None }
     }
 
     /// Answers each call in turn and records what was asked: (shaped?, schema).
@@ -904,6 +904,7 @@ mod tests {
         let (reply, kept) = ask::answer(&model, reference(), &catalogue(), &q, &[]).await;
         assert!(reply.proposal.is_none() && reply.body["clarify"].is_string());
         let history = [(q.words.clone(), kept.unwrap())];
+        q.last_nodes_view = Some(q.node.clone());
         q.words = "Third".into();
         let (reply, _) = ask::answer(&model, reference(), &catalogue(), &q, &history).await;
         assert_eq!(reply.proposal.unwrap().inputs, json!({ "name": "Third", "wipe": true }));
