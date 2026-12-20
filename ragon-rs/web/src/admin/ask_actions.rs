@@ -1013,7 +1013,7 @@ pub(super) fn review(server: &Server, caller: &Caller, headers: &HeaderMap, byte
         snapshot,
         words,
         undo: undo(catalogue, &action, &inputs),
-        review: from_review,
+        review: from_review.clone(),
         created: now,
         used: None,
         outcome: None,
@@ -1026,7 +1026,18 @@ pub(super) fn review(server: &Server, caller: &Caller, headers: &HeaderMap, byte
                 return failure(StatusCode::CONFLICT, text::ASK_STALE, json!({ "refused": "ask_stale", "detail": "no undo is offered for this card" }));
             }
         }
-        None => admin.ask().open(id.clone(), ticket),
+        None => {
+            // Inserted only while the review it was checked against is still the session's, under the
+            // conversation lock: one discarded or replaced since the check above issues nothing (x2-secrev-1473 round 5).
+            let from = from_review.as_deref().unwrap_or_default();
+            let mut desk = admin.ask();
+            let issued = admin.conversations.while_open(&session, &caller.user_id, from, admin.clock.now(), || desk.open(id.clone(), ticket));
+            drop(desk);
+            if !issued {
+                write(&asked, &target, selected_audit, &action, shown, &risk, "refused: ask_stale");
+                return failure(StatusCode::CONFLICT, text::ASK_STALE, json!({ "refused": "ask_stale", "detail": "the review is no longer open" }));
+            }
+        }
     }
     write(&asked, &target, selected_audit, &action, shown.clone(), &risk, "reviewed");
     answer(
