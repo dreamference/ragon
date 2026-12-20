@@ -605,7 +605,18 @@ pub fn resolve_fleet_members(server: &Server, fleet: &dyn Fleet, inputs: &Value)
 
 /// The same member records back both the visible list and the final dispatch check.
 pub(super) fn list_members(server: &Server, fleet: &dyn Fleet, picks: &BTreeMap<String, Value>) -> Result<Vec<FleetMember>, &'static str> {
-    let Some(ids) = picks.values().find(|value| value.is_array()) else { return Ok(Vec::new()) };
+    let mut ids: Vec<Value> = Vec::new();
+    for value in picks.values() {
+        match value {
+            Value::Array(items) => ids.extend(items.iter().cloned()),
+            Value::String(_) => ids.push(value.clone()),
+            _ => {}
+        }
+    }
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    // Scalar picks are pinned too: a member pairing replaced under the same ID and name changes its revision.
     resolve_fleet_members(server, fleet, &json!({ "nodes": ids }))
 }
 
@@ -1003,7 +1014,7 @@ pub(super) fn review(server: &Server, caller: &Caller, headers: &HeaderMap, byte
     let confirm = confirmation(catalogue, &action, &inputs, &risk, &target_name);
     let step_up = super::needs_step_up(&action, &risk, caller.reach);
     let id = new_ticket_id();
-    let target_card = if !members.is_empty() {
+    let target_card = if action == "fleet.run" || (!members.is_empty() && picked_nodes.values().any(Value::is_array)) {
         json!({
             "id": target,
             "name": target_name,

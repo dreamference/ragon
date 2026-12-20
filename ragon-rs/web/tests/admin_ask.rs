@@ -861,6 +861,35 @@ async fn renaming_the_picked_member_invalidates_its_review() {
     assert_eq!(runs(&env), 0);
 }
 
+/// A fleet whose member revisions the test can change without touching IDs or names.
+struct Revised(Arc<Nodes>, Arc<Mutex<String>>);
+
+impl Fleet for Revised {
+    fn nodes(&self) -> Vec<NodeInfo> {
+        self.0.nodes()
+    }
+    fn primary(&self) -> Option<String> {
+        self.0.primary()
+    }
+    fn node_revision(&self, node: &NodeInfo) -> Option<String> {
+        Some(format!("{}:{}:{}", node.id, node.name, self.1.lock().unwrap()))
+    }
+}
+
+#[tokio::test]
+async fn replacing_the_picked_member_pairing_under_the_same_id_invalidates_its_review() {
+    let env = env("stale-picked-revision", true).await;
+    let revision = Arc::new(Mutex::new("one".to_string()));
+    env.server.admin.set_parts(|parts| parts.fleet = Arc::new(Revised(fleet("studio", "attic", N1), revision.clone())));
+    let inputs = json!({ "name": "attic" });
+    let card = reviewed(&env, &review("Remove node attic without wiping.", N1, "node.remove", inputs.clone())).await;
+    assert_eq!(card["target"]["scope"], "node", "a scalar pick keeps the node card");
+    *revision.lock().unwrap() = "two".into();
+    let (status, body) = send(&env, &ask_run(N1, "node.remove", inputs, 1, &ticket(&card), Some("attic")).with_step_up("good")).await;
+    assert_eq!((status, refused(&body).as_str()), (StatusCode::CONFLICT, "ask_stale"));
+    assert_eq!(runs(&env), 0);
+}
+
 #[tokio::test]
 async fn ambiguous_node_picks_require_a_new_review() {
     let env = env("ambiguous-picked-member", true).await;
