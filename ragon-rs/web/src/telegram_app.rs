@@ -156,15 +156,28 @@ pub fn bot(codex_home: &Path) -> Option<(String, Vec<i64>)> {
     let chat = codex_home.join("chat");
     let text = std::fs::read_to_string(chat.join("telegram.json")).ok()?;
     let value: Value = serde_json::from_str(&text).ok()?;
-    let token = value.get("token")?.as_str()?.to_string();
-    if token.is_empty() {
-        return None;
-    }
+    let node_dir = std::env::var_os(crate::node_sidecars::NODE_DIR_VAR).filter(|dir| !dir.is_empty()).map(PathBuf::from);
+    let token = bot_token(&value, &chat, node_dir.as_deref())?;
     if accounts_on(&chat) {
         return Some((token, home_account(codex_home).map(|owner| bound_telegram_users(&chat, &owner)).unwrap_or_default()));
     }
     let users = value.get("users").and_then(Value::as_array).map(|users| users.iter().filter_map(Value::as_i64).collect()).unwrap_or_default();
     Some((token, users))
+}
+
+/// The bot token: the secret store (`<chat>/secrets/telegram-bot-token`, then the node's
+/// `<node dir>/secrets/telegram-bot-token`), where `ragon chat telegram setup` under a supervisor
+/// and Admin's `chat.telegram.setup` keep it, and otherwise the inline `"token"` of `telegram.json`.
+fn bot_token(value: &Value, chat: &Path, node_dir: Option<&Path>) -> Option<String> {
+    let secret = |dir: &Path| {
+        std::fs::read_to_string(dir.join("secrets").join("telegram-bot-token"))
+            .ok()
+            .map(|raw| raw.trim().to_string())
+            .filter(|token| token.contains(':') && !token.chars().any(char::is_whitespace))
+    };
+    secret(chat)
+        .or_else(|| node_dir.and_then(secret))
+        .or_else(|| value.get("token").and_then(Value::as_str).filter(|token| !token.is_empty()).map(str::to_string))
 }
 
 fn bindings_of(chat: &Path) -> serde_json::Map<String, Value> {
@@ -735,6 +748,28 @@ mod tests {
         std::fs::create_dir_all(home.join("chat")).unwrap_or_default();
         std::fs::write(home.join("chat").join("telegram.json"), r#"{"token":"1:a","consented":1,"users":[42]}"#).unwrap_or_default();
         assert_eq!(bot(&home), Some(("1:a".to_string(), vec![42])));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn the_bot_token_may_live_in_the_secret_store_with_metadata_only_in_the_json() {
+        let home = std::env::temp_dir().join(format!("ragon-web-tg-secret-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let chat = home.join("chat");
+        std::fs::create_dir_all(chat.join("secrets")).unwrap();
+        // What Admin's chat.telegram.setup writes: metadata in telegram.json, the token in the store.
+        std::fs::write(chat.join("telegram.json"), r#"{"consented":1,"users":[42]}"#).unwrap();
+        assert_eq!(bot(&home), None);
+        std::fs::write(chat.join("secrets").join("telegram-bot-token"), "7:tok\n").unwrap();
+        assert_eq!(bot(&home), Some(("7:tok".to_string(), vec![42])));
+        // A node folder's secret store counts too.
+        std::fs::remove_file(chat.join("secrets").join("telegram-bot-token")).unwrap();
+        let node = home.join("node");
+        std::fs::create_dir_all(node.join("secrets")).unwrap();
+        std::fs::write(node.join("secrets").join("telegram-bot-token"), "8:node\n").unwrap();
+        let value: Value = serde_json::from_str(r#"{"consented":1}"#).unwrap();
+        assert_eq!(bot_token(&value, &chat, Some(&node)), Some("8:node".to_string()));
+        assert_eq!(bot_token(&value, &chat, None), None);
         let _ = std::fs::remove_dir_all(&home);
     }
 
