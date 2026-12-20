@@ -147,3 +147,30 @@ def test_forced_command_names_a_read_only_rrsync_on_the_folder() -> None:
 )
 def test_forced_command_refuses_a_path_that_is_not_plain(rrsync, hub, folder) -> None:
     assert FleetHubFetch.forced_command(rrsync, hub, folder) is None
+
+
+def test_mode_holds_compares_the_mode_bits_on_posix(tmp_path: Path) -> None:
+    path = tmp_path / "f"
+    path.write_bytes(b"x")
+    path.chmod(0o600)
+    if POSIX:
+        assert MovePrimary.mode_holds(path, 0o600)
+        assert not MovePrimary.mode_holds(path, 0o640)
+
+
+@pytest.mark.skipif(POSIX, reason="NTFS ACLs: the private-file rule is Windows-only")
+def test_restore_file_leaves_a_private_acl_on_a_restored_secret(tmp_path: Path) -> None:
+    from dreamference.node.service_key import is_private_path, set_windows_acl
+
+    folder = tmp_path / "copy"
+    folder.mkdir()
+    (folder / "key").write_bytes(b"sk")
+    (folder / "key.mode").write_text("600")
+    path = tmp_path / "live" / "key"
+    MovePrimary.restore_file("key", path, folder)  # missing file: staged, then replaced
+    assert path.read_bytes() == b"sk"
+    assert is_private_path(path)
+    set_windows_acl(path, private=False)  # equal bytes but a readable ACL: must be repaired
+    assert not is_private_path(path)
+    MovePrimary.restore_file("key", path, folder)
+    assert is_private_path(path)
