@@ -141,10 +141,18 @@ jobs:
         if: ${{ inputs.run_tests }}
         # `.[dev]` brings the pinned ruff and mypy the code-standard ratchets (tests/test_code_quality.py, tests/test_typing.py) need.
         run: pip install -e ".[dev]" pytest
+      # The real-binary tests of the remote area (audit rows 134-141) need these programs: the relay box's
+      # haproxy checks its generated config (tests/test_remote_public_route_real_haproxy.py), sshd takes the
+      # tunnel's reverse forward, bwrap runs a node job.
+      - name: Install the programs the remote tests run
+        if: ${{ inputs.run_tests }}
+        run: sudo apt-get install -y -q haproxy bubblewrap openssh-server
       # No GPU or Docker needed: every hardware and subprocess call in the suite is mocked.
       # `-n auto --dist worksteal`: one pytest-xdist worker per core (the `dev` extra pins it), idle workers take queued tests from busy ones.
       - name: Test
         if: ${{ inputs.run_tests }}
+        env:
+          RAGON_REQUIRE_HAPROXY: "1"
         run: python -m pytest tests/ -q -n auto --dist worksteal
 
   release-note-row:
