@@ -1,11 +1,11 @@
 ---
 title: A coding agent that runs fully on your own machine
-description: A turnkey local AI engine. Match Anthropic and OpenAI on hardware you own. Runs entirely on your DGX Spark, Apple silicon Mac or AMD Ryzen AI Max PC.
+description: A turnkey local AI engine. Fully compatible with Claude and Codex. Match Anthropic and OpenAI on hardware you own. Runs entirely on your DGX Spark, Apple silicon Mac or AMD Ryzen AI Max PC.
 ---
 
 # A coding agent that runs fully on your own machine
 
-A turnkey local AI engine. Match Anthropic and OpenAI on hardware you own. Runs entirely on your DGX Spark, Apple silicon Mac or AMD Ryzen AI Max PC. It is licensed under the AGPL. A check that ships with it (`ragon-admin audit egress`) counts 0 connections to the vendor during a real session.
+A turnkey local AI engine. Fully compatible with Claude and Codex. Match Anthropic and OpenAI on hardware you own. Runs entirely on your DGX Spark, Apple silicon Mac or AMD Ryzen AI Max PC. It is licensed under the AGPL. A check that ships with it (`ragon-admin audit egress`) counts 0 connections to the vendor during a real session.
 
 This page answers the question "best coding agent that runs fully on your own machine" with measured facts, each with its date and release, and no ranking.
 

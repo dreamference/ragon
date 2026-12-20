@@ -1,5 +1,5 @@
 {
-  "hero.title": "Setara Anthropic dan OpenAI di perangkat milik Anda sendiri. Sepenuhnya kompatibel dengan Claude dan Codex.",
+  "hero.title": "Setara Anthropic dan OpenAI di perangkat milik Anda sendiri.",
   "hero.lede": "Tidak ada yang keluar dari mesin.",
   "hero.install": "Instal",
   "hero.docs": "Dokumentasi",
@@ -7,6 +7,6 @@
   "hero.requirements": "Periksa apakah komputer Anda dapat menjalankan Ragon",
   "hero.intro": "Ragon menjalankan AI di mesin Anda sendiri, tanpa akun cloud.",
   "hero.github": "GitHub",
-  "hero.label": "Mesin AI lokal yang siap pakai.",
+  "hero.label": "Mesin AI lokal yang siap pakai. Sepenuhnya kompatibel dengan Claude dan Codex.",
   "hero.platforms": "Berjalan sepenuhnya di DGX Spark, Mac Apple silicon, atau PC AMD Ryzen AI Max milik Anda."
 }

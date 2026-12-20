@@ -1,5 +1,5 @@
 {
-  "hero.title": "На уровне Anthropic и OpenAI, на вашем собственном оборудовании. Полная совместимость с Claude и Codex.",
+  "hero.title": "На уровне Anthropic и OpenAI, на вашем собственном оборудовании.",
   "hero.lede": "Ничто не покидает машину.",
   "hero.install": "Установить",
   "hero.docs": "Документация",
@@ -7,6 +7,6 @@
   "hero.requirements": "Проверьте, сможет ли ваш компьютер запустить Ragon",
   "hero.intro": "Ragon запускает ИИ на вашей собственной машине, без облачной учётной записи.",
   "hero.github": "GitHub",
-  "hero.label": "Готовый к работе локальный ИИ-движок.",
+  "hero.label": "Готовый к работе локальный ИИ-движок. Полная совместимость с Claude и Codex.",
   "hero.platforms": "Целиком работает на вашем DGX Spark, Mac с Apple silicon или ПК с AMD Ryzen AI Max."
 }

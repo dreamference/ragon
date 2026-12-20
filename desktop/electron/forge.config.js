@@ -141,7 +141,7 @@ module.exports = {
         name: app.packageName,
         productName: app.productName,
         genericName: "AI assistant",
-        description: "A turnkey local AI engine. Match Anthropic and OpenAI on hardware you own. Runs entirely on your DGX Spark, Apple silicon Mac or AMD Ryzen AI Max PC. A coding agent and a chat assistant, nothing leaves your machine.",
+        description: "A turnkey local AI engine. Fully compatible with Claude and Codex. Match Anthropic and OpenAI on hardware you own. Runs entirely on your DGX Spark, Apple silicon Mac or AMD Ryzen AI Max PC. A coding agent and a chat assistant, nothing leaves your machine.",
         productDescription:
           "Ragon's desktop app: Ask (questions with no project) and Work (the coding agent on your projects) in one window, on ragon, which is bundled inside the app.",
         bin: app.executable,

@@ -1,5 +1,5 @@
 {
-  "hero.title": "Sánh ngang Anthropic và OpenAI trên phần cứng của chính bạn. Tương thích hoàn toàn với Claude và Codex.",
+  "hero.title": "Sánh ngang Anthropic và OpenAI trên phần cứng của chính bạn.",
   "hero.lede": "Không có gì rời khỏi máy.",
   "hero.install": "Cài đặt",
   "hero.docs": "Tài liệu",
@@ -7,6 +7,6 @@
   "hero.requirements": "Kiểm tra xem máy tính của bạn có chạy được Ragon không",
   "hero.intro": "Ragon chạy AI ngay trên máy của bạn, không cần tài khoản đám mây.",
   "hero.github": "GitHub",
-  "hero.label": "Engine AI chạy cục bộ, dùng ngay không cần lắp ráp.",
+  "hero.label": "Engine AI chạy cục bộ, dùng ngay không cần lắp ráp. Tương thích hoàn toàn với Claude và Codex.",
   "hero.platforms": "Chạy hoàn toàn trên DGX Spark, máy Mac Apple silicon hoặc PC AMD Ryzen AI Max của bạn."
 }

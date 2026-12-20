@@ -16,7 +16,7 @@ LISTINGS: Final[Path] = REPO / "docs" / "listings.json"
 
 # D3: the one definition sentence, identical everywhere (site, README, docs, …).
 DEFINITION: Final[str] = (
-    "A turnkey local AI engine. Match Anthropic and OpenAI on hardware you own. "
+    "A turnkey local AI engine. Fully compatible with Claude and Codex. Match Anthropic and OpenAI on hardware you own. "
     "Runs entirely on your DGX Spark, Apple silicon Mac or AMD Ryzen AI Max PC."
 )
 

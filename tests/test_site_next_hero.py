@@ -18,7 +18,8 @@ HERO_HTML = WEBSITE / "src" / "next" / "sections" / "hero.html"
 HERO_CSS = WEBSITE / "src" / "next" / "css" / "hero.css"
 HERO_EN = WEBSITE / "i18n" / "next" / "hero" / "en.json"
 OLD_EN = WEBSITE / "i18n" / "en.json"
-HEADLINE = "Match Anthropic and OpenAI on hardware you own. Fully compatible with Claude and Codex."
+HEADLINE = "Match Anthropic and OpenAI on hardware you own."
+LABEL = "A turnkey local AI engine. Fully compatible with Claude and Codex."
 CLAMP = re.compile(r"font-size:\s*clamp\(\s*48px,\s*5\.25vw,\s*75\.6px\s*\);")
 
 
@@ -83,6 +84,7 @@ def test_hero_headline_built_page_carries_the_h1(tmp_path: Path) -> None:
     builder.build_next(tmp_path)
     page = (tmp_path / "next" / "index.html").read_text(encoding="utf-8")
     assert f"<h1>{HEADLINE}</h1>" in page
+    assert f'<p class="hero-label">{LABEL}</p>' in page
     assert "with no cloud account." in page
 
 

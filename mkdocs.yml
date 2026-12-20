@@ -1,6 +1,6 @@
 site_name: Ragon
 site_url: https://ragon.dreamference.ai/docs/
-site_description: A turnkey local AI engine. Match Anthropic and OpenAI on hardware you own. Runs entirely on your DGX Spark, Apple silicon Mac or AMD Ryzen AI Max PC.
+site_description: A turnkey local AI engine. Fully compatible with Claude and Codex. Match Anthropic and OpenAI on hardware you own. Runs entirely on your DGX Spark, Apple silicon Mac or AMD Ryzen AI Max PC.
 copyright: Ragon by Dreamference · licensed AGPL-3.0-or-later · <a href="/en/privacy/">Ragon sends nothing</a>
 
 theme:

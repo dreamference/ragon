@@ -2,7 +2,7 @@
   "name": "ragon",
   "displayName": "Ragon",
   "publisher": "dreamference",
-  "description": "A turnkey local AI engine. Match Anthropic and OpenAI on hardware you own. Runs entirely on your DGX Spark, Apple silicon Mac or AMD Ryzen AI Max PC.",
+  "description": "A turnkey local AI engine. Fully compatible with Claude and Codex. Match Anthropic and OpenAI on hardware you own. Runs entirely on your DGX Spark, Apple silicon Mac or AMD Ryzen AI Max PC.",
   "version": "0.9.10",
   "license": "AGPL-3.0-or-later",
   "private": true,

@@ -1,5 +1,5 @@
 {
-  "hero.title": "在你自己的硬件上，比肩 Anthropic 和 OpenAI。与 Claude 和 Codex 完全兼容。",
+  "hero.title": "在你自己的硬件上，比肩 Anthropic 和 OpenAI。",
   "hero.lede": "没有任何东西离开这台机器。",
   "hero.install": "安装",
   "hero.docs": "文档",
@@ -7,6 +7,6 @@
   "hero.requirements": "查看你的设备能否运行 Ragon",
   "hero.intro": "Ragon 在你自己的机器上运行 AI，无需云账户。",
   "hero.github": "GitHub",
-  "hero.label": "开箱即用的本地 AI 引擎。",
+  "hero.label": "开箱即用的本地 AI 引擎。与 Claude 和 Codex 完全兼容。",
   "hero.platforms": "完全在你自己的 DGX Spark、Apple silicon Mac 或 AMD Ryzen AI Max PC 上运行。"
 }

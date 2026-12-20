@@ -1,5 +1,5 @@
 {
-  "hero.title": "Linganisha na Anthropic na OpenAI kwenye vifaa unavyomiliki. Inaoana kikamilifu na Claude na Codex.",
+  "hero.title": "Linganisha na Anthropic na OpenAI kwenye vifaa unavyomiliki.",
   "hero.lede": "Hakuna kinachotoka kwenye mashine.",
   "hero.install": "Sakinisha",
   "hero.docs": "Nyaraka",
@@ -7,6 +7,6 @@
   "hero.requirements": "Angalia kama kompyuta yako inaweza kuendesha Ragon",
   "hero.intro": "Ragon huendesha AI kwenye mashine yako mwenyewe, bila akaunti ya wingu.",
   "hero.github": "GitHub",
-  "hero.label": "Injini ya AI ya ndani iliyo tayari kutumika.",
+  "hero.label": "Injini ya AI ya ndani iliyo tayari kutumika. Inaoana kikamilifu na Claude na Codex.",
   "hero.platforms": "Inaendeshwa kikamilifu kwenye DGX Spark yako, Mac ya Apple silicon au PC ya AMD Ryzen AI Max."
 }
