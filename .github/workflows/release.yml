@@ -504,8 +504,6 @@ jobs:
             flags+=(--without-windows)
           else
             flags+=(--require "ragon-engine-${VERSION}-windows-gfx1151.zip")
-            # install.ps1 -Role node imports the WSL distribution from 0.9.11 on and refuses a release without it.
-            flags+=(--require "ragon-wsl-amd64.tar.gz" --require "ragon-wsl-arm64.tar.gz")
           fi
           # install.sh and `ragon update` install the desktop app of the machine's architecture.
           # The desktop job runs only with build_desktop and build_ragon (the app bundles the ragon binaries),
