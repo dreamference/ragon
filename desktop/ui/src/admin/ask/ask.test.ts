@@ -8,7 +8,7 @@ import { AdminLayout } from "../AdminShell";
 import { askCatalogueForms } from "../production";
 import { mockPrimary, type Action, type AdminTransport, type Session } from "../transport";
 import { askReply, createAskAnswerPort, questionMax, referenceEntry, routeQuestion, type AskCall } from "./answer";
-import { replyCase } from "./AskBox";
+import { linkLabel, replyCase } from "./AskBox";
 import { AskReview, TargetLine } from "./AskReview";
 import { hitTargets, knownControl, searchReference } from "./ReferenceSearch";
 import type { AskAnswerPort, AskContext, AskReferenceEntry, AskReply } from "./port";
@@ -408,6 +408,20 @@ describe("The trusted review card", () => {
     expect(replyCase(wipe, () => null, transport)).toBe("unavailable");
   });
 
+  it("answers with one page link and never as a navigation (owner ruling 2026-12-19)", () => {
+    const target = { area: "accounts" as const, node: primary.id, control: "node.user.invite.role" };
+    const turn = (reply: unknown) => ({ id: "t1", words: "Show me the invite role setting.", reply }) as never;
+    const linked = turn({ kind: "answer", text: "The invite role is on Accounts.", target });
+    expect(replyCase(linked, () => ({ ...target, place: "Accounts → Role" }), transport)).toBe("answer");
+    // A link this install cannot resolve is not offered: the answer reads unavailable (rows 34 56 62 82).
+    expect(replyCase(linked, () => null, transport)).toBe("unavailable");
+    expect(replyCase(turn({ kind: "answer", text: "Fine." }), () => null, transport)).toBe("answer");
+    // The node's destination is the answer's link, beside the words; nothing on the wire says navigate.
+    expect(askReply({ status: 200, body: { summary: "It is on Accounts.", referenceIds: [], review: null,
+      destination: { node: primary.id, page: "accounts", control: "node.user.invite.role" } } }, { ...context, history: [] }))
+      .toEqual({ kind: "answer", text: "It is on Accounts.", target });
+  });
+
   it("renders an unknown, stale or done proposal without a card", () => {
     expect(render(h(AskReview, { ...base, state: "open", actions, proposal: { action: "node.wipe", node: primary.id, inputs: {} } })))
       .toContain("This change cannot be prepared here.");
@@ -429,6 +443,11 @@ describe("Box strings and header (18.1)", () => {
     expect(askText("ar").t("admin.ask.title")).toBe("اسأل Ragon");
     expect(render(h("p", null, isolate(t("admin.ask.review.target", { node: mark }), "Node <1>"))))
       .toBe("<p>Target: <bdi>Node &lt;1&gt;</bdi></p>");
+    // The link button's label in a right-to-left language keeps the page name as its own isolated run.
+    expect(render(h("button", null, linkLabel(askText("en").t, "Accounts → Role")))).toBe("<button>Go to <bdi>Accounts → Role</bdi></button>");
+    const arabic = render(h("button", null, linkLabel(askText("ar").t, "Accounts → Role")));
+    expect(arabic).toContain("<bdi>Accounts → Role</bdi>");
+    expect(arabic).not.toContain("Go to");
     expect(shortcutKeys("MacIntel")).toBe("Option+Shift+A");
     expect(shortcutKeys("Win32")).toBe("Alt+Shift+A");
   });
@@ -449,7 +468,7 @@ describe("Box strings and header (18.1)", () => {
     const signal = new AbortController().signal;
     const kinds = await Promise.all(["Why is it red?", "Where is the invite role?", "Invite a user", "Which node?", "Run a shell command"]
       .map(question => answer.ask(question, { ...context, history: [] }, signal).then(reply => reply.kind)));
-    expect(kinds).toEqual(["answer", "destination", "proposal", "question", "refusal"]);
+    expect(kinds).toEqual(["answer", "answer", "proposal", "question", "refusal"]);
   });
 });
 
@@ -517,7 +536,7 @@ describe("answer adapter on the official Admin REST v1 (askAdmin, adminReference
     expect(calls.slice(0, 2)).toEqual([{ operation: "adminReference", inputs: { pageSize: 200 } },
       { operation: "adminReference", inputs: { pageSize: 200, pageToken: "p2" } }]);
     expect(await port.ask("where is the role?", ctx, new AbortController().signal))
-      .toEqual({ kind: "destination", text: "Here.", target: { area: "accounts", node: "primary", control: "node.user.invite.role" } });
+      .toEqual({ kind: "answer", text: "Here.", target: { area: "accounts", node: "primary", control: "node.user.invite.role" } });
     expect(calls.filter(call => call.operation === "adminReference")).toHaveLength(2);
     expect(calls.every(call => Object.keys(call).sort().join() === "inputs,operation")).toBe(true);
   });
@@ -561,7 +580,7 @@ describe("answer adapter on the official Admin REST v1 (askAdmin, adminReference
     const pointed = askReply({ status: 200, body: { summary: "No model is served.", referenceIds: ["fact.dashboard.served-model"], review: null,
       destination: { node: "second", page: "dashboard", control: "fact.dashboard.served-model" },
       citations: [{ ...cite, id: "fact.dashboard.served-model", value: "no model is served" }] } }, ctx, entries);
-    expect(pointed).toMatchObject({ kind: "destination", evidence: [{ area: "dashboard" }] });
+    expect(pointed).toMatchObject({ kind: "answer", text: "No model is served.", target: { area: "dashboard" }, evidence: [{ area: "dashboard" }] });
     expect(askReply({ status: 200, body: { summary: "Which?", clarify: "Which?", referenceIds: [], review: null, citations: [] } }, ctx, entries))
       .toEqual({ kind: "question", text: "Which?" });
   });
@@ -585,7 +604,7 @@ describe("answer adapter on the official Admin REST v1 (askAdmin, adminReference
     expect(ok({ summary: "Fine.", refused: "yes" })).toMatchObject({ kind: "answer" });
     // The route's destination names its node and page; a control on several pages goes where the route says.
     expect(ok({ summary: "Here.", referenceIds: ["backup.now"], destination: { node: "second", page: "dashboard", control: "backup.now" } }))
-      .toEqual({ kind: "destination", text: "Here.", target: { area: "dashboard", node: "second", control: "backup.now" } });
+      .toEqual({ kind: "answer", text: "Here.", target: { area: "dashboard", node: "second", control: "backup.now" } });
     expect(ok({ summary: "There.", destination: { node: "second", page: "constructor", control: "x" } })).toMatchObject({ kind: "refusal" });
     expect(ok({ summary: "There.", destination: { node: "second", page: "jobs", control: "a b" } })).toMatchObject({ kind: "refusal" });
     expect(ok({ summary: "Two problems.", citations: [

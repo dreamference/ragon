@@ -340,7 +340,7 @@ function AskPanelBody({ store, text, phone, area, node, model, field, row, close
   // Busy, down, failed, refused or unavailable: offer the local reference and the usual pages in place.
   const last = snap.turns.at(-1)?.reply as AskReply | { kind: "failed" } | undefined;
   const needsReference = modelState !== "ready" || last?.kind === "busy" || last?.kind === "down" || last?.kind === "failed"
-    || last?.kind === "refusal" || (last?.kind === "destination" && !resolve(last.target));
+    || last?.kind === "refusal" || (last?.kind === "answer" && last.target !== undefined && !resolve(last.target));
 
   return <div className="ask-body" data-ask-root data-testid="ask-panel" {...text.attributes}>
     {phone
@@ -392,14 +392,22 @@ function AskPanelBody({ store, text, phone, area, node, model, field, row, close
 }
 
 /**
- * The reply's outcome in the conformance vocabulary (rel11-ask-conf): answer, navigate, propose, clarify,
+ * The label of an answer's one page link, in the box's language: the page and control it opens, isolated as its own
+ * run (<bdi>) so an English page name keeps its order inside a right-to-left sentence.
+ */
+export function linkLabel(t: AskT, place: string): ReactNode {
+  return isolate(t("admin.ask.goTo", { place: mark }), place);
+}
+
+/**
+ * The reply's outcome in the conformance vocabulary (rel11-ask-conf): answer (with or without its one page link), propose, clarify,
  * refuse, unavailable (a place or action that does not resolve), busy, down (the model) or dismiss (a proposal a newer proposal superseded or the administrator dropped). `data-reply` keeps the raw kind.
  */
 export function replyCase(turn: Turn, resolve: (target: AskTarget) => unknown, transport: AdminTransport): string {
   const reply = turn.reply as AskReply | { kind: "failed" } | undefined;
   switch (reply?.kind) {
-    case "answer": return "answer";
-    case "destination": return resolve(reply.target) ? "navigate" : "unavailable";
+    // No navigate kind (owner ruling 2026-12-19): a link is part of an answer; one that does not resolve here is unavailable.
+    case "answer": return reply.target && !resolve(reply.target) ? "unavailable" : "answer";
     case "proposal": {
       if (turn.proposal === "discarded") return "dismiss";
       // A name or value the node's lists do not hold (a group that is not there) is a question back, not a place that is unavailable.
@@ -425,7 +433,7 @@ function Reply({ turn, t, resolve, go, send, transport, session, actions, openJo
     {turn.withheld && <p className="ask-note">{t("admin.ask.withheld")}</p>}
     {turn.cut && <p className="ask-note">{t("admin.ask.cut", { limit: limits.answerBytes })}</p>}
   </>;
-  const place = (target: AskTarget, testId: string, label: (place: string) => string) => {
+  const place = (target: AskTarget, testId: string, label: (place: string) => ReactNode) => {
     const resolved = resolve(target);
     if (!resolved) {
       return <p className="ask-note" data-testid="ask-unavailable">
@@ -447,11 +455,10 @@ function Reply({ turn, t, resolve, go, send, transport, session, actions, openJo
     })}</li>)}</ul> : null;
   switch (reply.kind) {
     case "answer":
-      return <>{said}{notes}{evidenceList(reply.evidence)}</>;
-    case "destination":
-      return <>{said}{notes}{evidenceList(reply.evidence)}{place(reply.target, "ask-destination", where => t("admin.ask.goTo", { place: where }))}</>;
+      return <>{said}{notes}{evidenceList(reply.evidence)}
+        {reply.target && place(reply.target, "ask-destination", where => linkLabel(t, where))}</>;
     case "refusal":
-      return <>{said}{notes}{reply.target ? place(reply.target, "ask-destination", where => t("admin.ask.goTo", { place: where }))
+      return <>{said}{notes}{reply.target ? place(reply.target, "ask-destination", where => linkLabel(t, where))
         : null}</>;
     case "question": {
       const choices = (reply.nodes ?? []).map(id => transport.nodes.find(item => item.id === id)).filter(item => item !== undefined);

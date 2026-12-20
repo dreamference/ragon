@@ -145,10 +145,13 @@ test("desktop panel: shortcut, focus return, roles, limits, untrusted text and t
     await leaked.getByText("Part of the answer looked like a secret and was withheld.").waitFor();
     assert.equal(await panel.getByText(/sk-ragon-/).count(), 0);
 
-    // Take me there: the destination is labelled from the page and focuses the field with a highlight.
+    // An answer with its one page link (no navigate kind): the words, then a button labelled from the page;
+    // the page does not change until the button is pressed, which focuses the field with a highlight.
     const there = await ask(page, "Where is the invite role setting?");
-    assert.equal(await there.getAttribute("data-kind"), "navigate");
-    assert.equal(await there.getAttribute("data-reply"), "destination");
+    assert.equal(await there.getAttribute("data-kind"), "answer");
+    assert.equal(await there.getAttribute("data-reply"), "answer");
+    await there.getByText("The invite role is on Accounts.").waitFor();
+    assert.equal(await page.locator("[data-ask-highlight]").count(), 0, "Ask never changes the page by itself");
     await there.getByRole("button", { name: "Go to Accounts → Role" }).click();
     await page.getByRole("heading", { name: "Accounts on Primary" }).waitFor();
     await page.locator("[data-ask-highlight]").waitFor();
