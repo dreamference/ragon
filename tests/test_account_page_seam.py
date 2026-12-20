@@ -109,18 +109,24 @@ def test_a_name_that_cannot_be_revoked_from_the_page_is_not_minted():
 
 @pytest.mark.skipif(NODE is None, reason="node is not installed")
 def test_legacy_dot_only_key_names_are_revoked_one_by_one_from_the_page():
-    """Audit row 21: each Revoke button of a key named `.`, `..` or `...` sends a path a browser keeps, and revokes that key."""
+    """Audit row 21: each legacy dot-only key is revoked from its own Account button."""
     names = [".", "..", "...", "a.b"]
     path = {".": "~1", "..": "~2", "...": "...", "a.b": "a.b"}
     answers = {"GET " + V1: {"username": "t-alice", "role": "user"}}
     for i, name in enumerate(names):
         live = names[i:]
-        answers["GET " + V1 + "/keys"] = {"keys": [{"name": n, "created": 1, "last_use": 0} for n in live]}
+        answers["GET " + V1 + "/keys"] = {
+            "keys": [{"name": n, "created": 1, "last_use": 0} for n in live]
+        }
         answers["DELETE " + V1 + "/keys/" + path[name]] = {"changed": True}
         page = run_page(answers, "signal", click_rows=[["keys", 0]])
         assert [r[0] for r in page["keys"]] == live
         assert page["disabled"] == [False] * len(live)
-        deletes = [(s["path"], s["headers"]["Admin-Confirm-Target"]) for s in page["sent"] if s["method"] == "DELETE"]
+        deletes = [
+            (s["path"], s["headers"]["Admin-Confirm-Target"])
+            for s in page["sent"]
+            if s["method"] == "DELETE"
+        ]
         assert deletes == [(V1 + "/keys/" + path[name], name)]
 
 
@@ -129,5 +135,9 @@ def test_the_service_revokes_legacy_dot_only_names_the_page_names(oauth, store, 
     for name in (".", "..", "..."):
         store.mint_key("t-alice", name)
     for name in (".", "..", "..."):
-        assert call(oauth, "DELETE", "/ragon/v1/users/me/keys/" + name, token) == (200, {}, {"revoked": 1})
+        assert call(oauth, "DELETE", "/ragon/v1/users/me/keys/" + name, token) == (
+            200,
+            {},
+            {"revoked": 1},
+        )
     assert call(oauth, "GET", "/ragon/v1/users/me/keys", token)[2] == {"keys": []}
