@@ -93,8 +93,10 @@ def test_a_failed_chmod_without_fchmod_leaves_the_old_file_and_no_staging(
     path.write_text('{"old": true}')
     path.chmod(0o640)
     monkeypatch.delattr(os, "fchmod")
-    with mock.patch.object(Path, "chmod", side_effect=PermissionError("no")):
-        with pytest.raises(PermissionError):
-            ConfigFileStorageManager.save_config_dict(path, {"new": 1})
+    with (
+        mock.patch.object(Path, "chmod", side_effect=PermissionError("no")),
+        pytest.raises(PermissionError),
+    ):
+        ConfigFileStorageManager.save_config_dict(path, {"new": 1})
     assert path.read_text() == '{"old": true}'
     assert list(tmp_path.glob(".*.tmp")) == []
