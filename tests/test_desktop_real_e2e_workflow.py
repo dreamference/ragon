@@ -43,7 +43,17 @@ def test_the_step_runs_the_real_spec_on_the_made_package_under_the_sandbox_profi
     # Five specs, all must pass; a skip is a failure.
     expected = len(re.findall(r"^\s*test\(", (E2E / "real-app.e2e.ts").read_text(), re.M))
     assert f"{expected} passed" in script
-    assert "skipped" in script
+    # The guard is a command, not the words of an echo: a grep that fails the step on a skip or a failure.
+    assert re.search(r"^\s*if grep -Eq '\^ \+\[0-9\]\+ \(skipped\|failed\)' e2e-real\.log; then .*exit 1", script, re.M), script
+    assert re.search(r"^\s*grep -Eq '\^ \+" + f"{expected}" + r" passed' e2e-real\.log \|\| .*exit 1", script, re.M), script
+
+
+def test_the_stand_in_run_leaves_the_packaged_app_specs_to_their_own_step():
+    # Otherwise the earlier "Electron e2e specs" step reports them skipped and its skip guard fails the job.
+    config = (E2E / "playwright.config.ts").read_text()
+    assert re.search(r'testIgnore:\s*process\.env\.RAGON_REAL_E2E === "1" \? \[\] : /real-app', config)
+    step = next(s for s in desktop_steps() if s.get("name") == "Electron e2e specs")
+    assert "RAGON_REAL_E2E" not in step.get("env", {}) and "RAGON_REAL_E2E" not in step["run"]
 
 
 def test_the_fuse_spec_names_every_fuse_forge_flips():
