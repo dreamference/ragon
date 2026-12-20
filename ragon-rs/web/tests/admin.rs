@@ -1393,6 +1393,9 @@ async fn the_unversioned_route_requires_and_accepts_confirm_on_pair_codes() {
     let env = env("x12-pair-code", true, &[]).await;
     real_step_up(&env);
     let mut nonce = 1;
+    // Stand-in runner: this test covers only the web server's confirm/step-up gating. On a real node
+    // `AdminRunner` greys these actions (secret output, no handler); tests/test_admin_exec.py
+    // `test_rest_pair_code_actions_match_the_real_runner_refusal` pins that list to the real runner.
     for action in ["signal.pair-code", "chat.pair-code"] {
         let admin_inputs = json!({ "user": "boss", "ttl": "1h" });
         let confirm = json!({ "action": action, "nodeId": N1, "target": N1 });
