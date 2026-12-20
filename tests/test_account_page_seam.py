@@ -171,9 +171,11 @@ def test_sign_out_click_revokes_the_session_at_the_real_service_and_clears_the_p
     assert probe["removed"] == [] and probe["reloads"] == 0
     sent = [s for s in probe["sent"] if s["path"] == V1 + ":sign-out"]
     assert len(sent) == 1
-    # Step 2: the web server's handler (surfaces.rs account:sign-out) relays the body as a form to
-    # /oauth/revoke and answers {"state": "signed_out"} on success, an error otherwise; here the real
-    # accounts service decides, and the page is given that answer.
+    # Step 2: the web server's handler is the `revokeRefresh` operation (ragon-rs/web/src/admin/surfaces.rs,
+    # POST /account:sign-out). It is Rust and is NOT run here: this test stands in for it by relaying the body
+    # as a form to /oauth/revoke and answering {"state": "signed_out"} on success, an error otherwise
+    # (the same mapping as the Rust code); the real accounts service decides the revoke, and the page is
+    # given that answer. A Rust-side test of the handler itself still needs a build host (see the PR notes).
     status, _, body = post_form(oauth, "/oauth/revoke", {"token": sent[0]["body"]["token"]})
     assert (status, body) == (200, {})
     answer = {"state": "signed_out"} if status == 200 else {"error": {"code": "accounts_unavailable"}}
