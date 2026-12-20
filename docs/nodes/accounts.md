@@ -4,6 +4,9 @@ Every Ragon node asks you to sign in before it answers. One node of your network
 keeps the accounts; every other node, a **secondary**, asks the primary. You sign in once per
 machine and `ragon` remembers it.
 
+The primary is also the only node that serves the [web UI](../apps/web.md#several-nodes-the-page-is-on-the-primary):
+a secondary's web address sends your browser on to the primary's page.
+
 ## First sign-in
 
 The first time you start `ragon` after the 0.9.9 upgrade, a one-line note says that Ragon now has

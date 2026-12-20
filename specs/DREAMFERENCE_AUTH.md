@@ -325,6 +325,7 @@ Any other unknown path gets the vendor's 404 error JSON: `{"error": {"message": 
 - A secondary **pins** the primary's node id in its node config (`[node] primary = "<node id>"`). It uses the advertisement only to find the primary's address; an advertisement with another id is ignored.
 - `ragon-admin node primary` shows the choice; `ragon-admin node primary <node id>` changes it. On the primary itself, `ragon-admin node primary --self` makes the node the primary.
 - Setting a node up (as primary, or when it pins a primary) creates its service account on the primary (§13).
+- Only the primary serves the web UI (owner 2026-12-20, [ASK](./DREAMFERENCE_RAGON_ASK.md) §4.6): a secondary's `ragon web` sends every browser to the primary's page, found by the pinned id at each request.
 
 **The upgrade to 0.9.9.** The coordinator makes one node the primary and every other node a secondary (owner 2026-11-19); that is an operations step, not product code. During development a test primary and a test secondary are used, and the test primary's store is wiped before the real primary is set (§17).
 

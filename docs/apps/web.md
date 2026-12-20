@@ -26,6 +26,16 @@ can differ.
 
 When signed in with an `admin` account, the top bar shows **Ask / Work / Admin**: Admin opens the fleet dashboard, durable jobs, node and account controls, sidecars and the air-gap switch, TLS key and certificate inventory, and scrubbed support bundles. See [Admin mode](admin.md).
 
+### Several nodes: the page is on the primary
+
+With more than one node, only the **primary** (the node that keeps the accounts, see
+[Accounts](../nodes/accounts.md)) serves the web UI, and project folders made through it live there.
+Opening any other node's address, or an old bookmark of it, sends your browser on to the same page on
+the primary; that node serves nothing else. `ragon web open` on such a node opens the primary's page,
+and `ragon web status` there says where it is. If the primary cannot be found on the network, the
+other node says so in one line. Work started from the primary's page can still run on another node.
+A single node, and the desktop app on any machine, are unchanged.
+
 ### A phone or another computer
 
 On a node (`ragon-admin node enable`, which also starts `ragon web` on the local network), other
