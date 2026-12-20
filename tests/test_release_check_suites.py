@@ -230,10 +230,23 @@ def test_the_call_sites_run_the_whole_script_and_keep_its_exit() -> None:
     )
 
 
-def test_the_launcher_accounts_suite_is_in_the_gate_requires_the_candidate_and_fails_on_skips(tmp_path: Path) -> None:
+def test_the_launcher_accounts_suite_is_in_the_gate_requires_the_candidate_and_fails_on_skips(
+    tmp_path: Path,
+) -> None:
     suite = next(s for s in rcs.SUITES if s.name == "launcher-accounts")
     assert suite.targets == ("tests/test_accounts_cli_binary.py",)
     assert rcs.unarmed(suite, {}) == ["RAGON_E2E_RAGON"]
     assert suite.sets["RAGON_E2E_REQUIRE"] == "1"
     assert "RAGON_E2E_RAGON" in rcs.CANDIDATE_BINARIES
     assert "skipped" in (rcs.verdict(suite, [], _counts(tmp_path, 4, 4, 0), 0) or "")
+
+
+def test_the_unpack_step_exports_the_candidate_for_the_accounts_suite_before_the_gate() -> None:
+    steps = yaml.safe_load(
+        (ROOT / ".github" / "workflows" / "release-check-suites.yml").read_text()
+    )["jobs"]["suites"]["steps"]
+    names = [step.get("name", "") for step in steps]
+    unpack = steps[names.index("Unpack the candidate")]
+    assert "RAGON_E2E_RAGON=$RUNNER_TEMP/candidate/ragon" in unpack["run"]
+    assert '>> "$GITHUB_ENV"' in unpack["run"]
+    assert names.index("Unpack the candidate") < names.index("Env-gated suites, switched on")

@@ -13,7 +13,6 @@ import json
 import os
 import subprocess
 import threading
-from pathlib import Path
 
 import pytest
 
@@ -23,7 +22,9 @@ RAGON = os.environ.get("RAGON_E2E_RAGON", "")
 REQUIRED = os.environ.get("RAGON_E2E_REQUIRE") == "1"
 pytestmark = [
     pytest.mark.installed_binary,
-    pytest.mark.skipif(not RAGON and not REQUIRED, reason="needs RAGON_E2E_RAGON (the candidate ragon)"),
+    pytest.mark.skipif(
+        not RAGON and not REQUIRED, reason="needs RAGON_E2E_RAGON (the candidate ragon)"
+    ),
 ]
 PASSWORD = "first-password-long-enough"
 
@@ -46,22 +47,38 @@ def stack(tmp_path):
     oauth.password_grant = recording
     service = AccountsService.server(oauth, port=0)
     threading.Thread(target=service.serve_forever, daemon=True).start()
-    yield {"store": store, "url": f"http://127.0.0.1:{service.server_address[1]}", "tmp": tmp_path, "grants": grants}
+    yield {
+        "store": store,
+        "url": f"http://127.0.0.1:{service.server_address[1]}",
+        "tmp": tmp_path,
+        "grants": grants,
+    }
     service.shutdown()
+    service.server_close()
 
 
 def ragon(stack, home, *args, stdin=""):
     """Runs the candidate launcher with its own home, pinned to the test accounts service."""
     path = stack["tmp"] / home
     path.mkdir(exist_ok=True)
-    env = dict(os.environ, HOME=str(stack["tmp"]), CODEX_HOME=str(path), RAGON_HOME=str(path), DREAMFERENCE_VLLM_HOST=stack["url"])
+    env = dict(
+        os.environ,
+        HOME=str(stack["tmp"]),
+        CODEX_HOME=str(path),
+        RAGON_HOME=str(path),
+        DREAMFERENCE_VLLM_HOST=stack["url"],
+    )
     for name in ("RAGON_NODE", "RAGON_API_KEY", "OPENAI_API_KEY"):
         env.pop(name, None)
-    return subprocess.run([RAGON, *args], input=stdin, capture_output=True, text=True, env=env, timeout=90)
+    return subprocess.run(
+        [RAGON, *args], input=stdin, capture_output=True, text=True, env=env, timeout=90
+    )
 
 
 def sign_in(stack, home, password=PASSWORD):
-    return ragon(stack, home, "login", "--username", "alice", "--password-stdin", stdin=password + "\n")
+    return ragon(
+        stack, home, "login", "--username", "alice", "--password-stdin", stdin=password + "\n"
+    )
 
 
 def tokens_of(stack, home):
@@ -111,12 +128,28 @@ def test_plain_logout_ends_only_its_own_session_then_logout_all_ends_the_rest(st
     (second,) = tokens_of(stack, "two")
     (third,) = tokens_of(stack, "three")
     assert ragon(stack, "one", "logout").returncode == 0
-    assert not stack["store"].refresh_token_valid(first)  # revoked at the service, not only forgotten
-    assert stack["store"].refresh_token_valid(second)  # other machines' sessions are untouched by a plain logout
+    assert not stack["store"].refresh_token_valid(
+        first
+    )  # revoked at the service, not only forgotten
+    assert stack["store"].refresh_token_valid(
+        second
+    )  # other machines' sessions are untouched by a plain logout
     assert stack["store"].refresh_token_valid(third)
     assert ragon(stack, "two", "logout", "--all").returncode == 0
     assert not stack["store"].refresh_token_valid(second)
-    assert not stack["store"].refresh_token_valid(third)  # --all reached the session of another home
+    assert not stack["store"].refresh_token_valid(
+        third
+    )  # --all reached the session of another home
+
+
+def spoil(node):
+    """Marks every access token in a parsed credential file as expired."""
+    if isinstance(node, dict):
+        for key in list(node):
+            if key == "access_token" and isinstance(node[key], str):
+                node[key] = "expired"
+            else:
+                spoil(node[key])
 
 
 def test_the_launcher_keeps_the_successor_across_two_refreshes(stack):
@@ -124,17 +157,11 @@ def test_the_launcher_keeps_the_successor_across_two_refreshes(stack):
     (original,) = tokens_of(stack, "home")
     seen = [original]
     for _ in range(2):
-        for file in (stack["tmp"] / "home").glob("*.json"):  # an expired access token makes the next call refresh
+        for file in (stack["tmp"] / "home").glob(
+            "*.json"
+        ):  # an expired access token makes the next call refresh
             text = file.read_text()
             data = json.loads(text)
-
-            def spoil(node):
-                if isinstance(node, dict):
-                    for key in list(node):
-                        if key == "access_token" and isinstance(node[key], str):
-                            node[key] = "expired"
-                        else:
-                            spoil(node[key])
 
             spoil(data)
             file.write_text(json.dumps(data))
