@@ -273,4 +273,14 @@ def test_the_release_job_takes_the_staged_tarball_before_the_checks():
 def test_the_packer_is_given_the_sidecar_runtime():
     # Row 11: without --sidecars the tarball had no sidecars/ and Mac nodes lost all three daemons.
     assert "--sidecars sidecars-bundle" in step("Build and pack the engine")["run"]
-    assert "python/bin/python3" in step("Sidecar runtime")["run"]
+
+
+def test_the_sidecar_runtime_is_built_before_the_packer_takes_it():
+    # The bundle has no other producer: the packer's --sidecars directory comes from this step.
+    names = [s.get("name") for s in steps()]
+    producer, packer = "Sidecar runtime", "Build and pack the engine"
+    assert names.index(producer) < names.index(packer)
+    run = step(producer)["run"]
+    assert "scripts/mac_sidecars_bundle.py" in run
+    assert "--out sidecars-bundle" in run
+    assert "--sidecars sidecars-bundle" in step(packer)["run"]

@@ -465,6 +465,10 @@
 /ragon-rs/src/host_safety_macos.rs               @dreamference/nodes
 /scripts/mac_engine_tarball.py                  @dreamference/nodes
 /tests/test_mac_engine_tarball.py               @dreamference/nodes
+/scripts/mac_sidecars_bundle.py                   @dreamference/nodes
+/scripts/mac_sidecars/pins.json                   @dreamference/nodes
+/scripts/mac_sidecars/requirements.txt            @dreamference/nodes
+/tests/test_mac_sidecars_bundle.py                @dreamference/nodes
 /scripts/auth_e2e.sh                             @dreamference/nodes @dreamference/security
 /scripts/auth_e2e_node.py                        @dreamference/nodes @dreamference/security
 /scripts/placement_box_proof.py                  @dreamference/nodes

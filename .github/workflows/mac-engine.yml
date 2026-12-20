@@ -133,9 +133,10 @@ jobs:
       # Builds the Metal ragon-serve, bundles the libraries it loads, signs them (ad hoc, or with the
       # identity import_identity.sh put in MAC_SIGN_IDENTITY), packs and verifies the tarball, and
       # writes its SHA256SUMS line beside it.
+      # The sidecar runtime the tarball carries as sidecars/ (pinned CPython + hash-pinned wheels +
+      # SearXNG + the daemons' modules); the packer below refuses a missing or incomplete one.
       - name: Sidecar runtime
-        run: |
-          test -x sidecars-bundle/python/bin/python3 || { echo "::error::sidecars-bundle/python/bin/python3 is missing: the Mac node tarball must carry the sidecars."; exit 1; }
+        run: python3 scripts/mac_sidecars_bundle.py --out sidecars-bundle
       - name: Build and pack the engine
         env:
           CMAKE_GENERATOR: Ninja

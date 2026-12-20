@@ -1,0 +1,6 @@
+{
+  "searxng": {
+    "url": "https://github.com/searxng/searxng/archive/d32e8c0b9d3457cb8fac222ab7696fe0dd1a7504.tar.gz",
+    "sha256": "d5040481f9a86afb5e50f22d9c2c887677b3a124e50a35c7488d07abaa9975e7"
+  }
+}
