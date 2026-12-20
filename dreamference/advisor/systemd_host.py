@@ -2,6 +2,8 @@
 
 import subprocess
 
+from dreamference.advisor.system import check_target
+
 
 class SystemdHost:
     """The real host: systemctl."""
@@ -20,7 +22,7 @@ class SystemdHost:
     def set_default_target(self, target: str) -> None:
         """Sets it through sudo systemctl."""
         subprocess.run(
-            ["sudo", "-n", "systemctl", "set-default", target],
+            ["sudo", "-n", "systemctl", "set-default", "--", check_target(target)],
             check=True,
             timeout=60,
         )

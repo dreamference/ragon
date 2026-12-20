@@ -1,6 +1,8 @@
 """`ragon-admin advisor {setup,status,remove,text-only}` against a stub engine and injected seams."""
 
 import hashlib
+import json
+import shutil
 import subprocess
 from collections.abc import Iterable
 from pathlib import Path
@@ -13,6 +15,7 @@ from dreamference.advisor import (
     LinkReading,
     ManifestEntry,
     StubAdvisorEngine,
+    SystemdHost,
 )
 from dreamference.cli.advisor_command import AdvisorCommand
 
@@ -266,3 +269,79 @@ def test_status_does_not_need_systemctl(env, capsys):
     capsys.readouterr()
     assert run(env, "status") == 0
     assert "text-only: unknown" in capsys.readouterr().out
+
+
+def _write_state(env, text: str) -> None:
+    env.root.mkdir(parents=True, exist_ok=True)
+    (env.root / "state.json").write_text(text, encoding="utf-8")
+
+
+@pytest.mark.parametrize("target", ["--now", "-x", "../etc.target", "a b.target", "x.service"])
+def test_a_bad_saved_target_never_reaches_the_host(env, target, capsys):
+    _write_state(env, json.dumps({"installed": True, "previous_target": target}))
+    assert run(env, "text-only", "off") == 1
+    assert env.system.sets == []
+    assert "❌" in capsys.readouterr().out
+
+
+def test_the_real_host_ends_option_parsing_and_rejects_bad_names(monkeypatch):
+    calls: list[list[str]] = []
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: calls.append(cmd))
+    SystemdHost().set_default_target("graphical.target")
+    assert calls == [["sudo", "-n", "systemctl", "set-default", "--", "graphical.target"]]
+    with pytest.raises(RuntimeError):
+        SystemdHost().set_default_target("--now")
+    assert len(calls) == 1
+
+
+def test_the_state_file_is_private(env):
+    run(env, "setup", "--half", "0", "--peer", "p")
+    assert (env.root / "state.json").stat().st_mode & 0o777 == 0o600
+
+
+def test_purge_failure_is_reported_not_swallowed(env, monkeypatch, capsys):
+    run(env, "setup", "--half", "0", "--peer", "p")
+
+    def boom(path):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(shutil, "rmtree", boom)
+    capsys.readouterr()
+    assert run(env, "remove", "--purge") == 1
+    out = capsys.readouterr().out
+    assert "denied" in out and "was deleted" not in out
+    assert model_files(env)
+
+
+def test_purge_with_no_model_directory_succeeds(env):
+    assert run(env, "remove", "--purge") == 0
+
+
+def test_switching_halves_drops_the_other_halfs_weights(env):
+    run(env, "setup", "--half", "0", "--peer", "p")
+    assert run(env, "setup", "--half", "1", "--peer", "p") == 0
+    names = {p.relative_to(env.root / "model").as_posix() for p in model_files(env)}
+    assert names == {"half1/w.bin", "common/tok.json"}
+
+
+@pytest.mark.parametrize("text", ["[]", "3", "null", "{bad", '{"installed": "yes"}', '{"half": "0"}'])
+def test_a_damaged_state_file_is_reported_without_a_traceback(env, text, capsys):
+    _write_state(env, text)
+    assert run(env, "status") == 1
+    out = capsys.readouterr().out
+    assert "damaged" in out and "Traceback" not in out
+
+
+def test_a_later_file_failing_says_what_was_kept(tmp_path, capsys):
+    env = AdvisorEnv(
+        root=tmp_path / "advisor",
+        engine=StubAdvisorEngine(),
+        source=FakeSource(corrupt="common/tok.json"),
+        system=FakeSystem(),
+        probe=FakeProbe(),
+    )
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
+    out = capsys.readouterr().out
+    assert "Nothing was kept" not in out and "failed file was discarded" in out
+    names = {p.relative_to(env.root / "model").as_posix() for p in model_files(env)}
+    assert names == {"half0/w.bin"}

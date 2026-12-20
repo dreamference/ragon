@@ -8,7 +8,7 @@ from dreamference.advisor.link import LinkMeasure
 from dreamference.advisor.model_hash_error import ModelHashError
 from dreamference.advisor.state import AdvisorState
 from dreamference.advisor.store import ModelStore
-from dreamference.advisor.system import TEXT_TARGET
+from dreamference.advisor.system import TEXT_TARGET, check_target
 
 OFF_HINT = "ragon-admin advisor text-only off"
 
@@ -37,7 +37,7 @@ class AdvisorService:
         try:
             fetched = self.store.fetch(self.env.source, half)
         except ModelHashError as error:
-            self.say(f"❌ Model download refused: {error}. Nothing was kept.")
+            self.say(f"❌ Model download refused: {error}. The failed file was discarded; files already verified were kept.")
             return 1
         what = f"fetched {len(fetched)} file(s)" if fetched else "already here, hashes match"
         self.say(f"Model half {half}: {what}.")
@@ -75,7 +75,7 @@ class AdvisorService:
                 f"memory. It takes effect at the next boot. To undo: {OFF_HINT}"
             )
         elif state.previous_target:
-            system.set_default_target(state.previous_target)
+            system.set_default_target(check_target(state.previous_target))
             state.previous_target = None
             self.say("The desktop will load again at the next boot.")
         else:

@@ -71,7 +71,19 @@ class ModelStore:
                 continue
             self._download(source, entry, path)
             fetched.append(entry.name)
+        self._prune(source, half)
         return fetched
+
+    def _prune(self, source: ModelSource, half: int) -> None:
+        """Deletes stored files that this half does not need (the other half's weights)."""
+        keep = {self._path(e) for e in self.wanted(source, half)}
+        if not self.dir.is_dir():
+            return
+        for path in sorted(self.dir.rglob("*"), reverse=True):
+            if path.is_file() and path.resolve() not in keep:
+                path.unlink()
+            elif path.is_dir() and not any(path.iterdir()):
+                path.rmdir()
 
     def present(self) -> bool:
         """True when any model file is stored."""
@@ -82,5 +94,8 @@ class ModelStore:
         return sum(p.stat().st_size for p in self.dir.rglob("*") if p.is_file())
 
     def purge(self) -> None:
-        """Deletes the stored model."""
-        shutil.rmtree(self.dir, ignore_errors=True)
+        """Deletes the stored model; an absent directory is fine, any other error is raised."""
+        try:
+            shutil.rmtree(self.dir)
+        except FileNotFoundError:
+            pass
