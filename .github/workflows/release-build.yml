@@ -516,6 +516,15 @@ jobs:
             CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target-standalone" \
               ~/.cargo/bin/cargo test --release --manifest-path "$src/$crate/Cargo.toml"
           done
+      # Audit row 155: the desk PATH reaches a sandboxed shell. Without RAGON_SANDBOX_TEST the test above
+      # returns ok having run nothing; here it runs against the ragon this job built, and the release
+      # gate turns a missing binary or python3 into a failure.
+      - name: Desk sandbox PATH against the built ragon
+        run: |
+          export RAGON_SANDBOX_TEST="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          test -x "$RAGON_SANDBOX_TEST"
+          RAGON_RELEASE_GATE=1 CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target-standalone" \
+            ~/.cargo/bin/cargo test --release --manifest-path "$HOME/.cache/dreamference/ragon-codex/src/codex-rs/ragon/desk/Cargo.toml" --test sandbox_shell -- --nocapture
       # The four leaf crates no workspace member depends on: they inherit the Codex workspace's
       # package settings, so they build only as members of it. The build and the steps above are
       # done, so this step lists them as members of the export's workspace (the lockfile may gain
