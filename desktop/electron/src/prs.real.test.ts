@@ -4,7 +4,7 @@
 // PATH), pointed at a host that does not exist so nothing reaches GitHub, and keeps gh's stderr: the
 // call fails at the network, but not before `gh` has parsed its flags and its `--json` field list,
 // and a flag or field that this `gh` does not know is refused there ("unknown flag", "Unknown JSON
-// field"). Absent `gh`: skipped, unless RAGON_REQUIRE_REAL=1 (the release check), where it fails.
+// field"). Absent `gh`: skipped, unless RAGON_REQUIRE_REAL=1 (opt-in; no workflow sets it yet), where it fails.
 
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";

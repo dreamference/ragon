@@ -58,8 +58,9 @@ describe("the agent message board", () => {
 
 // The schema above is a copy of the extension's `SCHEMA` constant. Where the patched Codex source is
 // at hand (RAGON_CODEX_SRC, else the repository's sibling `codex/` checkout) it is compared with the
-// copy, so a column the extension adds or renames fails here; the release check sets
-// RAGON_REQUIRE_REAL=1, and there a missing source fails instead of skipping.
+// copy, so a column the extension adds or renames fails here; with
+// RAGON_REQUIRE_REAL=1 a missing source fails instead of skipping (no workflow sets it yet, and
+// release-build.yml has no Codex source here, so this test skips there).
 describe("the board's schema copy", () => {
   it("is the extension's SCHEMA", (context) => {
     const candidates = [process.env.RAGON_CODEX_SRC, path.resolve(__dirname, "../../../codex"), path.resolve(__dirname, "../../../../codex")].filter((dir): dir is string => !!dir);

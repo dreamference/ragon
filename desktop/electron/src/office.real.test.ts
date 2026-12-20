@@ -3,7 +3,7 @@
 // /tmp and /run and the unshared network of `conversionCommand`. `office.test.ts` runs a five-line
 // bash script that ignores every flag but `--outdir`; a flag LibreOffice does not take, or a
 // sandbox it cannot start in (Ubuntu's AppArmor user-namespace rule), only shows here. Linux only,
-// where both are installed; `RAGON_REQUIRE_REAL=1` (the release check's Linux QA box) makes their
+// where both are installed; `RAGON_REQUIRE_REAL=1` (opt-in; no workflow sets it yet) makes their
 // absence a failure instead of a skip.
 
 import fs from "node:fs";
