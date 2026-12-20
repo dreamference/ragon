@@ -177,6 +177,19 @@ jobs:
             "$RAGON_BIN/ragon-automations" --help | head -3
           fi
           file "$RAGON_BIN/ragon"
+      # Audit row 155: the desk python must come first in a real Seatbelt sandbox. The release gate
+      # turns a missing ragon or python3 into a failure, never a skip. Only `sh -c` is asserted on
+      # macOS (a login shell rebuilds PATH with /usr/bin first). Windows has its own #[cfg(windows)]
+      # test in sandbox_shell.rs, not run by this step.
+      - name: Test the desk PATH in a real sandbox
+        if: runner.os == 'macOS'
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cache="$(python -c 'from dreamference.runner.codex_branded_builder import BUILD_CACHE_DIR as C; print(C)')"
+          export RAGON_SANDBOX_TEST="$RAGON_BIN/ragon"
+          test -x "$RAGON_SANDBOX_TEST"
+          RAGON_RELEASE_GATE=1 CARGO_TARGET_DIR="$cache/target-standalone" \
+            cargo test --release --manifest-path "$cache/src/codex-rs/ragon/desk/Cargo.toml" --test sandbox_shell -- --nocapture
       # /airgapped on reaches macOS commands only through Seatbelt, which Codex configures from
       # sandbox_workspace_write.network_access when ragon starts (ragon-rs/src/airgapped.rs). This
       # checks that rule on the real thing: the same command, with and without network.
