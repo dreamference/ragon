@@ -410,10 +410,8 @@ class AccountsStore:
         ).fetchone()
         if row is None or row["service"]:
             # The same hashing work as a human account, so the time does not name the usernames.
-            try:
+            with contextlib.suppress(VerificationError, InvalidHashError):
                 self._hasher.verify(self._dummy_hash(), password)
-            except (VerificationError, InvalidHashError):
-                pass
             return None
         try:
             self._hasher.verify(row["password_hash"], password)
