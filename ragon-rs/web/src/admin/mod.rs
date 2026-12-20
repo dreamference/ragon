@@ -30,6 +30,7 @@ pub mod keys;
 mod lock;
 pub mod openapi;
 mod operations;
+pub mod native_runner;
 pub mod placement;
 pub mod ratelimit;
 pub mod registry;
