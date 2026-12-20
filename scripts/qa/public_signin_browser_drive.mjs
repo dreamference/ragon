@@ -45,7 +45,7 @@ async function submit(who, password) {
 
 try {
   // A route before sign-in is refused, with nothing in the answer.
-  for (const path of ["/auth/sessions", "/api/monitor/notices", "/index.html"]) {
+  for (const path of ["/auth/sessions", "/api/airgapped", "/api/monitor/notices", "/index.html"]) {
     const r = await page.goto(origin + path);
     const body = await r.text();
     check(`before sign-in ${path} is refused`, r.status() === 401 && body === "", `status=${r.status()} bytes=${body.length}`);
@@ -96,8 +96,8 @@ try {
   const app = await page.goto(origin + "/");
   check("app: the address serves the node's page to the session", app.status() === 200 && new URL(page.url()).pathname === "/" && (await page.locator("form#signin").count()) === 0,
     `status=${app.status()} url=${page.url()} title=${await page.title()}`);
-  const api = await fetchStatus("/api/monitor/notices");
-  check("app: an API route refused before sign-in now reaches the node's router", api !== 401, `status=${api}`);
+  const api = await fetchStatus("/api/airgapped");
+  check("app: an API route of the node's router answers the session", api === 200, `status=${api}`);
   const sessions = await page.evaluate(async () => {
     const r = await fetch("/auth/sessions", { credentials: "same-origin" });
     return { status: r.status, body: r.ok ? await r.json() : null };
@@ -109,7 +109,7 @@ try {
   await Promise.all([page.waitForURL(`${origin}/auth/signin`), page.click("#submit")]);
   await page.goto(origin + "/");
   const after = await fetchStatus("/auth/sessions");
-  const apiAfter = await fetchStatus("/api/monitor/notices");
+  const apiAfter = await fetchStatus("/api/airgapped");
   check("signed out: the address leads to sign-in and the session is gone", new URL(page.url()).pathname === "/auth/signin" && after === 401 && apiAfter === 401 && !(await cookie()),
     `url=${page.url()} sessions=${after} api=${apiAfter}`);
 } catch (error) {
