@@ -790,12 +790,20 @@ impl Desk {
 
     /// Interrupts the caller's wipe without changing their first review. Returns the affected ID
     /// and whether it belongs to an open wipe rather than to the first review.
-    pub(super) fn withdraw_wipe(&mut self, session: &str, user_id: &str, now: u64) -> Option<(String, bool)> {
+    pub(super) fn withdraw_wipe(
+        &mut self, session: &str, user_id: &str, selected: &str, pending_id: &str, now: u64,
+    ) -> Option<(String, bool)> {
         if !self.holds_group_then_wipe(session, user_id, now) {
             return None;
         }
         let sequence = self.group_then_wipe.get_mut(session)?;
+        if sequence.selected != selected {
+            return None;
+        }
         if let GroupThenWipeStage::Wipe { review, .. } = &sequence.stage {
+            if review.id != pending_id {
+                return None;
+            }
             let id = review.id.clone();
             if self.tickets.get(&id).is_some_and(|ticket| ticket.used.is_some()) {
                 return None;
@@ -804,7 +812,7 @@ impl Desk {
             self.group_then_wipe.remove(session);
             return Some((id, true));
         }
-        if sequence.withdrawn {
+        if sequence.withdrawn || sequence.first.id != pending_id {
             return None;
         }
         sequence.withdrawn = true;

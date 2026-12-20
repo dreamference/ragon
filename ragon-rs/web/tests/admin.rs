@@ -4028,7 +4028,7 @@ async fn row_73_chat_drops_deferred_wipe(label: &str, question: &str, group_done
         confirm_row_73_group(&env, review).await;
     }
     let reply = row_73_answer(&env, json!({
-        "node": N2, "page": "accounts", "pendingReview": if group_done { "none" } else { id },
+        "node": N2, "page": "accounts", "pendingReview": id,
         "question": question
     })).await;
     if !group_done {
@@ -4087,23 +4087,69 @@ async fn row_73_open_wipe_can_be_cancelled_after_the_group_row_disappears() {
 }
 
 #[tokio::test]
-async fn row_73_chat_drops_the_wipe_even_without_a_matching_card_in_view() {
-    for (node, pending) in [(N1, "current"), (N2, "none")] {
-        let (model, _) = local_model(r#"{"answer":"The node is ready."}"#).await;
-        let env = env_with_model(&format!("row73-interruption-{pending}"), true, &[], Some(model)).await;
-        with_lists(&env);
-        let first = row_73_answer(&env, group_then(ROW_73)).await;
-        let id = first["review"]["id"].as_str().unwrap();
+async fn row_73_wrong_context_chat_does_not_drop_the_deferred_wipe() {
+    let (model, _) = local_model(r#"{"answer":"The node is ready."}"#).await;
+    let env = env_with_model("row73-interruption-context", true, &[], Some(model)).await;
+    with_lists(&env);
+    let first = row_73_answer(&env, group_then(ROW_73)).await;
+    let id = first["review"]["id"].as_str().unwrap();
+    for (node, page, pending) in [
+        (N1, "accounts", id),
+        (N2, "forge", id),
+        (N2, "accounts", "none"),
+        (N2, "accounts", "rv-other"),
+    ] {
         let reply = row_73_answer(&env, json!({
-            "node": node, "page": "accounts", "pendingReview": if pending == "current" { id } else { pending },
+            "node": node, "page": page, "pendingReview": pending,
             "question": "Do not wipe the node."
         })).await;
-        assert_eq!(reply["withdrawnFollowUp"], id);
-        let (_, body) = send(&env, &Spec::post("v1/assistant/reviews:cancel", json!({ "ticket": id }))).await;
-        assert_eq!(json_of(&body)["cancelled"], true);
-        let after = ask(json!({ "node": N2, "page": "accounts", "question": ROW_73, "afterReview": id }));
-        assert_eq!(send(&env, &after).await.0, StatusCode::CONFLICT);
+        assert!(reply["withdrawnFollowUp"].is_null(), "{reply}");
     }
+    confirm_row_73_group(&env, &first["review"]).await;
+    let second = row_73_answer(&env, json!({
+        "node": N2, "page": "accounts", "question": ROW_73, "afterReview": id
+    })).await;
+    assert_eq!(second["review"]["action"], "node.remove");
+}
+
+#[tokio::test]
+async fn row_73_invalid_ask_and_wrong_view_cannot_cancel_the_open_wipe() {
+    let (model, _) = local_model(r#"{"answer":"The node is ready.","dismiss":true}"#).await;
+    let env = env_with_model("row73-invalid-wipe-interruption", true, &[], Some(model)).await;
+    with_lists(&env);
+    let first = row_73_answer(&env, group_then(ROW_73)).await;
+    confirm_row_73_group(&env, &first["review"]).await;
+    let second = row_73_answer(&env, json!({
+        "node": N2, "page": "accounts", "question": ROW_73, "afterReview": first["review"]["id"]
+    })).await;
+    let id = second["review"]["id"].as_str().unwrap();
+    let review = row_73_review("node.remove", second["review"]["inputs"].clone(), Some(id));
+    assert_eq!(send(&env, &review).await.0, StatusCode::OK);
+
+    let invalid = |question: &str| ask(json!({
+        "node": N2, "page": "accounts", "pendingReview": id, "question": question
+    }));
+    let (status, body) = send(&env, &invalid("   ")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(json_of(&body)["error"]["code"], "question_empty");
+    assert_eq!(send(&env, &invalid(&"x".repeat(2050))).await.0, StatusCode::PAYLOAD_TOO_LARGE);
+    let invalid_continuation = ask(json!({
+        "node": N2, "page": "accounts", "pendingReview": id, "afterReview": first["review"]["id"],
+        "question": "Cancel the wipe."
+    }));
+    assert_eq!(send(&env, &invalid_continuation).await.0, StatusCode::CONFLICT);
+    for question in ["Cancel the wipe on this node.", "What is this node's status?"] {
+        let reply = row_73_answer(&env, json!({
+            "node": N1, "page": "accounts", "pendingReview": "none", "question": question
+        })).await;
+        assert!(reply["withdrawnFollowUp"].is_null(), "{reply}");
+        assert_ne!(reply["dismiss"], true, "{reply}");
+    }
+    let reply = row_73_answer(&env, json!({
+        "node": N2, "page": "accounts", "pendingReview": id, "question": "Cancel the wipe."
+    })).await;
+    assert_eq!(reply["withdrawnFollowUp"], id);
+    assert_eq!(reply["dismiss"], true);
 }
 
 #[tokio::test]

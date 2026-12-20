@@ -1728,23 +1728,6 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
         Err(refused) => return refused,
     };
     let session = ask::session_of(headers);
-    let continuation = after_review.filter(|_| ask::group_then(&words) == Some(ask::GroupFollowUp::Wipe));
-    // Free text interrupts the sequence before screening, throttling or reading a possibly stale row.
-    if continuation.is_none() {
-        let mut desk = server.admin.ask();
-        if let Some((id, open)) = desk.withdraw_wipe(&session, &caller.user_id, server.admin.clock.now()) {
-            if open {
-                server.admin.conversations.drop_review_if(&session, &caller.user_id, &id);
-            }
-            return ask::Reply {
-                status: 200,
-                body: json!({ "summary": "The node wipe was withdrawn. Ask again to prepare a new wipe.",
-                    "referenceIds": [], "citations": [], "review": null, "withdrawnFollowUp": id, "dismiss": open }),
-                retry_after: None,
-                proposal: None,
-            };
-        }
-    }
     let now = server.admin.clock.now();
     let fleet = server.admin.parts().fleet;
     let primary = fleet.primary();
@@ -1759,9 +1742,9 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
     if let Some(refused) = ask::screen(reference, &question) {
         return refused;
     }
-    if let Some(id) = continuation {
+    if let Some(id) = after_review {
         let mut desk = server.admin.ask();
-        let available = question.page == "accounts"
+        let available = question.page == "accounts" && ask::group_then(&question.words) == Some(ask::GroupFollowUp::Wipe)
             && server.admin.conversations.review(&session, &caller.user_id, &id, now).is_some();
         let review = available.then(|| {
             desk.advance_group_then_wipe(&session, &caller.user_id, &id, &question, now)
@@ -1792,6 +1775,27 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
             return throttled;
         }
     };
+    // The staging view can interrupt its own sequence after Ask admission. A deleted group row
+    // can still be selected in that view, so the live review is the authority for withdrawal.
+    if question.page == "accounts"
+        && let Some(pending_id) = pending_review.as_deref()
+    {
+        let mut desk = server.admin.ask();
+        if server.admin.conversations.review(&session, &caller.user_id, pending_id, now).is_some()
+            && let Some((id, open)) = desk.withdraw_wipe(&session, &caller.user_id, &question.node, pending_id, now)
+        {
+            if open {
+                server.admin.conversations.drop_review_if(&session, &caller.user_id, &id);
+            }
+            return ask::Reply {
+                status: 200,
+                body: json!({ "summary": "The node wipe was withdrawn. Ask again to prepare a new wipe.",
+                    "referenceIds": [], "citations": [], "review": null, "withdrawnFollowUp": id, "dismiss": open }),
+                retry_after: None,
+                proposal: None,
+            };
+        }
+    }
     let checking = async {
         let row = row.as_ref()?;
         let limit = deadline.min(tokio::time::Instant::now() + ask::READ_TIMEOUT);
