@@ -61,7 +61,7 @@ def test_the_node_id_is_quoted_into_the_path(monkeypatch, capsys):
     sent: dict[str, object] = {}
     monkeypatch.setattr(NodeApiRoute, "credential", classmethod(lambda cls, node_id: "held"))
 
-    def send(cls, held, method, path, payload, headers, timeout):
+    def send(cls, held, method, path, payload, headers, timeout):  # noqa: PLR0913 -- mirrors NodeApiRoute.send
         sent.update(held=held, method=method, path=path, timeout=timeout)
         return 200, b'{"ok": "yes"}'
 

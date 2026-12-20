@@ -30,7 +30,9 @@ class StubAccounts:
 
 
 class StubState:
-    def __init__(self, config: dict[str, Any] | None = None, names: list[str] | None = None) -> None:
+    def __init__(
+        self, config: dict[str, Any] | None = None, names: list[str] | None = None
+    ) -> None:
         self.config = config
         self.edits: list[dict[str, Any]] = []
         self.accounts = StubAccounts(names or [])
@@ -47,7 +49,7 @@ def test_handles_covers_every_action_and_nothing_else():
     for action in es.ACTIONS:
         assert Settings.handles(action), action
     assert not Settings.handles("node.sso.show")
-    assert es.READS == {es.ACT_LINKS, es.ACT_DENIED}
+    assert {es.ACT_LINKS, es.ACT_DENIED} == es.READS
     assert not es.READS & es.CHANGES
 
 
@@ -119,9 +121,7 @@ def test_clear_deny_refuses_without_a_record_and_journals_when_cleared(monkeypat
 def test_unlock_matches_names_case_insensitively_and_refuses_unknown(monkeypatch):
     state = StubState(names=["Alice"])
     recorded: list[str] = []
-    monkeypatch.setattr(
-        AccountsUnlocks, "__init__", lambda self, accounts: None, raising=False
-    )
+    monkeypatch.setattr(AccountsUnlocks, "__init__", lambda self, accounts: None, raising=False)
     monkeypatch.setattr(AccountsUnlocks, "record", lambda self, name: recorded.append(name))
     with pytest.raises(EnterpriseError):
         Settings.run(es.ACT_UNLOCK, state, "root", {"name": "mallory"})
