@@ -1714,7 +1714,17 @@ fi
 
 case ":$PATH:" in
     *":$LINK_DIR:"*) ;;
-    *) say ""; say "⚠️  $LINK_DIR is not on your PATH. Add it:  export PATH=\"$LINK_DIR:\$PATH\"" ;;
+    *)
+        # The profile the user's login shell reads: zsh is the Mac's default.
+        case "${SHELL:-}" in
+            */bash) if [ "$os" = "apple-darwin" ]; then PROFILE="~/.bash_profile"; else PROFILE="~/.bashrc"; fi ;;
+            */zsh) PROFILE="~/.zprofile" ;;
+            *) if [ "$os" = "apple-darwin" ]; then PROFILE="~/.zprofile"; else PROFILE="~/.profile"; fi ;;
+        esac
+        say ""
+        say "⚠️  $LINK_DIR is not on your PATH. Add it for new terminals, then open a new one:"
+        say "     echo 'export PATH=\"$LINK_DIR:\$PATH\"' >> $PROFILE"
+        ;;
 esac
 
 FAILED=0
@@ -1746,6 +1756,6 @@ if [ "$ROLE" = "node" ]; then
         say "🎉 Done. \`ragon\` is the terminal agent."
     fi
 else
-    say "🎉 Done. \`ragon\` needs a Ragon node to talk to: start one on a GB10 or an AMD Strix Halo, then run \`ragon\`."
+    say "🎉 Done. \`ragon\` needs a Ragon node to talk to: start one on a GB10 or an AMD Strix Halo (or on a Mac: run this installer there with --role node), or name one with \`ragon node use <address>\`; then run \`ragon\`."
 fi
 exit "$FAILED"
