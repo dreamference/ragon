@@ -45,10 +45,21 @@ def verifier(root: Path) -> Path:
 
 def stub_verifier(monkeypatch, code=0):
     """Replace the signature verifier run; return the recorded calls."""
-    calls = []
+    class Calls(list):
+        staged = []  # (archive bytes, signature bytes) read while the files still exist
+
+    calls = Calls()
+    calls.staged = []
 
     def run(cmd, check=False):
         calls.append(cmd)
+        if "--file" in cmd:
+            calls.staged.append(
+                (
+                    Path(cmd[cmd.index("--file") + 1]).read_bytes(),
+                    Path(cmd[cmd.index("--signature") + 1]).read_bytes(),
+                )
+            )
         if code and check:
             raise subprocess.CalledProcessError(code, cmd)
         return subprocess.CompletedProcess(cmd, code)
@@ -91,7 +102,16 @@ def test_stage_publishes_the_runtime_and_leaves_no_temporary_directory(
     assert (runtime / "signal-cli/lib/libsignal-client-0.103.0.jar").is_file()
     assert [p.name for p in install.iterdir()] == ["signal-runtime"]
     assert len(calls) == 1
-    assert calls[0][1] == "verify-signal-cli"
+    cmd = calls[0]
+    assert cmd[0] == verifier(tmp_path).resolve()
+    assert cmd[1] == "verify-signal-cli"
+    assert cmd[2] == "--file"
+    assert cmd[4] == "--signature"
+    assert Path(cmd[3]).name == f"{stage_runtime.SIGNAL}.tar.gz"
+    assert Path(cmd[5]).name == f"{stage_runtime.SIGNAL}.tar.gz.asc"
+    assert calls.staged == [
+        ((downloads / f"{stage_runtime.SIGNAL}.tar.gz").read_bytes(), b"sig")
+    ]
 
 
 def test_stage_refuses_an_existing_runtime_before_touching_the_downloads(tmp_path):
