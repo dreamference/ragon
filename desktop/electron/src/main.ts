@@ -15,6 +15,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import * as knowledge from "./knowledge";
+import * as projectFolders from "./projectfolders";
 import * as userFs from "./userfs";
 import { BrowserWindow, app, dialog, globalShortcut, ipcMain, nativeTheme, screen, shell, type IpcMainInvokeEvent } from "electron";
 
@@ -1146,6 +1147,26 @@ export async function main(options: MainOptions): Promise<void> {
         const chosen = await dialog.showOpenDialog(own, { title: "Add knowledge files to the project", properties: ["openFile", "multiSelections"] });
         if (chosen.canceled || chosen.filePaths.length === 0) return knowledge.listKnowledge(home, projectId);
         return searchable(await knowledge.addKnowledge(home, projectId, chosen.filePaths));
+      }
+      case "project/folder-create":
+      case "project/folder-remove":
+      case "project/folder-own":
+      case "project/file-write": {
+        // A project's own folder on this computer (projectfolders.ts); a refusal goes back as an answer the page shows.
+        const home = codexHome();
+        if (!home) throw new Error("Ragon's home folder is not known");
+        const account = await projectFolders.accountSegment(home);
+        try {
+          if (message.type === "project/folder-create") return await projectFolders.createFolder(home, account, String(message.name ?? ""));
+          if (message.type === "project/folder-remove") return await projectFolders.removeEmptyFolder(home, account, String(message.folder));
+          if (message.type === "project/folder-own") return (await projectFolders.ownFolder(home, account, String(message.folder))) !== null;
+          const data = String(message.data ?? "");
+          if (data.length > Math.ceil(projectFolders.FILE_LIMIT / 3) * 4) throw new projectFolders.Refusal("too-large", `${String(message.path)} is larger than ${projectFolders.FILE_LIMIT >> 20} MB.`);
+          return await projectFolders.writeProjectFile(home, account, String(message.folder), String(message.path), Buffer.from(data, "base64"));
+        } catch (error) {
+          if (error instanceof projectFolders.Refusal) return { refused: error.message, code: error.code };
+          throw error;
+        }
       }
       case "dialog/save-text": {
         // Only a file name is suggested (no folder from the page); the user picks where it goes.

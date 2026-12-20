@@ -888,7 +888,18 @@ html.quick-page body { margin: 0; background: var(--canvas); }
 .hunk-editor textarea { width: 100%; box-sizing: border-box; font-family: var(--font-code); font-size: 13px; line-height: 1.4; color: var(--text); background: var(--canvas); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); padding: 6px 8px; resize: vertical; tab-size: 4; }
 .hunk-editor .buttons { display: flex; gap: 8px; align-items: center; margin-top: 6px; }
 /* Projects (projects.ts, ProjectDialog.tsx): the dialog's folders and files, and the project a new thread starts in. */
-.dialog.project-dialog { width: min(560px, calc(100vw - 32px)); }
+.dialog.project-dialog { width: min(560px, calc(100vw - 32px)); max-height: calc(90vh - 16px); overflow: auto; }
+.project-dialog .field { margin-top: 14px; }
+.project-dialog .optional { color: var(--muted); font-weight: 400; }
+.project-context { margin-top: 16px; border: 1px solid var(--line); border-radius: var(--radius-md); padding: 10px 12px 12px; transition: border-color 120ms var(--ease), background 120ms var(--ease); }
+.project-context.dragging { border-color: var(--accent); background: var(--accent-soft); }
+.project-context-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.project-context-items { list-style: none; margin: 0 0 8px; padding: 0; max-height: 180px; overflow: auto; }
+.project-context-items li { display: flex; align-items: center; gap: 8px; padding: 3px 0; min-width: 0; }
+.project-context-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-drop { display: block; width: 100%; padding: 14px 8px; border: 1px dashed var(--line); border-radius: var(--radius-md); background: transparent; color: var(--muted); text-align: center; cursor: pointer; }
+.project-drop:hover, .project-drop:focus-visible { color: var(--text); border-color: var(--muted); }
+.project-buttons { display: flex; gap: 8px; justify-content: flex-end; margin-top: 18px; }
 .project-dialog h3 { font-size: 13px; font-weight: 600; margin: 16px 0 6px; }
 .project-folders, .project-files { list-style: none; margin: 0 0 8px; padding: 0; }
 .project-folders li, .project-files li { display: flex; align-items: center; gap: 8px; padding: 4px 0; min-width: 0; }

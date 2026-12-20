@@ -199,6 +199,10 @@ export type FromView =
   | { type: "project/knowledge-list"; projectId: string }
   | { type: "project/knowledge-add"; projectId: string }
   | { type: "project/knowledge-remove"; projectId: string; name: string }
+  | { type: "project/folder-create"; name: string }
+  | { type: "project/folder-remove"; folder: string }
+  | { type: "project/folder-own"; folder: string }
+  | { type: "project/file-write"; folder: string; path: string; data: string }
   /** Settings › Pets: a picture of the user's own for the pet. */
   | { type: "dialog/open-image" }
   /** The pull-request tab (prs.ts): `gh` in the repository, when Settings › Git turns it on; refused at airgapped on. */
