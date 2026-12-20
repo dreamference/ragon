@@ -49,6 +49,7 @@ COMMANDS: Final[tuple[str, ...]] = (
     "key",
     "bind",
     "unbind",
+    "rekey-bridges",
     "move-threads",
     "home",
     "log",
@@ -96,6 +97,11 @@ class AccountsAdmin:
             bind.add_argument("name", help="The account name")
             bind.add_argument("kind", help="The kind of identity to bind")
             bind.add_argument("identity", help="The identity to bind to the account")
+        rekey = sub.add_parser(
+            "rekey-bridges",
+            help="Give the bridges bound by 0.9.9.2 new binding keys (the release installer runs it)",
+        )
+        rekey.add_argument("--dry-run", action="store_true", help="Only list the bindings")
         for verb, text in (
             ("reset", "Print a one-time password; the next sign-in must set a new one"),
             ("remove", "Remove a user and revoke tokens, keys and bindings"),
@@ -366,6 +372,16 @@ class AccountsAdmin:
             )
             + "\n"
         )
+
+    @classmethod
+    def _do_rekey_bridges(cls, args: argparse.Namespace, store: AccountsStore) -> None:
+        from dreamference.accounts.accounts_rekey import AccountsRekey
+
+        lines = AccountsRekey(store).rekey_all(dry_run=bool(args.dry_run))
+        for line in lines or ["No binding holds a key from 0.9.9.2."]:
+            cls._say(line)
+        if any(line.startswith("❌") for line in lines):
+            raise AccountsError("Some bridges kept their old key.")
 
     @classmethod
     def _do_unbind(cls, args: argparse.Namespace, store: AccountsStore) -> None:
