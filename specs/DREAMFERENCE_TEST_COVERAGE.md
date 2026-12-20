@@ -1,6 +1,6 @@
 # Test coverage: what is measured, where it is kept, the ratchet and the gates
 
-**Status:** Proposed 2026-12-20 for 0.9.12; spec only, nothing built. The owner's open questions are in §11, each with a default; nothing in the prose decides one of them.
+**Status:** Proposed 2026-12-20 for 0.9.12; spec only, nothing built. Every choice this spec makes is listed in §11 as an open question with its default; the prose states the defaults.
 **Goal:** from 0.9.12, every component of the product has its test coverage measured, stored with its history, held by a ratchet and reported, in a form that cannot call a test that never fails "coverage".
 **Scope:** every component in §2: the Python package, the Rust crates, the desktop app, the website builder, the installers, the patches to Codex, and the engine (its own repository, which sends its numbers in the format of §5). Not the `codex/` submodule itself (upstream code; only the lines the patches add are counted, §3.3). Not `scratch/`.
 
@@ -8,7 +8,7 @@
 
 ## 1. Why three numbers and not one
 
-The fake-tests audit of 0.9.11 found well over a hundred tests that could not fail and 43 live faults behind them (the audit's own head gives 121 unfailable tests in 164 rows; its later split counts 119 for 0.9.11 and 0.9.12 together; this spec relies on neither exact figure). Every one of those tests executed the code it claimed to test. **Line coverage would have reported all of them as covered.** The shapes the audit found, in words:
+The fake-tests audit of 0.9.11 found, in 164 rows, 121 fake or unfailable tests and 43 live faults behind them (its split: 80 unfailable for 0.9.11, 41 for 0.9.12). Every one of those tests executed the code it claimed to test. **Line coverage would have reported all of them as covered.** The shapes the audit found, in words:
 
 - **A stand-in that answers anything.** The proxy's tests used a server that answered every request with success, so the request the page really sent was never judged.
 - **A hand-written request.** The test built its own request, carrying the one field the real client left out.
@@ -16,7 +16,7 @@ The fake-tests audit of 0.9.11 found well over a hundred tests that could not fa
 - **Halves tested apart.** The page, the proxy and the accounts service each had green tests; no test crossed the seam between them.
 - **A suite that is switched off.** Env-gated conformance suites skip unless armed; a skipped suite reports as green. 22 Rust crates (the web server's 1,045 tests among them) ran in no workflow at all.
 
-A small sample makes the same point in numbers. Four config test files (134 tests) under `coverage.py` with branch measurement on 2026-12-20: 17 % of the package's 55,401 statements ran, but only 306 of 15,832 branches (2 %). Most of the "covered" lines were module imports and class bodies that run whether or not anything is checked. The sample is four files, not the suite; it shows the shape, not a number for the product.
+A small sample makes the same point in numbers. Four config test files (134 tests) under `coverage.py` with branch measurement on 2026-12-20: 11,787 of the package's 55,401 statements ran (21 %), but only 306 of 15,832 branches (2 %). The likely cause, not checked line by line, is that importing a module runs its imports, constants and class bodies whether or not any test checks them. The sample is four files, not the suite; it shows the shape, not a number for the product.
 
 So each component carries **three measures**, and no one of them is a quality claim alone:
 
@@ -32,7 +32,7 @@ Code coverage finds what nobody tests. Mutation finds tests that cannot fail. Be
 
 ## 2. The components
 
-Taken from `next/0.9.11` at `da271c2d3` (2026-12-20), the tree 0.9.12 starts from. Team is the owning team from `.github/apps/CODEOWNERS` (`scripts/as_team.py owners`). Size is lines of source; tests are test functions (`def test_` for Python, `#[test]`/`#[tokio::test]` for Rust, test files for TypeScript). "In a workflow" says whether a GitHub workflow runs the tests today (`release-build.yml` on `next/0.9.11` runs every crate listed; before 0.9.11 it ran six).
+Taken from `next/0.9.11` at `da271c2d3` (2026-12-20), the tree 0.9.12 starts from. Team is the owning team from `.github/apps/CODEOWNERS` (`scripts/as_team.py owners`). Size is lines of source; tests are test functions (`def test_` for Python, `#[test]`/`#[tokio::test]` for Rust, test files for TypeScript). "In a workflow" says whether a GitHub workflow runs the tests today (`release-build.yml` on `next/0.9.11` runs every crate but `ragon-code-rs`, §2.2; before 0.9.11 the release path tested six).
 
 The registry of components is a file in the tree, `tests/coverage/components.toml` (§5.1), written by the first build job from this table; a path in the tree that belongs to no component fails a test, as `tests/test_as_team.py` does for owners.
 
@@ -67,7 +67,7 @@ AGENTS.md says "fourteen packages"; the tree has seventeen (`accounts`, `admin` 
 
 ### 2.2 Rust
 
-Test commands: the launcher and the crates built into `ragon` run in the export directory (`cargo test --release -p <crate>`, never in `codex/`); the crates with their own lockfile in their own directory (`cargo test --locked`); the seven standalone leaf crates with `--manifest-path` as `release-build.yml` does. All in a workflow on `next/0.9.11` (`release-build.yml`; the launcher also in `launcher-macos.yml`, `windows.yml`, `windows-qa.yml`; `ragon-desk` and `ragon-safegit` in `desk-macos.yml`).
+Test commands: the launcher and the crates built into `ragon` run in the export directory (`cargo test --release -p <crate>`, never in `codex/`); the crates with their own lockfile in their own directory (`cargo test --locked`); the seven standalone leaf crates with `--manifest-path` as `release-build.yml` does. In a workflow on `next/0.9.11`: every `ragon-rs` crate, `ragon-web-rs` and `ragon-docs-rs` in `release-build.yml` (the launcher also in `launcher-macos.yml`, `windows.yml`, `windows-qa.yml`; `ragon-desk` and `ragon-safegit` in `desk-macos.yml`). **`ragon-code-rs`'s tests run only in `windows.yml`**, which runs on pushes to `windows/**` branches; on the release path it is linted (`rust-lint.yml`) and built, not tested.
 
 | Component | Team | Lines | Tests | Class |
 |---|---|---|---|---|
@@ -103,7 +103,8 @@ Test commands: the launcher and the crates built into `ragon` run in the export 
 | `ragon-rs/safegit` | agent | 575 | 11 | S |
 | `ragon-rs/test-home-macros` | agent | 35 | 0 | T (a test helper; excluded from measurement) |
 | `ragon-web-rs` (`ragon-search`, `ragon-fetch`) | web | 8,864 | 230 | P |
-| `ragon-code-rs` (`ragon-code`) | code-index | 19,550 | 273 | P |
+| `ragon-code-rs` (`ragon-code`) | code-index | 19,550 | 273 | P (tests not on the release path, above) |
+| `ragon-docs-rs/eval/rustpdf` | local-index | | | T (an evaluation tool; excluded) |
 | `ragon-docs-rs` (`ragon-docs`) | local-index | 20,729 | 188 | P |
 
 The crates added in 0.9.11 (`advise`, `image-search`, `model-transfer`, `names`, `node-package`, `remote-node`, `search-service`) fall to the agent team through the `ragon-rs/` rule; whether that is the right owner is for job C1 to ask. `ragon-rs/prompts`, `vectors`, `desk-env` and `tests` are data and fixtures, measured through the crates that use them.
@@ -112,7 +113,7 @@ The crates added in 0.9.11 (`advise`, `image-search`, `model-transfer`, `names`,
 
 | Component | Team | Source | Unit tests | Browser and app tests | In a workflow |
 |---|---|---|---|---|---|
-| `desktop/electron` | desktop | 12,403 lines | 75 vitest files (`npm test`) | 72 Playwright specs (`npm run e2e`, needs a display and `npm run package`) | unit: yes; e2e: no (the audit: most specs use a stand-in `ragon`) |
+| `desktop/electron` | desktop | 12,403 lines | 75 vitest files (`npm test`) | 72 Playwright specs (`npm run e2e`, needs a display and `npm run package`) | unit: yes; e2e: yes on `next/0.9.11` (`release-build.yml` under xvfb, the Admin entry suite in `release-check-suites.yml`); the audit, on an older commit, found most specs drive a stand-in `ragon` |
 | `desktop/ui` | desktop | 49,818 lines, plus 873 generated protocol files (excluded) | 234 vitest files (`npm test`) | through `desktop/electron`'s e2e | unit: yes |
 | `ragon-rs/web/static` (the pages `ragon web` serves) | web | | none of its own | `ragon-web-server --test browser_e2e -- --ignored` | yes, since 0.9.11 |
 
@@ -128,7 +129,19 @@ The crates added in 0.9.11 (`advise`, `image-search`, `model-transfer`, `names`,
 
 **Components with no tests today:** none of the product components above has zero tests. Two have tests that cannot fail as a run would: `install.ps1` on Linux (text checks only) and the Codex patches as a set (no per-patch test, and `codex test` runs in no workflow). `ragon-rs/test-home-macros` has none and needs none. `dreamference/advisor` has two test files for 623 lines. The engine's tests exist but nothing runs them on a schedule.
 
-### 2.5 Platforms
+### 2.5 The other directories
+
+| Path | What | In this spec |
+|---|---|---|
+| `contracts/` | the automations contract crate (`ragon-rs-automations/v1`, with its own test) and the admin API's call maps | a Rust component, class P |
+| `forge/` | the native forge builds (Rust, shell, PowerShell, patches) | a component, class P; Rust measured like the crates, scripts as §3.1's shell row |
+| `sidecars/` | native sidecar code (C++ and Rust) | a component, class P; C++ host code as the engine's |
+| `matrix/windows/` | the Windows homeserver build and its descriptor test | a component, class T |
+| `ide/` | the JetBrains plugin (Kotlin) and the editor extension (TypeScript) | the TypeScript as §3.1; Kotlin not measured in 0.9.12 (Q19) |
+| `conformance/`, `codex-tests/` | test suites and Codex test overlays | test code, excluded |
+| `docker/`, `claude-plugin/`, `release/`, `backlog/`, `site-quality/`, `docs/`, `images/`, `specs/` | data, manifests, documents | excluded |
+
+### 2.6 Platforms
 
 | Platform | Measured there | Measured once (on the reference run) |
 |---|---|---|
@@ -137,7 +150,7 @@ The crates added in 0.9.11 (`advise`, `image-search`, `model-transfer`, `names`,
 | **Mac** | the launcher and the crates under `#[cfg(target_os = "macos")]`; the Mac scripts; `desk` and `safegit` (`desk-macos.yml`); the desktop units | the shared Rust and Python code |
 | **Windows** | `install.ps1` (Pester, §3.1), the launcher under `cfg(windows)`, the Windows-only Python branches, the desktop units | the shared code |
 
-A platform run counts only the code that differs on that platform; its numbers are a separate column, not merged into the reference (§3.4). The reference run is on an arm64 build host because Spark is the product's first platform; the x86 build host serves AMD Linux.
+A platform run counts only the code that differs on that platform; its numbers are a separate column, not merged into the reference (§3.4). The reference run of the Rust crates and the TypeScript is on an arm64 build host, because Spark is the product's first platform. The Python reference run may run on the x86 build host, which has the capacity for it: the Python code is the same on both Linux architectures, and the few files that differ are platform files in the registry (Q15).
 
 ---
 
@@ -147,7 +160,7 @@ A platform run counts only the code that differs on that platform; its numbers a
 
 | Language | Tool | Command (from the component's test directory) | Line | Branch | Notes |
 |---|---|---|---|---|---|
-| Python | `coverage.py` 7.17 with `pytest-cov` 7.1 (both already in the dev venv; pinned in the `dev` extra by job C2) | `.venv/bin/python -m pytest tests/ -q -n auto --dist worksteal --cov --cov-branch --cov-report=json:<out>/py.json --cov-context=test` | yes | yes | `[tool.coverage]` in `pyproject.toml`: `source = ["dreamference", "website/src", "scripts"]`, `patch = ["subprocess"]` so the many tests that run `ragon-admin` or a script as a child process are counted, `relative_files = true`. Python 3.12 has no branch support in `sys.monitoring`, so the C tracer is used; 3.14 would allow the faster core. Per-test contexts let §4 and §8 ask "which tests run this line". |
+| Python | `coverage.py` 7.17 with `pytest-cov` 7.1 (both already in the dev venv; pinned in the `dev` extra by job C2) | `.venv/bin/python -m pytest tests/ -q -n auto --dist worksteal --cov --cov-branch --cov-report=json:<out>/py.json --cov-context=test` | yes | yes | `[tool.coverage]` in `pyproject.toml`: `source = ["dreamference", "website/src", "scripts"]`, `patch = ["subprocess"]` so the many tests that run `ragon-admin` or a script as a child process are counted, `relative_files = true`. Python 3.12's `sys.monitoring` core is not expected to measure branches, so the C tracer is used (to be confirmed by job C2). Per-test contexts let §4 and §8 ask "which tests run this line". |
 | Rust | `cargo-llvm-cov` (pinned version; source-based coverage of rustc) | `cargo llvm-cov --release -p <crate> --json --output-path <out>/<crate>.json` (export crates: in the export, with `--ignore-filename-regex` excluding everything outside `codex-rs/ragon/`); own-lockfile crates: `cargo llvm-cov --locked --json ...` | yes | **regions** on stable; true branch coverage needs a nightly compiler (`-Z coverage-options=branch`) | Region coverage counts each side of `&&`, `?` and `match` arms as regions, which is the stable analogue of branches. Branch coverage on nightly is open question Q4. |
 | TypeScript | vitest's own coverage with `@vitest/coverage-v8` (one dev dependency per package, the version matching vitest 5.0.3) | `npm test -- --coverage --coverage.reporter=json-summary --coverage.reporter=json` | yes | yes (V8) | The generated protocol files under `desktop/ui/src/protocol/` are excluded. Playwright specs are not code coverage: they count in §4. |
 | C++ (engine, host code) | clang source-based coverage (`-fprofile-instr-generate -fcoverage-mapping`, `llvm-cov export`) or gcc `--coverage` with `gcovr --json`, whichever the engine's toolchain already builds with | a CMake preset `coverage` and `ctest --preset coverage` | yes | yes (gcov) / regions (clang) | |
@@ -165,7 +178,7 @@ A mutation tool changes one small thing in the code (a comparison, a constant, a
 
 | Language | Tool | Scope per run | Notes |
 |---|---|---|---|
-| Python | `mutmut` 3 (pinned) | the functions a change touches; a sample of a component's functions at night | runs only the tests whose `coverage.py` context covers the mutated function (§3.1's per-test contexts), which keeps a mutant to seconds |
+| Python | `mutmut` 3 (pinned) | the functions a change touches; a sample of a component's functions at night | should run only the tests that cover the mutated function, from §3.1's per-test contexts or mutmut's own test selection, which keeps a mutant to seconds (to be confirmed by job C6) |
 | Rust | `cargo-mutants` (pinned) | `--in-diff <diff>` for a change (it mutates only the changed lines); `--shard k/n` over a crate at night | `--timeout` per mutant; a timeout counts as killed (the mutant hung the tests) |
 | TypeScript | StrykerJS with its vitest runner | `--mutate 'src/file.ts:10-40'` ranges from the diff; `--incremental` keeps results between runs | |
 | C++ (engine host code) | Mull (LLVM based), or, if it does not build with the engine's toolchain, the seeded-fault list below | nightly sample | |
@@ -286,7 +299,7 @@ No host name, user name, path under a home directory or address appears in a run
 
 ### 5.3 History in its own repository
 
-Run files are kept in a private repository of their own, **`dreamference/coverage-history`** (proposed name, Q2), as RBRB's data moved out of the main tree into `dreamference/rbrb`: the main tree's history stays free of daily data commits.
+Run files are kept in a private repository of their own, **`dreamference/coverage-history`** (proposed name, Q2), for the reason the owner gave RBRB's data a repository of its own: the main tree's history stays free of daily data commits.
 
 - `runs/YYYY/MM/<run_id>.json.gz`: every `land`, `nightly`, `weekly` and `release` run, one commit per run, made by the coverage tool as the quality team's bot. A pull request's runs are not kept there; they live as the run's artefact for 14 days.
 - `baseline/<repository>/<commit>.json.gz`: the merged three-run baseline (§3.6) of a commit, and `baseline/<repository>/LATEST` naming the newest.
@@ -352,6 +365,8 @@ The land queue is the place, not a GitHub workflow on every push: the land queue
 ### 6.4 When the base has no run
 
 R1 needs the base commit's coverage. Every landing records a `land` run of the commit it lands, so main's commits normally have one. If a change's base has none (a landing that skipped it, an older branch), the land step measures the base too, which doubles its time, and says so; or the change is rebased on a measured commit.
+
+A `land` run is one run, not three, so R1 reads it against the newest baseline's unstable set (§3.6): a line listed unstable there is never a loss. A loss on any other line is checked once more by re-running only the tests that covered it at the base (from the per-test contexts); a line the re-run covers is added to the unstable set, not reported as a loss. Only a loss that the re-run confirms blocks.
 
 ### 6.5 Exceptions
 
@@ -424,7 +439,7 @@ coverage (main 3f2a9c1): py 71.2 % lines, 58.0 % branches (+0.3) · rs 64.1 % re
 When a nightly run finds a class S or P component under its floor, or a behaviour not proven on a platform it ships on, the coverage tool files through the coordinator's issue tool (`coord-issue`, tracker spec §10), so search, the cap and the job label are enforced:
 
 - **One issue per component**, not per file: title `coverage: <component> under its floor (branches 48 % < 55 %)`, or `coverage: <behaviour> not proven on <platform>` for a behaviour.
-- Labels from the tracker's fixed set only: `test-gap`; the component's `area:` label (the registry maps each component to one: `area:web`, `area:desktop`, `area:cli`, `area:engine`, `area:node`, `area:install-update`, `area:accounts-signin`, `area:bridges`, `area:night-shift`, `area:code-index`, `area:docs-index`, `area:site-docs`, `area:ci-build`); `plat:` when the gap is one platform's. No new label.
+- Labels from the tracker's fixed set only (tracker spec §5): `test-gap`; one of its `area:` labels, which the registry maps to each component (`dreamference/advisor` to `area:advisor`, `ragon-rs/web` to `area:web`, and so on); a `plat:` label when the gap is one platform's. No new label.
 - Milestone: the next release.
 - Body, in the template's test-gap fields: **test**: the component's suite and test command, plus the three files with the most uncovered branches and the surviving mutants with file and line (the template's "test's name and file", read per component, Q8); **why it is not covered**: the numbers against the floor; **the real behaviour it should prove**: from the registry's description of the component, or the behaviour's row.
 - An open issue for the same component gets a comment with the new numbers, never a second issue. When the component reaches its floor, the tool comments with the run and closes it.
@@ -474,6 +489,13 @@ Each has a default; the default holds if the question is not answered.
 10. **"Safety floors" in the behaviour list.** No spec defines the term. *Default:* read as B6, the settings no configuration may lower (`/airgapped on` never with Full Access, strictest config wins, app messages vetted against `policy.json`); host safety's memory floor is B9.
 11. **Class S membership.** *Default:* the list in §6.2 and §2 (accounts, audit, forge, remote, `ragon-web-server`, `ragon-airgapped`, `ragon-masking`, `ragon-safegit`, `ragon-node-locator`, `ragon-remote-node`, release signature and update, host safety files).
 12. **The engine's numbers.** *Default:* the engine's weekly coverage runs on a GPU machine in a lane window and pushes its run file to the history repository; its device code counts by behaviour and seeded faults only; the engine has no blocking ratchet in 0.9.12, and R1 for its host code from 0.9.13.
+13. **What the release gates require.** *Default:* §6.6 as written: for 0.9.12 a measured release run, no unexcepted R1/R2 failure, every behaviour mapped to a test per platform (the unproven ones listed, not gating), no armed suite skipped; for 1.0 floors met, every behaviour proven per platform, class S mutation floor, patch lines at the new-code floor.
+14. **Budgets.** *Default:* the limits of §3.2 and §7: 60 mutants and 10 minutes per change, 300 mutants per component a night, 2 hours of build-host time a night, 4 hours per build host a week, QA machines' slot plus 30 minutes; replaced by measured figures after job C6.
+15. **The reference platform.** *Default:* Rust and TypeScript reference runs on an arm64 build host (Spark); the Python reference run on the x86 build host; platform runs for AMD Linux, Mac and Windows count only their platform files.
+16. **Retention.** *Default:* a pull request's runs 14 days as run artefacts; `land` runs kept whole for 90 days, then one a day; nightly, weekly and release runs kept for good.
+17. **Baseline method.** *Default:* the intersection of three runs on one commit; a line covered in only some runs is unstable and never a loss; a file over 2 % unstable lines is listed in the weekly table.
+18. **Class T.** *Default:* tooling (benchmarks, scripts, the website builder, test helpers) is measured and held by R1 and R4, has no floor, and R2 and R3 only warn for it.
+19. **Directories outside the main components.** *Default:* `contracts/`, `forge/` and `sidecars/` are measured as class P components and `matrix/windows/` as class T (§2.5); the JetBrains plugin's Kotlin is not measured in 0.9.12 (a Kotlin coverage tool would be a new build dependency); test, data and document directories are excluded.
 
 ---
 
