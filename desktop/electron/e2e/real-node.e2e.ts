@@ -31,3 +31,32 @@ test("first account: the gate on a node with no accounts creates the first one, 
     await node.close();
   }
 });
+
+test("must_change: a one-time password from `ragon-admin node user reset` signs in only to set a new one", async () => {
+  test.setTimeout(240_000);
+  const node = await scratchNode();
+  // An existing admin (so the gate is the sign-in face, not the first-account one) and a plain user.
+  node.admin(["node", "user", "add", "boss"], "boss-secret-1\nboss-secret-1\n");
+  node.admin(["node", "user", "add", "carol"], "carol-old-secret-1\ncarol-old-secret-1\n");
+  const reset = node.admin(["node", "user", "reset", "carol"]);
+  const oneTime = /\(shown once\):\s*(\S+)/.exec(reset)?.[1] ?? "";
+  expect(oneTime, "the one-time password reset printed").not.toBe("");
+  const app = await openApp(node);
+  try {
+    const gate = app.page.locator(".account-gate");
+    await expect(gate.locator("#account-username")).toBeVisible({ timeout: 90_000 });
+    await gate.locator("#account-username").fill("carol");
+    await gate.locator("#account-password").fill(oneTime);
+    await gate.locator("button[type=submit]").click();
+    // The real accounts service says the next sign-in must set a new password: the gate asks for one
+    // (a new password and its confirmation) instead of answering "wrong password", and signs in with it.
+    await expect(gate.locator("#account-confirm")).toBeVisible({ timeout: 30_000 });
+    await gate.locator("#account-password").fill("carol-new-secret-2");
+    await gate.locator("#account-confirm").fill("carol-new-secret-2");
+    await gate.locator("button[type=submit]").click();
+    await expectSignedInAs(app.page, "carol");
+  } finally {
+    await app.close();
+    await node.close();
+  }
+});
