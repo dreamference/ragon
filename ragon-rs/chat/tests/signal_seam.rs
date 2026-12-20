@@ -127,12 +127,15 @@ async fn the_signal_bridges_web_client_is_accepted_by_the_real_ragon_web() {
         }
     });
 
-    // Pairing: a wrong code is refused, the code `ragon web pair` prints is taken once.
+    // Pairing over HTTP is gone from ragon web (sign-in ruling A1): neither a wrong code nor the one
+    // `issue_pairing_code` made is taken, and no device is left behind. The bridge's credential is
+    // the device record this node issues itself, which the real server then accepts.
     assert!(agent::pair(port, "00000000", "signal-bridge").await.is_err(), "a wrong pairing code was accepted");
     let code = auth::issue_pairing_code(&state_dir).unwrap();
-    let cookie = agent::pair(port, &code, "signal-bridge").await.expect("ragon web refused the Signal bridge's pairing request");
-    assert!(cookie.starts_with("ragon_device="), "{cookie}");
-    assert!(agent::pair(port, &code, "signal-bridge").await.is_err(), "a pairing code worked twice");
+    assert!(agent::pair(port, &code, "signal-bridge").await.is_err(), "ragon web paired over HTTP");
+    assert!(auth::load_devices(&state_dir).is_empty(), "a refused pairing left a device");
+    let (_, token) = auth::add_device(&state_dir, "signal-bridge").unwrap();
+    let cookie = format!("ragon_device={token}");
 
     // The thread the bridge's turns run in: an Ask folder, as `ragon web` makes for a phone's thread.
     let ask_root = server.ask_root();

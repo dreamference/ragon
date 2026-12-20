@@ -852,6 +852,16 @@ async fn with_accounts_off_admin_exists_only_at_the_node_itself() {
 
 // T7: the overlay is decided from the connection.
 
+/// The stand-in runner answers 200 to `signal.pair-code`, but a real node greys it (secret output, no
+/// handler; `test_the_messenger_pair_code_actions_are_greyed_on_a_real_node_not_run`). So these tests
+/// assert the gate let the request through to the runner (counted by `runs`), never a success status.
+fn reached_runner(status: StatusCode, label: &str) {
+    assert!(
+        status != StatusCode::PRECONDITION_REQUIRED && status != StatusCode::FORBIDDEN,
+        "{label}: the gate stopped it ({status})"
+    );
+}
+
 fn pair(nonce: u32) -> Spec {
     Spec::post("run", run_body(N1, "signal.pair-code", json!({ "user": "ana", "ttl": "1h" }), nonce))
 }
@@ -860,14 +870,14 @@ fn pair(nonce: u32) -> Spec {
 async fn a_risky_action_asks_for_step_up_only_over_the_overlay() {
     let env = env("t7-overlay", true, &["100.64.0.1", "192.168.1.2"]).await;
     // At the node and on the LAN: the dialog alone, so it runs.
-    assert_eq!(send(&env, &pair(1)).await.0, StatusCode::OK);
-    assert_eq!(send(&env, &pair(2).from("192.168.1.9")).await.0, StatusCode::OK);
+    reached_runner(send(&env, &pair(1)).await.0, "node");
+    reached_runner(send(&env, &pair(2).from("192.168.1.9")).await.0, "lan");
     assert_eq!(runs(&env), 2);
     // From a LAN peer whose Host and Origin name the overlay address: still the LAN.
     let mut spoof = pair(3).from("192.168.1.9");
     spoof.host = "100.64.0.1:3100";
     spoof.origin = Some("http://100.64.0.1:3100");
-    assert_eq!(send(&env, &spoof).await.0, StatusCode::OK);
+    reached_runner(send(&env, &spoof).await.0, "spoof");
     // Arriving on the overlay interface, with a LAN Origin and Host: the overlay.
     let mut arriving = pair(4).from("192.168.1.9");
     arriving.interface = Some("100.64.0.1");
@@ -885,7 +895,7 @@ async fn a_risky_action_asks_for_step_up_only_over_the_overlay() {
     // With the step-up token it runs, and the token was asked for exactly this request.
     let mut with = pair(7).from("100.100.100.100");
     with.body.as_mut().unwrap()["stepUp"] = json!("good");
-    assert_eq!(send(&env, &with).await.0, StatusCode::OK);
+    reached_runner(send(&env, &with).await.0, "stepped up");
     let asked = env.tokens.asked.lock().unwrap().clone();
     assert_eq!(asked.len(), 1);
     assert_eq!((asked[0].0.as_str(), asked[0].1.as_str(), asked[0].3.as_str()), ("u1", "signal.pair-code", N1));
@@ -921,7 +931,7 @@ async fn danger_asks_for_step_up_everywhere_and_the_primary_resolves_the_risk() 
     let code = |user: &str, nonce: u32| Spec::post("run", run_body(N1, "signal.pair-code", json!({ "user": user, "ttl": "1h" }), nonce));
     asked_step_up(send(&env, &code("boss", 4)).await, "pair-code boss");
     asked_step_up(send(&env, &code("nobody", 5)).await, "pair-code nobody");
-    assert_eq!(send(&env, &code("ana", 6)).await.0, StatusCode::OK);
+    reached_runner(send(&env, &code("ana", 6)).await.0, "pair-code ana");
 }
 
 #[tokio::test]

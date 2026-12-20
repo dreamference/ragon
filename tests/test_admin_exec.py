@@ -4007,19 +4007,23 @@ def test_the_chat_pair_code_action_is_greyed_on_a_real_node_not_run():
     assert out["once"] == {}
 
 
-def test_the_rust_pair_code_confirm_test_never_expects_success_from_the_stand_in_runner():
+def test_no_rust_admin_test_expects_success_from_the_stand_in_pair_code_runner():
     """Audit row 127: the stand-in runner answers 200, the real node greys `pair-code` actions."""
     import re
 
     src = (Path(__file__).resolve().parent.parent / "ragon-rs/web/tests/admin.rs").read_text(
         encoding="utf-8"
     )
-    m = re.search(
-        r"async fn the_unversioned_route_requires_and_accepts_confirm_on_pair_codes\(\) \{(.*?)\n\}\n",
-        src,
-        re.S,
-    )
-    assert m, "pair-code confirm test not found"
-    body = m.group(1)
-    assert "StatusCode::OK" not in body
-    assert "StatusCode::PRECONDITION_REQUIRED" in body
+    # Every test fn that sends a pair-code action (directly or via the `pair` / `code` helpers).
+    bodies = re.split(r"\n(?=(?:async )?fn |#\[tokio::test)", src)
+    checked = 0
+    for body in bodies:
+        if "signal.pair-code" not in body and "chat.pair-code" not in body:
+            continue
+        if "fn the_stand_in" in body:
+            continue
+        checked += 1
+        for line in body.splitlines():
+            sends_pair = re.search(r"pair\(\d+\)|&code\(|&with\b|&spoof\b|bare_run_body|confirmed_with_token|regular\b", line)
+            assert not (sends_pair and "StatusCode::OK" in line), line.strip()
+    assert checked >= 3
