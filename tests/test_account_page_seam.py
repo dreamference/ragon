@@ -55,7 +55,9 @@ def run_page(answers: dict, kind: str, click: str | None = None) -> dict:
 def test_pairing_and_the_bound_list_cross_the_page_and_the_real_service(oauth, store, users):  # noqa: F811
     token = sign_in(oauth, "t-alice", ALICE_PW)["access_token"]
     service = store.ensure_service_account("0123abcd")
-    bridge = store.mint_key(service["username"], "node")  # only a node's service key may redeem a code
+    bridge = store.mint_key(
+        service["username"], "node"
+    )  # only a node's service key may redeem a code
     answers = {"GET /api/admin/v1/account": {"username": "t-alice", "role": "user"}}
     page = run_page(
         {**answers, "POST " + V1 + "/bindings": {"once": {"code": "ABC123"}}},
