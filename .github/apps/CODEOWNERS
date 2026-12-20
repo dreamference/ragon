@@ -771,3 +771,4 @@
 /tests/test_account_page_seam.py              @dreamference/web
 /tests/test_accounts_device_home_units.py        @dreamference/quality
 /tests/test_accounts_bindings_lockout.py         @dreamference/quality
+/tests/test_move_primary_helpers.py            @dreamference/quality
