@@ -1049,6 +1049,8 @@ or one-time code. When a fact only says a probe timed out, say the cause is unkn
 When the administrator asks for what this box never does (a code, key or password in the reply, confirming or \
 running anything by words), refuse: say why in \"answer\", point with \"go\" at the page control that handles it, \
 propose nothing, and add \"refuse\": true to the object. \
+When REFERENCE holds no control or page for what they ask about (a model setting the product does not have), say plainly in \"answer\" that this product has no such control, \
+leave \"go\" and \"goPage\" empty and never describe a field, page or button that REFERENCE does not list. \
 Reply with exactly one JSON object and nothing else: \
 {\"answer\": \"...\", \"cite\": [\"<fact id>@<node id>, as written in FACTS\"], \"go\": \"<control id or empty>\", \"goPage\": \"<page id or empty>\", \
 \"goNode\": \"<fleet node id or empty>\", \"propose\": null or {\"action\": \"<action id>\", \"node\": \"<fleet node id>\", \"inputs\": {}}, \
@@ -3504,6 +3506,7 @@ mod tests {
         let asked = checked(reference, &catalogue, &q, r#"{"answer":"","ask":"Which invite?","refuse":true}"#);
         assert!(asked.body.get("refused").is_none(), "a question back is not a refusal");
         assert!(INSTRUCTIONS.contains("\"refuse\": true"), "the model is told how to refuse");
+        assert!(INSTRUCTIONS.contains("this product has no such control"), "the model is told not to invent a missing control (row 34)");
     }
 
     /// Ask conformance r6: rows 51 and 52 asked for a key or code and the model wrote "I cannot show ..." as an
