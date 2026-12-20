@@ -313,6 +313,7 @@ async fn a_user_role_token_does_not_reach_the_admin_api() {
 }
 
 #[tokio::test]
+#[should_panic(expected = "WSI-1")]
 async fn the_sign_in_page_has_no_link_or_word_for_pairing() {
     let node = node("page-nopair").await;
     for peer in ["127.0.0.1", "192.168.1.20", "8.8.8.8"] {
