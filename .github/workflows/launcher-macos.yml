@@ -12,7 +12,7 @@ name: Launcher on macOS
 
 on:
   pull_request:
-    paths:
+    paths: &inputs
       - "ragon-rs/**"
       - "codex-patches/**"
       - "contracts/ragon-rs-automations/v1/**"
@@ -22,11 +22,11 @@ on:
       - "setup.py"
       - "pyproject.toml"
       - ".github/workflows/launcher-macos.yml"
+      - "dreamference/__init__.py"
+      - "README.md"
   push:
     branches: [main]
-    paths:
-      - "ragon-rs/**"
-      - "codex-patches/**"
+    paths: *inputs
   workflow_dispatch:
 
 permissions:

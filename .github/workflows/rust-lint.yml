@@ -6,18 +6,6 @@ name: Rust lint
 
 on:
   pull_request:
-    paths:
-      - "ragon-web-rs/**"
-      - "ragon-code-rs/**"
-      - "ragon-docs-rs/**"
-      - "ragon-rs/airgapped/**"
-      - "ragon-rs/safegit/**"
-      - ".cargo/**"
-      - "**/rustfmt.toml"
-      - "**/.rustfmt.toml"
-      - "**/clippy.toml"
-      - "**/.clippy.toml"
-      - ".github/workflows/rust-lint.yml"
   push:
     branches: [main]
 

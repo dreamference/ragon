@@ -11,14 +11,6 @@ name: rel11 Windows sidecars
 on:
   push:
     branches: ["rel11/**"]
-    paths:
-      - "ragon-rs/supervisor/**"
-      - "ragon-rs/node-package/**"
-      - "ragon-rs/search-service/**"
-      - "ragon-rs/airgapped/**"
-      - "ragon-rs/Cargo.toml"
-      - ".cargo/**"
-      - ".github/workflows/rel11-windows-sidecars.yml"
   workflow_dispatch:
 
 permissions:
