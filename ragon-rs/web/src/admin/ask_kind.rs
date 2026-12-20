@@ -1013,6 +1013,21 @@ mod tests {
         assert_eq!(asked[2].1.pointer("/properties/propose/properties/action/enum"), Some(&json!(["node.remove"])));
     }
 
+    /// Row 44 holds on the decided path too: a bare "it" that no earlier turn spoke of is asked about, even
+    /// when the sorting call decided a proposal and the writer wrote it.
+    #[tokio::test]
+    async fn a_decided_proposal_for_a_bare_it_with_no_referent_becomes_a_question() {
+        let decided = || Scripted::new(&[r#"{"kind":"propose","action":"forge.on","then":"","page":""}"#, r#"{"propose":{"action":"forge.on","node":"node-1","inputs":{}},"ask":"","answer":"","cite":[]}"#]);
+        let unrelated = vec![("Where are the backups?".to_string(), "Backups are on the Backups page.".to_string())];
+        let (reply, kept) = ask::answer(&decided(), reference(), &catalogue(), &question("dashboard", "Enable it here."), &unrelated).await;
+        assert!(reply.proposal.is_none() && reply.then.is_none() && reply.body["clarify"].is_string(), "{}", reply.body);
+        assert!(kept.is_some());
+        // An earlier turn about the forge gives "it" its referent: the decided proposal stands.
+        let before = vec![("Is the forge running?".to_string(), "The forge is off.".to_string())];
+        let (reply, _) = ask::answer(&decided(), reference(), &catalogue(), &question("dashboard", "Enable it here."), &before).await;
+        assert_eq!(reply.proposal.map(|proposal| proposal.action), Some("forge.on".into()), "{}", reply.body);
+    }
+
     #[tokio::test]
     async fn a_second_change_that_is_not_a_whole_review_leaves_only_the_first() {
         for second in [

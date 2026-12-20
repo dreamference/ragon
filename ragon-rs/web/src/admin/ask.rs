@@ -2085,6 +2085,12 @@ pub async fn answer(model: &dyn Model, reference: &Reference, catalogue: &AdminC
     // proposable action makes is a proposal of that action, a question or a place to find is an answer;
     // anything else is answered as before, without a new review.
     let other = match super::ask_kind::answered(model, reference, catalogue, question, history).await {
+        // A decided proposal is guessed just the same when no earlier turn gave "it" a referent (row 44).
+        Ok((reply, _)) if bare_it && reply.proposal.as_ref().is_some_and(|proposed| !last_turn_speaks_of(history, &proposed.action)) => {
+            let reply = ask_what(question);
+            let kept = Some(history_turn(&reply));
+            return (reply, kept);
+        }
         Ok(decided) => return decided,
         Err(other) => other,
     };
