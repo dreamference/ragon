@@ -371,3 +371,56 @@ def test_images_status_checks_that_8768_answers():
         0
     ]
     assert "not answering" not in up and "running (pid 412)" in up
+
+
+def test_health_must_be_2xx_to_count_as_answering():
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    def serve(code):
+        class H(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(code)
+                self.end_headers()
+
+            def log_message(self, *args):
+                return None
+
+        server = HTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return server
+
+    results = {}
+    for code in (200, 403, 503):
+        server = serve(code)
+        results[code] = mac_sidecars._answers(server.server_port)
+        server.shutdown()
+        server.server_close()
+    assert results == {200: True, 403: False, 503: False}
+    assert mac_sidecars._answers(1) is False
+
+
+def test_install_provisions_an_owned_store_and_keeps_the_secret_out_of_the_plist(tmp_path):
+    chowned = []
+    layout = make_bundle(tmp_path / "bundle")
+    MacSidecars.install(
+        layout,
+        PlatformCaps.parse(None),
+        PerLabelLaunchctl({}),
+        tmp_path / "ld",
+        tmp_path / "data",
+        tmp_path / "log",
+        client_secret="s3cret-value",
+        chown=chowned.append,
+    )
+    store = tmp_path / "data" / "images-data"
+    assert (store / "secret").read_text() == "s3cret-value"
+    assert (store / "secret").stat().st_mode & 0o777 == 0o600
+    assert (store / "data").is_dir() and store in chowned and store / "secret" in chowned
+    plist = (tmp_path / "ld" / f"{mac_sidecars.IMAGES_LABEL}.plist").read_bytes()
+    assert b"s3cret-value" not in plist
+    env = plistlib.loads(plist)["EnvironmentVariables"]
+    assert env["RAGON_IMAGE_SECRET_FILE"] == str(store / "secret")
+    assert "RAGON_IMAGE_SECRET" not in env
+    assert env["RAGON_IMAGE_BIND_HOST"] == "127.0.0.1"
+    assert env["RAGON_DATA_DIR"] == str(store / "data")

@@ -98,6 +98,9 @@ VISION_URL_ENV: Final[str] = "RAGON_VISION_URL"
 VISION_MODEL_ENV: Final[str] = "RAGON_VISION_MODEL"
 DATA_DIR_ENV: Final[str] = "RAGON_DATA_DIR"
 SECRET_ENV: Final[str] = "RAGON_IMAGE_SECRET"
+SECRET_FILE_ENV: Final[str] = "RAGON_IMAGE_SECRET_FILE"
+BIND_HOST_ENV: Final[str] = "RAGON_IMAGE_BIND_HOST"
+CONTAINER_BIND_HOST: Final[str] = "0.0.0.0"
 
 # Magic bytes accepted from the network. Sniffing the payload rather than trusting Content-Type
 # is what keeps an attacker-controlled URL from handing the pipeline an HTML page or worse.
@@ -1291,6 +1294,11 @@ def serve(port: int = SERVICE_PORT, secret: str | None = None) -> None:
             the caller there, and the ids are unguessable.
     """
     expected = secret or os.environ.get(SECRET_ENV, "")
+    secret_file = os.environ.get(SECRET_FILE_ENV, "")
+    if not expected and secret_file:
+        # A native daemon keeps the secret in a file of its own, never in its environment.
+        with contextlib.suppress(OSError):
+            expected = pathlib.Path(secret_file).read_text().strip()
     service = build_service()
 
     def gc_loop() -> None:
@@ -1306,7 +1314,9 @@ def serve(port: int = SERVICE_PORT, secret: str | None = None) -> None:
 
     Handler.service = service
     Handler.expected = expected
-    ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()
+    ThreadingHTTPServer(
+        (os.environ.get(BIND_HOST_ENV, CONTAINER_BIND_HOST), port), Handler
+    ).serve_forever()
 
 
 if __name__ == "__main__":
