@@ -298,6 +298,9 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
+      # The window's protocol types against the ragon this build compiled, patches included.
+      - name: Desktop protocol types match the app-server
+        run: scripts/ci/desktop_protocol_drift.sh desktop/electron/resources/ragon
       # Work's UI (desktop/ui), bundled into the app by its Vite build; its tests need no Electron.
       - name: Work window frontend
         working-directory: desktop/ui
