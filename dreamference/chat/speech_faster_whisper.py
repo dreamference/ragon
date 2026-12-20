@@ -22,12 +22,13 @@ class FasterWhisper:
         self.model_dir = model_dir
         self._model: Any | None = None
 
-    def transcribe(self, audio: bytes, media: str) -> str:
+    def transcribe(self, audio: bytes, media: str, prompt: str | None = None) -> str:
         """Transcribes on the CPU.
 
         Args:
             audio (bytes): The recording.
             media (str): Its media type (the decoder sniffs the container, so it is unused).
+            prompt (str | None): The user's word list, given to Whisper as its initial prompt.
 
         Returns:
             str: The text.
@@ -43,7 +44,7 @@ class FasterWhisper:
         with tempfile.NamedTemporaryFile(suffix=".audio") as handle:
             handle.write(audio)
             handle.flush()
-            segments, _ = model.transcribe(handle.name)
+            segments, _ = model.transcribe(handle.name, **({"initial_prompt": prompt} if prompt else {}))
             parts = []
             remaining = MAX_TRANSCRIPT_CHARS
             for index, segment in enumerate(segments):

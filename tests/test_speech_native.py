@@ -84,22 +84,77 @@ def test_health(served):
         assert json.loads(answer.read()) == {"status": "ok", "model": STT_MODEL, "device": "cpu"}
 
 
-@pytest.mark.parametrize(
-    ("body", "content_type", "expected"),
-    [
-        (b"{}", "application/json", "expected multipart"),
-        (multipart("b0", b"", "audio/webm"), "multipart/form-data; boundary=b0", "empty recording"),
-        (
-            b'--b0\r\nContent-Disposition: form-data; name="model"\r\n\r\nx\r\n--b0--\r\n',
-            "multipart/form-data; boundary=b0",
-            "no file part",
-        ),
-    ],
-)
-def test_bad_requests_are_400(served, body, content_type, expected):
-    status, answer = post(served(StandInTranscriber()), body, content_type)
-    assert status == 400
-    assert expected in answer["error"]
+def _form(boundary: str, fields: dict[str, str], audio: bytes | None = None) -> bytes:
+    body = b""
+    for name, value in fields.items():
+        body += f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode()
+    if audio is not None:
+        body += (
+            f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="s.wav"\r\n'
+            "Content-Type: audio/wav\r\n\r\n"
+        ).encode() + audio + b"\r\n"
+    return body + f"--{boundary}--\r\n".encode()
+
+
+def test_a_missing_form_is_422_with_the_sc11_detail_list(served):
+    """SC11 "missing form": 422 and {"detail": [{loc, type, msg}]} naming file and model."""
+    status, answer = post(served(StandInTranscriber()), b"{}", "application/json")
+    assert status == 422
+    assert "error" not in answer
+    assert all(set(item) >= {"loc", "type", "msg"} for item in answer["detail"])
+    assert {item["loc"][-1] for item in answer["detail"]} == {"file", "model"}
+
+
+def test_a_form_without_the_file_part_is_422_naming_it(served):
+    body = _form("b0", {"model": "x"})
+    status, answer = post(served(StandInTranscriber()), body, "multipart/form-data; boundary=b0")
+    assert status == 422
+    assert [item["loc"][-1] for item in answer["detail"]] == ["file"]
+
+
+def test_an_empty_recording_is_415_with_the_sc11_detail(served):
+    """SC11 "empty file": 415 and the Linux sidecar's detail string."""
+    body = multipart("b0", b"", "audio/wav")
+    status, answer = post(served(StandInTranscriber()), body, "multipart/form-data; boundary=b0")
+    assert status == 415
+    assert answer == {"detail": "Failed to decode audio. The provided file type is not supported."}
+
+
+class _Recorder:
+    def __init__(self):
+        self.prompts = []
+
+    def transcribe(self, audio, media, prompt=None):
+        self.prompts.append(prompt)
+        return "ok"
+
+
+def test_the_dictionary_prompt_reaches_the_transcriber(served):
+    """Desktop's `prompt` field (desktop/electron/src/voice.ts) must become Whisper's initial_prompt."""
+    recorder = _Recorder()
+    body = _form("b0", {"model": "x", "prompt": "Ragon, Kubernetes"}, b"RIFFabc")
+    status, _ = post(served(recorder), body, "multipart/form-data; boundary=b0")
+    assert status == 200
+    assert recorder.prompts == ["Ragon, Kubernetes"]
+    post(served(recorder), multipart("b1", b"abc", "audio/wav"), "multipart/form-data; boundary=b1")
+    assert recorder.prompts[-1] in (None, "")
+
+
+def test_faster_whisper_passes_the_prompt_as_initial_prompt(tmp_path):
+    seen = {}
+
+    class Model:
+        def transcribe(self, path, **kwargs):
+            seen.update(kwargs)
+            return [], None
+
+    fw = FasterWhisper(model_dir=str(tmp_path))
+    fw._model = Model()
+    fw.transcribe(b"x", "audio/wav", prompt="Ragon")
+    assert seen == {"initial_prompt": "Ragon"}
+    seen.clear()
+    fw.transcribe(b"x", "audio/wav")
+    assert seen.get("initial_prompt") in (None, "")
 
 
 def test_unknown_path_is_404(served):
