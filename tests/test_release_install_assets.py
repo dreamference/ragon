@@ -62,14 +62,20 @@ def _asset_check_flags() -> str:
 
 def test_the_wsl_distribution_is_built_by_the_release_and_required():
     jobs = _release_build_jobs()
-    calls = [j for j in jobs.values() if j.get("uses") == "./.github/workflows/wsl-distribution.yml"]
-    assert calls, "release-build.yml never calls wsl-distribution.yml: no release has ragon-wsl-*.tar.gz"
+    calls = [
+        j for j in jobs.values() if j.get("uses") == "./.github/workflows/wsl-distribution.yml"
+    ]
+    assert calls, (
+        "release-build.yml never calls wsl-distribution.yml: no release has ragon-wsl-*.tar.gz"
+    )
     assert "build_windows" in calls[0]["if"]
     assert "workflow_call" in _on(_load("wsl-distribution.yml"))
     # The tarballs the workflow uploads are the ones install.ps1 asks for.
     install = (ROOT / "install.ps1").read_text(encoding="utf-8")
     assert re.search(r"ragon-wsl-\$\w+\.tar\.gz", install)
-    assert sorted(_uploaded_artifact_names("wsl-distribution.yml")) == ["ragon-wsl-${{ matrix.arch }}"]
+    assert sorted(_uploaded_artifact_names("wsl-distribution.yml")) == [
+        "ragon-wsl-${{ matrix.arch }}"
+    ]
     flags = _asset_check_flags()
     for arch in ("amd64", "arm64"):
         assert f'--require "ragon-wsl-{arch}.tar.gz"' in flags
@@ -92,9 +98,17 @@ def test_the_desktop_job_builds_a_deb_for_each_architecture_install_sh_looks_for
     assert "ubuntu-24.04" in matrix and "ragon-client-x86_64-unknown-linux-gnu" in matrix
     # The x86-64 client artifact is really uploaded under that name, with the binaries the job unpacks.
     assert "ragon-client-${{ matrix.target }}" in _uploaded_artifact_names("build-clients.yml")
-    assert "x86_64-unknown-linux-gnu" in (WORKFLOWS / "build-clients.yml").read_text(encoding="utf-8")
-    names = [s["with"]["name"] for s in desktop["steps"] if str(s.get("uses", "")).startswith("actions/upload-artifact")]
-    assert names == ["desktop-bundles-${{ matrix.arch }}"], "two legs may not upload under one artifact name"
+    assert "x86_64-unknown-linux-gnu" in (WORKFLOWS / "build-clients.yml").read_text(
+        encoding="utf-8"
+    )
+    names = [
+        s["with"]["name"]
+        for s in desktop["steps"]
+        if str(s.get("uses", "")).startswith("actions/upload-artifact")
+    ]
+    assert names == ["desktop-bundles-${{ matrix.arch }}"], (
+        "two legs may not upload under one artifact name"
+    )
     flags = _asset_check_flags()
     assert '--require "ragon_${VERSION}_arm64.deb"' in flags
     assert '--require "ragon_${VERSION}_amd64.deb"' in flags
@@ -103,11 +117,14 @@ def test_the_desktop_job_builds_a_deb_for_each_architecture_install_sh_looks_for
     assert "ragon_" in (ROOT / "ragon-rs" / "src" / "update.rs").read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("version,name", [
-    ("0.9.11", "ragon_0.9.11_amd64.deb"),
-    ("0.9.11-beta.1", "ragon_0.9.11.beta.1_amd64.deb"),
-    ("0.9.11-beta.1", "ragon_0.9.11~beta.1_amd64.deb"),
-])
+@pytest.mark.parametrize(
+    "version,name",
+    [
+        ("0.9.11", "ragon_0.9.11_amd64.deb"),
+        ("0.9.11-beta.1", "ragon_0.9.11.beta.1_amd64.deb"),
+        ("0.9.11-beta.1", "ragon_0.9.11~beta.1_amd64.deb"),
+    ],
+)
 def test_a_required_deb_is_found_under_the_prerelease_spelling(tmp_path, version, name):
     import subprocess
     import sys
@@ -116,11 +133,22 @@ def test_a_required_deb_is_found_under_the_prerelease_spelling(tmp_path, version
     (tmp_path / "art" / name).write_text("x")
     (tmp_path / "prev.txt").write_text("")
     base = [
-        sys.executable, str(ROOT / "scripts" / "release_asset_check.py"), "--version", version,
-        "--previous-version", "0.9.10", "--previous-assets", str(tmp_path / "prev.txt"),
-        "--files", str(tmp_path / "art"),
+        sys.executable,
+        str(ROOT / "scripts" / "release_asset_check.py"),
+        "--version",
+        version,
+        "--previous-version",
+        "0.9.10",
+        "--previous-assets",
+        str(tmp_path / "prev.txt"),
+        "--files",
+        str(tmp_path / "art"),
     ]
-    ok = subprocess.run([*base, "--require", f"ragon_{version}_amd64.deb"], capture_output=True, text=True)
+    ok = subprocess.run(
+        [*base, "--require", f"ragon_{version}_amd64.deb"], capture_output=True, text=True
+    )
     assert ok.returncode == 0, ok.stdout
-    bad = subprocess.run([*base, "--require", f"ragon_{version}_arm64.deb"], capture_output=True, text=True)
+    bad = subprocess.run(
+        [*base, "--require", f"ragon_{version}_arm64.deb"], capture_output=True, text=True
+    )
     assert bad.returncode == 1 and "arm64" in bad.stdout
