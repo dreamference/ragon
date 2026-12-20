@@ -126,6 +126,7 @@ stamp="$(TZ=UTC date +%Y%m%dT%H%M%SZ)"
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/mac-node-gate.XXXXXX")" || exit 2
 trap 'rm -rf "$work"' EXIT
+node_gate_prepare
 rows="$work/rows.tsv"
 plan="$work/plan.txt"
 : > "$rows"
