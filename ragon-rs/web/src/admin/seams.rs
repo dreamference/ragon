@@ -190,6 +190,11 @@ pub trait Fleet: Send + Sync {
     fn node_revision(&self, node: &NodeInfo) -> Option<String> {
         Some(crate::auth::sha256_hex(&serde_json::json!([node.id, node.name]).to_string()))
     }
+
+    /// The member's pairing evidence alone (no tag store): what a node picked by name is pinned to.
+    fn pairing_revision(&self, node: &NodeInfo) -> Option<String> {
+        self.node_revision(node)
+    }
 }
 
 /// A primary that knows only itself.

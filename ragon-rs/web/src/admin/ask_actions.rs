@@ -574,11 +574,17 @@ pub fn tag_holders(server: &Server, fleet: &dyn Fleet, tag: &str) -> Option<Vec<
 
 /// Resolves a `fleet.run` selector against live fleet inventory and tags into frozen member IDs, names and revisions.
 pub fn resolve_fleet_members(server: &Server, fleet: &dyn Fleet, inputs: &Value) -> Result<Vec<FleetMember>, &'static str> {
+    resolve_members(server, fleet, inputs, true)
+}
+
+/// `with_tags` false pins a node picked by name to its pairing evidence alone, so an unreadable tag store
+/// cannot stale a review that never used tags (it still fails closed on missing pairing evidence).
+fn resolve_members(server: &Server, fleet: &dyn Fleet, inputs: &Value, with_tags: bool) -> Result<Vec<FleetMember>, &'static str> {
     let known = fleet.complete_nodes().ok_or("fleet inventory unavailable")?;
     let tags_path = fallback_tags_path(server);
     let mut resolved = Vec::new();
     let mut seen = HashSet::new();
-    let tags = read_tags(&tags_path).ok_or("fleet tags unavailable")?;
+    let tags = if with_tags { read_tags(&tags_path).ok_or("fleet tags unavailable")? } else { BTreeMap::new() };
     let tagged = inputs.get("tag").and_then(Value::as_str);
     let selectors: Vec<String> = if let Some(items) = inputs.get("nodes").and_then(Value::as_array) {
         items.iter().map(|item| item.as_str().map(str::to_owned)).collect::<Option<_>>().ok_or("fleet members")?
@@ -592,7 +598,7 @@ pub fn resolve_fleet_members(server: &Server, fleet: &dyn Fleet, inputs: &Value)
             return Err("unknown tagged member");
         }
         if seen.insert(node.id.clone()) {
-            let revision = fleet.node_revision(node).ok_or("fleet revision unavailable")?;
+            let revision = if with_tags { fleet.node_revision(node) } else { fleet.pairing_revision(node) }.ok_or("fleet revision unavailable")?;
             let revision = crate::auth::sha256_hex(&json!([revision, tags.get(&node.id)]).to_string());
             resolved.push(FleetMember { id: node.id.clone(), name: node.name.clone(), revision });
         }
@@ -617,7 +623,7 @@ pub(super) fn list_members(server: &Server, fleet: &dyn Fleet, picks: &BTreeMap<
         return Ok(Vec::new());
     }
     // Scalar picks are pinned too: a member pairing replaced under the same ID and name changes its revision.
-    resolve_fleet_members(server, fleet, &json!({ "nodes": ids }))
+    resolve_members(server, fleet, &json!({ "nodes": ids }), false)
 }
 
 /// Replaces a `tag` selector with the frozen reviewed member IDs before runner dispatch so execution cannot drift.

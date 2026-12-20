@@ -2452,3 +2452,17 @@ async fn a_step_up_for_a_box_review_is_audited_as_the_box_s_request() {
     assert!(status.is_success(), "{status}");
     assert_eq!(runs(&env), 1);
 }
+
+#[tokio::test]
+async fn an_unreadable_tag_store_does_not_stale_a_scalar_node_review() {
+    let env = env("scalar-pick-tag-store", true).await;
+    let revision = Arc::new(Mutex::new("one".to_string()));
+    env.server.admin.set_parts(|parts| parts.fleet = Arc::new(Revised(fleet("studio", "attic", N1), revision)));
+    let tags = env.server.config.codex_home.join(".local/state/dreamference/admin-fleet-tags.json");
+    std::fs::create_dir_all(tags.parent().unwrap()).unwrap();
+    std::fs::write(&tags, b"{not json").unwrap();
+    let inputs = json!({ "name": "attic" });
+    let card = reviewed(&env, &review("Remove node attic without wiping.", N1, "node.remove", inputs.clone())).await;
+    let (status, body) = send(&env, &ask_run(N1, "node.remove", inputs, 1, &ticket(&card), Some("attic")).with_step_up("good")).await;
+    assert_ne!(refused(&body).as_str(), "ask_stale", "{status} {body}");
+}

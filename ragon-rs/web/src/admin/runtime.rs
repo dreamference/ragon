@@ -309,12 +309,13 @@ impl Fleet for LocalRuntime {
         nodes.iter().rev().map(|value| value.as_str().map(str::to_owned)).collect()
     }
 
+    fn pairing_revision(&self, node: &NodeInfo) -> Option<String> {
+        let member_raw = self.member_raw(node)?;
+        Some(crate::auth::sha256_hex(&json!([node.id, node.name, member_raw]).to_string()))
+    }
+
     fn node_revision(&self, node: &NodeInfo) -> Option<String> {
-        let member_raw = if self.local_node()?.id == node.id {
-            String::new()
-        } else {
-            std::fs::read_to_string(self.config().join("nodes").join(format!("{}.json", node.id))).ok()?
-        };
+        let member_raw = self.member_raw(node)?;
         let tags = super::ask_actions::node_tags_in(
             &self.home.join(".local/state/dreamference/admin-fleet-tags.json"),
             &node.id,
@@ -653,6 +654,14 @@ impl JobBoard for LocalRuntime {
 }
 
 impl LocalRuntime {
+    fn member_raw(&self, node: &NodeInfo) -> Option<String> {
+        if self.local_node()?.id == node.id {
+            Some(String::new())
+        } else {
+            std::fs::read_to_string(self.config().join("nodes").join(format!("{}.json", node.id))).ok()
+        }
+    }
+
     fn config(&self) -> PathBuf {
         self.home.join(".config/dreamference")
     }
