@@ -152,3 +152,22 @@ def test_a_required_deb_is_found_under_the_prerelease_spelling(tmp_path, version
         [*base, "--require", f"ragon_{version}_arm64.deb"], capture_output=True, text=True
     )
     assert bad.returncode == 1 and "arm64" in bad.stdout
+
+
+def test_the_deb_requirements_follow_the_inputs_that_build_them():
+    """The desktop job needs build_desktop and build_ragon (amd64 also build_clients): a release without
+    them must not require a deb it never builds."""
+    flags = _asset_check_flags()
+    guard = re.search(
+        r'if \[\[ "\$\{\{ inputs\.build_desktop \}\}" == "true" && "\$\{\{ inputs\.build_ragon \}\}" == "true" \]\]; then(.*?)\n\s*fi\n',
+        flags,
+        re.S,
+    )
+    assert guard, "the deb requirements must sit under a build_desktop && build_ragon guard"
+    assert 'ragon_${VERSION}_arm64.deb' in guard.group(1)
+    assert 'ragon_${VERSION}_amd64.deb' in guard.group(1)
+    assert "inputs.build_clients" in guard.group(1)
+    outside = flags.replace(guard.group(0), "")
+    assert "_arm64.deb" not in outside and "_amd64.deb" not in outside
+    desktop = _release_build_jobs()["desktop"]
+    assert "inputs.build_desktop && inputs.build_ragon" in desktop["if"]
