@@ -1253,10 +1253,10 @@ html.quick-page body { margin: 0; background: var(--canvas); }
 .palette-summary { display: block; color: var(--faint); font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
 .menu-row .count { margin-left: auto; color: var(--faint); font-size: 12px; }
 
-/* Home (rule 24): the empty new chat centres the heading, the box and the ideas under it. */
+/* Home (rule 24): the empty new chat centres the heading and the box under it. */
 .thread-pane.home .turns { flex: 0 0 auto; margin-top: auto; overflow: visible; padding-bottom: 18px; }
 .thread-pane.home .work-empty, .thread-pane.home .ask-empty { margin-top: 0; }
-.thread-pane.home .composer { padding-bottom: 8px; }
+.thread-pane.home .composer { padding-bottom: 8px; margin-bottom: auto; }
 
 
 /* The chat header's "…" menu (R23): entries with their keys at the right, a separator before ours, submenus open below their entry. */
