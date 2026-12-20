@@ -125,10 +125,6 @@ pub fn lan_refusal(windows: bool) -> &'static str {
     }
 }
 
-/// This node's name in the remote-access overlay (`~/.config/dreamference/remote/remote.json`,
-/// written by `ragon-admin remote setup`), once the node is a peer: an enrolled client off the LAN
-/// opens `http://<that name>:3100/` (REMOTE_ACCESS §4.3). Only a name of the node's own shape
-/// (`ragon-<id>.<domain>`, letters, digits, dots and hyphens) is taken.
 /// The `ragon-admin` the "Phone on the overlay" button runs, found where the installer put it (the
 /// symlink, the venv, a macOS Application Support venv, beside the launcher). None when this is not
 /// a remote-access peer or no `ragon-admin` exists (a Windows node has none): the button is then not
@@ -141,6 +137,10 @@ pub fn phone_admin_for(home: &Path, launcher: &Path, remote_peer: bool) -> Optio
     admin.is_file().then_some(admin)
 }
 
+/// This node's name in the remote-access overlay (`~/.config/dreamference/remote/remote.json`,
+/// written by `ragon-admin remote setup`), once the node is a peer: an enrolled client off the LAN
+/// opens `http://<that name>:3100/` (REMOTE_ACCESS §4.3). Only a name of the node's own shape
+/// (`ragon-<id>.<domain>`, letters, digits, dots and hyphens) is taken.
 pub fn overlay_name(home: &Path) -> Option<String> {
     let node_dir = if cfg!(windows) {
         crate::node_sidecars::node_dir_from(std::env::var_os(crate::node_sidecars::NODE_DIR_VAR)).or_else(|| {
