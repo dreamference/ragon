@@ -56,6 +56,11 @@ pub const IMAGE_CAP: u64 = 20 * 1024 * 1024;
 /// The largest other file `/api/upload` takes.
 pub const FILE_CAP: u64 = 100 * 1024 * 1024;
 /// How long a device cookie lasts: as long as browsers allow.
+pub(crate) const BROWSER_DEVICE_COOKIE: &str = "ragon_browser_device";
+
+#[derive(Clone)]
+struct BrowserDevice(String);
+
 pub(crate) const DEVICE_COOKIE_MAX_AGE: u64 = 400 * 24 * 60 * 60;
 
 /// Sent with every response. The UI build carries its own copy as a `<meta>` tag, whose rules this
@@ -505,6 +510,35 @@ impl Server {
             .map_or_else(unknown, |client| client.to_string())
     }
 
+    /// Classify the actual connection. Only a loopback front can attest its final hop.
+    pub(crate) fn password_network(&self, ext: &axum::http::Extensions, headers: &HeaderMap) -> bool {
+        if ext.get::<crate::public::FromPublic>().is_some()
+            || ext.get::<crate::admin::Interface>().is_some_and(|local| !crate::automations::is_allowed_node_ip(local.0))
+        {
+            return false;
+        }
+        let Some(info) = ext.get::<axum::extract::ConnectInfo<std::net::SocketAddr>>() else {
+            return false;
+        };
+        if info.0.ip().to_canonical().is_loopback() && self.through_proxy(headers)
+            && !self.public_host(header_str(headers, header::HOST))
+        {
+            return false;
+        }
+        let source = self.sign_in_peer(Some(info.0.ip()), headers);
+        source.parse().is_ok_and(crate::automations::is_allowed_node_ip)
+    }
+
+    /// Check the opaque cookie against the current account and its live device session.
+    pub(crate) async fn browser_device_alive(&self, cookie: &str) -> bool {
+        let Some(account) = self.served_account() else { return false };
+        if cookie.len() != 43 || !cookie.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_') {
+            return false;
+        }
+        matches!(self.login.as_user("POST", "/oauth/browser/session", cookie, None).await,
+            Ok((200, body)) if body["user_id"].as_str() == Some(account.as_str()))
+    }
+
     /// `sign_in_peer` as the socket address `account::forward` names to the accounts service; the
     /// port means nothing, and None is sent as `unknown`.
     pub(crate) fn relay_addr(&self, peer: Option<std::net::SocketAddr>, headers: &HeaderMap) -> Option<std::net::SocketAddr> {
@@ -681,7 +715,7 @@ pub fn router(server: Arc<Server>) -> Router {
 
 /// What every request passes first: the `Host` it names, its `Origin` when it changes something
 /// or opens the bridge, and a credential everywhere but the three pages that hand one out.
-async fn guard(State(server): State<Arc<Server>>, request: Request, next: Next) -> Response {
+async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Next) -> Response {
     let headers = request.headers();
     if !server.addresses.host_ok(header_str(headers, header::HOST)) {
         return secured(page_refusal(StatusCode::MISDIRECTED_REQUEST, headers, request.uri().path(), "This server does not answer to that name.\n"));
@@ -690,6 +724,10 @@ async fn guard(State(server): State<Arc<Server>>, request: Request, next: Next) 
     // The notices route checks its Bearer binding before the method. Cookies carry no authority here.
     if path == "/api/monitor/notices" {
         return secured(next.run(request).await);
+    }
+    let password_network = server.password_network(request.extensions(), headers);
+    if !password_network && matches!(path, "/signin" | "/device" | "/oauth/authorize" | "/api/auth/login") {
+        return secured(page_refusal(StatusCode::FORBIDDEN, headers, path, "Password sign-in is unavailable on this connection."));
     }
     let changes = !matches!(*request.method(), Method::GET | Method::HEAD);
     // A `watch` device changes nothing (SYNC §5.1, O4): every request but a read is refused here,
@@ -745,8 +783,16 @@ async fn guard(State(server): State<Arc<Server>>, request: Request, next: Next) 
     ) || crate::enterprise::PUBLIC_PATHS.contains(&path)
         || (path == "/bridge.js" && server.front_host_ok(headers));
     if !public && !server.authenticated(path, headers) {
+        if password_network
+            && let Some(cookie) = auth::cookie(header_str(headers, header::COOKIE), BROWSER_DEVICE_COOKIE)
+            && server.browser_device_alive(cookie).await
+        {
+            let device = BrowserDevice(cookie.to_owned());
+            request.extensions_mut().insert(device);
+            return secured(next.run(request).await);
+        }
         let response = if path == "/" || path == "/index.html" {
-            html_localized(StatusCode::UNAUTHORIZED, &assets::locked_page(server.front_host_ok(headers), headers))
+            html_localized(StatusCode::UNAUTHORIZED, &assets::locked_page(server.front_host_ok(headers), password_network && server.served_account().is_some() && !server.config.accounts_addr.is_empty(), headers))
         } else {
             page_refusal(
                 StatusCode::UNAUTHORIZED, headers, path,
@@ -1475,7 +1521,7 @@ fn refuse_watch(server: &Server, headers: &HeaderMap) -> Option<Response> {
     })
 }
 
-async fn websocket(State(server): State<Arc<Server>>, headers: HeaderMap, upgrade: WebSocketUpgrade) -> Response {
+async fn websocket(State(server): State<Arc<Server>>, browser: Option<axum::Extension<BrowserDevice>>, headers: HeaderMap, upgrade: WebSocketUpgrade) -> Response {
     let device_token = server
         .paired_device_name(&headers)
         .and_then(|_| auth::device_cookie(&server.config.state_dir, header_str(&headers, header::COOKIE)).map(|(token, _)| token.to_string()));
@@ -1489,7 +1535,7 @@ async fn websocket(State(server): State<Arc<Server>>, headers: HeaderMap, upgrad
     let watch = server.watch_device(&headers);
     upgrade
         .max_message_size(64 << 20)
-        .on_upgrade(move |socket| crate::relay::run_tab_with_bridge(socket, server, device_token, bridge, watch))
+        .on_upgrade(move |socket| crate::relay::run_tab_with_bridge(socket, server, device_token, browser.map(|d| d.0.0), bridge, watch))
 }
 
 /// The air-gap level, for clients that cannot read the user's configuration: the Signal bridge runs
@@ -1653,6 +1699,7 @@ async fn night_add(State(server): State<Arc<Server>>, headers: HeaderMap, body: 
 /// primary `PairedOwners` provider or local scheduler API.
 async fn automations_route(
     State(server): State<Arc<Server>>,
+    browser: Option<axum::Extension<BrowserDevice>>,
     headers: HeaderMap,
     method: Method,
     uri: axum::http::Uri,
@@ -1673,6 +1720,8 @@ async fn automations_route(
             auth::Scope::Watch => crate::automations::Caller::watch_device(device.id, served_account),
             auth::Scope::Control => crate::automations::Caller::control_device(device.id, served_account),
         }
+    } else if let Some(device) = browser {
+        crate::automations::Caller::control_device(auth::sha256_hex(&device.0.0), served_account)
     } else if bridge_automations_route(&method, uri.path())
         && let Some(token) = crate::web_login::bearer(header_str(&headers, header::AUTHORIZATION))
         && !same_owner_token(&server, token)
@@ -2350,7 +2399,9 @@ pub async fn serve_with(
         };
         match &tls {
             None => {
-                let app = router(server.clone()).into_make_service_with_connect_info::<SocketAddr>();
+                let app = router(server.clone())
+                    .layer(axum::middleware::map_request(crate::tls::peer_as_socket_addr))
+                    .into_make_service_with_connect_info::<crate::tls::Peer>();
                 tasks.push(tokio::spawn(async move { axum::serve(listener, app).with_graceful_shutdown(stopped).await }));
             }
             Some(config) => {

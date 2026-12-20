@@ -2,6 +2,16 @@
   "comment": "Conformance cases for policy.json's `desktopAccount` (specs/DREAMFERENCE_AUTH.md \u00a78.3): the messages the desktop window may send its main process about the account. Every implementation runs every case: an accepted message is forwarded unchanged, a refused one is answered with an error that names no value it carried (the case's password must not appear in it). ragon-rs/web/src/policy.rs and desktop/electron/src/policy.ts both run them.",
   "cases": [
     {
+      "name": "a sign-in message cannot supply the network verdict",
+      "message": {"type": "account/signIn", "mode": "signIn", "username": "member", "password": "", "surface": "desktop"},
+      "accept": false
+    },
+    {
+      "name": "a sign-in message cannot select the home that a browser device opens",
+      "message": {"type": "account/signIn", "mode": "signIn", "username": "member", "password": "", "browser_home": "other"},
+      "accept": false
+    },
+    {
       "name": "the account state is asked with nothing else",
       "message": {"type": "account/state"},
       "accept": true

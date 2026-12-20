@@ -204,9 +204,9 @@ async fn a_password_sign_in_names_the_browser_or_the_proxys_client() {
     for (peer, forwarded, named) in [
         (Some(phone), Some("203.0.113.9"), "x-ragon-peer: 192.168.1.30"),
         (Some(front), None, "x-ragon-peer: 127.0.0.1"),
-        (Some(front), Some("198.51.100.1, 203.0.113.9"), "x-ragon-peer: 203.0.113.9"),
-        (Some(front), Some("nonsense"), "x-ragon-peer: unknown"),
-        (None, None, "x-ragon-peer: unknown"),
+        (Some(front), Some("198.51.100.1, 203.0.113.9"), ""),
+        (Some(front), Some("nonsense"), ""),
+        (None, None, ""),
     ] {
         let mut request = Request::builder()
             .method("POST")
@@ -222,7 +222,12 @@ async fn a_password_sign_in_names_the_browser_or_the_proxys_client() {
         if let Some(address) = peer {
             request.extensions_mut().insert(axum::extract::ConnectInfo(address));
         }
-        call(&server, request).await;
+        let (status, _, _) = call(&server, request).await;
+        if named.is_empty() {
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert!(seen.lock().unwrap().is_empty());
+            continue;
+        }
         let sent = seen.lock().unwrap().pop().unwrap().to_ascii_lowercase();
         assert!(sent.starts_with("post /oauth/token") && sent.contains(named), "{sent}");
     }
@@ -235,6 +240,7 @@ async fn every_password_and_device_code_route_names_the_browser_and_keeps_retry_
     let scratch = scratch("limited");
     let (url, seen) = stand_in_answering("400 Bad Request", "retry-after: 900\r\n", r#"{"error":"invalid_grant"}"#).await;
     let mut built = config(&scratch.0, Some(url.clone()));
+    built.public_names = vec!["overlay.test".into()];
     built.accounts_addr = url.trim_start_matches("http://").to_string();
     let server = Arc::new(Server::new(built).unwrap());
     let cookie = cookie(&server).await;
@@ -254,18 +260,18 @@ async fn every_password_and_device_code_route_names_the_browser_and_keeps_retry_
         let mut request = Request::builder()
             .method("POST")
             .uri(uri)
-            .header(header::HOST, HOST)
+            .header(header::HOST, "overlay.test")
             .header(header::ORIGIN, ORIGIN)
             .header(header::COOKIE, &cookie)
             .header(header::AUTHORIZATION, "Bearer abc")
             .header(header::CONTENT_TYPE, "application/json")
-            .header("x-forwarded-for", "203.0.113.9")
+            .header("x-forwarded-for", "100.64.1.15")
             .body(Body::from(body))
             .unwrap();
         request.extensions_mut().insert(axum::extract::ConnectInfo(front));
         let (status, headers, _) = call(&server, request).await;
         let sent = seen.lock().unwrap().pop().unwrap_or_default().to_ascii_lowercase();
-        if !sent.contains("x-ragon-peer: 203.0.113.9") || headers.get(header::RETRY_AFTER).map(|value| value.as_bytes()) != Some(b"900") {
+        if !sent.contains("x-ragon-peer: 100.64.1.15") || headers.get(header::RETRY_AFTER).map(|value| value.as_bytes()) != Some(b"900") {
             wrong.push(format!("{uri} {status} peer={} retry={:?}", sent.lines().find(|line| line.starts_with("x-ragon-peer")).unwrap_or("none"), headers.get(header::RETRY_AFTER)));
         }
     }
