@@ -21,7 +21,10 @@ class _FakeSession:
     def get_inputs(self) -> list[types.SimpleNamespace]:
         return [types.SimpleNamespace(name=self.input_name)]
 
-    def run(self, output_names: None, input_feed: dict[str, np.ndarray]) -> list[np.ndarray]:
+    def get_outputs(self) -> list[types.SimpleNamespace]:
+        return [types.SimpleNamespace(name="embeds")]
+
+    def run(self, output_names: list[str] | None, input_feed: dict[str, np.ndarray]) -> list[np.ndarray]:
         self.calls.append((output_names, input_feed))
         return [np.asarray(self.rows, dtype=np.float32)]
 
@@ -122,3 +125,28 @@ def test_embed_images_batches_float32_and_rejects_invalid(monkeypatch: pytest.Mo
     assert out_names is None and feed["pixel_values"].dtype == np.float32
     assert feed["pixel_values"].shape == (2, 3, 224, 224)
     assert vectors == [[0.0, pytest.approx(1.0)], [0.0, 0.0]]
+
+
+class _ExportSession(_FakeSession):
+    """The SigLIP ONNX export: `last_hidden_state` (batch, seq, 768) first, then the pooled row."""
+
+    def get_outputs(self) -> list[types.SimpleNamespace]:
+        return [types.SimpleNamespace(name="last_hidden_state"), types.SimpleNamespace(name="pooler_output")]
+
+    def run(self, output_names: list[str] | None, input_feed: dict[str, np.ndarray]) -> list[np.ndarray]:
+        pooled = np.asarray(self.rows, dtype=np.float32)
+        hidden = np.zeros((pooled.shape[0], 3, pooled.shape[1]), dtype=np.float32)
+        outputs = {"last_hidden_state": hidden, "pooler_output": pooled}
+        return [outputs[n] for n in (output_names or list(outputs))]
+
+
+def test_the_pooled_output_is_the_embedding_not_the_three_d_hidden_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(siglip_onnx_backend, "preprocess_image", lambda raw: np.zeros((3, 224, 224)))
+    backend = OnnxSiglipBackend(
+        _ExportSession("input_ids", [[3.0, 4.0]]),
+        _ExportSession("pixel_values", [[0.0, 2.0]]),
+        _FakeTokenizer(),
+        "m",
+    )
+    assert backend.embed_texts(["a"]) == [[0.6, 0.8]]
+    assert backend.embed_images([b"x"]) == [[0.0, 1.0]]

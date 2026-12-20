@@ -333,3 +333,22 @@ def test_search_settings_created_during_initialization_are_preserved(tmp_path, m
     mac_sidecars._prepare_search(tmp_path)
     assert settings.read_bytes() == existing
     assert list(tmp_path.iterdir()) == [settings]
+
+
+def test_the_images_daemon_runs_the_wrapper_that_serves_port_8768() -> None:
+    """The LaunchDaemon starts `mac_image_daemon` (embedder 9100 and the service on 8768)."""
+    import plistlib
+
+    from dreamference.chat import image_search_service, mac_image_daemon
+
+    doc = plistlib.loads(mac_sidecars.images_plist("/py", "/models", "/logs", 1 << 30))
+    assert "dreamference.chat.mac_image_daemon" in doc["ProgramArguments"]
+    assert image_search_service.SERVICE_PORT == 8768 and callable(mac_image_daemon.main)
+
+
+def test_the_images_daemon_makes_a_private_secret_once(tmp_path) -> None:
+    from dreamference.chat import mac_image_daemon
+
+    first = mac_image_daemon.ensure_secret(tmp_path)
+    assert first and mac_image_daemon.ensure_secret(tmp_path) == first
+    assert (tmp_path / "secret").stat().st_mode & 0o777 == 0o600

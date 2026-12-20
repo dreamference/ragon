@@ -1,5 +1,6 @@
 """The macOS image-search embedder (SC7): the Infinity-shaped interface, on stand-ins, no network."""
 
+from pathlib import Path
 import base64
 import io
 import json
@@ -9,6 +10,7 @@ import urllib.request
 
 import pytest
 
+from dreamference.chat import siglip_onnx_server
 from dreamference.chat.image_search_service import SiglipClient
 from dreamference.chat.siglip_onnx_server import (
     CPU_PROVIDER,
@@ -287,3 +289,26 @@ def test_text_budget_precedes_tokenization(monkeypatch):
     with pytest.raises(EmbedderError, match="text"):
         embeddings_response(backend, {"input": ["ok", "long"]})
     backend.embed_texts.assert_not_called()
+
+
+def test_main_loads_the_files_the_release_ships(tmp_path, monkeypatch) -> None:
+    """`model.json` names `text_model.onnx` and `vision_model.onnx` (AUDIT 30)."""
+    for name in ("text_model.onnx", "vision_model.onnx", "tokenizer.json"):
+        (tmp_path / name).write_bytes(b"x")
+    loaded: list[tuple[str, ...]] = []
+
+    class _Server:
+        def serve_forever(self) -> None:
+            raise KeyboardInterrupt
+
+        def server_close(self) -> None:
+            pass
+
+    monkeypatch.setattr(
+        siglip_onnx_server.OnnxSiglipBackend,
+        "load",
+        classmethod(lambda cls, *paths: loaded.append(tuple(Path(p).name for p in paths))),
+    )
+    monkeypatch.setattr(siglip_onnx_server, "serve", lambda *a, **k: _Server())
+    assert siglip_onnx_server.main(["--model-dir", str(tmp_path)]) == 0
+    assert loaded[0][:3] == ("text_model.onnx", "vision_model.onnx", "tokenizer.json")
