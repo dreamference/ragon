@@ -76,18 +76,26 @@ class Client:
         return answer.status, data, set_cookies, dict(answer.headers)
 
     def sign_in(self, name: str, password: str, **more):
+        """What the page does (login.js): POST access/logins, then access/session with the refresh token."""
         status, data, cookies, headers = self.call(
-            "POST", "/api/auth/login", {"username": name, "password": password, **more}
+            "POST",
+            "/api/admin/v1/access/logins",
+            {"username": name, "password": password, "remember_device": True, **more},
         )
-        if status == 200:
-            try:
-                self.bearer = json.loads(data).get("access_token")
-            except ValueError:
-                self.bearer = None
-        return status, data, cookies, headers
+        if status != 200:
+            return status, data, cookies, headers
+        try:
+            tokens = json.loads(data)
+        except ValueError:
+            tokens = {}
+        self.bearer = tokens.get("access_token")
+        status, data2, cookies, headers = self.call(
+            "POST", "/api/admin/v1/access/session", {"refresh_token": tokens.get("refresh_token")}
+        )
+        return status, data if status == 200 else data2, cookies, headers
 
     def signed_in(self) -> bool:
-        return self.call("GET", "/devices")[0] == 200
+        return self.call("GET", "/api/auth/browser-session")[0] == 200
 
 
 @pytest.fixture(scope="module")
@@ -125,6 +133,12 @@ def account(world, name: str, role: str = "user"):
     world["store"].create_user(name, secret)
     if role != "user":
         world["store"].set_role(name, role)
+    # A node serves one account (server.rs served_account, read at each request): this test's account.
+    served = world["audit"] / "node" / "home" / "web"
+    served.mkdir(parents=True, exist_ok=True)
+    (served / "served-account.json").write_text(
+        json.dumps({"user_id": world["store"].user_by_name(name)["user_id"], "username": name})
+    )
     return secret
 
 
@@ -145,7 +159,12 @@ def test_a_wrong_password_and_an_unknown_name_get_the_same_plain_message(world):
     a = loopback().sign_in("t-real-wrong", password())
     b = loopback().sign_in("t-real-nobody", password())
     assert a[0] == b[0] == 400
-    assert a[1] == b[1]
+
+    def said(body: str) -> tuple[str, str]:
+        error = json.loads(body)["error"]  # the request id differs per call: compare what a person reads
+        return error["code"], error["message"]
+
+    assert said(a[1]) == said(b[1])
 
 
 @needs_node
@@ -170,18 +189,17 @@ def test_a_signed_in_browser_is_signed_in_and_two_browsers_of_one_account_are_in
     assert one.sign_in("t-real-two", secret)[0] == 200
     assert two.sign_in("t-real-two", secret)[0] == 200
     assert one.signed_in() and two.signed_in()
-    one.call("DELETE", "/api/auth/session")
+    one.call("DELETE", "/api/admin/v1/access/session")
     assert two.signed_in(), "signing one browser out signed the other out"
 
 
 @needs_node
-@pytest.mark.xfail(strict=True, reason="WSI-2: sign-out kills the session cookie server-side")
 def test_signing_out_kills_the_old_session_cookie(world):
     secret = account(world, "t-real-out")
     browser = loopback()
     browser.sign_in("t-real-out", secret)
     old = dict(browser.cookies)
-    browser.call("DELETE", "/api/auth/session")
+    browser.call("DELETE", "/api/admin/v1/access/session")
     replay = loopback()
     replay.cookies = old
     assert old, "no cookie to replay"
@@ -209,10 +227,10 @@ def test_a_reset_account_must_set_a_new_password_at_its_next_sign_in(world):
     assert status != 200 or "must_change" in data or "new password" in data.lower(), data
     fresh = password()
     assert loopback().sign_in("t-real-reset", one_time, new_password=fresh)[0] == 200
+    assert loopback().sign_in("t-real-reset", fresh)[0] == 200
     assert loopback().sign_in("t-real-reset", one_time)[0] != 200, (
         "the one-time password still works"
     )
-    assert loopback().sign_in("t-real-reset", fresh)[0] == 200
 
 
 @needs_node
@@ -280,6 +298,3 @@ def test_an_account_with_an_empty_password_cannot_be_made():
         store.set_password("t-empty", "")
 
 
-test_an_account_with_an_empty_password_cannot_be_made = pytest.mark.xfail(
-    strict=True, reason="WSI-B2: the store still allows an empty password"
-)(test_an_account_with_an_empty_password_cannot_be_made)
