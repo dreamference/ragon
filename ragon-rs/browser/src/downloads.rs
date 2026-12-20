@@ -895,4 +895,90 @@ mod tests {
         assert_eq!(saved, home.path().join("Downloads/Ragon/a (1).txt"));
         assert!(!target.path().join("victim").exists());
     }
+
+    #[test]
+    fn a_sink_refuses_bytes_past_the_cap_and_keeps_what_was_written() {
+        let home = tempfile::tempdir().unwrap();
+        let mut sink = DownloadSink::create(home.path(), "cap.bin").unwrap();
+        sink.write(b"ok").unwrap();
+        sink.written = MAX_DOWNLOAD_BYTES - 1;
+        // Exactly the cap is accepted; one byte more is refused before it reaches the file.
+        sink.write(b"x").unwrap();
+        let err = sink.write(b"y").unwrap_err();
+        assert!(err.to_string().contains("too large"), "{err}");
+        let path = sink.path.clone();
+        sink.discard();
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn collisions_run_out_with_an_error_and_never_replace_a_file() {
+        let home = tempfile::tempdir().unwrap();
+        let first = save_download(home.path(), "dup.txt", b"first").unwrap();
+        for _ in 0..MAX_COLLISIONS {
+            save_download(home.path(), "dup.txt", b"more").unwrap();
+        }
+        let err = save_download(home.path(), "dup.txt", b"last").unwrap_err();
+        assert!(err.to_string().contains("too many files"), "{err}");
+        assert_eq!(std::fs::read(first).unwrap(), b"first");
+        let last = home
+            .path()
+            .join(format!("Downloads/Ragon/dup ({MAX_COLLISIONS}).txt"));
+        assert_eq!(std::fs::read(last).unwrap(), b"more");
+    }
+
+    #[test]
+    fn candidate_names_keep_the_extension_and_handle_dotless_names() {
+        assert_eq!(candidate("a.tar.gz", 0), "a.tar.gz");
+        assert_eq!(candidate("a.tar.gz", 2), "a.tar (2).gz");
+        assert_eq!(candidate("README", 3), "README (3)");
+        assert_eq!(candidate(".hidden", 1), ".hidden (1)");
+    }
+
+    #[test]
+    fn windows_style_names_lose_reserved_characters_and_trailing_dots() {
+        assert_eq!(sanitize_filename("C:\\Users\\x\\a<b>.txt"), "ab.txt");
+        assert_eq!(sanitize_filename("report.pdf. . "), "report.pdf");
+        assert_eq!(
+            sanitize_filename("  \"quoted\"|name.txt  "),
+            "quotedname.txt"
+        );
+        assert_eq!(sanitize_filename("???"), "download");
+        assert_eq!(sanitize_filename("setup.EXE."), "setup.EXE.download");
+    }
+
+    #[test]
+    fn long_names_truncate_on_a_char_boundary_and_a_long_extension_is_cut_too() {
+        let wide = format!("{}.txt", "€".repeat(100));
+        let out = sanitize_filename(&wide);
+        assert!(
+            out.len() <= MAX_NAME_BYTES && out.ends_with(".txt"),
+            "{out}"
+        );
+        assert!(out.starts_with('€'));
+        let long_ext = format!("a.{}", "z".repeat(300));
+        let out = sanitize_filename(&long_ext);
+        assert_eq!(out.len(), MAX_NAME_BYTES);
+        assert!(out.starts_with("a.z"));
+    }
+
+    #[test]
+    fn disposition_parsing_covers_odd_forms() {
+        assert_eq!(filename_from_disposition("attachment"), None);
+        assert_eq!(filename_from_disposition("attachment; filename=\"\""), None);
+        assert_eq!(
+            filename_from_disposition("attachment; FileName=plain.bin").as_deref(),
+            Some("plain.bin")
+        );
+        // An extended value with no charset quotes is still decoded.
+        assert_eq!(
+            filename_from_disposition("attachment; filename*=caf%C3%A9.txt").as_deref(),
+            Some("café.txt")
+        );
+        // Invalid UTF-8 after decoding is replaced, never a panic.
+        let bad = filename_from_disposition("attachment; filename*=UTF-8''a%FFb").unwrap();
+        assert!(bad.contains('\u{fffd}'));
+        assert_eq!(percent_decode("100%"), "100%");
+        assert_eq!(percent_decode("%zz%4"), "%zz%4");
+    }
 }
