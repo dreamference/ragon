@@ -9,17 +9,18 @@ without it the test skips (an installed `ragon` may be older than the docs).
 from __future__ import annotations
 
 import os
-import pwd
 import re
 import shlex
 import subprocess
 import sys
+from itertools import takewhile
 from pathlib import Path
 
 import pytest
 
 DOCS = Path(__file__).resolve().parents[1] / "docs"
 FENCE = re.compile(r"^(\s*)```(\w*)\s*$")
+PLACEHOLDER = re.compile(r"[\[\]{}…]|\.\.\.")
 SHELL = {"", "sh", "bash", "shell", "console", "zsh"}
 # Documented but not in the launcher yet (ticket in the rel11 cli-docs-parity report).
 KNOWN_GAPS = {("ide", "install")}
@@ -42,17 +43,17 @@ def documented_commands() -> list[tuple[str, int, list[str]]]:
             if not inside:
                 continue
             line = raw.strip().removeprefix("$ ").strip()
-            if not line.startswith("ragon ") or line.endswith("\\") or any(c in line for c in "|<>;&`$("):
+            if (
+                not line.startswith("ragon ")
+                or line.endswith("\\")
+                or any(c in line for c in "|<>;&`$(")
+            ):
                 continue
             try:
                 words = shlex.split(line, comments=True)[1:]
             except ValueError:
                 continue
-            argv = []
-            for word in words:
-                if re.search(r"[\[\]{}…]|\.\.\.", word):
-                    break
-                argv.append(word)
+            argv = list(takewhile(lambda word: not PLACEHOLDER.search(word), words))
             # `ragon why do the tests fail?` is a prompt for the agent, not a command.
             if argv and not argv[0].startswith("-") and "?" not in line:
                 found.append((str(path.relative_to(DOCS.parent)), number, argv))
@@ -62,7 +63,7 @@ def documented_commands() -> list[tuple[str, int, list[str]]]:
 def launcher() -> str:
     binary = os.environ.get("RAGON_DOCS_BIN")
     if not binary:
-        pytest.skip("set RAGON_DOCS_BIN to the launcher built from this checkout (an installed ragon may be older than the docs)")
+        pytest.skip("set RAGON_DOCS_BIN to the launcher built from this checkout")
     return binary
 
 
@@ -70,11 +71,15 @@ def usage(binary: str, words: list[str]) -> str | None:
     """The launcher's own usage text for `ragon <words>`, or None when it does not know them.
 
     Some subcommands answer `--help` with their usage and exit 0, others print it with exit 2
-    ("takes no --help"); an unknown command prints neither."""
-    # The suite's HOME is a scratch directory: the launcher finds its sibling helpers (ragon-docs,
-    # ragon-chat, ...) next to itself, so run it from the user's own account.
-    env = {**os.environ, "HOME": pwd.getpwuid(os.getuid()).pw_dir}
-    run = subprocess.run([binary, *words, "--help"], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL, env=env)
+    ("takes no --help"); an unknown command prints neither.
+    """
+    run = subprocess.run(
+        [binary, *words, "--help"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        stdin=subprocess.DEVNULL,
+    )
     text = run.stdout + "\n" + run.stderr
     if "usage" in text.lower():
         return text
@@ -85,7 +90,11 @@ def refusals(binary: str, commands: list[tuple[str, int, list[str]]]) -> list[st
     """Documented commands whose subcommand chain or flags the real launcher does not know."""
     bad = []
     for name, number, argv in commands:
-        if tuple(argv[:2]) in KNOWN_GAPS or PLATFORM_ONLY.get(argv[0], sys.platform) != sys.platform or argv[0] in NEEDS_SETUP:
+        if (
+            tuple(argv[:2]) in KNOWN_GAPS
+            or PLATFORM_ONLY.get(argv[0], sys.platform) != sys.platform
+            or argv[0] in NEEDS_SETUP
+        ):
             continue
         chain: list[str] = []
         for word in argv:
@@ -102,16 +111,28 @@ def refusals(binary: str, commands: list[tuple[str, int, list[str]]]) -> list[st
             bad.append(f"{where}: the launcher does not know `ragon {argv[0]}`")
             continue
         # The documented chain must be known as a whole: its parent's usage names each step.
-        for flag in sorted({w.split("=")[0] for w in argv if re.fullmatch(r"--[a-z][a-z0-9-]*(=.*)?", w)}):
+        for flag in sorted(
+            {w.split("=")[0] for w in argv if re.fullmatch(r"--[a-z][a-z0-9-]*(=.*)?", w)}
+        ):
             if flag not in text and flag != "--help":
-                bad.append(f"{where}: the launcher's usage for `ragon {' '.join(chain)}` has no {flag}")
+                bad.append(
+                    f"{where}: the launcher's usage for `ragon {' '.join(chain)}` has no {flag}"
+                )
     return bad
 
 
 def test_the_docs_hold_runnable_commands() -> None:
     commands = documented_commands()
     assert len(commands) > 20, f"found only {len(commands)} documented commands"
-    assert len({f for f, _, _ in commands}) > 3, "commands must come from more than the commands page"
+    assert len({f for f, _, _ in commands}) > 3, (
+        "commands must come from more than the commands page"
+    )
+
+
+def test_usage_inherits_the_isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    code = "import os; print(os.environ['HOME'])"
+    assert usage(sys.executable, ["-c", code]) == str(tmp_path) + "\n\n"
 
 
 @pytest.mark.installed_binary
@@ -121,11 +142,16 @@ def test_every_documented_command_and_flag_is_known_to_the_real_launcher() -> No
 
 
 @pytest.mark.installed_binary
-def test_a_wrong_flag_or_command_in_any_docs_page_is_caught(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_wrong_flag_or_command_in_any_docs_page_is_caught(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The check can fail: a page that is not commands.md with a wrong flag and a made-up command."""
     page = tmp_path / "docs" / "apps" / "elsewhere.md"
     page.parent.mkdir(parents=True)
-    page.write_text("```sh\nragon web open --no-such-flag\nragon frobnicate --now\nragon web open --no-browser\n```\n", encoding="utf-8")
+    page.write_text(
+        "```sh\nragon web open --no-such-flag\nragon frobnicate --now\nragon web open --no-browser\n```\n",
+        encoding="utf-8",
+    )
     monkeypatch.setattr(sys.modules[__name__], "DOCS", tmp_path / "docs")
     bad = refusals(launcher(), documented_commands())
     assert any("--no-such-flag" in b for b in bad), bad
