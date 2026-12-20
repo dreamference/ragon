@@ -330,12 +330,21 @@ jobs:
         run: RAGON_REAL_BIN="$PWD/resources/ragon" npx vitest run src/real-ragon.test.ts
       # The Electron specs and the Admin browser suites (audit rows 46 and 47): a regression in the
       # app's flows fails the release, not only a manual run. Linux needs a display: xvfb.
+      # The e2e specs launch the built main process, which needs the bootstrap bundle `npm run make`
+      # leaves behind; without it they fail or skip for the wrong reason.
+      - name: Guard the e2e inputs
+        working-directory: desktop/electron
+        run: |
+          test -f .vite/build/early-bootstrap.cjs || { echo "missing .vite/build/early-bootstrap.cjs"; exit 1; }
       - name: Electron e2e specs
         working-directory: desktop/electron
+        shell: bash -eo pipefail {0}
         run: |
           sudo apt-get install -y --no-install-recommends xvfb
           npx playwright install --with-deps chromium
-          xvfb-run -a npm run e2e
+          xvfb-run -a npm run e2e 2>&1 | tee e2e.log
+          # A skipped spec is a spec that did not guard anything: none may skip.
+          if grep -Eq '^ +[0-9]+ skipped' e2e.log; then echo "playwright reported skipped tests"; exit 1; fi
       - name: Admin and Ask browser suites
         working-directory: desktop/ui
         run: |
