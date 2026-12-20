@@ -36,6 +36,10 @@ pub(super) fn in_child(name: &str) -> bool {
         // A box proof's input (an ignored test run by hand): the FAT32 folder of
         // auth_commands' a_secret_file_is_refused_on_a_volume_without_permissions.
         "RAGON_TEST_NO_ACL_DIR",
+        // pair_live and accounts_live: the dreamference checkout and the python that serve the
+        // real accounts server.
+        "RAGON_TEST_PYTHON",
+        "RAGON_TEST_PYTHONPATH",
     ] {
         if let Some(value) = env::var_os(key) {
             child.env(key, value);
