@@ -36,13 +36,19 @@ BASELINE = {
     "website/i18n/en.json": 1,
 }
 LINK = "](http"
-# The owner's tagline (2026-12-08) names two products; it is the one allowed mention outside docs/compare/.
-TAGLINE_SECOND = "Fully compatible with Claude and OpenAI."
+# The owner's tagline names two other products in its first sentence;
+# it is the one allowed mention outside docs/compare/.
+TAGLINE_FIRST = "Match Anthropic and OpenAI on hardware you own."
+TAGLINE_SECOND = "Fully compatible with Claude and Codex."
 
 
 def count_names(text: str) -> int:
     """Count the other-product names in a text, not counting the tagline's second sentence."""
-    return len(OTHER_PRODUCTS.findall(text.replace(TAGLINE_SECOND, "")))
+    return len(
+        OTHER_PRODUCTS.findall(
+            text.replace(TAGLINE_FIRST.rstrip("."), "").replace(TAGLINE_SECOND, "")
+        )
+    )
 
 
 def public_files() -> list[Path]:

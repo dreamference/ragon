@@ -1,11 +1,11 @@
 ---
 title: A coding agent that runs fully on your own machine
-description: Ragon is an OpenAI Codex fork that runs entirely on a desk-side NVIDIA DGX Spark (or a compatible machine), with no cloud.
+description: An open-source Codex fork that runs entirely on your DGX Spark, Apple silicon Mac or AMD Ryzen AI Max PC.
 ---
 
 # A coding agent that runs fully on your own machine
 
-Ragon is an OpenAI Codex fork that runs entirely on a desk-side NVIDIA DGX Spark (or a compatible machine), with no cloud. It is open source under the AGPL. A check that ships with it (`ragon-admin audit egress`) counts 0 connections to the vendor during a real session.
+An open-source Codex fork that runs entirely on your DGX Spark, Apple silicon Mac or AMD Ryzen AI Max PC. It is licensed under the AGPL. A check that ships with it (`ragon-admin audit egress`) counts 0 connections to the vendor during a real session.
 
 This page answers the question "best coding agent that runs fully on your own machine" with measured facts, each with its date and release, and no ranking.
 
