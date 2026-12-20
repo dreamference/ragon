@@ -202,13 +202,14 @@ const scenarios = {
     await page.click("#do-approve");
     await page.waitForFunction(() => /Approved/.test(document.getElementById("message").textContent));
     const granted = await poll(approve);
-    check("56 Approve (check, then allow) gives the waiting client a session", granted.status === 200 && granted.body.access_token, granted.status + JSON.stringify(granted.body).slice(0, 100));
+    const tokenPresent = Boolean(granted.body.access_token);
+    check("56 Approve (check, then allow) gives the waiting client a session", granted.status === 200 && tokenPresent, `status=${granted.status} token_present=${tokenPresent}`);
     const deny = await waiting();
     await page.fill("#user-code", deny.user_code);
     await page.click("#do-deny");
     await page.waitForFunction(() => document.getElementById("message").textContent.length > 0 && document.getElementById("message").className === "ok");
     const denied = await poll(deny);
-    check("56 Deny refuses the waiting client", denied.status >= 400 && denied.body.error === "access_denied", JSON.stringify(denied.body).slice(0, 100));
+    check("56 Deny refuses the waiting client", denied.status >= 400 && denied.body.error === "access_denied", `status=${denied.status} token_present=${Boolean(denied.body.access_token)}`);
     await page.fill("#user-code", "ZZZZ-ZZZZ");
     await page.click("#do-approve");
     await page.waitForFunction(() => document.getElementById("message").className === "bad");

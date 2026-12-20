@@ -11,6 +11,7 @@ def test_the_release_build_runs_the_ignored_browser_test_after_installing_chromi
     assert "#[ignore" in TEST
     run = BUILD.index("--test browser_e2e -- --ignored")
     assert "playwright install" in BUILD[:run], "Chromium is installed before the test"
+    assert 'RAGON_BROWSER_E2E_ROOT="$GITHUB_WORKSPACE"' in BUILD[run - 600 : run]
     assert "RAGON_BROWSER_E2E_MODULES" in BUILD[run - 600 : run]
 
 
