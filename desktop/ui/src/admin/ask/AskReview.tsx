@@ -60,6 +60,8 @@ export function AskReview({ proposal, state, outcome, words, transport, session,
   // A newer question, page or node ended this proposal: give its open ticket back to the primary.
   const open = useRef<AskTicket>(undefined);
   open.current = ticket;
+  const issued = useRef(false);
+  if (ticket) issued.current = true;
   // The cancel is awaited: a ticket already spent or running is reported as submitted, any other refusal
   // stays visible as "not confirmed"; it is never taken as cancelled.
   const [released, setReleased] = useState<"failed">();
@@ -78,8 +80,12 @@ export function AskReview({ proposal, state, outcome, words, transport, session,
       const held = open.current;
       setTicket(undefined);
       void release.current?.(held);
+    } else if ((state === "discarded" || state === "stale") && !issued.current && proposal.review && actions?.discard) {
+      // A card ended before its ticket ends the conversation's review too: its id never issues one later.
+      issued.current = true;
+      actions.discard(proposal.review.id).catch(() => setReleased("failed"));
     }
-  }, [state, actions]);
+  }, [state, actions, proposal]);
 
   if (undo) {
     return <AskReview proposal={undo} state="open" words={words} {...{ transport, session, actions, t, openArea, openJob }}
