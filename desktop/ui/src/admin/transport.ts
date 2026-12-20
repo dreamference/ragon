@@ -109,7 +109,13 @@ const TYPED_NODE_NAME: readonly (readonly [string, string, string])[] = [["airga
 export const typedNodeName = (action: string, inputs: Inputs): boolean =>
   TYPED_NODE_NAME.some(([id, field, value]) => id === action && inputs[field] === value);
 /** The Ask Ragon box's proposal (ADMIN_UI §18.2): one catalogue action for one node and the administrator's words. Nothing in it is trusted. */
-export interface AskReviewRequest { node: string; action: string; inputs: Inputs; words: string }
+export interface AskReviewRequest {
+  node: string; action: string; inputs: Inputs; words: string;
+  /** The conversation's review of this proposal (askAdmin `review.id`): a ticket is issued only for what it showed. */
+  review?: string;
+  /** For the page-offered undo: the spent ticket of the box action it reverses. */
+  undo?: string;
+}
 /** A page input the box never carries: the page's masked or file control supplies it at confirmation. */
 export interface AskPageInput { field: string; required: boolean }
 /** One frozen server-resolved fleet member bound into a `fleet.run` review. */
