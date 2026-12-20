@@ -134,7 +134,9 @@ async fn a_wechat_message_of_a_bound_user_becomes_a_turn_on_the_account_and_the_
     let (mut turned, mut played, mut plays) = (false, false, 0);
     // The hub also resumes the thread after the turn started: every frame is answered.
     for _ in 0..30 {
-        let (frame, reply) = next_frame(&mut fx).await;
+        let Ok((frame, reply)) = tokio::time::timeout(Duration::from_secs(8), fx.frames.recv()).await.map(|f| f.unwrap()) else {
+            break;
+        };
         let result = match frame["method"].as_str() {
             Some("thread/start") => json!({ "thread": { "id": "th-1" } }),
             Some("thread/turns/list") => json!({ "data": [] }),
