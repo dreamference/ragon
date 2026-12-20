@@ -89,7 +89,7 @@ const scenarios = {
   async company(page, browser) {
     const [idp, deviceCode, name] = args;
     const context = page.context();
-    page.on("response", async (r) => { if (new URL(r.url()).pathname.startsWith("/auth/enterprise")) log.push(`enterprise ${r.status()} ${r.url()} ${(await r.text().catch(() => "")).slice(0, 120)}`); });
+    page.on("response", (r) => { const u = new URL(r.url()); if (u.pathname.startsWith("/auth/enterprise")) log.push(`enterprise ${r.status()} ${u.pathname}`); });
     await context.route("https://idp.test/**", async (route) => {
       const asked = encodeURIComponent(route.request().url());
       const { location } = await (await fetch(`http://127.0.0.1:${idp}/authorize?url=${asked}`)).json();
