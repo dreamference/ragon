@@ -137,6 +137,11 @@ FILES: Final[tuple[str, ...]] = (
 # and the pinned key. The old primary's accounts database, held open by its accounts service, is
 # never copied, written or put back.
 FOLLOWER_FILES: Final[tuple[str, ...]] = ("advertise", "primaryKey")
+# The files that hold a secret: on Windows, whatever mode the snapshot recorded (NTFS reports a
+# synthesized 0666/0444), a restore leaves each with a private ACL.
+SECRET_FILES: Final[frozenset[str]] = frozenset(
+    {"accounts", "signingKey", "jwtNext", "jwtRetiring", "jwtState"} | {"envelopeKey", "ticketKey"}
+)
 SQLITE_SIDECARS: Final[tuple[str, ...]] = ("-journal", "-wal", "-shm")
 ACCOUNTS: Final[str] = "accounts"
 # The node steps each part of the move needs; a node with a root helper also needs TICKET_KEY.
@@ -1133,22 +1138,25 @@ class MovePrimary:
         """Puts one copied file back; a file that already equals its copy is not rewritten."""
         copy = folder / name
         mode = int((folder / f"{name}.mode").read_text() or "600", 8)
+        private = name in SECRET_FILES or mode & 0o077 == 0
         if name == ACCOUNTS:
-            cls.sqlite_copy(copy, path, mode)
+            cls.sqlite_copy(copy, path, mode, private=private)
         elif not (
-            path.exists() and cls.mode_holds(path, mode) and path.read_bytes() == copy.read_bytes()
+            path.exists()
+            and cls.mode_holds(path, mode, private=private)
+            and path.read_bytes() == copy.read_bytes()
         ):
-            cls.write(path, copy.read_bytes(), mode)
+            cls.write(path, copy.read_bytes(), mode, private=private)
 
     @staticmethod
-    def mode_holds(path: Path, mode: int) -> bool:
-        """Whether `path` already has `mode`; on Windows a private mode means a private ACL."""
+    def mode_holds(path: Path, mode: int, *, private: bool) -> bool:
+        """Whether `path` already has `mode`; on Windows a private file means a private ACL."""
         if os.name != WINDOWS_OS_NAME:
             return path.stat().st_mode & 0o777 == mode
-        return mode & 0o077 != 0 or is_private_path(path)  # NTFS has no POSIX mode bits
+        return not private or is_private_path(path)  # NTFS has no POSIX mode bits
 
     @staticmethod
-    def sqlite_copy(source: Path, target: Path, mode: int) -> None:
+    def sqlite_copy(source: Path, target: Path, mode: int, *, private: bool | None = None) -> None:
         """Copies the database at `source` into `target` with SQLite's backup, never a rename.
 
         The target file keeps its inode, so a connection open on it sees the copied database.
@@ -1156,7 +1164,7 @@ class MovePrimary:
         target.parent.mkdir(parents=True, exist_ok=True)
         os.close(os.open(target, os.O_CREAT | os.O_RDWR, mode))
         target.chmod(mode)
-        if mode & 0o077 == 0:
+        if mode & 0o077 == 0 if private is None else private:
             set_windows_acl(target, private=True)
         with (
             contextlib.closing(sqlite3.connect(source)) as src,
@@ -1492,7 +1500,7 @@ class MovePrimary:
         return {"ok": True}
 
     @staticmethod
-    def write(path: Path, data: bytes, mode: int) -> None:
+    def write(path: Path, data: bytes, mode: int, *, private: bool | None = None) -> None:
         """Writes `data` to `path` atomically, with `mode` from the first byte."""
         path.parent.mkdir(parents=True, exist_ok=True)
         fd, staging = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
@@ -1500,7 +1508,7 @@ class MovePrimary:
             with os.fdopen(fd, "wb") as handle:
                 if hasattr(os, "fchmod"):
                     os.fchmod(handle.fileno(), mode)
-                elif mode & 0o077 == 0:
+                elif mode & 0o077 == 0 if private is None else private:
                     set_windows_acl(Path(staging), private=True)  # before any secret byte
                 handle.write(data)
             Path(staging).replace(path)
