@@ -778,3 +778,4 @@
 /scripts/release_check_suites.py              @dreamference/release
 /.github/workflows/release-check-suites.yml   @dreamference/release
 /tests/test_release_check_suites.py          @dreamference/release
+/scripts/node_gate_probes/G12.sh             @dreamference/nodes
