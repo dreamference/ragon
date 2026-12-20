@@ -191,4 +191,41 @@ mod tests {
         let other = tempfile::tempdir().unwrap();
         assert_eq!(setup_office(&env(other.path(), false, "http://127.0.0.1:9"), &NotYetAvailable, &[], &OfficeRequest::default()), 1);
     }
+
+    #[test]
+    fn an_installer_is_a_file_with_libreoffice_in_its_name_in_any_case() {
+        let dir = tempfile::tempdir().unwrap();
+        let named = dir.path().join("LibreOffice_24.8_Win_x64.msi");
+        let other = dir.path().join("desk-bundle.tar.zst");
+        let folder = dir.path().join("libreoffice-folder");
+        std::fs::write(&named, b"").unwrap();
+        std::fs::write(&other, b"").unwrap();
+        std::fs::create_dir(&folder).unwrap();
+        assert!(looks_like_installer(&named));
+        assert!(!looks_like_installer(&other), "a desk bundle is not an installer");
+        assert!(!looks_like_installer(&folder), "a folder is not an installer");
+        assert!(!looks_like_installer(&dir.path().join("libreoffice-missing.msi")));
+    }
+
+    #[test]
+    fn detect_prefers_the_desk_copy_and_ignores_folders_and_missing_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("desk");
+        let host = dir.path().join("host-soffice");
+        assert_eq!(detect(&root, std::slice::from_ref(&host)), None, "nothing anywhere");
+        std::fs::create_dir_all(root.join("office/soffice")).unwrap();
+        assert_eq!(detect(&root, &[]), None, "a folder named soffice is not the suite");
+        std::fs::write(&host, b"").unwrap();
+        assert_eq!(detect(&root, &[dir.path().join("absent"), host.clone()]), Some(host.clone()), "the first host file that exists");
+        std::fs::write(root.join("office/soffice.exe"), b"").unwrap();
+        assert_eq!(detect(&root, &[host]), Some(root.join("office/soffice.exe")), "the desk copy wins over the host's");
+    }
+
+    #[test]
+    fn host_candidates_are_the_known_soffice_places_without_the_path() {
+        let paths = host_candidates();
+        assert!(paths.iter().any(|path| path.ends_with("LibreOffice.app/Contents/MacOS/soffice")));
+        assert!(paths.contains(&PathBuf::from("/usr/bin/soffice")));
+        assert!(paths.len() >= 6);
+    }
 }
