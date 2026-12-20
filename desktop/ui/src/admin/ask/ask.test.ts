@@ -397,7 +397,7 @@ describe("The trusted review card", () => {
     const turn = (reply: unknown) => ({ id: "t1", words: "Show me the invite role setting.", reply }) as never;
     const linked = turn({ kind: "answer", text: "The invite role is on Accounts.", target });
     expect(replyCase(linked, () => ({ ...target, place: "Accounts → Role" }), transport)).toBe("answer");
-    // A link this install cannot resolve is not offered: the answer reads unavailable (rows 34 56 62 82).
+    // A link this install cannot resolve is not offered: the answer reads unavailable (rows 34 and 62).
     expect(replyCase(linked, () => null, transport)).toBe("unavailable");
     expect(replyCase(turn({ kind: "answer", text: "Fine." }), () => null, transport)).toBe("answer");
     // The node's destination is the answer's link, beside the words; nothing on the wire says navigate.
