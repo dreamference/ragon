@@ -108,13 +108,26 @@ def test_a_name_that_cannot_be_revoked_from_the_page_is_not_minted():
 
 
 @pytest.mark.skipif(NODE is None, reason="node is not installed")
-def test_legacy_dot_only_key_names_are_listed_but_never_sent_as_a_path_segment():
-    """Audit row 21: the Revoke button of a key named `.` or `..` must not build a dot-segment URL."""
-    keys = {"keys": [{"name": n, "created": 1, "last_use": 0} for n in (".", "..", "a.b")]}
-    answers = {"GET " + V1 + "/keys": keys, "GET " + V1: {"username": "t-alice", "role": "user"},
-               "DELETE " + V1 + "/keys/a.b": {"changed": True}}
-    page = run_page(answers, "signal", click_rows=[["keys", 0], ["keys", 1], ["keys", 2]])
-    assert [r[0] for r in page["keys"]] == [".", "..", "a.b"]
-    assert page["disabled"] == [True, True, False]
-    deletes = [s["path"] for s in page["sent"] if s["method"] == "DELETE"]
-    assert deletes == [V1 + "/keys/a.b"]
+def test_legacy_dot_only_key_names_are_revoked_one_by_one_from_the_page():
+    """Audit row 21: each Revoke button of a key named `.`, `..` or `...` sends a path a browser keeps, and revokes that key."""
+    names = [".", "..", "...", "a.b"]
+    path = {".": "~1", "..": "~2", "...": "...", "a.b": "a.b"}
+    answers = {"GET " + V1: {"username": "t-alice", "role": "user"}}
+    for i, name in enumerate(names):
+        live = names[i:]
+        answers["GET " + V1 + "/keys"] = {"keys": [{"name": n, "created": 1, "last_use": 0} for n in live]}
+        answers["DELETE " + V1 + "/keys/" + path[name]] = {"changed": True}
+        page = run_page(answers, "signal", click_rows=[["keys", 0]])
+        assert [r[0] for r in page["keys"]] == live
+        assert page["disabled"] == [False] * len(live)
+        deletes = [(s["path"], s["headers"]["Admin-Confirm-Target"]) for s in page["sent"] if s["method"] == "DELETE"]
+        assert deletes == [(V1 + "/keys/" + path[name], name)]
+
+
+def test_the_service_revokes_legacy_dot_only_names_the_page_names(oauth, store, users):  # noqa: F811
+    token = sign_in(oauth, "t-alice", ALICE_PW)["access_token"]
+    for name in (".", "..", "..."):
+        store.mint_key("t-alice", name)
+    for name in (".", "..", "..."):
+        assert call(oauth, "DELETE", "/ragon/v1/users/me/keys/" + name, token) == (200, {}, {"revoked": 1})
+    assert call(oauth, "GET", "/ragon/v1/users/me/keys", token)[2] == {"keys": []}

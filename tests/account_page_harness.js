@@ -22,7 +22,7 @@ process.stdin.on("end", async () => {
   const store = { "ragon.account.token": "t" };
   const localStorage = { getItem: (k) => store[k] || null, setItem() {}, removeItem() {} };
   const fetch = async (path, init) => {
-    sent.push({ method: init.method, path, body: init.body ? JSON.parse(init.body) : null });
+    sent.push({ method: init.method, path, headers: init.headers, body: init.body ? JSON.parse(init.body) : null });
     const body = input.answers[init.method + " " + path];
     return { ok: body !== undefined, status: body !== undefined ? 200 : 404, text: async () => JSON.stringify(body ?? {}) };
   };
