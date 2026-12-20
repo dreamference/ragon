@@ -121,6 +121,7 @@ export interface AskActionPortAdapter {
     proof?: string,
   ): Promise<Result | StepUpRequired>;
   cancel(ticket: Pick<AskActionTicket, "ticket">): Promise<void>;
+  discard(review: string): Promise<void>;
 }
 
 /** Connects the Ask box UI's `AskActionPort` to the primary's official v1 assistant review, cancel and named operations. */
@@ -192,6 +193,16 @@ export function createAskActionPort(transport: AdminTransport): AskActionPortAda
       }
       reviewedFlows.delete(ticket.ticket);
       ticketKeys.delete(ticket.ticket);
+    },
+    // A review already ended (a later answer replaced it) answers "unknown": either way its id is spent.
+    async discard(review) {
+      if (!transport.askCancel) {
+        throw Object.assign(new Error(en.failed), { state: "unavailable" });
+      }
+      const ack = await transport.askCancel({ review });
+      if (!ack || (ack.cancelled !== true && ack.state !== "unknown")) {
+        throw Object.assign(new Error(en.failed), { state: ack?.state ?? "unknown" });
+      }
     },
   };
 }

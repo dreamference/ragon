@@ -345,6 +345,21 @@ describe("the production transport and AskActionPort adapter", () => {
     await expect(port.cancel({ ticket: TICKET })).resolves.toBeUndefined();
   });
 
+  it("ends a ticketless card's conversation review by its id; a review already gone counts as ended", async () => {
+    let state = "cancelled";
+    const { seen, transport } = await connect(message => message.type === "admin/v1/askCancel"
+      ? { status: 200, body: { ok: true, cancelled: state === "cancelled", state } }
+      : { status: 200, body: review() });
+    const port = createAskActionPort(transport);
+    await expect(port.discard("rv-0123456789abcdef")).resolves.toBeUndefined();
+    const sent = seen.filter(message => message.type === "admin/v1/askCancel");
+    expect(sent.at(-1)).toEqual({ type: "admin/v1/askCancel", review: "rv-0123456789abcdef" });
+    state = "unknown";
+    await expect(port.discard("rv-0123456789abcdef")).resolves.toBeUndefined();
+    state = "used";
+    await expect(port.discard("rv-0123456789abcdef")).rejects.toMatchObject({ state: "used" });
+  });
+
   it("X1 (7): maps a browser File upload to its declared catalogue upload kind, passes vetAdminMessage, and rejects bad uploads before send", async () => {
     const { seen, transport } = await connect(() => ({ status: 200, body: { ok: true, result: { ok: true, summary: "Imported." } } }));
     const file = new File(['{"users":[]}'], "users.json", { type: "application/json" });

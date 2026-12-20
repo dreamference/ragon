@@ -1467,8 +1467,9 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
         ...(body.clearDraft === true && { clearDraft: true }),
       };
     },
-    async askCancel(ticket: string): Promise<AskCancelResult> {
-      const body = successful(await send({ type: "admin/v1/askCancel", ticket }));
+    async askCancel(which: string | { review: string }): Promise<AskCancelResult> {
+      const named = typeof which === "string" ? { ticket: which } : { review: which.review };
+      const body = successful(await send({ type: "admin/v1/askCancel", ...named }));
       const cancelled = body.cancelled === true;
       const state: AskCancelState =
         body.state === "cancelled" || body.state === "used" || body.state === "running" || body.state === "unknown"

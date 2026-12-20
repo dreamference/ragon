@@ -105,6 +105,13 @@ describe("the forwarder checks in the main process", () => {
     ]);
   });
 
+  it("forwards the review id of an Ask card dismissed before its ticket", async () => {
+    const { seen, forwarder } = recorder();
+    await forwarder.forward({ type: "admin/v1/askCancel", review: "rv-0123456789abcdef" });
+    expect(seen.map(request => [request.method, request.url])).toEqual([["POST", "https://primary.example:3100/api/admin/v1/assistant/reviews:cancel"]]);
+    expect(JSON.parse(seen[0].body ?? "")).toEqual({ review: "rv-0123456789abcdef" });
+  });
+
   it("forwards the Ask box's review, cancel, step-up and confirmed named v1 action, and refuses a proposal naming its own risk", async () => {
     const { seen, forwarder } = recorder();
     const ticket = "7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
