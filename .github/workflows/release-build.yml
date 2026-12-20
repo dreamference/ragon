@@ -512,6 +512,7 @@ jobs:
       - name: Test the web pages in a real browser
         run: |
           cd "$HOME/.cache/dreamference/ragon-codex/src/codex-rs"
+          RAGON_BROWSER_E2E_ROOT="$GITHUB_WORKSPACE" \
           RAGON_BROWSER_E2E_MODULES="$GITHUB_WORKSPACE/desktop/electron" \
           CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
           CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
