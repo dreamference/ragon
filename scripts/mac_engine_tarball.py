@@ -8,6 +8,8 @@ So the archive holds, at its root:
 
     bin/ragon-serve          the Metal serve (the kernels are compiled into it from source at
                              start, so there is no .metallib to ship)
+    sidecars/                the packed sidecar runtime (python/bin/python3, platform.json): install.sh
+                             hands it to dreamference.chat.mac_sidecars and fails without it
     lib/<name>.dylib         every library it loads that macOS does not provide (Homebrew's PCRE2
                              and ICU today), found by `otool -L`, rewritten to load from
                              @executable_path/../lib (and @loader_path from each other), re-signed
@@ -44,7 +46,10 @@ from pathlib import Path
 ASSET_PREFIX = "ragon-engine-macos-arm64-"
 SERVE = "bin/ragon-serve"
 LIB_DIR = "lib"
-SIDECARS_DIR = "sidecars"  # the packed sidecar runtime install.sh hands to `mac_sidecars install`
+SIDECARS_DIR = "sidecars"
+# What install.sh hands to dreamference.chat.mac_sidecars: the packed runtime's interpreter.
+SIDECAR_PYTHON = "sidecars/python/bin/python3"
+TOP_DIRS = ("bin", LIB_DIR, SIDECARS_DIR)
 # Libraries every macOS has: never bundled.
 SYSTEM_PREFIXES = ("/usr/lib/", "/System/")
 # What the serve links but Homebrew provides; for the hint when cmake cannot find them.
@@ -181,7 +186,7 @@ def pack(stage: Path, tarball: Path) -> list[str]:
     """
     members = []
     with tarfile.open(tarball, "w:gz", format=tarfile.PAX_FORMAT) as tar:
-        for top in ("bin", LIB_DIR, SIDECARS_DIR):
+        for top in TOP_DIRS:
             root = stage / top
             if not root.is_dir():
                 continue
@@ -209,7 +214,11 @@ def check_members(names: list[str]) -> None:
         raise SystemExit(f"members outside the tarball's folder: {bad[:3]}")
     if SERVE not in names:
         raise SystemExit(f"the tarball has no {SERVE}")
-    stray = [n for n in names if n.split("/")[0] not in ("bin", LIB_DIR, SIDECARS_DIR)]
+    if SIDECAR_PYTHON not in names:
+        raise SystemExit(
+            f"the tarball has no {SIDECAR_PYTHON}: install.sh would skip the sidecar daemons"
+        )
+    stray = [n for n in names if n.split("/")[0] not in TOP_DIRS]
     if stray:
         raise SystemExit(f"members outside bin/, lib/ and sidecars/: {stray[:3]}")
 
@@ -383,8 +392,9 @@ def pack_serve(
     with tempfile.TemporaryDirectory(prefix="ragon-engine-stage-") as tmp:
         stage = Path(tmp) / "stage"
         stage_serve(serve, stage, identity, keychain)
-        if sidecars is not None:
-            stage_sidecars(sidecars, stage)
+        if sidecars is None or not sidecars.is_dir():
+            raise SystemExit(f"no sidecar runtime at {sidecars}: the Mac node needs --sidecars DIR")
+        shutil.copytree(sidecars, stage / SIDECARS_DIR, symlinks=True)
         check_members(pack(stage, tarball))
     line = sums_line(tarball)
     (out / f"{tarball.name}.sha256").write_text(line)
@@ -403,6 +413,7 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("pack", help="pack a ragon-serve already built")
     p.add_argument("--serve", type=Path, required=True)
     for s in (b, p):
+        s.add_argument("--sidecars", type=Path, required=True, help="the packed sidecar runtime")
         s.add_argument("--version", required=True)
         s.add_argument("--out", type=Path, required=True)
         s.add_argument(

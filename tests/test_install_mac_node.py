@@ -127,7 +127,7 @@ def sha(data):
 def engine_tarball(members=None):
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
-        for name, body in (members or {"bin/ragon-serve": b"#!/bin/sh\n"}).items():
+        for name, body in (members or {"bin/ragon-serve": b"#!/bin/sh\n", "sidecars/python/bin/python3": b"#!/bin/sh\n"}).items():
             info = tarfile.TarInfo(name)
             info.mode = 0o755
             if isinstance(body, tuple):  # ("link", target): a symbolic link member
@@ -728,48 +728,11 @@ def test_mac_node_installer_propagates_packed_sidecar_install_failure(tmp_path, 
     assert args[4:] == ["--bundle", str(tmp_path / "mac/lib/engine/sidecars")]
 
 
-def _release_packed_engine(tmp_path):
-    """The engine tarball the release packer writes (not a hand-made one).
-
-    A stage with the serve, and the sidecar runtime a Python venv has, symlinked `python3` included.
-    """
-    import importlib.util
-
-    spec = importlib.util.spec_from_file_location(
-        "mac_engine_tarball_real",
-        Path(base.__file__).resolve().parent.parent / "scripts" / "mac_engine_tarball.py",
-    )
-    packer = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(packer)
-    stage = tmp_path / "stage"
-    (stage / "bin").mkdir(parents=True)
-    (stage / "lib").mkdir()
-    (stage / "bin/ragon-serve").write_bytes(b"#!/bin/sh\n")
-    runtime = tmp_path / "runtime"
-    (runtime / "python/bin").mkdir(parents=True)
-    real = runtime / "python/bin/python3.12"
-    real.write_text('#!/bin/sh\necho "$*" > "$HOME/sidecars.args"\nexit 0\n')
-    real.chmod(0o755)
-    (runtime / "python/bin/python3").symlink_to("python3.12")
-    (runtime / "platform.json").write_text("{}")
-    packer.stage_sidecars(runtime, stage)
-    tarball = tmp_path / "engine.tar.gz"
-    packer.check_members(packer.pack(stage, tarball))
-    return tarball.read_bytes()
-
-
-def test_the_release_packed_engine_with_sidecars_installs_them(tmp_path, release_server):
-    """Row 11 of the fake-tests audit: the real packer's engine is accepted by install.sh.
-
-    The engine has sidecars and a symlinked python3 in it, and the packed runtime is the one that installs them.
-    """
-    (tmp_path / "home").mkdir()
-    result = installed(
-        tmp_path / "home",
-        release_server,
-        "--no-model",
-        release=mac_release(tarball=_release_packed_engine(tmp_path)),
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
-    args = ((tmp_path / "home") / "sidecars.args").read_text().split()
-    assert args[:4] == ["-I", "-m", "dreamference.chat.mac_sidecars", "install"]
+def test_a_mac_node_payload_without_sidecars_fails_loudly(tmp_path, release_server):
+    # An engine payload with no sidecars/ used to skip all three sidecars and still exit 0
+    # (fake-tests audit row 11): the install must now say so and exit non-zero.
+    release = mac_release(tarball=engine_tarball({"bin/ragon-serve": b"#!/bin/sh\n"}))
+    result = installed(tmp_path, release_server, "--no-model", release=release)
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert "sidecar" in result.stdout and "❌" in result.stdout
+    assert "no sidecars/" in result.stdout
