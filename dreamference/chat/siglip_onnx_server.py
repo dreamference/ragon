@@ -44,6 +44,9 @@ __all__ = [
 DEFAULT_HOST: Final[str] = "127.0.0.1"
 IPV6_LOOPBACK: Final[str] = "::1"
 DEFAULT_PORT: Final[int] = 9100
+# The files the release ships (`ragon-rs/image-search/model.json`), then the older names.
+TEXT_MODEL_NAMES: Final[tuple[str, ...]] = ("text_model.onnx", "text.onnx")
+VISION_MODEL_NAMES: Final[tuple[str, ...]] = ("vision_model.onnx", "vision.onnx")
 MAX_BODY_BYTES: Final[int] = 64 * 1024 * 1024
 MAX_TEXT_CHARS: Final[int] = 16_384
 MAX_INPUTS: Final[int] = 64
@@ -190,11 +193,16 @@ def serve(
     return SidecarHTTPServer((host, port), make_handler(backend))
 
 
+def pick_file(folder: Path, names: tuple[str, ...]) -> Path:
+    """The first of `names` that exists in `folder` (the first name when none does)."""
+    return next((folder / name for name in names if (folder / name).is_file()), folder / names[0])
+
+
 def main(argv: list[str]) -> int:
     """Runs the embedder from a model folder until stopped (the LaunchDaemon's entry).
 
     Args:
-        argv (list[str]): `--model-dir DIR` (holds `text.onnx`, `vision.onnx`, `tokenizer.json`),
+        argv (list[str]): `--model-dir DIR` (holds `text_model.onnx`, `vision_model.onnx`, `tokenizer.json`),
             optional `--port N`.
 
     Returns:
@@ -206,9 +214,15 @@ def main(argv: list[str]) -> int:
         sys.stderr.write("--model-dir must be an absolute path\n")
         return 2
     folder = Path(model_dir)
-    files = [folder / name for name in ("text.onnx", "vision.onnx", "tokenizer.json")]
+    files = [
+        pick_file(folder, TEXT_MODEL_NAMES),
+        pick_file(folder, VISION_MODEL_NAMES),
+        folder / "tokenizer.json",
+    ]
     if not all(path.is_file() for path in files):
-        sys.stderr.write("the model folder lacks text.onnx, vision.onnx or tokenizer.json\n")
+        sys.stderr.write(
+            "the model folder lacks text_model.onnx, vision_model.onnx or tokenizer.json\n"
+        )
         return 2
     backend = OnnxSiglipBackend.load(str(files[0]), str(files[1]), str(files[2]), "siglip")
     server = serve(backend, DEFAULT_HOST, int(options.get("--port", DEFAULT_PORT)))

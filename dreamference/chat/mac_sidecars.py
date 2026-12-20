@@ -73,7 +73,7 @@ def _title(name: str) -> str:
 
 
 def images_plist(python: str, model_dir: str, log_dir: str, memory_limit_bytes: int) -> bytes:
-    """The LaunchDaemon of the SigLIP embedder (loopback, role account, capped).
+    """The LaunchDaemon of image search: the SigLIP embedder and the service on 8768 (loopback, capped).
 
     Raises:
         ValueError: A path is not absolute or the limit is not positive.
@@ -91,7 +91,7 @@ def images_plist(python: str, model_dir: str, log_dir: str, memory_limit_bytes: 
                 python,
                 "-I",
                 "-m",
-                "dreamference.chat.siglip_onnx_server",
+                "dreamference.chat.mac_image_daemon",
                 "--model-dir",
                 model_dir,
             ],

@@ -1,6 +1,6 @@
 """The real SigLIP backend: a text and a vision ONNX model on the CPU, plus a tokenizer (NODE_SIDECARS SC7)."""
 
-from typing import Final
+from typing import Any, Final
 
 from dreamference.chat.siglip_onnx_session import OnnxSession
 from dreamference.chat.siglip_preprocess import normalize, preprocess_image
@@ -61,6 +61,15 @@ class OnnxSiglipBackend:
             model_id,
         )
 
+    @staticmethod
+    def _pooled(session: Any, feed: dict[str, Any]) -> Any:
+        """A tower's pooled output: `pooler_output` when the export names it, else its first
+        output (the Rust embedder's rule, `image-search/src/onnx.rs`). The export also lists
+        `last_hidden_state` (batch, seq, 768) first, which is not an embedding."""
+        names = [o.name for o in getattr(session, "get_outputs", list)()]
+        wanted = ["pooler_output"] if "pooler_output" in names else None
+        return session.run(wanted, feed)[0]
+
     def _ids(self, text: str) -> list[int]:
         """Token ids of one text, cut or padded to the model's length."""
         ids = list(self.tokenizer.encode(text.lower()))[:TEXT_LENGTH]
@@ -72,7 +81,7 @@ class OnnxSiglipBackend:
 
         batch = np.asarray([self._ids(t) for t in texts], dtype=np.int64)
         name = self.text_session.get_inputs()[0].name
-        out = self.text_session.run(None, {name: batch})[0]
+        out = self._pooled(self.text_session, {name: batch})
         return [normalize([float(x) for x in row]) for row in out]
 
     def embed_images(self, images: list[bytes]) -> list[list[float]]:
@@ -81,5 +90,5 @@ class OnnxSiglipBackend:
 
         batch = np.stack([preprocess_image(i) for i in images]).astype(np.float32)
         name = self.vision_session.get_inputs()[0].name
-        out = self.vision_session.run(None, {name: batch})[0]
+        out = self._pooled(self.vision_session, {name: batch})
         return [normalize([float(x) for x in row]) for row in out]

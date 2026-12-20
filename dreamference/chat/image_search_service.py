@@ -1281,7 +1281,7 @@ class _Handler(BaseHTTPRequestHandler):
         """
 
 
-def serve(port: int = SERVICE_PORT, secret: str | None = None) -> None:
+def serve(port: int = SERVICE_PORT, secret: str | None = None, host: str = "0.0.0.0") -> None:  # noqa: S104
     """Runs the HTTP service until killed.
 
     Args:
@@ -1289,6 +1289,7 @@ def serve(port: int = SERVICE_PORT, secret: str | None = None) -> None:
         secret (Optional[str]): Required value of the shared-secret header on /search; taken
             from the environment when not given. Image GETs carry no secret -- the browser is
             the caller there, and the ids are unguessable.
+        host (str): Bind address; all interfaces for the sidecar container, loopback on macOS.
     """
     expected = secret or os.environ.get(SECRET_ENV, "")
     service = build_service()
@@ -1306,7 +1307,7 @@ def serve(port: int = SERVICE_PORT, secret: str | None = None) -> None:
 
     Handler.service = service
     Handler.expected = expected
-    ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()
+    ThreadingHTTPServer((host, port), Handler).serve_forever()
 
 
 if __name__ == "__main__":
