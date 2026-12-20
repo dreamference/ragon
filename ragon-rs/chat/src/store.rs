@@ -987,4 +987,14 @@ mod tests {
         assert!(TelegramConfig::users_in(&dir).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn a_bot_token_is_trimmed_and_needs_a_colon_and_no_inner_space() {
+        assert_eq!(clean_bot_token("  123:abc\n"), Some("123:abc".to_string()));
+        assert_eq!(clean_bot_token(""), None);
+        assert_eq!(clean_bot_token(" \n"), None);
+        assert_eq!(clean_bot_token("nocolon"), None);
+        assert_eq!(clean_bot_token("12 3:abc"), None);
+        assert_eq!(clean_bot_token("123:a\tbc"), None);
+    }
 }
