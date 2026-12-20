@@ -1036,4 +1036,58 @@ mod tests {
         assert_eq!(clean_bot_token("123:a\tbc"), None);
         assert_eq!(clean_bot_token("123:abc\n456:def"), None);
     }
+
+    #[test]
+    fn a_secret_that_is_not_a_bot_token_is_skipped_for_the_next_root() {
+        let dir = scratch("bad-secret");
+        let root = scratch("bad-secret-root");
+        for (base, text) in [(&dir, "garbage without colon"), (&root, "456:good\n")] {
+            let path = TelegramConfig::secret_path(base);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let config = TelegramConfig::load_supervised(&dir, std::slice::from_ref(&root)).expect("the root's token is used");
+        assert_eq!(config.token, "456:good");
+        assert!(TelegramConfig::load_supervised(&dir, &[]).is_none(), "the data dir's bad secret alone is not a token");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn wechat_state_defaults_on_a_corrupt_file_and_update_writes_only_a_change() {
+        let dir = scratch("wechat-state-corrupt");
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(WechatState::load(&dir), WechatState::default());
+        std::fs::write(WechatState::path(&dir), "{not json").unwrap();
+        assert_eq!(WechatState::load(&dir), WechatState::default());
+        // No change: the corrupt file is left as it is.
+        WechatState::update(&dir, |_| {});
+        assert_eq!(std::fs::read_to_string(WechatState::path(&dir)).unwrap(), "{not json");
+        // A change replaces it and keeps the other fields.
+        WechatState::update(&dir, |state| state.cursor = "c1".into());
+        WechatState::update(&dir, |state| state.version_refused = true);
+        let state = WechatState::load(&dir);
+        assert_eq!((state.cursor.as_str(), state.paused_until, state.version_refused), ("c1", 0, true));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wechat_config_needs_enabled_true_and_every_field() {
+        let dir = scratch("wechat-config");
+        std::fs::create_dir_all(&dir).unwrap();
+        let full = |extra: &str| format!(r#"{{{extra}"bot_token":"t","ilink_bot_id":"b","baseurl":"https://x.invalid","ilink_user_id":"u","consented":5,"users":["u",3,"v"]}}"#);
+        let write = |text: String| std::fs::write(WechatConfig::path(&dir), text).unwrap();
+        write(full(""));
+        assert!(WechatConfig::load_unchecked(&dir).is_none(), "no enabled flag");
+        write(full(r#""enabled":"true","#));
+        assert!(WechatConfig::load_unchecked(&dir).is_none(), "a string is not true");
+        write(full(r#""enabled":true,"#));
+        let config = WechatConfig::load_unchecked(&dir).expect("complete");
+        assert_eq!(config.users, vec!["u".to_string(), "v".to_string()], "non-string users are skipped");
+        write(full(r#""enabled":true,"#).replace(r#""consented":5"#, r#""consented":0"#));
+        assert!(WechatConfig::load_unchecked(&dir).is_none(), "consent time 0 is no consent");
+        write(full(r#""enabled":true,"#).replace(r#""bot_token":"t""#, r#""bot_token":"""#));
+        assert!(WechatConfig::load_unchecked(&dir).is_none(), "an empty token is none");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
