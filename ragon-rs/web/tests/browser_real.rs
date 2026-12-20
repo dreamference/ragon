@@ -55,6 +55,7 @@ struct Fixture {
     server: Arc<Server>,
     refresh: Value,
     sessions: Value,
+    ready: Value,
 }
 
 impl Drop for Fixture {
@@ -72,6 +73,12 @@ async fn fixture(tag: &str, users: &[&str]) -> Fixture {
 }
 
 async fn fixture_with(tag: &str, users: &[&str], tune: impl FnOnce(&mut Config)) -> Fixture {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    fixture_on(tag, users, listener, tune).await
+}
+
+/// `fixture_with` on a port the caller already holds.
+async fn fixture_on(tag: &str, users: &[&str], listener: tokio::net::TcpListener, tune: impl FnOnce(&mut Config)) -> Fixture {
     let dir = std::env::temp_dir().join(format!("rg-browser-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -87,19 +94,22 @@ async fn fixture_with(tag: &str, users: &[&str], tune: impl FnOnce(&mut Config))
     let mut line = String::new();
     BufReader::new(upstream.stdout.take().unwrap()).read_line(&mut line).unwrap();
     let ready: Value = serde_json::from_str(&line).unwrap_or_else(|_| panic!("accounts service said {line:?}"));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let mut config = Config {
         accounts_url: Some(format!("http://127.0.0.1:{}", ready["port"])),
         ..Config::for_test(&dir, dir.join("home"), port)
     };
+    // Company sign-in (and the sign-in page's own grants) reach the accounts service by this address.
+    if users.iter().any(|u| u.starts_with("--company=")) {
+        config.accounts_addr = format!("127.0.0.1:{}", ready["port"]);
+    }
     tune(&mut config);
     let server = Server::new(config).unwrap();
     let app = server::router(server.clone());
     tokio::spawn(async move {
         let _ = axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>()).await;
     });
-    Fixture { dir, upstream, base: format!("http://127.0.0.1:{port}"), server, refresh: ready["refresh"].clone(), sessions: ready["sessions"].clone() }
+    Fixture { dir, upstream, base: format!("http://127.0.0.1:{port}"), server, refresh: ready["refresh"].clone(), sessions: ready["sessions"].clone(), ready: ready.clone() }
 }
 
 /// Runs one browser scenario; the page's JSON answer, or a panic carrying the page's console.
@@ -126,6 +136,13 @@ fn accepts(fx: &Fixture, probe: &[&str]) -> bool {
         .unwrap();
     assert!(out.status.success(), "probe failed: {}", String::from_utf8_lossy(&out.stderr));
     serde_json::from_slice::<Value>(&out.stdout).unwrap()["ok"] == true
+}
+
+/// Whether the accounts service has approved the device code (its test provider front answers).
+fn approved(fx: &Fixture, code: &str) -> bool {
+    let url = format!("http://127.0.0.1:{}/device?code={code}", fx.ready["idp"]);
+    let out = Command::new("curl").args(["-s", &url]).output().unwrap();
+    serde_json::from_slice::<Value>(&out.stdout).unwrap()["approved"] == true
 }
 
 fn refresh_tokens(fx: &Fixture, user: &str) -> Vec<String> {
@@ -208,6 +225,26 @@ async fn devices_page_pairs_scopes_and_revokes_a_phone() {
     }
     let fx = fixture_with("devices", &[], |c| c.lan_names = vec!["ragon-box.local".into()]).await;
     drive(&fx, "devices", &[]).await;
+}
+
+/// Row 71 (company sign-in): a device approval started at /device goes through company sign-in at the
+/// provider, the first-name screen, and back to /device, where the waiting device code is approved.
+/// The accounts service is the shipped one with company sign-in on; the provider is the repository's
+/// in-process test provider. The check afterwards asks the accounts service whether the code was approved.
+#[tokio::test(flavor = "multi_thread")]
+async fn company_sign_in_returns_to_the_device_form_and_approves_the_waiting_client() {
+    if !enabled() {
+        return;
+    }
+    // The accounts service must know the web server's port before it starts: the provider sends the
+    // browser back to that origin, and a page served from another one is a per-account home.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("--company=https://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let fx = fixture_on("company", &[&origin, "root:a-long-local-admin-password"], listener, |_| {}).await;
+    let (idp, code) = (fx.ready["idp"].to_string(), fx.ready["device_code"].as_str().unwrap().to_string());
+    assert!(!approved(&fx, &code), "the device code is approved before anybody signed in");
+    drive(&fx, "company", &[&idp, &code, "dana"]).await;
+    assert!(approved(&fx, &code), "the page said Approved but the accounts service did not approve the device code");
 }
 
 /// Row 71: the packaged listener answers a clean browser, and every recorded signed-out sidecar route

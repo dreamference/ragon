@@ -82,6 +82,39 @@ const scenarios = {
     await page.waitForSelector("#code");
     return { heading };
   },
+  // Row 71: a device approval begun at /device goes through company sign-in at the provider, the
+  // first-name screen, and back to /device, where the waiting code is approved. The provider's own
+  // sign-in page is the test provider's front (accounts_upstream.py --company), reached through the
+  // browser's route for the provider's address; every click is the shipped page's own control.
+  async company(page, browser) {
+    const [idp, deviceCode, name] = args;
+    const context = page.context();
+    page.on("response", async (r) => { if (new URL(r.url()).pathname.startsWith("/auth/enterprise")) log.push(`enterprise ${r.status()} ${r.url()} ${(await r.text().catch(() => "")).slice(0, 120)}`); });
+    await context.route("https://idp.test/**", async (route) => {
+      const asked = encodeURIComponent(route.request().url());
+      const { location } = await (await fetch(`http://127.0.0.1:${idp}/authorize?url=${asked}`)).json();
+      // The provider redirects to the web origin the accounts service was configured with; this
+      // server listens on `base`, so the browser is sent to the same path there.
+      const back = new URL(location);
+      await route.fulfill({ status: 302, headers: { location: `${base}${back.pathname}${back.search}` } });
+    });
+    await page.goto(`${base}/device?user_code=${deviceCode}`);
+    await page.waitForSelector("#company-box:not([hidden])", { timeout: 15000 });
+    await page.click("#do-company");
+    await page.waitForSelector("#first-name", { state: "visible", timeout: 15000 });
+    await page.fill("#first-name", name);
+    await page.click("#do-first");
+    await page.waitForURL(`${base}/device`, { timeout: 15000 });
+    await page.waitForSelector("#device-form", { state: "visible", timeout: 15000 });
+    const shown = await page.inputValue("#user-code");
+    if (shown.replace(/[^A-Za-z0-9]/g, "").toUpperCase() !== deviceCode.replace(/[^A-Za-z0-9]/g, "").toUpperCase()) throw new Error(`the form lost the code: ${shown}`);
+    // The first press checks the request, the second approves it.
+    await page.click("#do-approve");
+    await page.waitForFunction(() => document.getElementById("request-info").textContent.length > 0, null, { timeout: 15000 });
+    await page.click("#do-approve");
+    await page.waitForFunction(() => /Approved/.test(document.getElementById("message").textContent), null, { timeout: 15000 });
+    return { url: page.url(), shown };
+  },
   // Row 67: the owner shows a pairing code on /devices, a second browser pairs with it through the
   // /pair form, the owner changes its scope and revokes it; the phone is signed out.
   async devices(page, browser) {
