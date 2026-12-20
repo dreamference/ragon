@@ -8,7 +8,6 @@ key travels on a pipe or into a 0600 file, never on a command line or in the out
 could not be handed over keeps its old key and is tried again on the next run.
 """
 
-import fcntl
 import json
 import os
 import sqlite3
@@ -21,6 +20,7 @@ from typing import Any, Final
 from dreamference.accounts.accounts_bindings import AccountsBindings
 from dreamference.accounts.accounts_error import AccountsError
 from dreamference.accounts.accounts_store import AccountsStore
+from dreamference.config.file_lock import FileLock
 
 SIGNAL: Final[str] = "signal"
 SIGNAL_BRIDGE: Final[str] = "/usr/local/lib/ragon/ragon-signal"
@@ -216,12 +216,13 @@ class AccountsRekey:
         path = folder / "bindings.json"
         # The chat adapters' own lock (`bindings.lock`): a read-modify-write here must not race
         # an adapter's save, or a stale replace restores a binding that was removed meanwhile.
-        lock = os.open(folder / "bindings.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            self.replace_chat_key(path, kind, username, key, identity)
-        finally:
-            os.close(lock)
+        flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)  # no O_NOFOLLOW on Windows
+        with os.fdopen(os.open(folder / "bindings.lock", flags, 0o600), "r+b") as lock:
+            FileLock.lock(lock)
+            try:
+                self.replace_chat_key(path, kind, username, key, identity)
+            finally:
+                FileLock.unlock(lock)
 
     @staticmethod
     def replace_chat_key(path: Path, kind: str, username: str, key: str, identity: str) -> None:

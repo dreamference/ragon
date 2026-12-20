@@ -1,7 +1,6 @@
 """`ragon-admin node user rekey-bridges`: bridges bound by 0.9.9.2 get tracked keys (AUTH §14.1)."""
 
 import argparse
-import fcntl
 import json
 import subprocess
 import threading
@@ -11,6 +10,7 @@ import pytest
 
 from dreamference.accounts import AccountsAdmin, AccountsBindings, AccountsStore
 from dreamference.accounts.accounts_rekey import AccountsRekey
+from dreamference.config.file_lock import FileLock
 from tests.test_accounts_bindings import _CreationBaseAccounts
 
 NUMBER = "+15550100"
@@ -286,7 +286,7 @@ def test_the_chat_file_is_changed_only_under_the_adapters_lock(tmp_path):
     file.write_text(json.dumps({"bindings": {"telegram:42": entry}}))
     result: list[list[str]] = []
     with Path(chat / "bindings.lock").open("w", encoding="utf-8") as held:
-        fcntl.flock(held, fcntl.LOCK_EX)  # an adapter is saving
+        FileLock.lock(held)  # an adapter is saving
         worker = threading.Thread(
             target=lambda: result.append(AccountsRekey(store, chat_dir=chat).rekey_all())
         )
