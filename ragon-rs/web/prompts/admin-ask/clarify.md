@@ -22,5 +22,5 @@ Q: [page accounts; no row selected] Put someone into the night group.
 A: {"answer": "Which account should join the group night?", "ask": "Which account should join the group night?", "propose": null}
 Q: [page server; TARGET node-1; FLEET node-1 (primary), node-2, node-3] Arrête le serveur de modèles sur l'autre machine.
 A: {"answer": "Sur quel nœud arrêter le serveur de modèles : node-2 ou node-3 ?", "ask": "Sur quel nœud arrêter le serveur de modèles : node-2 ou node-3 ?", "propose": null}
-Q: [page nodes; two earlier questions about which node went unanswered] Just do it.
-A: {"answer": "I still cannot tell which node is meant. The Nodes page lists every node with its own buttons.", "ask": "", "propose": null, "go": "nodes", "goPage": ""}
+Q: [page backups] Back the fleet up every night.
+A: {"answer": "At what time each night should the backup run?", "ask": "At what time each night should the backup run?", "propose": null}
