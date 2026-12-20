@@ -259,6 +259,17 @@ def _plain(words: str) -> str:
     return " ".join(re.findall(r"[a-z0-9]+", words.lower()))
 
 
+# Words that carry no request: a row reworded with them is still the row (owner answer Q4a: never).
+_FILLER = frozenset("please can could would will you i we me my our the a an just now kindly to".split())
+
+
+def _close(example: str, row: str) -> bool:
+    """An example is a row's rewording when, without filler words, three quarters of their words are shared."""
+    mine = set(_plain(example).split()) - _FILLER
+    theirs = set(_plain(row).split()) - _FILLER
+    return bool(mine | theirs) and len(mine & theirs) >= 0.75 * len(mine | theirs)
+
+
 def test_the_ask_pages_worked_examples_are_not_conformance_rows() -> None:
     """The pages teach by their own examples: none repeats the words of a §18.3 conformance row."""
     rows = {
@@ -272,5 +283,6 @@ def test_the_ask_pages_worked_examples_are_not_conformance_rows() -> None:
         for line in page.read_text(encoding="utf-8").splitlines()
         if line.startswith("Q: ")
     ]
-    assert len(examples) >= 30, "every family page has its examples"
-    assert [words for words in examples if _plain(words) in rows] == []
+    assert len(examples) >= 40, "every family page has its examples, the answer and clarify pages six"
+    assert [(words, row) for words in examples for row in rows if _close(words, row)] == []
+    assert _close("Please create a user invite for one hour.", "Create a user invite for one hour"), "a reworded row is caught"
