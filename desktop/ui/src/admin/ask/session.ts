@@ -311,6 +311,14 @@ export class AskSession {
     if (supersedes || dismisses) {
       for (const other of this.turns) if (other !== turn && other.proposal === "open") other.proposal = "discarded";
     }
+    if (turn.reply.kind === "answer" && turn.reply.withdrawnFollowUp) {
+      const id = turn.reply.withdrawnFollowUp;
+      for (const other of this.turns) {
+        const review = other.reply?.kind === "proposal" ? other.reply.proposal.review : undefined;
+        if (review?.id === id) review.hasNext = false;
+      }
+      if (this.nextReview?.context.afterReview === id) this.nextReview = undefined;
+    }
     if (turn.reply.kind === "proposal") turn.proposal = turn.withheld ? "discarded" : "open";
   }
 

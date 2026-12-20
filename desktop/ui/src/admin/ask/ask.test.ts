@@ -240,6 +240,33 @@ describe("Ask session limits (18.2)", () => {
     expect(session.snapshot().turns[4].proposal).toBe("open");
   });
 
+  it.each([false, true])("withdraws the wipe and keeps the first card (discard already requested: %s)", async discarding => {
+    const id = "rv-group";
+    const ask = vi.fn(async (_words: string, sent: AskContext) => askReply({
+      status: 200, body: {
+        summary: sent.pendingReview === id ? "The node wipe was withdrawn." : "Review the group removal.",
+        referenceIds: [],
+        review: sent.pendingReview === id ? null : {
+          id, expiresAt: "2099-01-01T00:00:00Z", action: "node.group.remove", inputs: { group: "eng" }, hasNext: true,
+        },
+        ...(sent.pendingReview === id && { withdrawnFollowUp: id }),
+      },
+    }, sent));
+    const session = new AskSession({ ask });
+    session.send("Remove this group, then wipe this node.", context);
+    await session.idle();
+    const card = session.snapshot().turns[0].id;
+    session.send("Do not wipe the node. Keep only the group removal review.", context);
+    if (discarding) session.setProposal(card, "discarded", undefined, context);
+    await session.idle();
+    if (!discarding) {
+      expect(session.openProposal(card)?.review).toEqual({ id, expiresAt: "2099-01-01T00:00:00Z", hasNext: false });
+      session.setProposal(card, "done", undefined, context);
+      await session.idle();
+    }
+    expect(ask).toHaveBeenCalledTimes(2);
+  });
+
   it("keeps an older card actionable while only recent pairs accompany the next question", async () => {
     const proposal = { action: "forge.on", node: "primary", inputs: {}, review: { id: "rv-forge", expiresAt: "2099-01-01T00:00:00Z" } };
     const { port: answer, ask } = port(words => words === "prepare" ? { kind: "proposal", text: "Prepared", proposal } : { kind: "answer", text: words });
