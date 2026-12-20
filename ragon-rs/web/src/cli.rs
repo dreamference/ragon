@@ -953,10 +953,45 @@ async fn wait_for<S, F: std::future::Future<Output = ()>>(signal: Option<S>, rec
     }
 }
 
+/// `[::]:port` for IPv6 clients alone (`IPV6_V6ONLY`), so it never takes the IPv4 listener's port.
+fn bind_ipv6_only(port: u16) -> std::io::Result<tokio::net::TcpListener> {
+    let socket = tokio::net::TcpSocket::new_v6()?;
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        let on: libc::c_int = 1;
+        // SAFETY: a valid socket descriptor and an int option of the size given.
+        let set = unsafe {
+            libc::setsockopt(
+                socket.as_raw_fd(),
+                libc::IPPROTO_IPV6,
+                libc::IPV6_V6ONLY,
+                (&on as *const libc::c_int).cast(),
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+            )
+        };
+        if set != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    #[cfg(unix)]
+    socket.set_reuseaddr(true)?;
+    socket.bind(SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, port)))?;
+    socket.listen(1024)
+}
+
 /// The listeners a server binds: loopback alone, or every interface on an advertised node.
 pub async fn bind(port: u16, lan: bool) -> std::io::Result<Vec<tokio::net::TcpListener>> {
     if lan {
-        return Ok(vec![tokio::net::TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], port))).await?]);
+        let v4 = tokio::net::TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], port))).await?;
+        let port = v4.local_addr()?.port();
+        let mut listeners = vec![v4];
+        // A device that resolved this node to an IPv6 address (`ragon sync`, a browser) connects
+        // to `[addr]:port`: serve the IPv6 interfaces too, where the machine has them.
+        if let Ok(v6) = bind_ipv6_only(port) {
+            listeners.push(v6);
+        }
+        return Ok(listeners);
     }
     let mut listeners = vec![tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port))).await?];
     // Browsers may resolve `localhost` to ::1 first; serve it too where the machine has IPv6.
@@ -1688,6 +1723,27 @@ mod tests {
         for listener in bind(0, false).await.unwrap() {
             assert!(listener.local_addr().unwrap().ip().is_loopback(), "{:?}", listener.local_addr());
         }
+    }
+
+    #[tokio::test]
+    async fn a_lan_server_is_reachable_over_ipv6_as_well_as_ipv4() {
+        let listeners = bind(0, true).await.unwrap();
+        let v4 = listeners.iter().find(|l| l.local_addr().unwrap().is_ipv4()).expect("an IPv4 listener");
+        let port = v4.local_addr().unwrap().port();
+        // Without an IPv6 stack in the sandbox there is nothing to prove.
+        if std::net::TcpListener::bind((std::net::Ipv6Addr::LOCALHOST, 0)).is_err() {
+            return;
+        }
+        let v6 = listeners.iter().find(|l| l.local_addr().unwrap().is_ipv6()).expect("an IPv6 LAN listener");
+        assert_eq!(v6.local_addr().unwrap().port(), port);
+        // A client of the machine's IPv6 address reaches it.
+        let connect = tokio::net::TcpStream::connect((std::net::Ipv6Addr::LOCALHOST, port));
+        let (accepted, connected) = tokio::join!(v6.accept(), connect);
+        assert!(accepted.is_ok() && connected.is_ok());
+        // IPv4 clients still reach the IPv4 listener.
+        let connect = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port));
+        let (accepted, connected) = tokio::join!(v4.accept(), connect);
+        assert!(accepted.is_ok() && connected.is_ok());
     }
 
     #[test]
