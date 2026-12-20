@@ -12,10 +12,24 @@ import path from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { Nodes, parseList } from "./nodes";
+import { Nodes, parseList, type NodeList } from "./nodes";
 import { realRagon, withCleanHome } from "./real-ragon";
 
 const ragon = realRagon();
+const requireNodeUse = process.env.RAGON_REAL_NODE_USE === "1";
+if (requireNodeUse && !ragon) throw new Error("RAGON_REAL_NODE_USE=1 requires a real launcher");
+
+function requiredChoice(list: NodeList): string {
+  const choice = list.thisMachine === "client" && list.nodes.find((node) => node.choice)?.choice;
+  if (!choice) throw new Error("RAGON_REAL_NODE_USE=1 requires a client with a selectable node");
+  return choice;
+}
+
+it.each(["client", "configured", "node"])("rejects a node-use run with no eligible choice on a %s", (machine) => {
+  const nodes = machine === "client" ? [] : [{ name: "available" }];
+  const list = parseList(JSON.stringify({ thisMachine: machine, nodes }));
+  expect(() => requiredChoice(list)).toThrow("requires a client with a selectable node");
+});
 
 describe.skipIf(!ragon)("Settings › Connections against the real ragon node", () => {
   it("reads what `ragon node list --json` prints, and offers a choice only on a client", async () => {
@@ -53,14 +67,11 @@ describe.skipIf(!ragon)("Settings › Connections against the real ragon node", 
 
   // A node can leave the network between the browse and the choice, so this one is for the release
   // check's QA client (RAGON_REAL_NODE_USE=1, a client with a stable node), not for every LAN.
-  it("chooses a listed node with the real `ragon node use`, which remembers it", async (context) => {
-    if (process.env.RAGON_REAL_NODE_USE !== "1") return context.skip();
+  it.skipIf(!requireNodeUse)("chooses a listed node with the real `ragon node use`, which remembers it", async () => {
     await withCleanHome(async () => {
       const nodes = new Nodes();
       const list = await nodes.list(ragon as string);
-      const pick = list.thisMachine === "client" ? list.nodes.find((node) => node.choice) : undefined;
-      if (!pick) return context.skip();
-      const printed = await nodes.use(ragon as string, pick.choice);
+      const printed = await nodes.use(ragon as string, requiredChoice(list));
       expect(printed.length).toBeGreaterThan(0);
       expect(fs.existsSync(path.join(process.env.CODEX_HOME as string, "node.json"))).toBe(true);
     });
