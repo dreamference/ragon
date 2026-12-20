@@ -72,6 +72,7 @@ jobs:
           : "${RAGON_GATE_NODE:?accounts-enabled test gate}" "${RAGON_GATE_NODE_ID:?expected primary id}"
           : "${RAGON_GATE_WEB:?trusted HTTPS origin for device approval}"
           : "${RAGON_GATE_LOCAL_NODE:?accounts-off gate on this machine}" "${RAGON_GATE_LOCAL_ID:?local primary id}"
+          : "${RAGON_GATE_LOCAL_HOME:?disposable local web server home}"
           export RAGON_E2E_RAGON="$RUNNER_TEMP/candidate/ragon"
           npm ci
           npx playwright install chromium
