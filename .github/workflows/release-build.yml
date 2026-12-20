@@ -407,6 +407,8 @@ jobs:
       # (ragon-rs/web/tests/browser_real.rs). Gated by RAGON_BROWSER_TESTS, which is set here and
       # nowhere else; the other jobs skip these tests.
       - name: Test the web pages in a real browser
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/pw-browsers
         run: |
           npm install --prefix "$RUNNER_TEMP/pw" playwright@1.63.0 typescript@5
           pip install pytest
@@ -420,6 +422,8 @@ jobs:
       # Settings in a real browser against the ragon this job just built (tests/test_settings_page_browser.py).
       # RAGON_E2E_REQUIRE=1 makes a missing gate a failure, so this cannot go green unrun.
       - name: Test Settings in a real browser
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/pw-browsers
         run: |
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
           RAGON_E2E_RAGON="$bin/ragon" RAGON_E2E_PLAYWRIGHT_DIR="$RUNNER_TEMP/pw" RAGON_E2E_REQUIRE=1 \
