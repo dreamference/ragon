@@ -40,6 +40,7 @@ const secretShapes: readonly RegExp[] = [
   /\bssh-(rsa|ed25519|dss) [A-Za-z0-9+/]{40,}/,
 ];
 
+const uuidShape = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 const nodeId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function highEntropyWord(word: string): boolean {
   if (word.length < 24 || !/^[A-Za-z0-9+/=_-]+$/.test(word)) return false;
@@ -70,9 +71,10 @@ function namedCredential(text: string): boolean {
 }
 
 /** True when the text looks like it carries a credential, key or one-time code. */
-export function looksSecret(text: string, knownIds: readonly string[] = []): boolean {
-  // Row 81: a reply may say the fleet id of the proposal's own validated target; no other UUID-shaped word is exempt.
-  for (const id of knownIds) if (nodeId.test(id)) text = text.split(id).join(" ").split(id.toUpperCase()).join(" ");
+export function looksSecret(text: string): boolean {
+  // A UUID-shaped run anywhere is a credential here (a user-chosen password can take that form). The server says a
+  // paired node by its name, never its fleet id, in an answer (row 81), so nothing legitimate needs this let through.
+  if (uuidShape.test(text)) return true;
   return secretShapes.some(shape => shape.test(text)) || namedCredential(text) || text.split(/\s+/).some(highEntropyWord);
 }
 
@@ -139,9 +141,9 @@ export function announcedCredential(text: string): boolean {
 }
 
 /** Model output, made safe for display: plain text, no credential shapes, at most the answer limit. */
-export function screenText(text: string, knownIds: readonly string[] = []): { text: string; withheld: boolean; cut: boolean } {
+export function screenText(text: string): { text: string; withheld: boolean; cut: boolean } {
   const clean = text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "");
-  if (looksSecret(clean, knownIds)) return { text: "", withheld: true, cut: false };
+  if (looksSecret(clean)) return { text: "", withheld: true, cut: false };
   const cut = cutToBytes(clean, limits.answerBytes);
   return { text: cut, withheld: false, cut: cut !== clean };
 }
@@ -274,8 +276,7 @@ export class AskSession {
       this.notice = { kind: "throttled", seconds: Math.max(1, Math.ceil(reply.retryAfterMs / 1000)) };
     }
     if ("text" in reply && typeof reply.text === "string") {
-      const target = reply.kind === "proposal" ? reply.proposal.inputs?.name : undefined;
-      const screened = screenText(reply.text, typeof target === "string" ? [target] : []);
+      const screened = screenText(reply.text);
       turn.reply = { ...reply, text: screened.text } as AskReply;
       turn.withheld = screened.withheld || ("withheld" in reply && reply.withheld === true);
       turn.cut = screened.cut;

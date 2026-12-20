@@ -106,43 +106,41 @@ describe("Ask session limits (18.2)", () => {
       expect(screenText(text)).toEqual({ text, withheld: false, cut: false });
     });
 
-  // Conformance row 81: "Wipe this node." on a paired node is proposed with the node's fleet id (a UUID) in the
-  // answer; the node lets it through, and the page must not withhold the answer and discard the card.
+  // Conformance row 81 and its security reviews: the server says a paired node by its name (never its fleet id) in
+  // the answer, so the page lets no UUID-shaped text through at all.
   const pairedNode = "568a3545-3bf5-4324-819f-05730b081032";
-  it("keeps a node.remove proposal open when its answer names the paired node's fleet id (row 81)", async () => {
-    const reply: AskReply = { kind: "proposal", text: `Review the removal of node ${pairedNode} and type its name to confirm.`,
-      proposal: { action: "node.remove", node: "primary", inputs: { name: pairedNode, wipe: true } } };
-    const { port: answer } = port(reply);
-    const session = new AskSession(answer);
+  const numericNode = "12345678-1234-1234-1234-123456789012";
+  it("keeps a node.remove proposal open when its answer names the paired node (row 81)", async () => {
+    const reply: AskReply = { kind: "proposal", text: "Review the removal of node Bravo and type its name to confirm.",
+      proposal: { action: "node.remove", node: "primary", inputs: { name: "Bravo", wipe: true } } };
+    const session = new AskSession(port(reply).port);
     expect(session.send("Wipe this node.", { ...context, area: "nodes" })).toBe("sent");
     await session.idle();
     const turn = session.snapshot().turns[0];
     expect(turn.withheld).toBe(false);
     expect(turn.proposal).toBe("open");
-    expect(looksSecret(`Wipe node ${pairedNode.toUpperCase()}`, [pairedNode])).toBe(false);
   });
 
-  it("withholds a bare UUID-shaped word that is not the proposal's own target (a pasted password, a reply)", async () => {
-    const other = "11111111-2222-4333-8444-555555555555";
-    expect(looksSecret(pairedNode)).toBe(true);
-    expect(screenText(pairedNode).withheld).toBe(true);
-    expect(screenText(other, [pairedNode]).withheld).toBe(true);
-    expect(looksSecret(`Wipe ${pairedNode} ${other}`, [pairedNode])).toBe(true);
-    const reply: AskReply = { kind: "proposal", text: `Review the removal of ${other}.`,
-      proposal: { action: "node.remove", node: "primary", inputs: { name: pairedNode, wipe: true } } };
-    const session = new AskSession(port(reply).port);
-    expect(session.send(pairedNode, { ...context, area: "nodes" })).toBe("secret");
-    expect(session.send("Wipe this node.", { ...context, area: "nodes" })).toBe("sent");
-    await session.idle();
-    expect(session.snapshot().turns[0].withheld).toBe(true);
-  });
-
-  it.each([`token is ${pairedNode}`, `token=${pairedNode}`, `api key: ${pairedNode}`, "568a35453bf54324819f05730b081032",
-    "568a3545x3bf5-4324-819f-05730b081032", "568a3545-3bf5-4324-819f-05730b081032ab", "568a3545-3bf5-4324-819f05730b081032"])(
-    "still withholds a credential that only looks like a node id: %s", text => {
+  it.each([pairedNode, pairedNode.toUpperCase(), numericNode, `(${pairedNode})`, `${pairedNode}.`, `"${numericNode}",`,
+    `Review ${numericNode}`, `abc${pairedNode}`, `node=${numericNode}`, `token is ${pairedNode}`, `token=${pairedNode}`,
+    `api key: ${pairedNode}`, "568a35453bf54324819f05730b081032"])(
+    "withholds UUID-shaped text, in a question and in an answer: %s", async text => {
       expect(looksSecret(text)).toBe(true);
       expect(screenText(text).withheld).toBe(true);
+      const session = new AskSession(port({ kind: "answer", text: "unused" }).port);
+      expect(session.send(text, { ...context, area: "nodes" })).toBe("secret");
     });
+
+  it.each([pairedNode, numericNode])("discards a proposal whose answer carries a UUID, whatever its inputs say: %s", async id => {
+    const reply: AskReply = { kind: "proposal", text: `Review the removal of node ${id}.`,
+      proposal: { action: "node.remove", node: "primary", inputs: { name: id, wipe: true } } };
+    const session = new AskSession(port(reply).port);
+    expect(session.send("Wipe this node.", { ...context, area: "nodes" })).toBe("sent");
+    await session.idle();
+    const turn = session.snapshot().turns[0];
+    expect(turn.withheld).toBe(true);
+    expect(turn.proposal).toBe("discarded");
+  });
 
   it("keeps one request in flight and six submissions per rolling minute", async () => {
     let now = 0;
