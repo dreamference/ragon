@@ -18,6 +18,11 @@ SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "amd_linux_release_ch
 EXPECTED = (SCRIPT.parent / "amd_linux_release_check.ids").read_text().strip()
 DIGEST = "sha256:" + "ab" * 32
 
+FAKE_INSTALL = '#!/bin/bash\n[ "$1 $2" = "--role node" ] || exit 2\n[ "$HOME" != "$REAL_HOME" ] || exit 3\nexit "${FAKE_INSTALL_RC:-0}"\n'
+FAKE_ADMIN = '#!/bin/bash\n[ "$1 $2" = "server start" ] && exit "${FAKE_START_RC:-0}"\nexit 0\n'
+FAKE_CURL = '#!/bin/bash\necho \'{"data":[{"id":"\'"${FAKE_MODEL:-m1}"\'"}]}\'\n'
+MODEL = "m1"
+
 FAKE_SSH = '#!/bin/bash\nshift\nexec bash -c "$1"\n'
 
 # docker pull ok; docker info ok; docker run ... ctest -> a summary; docker run ... ragon-run -> ids.
@@ -50,6 +55,10 @@ def box(tmp_path):
     bin_dir.mkdir()
     _exe(bin_dir / "ssh", FAKE_SSH)
     _exe(bin_dir / "docker", FAKE_DOCKER)
+    _exe(bin_dir / "ragon-admin", FAKE_ADMIN)
+    _exe(bin_dir / "curl", FAKE_CURL)
+    (tmp_path / "rc").mkdir()
+    _exe(tmp_path / "rc" / "install.sh", FAKE_INSTALL)
     fs = tmp_path / "fs"
     (fs / "dev" / "dri").mkdir(parents=True)
     (fs / "dev" / "kfd").write_text("")
@@ -68,6 +77,7 @@ def box(tmp_path):
         "AMD_LINUX_FS": str(fs),
         "AMD_LINUX_GROUPS": "users video render docker",
         "FAKE_IDS": str(ids),
+        "REAL_HOME": os.environ.get("HOME", ""),
     }
     return env, ids, tmp_path
 
@@ -86,7 +96,12 @@ def _run(env, tmp_path, *extra):
         f"ghcr.io/x/ragon-serve-hip@{DIGEST}",
         "--gpu-lock",
         str(tmp_path / "gpu.lock"),
-        *extra,
+        *(
+            ["--install-from", str(tmp_path / "rc"), "--expect-model", MODEL]
+            if "--skip-install-smoke" not in extra and "--no-install-args" not in extra
+            else []
+        ),
+        *[e for e in extra if e != "--no-install-args"],
     ]
     return subprocess.run(args, env=env, capture_output=True, text=True, timeout=60, check=False)
 
@@ -100,6 +115,7 @@ def test_passes_and_prints_one_line(box):
     assert lines[0].startswith("AMD_LINUX_RELEASE_CHECK PASS ")
     assert "ctest=ok(passed 27/27)" in lines[0]
     assert "smoke=ok(64 ids)" in lines[0] and "quick=ok(" in lines[0]
+    assert "install=ok(m1)" in lines[0]
 
 
 def test_host_device_gid_is_passed_once_to_docker(box):
@@ -203,9 +219,28 @@ def test_default_image_is_the_registry_pinned_digest(box):
     assert pinned, "the registry pins a ragon-serve-hip digest"
     args = [
         "bash", str(SCRIPT), "--host", "box", "--workdir", str(tmp),
-        "--gpu-lock", str(tmp / "gpu.lock"),
+        "--gpu-lock", str(tmp / "gpu.lock"), "--install-from", str(tmp / "rc"), "--expect-model", MODEL,
     ]
     out = subprocess.run(args, env=env, capture_output=True, text=True, timeout=60, check=False)
     assert out.returncode == 0, out.stdout + out.stderr
     assert f"image={pinned.group(0)}" in out.stdout
     assert pinned.group(0) in Path(f"{ids}.args").read_text().splitlines()
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [{"FAKE_INSTALL_RC": "1"}, {"FAKE_START_RC": "1"}, {"FAKE_MODEL": "other"}],
+)
+def test_a_broken_install_server_start_or_model_list_fails_the_check(box, broken):
+    env, _, tmp = box
+    out = _run({**env, **broken}, tmp)
+    assert out.returncode != 0
+    assert "AMD_LINUX_RELEASE_CHECK FAIL" in out.stdout and "install=FAIL(" in out.stdout
+
+
+def test_no_install_smoke_requested_fails_unless_explicitly_skipped(box):
+    env, _, tmp = box
+    out = _run(env, tmp, "--no-install-args")
+    assert out.returncode != 0 and "install=FAIL(" in out.stdout
+    out = _run(env, tmp, "--skip-install-smoke")
+    assert out.returncode == 0 and "install=skipped" in out.stdout
