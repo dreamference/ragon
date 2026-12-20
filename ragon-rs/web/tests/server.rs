@@ -1975,6 +1975,127 @@ fn telegram_launch(token: &str, user: i64, auth_date: u64) -> String {
     format!("auth_date={auth_date}&user=%7B%22id%22%3A{user}%7D&hash={hash}")
 }
 
+/// Runs `static/bridge.js` as the Telegram Mini App page against the server on `port` and returns
+/// what it did (tests/bridge_http_driver.js: real HTTP with the page's Host and Origin and a cookie
+/// jar). None when Node is not installed, unless CI or RAGON_REQUIRE_NODE is set: there a missing
+/// Node fails the test rather than skipping it.
+async fn run_bridge_page(port: u16, init_data: &str, search: &str, state: &str) -> Option<Value> {
+    let found = tokio::process::Command::new("node").arg("--version").output().await;
+    if !found.as_ref().is_ok_and(|out| out.status.success()) {
+        assert!(
+            std::env::var_os("CI").is_none() && std::env::var_os("RAGON_REQUIRE_NODE").is_none(),
+            "node is required to run the Mini App page and was not found"
+        );
+        return None;
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let output = tokio::process::Command::new("node")
+        .arg(root.join("tests/bridge_http_driver.js"))
+        .arg(root.join("static/bridge.js"))
+        .arg(port.to_string())
+        .arg("node.example.ts.net")
+        .arg(init_data)
+        .arg(search)
+        .arg(state)
+        .output()
+        .await
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    Some(serde_json::from_str(text.trim().lines().last().unwrap()).unwrap())
+}
+
+/// Audit row 124: the page's own script, run in Node, pairs and launches over real HTTP against the
+/// real server (Host, Origin, the cookie jar and the status codes are the server's, not a stand-in's).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mini_app_page_pairs_and_launches_over_real_http() {
+    let scratch = scratch("tgpage");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let mut config = config(&scratch.dir, port, Vec::new());
+    config.public_names = vec!["node.example.ts.net".to_string()];
+    let chat = config.codex_home.join("chat");
+    std::fs::create_dir_all(&chat).unwrap();
+    std::fs::write(chat.join("telegram.json"), r#"{"token":"7:tok","consented":1,"users":[42]}"#).unwrap();
+    let server = Server::new(config).unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let serving = tokio::spawn(server::serve(server.clone(), vec![listener], async move {
+        let _ = stopped.await;
+    }));
+    let (host, origin) = (format!("127.0.0.1:{port}"), format!("http://127.0.0.1:{port}"));
+    let request = |method: &str, uri: &str| Request::builder().method(method).uri(uri).header(header::HOST, host.as_str());
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+
+    // The bot's side: `ragon chat` lists the pending request and approves it.
+    let code = auth::issue_login_code(&server.config.state_dir).unwrap();
+    let (_, login, _) = call(&server, request("GET", &format!("/login?code={code}&bridge=1")).body(Body::empty()).unwrap()).await;
+    let bot = login[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap().to_string();
+    let approver = {
+        let (server, host, origin) = (server.clone(), host.clone(), origin.clone());
+        tokio::spawn(async move {
+            for _ in 0..400 {
+                let list = Request::builder().uri("/api/telegram/pending-pairs").header(header::HOST, host.as_str()).header(header::COOKIE, &bot).body(Body::empty()).unwrap();
+                let (_, _, body) = call(&server, list).await;
+                let listed: Value = serde_json::from_str(&body).unwrap();
+                if let Some(id) = listed["pending"][0]["id"].as_str() {
+                    let approve = Request::builder().method("POST").uri("/api/telegram/pending-pairs/approve").header(header::HOST, host.as_str())
+                        .header(header::ORIGIN, origin.as_str())
+                        .header(header::COOKIE, &bot)
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(json!({ "id": id }).to_string()))
+                        .unwrap();
+                    return call(&server, approve).await.0;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            StatusCode::NOT_FOUND
+        })
+    };
+
+    let init = telegram_launch("7:tok", 42, now);
+    let Some(page) = run_bridge_page(port, &init, "?open=thread:0123abcd", "unpaired").await else {
+        eprintln!("node is not installed: the Mini App page was not run");
+        return;
+    };
+    assert_eq!(approver.await.unwrap(), StatusCode::OK);
+    let steps: Vec<(String, String, u64, bool, bool)> = page["fetches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            (
+                f["method"].as_str().unwrap().to_string(),
+                f["url"].as_str().unwrap().split('?').next().unwrap().to_string(),
+                f["status"].as_u64().unwrap(),
+                f["setCookie"].as_bool().unwrap(),
+                f["sentCookie"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    let at = |i: usize| (steps[i].0.as_str(), steps[i].1.as_str(), steps[i].2, steps[i].3, steps[i].4);
+    assert_eq!(at(0), ("POST", "/api/telegram/launch-pair", 200, false, false), "{steps:?}");
+    let last = steps.len() - 1;
+    assert!(steps.len() >= 3 && steps[1..last - 1].iter().all(|s| s.0 == "GET" && s.2 == 200), "{steps:?}");
+    // The approved poll sets the device cookie, and the launch check that follows carries it.
+    assert_eq!(at(last - 1), ("GET", "/api/telegram/launch-pair", 200, true, false), "{steps:?}");
+    assert_eq!(at(last), ("POST", "/api/telegram/check", 200, false, true), "{steps:?}");
+    assert_eq!(page["jar"], json!(["ragon_device"]));
+    assert_eq!(page["sockets"], 1);
+    assert_eq!(page["openTarget"]["threadId"], "0123abcd", "{page}");
+    assert_eq!(auth::load_devices(&server.config.state_dir).len(), 1);
+
+    // A Telegram user the bot does not know is refused by the server, and the page says why.
+    let stranger = telegram_launch("7:tok", 43, now);
+    let refused = run_bridge_page(port, &stranger, "", "unpaired").await.unwrap();
+    assert_eq!(refused["sockets"], 0, "{refused}");
+    assert!(refused["body"].as_str().unwrap().contains("not paired"), "{refused}");
+    assert_eq!(refused["jar"], json!([]));
+    assert_eq!(auth::load_devices(&server.config.state_dir).len(), 1);
+
+    let _ = stop.send(());
+    let _ = serving.await;
+}
+
 /// The Mini App (TELEGRAM_MOONSHOT §15): its HTTPS front's name is served as given, and the launch
 /// check answers whether the page was opened from this node's bot by a paired user, behind the
 /// credential like every route.
