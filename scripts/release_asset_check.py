@@ -66,6 +66,7 @@ def _spellings(name: str, previous_version: str, version: str) -> set[str]:
         # The names of an uploaded release: the host publishes the maker's ~ as a dot.
         names.add(name.replace(_deb_published(previous_version), _deb_published(version)))
         names.add(name.replace(previous_version, _deb_published(version)))
+        names.add(name.replace(previous_version, _deb(version)))
     return names
 
 
@@ -119,7 +120,11 @@ def main(argv: list[str] | None = None) -> int:
     missing = missing_assets(
         [n.strip() for n in previous], names, args.previous_version, args.version
     )
-    missing = sorted(set(missing) | {r for r in args.require if r not in names})
+    # A required name may spell the version any way the release does (a pre-release's deb has a dot).
+    missing = sorted(
+        set(missing)
+        | {r for r in args.require if not _spellings(r, args.version, args.version) & set(names)}
+    )
     if args.without_windows:
         windows = sorted(n for n in names if is_windows_asset(n))
         if windows:
