@@ -553,3 +553,37 @@ def test_an_unexpected_403_over_the_real_request_path_stops_the_run(monkeypatch,
     with pytest.raises(sc.LiveStoppedError, match="403"):
         sc.paced_request(pacer, "http://127.0.0.1:1", case)
     assert sent == [1]
+
+
+@pytest.fixture(scope="module")
+def built_service():
+    """The shipped `ragon-search-service` router over offline fixture engines on a loopback port.
+
+    `RAGON_SEARCH_SERVICE_FIXTURE_BIN` names the built `conformance_server` example
+    (`cargo build -p ragon-search-service --example conformance_server`); the search-service
+    workflow builds it on every pull request and sets the variable.
+    """
+    import subprocess
+    import tempfile
+
+    binary = os.environ.get("RAGON_SEARCH_SERVICE_FIXTURE_BIN", "")
+    if not binary:
+        pytest.skip("RAGON_SEARCH_SERVICE_FIXTURE_BIN not set")
+    with tempfile.TemporaryDirectory() as home:
+        env = {**os.environ, "HOME": home, "XDG_CONFIG_HOME": home, "XDG_DATA_HOME": home}
+        proc = subprocess.Popen([binary], stdout=subprocess.PIPE, text=True, env=env)
+        try:
+            line = proc.stdout.readline().strip()
+            assert line.startswith("listening http://"), line
+            yield line.removeprefix("listening ")
+        finally:
+            proc.kill()
+            proc.wait()
+
+
+@pytest.mark.parametrize("case", SEARCH["cases"], ids=[c["name"] for c in SEARCH["cases"]])
+def test_the_built_service_answers_every_recorded_case(built_service, case):
+    endpoint = sc.SearchEndpoint(built_service)
+    pacer = sc.SearchPacer(live=False)
+    status, body, got = sc.paced_request(pacer, endpoint.base("search"), case, endpoint.headers(case))
+    assert sc.case_errors(case, status, body, got) == []
