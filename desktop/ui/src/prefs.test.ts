@@ -1,0 +1,127 @@
+// loadPrefs and savePrefs (prefs.ts) in both hosts: a missing, refusing or corrupt store falls back
+// to the defaults, a write that cannot be kept still answers, and the state an earlier version left
+// behind (unknown keys, keys added since, values of the wrong kind) loads without throwing.
+
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { DEFAULT_PREFS, STORAGE_KEY, loadPrefs, sanitize, savePrefs } from "./prefs";
+
+function stubWeb(storage: Partial<Storage> | undefined) {
+  vi.stubGlobal("window", {});
+  vi.stubGlobal("localStorage", storage);
+}
+
+function stubDesktop(bridge: { sendMessageFromView: (message: object) => Promise<unknown> }) {
+  vi.stubGlobal("window", { ragonWindowType: "electron", electronBridge: bridge });
+}
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe("loadPrefs in a browser", () => {
+  it("returns the defaults when nothing was stored", async () => {
+    stubWeb({ getItem: () => null });
+    expect(await loadPrefs()).toEqual(DEFAULT_PREFS);
+  });
+
+  it("returns the defaults when the stored text is not JSON", async () => {
+    stubWeb({ getItem: () => "{not json" });
+    expect(await loadPrefs()).toEqual(DEFAULT_PREFS);
+  });
+
+  it("returns the defaults when reading storage throws", async () => {
+    stubWeb({ getItem: () => { throw new Error("blocked"); } });
+    expect(await loadPrefs()).toEqual(DEFAULT_PREFS);
+  });
+
+  it("returns the defaults when there is no storage at all", async () => {
+    stubWeb(undefined);
+    expect(await loadPrefs()).toEqual(DEFAULT_PREFS);
+  });
+
+  it("loads an older version's state: known keys kept, unknown dropped, new keys defaulted", async () => {
+    const old = { enterBehaviour: "ctrlEnter", fontScale: 1.25, retiredKey: true, theme: "dark" };
+    stubWeb({ getItem: (key: string) => (key === STORAGE_KEY ? JSON.stringify(old) : null) });
+    const prefs = await loadPrefs();
+    expect(prefs.enterBehaviour).toBe("ctrlEnter");
+    expect(prefs.fontScale).toBe(1.25);
+    expect(prefs.theme).toBe("dark");
+    expect(prefs).not.toHaveProperty("retiredKey");
+    expect(prefs.layout).toBe(DEFAULT_PREFS.layout);
+    expect(prefs.sidebarHidden).toBe(DEFAULT_PREFS.sidebarHidden);
+  });
+
+  it("falls back per key when a stored value has the wrong kind or is outside its enum", async () => {
+    const stored = { enterBehaviour: "tab", fontScale: "big", sidebarHidden: 1, recentModels: ["a", 2], theme: "dark" };
+    stubWeb({ getItem: () => JSON.stringify(stored) });
+    const prefs = await loadPrefs();
+    expect(prefs.enterBehaviour).toBe(DEFAULT_PREFS.enterBehaviour);
+    expect(prefs.fontScale).toBe(DEFAULT_PREFS.fontScale);
+    expect(prefs.sidebarHidden).toBe(DEFAULT_PREFS.sidebarHidden);
+    expect(prefs.recentModels).toEqual(DEFAULT_PREFS.recentModels);
+    expect(prefs.theme).toBe("dark");
+  });
+});
+
+describe("loadPrefs in the desktop app", () => {
+  it("reads through prefs/read and sanitizes the answer", async () => {
+    const sent: object[] = [];
+    stubDesktop({ sendMessageFromView: async (message) => { sent.push(message); return { fontScale: 1.5, junk: 1, theme: "neon" }; } });
+    const prefs = await loadPrefs();
+    expect(sent).toEqual([{ type: "prefs/read" }]);
+    expect(prefs.fontScale).toBe(1.5);
+    expect(prefs.theme).toBe(DEFAULT_PREFS.theme);
+    expect(prefs).not.toHaveProperty("junk");
+  });
+
+  it("returns the defaults when the main process refuses", async () => {
+    stubDesktop({ sendMessageFromView: async () => { throw new Error("prefs.json unreadable"); } });
+    expect(await loadPrefs()).toEqual(DEFAULT_PREFS);
+  });
+
+  it("returns the defaults when the answer is not an object", async () => {
+    stubDesktop({ sendMessageFromView: async () => "oops" });
+    expect(await loadPrefs()).toEqual(DEFAULT_PREFS);
+  });
+});
+
+describe("savePrefs", () => {
+  it("keeps the choice in storage in a browser and answers with all preferences", async () => {
+    const written: Record<string, string> = {};
+    stubWeb({ setItem: (key: string, value: string) => { written[key] = value; } });
+    const next = await savePrefs({ ...DEFAULT_PREFS }, { fontScale: 1.1 });
+    expect(next.fontScale).toBe(1.1);
+    expect(JSON.parse(written[STORAGE_KEY]).fontScale).toBe(1.1);
+    expect(JSON.parse(written[STORAGE_KEY]).theme).toBe(DEFAULT_PREFS.theme);
+  });
+
+  it("still answers with the choice when storage refuses (a private window)", async () => {
+    stubWeb({ setItem: () => { throw new Error("QuotaExceededError"); } });
+    const next = await savePrefs({ ...DEFAULT_PREFS }, { sidebarHidden: true });
+    expect(next.sidebarHidden).toBe(true);
+  });
+
+  it("sends only the changed values to the main process and answers with what it stored", async () => {
+    const sent: object[] = [];
+    stubDesktop({ sendMessageFromView: async (message) => { sent.push(message); return { ...DEFAULT_PREFS, fontScale: 2, extra: 1 }; } });
+    const next = await savePrefs({ ...DEFAULT_PREFS }, { fontScale: 2 });
+    expect(sent).toEqual([{ type: "prefs/write", values: { fontScale: 2 } }]);
+    expect(next.fontScale).toBe(2);
+    expect(next).not.toHaveProperty("extra");
+  });
+
+  it("rejects when the main process refuses the write, so the caller can keep the old value", async () => {
+    stubDesktop({ sendMessageFromView: async () => { throw new Error("refused"); } });
+    await expect(savePrefs({ ...DEFAULT_PREFS }, { fontScale: 2 })).rejects.toThrow("refused");
+  });
+});
+
+describe("restart", () => {
+  it("what savePrefs stored in a browser loads back the same", async () => {
+    let stored = "";
+    stubWeb({ setItem: (_key: string, value: string) => { stored = value; }, getItem: () => stored });
+    const saved = await savePrefs({ ...DEFAULT_PREFS }, { pinnedThreads: ["t1", "t2"], petCorner: { right: 4, bottom: 8 }, notifyQuestions: false });
+    const loaded = await loadPrefs();
+    expect(loaded).toEqual(sanitize(saved));
+    expect(loaded.pinnedThreads).toEqual(["t1", "t2"]);
+  });
+});

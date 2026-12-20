@@ -871,3 +871,4 @@
 /tests/test_openhands_logsink_gaps_0911_e.py        @dreamference/quality
 /desktop/ui/src/tabs.test.ts                   @dreamference/desktop
 /desktop/ui/src/admin/pages/jobs/retryable.test.ts @dreamference/desktop
+/desktop/ui/src/prefs.test.ts                  @dreamference/desktop
