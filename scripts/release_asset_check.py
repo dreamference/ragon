@@ -102,7 +102,9 @@ def integrity_problems(files: list[Path], extra: list[Path]) -> list[str]:
     SHA-256, and no listed name may lack a file (the sums file is read as ``sha256sum`` writes it).
     """
     problems = [f"{p} does not exist" for p in extra if not p.is_file()]
-    problems += [f"{p.name} is empty" for p in [*files, *extra] if p.is_file() and p.stat().st_size == 0]
+    problems += [
+        f"{p.name} is empty" for p in [*files, *extra] if p.is_file() and p.stat().st_size == 0
+    ]
     sums_file = next((p for p in extra if p.name == "SHA256SUMS" and p.is_file()), None)
     if sums_file is None:
         return problems
@@ -112,7 +114,9 @@ def integrity_problems(files: list[Path], extra: list[Path]) -> list[str]:
         if digest and name:
             listed.setdefault(name.strip().lstrip("*"), set()).add(digest)
     have = {p.name for p in files}
-    problems += [f"SHA256SUMS lists {n}, which is not among the files" for n in sorted(set(listed) - have)]
+    problems += [
+        f"SHA256SUMS lists {n}, which is not among the files" for n in sorted(set(listed) - have)
+    ]
     for path in files:
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
         if path.name not in listed:
@@ -150,7 +154,9 @@ def main(argv: list[str] | None = None) -> int:
     if problems:
         for problem in problems:
             print(f"::error::{problem}")
-        print("::error::The release files do not match SHA256SUMS or are empty. Nothing was published.")
+        print(
+            "::error::The release files do not match SHA256SUMS or are empty. Nothing was published."
+        )
         return 1
     missing = missing_assets(
         [n.strip() for n in previous], names, args.previous_version, args.version

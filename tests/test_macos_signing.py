@@ -414,6 +414,14 @@ def test_sign_binaries_signs_and_verifies_each_binary_with_the_hardened_runtime(
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="macOS signing scripts are POSIX bash")
+def test_sign_binaries_also_signs_the_automation_binaries(tmp_path: Path) -> None:
+    names = ["ragon", "codex-code-mode-host", "ragon-automations", "ragon-automation-run-one"]
+    done = _sign(tmp_path, names)
+    assert done.returncode == 0, done.stderr
+    assert "Signed 4 binaries" in done.stdout
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="macOS signing scripts are POSIX bash")
 def test_sign_binaries_fails_when_the_signature_does_not_verify(tmp_path: Path) -> None:
     done = _sign(tmp_path, ["ragon", "codex-code-mode-host"], STUB_VERIFY_FAILS="1")
     assert done.returncode != 0
