@@ -11,9 +11,11 @@
 //! - TLS binds when the first recorded name has a usable pair for the selected authority. The
 //!   listener selects certificates by SNI and refreshes the served names and renewed pairs.
 //!
-//! The TLS side serves `deny_router` (401 everywhere) until the sign-in page (row PW6) exists: nothing
-//! of the LAN server is reachable from the internet through this wiring. HSTS is sent for a production
-//! certificate only: a staging certificate is untrusted and a browser must never pin the name to it.
+//! The TLS side serves the `Front` it is given: at startup the internet sign-in (`public_front`), so
+//! a visitor reaches the sign-in page, its script and style and `POST /auth/login`, and nothing of the
+//! LAN server but through a signed-in session; `Front::deny` (401 everywhere) when the sign-in cannot
+//! be built. HSTS is sent for a production certificate only: a staging certificate is untrusted and a
+//! browser must never pin the name to it.
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -27,6 +29,32 @@ use crate::public::{self, PublicConfig, PublicListener};
 use crate::public_cert::{self, PlainListener};
 use crate::public_names::LiveNames;
 use crate::public_restart::RestartPermit;
+
+/// What the TLS side serves behind the public checks (`public::public_router_names`).
+#[derive(Clone)]
+pub struct Front {
+    router: axum::Router,
+    signin: Option<Arc<crate::public_signin::Service>>,
+}
+
+impl Front {
+    /// 401 on every path (PW-34): the page serves nothing.
+    pub fn deny() -> Self {
+        Self { router: public::deny_router(), signin: None }
+    }
+
+    /// The internet sign-in (`public_signin::router`) in front of `app`, which only a signed-in
+    /// session reaches. Its expired sessions are swept with every refresh of the names.
+    pub fn signin(service: Arc<crate::public_signin::Service>, app: axum::Router) -> Self {
+        Self { router: crate::public_signin::router(service.clone(), app), signin: Some(service) }
+    }
+}
+
+impl std::fmt::Debug for Front {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.signin.is_some() { "Front::signin" } else { "Front::deny" })
+    }
+}
 
 /// The node's setting, under the home directory.
 pub const SETTINGS: &str = ".config/dreamference/web-public.toml";
@@ -204,9 +232,10 @@ impl Running {
 /// Starts the public listeners when the node's setting asks for them. `airgap_on` is the level check
 /// (true when it is on or cannot be read). Ok(None) is "off, nothing started"; Err is the sentence for
 /// stderr, and nothing is left running.
-pub async fn start(home: &Path, airgap_on: Arc<dyn Fn() -> bool + Send + Sync>) -> Result<Option<Running>, String> {
+pub async fn start(home: &Path, airgap_on: Arc<dyn Fn() -> bool + Send + Sync>, front: Front) -> Result<Option<Running>, String> {
     start_on(
         home,
+        front,
         SocketAddr::from(([127, 0, 0, 1], TLS_PORT)),
         SocketAddr::from(([127, 0, 0, 1], HTTP_PORT)),
         airgap_on,
@@ -219,6 +248,7 @@ pub async fn start(home: &Path, airgap_on: Arc<dyn Fn() -> bool + Send + Sync>) 
 /// `start` on given loopback addresses and air-gap polling interval (tests).
 pub async fn start_on(
     home: &Path,
+    front: Front,
     tls_addr: SocketAddr,
     http_addr: SocketAddr,
     airgap_on: Arc<dyn Fn() -> bool + Send + Sync>,
@@ -241,7 +271,8 @@ pub async fn start_on(
         });
     }
     let permit = permit?;
-    let names = LiveNames::open(home.join(STORE), &settings.name, settings.staging);
+    let Front { router: front, signin } = front;
+    let names = LiveNames::open(home.join(STORE), &settings.name, settings.staging, front);
     let tls = public_cert::reloadable_tls_config(names.clone()).map_err(|error| error.to_string())?;
     let secret_path = home.join(".config/dreamference/remote/public/route-secret");
     let (secret, _) = public_cert::read_input(&secret_path, true, 65).map_err(|e| format!("cannot read tunnel credential: {e}"))?;
@@ -275,9 +306,16 @@ pub async fn start_on(
         let mut stopped = stopped.clone();
         tasks.push(tokio::spawn(async move {
             loop {
-                tokio::select! {
-                    _ = stopped.wait_for(|s| *s) => return,
-                    _ = tokio::time::sleep(reload_every) => names.refresh(),
+                let stopping = tokio::select! {
+                    _ = stopped.wait_for(|s| *s) => true,
+                    _ = tokio::time::sleep(reload_every) => false,
+                };
+                if stopping {
+                    return;
+                }
+                names.refresh();
+                if let Some(signin) = &signin {
+                    signin.sweep().await;
                 }
             }
         }));

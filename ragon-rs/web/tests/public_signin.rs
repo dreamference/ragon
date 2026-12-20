@@ -586,11 +586,23 @@ async fn a_cancelled_sign_in_releases_its_name() {
 async fn without_a_session_every_route_is_401_with_no_body() {
     let r = rig();
     let app = r.app();
-    for path in ["/", "/thing", "/healthz", "/images/x", "/forge/", "/api/transcribe", "/auth/csrf", "/auth/sessions", "/ragon/v1/users", "/nonexistent/deep/path"] {
+    for path in ["/thing", "/healthz", "/images/x", "/forge/", "/api/transcribe", "/auth/csrf", "/auth/sessions", "/auth/signout", "/ragon/v1/users", "/nonexistent/deep/path", "/index.html", "/auth/signin/x"] {
         let got = send(&app, Request::get(path).body(Body::empty()).unwrap()).await;
         assert_eq!((got.status, got.body.as_str()), (401, ""), "{path}");
         let got = send(&app, Request::post(path).body(Body::empty()).unwrap()).await;
         assert_eq!((got.status, got.body.as_str()), (401, ""), "POST {path}");
+    }
+    // The address itself sends a person to the sign-in page, with nothing in the answer.
+    let got = send(&app, Request::get("/").body(Body::empty()).unwrap()).await;
+    assert_eq!((got.status, got.body.as_str()), (303, ""));
+    assert_eq!(send(&app, Request::post("/").body(Body::empty()).unwrap()).await.status, 401);
+    // The open routes are the page, its two files and the sign-in itself, nothing else.
+    assert_eq!(ragon_web_server::public_signin::OPEN_PATHS, ["/auth/signin", "/auth/signin.js", "/auth/signin.css", "/auth/login"]);
+    for path in &ragon_web_server::public_signin::OPEN_PATHS[..3] {
+        let got = send(&app, Request::get(*path).body(Body::empty()).unwrap()).await;
+        assert_eq!(got.status, 200, "{path}");
+        assert!(!got.body.contains("ragon_session") && !got.body.to_lowercase().contains("version"), "{path} names nothing");
+        assert_eq!(send(&app, Request::post(*path).body(Body::empty()).unwrap()).await.status, 405, "POST {path}");
     }
     // A junk cookie, a cookie of the right shape that is unknown, and a cookie under another name.
     for cookie in ["__Host-ragon_session=zzz", &format!("__Host-ragon_session={}", "ab".repeat(32)), &format!("ragon_session={}", "ab".repeat(32))] {

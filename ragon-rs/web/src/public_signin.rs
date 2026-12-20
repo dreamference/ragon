@@ -578,8 +578,14 @@ async fn session_layer(State(svc): State<Arc<Service>>, mut request: Request, ne
         .filter_map(|v| v.to_str().ok())
         .flat_map(|h| cookies(Some(h), SESSION_COOKIE).map(str::to_string).collect::<Vec<_>>())
         .collect();
-    // No session, no answer but 401 and no body: nothing is learned before sign-in (PW-34).
-    let Some(view) = svc.session_for(&ids).await else { return bare(StatusCode::UNAUTHORIZED) };
+    // No session, no answer but 401 and no body: nothing is learned before sign-in (PW-34). The one
+    // exception is the address itself, which sends a person to the sign-in page.
+    let Some(view) = svc.session_for(&ids).await else {
+        if request.method() == Method::GET && request.uri().path() == "/" {
+            return (StatusCode::SEE_OTHER, [(header::LOCATION, SIGNIN_PAGE), (header::CACHE_CONTROL, "no-store")]).into_response();
+        }
+        return bare(StatusCode::UNAUTHORIZED);
+    };
 
     if view.must_change && !MUST_CHANGE_PATHS.contains(&request.uri().path()) {
         return json_body(StatusCode::FORBIDDEN, json!({ "error": "password_change_required" }));
@@ -679,11 +685,48 @@ async fn change_password(
     r
 }
 
-/// The inner router of `public::public_router`: `POST /auth/login` is open, everything else needs a
-/// session, and `protected` (the pages and the API, later rows) is reached only through one.
+/// The sign-in page: open, and it names nothing of the node (PW-34).
+pub const SIGNIN_PAGE: &str = "/auth/signin";
+/// The open routes, all of them: the page, its script and style, and the sign-in itself.
+pub const OPEN_PATHS: [&str; 4] = [SIGNIN_PAGE, "/auth/signin.js", "/auth/signin.css", "/auth/login"];
+const SIGNIN_HTML: &str = include_str!("../static/public-signin.html");
+const SIGNOUT_HTML: &str = include_str!("../static/public-signout.html");
+const SIGNIN_JS: &str = include_str!("../static/public-signin.js");
+const SIGNIN_CSS: &str = include_str!("../static/public-signin.css");
+
+fn page(content_type: &'static str, body: &'static str) -> Response {
+    (StatusCode::OK, [(header::CONTENT_TYPE, content_type), (header::CACHE_CONTROL, "no-store")], body).into_response()
+}
+
+async fn signin_page() -> Response {
+    page("text/html; charset=utf-8", SIGNIN_HTML)
+}
+
+async fn signout_page() -> Response {
+    page("text/html; charset=utf-8", SIGNOUT_HTML)
+}
+
+async fn signin_js() -> Response {
+    page("text/javascript; charset=utf-8", SIGNIN_JS)
+}
+
+async fn signin_css() -> Response {
+    page("text/css; charset=utf-8", SIGNIN_CSS)
+}
+
+/// The inner router of `public::public_router`: the sign-in page with its script and style and
+/// `POST /auth/login` are open (`OPEN_PATHS`), everything else needs a session, and `protected`
+/// (the pages and the API) is reached only through one. Without a session, `GET /` is sent to the
+/// sign-in page and every other route answers 401 with no body.
 pub fn router(service: Arc<Service>, protected: Router) -> Router {
-    let open = Router::new().route("/auth/login", any(login)).with_state(service.clone());
+    let open = Router::new()
+        .route("/auth/login", any(login))
+        .route(SIGNIN_PAGE, get(signin_page))
+        .route("/auth/signin.js", get(signin_js))
+        .route("/auth/signin.css", get(signin_css))
+        .with_state(service.clone());
     let session = Router::new()
+        .route("/auth/signout", get(signout_page))
         .route("/auth/csrf", get(csrf_value))
         .route("/auth/logout", post(logout))
         .route("/auth/sessions", get(list_sessions))

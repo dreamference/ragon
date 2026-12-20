@@ -6,8 +6,9 @@
 //! equal to the public name (PW-14), `Origin` equal to it on state-changing requests and upgrades
 //! (PW-32), and the content-security headers on every answer (PW-33, PW-13). Everything fails
 //! closed: an unparseable header, a source that is not the route, a wrong version, a missing
-//! `Host` all end the connection or answer 403. Sign-in, sessions and the policy are later rows;
-//! until a router is wired, `deny_router` answers 401 on every path (PW-34).
+//! `Host` all end the connection or answer 403. The startup wiring serves the internet sign-in
+//! (`public_signin`, `public_front`) behind it; `deny_router` (401 on every path, PW-34) is what it
+//! serves when the sign-in cannot be built.
 
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -285,7 +286,7 @@ impl axum::extract::connect_info::Connected<IncomingStream<'_, PublicListener>> 
     }
 }
 
-/// Every path answers 401 with no body (PW-34): the router until sign-in is wired.
+/// Every path answers 401 with no body (PW-34): served when the sign-in cannot be built.
 pub fn deny_router() -> Router {
     Router::new().fallback(|| async { StatusCode::UNAUTHORIZED })
 }
@@ -457,21 +458,30 @@ pub fn public_app(
     if !server.addresses.host_ok(Some(config.name())) {
         return Err(WiringError::NameNotServed);
     }
-    let verified_server = server.clone();
-    let app = crate::server::router(server.clone()).merge(crate::apps_connect::routes(server, connect)).layer(
-        axum::middleware::from_fn(move |request: Request, next: Next| {
-            let auth = auth.clone();
-            let server = verified_server.clone();
-            async move {
-                let mut request = request;
-                match authorize(auth.as_ref(), &server.public_requests, &mut request) {
-                    Ok(_guard) => next.run(request).await,
-                    Err(status) => empty_response(status),
-                }
+    let routes = crate::server::router(server.clone()).merge(crate::apps_connect::routes(server.clone(), connect));
+    Ok(public_router(config, authorized(server, routes, auth)))
+}
+
+/// The shared routes behind the public credential only, without the transport checks: the caller
+/// puts them behind `public_router_names` once (the startup wiring serves several names, and a
+/// second guard of one name would refuse the other). No Apps callback: the startup wiring has no
+/// connector service, so `/apps/callback` is not a route there.
+pub fn public_inner(server: Arc<crate::server::Server>, auth: Arc<dyn PublicAuth>) -> Router {
+    authorized(server.clone(), crate::server::router(server), auth)
+}
+
+fn authorized(server: Arc<crate::server::Server>, routes: Router, auth: Arc<dyn PublicAuth>) -> Router {
+    routes.layer(axum::middleware::from_fn(move |request: Request, next: Next| {
+        let auth = auth.clone();
+        let server = server.clone();
+        async move {
+            let mut request = request;
+            match authorize(auth.as_ref(), &server.public_requests, &mut request) {
+                Ok(_guard) => next.run(request).await,
+                Err(status) => empty_response(status),
             }
-        }),
-    );
-    Ok(public_router(config, app))
+        }
+    }))
 }
 
 fn refuse() -> Response {
