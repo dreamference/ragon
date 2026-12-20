@@ -147,7 +147,12 @@ if [ "$res_pull" != FAIL ]; then
   ctest_rc=$?
   sumline="$(grep -E 'tests passed' "$log/ctest" | tail -1 | sed -E 's/.*, ([0-9]+) tests failed out of ([0-9]+).*/\1 \2/' | awk 'NF==2{print "passed " ($2-$1) "/" $2}')"
   [ -n "$sumline" ] || sumline="no summary"
-  if [ $ctest_rc -eq 0 ]; then res_ctest="ok($sumline${exclude:+, excluding $exclude})"; else res_ctest="FAIL($sumline)"; fails+=(ctest); fi
+  ctest_total="$(printf '%s' "$sumline" | sed -nE 's|.*/([0-9]+)$|\1|p')"
+  min_ctest="${AMD_LINUX_MIN_CTEST:-25}"
+  if [ $ctest_rc -eq 0 ] && [ "${ctest_total:-0}" -lt "$min_ctest" ]; then
+    # ctest exits 0 when it ran one test: the documented engine suite is at least 25 (docs/dev/amd-linux-node.md).
+    res_ctest="FAIL(${sumline}, fewer than $min_ctest tests)"; fails+=(ctest)
+  elif [ $ctest_rc -eq 0 ]; then res_ctest="ok($sumline${exclude:+, excluding $exclude})"; else res_ctest="FAIL($sumline)"; fails+=(ctest); fi
 
   if [ -z "$bare" ]; then
     docker run --rm "${amd_args[@]}" "${engine_env[@]}" -v "$workdir/models:/models:ro" -v "$workdir/data:/data:ro" \

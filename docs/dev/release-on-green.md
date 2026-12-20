@@ -45,7 +45,7 @@ hand-dispatched dry run on main. `release.yml` still runs the tests itself (`run
 Notes: if `specs/DREAMFERENCE_RELEASE_<version>.md` is on main the release uses it, else it is
 dispatched with `generated_notes=true` (new input of `release.yml`: publish with GitHub's generated
 notes instead of failing on the missing spec). Dispatches use the defaults for everything else
-(tests on, desktop, ragon, Windows on; the clients and Mac dmgs off), `prerelease=false`,
+(tests on, desktop, ragon, Windows, Mac dmgs on), except `build_clients=true` (the workflow's default is false, and a release without the Intel/AMD Linux and Mac clients fails the asset check against the previous release), `prerelease=false`,
 `draft=false`.
 
 The qualification rules are unchanged and live outside this trigger: an engine pin changes on main

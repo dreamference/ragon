@@ -1567,6 +1567,9 @@ impl Hub {
                 self.start_turn(&chat, thread, text_input(&limits::final_text(&reason))).await;
                 if let Some(next) = self.turns.get_mut(thread) {
                     next.watch = Watch::final_turn(now_ms());
+                } else {
+                    // The final turn could not start: nothing will end, so what waited starts now.
+                    self.after_turn(&chat, thread).await;
                 }
                 return;
             }

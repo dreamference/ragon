@@ -1,0 +1,141 @@
+"""Browser password sign-in: the global per-account limit, the device lifetime and its migration."""
+
+import secrets
+import sqlite3
+
+import pytest
+from test_accounts_store import blank_password
+
+from dreamference.accounts import AccountsStore
+from dreamference.accounts.accounts_limiter import (
+    PASSWORD_FAILURES,
+    PASSWORD_GLOBAL_FAILURES,
+    PASSWORD_GLOBAL_WINDOW_S,
+)
+
+START = 2_000_000_000
+DAY = 86400
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    now = [START]
+    monkeypatch.setattr("dreamference.accounts.accounts_store.time.time", lambda: now[0])
+    return now
+
+
+@pytest.fixture
+def store(tmp_path, clock):
+    return AccountsStore(
+        tmp_path / "state" / "accounts.db", primary_name="box", audit_sink=[].append
+    )
+
+
+def address(index: int) -> str:
+    return f"203.0.{index // 250}.{index % 250 + 1}"
+
+
+def test_an_existing_empty_password_must_be_replaced_at_the_next_browser_sign_in(store):
+    store.create_user("eve", secrets.token_urlsafe(12))
+    blank_password(store, "eve")
+    user, wait = store.browser_password("eve", "", "192.0.2.5")
+    assert wait == 0 and user is not None and user["must_change"]
+    assert store.verify_password("eve", "") is None
+    store.set_password("eve", secrets.token_urlsafe(12))
+    assert store.verify_password("eve", "") is None
+
+
+def test_more_than_fifty_failures_from_many_addresses_lock_the_account_but_not_loopback(
+    store, clock
+):
+    password = secrets.token_urlsafe(18)
+    store.create_user("reader", password)
+    store.create_user("guest", password)
+    for index in range(PASSWORD_GLOBAL_FAILURES):
+        assert store.browser_password("reader", secrets.token_urlsafe(9), address(index))[0] is None
+    # Fifty failures are still the limit; the next address signs in (and clears only its own pair).
+    assert store.browser_password("reader", password, address(900))[0] is not None
+    assert store.browser_password("reader", "wrong", address(901))[0] is None
+    user, wait = store.browser_password("reader", password, address(902))
+    assert user is None and 0 < wait <= PASSWORD_GLOBAL_WINDOW_S
+    for source in ("local", "127.0.0.1", "127.8.9.10", "::1"):
+        assert store.browser_password("reader", password, source)[0] is not None
+    # Another account is not affected.
+    assert store.browser_password("guest", password, address(902))[0] is not None
+    clock[0] += wait
+    assert store.browser_password("reader", password, address(902))[0] is not None
+
+
+def test_failures_from_loopback_never_count_toward_the_global_limit(store, clock):
+    password = secrets.token_urlsafe(18)
+    store.create_user("reader", password)
+    for index in range(PASSWORD_GLOBAL_FAILURES + 5):
+        source = f"127.0.{index // 250}.{index % 250 + 1}"
+        assert store.browser_password("reader", "wrong", source)[0] is None
+    assert store.browser_password("reader", password, "198.51.100.7")[0] is not None
+
+
+def test_the_global_lock_survives_a_restart(store, clock):
+    password = secrets.token_urlsafe(18)
+    store.create_user("reader", password)
+    for index in range(PASSWORD_GLOBAL_FAILURES + 1):
+        store.browser_password("reader", "wrong", address(index))
+    again = AccountsStore(store.path, primary_name="box", audit_sink=[].append)
+    assert again.browser_password("reader", password, address(700))[0] is None
+
+
+def test_the_address_lock_after_ten_failures_leaves_another_account_alone(store, clock):
+    password = secrets.token_urlsafe(18)
+    store.create_user("reader", password)
+    store.create_user("guest", password)
+    source = "192.0.2.9"
+    for _ in range(PASSWORD_FAILURES):
+        store.browser_password("reader", "wrong", source)
+        clock[0] += 600
+    store.browser_password("reader", "wrong", source)
+    user, wait = store.browser_password("reader", password, source)
+    assert user is None or wait == 0
+    assert store.browser_password("guest", password, source)[0] is not None
+
+
+def make_device(store):
+    password = secrets.token_urlsafe(18)
+    user = store.create_user("reader", password)
+    refresh, session = store.open_session("reader", "ragon-web", "Browser")
+    assert refresh
+    return user, store.remember_browser(session, user["user_id"])
+
+
+def test_a_device_used_every_29_days_stays_valid_and_expires_after_30_unused(store, clock):
+    user, cookie = make_device(store)
+    for _ in range(4):
+        clock[0] += 29 * DAY
+        assert store.browser_account(cookie) == user["user_id"]
+    clock[0] += 30 * DAY + 1
+    assert store.browser_account(cookie) is None
+
+
+def test_the_use_is_written_at_most_once_a_minute(store, clock):
+    _user, cookie = make_device(store)
+    clock[0] += 30
+    store.browser_account(cookie)
+    stored = store.db.execute("SELECT last_use FROM browser_devices").fetchone()[0]
+    assert stored == START
+    clock[0] += 31
+    store.browser_account(cookie)
+    assert store.db.execute("SELECT last_use FROM browser_devices").fetchone()[0] == clock[0]
+
+
+def test_an_older_browser_devices_table_gains_its_use_column(tmp_path, clock):
+    path = tmp_path / "old.db"
+    with sqlite3.connect(path) as old:
+        old.execute(
+            "CREATE TABLE browser_devices (cookie_hash TEXT PRIMARY KEY,"
+            " session_id INTEGER NOT NULL UNIQUE, user_id TEXT NOT NULL)"
+        )
+        old.execute("INSERT INTO browser_devices VALUES ('h', 7, 'u')")
+    store = AccountsStore(path, primary_name="box", audit_sink=[].append)
+    row = store.db.execute("SELECT last_use FROM browser_devices").fetchone()
+    assert row[0] == START
+    again = AccountsStore(path, primary_name="box", audit_sink=[].append)
+    assert again.db.execute("SELECT count(*) FROM browser_devices").fetchone()[0] == 1

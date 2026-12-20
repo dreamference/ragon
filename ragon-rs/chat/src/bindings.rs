@@ -859,21 +859,33 @@ mod tests {
     }
 
     #[test]
-    fn the_strict_read_refuses_what_the_plain_load_skips_or_empties() {
+    fn try_load_tells_a_missing_file_from_a_corrupt_one_while_load_fails_open() {
         let dir = dir();
-        // No file: both readers say empty.
-        assert_eq!(Bindings::try_load(&dir).unwrap().len(), 0);
-        // An entry without a key: the plain read skips it, the strict read (kakao mode) fails.
-        std::fs::write(path(&dir), r#"{"bindings":{"telegram:1":{"username":"ada","key":"k","chat":"c"},"telegram:2":{"username":"bob"}}}"#).unwrap();
-        assert_eq!(Bindings::read(&dir, false).unwrap().len(), 1);
-        assert!(Bindings::try_load(&dir).is_err());
-        // Not JSON, or JSON without a bindings object: an error for the strict read, empty for load.
-        std::fs::write(path(&dir), "not json").unwrap();
-        assert!(Bindings::try_load(&dir).is_err());
-        assert_eq!(Bindings::load(&dir).len(), 0);
-        std::fs::write(path(&dir), r#"{"other":1}"#).unwrap();
-        assert!(Bindings::try_load(&dir).is_err());
-        assert_eq!(Bindings::load(&dir).len(), 0);
+        assert!(Bindings::try_load(&dir).unwrap().is_empty(), "no file is an empty set, not an error");
+        std::fs::write(path(&dir), "{ not json").unwrap();
+        assert!(Bindings::try_load(&dir).is_err(), "a corrupt file must not read as empty");
+        std::fs::write(path(&dir), r#"{"bindings":[]}"#).unwrap();
+        assert!(Bindings::try_load(&dir).is_err(), "bindings must be an object");
+        assert!(Bindings::load(&dir).is_empty(), "the lenient load starts empty");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_malformed_entry_is_skipped_by_the_lenient_read_and_refused_by_the_kakao_read() {
+        let dir = dir();
+        std::fs::write(path(&dir), r#"{"bindings":{"telegram:1":{"username":"ada","key":"k"},"telegram:2":{"username":"bob"}}}"#).unwrap();
+        let lenient = Bindings::read(&dir, false).unwrap();
+        assert_eq!(lenient.len(), 1);
+        assert!(lenient.get("telegram", "1").is_some());
+        assert!(Bindings::read(&dir, true).is_err(), "the kakao read refuses an entry without a key");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_kakao_read_refuses_an_oversize_bindings_file() {
+        let dir = dir();
+        std::fs::write(path(&dir), vec![b' '; MAX_BINDINGS + 1]).unwrap();
+        assert!(Bindings::read(&dir, true).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

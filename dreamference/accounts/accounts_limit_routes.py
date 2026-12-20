@@ -54,7 +54,7 @@ class AccountsLimitRoutes:
         wait = limiter.password_wait(source, username)
         if wait:
             return None, wait
-        user = self.oauth.store.verify_password(username, password, client="ragon")
+        user = self.oauth.store.verify_password(username, password, client="ragon", may_set=True)
         if user is None:
             limiter.password_failed(source, username)
         else:

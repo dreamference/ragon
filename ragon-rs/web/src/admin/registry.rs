@@ -240,4 +240,139 @@ mod tests {
         );
         assert!(catalogue_route("POST", "/assistant/reviews").is_none());
     }
+
+    const NODE: &str = "00000000-0000-0000-0000-000000000001";
+
+    fn mini() -> AdminCatalogue {
+        AdminCatalogue::parse(Some(&serde_json::json!({
+            "actions": {
+                "look": {"risk": "read", "long": false, "cuts": false, "root": "none", "inputs": {"what": "text:20"}},
+                "go": {"risk": "change", "root": "none", "inputs": {"what": "text:20"}}
+            },
+            "pickLists": {}, "messages": {}, "noPage": {}
+        })))
+        .unwrap()
+    }
+
+    fn op(id: &str, method: &str, path: &str, binding: &str) -> Value {
+        serde_json::json!({
+            "id": id, "method": method, "path": path, "binding": binding,
+            "authority": "admin",
+            "success": {"200": {"media": "application/json", "schema": "S"}}
+        })
+    }
+
+    fn check(ops: Vec<Value>) -> Result<(), String> {
+        let ops: Vec<Operation> = ops.into_iter().map(|o| serde_json::from_value(o).unwrap()).collect();
+        validate(&ops, &mini())
+    }
+
+    fn good() -> Vec<Value> {
+        vec![
+            op("look", "GET", "/nodes/{nodeId}/look", "catalogue"),
+            op("go", "POST", "/nodes/{nodeId}/go", "catalogue"),
+        ]
+    }
+
+    fn with(mut ops: Vec<Value>, index: usize, key: &str, value: Value) -> Vec<Value> {
+        ops[index][key] = value;
+        ops
+    }
+
+    #[test]
+    fn validate_accepts_a_complete_register_and_names_what_is_missing() {
+        check(good()).unwrap();
+        let err = check(vec![good().remove(0)]).unwrap_err();
+        assert!(err.contains("differ from installed Admin actions"), "{err}");
+        let err = check(vec![op("nope", "POST", "/nodes/{nodeId}/nope", "catalogue")]).unwrap_err();
+        assert!(err.contains("unregistered policy action: nope"), "{err}");
+    }
+
+    #[test]
+    fn validate_refuses_duplicates_and_incomplete_bindings() {
+        let mut dup_id = good();
+        dup_id.push(op("go", "POST", "/nodes/{nodeId}/other", "catalogue"));
+        assert!(check(dup_id).unwrap_err().contains("duplicate REST binding: go"));
+        let mut dup_route = good();
+        dup_route.push(op("extra", "POST", "/nodes/{nodeId}/go", "resource"));
+        assert!(check(dup_route).unwrap_err().contains("duplicate REST binding: extra"));
+        for (key, value) in [
+            ("method", serde_json::json!("TRACE")),
+            ("path", serde_json::json!("nodes/{nodeId}/go")),
+            ("success", serde_json::json!({})),
+            ("authority", serde_json::json!("")),
+        ] {
+            let err = check(with(good(), 1, key, value.clone())).unwrap_err();
+            assert!(err.contains("incomplete REST binding: go"), "{key}: {err}");
+        }
+    }
+
+    #[test]
+    fn validate_refuses_bad_catalogue_bindings() {
+        for path in ["/nodes/{nodeId}/", "/elsewhere/go", "/nodes/{nodeId}/{x}/go"] {
+            let err = check(with(good(), 1, "path", serde_json::json!(path))).unwrap_err();
+            assert!(err.contains("invalid catalogue binding: go"), "{path}: {err}");
+        }
+        // A GET may only carry a plain read; a changing action must not be reachable by GET.
+        let err = check(with(good(), 1, "method", serde_json::json!("GET"))).unwrap_err();
+        assert!(err.contains("GET may submit a changing or background command: go"), "{err}");
+        // The confirmation target must be one of the action's policy inputs.
+        let ok = with(good(), 1, "targetField", serde_json::json!("what"));
+        check(ok).unwrap();
+        let err = check(with(good(), 1, "targetField", serde_json::json!("ghost"))).unwrap_err();
+        assert!(err.contains("confirmation target is not a policy input: go"), "{err}");
+    }
+
+    #[test]
+    fn validate_keeps_resource_adapters_out_of_the_catalogue() {
+        let mut ops = good();
+        ops.push(op("things", "GET", "/things", "resource"));
+        check(ops.clone()).unwrap();
+        // A resource must not reuse a catalogue action's ID, nor carry a scope.
+        let mut shadow = good();
+        shadow[0]["binding"] = serde_json::json!("resource");
+        shadow[0]["path"] = serde_json::json!("/look");
+        assert!(check(shadow).unwrap_err().contains("resource adapter has a catalogue grant: look"));
+        let mut scoped = ops.clone();
+        scoped[2]["scope"] = serde_json::json!("read");
+        assert!(check(scoped).unwrap_err().contains("resource adapter has a catalogue grant: things"));
+        // A projected resource needs a plain read source and GET.
+        let mut projected = ops.clone();
+        projected[2]["sourceAction"] = serde_json::json!("look");
+        check(projected.clone()).unwrap();
+        projected[2]["method"] = serde_json::json!("PUT");
+        assert!(check(projected).unwrap_err().contains("invalid projected resource: things"));
+        for source in ["go", "missing"] {
+            let mut bad = ops.clone();
+            bad[2]["sourceAction"] = serde_json::json!(source);
+            assert!(check(bad).unwrap_err().contains("invalid projected resource: things"), "{source}");
+        }
+    }
+
+    #[test]
+    fn resource_route_captures_ids_and_refuses_hostile_segments() {
+        let path = format!("/nodes/{NODE}/choices/models");
+        let (found, got) = resource_route("GET", &path).unwrap();
+        assert_eq!(found.id, "choices");
+        assert_eq!((got.node, got.list), (Some(NODE), Some("models")));
+        assert!(resource_route("GET", "/nodes").is_some());
+        // Wrong verb, a missing, extra or hostile segment, a node that is no UUID.
+        assert!(resource_route("DELETE", "/nodes").is_none());
+        for path in [
+            format!("/nodes/{NODE}/choices/"),
+            format!("/nodes/{NODE}/choices/.."),
+            format!("/nodes/{NODE}/choices/."),
+            format!("/nodes/{NODE}/choices/a%2Fb"),
+            format!("/nodes/{NODE}/choices/a b"),
+            format!("/nodes/{NODE}/choices/{}", "x".repeat(257)),
+            format!("/nodes/{NODE}/choices/models/extra"),
+            format!("/nodes/{NODE}/choices"),
+            "/nodes/not-a-uuid/choices/models".to_string(),
+            "/choices/models".to_string(),
+        ] {
+            assert!(resource_route("GET", &path).is_none(), "{path}");
+        }
+        let longest = format!("/nodes/{NODE}/choices/{}", "x".repeat(256));
+        assert!(resource_route("GET", &longest).is_some());
+    }
 }
