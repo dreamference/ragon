@@ -366,3 +366,66 @@ async fn home_session(State(server): State<Arc<Server>>, extensions: Extensions,
     }
     response
 }
+
+#[cfg(test)]
+mod helper_tests {
+    use super::*;
+
+    #[test]
+    fn escape_neutralises_markup_and_ampersand_first() {
+        assert_eq!(escape("<a href=\"x\">&</a>"), "&lt;a href=&quot;x&quot;&gt;&amp;&lt;/a&gt;");
+        // `&` is replaced before the others, so an entity is not double-escaped into `&amp;lt;`.
+        assert_eq!(escape("<"), "&lt;");
+    }
+
+    #[test]
+    fn result_page_escapes_the_message_and_links_back() {
+        let page = result_page("Sign-in failed", "<script>alert(1)</script>");
+        assert!(page.contains("<h1>Sign-in failed</h1>"));
+        assert!(!page.contains("<script>"));
+        assert!(page.contains("&lt;script&gt;"));
+        assert!(page.contains("href=\"/signin\""));
+    }
+
+    #[test]
+    fn retry_after_passes_only_a_numeric_wait() {
+        let mut response = Response::new(axum::body::Body::empty());
+        retry_after(&mut response, &json!({"retry_after": 17}));
+        assert_eq!(response.headers().get(header::RETRY_AFTER).unwrap(), "17");
+        for answer in [json!({}), json!({"retry_after": "17"}), json!({"retry_after": -1})] {
+            let mut response = Response::new(axum::body::Body::empty());
+            retry_after(&mut response, &answer);
+            assert!(response.headers().get(header::RETRY_AFTER).is_none(), "{answer}");
+        }
+    }
+
+    #[test]
+    fn cookies_are_secure_httponly_and_scoped() {
+        let mut response = Response::new(axum::body::Body::empty());
+        set_cookie(&mut response, "abc", 600);
+        let value = response.headers().get(header::SET_COOKIE).unwrap().to_str().unwrap().to_string();
+        assert_eq!(value, "ragon_enterprise=abc; Secure; HttpOnly; SameSite=Lax; Path=/auth/enterprise; Max-Age=600");
+        // A value that cannot be a header leaves the response without a cookie.
+        let mut response = Response::new(axum::body::Body::empty());
+        set_cookie(&mut response, "a\nb", 600);
+        assert!(response.headers().get(header::SET_COOKIE).is_none());
+
+        let mut response = Response::new(axum::body::Body::empty());
+        set_cookie(&mut response, "abc", 600);
+        home_cookie(&mut response, "h1", 0);
+        let all: Vec<_> = response.headers().get_all(header::SET_COOKIE).iter().map(|v| v.to_str().unwrap().to_string()).collect();
+        assert_eq!(all.len(), 2, "home_cookie appends, never replaces the sign-in cookie");
+        assert_eq!(all[1], "ragon_home=h1; Secure; HttpOnly; SameSite=Strict; Path=/auth/enterprise/home; Max-Age=0");
+    }
+
+    #[test]
+    fn handle_and_home_origin_read_headers() {
+        let mut headers = HeaderMap::new();
+        assert_eq!(handle(&headers), "");
+        assert_eq!(home_origin(&headers), "");
+        headers.insert(header::COOKIE, HeaderValue::from_static("other=1; ragon_enterprise=tok; x=2"));
+        headers.insert(header::HOST, HeaderValue::from_static("Home.Example.COM:8443"));
+        assert_eq!(handle(&headers), "tok");
+        assert_eq!(home_origin(&headers), "home.example.com:8443");
+    }
+}

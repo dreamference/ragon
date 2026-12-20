@@ -152,3 +152,42 @@ pub fn description() -> &'static str {
     });
     &DESCRIPTION
 }
+
+#[cfg(test)]
+mod schema_tests {
+    use super::*;
+
+    #[test]
+    fn scalar_kinds_map_to_json_schema() {
+        assert_eq!(schema("bool"), json!({"type":"boolean","default":false}));
+        assert_eq!(schema("port"), json!({"type":"integer","minimum":1024,"maximum":65535}));
+        assert_eq!(schema("secret"), json!({"type":"string","writeOnly":true}));
+        assert_eq!(schema("settings")["x-ragon-kind"], "settings");
+        assert_eq!(schema("inputs")["type"], "object");
+        // An unknown kind stays a string and keeps its name for readers.
+        assert_eq!(schema("node-name"), json!({"type":"string","x-ragon-kind":"node-name"}));
+    }
+
+    #[test]
+    fn composite_kinds_nest() {
+        assert_eq!(schema("one:a|b|c"), json!({"type":"string","enum":["a","b","c"]}));
+        assert_eq!(schema("int:1..9"), json!({"type":"integer","minimum":1,"maximum":9}));
+        assert_eq!(schema("int:-5..5")["minimum"], -5);
+        let list = schema("list:one:x|y");
+        assert_eq!(list["type"], "array");
+        assert_eq!(list["maxItems"], 64);
+        assert_eq!(list["uniqueItems"], true);
+        assert_eq!(list["items"]["enum"], json!(["x", "y"]));
+        let upload = schema("upload:image/png:1024");
+        assert_eq!(upload["properties"]["size"]["maximum"], 1024);
+        assert_eq!(upload["properties"]["type"]["const"], "image/png");
+        assert_eq!(upload["properties"]["data"]["writeOnly"], true);
+        assert_eq!(upload["additionalProperties"], false);
+    }
+
+    #[test]
+    fn a_malformed_range_is_not_an_integer_schema() {
+        // No `..`: falls through to the string default instead of panicking.
+        assert_eq!(schema("int:7")["type"], "string");
+    }
+}

@@ -224,3 +224,34 @@ impl ResolvesServerCert for LiveNames {
         self.state.read().ok()?.stores.get(&name)?.resolve(hello)
     }
 }
+
+#[cfg(test)]
+mod host_of_tests {
+    use super::*;
+
+    fn request(hosts: &[&str]) -> Request {
+        let mut builder = Request::builder().uri("/");
+        for host in hosts {
+            builder = builder.header(header::HOST, *host);
+        }
+        builder.body(axum::body::Body::empty()).unwrap()
+    }
+
+    #[test]
+    fn host_is_lowercased_and_loses_only_port_80() {
+        assert_eq!(host_of(&request(&["Example.COM"])).as_deref(), Some("example.com"));
+        assert_eq!(host_of(&request(&["example.com:80"])).as_deref(), Some("example.com"));
+        assert_eq!(host_of(&request(&["Example.com:8080"])).as_deref(), Some("example.com:8080"));
+    }
+
+    #[test]
+    fn absent_repeated_or_oversized_host_is_none() {
+        assert_eq!(host_of(&request(&[])), None);
+        assert_eq!(host_of(&request(&["a.example", "b.example"])), None);
+        let long = format!("{}.example", "a".repeat(260));
+        assert_eq!(host_of(&request(&[&long])), None);
+        let mut req = request(&[]);
+        req.headers_mut().insert(header::HOST, axum::http::HeaderValue::from_bytes(&[0xff, 0xfe]).unwrap());
+        assert_eq!(host_of(&req), None);
+    }
+}
