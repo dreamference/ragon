@@ -411,6 +411,17 @@ jobs:
           CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
           CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
             ~/.cargo/bin/cargo test --release -p ragon-signal -p ragon-chat -p ragon-sync -p ragon-loop-guard -p ragon-advise
+      # The real `ragon` just built talks to the real ModelGateService (a Python MockModel behind it):
+      # `ragon relay-forward` and `ragon --remote` through the gate (audit row 137). The skip of the
+      # binary test is a failure here.
+      - name: Test remote control against the built ragon
+        env:
+          RAGON_REQUIRE_RELAY_FORWARD: "1"
+        run: |
+          pip install -e ".[dev]" pytest
+          bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
+          export RAGON_BIN="$bin/ragon" RAGON_CONFORM_RAGON="$bin/ragon"
+          python -m pytest tests/test_remote_control_t15.py -q -rs
       - name: Package
         run: |
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
