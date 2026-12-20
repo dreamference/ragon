@@ -768,3 +768,6 @@
 /desktop/ui/src/admin/pages/energy/dailySort.test.tsx @dreamference/desktop
 /tests/test_admin_enterprise_settings.py       @dreamference/nodes
 /tests/test_node_api_command_report.py         @dreamference/nodes
+/scripts/release_check_suites.py              @dreamference/release
+/.github/workflows/release-check-suites.yml   @dreamference/release
+/tests/test_release_check_suites.py          @dreamference/release
