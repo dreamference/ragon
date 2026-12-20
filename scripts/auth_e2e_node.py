@@ -593,6 +593,22 @@ def cmd_forgejo(run: Run) -> None:
     )
 
 
+def night_outcome_ok(record: dict[str, Any], branch_exists: bool) -> tuple[bool, str]:
+    """Whether a finished `ragon night run` record is a success: `done` with its night/<id> branch,
+    or `no-change` (the run's own name for a clean exit that left the repository unchanged, no
+    branch) whose recorded reply says ok. A time-out is also recorded as `no-change`, with no reply."""
+    status = record.get("status")
+    result = record.get("result") if isinstance(record.get("result"), dict) else {}
+    if status == "done":
+        return (branch_exists, "done with a branch" if branch_exists else "done without its branch")
+    if status == "no-change":
+        reply = str(result.get("last_message") or "")
+        if branch_exists:
+            return (False, "no-change but a branch is left")
+        return ("ok" in reply.lower(), "no-change with a reply" if "ok" in reply.lower() else "no-change without an ok reply")
+    return (False, f"status {status!r}")
+
+
 def cmd_night(run: Run) -> None:
     """Queues a Night Shift task as the test user in the run's own queue; the record names U."""
     repo = run.dir / "repo"
@@ -659,10 +675,8 @@ def cmd_night(run: Run) -> None:
     branches = subprocess.run(
         ["git", "branch", "--list", f"night/{task_id}"], cwd=repo, capture_output=True, text=True, env=env, timeout=60, check=False
     ).stdout
-    check(
-        record.get("status") != "failed" and (bool(branches.strip()) or record.get("status") in ("done", "no-changes")),
-        "the run left its night/<id> branch or a recorded outcome",
-    )
+    ok, why = night_outcome_ok(record, bool(branches.strip()))
+    check(ok, f"the run left its night/<id> branch or a successful branchless reply ({why})")
     subprocess.run(
         ["ragon", "night", "drop", task_id],
         cwd=repo,

@@ -832,3 +832,18 @@ def test_e15_fails_when_the_turn_is_refused_or_silent(
     with pytest.raises(Exception) as caught:
         _local_read(tmp_path, monkeypatch, code, text, stderr)
     assert type(caught.value).__name__ == helper.Failed.__name__
+
+
+@pytest.mark.parametrize(
+    ("record", "branch", "ok"),
+    [
+        ({"status": "no-change", "result": {"last_message": "ok"}}, False, True),
+        ({"status": "no-change", "result": {"last_message": ""}}, False, False),
+        ({"status": "running"}, True, False),
+        ({"status": "failed", "result": {"last_message": "ok"}}, True, False),
+        ({"status": "done", "result": {"branch": "night/x"}}, True, True),
+        ({"status": "done"}, False, False),
+    ],
+)
+def test_e10_checks_the_expected_terminal_outcome(record: dict[str, Any], branch: bool, ok: bool) -> None:
+    assert _helper().night_outcome_ok(record, branch)[0] is ok

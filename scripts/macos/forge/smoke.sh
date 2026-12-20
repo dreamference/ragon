@@ -55,6 +55,11 @@ MODE = file
 ROOT_PATH = $data/log
 EOF
 
+# The API's version field, up to a "+" build suffix, must equal the pin exactly (15.0.110 is not 15.0.11).
+forge_version_matches() {
+    python3 -c 'import json,sys; v=str(json.loads(sys.argv[1]).get("version","")); sys.exit(0 if v.split("+",1)[0]==sys.argv[2] else 1)' "$1" "$2" 2>/dev/null
+}
+
 export FORGEJO_WORK_DIR="$data" GITEA_WORK_DIR="$data"
 "$bin" migrate --config "$data/custom/conf/app.ini" >/dev/null
 "$bin" admin user create --config "$data/custom/conf/app.ini" --admin --username smoke-admin \
@@ -76,10 +81,8 @@ curl -fsS --noproxy '*' "$url/api/healthz" | grep -q '"status": *"pass"' \
 
 auth=(-H "Authorization: token $token")
 version="$(curl -fsS --noproxy '*' "$url/api/v1/version")"
-case "$version" in
-    *"${FORGE_TAG#v}"*) ;;
-    *) echo "::error::the API reports $version, not the pinned $FORGE_TAG"; exit 1 ;;
-esac
+forge_version_matches "$version" "${FORGE_TAG#v}" \
+    || { echo "::error::the API reports $version, not the pinned $FORGE_TAG"; exit 1; }
 curl -fsS --noproxy '*' "${auth[@]}" "$url/api/v1/user" | grep -q '"login": *"smoke-admin"'
 curl -fsS --noproxy '*' "${auth[@]}" -H 'Content-Type: application/json' \
     -d '{"name":"smoke","private":true,"auto_init":true,"default_branch":"main"}' \
