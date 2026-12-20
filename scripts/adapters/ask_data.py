@@ -426,7 +426,9 @@ def generate(out):
         stage = Path(temp) / "corpus"
         stage.mkdir()
         counts = _write_splits(stage, rows)
-        stage.rename(out)
+        if out.is_dir():
+            out.rmdir()  # Windows cannot move a directory onto an existing one
+        stage.replace(out)
     return counts
 
 
