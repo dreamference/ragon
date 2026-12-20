@@ -2,8 +2,8 @@
 
 Every test starts the shipped `AccountsService` HTTP server on a loopback port over a real
 `AccountsStore` file and talks to it with plain HTTP: no stand-in answers for it. A "restart" is a
-second service object over the same store file. Rows 76 (upgrade keeps credentials and registers
-the service identities), 79 (live status), 80 (single-session logout) and 83 (refresh rotation
+second service object over the same store file. Rows 78 (upgrade keeps credentials and registers
+the service identities), 81 (live status), 82 (single-session logout) and 85 (refresh rotation
 across several refreshes and a restart).
 """
 
@@ -107,10 +107,10 @@ def session_id(gate, token):
     return next(s["id"] for s in sessions if s["current"])
 
 
-# ----- row 83: refresh rotation across several refreshes and a restart ---------------------------
+# ----- row 85: refresh rotation across several refreshes and a restart ---------------------------
 
 
-def test_row83_two_rotations_and_a_restart_keep_one_session_and_its_successor(gate):
+def test_row85_two_rotations_and_a_restart_keep_one_session_and_its_successor(gate):
     first = gate.sign_in()
     sid = session_id(gate, first["access_token"])
     status, second = gate.refresh(first["refresh_token"])  # a legacy token: gets an offer
@@ -128,7 +128,7 @@ def test_row83_two_rotations_and_a_restart_keep_one_session_and_its_successor(ga
     assert gate.who(fifth["access_token"])[1]["preferred_username"] == "ann"
 
 
-def test_row83_a_spent_token_after_the_rotations_revokes_the_session(gate):
+def test_row85_a_spent_token_after_the_rotations_revokes_the_session(gate):
     first = gate.sign_in()
     _, second = gate.refresh(first["refresh_token"])
     _, third = gate.refresh(second["refresh_token"])
@@ -138,10 +138,10 @@ def test_row83_a_spent_token_after_the_rotations_revokes_the_session(gate):
     assert gate.refresh(fourth["refresh_token"])[0] != 200  # the whole session is gone
 
 
-# ----- row 79: live status is answered by the issuer ---------------------------------------------
+# ----- row 81: live status is answered by the issuer ---------------------------------------------
 
 
-def test_row79_status_is_the_live_account_and_a_dead_session_is_not_signed_in(gate):
+def test_row81_status_is_the_live_account_and_a_dead_session_is_not_signed_in(gate):
     answer = gate.sign_in()
     status, info = gate.who(answer["access_token"])
     assert status == 200 and info["preferred_username"] == "ann"
@@ -153,7 +153,7 @@ def test_row79_status_is_the_live_account_and_a_dead_session_is_not_signed_in(ga
     gate.start()
 
 
-def test_row79_a_wrong_password_is_refused_and_an_unknown_client_cannot_use_a_token(gate):
+def test_row81_a_wrong_password_is_refused_and_an_unknown_client_cannot_use_a_token(gate):
     status, _ = gate.call(
         "POST", "/oauth/token",
         {"grant_type": "password", "username": "ann", "password": "nope", "client_id": CLIENT},
@@ -161,10 +161,10 @@ def test_row79_a_wrong_password_is_refused_and_an_unknown_client_cannot_use_a_to
     assert status in (400, 401)
 
 
-# ----- row 80: plain logout ends one session, logout --all the rest, keys stay -------------------
+# ----- row 82: plain logout ends one session, logout --all the rest, keys stay -------------------
 
 
-def test_row80_plain_logout_ends_only_its_session_then_logout_all_ends_the_rest(gate):
+def test_row82_plain_logout_ends_only_its_session_then_logout_all_ends_the_rest(gate):
     one, two = gate.sign_in(), gate.sign_in()
     key = gate.store.mint_key("ann", "laptop")
     assert gate.who(one["access_token"])[0] == 200 and gate.who(two["access_token"])[0] == 200
@@ -182,7 +182,7 @@ def test_row80_plain_logout_ends_only_its_session_then_logout_all_ends_the_rest(
     assert gate.who(key)[0] == 200  # logout --all leaves the API key
 
 
-# ----- row 76: an upgrade keeps prior credentials and registers the service identities -----------
+# ----- row 78: an upgrade keeps prior credentials and registers the service identities -----------
 
 
 @contextmanager
@@ -191,7 +191,7 @@ def as_node(monkeypatch, node):
     yield
 
 
-def test_row76_migrating_a_seeded_prior_store_keeps_credentials_and_registers_both_nodes(
+def test_row78_migrating_a_seeded_prior_store_keeps_credentials_and_registers_both_nodes(
     gate, monkeypatch, capsys
 ):
     prior = gate.sign_in()  # a session and a key from the release before the upgrade
