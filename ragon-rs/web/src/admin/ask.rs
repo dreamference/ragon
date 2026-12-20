@@ -1529,15 +1529,9 @@ fn states(said: &[String], value: &[String]) -> bool {
 /// nothing in `cite`. The value's words must come in order, at most `STATED_GAP` words apart, and a number
 /// right beside its neighbours ("0 sessions" is not stated by "0 problems, 3 sessions"). A
 /// value of one word without a digit is too plain to count as stated.
-///
-/// The answer about one other node, named in the answer by its FLEET id or name (and the only other node
-/// it names), also cites that node's problems fact when it states one of the problems listed there: the
-/// problem's kind ("backup failed" for `backup-failed`) or its detail, each of two words or more. Ask
-/// conformance row 01: "Why is the second node red?" was answered with the second node's failed backup and
-/// a `cite` that named no fact of it, so the page showed no evidence.
 fn stated_facts<'a>(question: &'a Question, answer: &str) -> Vec<&'a Fact> {
     let said = value_words(answer);
-    let mut out: Vec<&Fact> = question
+    question
         .facts
         .iter()
         .filter(|fact| fact.node.as_deref().is_none_or(|node| node == question.node))
@@ -1545,30 +1539,7 @@ fn stated_facts<'a>(question: &'a Question, answer: &str) -> Vec<&'a Fact> {
             let words = value_words(&fact.value);
             (words.len() >= 2 || words.iter().any(|word| has_digit(word))) && states(&said, &words)
         })
-        .collect();
-    let others: Vec<&str> = question
-        .fleet
-        .iter()
-        .filter(|node| node.id != question.node && (mentions(answer, &node.id) || mentions(answer, &node.name)))
-        .map(|node| node.id.as_str())
-        .collect();
-    if let [other] = others[..] {
-        out.extend(question.facts.iter().filter(|fact| fact.id == "fact.dashboard.problems" && fact.node.as_deref() == Some(other) && states_a_problem(&said, &fact.value)));
-    }
-    out
-}
-
-/// Whether the answer's words state one problem of a problems fact (`problems: kind (detail); ...`): the
-/// kind or one detail, two words or more, as `states` compares them.
-fn states_a_problem(said: &[String], value: &str) -> bool {
-    let Some(listed) = value.strip_prefix("problems: ") else { return false };
-    listed.split("; ").any(|problem| {
-        let (kind, details) = problem.split_once(" (").unwrap_or((problem, ""));
-        std::iter::once(kind).chain(details.split(" (").map(|detail| detail.trim_end_matches(')'))).any(|part| {
-            let words = value_words(part);
-            words.len() >= 2 && states(said, &words)
-        })
-    })
+        .collect()
 }
 
 /// A fact as the reply's citation lists it.
@@ -3242,56 +3213,6 @@ mod tests {
             let out = checked(reference, &catalogue, &q, raw);
             assert_eq!(ids(&out), Vec::<(String, String)>::new(), "{raw}");
         }
-    }
-
-    /// Ask conformance row 01 (browser, 08:00Z run, 1 try of 3): "Why is the second node red?" on the first
-    /// node's Dashboard came back with this answer and no evidence: the model's `cite` named no fact of the
-    /// second node (left out, empty, or with its id miscopied). The answer names that node and states its
-    /// failed backup, so its problems fact is cited.
-    #[test]
-    fn an_answer_about_the_one_other_node_it_names_cites_that_node_s_stated_problem() {
-        let reference = reference();
-        let catalogue = catalogue();
-        let (here, second) = ("25edbe45-202f-46d5-807b-53fb929ffb29", "ab1409cf-0eae-4f99-8dc0-b5e0bb9abde9");
-        let fleet = vec![
-            FleetNode { id: here.into(), name: "askconf-node".into(), primary: true },
-            FleetNode { id: second.into(), name: "askconf-second".into(), primary: false },
-        ];
-        let at = "2026-12-20T08:06:20Z";
-        let summary = |problems: Value, backup: Value| Read::Answer(json!({ "ok": true, "fields": { "version": "0.9.11", "up": true, "problems": problems, "lastBackup": backup } }));
-        let mut facts = status_facts(here, FLEET_READ, &summary(json!([]), json!({ "state": "ok", "when": "2026-12-20T03:00:00Z" })), at);
-        facts.extend(status_facts(
-            second,
-            FLEET_READ,
-            &summary(json!([{ "kind": "backup-failed", "detail": "the share did not answer" }]), json!({ "state": "failed", "when": "2026-12-20T08:06:18Z", "detail": "the share did not answer" })),
-            at,
-        ));
-        let q = Question { node: here.into(), page: "dashboard".into(), control: None, row: None, words: "Why is the second node red?".into(), fleet, facts, groups: Vec::new(), pending: None };
-        let ids = |raw: &str| -> Vec<(String, String)> {
-            let out = checked(reference, &catalogue, &q, raw);
-            out.body["citations"].as_array().unwrap().iter().map(|c| (c["id"].as_str().unwrap().to_string(), c["node"].as_str().unwrap_or("").to_string())).collect()
-        };
-        let problems = ("fact.dashboard.problems".to_string(), second.to_string());
-        let answer = "The second node, askconf-second, is red because its last backup failed at 2026-12-20T08:06:18Z. The specific cause is that the backup share did not answer.";
-        let typo = format!(r#","cite":["fact.dashboard.problems@{}"]"#, second.replace('9', "8"));
-        for cite in ["", r#","cite":[]"#, r#","cite":["fact.dashboard.problems@askconf-second"]"#, typo.as_str()] {
-            let raw = format!(r#"{{"answer":{}{cite}}}"#, json!(answer));
-            assert!(ids(&raw).contains(&problems), "{raw}: {:?}", ids(&raw));
-        }
-        // By its id too; the detail alone is a stated problem as well.
-        let raw = format!(r#"{{"answer":"Node {second} is red: the share did not answer."}}"#);
-        assert!(ids(&raw).contains(&problems), "{:?}", ids(&raw));
-        // Listed and stated: one citation.
-        let raw = format!(r#"{{"answer":{},"cite":["fact.dashboard.problems@{second}"]}}"#, json!(answer));
-        assert_eq!(ids(&raw).iter().filter(|cited| **cited == problems).count(), 1);
-        // No other node named, or named with none of its problems stated: nothing of the second node is cited.
-        for answer in ["The second node is red because its last backup failed.", "askconf-second is red.", "askconf-second failed to report."] {
-            let raw = format!(r#"{{"answer":{}}}"#, json!(answer));
-            assert!(ids(&raw).iter().all(|(_, node)| node != second), "{answer}: {:?}", ids(&raw));
-        }
-        // Naming the node in view beside it still names one other node.
-        let raw = r#"{"answer":"askconf-node is fine; askconf-second is red because its last backup failed."}"#;
-        assert!(ids(raw).iter().any(|cited| *cited == problems), "{:?}", ids(raw));
     }
 
     #[test]
