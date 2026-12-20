@@ -38,19 +38,18 @@ def seeded(tmp_path, monkeypatch):
 
 
 def test_row_33_is_staged_with_the_models_control_and_not_without(tmp_path, monkeypatch):
-    # The Models area registers the main-model form: the row stages (nothing to stage) and runs.
-    assert staging.plan(CASES["33"]) is None
-    assert RUN["blocked"](CASES["33"], "off") is None
+    # The product has no Models page control in this release: the row is a gap, not staged.
+    assert staging.plan(CASES["33"]) == stage_a.NO_MODELS_CONTROL
+    assert RUN["blocked"](CASES["33"], "off") == f"setup not staged: {stage_a.NO_MODELS_CONTROL}"
     import json
 
     ids = json.loads(stage_a.REFERENCE_IDS.read_text(encoding="utf-8"))
-    ids["controls"] = [item for item in ids["controls"] if not item.startswith(stage_a.MODELS_CONTROL)]
+    ids["controls"].append("main-model.set.modelName")
     published = tmp_path / "reference_ids.json"
     published.write_text(json.dumps(ids), encoding="utf-8")
     monkeypatch.setattr(stage_a, "REFERENCE_IDS", published)
-    # Without the control the row is a product gap again, not staged.
-    assert staging.plan(CASES["33"]) == stage_a.NO_MODELS_CONTROL
-    assert RUN["blocked"](CASES["33"], "off") == f"setup not staged: {stage_a.NO_MODELS_CONTROL}"
+    assert staging.plan(CASES["33"]) is None
+    assert RUN["blocked"](CASES["33"], "off") is None
 
 
 def test_row_62_runs_without_a_source_checkout_and_the_other_rows_with_one(seeded, monkeypatch):

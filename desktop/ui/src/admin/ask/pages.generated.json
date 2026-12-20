@@ -1835,21 +1835,6 @@
     "perNode": false
   },
   {
-    "page": "models",
-    "id": "main-model.set",
-    "kind": "action",
-    "action": "main-model.set",
-    "perNode": false
-  },
-  {
-    "page": "models",
-    "id": "main-model.set.modelName",
-    "kind": "field",
-    "action": "main-model.set",
-    "field": "modelName",
-    "perNode": false
-  },
-  {
     "page": "night",
     "id": "night.enable",
     "kind": "action",

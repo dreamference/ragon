@@ -741,7 +741,7 @@ function formatChoices(value: string | string[], choiceLabel = (item: string) =>
  * the spec §18.3 cases propose with a typed name and step-up. Without it the reference said no page presents
  * `node.remove`, and the box only explained the command.
  */
-export const ASK_CATALOGUE_FORMS: readonly string[] = ["node.remove", "main-model.set"];
+export const ASK_CATALOGUE_FORMS: readonly string[] = ["node.remove"];
 
 /** The registered catalogue forms as the shell builds them from the released catalogue. */
 export const askCatalogueForms = (): Action[] => catalogueForms(
