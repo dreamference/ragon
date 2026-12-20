@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ragon_launcher::auth::commands::{self, Cmd};
-use ragon_launcher::auth::signin_rpc::{self, NAME_TAKEN, UNREACHABLE, WRONG_CREDENTIALS};
+use ragon_launcher::auth::signin_rpc::{self, NAME_TAKEN, REFUSED_IN_WORDS, UNREACHABLE, WRONG_CREDENTIALS};
 use ragon_launcher::auth::switcher;
 use serde_json::{Value, json};
 
@@ -83,6 +83,7 @@ fn start_stub(approve_after: usize) -> (String, Arc<Mutex<Vec<String>>>) {
                 }
                 ("POST", "/oauth/token") if parsed["grant_type"] == "password" && parsed["password"] == " pw " && name == " ann " => (200, tokens(" ann ", "admin")),
                 ("POST", "/oauth/token") if parsed["grant_type"] == "password" && parsed["password"] == "" && name == "empty" => (200, tokens("empty", "user")),
+                ("POST", "/oauth/token") if parsed["grant_type"] == "password" && name == "invited" => (400, json!({"error": "password_change_required"})),
                 ("POST", "/oauth/token") if parsed["grant_type"] == "authorization_code" => (200, tokens("dev", "user")),
                 ("POST", "/oauth/token") => (401, json!({"error": "invalid_grant"})),
                 ("POST", "/ragon/v1/users") if name == "taken" => (409, json!({"error": "taken"})),
@@ -147,6 +148,10 @@ async fn the_signin_rpc_keeps_the_text_as_typed_and_writes_the_active_entry() {
     assert_eq!(empty.username, "empty");
 
     assert_eq!(signin_rpc::sign_in(&home, false, "ann", "wrong").await.unwrap_err().code, WRONG_CREDENTIALS);
+    // A must-change account is told so, not "wrong password" (the desktop shows this text as it is).
+    let refused = signin_rpc::sign_in(&home, false, "invited", "temp").await.unwrap_err();
+    assert_eq!(refused.code, REFUSED_IN_WORDS);
+    assert!(refused.message.starts_with("Your password must be changed first"), "{}", refused.message);
     assert_eq!(signin_rpc::sign_in(&home, true, "taken", "x").await.unwrap_err().code, NAME_TAKEN);
     assert_eq!(signin_rpc::sign_in(&home, true, "bad name", "x").await.unwrap_err().code, NAME_TAKEN);
     assert_eq!(signin_rpc::sign_in(&home, true, "newbie", "x").await.unwrap().username, "newbie");

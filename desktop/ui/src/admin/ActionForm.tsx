@@ -178,7 +178,7 @@ export function Confirmation({ action, inputs, node, accounts, stepUp, confirm, 
           return next;
         })} />)}
       {danger && <label>{accounts ? (preview ? en.password : en.accountPassword) : en.nameCheck(node.name)}
-        <input required type={accounts ? "password" : "text"} value={proof} autoComplete="off"
+        <input required type={accounts ? "password" : "text"} value={accounts ? undefined : proof} autoComplete="off"
           data-testid={box ? accounts ? "ask-step-up" : askPhrase ? "ask-confirm-name" : "ask-confirm-typed" : undefined}
           data-phrase={box && !accounts ? node.name : undefined}
           onChange={event => setProof(event.target.value)} /></label>}

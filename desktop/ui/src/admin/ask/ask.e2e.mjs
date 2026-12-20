@@ -25,7 +25,7 @@ after(async () => {
   if (cacheDir) await rm(cacheDir, { recursive: true, force: true });
 });
 
-async function openAdmin({ host = "web", locale = "en-US", viewport = { width: 1280, height: 800 }, clock = false } = {}) {
+async function openAdmin({ host = "web", locale = "en-US", viewport = { width: 1280, height: 800 }, clock = false, heading = "Fleet overview" } = {}) {
   const context = await browser.newContext({ bypassCSP: true, locale, viewport });
   const page = await context.newPage();
   page.setDefaultTimeout(20000);
@@ -60,7 +60,7 @@ async function openAdmin({ host = "web", locale = "en-US", viewport = { width: 1
   if (clock) await page.clock.install();
   await page.goto(`${origin}/?admin-preview`);
   await page.getByRole("button", { name: "Admin", exact: true }).click();
-  await page.getByRole("heading", { name: "Fleet overview" }).waitFor();
+  await page.getByRole("heading", { name: heading }).waitFor();
   return { page, context, errors };
 }
 
@@ -109,7 +109,7 @@ test("desktop panel: shortcut, focus return, roles, limits, untrusted text and t
     await panel.getByRole("log", { name: "Conversation" }).waitFor();
     const input = panel.getByRole("textbox", { name: "Your question" });
     assert.equal(await input.evaluate(element => document.getElementById(element.getAttribute("aria-describedby")).textContent),
-      "0 of 2048 bytes");
+      "0 of 2,048 bytes");
     await panel.getByText("This conversation is kept only for this Admin session.").waitFor();
     const main = await page.locator(".admin-shell main").boundingBox();
     const side = await panel.boundingBox();
@@ -123,7 +123,7 @@ test("desktop panel: shortcut, focus return, roles, limits, untrusted text and t
 
     // Byte limit: counted in UTF-8, the draft stays editable and nothing is sent.
     await input.fill("é".repeat(1025));
-    await panel.getByText("2050 of 2048 bytes").waitFor();
+    await panel.getByText("2,050 of 2,048 bytes").waitFor();
     assert.equal(await id(page, "ask-send").isDisabled(), true);
     assert.equal(await input.getAttribute("aria-invalid"), "true");
 
@@ -241,7 +241,7 @@ test("desktop panel: shortcut, focus return, roles, limits, untrusted text and t
     const dangerForm = dialog.getByTestId("ask-confirm-form");
     assert.equal(await dangerForm.getAttribute("data-step-up"), "shown");
     assert.equal(await dangerForm.getAttribute("data-typed"), "empty");
-    await dialog.getByLabel("Enter a sample password").fill("sample");
+    await dialog.getByTestId("ask-step-up").fill("sample");
     await dialog.getByLabel("Type Primary to confirm.").fill("Member");
     assert.equal(await confirm.isDisabled(), true);
     await dialog.getByLabel("Type Primary to confirm.").fill("Primary");
@@ -269,7 +269,7 @@ test("desktop panel: shortcut, focus return, roles, limits, untrusted text and t
     const busy = await ask(page, "Why is this node red?");
     await busy.getByText("The model is busy. Try again shortly, or open the Admin reference.").waitFor();
     assert.equal(await busy.getAttribute("data-kind"), "busy");
-    await page.getByRole("navigation", { name: "Areas" }).getByRole("button", { name: "Jobs" }).click();
+    await page.getByRole("navigation", { name: "Areas" }).getByRole("link", { name: "Jobs" }).click();
     await page.getByRole("heading", { name: /^Jobs on / }).waitFor();
     await page.evaluate(() => sessionStorage.setItem("sample-ask-model", "down"));
     await panel.getByRole("button", { name: "Close Ask Ragon" }).click();
@@ -437,7 +437,7 @@ test("phone sheet: full screen, Back returns focus, large targets, no sideways s
 });
 
 test("Arabic: translated, right-to-left box that mirrors with the page", async () => {
-  const { page, context, errors } = await openAdmin({ locale: "ar-EG" });
+  const { page, context, errors } = await openAdmin({ locale: "ar-EG", heading: "نظرة عامة على الأسطول" });
   try {
     await page.evaluate(() => { document.documentElement.dir = "rtl"; });
     await page.getByRole("button", { name: "اسأل Ragon", exact: true }).click();
@@ -452,7 +452,7 @@ test("Arabic: translated, right-to-left box that mirrors with the page", async (
     assert.ok(side.x + side.width <= main.x + 1, "the panel mirrors to the left of the page");
     const answer = await ask(page, "Invite a regular user");
     await answer.getByTestId("ask-review").getByText("راجع هذا التغيير").waitFor();
-    assert.equal(await answer.locator("bdi").first().textContent(), "Primary");
+    assert.equal(await answer.locator("bdi").first().textContent(), "رئيسي");
     assert.ok(await body.evaluate(element => element.scrollWidth <= element.clientWidth + 1), "no sideways overflow");
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
