@@ -81,7 +81,7 @@ class OnnxSiglipBackend:
         batch = np.asarray([self._ids(t) for t in texts], dtype=np.int64)
         name = self.text_session.get_inputs()[0].name
         out = _pooled(self.text_session, {name: batch})
-        return [normalize([float(x) for x in row]) for row in out]
+        return [normalize([float(x) for x in row]) for row in out]  # type: ignore[attr-defined]
 
     def embed_images(self, images: list[bytes]) -> list[list[float]]:
         """Embeds images through the vision tower."""
@@ -90,4 +90,4 @@ class OnnxSiglipBackend:
         batch = np.stack([preprocess_image(i) for i in images]).astype(np.float32)
         name = self.vision_session.get_inputs()[0].name
         out = _pooled(self.vision_session, {name: batch})
-        return [normalize([float(x) for x in row]) for row in out]
+        return [normalize([float(x) for x in row]) for row in out]  # type: ignore[attr-defined]

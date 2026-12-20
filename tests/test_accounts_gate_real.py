@@ -75,8 +75,12 @@ class Gate:
         status, answer = self.call(
             "POST",
             "/oauth/token",
-            {"grant_type": "password", "username": username, "password": PASSWORD,
-             "client_id": CLIENT},
+            {
+                "grant_type": "password",
+                "username": username,
+                "password": PASSWORD,
+                "client_id": CLIENT,
+            },
         )
         assert status == 200, answer
         return answer
@@ -122,8 +126,18 @@ def test_row85_two_rotations_and_a_restart_keep_one_session_and_its_successor(ga
     gate.restart()  # the service goes away and comes back over the same file
     status, fifth = gate.refresh(fourth["refresh_token"])
     assert status == 200, fifth
-    assert len({first["refresh_token"], second["refresh_token"], third["refresh_token"],
-                fourth["refresh_token"], fifth["refresh_token"]}) >= 4
+    assert (
+        len(
+            {
+                first["refresh_token"],
+                second["refresh_token"],
+                third["refresh_token"],
+                fourth["refresh_token"],
+                fifth["refresh_token"],
+            }
+        )
+        >= 4
+    )
     assert session_id(gate, fifth["access_token"]) == sid
     assert gate.who(fifth["access_token"])[1]["preferred_username"] == "ann"
 
@@ -155,7 +169,8 @@ def test_row81_status_is_the_live_account_and_a_dead_session_is_not_signed_in(ga
 
 def test_row81_a_wrong_password_is_refused_and_an_unknown_client_cannot_use_a_token(gate):
     status, _ = gate.call(
-        "POST", "/oauth/token",
+        "POST",
+        "/oauth/token",
         {"grant_type": "password", "username": "ann", "password": "nope", "client_id": CLIENT},
     )
     assert status in (400, 401)
