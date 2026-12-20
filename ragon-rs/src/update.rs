@@ -701,9 +701,9 @@ async fn update_release() -> anyhow::Result<()> {
     let node = crate::node_update::installed().filter(|node| node_due(node, tag));
     // A Mac node (the installer's /usr/local/lib/ragon) is moved with the release too.
     let mac = crate::node_update_mac::installed().filter(|mac| crate::node_update_mac::older(mac, tag));
-    // Its tree is root-owned: stop before the download when this is not a root shell or a job runs.
+    // Its tree is root-owned: stop before the download when it is not trusted or not writable.
     if let Some(mac) = &mac {
-        crate::node_update_mac::preflight(mac, &crate::node_update_mac::CommandHost { node: mac, wait_s: 0 })?;
+        crate::node_update_mac::preflight(mac)?;
     }
 
     let runner_missing = runner_missing_beside(install_dir);
@@ -865,6 +865,11 @@ async fn update_release() -> anyhow::Result<()> {
         }
     }
     // The release's binaries, downloaded and checked once, for the client and for the node.
+    // The node's own `bin/ragon` is owned by the node transaction (with its rollback copy): the
+    // client install must not replace it first.
+    if mac.as_ref().is_some_and(|mac| crate::node_update_mac::is_node_own(&exe, mac)) {
+        binaries_due = false;
+    }
     let binaries = if binaries_due || node.is_some() || mac.is_some() {
         match fetch_binaries(&assets, &download, &sums, &sums_asset, &target, tag, (ragon_asset, exe_name.clone()), host_asset).await {
             Ok(binaries) => binaries,

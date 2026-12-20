@@ -79,6 +79,11 @@ LAUNCHCTL="${LAUNCHCTL:-launchctl}"
 FDESETUP="${FDESETUP:-fdesetup}"
 STAT="${STAT:-stat}"
 ENGINE_PID_CMD="${ENGINE_PID_CMD:-pgrep -x ragon-serve}"
+LSOF="${LSOF:-lsof}"
+PS="${PS:-ps}"
+SHASUM="${SHASUM:-shasum -a 256}"
+# The node's own ragon, the file the daemon runs (install.sh: root-owned in the prefix's bin).
+NODE_RAGON="${NODE_RAGON:-/usr/local/lib/ragon/bin/ragon}"
 # The node's `engine` link (install.sh: engine -> engine-<version> under the prefix): the update moves it.
 ENGINE_LINK="${ENGINE_LINK:-/usr/local/lib/ragon/engine}"
 
@@ -371,28 +376,51 @@ check_G17() {
   fi
 }
 
+# The process that listens on the engine's port, its executable and the resolved engine folder:
+# identity, not a name search, so another ragon-serve (a stray, the old engine) never stands in.
+engine_listener() { "$LSOF" -nP "-iTCP:${engine_url##*:}" -sTCP:LISTEN -Fp 2>/dev/null | sed -n 's/^p//p' | head -n 1; }
+engine_exe_of() { "$PS" -o comm= -p "$1" 2>/dev/null | sed 's/^ *//' | head -n 1; }
+engine_dir_real() { (cd -P "$ENGINE_LINK" 2>/dev/null && pwd); }
+file_sum() { $SHASUM "$1" 2>/dev/null | awk '{print $1}'; }
+
+# One snapshot of the node: link, engine folder, ragon sum, listener pid and its executable.
+g18_snapshot() {
+  g_link="$(readlink "$ENGINE_LINK" 2>/dev/null || true)"
+  g_sum="$(file_sum "$NODE_RAGON")"
+  g_pid="$(engine_listener)"
+  g_exe=""; [ -n "$g_pid" ] && g_exe="$(engine_exe_of "$g_pid")"
+  g_want="$(engine_dir_real)/bin/ragon-serve"
+}
+
 check_G18() {
-  # `ragon update` over the running node, then the forced failure. G18.env keys: rolled_back (1/0).
-  if [ "$dry_run" -eq 1 ]; then planned G18 "$RAGON update"; record G18 dry "ragon update listed; rollback from ${evidence_dir:-<evidence dir>}/G18.env"; return; fi
-  # The update must move the node itself: the engine link to another version and a NEW engine process
-  # serving /v1/models. An old engine still answering after a client-only update is a failure.
-  local before_link before_pid after_link after_pid
-  before_link="$(readlink "$ENGINE_LINK" 2>/dev/null || true)"
-  before_pid="$($ENGINE_PID_CMD 2>/dev/null | head -n 1)"
+  # `ragon update` over the running node, then a release that really fails (G18_FAIL_CMD).
+  if [ "$dry_run" -eq 1 ]; then planned G18 "$RAGON update"; planned G18 "${G18_FAIL_CMD:-<G18_FAIL_CMD: an update to a release whose engine does not serve>}"; record G18 dry "ragon update, then a failing release, listed; each step checks the engine link, the node's ragon, and the process listening on the port"; return; fi
+  if [ -z "${G18_FAIL_CMD:-}" ]; then record G18 fail "G18_FAIL_CMD is not set: the rollback needs a real failing release, not a flag"; return; fi
+  local g_link g_sum g_pid g_exe g_want
+  local b_link b_sum b_pid
+  g18_snapshot; b_link="$g_link"; b_sum="$g_sum"; b_pid="$g_pid"
   if ! "$RAGON" update > "$work/G18.log" 2>&1; then record G18 fail "ragon update exit $?: $(tail -n 1 "$work/G18.log")"; return; fi
   models_ok || { record G18 fail "no /v1/models after the update"; return; }
-  after_link="$(readlink "$ENGINE_LINK" 2>/dev/null || true)"
-  after_pid="$($ENGINE_PID_CMD 2>/dev/null | head -n 1)"
-  if [ -z "$after_link" ] || [ "$after_link" = "$before_link" ]; then
-    record G18 fail "the engine link $ENGINE_LINK is still ${after_link:-missing} after the update: the node was not updated"; return
-  fi
-  if [ -z "$after_pid" ] || [ "$after_pid" = "$before_pid" ]; then
-    record G18 fail "no new engine process after the update (pid ${after_pid:-none}, before ${before_pid:-none}): the daemon was not restarted"; return
-  fi
-  need_evidence G18 || return
+  g18_snapshot
+  local a_link="$g_link" a_sum="$g_sum" a_pid="$g_pid"
+  # The update must move the node itself: link, ragon, and a NEW process that listens and runs the
+  # new engine. An old engine still answering after a client-only update is a failure.
+  if [ -z "$a_link" ] || [ "$a_link" = "$b_link" ]; then record G18 fail "the engine link $ENGINE_LINK is still ${a_link:-missing} after the update: the node was not updated"; return; fi
+  if [ -z "$a_sum" ] || [ "$a_sum" = "$b_sum" ]; then record G18 fail "the node's ragon $NODE_RAGON did not change: the node was not updated"; return; fi
+  if [ -z "$a_pid" ] || [ "$a_pid" = "$b_pid" ]; then record G18 fail "no new process listens on the port after the update (pid ${a_pid:-none}, before ${b_pid:-none}): the daemon was not restarted"; return; fi
+  if [ "$g_exe" != "$g_want" ]; then record G18 fail "the listener $a_pid runs ${g_exe:-nothing}, not the new engine $g_want"; return; fi
+  # The forced failure: a release whose engine never serves must exit non-zero, say it rolled back,
+  # and leave the updated node as it was, serving.
+  local out="$work/G18.fail.log"
+  if sh -c "$G18_FAIL_CMD" > "$out" 2>&1; then record G18 fail "the failing release was accepted: $G18_FAIL_CMD exited 0"; return; fi
+  grep -qi 'rolled back' "$out" || { record G18 fail "the failing release did not report a rollback: $(tail -n 1 "$out")"; return; }
+  g18_snapshot
+  if [ "$g_link" != "$a_link" ]; then record G18 fail "after the failed release the engine link is $g_link, not $a_link"; return; fi
+  if [ "$g_sum" != "$a_sum" ]; then record G18 fail "after the failed release the node's ragon is not the one that was running"; return; fi
+  models_ok || { record G18 fail "no /v1/models after the rollback"; return; }
+  if [ -z "$g_pid" ] || [ "$g_exe" != "$g_want" ]; then record G18 fail "after the rollback the listener runs ${g_exe:-nothing}, not $g_want"; return; fi
   local bad="" good=""
-  expect G18 rolled_back eq 1
-  good="$good engine=$before_link->$after_link pid=$before_pid->$after_pid"
+  good=" engine=$b_link->$a_link pid=$b_pid->$a_pid rollback=ok"
   conclude G18
 }
 
