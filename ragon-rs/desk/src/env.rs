@@ -171,3 +171,83 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod process_tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    static VARS: Mutex<()> = Mutex::new(());
+    const NAMES: [&str; 4] = ["RAGON_DESK_RELEASE_BASE", "RAGON_RELEASE_REPO", "RAGON_DESK_INDEX_BASE", "RAGON_DESK_AUTOFETCH"];
+
+    /// Runs `body` with exactly `set` of the desk variables defined, then restores them.
+    fn with_vars<T>(set: &[(&str, &str)], body: impl FnOnce() -> T) -> T {
+        let _guard = VARS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let saved: Vec<_> = NAMES.iter().map(|name| (*name, std::env::var_os(name))).collect();
+        // SAFETY: every test that touches these variables holds `VARS`.
+        unsafe {
+            for name in NAMES {
+                std::env::remove_var(name);
+            }
+            for (name, value) in set {
+                std::env::set_var(name, value);
+            }
+        }
+        let result = body();
+        unsafe {
+            for (name, value) in saved {
+                match value {
+                    Some(value) => std::env::set_var(name, value),
+                    None => std::env::remove_var(name),
+                }
+            }
+        }
+        result
+    }
+
+    #[test]
+    fn from_process_defaults_name_the_release_repo_and_the_package_index() {
+        let Some(target) = host_target() else { return };
+        let env = with_vars(&[], || Env::from_process(Path::new("home"), None).unwrap());
+        assert_eq!(env.release_base, format!("https://github.com/{RELEASE_REPO}/releases/latest/download"));
+        assert_eq!(env.index_base, "https://pypi.org/pypi");
+        assert_eq!(env.target, target);
+        assert!(env.auto_fetch && env.verifier.is_none());
+        assert_eq!(env.codex_home, Path::new("home"));
+    }
+
+    #[test]
+    fn from_process_takes_a_repo_or_a_mirror_and_trims_trailing_slashes() {
+        if host_target().is_none() {
+            return;
+        }
+        let repo = with_vars(&[("RAGON_RELEASE_REPO", "org/fork")], || Env::from_process(Path::new("h"), None).unwrap());
+        assert_eq!(repo.release_base, "https://github.com/org/fork/releases/latest/download");
+        let mirror = with_vars(
+            &[
+                ("RAGON_RELEASE_REPO", "org/fork"),
+                ("RAGON_DESK_RELEASE_BASE", "http://127.0.0.1:1/rel///"),
+                ("RAGON_DESK_INDEX_BASE", "http://127.0.0.1:1/pypi/"),
+            ],
+            || Env::from_process(Path::new("h"), None).unwrap(),
+        );
+        assert_eq!(mirror.release_base, "http://127.0.0.1:1/rel", "the mirror wins over the repo");
+        assert_eq!(mirror.index_base, "http://127.0.0.1:1/pypi");
+    }
+
+    #[test]
+    fn from_process_ignores_empty_values_and_only_zero_switches_the_first_use_fetch_off() {
+        if host_target().is_none() {
+            return;
+        }
+        let empty = with_vars(&[("RAGON_DESK_RELEASE_BASE", ""), ("RAGON_DESK_INDEX_BASE", ""), ("RAGON_DESK_AUTOFETCH", "")], || {
+            Env::from_process(Path::new("h"), None).unwrap()
+        });
+        assert!(empty.release_base.starts_with("https://github.com/") && empty.index_base == "https://pypi.org/pypi");
+        assert!(empty.auto_fetch, "an empty value is no switch");
+        for (value, expected) in [("0", false), ("1", true), ("false", true)] {
+            let env = with_vars(&[("RAGON_DESK_AUTOFETCH", value)], || Env::from_process(Path::new("h"), None).unwrap());
+            assert_eq!(env.auto_fetch, expected, "RAGON_DESK_AUTOFETCH={value}");
+        }
+    }
+}
