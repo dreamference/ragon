@@ -28,7 +28,7 @@ jobs:
       CARGO_TERM_COLOR: never
       # Sidecar crates that build without the Codex workspace; one missing on the branch is skipped.
       # A piece adds its crate here (ask rel11-w-win3) once `cargo test` passes in it on Linux.
-      SIDECAR_CRATES: ragon-rs/supervisor ragon-rs/search-service
+      SIDECAR_CRATES: ragon-rs/supervisor ragon-rs/search-service ragon-rs/signal ragon-rs/chat matrix/windows
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
