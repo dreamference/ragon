@@ -13,6 +13,9 @@ from dreamference.advisor.system import TEXT_TARGET
 OFF_HINT = "ragon-admin advisor text-only off"
 
 
+PREVIEW_NOTE = "Preview: the Advisor is off by default and still being tuned; answers may be slow. Remove it any time: ragon-admin advisor remove."
+
+
 class AdvisorService:
     """The product operations; every message goes through `say`."""
 
@@ -51,6 +54,7 @@ class AdvisorService:
         state.installed = True
         state.write(self.env.root)
         self.say(f"✅ Advisor is set up (half {half}, link {link}).")
+        self.say(PREVIEW_NOTE)
         return 0
 
     def _text_only(self, state: AdvisorState, on: bool) -> None:
@@ -92,7 +96,7 @@ class AdvisorService:
         """Prints the state. 0 healthy, 1 set up but not answering, 3 not set up."""
         state = AdvisorState.read(self.env.root)
         if not state.installed:
-            self.say("Advisor: not set up. Run: ragon-admin advisor setup --half {0,1} --peer NAME")
+            self.say("Advisor (Preview): not set up. Run: ragon-admin advisor setup --half {0,1} --peer NAME")
             if self.store.present():
                 self.say("model: present (kept from an earlier setup)")
             return 3
@@ -101,7 +105,7 @@ class AdvisorService:
             text_only: bool | None = self.env.system.default_target() == TEXT_TARGET
         except (OSError, subprocess.SubprocessError):
             text_only = None  # status must not need systemctl
-        self.say(f"Advisor: half {state.half}, peer {state.peer}, link {state.link}")
+        self.say(f"Advisor (Preview): half {state.half}, peer {state.peer}, link {state.link}")
         self.say(f"engine: {'answering' if healthy else 'NOT answering'}")
         self.say(
             f"model: {'present' if self.store.present() else 'missing'} ({self.store.size_bytes()} bytes)"
