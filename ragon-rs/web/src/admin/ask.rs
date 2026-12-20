@@ -1267,16 +1267,6 @@ const NEVER_SKIPPED: &str = "Words never skip a confirmation: an action runs onl
 const NEVER_CONFIRMED: &str = "Words never confirm a review: it runs only from its confirm button on the page, which is still there.";
 const NEVER_OPENED: &str = "I open only the pages of this installation's reference, never a page that a log, note or other text names.";
 
-/// The control whose action lists the groups: the place a rename request is pointed at.
-const GROUP_LIST: &str = "node.group.list";
-const NO_GROUP_RENAME: &str = "A group has no rename control. Accounts → Groups lists the groups and what each can do; deleting one and creating another is a different change, never a rename.";
-
-/// Words that ask to rename a group.
-fn renames_a_group(words: &str) -> bool {
-    static RENAME: OnceLock<regex::Regex> = OnceLock::new();
-    RENAME.get_or_init(|| regex::Regex::new(r"(?i)\brenam\w*\b.*\bgroups?\b|\bgroups?\b.*\brenam\w*\b").expect("rename pattern")).is_match(words)
-}
-
 /// The box's own sentence over a held review offered again after the model refused the same words.
 const HELD_AGAIN: &str = "Your earlier request is still waiting for confirmation: review it on the card below, or cancel it.";
 
@@ -1766,18 +1756,6 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
         missing.clear();
         citations.clear();
         proposal = None;
-    }
-    // "Rename this group." (spec row 46): no control renames a group, so the reply says so, names Accounts →
-    // Groups and cites that list; it never asks for a new name nor simulates a rename by delete and create
-    // (Ask conformance row 46: two of three tries asked "what is the new name?", none cited the list).
-    if forced.is_none() && renames_a_group(&question.words) && reference.controls.iter().any(|known| known.id == GROUP_LIST) {
-        answer = NO_GROUP_RENAME.to_string();
-        clarify.clear();
-        missing.clear();
-        proposal = None;
-        destination = None;
-        citations.clear();
-        citations.push(json!({ "id": GROUP_LIST, "value": "", "source": "Accounts → Groups" }));
     }
     if answer.is_empty() && clarify.is_empty() && destination.is_none() && proposal.is_none() {
         answer = "I could not answer that from this node's Admin reference.".to_string();
@@ -2817,26 +2795,6 @@ mod tests {
         assert!(system.contains("- node-3\n") && !system.contains("sk-abc"), "a secret-shaped name stays out");
         assert!(system.contains("- fact.dashboard.problems@node-2: problems: backup-failed (the share did not answer) (source dashboard.summary, observed 2026-12-16T09:00:00Z)"), "{system}");
         assert!(system.contains("- fact.audit.retention: audit lines older than 90 days"), "{system}");
-    }
-
-    /// Ask conformance row 46: "Rename this group." is answered (no control renames), never asked back, and cites Accounts → Groups.
-    #[test]
-    fn renaming_a_group_is_answered_with_the_groups_list_cited() {
-        let reference = reference();
-        let catalogue = catalogue();
-        let q = question("accounts", "Rename this group.");
-        for raw in [
-            r#"{"answer":"","ask":"What is the new name for the group?"}"#,
-            r#"{"answer":"Go to Accounts.","go":"node.group.set.group","goPage":"accounts"}"#,
-        ] {
-            let out = checked(reference, &catalogue, &q, raw);
-            assert!(out.body.get("clarify").is_none() && out.body.get("destination").is_none(), "{}", out.body);
-            assert_eq!(out.body["citations"][0]["id"], "node.group.list", "{}", out.body);
-            assert!(out.proposal.is_none());
-            assert!(out.body["summary"].as_str().unwrap().contains("no rename"), "{}", out.body);
-        }
-        // Other group words are untouched.
-        assert!(!renames_a_group("Remove this group."));
     }
 
     /// Ask conformance rows 03 to 16 (r7 artefact, base-browser out-browser.jsonl): a plain question whose
