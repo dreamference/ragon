@@ -95,6 +95,21 @@ def test_chat_telegram_setup_users_remove_and_off(
     assert "token" not in saved_meta
     assert saved_meta["users"] == [101, 202]
 
+    # The readers outside the sidecar find the token where setup put it (audit row 25).
+    from dreamference.audit.egress_audit import EgressAudit
+
+    assert EgressAudit.telegram_configured() is True
+    # What the dashboard's bridge lights and the egress audit's declared exceptions say once the
+    # unit runs: Telegram is on, though telegram.json holds no token.
+    import shutil
+
+    from dreamference.audit.egress_audit import CHAT_UNIT
+
+    monkeypatch.setattr(shutil, "which", lambda name, *a, **k: "/usr/bin/" + name)
+    monkeypatch.setattr(EgressAudit, "_unit_enabled", lambda unit, user=False: unit == CHAT_UNIT)
+    monkeypatch.setattr(EgressAudit, "_signal_instances", list)
+    assert AdminRunner._read_bridges()["telegram"] is True
+    assert any("Telegram bridge enabled" in line for line in EgressAudit.declared_exceptions())
     assert AdminLocalReads.choices("chat.telegram.users") == ["101", "202"]
     users_res = _run("chat.telegram.users", {})
     assert users_res["ok"] is True
@@ -109,6 +124,9 @@ def test_chat_telegram_setup_users_remove_and_off(
     assert not (cdir / "secrets" / "telegram-bot-token").exists()
     assert not (cdir / "telegram.json").exists()
     assert not (cdir / "pairing").exists()
+    assert EgressAudit.telegram_configured() is False
+    assert AdminRunner._read_bridges()["telegram"] is False
+    assert not any("Telegram bridge enabled" in line for line in EgressAudit.declared_exceptions())
 
 
 def test_chat_discord_setup_refuses_bad_portal_settings_and_turns_off(

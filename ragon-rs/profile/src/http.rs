@@ -66,10 +66,20 @@ fn read_head(r: &mut BufReader<TcpStream>) -> Result<(u16, bool, Option<usize>),
         if let Some(v) = l.strip_prefix("transfer-encoding:") {
             chunked = v.contains("chunked");
         } else if let Some(v) = l.strip_prefix("content-length:") {
-            len = Some(v.trim()).filter(|t| t.bytes().all(|b| b.is_ascii_digit())).and_then(|t| t.parse().ok());
+            len = Some(content_length(v)?);
         }
     }
     Ok((status, chunked, len))
+}
+
+/// A Content-Length value: decimal digits only (no sign, no empty value). An invalid value is a
+/// header error, never `None`, which `read_body` would turn into read-until-EOF success.
+fn content_length(value: &str) -> Result<usize, String> {
+    let t = value.trim();
+    if t.is_empty() || !t.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("bad content-length".into());
+    }
+    t.parse().map_err(|_| "bad content-length".to_string())
 }
 
 /// The size on a chunk line; `from_str_radix` takes a leading `+`, so only hex digits count.
@@ -83,7 +93,40 @@ fn chunk_size(line: &str) -> Result<usize, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::chunk_size;
+    use super::{chunk_size, content_length, read_head};
+    use std::io::{BufReader, Write};
+    use std::net::{TcpListener, TcpStream};
+
+    fn head_of(raw: &'static str) -> Result<(u16, bool, Option<usize>), String> {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let t = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            s.write_all(raw.as_bytes()).unwrap();
+        });
+        let mut r = BufReader::new(TcpStream::connect(addr).unwrap());
+        let out = read_head(&mut r);
+        t.join().unwrap();
+        out
+    }
+
+    #[test]
+    fn an_invalid_content_length_is_a_header_error_and_an_absent_one_is_none() {
+        assert_eq!(content_length(" 12\r\n"), Ok(12));
+        for bad in ["+5", "abc", "", "-1", "1 2", "\u{661}"] {
+            assert!(content_length(bad).is_err(), "{bad:?}");
+        }
+        for bad in ["+5", "abc"] {
+            let raw: &'static str =
+                Box::leak(format!("HTTP/1.1 200 OK\r\nContent-Length: {bad}\r\n\r\n").into());
+            assert!(head_of(raw).is_err(), "{bad:?}");
+        }
+        assert_eq!(head_of("HTTP/1.1 200 OK\r\n\r\n"), Ok((200, false, None)));
+        assert_eq!(
+            head_of("HTTP/1.1 200 OK\r\nContent-Length: 7\r\n\r\n"),
+            Ok((200, false, Some(7)))
+        );
+    }
 
     #[test]
     fn a_chunk_size_is_hex_digits_only() {

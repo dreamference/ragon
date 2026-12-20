@@ -1,15 +1,15 @@
 // The real `ragon` launcher for tests that must not use a stand-in: `RAGON_REAL_BIN`, else the
 // `ragon` on PATH. Where neither exists the test is skipped, except where `RAGON_REQUIRE_REAL=1`
-// is set: there a missing launcher FAILS the run. No workflow sets it yet; only the Linux desktop job
-// of release-build.yml guarantees a launcher (RAGON_REAL_BIN plus `test -x`), so elsewhere (windows,
-// mac, windows-qa) these tests can skip. Not a test itself.
+// is set: there a missing launcher FAILS the run. The Linux desktop job of release-build.yml sets it
+// for airgapped.real.test.ts alone (it guarantees a launcher: RAGON_REAL_BIN plus `test -x`);
+// elsewhere (windows, mac, windows-qa) these tests can still skip. Not a test itself.
 
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-/** Whether this run must have the real launcher (opt-in; no workflow sets it yet). */
+/** Whether this run must have the real launcher (opt-in; the Linux desktop job of release-build.yml sets it for the air-gap test only). */
 export const requireReal = (): boolean => process.env.RAGON_REQUIRE_REAL === "1";
 
 /** The real launcher's path, or null when there is none and the run does not require one. */
