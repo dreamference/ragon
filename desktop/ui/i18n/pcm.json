@@ -122,7 +122,7 @@
   "admin.shell.en.cleanStorage": "Clean up storage",
   "admin.shell.en.backupNow": "Back up for now",
   "admin.shell.en.updateRun": "Update for this node",
-  "admin.shell.en.tag": "Tag",
+  "admin.shell.en.tag": "Mark",
   "admin.shell.en.targetNode": "Node wey we dey point to",
   "admin.shell.en.cleanKind": "The kind of clean-up",
   "admin.shell.en.fleetAction": "Fleet action",
@@ -371,7 +371,7 @@
   "admin.accounts.accountsText.demoteEffect": "Reduce {name} to user on {node}'s primary accounts store. You go lose Admin mode now.",
   "admin.accounts.accountsText.demoteEffect.2": "Reduce {name} to user on {node}'s primary accounts store.",
   "admin.accounts.accountsText.deleteUser": "Remove user",
-  "admin.accounts.accountsText.deleteEffect": "Stop {name} account for {node} primary accounts store, cancel all in keys and devices sharp-sharp, and keep in data for 30 days.",
+  "admin.accounts.accountsText.deleteEffect": "Stop {name} account for {node} primary accounts store, cancel the keys and devices sharp-sharp, and keep the data for 30 days.",
   "admin.accounts.accountsText.inviteRole": "Role for the invite",
   "admin.accounts.accountsText.inviteExpires": "When the invite go finish",
   "admin.accounts.accountsText.inviteGroup": "Group for the invite (no be must)",
@@ -1140,6 +1140,7 @@
   "admin.ask.review.stale": "We throw dis change away because di page or node don change. Aks again to prepare new one.",
   "admin.ask.review.discarded": "We don throw am away. Notin change.",
   "admin.ask.review.blocked": "We no fit prepare dis change here. Use di page own controls.",
+  "admin.ask.review.noMatch": "Nothing for dis node match wetin dis change call. Tell us which one you mean, or use di page own controls.",
   "admin.ask.review.secretField": "Dis change need secret or file. Put am for di page.",
   "admin.ask.review.typeNode": "Type {node} make you confirm am.",
   "admin.ask.review.noChatConfirm": "Wetin you write for chat no dey ever confirm change. Use Check am and confirm.",
@@ -1910,5 +1911,6 @@
   "admin.usage.usageText.scope": "Fleet total counts from primary. Dates dey UTC.",
   "admin.usage.usageText.period": "{from} reach {to} (UTC) · {by}",
   "admin.palette.palette.search": "Find commands",
-  "admin.palette.palette.hint": "Up and down dey pick, Enter go select am, Escape go close am."
+  "admin.palette.palette.hint": "Up and down dey pick, Enter go select am, Escape go close am.",
+  "admin.shell.en.refusal.insecureOrigin": "Nothing change: dem open dis page with plain http, where browser no fit prepare the password check. Open dis node for im https address, or for the node itself, then try again."
 }

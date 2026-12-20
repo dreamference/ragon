@@ -214,7 +214,7 @@ pub fn validate_rrule_syntax(raw: &str) -> Result<(), String> {
                 });
             }
             "INTERVAL" => {
-                let Ok(n) = val.parse::<u32>() else {
+                let Ok(n) = crate::ascii_uint::<u32>(val).ok_or(()) else {
                     return Err(format!("invalid RRULE `{raw}`: invalid INTERVAL `{val}`"));
                 };
                 if n == 0 {
@@ -222,7 +222,7 @@ pub fn validate_rrule_syntax(raw: &str) -> Result<(), String> {
                 }
             }
             "COUNT" => {
-                let Ok(n) = val.parse::<u32>() else {
+                let Ok(n) = crate::ascii_uint::<u32>(val).ok_or(()) else {
                     return Err(format!("invalid RRULE `{raw}`: invalid COUNT `{val}`"));
                 };
                 if n == 0 {
@@ -266,7 +266,7 @@ pub fn validate_rrule_syntax(raw: &str) -> Result<(), String> {
             }
             "BYSECOND" => {
                 for item in val.split(',') {
-                    let Ok(s) = item.parse::<u8>() else {
+                    let Ok(s) = crate::ascii_uint::<u8>(item).ok_or(()) else {
                         return Err(format!("invalid RRULE `{raw}`: invalid BYSECOND `{item}`"));
                     };
                     if s > 59 {
@@ -276,7 +276,7 @@ pub fn validate_rrule_syntax(raw: &str) -> Result<(), String> {
             }
             "BYMINUTE" => {
                 for item in val.split(',') {
-                    let Ok(m) = item.parse::<u8>() else {
+                    let Ok(m) = crate::ascii_uint::<u8>(item).ok_or(()) else {
                         return Err(format!("invalid RRULE `{raw}`: invalid BYMINUTE `{item}`"));
                     };
                     if m > 59 {
@@ -286,7 +286,7 @@ pub fn validate_rrule_syntax(raw: &str) -> Result<(), String> {
             }
             "BYHOUR" => {
                 for item in val.split(',') {
-                    let Ok(h) = item.parse::<u8>() else {
+                    let Ok(h) = crate::ascii_uint::<u8>(item).ok_or(()) else {
                         return Err(format!("invalid RRULE `{raw}`: invalid BYHOUR `{item}`"));
                     };
                     if h > 23 {
@@ -296,7 +296,7 @@ pub fn validate_rrule_syntax(raw: &str) -> Result<(), String> {
             }
             "BYMONTH" => {
                 for item in val.split(',') {
-                    let Ok(m) = item.parse::<u8>() else {
+                    let Ok(m) = crate::ascii_uint::<u8>(item).ok_or(()) else {
                         return Err(format!("invalid RRULE `{raw}`: invalid BYMONTH `{item}`"));
                     };
                     if !(1..=12).contains(&m) {
@@ -1299,5 +1299,19 @@ mod tests {
         for alias in ["y", "n", "ok", "approve", "decline", "1", "2", "✅", "yes maybe later"] {
             assert_eq!(parse_automation_confirmation(alias), None, "{alias} must not confirm an automation");
         }
+    }
+}
+
+#[cfg(test)]
+mod radix_plus_tests {
+    use super::*;
+
+    #[test]
+    fn a_signed_or_non_ascii_rrule_number_is_refused() {
+        assert!(validate_rrule_syntax("FREQ=DAILY;INTERVAL=2").is_ok());
+        assert!(validate_rrule_syntax("FREQ=DAILY;INTERVAL=+2").is_err());
+        assert!(validate_rrule_syntax("FREQ=DAILY;INTERVAL=\u{662}").is_err());
+        assert!(validate_rrule_syntax("FREQ=DAILY;BYHOUR=+2").is_err());
+        assert!(validate_rrule_syntax("FREQ=DAILY;BYHOUR=\u{662}").is_err());
     }
 }

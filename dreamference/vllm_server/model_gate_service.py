@@ -144,6 +144,7 @@ HTTP_BAD_REQUEST: Final[int] = 400
 # The longest a node's or a client's cloud body may take to arrive.
 CLOUD_READ_TIMEOUT_S: Final[float] = 60.0
 REFUSED_DRAIN_IDLE_S: Final[float] = 0.25
+REFUSED_BODY_DRAIN_BYTES: Final[int] = 32 * 1024
 HTTP_NOT_FOUND: Final[int] = 404
 IDS_TTL_S: Final[float] = 5.0
 
@@ -2751,6 +2752,9 @@ class ModelGateService:
         method, path, head = request
         if path in gate_adapters.REFUSED_PATHS:
             self.log(f"refused {method} {path}: only the gate loads adapters")
+            if framing[0] in (FRAMING_LENGTH, FRAMING_CHUNKED):
+                # Unread request bytes make Windows reset the socket and drop the 403 (WinError 10053).
+                await self.drain_refused_body(reader, REFUSED_BODY_DRAIN_BYTES)
             await self.respond(
                 writer,
                 FORBIDDEN,

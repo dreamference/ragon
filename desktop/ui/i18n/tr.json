@@ -1140,6 +1140,7 @@
   "admin.ask.review.stale": "Sayfa veya düğüm değiştiği için bu değişiklikten vazgeçildi. Yenisini hazırlamak için yeniden sorun.",
   "admin.ask.review.discarded": "Vazgeçildi. Hiçbir şey değişmedi.",
   "admin.ask.review.blocked": "Bu değişiklik burada hazırlanamaz. Sayfanın kendi denetimlerini kullanın.",
+  "admin.ask.review.noMatch": "Bu düğümde bu değişikliğin adını verdiği şeyle eşleşen hiçbir şey yok. Hangisini kastettiğinizi söyleyin ya da sayfanın kendi denetimlerini kullanın.",
   "admin.ask.review.secretField": "Bu değişiklik bir gizli bilgi veya dosya gerektiriyor. Bunu sayfada girin.",
   "admin.ask.review.typeNode": "Onaylamak için {node} yazın.",
   "admin.ask.review.noChatConfirm": "Sohbetteki sözler bir değişikliği asla onaylamaz. Gözden geçir ve onayla'yı kullanın.",
@@ -1910,5 +1911,6 @@
   "admin.usage.usageText.scope": "Birincilden alınan filo toplamları. Tarihler UTC’dir.",
   "admin.usage.usageText.period": "{from} – {to} (UTC) · {by}",
   "admin.palette.palette.search": "Komutlarda ara",
-  "admin.palette.palette.hint": "Yukarı ve aşağı gezinir, Enter seçer, Escape kapatır."
+  "admin.palette.palette.hint": "Yukarı ve aşağı gezinir, Enter seçer, Escape kapatır.",
+  "admin.shell.en.refusal.insecureOrigin": "Hiçbir şey değiştirilmedi: bu sayfa düz http üzerinden açıldı ve tarayıcı parola denetimini hazırlayamıyor. Bu düğümü https adresinden veya düğümün kendisinde açıp tekrar deneyin."
 }

@@ -1,6 +1,6 @@
 # Quick start
 
-Pick the path that matches what you have. The release installer (0.9.10.1) covers DGX Spark, Linux on AMD Ryzen AI Max, Apple silicon Mac and Windows 11 nodes, plus Linux, macOS and Windows clients.
+Pick the path that matches what you have. The release installer covers DGX Spark, Linux on AMD Ryzen AI Max, Apple silicon Mac and Windows 11 nodes, plus Linux, macOS and Windows clients.
 
 <div class="grid cards" markdown>
 

@@ -51,6 +51,8 @@ try:  # Pillow is the one third-party need; every use degrades without it.
 except ImportError:  # pragma: no cover - exercised only in a bare container
     Image = None  # type: ignore[assignment]
 
+# The largest unread request body read and dropped before an error answer (Windows resets otherwise).
+DRAIN_LIMIT_BYTES: Final[int] = 64 * 1024
 SERVICE_PORT: Final[int] = 8768
 
 # The funnel's shape, straight from the spec: a wide pool in, eight ranked, a few embedded.
@@ -94,6 +96,9 @@ SEARXNG_URL_ENV: Final[str] = "RAGON_SEARXNG_URL"
 SIGLIP_URL_ENV: Final[str] = "RAGON_SIGLIP_URL"
 VISION_URL_ENV: Final[str] = "RAGON_VISION_URL"
 VISION_MODEL_ENV: Final[str] = "RAGON_VISION_MODEL"
+# The bearer and the CA file for a model gate that has accounts (AUTH §6, §13).
+VISION_KEY_ENV: Final[str] = "RAGON_VISION_KEY"
+VISION_CA_ENV: Final[str] = "RAGON_VISION_CA"
 DATA_DIR_ENV: Final[str] = "RAGON_DATA_DIR"
 SECRET_ENV: Final[str] = "RAGON_IMAGE_SECRET"
 
@@ -664,15 +669,20 @@ class SiglipClient:
 class VisionRanker:
     """Re-ranks the shortlist with the served multimodal model."""
 
-    def __init__(self, base_url: str, model: str):
+    def __init__(self, base_url: str, model: str, api_key: str = "", ca_file: str = ""):
         """Stores the configuration.
 
         Args:
             base_url (str): OpenAI-compatible base URL including ``/v1``.
             model (str): Served model id.
+            api_key (str): The node's service key, sent as a bearer; the Model Gate refuses a
+                model request without one once the node has accounts.
+            ca_file (str): The node's CA, trusted for an ``https`` gate.
         """
         self.base_url = base_url.rstrip("/")
         self.model = model
+        self.api_key = api_key
+        self.ca_file = ca_file
 
     def rank(self, query: str, thumbnails: list[bytes]) -> list[int]:
         """Asks the model to order thumbnails by relevance.
@@ -718,11 +728,15 @@ class VisionRanker:
                     "temperature": 0,
                 }
             ).encode(),
-            headers={"Content-Type": "application/json"},
+            headers={
+                "Content-Type": "application/json",
+                **({"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}),
+            },
         )
         fallback = list(range(len(thumbnails)))
         try:
-            with urllib.request.urlopen(request, timeout=120) as response:
+            context = ssl.create_default_context(cafile=self.ca_file or None)
+            with urllib.request.urlopen(request, timeout=120, context=context) as response:
                 data = json.loads(response.read().decode())
             text = data["choices"][0]["message"]["content"]
             match = re.search(r"\[[\d,\s]*\]", text)
@@ -1127,7 +1141,16 @@ def build_service() -> ImageSearchService:
         store=ImageStore(data_dir),
         searxng=searxng,
         siglip=SiglipClient(siglip_url) if siglip_url else None,
-        ranker=VisionRanker(vision_url, vision_model) if vision_url and vision_model else None,
+        ranker=(
+            VisionRanker(
+                vision_url,
+                vision_model,
+                os.environ.get(VISION_KEY_ENV, ""),
+                os.environ.get(VISION_CA_ENV, ""),
+            )
+            if vision_url and vision_model
+            else None
+        ),
     )
 
 
@@ -1137,6 +1160,23 @@ class _Handler(BaseHTTPRequestHandler):
     service: ImageSearchService
     expected: str
 
+    def _drain_request(self) -> None:
+        """Reads (a bounded part of) an unread request body before an error answer.
+
+        Closing a socket with unread bytes makes Windows reset the connection, and the client
+        then loses the answer (WinError 10053).
+        """
+        if getattr(self, "_body_consumed", False):
+            return
+        self._body_consumed = True
+        try:
+            pending = int(self.headers.get("Content-Length", 0))
+        except ValueError:
+            return
+        # A body larger than the bound is refused unread: its sender may never finish it.
+        if 0 < pending <= DRAIN_LIMIT_BYTES:
+            self.rfile.read(pending)
+
     def _reply(self, status: int, body: dict[str, Any]) -> None:
         """Sends a JSON answer.
 
@@ -1144,6 +1184,7 @@ class _Handler(BaseHTTPRequestHandler):
             status (int): HTTP status code.
             body (Dict[str, Any]): The JSON document.
         """
+        self._drain_request()
         encoded = json.dumps(body).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
@@ -1218,7 +1259,9 @@ class _Handler(BaseHTTPRequestHandler):
         if not 0 <= length <= MAX_REQUEST_BYTES:
             self._reply(400, {"error": "bad Content-Length"})
             return None
-        body = json.loads(self.rfile.read(length).decode() or "{}")
+        raw = self.rfile.read(length)
+        self._body_consumed = True
+        body = json.loads(raw.decode() or "{}")
         queries = body.get("queries") or []
         if isinstance(queries, str):
             queries = [queries]

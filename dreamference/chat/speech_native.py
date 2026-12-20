@@ -48,11 +48,14 @@ ROLE_ACCOUNT: Final[str] = "_ragon"
 # platform entry may override it when the plist is built.
 DEFAULT_MEMORY_LIMIT_BYTES: Final[int] = 2 * 1024**3
 MAX_UPLOAD_BYTES: Final[int] = 100 * 1024 * 1024
+DRAIN_LIMIT_BYTES: Final[int] = 64 * 1024
 SIDECAR_UNAVAILABLE: Final[str] = "not available on this node"
 BOUNDARY_MARKER: Final[str] = "boundary="
 HEALTH_PATH: Final[str] = "/health"
 TRANSCRIPTIONS_PATH: Final[str] = "/v1/audio/transcriptions"
 FILE_FIELD: Final[str] = "file"
+PROMPT_FIELD: Final[str] = "prompt"
+UNDECODABLE_DETAIL: Final[str] = "Failed to decode audio. The provided file type is not supported."
 THROTTLE_SECONDS: Final[int] = 10
 
 
@@ -100,7 +103,25 @@ class SpeechHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: object) -> None:  # noqa: A002
         """Stays quiet: the daemon's log is launchd's, and audio never goes into it."""
 
+    def _drain_request(self) -> None:
+        """Reads (a bounded part of) an unread request body before an error answer.
+
+        Closing a socket with unread bytes makes Windows reset the connection, and the client
+        then loses the answer (WinError 10053).
+        """
+        if getattr(self, "_body_consumed", False):
+            return
+        self._body_consumed = True
+        try:
+            pending = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            return
+        # A body larger than the bound is refused unread: its sender may never finish it.
+        if 0 < pending <= DRAIN_LIMIT_BYTES:
+            self.rfile.read(pending)
+
     def _send(self, status: int, payload: dict[str, object]) -> None:
+        self._drain_request()
         data = json.dumps(payload).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
@@ -134,29 +155,43 @@ class SpeechHandler(BaseHTTPRequestHandler):
             self._send(413, {"error": "recording too large"})
             return None
         body = self.rfile.read(length)
+        self._body_consumed = True
         if len(body) != length:
             self._send(400, {"error": "incomplete upload"})
             return None
         return body
 
-    def _recording(self) -> tuple[str, bytes] | None:
+    def _refuse_form(self, missing: list[str]) -> None:
+        """Answers the SC11 "missing form" contract: 422 and a FastAPI-style detail list."""
+        self._send(
+            422,
+            {
+                "detail": [
+                    {"loc": ["body", name], "type": "missing", "msg": "Field required"}
+                    for name in missing
+                ]
+            },
+        )
+
+    def _recording(self) -> tuple[str, bytes, str] | None:
         """Reads and checks the upload; answers the refusal itself and returns None when refused."""
         body = self._upload()
         if body is None:
             return None
         try:
             fields = parse_multipart(self.headers.get("Content-Type", ""), body)
-        except ValueError as exc:
-            self._send(400, {"error": str(exc)})
+        except ValueError:
+            self._refuse_form([FILE_FIELD, "model"])
             return None
         if FILE_FIELD not in fields:
-            self._send(400, {"error": "no file part"})
+            self._refuse_form([FILE_FIELD])
             return None
         media, audio = fields[FILE_FIELD]
         if not audio:
-            self._send(400, {"error": "empty recording"})
+            self._send(415, {"detail": UNDECODABLE_DETAIL})
             return None
-        return media, audio
+        prompt = fields.get(PROMPT_FIELD, ("", b""))[1].decode("utf-8", "replace").strip()
+        return media, audio, prompt
 
     def do_POST(self) -> None:
         """Transcribes one recording."""
@@ -166,9 +201,13 @@ class SpeechHandler(BaseHTTPRequestHandler):
         recording = self._recording()
         if recording is None:
             return
-        media, audio = recording
+        media, audio, prompt = recording
         try:
-            text = self.transcriber.transcribe(audio, media)
+            text = (
+                self.transcriber.transcribe(audio, media, prompt=prompt)
+                if prompt
+                else self.transcriber.transcribe(audio, media)
+            )
         except SpeechUnavailable as exc:
             self._send(503, {"error": f"{SIDECAR_UNAVAILABLE}: {exc}"})
             return

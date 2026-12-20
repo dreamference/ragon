@@ -29,6 +29,7 @@ pub mod automation_tool;
 pub mod automations;
 pub mod chat_repos;
 pub mod chat_settings;
+pub mod desk_path;
 pub mod cli;
 pub mod devices;
 pub mod documents;
@@ -69,3 +70,50 @@ pub use cli::RunnerGate;
 pub use cli::RunnerReadyCheck;
 pub use cli::run_cli;
 pub use cli::run_cli_with_runner_gate;
+
+/// Parses an unsigned decimal from external text: ASCII digits only. `str::parse` takes a leading `+`, which
+/// request, header, URL and chat text must not (`+12` is malformed there).
+pub fn ascii_uint<T: std::str::FromStr>(text: &str) -> Option<T> {
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
+}
+
+/// Parses a decimal that may be negative (`-5`) from external text: an optional `-`, then ASCII digits; never `+`.
+pub fn ascii_int(text: &str) -> Option<i64> {
+    let digits = text.strip_prefix('-').unwrap_or(text);
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
+}
+
+/// Parses an unsigned hexadecimal number from external text: ASCII hex digits only (`from_str_radix` takes a `+`).
+pub fn ascii_hex_u64(text: &str) -> Option<u64> {
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    u64::from_str_radix(text, 16).ok()
+}
+
+#[cfg(test)]
+mod ascii_number_tests {
+    use super::{ascii_hex_u64, ascii_int, ascii_uint};
+
+    #[test]
+    fn a_sign_a_space_or_a_non_ascii_digit_is_refused() {
+        assert_eq!(ascii_uint::<u16>("8080"), Some(8080));
+        for bad in ["+12", " 12", "12 ", "-1", "\u{661}", "", "1\u{661}"] {
+            assert_eq!(ascii_uint::<u64>(bad), None, "{bad:?}");
+        }
+        assert_eq!(ascii_int("-5"), Some(-5));
+        for bad in ["+5", "-", "- 5", "\u{661}", ""] {
+            assert_eq!(ascii_int(bad), None, "{bad:?}");
+        }
+        assert_eq!(ascii_hex_u64("fF"), Some(255));
+        for bad in ["+F", " f", "\u{661}", "", "-f"] {
+            assert_eq!(ascii_hex_u64(bad), None, "{bad:?}");
+        }
+    }
+}

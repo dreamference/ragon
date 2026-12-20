@@ -504,3 +504,83 @@ fn box_proof_windows_keys_stay_in_the_installers_private_folder() {
         let _ = fs::remove_dir_all(ca_dir(&dirs));
     }
 }
+
+/// A CA as 0.9.10 made it: the scope and the overlay's domain.
+fn wide_ca(scratch: &Scratch) {
+    ensure(&scratch.dirs, &["example.org", "netbird.selfhosted"]).unwrap();
+}
+
+#[test]
+fn a_wide_ca_is_reported_and_a_narrow_one_is_not() {
+    let scratch = Scratch::new();
+    assert!(!is_wide(&scratch.dirs, &["remote.example.org"]), "no CA, nothing to report");
+    wide_ca(&scratch);
+    assert!(is_wide(&scratch.dirs, &["remote.example.org"]));
+    assert!(wide_notice("remote.example.org").contains("ragon node remote setup remote.example.org --narrow-ca"));
+    let narrow = Scratch::new();
+    ensure(&narrow.dirs, &["remote.example.org", "relay.example.org"]).unwrap();
+    assert!(!is_wide(&narrow.dirs, &["relay.example.org", "REMOTE.example.org."]), "order and case do not matter");
+    assert!(is_wide(&narrow.dirs, &["remote.example.org"]), "a name the CA permits and the node does not use is wide too");
+}
+
+#[test]
+fn rotating_narrows_the_ca_and_a_leaf_issued_after_it_verifies() {
+    let scratch = Scratch::new();
+    wide_ca(&scratch);
+    let old_key = fs::read(ca_key(&scratch.dirs)).unwrap();
+    rotate(&scratch.dirs, &["remote.example.org"]).unwrap();
+    assert_ne!(fs::read(ca_key(&scratch.dirs)).unwrap(), old_key, "a new key");
+    assert_eq!(permitted_names(&fs::read(ca_certificate(&scratch.dirs)).unwrap()).unwrap(), ["remote.example.org"]);
+    assert!(!is_wide(&scratch.dirs, &["remote.example.org"]));
+    assert!(pair_matches(&ca_certificate(&scratch.dirs), &ca_key(&scratch.dirs)));
+    let leftovers: Vec<_> = fs::read_dir(ca_dir(&scratch.dirs)).unwrap().filter_map(|e| e.ok()).filter(|e| e.path().extension().is_some_and(|x| x == "new")).collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: PathBuf| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(ca_key(&scratch.dirs)), 0o600);
+        assert_eq!(mode(ca_dir(&scratch.dirs)), 0o700);
+    }
+    let (certificate, _) = issue(&scratch.dirs, "control-plane", &["remote.example.org"]).unwrap();
+    if Command::new("openssl").arg("version").output().is_ok() {
+        let verified = Command::new("openssl").arg("verify").arg("-CAfile").arg(ca_certificate(&scratch.dirs)).arg(&certificate).output().unwrap();
+        assert!(verified.status.success(), "{}", String::from_utf8_lossy(&verified.stdout));
+    }
+}
+
+#[test]
+fn an_interrupted_rotation_never_leaves_a_key_without_its_certificate() {
+    // Killed before the key moved: both new files are beside the old pair, which is untouched.
+    let scratch = Scratch::new();
+    wide_ca(&scratch);
+    let before = (fs::read(ca_certificate(&scratch.dirs)).unwrap(), fs::read(ca_key(&scratch.dirs)).unwrap());
+    let (new_key, new_certificate) = new_ca_files(&scratch.dirs);
+    fs::write(&new_key, b"half").unwrap();
+    fs::write(&new_certificate, b"half").unwrap();
+    ensure(&scratch.dirs, &["remote.example.org"]).unwrap();
+    assert!(!new_key.exists() && !new_certificate.exists());
+    assert_eq!((fs::read(ca_certificate(&scratch.dirs)).unwrap(), fs::read(ca_key(&scratch.dirs)).unwrap()), before);
+
+    // Killed between the two moves: the new key is in place and its certificate is still `.new`.
+    let (staged, _) = (Scratch::new(), ());
+    wide_ca(&staged);
+    let narrow = Scratch::new();
+    ensure(&narrow.dirs, &["remote.example.org"]).unwrap();
+    fs::copy(ca_key(&narrow.dirs), ca_key(&staged.dirs)).unwrap();
+    let (_, pending) = new_ca_files(&staged.dirs);
+    fs::copy(ca_certificate(&narrow.dirs), &pending).unwrap();
+    assert!(!pair_matches(&ca_certificate(&staged.dirs), &ca_key(&staged.dirs)), "the torn state");
+    ensure(&staged.dirs, &["remote.example.org"]).unwrap();
+    assert!(pair_matches(&ca_certificate(&staged.dirs), &ca_key(&staged.dirs)), "the next call finishes the move");
+    assert!(!pending.exists());
+    assert!(!is_wide(&staged.dirs, &["remote.example.org"]));
+
+    // A stray new certificate that is not the key's is dropped, never moved in.
+    let stray = Scratch::new();
+    wide_ca(&stray);
+    let (_, pending) = new_ca_files(&stray.dirs);
+    fs::copy(ca_certificate(&narrow.dirs), &pending).unwrap();
+    rotate(&stray.dirs, &["remote.example.org"]).unwrap();
+    assert!(pair_matches(&ca_certificate(&stray.dirs), &ca_key(&stray.dirs)));
+}

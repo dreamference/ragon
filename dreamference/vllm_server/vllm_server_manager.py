@@ -2187,6 +2187,11 @@ class VLLMServerManager:
             "gpu_memory_utilization", DEFAULT_GPU_MEMORY_UTILIZATION
         )
 
+        # A model whose weights are mapped read-only is bound by disk, not the arena (advisor spec 4.1).
+        from dreamference.hardware.model_disk_check import check_model_disk
+
+        check_model_disk(model)
+
         actual_total_gb = hw.total_unified_memory_gb
         actual_free_gb = hw.available_memory_gb
 

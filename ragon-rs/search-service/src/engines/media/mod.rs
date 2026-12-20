@@ -164,10 +164,17 @@ fn decode_single_entity(entity: &str) -> Option<String> {
         .strip_prefix("#x")
         .or_else(|| entity.strip_prefix("#X"))
     {
+        // `from_str_radix` and `parse` take a leading `+`, which is not a reference.
+        if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
         let code = u32::from_str_radix(hex, 16).ok()?;
         return char::from_u32(code).map(|c| c.to_string());
     }
     if let Some(dec) = entity.strip_prefix('#') {
+        if !dec.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
         let code = dec.parse::<u32>().ok()?;
         return char::from_u32(code).map(|c| c.to_string());
     }
@@ -335,6 +342,15 @@ pub(super) fn block_on_ready<F: std::future::Future>(future: F) -> F::Output {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_entity_with_a_sign_is_not_a_reference() {
+        assert_eq!(decode_single_entity("#x41").as_deref(), Some("A"));
+        assert_eq!(decode_single_entity("#65").as_deref(), Some("A"));
+        for bad in ["#x+41", "#X+41", "#+65"] {
+            assert_eq!(decode_single_entity(bad), None, "{bad}");
+        }
+    }
 
     #[test]
     fn normalizes_iso_exif_rfc2822_and_unix_dates() {

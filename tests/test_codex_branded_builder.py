@@ -2428,3 +2428,16 @@ def test_a_loopback_http_base_address_is_a_valid_backend_origin_and_nothing_else
     text = tests.read_text(encoding="utf-8")
     assert "a_non_loopback_http_effective_base_url_is_still_refused" in text
     assert "a_discovered_or_required_http_origin_is_refused_even_on_loopback" in text
+
+
+def test_the_automations_export_excludes_the_standalone_ragon_crates_from_the_workspace(tmp_path):
+    manifest = tmp_path / "codex-rs" / "Cargo.toml"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text("[workspace]\nmembers = []\n", encoding="utf-8")
+
+    CodexBrandedBuilder._export_automations_contract(str(tmp_path))
+
+    text = manifest.read_text(encoding="utf-8")
+    assert text.count("exclude = ") == 1
+    for crate in ("ragon/automations", "ragon/automations-sched", "ragon/desk", "ragon/safegit"):
+        assert f'"{crate}"' in text

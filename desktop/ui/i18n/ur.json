@@ -1140,6 +1140,7 @@
   "admin.ask.review.stale": "صفحہ یا نوڈ بدلنے کی وجہ سے یہ تبدیلی رد کر دی گئی۔ نئی تبدیلی تیار کرنے کے لیے دوبارہ پوچھیں۔",
   "admin.ask.review.discarded": "رد کر دیا گیا۔ کچھ نہیں بدلا۔",
   "admin.ask.review.blocked": "یہ تبدیلی یہاں تیار نہیں کی جا سکتی۔ صفحے کے اپنے کنٹرول استعمال کریں۔",
+  "admin.ask.review.noMatch": "اس نوڈ پر کوئی ایسی چیز نہیں جو اس تبدیلی میں بتائے گئے نام سے ملتی ہو۔ بتائیں کہ آپ کا مطلب کون سا ہے، یا صفحے کے اپنے کنٹرول استعمال کریں۔",
   "admin.ask.review.secretField": "اس تبدیلی کے لیے راز یا فائل درکار ہے۔ اسے صفحے پر درج کریں۔",
   "admin.ask.review.typeNode": "تصدیق کے لیے {node} لکھیں۔",
   "admin.ask.review.noChatConfirm": "چیٹ کے الفاظ کبھی کسی تبدیلی کی تصدیق نہیں کرتے۔ جائزہ لیں اور تصدیق کریں استعمال کریں۔",
@@ -1910,5 +1911,6 @@
   "admin.usage.usageText.scope": "پرائمری سے بیڑے کے مجموعے۔ تاریخیں UTC میں ہیں۔",
   "admin.usage.usageText.period": "{from} سے {to} (UTC) · {by}",
   "admin.palette.palette.search": "کمانڈز تلاش کریں",
-  "admin.palette.palette.hint": "اوپر اور نیچے چنتے ہیں، Enter منتخب کرتا ہے، Escape بند کرتا ہے۔"
+  "admin.palette.palette.hint": "اوپر اور نیچے چنتے ہیں، Enter منتخب کرتا ہے، Escape بند کرتا ہے۔",
+  "admin.shell.en.refusal.insecureOrigin": "کچھ نہیں بدلا: یہ صفحہ سادہ http پر کھولا گیا تھا، جہاں براؤزر پاس ورڈ کی جانچ تیار نہیں کر سکتا۔ اس نوڈ کو اس کے https پتے پر، یا نوڈ پر ہی کھولیں اور دوبارہ کوشش کریں۔"
 }

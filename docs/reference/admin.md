@@ -25,7 +25,7 @@ First run: write the config, index the workspace, then check the install, downlo
 
 | Option | Description |
 |---|---|
-| `--model` | Model name served on vLLM GB10 endpoint. |
+| `--model` | Model name served on vLLM DGX Spark endpoint. |
 | `--vllm-host` | vLLM server URL. |
 | `--draft-model` | Speculative decoding draft model name. |
 | `--agent` | Primary AI agent runner. One of: `codex`, `cline`, `continue`, `openhands`. |
@@ -38,7 +38,7 @@ Run an autonomous coding task.
 | Option | Description |
 |---|---|
 | `prompt` | Task prompt for AI agent. |
-| `--model` | Model name served on vLLM GB10 endpoint. |
+| `--model` | Model name served on vLLM DGX Spark endpoint. |
 | `--draft-model` | Speculative decoding draft model name. |
 | `--agent` | Primary AI agent runner. One of: `codex`, `cline`, `continue`, `openhands`. |
 | `--hf-token` | HuggingFace API access token. |
@@ -47,7 +47,7 @@ Run an autonomous coding task.
 
 ### `ragon-admin status`
 
-Display local GB10 hardware & agent connection status.
+Display local DGX Spark hardware & agent connection status.
 
 ### `ragon-admin index`
 
@@ -77,7 +77,7 @@ Pre-download LLM & draft model weights into local HuggingFace cache.
 | Option | Description |
 |---|---|
 | `--model` | Specific model to pre-download. |
-| `--all` | Pre-download all qualified GB10 models. |
+| `--all` | Pre-download all qualified DGX Spark models. |
 | `--tensorize`, `--no-tensorize` | Auto-convert model to tensorize format after download (default: False) |
 
 ### `ragon-admin main-model`
@@ -126,7 +126,7 @@ Manage the model server container (start, stop, remove).
 
 #### `ragon-admin server start`
 
-Launch the local model server optimized for GB10 unified memory.
+Launch the local model server optimized for DGX Spark unified memory.
 
 | Option | Description |
 |---|---|
@@ -145,8 +145,8 @@ Launch the local model server optimized for GB10 unified memory.
 | `--enable-auto-tool-choice` | Enable automatic tool choice for function calling (default: enabled) |
 | `--tool-call-parser` | Tool call parser name (default: from the model's registry recipe, e.g. hermes, qwen3_xml) |
 | `--reasoning-parser` | Reasoning-channel parser for models that emit separate thinking output (e.g. qwen3) |
-| `--moe-backend` | Mixture-of-experts kernel backend (e.g. marlin, flashinfer-b12x); GB10 requires an SM121-safe choice. |
-| `--max-num-batched-tokens` | Max tokens per batch for chunked prefill (GB10 optimization) |
+| `--moe-backend` | Mixture-of-experts kernel backend (e.g. marlin, flashinfer-b12x); the DGX Spark requires an SM121-safe choice. |
+| `--max-num-batched-tokens` | Max tokens per batch for chunked prefill (DGX Spark optimization) |
 | `--guided-decoding-backend` | Structured-outputs backend for deterministic JSON/tool calls (auto, xgrammar, guidance). Unset leaves vLLM's own default. |
 | `--tensorize`, `--no-tensorize` | Save and load model in tensorize (.tensors) format (default: False) |
 | `--docker-image` | Docker image for vLLM. Unset uses the model's own docker_image recipe entry, then the pinned default. |
@@ -606,6 +606,14 @@ Remove a user's binding of a chat identity and revoke its key.
 | `name` | The account name. |
 | `kind` | The kind of identity to bind. |
 | `identity` | The identity to bind to the account. |
+
+#### `ragon-admin node user rekey-bridges`
+
+Give the bridges bound by 0.9.9.2 new binding keys (the release installer runs it).
+
+| Option | Description |
+|---|---|
+| `--dry-run` | Only list the bindings. |
 
 #### `ragon-admin node user reset`
 
@@ -1162,11 +1170,11 @@ Print the plugs and the nodes they power.
 
 #### `ragon-admin node provision`
 
-Set up new GB10s from this one: install Ragon, the root half, the model, pairing, start (FLEET spec); re-run on paired nodes, it is the fleet update.
+Set up new DGX Sparks from this one: install Ragon, the root half, the model, pairing, start (FLEET spec); re-run on paired nodes, it is the fleet update.
 
 | Option | Description |
 |---|---|
-| `hosts` | Host names, addresses or paired nodes; none lists unprovisioned GB10s on the network. |
+| `hosts` | Host names, addresses or paired nodes; none lists unprovisioned DGX Sparks on the network. |
 | `--all` | Every paired node: the fleet update. |
 | `--user` | The account on the machines (default: this user's name) |
 | `--model` | The model each node is assigned (default: this machine's configured model) |
@@ -1400,6 +1408,40 @@ Start SearXNG on 127.0.0.1:8888 (recreates one made on Docker's default bridge).
 #### `ragon-admin searxng status`
 
 Show each search engine's state (ok, failing, suspended).
+
+### `ragon-admin advisor`
+
+Set up, check or remove the Advisor (two-box larger model).
+
+#### `ragon-admin advisor setup`
+
+Measure the link, fetch this box's half of the model, switch to text-only.
+
+| Option | Description |
+|---|---|
+| `--half` | One of: `0`, `1`. |
+| `--peer` | The other advisor box. |
+| `--keep-desktop` | Do not switch the box to text-only. |
+
+#### `ragon-admin advisor status`
+
+Show the Advisor's state.
+
+#### `ragon-admin advisor remove`
+
+Remove the Advisor; the model stays on disk.
+
+| Option | Description |
+|---|---|
+| `--purge` | Also delete the model. |
+
+#### `ragon-admin advisor text-only`
+
+Switch this box to text-only (on) or back to the desktop (off).
+
+| Option | Description |
+|---|---|
+| `state` | One of: `on`, `off`. |
 
 ### `ragon-admin google`
 
@@ -1638,6 +1680,7 @@ Set up (or update) the control plane here, the box over SSH, the tunnel, and thi
 | `--yes` | Do not ask; never wait for a sudo password. |
 | `--ssh` | Your SSH Host alias for the box, when `ssh <dns_name>` itself does not log in (remembered; never an address) |
 | `--ca-scope` | The domain the node's new CA may sign under (default: the parent of the box's name) |
+| `--narrow-ca` | Remake a wide (pre-0.9.11) CA constrained to the box's and the relay's names and reissue the certificates; every enrolled client must join again. |
 | `--box-only` | Deploy the box and stop: nothing runs on this node (no container, tunnel or sudo) |
 
 #### `ragon-admin remote status`

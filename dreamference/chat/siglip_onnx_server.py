@@ -12,9 +12,12 @@ only on the node. The server binds loopback only and sends nothing out.
 """
 
 import json
+import socket
+import sys
 from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BufferedIOBase
+from pathlib import Path
 from typing import Any, Final
 
 from dreamference.chat.sidecar_http_server import SidecarHTTPServer
@@ -39,6 +42,7 @@ __all__ = [
 ]
 
 DEFAULT_HOST: Final[str] = "127.0.0.1"
+IPV6_LOOPBACK: Final[str] = "::1"
 DEFAULT_PORT: Final[int] = 9100
 MAX_BODY_BYTES: Final[int] = 64 * 1024 * 1024
 MAX_TEXT_CHARS: Final[int] = 16_384
@@ -176,6 +180,46 @@ def serve(
     Raises:
         EmbedderError: When the host is not loopback.
     """
-    if host not in ("127.0.0.1", "::1", "localhost"):
+    if host not in (DEFAULT_HOST, IPV6_LOOPBACK, "localhost"):
         raise EmbedderError("the embedder listens on loopback only")
+    if host == IPV6_LOOPBACK:
+        server_cls: type[SidecarHTTPServer] = type(
+            "_IPv6SidecarHTTPServer", (SidecarHTTPServer,), {"address_family": socket.AF_INET6}
+        )
+        return server_cls((host, port), make_handler(backend))
     return SidecarHTTPServer((host, port), make_handler(backend))
+
+
+def main(argv: list[str]) -> int:
+    """Runs the embedder from a model folder until stopped (the LaunchDaemon's entry).
+
+    Args:
+        argv (list[str]): `--model-dir DIR` (holds `text.onnx`, `vision.onnx`, `tokenizer.json`),
+            optional `--port N`.
+
+    Returns:
+        int: The exit status; 2 for a missing, relative or incomplete model folder.
+    """
+    options = dict(zip(argv[::2], argv[1::2], strict=False))
+    model_dir = options.get("--model-dir", "")
+    if not model_dir.startswith("/"):
+        sys.stderr.write("--model-dir must be an absolute path\n")
+        return 2
+    folder = Path(model_dir)
+    files = [folder / name for name in ("text.onnx", "vision.onnx", "tokenizer.json")]
+    if not all(path.is_file() for path in files):
+        sys.stderr.write("the model folder lacks text.onnx, vision.onnx or tokenizer.json\n")
+        return 2
+    backend = OnnxSiglipBackend.load(str(files[0]), str(files[1]), str(files[2]), "siglip")
+    server = serve(backend, DEFAULT_HOST, int(options.get("--port", DEFAULT_PORT)))
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

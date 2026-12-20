@@ -1819,7 +1819,7 @@ mod tests {
 
     #[test]
     fn every_command_refuses_an_unknown_flag_and_a_stray_word() {
-        let node = Node::new("own");
+        let node = Node::new("command-arguments");
         let invocation = Invocation { bridge_commands: true, ..node.invocation() };
         let commands = [
             "serve", "init", "retool", "pair", "bind", "trust-owner", "account", "verify-signal-cli", "trust", "start", "stop", "unit",

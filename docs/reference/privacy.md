@@ -36,8 +36,8 @@ a URL, a mailbox read.
 
 - **Cloud services in the agent.**
   - There is **no cloud or vendor account**: `ragon login` and `ragon logout` talk only to the local accounts service on your own Ragon primary node ([Accounts](../nodes/accounts.md)).
-  - `cloud` and `remote-control`, which run or relay sessions on a vendor's servers, are hidden or
-    refused.
+  - `cloud`, which runs sessions on a vendor's servers, is hidden or refused. `remote-control`
+    reaches your own primary node instead, and an administrator's read-only watch of it is recorded in the audit log.
   - `/feedback`, which uploaded session logs, is removed.
   - `/voice` and `/approve`, which depend on cloud models, are hidden.
   - `/import` is hidden: its plugin step fetches marketplaces inside `ragon`'s own process, where

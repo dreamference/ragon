@@ -323,9 +323,16 @@ class MatrixHomeserver:
         if not all(cls._run(step, timeout=60).returncode == 0 for step in steps):
             LOG.error("❌ Could not start the TLS unit (systemd user units).")
             return False
+        from dreamference.remote.remote_public_certificate import RemotePublicCertificate
+
+        fingerprint = RemotePublicCertificate.fingerprint(
+            MatrixCertificateAuthority.ca_certificate()
+        )
         _say(
             "🔐 The phone must trust the homeserver's own CA (it signs only this name): "
-            f"{MatrixCertificateAuthority.ca_certificate()}"
+            f"{MatrixCertificateAuthority.ca_certificate()}\n"
+            f"   SHA-256 {fingerprint}: compare it on the phone before installing "
+            "(a join bundle carries the same CA as `matrix_ca`)."
         )
         return True
 

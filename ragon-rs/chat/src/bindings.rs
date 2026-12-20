@@ -800,4 +800,72 @@ mod tests {
         srv.abort();
         let _ = std::fs::remove_dir_all(&scratch);
     }
+
+    fn bound(chat: &str) -> Binding {
+        Binding { username: "ada".into(), key: "sk-ragon-1".into(), chat: chat.into() }
+    }
+
+    #[test]
+    fn remove_kind_drops_only_that_kinds_identities_and_counts_them() {
+        let mut bindings = Bindings::default();
+        bindings.bind("kakao", "a", bound("kakao:a"));
+        bindings.bind("kakao", "b", bound("kakao:b"));
+        bindings.bind("telegram", "1", bound("telegram:1"));
+        assert_eq!(bindings.remove_kind("kakao"), 2);
+        assert_eq!(bindings.len(), 1);
+        assert!(bindings.get("telegram", "1").is_some());
+        assert_eq!(bindings.remove_kind("kakao"), 0);
+        // The prefix includes the colon: a kind that merely starts with the same letters stays.
+        bindings.bind("telegram2", "9", bound("telegram2:9"));
+        assert_eq!(bindings.remove_kind("telegram"), 1);
+        assert!(bindings.get("telegram2", "9").is_some());
+    }
+
+    #[test]
+    fn drop_kind_rewrites_the_file_without_that_kind_and_keeps_the_others() {
+        let dir = dir();
+        let mut bindings = Bindings::default();
+        bindings.bind("kakao", "a", bound("kakao:a"));
+        bindings.bind("telegram", "1", bound("telegram:1"));
+        bindings.save(&dir).unwrap();
+        drop_kind(&dir, "kakao").unwrap();
+        let loaded = Bindings::load(&dir);
+        assert!(loaded.get("kakao", "a").is_none());
+        assert_eq!(loaded.get("telegram", "1").unwrap().key, "sk-ragon-1");
+        // Dropping a kind nobody holds is not an error and changes nothing.
+        drop_kind(&dir, "kakao").unwrap();
+        assert_eq!(Bindings::load(&dir).len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn try_load_tells_a_missing_file_from_a_corrupt_one_while_load_fails_open() {
+        let dir = dir();
+        assert!(Bindings::try_load(&dir).unwrap().is_empty(), "no file is an empty set, not an error");
+        std::fs::write(path(&dir), "{ not json").unwrap();
+        assert!(Bindings::try_load(&dir).is_err(), "a corrupt file must not read as empty");
+        std::fs::write(path(&dir), r#"{"bindings":[]}"#).unwrap();
+        assert!(Bindings::try_load(&dir).is_err(), "bindings must be an object");
+        assert!(Bindings::load(&dir).is_empty(), "the lenient load starts empty");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_malformed_entry_is_skipped_by_the_lenient_read_and_refused_by_the_kakao_read() {
+        let dir = dir();
+        std::fs::write(path(&dir), r#"{"bindings":{"telegram:1":{"username":"ada","key":"k"},"telegram:2":{"username":"bob"}}}"#).unwrap();
+        let lenient = Bindings::read(&dir, false).unwrap();
+        assert_eq!(lenient.len(), 1);
+        assert!(lenient.get("telegram", "1").is_some());
+        assert!(Bindings::read(&dir, true).is_err(), "the kakao read refuses an entry without a key");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_kakao_read_refuses_an_oversize_bindings_file() {
+        let dir = dir();
+        std::fs::write(path(&dir), vec![b' '; MAX_BINDINGS + 1]).unwrap();
+        assert!(Bindings::read(&dir, true).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

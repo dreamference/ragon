@@ -332,6 +332,7 @@ fn status(dirs: &RemoteDirs, record: &Record) -> Result<(), Failure> {
         public,
         relay,
         box_only: record.box_only,
+        ca_wide: ca::is_wide(dirs, &[dns, record.relay_name.as_deref().map(str::trim).filter(|name| !name.is_empty()).unwrap_or(dns)]),
         overlay_name: record.overlay_name.clone(),
         overlay_domain: if record.overlay_domain.is_empty() { OVERLAY_DOMAIN.into() } else { record.overlay_domain.clone() },
         tunnel: status::sidecar_word(sidecars.as_deref(), status::TUNNEL_SIDECAR),

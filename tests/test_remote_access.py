@@ -30,8 +30,11 @@ import urllib.error
 import urllib.request
 
 import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import serialization
 
 from dreamference.node import NodeServiceFile
+from dreamference.node.service_key import is_private_path
 from dreamference.remote import (
     RemoteAccess,
     RemoteBox,
@@ -122,25 +125,11 @@ def test_everything_from_netbird_is_pinned_by_digest():
 def test_the_ca_is_name_constrained_and_signs_only_what_it_may():
     assert RemoteCertificateAuthority.ensure(BOX)
     assert oct(RemoteCertificateAuthority.ca_key().stat().st_mode & 0o777) == "0o600"
-    text = subprocess.run(
-        [
-            "openssl",
-            "x509",
-            "-in",
-            str(RemoteCertificateAuthority.ca_certificate()),
-            "-noout",
-            "-text",
-        ],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-    ).stdout
-    assert (
-        "Name Constraints: critical" in text
-        and f"DNS:{BOX}" in text
-        and "netbird.selfhosted" not in text
-    )
-    assert "pathlen:0" in text
+    ca = x509.load_pem_x509_certificate(RemoteCertificateAuthority.ca_certificate().read_bytes())
+    constraints = ca.extensions.get_extension_for_class(x509.NameConstraints)
+    assert constraints.critical
+    assert [n.value for n in constraints.value.permitted_subtrees] == [BOX]
+    assert ca.extensions.get_extension_for_class(x509.BasicConstraints).value.path_length == 0
     assert RemoteCertificateAuthority.permits(BOX)
     assert RemoteCertificateAuthority.permits("mgmt." + BOX), "a name under the box's is permitted"
     assert not RemoteCertificateAuthority.permits("other.example.org")
@@ -217,6 +206,136 @@ def test_a_certificate_outside_the_constraints_does_not_verify():
     )
 
 
+def _wide_constraints(cls, _names):
+    return "critical,permitted;DNS:example.org,permitted;DNS:netbird.selfhosted"
+
+
+def _make_wide_ca(monkeypatch, names):
+    with monkeypatch.context() as wide:
+        wide.setattr(RemoteCertificateAuthority, "constraints", classmethod(_wide_constraints))
+        assert RemoteCertificateAuthority.ensure(names)
+
+
+@needs_openssl
+def test_the_wide_ca_report_fires_on_an_old_ca_and_not_on_a_new_one(monkeypatch):
+    assert not RemoteCertificateAuthority.is_wide([BOX]), "no CA, nothing to report"
+    _make_wide_ca(monkeypatch, [BOX])
+    assert RemoteCertificateAuthority.is_wide([BOX])
+    assert f"ragon-admin remote setup {BOX} --narrow-ca" in RemoteCertificateAuthority.wide_notice(
+        BOX
+    )
+
+
+@needs_openssl
+def test_a_narrow_ca_is_not_wide_in_any_order_or_case():
+    assert RemoteCertificateAuthority.ensure([BOX, "edge.example.org"])
+    assert not RemoteCertificateAuthority.is_wide(["EDGE.example.org", BOX])
+    assert RemoteCertificateAuthority.is_wide([BOX])
+
+
+def _permitted(path):
+    ca = x509.load_pem_x509_certificate(pathlib.Path(path).read_bytes())
+    constraints = ca.extensions.get_extension_for_class(x509.NameConstraints).value
+    return [n.value for n in constraints.permitted_subtrees or [] if isinstance(n, x509.DNSName)]
+
+
+@needs_openssl
+def test_rotating_narrows_the_ca_keeps_the_key_private_and_the_leaf_chains_to_it(monkeypatch):
+    _make_wide_ca(monkeypatch, [BOX])
+    old_key = RemoteCertificateAuthority.ca_key().read_bytes()
+    assert RemoteCertificateAuthority.rotate([BOX])
+    assert _permitted(RemoteCertificateAuthority.ca_certificate()) == [BOX]
+    assert RemoteCertificateAuthority.ca_key().read_bytes() != old_key
+    assert not RemoteCertificateAuthority.is_wide([BOX])
+    folder = RemoteCertificateAuthority.ca_key().parent
+    if os.name == "nt":  # chmod is a no-op on NTFS: the owner-only ACL is the check there
+        assert is_private_path(RemoteCertificateAuthority.ca_key())
+        assert is_private_path(folder)
+    else:
+        assert oct(RemoteCertificateAuthority.ca_key().stat().st_mode & 0o777) == "0o600"
+        assert oct(folder.stat().st_mode & 0o777) == "0o700"
+    assert not [p for p in folder.iterdir() if p.suffix == ".new"]
+    certificate, _ = RemoteCertificateAuthority.issue("control-plane", [BOX])
+    verified = subprocess.run(
+        [
+            "openssl",
+            "verify",
+            "-CAfile",
+            str(RemoteCertificateAuthority.ca_certificate()),
+            str(certificate),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    assert verified.returncode == 0, verified.stdout + verified.stderr
+
+
+@needs_openssl
+def test_a_rotation_that_cannot_be_made_keeps_the_old_pair_and_leaves_nothing(monkeypatch):
+    _make_wide_ca(monkeypatch, [BOX])
+    before = (
+        RemoteCertificateAuthority.ca_certificate().read_bytes(),
+        RemoteCertificateAuthority.ca_key().read_bytes(),
+    )
+    monkeypatch.setattr(
+        RemoteCertificateAuthority,
+        "_make",
+        classmethod(lambda cls, hosts, key, certificate: (key.write_text("half"), False)[1]),
+    )
+    assert not RemoteCertificateAuthority.rotate([BOX])
+    assert (
+        RemoteCertificateAuthority.ca_certificate().read_bytes(),
+        RemoteCertificateAuthority.ca_key().read_bytes(),
+    ) == before
+    assert not list(RemoteCertificateAuthority.ca_key().parent.glob("*.new"))
+
+
+@needs_openssl
+def test_an_interrupted_rotation_never_leaves_a_key_without_its_certificate(monkeypatch):
+    # Killed before the key moved: both new files sit beside the untouched old pair.
+    _make_wide_ca(monkeypatch, [BOX])
+    folder = RemoteCertificateAuthority.ca_key().parent
+    before = (
+        RemoteCertificateAuthority.ca_certificate().read_bytes(),
+        RemoteCertificateAuthority.ca_key().read_bytes(),
+    )
+    (folder / "ca.key.new").write_text("half")
+    (folder / "ca.crt.new").write_text("half")
+    assert RemoteCertificateAuthority.ensure([BOX])
+    assert not list(folder.glob("*.new"))
+    assert (
+        RemoteCertificateAuthority.ca_certificate().read_bytes(),
+        RemoteCertificateAuthority.ca_key().read_bytes(),
+    ) == before
+
+    # Killed between the two moves: the new key is in place, its certificate still `.new`.
+    narrow_key, narrow_certificate = folder / "narrow.key", folder / "narrow.crt"
+    assert RemoteCertificateAuthority._make([BOX], narrow_key, narrow_certificate)
+    narrow_key.replace(RemoteCertificateAuthority.ca_key())
+    narrow_certificate.replace(folder / "ca.crt.new")
+    assert not RemoteCertificateAuthority._pair_matches(
+        RemoteCertificateAuthority.ca_certificate(), RemoteCertificateAuthority.ca_key()
+    ), "the torn state"
+    assert RemoteCertificateAuthority.ensure([BOX])
+    assert RemoteCertificateAuthority._pair_matches(
+        RemoteCertificateAuthority.ca_certificate(), RemoteCertificateAuthority.ca_key()
+    )
+    assert not list(folder.glob("*.new"))
+    assert not RemoteCertificateAuthority.is_wide([BOX])
+
+    # A stray new certificate that is not the key's is dropped, never moved in.
+    stray_key, stray_certificate = folder / "stray.key", folder / "stray.crt"
+    assert RemoteCertificateAuthority._make([BOX], stray_key, stray_certificate)
+    stray_certificate.replace(folder / "ca.crt.new")
+    stray_key.unlink()
+    assert RemoteCertificateAuthority.rotate([BOX])
+    assert RemoteCertificateAuthority._pair_matches(
+        RemoteCertificateAuthority.ca_certificate(), RemoteCertificateAuthority.ca_key()
+    )
+    assert not list(folder.glob("*.new"))
+
+
 def test_an_existing_ca_is_kept(monkeypatch):
     RemoteCertificateAuthority.ca_key().parent.mkdir(parents=True)
     RemoteCertificateAuthority.ca_key().write_text("key", encoding="utf-8")
@@ -262,13 +381,43 @@ def _openssl_says(monkeypatch, out, code=0):
     return calls
 
 
-def test_permits_reads_only_the_dns_entries_of_a_ca_openssl_could_read(monkeypatch):
-    head = "X509v3 Name Constraints: critical\n    Permitted:\n"
-    _openssl_says(monkeypatch, head + "      DNS:.example.org\n")
+def _ca_with(monkeypatch, subtrees):
+    """A CA whose name constraints are `subtrees` (or no CA when None), read from a real file."""
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "ca")])
+    now = datetime.datetime.now(datetime.UTC)
+    builder = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(1)
+        .not_valid_before(now)
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+    )
+    if subtrees is not None:
+        builder = builder.add_extension(
+            x509.NameConstraints(permitted_subtrees=subtrees, excluded_subtrees=None), critical=True
+        )
+    path = pathlib.Path(os.environ.get("TMPDIR", "/tmp")) / f"ca-{os.getpid()}-{id(subtrees)}.pem"
+    path.write_bytes(builder.sign(key, hashes.SHA256()).public_bytes(serialization.Encoding.PEM))
+    monkeypatch.setattr(RemoteCertificateAuthority, "ca_certificate", classmethod(lambda cls: path))
+    return path
+
+
+def test_permits_reads_only_the_dns_entries_of_a_ca_openssl_could_read(monkeypatch, tmp_path):
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    _ca_with(monkeypatch, [x509.DNSName(".example.org")])
     assert RemoteCertificateAuthority.permits("relay.example.org"), "a leading dot is a domain"
-    _openssl_says(monkeypatch, head + "      URI:.example.org\n")
+    _ca_with(monkeypatch, [x509.UniformResourceIdentifier(".example.org")])
     assert not RemoteCertificateAuthority.permits("relay.example.org"), "a URI is not a DNS name"
-    _openssl_says(monkeypatch, head + "      DNS:example.org\n", code=1)
+    monkeypatch.setattr(
+        RemoteCertificateAuthority, "ca_certificate", classmethod(lambda cls: tmp_path / "none")
+    )
     assert not RemoteCertificateAuthority.permits("relay.example.org")
 
 
@@ -1403,6 +1552,69 @@ def test_setup_wants_a_dns_name(seams, name):
     assert seams == []
 
 
+UNSAFE_HOSTS = [
+    ("ragon-ab.netbird.selfhosted", "starts with ragon-"),
+    ("mightling-ab.example.org", "starts with ragon- or mightling-"),
+    ("netbird.selfhosted", "is the overlay domain"),
+    ("vpn.netbird.selfhosted", "lies under the overlay domain"),
+    ("VPN.NetBird.Selfhosted.", "lies under the overlay domain"),
+    ("b\u00fccher.netbird.selfhosted", "lies under the overlay domain"),
+    ("xn--bcher-kva.netbird.selfhosted", "lies under the overlay domain"),
+    ("203.0.113.7", "IP address"),
+    ("2001:db8::1", "IP address"),
+    ("[2001:db8::1]", "IP address"),
+    ("localhost", "single label"),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("host,rule", UNSAFE_HOSTS)
+def test_an_unsafe_management_host_is_refused_by_setup_naming_its_rule(seams, capsys, host, rule):
+    assert RemoteAccess._setup_inputs(host, None, None) == (None, 2)
+    out = capsys.readouterr().out
+    assert (rule in out and "Nothing was set up" in out) or "is not a DNS name" in out
+    assert seams == []
+
+
+@pytest.mark.parametrize("host,rule", UNSAFE_HOSTS[:8])
+def test_the_one_host_rule_names_each_rule(host, rule):
+    assert rule in (RemoteSettings.unsafe_host_reason(host) or "")
+
+
+def test_the_one_host_rule_knows_the_bundles_own_overlay_domain():
+    assert "lies under the overlay domain mesh.example.org" in RemoteSettings.unsafe_host_reason(
+        "hub.mesh.example.org", ("mesh.example.org",)
+    )
+    assert "lies above the overlay domain mesh.example.org" in RemoteSettings.unsafe_host_reason(
+        "example.org", ("mesh.example.org.",)
+    )
+    for good in (
+        "relay.example.org",
+        "Relay.Example.Org.",
+        "remote.dreamference.ai",
+        "b\u00fccher.example.org",
+    ):
+        assert RemoteSettings.unsafe_host_reason(good, ("mesh.example.org",)) is None, good
+
+
+def test_the_relay_name_and_the_bundle_refuse_the_same_hosts(monkeypatch, capsys):
+    monkeypatch.setattr(RemoteSettings, "read", classmethod(lambda cls: {"dns_name": BOX}))
+    assert RemoteAccess.certificate_relay(name="relay.netbird.selfhosted") == 2
+    assert "lies under the overlay domain" in capsys.readouterr().out
+    minted = []
+    monkeypatch.setattr(
+        RemoteControlPlane, "setup_key", classmethod(lambda cls, *a, **k: minted.append(a))
+    )
+    for dns_name, rule in (
+        ("hub.netbird.selfhosted", "lies under"),
+        ("203.0.113.7", "IP address"),
+    ):
+        record = {"dns_name": dns_name, "overlay_name": "ragon-ab.netbird.selfhosted"}
+        assert RemoteAccess.bundle(record, "t", "ab", "c") is None
+        out = capsys.readouterr().out
+        assert "management host" in out and rule in out and "no bundle was made" in out
+    assert minted == [], "no setup key was minted for a refused host"
+
+
 def test_setup_refuses_on_a_machine_that_is_not_a_node(seams, monkeypatch):
     monkeypatch.setattr(RemoteAccess, "_node_id", classmethod(lambda cls: None))
     assert RemoteAccess.setup(BOX, yes=True) == 1 and seams == []
@@ -1855,6 +2067,7 @@ def test_a_bundle_carries_names_the_ca_and_a_fresh_key(monkeypatch):
     (tls / "web-ca.pem").write_text("web certificate", encoding="utf-8")
     bundle = RemoteAccess.bundle(RemoteSettings.read(), "tok", NODE_ID, "laptop")
     assert (bundle["gate_ca"], bundle["web_ca"]) == ("gate certificate", "web certificate")
+    assert bundle["matrix_ca"] == "" and bundle["matrix_ca_fingerprint"] == ""
     assert bundle["setup_key"] == "KEY for client laptop" and bundle["node"] == NODE_ID
     assert bundle["management_url"] == "https://relay.example.org:443"
     assert bundle["relay"] == "rels://relay.example.org:33080"
@@ -3073,3 +3286,24 @@ def test_the_new_ca_permits_only_the_control_plane_and_the_relay_hosts():
         "ragon-1.netbird.selfhosted",
     ):
         assert not RemoteCertificateAuthority.permits(name), name
+
+
+def test_a_bundle_carries_the_matrix_ca_and_its_fingerprint(monkeypatch):
+    from dreamference.chat.matrix_certificate_authority import MatrixCertificateAuthority
+    from dreamference.remote.remote_public_certificate import RemotePublicCertificate
+
+    _set_up()
+    monkeypatch.setattr(
+        RemoteControlPlane,
+        "setup_key",
+        classmethod(lambda cls, d, t, n, ephemeral=False: "KEY"),
+    )
+    RemoteCertificateAuthority.ca_certificate().parent.mkdir(parents=True, exist_ok=True)
+    RemoteCertificateAuthority.ca_certificate().write_text("remote ca", encoding="utf-8")
+    assert MatrixCertificateAuthority.ensure_ca(["remote-node.example.org"])
+    bundle = RemoteAccess.bundle(RemoteSettings.read(), "tok", NODE_ID, "phone")
+    assert bundle["matrix_ca"] == MatrixCertificateAuthority.ca_certificate().read_text()
+    assert bundle["matrix_ca_fingerprint"] == RemotePublicCertificate.fingerprint(
+        MatrixCertificateAuthority.ca_certificate()
+    )
+    assert len(bundle["matrix_ca_fingerprint"]) == 64

@@ -72,9 +72,10 @@ def test_parameters_the_engine_rejects_are_removed_with_a_note():
 
 
 def test_the_session_key_reaches_the_engine():
-    """ragon-serve binds a conversation's session by `prompt_cache_key` (M4 §1); dropping it cost
-    every phone call a full re-read of its prompt on a shared node."""
-    body = json.dumps({"model": "m", "prompt_cache_key": "thread-1", "store": False, "input": []}).encode()
+    """The engine binds a conversation's session by `prompt_cache_key`; dropping it cost a full re-read."""
+    body = json.dumps(
+        {"model": "m", "prompt_cache_key": "thread-1", "store": False, "input": []}
+    ).encode()
     cleaned, note = Compat.sanitize("/v1/responses", body)
     assert json.loads(cleaned)["prompt_cache_key"] == "thread-1"
     assert "prompt_cache_key" not in (note or "")
