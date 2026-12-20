@@ -43,18 +43,30 @@ def test_list_is_admin_only_and_newest_first(tmp_path):
 
 
 def test_entries_older_than_thirty_days_are_hidden_and_purged(tmp_path):
+    thirty_days = 30 * DAY  # fixed: a retention change must fail this test
     clock = Clock()
+    path = tmp_path / fs.FEEDBACK_FILE
+    store = fs.FeedbackStore(tmp_path, clock)
+    old = store.submit("u1", "ann", "old")
+    clock.now += thirty_days - 1
+    assert [e["id"] for e in store.list(ADMIN)] == [old]  # visible just before expiry
+    clock.now += 2  # now 30 days and 1 second old
+    assert store.list(ADMIN) == []  # read-time filtering hides it ...
+    assert [e["id"] for e in json.loads(path.read_text())] == [old]  # ... while it stays on disk
+    assert store.purge() == 1  # purge removes it from the file
+    assert json.loads(path.read_text()) == []
+    assert store.purge() == 0
+
+
+def test_submit_drops_expired_entries_from_the_file(tmp_path):
+    clock = Clock()
+    path = tmp_path / fs.FEEDBACK_FILE
     store = fs.FeedbackStore(tmp_path, clock)
     store.submit("u1", "ann", "old")
-    clock.now += fs.FEEDBACK_DAYS * DAY + 1
+    clock.now += 30 * DAY + 1
     fresh = store.submit("u2", "bob", "new")
+    assert [e["id"] for e in json.loads(path.read_text())] == [fresh]
     assert [e["id"] for e in store.list(ADMIN)] == [fresh]
-    stored = json.loads((tmp_path / fs.FEEDBACK_FILE).read_text())
-    assert [e["id"] for e in stored] == [fresh]  # submit itself dropped the old one
-    clock.now += fs.FEEDBACK_DAYS * DAY + 1
-    assert store.purge() == 1
-    assert store.purge() == 0
-    assert store.list(ADMIN) == []
 
 
 def test_entry_cap_keeps_the_newest(tmp_path, monkeypatch):
