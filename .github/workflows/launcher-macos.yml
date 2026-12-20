@@ -15,6 +15,11 @@ on:
     paths:
       - "ragon-rs/**"
       - "codex-patches/**"
+      - "codex"
+      - ".gitmodules"
+      - "dreamference/runner/**"
+      - "setup.py"
+      - "pyproject.toml"
       - ".github/workflows/launcher-macos.yml"
   push:
     branches: [main]
@@ -27,8 +32,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: launcher-macos-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   launcher:

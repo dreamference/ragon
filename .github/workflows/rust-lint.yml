@@ -6,6 +6,16 @@ name: Rust lint
 
 on:
   pull_request:
+    paths:
+      - "ragon-web-rs/**"
+      - "ragon-code-rs/**"
+      - "ragon-docs-rs/**"
+      - "ragon-rs/airgapped/**"
+      - "ragon-rs/safegit/**"
+      - ".cargo/**"
+      - "**/rustfmt.toml"
+      - "**/clippy.toml"
+      - ".github/workflows/rust-lint.yml"
   push:
     branches: [main]
 
@@ -13,8 +23,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: rust-lint-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   lint:

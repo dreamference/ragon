@@ -11,14 +11,18 @@ name: rel11 Windows sidecars
 on:
   push:
     branches: ["rel11/**"]
+    paths:
+      - "ragon-rs/supervisor/**"
+      - "ragon-rs/node-package/**"
+      - "ragon-rs/search-service/**"
+      - "ragon-rs/airgapped/**"
+      - "ragon-rs/Cargo.toml"
+      - ".cargo/**"
+      - ".github/workflows/rel11-windows-sidecars.yml"
   workflow_dispatch:
 
 permissions:
   contents: read
-
-concurrency:
-  group: rel11-windows-sidecars-${{ github.ref }}
-  cancel-in-progress: true
 
 jobs:
   sidecars:
@@ -64,10 +68,9 @@ jobs:
           cargo --version
       - name: Sidecar crates
         shell: powershell
-        env:
-          # Kept between runs (outside the checkout), so a run after the first builds incrementally.
-          CARGO_TARGET_DIR: ${{ runner.workspace }}\..\target-rel11
         run: |
+          # Keep the incremental target outside the checkout between runs.
+          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_WORKSPACE '..\target-rel11'
           # ragon-rs/Cargo.toml is the launcher's package (built only in the Codex export), not a
           # workspace root: cargo walking up from a sidecar crate or from a path dependency such as
           # ../airgapped stops there. Moved aside in this checkout only, each crate is its own root.
