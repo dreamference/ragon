@@ -96,7 +96,9 @@ class AdvisorService:
         """Prints the state. 0 healthy, 1 set up but not answering, 3 not set up."""
         state = AdvisorState.read(self.env.root)
         if not state.installed:
-            self.say("Advisor (Preview): not set up. Run: ragon-admin advisor setup --half {0,1} --peer NAME")
+            self.say(
+                "Advisor (Preview): not set up. Run: ragon-admin advisor setup --half {0,1} --peer NAME"
+            )
             if self.store.present():
                 self.say("model: present (kept from an earlier setup)")
             return 3
