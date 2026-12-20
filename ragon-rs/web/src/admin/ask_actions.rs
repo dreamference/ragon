@@ -1012,6 +1012,18 @@ mod tests {
     use crate::policy::Policy;
 
     #[test]
+    fn both_node_pickers_bind_independently() {
+        let catalogue = &Policy::embedded().admin_actions;
+        let nodes = [
+            super::super::NodeInfo { id: "n1".into(), name: "primary".into() },
+            super::super::NodeInfo { id: "n2".into(), name: "member".into() },
+        ];
+        let picks = |inputs: Value| picked_nodes(catalogue, "node.power-config.node", &inputs, &nodes).unwrap();
+        assert_eq!(picks(json!({ "name": "member" })), BTreeMap::from([("name".into(), "n2".into())]));
+        assert_eq!(picks(json!({ "name": "member", "via": "n1" })), BTreeMap::from([("name".into(), "n2".into()), ("via".into(), "n1".into())]));
+    }
+
+    #[test]
     fn credentials_are_refused_and_ordinary_requests_pass() {
         for bad in [
             "use this token ghp_abcdefghijklmnopqrstuvwxyz0123 to set it up",

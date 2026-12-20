@@ -807,6 +807,20 @@ async fn renaming_the_picked_member_invalidates_its_review() {
     assert_eq!(runs(&env), 0);
 }
 
+#[tokio::test]
+async fn ambiguous_node_picks_require_a_new_review() {
+    let env = env("ambiguous-picked-member", true).await;
+    let inputs = json!({ "name": "attic" });
+    let spec = review("Remove node attic without wiping.", N1, "node.remove", inputs.clone());
+    let card = reviewed(&env, &spec).await;
+    env.server.admin.set_parts(|parts| parts.fleet = fleet("attic", "attic", N1));
+    let (status, body) = send(&env, &ask_run(N1, "node.remove", inputs, 1, &ticket(&card), Some("attic"))).await;
+    assert_eq!((status, refused(&body).as_str()), (StatusCode::CONFLICT, "ask_stale"));
+    let (status, body) = send(&env, &spec).await;
+    assert_eq!((status, refused(&body).as_str()), (StatusCode::CONFLICT, "ask_stale"));
+    assert_eq!(runs(&env), 0);
+}
+
 // Administrators only, live; the accounts-off owner at the node itself keeps the node-name rule.
 
 #[tokio::test]
