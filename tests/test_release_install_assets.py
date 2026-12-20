@@ -7,6 +7,7 @@ the real workflows.
 """
 
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -126,7 +127,6 @@ def test_the_desktop_job_builds_a_deb_for_each_architecture_install_sh_looks_for
     ],
 )
 def test_a_required_deb_is_found_under_the_prerelease_spelling(tmp_path, version, name):
-    import subprocess
     import sys
 
     (tmp_path / "art").mkdir()
@@ -154,20 +154,52 @@ def test_a_required_deb_is_found_under_the_prerelease_spelling(tmp_path, version
     assert bad.returncode == 1 and "arm64" in bad.stdout
 
 
-def test_the_deb_requirements_follow_the_inputs_that_build_them():
-    """The desktop job needs build_desktop and build_ragon (amd64 also build_clients): a release without
-    them must not require a deb it never builds."""
+def _required_debs(desktop: str, ragon: str, clients: str, runner: str) -> list[str]:
+    """Run the gate's deb block under bash with the inputs filled in; return the --require flags it adds."""
     flags = _asset_check_flags()
-    guard = re.search(
-        r'if \[\[ "\$\{\{ inputs\.build_desktop \}\}" == "true" && "\$\{\{ inputs\.build_ragon \}\}" == "true" \]\]; then(.*?)\n\s*fi\n',
-        flags,
-        re.S,
-    )
-    assert guard, "the deb requirements must sit under a build_desktop && build_ragon guard"
-    assert 'ragon_${VERSION}_arm64.deb' in guard.group(1)
-    assert 'ragon_${VERSION}_amd64.deb' in guard.group(1)
-    assert "inputs.build_clients" in guard.group(1)
-    outside = flags.replace(guard.group(0), "")
-    assert "_arm64.deb" not in outside and "_amd64.deb" not in outside
+    start = flags.index('if [[ "${{ inputs.build_desktop }}"')
+    end = flags.index("flags+=(--require \"ragon-engine-macos", start)
+    block = flags[start:end]
+    for name, value in (
+        ("build_desktop", desktop),
+        ("build_ragon", ragon),
+        ("build_clients", clients),
+        ("desktop_runner", runner),
+    ):
+        block = block.replace("${{ inputs." + name + " }}", value)
+    script = 'VERSION=1.2.3\nflags=()\n' + block + '\nprintf "%s\\n" "${flags[@]}"\n'
+    out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True).stdout
+    return [f for f in out.split() if f.endswith(".deb")]
+
+
+ARM, X86 = "ubuntu-24.04-arm", "ubuntu-24.04"
+
+
+@pytest.mark.parametrize(
+    "desktop,ragon,clients,runner,expected",
+    [
+        ("true", "true", "false", ARM, ["ragon_1.2.3_arm64.deb"]),
+        ("true", "true", "true", ARM, ["ragon_1.2.3_arm64.deb", "ragon_1.2.3_amd64.deb"]),
+        ("true", "true", "false", X86, ["ragon_1.2.3_amd64.deb"]),
+        ("true", "true", "true", X86, ["ragon_1.2.3_amd64.deb"]),
+        ("false", "true", "true", ARM, []),
+        ("true", "false", "true", X86, []),
+    ],
+)
+def test_the_deb_requirements_follow_the_debs_the_matrix_builds(
+    desktop, ragon, clients, runner, expected
+):
+    assert _required_debs(desktop, ragon, clients, runner) == expected
+
+
+def test_the_desktop_matrix_takes_its_architecture_from_the_runner_and_never_builds_amd64_twice():
     desktop = _release_build_jobs()["desktop"]
     assert "inputs.build_desktop && inputs.build_ragon" in desktop["if"]
+    include = desktop["strategy"]["matrix"]["include"]
+    # No leg is hard-wired to arm64: the primary leg's arch is derived from desktop_runner ...
+    assert '"arch":"arm64"' not in include
+    assert "endsWith(inputs.desktop_runner, '-arm')" in include
+    # ... and the x86-64 client leg is only added beside an arm64 primary leg.
+    extra = include[include.index("(inputs.build_clients"):]
+    assert extra.startswith("(inputs.build_clients && endsWith(inputs.desktop_runner, '-arm'))")
+    assert include.count('"arch":"amd64","runner":"ubuntu-24.04"') == 1
