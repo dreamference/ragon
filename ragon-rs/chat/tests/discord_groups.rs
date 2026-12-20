@@ -298,12 +298,14 @@ mod group_suite;
 
 #[tokio::test]
 async fn the_shared_group_suite_runs_through_the_discord_adapter() {
-    let dir = scratch("suite");
-    let (_, api) = stand_in().await;
-    let (tx, rx) = mpsc::unbounded_channel();
-    let mut events = Events::new(api, dir.clone(), tx, None).with_groups(Some(BOT.to_owned()));
-    for msg in [tag("99", "hello"), tag("99", "hello"), post("43", "chatter", &[]), tag("99", "question"), tag("43", "task"), tag("99", "yes"), tag("43", "yes")] {
-        events.handle("MESSAGE_CREATE", &msg).await;
+    for answers_link in [false, true] {
+        let dir = scratch(if answers_link { "suite-answers" } else { "suite-production" });
+        let (_, api) = stand_in().await;
+        let (tx, rx) = mpsc::unbounded_channel();
+        let mut events = Events::new(api, dir.clone(), tx, None).with_groups(Some(BOT.to_owned()));
+        for msg in [tag("99", "hello"), tag("99", "hello"), post("43", "chatter", &[]), tag("99", "question"), tag("43", "task"), tag("99", "yes"), tag("43", "yes")] {
+            events.handle("MESSAGE_CREATE", &msg).await;
+        }
+        group_suite::verify(&dir, &format!("discord:{CHANNEL}"), "43", rx, answers_link).await;
     }
-    group_suite::verify(&dir, &format!("discord:{CHANNEL}"), "43", rx).await;
 }

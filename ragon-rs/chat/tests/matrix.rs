@@ -266,7 +266,8 @@ async fn a_room_with_a_third_member_or_encryption_is_left() {
     let (dir, config) = setup("crowd", &root);
     let (hub, mut inbound) = mpsc::unbounded_channel();
     let (syncer, _) = ragon_chat::matrix::pair_for_tests(MatrixApi::new(&root, "bot-token"), dir, BOT, hub);
-    let mut crowded = message("!crowd:x", OWNER, "hello all");
+    let mut crowded = message("!crowd:x", OWNER, "tagged question");
+    crowded["rooms"]["join"]["!crowd:x"]["timeline"]["events"][0]["content"]["m.mentions"] = json!({"user_ids": [BOT]});
     crowded["rooms"]["join"]["!crowd:x"]["summary"]["m.joined_member_count"] = json!(3);
     syncer.handle(&config, &crowded, false).await;
     let mut encrypted = message("!enc:x", OWNER, "secret");

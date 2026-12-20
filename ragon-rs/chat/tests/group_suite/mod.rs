@@ -39,10 +39,13 @@ fn link(thread: &'static str) -> (AgentHandle, Calls, mpsc::UnboundedReceiver<(V
 }
 
 /// Drive messages actually emitted by the adapter, in arrival order, through both hub links.
-pub async fn verify(dir: &Path, chat: &str, member: &str, mut input: mpsc::UnboundedReceiver<Inbound>) {
+pub async fn verify(dir: &Path, chat: &str, member: &str, mut input: mpsc::UnboundedReceiver<Inbound>, answers_link: bool) {
     let (node, work, mut decisions) = link("work");
     let (ask, questions, _) = link("ask");
-    let mut hub = Hub::new(HubConfig::new(dir.into()), node, Box::new(|| false)).with_answers_link(ask);
+    let mut hub = Hub::new(HubConfig::new(dir.into()), node, Box::new(|| false));
+    if answers_link {
+        hub = hub.with_answers_link(ask);
+    }
     let (tx, mut shown) = mpsc::unbounded_channel();
     hub.add_adapter(chat.split_once(':').unwrap().0, tx);
     for _ in 0..2 {
@@ -62,21 +65,27 @@ pub async fn verify(dir: &Path, chat: &str, member: &str, mut input: mpsc::Unbou
     // Untagged chatter preceding the stranger's question must have produced no inbound.
     hub.on_inbound(input.try_recv().unwrap()).await;
     assert!(work.lock().unwrap().is_empty());
-    assert_eq!(hub.turn_role("ask"), Some(Role::AnswersOnly));
-    {
-        let calls = questions.lock().unwrap();
-        assert_eq!(calls[0], ("thread/start".into(), json!({"prompt":"ask"})));
-        assert_eq!(calls[1].1["input"][0]["text"], "question");
+    if answers_link {
+        assert_eq!(hub.turn_role("ask"), Some(Role::AnswersOnly));
+        {
+            let calls = questions.lock().unwrap();
+            assert_eq!(calls[0], ("thread/start".into(), json!({"prompt":"ask"})));
+            assert_eq!(calls[1].1["input"][0]["text"], "question");
+        }
+        let item = json!({"type":"agentMessage","id":"message","text":"group answer","phase":"final_answer"});
+        hub.on_event(json!({"method":"item/completed","params":{"threadId":"ask","turnId":"turn","item":item}}))
+            .await;
+        hub.on_event(json!({"method":"turn/completed","params":{"threadId":"ask","turn":{"id":"turn","status":"completed","items":[]}}}))
+            .await;
+        assert!(
+            std::iter::from_fn(|| shown.try_recv().ok())
+                .any(|out| matches!(out, Outbound::Message { chat: key, markdown } if key == chat && markdown == "group answer"))
+        );
+    } else {
+        assert!(questions.lock().unwrap().is_empty());
+        assert!(hub.turn_role("ask").is_none());
+        assert!(shown.try_recv().is_err());
     }
-    let item = json!({"type":"agentMessage","id":"message","text":"group answer","phase":"final_answer"});
-    hub.on_event(json!({"method":"item/completed","params":{"threadId":"ask","turnId":"turn","item":item}}))
-        .await;
-    hub.on_event(json!({"method":"turn/completed","params":{"threadId":"ask","turn":{"id":"turn","status":"completed","items":[]}}}))
-        .await;
-    assert!(
-        std::iter::from_fn(|| shown.try_recv().ok())
-            .any(|out| matches!(out, Outbound::Message { chat: key, markdown } if key == chat && markdown == "group answer"))
-    );
 
     hub.on_inbound(input.try_recv().unwrap()).await;
     assert_eq!(hub.turn_role("work"), Some(Role::Member));
