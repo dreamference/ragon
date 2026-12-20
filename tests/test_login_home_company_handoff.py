@@ -1,7 +1,13 @@
 """The company sign-in of a secondary home (audit row 92): the page shows a code and the main server's
 link, then polls the home-only session route until the approved session arrives. A poll of the
 primary-only /auth/enterprise/session (a home never holds that session) would leave the person with a
-code and no sign-in. Runs the shipped login.js in a bare node sandbox (tests/login_home_driver.js)."""
+code and no sign-in. Runs the shipped login.js in a bare node sandbox (tests/login_home_driver.js).
+
+Scope: this guards the page's client flow only. The driver supplies the device code and the tokens, so it
+does not prove the packaged desktop, the provider approval or the identity the live app-server reports on the
+secondary. That proof is a kit smoke (company-only account, desktop on a secondary, provider approval in the
+home browser, then GET /auth/enterprise/session on the secondary shows the expected identity); it is not
+claimed here and stays open for a GO."""
 
 import json
 import shutil
@@ -48,3 +54,21 @@ def test_a_page_that_is_not_a_home_goes_to_the_provider_and_never_starts_a_code(
     seen = run(LOGIN, "primary")
     assert "POST /auth/enterprise/start" in seen["calls"]
     assert not any("/home/" in c for c in seen["calls"])
+
+
+ROUTES = ROOT / "ragon-rs" / "web" / "src" / "enterprise.rs"
+
+
+def test_every_route_the_driver_answers_is_registered_by_the_server_with_the_same_method():
+    """The driver's stand-in server must not drift from the real one: each route it answers is a route the web
+    crate registers, with the verb login.js uses (mode is a GET, the rest are POSTs)."""
+    rust = ROUTES.read_text()
+    for path, verb in [
+        ("/auth/enterprise/mode", "get"),
+        ("/auth/enterprise/home/start", "post"),
+        ("/auth/enterprise/home/session", "post"),
+        ("/auth/enterprise/session", "post"),
+        ("/auth/enterprise/start", "post"),
+    ]:
+        assert f'.route("{path}", {verb}(' in rust, path
+        assert f'"{path}"' in DRIVER.read_text(), path
