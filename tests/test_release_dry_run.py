@@ -310,3 +310,19 @@ def test_desktop_release_runs_electron_tests_with_the_staged_launcher() -> None:
     )
     lines = step["run"].splitlines()
     assert lines.index('test -x "$RAGON_REAL_BIN"') < lines.index("npm test")
+
+
+def test_the_desktop_job_runs_every_admin_e2e_mjs_suite() -> None:
+    """Admin .e2e.mjs suites match neither Vitest nor Playwright; only a `node --test` step runs them."""
+    steps = yaml.safe_load((WORKFLOWS / "release-build.yml").read_text())["jobs"]["desktop"]["steps"]
+    ui = ROOT / "desktop" / "ui"
+    on_disk = {p.relative_to(ui / "src").as_posix() for p in (ui / "src" / "admin").rglob("*.e2e.mjs")}
+    assert on_disk
+    runs = [
+        s["run"]
+        for s in steps
+        if s.get("working-directory") == "desktop/ui" and "node --test" in s.get("run", "")
+    ]
+    assert len(runs) == 1
+    listed = set(re.findall(r"src/(\S+\.e2e\.mjs)", runs[0]))
+    assert listed == on_disk
