@@ -5,7 +5,8 @@
 //! afterwards. Nothing in the path is a stand-in.
 //!
 //! It needs a built Chromium and the `playwright` node module, so it is `#[ignore]`d in a plain
-//! `cargo test` and run by the release check with `--ignored`; once asked for, a missing piece
+//! `cargo test` and run with `--ignored` by the "Test the web pages in a real browser" step of
+//! `.github/workflows/release-build.yml`; once asked for, a missing piece
 //! fails it, it never skips:
 //!   RAGON_BROWSER_E2E_MODULES=<dir with node_modules/playwright, e.g. desktop/electron>
 //!   [RAGON_BROWSER_E2E_NODE=<node>] [RAGON_BROWSER_E2E_PYTHON=<python3>] [CHROMIUM_EXECUTABLE=<path>]

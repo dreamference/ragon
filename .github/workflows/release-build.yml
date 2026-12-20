@@ -501,6 +501,21 @@ jobs:
           CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
           CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
             ~/.cargo/bin/cargo test --release -p ragon-image-search -p ragon-names -p ragon-profile -p ragon-search-service
+      # The sign-in and Account pages in a real Chromium against a real `ragon web` and the real
+      # accounts service (ragon-rs/web/tests/browser_e2e.rs, #[ignore]d in a plain cargo test, so
+      # asked for here with --ignored; a missing browser or module fails it, never skips it).
+      - name: Install the browser for the web page tests
+        working-directory: desktop/electron
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+      - name: Test the web pages in a real browser
+        run: |
+          cd "$HOME/.cache/dreamference/ragon-codex/src/codex-rs"
+          RAGON_BROWSER_E2E_MODULES="$GITHUB_WORKSPACE/desktop/electron" \
+          CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
+          CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
+            ~/.cargo/bin/cargo test --release -p ragon-web-server --test browser_e2e -- --ignored --nocapture
       - name: Package
         run: |
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"

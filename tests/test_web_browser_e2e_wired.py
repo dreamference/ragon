@@ -1,0 +1,18 @@
+"""The real-browser web test must run in the release build, not only exist."""
+
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+BUILD = (ROOT / ".github" / "workflows" / "release-build.yml").read_text(encoding="utf-8")
+TEST = (ROOT / "ragon-rs" / "web" / "tests" / "browser_e2e.rs").read_text(encoding="utf-8")
+
+
+def test_the_release_build_runs_the_ignored_browser_test_after_installing_chromium():
+    assert "#[ignore" in TEST
+    run = BUILD.index("--test browser_e2e -- --ignored")
+    assert "playwright install" in BUILD[:run], "Chromium is installed before the test"
+    assert "RAGON_BROWSER_E2E_MODULES" in BUILD[run - 600 : run]
+
+
+def test_the_test_names_the_step_that_runs_it():
+    assert "release-build.yml" in TEST
