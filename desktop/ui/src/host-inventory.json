@@ -449,6 +449,13 @@
    "note": "approvals show in the editor: the strip shows server requests in every host but the app"
   },
   {
+   "file": "AutomationRunBanner.tsx",
+   "in": "AutomationRunBanner",
+   "text": "const hasTranscriptTab = isNight && Boolean(run.night_task_id) && bridge.host() === \"electron\";",
+   "decision": "keep",
+   "note": "Electron-only: Night Shift raw jsonl transcripts are read via night/details IPC on desktop; Scheduled automations are hidden in ide"
+  },
+  {
    "file": "ExportDialog.tsx",
    "in": "ExportDialog",
    "text": "if (bridge.host() === \"electron\") {",

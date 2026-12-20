@@ -10,6 +10,7 @@ import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 
 import { AutomationRunBanner } from "./AutomationRunBanner";
 import {
+  applyTargetCwd,
   archivableReadRuns,
   automationBadgeState,
   canActOnWorktree,
@@ -17,6 +18,7 @@ import {
   filterInboxRuns,
   isConsecutiveSkipAlert,
   isNightAutomation,
+  mergeNightTasksIntoRuns,
   resolveAutomationPermissions,
   runSummaryLine,
   sortAllRuns,
@@ -33,8 +35,7 @@ import { type Cadence, cadenceWords, toggleDay, WEEKDAYS } from "./cadence";
 import { Icon } from "./icons";
 import { renderMarkdown } from "./markdown";
 import { NightArchive } from "./NightArchive";
-import { INBOX_STATUSES, isUnread, unreadRuns } from "./nightinbox";
-import { NightRunDetails } from "./NightRunDetails";
+import { INBOX_STATUSES, unreadRuns } from "./nightinbox";
 import { NIGHT_TEMPLATES, type NightTemplate } from "./nighttemplates";
 import {
   buildPresetRrule,
@@ -608,7 +609,7 @@ export interface AutomationRunsSectionProps {
   onArchiveAllRead: () => void;
   onToggleArchive: (run: AutomationRun) => void;
   onTogglePin: (run: AutomationRun) => void;
-  onApply: (run: AutomationRun) => void;
+  onApply: (run: AutomationRun, automation: AutomationView | null) => void;
   onDiscard: (run: AutomationRun) => void;
   onRunUpdated: (run: AutomationRun) => void;
   notice: (error: unknown) => void;
@@ -636,7 +637,7 @@ export function AutomationRunsSection(props: AutomationRunsSectionProps) {
             onClick={() => props.onTabChange("inbox")}
           >
             Inbox
-            {unread > 0 ? <span className="count unread-dot" aria-label={`${unread} unread in inbox`}>{unread}</span> : null}
+            {unread > 0 ? <span className="count unread-dot" aria-label={`${unread} unread`}>{unread}</span> : null}
           </button>
           <button
             role="tab"
@@ -651,7 +652,7 @@ export function AutomationRunsSection(props: AutomationRunsSectionProps) {
         {props.tab === "inbox" ? (
           <div className="automation-bulk-actions">
             {unread > 0 ? (
-              <button className="link-button" onClick={props.onMarkAllRead}>Mark inbox read</button>
+              <button className="link-button" onClick={props.onMarkAllRead}>Mark all as read</button>
             ) : null}
             {archivable.length > 0 ? (
               <button className="link-button" onClick={props.onArchiveAllRead}>Archive all read</button>
@@ -671,26 +672,60 @@ export function AutomationRunsSection(props: AutomationRunsSectionProps) {
               const auto = byId.get(run.automation_id) ?? null;
               const isNight = isNightAutomation(auto, run);
               const skipAlert = isConsecutiveSkipAlert(run);
-              const title = auto?.file?.name?.trim() || run.automation_id;
+              const nightTaskTitle = isNight ? (run.night_task?.split(/\r?\n/)[0]?.trim() || "") : "";
+              const title = auto?.file?.name?.trim() || (isNight ? "Night Shift" : run.automation_id);
               const summary = runSummaryLine(run);
-              const projectsLabel = (auto?.file?.cwds ?? []).map(folderBaseName).join(", ");
+              const projectsLabel = run.night_repo
+                ? folderBaseName(run.night_repo)
+                : (auto?.file?.cwds ?? []).map(folderBaseName).join(", ");
               const canWorktree = canActOnWorktree(run);
               const isExpanded = props.expandedRunId === run.run_id;
               const rowUnread = !run.read && !run.archived;
 
+              const handlePrimaryClick = () => {
+                if (isNight || !run.thread_id) {
+                  if (isExpanded) {
+                    props.onToggleExpand(null);
+                    return;
+                  }
+                  props.onToggleExpand(run.run_id);
+                  if (!run.read) props.onMarkRead(run, true);
+                  return;
+                }
+                props.onOpenInWork(run, auto);
+              };
+
               return (
                 <Fragment key={run.run_id}>
-                  <tr className={`automation-run-row${rowUnread ? " unseen" : ""}${skipAlert ? " skip-alert" : ""}`}>
+                  <tr className={`automation-run-row${isNight ? " night-run" : ""}${rowUnread ? " unseen" : ""}${isExpanded ? " open" : ""}${skipAlert ? " skip-alert" : ""}`}>
                     <td>
                       {rowUnread ? <span className="unread-dot" aria-label="Unread" /> : null}
-                      <button
-                        className="link-button"
-                        onClick={() => props.onOpenInWork(run, auto)}
-                        title="Open this run's thread, final message, diff and branch in Work"
-                      >
-                        <strong>{title}</strong>: {summary}
-                      </button>
-                      {isNight ? <span className="night-status night-badge">Night Shift</span> : null}
+                      {nightTaskTitle ? (
+                        <>
+                          <button
+                            className="link-button"
+                            aria-expanded={isExpanded}
+                            onClick={handlePrimaryClick}
+                          >
+                            <strong>{nightTaskTitle}</strong>
+                          </button>
+                          <span className="night-status night-badge">Night Shift</span>
+                          {summary && summary !== nightTaskTitle && summary !== `${nightTaskTitle} (${run.state})` ? (
+                            <span className="planned-note"> — {summary}</span>
+                          ) : null}
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            className="link-button"
+                            onClick={handlePrimaryClick}
+                            title="Open this run's thread, final message, diff and branch in Work"
+                          >
+                            <strong>{title}</strong>: {summary}
+                          </button>
+                          {isNight ? <span className="night-status night-badge">Night Shift</span> : null}
+                        </>
+                      )}
                       {run.pinned ? <span className="night-status pinned-badge">Pinned</span> : null}
                       {skipAlert ? <span className="night-status skip-streak-badge">Skipped 3× in a row</span> : null}
                     </td>
@@ -705,13 +740,23 @@ export function AutomationRunsSection(props: AutomationRunsSectionProps) {
                     <td className="shortcut-actions">
                       <button
                         className="link-button"
+                        onClick={() => props.onOpenInWork(run, auto)}
+                        title="Open this run's thread, final message, diff and branch in Work"
+                      >
+                        Open in Work
+                      </button>
+                      <button
+                        className="link-button"
                         aria-expanded={isExpanded}
-                        onClick={() => props.onToggleExpand(isExpanded ? null : run.run_id)}
+                        onClick={() => {
+                          if (!isExpanded && !run.read) props.onMarkRead(run, true);
+                          props.onToggleExpand(isExpanded ? null : run.run_id);
+                        }}
                       >
                         {isExpanded ? "Hide" : "Details"}
                       </button>
                       {canWorktree ? (
-                        <button className="link-button" onClick={() => props.onApply(run)}>Apply</button>
+                        <button className="link-button" onClick={() => props.onApply(run, auto)}>Apply</button>
                       ) : null}
                       {canWorktree ? (
                         <button
@@ -743,6 +788,12 @@ export function AutomationRunsSection(props: AutomationRunsSectionProps) {
                           cwd={props.defaultCwd}
                           notice={props.notice}
                           onRunUpdated={props.onRunUpdated}
+                          onOpenInWork={(resolvedThreadId) =>
+                            props.onOpenInWork(
+                              resolvedThreadId && !run.thread_id ? { ...run, thread_id: resolvedThreadId } : run,
+                              auto,
+                            )
+                          }
                           onOpenScheduled={() => props.onToggleExpand(null)}
                         />
                       </td>
@@ -800,7 +851,6 @@ export function ScheduledView(props: {
   const [monthly, setMonthly] = useState("1");
   const [withContext, setWithContext] = useState(Boolean(props.fromThread?.context.length));
   const [repeating, setRepeating] = useState<bridge.RepeatingTask[] | null>(null);
-  const [opened, setOpened] = useState<string | null>(props.openRun ?? null);
   const [node, setNode] = useState("");
   const [bestOf, setBestOf] = useState<number | null>(null);
   const [composing, setComposing] = useState(false);
@@ -813,7 +863,10 @@ export function ScheduledView(props: {
   const [autoFormOpen, setAutoFormOpen] = useState(Boolean(props.openCreate));
   const [editingAuto, setEditingAuto] = useState<AutomationView | null>(null);
   const [runsTab, setRunsTab] = useState<"inbox" | "all">("inbox");
-  const [expandedAutoRun, setExpandedAutoRun] = useState<string | null>(null);
+  const [expandedAutoRun, setExpandedAutoRun] = useState<string | null>(() => {
+    if (!props.openRun) return null;
+    return props.openRun.startsWith("night-") || props.openRun.startsWith("run-") ? props.openRun : `night-${props.openRun}`;
+  });
   const [permissions, setPermissions] = useState<ResolvedAutomationPermissions>(() => resolveAutomationPermissions({}));
 
   useEffect(() => {
@@ -867,22 +920,50 @@ export function ScheduledView(props: {
 
   useEffect(load, [load]);
 
-  // A run opened from a thread's card (B40) counts as opened here (B41).
+  const unifiedRuns = useMemo(
+    () => mergeNightTasksIntoRuns(autoRuns, data?.tasks ?? [], props.seen, props.read ?? []),
+    [autoRuns, data?.tasks, props.seen, props.read],
+  );
+
   useEffect(() => {
-    if (props.openRun) props.onRead?.(props.openRun);
-  }, [props.openRun]);
+    props.onAutomationRunsChanged?.(unifiedRuns);
+  }, [unifiedRuns, props.onAutomationRunsChanged]);
+
+  // A run opened from a thread's card (B40) counts as opened here (B41) and expands in the unified inbox.
+  useEffect(() => {
+    if (!props.openRun) return;
+    props.onRead?.(props.openRun);
+    const target = unifiedRuns.find(
+      (r) => r.night_task_id === props.openRun || r.run_id === props.openRun || r.run_id === `night-${props.openRun}`,
+    );
+    if (target) {
+      setExpandedAutoRun(target.run_id);
+      if (target.archived) setRunsTab("all");
+      if (!target.read && bridge.automations.available()) {
+        bridge.automations.setRead(target.run_id, true).catch(() => {});
+      }
+    }
+  }, [props.openRun, unifiedRuns.length]);
 
   const updateOneRun = (updated: AutomationRun) => {
     setAutoRuns((prev) => {
-      const next = prev.map((r) => (r.run_id === updated.run_id ? updated : r));
-      props.onAutomationRunsChanged?.(next);
-      return next;
+      const exists = prev.some((r) => r.run_id === updated.run_id);
+      return exists ? prev.map((r) => (r.run_id === updated.run_id ? updated : r)) : [updated, ...prev];
     });
+  };
+
+  const markSingleRunRead = (run: AutomationRun, nextRead: boolean) => {
+    if (nextRead && run.night_task_id) props.onRead?.(run.night_task_id);
+    if (!bridge.automations.available()) return;
+    bridge.automations.setRead(run.run_id, nextRead).then((res) => updateOneRun(res.run)).catch(notice);
   };
 
   const handleOpenInWork = (run: AutomationRun, auto: AutomationView | null) => {
     if (!run.read) {
-      bridge.automations.setRead(run.run_id, true).then((res) => updateOneRun(res.run)).catch(() => {});
+      if (run.night_task_id) props.onRead?.(run.night_task_id);
+      if (bridge.automations.available()) {
+        bridge.automations.setRead(run.run_id, true).then((res) => updateOneRun(res.run)).catch(() => {});
+      }
     }
     if (props.onOpenAutomationRun) {
       props.onClose();
@@ -896,22 +977,28 @@ export function ScheduledView(props: {
   };
 
   const handleMarkAllAutoRead = () => {
-    const unreadItems = filterInboxRuns(autoRuns).filter((r) => !r.read);
+    const nowIso = new Date().toISOString();
+    props.onSeen(nowIso);
+    if (!bridge.automations.available()) return;
+    const unreadItems = filterInboxRuns(unifiedRuns).filter((r) => !r.read);
     Promise.all(unreadItems.map((r) => bridge.automations.setRead(r.run_id, true)))
       .then(loadAutomations)
       .catch(notice);
   };
 
   const handleArchiveAllRead = () => {
-    const readItems = archivableReadRuns(autoRuns);
+    const readItems = archivableReadRuns(unifiedRuns);
     Promise.all(readItems.map((r) => bridge.automations.setArchive(r.run_id, true)))
       .then(loadAutomations)
       .catch(notice);
   };
 
-  const finished = data?.tasks.filter((entry) => FINISHED.includes(entry.status)) ?? [];
   const waiting = data?.tasks.filter((entry) => !FINISHED.includes(entry.status)) ?? [];
-  const unread = finished.filter((entry) => isUnread(entry, props.seen, props.read ?? [])).length;
+  const autoIds = useMemo(() => new Set(automations.map((a) => a.id)), [automations]);
+  const unmigratedRepeating = useMemo(
+    () => (repeating ?? []).filter((entry) => !autoIds.has(entry.id)),
+    [repeating, autoIds],
+  );
   const openThread = props.onOpenThread ? (threadId: string) => { props.onClose(); props.onOpenThread?.(threadId); } : undefined;
 
   const create = () => {
@@ -1096,7 +1183,7 @@ export function ScheduledView(props: {
         />
 
         <AutomationRunsSection
-          runs={autoRuns}
+          runs={unifiedRuns}
           automations={automations}
           tab={runsTab}
           onTabChange={setRunsTab}
@@ -1104,9 +1191,7 @@ export function ScheduledView(props: {
           onToggleExpand={setExpandedAutoRun}
           defaultCwd={props.defaultProject}
           onOpenInWork={handleOpenInWork}
-          onMarkRead={(run, nextRead) => {
-            bridge.automations.setRead(run.run_id, nextRead).then((res) => updateOneRun(res.run)).catch(notice);
-          }}
+          onMarkRead={markSingleRunRead}
           onMarkAllRead={handleMarkAllAutoRead}
           onArchiveAllRead={handleArchiveAllRead}
           onToggleArchive={(run) => {
@@ -1115,9 +1200,9 @@ export function ScheduledView(props: {
           onTogglePin={(run) => {
             bridge.automations.setPin(run.run_id, !run.pinned).then((res) => updateOneRun(res.run)).catch(notice);
           }}
-          onApply={(run) => {
+          onApply={(run, auto) => {
             bridge.automations
-              .apply(run.run_id, props.defaultProject)
+              .apply(run.run_id, applyTargetCwd(run, auto, props.defaultProject))
               .then((res) => {
                 setSaid(res.message);
                 updateOneRun(res.run);
@@ -1147,39 +1232,11 @@ export function ScheduledView(props: {
             </button>
           ))}
         </div>
-        {finished.length === 0 ? null : (
-          <div className="night-inbox-head">
-            <h3>Inbox{unread ? <span className="count" aria-label={`${unread} unread`}>{unread}</span> : null}</h3>
-            {unread ? <button className="link-button" onClick={() => props.onSeen(new Date().toISOString())}>Mark all as read</button> : null}
-          </div>
-        )}
-        {data === null || finished.length === 0 ? null : (
+        {repeating === null || unmigratedRepeating.length === 0 ? null : <h3>Repeating</h3>}
+        {repeating === null || unmigratedRepeating.length === 0 ? null : (
           <table className="shortcut-table">
             <tbody>
-              {finished.map((entry) => (
-                <Fragment key={entry.id}>
-                  <tr className={`night-run${isUnread(entry, props.seen, props.read ?? []) ? " unseen" : ""}${opened === entry.id ? " open" : ""}`}>
-                    <td><button className="link-button" aria-expanded={opened === entry.id} onClick={() => {
-                      if (opened === entry.id) return setOpened(null);
-                      setOpened(entry.id);
-                      props.onRead?.(entry.id);
-                    }}>{entry.task.split("\n")[0]}</button></td>
-                    <td className="planned-note">{folderBaseName(entry.repo)} · <code>{entry.branch}</code></td>
-                    <td><span className={`night-status ${entry.status}`}>{entry.status}</span></td>
-                  </tr>
-                  {opened === entry.id ? (
-                    <tr className="night-details"><td colSpan={3}><NightRunDetails entry={entry} notice={notice} onOpenThread={openThread} /></td></tr>
-                  ) : null}
-                </Fragment>
-              ))}
-            </tbody>
-          </table>
-        )}
-        {repeating === null || repeating.length === 0 ? null : <h3>Repeating</h3>}
-        {repeating === null || repeating.length === 0 ? null : (
-          <table className="shortcut-table">
-            <tbody>
-              {repeating.map((entry) => (
+              {unmigratedRepeating.map((entry) => (
                 <tr key={entry.id}>
                   <td>{entry.task.split("\n")[0]}{entry.test ? <span className="planned-note"> · test: {entry.test}</span> : null}</td>
                   <td className="planned-note">{folderBaseName(entry.repo)} · {cadenceWords(entry)}{entry.lastQueued ? ` · last queued ${entry.lastQueued}` : ""}{entry.lastError ? ` · not queued: ${entry.lastError}` : ""}</td>
