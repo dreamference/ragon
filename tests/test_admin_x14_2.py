@@ -107,7 +107,7 @@ def test_chat_telegram_setup_users_remove_and_off(
 
     monkeypatch.setattr(shutil, "which", lambda name, *a, **k: "/usr/bin/" + name)
     monkeypatch.setattr(EgressAudit, "_unit_enabled", lambda unit, user=False: unit == CHAT_UNIT)
-    monkeypatch.setattr(EgressAudit, "_signal_instances", lambda: [])
+    monkeypatch.setattr(EgressAudit, "_signal_instances", list)
     assert AdminRunner._read_bridges()["telegram"] is True
     assert any("Telegram bridge enabled" in line for line in EgressAudit.declared_exceptions())
     assert AdminLocalReads.choices("chat.telegram.users") == ["101", "202"]

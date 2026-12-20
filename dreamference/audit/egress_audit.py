@@ -217,6 +217,9 @@ def _remove_work_dir(path: str) -> None:
     shutil.rmtree(path, ignore_errors=True)
 
 
+TOKEN_SEPARATOR = ":"  # a Telegram bot token is "<bot id>:<secret>"
+
+
 class EgressAudit:
     """Traces one session and judges where it connected."""
 
@@ -860,7 +863,9 @@ class EgressAudit:
             roots.append(Path(node_dir))
         for root in roots:
             with contextlib.suppress(OSError):
-                if ":" in (root / "secrets" / "telegram-bot-token").read_text(encoding="utf-8"):
+                if TOKEN_SEPARATOR in (root / "secrets" / "telegram-bot-token").read_text(
+                    encoding="utf-8"
+                ):
                     return True
         return False
 
