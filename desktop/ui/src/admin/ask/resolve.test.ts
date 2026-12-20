@@ -119,4 +119,37 @@ describe("Ask trusted resolution (resolve.ts)", () => {
     const values: Inputs = { account: "acct-alpha", force: false, port: 8443, tags: ["edge", "gpu"] };
     expect(reviewRows(inviteAccount, values)).toEqual([["Account", "acct-alpha"], ["force", "false"], ["port", "8443"], ["tags", "edge, gpu"]]);
   });
+
+  it("takes a part-said pick name for the one listed name it ends (r7 row 65: the group Beta is askconf-Beta)", () => {
+    const groups = ["askconf-team", "askconf-Beta", "askconf-Gamma"];
+    const transport = makeTransport({ [primaryNode.id]: [inviteAccount] }, { picks: () => groups });
+    const say = (account: string) => resolveProposal(transport,
+      { action: "account.invite", node: primaryNode.id, inputs: { account, role: "admin" } });
+    const calls: string[] = [];
+    const counting = { ...transport, picks: (node: string, list: string) => { calls.push(list); return transport.picks(node, list); } };
+    resolveProposal(counting, { action: "account.invite", node: primaryNode.id, inputs: { account: "Beta", role: "admin" } });
+    expect(calls).toEqual(["accounts.list"]);
+    const beta = say("Beta");
+    expect(beta.ok && beta.inputs.account).toBe("askconf-Beta");
+    const listed = say("askconf-team");
+    expect(listed.ok && listed.inputs.account).toBe("askconf-team");
+    expect(say("nobody")).toMatchObject({ ok: false, reason: "inputs" });
+    const twice = makeTransport({ [primaryNode.id]: [inviteAccount] }, { picks: () => ["a-Beta", "b-Beta"] });
+    expect(resolveProposal(twice, { action: "account.invite", node: primaryNode.id, inputs: { account: "Beta", role: "admin" } }))
+      .toMatchObject({ ok: false, reason: "inputs" });
+  });
+  it("refuses a proposed value outside a one:a|b choice or past a text:N length, as the form would", () => {
+    const tune = makeAction({
+      id: "model.tune", area: "server", label: "Tune", risk: "change",
+      inputs: { mode: { label: "Mode", kind: "one:default|nonthinking" }, tag: { label: "Tag", kind: "text:8?" } },
+    });
+    const transport = makeTransport({ [primaryNode.id]: [tune] });
+    const ask = (inputs: Inputs): AskProposal => ({ action: "model.tune", node: primaryNode.id, inputs });
+    expect(resolveProposal(transport, ask({ mode: "default" })).ok).toBe(true);
+    expect(resolveProposal(transport, ask({ mode: "bogus" }))).toMatchObject({ ok: false, reason: "inputs" });
+    expect(resolveProposal(transport, ask({ mode: "default", tag: "x".repeat(9) }))).toMatchObject({ ok: false, reason: "inputs" });
+    expect(resolveProposal(transport, ask({ mode: "default", tag: "x".repeat(8) })).ok).toBe(true);
+    // The node refuses text that starts with "-" (policy.rs `text:` rule), so no card is offered for it.
+    expect(resolveProposal(transport, ask({ mode: "default", tag: "-rf" }))).toMatchObject({ ok: false, reason: "inputs" });
+  });
 });

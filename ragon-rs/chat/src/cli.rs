@@ -2337,4 +2337,26 @@ approval_timeout_s = 81
         bot_srv.abort();
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn the_hooks_host_is_read_from_name_or_host_and_only_if_it_is_a_dns_name() {
+        let home = std::env::temp_dir().join(format!("ragon-chat-hooks-host-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        assert_eq!(hooks_host(&home), None, "no file, no host");
+        let folder = crate::hooks::folder(&home);
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join(crate::hooks::SETTINGS_FILE);
+        let host = |json: &str| {
+            std::fs::write(&file, json).unwrap();
+            hooks_host(&home)
+        };
+        assert_eq!(host(r#"{"host":"bot.example.com"}"#), Some("bot.example.com".to_string()));
+        assert_eq!(host(r#"{"name":"a.example.org","host":"b.example.org"}"#), Some("a.example.org".to_string()), "name wins over host");
+        assert_eq!(host(r#"{"name":5,"host":"b.example.org"}"#), None, "a name that is no string does not fall back");
+        assert_eq!(host(r#"{"host":"localhost"}"#), None, "a bare label is no DNS name");
+        assert_eq!(host(r#"{"host":"-bad.example.com"}"#), None);
+        assert_eq!(host(r#"{"host":"1.2.3.4:80"}"#), None);
+        assert_eq!(host("not json"), None);
+        let _ = std::fs::remove_dir_all(&home);
+    }
 }

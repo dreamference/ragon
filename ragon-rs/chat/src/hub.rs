@@ -1103,7 +1103,7 @@ impl Hub {
             }
             "/use" => {
                 let recent = self.threads.chats.get(chat).map(|c| c.recent.clone()).unwrap_or_default();
-                let chosen = words.next().and_then(|n| n.parse::<usize>().ok()).and_then(|n| n.checked_sub(1)).and_then(|n| recent.get(n).cloned());
+                let chosen = words.next().and_then(ragon_web_server::ascii_uint::<usize>).and_then(|n| n.checked_sub(1)).and_then(|n| recent.get(n).cloned());
                 // SIGNAL §11: an off-node messenger does not switch to a thread at `/airgapped on`,
                 // nor to one whose level `ragon web` did not give.
                 let sealed = match &chosen {
@@ -1204,7 +1204,7 @@ impl Hub {
         let Ok(listed) = primary.sessions(&binding.key).await else { return "The accounts server did not answer; try again.".to_string() };
         match args {
             ["revoke", n] => {
-                let Some((id, kind, identity)) = n.parse::<usize>().ok().and_then(|n| n.checked_sub(1)).and_then(|n| listed.get(n)) else {
+                let Some((id, kind, identity)) = ragon_web_server::ascii_uint::<usize>(n).and_then(|n| n.checked_sub(1)).and_then(|n| listed.get(n)) else {
                     return "No such session: /sessions lists them.".to_string();
                 };
                 match primary.revoke(&binding.key, id).await {
@@ -2725,7 +2725,7 @@ impl Hub {
         let word = text.trim().to_ascii_lowercase();
         let looks_like_generic_reply = ragon_web_server::automation_tool::parse_automation_confirmation(text).is_some()
             || matches!(word.as_str(), "yes" | "y" | "approve" | "ok" | "✅" | "no" | "n" | "decline" | "❌")
-            || word.parse::<usize>().ok().is_some_and(|n| (1..=9).contains(&n));
+            || ragon_web_server::ascii_uint::<usize>(&word).is_some_and(|n| (1..=9).contains(&n));
 
         if let Some((auto_id, _)) = open.iter().filter(|(_, p)| p.method == "item/tool/call").max_by_key(|(_, p)| p.seq) {
             let code = &auto_id[..8.min(auto_id.len())];
@@ -2760,7 +2760,7 @@ impl Hub {
         let choice = match word.as_str() {
             "yes" | "y" | "approve" | "ok" | "✅" if pending.replies.len() == 2 => Some(0),
             "no" | "n" | "decline" | "❌" => Some(decline),
-            number => number.parse::<usize>().ok().and_then(|n| n.checked_sub(1)).filter(|n| *n < pending.replies.len()),
+            number => ragon_web_server::ascii_uint::<usize>(number).and_then(|n| n.checked_sub(1)).filter(|n| *n < pending.replies.len()),
         };
         match choice {
             Some(choice) => {

@@ -266,3 +266,25 @@ def test_the_release_workflow_takes_the_generated_notes_input() -> None:
     data = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text())
     inputs = data.get("on", data.get(True))["workflow_dispatch"]["inputs"]
     assert inputs["generated_notes"]["default"] is False
+
+
+def test_the_dispatch_builds_every_client_the_asset_check_expects(mod: Any) -> None:
+    """The dispatch flags are checked against release.yml itself, not against a fake.
+
+    A flag that is not a workflow_dispatch input is rejected by gh at run time; and an input left at
+    its default of false (build_clients) leaves out the x86-64 Linux and Mac assets that
+    release_asset_check.py demands from the previous release (0.9.2 lesson).
+    """
+    import yaml
+
+    command, reason = FakeRepo().decide(mod)
+    assert command is not None, reason
+    flags = dict(a.split("=", 1) for a in command if "=" in a and not a.startswith("--"))
+    workflow = yaml.safe_load((ROOT / ".github" / "workflows" / "release.yml").read_text())
+    inputs = (workflow.get("on") or workflow[True])["workflow_dispatch"]["inputs"]
+    assert set(flags) <= set(inputs), set(flags) - set(inputs)
+    effective = {k: str(v.get("default")).lower() for k, v in inputs.items()} | flags
+    assert effective["build_clients"] == "true"
+    # The jobs that produce the previous release's client assets are all on.
+    for name in ("build_ragon", "build_desktop", "build_windows", "build_clients"):
+        assert effective[name] == "true", name

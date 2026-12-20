@@ -224,3 +224,19 @@ def test_the_second_node_is_paired_as_node_add_pairs_and_waits_outside_the_fleet
 def test_the_info_answer_is_read_for_the_node_id():
     assert NODE["told_id"]('{"node": "n2", "name": "x"}\n') == "n2"
     assert NODE["told_id"]("not json") is None
+
+
+def test_a_node_whose_serve_script_dropped_the_primary_setting_is_refused(tmp_path):
+    config = tmp_path / ".config" / "dreamference"
+    config.mkdir(parents=True)
+    advertised = config / "node-advertise.json"
+    advertised.write_text(
+        json.dumps({"name": "askconf-node", "auth": "primary", "advertise": True})
+    )
+    NODE["still_primary"](tmp_path)
+    advertised.write_text(json.dumps({"advertise": True, "name": "askconf-node"}))
+    with pytest.raises(RuntimeError, match="not the authentication primary"):
+        NODE["still_primary"](tmp_path)
+    advertised.unlink()
+    with pytest.raises(RuntimeError, match="not the authentication primary"):
+        NODE["still_primary"](tmp_path)

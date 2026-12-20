@@ -50,7 +50,7 @@ import {
   parseJobRecord,
 } from "./pages/jobs/jobs";
 import type { Action, AdminOperationState, AdminOperationStatus, AdminTransport, AskCancelReceipt, AskCancelResult, AskCancelState, AskFleetMember, AskPageInput, AskRefusal, AskReview, AskReviewRequest, IdleLockState, Inputs, Job, JobState, NodeInfo, Request, Result, StepUpRequired } from "./transport";
-import { AdminAnswerError } from "./transport";
+import { AdminAnswerError, InsecureOriginError } from "./transport";
 import { sendOnV1, stepUpRequest, withBools, withLegacyConfirm } from "./v1Send";
 
 registerSidecarsHelp(helpEn);
@@ -1153,6 +1153,8 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
     async stepUp({ node, action, inputs, ask }, proof) {
       known(node);
       if (!accounts) return proof;
+      // Browsers expose crypto.subtle only on https and loopback; refuse visibly rather than throw a TypeError.
+      if (!globalThis.crypto?.subtle) throw new InsecureOriginError();
       const rawEncoded = await encodeInputs(ask ? inputs : withBools(action, inputs), declaredInputsOf(action));
       const normalized = ask ? canonicalizeActionInputs(action, rawEncoded) : rawEncoded;
       const encoded = new TextEncoder().encode(JSON.stringify(normalized));

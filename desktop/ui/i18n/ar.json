@@ -1140,6 +1140,7 @@
   "admin.ask.review.stale": "تم تجاهل هذا التغيير لأن الصفحة أو العقدة تغيّرت. اسأل مجددًا لتحضير تغيير جديد.",
   "admin.ask.review.discarded": "تم التجاهل. لم يتغير شيء.",
   "admin.ask.review.blocked": "لا يمكن تحضير هذا التغيير هنا. استخدم عناصر التحكم الخاصة بالصفحة.",
+  "admin.ask.review.noMatch": "لا شيء على هذه العقدة يطابق ما يسميه هذا التغيير. قل أيهما تقصد، أو استخدم عناصر التحكم في الصفحة.",
   "admin.ask.review.secretField": "يحتاج هذا التغيير إلى سر أو ملف. أدخله في الصفحة.",
   "admin.ask.review.typeNode": "اكتب {node} للتأكيد.",
   "admin.ask.review.noChatConfirm": "كلمات المحادثة لا تؤكد أي تغيير أبدًا. استخدم مراجعة وتأكيد.",
@@ -1910,5 +1911,6 @@
   "admin.usage.usageText.scope": "إجماليات الأسطول من العقدة الأساسية. التواريخ بتوقيت UTC.",
   "admin.usage.usageText.period": "من {from} حتى {to} (UTC) · {by}",
   "admin.palette.palette.search": "البحث في الأوامر",
-  "admin.palette.palette.hint": "أعلى وأسفل للتنقل، Enter للاختيار، Escape للإغلاق."
+  "admin.palette.palette.hint": "أعلى وأسفل للتنقل، Enter للاختيار، Escape للإغلاق.",
+  "admin.shell.en.refusal.insecureOrigin": "لم يتغيّر شيء: فُتحت هذه الصفحة عبر http العادي، حيث لا يستطيع المتصفح تجهيز التحقق من كلمة المرور. افتح هذه العقدة على عنوان https الخاص بها، أو على العقدة نفسها، ثم حاول مرة أخرى."
 }

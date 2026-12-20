@@ -221,11 +221,11 @@ def test_without_hooks_the_tunnel_and_haproxy_text_is_what_it_was():
     unit = RemoteTunnel.render_unit(BOX)
     assert unit == RemoteTunnel.render_unit(BOX, hooks=False)
     assert (
-        unit.count(" -R ") == 1 and "127.0.0.1:8443:127.0.0.1:33443" in unit and "8444" not in unit
+        unit.count(" -R ") == 1 and "127.0.0.1:8443:127.0.0.1:33443" in unit and "8445" not in unit
     )
     config = RemoteBox.haproxy_config(BOX)
     assert config == RemoteBox.haproxy_config(BOX, None)
-    assert "hooks" not in config and "8444" not in config
+    assert "hooks" not in config and "8445" not in config
     assert config.count("use_backend") == 1
     assert [line for line in config.splitlines() if line.startswith("backend ")] == [
         "backend node",
@@ -235,15 +235,15 @@ def test_without_hooks_the_tunnel_and_haproxy_text_is_what_it_was():
 
 def test_with_hooks_there_is_one_more_sni_rule_one_more_port_and_one_more_listen():
     assert RemoteTunnel.authorized_line(PUBKEY, hooks=True).startswith(
-        'restrict,port-forwarding,permitlisten="127.0.0.1:8443",permitlisten="127.0.0.1:8444",'
+        'restrict,port-forwarding,permitlisten="127.0.0.1:8443",permitlisten="127.0.0.1:8445",'
     )
     unit = RemoteTunnel.render_unit(BOX, hooks=True)
     assert (
-        "-R 127.0.0.1:8444:127.0.0.1:3110" in unit and "-R 127.0.0.1:8443:127.0.0.1:33443" in unit
+        "-R 127.0.0.1:8445:127.0.0.1:3110" in unit and "-R 127.0.0.1:8443:127.0.0.1:33443" in unit
     )
     config = RemoteBox.haproxy_config(BOX, HOOKS)
     assert f"use_backend hooks if {{ req.ssl_sni -i {HOOKS} }}" in config
-    assert "backend hooks\n    server tunnel 127.0.0.1:8444" in config
+    assert "backend hooks\n    server tunnel 127.0.0.1:8445" in config
     assert "    mode tcp" in config, "TCP pass-through: the box sees ciphertext only"
     assert "ssl crt" not in config and "bind :443 ssl" not in config
     assert config.index("use_backend hooks") < config.index("default_backend refuse")
@@ -455,7 +455,7 @@ def test_status_is_zero_only_when_the_public_handshake_shows_the_current_leaf(
     assert RemoteHooks.status() == 0 and "hooks: off" in capsys.readouterr().out
     assert RemoteHooks.on() == 0
     unit = Path.home() / "tunnel.service"
-    unit.write_text("ExecStart=ssh -R 127.0.0.1:8444:127.0.0.1:3110 box")
+    unit.write_text("ExecStart=ssh -R 127.0.0.1:8445:127.0.0.1:3110 box")
     assert RemoteHooks.status() == 0
     out = capsys.readouterr().out
     assert (
@@ -477,13 +477,13 @@ def test_status_fails_for_a_secret_others_can_read_or_a_tunnel_without_the_secon
 ):
     assert RemoteHooks.on() == 0
     unit = Path.home() / "tunnel.service"
-    unit.write_text("ExecStart=ssh -R 127.0.0.1:8444:127.0.0.1:3110 box")
+    unit.write_text("ExecStart=ssh -R 127.0.0.1:8445:127.0.0.1:3110 box")
     assert RemoteHooks.status() == 0
     unit.write_text("ExecStart=ssh -R 127.0.0.1:8443:127.0.0.1:33443 box")
     assert RemoteHooks.status() == 1
     import os
 
-    unit.write_text("ExecStart=ssh -R 127.0.0.1:8444:127.0.0.1:3110 box")
+    unit.write_text("ExecStart=ssh -R 127.0.0.1:8445:127.0.0.1:3110 box")
     if os.name != "nt":
         (RemoteSettings.folder() / "hooks_secret").chmod(0o644)
         assert RemoteHooks.status() == 1 and "readable by others" in capsys.readouterr().out
@@ -634,7 +634,7 @@ def test_linked_lock_and_status_secret_are_refused(world, tmp_path, capsys):
     RemoteSettings.path("hooks.lock").unlink()
     assert RemoteHooks.on() == 0
     unit = Path.home() / "tunnel.service"
-    unit.write_text("ExecStart=ssh -R 127.0.0.1:8444:127.0.0.1:3110 box")
+    unit.write_text("ExecStart=ssh -R 127.0.0.1:8445:127.0.0.1:3110 box")
     RemoteSettings.path("hooks_secret").unlink()
     RemoteSettings.path("hooks_secret").symlink_to(target)
     assert RemoteHooks.status() == 1 and "readable by others" in capsys.readouterr().out

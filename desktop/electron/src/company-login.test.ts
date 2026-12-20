@@ -95,4 +95,27 @@ describe("company sign-in in the window", () => {
     const failing = server({ "account/login/start": { error: { message: "refused" } } });
     expect(await new CompanyLogin(async () => {}).start(failing)).toEqual({ ok: false, message: "refused" });
   });
+
+  it("two presses before the first answer leave one waiting code: the first is cancelled", async () => {
+    let n = 0;
+    const calls: Array<[string, unknown]> = [];
+    const s = {
+      calls,
+      request: async (method: string, params: unknown) => {
+        calls.push([method, params]);
+        if (method !== "account/login/start") return {};
+        n += 1;
+        const id = `L${n}`;
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        return { result: { ...started.result, loginId: id } };
+      },
+    };
+    const login = new CompanyLogin(async () => undefined, 60_000);
+    const [a, b] = await Promise.all([login.start(s), login.start(s)]);
+    expect(a.ok && b.ok).toBe(true);
+    const cancelled = calls.filter(([m]) => m === "account/login/cancel").map(([, p]) => (p as { loginId: string }).loginId);
+    expect(cancelled).toEqual(["L1"]);
+    await login.cancel(s);
+    expect(calls.filter(([m]) => m === "account/login/cancel").map(([, p]) => (p as { loginId: string }).loginId)).toEqual(["L1", "L2"]);
+  });
 });

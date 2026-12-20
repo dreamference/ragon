@@ -155,6 +155,8 @@ pub struct Advert {
     pub state: String,
     /// Whether the node's model is one a coding client can use.
     pub main: bool,
+    /// Whether the node is the advisor node (`advisor=1`): it answers consults, not coding sessions.
+    pub advisor: bool,
 }
 
 /// Something that can browse the local network for nodes. The real one is [`MdnsBrowser`]; the
@@ -1021,13 +1023,17 @@ pub async fn run_cli(args: &[String]) -> i32 {
             use_overlay(&path, &name, yes).await
         }
         Request::Use(name) | Request::UseConfirmed(name) => {
-            let node = match pick_destination(&path, &name) {
-                Ok(node) => node,
+            let (node, advisor) = match pick_destination(&path, &name) {
+                Ok(picked) => picked,
                 Err(message) => {
                     eprintln!("{message}");
                     return 1;
                 }
             };
+            if advisor {
+                // ADV-N4: the warning comes before anything else is printed; the session still runs.
+                eprintln!("{}", ragon_advise::resolve::forced_use_warning(label(&node)));
+            }
             // A node with accounts is used at its HTTPS gate, by name, with its CA pinned here.
             let host = match secured(node.model_url(), &node).await {
                 Ok(host) => host,
@@ -1322,18 +1328,24 @@ async fn served(host: &str) -> Option<crate::ServedModel> {
 }
 
 /// Refuse or prove a typed VPN address before the first probe or discovery fallback.
-fn pick_destination(path: &Path, name: &str) -> anyhow::Result<Node> {
+fn pick_destination(path: &Path, name: &str) -> anyhow::Result<(Node, bool)> {
     if let Ok(typed) = pick(&[], name) {
         let home = path.parent().context("missing client home")?;
         if matches!(crate::destination::inspect(&typed.model_url(), home)?, crate::destination::Destination::Overlay(_)) {
-            return Ok(match locator::remembered_at(path).filter(|n| n.address.eq_ignore_ascii_case(&typed.address)) {
-                Some(node) => Node { model_port: typed.model_port, ..node },
-                None => typed,
-            });
+            return Ok((
+                match locator::remembered_at(path).filter(|n| n.address.eq_ignore_ascii_case(&typed.address)) {
+                    Some(node) => Node { model_port: typed.model_port, ..node },
+                    None => typed,
+                },
+                false,
+            ));
         }
     }
     let adverts = MdnsBrowser.browse(Some(&named(name)));
-    pick(&adverts, name).map_err(|message| anyhow::anyhow!(with_hint(message, wifi_hint(adverts.is_empty()))))
+    let advisor = adverts.iter().any(|advert| advert.advisor && matches(advert, name));
+    pick(&adverts, name)
+        .map(|node| (node, advisor))
+        .map_err(|message| anyhow::anyhow!(with_hint(message, wifi_hint(adverts.is_empty()))))
 }
 
 /// The node `name` names among those that answered; or, when none does and `name` is an address
@@ -1641,6 +1653,7 @@ pub fn advert_from(fullname: &str, port: u16, addresses: &[IpAddr], records: &[(
         proto: record("proto").and_then(|value| value.parse().ok()).unwrap_or(1),
         state: record("state").unwrap_or_default().to_string(),
         main: record("main").is_some_and(|value| value != "0"),
+        advisor: record("advisor").is_some_and(|value| value != "0"),
     })
 }
 
@@ -1801,6 +1814,7 @@ mod tests {
             proto: 1,
             state: "ready".to_string(),
             main: true,
+            advisor: false,
         }
     }
 
@@ -1890,6 +1904,18 @@ mod tests {
         // Another node that serves is still a question, never a silent switch.
         let browser = Fixed::new(vec![stopped(spark2()), advert("spark-3", "33333333-cccc", "192.168.50.107")]);
         assert!(matches!(resolve(&inputs, &browser), Resolution::Choose { gone: Some(_), .. }));
+    }
+
+    #[test]
+    fn the_advisor_record_is_read_from_the_advertisement() {
+        let ip: IpAddr = "192.168.1.9".parse().unwrap();
+        let from = |records: &[(&str, &str)]| {
+            let records: Vec<(String, String)> = records.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            advert_from("adv._ragon._tcp.local.", 8000, &[ip], &records).unwrap()
+        };
+        assert!(from(&[("advisor", "1"), ("main", "0")]).advisor);
+        assert!(!from(&[("advisor", "0")]).advisor);
+        assert!(!from(&[("main", "1")]).advisor);
     }
 
     #[test]

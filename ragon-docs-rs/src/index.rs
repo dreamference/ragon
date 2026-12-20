@@ -110,12 +110,12 @@ fn exit_signal(_status: &std::process::ExitStatus) -> Option<i32> {
 /// entry at a page boundary can be missing from one read (a held lock was missed in 271 of 20,000
 /// reads while five processes took and dropped locks). A lock is held if any read shows it; all of
 /// them missing it at once was never seen.
-#[cfg(any(unix, test))]
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
 const PROC_LOCKS_READS: usize = 5;
 
 /// Whether any process holds a lock on `path`, from `/proc/locks`, without touching the lock.
 /// A read that misses the lock is repeated (see `PROC_LOCKS_READS`) before it counts as not held.
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 pub fn lock_held(path: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     let Ok(meta) = std::fs::metadata(path) else {
@@ -145,9 +145,28 @@ pub fn lock_held(path: &Path) -> bool {
     }
 }
 
+/// Whether any process holds an exclusive lock on `path` on macOS, via `fcntl(F_GETLK)` against
+/// XNU's unified vnode advisory lock table without taking the lock.
+#[cfg(target_os = "macos")]
+pub fn lock_held(path: &Path) -> bool {
+    use std::os::fd::AsRawFd;
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut fl = libc::flock {
+        l_start: 0,
+        l_len: 0,
+        l_pid: 0,
+        l_type: libc::F_WRLCK as libc::c_short,
+        l_whence: libc::SEEK_SET as libc::c_short,
+    };
+    let rc = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETLK, &mut fl) };
+    rc == 0 && fl.l_type != libc::F_UNLCK as libc::c_short
+}
+
 /// `lock_held` with the reader passed in: up to `PROC_LOCKS_READS` reads, stopping at the first that
 /// lists `inode`, and at the first that cannot be read.
-#[cfg(any(unix, test))]
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
 fn lock_held_in(inode: &str, mut read: impl FnMut() -> Option<String>) -> bool {
     for _ in 0..PROC_LOCKS_READS {
         let Some(locks) = read() else {
@@ -2192,7 +2211,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn a_night_shift_lock_is_seen_without_taking_it() {
         let dir = tempfile::tempdir().unwrap();
         assert!(!night_shift_active(dir.path()));

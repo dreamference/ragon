@@ -187,6 +187,7 @@ jobs:
         run: |
           set -euo pipefail
           npm ci
+          npm run typecheck
           npm test
       - name: Main process unit tests and typecheck
         working-directory: desktop/electron
@@ -303,7 +304,12 @@ jobs:
               if ($left.Count -eq 0 -or $other.Count -gt 0) { $failures += "ragon uninstall failed (exit $uninstallExit)" }
               else { Write-Host "note: ragon uninstall left only the mDNS firewall rules (no Administrator in a service session)" }
             }
-            if (-not (Wait-Gone $bin)) { $failures += "ragon uninstall left $bin" }
+            if (-not (Wait-Gone $bin)) {
+              # Name what is still there and what the detached removal logged, so the next run says why.
+              $stay = (Get-ChildItem -Force -Recurse $bin -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName.Substring($bin.Length) }) -join ", "
+              $why = Get-Content (Join-Path $env:TEMP "ragon-uninstall-left.txt") -ErrorAction SilentlyContinue
+              $failures += "ragon uninstall left $bin (still in it: $stay; removal log: $why)"
+            }
             if ([Environment]::GetEnvironmentVariable("Path", "User") -split ";" -contains $bin) { $failures += "ragon uninstall left $bin on the user's PATH" }
             Remove-App
             if (Test-Path $appDir) { $failures += "the app's uninstaller left $appDir" }

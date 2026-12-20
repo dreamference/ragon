@@ -1140,6 +1140,7 @@
   "admin.ask.review.stale": "Thay đổi này đã bị bỏ vì trang hoặc nút đã thay đổi. Hãy hỏi lại để chuẩn bị thay đổi mới.",
   "admin.ask.review.discarded": "Đã bỏ. Không có gì thay đổi.",
   "admin.ask.review.blocked": "Không thể chuẩn bị thay đổi này ở đây. Hãy dùng các điều khiển của chính trang.",
+  "admin.ask.review.noMatch": "Không có gì trên nút này khớp với những gì thay đổi này nêu tên. Hãy cho biết bạn muốn nói cái nào, hoặc dùng các điều khiển của chính trang.",
   "admin.ask.review.secretField": "Thay đổi này cần bí mật hoặc tệp. Hãy nhập trên trang.",
   "admin.ask.review.typeNode": "Nhập {node} để xác nhận.",
   "admin.ask.review.noChatConfirm": "Lời trong cuộc trò chuyện không bao giờ xác nhận thay đổi. Hãy dùng Xem lại và xác nhận.",
@@ -1910,5 +1911,6 @@
   "admin.usage.usageText.scope": "Tổng hợp toàn cụm từ nút chính. Ngày tính theo UTC.",
   "admin.usage.usageText.period": "{from} đến {to} (UTC) · {by}",
   "admin.palette.palette.search": "Tìm kiếm lệnh",
-  "admin.palette.palette.hint": "Lên và xuống để di chuyển, Enter để chọn, Escape để đóng."
+  "admin.palette.palette.hint": "Lên và xuống để di chuyển, Enter để chọn, Escape để đóng.",
+  "admin.shell.en.refusal.insecureOrigin": "Không có gì thay đổi: trang này được mở qua http thường, nơi trình duyệt không thể chuẩn bị bước kiểm tra mật khẩu. Hãy mở nút này ở địa chỉ https của nó, hoặc ngay trên nút, rồi thử lại."
 }

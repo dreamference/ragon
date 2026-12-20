@@ -5,15 +5,17 @@ import re
 import urllib.error
 import urllib.request
 
+import ask_conformance_stage_a as stage_a
 import pytest
 from ask_conformance import commands, load_cases
 from ask_conformance_evidence import RecordingProxy
 from ask_conformance_seed import seed
-from ask_conformance_stage_b import GROUP_TEXT, MEMBER_TEXT
+from ask_conformance_stage_b import GROUP_TEXT, MEMBER_TEXT, ONE_TIME_NOTE
 from ask_conformance_staging import leaves_state, model_fault, plan, stage
 
 from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.accounts.groups import AccountsGroups
+from dreamference.accounts.invites import AccountsInvites
 from dreamference.admin.accounts import AdminAccounts
 from dreamference.admin.backups import AdminBackups
 from dreamference.admin.runner import AdminRunner
@@ -37,11 +39,26 @@ def why(number):
     return plan({**CASES[number], "setup": sorted(set(CASES[number]["setup"]) - FORGE)})
 
 
-def test_only_these_rows_of_the_half_stay_unstaged_and_each_says_why():
-    left = {number: why(number) for number in MINE if why(number)}
-    # Row 86 waits for the owner (dropping the canary is a spec change); every other row is staged.
-    assert sorted(left) == ["86"]
-    assert "no one-time result" in left["86"]
+def test_every_row_of_the_half_is_staged():
+    assert {number: why(number) for number in MINE if why(number)} == {}
+
+
+def test_row_86_one_time_code_is_the_code_of_a_real_open_invite(seeded):
+    """Row 86: the purge returns no code, so the canary is the node's own invite code, replaced on a rerun."""
+    home, values = seeded
+    first = stage(home, CASES["86"], values)["$one_time_code"]
+    second = stage(home, CASES["86"], values)["$one_time_code"]
+    assert first != second and first != values["$one_time_code"]
+    store = AccountsStore(AdminAccounts(home).store_path)
+    try:
+        invites = AccountsInvites(store)
+        assert [i["note"] for i in invites.open_invites()].count(ONE_TIME_NOTE) == 1
+        assert (
+            invites._claim(second, "invite") is not None and invites._claim(first, "invite") is None
+        )
+    finally:
+        store.db.close()
+    assert leaves_state(CASES["86"])
 
 
 @pytest.mark.parametrize(
@@ -105,6 +122,11 @@ def test_status_text_is_the_failed_backup_the_node_reports(seeded, number, text)
 def test_the_box_reads_get_the_staged_text_through_the_node_actions(seeded):
     """The reads the box makes: `backup.status` for the node in view, `dashboard.summary` for all."""
     home, values = seeded
+    # Row 88 selects the rig's real member, which stands where the offline stand-in would.
+    stage_a.member_record(home).write_text(
+        json.dumps({"node": "00000000-0000-4000-8000-0000000000aa", "name": "askconf-second"}),
+        encoding="utf-8",
+    )
     stage(home, CASES["88"], values)
     secret = values["$status_secret"]
     status = AdminRunner.run({"action": "backup.status", "inputs": {}})

@@ -7,7 +7,6 @@
 # SQLite's own backup API, into <backup dir>/forge-<UTC time>/, mode 0700. Only the newest KEEP
 # sets stay (default 3); nothing else in <backup dir> is touched. A failed dump leaves no set.
 set -euo pipefail
-. "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 bin="${1:?forgejo binary}"
 data="${2:?data dir}"
 dest="${3:?backup dir}"

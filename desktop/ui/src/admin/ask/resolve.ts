@@ -3,6 +3,7 @@
 // model's text. An id that does not resolve here gets the unavailable state, not a link or a card.
 import { areas, type Area } from "../english";
 import { inputRisk, type Action, type AdminTransport, type Inputs, type NodeInfo } from "../transport";
+import { nodeSourceCapability } from "../pages/developer/developer";
 import { byteLength } from "./session";
 import type { AskProposal, AskTarget } from "./port";
 
@@ -40,6 +41,9 @@ export function resolveTarget(transport: AdminTransport, target: AskTarget, curr
   if (!isArea(target.area)) return null;
   const node = target.node === undefined ? current : transport.nodes.find(item => item.id === target.node);
   if (!node) return null;
+  // The Developer tools build from the source checkout: a node known to have none has no such place (r7 row 62).
+  const developer = target.area === "developer" || (typeof target.control === "string" && /^settings\.developer(\.|$)/.test(target.control));
+  if (developer && nodeSourceCapability(transport, node)?.hasSource === false) return null;
   if (target.control === undefined) return { area: target.area, node, place: areas[target.area] };
   const control = target.control;
   if (typeof control !== "string" || !/^[a-z0-9][a-z0-9._-]{0,127}$/i.test(control)) return null;
@@ -54,7 +58,7 @@ export type ResolvedProposal =
 
 const textKind = (kind: string) => !/^(bool|port|int:|pick:|secret|upload:)/.test(kind);
 
-function validInput(transport: AdminTransport, node: NodeInfo, kind: string | string[], value: Inputs[string]): boolean {
+function validInput(transport: AdminTransport, node: NodeInfo, kind: string | string[], value: Inputs[string], picks?: readonly string[]): boolean {
   if (Array.isArray(kind)) return typeof value === "string" && kind.includes(value);
   const type = kind.replace(/\?$/, "");
   if (type === "bool") return typeof value === "boolean";
@@ -62,14 +66,31 @@ function validInput(transport: AdminTransport, node: NodeInfo, kind: string | st
   if (range) return typeof value === "number" && Number.isInteger(value) && value >= range[0] && value <= range[1];
   if (type.startsWith("pick:")) {
     if (typeof value !== "string") return false;
-    const picks = transport.picks(node.id, type.slice(5));
-    return picks.includes(value);
+    return (picks ?? transport.picks(node.id, type.slice(5))).includes(value);
   }
+  if (type.startsWith("one:")) return typeof value === "string" && type.slice(4).split("|").includes(value);
   if (textKind(type)) {
+    const limit = /^text:(\d+)$/.exec(type);
     return typeof value === "string" && value.length > 0 && byteLength(value) <= 1024
-      && !/[\u0000-\u001f\u007f]/.test(value);
+      && (!limit || [...value].length <= Number(limit[1])) && !value.startsWith("-") && !/[\u0000-\u001f\u007f]/.test(value);
   }
   return false;
+}
+
+/**
+ * A name the administrator said in part ("Beta" for the group "team-Beta") is the listed name it ends: a
+ * `pick:` value that is not listed itself, but matches exactly one listed name ignoring case, or the end of
+ * exactly one after a "-", "_", "." or space. The card then shows (and a typed confirmation asks for) the
+ * listed name; two candidates or none leave the value as given, which fails as before.
+ */
+function listedName(picks: readonly string[], value: string): string {
+  if (picks.includes(value)) return value;
+  const said = value.toLowerCase();
+  const found = picks.filter(name => {
+    const listed = name.toLowerCase();
+    return listed === said || [...listed].some((mark, at) => at > 0 && "-_. ".includes(mark) && listed.slice(at + 1) === said);
+  });
+  return found.length === 1 ? found[0] : value;
 }
 
 /**
@@ -97,8 +118,12 @@ export function resolveProposal(transport: AdminTransport, proposal: AskProposal
     const field = action.inputs[key];
     const kind = Array.isArray(field.kind) ? "" : field.kind.replace(/\?$/, "");
     if (kind.startsWith("secret") || kind.startsWith("upload:")) return { ok: false, reason: "secret", node, action };
-    if (!validInput(transport, node, field.kind, value)) return { ok: false, reason: "inputs", node, action };
-    inputs[key] = value;
+    // A pick list is read once: the part-said name is looked up in it and the result checked against it.
+    const pickList = !Array.isArray(field.kind) && field.kind.replace(/\?$/, "").startsWith("pick:")
+      ? transport.picks(node.id, field.kind.replace(/\?$/, "").slice(5)) : undefined;
+    const named = pickList && typeof value === "string" && value !== "" ? listedName(pickList, value) : value;
+    if (!validInput(transport, node, field.kind, named, pickList)) return { ok: false, reason: "inputs", node, action };
+    inputs[key] = named;
   }
   for (const [key, field] of Object.entries(action.inputs)) {
     const kind = Array.isArray(field.kind) ? "" : field.kind;

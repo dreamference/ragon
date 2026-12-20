@@ -9,6 +9,10 @@ The app-server under audit is the `ragon` build (`RAGON_CONFORM_RAGON`): an unmo
 its vendor, which is what the patches close. On a development machine `ragon` also discovers the
 fleet's nodes and probes them on port 8000, so this test runs only where `RAGON_CONFORM_HERMETIC_PRIMARY=1`
 says the machine is the box's primary (no node discovery, no other network); it is skipped otherwise.
+The mock model is the node's model server: the launcher is told so by `DREAMFERENCE_VLLM_HOST`
+(tier 1 of specs/DREAMFERENCE_RAGON_NODE.md §6.1, set by `remote_conform.environment`), and the mock
+answers its `GET /v1/models`. Without that, the launcher rewrites the model provider to the node's
+URL (127.0.0.1:8000 with no node) and the mock sees no request.
 Needs RAGON_CONFORM_RAGON, `strace` and that variable (tests/remote_conform.py).
 """
 
@@ -90,4 +94,27 @@ def test_t12_the_app_server_connects_only_to_the_primary(tmp_path, quiet, signed
     outside = [c for c in seen if c[0] != "AF_UNIX" and c[2] not in allowed_nets()]
     assert not outside, f"connects beyond the primary: {outside}"
     if name != "t9":
-        assert any(c[1] == model_port for c in seen) or name == "t6", "the trace saw no model call"
+        assert any(c[1] == model_port for c in seen), "the trace saw no model call"
+
+
+def test_t12_the_mock_model_answers_the_launchers_model_listing_and_is_named_by_env(tmp_path):
+    """Runs everywhere: the pieces that make the mock the node's model server."""
+    from remote_conform import MockModel, environment
+
+    async def listing():
+        model = await MockModel().start()
+        try:
+            reader, writer = await asyncio.open_connection("127.0.0.1", model.port)
+            writer.write(b"GET /v1/models HTTP/1.1\r\nHost: x\r\n\r\n")
+            await writer.drain()
+            answer = await reader.read()
+            writer.close()
+            return model, answer
+        finally:
+            await model.stop()
+
+    model, answer = asyncio.run(listing())
+    assert answer.startswith(b"HTTP/1.1 200") and b'"id": "mock"' in answer
+    assert model.requests == [], "a listing is not a turn"
+    assert "DREAMFERENCE_VLLM_HOST" not in environment(tmp_path)
+    assert environment(tmp_path, 4242)["DREAMFERENCE_VLLM_HOST"] == "127.0.0.1:4242"

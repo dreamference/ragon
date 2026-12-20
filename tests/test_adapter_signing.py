@@ -701,3 +701,17 @@ def test_the_entry_is_added_to_the_catalogue_and_a_version_resigned_replaces_its
     (tmp_path / "entry.json").write_text(json.dumps(entry("1.0.0", PUBLISHED)))
     assert signer.main(["catalog", str(tmp_path / "entry.json"), "--catalog-file", str(copy)]) == 0
     assert copy.read_text() == first
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows checks the ACL, not the mode")
+def test_key_permissions_accept_owner_only_and_refuse_open_or_missing_keys(tmp_path: Path):
+    check = signer.ManifestSigner._check_key_permissions
+    key = tmp_path / "key"
+    key.write_text("k")
+    key.chmod(0o600)
+    check(key)
+    key.chmod(0o640)
+    with pytest.raises(ValueError, match="mode 640"):
+        check(key)
+    with pytest.raises(ValueError, match="cannot be read"):
+        check(tmp_path / "absent")

@@ -233,6 +233,10 @@ def _probe_enrolled_tls_gate(node_id: str, expected_port: int, candidate: str) -
     return b"".join(chunks)
 
 
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"),
+    reason="PairedModelTrust.current() pins host keys on Linux only",
+)
 def test_enrolled_non_default_gate_resolves_and_authenticates_each_topology(tls_gate, monkeypatch):
     from dreamference.config.ports import DEFAULT_MODEL_PORT
     from dreamference.night_shift import NightShiftHost

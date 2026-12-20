@@ -18,12 +18,13 @@ import logging
 from pathlib import Path
 from typing import Final
 
+from cryptography import x509
+
+from dreamference.node.service_key import set_windows_acl
 from dreamference.remote.remote_certificate_authority import CA_DAYS, RemoteCertificateAuthority
 from dreamference.remote.remote_settings import RemoteSettings
 
 LOG: Final[logging.Logger] = logging.getLogger(__name__)
-
-PATH_LENGTH_ZERO: Final[str] = "pathlen:0"
 
 
 class MatrixCertificateAuthority(RemoteCertificateAuthority):
@@ -69,25 +70,25 @@ class MatrixCertificateAuthority(RemoteCertificateAuthority):
         Returns:
             bool: False when there is no CA, it is unreadable, or it permits anything else.
         """
-        shown = cls._run(
-            [
-                "openssl",
-                "x509",
-                "-in",
-                str(cls.ca_certificate()),
-                "-noout",
-                "-ext",
-                "nameConstraints,basicConstraints",
-            ]
-        )
-        if shown.returncode != 0:
+        certificate = cls.read_certificate(cls.ca_certificate())
+        if certificate is None:
             return False
-        lines = [line.strip() for line in shown.stdout.splitlines()]
-        permitted = sorted(line[4:].lower() for line in lines if line.startswith("DNS:"))
+        try:
+            constraints = certificate.extensions.get_extension_for_class(x509.NameConstraints)
+            basic = certificate.extensions.get_extension_for_class(x509.BasicConstraints)
+        except x509.ExtensionNotFound:
+            return False
+        value = constraints.value
+        permitted = sorted(
+            entry.value.lower()
+            for entry in value.permitted_subtrees or []
+            if isinstance(entry, x509.DNSName)
+        )
         return (
             permitted == sorted(name.lower() for name in names)
-            and not any(line.startswith("Excluded") for line in lines)
-            and any(PATH_LENGTH_ZERO in line.lower().replace(" ", "") for line in lines)
+            and not value.excluded_subtrees
+            and basic.value.ca
+            and basic.value.path_length == 0
         )
 
     @classmethod
@@ -105,6 +106,7 @@ class MatrixCertificateAuthority(RemoteCertificateAuthority):
         folder = cls.ca_key().parent
         folder.mkdir(parents=True, exist_ok=True)
         folder.chmod(0o700)
+        set_windows_acl(folder, private=True)
         result = cls._run(
             [
                 "openssl",
@@ -137,6 +139,7 @@ class MatrixCertificateAuthority(RemoteCertificateAuthority):
             )
             return False
         cls.ca_key().chmod(0o600)
+        set_windows_acl(cls.ca_key(), private=True)
         return True
 
     @classmethod

@@ -158,6 +158,7 @@ _ARG_SERVER_NAME: Final[str] = "server_name="
 _ARG_SERVICE_INITIALIZED_AS_CLIENT: Final[str] = "Service initialized as client"
 _ARG_SET: Final[str] = "set"
 _ARG_START: Final[str] = "start"
+_DARWIN: Final[str] = "darwin"
 _ARG_STATUS: Final[str] = "status"
 WHEEL_ONLY_COMMANDS: Final[frozenset[str]] = frozenset({_ARG_INIT, _ARG_RUN, _ARG_STATUS})
 _ARG_STOP: Final[str] = "stop"
@@ -203,6 +204,10 @@ _ARG_PREPARE: Final[str] = "prepare"
 _ARG_PROVISION: Final[str] = "provision"
 _ARG_REMOVE: Final[str] = "remove"
 _ARG_SEARXNG: Final[str] = "searxng"
+_ARG_ADVISOR: Final[str] = "advisor"
+_ADVISOR_SETUP: Final[str] = "setup"
+_ADVISOR_REMOVE: Final[str] = "remove"
+_ADVISOR_TEXT_ONLY: Final[str] = "text-only"
 _ARG_SERVER: Final[str] = "server"
 _ARG_SERVE_JOB: Final[str] = "serve-job"
 _ARG_ADMIN_HOP: Final[str] = "admin-hop"
@@ -1948,7 +1953,7 @@ class DreamferenceCLIController:
             ),
         )
         init_parser.add_argument(
-            "--model", default=None, help="Model name served on vLLM GB10 endpoint"
+            "--model", default=None, help="Model name served on vLLM DGX Spark endpoint"
         )
         init_parser.add_argument("--vllm-host", default=None, help="vLLM server URL")
         init_parser.add_argument(
@@ -1968,7 +1973,7 @@ class DreamferenceCLIController:
         run_parser = subparsers.add_parser("run", help="Run an autonomous coding task")
         run_parser.add_argument("prompt", type=str, help="Task prompt for AI agent")
         run_parser.add_argument(
-            "--model", default=None, help="Model name served on vLLM GB10 endpoint"
+            "--model", default=None, help="Model name served on vLLM DGX Spark endpoint"
         )
         run_parser.add_argument(
             "--draft-model", default=None, help="Speculative decoding draft model name"
@@ -1992,7 +1997,7 @@ class DreamferenceCLIController:
 
         # Command: ragon-admin status
         subparsers.add_parser(
-            "status", help="Display local GB10 hardware & agent connection status"
+            "status", help="Display local DGX Spark hardware & agent connection status"
         )
 
         # Command: ragon-admin index
@@ -2057,7 +2062,7 @@ class DreamferenceCLIController:
         )
         download_parser.add_argument("--model", default=None, help="Specific model to pre-download")
         download_parser.add_argument(
-            "--all", action="store_true", help="Pre-download all qualified GB10 models"
+            "--all", action="store_true", help="Pre-download all qualified DGX Spark models"
         )
         download_parser.add_argument(
             "--tensorize",
@@ -2100,7 +2105,7 @@ class DreamferenceCLIController:
 
         # Command: ragon-admin server start
         start_server_parser = server_subparsers.add_parser(
-            "start", help="Launch the local model server optimized for GB10 unified memory"
+            "start", help="Launch the local model server optimized for DGX Spark unified memory"
         )
         # default=None, resolved to the *configured* model in the handler. A concrete default
         # here silently outranked `ragon-admin main-model set`: the config said one model and
@@ -2187,13 +2192,16 @@ class DreamferenceCLIController:
         start_server_parser.add_argument(
             "--moe-backend",
             default=None,
-            help="Mixture-of-experts kernel backend (e.g. marlin, flashinfer-b12x); GB10 requires an SM121-safe choice",
+            help=(
+                "Mixture-of-experts kernel backend (e.g. marlin, flashinfer-b12x); "
+                "the DGX Spark requires an SM121-safe choice"
+            ),
         )
         start_server_parser.add_argument(
             "--max-num-batched-tokens",
             type=int,
             default=None,
-            help="Max tokens per batch for chunked prefill (GB10 optimization)",
+            help="Max tokens per batch for chunked prefill (DGX Spark optimization)",
         )
         start_server_parser.add_argument(
             "--guided-decoding-backend",
@@ -2826,14 +2834,14 @@ class DreamferenceCLIController:
         node_provision_parser = node_subparsers.add_parser(
             "provision",
             help=(
-                "Set up new GB10s from this one: install Ragon, the root half, the model, "
+                "Set up new DGX Sparks from this one: install Ragon, the root half, the model, "
                 "pairing, start (FLEET spec); re-run on paired nodes, it is the fleet update"
             ),
         )
         node_provision_parser.add_argument(
             "hosts",
             nargs="*",
-            help="Host names, addresses or paired nodes; none lists unprovisioned GB10s on the network",
+            help="Host names, addresses or paired nodes; none lists unprovisioned DGX Sparks on the network",
         )
         node_provision_parser.add_argument(
             "--all", action="store_true", help="Every paired node: the fleet update"
@@ -3048,6 +3056,32 @@ class DreamferenceCLIController:
         searxng_subparsers.add_parser(
             "status", help="Show each search engine's state (ok, failing, suspended)"
         )
+
+        # Command: ragon-admin advisor (the Advisor pair: setup, status, remove)
+        advisor_parser = subparsers.add_parser(
+            "advisor", help="Set up, check or remove the Advisor (two-box larger model)"
+        )
+        advisor_subparsers = advisor_parser.add_subparsers(dest="advisor_command")
+        advisor_setup_parser = advisor_subparsers.add_parser(
+            "setup",
+            help="Measure the link, fetch this box's half of the model, switch to text-only",
+        )
+        advisor_setup_parser.add_argument("--half", type=int, choices=(0, 1), required=True)
+        advisor_setup_parser.add_argument("--peer", required=True, help="The other advisor box")
+        advisor_setup_parser.add_argument(
+            "--keep-desktop", action="store_true", help="Do not switch the box to text-only"
+        )
+        advisor_subparsers.add_parser("status", help="Show the Advisor's state")
+        advisor_remove_parser = advisor_subparsers.add_parser(
+            "remove", help="Remove the Advisor; the model stays on disk"
+        )
+        advisor_remove_parser.add_argument(
+            "--purge", action="store_true", help="Also delete the model"
+        )
+        advisor_text_parser = advisor_subparsers.add_parser(
+            "text-only", help="Switch this box to text-only (on) or back to the desktop (off)"
+        )
+        advisor_text_parser.add_argument("state", choices=("on", "off"))
 
         # Command: ragon-admin google (the service behind Gmail, Drive and Calendar in /apps)
         google_parser = subparsers.add_parser(
@@ -3341,6 +3375,7 @@ class DreamferenceCLIController:
             "server": (server_parser, "server_command"),
             "desktop": (desktop_parser, "desktop_command"),
             "searxng": (searxng_parser, "searxng_command"),
+            "advisor": (advisor_parser, "advisor_command"),
             "docs": (docs_parser, "docs_command"),
             _ARG_BROWSER: (browser_parser, "browser_command"),
             "google": (google_parser, "google_command"),
@@ -5446,6 +5481,14 @@ class DreamferenceCLIController:
                 sys.exit(0 if disabled else 1)
             if args.node_command == _ARG_STATUS and not args.name:
                 print(NodeAdvertiser.status())
+                if sys.platform == _DARWIN:
+                    from dreamference.chat import mac_sidecars
+
+                    print(
+                        "\n".join(
+                            mac_sidecars.MacSidecars.status_lines(mac_sidecars.searxng_macos._run)
+                        )
+                    )
                 sys.exit(0)
             if args.node_command == _ARG_ID:
                 from dreamference.node import NodeIdentity
@@ -5737,6 +5780,19 @@ class DreamferenceCLIController:
             from dreamference.cli.searxng_command import SearxngCommand
 
             sys.exit(SearxngCommand.run(args.searxng_command))
+
+        elif args.command == _ARG_ADVISOR:
+            from dreamference.cli.advisor_command import AdvisorCommand
+
+            words = [args.advisor_command or ""]
+            if words[0] == _ADVISOR_SETUP:
+                words += ["--half", str(args.half), "--peer", args.peer]
+                words += ["--keep-desktop"] if args.keep_desktop else []
+            elif words[0] == _ADVISOR_REMOVE and args.purge:
+                words.append("--purge")
+            elif words[0] == _ADVISOR_TEXT_ONLY:
+                words.append(args.state)
+            sys.exit(AdvisorCommand.run([w for w in words if w]))
 
         elif args.command == _ARG_GOOGLE:
             cls._run_google(args.google_command)

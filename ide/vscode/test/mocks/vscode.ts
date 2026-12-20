@@ -96,6 +96,11 @@ export const workspace = {
   get workspaceFolders(): { uri: Uri; name?: string; index?: number }[] | undefined {
     return registered.workspaceFolders;
   },
+  /** Tests open a folder by assigning here; `reset` clears it. */
+  set workspaceFolders(value: { uri: { fsPath: string } }[] | undefined) {
+    registered.workspaceFolders = value as never;
+  },
+  asRelativePath: (uri: { fsPath: string }) => uri.fsPath,
   getConfiguration(section?: string) {
     return {
       get<T>(key: string): T | undefined {

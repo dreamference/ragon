@@ -230,6 +230,18 @@ export function ActivitySidebar(props: {
   );
 }
 
+/** Where focus goes on a key inside the open palette: Tab wraps at both ends, arrows walk the options; null leaves the key alone. */
+export function paletteFocusTarget(count: number, active: number, key: string, shift: boolean): number | null {
+  if (count < 1) return null;
+  if (key === "Tab") {
+    if (shift) return active <= 0 ? count - 1 : null;
+    return active >= count - 1 ? 0 : null;
+  }
+  if (key === "ArrowDown") return Math.min(count - 1, active + 1);
+  if (key === "ArrowUp") return Math.max(0, active - 1);
+  return null;
+}
+
 export interface PaletteChat { id: string; title: string; key: string | null; summary?: string }
 
 /** The centred search palette (R14): chats, Quick actions, Settings. */
@@ -248,7 +260,14 @@ export function SearchPalette(props: { chats: PaletteChat[]; actions: { id: stri
   };
   return (
     <div className="dialog-backdrop palette-backdrop" onClick={props.onClose}>
-      <section className="dialog palette" role="dialog" aria-label="Search" onClick={(event) => event.stopPropagation()}>
+      <section className="dialog palette" role="dialog" aria-modal="true" aria-label="Search" onClick={(event) => event.stopPropagation()}
+        onKeyDown={(event) => {
+          const items = Array.from(event.currentTarget.querySelectorAll<HTMLElement>("input, button"));
+          const target = paletteFocusTarget(items.length, items.indexOf(document.activeElement as HTMLElement), event.key, event.shiftKey);
+          if (target === null) return;
+          event.preventDefault();
+          items[target]?.focus();
+        }}>
         <label className="palette-field">
           <Icon name="search" size={16} />
           <input type="search" role="searchbox" aria-label="Search chats" placeholder="Search chats" autoFocus value={query} onChange={(event) => setQuery(event.target.value)}

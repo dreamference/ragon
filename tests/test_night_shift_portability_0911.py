@@ -2,18 +2,26 @@
 
 from __future__ import annotations
 
-import fcntl
 import json
 import os
+import sys
 from datetime import datetime
 from pathlib import Path
+
+import pytest
 
 from dreamference.night_shift import NightShiftHost, NightShiftRecurring
 from dreamference.night_shift.night_shift_migrate import NightShiftMigrate
 from dreamference.night_shift.night_shift_queue import NightShiftQueue
 from dreamference.night_shift.night_shift_task_run import NightShiftTaskRun
 
+if sys.platform != "win32":
+    import fcntl
 
+_POSIX_LOCK = pytest.mark.skipif(sys.platform == "win32", reason="fcntl.flock is POSIX-only")
+
+
+@_POSIX_LOCK
 def test_probe_flock_sees_only_an_exclusive_holder(tmp_path: Path) -> None:
     lock = tmp_path / "runner.lock"
     lock.write_text("x")
@@ -25,9 +33,8 @@ def test_probe_flock_sees_only_an_exclusive_holder(tmp_path: Path) -> None:
     assert NightShiftMigrate._probe_flock(tmp_path / "missing.lock") is False
 
 
-def test_lock_held_falls_back_to_the_probe_without_proc_locks(
-    tmp_path: Path, monkeypatch
-) -> None:
+@_POSIX_LOCK
+def test_lock_held_falls_back_to_the_probe_without_proc_locks(tmp_path: Path, monkeypatch) -> None:
     lock = tmp_path / "runner.lock"
     lock.write_text("x")
     monkeypatch.delattr(os, "major")  # macOS has no os.major
@@ -46,6 +53,9 @@ def test_windows_locked_holder_is_read_past_the_locked_first_byte(tmp_path: Path
     assert NightShiftQueue._read_windows_locked_holder(tmp_path / "gone.lock") == "a run"
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="the off-Windows branch; Windows reads the locked holder"
+)
 def test_runner_holder_on_a_denied_read_names_a_run_off_windows(
     tmp_path: Path, monkeypatch
 ) -> None:

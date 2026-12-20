@@ -165,6 +165,7 @@ def test_run_stops_when_the_packages_cannot_be_installed():
         call.assert_not_called()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="AppArmor profile installation is Linux-only")
 def test_install_writes_the_profile_only_where_a_binary_has_none():
     # The one step that changes the machine outside this user's home, and only when needed.
     with (
@@ -203,6 +204,7 @@ def test_install_writes_the_profile_only_where_a_binary_has_none():
         profile.assert_called_once_with(["/opt/electron", "/opt/out/Ragon-linux-arm64/Ragon"])
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="AppArmor profile installation is Linux-only")
 def test_install_leaves_a_binary_another_profile_names():
     # An unpacked build's own profile (or the .deb's) already attaches to it; a second profile
     # with the same attachment would conflict.

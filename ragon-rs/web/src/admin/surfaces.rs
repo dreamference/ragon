@@ -1766,9 +1766,12 @@ async fn account_bearer_surface(
             no_store(answer(StatusCode::OK, paged))
         }
         "newBinding" => {
-            if let Err(r) = parse_json_only(&head.headers, &head.uri, body, &[]).await {
-                return r;
-            }
+            // The accounts service needs the chat kind (accounts_bindings.py `check_kind`).
+            let fields = match parse_json_only(&head.headers, &head.uri, body, &["kind"]).await {
+                Ok(v) => v,
+                Err(r) => return r,
+            };
+            let kind = fields.get("kind").and_then(Value::as_str).unwrap_or("");
             let (_, upstream) = match call_accounts(
                 server,
                 Method::POST,
@@ -1776,7 +1779,7 @@ async fn account_bearer_surface(
                 auth_hv,
                 json_ct(),
                 peer,
-                Bytes::from_static(b"{}"),
+                Bytes::from(json!({ "chat_kind": kind }).to_string()),
             )
             .await
             {

@@ -563,7 +563,13 @@ pub fn file_from_tar_gz(data: &[u8], wanted: &str) -> Option<Vec<u8>> {
         };
         let name = text(0..100);
         let prefix = text(345..500);
-        let size = usize::from_str_radix(text(124..136).trim_matches(char::from(0)), 8).ok()?;
+        let size_field = text(124..136);
+        let size_field = size_field.trim_matches(char::from(0));
+        // `from_str_radix` takes a leading `+`: a tar size is octal digits only.
+        if !size_field.bytes().all(|b| (b'0'..=b'7').contains(&b)) {
+            return None;
+        }
+        let size = usize::from_str_radix(size_field, 8).ok()?;
         let kind = header[156];
         let full = if prefix.is_empty() { name } else { format!("{prefix}/{name}") };
         let start = offset + 512;
@@ -2143,6 +2149,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_tar_size_with_a_sign_is_refused() {
+        let build = |size: &str| {
+            let mut header = [0u8; 512];
+            header[..7].copy_from_slice(b"netbird");
+            header[124..124 + size.len()].copy_from_slice(size.as_bytes());
+            header[156] = b'0';
+            let mut tar = header.to_vec();
+            tar.extend_from_slice(b"abc");
+            tar.resize(1024 + 1024, 0);
+            let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            std::io::Write::write_all(&mut gz, &tar).unwrap();
+            gz.finish().unwrap()
+        };
+        assert_eq!(file_from_tar_gz(&build("00000000003\0"), "netbird"), Some(b"abc".to_vec()));
+        assert_eq!(file_from_tar_gz(&build("+0000000003\0"), "netbird"), None);
+    }
+
+    #[test]
     fn watch_only_accepts_a_loopback_listener() {
         use std::net::{Ipv4Addr, SocketAddr};
         for (ip, accepted) in [(Ipv4Addr::LOCALHOST, true), (Ipv4Addr::UNSPECIFIED, false)] {
@@ -3327,6 +3351,7 @@ mod tests {
             proto: 1,
             state: "ready".into(),
             main,
+            advisor: false,
         }
     }
 

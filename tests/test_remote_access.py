@@ -30,8 +30,11 @@ import urllib.error
 import urllib.request
 
 import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import serialization
 
 from dreamference.node import NodeServiceFile
+from dreamference.node.service_key import is_private_path
 from dreamference.remote import (
     RemoteAccess,
     RemoteBox,
@@ -122,25 +125,11 @@ def test_everything_from_netbird_is_pinned_by_digest():
 def test_the_ca_is_name_constrained_and_signs_only_what_it_may():
     assert RemoteCertificateAuthority.ensure(BOX)
     assert oct(RemoteCertificateAuthority.ca_key().stat().st_mode & 0o777) == "0o600"
-    text = subprocess.run(
-        [
-            "openssl",
-            "x509",
-            "-in",
-            str(RemoteCertificateAuthority.ca_certificate()),
-            "-noout",
-            "-text",
-        ],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-    ).stdout
-    assert (
-        "Name Constraints: critical" in text
-        and f"DNS:{BOX}" in text
-        and "netbird.selfhosted" not in text
-    )
-    assert "pathlen:0" in text
+    ca = x509.load_pem_x509_certificate(RemoteCertificateAuthority.ca_certificate().read_bytes())
+    constraints = ca.extensions.get_extension_for_class(x509.NameConstraints)
+    assert constraints.critical
+    assert [n.value for n in constraints.value.permitted_subtrees] == [BOX]
+    assert ca.extensions.get_extension_for_class(x509.BasicConstraints).value.path_length == 0
     assert RemoteCertificateAuthority.permits(BOX)
     assert RemoteCertificateAuthority.permits("mgmt." + BOX), "a name under the box's is permitted"
     assert not RemoteCertificateAuthority.permits("other.example.org")
@@ -245,9 +234,9 @@ def test_a_narrow_ca_is_not_wide_in_any_order_or_case():
 
 
 def _permitted(path):
-    argv = ["openssl", "x509", "-in", str(path), "-noout", "-ext", "nameConstraints"]
-    out = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", check=True).stdout
-    return [line.strip()[4:] for line in out.splitlines() if line.strip().startswith("DNS:")]
+    ca = x509.load_pem_x509_certificate(pathlib.Path(path).read_bytes())
+    constraints = ca.extensions.get_extension_for_class(x509.NameConstraints).value
+    return [n.value for n in constraints.permitted_subtrees or [] if isinstance(n, x509.DNSName)]
 
 
 @needs_openssl
@@ -259,8 +248,12 @@ def test_rotating_narrows_the_ca_keeps_the_key_private_and_the_leaf_chains_to_it
     assert RemoteCertificateAuthority.ca_key().read_bytes() != old_key
     assert not RemoteCertificateAuthority.is_wide([BOX])
     folder = RemoteCertificateAuthority.ca_key().parent
-    assert oct(RemoteCertificateAuthority.ca_key().stat().st_mode & 0o777) == "0o600"
-    assert oct(folder.stat().st_mode & 0o777) == "0o700"
+    if os.name == "nt":  # chmod is a no-op on NTFS: the owner-only ACL is the check there
+        assert is_private_path(RemoteCertificateAuthority.ca_key())
+        assert is_private_path(folder)
+    else:
+        assert oct(RemoteCertificateAuthority.ca_key().stat().st_mode & 0o777) == "0o600"
+        assert oct(folder.stat().st_mode & 0o777) == "0o700"
     assert not [p for p in folder.iterdir() if p.suffix == ".new"]
     certificate, _ = RemoteCertificateAuthority.issue("control-plane", [BOX])
     verified = subprocess.run(
@@ -388,13 +381,43 @@ def _openssl_says(monkeypatch, out, code=0):
     return calls
 
 
-def test_permits_reads_only_the_dns_entries_of_a_ca_openssl_could_read(monkeypatch):
-    head = "X509v3 Name Constraints: critical\n    Permitted:\n"
-    _openssl_says(monkeypatch, head + "      DNS:.example.org\n")
+def _ca_with(monkeypatch, subtrees):
+    """A CA whose name constraints are `subtrees` (or no CA when None), read from a real file."""
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "ca")])
+    now = datetime.datetime.now(datetime.UTC)
+    builder = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(1)
+        .not_valid_before(now)
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+    )
+    if subtrees is not None:
+        builder = builder.add_extension(
+            x509.NameConstraints(permitted_subtrees=subtrees, excluded_subtrees=None), critical=True
+        )
+    path = pathlib.Path(os.environ.get("TMPDIR", "/tmp")) / f"ca-{os.getpid()}-{id(subtrees)}.pem"
+    path.write_bytes(builder.sign(key, hashes.SHA256()).public_bytes(serialization.Encoding.PEM))
+    monkeypatch.setattr(RemoteCertificateAuthority, "ca_certificate", classmethod(lambda cls: path))
+    return path
+
+
+def test_permits_reads_only_the_dns_entries_of_a_ca_openssl_could_read(monkeypatch, tmp_path):
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    _ca_with(monkeypatch, [x509.DNSName(".example.org")])
     assert RemoteCertificateAuthority.permits("relay.example.org"), "a leading dot is a domain"
-    _openssl_says(monkeypatch, head + "      URI:.example.org\n")
+    _ca_with(monkeypatch, [x509.UniformResourceIdentifier(".example.org")])
     assert not RemoteCertificateAuthority.permits("relay.example.org"), "a URI is not a DNS name"
-    _openssl_says(monkeypatch, head + "      DNS:example.org\n", code=1)
+    monkeypatch.setattr(
+        RemoteCertificateAuthority, "ca_certificate", classmethod(lambda cls: tmp_path / "none")
+    )
     assert not RemoteCertificateAuthority.permits("relay.example.org")
 
 

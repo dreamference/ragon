@@ -78,3 +78,18 @@ def test_the_repository_has_no_string_untranslated_for_more_than_48_hours():
 
         pytest.skip("the string ages need the full git history")
     assert age.main(["--root", str(ROOT)]) == 0
+
+
+def test_a_section_with_only_english_is_untranslated_and_a_complete_one_is_not(tmp_path: Path):
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    i18n = tmp_path / "website" / "i18n" / "next"
+    write(i18n / "solo" / "en.json", {"solo.k": "K"})
+    write(i18n / "full" / "en.json", {"full.k": "K"})
+    write(i18n / "full" / "de.json", {"full.k": "K-de"})
+    commit(tmp_path, 1_700_000_000, "sections")
+    now = 1_700_000_000 + 5 * HOUR
+    solo = age._section_untranslated(tmp_path, i18n / "solo", now)
+    assert [(s, k) for s, k, _ in solo] == [("solo", "solo.k")]
+    assert solo[0][2] == 5.0
+    assert age._section_untranslated(tmp_path, i18n / "full", now) == []
+    assert [(s, k) for s, k, _ in age.untranslated(tmp_path, now)] == [("solo", "solo.k")]

@@ -252,6 +252,7 @@
   "jobs.filter-state",
   "jobs.scope",
   "admin.key.revoke",
+  "keys",
   "keys.filter-scope",
   "keys.filter-status",
   "node.user.stop",

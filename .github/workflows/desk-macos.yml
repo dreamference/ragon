@@ -8,6 +8,7 @@ on:
     paths:
       - "ragon-rs/desk/**"
       - "ragon-rs/safegit/**"
+      - "ragon-rs/airgapped/**"
       - "codex-patches/Cargo.lock"
       - ".github/workflows/desk-macos.yml"
   push:
@@ -15,6 +16,7 @@ on:
     paths:
       - "ragon-rs/desk/**"
       - "ragon-rs/safegit/**"
+      - "ragon-rs/airgapped/**"
       - "codex-patches/Cargo.lock"
 
 permissions:
@@ -29,6 +31,13 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Move the launcher manifest aside
+        # ragon-rs/Cargo.toml is the launcher's package (built only in the Codex export), not a
+        # workspace root: cargo walking up from the path dependency ../airgapped stops there and
+        # fails on its `workspace = true` keys. Moved aside in this checkout only, airgapped has no
+        # workspace parent and the desk workspace resolves it as a plain path crate. Nothing is
+        # declared in airgapped itself: in the Codex export it is a member of the Codex workspace.
+        run: mv ragon-rs/Cargo.toml ragon-rs/Cargo.toml.launcher
       - name: Pin rustix to the launcher lockfile's version
         working-directory: ragon-rs/desk
         run: |

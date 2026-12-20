@@ -3178,7 +3178,9 @@ class AdminRunner:
         ok = ForgeService.on(show_password=False) == 0
         cls._register_forge_secrets()
         if not ok:
-            return {"ok": False, "summary": "Could not start Forge.", "fields": {}}
+            why = ForgeService.last_failure
+            summary = f"Could not start Forge: {why}." if why else "Could not start Forge."
+            return {"ok": False, "summary": summary, "fields": {}}
         return {
             "ok": True,
             "summary": "Forge is on.",

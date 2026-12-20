@@ -14,13 +14,16 @@ the seam the tests replace.
 """
 
 import datetime
-import fcntl
 import logging
 import subprocess
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Final
 
+from cryptography import x509
+
+from dreamference.config.file_lock import FileLock
+from dreamference.node.service_key import set_windows_acl
 from dreamference.remote.remote_settings import RemoteSettings
 
 # Failures go to standard error through this logger; the console-facing `RemoteAccess` prints
@@ -115,6 +118,7 @@ class RemoteCertificateAuthority:
         folder = cls.ca_key().parent
         folder.mkdir(parents=True, exist_ok=True)
         folder.chmod(0o700)
+        set_windows_acl(folder, private=True)
         return cls._make(hosts, cls.ca_key(), cls.ca_certificate())
 
     @classmethod
@@ -159,6 +163,7 @@ class RemoteCertificateAuthority:
             LOG.error(f"❌ openssl could not make the node's CA: {result.stderr.strip()[:300]}")
             return False
         key.chmod(0o600)
+        set_windows_acl(key, private=True)
         return True
 
     @classmethod
@@ -169,24 +174,30 @@ class RemoteCertificateAuthority:
             list[str] | None: Lower-case, without the leading dot; None when there is no CA or
             openssl cannot read it.
         """
-        result = cls._run(
-            [
-                "openssl",
-                "x509",
-                "-in",
-                str(cls.ca_certificate()),
-                "-noout",
-                "-ext",
-                "nameConstraints",
-            ]
-        )
-        if result.returncode != 0:
+        certificate = cls.read_certificate(cls.ca_certificate())
+        if certificate is None:
             return None
-        return [
-            line.strip()[4:].lower()
-            for line in result.stdout.splitlines()
-            if line.strip().startswith("DNS:")
-        ]
+        try:
+            constraints = certificate.extensions.get_extension_for_class(x509.NameConstraints)
+        except x509.ExtensionNotFound:
+            return []
+        subtrees = constraints.value.permitted_subtrees or []
+        return [entry.value.lower() for entry in subtrees if isinstance(entry, x509.DNSName)]
+
+    @staticmethod
+    def read_certificate(path: Path) -> x509.Certificate | None:
+        """Reads a PEM certificate with the cryptography package (no openssl text to parse).
+
+        Args:
+            path: The certificate file.
+
+        Returns:
+            x509.Certificate | None: The certificate, or None when missing or unreadable.
+        """
+        try:
+            return x509.load_pem_x509_certificate(Path(path).read_bytes())
+        except (OSError, ValueError):
+            return None
 
     @classmethod
     def is_wide(cls, names: Sequence[str]) -> bool:
@@ -238,7 +249,7 @@ class RemoteCertificateAuthority:
         folder.chmod(0o700)
         new_key, new_certificate = cls._new_files()
         with (folder / "issue.lock").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            FileLock.lock(lock)
             cls._recover()
             if not cls._make(cls.hosts(hosts), new_key, new_certificate):
                 new_key.unlink(missing_ok=True)
@@ -314,6 +325,7 @@ class RemoteCertificateAuthority:
         folder = RemoteSettings.path("certs")
         folder.mkdir(parents=True, exist_ok=True)
         folder.chmod(0o700)
+        set_windows_acl(folder, private=True)
         key, request, certificate = (
             folder / f"{label}.key",
             folder / f"{label}.csr",
@@ -343,6 +355,7 @@ class RemoteCertificateAuthority:
             LOG.error(f"❌ openssl could not make the {label} key: {made.stderr.strip()[:300]}")
             return None
         new_key.chmod(0o600)
+        set_windows_acl(new_key, private=True)
         extensions = "\n".join(
             [
                 "subjectAltName=" + ",".join(f"DNS:{name}" for name in names),
@@ -401,12 +414,15 @@ class RemoteCertificateAuthority:
         if certificate.is_file() and key.is_file():
             due = datetime.datetime.now(datetime.UTC) + datetime.timedelta(days=renew_before_days)
             expires = cls.expiry(certificate)
-            names_result = cls._run(
-                ["openssl", "x509", "-in", str(certificate), "-noout", "-ext", "subjectAltName"]
-            )
-            covered = names_result.returncode == 0 and all(
-                f"DNS:{name}" in names_result.stdout for name in names
-            )
+            parsed = cls.read_certificate(certificate)
+            covered = False
+            if parsed is not None:
+                try:
+                    san = parsed.extensions.get_extension_for_class(x509.SubjectAlternativeName)
+                    present = {n.lower() for n in san.value.get_values_for_type(x509.DNSName)}
+                    covered = all(name.lower() in present for name in names)
+                except x509.ExtensionNotFound:
+                    covered = False
             if expires is not None and expires > due and covered:
                 return certificate, key
         return cls.issue(label, names)

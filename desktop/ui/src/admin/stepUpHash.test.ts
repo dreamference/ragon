@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { StepUpRefused, submit } from "./ActionForm";
 import { connectAdmin, webAdminMessage } from "./production";
 
 // The node hashes its own serialization of the inputs: sorted keys, every omitted boolean false,
@@ -64,5 +65,28 @@ describe("a reviewed Ask request on the web page", () => {
     await transport.run({ node: "n2", action: "node.user.reset", inputs: { name: "ana" } }, "proof").catch(() => undefined);
     expect(last().url).toContain("/api/admin/v1/nodes/n1/accounts:reset");
     expect(last().headers["Admin-Review"]).toBeUndefined();
+  });
+});
+
+describe("the step-up on a plain-http LAN origin (Ask row 89, r7 class)", () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it("refuses visibly, sends no admin/stepUp request and runs nothing when crypto.subtle is missing", async () => {
+    // A non-loopback http origin exposes no crypto.subtle; the confirm used to die with a TypeError and read as "try again".
+    vi.stubGlobal("crypto", {});
+    const sent: string[] = [];
+    const transport = await connectAdmin(async message => {
+      sent.push(String(message.type));
+      return { status: 200, body: message.type === "admin/nodes"
+        ? { primary: "n1", nodes: [{ id: "n1", name: "One" }] }
+        : { actions: { "node.user.reset": { risk: "danger", inputs: { name: "text" } } } } };
+    }, true);
+    const ask = { ticket: "t-1", idempotencyKey: "00000000-0000-4000-8000-000000000001" };
+    const request = { node: "n1", action: "node.user.reset", inputs: { name: "ana" }, ask };
+    const error = await submit(transport, request, "sample-proof").catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(StepUpRefused);
+    expect((error as StepUpRefused).reason).toBe("insecureOrigin");
+    expect(sent).not.toContain("admin/stepUp");
+    expect(sent).not.toContain("admin/run");
   });
 });

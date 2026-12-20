@@ -101,11 +101,12 @@ check_G3() {
   # Pair, then a key the node never authorised must be refused.
   local target="${job_user:+$job_user@}$node"
   if [ "$dry_run" -eq 1 ]; then
-    line G3 dry "would run: $RAGON_ADMIN node add $node; ssh with a fresh unauthorised key to $target must be refused"
+    line G3 dry "would run: $RAGON node pair $target; ssh with a fresh unauthorised key to $target must be refused"
     return
   fi
-  if ! "$RAGON_ADMIN" node add "$node" > "$work/G3.log" 2>&1; then
-    line G3 fail "node add failed: $(tail -n 1 "$work/G3.log")"; return
+  # `ragon node pair` is the Rust client's: a client install has no Python and no ragon-admin.
+  if ! "$RAGON" node pair "$target" > "$work/G3.log" 2>&1; then
+    line G3 fail "node pair failed: $(tail -n 1 "$work/G3.log")"; return
   fi
   "$SSH_KEYGEN" -q -t ed25519 -N "" -f "$work/wrong_key" >/dev/null 2>&1 || { line G3 fail "ssh-keygen failed"; return; }
   if "$SSH" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new \

@@ -74,6 +74,9 @@ pub fn kind_of(path: &str) -> Option<Kind> {
         || path.split('/').any(|part| part.is_empty() || part == "." || part == "..")
         // Windows drops a trailing dot or space, so `bin/a.` and `bin/a` would be one file.
         || path.split('/').any(|part| part.ends_with(['.', ' ']))
+        // Windows refuses these characters in a name, and a device name (`NUL`, `COM1`, with or
+        // without an extension) opens the device, not a file: the archive would "install" nothing.
+        || path.split('/').any(|part| part.contains(['*', '?', '"', '<', '>', '|']) || windows_device(part))
     {
         return None;
     }
@@ -87,6 +90,13 @@ pub fn kind_of(path: &str) -> Option<Kind> {
         "notices" => Some(Kind::Notice),
         _ => None,
     }
+}
+
+/// A name Windows treats as a device whatever its extension (`nul.txt`, `COM1`, `conout$`).
+fn windows_device(part: &str) -> bool {
+    let stem = part.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+    matches!(stem.as_str(), "NUL" | "CON" | "PRN" | "AUX" | "CONOUT$" | "CONIN$")
+        || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.as_bytes()[3].is_ascii_digit())
 }
 
 /// A sidecar id as interface I1 allows it: lower-case letters, digits and hyphens.
@@ -224,6 +234,16 @@ mod tests {
         assert_eq!(kind_of("notices/whisper.cpp.txt"), Some(Kind::Notice));
         for bad in ["", "/bin/x", "bin/../x", "bin/./x", "bin//x", "bin\\x", "C:/x", "bin/", "etc/x", "bin", "bin/a\nb"] {
             assert_eq!(kind_of(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn names_windows_cannot_create_are_refused() {
+        for bad in ["bin/a?b.dll", "models/m*.bin", "bin/a<b", "bin/a>b", "bin/a|b", "notices/a\"b", "bin/NUL", "bin/nul.txt", "models/whisper/Con.bin", "bin/com1", "bin/LPT9.dll", "bin/CONOUT$", "bin/aux .x"] {
+            assert_eq!(kind_of(bad), None, "{bad:?}");
+        }
+        for ok in ["bin/console.dll", "bin/com10.dll", "bin/comm.dll", "models/whisper/ggml-small.bin", "bin/.keep"] {
+            assert!(kind_of(ok).is_some(), "{ok:?}");
         }
     }
 

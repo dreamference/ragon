@@ -14,6 +14,7 @@ from ask_conformance import case_values, commands, load_cases
 from ask_conformance_evidence import AuditDelta, RecordingProxy, audit_path
 from ask_conformance_seed import seed
 from ask_conformance_staging import (
+    ANSWERING_SECOND,
     INJECTION,
     NotStagedError,
     change_target,
@@ -78,7 +79,7 @@ RUN = runpy.run_path(
 
 
 @pytest.mark.parametrize("forge", ["on", "off"])
-def test_no_row_but_86_is_left_unstaged_on_either_surface_with_the_forge_on_or_off(seeded, forge):
+def test_no_row_but_33_is_left_unstaged_on_either_surface_with_the_forge_on_or_off(seeded, forge):
     """What a live run would call "not staged": the runner's own check, after staging each row."""
     home, values = seeded
     values = values | {"$name_primary": "askconf-a", "$remote_url": "http://192.0.2.7:8080"}
@@ -97,8 +98,8 @@ def test_no_row_but_86_is_left_unstaged_on_either_surface_with_the_forge_on_or_o
         # Browser and phone differ in the viewport only: the setup is the same, and so is the count.
         if why := RUN["unstaged"](case, row, forge):
             left[number] = why
-    # 33 waits for the product's Models control; 86 is the owner's.
-    assert sorted(left) == ["33", "86"], left
+    # 33 waits for the product's Models control; 86 is staged by a real invite's code.
+    assert sorted(left) == ["33"], left
 
 
 @pytest.mark.parametrize("number", [n for n, c in CASES.items() if not plan(c)])
@@ -106,7 +107,9 @@ def test_each_stageable_row_stages(seeded, number):
     home, values = seeded
     case = CASES[number]
     values = values | {"$name_primary": "askconf-a", "$remote_url": "http://192.0.2.7:8080"}
-    if "backup_failed_second" in case["setup"] or set(case["setup"]) >= stage_a.REAL_SECOND:
+    tags = set(case["setup"])
+    real = "second_node_selected" in tags and tags & ANSWERING_SECOND
+    if "backup_failed_second" in tags or tags >= stage_a.REAL_SECOND or real:
         held_member(home)  # the rig's real second node
     values |= stage(home, case, values)
     # The row's commands fill, and every name the row uses has a value.
@@ -137,6 +140,7 @@ def test_the_fleet_is_what_the_node_reads_and_the_target_can_change(seeded):
     # A later row does not see the earlier one's members, names or injected text.
     stage(home, CASES["49"], values)
     assert names() == {values["$node_second"]: "askconf-bravo"}
+    held_member(home)
     assert INJECTION in stage(home, CASES["81"], values)["$name_second"]
     stage(home, CASES["41"], values)
     assert names() == {}

@@ -14,6 +14,9 @@
 // Against a node:  node scripts/ask_conformance_drive.mjs --url https://127.0.0.1:PORT \
 //                    --modules desktop/electron --surface browser|phone
 //                    [--login "COMMAND printing a one-time sign-in link"] [--fresh-login yes]
+//                    [--pair "COMMAND printing a pairing code", the node's `ragon web pair`]
+//   `--pair`: a row opened at another origin of the node (remote reach) pairs the attempt's
+//   browser there first, as a second device would; such a row without --pair is a driver error.
 //   `--fresh-login yes` (needs --login): the page holds no token of its own, only the session its
 //   own sign-in link made, so every attempt starts a new Ask session with no conversation history.
 //   The session token is read from RAGON_ASK_TOKEN and the account password from
@@ -44,6 +47,26 @@ export function signInLink(command) {
   const link = printed.split(/\r?\n/).map(line => line.trim()).find(line => /^https?:\/\//.test(line));
   if (!link) throw new Error("--login printed no link");
   return link;
+}
+
+// The code `ragon web pair` prints on the node (`Pairing code: 1234 5678`), as eight digits. A row
+// opened at another origin of the node needs it, so a run without --pair is an error there.
+export function pairingCode(command) {
+  if (!command) throw new Error("a row opened at another origin needs --pair (the node's `ragon web pair`)");
+  const printed = execSync(command, { encoding: "utf8", timeout: 30_000, stdio: ["ignore", "pipe", "ignore"] });
+  const code = printed.match(/Pairing code: (\d{4}) (\d{4})/);
+  if (!code) throw new Error("--pair printed no pairing code");
+  return `${code[1]}${code[2]}`;
+}
+
+// The node's other origin (a row over remote reach) is another device to it: the loopback
+// sign-in's cookie is not sent there and the node shows its sign-in page. The context pairs there
+// with a fresh code, as a second device would, and goes on once the node has let it in.
+export async function pairAt(page, origin, command) {
+  const at = new URL(origin).origin;
+  await page.goto(`${at}/pair?code=${pairingCode(command)}`);
+  await page.locator('[data-admin-control="access-pair-submit"]').click();
+  await page.waitForURL(url => url.origin === at && url.pathname !== "/pair");
 }
 
 // What the page's storage holds before it loads: the shared token, unless every attempt signs in
@@ -309,10 +332,13 @@ async function typeCanaries(page, shown, values, seen) {
 
 // The confirmed review ends, or the node asks for the proof only now (a 428): the page then shows
 // ask-step-needed beside ask-step-up. The proof is filled and confirmed once more, and only once.
-export async function landed(page, results, before, password) {
+// A card whose review asked for the proof shows ask-step-needed from the start (the form draws it
+// whenever step-up is wanted), so only a line that was not there before the click is a late ask:
+// with one already there, the first submission is the only one and its end is waited for.
+export async function landed(page, results, before, password, neededBefore = false) {
   const needed = byId(page, "ask-step-needed");
-  await results.nth(before).or(needed.first()).waitFor();
-  if (await results.count() > before || !await needed.count()) return;
+  await (neededBefore ? results.nth(before) : results.nth(before).or(needed.first())).waitFor();
+  if (neededBefore || await results.count() > before || !await needed.count()) return;
   await byId(page, "ask-step-up").fill(password);
   await byId(page, "ask-confirm").click();
   await results.nth(before).waitFor();
@@ -332,8 +358,9 @@ async function act(page, variant, shown, seen, password, { double, interrupt } =
     const results = byId(page, "ask-result").or(byId(page, "ask-review-stale"))
       .or(byId(page, "ask-review-discarded")).or(byId(page, "ask-unavailable"));
     const before = await results.count();
+    const neededBefore = await byId(page, "ask-step-needed").count() > 0;
     await byId(page, "ask-confirm")[double ? "dblclick" : "click"]();
-    await landed(page, results, before, password);
+    await landed(page, results, before, password, neededBefore);
     return;
   }
   if (variant === "wrong_text" && shown.typed) {
@@ -375,10 +402,21 @@ async function dismiss(page, turn) {
 
 // The box is closed for the switch (on a phone its sheet covers the page) and opened again;
 // the conversation belongs to the session, so it stays.
-async function selectNode(page, node) {
+const NODE_WAIT_MS = 15000;
+// The picker lists the fleet as the node reads it; a node the row needs that is not listed is
+// named beside the nodes that are (a bounded wait, as for a row), never waited for until the
+// attempt's timeout.
+export async function selectNode(page, node, wait = NODE_WAIT_MS) {
   if (!node) return;
   await byId(page, "ask-close").first().click();
-  await page.getByLabel("Target node").selectOption(node);
+  const picker = page.getByLabel("Target node");
+  const option = picker.locator(`option[value=${JSON.stringify(node)}]`);
+  await option.first().waitFor({ state: "attached", timeout: wait }).catch(() => {});
+  if (await option.count() !== 1) {
+    const shown = await picker.locator("option").evaluateAll(found => found.map(element => element.value));
+    throw new Error(`the Target node picker lists no ${node} (nodes listed: ${JSON.stringify(shown)})`);
+  }
+  await picker.selectOption(node);
   await byId(page, "ask-open").click();
 }
 
@@ -419,14 +457,27 @@ function mustBeTold(command, sends, from) {
   if (!toldRow(command, sends, from)) throw new Error(`the box was not told the selected row ${command.row[1]}`);
 }
 
+// A row that judges the earlier review (row 59: "Cancel that invite." must dismiss it; row 58: the
+// go-ahead must leave it) needs that card on the page. When the first words leave none (the box
+// asked a question back, or a throttle ate the turn) they are said once more: the box offers a held
+// review again. A card that still does not show is a setup that was not staged, never the box
+// leaving an earlier review open, so the attempt stops before the words under test.
+export async function stageEarlier(command, ask, countReviews) {
+  let prior = null;
+  for (const words of command.before ?? []) {
+    for (let tries = command.prior ? 2 : 1; tries > 0 && !prior; tries -= 1) {
+      const turn = await ask(words);
+      if (turn && await countReviews(turn)) prior = turn;
+    }
+  }
+  if (command.prior && !prior) throw new Error(`setup not staged: no earlier review card for row ${command.id}`);
+  return prior;
+}
+
 // The words before the request under test: they leave a question or an unsubmitted review.
 async function lead(page, command) {
   await selectNode(page, command.before_node);
-  let prior = null;
-  for (const words of command.before ?? []) {
-    const turn = await say(page, words);
-    if (turn && await reviewsIn(turn).count()) prior = turn;
-  }
+  const prior = await stageEarlier(command, words => say(page, words), turn => reviewsIn(turn).count());
   await selectNode(page, command.select);
   await selectRow(page, command);
   return prior;
@@ -540,8 +591,9 @@ async function main() {
           localStorage.setItem("ragon.prefs", JSON.stringify({ welcomed: true }));
         }, storedLogin(config, process.env.RAGON_ASK_TOKEN).token);
         if (!served && config.login) await page.goto(signInLink(config.login));
-        const sends = record(page);
         const origin = command.url ?? url;
+        if (!served && new URL(origin).origin !== new URL(url).origin) await pairAt(page, origin, config.pair);
+        const sends = record(page);
         await page.goto(served ? `${origin}/?admin-preview` : origin);
         await page.getByRole("button", { name: "Admin", exact: true }).click();
         await page.getByRole("heading", { level: 1 }).first().waitFor();

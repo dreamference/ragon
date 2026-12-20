@@ -69,7 +69,7 @@ Anything that would need a vendor's cloud or account is hidden or refused. `logi
 | Feature | In Ragon |
 |---|---|
 | `cloud` (`cloud-tasks`) | Switched off: it runs tasks on a vendor's servers. It may return for a private cloud. |
-| `remote-control` | Hidden. It relays sessions through a vendor's servers. |
+| `remote-control` | Shown, and it reaches your own primary node, never a vendor's servers. Only the owner of a host drives it; an administrator can watch read-only (`ragon --remote <address> --watch <host id>`). An unmodified Codex host uses `ragon relay-forward` to reach the primary. |
 | `/feedback` | Removed. It uploaded session logs. |
 | `/voice` | Hidden. It needs a cloud voice service. |
 | `/approve` (auto-review) | Hidden. It needs a cloud review model. |
