@@ -93,8 +93,9 @@ jobs:
   # night_shift/night_shift_host.py, night_shift/night_shift_queue.py and node/node_job.py; pwd and grp
   # in node/node_prepare.py), and os.getuid in tests/test_anonymity.py and tests/test_forge.py. With
   # stand-ins for those three modules, about a third of the suite ran with some 120 failures before a
-  # Gmail-service test hung. So the step runs and reports (its last lines in the run's summary, red in
-  # the run) but does not fail the job: remove `continue-on-error` once the suite collects on Windows.
+  # Gmail-service test hung. The step gates: a pytest failure fails the job, so the daily run is red
+  # (and the issue stays open) until the suite collects on Windows. tests/test_windows_qa_gates.py
+  # holds the line against a `continue-on-error` or a swallowed exit.
   python:
     needs: gate
     if: ${{ needs.gate.outputs.run == 'true' }}
@@ -133,7 +134,6 @@ jobs:
           python -m venv "$RUNNER_TEMP/qa-venv"
           "$RUNNER_TEMP/qa-venv/Scripts/python" -m pip install -q -e ".[dev]" pytest pytest-timeout
       - name: Test suite
-        continue-on-error: true
         timeout-minutes: 40
         shell: bash
         run: |
@@ -141,7 +141,7 @@ jobs:
           "$RUNNER_TEMP/qa-venv/Scripts/python" -m pytest tests/ -q -rfE -p no:cacheprovider --timeout 300 2>&1 | tee "$RUNNER_TEMP/pytest.log"
           code=${PIPESTATUS[0]}
           {
-            echo "### Python test suite on Windows (exit $code; not gating yet)"
+            echo "### Python test suite on Windows (exit $code; gating)"
             echo
             echo '```'
             grep -E '^(FAILED|ERROR) |Error|passed|failed|error' "$RUNNER_TEMP/pytest.log" | tail -25
@@ -187,6 +187,7 @@ jobs:
         run: |
           set -euo pipefail
           npm ci
+          npm run typecheck
           npm test
       - name: Main process unit tests and typecheck
         working-directory: desktop/electron
@@ -199,11 +200,23 @@ jobs:
           npm test
       - name: End-to-end tests
         shell: pwsh
+        env:
+          # An explicit, visible waiver: set the repository variable WINDOWS_QA_E2E_SKIP_OK to 'true' on a
+          # runner that has no interactive display session. Without it a skipped e2e suite fails the run.
+          E2E_SKIP_OK: ${{ vars.WINDOWS_QA_E2E_SKIP_OK }}
         run: |
           $session = (Get-Process -Id $PID).SessionId
-          $note = "skipped: the desktop e2e suite needs a display session and its stand-in for ragon is a POSIX script; this runner is a service in session $session (interactive: $([Environment]::UserInteractive))"
+          if ([Environment]::UserInteractive -and $session -ne 0) {
+            Set-Location desktop/electron
+            npm run e2e
+            if ($LASTEXITCODE -ne 0) { throw "desktop end-to-end tests failed (exit $LASTEXITCODE)" }
+            exit 0
+          }
+          $note = "desktop e2e NOT RUN: it needs a display session and this runner is a service in session $session (interactive: $([Environment]::UserInteractive))"
           Write-Host $note
           "### Desktop end-to-end tests`n`n$note" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+          if ($env:E2E_SKIP_OK -ne 'true') { throw $note }
+          Write-Host "::warning::$note (waived by WINDOWS_QA_E2E_SKIP_OK)"
 
   # The latest release as a normal user gets it: the release before it installed with install.ps1
   # (the desktop app included) under Windows PowerShell 5.1, `ragon update` to the latest (binaries
@@ -223,6 +236,15 @@ jobs:
       # token, when set, to api.github.com only. A user has none: the one difference from their run.
       GH_TOKEN: ${{ github.token }}
     steps:
+      - name: Clear a sparse checkout left in the work tree
+        shell: pwsh
+        run: |
+          if ((Test-Path .git) -and ((git config --get core.sparseCheckout) -eq 'true' -or (Test-Path .git/info/sparse-checkout))) {
+            git sparse-checkout disable
+            git config --unset core.sparseCheckout
+            Remove-Item -Force -ErrorAction SilentlyContinue .git/info/sparse-checkout
+          }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Install, update, uninstall
         shell: pwsh
         run: |
@@ -259,8 +281,9 @@ jobs:
           $savedPath = $envKey.GetValue("Path", $null, $noExpand)
           $savedKind = if ($null -ne $savedPath) { $envKey.GetValueKind("Path") } else { $null }
           Write-Host "PowerShell $($PSVersionTable.PSVersion); latest $env:LATEST, previous $env:PREVIOUS"
-          $script = Join-Path $env:RUNNER_TEMP "install.ps1"
-          Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/dreamference/ragon/releases/latest/download/install.ps1" -OutFile $script
+          # The checkout's own install.ps1 (the ref under test), not the published one.
+          $script = Join-Path $env:GITHUB_WORKSPACE "install.ps1"
+          if (-not (Test-Path $script)) { throw "install.ps1 missing from the checkout" }
           $failures = @()
           try {
             # 1. The release before the latest.
@@ -303,7 +326,12 @@ jobs:
               if ($left.Count -eq 0 -or $other.Count -gt 0) { $failures += "ragon uninstall failed (exit $uninstallExit)" }
               else { Write-Host "note: ragon uninstall left only the mDNS firewall rules (no Administrator in a service session)" }
             }
-            if (-not (Wait-Gone $bin)) { $failures += "ragon uninstall left $bin" }
+            if (-not (Wait-Gone $bin)) {
+              # Name what is still there and what the detached removal logged, so the next run says why.
+              $stay = (Get-ChildItem -Force -Recurse $bin -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName.Substring($bin.Length) }) -join ", "
+              $why = Get-Content (Join-Path $env:TEMP "ragon-uninstall-left.txt") -ErrorAction SilentlyContinue
+              $failures += "ragon uninstall left $bin (still in it: $stay; removal log: $why)"
+            }
             if ([Environment]::GetEnvironmentVariable("Path", "User") -split ";" -contains $bin) { $failures += "ragon uninstall left $bin on the user's PATH" }
             Remove-App
             if (Test-Path $appDir) { $failures += "the app's uninstaller left $appDir" }

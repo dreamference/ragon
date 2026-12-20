@@ -44,7 +44,7 @@ pub fn to_hex(bytes: &[u8]) -> String {
 }
 
 pub fn from_hex(text: &str) -> Option<Vec<u8>> {
-    if text.len() % 2 != 0 || !text.is_ascii() {
+    if text.len() % 2 != 0 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
     (0..text.len() / 2)
@@ -68,4 +68,17 @@ pub fn verify(public_key_hex: &str, sig_hex: &str, op: &str, name: &str, address
         return false;
     };
     vk.verify(&message(op, name, address, ts), &Signature::from_bytes(&sg)).is_ok()
+}
+
+#[cfg(test)]
+mod radix_tests {
+    use super::from_hex;
+
+    #[test]
+    fn hex_refuses_a_sign_and_non_ascii_digits() {
+        assert_eq!(from_hex("0aFF"), Some(vec![0x0a, 0xff]));
+        for bad in ["+f", "%+F", "+1+2", "0\u{661}", "zz"] {
+            assert_eq!(from_hex(bad), None, "{bad:?}");
+        }
+    }
 }

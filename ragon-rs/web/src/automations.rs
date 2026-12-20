@@ -1274,7 +1274,7 @@ pub(crate) fn valid_owner_segment(segment: &str) -> bool {
             let Ok(hex_str) = std::str::from_utf8(hex) else {
                 return false;
             };
-            let Ok(decoded) = u8::from_str_radix(hex_str, 16) else {
+            let Some(decoded) = crate::ascii_hex_u64(hex_str).and_then(|value| u8::try_from(value).ok()) else {
                 return false;
             };
             if matches!(decoded, b'/' | b'\\' | b'%') || decoded < 0x20 || decoded == 0x7f {
@@ -1529,7 +1529,7 @@ fn decode_chunked_strict(mut input: &[u8]) -> Result<Vec<u8>, String> {
         if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err("invalid chunk size".into());
         }
-        let size = usize::from_str_radix(hex, 16).map_err(|_| "invalid chunk size")?;
+        let size = crate::ascii_hex_u64(hex).and_then(|size| usize::try_from(size).ok()).ok_or(()).map_err(|_| "invalid chunk size")?;
         input = &input[line_end + 2..];
         if size == 0 {
             loop {
@@ -1636,8 +1636,7 @@ fn parse_owner_url(raw: &str) -> Result<OwnerEndpoint, String> {
         let port = if suffix.is_empty() {
             default_port
         } else if let Some(p) = suffix.strip_prefix(':') {
-            p.parse::<u16>()
-                .ok()
+            crate::ascii_uint::<u16>(p)
                 .filter(|&p| p > 0)
                 .ok_or("invalid port in owner URL")?
         } else {
@@ -1648,9 +1647,7 @@ fn parse_owner_url(raw: &str) -> Result<OwnerEndpoint, String> {
         if h.is_empty() || h.contains(':') {
             return Err("invalid host in owner URL".into());
         }
-        let port = p
-            .parse::<u16>()
-            .ok()
+        let port = crate::ascii_uint::<u16>(p)
             .filter(|&p| p > 0)
             .ok_or("invalid port in owner URL")?;
         (h.to_string(), port, format!("{h}:{port}"))
@@ -1700,7 +1697,7 @@ fn resolve_allowed_endpoint_addrs(endpoint: &OwnerEndpoint) -> Result<Vec<Socket
     Ok(addrs)
 }
 
-fn is_allowed_node_ip(ip: IpAddr) -> bool {
+pub(crate) fn is_allowed_node_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
             let octets = v4.octets();
@@ -1816,5 +1813,24 @@ fn api_error(status: u16, message: impl Into<String>) -> ApiResponse {
     ApiResponse {
         status,
         body: json!({ "error": message.into() }),
+    }
+}
+
+#[cfg(test)]
+mod radix_plus_tests {
+    use super::*;
+
+    #[test]
+    fn owner_text_refuses_a_sign_and_a_non_ascii_digit() {
+        assert!(valid_owner_segment("a%41"));
+        assert!(!valid_owner_segment("a%+1"));
+        assert!(!valid_owner_segment("a%\u{661}1"));
+        assert_eq!(decode_chunked_strict(b"1\r\nx\r\n0\r\n\r\n").unwrap(), b"x");
+        assert!(decode_chunked_strict(b"+1\r\nx\r\n0\r\n\r\n").is_err());
+        assert!(decode_chunked_strict("\u{661}\r\nx\r\n0\r\n\r\n".as_bytes()).is_err());
+        assert!(parse_owner_url("https://example.org:443").is_ok());
+        assert!(parse_owner_url("https://example.org:+443").is_err());
+        assert!(parse_owner_url("https://example.org:\u{664}43").is_err());
+        assert!(parse_owner_url("https://[::1]:+443").is_err());
     }
 }

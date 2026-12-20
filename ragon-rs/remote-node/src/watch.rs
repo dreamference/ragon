@@ -23,6 +23,8 @@ pub const CACHE: Duration = Duration::from_secs(5);
 /// How long the client's CLI may take.
 pub const CLIENT_TIMEOUT: Duration = Duration::from_secs(5);
 const REQUEST_LIMIT: usize = 8 * 1024;
+/// The most a client may take to send its request.
+const REQUEST_WAIT: Duration = Duration::from_secs(2);
 /// The most of the client's output that is kept (its status of a large overlay is well under it).
 const OUTPUT_LIMIT: u64 = 4 * 1024 * 1024;
 
@@ -96,10 +98,17 @@ fn reply(stream: &mut TcpStream, status: &str, body: &str) {
 
 /// Answers one connection.
 pub fn answer(stream: &mut TcpStream, status: &mut impl FnMut() -> String) {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+    // One deadline for the whole request: a client that sends a byte now and then must not hold the
+    // one accept loop (the supervisor's health check waits one second).
+    let deadline = std::time::Instant::now() + REQUEST_WAIT;
     let mut buffer = vec![0u8; REQUEST_LIMIT];
     let mut read = 0;
     while read < buffer.len() {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        let _ = stream.set_read_timeout(Some(left));
         match stream.read(&mut buffer[read..]) {
             Ok(0) | Err(_) => break,
             Ok(n) => {
@@ -299,5 +308,26 @@ mod tests {
         assert!(path.to_string_lossy().ends_with("netbird.exe"));
         assert!(path.starts_with(r"D:\PF"));
         assert_eq!(client_path(false, None, Some(PathBuf::from("/opt/nb"))), if Path::new("/usr/local/bin/netbird").is_file() { PathBuf::from("/usr/local/bin/netbird") } else { PathBuf::from("/opt/nb") });
+    }
+
+    #[test]
+    fn a_client_that_drips_its_request_does_not_hold_the_listener() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client = std::thread::spawn(move || {
+            let mut stream = TcpStream::connect(addr).unwrap();
+            for _ in 0..16 {
+                if stream.write_all(b"G").is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        });
+        let (mut stream, _) = listener.accept().unwrap();
+        let started = std::time::Instant::now();
+        answer(&mut stream, &mut || "{}".to_string());
+        assert!(started.elapsed() < Duration::from_secs(4), "held for {:?}", started.elapsed());
+        drop(stream);
+        let _ = client.join();
     }
 }

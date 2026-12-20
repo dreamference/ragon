@@ -29,6 +29,8 @@ pub enum Sandbox {
     None,
     /// `<ragon> -c windows.sandbox="unelevated" sandbox -P <profile> -C <tree> -- <command>`.
     Unelevated { ragon: PathBuf, profile: String },
+    /// `/usr/bin/sandbox-exec -f <job>/sandbox.sb -- <command>` (macOS; src/seatbelt.rs).
+    Seatbelt,
 }
 
 pub const DEFAULT_PERMISSION_PROFILE: &str = ":workspace";
@@ -38,6 +40,7 @@ impl Sandbox {
         match self {
             Sandbox::None => "none",
             Sandbox::Unelevated { .. } => "unelevated",
+            Sandbox::Seatbelt => "seatbelt",
         }
     }
 
@@ -60,6 +63,10 @@ impl Sandbox {
                 argv.extend(command.iter().cloned());
                 argv
             }
+            Sandbox::Seatbelt => {
+                let profile = tree.parent().unwrap_or(tree).join("sandbox.sb");
+                crate::seatbelt::wrap(&profile, command)
+            }
         }
     }
 
@@ -75,6 +82,7 @@ impl Sandbox {
                 "--permission-profile".into(),
                 profile.clone(),
             ],
+            Sandbox::Seatbelt => vec!["--sandbox".into(), "seatbelt".into()],
         }
     }
 }
@@ -242,8 +250,10 @@ fn exit_code(status: ExitStatus) -> i32 {
 fn end(child: &mut Child) {
     #[cfg(unix)]
     {
-        let group = format!("-{}", child.id());
-        let _ = Command::new("kill").args(["-TERM", "--", &group]).stderr(Stdio::null()).status();
+        use crate::footprint::{Footprint, SIGKILL, SIGTERM, SystemFootprint, signal_job};
+        let pid = child.id() as i32;
+        let pids = SystemFootprint.pids(pid, pid);
+        signal_job(pid, &pids, SIGTERM);
         let deadline = Instant::now() + Duration::from_secs(3);
         while Instant::now() < deadline {
             if let Ok(Some(_)) = child.try_wait() {
@@ -251,13 +261,14 @@ fn end(child: &mut Child) {
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        let _ = Command::new("kill").args(["-KILL", "--", &group]).stderr(Stdio::null()).status();
+        let pids = SystemFootprint.pids(pid, pid);
+        signal_job(pid, &pids, SIGKILL);
     }
     let _ = child.kill();
     let _ = child.wait();
 }
 
-fn run(argv: &[String], tree: &Path, log: &File, job_id: &str, stop_file: &Path) -> Ended {
+fn run(argv: &[String], tree: &Path, tmpdir: Option<&Path>, log: &File, job_id: &str, stop_file: &Path) -> Ended {
     let mut command = Command::new(&argv[0]);
     command
         .args(&argv[1..])
@@ -269,6 +280,9 @@ fn run(argv: &[String], tree: &Path, log: &File, job_id: &str, stop_file: &Path)
         .env("CUDA_VISIBLE_DEVICES", "")
         .env("NVIDIA_VISIBLE_DEVICES", "none")
         .env("HIP_VISIBLE_DEVICES", "");
+    if let Some(tmp) = tmpdir {
+        command.env("TMPDIR", tmp);
+    }
     let streams = log.try_clone().and_then(|out| Ok((out, log.try_clone()?)));
     let Ok((out, err)) = streams else { return Ended::Exited(127) };
     command.stdout(out).stderr(err);
@@ -414,11 +428,36 @@ fn steps(record: &mut Value, repo: &Path, tree: &Path, log: &File, stop_file: &P
     if sandbox == &Sandbox::None && cfg!(windows) {
         let _ = writeln!(&*log, "--- note: no sandbox beside the Job Object (the drill binary)");
     }
+    let job_tmp = if sandbox == &Sandbox::Seatbelt {
+        let tmp = stop_file.with_file_name("tmp");
+        if let Err(e) = std::fs::create_dir_all(&tmp) {
+            record.set("note", Value::str(format!("cannot create the job's temporary folder: {e}")));
+            return 1;
+        }
+        let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let real_tmp = real(&tmp);
+        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/var/empty"));
+        let network = record.get("airgapped").and_then(Value::as_str) == Some("off");
+        let profile = crate::seatbelt::profile(&crate::seatbelt::JobSandbox {
+            tree: real(tree),
+            tmp: real_tmp.clone(),
+            home: real(&home),
+            readable: Vec::new(),
+            network,
+        });
+        if let Err(e) = std::fs::write(stop_file.with_file_name("sandbox.sb"), profile) {
+            record.set("note", Value::str(format!("cannot write the sandbox profile: {e}")));
+            return 1;
+        }
+        Some(real_tmp)
+    } else {
+        None
+    };
     let run_step = |label: &str, argv: Vec<String>| -> Result<i32, String> {
         if !label.is_empty() {
             let _ = writeln!(&*log, "\n--- {label}");
         }
-        match run(&sandbox.wrap(tree, &argv), tree, log, &id, stop_file) {
+        match run(&sandbox.wrap(tree, &argv), tree, job_tmp.as_deref(), log, &id, stop_file) {
             Ended::Exited(code) => Ok(code),
             Ended::Stopped(note) => Err(note),
         }
@@ -594,6 +633,12 @@ mod tests {
         );
         assert_eq!(Sandbox::None.wrap(Path::new("t"), &["x".into()]), ["x"]);
         assert_eq!(sandbox.to_args()[..2], ["--sandbox", "unelevated"]);
+        assert_eq!(Sandbox::Seatbelt.name(), "seatbelt");
+        assert_eq!(Sandbox::Seatbelt.to_args(), ["--sandbox", "seatbelt"]);
+        assert_eq!(
+            Sandbox::Seatbelt.wrap(Path::new("/j/tree"), &["make".into(), "test".into()]),
+            ["/usr/bin/sandbox-exec", "-f", "/j/sandbox.sb", "--", "make", "test"]
+        );
     }
 
     #[test]
@@ -610,5 +655,62 @@ mod tests {
         assert_eq!(result_code(&rec("failed", Value::num(0), Value::num(5))), 5);
         assert_eq!(result_code(&rec("failed", Value::Null, Value::Null)), 1);
         assert_eq!(result_code(&rec("cancelled", Value::Null, Value::Null)), 1);
+    }
+
+    #[test]
+    fn tail_keeps_the_last_characters_and_trims() {
+        assert_eq!(tail("  abcdef\n", 3), "def");
+        assert_eq!(tail("abc", 10), "abc");
+        assert_eq!(tail("", 5), "");
+        // Counted in characters, never cutting a multi-byte one.
+        assert_eq!(tail("aéé€", 2), "é€");
+    }
+
+    #[test]
+    fn copy_output_resumes_from_the_offset() {
+        let root = std::env::temp_dir().join(format!("rsj-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let store = Store::new(&root);
+        let id = "20261201-0000-003";
+        let mut sink = Vec::new();
+        // No output yet: nothing copied and the offset is kept.
+        assert_eq!(copy_output(&store, id, 7, &mut sink).unwrap(), 7);
+        assert!(sink.is_empty());
+        std::fs::create_dir_all(root.join(id)).unwrap();
+        std::fs::write(root.join(id).join(OUTPUT_LOG), b"first\nsecond\n").unwrap();
+        let off = copy_output(&store, id, 0, &mut sink).unwrap();
+        assert_eq!((off, sink.as_slice()), (13, &b"first\nsecond\n"[..]));
+        std::fs::OpenOptions::new().append(true).open(root.join(id).join(OUTPUT_LOG)).unwrap().write_all(b"third\n").unwrap();
+        let off = copy_output(&store, id, off, &mut sink).unwrap();
+        assert_eq!(off, 19);
+        assert!(sink.ends_with(b"third\n"));
+        assert!(copy_output(&store, "not-an-id", 0, &mut sink).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn prune_removes_only_expired_finished_jobs() {
+        let root = std::env::temp_dir().join(format!("rsj-prune-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let store = Store::new(&root);
+        let rec = |id: &str, status: &str, finished: Option<&str>| {
+            let mut v = vec![("id".to_string(), Value::str(id)), ("status".to_string(), Value::str(status))];
+            if let Some(f) = finished {
+                v.push(("finished".to_string(), Value::str(f)));
+            }
+            Value::Object(v)
+        };
+        let old = "20261101-0000-001";
+        let fresh = "20261101-0000-002";
+        let live = "20261101-0000-003";
+        store.write(&rec(old, "done", Some("2026-11-01T00:00:00Z"))).unwrap();
+        store.write(&rec(fresh, "done", Some("2026-11-20T00:00:00Z"))).unwrap();
+        store.write(&rec(live, "running", None)).unwrap();
+        let now = jobs::parse_utc_timestamp("2026-11-21T00:00:00Z").unwrap();
+        assert_eq!(prune(&store, now), [old]);
+        assert!(!root.join(old).exists());
+        assert!(root.join(fresh).exists() && root.join(live).exists());
+        assert!(prune(&store, now).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

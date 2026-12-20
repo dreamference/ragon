@@ -122,7 +122,7 @@
   "admin.shell.en.cleanStorage": "Clean up storage",
   "admin.shell.en.backupNow": "Back up for now",
   "admin.shell.en.updateRun": "Update for this node",
-  "admin.shell.en.tag": "Tag",
+  "admin.shell.en.tag": "Mark",
   "admin.shell.en.targetNode": "Node wey we dey point to",
   "admin.shell.en.cleanKind": "The kind of clean-up",
   "admin.shell.en.fleetAction": "Fleet action",
@@ -1911,5 +1911,6 @@
   "admin.usage.usageText.scope": "Fleet total counts from primary. Dates dey UTC.",
   "admin.usage.usageText.period": "{from} reach {to} (UTC) · {by}",
   "admin.palette.palette.search": "Find commands",
-  "admin.palette.palette.hint": "Up and down dey pick, Enter go select am, Escape go close am."
+  "admin.palette.palette.hint": "Up and down dey pick, Enter go select am, Escape go close am.",
+  "admin.shell.en.refusal.insecureOrigin": "Nothing change: dem open dis page with plain http, where browser no fit prepare the password check. Open dis node for im https address, or for the node itself, then try again."
 }

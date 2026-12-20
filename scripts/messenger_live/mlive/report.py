@@ -26,11 +26,7 @@ KNOWN: Final = "known"
 SEVERITIES: Final = (BRIDGE, MODEL, "info", KNOWN)
 
 # Check name -> why it fails today. Every messenger's check of that name is covered.
-KNOWN_FAILING: Final[dict[str, str]] = {
-    "bridge device found": (
-        "Signal device not linked: owner re-links by scanning the QR (ragon signal setup); planned"
-    ),
-}
+KNOWN_FAILING: Final[dict[str, str]] = {}
 PASS: Final = "pass"
 FAIL: Final = "fail"
 SKIP: Final = "skip"

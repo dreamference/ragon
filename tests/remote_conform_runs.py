@@ -73,7 +73,13 @@ async def gated(codex, tmp_path, scenario, items=None, approval="never", prefix=
 
     try:
         with app_server(
-            codex, home, "--listen", f"unix://{sock}", wait_for=sock.exists, prefix=prefix
+            codex,
+            home,
+            "--listen",
+            f"unix://{sock}",
+            wait_for=sock.exists,
+            prefix=prefix,
+            model_port=model.port,
         ):
             return await with_gate(tmp_path / "gate", body, app_socket=str(sock))
     finally:

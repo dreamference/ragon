@@ -175,9 +175,12 @@ def test_stage_layout(tmp_path: Path, target: str) -> None:
     assert not (packages.parent / "ensurepip").exists()
     if posix:
         assert not (root / "python/bin/pip3").exists()
-        assert (root / "bin/python3").is_symlink() and (
-            root / "bin/python3"
-        ).readlink().name == "desk-tool"
+        if sys.platform == "win32":  # Without the symlink privilege the stage writes a copy.
+            assert (root / "bin/python3").is_file()
+        else:
+            assert (root / "bin/python3").is_symlink() and (
+                root / "bin/python3"
+            ).readlink().name == "desk-tool"
         if sys.platform != "win32":  # Windows has no POSIX mode bits.
             assert (root / "bin/desk-tool").stat().st_mode & 0o111
         assert not (root / "bin/desk-tool-win.c").exists()

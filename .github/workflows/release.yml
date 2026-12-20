@@ -296,8 +296,19 @@ jobs:
       # (docs/dev/macos-signing.md).
       sign: true
 
+  # The env-gated conformance suites, switched on, on the release node: a suite that skips or a node
+  # that is not armed fails the release (scripts/release_check_suites.py).
+  suites:
+    needs: [validate, build]
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/release-check-suites.yml
+    with:
+      version: ${{ inputs.version }}
+
   release:
-    needs: [validate, build, mac-clients]
+    needs: [validate, build, mac-clients, suites]
     permissions:
       contents: write
       # Build provenance: the OIDC token Sigstore certifies, and the right to store the attestation.
@@ -305,7 +316,7 @@ jobs:
       attestations: write
     # The builds whose inputs are off are skipped inside `build`, which still succeeds; the release
     # goes out without them. Any build that ran and failed fails `build`, and nothing is published.
-    if: ${{ !failure() && !cancelled() && needs.build.result == 'success' }}
+    if: ${{ !failure() && !cancelled() && needs.build.result == 'success' && needs.suites.result == 'success' }}
     # The signing key lives only in this environment, which only `main` and `release/*` can use: a
     # workflow pushed to any other branch cannot read it. No approval is asked.
     environment: release

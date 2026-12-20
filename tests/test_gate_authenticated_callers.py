@@ -1,0 +1,115 @@
+"""Night Shift's judge and the image ranker reach a Model Gate that has accounts (AUDIT 28, 29).
+
+The stand-in gate here does what `ModelGateService` does with accounts on: it serves HTTPS signed
+by the node's CA and answers 401 to a `/v1/chat/completions` request without `Authorization: Bearer`.
+"""
+
+import json
+import ssl
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import ClassVar
+
+import pytest
+
+from dreamference.chat.image_search_service import VisionRanker
+from dreamference.night_shift.chooser_candidate import ChooserCandidate
+from dreamference.night_shift.night_shift_chooser import NightShiftChooser
+from dreamference.vllm_server.model_gate_tls import ModelGateTls
+
+KEY = "sk-ragon-test-service-key"
+
+
+class _Gate(BaseHTTPRequestHandler):
+    seen: ClassVar[list[dict]] = []
+    refused = 0
+
+    def log_message(self, *args):
+        pass
+
+    def _json(self, status, body):
+        data = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        self._json(200, {"data": [{"id": "m"}]})
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.headers.get("Authorization") != f"Bearer {KEY}":
+            type(self).refused += 1
+            return self._json(401, {"error": "auth refused"})
+        type(self).seen.append(body)
+        text = body["messages"][-1]["content"]
+        if isinstance(text, list):
+            return self._json(200, {"choices": [{"message": {"content": "[1]"}}]})
+        better_is_b = "GOOD" in text.split("<solution_B>")[1]
+        answer = "RATING_A: 1\nRATING_B: 9" if better_is_b else "RATING_A: 9\nRATING_B: 1"
+        return self._json(200, {"choices": [{"message": {"content": answer}}]})
+
+
+@pytest.fixture
+def gate(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    tls = home / ".local/share/dreamference/tls"
+    tls.mkdir(parents=True)
+    ModelGateTls.create_ca(tls)
+    ModelGateTls.create_server_certificate(tls, ["localhost"])
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))  # Windows resolves `~` from this, not HOME
+    monkeypatch.setenv("RAGON_API_KEY", KEY)
+    _Gate.seen, _Gate.refused = [], 0
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Gate)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(tls / "server.pem", tls / "server.key")
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"https://localhost:{server.server_address[1]}", tls / "ca.pem"
+    server.shutdown()
+
+
+def test_the_server_judge_signs_in_and_trusts_the_node_ca(gate):
+    base, _ = gate
+    log: list[dict] = []
+    compare = NightShiftChooser.server_judge(base, "fix it", seed=1, timeout=10, log=log)
+    rated = compare(
+        ChooserCandidate("a1", "BAD patch", []), ChooserCandidate("a2", "GOOD patch", [])
+    )
+    assert rated == (1.0, 9.0), log
+    assert _Gate.refused == 0 and _Gate.seen
+
+
+def test_without_a_key_the_gate_refuses_so_the_stand_in_is_a_real_check(gate, monkeypatch):
+    base, _ = gate
+    monkeypatch.setenv("RAGON_API_KEY", "")
+    monkeypatch.setattr(NightShiftChooser, "gate_credential", staticmethod(lambda: None))
+    log: list[dict] = []
+    compare = NightShiftChooser.server_judge(base, "fix it", seed=1, timeout=10, log=log)
+    assert compare(ChooserCandidate("a1", "x", []), ChooserCandidate("a2", "GOOD", [])) is None
+    assert _Gate.refused >= 1
+
+
+def test_the_vision_ranker_sends_the_key_and_filters_by_the_answer(gate):
+    base, ca = gate
+    ranker = VisionRanker(base + "/v1", "m", api_key=KEY, ca_file=str(ca))
+    assert ranker.rank("cat", [b"a", b"b", b"c"]) == [1]
+    assert _Gate.refused == 0
+    keyless = VisionRanker(base + "/v1", "m", ca_file=str(ca))
+    assert keyless.rank("cat", [b"a", b"b", b"c"]) == [0, 1, 2]
+    assert _Gate.refused == 1
+
+
+def test_the_sidecar_hands_the_ranker_the_key_and_the_ca(tmp_path, monkeypatch):
+    from dreamference.chat.image_search_sidecar import ImageSearchSidecar
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))  # Windows resolves `~` from this, not HOME
+    assert "RAGON_VISION_KEY" in ImageSearchSidecar.run_command("https://h:8000/v1", "m", False)
+    ca = tmp_path / ".local/share/dreamference/tls/ca.pem"
+    ca.parent.mkdir(parents=True)
+    ca.write_text("pem")
+    argv = ImageSearchSidecar.run_command("https://h:8000/v1", "m", False)
+    assert f"{ca}:/gate-ca.pem:ro" in argv and "RAGON_VISION_CA=/gate-ca.pem" in argv

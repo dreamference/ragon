@@ -46,14 +46,39 @@ export function canAdmin(s: Session | null): s is Session {
   return !!s?.reachable && !s.apiKey && (s.accounts ? s.signedIn && !!s.user && s.role === "admin" : s.local);
 }
 
+// Installed by the web bridge on the node's page. Native sessions use their own transport.
+export async function accountToken(): Promise<string | null> {
+  const page = globalThis as typeof globalThis & { ragonDeviceSession?: { access(): Promise<string | null> } };
+  return page.ragonDeviceSession ? page.ragonDeviceSession.access() : localStorage.getItem("ragon.account.token");
+}
+
+async function ownBrowserToken(): Promise<string | null> {
+  try {
+    const reply = await fetch("/api/auth/browser-session", { cache: "no-store", credentials: "same-origin" });
+    if (!reply.ok) return null;
+    const set = await reply.json();
+    if (typeof set.access_token !== "string" || !set.access_token) return null;
+    localStorage.setItem("ragon.account.token", set.access_token);
+    if (typeof set.refresh_token === "string") localStorage.setItem("ragon.account.refresh", set.refresh_token);
+    return set.access_token;
+  } catch {
+    return null;
+  }
+}
+
 // The web Account page uses the same signed-in profile. A missing profile cannot attest locality.
 export async function webSession(): Promise<Session | null> {
-  const token = localStorage.getItem("ragon.account.token");
+  let token = await accountToken();
+  // A browser signed in by this machine's own link holds a cookie and no token: the server hands it
+  // the account session it holds, once (404 without one: the node has no accounts, or none is held).
+  if (!token) token = await ownBrowserToken();
   if (!token) {
-    const info = await fetch("/ragon/v1/info", { cache: "no-store" });
-    if (!info.ok || (await info.json()).accounts !== false) return null;
+    // The web server does not serve /ragon/v1/info (it is the gate's own document): never probe it.
     const setup = await fetch("/ragon/v1/setup", { cache: "no-store" });
-    if (!setup.ok || (await setup.json()).local !== true) return null;
+    if (!setup.ok) return null;
+    // `local` alone only says the caller is the node's loopback; the setup document must also say accounts are off.
+    const doc = await setup.json();
+    if (doc.accounts !== false || doc.local !== true) return null;
     return { accounts: false, local: true, signedIn: false, reachable: true, apiKey: false, role: null, user: null };
   }
   if (token.startsWith("sk-ragon-")) return null;

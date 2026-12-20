@@ -424,9 +424,10 @@ def test_prepare_writes_the_gates_list_or_removes_it(verified, monkeypatch):
     assert listing["adapters"]["rust"]["path"].startswith(
         "/root/.cache/huggingface/hub/models--dreamference"
     )
-    assert ModelGate.run_command(8000, "image")[
-        ModelGate.run_command(8000, "image").index("--entrypoint") - 1
-    ].endswith(":/root/.cache/huggingface/hub:ro")
+    assert any(
+        part.endswith(":/root/.cache/huggingface/hub:ro")
+        for part in ModelGate.run_command(8000, "image")
+    )
     AdapterServing.withdraw("rust")
     assert json.loads((AdapterServing.gate_dir() / LIST_FILE).read_text())["adapters"] == {}
     # Behind no gate the list a former start wrote is removed, and the gate mounts nothing.
@@ -795,6 +796,15 @@ def test_the_load_endpoints_are_refused_while_a_run_holds_the_gate(
         with pytest.raises(urllib.error.HTTPError) as refused:
             call(gate["port"], path, {"lora_name": "evil", "lora_path": "/tmp/evil"})
         assert refused.value.code == status
+    assert not [entry for entry in Engine.seen if entry[0] == "POST"]
+
+
+def test_a_refused_load_request_with_a_large_body_still_gets_a_clean_403(gate):
+    body = {"lora_name": "evil", "lora_path": "/tmp/" + "x" * 20000}
+    for path in REFUSED_PATHS:
+        with pytest.raises(urllib.error.HTTPError) as refused:
+            call(gate["port"], path, body)
+        assert refused.value.code == 403
     assert not [entry for entry in Engine.seen if entry[0] == "POST"]
 
 

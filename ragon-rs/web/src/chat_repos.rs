@@ -2002,7 +2002,7 @@ pub fn parse_http_response(raw: &[u8]) -> Result<(u16, Vec<u8>), String> {
     let status = status_line
         .split_whitespace()
         .nth(1)
-        .and_then(|s| s.parse::<u16>().ok())
+        .and_then(|s| crate::ascii_uint::<u16>(s))
         .ok_or_else(|| "invalid status code from forge".to_string())?;
 
     let mut chunked = false;
@@ -2014,7 +2014,7 @@ pub fn parse_http_response(raw: &[u8]) -> Result<(u16, Vec<u8>), String> {
             {
                 chunked = true;
             } else if name.trim().eq_ignore_ascii_case("content-length") {
-                content_length = value.trim().parse::<usize>().ok();
+                content_length = crate::ascii_uint::<usize>(value.trim());
             }
         }
     }
@@ -2042,8 +2042,9 @@ fn decode_chunked(mut input: &[u8]) -> Result<Vec<u8>, String> {
             .ok_or_else(truncated)?;
         let header = String::from_utf8_lossy(&input[..end]);
         let size_hex = header.split(';').next().unwrap_or("").trim();
-        let size = usize::from_str_radix(size_hex, 16)
-            .map_err(|_| "invalid chunk size from forge".to_string())?;
+        let size = crate::ascii_hex_u64(size_hex)
+            .and_then(|size| usize::try_from(size).ok())
+            .ok_or_else(|| "invalid chunk size from forge".to_string())?;
         input = &input[end + 2..];
         if size == 0 {
             return Ok(out);
@@ -3021,7 +3022,7 @@ async fn repo_notices(
     }
     let after = query
         .get("after")
-        .and_then(|s| s.parse::<u64>().ok())
+        .and_then(|s| crate::ascii_uint::<u64>(s))
         .unwrap_or(0);
     let (notices, seq) = server.chat_repos.notices_after(after);
     json_response(
@@ -5733,7 +5734,7 @@ mod tests {
                         if !check_fake_auth(&headers) {
                             return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
                         }
-                        let page = q.get("page").and_then(|p| p.parse::<usize>().ok()).unwrap_or(1);
+                        let page = q.get("page").and_then(|p| crate::ascii_uint::<usize>(p)).unwrap_or(1);
                         st.record("GET", &format!("/api/v1/repos/search?page={page}"), Value::Null);
                         let all = st.repos.lock().unwrap().as_array().cloned().unwrap_or_default();
                         let body = json!({ "ok": true, "data": st.page_of(all, page) });
@@ -5768,7 +5769,7 @@ mod tests {
                             })
                             .collect();
                         drop(pulls);
-                        let page = q.get("page").and_then(|p| p.parse::<usize>().ok()).unwrap_or(1);
+                        let page = q.get("page").and_then(|p| crate::ascii_uint::<usize>(p)).unwrap_or(1);
                         let list = st.page_of(list, page);
                         (StatusCode::OK, [("content-type", "application/json")], Value::Array(list).to_string()).into_response()
                     }
@@ -5951,24 +5952,7 @@ mod tests {
     }
 
     async fn owner_cookie(server: &Arc<Server>) -> String {
-        let code = auth::issue_login_code(&server.config.state_dir).unwrap();
-        let req = Request::builder()
-            .uri(format!("/login?code={code}"))
-            .header(header::HOST, HOST)
-            .body(Body::empty())
-            .unwrap();
-        let response = server::router(server.clone()).oneshot(req).await.unwrap();
-        assert_eq!(response.status(), StatusCode::SEE_OTHER);
-        response
-            .headers()
-            .get(header::SET_COOKIE)
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .split(';')
-            .next()
-            .unwrap()
-            .to_string()
+        format!("{}={}", auth::SESSION_COOKIE, server.mint_internal_session())
     }
 
     #[test]
@@ -6554,7 +6538,7 @@ mod tests {
         assert_eq!(status, StatusCode::CONFLICT, "{body}");
 
         // 4. Device with watch scope is refused with 403.
-        let (dev_id, dev_token) = auth::add_device(&server.config.state_dir, "phone").unwrap();
+        let (dev_id, dev_token) = auth::add_device(&server.config.state_dir, "signal-bridge").unwrap();
         auth::set_scope(&server.config.state_dir, &dev_id, auth::Scope::Watch).unwrap();
         let watch_cookie = format!("{}={dev_token}", auth::DEVICE_COOKIE);
         let watch_req = Request::builder()
@@ -6869,8 +6853,8 @@ mod tests {
         )
         .unwrap();
         let cookie1 = owner_cookie(&server).await;
-        let (_dev_id, dev_token) = auth::add_device(&server.config.state_dir, "phone").unwrap();
-        let cookie2 = format!("{}={dev_token}", auth::DEVICE_COOKIE);
+        // Another caller: a second owner session has its own nonce identity.
+        let cookie2 = owner_cookie(&server).await;
 
         let (_, open1, _) = post_json(
             &server,
@@ -10496,9 +10480,9 @@ mod tests {
             get_json(&server, &owner, "/api/repos/current?bridge=telegram&chat=123").await;
         assert_eq!(st_curr_owner, StatusCode::FORBIDDEN);
 
-        // Paired device -> 403
+        // A paired browser device opens nothing -> 401
         let (st_dev, _, _) = get_json(&server, &device, "/api/repos/notices?after=0").await;
-        assert_eq!(st_dev, StatusCode::FORBIDDEN);
+        assert_eq!(st_dev, StatusCode::UNAUTHORIZED);
 
         // Record events across signal, matrix, telegram, discord
         server.chat_repos.record_event(
@@ -10814,5 +10798,20 @@ mod tests {
         let (status, _) = call(&server, list()).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(searches(), 2 * first);
+    }
+}
+
+#[cfg(test)]
+mod radix_plus_tests {
+    use super::*;
+
+    #[test]
+    fn a_forge_response_with_a_signed_number_is_refused() {
+        assert_eq!(parse_http_response(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nx").unwrap().0, 200);
+        assert!(parse_http_response(b"HTTP/1.1 +200 OK\r\nContent-Length: 1\r\n\r\nx").is_err());
+        assert!(parse_http_response("HTTP/1.1 \u{662}00 OK\r\nContent-Length: 1\r\n\r\nx".as_bytes()).is_err());
+        assert_eq!(decode_chunked(b"1\r\nx\r\n0\r\n\r\n").unwrap(), b"x");
+        assert!(decode_chunked(b"+1\r\nx\r\n0\r\n\r\n").is_err());
+        assert!(decode_chunked("\u{661}\r\nx\r\n0\r\n\r\n".as_bytes()).is_err());
     }
 }

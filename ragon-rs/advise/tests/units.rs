@@ -1,0 +1,140 @@
+//! Unit-level gaps of the advisor crate: rollout parsing, the state file, the packet clip and the
+//! verdict gate's branches that the hook tests only reach through a whole session.
+use ragon_advise::gate::{Consult, stuck, verdict};
+use ragon_advise::packet::clip;
+use ragon_advise::rollout::{Item, parse, turn_start};
+use ragon_advise::store::{CommandState, State, Store};
+
+fn cmd(command: &str, output: Option<&str>) -> Item {
+    Item::Command { id: "c".into(), command: command.into(), output: output.map(Into::into) }
+}
+
+#[test]
+fn exit_code_reads_the_marker_and_negative_codes_and_ignores_the_rest() {
+    assert_eq!(cmd("x", Some("out\nProcess exited with code 2\n")).exit_code(), Some(2));
+    assert_eq!(cmd("x", Some("Process exited with code -1")).exit_code(), Some(-1));
+    assert_eq!(cmd("x", Some("no marker here")).exit_code(), None);
+    assert_eq!(cmd("x", None).exit_code(), None);
+    assert_eq!(Item::User("Process exited with code 3".into()).exit_code(), None);
+    assert!(cmd("x", Some("Process exited with code 1")).failed());
+    assert!(!cmd("x", Some("Process exited with code 0")).failed());
+    assert!(!cmd("x", None).failed());
+}
+
+#[test]
+fn key_folds_whitespace_and_test_commands_are_recognised() {
+    assert_eq!(cmd("cargo   test\t-p  a", None).key().as_deref(), Some("cargo test -p a"));
+    assert_eq!(Item::Assistant("a".into()).key(), None);
+    assert!(cmd("cd x && cargo test -p a", None).is_test_command());
+    assert!(cmd("python -m pytest -q", None).is_test_command());
+    assert!(!cmd("ls -la", None).is_test_command());
+    assert!(!Item::Patch { text: "pytest".into() }.is_test_command());
+}
+
+fn rec(payload: &str) -> String {
+    format!(r#"{{"type":"response_item","payload":{payload}}}"#)
+}
+
+#[test]
+fn parse_reads_every_command_shape_and_pairs_outputs_by_call_id() {
+    let lines = [
+        "not json".to_string(),
+        r#"{"type":"event_msg","payload":{}}"#.to_string(),
+        rec(r#"{"type":"message","role":"user","content":[{"text":"a"},{"text":"b"}]}"#),
+        rec(r#"{"type":"message","role":"assistant","content":"   "}"#),
+        rec(r#"{"type":"message","role":"assistant","content":"hi"}"#),
+        rec(r#"{"type":"function_call","call_id":"1","arguments":"{\"cmd\":\"ls\"}"}"#),
+        rec(r#"{"type":"function_call","call_id":"2","arguments":"{\"command\":[\"git\",\"status\"]}"}"#),
+        rec(r#"{"type":"function_call","call_id":"3","arguments":"{\"other\":1}"}"#),
+        rec(r#"{"type":"custom_tool_call","call_id":"4","name":"apply_patch","input":"*** Begin Patch"}"#),
+        rec(r#"{"type":"custom_tool_call","call_id":"5","name":"shell","input":"make"}"#),
+        rec(r#"{"type":"function_call_output","call_id":"2","output":"Process exited with code 1"}"#),
+        rec(r#"{"type":"function_call_output","call_id":"9","output":"orphan"}"#),
+        rec(r#"{"type":"custom_tool_call_output","call_id":"5","output":{"k":1}}"#),
+    ];
+    let items = parse(&lines.join("\n"));
+    assert_eq!(items.len(), 6, "{items:?}");
+    assert_eq!(items[0], Item::User("a\nb".into()));
+    assert_eq!(items[1], Item::Assistant("hi".into()));
+    assert_eq!(items[2], Item::Command { id: "1".into(), command: "ls".into(), output: None });
+    assert_eq!(
+        items[3],
+        Item::Command { id: "2".into(), command: "git status".into(), output: Some("Process exited with code 1".into()) }
+    );
+    assert_eq!(items[4], Item::Patch { text: "*** Begin Patch".into() });
+    assert_eq!(items[5], Item::Command { id: "5".into(), command: "make".into(), output: Some(r#"{"k":1}"#.into()) });
+}
+
+#[test]
+fn turn_start_is_the_last_user_message_or_zero() {
+    let items = vec![Item::User("1".into()), Item::Assistant("a".into()), Item::User("2".into()), cmd("x", None)];
+    assert_eq!(turn_start(&items), 2);
+    assert_eq!(turn_start(&[cmd("x", None)]), 0);
+    assert_eq!(turn_start(&[]), 0);
+}
+
+#[test]
+fn clip_keeps_both_ends_and_counts_the_cut_in_characters() {
+    assert_eq!(clip("short", 10), "short");
+    assert_eq!(clip("exactly10!", 10), "exactly10!");
+    let long: String = "é".repeat(30) + &"z".repeat(30);
+    let cut = clip(&long, 20);
+    assert!(cut.starts_with(&"é".repeat(10)), "{cut}");
+    assert!(cut.ends_with(&"z".repeat(10)), "{cut}");
+    assert!(cut.contains("[... 40 characters cut ...]"), "{cut}");
+}
+
+#[test]
+fn the_state_file_round_trips_and_a_session_id_cannot_leave_the_directory() {
+    let dir = std::env::temp_dir().join(format!("advise-units-{}", std::process::id()));
+    let store = Store::new(&dir);
+    let mut state = State { head: "h".into(), consult_at: 7, diff_hash: "d".into(), ..State::default() };
+    state.commands.insert("cargo test".into(), CommandState { rounds: 2, at: 5, advice: "try".into(), told: true });
+    state.blocked_turns = vec![1, 4];
+    state.pending = Some(("call".into(), "cargo test".into(), 9));
+    store.save("../../evil/id", &state);
+    assert_eq!(store.load("../../evil/id"), Some(state.clone()));
+    assert_eq!(store.load("evilid"), Some(state), "the separators are dropped, the rest names the file");
+    assert!(dir.join("evilid.state.json").exists());
+    assert_eq!(store.load("never-saved"), None);
+    store.save("", &State::default());
+    assert!(dir.join("session.state.json").exists(), "an empty id falls back to a fixed name");
+    std::fs::write(dir.join("bad.state.json"), "{not json").unwrap();
+    assert_eq!(store.load("bad"), None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn failing(n: usize) -> Vec<Item> {
+    (0..n).map(|_| cmd("make", Some("Process exited with code 1"))).collect()
+}
+
+#[test]
+fn stuck_counts_only_after_the_consult_point_and_a_pass_in_between_resets_it() {
+    assert_eq!(stuck(&[], &State::default()), None);
+    let mut items = failing(2);
+    items.push(cmd("make", Some("Process exited with code 0")));
+    items.extend(failing(2));
+    assert_eq!(stuck(&items, &State::default()), None, "2 + pass + 2 is not three in a row");
+    let mut state = State::default();
+    state.commands.insert("make".into(), CommandState { rounds: 0, at: 4, ..CommandState::default() });
+    assert_eq!(stuck(&failing(6), &state), None, "only the two failures after `at` count");
+    assert!(matches!(stuck(&failing(3), &State::default()), Some(Consult::Stuck { round: 1, prior: None, .. })));
+}
+
+fn edited_turn(last: &str) -> Vec<Item> {
+    vec![Item::User("do it".into()), Item::Patch { text: "p".into() }, Item::Assistant(last.into())]
+}
+
+#[test]
+fn verdict_reads_a_question_as_not_complete_and_skips_a_blocked_or_unchanged_turn() {
+    let state = State::default();
+    assert!(verdict(&edited_turn("All done."), &state, false, false).is_ok());
+    assert!(verdict(&edited_turn("Is it done?"), &state, false, false).is_err(), "a question is not completion");
+    assert!(verdict(&edited_turn("working on it"), &state, false, false).is_err());
+    assert!(verdict(&edited_turn("All done."), &state, true, false).is_err(), "stop_hook_active");
+    let blocked = State { blocked_turns: vec![0], ..State::default() };
+    assert!(verdict(&edited_turn("All done."), &blocked, false, false).is_err());
+    let past = State { consult_at: 3, ..State::default() };
+    assert!(verdict(&edited_turn("All done."), &past, false, false).is_err(), "no change since the last consult");
+    assert!(verdict(&edited_turn("All done."), &past, false, true).is_ok(), "a changed diff counts");
+}

@@ -62,7 +62,7 @@
  "legacy_references": {
   "desktop/ui/src/admin/help/helpText.ts": 1,
   "desktop/ui/src/admin/production.ts": 9,
-  "desktop/ui/src/admin/transport.ts": 3,
+  "desktop/ui/src/admin/transport.ts": 2,
   "desktop/electron/src/admin-forward.ts": 17
  }
 }

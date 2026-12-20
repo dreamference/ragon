@@ -63,6 +63,8 @@ pub mod compat_print;
 pub mod compat_tui;
 pub mod compaction;
 pub mod delegate;
+pub mod desk_path;
+pub mod desk_release;
 pub mod digest;
 pub mod docs_index;
 pub mod exec_tool;
@@ -89,6 +91,8 @@ pub mod model_registry;
 pub mod host_safety_macos;
 pub mod node_advertise_macos;
 pub mod node_advertise_windows;
+#[cfg(target_os = "macos")]
+pub mod node_job_macos;
 pub mod node_command;
 mod node_model_transfer;
 pub mod node_pairing;
@@ -116,6 +120,7 @@ pub mod summary_cap;
 pub mod sync;
 
 pub mod uninstall;
+pub mod mac_node_update;
 pub mod node_update;
 pub mod update;
 
@@ -170,14 +175,14 @@ pub const UPSTREAM_TESTS_ENV: &str = "RAGON_UPSTREAM_TESTS";
 const COMMANDS_WITHOUT_MODEL: &[&str] = &[
     "help", "completion", "apply", "a", "cloud", "cloud-tasks", "features", "doctor", "login", "logout", "sessions", "pair", "mcp", "plugin", "archive",
     "unarchive", "delete", "sandbox", "update", "node", "skill", "web", "chat", "signal", "sync", "desk", "automations", "monitor", "delegate", "threads",
-    "ide-bridge", "relay-forward",
+    "ide-bridge", "relay-forward", "admin-exec",
 ];
 
 /// The launcher's own subcommands, handled before Codex parses the command line.
 pub const LAUNCHER_SUBCOMMANDS: &[&str] = &[
     "app", "night", "airgapped", "node", "apps", "browser", "ledger", "notice", "skill", "audit", "docs", "prompt", "web", "chat", "threads",
     "ide-bridge", "signal", "refine", "compat", "loop-guard", "guard", "worktree", "sync", "desk", "automations", "monitor", "delegate",
-    "uninstall", "doctor", "login", "logout", "sessions", "pair", "server", "sidecars", "relay-forward", "advise",
+    "uninstall", "doctor", "login", "logout", "sessions", "pair", "server", "sidecars", "relay-forward", "advise", "admin-exec",
 ];
 
 /// Codex subcommands Ragon does not offer, each with the reason it gives. They are refused here,
@@ -490,11 +495,24 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     {
         std::process::exit(uninstall::run_cli(&user_args[index + 1..]));
     }
+    // `admin-exec` is the native Admin runner on Windows and macOS nodes (ADMIN_REST_API).
+    if let Some(index) = subcommand
+        && user_args[index] == "admin-exec"
+    {
+        std::process::exit(ragon_web_server::admin::native_runner::run_cli(
+            &user_args[index + 1..],
+        ));
+    }
     // `server` is the Windows or Mac node's model server under its supervisor
     // (supervisor_windows.rs, supervisor_macos.rs).
+    // `server job ...` is the Mac node's job commands (ragon-supervisor/src/job_cli.rs).
     if let Some(index) = subcommand
         && user_args[index] == "server"
     {
+        #[cfg(target_os = "macos")]
+        if user_args.get(index + 1).map(String::as_str) == Some("job") {
+            std::process::exit(ragon_supervisor::job_cli::run(&user_args[index + 2..]));
+        }
         #[cfg(target_os = "macos")]
         std::process::exit(supervisor_macos::run_cli(&user_args[index + 1..]));
         #[cfg(not(target_os = "macos"))]
@@ -524,6 +542,12 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     if let Some(index) = subcommand
         && user_args[index] == "node"
     {
+        // A Mac node's forced command: the job operations, handed to the node supervisor
+        // (node_job_macos.rs; specs/DREAMFERENCE_MAC_NODE.md §4.5).
+        #[cfg(target_os = "macos")]
+        if user_args.get(index + 1).map(String::as_str) == Some("serve-job") {
+            std::process::exit(node_job_macos::run_serve_job());
+        }
         std::process::exit(node::run_cli(&user_args[index + 1..]).await);
     }
     // `apps` serves one of Ragon's apps as an MCP server, or lists them (apps.rs;
@@ -660,9 +684,10 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     if let Some(index) = subcommand
         && user_args[index] == "desk"
     {
-        std::process::exit(ragon_desk::run(
+        std::process::exit(ragon_desk::run_with(
             &user_args[index + 1..],
             ragon_node_locator::codex_home().as_deref(),
+            Some(desk_release::verify_sums),
         ));
     }
     if let Some(index) = subcommand
@@ -1076,12 +1101,13 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     let args = summary_cap::prepare(args, &codex_home);
     // The share scope header for the model server's prefix cache (share_scope.rs).
     let args = share_scope::prepare(args, &session_dir);
-    // `default` is `model_catalog.json`, already named in `config.toml`; another prompt's catalog
-    // is named for this process only, so a session it resumes keeps the prompt it recorded.
-    let args = match catalog {
-        Some(catalog) => prompt::with_catalog(args, &catalog),
-        None => args,
-    };
+    // The catalog is named on the command line for every prompt, `default` (`model_catalog.json`)
+    // included: a `.codex/config.toml` in a trusted folder (plain Codex's own, when the home is a
+    // trusted project and Ragon runs there) is a project layer that would otherwise replace the one
+    // in `config.toml`, and the agent would offer and send a model the server does not serve. Another
+    // prompt's catalog is named for this process only, so a session it resumes keeps its prompt.
+    let catalog = catalog.unwrap_or_else(|| codex_home.join("model_catalog.json"));
+    let args = prompt::with_catalog(args, &catalog);
     let args = with_local_model_args(args, &session_model);
     // Refine mode in `ragon exec`: the study step runs here, and Codex gets the doing step.
     let code_tools = code_index::named_in(&code_block) == Some(code_index::TOOLS_NAME);
@@ -1103,6 +1129,8 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     // Git over OpenSSL in a sandboxed Windows session: Schannel cannot reach https under the
     // sandbox's restricted token (windows_tls.rs; WINDOWS_ARM §23.4 W3).
     let args = windows_tls::with_git_openssl(args, &user_args, airgapped::full_access_selected(&user_args));
+    // A desk folder's commands find the desk environment first (desk_path.rs); a code project's do not.
+    let args = desk_path::with_desk_path(args, &user_args, &codex_home, &code_index::session_dir(&user_args), app_server);
     // The node this session picked as the least loaded of several, for the commands it runs
     // (node.rs, owner Q108): they would otherwise browse again and might land on another.
     let args = node::with_session_node(args);
