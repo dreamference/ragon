@@ -176,3 +176,23 @@ def test_the_chat_driver_does_not_forward_the_login_commands_stderr(tmp_path: Pa
         "the helper's link did not reach the navigation"
     )
     assert "SECRET-STDERR" not in run.stdout + run.stderr
+
+
+@pytest.mark.installed_binary
+def test_the_chat_driver_keeps_the_network_error_code_but_not_the_link(tmp_path: Path) -> None:
+    """A refused connection reports its code (ECONNREFUSED, net::ERR_*), still without the URL."""
+    package = tmp_path / "node_modules" / "playwright"
+    package.mkdir(parents=True)
+    (tmp_path / "package.json").write_text("{}")
+    (package / "index.js").write_text(
+        "const page = { setDefaultTimeout() {}, goto: async url => {"
+        " const e = new Error('page.goto: net::ERR_CONNECTION_REFUSED at ' + url); throw e; } };\n"
+        "const context = { newPage: async () => page };\n"
+        "exports.chromium = { launch: async () => ({ newContext: async () => context, close: async () => {} }) };\n"
+    )
+    run = _chat(
+        "http://127.0.0.1:9", "echo http://127.0.0.1:9/login?code=SECRET-CODE", str(tmp_path)
+    )
+    assert run.returncode == 1, run.stdout + run.stderr
+    assert "ERR_CONNECTION_REFUSED" in run.stdout
+    assert "SECRET-CODE" not in run.stdout + run.stderr

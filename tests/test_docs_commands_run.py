@@ -2,7 +2,7 @@
 
 The documented line (flags and subcommands as written, placeholders cut off) plus `--help` must
 exit 0 on the built `ragon`: a renamed flag, a removed subcommand or a typo on any docs page fails
-here. Point RAGON_DOCS_BIN at the launcher to check (the release check passes the fresh build);
+here. Point RAGON_LAUNCHER_UNDER_TEST at the launcher to check (the release check passes the fresh build);
 without it the test skips (an installed `ragon` may be older than the docs).
 """
 
@@ -61,9 +61,9 @@ def documented_commands() -> list[tuple[str, int, list[str]]]:
 
 
 def launcher() -> str:
-    binary = os.environ.get("RAGON_DOCS_BIN")
+    binary = os.environ.get("RAGON_LAUNCHER_UNDER_TEST")
     if not binary:
-        pytest.skip("set RAGON_DOCS_BIN to the launcher built from this checkout")
+        pytest.skip("set RAGON_LAUNCHER_UNDER_TEST to the launcher built from this checkout")
     return binary
 
 
@@ -79,6 +79,7 @@ def usage(binary: str, words: list[str]) -> str | None:
         text=True,
         timeout=60,
         stdin=subprocess.DEVNULL,
+        env={k: v for k, v in os.environ.items() if k != "RAGON_LAUNCHER_UNDER_TEST"},
     )
     text = run.stdout + "\n" + run.stderr
     if "usage" in text.lower():
@@ -109,6 +110,29 @@ def _synopsis(text: str) -> str:
     return "\n".join(lines)
 
 
+def _listed(text: str) -> set[str]:
+    """The subcommand names a clap-style `Commands:` section lists (after a blank line)."""
+    names: set[str] = set()
+    inside = False
+    for line in text.splitlines():
+        if re.match(r"commands:\s*$", line.strip(), flags=re.I) and not line[:1].isspace():
+            inside = True
+        elif inside and line[:1].isspace() and line.strip():
+            if match := re.match(r"\s+([a-z][a-z0-9-]*)(?:\s|,|$)", line):
+                names.add(match.group(1))
+        elif inside and not line.strip():
+            continue
+        else:
+            inside = False
+    names.discard("help")
+    return names
+
+
+def _takes_args(synopsis: str) -> bool:
+    """Whether the synopsis has a placeholder positional (`<COMMAND>`, `[TARGET]`, `[OPTIONS]`)."""
+    return re.search(r"<[A-Za-z_.|-]+>|\[[A-Z_.]{2,}\]|\b[A-Z]{3,}\b", synopsis) is not None
+
+
 def _alternatives(synopsis: str, prefix: list[str]) -> dict[str, str]:
     """The synopsis split into its alternatives, keyed by the word each starts with, prefix cut.
 
@@ -129,9 +153,13 @@ def _alternatives(synopsis: str, prefix: list[str]) -> dict[str, str]:
         parts.append(current)
     found: dict[str, str] = {}
     for part in parts:
-        part = re.sub(r"^\W*(usage:)?\s*(ragon\s+)?", "", part.strip(), flags=re.I)
+        part = re.sub(r"^[^\w\[]*(usage:)?\s*(ragon(-docs)?\s+)?", "", part.strip(), flags=re.I)
         for word in prefix:
             part = re.sub(rf"^{re.escape(word)}(?![\w-])\s*", "", part)
+        # `[list [--json]]`: an optional subcommand, brackets cut as a pair.
+        opened = len(part) - len(part.lstrip("["))
+        if opened and part.endswith("]" * opened):
+            part = part[opened:-opened]
         key = re.match(r"[a-z][a-z-]*", part)
         if key and key.group(0) not in found:
             found[key.group(0)] = part
@@ -164,28 +192,41 @@ def _tail(alternative: str) -> str:
 def _usage_gaps(binary: str, path: list[str], argv: list[str]) -> list[str]:
     """What the launcher's usage does not name: the full command path, then each documented flag."""
     gaps: list[str] = []
-    scope = _synopsis(usage(binary, path[:1]) or "")
-    syn, depth = scope, 1
+    text = usage(binary, path[:1]) or ""
+    scope = syn = _synopsis(text)
+    listed, depth = _listed(text), 1
     while depth < len(path):
         alternatives = _alternatives(syn, path[:depth])
         word = path[depth]
         shown = f"ragon {' '.join(path[:depth])}"
-        if word in alternatives:
-            scope = alternatives[word]
-            deeper = _synopsis(usage(binary, path[: depth + 1]) or "")
+        if word in alternatives or word in listed:
+            scope = alternatives.get(word, "")
+            text = usage(binary, path[: depth + 1]) or ""
+            deeper = _synopsis(text)
             if deeper and deeper != syn:
-                syn, depth = deeper, depth + 1
+                syn, depth, listed = deeper, depth + 1, _listed(text)
                 scope = syn
                 continue
-            gaps += [
-                f"the usage for `{shown} {word}` {g}"
-                for g in _extra_gaps(_tail(scope), path[depth + 1 :])
-            ]
+            if word in alternatives:
+                gaps += [
+                    f"the usage for `{shown} {word}` {g}"
+                    for g in _extra_gaps(_tail(scope), path[depth + 1 :])
+                ]
             break
-        if len(alternatives) > 1:
+        if len(alternatives) + len(listed) > 1:
             return [f"the usage for `{shown}` has no `{word}` command"]
+        if _takes_args(syn):
+            # A placeholder positional (`[TARGET]`, `<COMMAND>`): the word is its argument.
+            break
         scope = next(iter(alternatives.values()), syn)
-        gaps += [f"the usage for `{shown}` {g}" for g in _extra_gaps(_tail(scope), path[depth:])]
+        tail = (
+            _tail(scope)
+            if alternatives
+            else re.sub(r"^\s*usage:\s*(ragon(-docs)?\s+)?", "", scope, flags=re.I)
+        )
+        for w in path[:depth]:
+            tail = re.sub(rf"^{re.escape(w)}(?![\w-])\s*", "", tail)
+        gaps += [f"the usage for `{shown}` {g}" for g in _extra_gaps(tail, path[depth:])]
         break
     flags = {w.split("=")[0] for w in argv if re.fullmatch(r"--[a-z][a-z0-9-]*(=.*)?", w)}
     shown = f"ragon {' '.join(path)}"
@@ -302,3 +343,47 @@ def test_usage_must_name_the_whole_command_path_and_only_the_synopsis_counts(
     ]
     bad = refusals("ragon", commands)
     assert sorted(b.split(":")[1] for b in bad) == ["2", "3", "5", "6"], bad
+
+
+def test_clap_style_usage_lists_and_placeholders_are_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Multi-section --help (Commands: after a blank line), bracketed optionals, positional args."""
+    top = (
+        "Usage: ragon delegate [OPTIONS] <COMMAND>\n\nCommands:\n  run-test  Run one test\n"
+        "  watch  Wait\n  help  Print help\n\nOptions:\n  -h, --help  Print help\n"
+    )
+    node = "Usage: ragon node [list [--json]] | stop | status"
+    docs = "Usage: ragon-docs <COMMAND>\n\nCommands:\n  reindex  Rebuild\n  search  Find\n"
+    reindex = "Usage: ragon-docs reindex [OPTIONS] [TARGET]\n\nOptions:\n  --force  Redo\n"
+
+    def answer(binary: str, words: list[str]) -> str | None:
+        return {
+            ("delegate",): top,
+            ("node",): node,
+            ("docs",): docs,
+            ("docs", "reindex"): reindex,
+        }.get(tuple(words))
+
+    monkeypatch.setattr(sys.modules[__name__], "usage", answer)
+    commands = [
+        ("a.md", 1, ["delegate", "watch"]),
+        ("a.md", 2, ["delegate", "nonexistent"]),
+        ("a.md", 3, ["node", "list", "--json"]),
+        ("a.md", 4, ["node", "status"]),
+        ("a.md", 5, ["docs", "reindex", "contracts"]),
+        ("a.md", 6, ["docs", "search"]),
+        ("a.md", 7, ["docs", "nonexistent"]),
+    ]
+    bad = refusals("ragon", commands)
+    assert sorted(b.split(":")[1] for b in bad) == ["2", "7"], bad
+    assert refusals("ragon", [("a.md", 8, ["docs", "reindex", "--bogus"])]), "flag"
+
+
+def test_the_release_step_keeps_the_docs_binary_variable_for_ragon_docs() -> None:
+    step = (
+        (DOCS.parent / ".github/workflows/release-build.yml")
+        .read_text()
+        .split("Check the documented commands against the built launcher", 1)[1]
+        .split("- name:", 1)[0]
+    )
+    assert 'RAGON_LAUNCHER_UNDER_TEST="$launcher"' in step
+    assert 'RAGON_DOCS_BIN="$(dirname "$launcher")/ragon-docs"' in step

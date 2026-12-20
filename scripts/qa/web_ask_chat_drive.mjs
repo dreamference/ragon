@@ -49,7 +49,14 @@ try {
 } catch (e) {
   // A failed navigation names the attempted URL, which can hold a one-time sign-in link:
   // report the stage and the error's kind, never its message.
-  failure = e && e.ours ? e.message : `failed at the step after "${lastStep}" (${e && e.name ? e.name : "Error"}; details withheld)`;
+  // Only a network error code (ECONNREFUSED, net::ERR_CONNECTION_REFUSED) is kept: it holds no URL.
+  const code =
+    (e && typeof e.code === "string" && /^[A-Z][A-Z0-9_]+$/.test(e.code) && e.code) ||
+    String((e && e.message) || "").match(/net::ERR_[A-Z0-9_]+/)?.[0] ||
+    "";
+  failure = e && e.ours
+    ? e.message
+    : `failed at the step after "${lastStep}" (${e && e.name ? e.name : "Error"}${code ? `, ${code}` : ""}; details withheld)`;
   say({ ok: false, error: failure });
 } finally {
   await browser.close();
