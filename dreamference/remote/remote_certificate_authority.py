@@ -112,12 +112,25 @@ class RemoteCertificateAuthority:
         hosts = cls.hosts(hosts)
         if cls.ca_certificate().is_file() and cls.ca_key().is_file():
             cls._recover()
+            cls.protect(cls.ca_key().parent, cls.ca_key())
             return True
-        folder = cls.ca_key().parent
+        cls.protect(cls.ca_key().parent)
+        return cls._make(hosts, cls.ca_key(), cls.ca_certificate())
+
+    @classmethod
+    def protect(cls, folder: Path, *keys: Path) -> None:
+        """Makes `folder` and any existing `keys` owner-only (mode on POSIX, ACL on Windows).
+
+        The folder is protected first so a key made in it afterwards is never broader than the
+        folder; keys kept from an older install are tightened before they are reused.
+        """
         folder.mkdir(parents=True, exist_ok=True)
         folder.chmod(0o700)
         set_windows_acl(folder, private=True)
-        return cls._make(hosts, cls.ca_key(), cls.ca_certificate())
+        for key in keys:
+            if key.is_file():
+                key.chmod(0o600)
+                set_windows_acl(key, private=True)
 
     @classmethod
     def _make(cls, hosts: list[str], key: Path, certificate: Path) -> bool:
@@ -237,8 +250,7 @@ class RemoteCertificateAuthority:
             bool: Whether the new CA is in place.
         """
         folder = cls.ca_key().parent
-        folder.mkdir(parents=True, exist_ok=True)
-        folder.chmod(0o700)
+        cls.protect(folder)
         new_key, new_certificate = cls._new_files()
         with (folder / "issue.lock").open("a") as lock:
             FileLock.lock(lock)
@@ -315,9 +327,7 @@ class RemoteCertificateAuthority:
             Optional[Tuple[Path, Path]]: The certificate and its key, or None when openssl failed.
         """
         folder = RemoteSettings.path("certs")
-        folder.mkdir(parents=True, exist_ok=True)
-        folder.chmod(0o700)
-        set_windows_acl(folder, private=True)
+        cls.protect(folder)
         key, request, certificate = (
             folder / f"{label}.key",
             folder / f"{label}.csr",
@@ -413,6 +423,7 @@ class RemoteCertificateAuthority:
                 f"DNS:{name}" in names_result.stdout for name in names
             )
             if expires is not None and expires > due and covered:
+                cls.protect(folder, key)
                 return certificate, key
         return cls.issue(label, names)
 

@@ -102,11 +102,9 @@ class MatrixCertificateAuthority(RemoteCertificateAuthority):
             bool: True when a CA constrained to exactly these names exists afterwards.
         """
         if cls.ca_certificate().is_file() and cls.ca_key().is_file() and cls.constrained_to(names):
+            cls.protect(cls.ca_key().parent, cls.ca_key())
             return True
-        folder = cls.ca_key().parent
-        folder.mkdir(parents=True, exist_ok=True)
-        folder.chmod(0o700)
-        set_windows_acl(folder, private=True)
+        cls.protect(cls.ca_key().parent)
         result = cls._run(
             [
                 "openssl",

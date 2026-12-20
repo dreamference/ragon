@@ -123,3 +123,68 @@ def test_a_failing_openssl_returns_none(monkeypatch, caplog):
     )
     assert MatrixCertificateAuthority.ensure_certificate("matrix", [NAME]) is None
     assert "Matrix CA" in caplog.text
+
+
+@pytest.fixture
+def acl_calls(monkeypatch):
+    """Records every `set_windows_acl` call both CA modules make (a no-op on POSIX)."""
+    calls: list[Path] = []
+    for module in ("dreamference.remote.remote_certificate_authority",):
+        monkeypatch.setattr(f"{module}.set_windows_acl", lambda path, **_: calls.append(path))
+    monkeypatch.setattr(
+        "dreamference.chat.matrix_certificate_authority.set_windows_acl",
+        lambda path, **_: calls.append(path),
+    )
+    return calls
+
+
+def test_a_kept_matrix_ca_key_and_its_folder_are_made_private_again(acl_calls):
+    assert MatrixCertificateAuthority.ensure_ca([NAME])
+    key = MatrixCertificateAuthority.ca_key()
+    before = key.read_bytes()
+    acl_calls.clear()
+    key.chmod(0o644)
+    assert MatrixCertificateAuthority.ensure_ca([NAME])
+    assert key.read_bytes() == before
+    assert key in acl_calls and key.parent in acl_calls
+    assert oct(key.stat().st_mode & 0o777) == oct(0o600)
+
+
+def test_a_kept_remote_ca_and_leaf_keys_are_made_private_again(acl_calls):
+    assert RemoteCertificateAuthority.ensure([BOX])
+    key = RemoteCertificateAuthority.ca_key()
+    before = key.read_bytes()
+    acl_calls.clear()
+    key.chmod(0o644)
+    assert RemoteCertificateAuthority.ensure([BOX])
+    assert key.read_bytes() == before
+    assert key in acl_calls and key.parent in acl_calls
+    issued = RemoteCertificateAuthority.ensure_certificate("relay", [BOX])
+    assert issued is not None
+    leaf = issued[1]
+    leaf_before = leaf.read_bytes()
+    acl_calls.clear()
+    leaf.chmod(0o644)
+    assert RemoteCertificateAuthority.ensure_certificate("relay", [BOX]) == issued
+    assert leaf.read_bytes() == leaf_before
+    assert leaf in acl_calls and leaf.parent in acl_calls
+    assert oct(leaf.stat().st_mode & 0o777) == oct(0o600)
+
+
+def test_rotate_protects_an_existing_broad_folder_before_the_new_key_is_made(
+    acl_calls, monkeypatch
+):
+    assert RemoteCertificateAuthority.ensure([BOX])
+    folder = RemoteCertificateAuthority.ca_key().parent
+    folder.chmod(0o755)
+    acl_calls.clear()
+    seen: list[bool] = []
+    real = RemoteCertificateAuthority._make.__func__
+
+    def spy(cls, hosts, key, certificate):
+        seen.append(folder in acl_calls and oct(folder.stat().st_mode & 0o777) == oct(0o700))
+        return real(cls, hosts, key, certificate)
+
+    monkeypatch.setattr(RemoteCertificateAuthority, "_make", classmethod(spy))
+    assert RemoteCertificateAuthority.rotate([BOX])
+    assert seen == [True]
