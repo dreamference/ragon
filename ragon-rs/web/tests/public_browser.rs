@@ -172,6 +172,11 @@ fn enable(home: &Path) {
     private(&settings, format!("enabled = true\nname = \"{NAME}\"\nstaging = true\n").as_bytes());
     private(&settings.with_extension("resume"), b"1");
     private(&config.join("remote/public/route-secret"), TAG);
+    // The served names as `ragon-admin web public enable` records them (`remote_public_web_store.py`).
+    let store = home.join(public_wiring::STORE);
+    std::fs::create_dir_all(&store).unwrap();
+    private(&store.join("names.json"), json!({ "project": NAME, "own": null }).to_string().as_bytes());
+    assert_eq!(public_wiring::page_names(home), [NAME]);
 }
 
 /// The PROXY v2 header the relay box prepends: a client at 203.0.113.7, the route's tag.
@@ -222,10 +227,11 @@ async fn the_public_front_signs_in_reaches_the_app_and_signs_out_in_a_real_brows
 
     // The node's `ragon web`, as `ragon web serve` builds it for a node whose page is enabled: the
     // public name is one the server answers to.
+    enable(&home);
     let config = Config {
         accounts_addr: format!("127.0.0.1:{accounts_port}"),
         accounts_url: Some(format!("http://127.0.0.1:{accounts_port}")),
-        public_names: vec![NAME.to_string()],
+        public_names: public_wiring::page_names(&home),
         ..Config::for_test(&dir, home.join(".ragon"), free_port())
     };
     let server = Server::new(config).unwrap();
@@ -235,7 +241,6 @@ async fn the_public_front_signs_in_reaches_the_app_and_signs_out_in_a_real_brows
     )
     .unwrap();
 
-    enable(&home);
     let leaf = staging_pair(&home);
     let front = ragon_web_server::public_front::front(server.clone()).expect("the startup front builds");
     let running = public_wiring::start_on(

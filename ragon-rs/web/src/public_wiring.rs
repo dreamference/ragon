@@ -157,6 +157,31 @@ pub fn record_off(path: &Path, settings: &Settings) -> Result<(), String> {
     Ok(())
 }
 
+/// The names the internet page serves, for the server to answer to behind the sign-in: the
+/// setting's name and the names recorded in the store's `names.json` (`{"project", "own"}`,
+/// `remote_public_web_store.py`). Empty when the page is off; a name that is not a lowercase host
+/// name is left out. Read once at start: a name recorded later is served by the page's sign-in but
+/// the shared router answers to it only after a restart (refused until then, fail closed).
+pub fn page_names(home: &Path) -> Vec<String> {
+    #[derive(Deserialize)]
+    struct Record {
+        project: Option<String>,
+        own: Option<String>,
+    }
+    let Ok(Some(settings)) = read_settings(&home.join(SETTINGS)) else { return Vec::new() };
+    let mut names = vec![settings.name];
+    if let Ok((bytes, _)) = public_cert::read_input(&home.join(STORE).join("names.json"), true, MAX_SETTINGS) {
+        if let Ok(record) = serde_json::from_slice::<Record>(&bytes) {
+            for name in [record.project, record.own].into_iter().flatten() {
+                if PublicConfig::new(&name, false).is_some_and(|config| config.name() == name) && !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+        }
+    }
+    names
+}
+
 /// The folder of one name under one authority (`PublicWebStore.folder`).
 pub fn name_folder(home: &Path, name: &str, staging: bool) -> PathBuf {
     home.join(STORE).join(if staging { "staging" } else { "production" }).join(name)
@@ -437,6 +462,29 @@ mod tests {
         std::os::unix::fs::symlink(&on, &link).unwrap();
         assert!(read_settings(&link).is_err(), "a symlink");
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn the_page_names_are_the_setting_and_the_recorded_names() {
+        let home = dir();
+        assert!(page_names(&home).is_empty(), "no setting: no name");
+        std::fs::create_dir_all(home.join(".config/dreamference/web-public")).unwrap();
+        let settings = home.join(SETTINGS);
+        std::fs::write(&settings, "enabled = true\nname = \"chat.example.org\"\n").unwrap();
+        std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(page_names(&home), ["chat.example.org"]);
+        let record = home.join(STORE).join("names.json");
+        let write = |text: &str| {
+            std::fs::write(&record, text).unwrap();
+            std::fs::set_permissions(&record, std::fs::Permissions::from_mode(0o600)).unwrap();
+        };
+        write(r#"{"project": "chat.example.org", "own": "ragon.example.net"}"#);
+        assert_eq!(page_names(&home), ["chat.example.org", "ragon.example.net"]);
+        write(r#"{"project": "chat.example.org", "own": "Bad Name"}"#);
+        assert_eq!(page_names(&home), ["chat.example.org"], "an odd name is left out");
+        std::fs::write(&settings, "enabled = false\nname = \"chat.example.org\"\n").unwrap();
+        assert!(page_names(&home).is_empty(), "off: no name");
+        let _ = std::fs::remove_dir_all(home);
     }
 
     #[test]

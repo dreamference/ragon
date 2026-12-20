@@ -1093,9 +1093,9 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
             .map(|text| crate::telegram_app::front_authorities(&text))
             .unwrap_or_default()
             .into_iter()
-            // The internet page's name (PUBLIC_WEB PW3), so the shared router answers to it behind
+            // The internet page's names (PUBLIC_WEB PW3, PW-22), so the shared router answers to them behind
             // the public sign-in (`public_front`).
-            .chain(crate::public_wiring::read_settings(&environment.home.join(crate::public_wiring::SETTINGS)).ok().flatten().map(|settings| settings.name))
+            .chain(crate::public_wiring::page_names(&environment.home))
             .collect(),
         socket: app_server::socket_for(&environment.codex_home, &environment.home, &state),
         launch: Launch { ragon: environment.ragon.clone(), env: environment.child_env.clone(), log: app_server_log(&state, node_dir.is_some()) },
