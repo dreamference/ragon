@@ -2191,7 +2191,7 @@ fn last_turn_speaks_of(history: &[(String, String)], action: &str) -> bool {
     })
 }
 
-const WHICH_OTHER: &str = "Which other node do you want to wipe? Give its name.";
+const WHICH_OTHER: &str = "Which other node do you want to wipe? Type Select node: followed by its exact name from the Nodes list.";
 const PICK_OTHER: &str = "Which other node from the Nodes list do you want to wipe? Repeat the wipe request with its name.";
 const NODE_CHOICES: &str = "\nnode choices: ";
 
@@ -2213,42 +2213,19 @@ fn node_removal_history_turn(question: &Question, reply: &Reply) -> String {
     kept
 }
 
-#[derive(PartialEq, Eq)]
-enum ClarificationReplyIntent {
-    Cancel,
-    AskAgain,
-    Label,
-}
-
-/// Classify conversational replies before consulting any offered labels.
-fn clarification_reply_intent(question: &Question, words: &str) -> ClarificationReplyIntent {
-    static CONVERSATIONAL: OnceLock<regex::Regex> = OnceLock::new();
-    let pattern = CONVERSATIONAL.get_or_init(|| {
-        regex::Regex::new(concat!(
-            r"^(?:please )?(?:",
-            r"(?P<cancel>(?:cancel|dismiss|abort|stop|forget|drop)(?: (?:it|this|that|(?:the |this |that |my )?(?:review|request|action|wipe|removal)))?|scratch that|never ?mind)$|",
-            r"(?:cancel|dismiss|abort|stop|forget|drop|scratch that|never ?mind)\b|",
-            r"(?:no|nope|nah|don't|don’t|do not|not now|not yet|decline)\b|",
-            r"(?:i|we|let's|let’s) |",
-            r"(?:leave|keep) (?:it|this|that|them|things)\b|",
-            r"(?:yes|yeah|yep|okay|ok)\b|",
-            r"(?:who|what|when|where|why|which|how|any|is|are|was|were|can|could|would|should|will|do|does|did|show|list|tell|explain|describe) )",
-        )).expect("pattern")
-    });
-    let matched = pattern.captures(words);
-    let question_mark = question.words.contains('?');
-    if !question_mark && matched.as_ref().is_some_and(|matched| matched.name("cancel").is_some()) {
-        ClarificationReplyIntent::Cancel
-    } else if question_mark || matched.is_some() || removal_operand(words).is_some()
-        || confirms_by_words(&question.words) || forced_refusal(&question.words, false, question.pending.is_some()).is_some() {
-        ClarificationReplyIntent::AskAgain
-    } else {
-        ClarificationReplyIntent::Label
+/// During a clarification, only an explicit request to cancel the review dismisses a card.
+fn cancels_pending_review(words: &str) -> bool {
+    if words.contains('?') {
+        return false;
     }
+    static CANCEL_REVIEW: OnceLock<regex::Regex> = OnceLock::new();
+    CANCEL_REVIEW.get_or_init(|| {
+        regex::Regex::new(r"^(?:please )?(?:cancel|dismiss|abort|stop|forget|drop) (?:(?:the|this|that|my) )?(?:(?:pending|open|current) )?(?:review|card)(?: please)?$").expect("pattern")
+    }).is_match(&normal_words(words))
 }
 
 /// The Nodes page supplies the target of an explicit "this node" request. An explicit request
-/// for the other node needs its name in the following turn (row 69).
+/// for the other node needs an explicit selection in the following turn (row 69).
 fn node_removal_reply(reference: &Reference, catalogue: &AdminCatalogue, question: &Question, history: &[(String, String)]) -> Option<Reply> {
     let on_nodes = question.page == "nodes";
     let offered = history.last().and_then(|(previous, reply)| {
@@ -2273,10 +2250,14 @@ fn node_removal_reply(reference: &Reference, catalogue: &AdminCatalogue, questio
         }
         (question, member, wipe)
     } else if let Some(offered) = offered {
-        let intent = clarification_reply_intent(question, &words);
-        if intent != ClarificationReplyIntent::Label {
+        // Free text and a display label can be identical. Only an explicit selection makes the
+        // text after the prefix a label rather than a new message.
+        let selection = question.words.split_once(": ")
+            .filter(|(prefix, _)| prefix.eq_ignore_ascii_case("select node"))
+            .map(|(_, label)| label);
+        let Some(label) = selection else {
             let mut reply = clarify(PICK_OTHER);
-            if intent == ClarificationReplyIntent::Cancel {
+            if cancels_pending_review(&question.words) {
                 // A stale or omitted client card id must not leave the server's review confirmable.
                 reply.body["dismiss"] = json!(true);
             }
@@ -2285,14 +2266,14 @@ fn node_removal_reply(reference: &Reference, catalogue: &AdminCatalogue, questio
                 reply.body["summary"] = json!(format!("{summary}\n{PICK_OTHER}"));
             }
             return Some(reply);
-        }
+        };
         if !on_nodes || question.last_nodes_view.as_deref() != Some(question.node.as_str()) {
             return Some(clarify("The Nodes view changed. Which node do you want to wipe? Repeat the wipe request with the node's name."));
         }
         if offered != other_node_choices(question) {
             return Some(clarify(PICK_OTHER));
         }
-        let mut named = question.fleet.iter().filter(|node| !node.primary && node.id != question.node && !node.name.is_empty() && node.name == question.words);
+        let mut named = question.fleet.iter().filter(|node| !node.primary && node.id != question.node && !node.name.is_empty() && node.name == label);
         let Some(member) = named.next().filter(|_| named.next().is_none()) else {
             return Some(clarify(PICK_OTHER));
         };
@@ -2580,16 +2561,20 @@ mod tests {
         let history = [(q.words.clone(), node_removal_history_turn(&q, &reply))];
         q.last_nodes_view = Some(q.node.clone());
 
-        q.words = "North".into();
+        q.words = "Select node: North".into();
         let reply = node_removal_reply(reference(), &catalogue(), &q, &history).unwrap();
         assert!(reply.proposal.is_none());
 
         q.words = "Studio North".into();
         let reply = node_removal_reply(reference(), &catalogue(), &q, &history).unwrap();
+        assert!(reply.proposal.is_none(), "bare text is not an explicit selection");
+
+        q.words = "Select node: Studio North".into();
+        let reply = node_removal_reply(reference(), &catalogue(), &q, &history).unwrap();
         assert_eq!(reply.proposal.unwrap().inputs, json!({ "name": "Studio North", "wipe": true }));
 
         q.fleet[1].name = "Studio South".into();
-        q.words = "Studio South".into();
+        q.words = "Select node: Studio South".into();
         let reply = node_removal_reply(reference(), &catalogue(), &q, &history).unwrap();
         assert!(reply.proposal.is_none());
     }
@@ -2620,7 +2605,7 @@ mod tests {
         }
 
         let label = "Turn off the forge";
-        let mut q = question("nodes", label);
+        let mut q = question("nodes", &format!("Select node: {label}"));
         q.fleet[1].name = label.into();
         q.last_nodes_view = Some(q.node.clone());
         q.pending = Some(Review { id: "r1".into(), expires_at: 1_000, user_id: "u1".into(), node: q.node.clone(), action: "forge.on".into(), inputs: json!({}), words: "Turn on the forge.".into() });

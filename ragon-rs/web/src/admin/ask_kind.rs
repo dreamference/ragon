@@ -905,7 +905,7 @@ mod tests {
         assert!(reply.proposal.is_none() && reply.body["clarify"].is_string());
         let history = [(q.words.clone(), kept.unwrap())];
         q.last_nodes_view = Some(q.node.clone());
-        q.words = "Third".into();
+        q.words = "Select node: Third".into();
         let (reply, _) = ask::answer(&model, reference(), &catalogue(), &q, &history).await;
         assert_eq!(reply.proposal.unwrap().inputs, json!({ "name": "Third", "wipe": true }));
         assert!(model.asked.lock().unwrap().is_empty());

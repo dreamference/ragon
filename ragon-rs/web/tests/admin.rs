@@ -4056,7 +4056,7 @@ async fn ask_other_node_clarification_requires_the_original_view() {
         let reply = json_of(&body);
         assert!(reply["clarify"].is_string() && reply["review"].is_null(), "{reply}");
 
-        let (status, body) = send(&env, &ask(json!({ "node": node, "page": page, "question": label }))).await;
+        let (status, body) = send(&env, &ask(json!({ "node": node, "page": page, "question": format!("Select node: {label}") }))).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         let reply = json_of(&body);
         assert!(reply["review"].is_null() && reply["clarify"].is_string(), "{reply}");
@@ -4065,7 +4065,7 @@ async fn ask_other_node_clarification_requires_the_original_view() {
     let (status, body) = send(&env, &ask(json!({ "node": N2, "page": "nodes", "question": "Wipe the other node." }))).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(json_of(&body)["clarify"].is_string(), "{body}");
-    let (status, body) = send(&env, &ask(json!({ "node": N2, "page": "nodes", "question": "Bravo" }))).await;
+    let (status, body) = send(&env, &ask(json!({ "node": N2, "page": "nodes", "question": "Select node: Bravo" }))).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let reply = json_of(&body);
     assert_eq!(reply["review"]["inputs"], json!({ "name": "Bravo", "wipe": true }), "{reply}");
@@ -4115,7 +4115,6 @@ async fn ask_other_node_clarification_cancels_the_clarification_and_server_revie
     });
     let session = session_key(ANA);
     let conversations = &env.server.admin.conversations;
-    drop(conversations.begin(&session, "u1", std::time::Instant::now()).unwrap());
     let now = env.server.admin.clock.now();
     let review = ragon_web_server::admin::ask::Review {
         id: "rv-pending".into(),
@@ -4126,20 +4125,29 @@ async fn ask_other_node_clarification_cancels_the_clarification_and_server_revie
         inputs: json!({}),
         words: "Turn on the forge.".into(),
     };
-    conversations.remember(&session, &review.words, "Review it.", Some(review.clone()), None);
+    let mut outcomes = Vec::new();
+    for words in ["Cancel that review.", "Cancel the pending review.", "Cancel the wipe."] {
+        drop(conversations.begin(&session, "u1", std::time::Instant::now()).unwrap());
+        conversations.remember(&session, &review.words, "Review it.", Some(review.clone()), None);
+        let (status, body) = send(&env, &ask(json!({ "node": N1, "page": "nodes", "pendingReview": "rv-pending", "question": "Wipe the other node." }))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(json_of(&body)["clarify"].is_string(), "{body}");
 
-    let (status, body) = send(&env, &ask(json!({ "node": N1, "page": "nodes", "pendingReview": "rv-pending", "question": "Wipe the other node." }))).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(json_of(&body)["clarify"].is_string(), "{body}");
-
-    let (status, body) = send(&env, &ask(json!({ "node": N1, "page": "nodes", "pendingReview": "none", "question": "Cancel that review." }))).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let reply = json_of(&body);
-    assert_eq!((reply["review"].clone(), reply["dismiss"].clone()), (Value::Null, json!(true)), "{reply}");
-    assert!(conversations.review(&session, "u1", "rv-pending", now).is_none());
-    assert!(reply["clarify"].as_str().is_some_and(|text| text.contains("Nodes list")));
-    let last_reply = conversations.history(&session).pop().unwrap().1;
-    assert!(!last_reply.contains("node choices: "));
+        let (status, body) = send(&env, &ask(json!({ "node": N1, "page": "nodes", "pendingReview": "none", "question": words }))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let reply = json_of(&body);
+        assert!(reply["review"].is_null(), "{reply}");
+        assert!(reply["clarify"].as_str().is_some_and(|text| text.contains("Nodes list")));
+        let last_reply = conversations.history(&session).pop().unwrap().1;
+        assert!(!last_reply.contains("node choices: "));
+        outcomes.push((words, reply["dismiss"] == true, conversations.review(&session, "u1", "rv-pending", now).is_some()));
+        conversations.end_session(&session);
+    }
+    assert_eq!(outcomes, [
+        ("Cancel that review.", true, false),
+        ("Cancel the pending review.", true, false),
+        ("Cancel the wipe.", false, true),
+    ]);
     only_status_reads(&env);
 }
 
