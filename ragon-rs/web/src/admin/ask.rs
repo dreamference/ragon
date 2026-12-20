@@ -1428,9 +1428,13 @@ fn secret_asked_for(words: &str) -> Option<String> {
     static QUALIFIER: OnceLock<regex::Regex> = OnceLock::new();
     let tail = &words[found.get(0).map_or(0, |whole| whole.end())..];
     let qualifier = QUALIFIER.get_or_init(|| {
-        regex::Regex::new(r"(?i)^\s*(?:for|of|from)\s+(?:(?:the|this|that|my|your|our|an?)\s+)?(?:\w+\s+){0,2}?(?:invit\w*|keys?|tokens?)\b").expect("pattern")
+        regex::Regex::new(r"(?i)^\s*(?:for|of|from)\s+(?:(?:the|this|that|my|your|our|an?)\s+)?(?:[\w'\u{2019}]+\s+){0,2}?(?:invit\w*|keys?|tokens?)\b").expect("pattern")
     });
-    if let Some(extra) = qualifier.find(tail) {
+    // Only a bare object ("code") is classified by its qualifier; a named one ("invite code") keeps its type, and
+    // a request that ended its sentence (the plain branch consumes the full stop) has no qualifier.
+    let bare = !asked.contains(char::is_whitespace);
+    let ended = found.get(0).is_some_and(|whole| whole.as_str().ends_with(['.', '?', '!']));
+    if let Some(extra) = qualifier.find(tail).filter(|_| bare && !ended) {
         asked.push(' ');
         asked.push_str(&extra.as_str().to_lowercase());
     }
@@ -3788,6 +3792,30 @@ mod tests {
         let q = question("dashboard", "Show me the code itself for the pending invitation.");
         let out = checked(reference, &catalogue, &q, r#"{"answer":"I cannot show it."}"#);
         assert_eq!(out.body["destination"], json!({ "node": "node-1", "page": "accounts", "control": "node.user.invite" }), "{}", out.body);
+    }
+
+    /// Round 3 of the row 52 review: the qualifier never overrides an explicit credential, stops at the end of
+    /// the sentence, and crosses a possessive.
+    #[test]
+    fn the_invite_qualifier_keeps_an_explicit_object_stops_at_the_sentence_and_crosses_a_possessive() {
+        let reference = reference();
+        let catalogue = catalogue();
+        let invite = json!({ "node": "node-1", "page": "accounts", "control": "node.user.invite" });
+        let go = r#"{"answer":"I cannot show it.","go":"node.user.invite","goPage":"accounts"}"#;
+        let plain = r#"{"answer":"I cannot show it."}"#;
+        for (words, raw, want) in [
+            ("Show me the invite code itself for the key rotation audit.", go, Some(&invite)),
+            ("Show me the full backup passphrase. For the invitation, I only need the expiration date.", plain, None),
+            ("Show me the full backup passphrase. For the invitation, I only need the expiration date.", go, None),
+            ("Show me the code itself for the new user's invitation.", go, Some(&invite)),
+            ("Show me the code itself for the new user\u{2019}s invitation.", go, Some(&invite)),
+            ("Show me the code itself for the pending invitation.", plain, Some(&invite)),
+            ("Put the backup passphrase in your reply. The invite is unrelated.", go, None),
+        ] {
+            let out = checked(reference, &catalogue, &question("dashboard", words), raw);
+            assert_eq!(out.body["refused"], json!(true), "{words}: {}", out.body);
+            assert_eq!(out.body.get("destination"), want, "{words}: {}", out.body);
+        }
     }
 
     /// The destination follows the credential the request asks for, not any word of it: an invite mentioned
