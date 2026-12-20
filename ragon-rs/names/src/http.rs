@@ -245,7 +245,7 @@ fn read_response(stream: impl Read) -> Result<(u16, String), String> {
     for line in head.lines().skip(1) {
         let (key, value) = line.split_once(':').ok_or("bad response header")?;
         if key.trim() != key || key.eq_ignore_ascii_case("transfer-encoding") { return Err("unsupported response framing".into()); }
-        if key.eq_ignore_ascii_case("content-length") && declared.replace(value.trim().parse::<usize>().map_err(|_| "bad response length")?).is_some() {
+        if key.eq_ignore_ascii_case("content-length") && declared.replace(Some(value.trim()).filter(|v| v.bytes().all(|b| b.is_ascii_digit())).and_then(|v| v.parse::<usize>().ok()).ok_or("bad response length")?).is_some() {
             return Err("duplicate response length".into());
         }
     }
@@ -261,6 +261,12 @@ fn read_response(stream: impl Read) -> Result<(u16, String), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_signed_response_length_is_refused() {
+        assert!(read_response(Cursor::new(&b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"[..])).is_ok());
+        assert!(read_response(Cursor::new(&b"HTTP/1.1 200 OK\r\nContent-Length: +2\r\n\r\nok"[..])).is_err());
+    }
     use crate::{dns::MemoryZone, service::Config, store::{Record, Store}};
     use std::io::Cursor;
 
