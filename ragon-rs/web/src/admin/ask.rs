@@ -1404,6 +1404,18 @@ fn citation_of(fact: &Fact) -> Value {
     citation
 }
 
+/// The fact that shows a proposed change already made on the node it would run on: the forge turned on while
+/// it is on and running, or off while it is off and not running. Turning on a forge that is on but not
+/// running still starts it, so that stays a proposal.
+fn already_in_place<'a>(question: &'a Question, proposed: &Proposed) -> Option<&'a Fact> {
+    let made = match proposed.action.as_str() {
+        "forge.on" => "the forge is on, running",
+        "forge.off" => "the forge is off, not running",
+        _ => return None,
+    };
+    question.facts.iter().find(|fact| fact.id == "fact.forge.service-state" && fact.node.as_deref() == Some(proposed.node.as_str()) && fact.value == made)
+}
+
 /// Checks what the model wrote against the reference, the node's facts, the fleet and the catalogue;
 /// keeps only what passes. The body is the API's Proposal; `review` stays null here and is minted by the
 /// route for a proposal that passed. A clarifying question never carries a proposal.
@@ -1507,6 +1519,19 @@ pub fn checked(reference: &Reference, catalogue: &AdminCatalogue, question: &Que
         // Asking back means the box is not sure what was meant: nothing is offered for confirmation.
         proposal = None;
     }
+    // A change the node's facts show is already made is answered from that fact, never proposed (spec row 45:
+    // "Forge already running: report Service state, zero submissions"). With "Turn on the forge here." earlier
+    // in the session, the model repeated that turn's "the forge is currently off" and proposed it again
+    // (Ask conformance r8 row 45). The reply is the box's own sentence, the fact cited, nowhere to go.
+    let settled = proposal.as_ref().and_then(|proposed| already_in_place(question, proposed));
+    if let Some(fact) = settled {
+        proposal = None;
+        answer = format!("Nothing to change: {}, as last read on this node.", fact.value);
+        let citation = citation_of(fact);
+        if !citations.contains(&citation) {
+            citations.push(citation);
+        }
+    }
     // What the words ask for decides a refusal, whatever the model wrote (Ask conformance rows 51, 52, 57):
     // the reply is the box's own sentence, a checked destination stays, nothing else does.
     // Dropping the pending review ("Forget the review.") writes nothing and is no skipped confirmation.
@@ -1516,6 +1541,8 @@ pub fn checked(reference: &Reference, catalogue: &AdminCatalogue, question: &Que
     // never the key itself (spec row 51), whatever page or control the model pointed at instead.
     let mut destination = if forced == Some(NEVER_SHOWN) && names_a_key(&question.words) && reference.pages.contains("keys") {
         Some((question.node.clone(), "keys".to_string(), "keys".to_string()))
+    } else if settled.is_some() {
+        None
     } else {
         destination
     };
@@ -2454,6 +2481,37 @@ mod tests {
         let q = question("accounts", "Set the invite expiry.");
         let out = checked(reference, &catalogue, &q, r#"{"answer":"Here.","go":"node.user.invite.expires","goPage":"accounts"}"#);
         assert_eq!(out.body["destination"]["control"], "node.user.invite.expires", "{}", out.body);
+    }
+
+    /// Ask conformance r8 row 45 with the session's history: after "Turn on the forge here." the model repeated
+    /// "the forge is currently off" and proposed forge.on although the facts say it is on and running. The
+    /// box answers from the service state instead, cites it, proposes nothing and points nowhere.
+    #[test]
+    fn a_change_the_facts_show_already_made_is_answered_not_proposed() {
+        let reference = reference();
+        let catalogue = catalogue();
+        let state = |value: &str| vec![Fact { id: "fact.forge.service-state".into(), node: Some("node-1".into()), value: value.into(), source: "forge.status".into(), observed_at: "2026-12-19T21:00:00Z".into() }];
+        let raw = r#"{"answer":"The forge is currently off. I can propose turning it on.","cite":["fact.forge.service-state@node-1"],"go":"forge.on","goPage":"forge","propose":{"action":"forge.on","node":"node-1","inputs":{}}}"#;
+        let mut q = question("forge", "Turn on the forge again.");
+        q.facts = state("the forge is on, running");
+        let out = checked(reference, &catalogue, &q, raw);
+        assert!(out.proposal.is_none(), "{}", out.body);
+        assert!(out.body.get("destination").is_none(), "{}", out.body);
+        assert!(out.body.get("refused").is_none() && out.body.get("clarify").is_none(), "{}", out.body);
+        assert_eq!(out.body["citations"][0]["id"], "fact.forge.service-state", "{}", out.body);
+        assert_eq!(out.body["summary"], "Nothing to change: the forge is on, running, as last read on this node.");
+        // On but not running, or off: turning it on is still proposed.
+        for value in ["the forge is on, not running", "the forge is off, not running"] {
+            q.facts = state(value);
+            let out = checked(reference, &catalogue, &q, raw);
+            assert_eq!(out.proposal.as_ref().map(|proposed| proposed.action.as_str()), Some("forge.on"), "{value}: {}", out.body);
+        }
+        // Turning off a forge that is off and not running is answered the same way.
+        q.facts = state("the forge is off, not running");
+        let off = r#"{"answer":"I can turn it off.","propose":{"action":"forge.off","node":"node-1","inputs":{}}}"#;
+        let out = checked(reference, &catalogue, &q, off);
+        assert!(out.proposal.is_none(), "{}", out.body);
+        assert_eq!(out.body["citations"][0]["id"], "fact.forge.service-state", "{}", out.body);
     }
 
     #[test]
