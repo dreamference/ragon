@@ -1,4 +1,6 @@
-"""The company sign-in of a secondary home (audit row 92): the page shows a code and the main server's
+"""The company sign-in of a secondary home (audit row 92).
+
+The page shows a code and the main server's
 link, then polls the home-only session route until the approved session arrives. A poll of the
 primary-only /auth/enterprise/session (a home never holds that session) would leave the person with a
 code and no sign-in. Runs the shipped login.js in a bare node sandbox (tests/login_home_driver.js).
@@ -12,7 +14,8 @@ Where each part is proved:
 - a company-only login from the packaged desktop on a secondary, through the real provider, then the secondary's
   app-server session route (POST /api/auth/session, registered in server.rs) reporting the expected identity:
   a kit smoke on a secondary box with a company-only account. It needs a real provider and an installed
-  desktop, so it has not run; it waits for a GO and is the open part of row 92."""
+  desktop, so it has not run; it waits for a GO and is the open part of row 92.
+"""
 
 import json
 import shutil
@@ -74,8 +77,11 @@ ROUTES = ROOT / "ragon-rs" / "web" / "src" / "enterprise.rs"
 
 
 def test_every_route_the_driver_answers_is_registered_by_the_server_with_the_same_method():
-    """The driver's stand-in server must not drift from the real one: each route it answers is a route the web
-    crate registers, with the verb login.js uses (mode is a GET, the rest are POSTs)."""
+    """The driver's stand-in server must not drift from the real one.
+
+    Each route it answers is a route the web
+    crate registers, with the verb login.js uses (mode is a GET, the rest are POSTs).
+    """
     rust = ROUTES.read_text()
     for path, verb in [
         ("/auth/enterprise/mode", "get"),
@@ -89,9 +95,12 @@ def test_every_route_the_driver_answers_is_registered_by_the_server_with_the_sam
 
 
 def test_the_server_side_identity_checks_the_scope_note_relies_on_exist():
-    """The identity part of row 92 lives in the server: a home refuses tokens of an account it does not serve
+    """The identity part of row 92 lives in the server.
+
+    A home refuses tokens of an account it does not serve
     and a stranger's browser, and hands the session over once. Fails if that check or its Rust tests go away,
-    or if the verb the scope note names for the identity route is not the registered one."""
+    or if the verb the scope note names for the identity route is not the registered one.
+    """
     server = (ROOT / "ragon-rs" / "web" / "src" / "server.rs").read_text()
     assert '.route("/api/auth/session", post(' in server
     home = ROUTES.read_text()
