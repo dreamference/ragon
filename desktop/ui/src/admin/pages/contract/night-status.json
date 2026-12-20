@@ -4,7 +4,7 @@
     {
       "id": "t2",
       "status": "done",
-      "text": "tidy docs"
+      "task": "tidy docs"
     }
   ],
   "items": [
@@ -22,25 +22,25 @@
       "id": "t0",
       "kind": "task",
       "status": "queued",
-      "text": "fix the flaky test"
+      "task": "fix the flaky test"
     },
     {
       "id": "t1",
       "kind": "task",
       "status": "queued",
-      "text": "bump the lockfile"
+      "task": "bump the lockfile"
     }
   ],
   "queue": [
     {
       "id": "t0",
       "status": "queued",
-      "text": "fix the flaky test"
+      "task": "fix the flaky test"
     },
     {
       "id": "t1",
       "status": "queued",
-      "text": "bump the lockfile"
+      "task": "bump the lockfile"
     }
   ],
   "reports": [
