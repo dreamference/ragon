@@ -244,6 +244,7 @@
 /sidecars/voice/gpu_marker.hpp                       @dreamference/web
 /sidecars/voice/gpu_marker_test.cpp                  @dreamference/web
 /tests/test_voice_gpu_marker.py                      @dreamference/web
+/tests/test_voice_gpu_marker_edges.py                @dreamference/web
 /ragon-web-rs/                                   @dreamference/web
 /ragon-rs/search-service/                        @dreamference/web
 /ragon-rs/search-service/src/engines/general/    @dreamference/web
