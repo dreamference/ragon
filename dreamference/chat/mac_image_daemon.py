@@ -7,10 +7,8 @@ made once in `<model-dir>/secret` (mode 0600), the file the node's web server re
 
 import os
 import secrets
-import socket
 import sys
 import threading
-import time
 from pathlib import Path
 from typing import Final
 
@@ -21,26 +19,6 @@ from dreamference.chat.searxng_macos import PORT as SEARXNG_PORT
 SECRET_FILE: Final[str] = "secret"
 DATA_SUBDIR: Final[str] = "data"
 EMBEDDER_WAIT_S: Final[float] = 120.0
-POLL_S: Final[float] = 0.1
-
-
-def embedder_listening(port: int) -> bool:
-    """Whether something accepts connections on the embedder's loopback port."""
-    try:
-        with socket.create_connection((LOOPBACK, port), timeout=0.2):
-            return True
-    except OSError:
-        return False
-
-
-def wait_for_embedder(thread: threading.Thread, port: int, limit: float = EMBEDDER_WAIT_S) -> bool:
-    """Blocks until the embedder answers on its port (True) or its thread ends or time runs out."""
-    deadline = time.monotonic() + limit
-    while thread.is_alive() and time.monotonic() < deadline:
-        if embedder_listening(port):
-            return True
-        thread.join(timeout=POLL_S)
-    return False
 
 
 def ensure_secret(folder: Path) -> str:
@@ -71,18 +49,22 @@ def main(argv: list[str]) -> int:
         return 2
     secret = ensure_secret(folder)
     (folder / DATA_SUBDIR).mkdir(exist_ok=True)
+    startup = threading.Event()
     status: list[int] = []
 
     def embedder() -> None:
         try:
-            status.append(siglip_onnx_server.main(["--model-dir", str(folder)]))
+            status.append(
+                siglip_onnx_server.main(["--model-dir", str(folder)], on_ready=startup.set)
+            )
         finally:  # any escaping error (a corrupt model's InvalidProtobuf) still reports a failure
             if not status:
                 status.append(1)
+            startup.set()
 
     thread = threading.Thread(target=embedder, daemon=True)
     thread.start()
-    if not wait_for_embedder(thread, siglip_onnx_server.DEFAULT_PORT):
+    if not startup.wait(EMBEDDER_WAIT_S) or status:
         sys.stderr.write("the embedder did not start listening\n")
         return status[0] if status and status[0] else 1
     os.environ.setdefault(

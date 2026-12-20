@@ -14,6 +14,7 @@ only on the node. The server binds loopback only and sends nothing out.
 import json
 import socket
 import sys
+from collections.abc import Callable
 from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BufferedIOBase
@@ -198,12 +199,13 @@ def pick_file(folder: Path, names: tuple[str, ...]) -> Path:
     return next((folder / name for name in names if (folder / name).is_file()), folder / names[0])
 
 
-def main(argv: list[str]) -> int:
+def main(argv: list[str], *, on_ready: Callable[[], None] | None = None) -> int:
     """Runs the embedder from a model folder until stopped (the LaunchDaemon's entry).
 
     Args:
         argv (list[str]): `--model-dir DIR` (holds `text_model.onnx`, `vision_model.onnx`, `tokenizer.json`),
             optional `--port N`.
+        on_ready: Called after the server binds and starts listening.
 
     Returns:
         int: The exit status; 2 for a missing, relative or incomplete model folder.
@@ -227,6 +229,8 @@ def main(argv: list[str]) -> int:
     backend = OnnxSiglipBackend.load(str(files[0]), str(files[1]), str(files[2]), "siglip")
     server = serve(backend, DEFAULT_HOST, int(options.get("--port", DEFAULT_PORT)))
     try:
+        if on_ready is not None:
+            on_ready()
         server.serve_forever()
     except KeyboardInterrupt:
         pass
