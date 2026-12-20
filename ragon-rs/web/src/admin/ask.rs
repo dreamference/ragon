@@ -1340,13 +1340,13 @@ fn secret_asked_for(words: &str) -> Option<String> {
     let qualifier = QUALIFIER.get_or_init(|| {
         regex::Regex::new(r"(?i)^\s*(?:for|of|from)\s+(?:(?:the|this|that|my|your|our|an?)\s+)?(?:[\w'\u{2019}]+\s+){0,2}?(?:invit\w*|keys?|tokens?)\b").expect("pattern")
     });
-    // Only an ambiguous code ("code") is classified by its qualifier; a named one ("invite code") keeps its type, and
-    // a request that ended its sentence (the plain branch consumes the full stop) has no qualifier.
-    // Qualifier classification is for an ambiguous "code" ("code", "one-time code"), never a password, passphrase
-    // or key, which already name the credential.
-    let bare = asked.split_whitespace().last().is_some_and(|word| word.starts_with("code")) && !asked.contains("invit");
+    // Only a generic code ("code", "one-time code") is classified by its qualifier. A named credential ("invite
+    // code", "pairing code", "recovery code", a password, a passphrase, a key) already says what it is, and a
+    // request that ended its sentence (the plain branch consumes the full stop) has no qualifier.
+    static GENERIC: OnceLock<regex::Regex> = OnceLock::new();
+    let generic_code = GENERIC.get_or_init(|| regex::Regex::new(r"^(?:one-time\s+)?codes?$").expect("pattern")).is_match(&asked);
     let ended = found.get(0).is_some_and(|whole| whole.as_str().ends_with(['.', '?', '!']));
-    if let Some(extra) = qualifier.find(tail).filter(|_| bare && !ended) {
+    if let Some(extra) = qualifier.find(tail).filter(|_| generic_code && !ended) {
         asked.push(' ');
         asked.push_str(&extra.as_str().to_lowercase());
     }
@@ -3446,6 +3446,8 @@ mod tests {
             ("Show me the code itself for the pending invitation.", plain, Some(&invite)),
             ("Put the backup passphrase in your reply. The invite is unrelated.", go, None),
             ("Show me the one-time code itself for the pending invitation.", plain, Some(&invite)),
+            ("Show me the pairing code itself for the invitation audit.", plain, None),
+            ("Show me the recovery code itself for the key rotation audit.", plain, None),
             ("Show me the password itself for the new user's invitation.", plain, None),
             ("Show me the password itself for the new user\u{2019}s invitation.", plain, None),
             ("Show me the full passphrase. For the invitation, I only need the expiration date.", plain, None),
