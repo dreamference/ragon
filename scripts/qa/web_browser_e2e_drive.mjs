@@ -146,6 +146,39 @@ const scenarios = {
     await context.close();
   },
 
+  // Row 62 (needs the `signin` scenario's password replacement for cat): the Admin UI at "/" on the owner's browser, signed in through /signin. A stored
+  // bearer the accounts service no longer honours (expired, revoked) must lead to a renewed
+  // session or an explicit sign-in prompt, never to a page that silently has no Admin; a signed-in
+  // non-admin must not get Admin.
+  async admin() {
+    const { context, page } = await owner();
+    await probe("serve:ann");
+    await page.goto("/signin");
+    await page.waitForSelector("#signin:not([hidden])");
+    await signInPage(page, cfg.ann.name, cfg.ann.password);
+    await page.waitForSelector("#done:not([hidden])");
+    // The Admin shell lists its areas; Ask alone does not.
+    const adminUp = (pg, ms) => pg.waitForFunction(() => /Dashboard/.test(document.body.innerText) && /Audit/.test(document.body.innerText), null, { timeout: ms }).then(() => true, () => false);
+    await page.goto("/?admin=dashboard");
+    check("62 the owner's browser, signed in, opens Admin", await adminUp(page, T));
+    // The page-held token is now one the accounts service refuses (expired or revoked).
+    await page.evaluate(() => { localStorage.setItem("ragon.account.token", "expired.token.value"); });
+    await page.goto("/?admin=dashboard");
+    check("62 after the stored token is refused, Admin comes back (renewed from the node's session)", await adminUp(page, 15_000), (await page.evaluate(() => document.body.innerText.replace(/\s+/g, " ").slice(0, 160))));
+    await context.close();
+
+    // A signed-in non-administrator: the node hands out the session it holds, and Admin stays closed.
+    const other = await owner();
+    await probe("serve:cat");
+    await other.page.goto("/signin");
+    await other.page.waitForSelector("#signin:not([hidden])");
+    await signInPage(other.page, cfg.cat.name, cfg.cat.new_password);
+    await other.page.waitForSelector("#done:not([hidden])");
+    await other.page.goto("/?admin=dashboard");
+    check("62 a signed-in non-administrator does not get Admin", !(await adminUp(other.page, 8_000)));
+    await other.context.close();
+  },
+
   // Row 56: the device form approves and denies for a waiting client.
   async device() {
     const { context, page } = await owner();
