@@ -551,6 +551,7 @@ fn v1_operation(action: &str) -> (&'static str, &'static str, Option<&'static st
         "backup.destination" => ("POST", "backups:set-destination", Some("destination"), true),
         "fleet.run" => ("POST", "fleet:run", Some("nodes"), false),
         "fleet.import" => ("POST", "fleet:import", None, true),
+        "airgap.set" => ("POST", "air-gap:set", None, false),
         other => panic!("unmapped test operation: {other}"),
     }
 }
@@ -740,9 +741,6 @@ async fn an_ask_review_of_switching_the_air_gap_off_asks_for_the_typed_node_name
     let off = reviewed(&env, &review("Switch the air gap off.", N1, "airgap.set", json!({ "level": "off" }))).await;
     assert_eq!((off["risk"].as_str(), off["stepUp"].as_bool()), (Some("danger"), Some(true)), "{off}");
     assert_eq!(off["confirm"], json!({ "kind": "node", "phrase": "studio" }), "{off}");
-    let on = reviewed(&env, &review("Switch the air gap on.", N1, "airgap.set", json!({ "level": "on" }))).await;
-    assert_eq!(on["risk"].as_str(), Some("change"), "{on}");
-    assert_eq!(on["confirm"], json!({ "kind": "node", "phrase": "studio" }), "{on}");
     assert_eq!(runs(&env), 0);
     // Executing the OFF card: the typed phrase is the node's name (the ticket's check), with the step-up.
     let id = ticket(&off);
@@ -756,6 +754,11 @@ async fn an_ask_review_of_switching_the_air_gap_off_asks_for_the_typed_node_name
     assert_eq!(runs(&env), 0);
     let (status, body) = send(&env, &card(2, "studio")).await;
     assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(runs(&env), 1);
+    // Switching it on is an ordinary change (a new review replaces a pending one, so it comes last).
+    let on = reviewed(&env, &review("Switch the air gap on.", N1, "airgap.set", json!({ "level": "on" }))).await;
+    assert_eq!(on["risk"].as_str(), Some("change"), "{on}");
+    assert_eq!(on["confirm"], json!({ "kind": "node", "phrase": "studio" }), "{on}");
     assert_eq!(runs(&env), 1);
 }
 
