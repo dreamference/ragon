@@ -192,3 +192,20 @@ def test_local_image_requires_no_pull_and_must_exist(box):
     env["FAKE_INSPECT_RC"] = "1"
     out = _run(env, tmp, "--no-pull")
     assert out.returncode != 0 and "pull=FAIL ctest=skip smoke=skip" in out.stdout
+
+
+def test_default_image_is_the_registry_pinned_digest(box):
+    env, ids, tmp = box
+    registry = Path(__file__).resolve().parents[1] / "dreamference" / "hardware" / "model_matrix_registry.py"
+    import re
+
+    pinned = re.search(r"ghcr\.io/dreamference/ragon-serve-hip@sha256:[0-9a-f]{64}", registry.read_text())
+    assert pinned, "the registry pins a ragon-serve-hip digest"
+    args = [
+        "bash", str(SCRIPT), "--host", "box", "--workdir", str(tmp),
+        "--gpu-lock", str(tmp / "gpu.lock"),
+    ]
+    out = subprocess.run(args, env=env, capture_output=True, text=True, timeout=60, check=False)
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert f"image={pinned.group(0)}" in out.stdout
+    assert pinned.group(0) in Path(f"{ids}.args").read_text().splitlines()
