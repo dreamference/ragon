@@ -179,4 +179,68 @@ mod tests {
         assert_eq!((started, naps), (0, 2));
         assert_eq!(lines, ["air-gapped"]);
     }
+
+    fn set_up(name: &str) -> (PathBuf, RemoteDirs) {
+        let root = std::env::temp_dir().join(format!("ragon-remote-tunnel-run-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let dirs = RemoteDirs::unix(&root);
+        fs::create_dir_all(&dirs.state).unwrap();
+        (root, dirs)
+    }
+
+    #[test]
+    fn each_missing_file_refuses_on_its_own_and_a_record_that_cannot_be_read_is_no_record() {
+        let (root, dirs) = set_up("missing");
+        fs::write(dirs.record(), r#"{"dns_name":"remote.example.org"}"#).unwrap();
+        fs::write(dirs.tunnel_key(), "k").unwrap();
+        assert_eq!(start_here(&dirs, Some("0"), false).unwrap_err(), NotRun::NoKey, "key without known hosts");
+        fs::remove_file(dirs.tunnel_key()).unwrap();
+        fs::write(dirs.tunnel_known_hosts(), "h").unwrap();
+        assert_eq!(start_here(&dirs, Some("0"), false).unwrap_err(), NotRun::NoKey, "known hosts without key");
+        fs::create_dir(dirs.tunnel_key()).unwrap();
+        assert_eq!(start_here(&dirs, Some("0"), false).unwrap_err(), NotRun::NoKey, "a folder is not a key");
+        fs::remove_file(dirs.record()).unwrap();
+        fs::create_dir(dirs.record()).unwrap();
+        assert_eq!(start_here(&dirs, Some("0"), false).unwrap_err(), NotRun::NotSetUp, "an unreadable record");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_windows_flag_reaches_the_ssh_arguments() {
+        let (root, dirs) = set_up("windows");
+        fs::write(dirs.record(), r#"{"dns_name":"remote.example.org"}"#).unwrap();
+        fs::write(dirs.tunnel_key(), "k").unwrap();
+        fs::write(dirs.tunnel_known_hosts(), "h").unwrap();
+        let args = |windows| match start_here(&dirs, Some("0"), windows).unwrap() {
+            TunnelStart::Dial(args) => args,
+            other => panic!("{other:?}"),
+        };
+        let (unix, win) = (args(false), args(true));
+        assert!(unix.windows(2).any(|w| w == ["-F", "/dev/null"]), "{unix:?}");
+        assert!(win.windows(2).any(|w| w == ["-F", "none"]), "{win:?}");
+        // A node set up but air-gapped holds even though the files exist; the hold never dials.
+        let mut dialled = false;
+        let held = start_here(&dirs, Some("1"), true).unwrap();
+        assert_eq!(run(&held, Path::new("ssh"), &mut |_, _| { dialled = true; Some(0) }, &mut |_| false, &mut |_| {}), 0);
+        assert!(!dialled);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_stop_during_the_first_pause_ends_the_run_after_one_start() {
+        let start = TunnelStart::Dial(vec!["-N".into()]);
+        let mut lines: Vec<String> = Vec::new();
+        let started = run(&start, Path::new("ssh"), &mut |_, _| Some(0), &mut |d| { assert_eq!(d, RESTART_DELAY); false }, &mut |l| lines.push(l.to_string()));
+        assert_eq!(started, 1);
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].contains("ssh exited 0") && lines[0].contains("10s"), "{lines:?}");
+    }
+
+    #[test]
+    fn a_hold_stops_at_once_when_the_first_nap_says_stop() {
+        let mut lines: Vec<String> = Vec::new();
+        let mut naps = 0;
+        let started = run(&TunnelStart::Hold("why"), Path::new("ssh"), &mut |_, _| panic!("no dial"), &mut |_| { naps += 1; false }, &mut |l| lines.push(l.to_string()));
+        assert_eq!((started, naps, lines.len()), (0, 1, 1));
+    }
 }
