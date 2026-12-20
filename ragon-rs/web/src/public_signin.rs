@@ -474,7 +474,11 @@ impl Service {
             let mut watch = watch;
             let _ = (&mut watch.0).await;
         });
-        Some(PublicSocket { message_max, check, ended })
+        let session_gone = {
+            let (svc, key) = (self.clone(), view.key.clone());
+            Arc::new(move || !lock(&svc.store).has(&key))
+        };
+        Some(PublicSocket { message_max, check, ended, session_gone })
     }
 
     /// Whether a socket's session is still live: in the store within both lifetimes (its idle time

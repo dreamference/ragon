@@ -102,7 +102,8 @@ pub struct Shared {
     /// Turn starters by request id, so failed turn/start responses can record a busy notice.
     pub turn_start_threads: Mutex<HashMap<String, String>>,
     /// The turn running in each thread this tab's connection heard start (`turn/started` until
-    /// `turn/completed`): interrupted when an internet session's tab closes on the session's end.
+    /// `turn/completed`), whether the tab started it or only follows the thread: interrupted when an
+    /// internet session's tab closes because the session is gone.
     pub running_turns: Mutex<HashMap<String, String>>,
     /// Whether this tab is a phone bridge's (a `signal-*` device). Only a bridge may hear a phone
     /// thread's `automation_update`: it asks the phone for YES before it answers.
@@ -217,9 +218,9 @@ pub async fn run_tab_held(
     watch: bool,
     public: Option<crate::public::PublicSocket>,
 ) {
-    let (public_check, mut public_ended) = match public {
-        Some(hold) => (Some(hold.check), Some(hold.ended)),
-        None => (None, None),
+    let (public_check, mut public_ended, public_gone) = match public {
+        Some(hold) => (Some(hold.check), Some(hold.ended), Some(hold.session_gone)),
+        None => (None, None, None),
     };
     let (mut to_browser, mut from_browser) = socket.split();
     let (out, mut outgoing) = mpsc::unbounded_channel::<Value>();
@@ -330,9 +331,13 @@ pub async fn run_tab_held(
     }
     if session_ended {
         let _ = stop.send(());
-        // The session's access ends with it: a turn its tab started is not left running on the
-        // app-server (which keeps a turn going when a connection closes).
-        tab.interrupt_running_turns().await;
+        // The session's access ends with it: a turn running in the tab's threads is not left at
+        // work on the app-server (which keeps a turn going when a connection closes). A socket
+        // closed while its session lives on (the account's sixth socket, a primary that could not
+        // be asked) leaves its turns running.
+        if public_gone.as_ref().is_some_and(|gone| gone()) {
+            tab.interrupt_running_turns().await;
+        }
     }
     tab.close(false).await;
     stderr_task.abort();

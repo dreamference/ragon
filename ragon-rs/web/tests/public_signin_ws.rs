@@ -409,6 +409,17 @@ async fn a_message_over_one_mebibyte_closes_the_socket() {
     assert!(tab.call(json!({ "type": "work/airgapped", "pad": pad })).await.is_none(), "a message over 1 MiB was taken");
 }
 
+/// Opens the tab's app-server connection and a thread whose turn the stand-in starts at once
+/// (thread `th-70`, turn `turn-70`); returns when the tab has heard the turn start.
+async fn start_turn(env: &mut Env, tab: &mut Tab) {
+    assert!(tab.call(json!({ "type": "work/start" })).await.unwrap().get("error").is_none());
+    let opener = json!({ "type": "work/send", "message": { "id": TURN_OPENER, "method": "thread/start", "params": { "cwd": "/work/repo" } } });
+    tab.call(opener).await.expect("answered while signed in");
+    let frame = tokio::time::timeout(Duration::from_secs(10), env.received.recv()).await.unwrap().unwrap();
+    assert_eq!(frame["id"], TURN_OPENER, "{frame}");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_turn_the_tab_started_is_interrupted_when_the_session_ends() {
     // The app-server keeps a turn running when a connection closes: closing the socket alone would
@@ -416,13 +427,7 @@ async fn a_turn_the_tab_started_is_interrupted_when_the_session_ends() {
     let mut env = env("interrupt", public_session::Config::default(), 100).await;
     let (id, _, csrf) = env.session("ann");
     let mut tab = env.tab(&id, &csrf).await.unwrap();
-    assert!(tab.call(json!({ "type": "work/start" })).await.unwrap().get("error").is_none());
-    let opener = json!({ "type": "work/send", "message": { "id": TURN_OPENER, "method": "thread/start", "params": { "cwd": "/work/repo" } } });
-    tab.call(opener).await.expect("answered while signed in");
-    let frame = tokio::time::timeout(Duration::from_secs(10), env.received.recv()).await.unwrap().unwrap();
-    assert_eq!(frame["id"], TURN_OPENER, "{frame}");
-    // The turn's start reaches the tab before the session ends.
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    start_turn(&mut env, &mut tab).await;
     env.primary.set(|p| p.barred = true);
     assert!(tab.closed_within(3).await, "the denied session's socket stayed open");
     let frame = tokio::time::timeout(Duration::from_secs(5), env.received.recv())
@@ -432,4 +437,33 @@ async fn a_turn_the_tab_started_is_interrupted_when_the_session_ends() {
     assert_eq!(frame["method"], "turn/interrupt", "{frame}");
     assert_eq!(frame["params"]["threadId"], format!("th-{TURN_OPENER}"), "{frame}");
     assert_eq!(frame["params"]["turnId"], format!("turn-{TURN_OPENER}"), "{frame}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_socket_closed_while_its_session_lives_leaves_the_turn_running() {
+    // The account's sixth socket and a primary that cannot be asked close a socket, but the
+    // session is not gone: its turns go on (the page opens a socket again and follows them).
+    for cause in ["sixth socket", "primary down"] {
+        let mut env = env("live", public_session::Config::default(), 100).await;
+        let (id, _, csrf) = env.session("ann");
+        let mut tab = env.tab(&id, &csrf).await.unwrap();
+        start_turn(&mut env, &mut tab).await;
+        let mut others = Vec::new();
+        if cause == "sixth socket" {
+            for _ in 0..5 {
+                let (id, _, csrf) = env.session("ann");
+                let mut other = env.tab(&id, &csrf).await.unwrap();
+                assert!(other.answers().await, "{cause}: a newer socket does not answer");
+                others.push(other);
+            }
+        } else {
+            env.primary.set(|p| p.down = true);
+        }
+        assert!(tab.closed_within(3).await, "{cause}: the socket stayed open");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        while let Ok(frame) = env.received.try_recv() {
+            assert_ne!(frame["method"], "turn/interrupt", "{cause}: the live session's turn was interrupted: {frame}");
+        }
+        assert!(env.svc.sessions().has(&public_session::key_of(&id)), "{cause}: the session was ended");
+    }
 }

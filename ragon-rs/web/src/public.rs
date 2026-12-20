@@ -365,6 +365,11 @@ pub struct PublicSocket {
     /// barred or unconfirmed, or the account opened a socket over its limit (the oldest closes).
     /// Holds the socket's place in the account's count until it is dropped.
     pub ended: futures::future::BoxFuture<'static, ()>,
+    /// Whether the session itself is gone (ended here: signed out, barred, ended at the primary,
+    /// past a lifetime), read when the socket closes: only then are the tab's running turns
+    /// interrupted. A socket closed with its session still live (the account's sixth socket, a
+    /// primary that could not be asked) leaves its turns running.
+    pub session_gone: Arc<dyn Fn() -> bool + Send + Sync>,
 }
 
 /// Carries the [`PublicSocket`] of an upgrade from `authorize` to the `/ws` handler, which takes it.
