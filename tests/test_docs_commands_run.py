@@ -102,15 +102,54 @@ def _answering_usage(binary: str, words: list[str]) -> tuple[list[str], str, lis
     return None
 
 
+def _alternatives(text: str, family: str) -> dict[str, str]:
+    """The usage text split into its alternatives, keyed by the word each one starts with.
+
+    A family usage ("ragon web start [--lan] | stop | open [--no-browser | --print-url]") lists
+    every subcommand on one line, separated by `|` outside brackets, or on its own line.
+    """
+    parts: list[str] = []
+    for line in text.splitlines():
+        depth, current = 0, ""
+        for ch in line:
+            depth += ch in "[<"
+            depth -= ch in "]>"
+            if ch == "|" and depth <= 0:
+                parts.append(current)
+                current = ""
+            else:
+                current += ch
+        parts.append(current)
+    found: dict[str, str] = {}
+    for part in parts:
+        part = re.sub(
+            rf"^\W*(usage:)?\s*(ragon\s+)?({re.escape(family)}\s+)?", "", part, flags=re.I
+        )
+        word = re.match(r"[a-z][a-z-]*", part)
+        if word and word.group(0) not in found:
+            found[word.group(0)] = part
+    return found
+
+
 def _usage_gaps(chain: list[str], text: str, stripped: list[str], argv: list[str]) -> list[str]:
-    """What the answering usage does not name: each stripped word and each documented flag."""
+    """What the answering usage does not name: each stripped word, subcommand and documented flag."""
     shown = f"ragon {' '.join(chain)}"
     gaps = [f"the usage for `{shown}` does not name `{w}`" for w in stripped if not _names(text, w)]
+    scope = text
+    if len(chain) > 1:
+        # A launcher answers an unknown subcommand, or a refused flag, with its family usage:
+        # the subcommand must head one alternative and the flags must stand in that alternative.
+        alternatives = _alternatives(text, chain[0])
+        if chain[1] in alternatives:
+            scope = alternatives[chain[1]]
+        elif len(alternatives) > 1:
+            gaps.append(f"the usage for `ragon {chain[0]}` has no `{chain[1]}` command")
+            return gaps
     flags = {w.split("=")[0] for w in argv if re.fullmatch(r"--[a-z][a-z0-9-]*(=.*)?", w)}
     gaps += [
         f"the launcher's usage for `{shown}` has no {f}"
         for f in sorted(flags)
-        if f != "--help" and not _names(text, f)
+        if f != "--help" and not _names(scope, f)
     ]
     return gaps
 
@@ -167,33 +206,37 @@ def test_a_wrong_flag_or_command_in_any_docs_page_is_caught(
     page = tmp_path / "docs" / "apps" / "elsewhere.md"
     page.parent.mkdir(parents=True)
     page.write_text(
-        "```sh\nragon web open --no-such-flag\nragon frobnicate --now\nragon web open --no-browser\n```\n",
+        "```sh\nragon web open --no-such-flag\nragon frobnicate --now\nragon web open --no-browser\n"
+        "ragon web nonexistent\nragon web open --port 1\n```\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(sys.modules[__name__], "DOCS", tmp_path / "docs")
     bad = refusals(launcher(), documented_commands())
     assert any("--no-such-flag" in b for b in bad), bad
     assert any("frobnicate" in b for b in bad), bad
+    assert any("nonexistent" in b for b in bad), bad
+    assert any("web open" in b and "--port" in b for b in bad), bad
     assert not any("--no-browser" in b for b in bad), bad
 
 
 def test_parent_usage_alone_does_not_accept_an_unknown_nested_command_or_flag(
-    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A launcher that only knows `ragon web` (usage names --port) refuses what it does not list."""
-    fake = tmp_path / "ragon"
-    fake.write_text(
-        "#!/bin/sh\n"
-        '[ "$1" = web ] && [ $# -le 2 ] && { echo "usage: ragon web [open] --port N"; exit 2; }\n'
-        'echo "unknown command"; exit 1\n'
+    """A launcher answering with the family usage (as `ragon web` does, exit 2) refuses what it omits."""
+    family = (
+        "`ragon web nope` takes no `--help`\n"
+        "Usage: ragon web start [--lan] [--port N] | stop | open [--no-browser | --print-url] | pair"
     )
-    fake.chmod(0o755)
+    monkeypatch.setattr(
+        sys.modules[__name__], "usage", lambda binary, words: family if words[0] == "web" else None
+    )
     commands = [
-        ("a.md", 1, ["web", "open", "--port", "1"]),
+        ("a.md", 1, ["web", "open", "--no-browser"]),
         ("a.md", 2, ["web", "nonexistent", "--port", "1"]),
-        ("a.md", 3, ["web", "open", "--bogus"]),
+        ("a.md", 3, ["web", "open", "--port", "1"]),
+        ("a.md", 4, ["web", "start", "--port", "1"]),
     ]
-    bad = refusals(str(fake), commands)
+    bad = refusals("ragon", commands)
     assert len(bad) == 2, bad
     assert "a.md:2" in bad[0] and "nonexistent" in bad[0]
-    assert "a.md:3" in bad[1] and "--bogus" in bad[1]
+    assert "a.md:3" in bad[1] and "--port" in bad[1]

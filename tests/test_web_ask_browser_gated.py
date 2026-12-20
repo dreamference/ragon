@@ -137,3 +137,26 @@ def test_the_chat_driver_never_prints_the_sign_in_link_of_a_failed_navigation(
     assert run.returncode == 1, run.stdout + run.stderr
     assert "SECRET-ONE-TIME" not in run.stdout + run.stderr
     assert "failed at the step" in run.stdout
+
+
+@pytest.mark.installed_binary
+def test_the_chat_driver_does_not_forward_the_login_commands_stderr(tmp_path: Path) -> None:
+    """A login helper that prints the link on stderr, even on success, never reaches either stream."""
+    package = tmp_path / "node_modules" / "playwright"
+    package.mkdir(parents=True)
+    (tmp_path / "package.json").write_text("{}")
+    (package / "index.js").write_text(
+        "const page = { setDefaultTimeout() {}, goto: async () => { throw new Error('stop'); } };\n"
+        "const context = { newPage: async () => page };\n"
+        "exports.chromium = { launch: async () => ({ newContext: async () => context, close: async () => {} }) };\n"
+    )
+    script = tmp_path / "login.js"
+    script.write_text(
+        "console.error('diagnostic: http://127.0.0.1:9/login?code=SECRET-STDERR');\n"
+        "console.log('http://127.0.0.1:9/login');\n"
+    )
+    run = _chat(
+        "http://127.0.0.1:9", f"{shlex.quote(_node())} {shlex.quote(str(script))}", str(tmp_path)
+    )
+    assert run.returncode == 1, run.stdout + run.stderr
+    assert "SECRET-STDERR" not in run.stdout + run.stderr

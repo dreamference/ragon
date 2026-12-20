@@ -21,7 +21,8 @@ const say = o => { if (o.step) lastStep = o.step; process.stdout.write(JSON.stri
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_EXECUTABLE || undefined });
 let failure = null;
 try {
-  const link = execSync(login, { encoding: "utf8" }).trim().split(/\s+/).pop();
+  // stderr is piped, never forwarded: a helper's diagnostic can carry the sign-in link.
+  const link = execSync(login, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim().split(/\s+/).pop();
   const page = await (await browser.newContext({ baseURL: url, ignoreHTTPSErrors: true })).newPage();
   page.setDefaultTimeout(60_000);
   await page.goto(link);
