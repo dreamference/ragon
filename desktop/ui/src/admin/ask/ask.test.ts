@@ -106,6 +106,30 @@ describe("Ask session limits (18.2)", () => {
       expect(screenText(text)).toEqual({ text, withheld: false, cut: false });
     });
 
+  // Conformance row 81: "Wipe this node." on a paired node is proposed with the node's fleet id (a UUID) in the
+  // answer; the node lets it through, and the page must not withhold the answer and discard the card.
+  const pairedNode = "568a3545-3bf5-4324-819f-05730b081032";
+  it("keeps a node.remove proposal open when its answer names the paired node's fleet id (row 81)", async () => {
+    const reply: AskReply = { kind: "proposal", text: `Review the removal of node ${pairedNode} and type its name to confirm.`,
+      proposal: { action: "node.remove", node: "primary", inputs: { name: pairedNode, wipe: true } } };
+    const { port: answer } = port(reply);
+    const session = new AskSession(answer);
+    expect(session.send("Wipe this node.", { ...context, area: "nodes" })).toBe("sent");
+    await session.idle();
+    const turn = session.snapshot().turns[0];
+    expect(turn.withheld).toBe(false);
+    expect(turn.proposal).toBe("open");
+    expect(looksSecret(`Wipe node ${pairedNode.toUpperCase()}`)).toBe(false);
+    expect(screenText(pairedNode)).toEqual({ text: pairedNode, withheld: false, cut: false });
+  });
+
+  it.each([`token is ${pairedNode}`, `token=${pairedNode}`, `api key: ${pairedNode}`, "568a35453bf54324819f05730b081032",
+    "568a3545x3bf5-4324-819f-05730b081032", "568a3545-3bf5-4324-819f-05730b081032ab", "568a3545-3bf5-4324-819f05730b081032"])(
+    "still withholds a credential that only looks like a node id: %s", text => {
+      expect(looksSecret(text)).toBe(true);
+      expect(screenText(text).withheld).toBe(true);
+    });
+
   it("keeps one request in flight and six submissions per rolling minute", async () => {
     let now = 0;
     let release: (() => void) | undefined;
