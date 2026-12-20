@@ -63,25 +63,31 @@ def _flags(parser: argparse.ArgumentParser) -> set[str]:
     return found
 
 
+def _doc_command_hits():
+    """Yield (doc path, line number, COMMAND match) for every ragon-admin command in the docs."""
+    for path in _doc_files():
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            yield from ((path, number, m) for m in COMMAND.finditer(line))
+
+
 def _flag_problems() -> tuple[int, list[str]]:
     """Return (flags checked, documented ``ragon-admin ... --flag`` the parser rejects)."""
     top = _choices(DreamferenceCLIController.build_parser()) or {}
     checked, bad = 0, []
-    for path in _doc_files():
-        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-            for match in COMMAND.finditer(line):
-                group, sub = match.groups()
-                if group not in top:
-                    continue
-                if any(a.nargs == argparse.REMAINDER for a in top[group]._actions):
-                    continue  # forwards unparsed to another binary, which owns its options
-                subs = _choices(top[group]) or {}
-                parser = subs.get(sub) if sub in subs else top[group]
-                rest = re.split(r"[`|]|\s&&\s|;", line[match.end() :], maxsplit=1)[0]
-                for flag in FLAG.findall(rest):
-                    checked += 1
-                    if flag not in _flags(parser) | {"--help"}:
-                        bad.append(f"{path.relative_to(ROOT)}:{number}: ragon-admin {group} {sub or ''} {flag}")
+    for path, number, match in _doc_command_hits():
+        group, sub = match.groups()
+        if group not in top or any(a.nargs == argparse.REMAINDER for a in top[group]._actions):
+            continue  # unknown group, or one that forwards unparsed to another binary
+        subs = _choices(top[group]) or {}
+        known = _flags(subs.get(sub) if sub in subs else top[group]) | {"--help"}
+        rest = re.split(r"[`|]|\s&&\s|;", match.string[match.end() :], maxsplit=1)[0]
+        flags = FLAG.findall(rest)
+        checked += len(flags)
+        bad += [
+            f"{path.relative_to(ROOT)}:{number}: ragon-admin {group} {sub or ''} {flag}"
+            for flag in flags
+            if flag not in known
+        ]
     return checked, bad
 
 

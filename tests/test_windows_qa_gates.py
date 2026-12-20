@@ -15,7 +15,9 @@ def _jobs():
 def test_no_gating_step_swallows_its_failure():
     for name, job in _jobs().items():
         for step in job.get("steps", []):
-            assert not step.get("continue-on-error"), f"{name}: {step.get('name')} swallows failures"
+            assert not step.get("continue-on-error"), (
+                f"{name}: {step.get('name')} swallows failures"
+            )
 
 
 def test_a_skipped_desktop_e2e_fails_unless_waived_by_name():

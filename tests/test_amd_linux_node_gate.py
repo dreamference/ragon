@@ -687,7 +687,9 @@ def test_usage_and_non_linux_refusal(tmp_path: Path) -> None:
     assert non_linux[0] == 2
 
 
-def _gate_with_evidence_file(tmp_path: Path, stand_in: str, rewrite, row: str = "G12") -> dict[str, tuple[str, str]]:
+def _gate_with_evidence_file(
+    tmp_path: Path, stand_in: str, rewrite, row: str = "G12"
+) -> dict[str, tuple[str, str]]:
     _StandIn.expected_token = "test-gate-token"
     token_file = tmp_path / "token"
     token_file.write_text("test-gate-token\n")
@@ -695,8 +697,17 @@ def _gate_with_evidence_file(tmp_path: Path, stand_in: str, rewrite, row: str = 
     evidence = _write_full_evidence(tmp_path / "evidence")
     rewrite(evidence / f"{row}.env")
     _, rows, _, _ = _run_gate(
-        tmp_path, "--stage", "full", "--engine-url", stand_in, "--evidence", str(evidence),
-        "--candidate", CANDIDATE, "--auth-token-file", str(token_file),
+        tmp_path,
+        "--stage",
+        "full",
+        "--engine-url",
+        stand_in,
+        "--evidence",
+        str(evidence),
+        "--candidate",
+        CANDIDATE,
+        "--auth-token-file",
+        str(token_file),
         env_overrides={"AMD_LINUX_FS": str(fs_root)},
     )
     return rows
@@ -714,7 +725,9 @@ def _mutate(old: bytes, new: bytes):
         # the probe ran and failed
         _mutate(b"probe_exit=0", b"probe_exit=1"),
         # content edited after the probe recorded it
-        lambda p: Path.write_bytes(p, p.read_bytes().replace(b"forge_ok=1\n", b"forge_ok=1\nforge_extra=1\n")),
+        lambda p: Path.write_bytes(
+            p, p.read_bytes().replace(b"forge_ok=1\n", b"forge_ok=1\nforge_extra=1\n")
+        ),
         # the probe's raw output edited (its digest no longer matches)
         lambda p: Path.write_text(p.with_suffix(".out"), "forge_ok=1\nextra=1\n"),
         # no raw output kept
@@ -724,9 +737,19 @@ def _mutate(old: bytes, new: bytes):
         # recorded for another candidate (the previous release)
         _mutate(b"probe_candidate=0.0.0-test", b"probe_candidate=0.9.9"),
     ],
-    ids=["hand-written", "probe-failed", "edited-after", "out-edited", "no-out", "earlier-run", "other-candidate"],
+    ids=[
+        "hand-written",
+        "probe-failed",
+        "edited-after",
+        "out-edited",
+        "no-out",
+        "earlier-run",
+        "other-candidate",
+    ],
 )
-def test_evidence_without_run_provenance_fails_its_check(tmp_path: Path, stand_in: str, rewrite) -> None:
+def test_evidence_without_run_provenance_fails_its_check(
+    tmp_path: Path, stand_in: str, rewrite
+) -> None:
     rows = _gate_with_evidence_file(tmp_path, stand_in, rewrite, row="G13")
     assert rows["G13"][0] == "fail", rows["G13"]
 
@@ -747,7 +770,9 @@ def _gate_copy_with_probe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, probe
 def test_the_gate_runs_the_rows_probe_itself_and_a_passing_probe_passes(
     tmp_path: Path, stand_in: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    rows = _gate_with_evidence_file(tmp_path, stand_in, lambda p: Path.write_bytes(p, b"search_ok=0\n"))
+    rows = _gate_with_evidence_file(
+        tmp_path, stand_in, lambda p: Path.write_bytes(p, b"search_ok=0\n")
+    )
     # the file the caller supplied (here failing) is dropped: the gate's own run of the probe decides
     assert rows["G12"][0] == "pass", rows["G12"]
 
@@ -762,8 +787,14 @@ def test_supplied_g12_evidence_cannot_stand_in_for_the_live_probe(
     assert rows["G12"][0] == "fail", rows["G12"]
 
 
-def test_a_failing_probe_fails_the_row(tmp_path: Path, stand_in: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    _gate_copy_with_probe(tmp_path, monkeypatch, "#!/bin/sh\nprintf 'search_ok=1\\nvoice_ok=1\\nimages_ok=1\\n'\nexit 3\n")
+def test_a_failing_probe_fails_the_row(
+    tmp_path: Path, stand_in: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _gate_copy_with_probe(
+        tmp_path,
+        monkeypatch,
+        "#!/bin/sh\nprintf 'search_ok=1\\nvoice_ok=1\\nimages_ok=1\\n'\nexit 3\n",
+    )
     rows = _gate_with_evidence_file(tmp_path, stand_in, lambda p: None)
     assert rows["G12"][0] == "fail", rows["G12"]
 
@@ -771,13 +802,21 @@ def test_a_failing_probe_fails_the_row(tmp_path: Path, stand_in: str, monkeypatc
 def test_a_row_without_a_probe_script_cannot_be_recorded(tmp_path: Path) -> None:
     recorder = REAL_GATE.parent / "node_gate_evidence.sh"
     env = {**os.environ, "NODE_GATE_RUN_ID": "r", "NODE_GATE_CANDIDATE": "c"}
-    done = subprocess.run(["bash", str(recorder), "record", str(tmp_path), "G2"], env=env, capture_output=True, text=True, check=False)
+    done = subprocess.run(
+        ["bash", str(recorder), "record", str(tmp_path), "G2"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
     assert done.returncode == 2 and "no probe for G2" in done.stderr
 
 
 def test_the_g12_probe_is_the_live_sidecar_suite_and_fails_unarmed(tmp_path: Path) -> None:
     probe = REAL_GATE.parent / "node_gate_probes" / "G12.sh"
-    assert "release_check_suites.py\" --only sidecars" in probe.read_text()
+    assert 'release_check_suites.py" --only sidecars' in probe.read_text()
     env = {"PATH": os.environ["PATH"]}
-    done = subprocess.run(["bash", str(probe)], env=env, capture_output=True, text=True, check=False)
+    done = subprocess.run(
+        ["bash", str(probe)], env=env, capture_output=True, text=True, check=False
+    )
     assert done.returncode != 0 and "search_ok=1" not in done.stdout

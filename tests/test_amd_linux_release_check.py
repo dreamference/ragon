@@ -29,7 +29,9 @@ case "$1" in
   run)
     printf '%s\\n' "$@" > "$FAKE_IDS.args"
     case "$*" in
-      *" ctest "*) echo "100% tests passed, 0 tests failed out of ${FAKE_CTEST_TOTAL:-27}"; exit "${FAKE_CTEST_RC:-0}" ;;
+      *" ctest "*)
+        echo "100% tests passed, 0 tests failed out of ${FAKE_CTEST_TOTAL:-27}"
+        exit "${FAKE_CTEST_RC:-0}" ;;
       *ragon-run*) echo "drafter head: sparse" >&2; cat "$FAKE_IDS"; exit "${FAKE_SMOKE_RC:-0}" ;;
     esac ;;
 esac
