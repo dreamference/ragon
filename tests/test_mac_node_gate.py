@@ -16,6 +16,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from node_gate_provenance import install_proving_writer
 
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32", reason="POSIX shell scripts; the gate runs on macOS"
@@ -68,6 +69,12 @@ class _StandIn(http.server.BaseHTTPRequestHandler):
 
     def log_message(self, *args: object) -> None:
         return
+
+
+@pytest.fixture(autouse=True)
+def _evidence_with_provenance(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Evidence files written by these tests stand for an honest probe's output."""
+    install_proving_writer(monkeypatch)
 
 
 @pytest.fixture

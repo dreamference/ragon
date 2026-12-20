@@ -923,6 +923,8 @@ mod tests {
         healthy: bool,
         /// Each start waits for what it is handed (`WouldBlock`, with this reason).
         waits: Option<String>,
+        /// Each start fails (the program cannot be spawned).
+        start_fails: bool,
     }
 
     struct FakeEngine(Script);
@@ -933,6 +935,9 @@ mod tests {
             let mut s = self.0.0.lock().unwrap();
             if let Some(why) = s.waits.clone() {
                 return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, why));
+            }
+            if s.start_fails {
+                return Err(std::io::Error::other("cannot spawn"));
             }
             s.starts += 1;
             s.running = true;
@@ -1185,6 +1190,49 @@ mod tests {
             f.request_start("images");
         }
         assert!(f.member("images").unwrap().failures.is_empty());
+    }
+
+    /// A start that fails is no exit: the exit code of the run before it must not be read again as
+    /// "awaiting setup" or "idle", which would hide the failed start and never count it.
+    #[test]
+    fn a_failed_start_after_exit_78_is_a_failure_not_awaiting_setup() {
+        let s = healthy_script();
+        let mut f = fleet(vec![plan("matrix", 8448, Tier::Large, "")], std::slice::from_ref(&s), Arc::default());
+        let mut now = Instant::now();
+        f.tick(now);
+        s.0.lock().unwrap().exit_next = Some(EXIT_CONFIG);
+        now += Duration::from_secs(1);
+        f.tick(now);
+        assert!(matches!(f.member("matrix").unwrap().hold(), Hold::Config(..)));
+        s.0.lock().unwrap().start_fails = true;
+        now += CONFIG_RECHECK;
+        f.tick(now);
+        let m = f.member("matrix").unwrap();
+        assert_eq!(m.hold(), &Hold::None, "a start that failed is not an exit 78");
+        assert_eq!(m.failures.len(), 1);
+        assert!(f.status_lines(now)[0].contains("restarting in"), "{}", f.status_lines(now)[0]);
+    }
+
+    #[test]
+    fn a_failed_start_after_an_idle_exit_is_a_failure_not_an_idle_stop() {
+        let s = healthy_script();
+        let mut f = fleet(vec![plan("images", 8768, Tier::Small, "")], std::slice::from_ref(&s), Arc::default());
+        let mut now = Instant::now();
+        f.tick(now);
+        assert_eq!(f.request_start("images"), Answer::Done);
+        f.tick(now);
+        s.0.lock().unwrap().exit_next = Some(EXIT_IDLE);
+        now += Duration::from_secs(1);
+        f.tick(now);
+        assert_eq!(f.member("images").unwrap().hold(), &Hold::Demand);
+        s.0.lock().unwrap().start_fails = true;
+        assert_eq!(f.request_start("images"), Answer::Done);
+        now += Duration::from_secs(1);
+        f.tick(now);
+        let m = f.member("images").unwrap();
+        assert_eq!(m.hold(), &Hold::None, "the request's start failed: it is not an idle stop");
+        assert_eq!(m.failures.len(), 1);
+        assert!(f.status_lines(now)[0].contains("restarting in"), "{}", f.status_lines(now)[0]);
     }
 
     #[test]

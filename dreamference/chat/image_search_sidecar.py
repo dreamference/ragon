@@ -388,7 +388,11 @@ class ImageSearchSidecar:
             text=True,
             timeout=300,
             check=False,
-            env={**os.environ, "RAGON_IMAGE_SECRET": secret, "RAGON_VISION_KEY": ServiceKey.read() or ""},
+            env={
+                **os.environ,
+                "RAGON_IMAGE_SECRET": secret,
+                "RAGON_VISION_KEY": ServiceKey.read() or "",
+            },
         )
         if result.returncode != 0:
             cls.problem = f"Could not start the image search service: {result.stderr.strip()[:200]}"

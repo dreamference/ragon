@@ -8,7 +8,7 @@ import json
 import ssl
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
+from typing import ClassVar
 
 import pytest
 
@@ -21,10 +21,10 @@ KEY = "sk-ragon-test-service-key"
 
 
 class _Gate(BaseHTTPRequestHandler):
-    seen: list[dict] = []
+    seen: ClassVar[list[dict]] = []
     refused = 0
 
-    def log_message(self, *args):  # noqa: D102
+    def log_message(self, *args):
         pass
 
     def _json(self, status, body):
@@ -34,10 +34,10 @@ class _Gate(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def do_GET(self):  # noqa: N802, D102
+    def do_GET(self):
         self._json(200, {"data": [{"id": "m"}]})
 
-    def do_POST(self):  # noqa: N802, D102
+    def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if self.headers.get("Authorization") != f"Bearer {KEY}":
             type(self).refused += 1
@@ -74,7 +74,9 @@ def test_the_server_judge_signs_in_and_trusts_the_node_ca(gate):
     base, _ = gate
     log: list[dict] = []
     compare = NightShiftChooser.server_judge(base, "fix it", seed=1, timeout=10, log=log)
-    rated = compare(ChooserCandidate("a1", "BAD patch", []), ChooserCandidate("a2", "GOOD patch", []))
+    rated = compare(
+        ChooserCandidate("a1", "BAD patch", []), ChooserCandidate("a2", "GOOD patch", [])
+    )
     assert rated == (1.0, 9.0), log
     assert _Gate.refused == 0 and _Gate.seen
 

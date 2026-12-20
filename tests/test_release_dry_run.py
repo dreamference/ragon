@@ -59,9 +59,9 @@ def granted(data: dict[Any, Any]) -> list[dict[str, str]]:
 
 def test_the_release_keeps_only_its_own_jobs_and_calls_the_shared_build() -> None:
     jobs = workflow("release.yml")["jobs"]
-    assert set(jobs) == {"validate", "mac-clients", "build", "release"}
+    assert set(jobs) == {"validate", "mac-clients", "build", "suites", "release"}
     assert jobs["build"]["uses"] == "./.github/workflows/release-build.yml"
-    assert jobs["release"]["needs"] == ["validate", "build", "mac-clients"]
+    assert jobs["release"]["needs"] == ["validate", "build", "mac-clients", "suites"]
     assert "needs.build.result == 'success'" in jobs["release"]["if"]
     # Every input the release dispatch takes for its builds reaches the shared workflow.
     inputs = trigger(workflow("release.yml"))["workflow_dispatch"]["inputs"]
@@ -161,7 +161,7 @@ def test_a_scheduled_run_is_skipped_when_main_has_not_moved() -> None:
 
 def test_the_report_opens_updates_and_closes_one_issue() -> None:
     report = workflow("release-dry-run.yml")["jobs"]["report"]
-    assert report["needs"] == ["gate", "build"]
+    assert report["needs"] == ["gate", "build", "suites"]
     assert report["if"].startswith("${{ !cancelled()")
     assert report["env"]["TITLE"] == "Release dry run failing"
     run = str(report["steps"][0]["run"])
@@ -193,11 +193,16 @@ def test_the_release_build_tests_every_ragon_rs_package() -> None:
     """Audit row 45: a crate added under ragon-rs/ must join the release's `cargo test`, or this fails."""
     import tomllib
 
-    manifests = [ROOT / "ragon-rs" / "Cargo.toml", *sorted((ROOT / "ragon-rs").glob("*/Cargo.toml"))]
+    manifests = [
+        ROOT / "ragon-rs" / "Cargo.toml",
+        *sorted((ROOT / "ragon-rs").glob("*/Cargo.toml")),
+    ]
     packages = {tomllib.loads(path.read_text())["package"]["name"] for path in manifests}
     step = next(
         step
-        for step in yaml.safe_load((WORKFLOWS / "release-build.yml").read_text())["jobs"]["ragon"]["steps"]
+        for step in yaml.safe_load((WORKFLOWS / "release-build.yml").read_text())["jobs"]["ragon"][
+            "steps"
+        ]
         if step.get("name") == "Test every ragon-rs crate"
     )
     selected = set(re.findall(r"-p (\S+)", step["run"]))
@@ -206,10 +211,15 @@ def test_the_release_build_tests_every_ragon_rs_package() -> None:
 
 
 def test_the_e2e_step_leaves_no_spec_a_reason_to_skip_but_the_gate_fixtures() -> None:
-    """The e2e guard fails on any skip outside the fixture-bound specs, so the step must feed the look and theme specs."""
+    """The e2e step feeds the look and theme specs.
+
+    The guard fails on any skip outside the fixture-bound specs.
+    """
     run = next(
         step["run"]
-        for step in yaml.safe_load((WORKFLOWS / "release-build.yml").read_text())["jobs"]["desktop"]["steps"]
+        for step in yaml.safe_load((WORKFLOWS / "release-build.yml").read_text())["jobs"][
+            "desktop"
+        ]["steps"]
         if step.get("name") == "Electron e2e specs"
     )
     assert 'export RAGON_LOOK_DIR="$RUNNER_TEMP/look"' in run
@@ -222,6 +232,8 @@ def test_the_e2e_step_leaves_no_spec_a_reason_to_skip_but_the_gate_fixtures() ->
     skipping = {
         path.stem.removesuffix(".e2e")
         for path in (ROOT / "desktop" / "electron" / "e2e").glob("*.e2e.ts")
-        if re.search(r"test\.skip\([^)]*(RAGON_GATE_E7_DIR|RAGON_E2E_NODE|\bout\b|dir\b)", path.read_text())
+        if re.search(
+            r"test\.skip\([^)]*(RAGON_GATE_E7_DIR|RAGON_E2E_NODE|\bout\b|dir\b)", path.read_text()
+        )
     }
     assert skipping - {"gate-signin", "node-pieces", "node-chat", "look", "theme"} == set()

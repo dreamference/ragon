@@ -21,8 +21,8 @@ import random
 import re
 import ssl
 import urllib.request
-from pathlib import Path
 from collections.abc import Callable, Sequence
+from pathlib import Path
 from typing import Any, Final
 
 from dreamference.night_shift.chooser_candidate import ChooserCandidate
