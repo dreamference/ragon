@@ -16,6 +16,7 @@ best-of-3 33/44 and 33.0/44 against single runs of 29-31; version 2 (32.33/44) w
 """
 
 import json
+import os
 import random
 import re
 import urllib.request
@@ -23,6 +24,7 @@ from collections.abc import Callable, Sequence
 from typing import Any, Final
 
 from dreamference.night_shift.chooser_candidate import ChooserCandidate
+from dreamference.node.service_key import KEY_VARIABLE, ServiceKey
 
 # A patch longer than this is cut, with a note, so two patches and the issue fit the context.
 MAX_PATCH_CHARS: Final[int] = 40_000
@@ -295,9 +297,11 @@ class NightShiftChooser:
 
         def request(path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
             data = None if payload is None else json.dumps(payload).encode()
-            req = urllib.request.Request(
-                base + path, data=data, headers={"Content-Type": "application/json"}
-            )
+            headers = {"Content-Type": "application/json"}
+            key = os.environ.get(KEY_VARIABLE) or ServiceKey.read()
+            if key:
+                headers["Authorization"] = f"Bearer {key}"
+            req = urllib.request.Request(base + path, data=data, headers=headers)
             with opener.open(req, timeout=timeout) as response:
                 return json.loads(response.read())
 
