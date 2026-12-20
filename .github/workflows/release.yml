@@ -504,6 +504,8 @@ jobs:
             flags+=(--without-windows)
           else
             flags+=(--require "ragon-engine-${VERSION}-windows-gfx1151.zip")
+            # The node's sidecars (SearXNG, speech, image search): install.ps1 and `ragon update` fetch it.
+            flags+=(--require "ragon-sidecars-${VERSION}-windows-x86_64.zip")
           fi
           # install.sh and `ragon update` install the desktop app of the machine's architecture.
           # The desktop job runs only with build_desktop and build_ragon (the app bundles the ragon binaries),

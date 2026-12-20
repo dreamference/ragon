@@ -168,7 +168,7 @@ def test_members_outside_the_folder_are_refused(name):
 def test_the_serve_must_be_there_and_nothing_beside_bin_and_lib():
     with pytest.raises(SystemExit, match="no bin/ragon-serve"):
         met.check_members(["lib/libx.dylib"])
-    with pytest.raises(SystemExit, match="outside bin/ and lib/"):
+    with pytest.raises(SystemExit, match="outside bin/, lib/ and sidecars/"):
         met.check_members(["bin/ragon-serve", "share/x"])
     assert not met.bad_member("lib/lib..x.dylib")
 
