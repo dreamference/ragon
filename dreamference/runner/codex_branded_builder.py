@@ -1122,7 +1122,7 @@ class CodexBrandedBuilder:
             manifest_text = workspace_manifest.read_text(encoding="utf-8")
             exclude_line = (
                 'exclude = ["ragon/automations", "ragon/automations-sched", '
-                '"ragon/desk", "ragon/safegit"]\n'
+                '"ragon/airgapped", "ragon/desk", "ragon/safegit"]\n'
             )
             if exclude_line not in manifest_text:
                 manifest_text = manifest_text.replace(
