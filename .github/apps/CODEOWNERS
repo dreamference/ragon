@@ -650,6 +650,7 @@
 /scripts/windows/ci-runner/                      @dreamference/release @dreamference/security
 /.github/workflows/release.yml                  @dreamference/release @dreamference/security
 /.github/workflows/release-build.yml            @dreamference/release @dreamference/security
+/tests/test_release_build_desk_sandbox_gate.py          @dreamference/quality
 /.github/workflows/desk-bundles.yml             @dreamference/release @dreamference/security
 /tests/test_readme_perf_table.py                @dreamference/docs
 /tests/test_egress_audit_auth.py                @dreamference/quality
@@ -760,6 +761,7 @@
 /ragon-rs/web/src/public_restart.rs @dreamference/web
 /ragon-rs/web/src/public_wiring.rs @dreamference/web
 /ragon-rs/web/tests/public_wiring.rs @dreamference/web
+/ragon-rs/web/tests/bridge_page_driver.js @dreamference/web
 /desktop/ui/src/slowerMode.ts                @dreamference/desktop
 /desktop/ui/src/slowerMode.test.ts           @dreamference/desktop
 /tests/test_ask_conformance_fixture.py        @dreamference/quality
@@ -809,3 +811,5 @@
 /tests/test_cloud_task_egress_ruleset_parse.py  @dreamference/quality
 /desktop/ui/src/admin/pages/contract.fixture.json  @dreamference/desktop
 /desktop/ui/src/admin/errorPaths.test.ts  @dreamference/desktop
+/tests/login_home_driver.js   @dreamference/quality
+/tests/test_login_home_company_handoff.py   @dreamference/quality

@@ -34,9 +34,10 @@ def test_a_plain_http_page_on_another_machine_is_refused(check, creds):
 
 
 def test_a_folder_that_others_can_read_or_without_the_admin_files_is_refused(check, creds):
-    creds.chmod(0o755)
-    assert "700" in check.refusal("https://node.example:3100/", creds)
-    creds.chmod(0o700)
+    if os.name != "nt":
+        creds.chmod(0o755)
+        assert "700" in check.refusal("https://node.example:3100/", creds)
+        creds.chmod(0o700)
     (creds / "admin-pass").unlink()
     assert "admin-pass" in check.refusal("https://node.example:3100/", creds)
 

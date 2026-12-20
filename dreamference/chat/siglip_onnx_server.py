@@ -217,7 +217,7 @@ def main(argv: list[str]) -> int:
     """
     options = dict(zip(argv[::2], argv[1::2], strict=False))
     model_dir = options.get("--model-dir", "")
-    if not model_dir.startswith("/"):
+    if not model_dir or not Path(model_dir).is_absolute():
         sys.stderr.write("--model-dir must be an absolute path\n")
         return 2
     folder = Path(model_dir)
