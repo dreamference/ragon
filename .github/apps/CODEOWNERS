@@ -419,6 +419,7 @@
 /tests/test_admin_job_units.py                  @dreamference/nodes
 /tests/test_admin_jobs.py                       @dreamference/nodes
 /tests/test_service_key_callers.py             @dreamference/nodes
+/tests/test_service_key_windows_acl.py          @dreamference/nodes
 /tests/test_accounts_limiter.py               @dreamference/nodes @dreamference/security
 /tests/test_accounts_control_watch.py         @dreamference/nodes @dreamference/security
 /tests/test_accounts_service_start.py          @dreamference/nodes
