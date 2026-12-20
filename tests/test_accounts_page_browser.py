@@ -116,6 +116,31 @@ def test_sign_out_revokes_this_browsers_session_and_only_that_one(stack):
     assert store.refresh_token_valid(other)
 
 
+def test_revoking_one_listed_session_ends_that_session_and_no_other(stack):
+    store = stack["store"]
+    mine = drive(stack, "signin")["stored"]["refresh"]
+    target, _ = store.open_session("alice", "ragon-web", "target-box")
+    sibling, _ = store.open_session("alice", "ragon-web", "sibling-box")
+    stranger, _ = store.open_session("bystander", "ragon-web", "stranger-box")
+    shown = drive(stack, "revoke-session", MACHINE="target-box")["listed"]
+    assert not any("target-box" in row for row in shown) and any("sibling-box" in row for row in shown)
+    assert not store.refresh_token_valid(target)  # revoked at the service, not only hidden from the list
+    assert store.refresh_token_valid(sibling) and store.refresh_token_valid(mine)
+    assert store.refresh_token_valid(stranger)  # another account's session is never reachable from here
+
+
+def test_revoke_all_ends_every_session_of_this_account_and_none_of_another(stack):
+    store = stack["store"]
+    mine = drive(stack, "signin")["stored"]["refresh"]
+    others = [store.open_session("alice", "ragon-web", m)[0] for m in ("one-box", "two-box")]
+    stranger, _ = store.open_session("bystander", "ragon-web", "stranger-box")
+    listed = drive(stack, "revoke-all")["confirmList"]
+    assert any("one-box" in row for row in listed) and any("two-box" in row for row in listed)
+    assert not store.refresh_token_valid(mine)
+    assert not any(store.refresh_token_valid(t) for t in others)
+    assert store.refresh_token_valid(stranger)
+
+
 def test_a_key_minted_in_the_page_is_the_key_shown_and_revoking_it_kills_that_key(stack):
     store = stack["store"]
     drive(stack, "signin")

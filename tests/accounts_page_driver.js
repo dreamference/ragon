@@ -1,5 +1,5 @@
 // Drives the shipped Account page (/account) in a real browser. Usage: node accounts_page_driver.js <action>
-// Env: BASE, STATE (storage-state file), LOGIN_URL (pairing link, signin only), USER, PASSWORD, NEW_PASSWORD, KEY_NAME.
+// Env: BASE, STATE (storage-state file), LOGIN_URL (pairing link, signin only), USER, PASSWORD, NEW_PASSWORD, KEY_NAME, MACHINE (revoke-session).
 // Prints one JSON object on the last line.
 const { chromium } = require("playwright");
 const env = process.env;
@@ -36,6 +36,19 @@ const text = (page, sel) => page.evaluate((s) => (document.querySelector(s) || {
       const row = page.locator("#keys tr", { hasText: env.KEY_NAME });
       await row.locator("button").click();
       await page.waitForFunction((n) => ![...document.querySelectorAll("#keys tr")].some((r) => r.textContent.includes(n)), env.KEY_NAME, { timeout: 8000 });
+    } else if (action === "revoke-session") {
+      // The Revoke button of the one listed session whose machine is env.MACHINE.
+      const row = page.locator("#sessions tr", { hasText: env.MACHINE });
+      await row.locator("button").click();
+      await page.waitForFunction((n) => ![...document.querySelectorAll("#sessions tr")].some((r) => r.textContent.includes(n)), env.MACHINE, { timeout: 8000 });
+      out.listed = await page.evaluate(() => [...document.querySelectorAll("#sessions tr")].map((r) => r.textContent));
+    } else if (action === "revoke-all") {
+      await page.click("#revoke-all");
+      await page.waitForSelector("#revoke-all-dialog:not([hidden])", { timeout: 8000 });
+      out.confirmList = await page.evaluate(() => [...document.querySelectorAll("#revoke-all-list li")].map((l) => l.textContent));
+      await page.click("#revoke-all-confirm");
+      await page.waitForSelector("#revoke-all-dialog", { state: "hidden", timeout: 8000 });
+      await page.waitForTimeout(1500);
     } else if (action === "signout") {
       await page.click("#signout");
       await page.waitForSelector("#signin:not([hidden])", { timeout: 8000 });
