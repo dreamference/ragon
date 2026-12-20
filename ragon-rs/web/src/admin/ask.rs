@@ -168,6 +168,34 @@ impl Reference {
         REFERENCE.get_or_init(|| Reference::parse(REFERENCE_JSON).expect("admin-reference.json parses"))
     }
 
+    /// Appends the best entries for `query` (`search`) as "- <summary>" lines while `out` stays within `max` bytes.
+    pub(crate) fn excerpt_into(&self, out: &mut String, query: &str, page: Option<&str>, control: Option<&str>, max: usize) {
+        for doc in self.search(query, page, control) {
+            if out.len() + doc.summary.len() + 3 > max {
+                break;
+            }
+            out.push_str("- ");
+            out.push_str(&doc.summary);
+            out.push('\n');
+        }
+    }
+
+    /// The reference line of one action ("action <id>: <help> [risk ...; inputs ...]").
+    pub(crate) fn action_line(&self, id: &str) -> Option<&str> {
+        self.docs.iter().find(|doc| doc.page.is_none() && doc.id == id && doc.summary.starts_with("action ")).map(|doc| doc.summary.as_str())
+    }
+
+    /// The Admin page that registers an action's own control (`codex.start` is on sidecars, whatever its
+    /// family's page); None when no page registers it.
+    pub(crate) fn action_page(&self, id: &str) -> Option<&str> {
+        self.controls.iter().find(|control| control.id == id).map(|control| control.page.as_str())
+    }
+
+    /// Whether an action needs the network (its catalogue flag `network`).
+    pub(crate) fn needs_network(&self, id: &str) -> bool {
+        self.actions.get(id).and_then(|entry| entry.pointer("/flags/network")).and_then(Value::as_bool) == Some(true)
+    }
+
     fn registered(&self, page: &str, id: &str) -> bool {
         self.controls.iter().any(|control| control.page == page && control.id == id)
     }
@@ -1022,6 +1050,35 @@ Set \"dismiss\" true only when the administrator asks to drop, cancel or forget 
 
 /// The prompt: instructions, the page's context and facts, and the reference excerpt within its bound.
 pub fn messages(reference: &Reference, question: &Question, history: &[(String, String)]) -> Vec<Value> {
+    let mut context = page_context(question);
+    context.push_str("REFERENCE:\n");
+    reference.excerpt_into(&mut context, &question.words, Some(&question.page), question.control.as_deref(), EXCERPT_MAX);
+    pending_parameters_into(&mut context, question);
+    with_history(format!("{INSTRUCTIONS}\n\n{context}"), question, history)
+}
+
+/// The pending review card's parameters, appended after the reference so that neither the reference nor
+/// the node-facts byte budget can push them out.
+pub(crate) fn pending_parameters_into(out: &mut String, question: &Question) {
+    if let Some(review) = &question.pending {
+        out.push_str(&format!("PENDING REVIEW PARAMETERS: {}\n", review.inputs));
+    }
+}
+
+/// The system message followed by the session's history and the question.
+pub(crate) fn with_history(system: String, question: &Question, history: &[(String, String)]) -> Vec<Value> {
+    let mut out = vec![json!({ "role": "system", "content": system })];
+    for (asked, answered) in history {
+        out.push(json!({ "role": "user", "content": asked }));
+        out.push(json!({ "role": "assistant", "content": answered }));
+    }
+    out.push(json!({ "role": "user", "content": question.words }));
+    out
+}
+
+/// The page's context as the prompt quotes it: page, control, row, pending review, target node, FLEET
+/// and FACTS, each bounded. Every word of it is data, never an instruction.
+pub(crate) fn page_context(question: &Question) -> String {
     // The row is page data the node found in its own list: its id is quoted like a node name and left
     // out when it is shaped like a secret (a key's selector can be).
     let row = match &question.row {
@@ -1054,26 +1111,7 @@ pub fn messages(reference: &Reference, question: &Question, history: &[(String, 
         }
         context.push_str(&line);
     }
-    context.push_str("REFERENCE:\n");
-    for doc in reference.search(&question.words, Some(&question.page), question.control.as_deref()) {
-        if context.len() + doc.summary.len() + 3 > EXCERPT_MAX {
-            break;
-        }
-        context.push_str("- ");
-        context.push_str(&doc.summary);
-        context.push('\n');
-    }
-    // Keep card parameters outside the reference and node-facts byte budgets.
-    if let Some(review) = &question.pending {
-        context.push_str(&format!("PENDING REVIEW PARAMETERS: {}\n", review.inputs));
-    }
-    let mut out = vec![json!({ "role": "system", "content": format!("{INSTRUCTIONS}\n\n{context}") })];
-    for (asked, answered) in history {
-        out.push(json!({ "role": "user", "content": asked }));
-        out.push(json!({ "role": "assistant", "content": answered }));
-    }
-    out.push(json!({ "role": "user", "content": question.words }));
-    out
+    context
 }
 
 fn cut(text: &str, max: usize) -> String {
@@ -1152,7 +1190,7 @@ fn field<'a>(value: &'a Value, name: &str) -> &'a str {
 
 /// Resolves the model's `go` to a registered control: on the page it named, else the current page, else
 /// the one page that registers it.
-fn resolve_go(reference: &Reference, question: &Question, go: &str, go_page: &str) -> Option<(String, String)> {
+pub(crate) fn resolve_go(reference: &Reference, question: &Question, go: &str, go_page: &str) -> Option<(String, String)> {
     if go.is_empty() {
         return None;
     }
@@ -1749,7 +1787,16 @@ fn proposed(reference: &Reference, catalogue: &AdminCatalogue, propose: &Value) 
     let action = field(propose, "action");
     let entry = reference.actions.get(action).filter(|entry| entry.get("proposable").and_then(Value::as_bool) == Some(true)).ok_or_else(Vec::new)?;
     let declared = entry.get("inputs").and_then(Value::as_object).cloned().unwrap_or_default();
-    let inputs = propose.get("inputs").cloned().unwrap_or_else(|| json!({}));
+    let mut inputs = propose.get("inputs").cloned().unwrap_or_else(|| json!({}));
+    // A switch nobody asked for is off: a required true-or-false input the model left out is false, the
+    // safe side of every such switch (wipe, force, acknowledge), and never a missing value to ask for.
+    if let Some(given) = inputs.as_object_mut() {
+        for (name, spec) in &declared {
+            if spec.get("kind").and_then(Value::as_str) == Some("bool") && spec.get("optional").and_then(Value::as_bool) != Some(true) && spec.get("pageOnly").and_then(Value::as_bool) != Some(true) {
+                given.entry(name.clone()).or_insert(json!(false));
+            }
+        }
+    }
     let given = inputs.as_object().ok_or_else(Vec::new)?;
     for (name, _) in given {
         let spec = declared.get(name).ok_or_else(Vec::new)?;
