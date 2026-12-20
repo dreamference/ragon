@@ -11,8 +11,8 @@ import json
 import os
 import plistlib
 import secrets
-import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import urllib.request
@@ -72,26 +72,95 @@ def images_store(model_dir: str) -> Path:
     return Path(model_dir).parent / "images-data"
 
 
-def _chown_role(path: Path) -> None:
-    """Hands `path` to the role account (the installer runs as root; a test is not root)."""
+def _client_secret() -> str:
+    """Provision the client copy under the invoking account before configuring launchd."""
+    from dreamference.chat.image_search_sidecar import ImageSearchSidecar
+
+    sudo_uid = os.environ.get("SUDO_UID")
+    if os.geteuid() == 0 and sudo_uid is not None:
+        import pwd
+
+        try:
+            account = pwd.getpwuid(int(sudo_uid))
+        except KeyError as exc:
+            raise ValueError("the invoking account could not be resolved") from exc
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-c",
+                "from dreamference.chat.image_search_sidecar import ImageSearchSidecar; "
+                "import sys; sys.stdout.write(ImageSearchSidecar.secret() or '')",
+            ],
+            user=account.pw_uid,
+            group=account.pw_gid,
+            extra_groups=[],
+            env={"HOME": account.pw_dir},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        value = result.stdout if result.returncode == 0 else None
+    else:
+        value = ImageSearchSidecar.secret()
+    if not value:
+        raise ValueError("could not provision the image search client secret")
+    return value
+
+
+def _chown_role(fd: int) -> None:
+    """Hand the opened child to the role account when running as the installer."""
     if os.geteuid() == 0:
-        shutil.chown(path, user=speech_native.ROLE_ACCOUNT)
+        import pwd
+
+        os.fchown(fd, pwd.getpwnam(speech_native.ROLE_ACCOUNT).pw_uid, -1)
 
 
-def _prepare_images(store: Path, client_secret: str | None, chown: Callable[[Path], None]) -> None:
-    """Creates the daemon's store and its secret file, owned by the role account, before launchd."""
-    if store.is_symlink():
-        raise ValueError("the image search store must not be a link")
+def _prepare_images(store: Path, client_secret: str | None, chown: Callable[[int], None]) -> None:
+    """Keep the provisioning directory installer-owned and only hand its children to the daemon."""
     store.mkdir(mode=0o700, parents=True, exist_ok=True)
-    (store / "data").mkdir(mode=0o700, exist_ok=True)
-    secret = store / SECRET_NAME
-    if not secret.is_file():
-        secret.touch(mode=0o600)
-    if client_secret or not secret.read_text().strip():
-        secret.write_text(client_secret or secrets.token_urlsafe(32))
-    for path in (store, store / "data", secret):
-        path.chmod(0o600 if path.is_file() else 0o700)
-        chown(path)
+    directory = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
+    parent = os.open(store, directory)
+    try:
+        # Earlier installs handed this directory to the daemon. Reclaim it before accessing children.
+        if os.fstat(parent).st_uid != os.geteuid():
+            os.fchown(parent, os.geteuid(), -1)
+        os.fchmod(parent, 0o711)
+        (store / "data").mkdir(mode=0o700, exist_ok=True)
+        data = os.open("data", directory, dir_fd=parent)
+        try:
+            os.fchmod(data, 0o700)
+            chown(data)
+        finally:
+            os.close(data)
+        _install_image_secret(store, client_secret, chown)
+    finally:
+        os.close(parent)
+
+
+def _install_image_secret(
+    store: Path, client_secret: str | None, chown: Callable[[int], None]
+) -> None:
+    """Publish a complete role-owned file from the protected provisioning directory."""
+    path = store / SECRET_NAME
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError("the image search secret must be a regular file with one link")
+        if not client_secret:
+            client_secret = _read_config(path).decode().strip()
+    with tempfile.NamedTemporaryFile(dir=store, delete=False) as staged:
+        temporary = Path(staged.name)
+        try:
+            staged.write((client_secret or secrets.token_urlsafe(32)).encode())
+            staged.flush()
+            chown(staged.fileno())
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
 def _answers(port: int) -> bool:
@@ -267,7 +336,7 @@ class MacSidecars:
         log_dir: Path = LOG_DIR,
         names: tuple[str, ...] = SIDECAR_NAMES,
         client_secret: str | None = None,
-        chown: Callable[[Path], None] = _chown_role,
+        chown: Callable[[int], None] = _chown_role,
     ) -> dict[str, bool]:
         """Writes and bootstraps the named daemons (needs root).
 
@@ -382,8 +451,6 @@ def _install(options: dict[str, str], caps: PlatformCaps, run: Runner) -> int:
         _err("--bundle must be an absolute path")
         return 2
     try:
-        from dreamference.chat.image_search_sidecar import ImageSearchSidecar
-
         results = MacSidecars.install(
             Layout(Path(bundle)),
             caps,
@@ -391,7 +458,7 @@ def _install(options: dict[str, str], caps: PlatformCaps, run: Runner) -> int:
             LAUNCH_DAEMONS,
             DATA_ROOT,
             LOG_DIR,
-            client_secret=ImageSearchSidecar.secret(),
+            client_secret=_client_secret(),
         )
     except (searxng_macos.LayoutError, ValueError, OSError) as exc:
         _err(f"refused: {exc}")
