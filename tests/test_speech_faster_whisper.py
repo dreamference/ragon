@@ -55,8 +55,8 @@ def _install_whisper(mp, texts=None, err=None):
             if err is not None:
                 raise err
 
-        def transcribe(self, path):
-            calls.append(("transcribe", (path,), {}))
+        def transcribe(self, path, **kwargs):
+            calls.append(("transcribe", (path,), kwargs))
             return [SimpleNamespace(text=t) for t in (texts or [])], None
 
     mp.setitem(sys.modules, "faster_whisper", SimpleNamespace(WhisperModel=FakeModel))
@@ -128,3 +128,12 @@ def test_load_validation_and_transcript_limits(monkeypatch):
         _install_whisper(monkeypatch, over)
         with pytest.raises(SpeechUnavailable, match="exceeds the output limit"):
             _run()
+
+
+def test_the_dictionary_prompt_is_the_initial_prompt(monkeypatch):
+    _patch_io(monkeypatch, ROOT_FILES)
+    calls = _install_whisper(monkeypatch, ["x"])
+    fw = sfw.FasterWhisper(model_dir=str(ROOT))
+    fw.transcribe(b"a", "audio/wav", "Ragon, Qwen")
+    fw.transcribe(b"a", "audio/wav")
+    assert [c[2] for c in calls if c[0] == "transcribe"] == [{"initial_prompt": "Ragon, Qwen"}, {}]
