@@ -3477,6 +3477,14 @@ async fn local_model(content: &'static str) -> (String, Arc<Mutex<Vec<String>>>)
 
 /// `local_model` whose chat answers carry `status` (a busy gate says 503).
 async fn model_gate(status: &'static str, content: &'static str) -> (String, Arc<Mutex<Vec<String>>>) {
+    model_gate_with_pause(status, content, None).await
+}
+
+async fn model_gate_with_pause(
+    status: &'static str,
+    content: &'static str,
+    pause: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
+) -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     let seen: Arc<Mutex<Vec<String>>> = Arc::default();
@@ -3485,6 +3493,7 @@ async fn model_gate(status: &'static str, content: &'static str) -> (String, Arc
         loop {
             let Ok((mut stream, _)) = listener.accept().await else { return };
             let log = log.clone();
+            let pause = pause.clone();
             tokio::spawn(async move {
                 let mut raw = Vec::new();
                 let mut chunk = [0u8; 4096];
@@ -3510,6 +3519,10 @@ async fn model_gate(status: &'static str, content: &'static str) -> (String, Arc
                 let (status, body) = if first.starts_with("GET /v1/models") {
                     ("200 OK", json!({ "data": [{ "id": "installed" }] }))
                 } else {
+                    if let Some((started, resume)) = pause {
+                        started.notify_one();
+                        resume.notified().await;
+                    }
                     (status, json!({ "choices": [{ "message": { "content": content } }] }))
                 };
                 let body = body.to_string();
@@ -3899,6 +3912,53 @@ async fn ask_reads_within_its_budget_and_a_read_never_asked_says_nothing() {
     let cited: Vec<&str> = citations.iter().filter_map(|citation| citation["node"].as_str()).collect();
     assert_eq!(cited, vec![N2, others[0].as_str()], "{reply}");
     assert!(citations.iter().all(|citation| citation["value"] == "the node gave no answer to the status read in time; the cause is unknown"), "{reply}");
+}
+
+#[tokio::test]
+async fn ask_reissues_only_while_the_source_review_is_open_and_keeps_its_deadline() {
+    for expire in [false, true] {
+        let started = Arc::new(tokio::sync::Notify::new());
+        let resume = Arc::new(tokio::sync::Notify::new());
+        let (model, _) = model_gate_with_pause(
+            "200 OK", r#"{"answer":"You have a review waiting."}"#, Some((started.clone(), resume.clone())),
+        ).await;
+        let env = env_with_model(&format!("ask-reissue-expiry-{expire}"), true, &[], Some(model)).await;
+        let session = session_key(ANA);
+        let conversations = &env.server.admin.conversations;
+        drop(conversations.begin(&session, "u1", std::time::Instant::now()).unwrap());
+        let expires_at = env.server.admin.clock.now() + 60;
+        let words = "Make a regular invite good for a day.";
+        let review = ragon_web_server::admin::ask::Review {
+            id: "rv-source".into(),
+            expires_at,
+            user_id: "u1".into(),
+            node: N1.into(),
+            action: "node.user.invite".into(),
+            inputs: json!({ "role": "user", "expires": "24h" }),
+            words: words.into(),
+            context: ragon_web_server::admin::ask::ReviewContext { node: N1.into(), page: "accounts".into(), ..Default::default() },
+        };
+        conversations.remember(&session, words, "Review it.", Some(review));
+        let request = ask(ask_body(words));
+        let while_answering = async {
+            tokio::time::timeout(std::time::Duration::from_secs(5), started.notified()).await.unwrap();
+            if expire {
+                env.server.admin.clock.advance(60);
+            }
+            resume.notify_one();
+        };
+        let ((status, body), ()) = tokio::join!(send(&env, &request), while_answering);
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let reply = json_of(&body);
+        if expire {
+            assert_eq!(reply["review"], Value::Null);
+            assert!(conversations.open_review(&session, "u1", env.server.admin.clock.now()).is_none());
+        } else {
+            let id = reply["review"]["id"].as_str().unwrap();
+            assert_ne!(id, "rv-source");
+            assert_eq!(conversations.review(&session, "u1", id, env.server.admin.clock.now()).unwrap().expires_at, expires_at);
+        }
+    }
 }
 
 #[tokio::test]

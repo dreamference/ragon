@@ -847,10 +847,10 @@ impl Desk {
         }
     }
 
-    /// Marks the ticket used by `nonce`, once. False when it was used already or is gone.
-    pub fn spend(&mut self, user_id: &str, id: &str, nonce: &str) -> bool {
+    /// Marks the ticket used by `nonce`, once. Reads the clock at the point of spend.
+    pub fn spend(&mut self, user_id: &str, id: &str, nonce: &str, now: impl FnOnce() -> u64) -> bool {
         match self.tickets.get_mut(id) {
-            Some(ticket) if ticket.user_id == user_id && ticket.used.is_none() => {
+            Some(ticket) if ticket.user_id == user_id && ticket.used.is_none() && now().saturating_sub(ticket.created) < TICKET_LIFETIME => {
                 ticket.used = Some(nonce.to_string());
                 ticket.outcome = Some(TicketOutcome::Running);
                 true
@@ -1099,7 +1099,7 @@ pub(super) fn review(server: &Server, caller: &Caller, headers: &HeaderMap, byte
             // conversation lock: one discarded or replaced since the check above issues nothing (x2-secrev-1473 round 5).
             let from = from_review.as_deref().unwrap_or_default();
             let mut desk = admin.ask();
-            let issued = admin.conversations.while_open(&session, &caller.user_id, from, admin.clock.now(), || desk.open(id.clone(), ticket));
+            let issued = admin.conversations.while_open(&session, &caller.user_id, from, || admin.clock.now(), || desk.open(id.clone(), ticket));
             drop(desk);
             if !issued {
                 write(&asked, &target, selected_audit, &action, shown, &risk, "refused: ask_stale");
@@ -1137,25 +1137,46 @@ pub(super) fn cancel(server: &Server, caller: &Caller, headers: &HeaderMap, byte
     };
     let id = body.get("ticket").and_then(Value::as_str).unwrap_or_default().to_string();
     let review = body.get("review").and_then(Value::as_str).map(str::to_string);
-    let one = body.contains_key("ticket") != body.contains_key("review");
+    let intent = body.get("intent").and_then(Value::as_bool) == Some(true);
+    let has_ticket = body.contains_key("ticket");
+    let has_review = body.contains_key("review");
+    let valid_target = (has_ticket != has_review) || (intent && has_ticket && has_review);
     body.insert("type".to_string(), json!("admin/askCancel"));
-    if !one || catalogue.vet_message(&Value::Object(body), &AdminLists::new()).is_err() {
+    if !valid_target || (intent && !has_review) || catalogue.vet_message(&Value::Object(body), &AdminLists::new()).is_err() {
         return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
     }
     let session = session_of(headers);
-    // A card discarded before its ticket ends the conversation's review, so its id issues nothing later
-    // (x2-secrev-1473 round 4); a review already gone or replaced is reported unknown.
-    if let Some(review) = review {
-        let dropped = server.admin.conversations.drop_review_id(&session, &caller.user_id, &review);
-        let state = if dropped { "cancelled" } else { "unknown" };
-        return answer(StatusCode::OK, json!({ "ok": true, "cancelled": dropped, "state": state }));
-    }
-    // A discarded ticket ends the review it was issued from too: that review never issues another.
-    let found = server.admin.ask().lookup(&caller.user_id, &session, &id);
-    if let Lookup::Found(Ticket { review: Some(from), .. }) = found {
-        server.admin.conversations.drop_review_id(&session, &caller.user_id, &from);
-    }
-    let (mut cancel_state, mut receipt) = server.admin.ask().cancel(&caller.user_id, &session, &id);
+    let (mut cancel_state, mut receipt) = {
+        // Desk first, then conversation, matching issue/spend. An explicit Discard follows reissues;
+        // cleanup of a replaced card or ticket only addresses its exact originating review.
+        let mut desk = server.admin.ask();
+        let found = desk.lookup(&caller.user_id, &session, &id);
+        if has_ticket && let (Some(review), Lookup::Found(ticket)) = (&review, &found)
+            && ticket.review.as_ref() != Some(review)
+        {
+            return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
+        }
+        let ticket_in_session = matches!(&found, Lookup::Found(_));
+        let dropped = match (&review, found) {
+            (Some(review), _) => server.admin.conversations.dismiss_review(&session, &caller.user_id, review, intent),
+            (None, Lookup::Found(Ticket { review: Some(from), .. })) => server.admin.conversations.drop_review_id(&session, &caller.user_id, &from),
+            _ => false,
+        };
+        if !has_ticket {
+            let state = if dropped { "cancelled" } else { "unknown" };
+            return answer(StatusCode::OK, json!({ "ok": true, "cancelled": dropped, "state": state }));
+        }
+        if intent && dropped {
+            // The spent ticket of an intent cannot have a live review or successor. Its unspent ticket,
+            // if still in the desk, can be removed now even if a submission was preparing to spend it.
+            if ticket_in_session {
+                desk.burn(&caller.user_id, &id);
+            }
+            (CancelState::Cancelled, None)
+        } else {
+            desk.cancel(&caller.user_id, &session, &id)
+        }
+    };
     if matches!(cancel_state, CancelState::Unknown) {
         // The ticket is gone from memory (a restart): one handed to the runner was used, never "nothing ran".
         let now = server.admin.clock.now();
@@ -1387,8 +1408,9 @@ mod tests {
         assert!(matches!(desk.lookup("u1", "s", "a"), Lookup::Unknown), "a new review replaces the pending one");
         assert!(matches!(desk.lookup("u2", "s", "b"), Lookup::Unknown), "another admin's ticket is unknown");
         assert!(matches!(desk.lookup("u1", "another session", "b"), Lookup::Unknown), "a review stays in its session");
-        assert!(desk.spend("u1", "b", "n1"));
-        assert!(!desk.spend("u1", "b", "n2"), "a ticket is spent once");
+        assert!(!desk.spend("u1", "b", "expired", || 1 + TICKET_LIFETIME), "the cutoff applies at spend");
+        assert!(desk.spend("u1", "b", "n1", || 21));
+        assert!(!desk.spend("u1", "b", "n2", || 21), "a ticket is spent once");
         assert_eq!(desk.cancel("u1", "s", "b").0, CancelState::Running, "an in-flight ticket reports running");
         desk.finish("u1", "b", "n1", TicketOutcome::Succeeded { summary: "done".into() });
         assert_eq!(
@@ -1417,6 +1439,24 @@ mod tests {
     }
 
     #[test]
+    fn ticket_expiry_is_checked_at_spend_for_both_origins() {
+        let clock = super::super::lock::Clock::default();
+        for review in [None, Some("rv-source".into())] {
+            let mut desk = Desk::default();
+            let ticket = Ticket {
+                user_id: "u1".into(), session: "s".into(), node: "n".into(), target: "n".into(),
+                target_name: "studio".into(), action: "chat.stop".into(), hash: String::new(),
+                risk: "change".into(), confirm: None, selector: None, members: Vec::new(), picked_nodes: BTreeMap::new(), snapshot: None,
+                words: String::new(), undo: None, review, created: clock.now(), used: None, outcome: None, wrong: 0,
+            };
+            desk.open("t".into(), ticket);
+            clock.advance(TICKET_LIFETIME);
+            assert!(!desk.spend("u1", "t", "nonce", || clock.now()));
+            assert!(matches!(desk.lookup("u1", "s", "t"), Lookup::Found(Ticket { used: None, outcome: None, .. })));
+        }
+    }
+
+    #[test]
     fn a_spent_ticket_opens_its_undo_once_for_its_card_and_only_for_a_while() {
         let mut desk = Desk::default();
         let offer = json!({ "action": "node.user.restore", "inputs": { "name": "ana" } });
@@ -1427,7 +1467,7 @@ mod tests {
         let any = |_: &Value| true;
         desk.open("a".into(), ticket(0));
         assert_eq!(desk.take_undo("u1", "s", "a", "n", 1, any), None, "a ticket that never ran offers no undo");
-        assert!(desk.spend("u1", "a", "k1"));
+        assert!(desk.spend("u1", "a", "k1", || 21));
         assert_eq!(desk.take_undo("u1", "s", "a", "n", 1, any), None, "nor one still running");
         desk.finish("u1", "a", "k1", TicketOutcome::Failed { summary: String::new() });
         assert_eq!(desk.take_undo("u1", "s", "a", "n", 1, any), None, "nor one that failed");
@@ -1439,11 +1479,11 @@ mod tests {
         assert_eq!(desk.take_undo("u1", "s", "a", "n", 2, |shown: &Value| shown == &offer), Some(offer.clone()), "the offer, after the mismatches");
         assert_eq!(desk.take_undo("u1", "s", "a", "n", 3, any), None, "once");
         desk.open("b".into(), ticket(10));
-        assert!(desk.spend("u1", "b", "k2"));
+        assert!(desk.spend("u1", "b", "k2", || 21));
         desk.finish("u1", "b", "k2", TicketOutcome::Job { job: "j".into() });
         assert_eq!(desk.take_undo("u1", "s", "b", "n", 10 + UNDO_LIFETIME, any), None, "aged out");
         desk.open("c".into(), ticket(20));
-        assert!(desk.spend("u1", "c", "k3"));
+        assert!(desk.spend("u1", "c", "k3", || 21));
         desk.finish("u1", "c", "k3", TicketOutcome::Job { job: "j".into() });
         assert_eq!(desk.take_undo("u1", "s", "c", "n", 20 + UNDO_LIFETIME - 1, any), Some(offer), "a started job offers it too, until the bound");
     }
@@ -1458,7 +1498,7 @@ mod tests {
         };
         let any = |_: &Value| true;
         desk.open("a".into(), ticket(0, Some(offer.clone())));
-        assert!(desk.spend("u1", "a", "k1"));
+        assert!(desk.spend("u1", "a", "k1", || 21));
         desk.finish("u1", "a", "k1", TicketOutcome::Succeeded { summary: "done".into() });
         // The route checks first and opens last: a review refused in between (the primary unavailable)
         // leaves the offer for the retry.

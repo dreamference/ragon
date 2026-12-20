@@ -1797,13 +1797,20 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
         deadline: Some(deadline),
     };
     let (mut reply, kept) = ask::answer(&model, reference, &server.policy.admin_actions, &question, &history).await;
-    if reply.body.get("dismiss") == Some(&Value::Bool(true)) {
+    if reply.body.get("dismiss") == Some(&Value::Bool(true))
+        || reply.body.get("refused") == Some(&Value::Bool(true))
+        || reply.body.get("needs").is_some()
+    {
         server.admin.conversations.drop_review(&session);
     }
     if reply.status == 200 {
         let review = reply.proposal.clone().map(|proposed| ask::Review {
             id: format!("rv-{}", crate::auth::random_hex(16)),
-            expires_at: now + ask::REVIEW_LIFETIME_S,
+            expires_at: if reply.reissued_from.is_some() {
+                question.pending.as_ref().map_or(now, |source| source.expires_at)
+            } else {
+                now + ask::REVIEW_LIFETIME_S
+            },
             user_id: caller.user_id.clone(),
             node: proposed.node,
             action: proposed.action,
@@ -1818,13 +1825,16 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
         let kept = match (kept, reply.reissued_from.clone()) {
             (said, Some(from)) => {
                 let said = said.unwrap_or_else(|| ask::history_turn(&reply));
-                server.admin.conversations.remember_reissue(&session, &caller.user_id, &question.words, &said, review, &from)
+                server.admin.conversations.remember_reissue(&session, &caller.user_id, &question.words, &said, review, &from, || server.admin.clock.now())
             }
             (Some(said), None) => {
                 server.admin.conversations.remember(&session, &question.words, &said, review);
                 true
             }
-            (None, None) => true,
+            (None, None) => {
+                server.admin.conversations.drop_review(&session);
+                true
+            }
         };
         if !kept {
             return ask::review_ended();
@@ -3659,8 +3669,8 @@ async fn run(
                 // One decision under the conversation lock: the review still held, the ticket spent and the
                 // review ended together, so a discard or a later answer never falls in between (x2-secrev-1473 round 5).
                 match ticket.review.as_deref() {
-                    Some(from) => admin.conversations.spend_review(&session, &caller.user_id, from, || desk.spend(&caller.user_id, id, &nonce)),
-                    None => desk.spend(&caller.user_id, id, &nonce),
+                    Some(from) => admin.conversations.spend_review(&session, &caller.user_id, from, || desk.spend(&caller.user_id, id, &nonce, || admin.clock.now())),
+                    None => desk.spend(&caller.user_id, id, &nonce, || admin.clock.now()),
                 }
             }
         }
@@ -3672,6 +3682,9 @@ async fn run(
             admin.state().forget(&receipt_actor, &nonce);
         }
         if stale {
+            return refuse(StatusCode::CONFLICT, text::ASK_STALE, "ask: stale review", json!({ "refused": "ask_stale" }));
+        }
+        if ask.as_ref().is_some_and(|(_, ticket)| admin.clock.now().saturating_sub(ticket.created) >= ask_actions::TICKET_LIFETIME) {
             return refuse(StatusCode::CONFLICT, text::ASK_STALE, "ask: stale review", json!({ "refused": "ask_stale" }));
         }
         return refuse(StatusCode::CONFLICT, text::ASK_USED, "ask: replay", json!({ "refused": "ask_replay" }));
