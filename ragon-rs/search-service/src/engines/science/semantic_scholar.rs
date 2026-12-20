@@ -366,4 +366,80 @@ mod tests {
                 .is_some_and(|v| v.ends_with(':'))
         );
     }
+
+    #[test]
+    fn url_falls_back_from_given_url_to_paper_id_to_doi_and_else_drops_the_row() {
+        let body = br#"{"data":[
+            {"url":"javascript:x","paperId":"abc-1_Z","title":"id"},
+            {"url":"ftp://x/y","paperId":"a/b","title":"doi","externalIds":{"DOI":"doi:10.1/xyz"}},
+            {"paperId":"bad id","title":"dropped"},
+            {"url":"https://example.org/p","title":"given"}]}"#;
+        let rows = parse_response(body).unwrap();
+        let urls: Vec<_> = rows.iter().map(|r| r.url.as_str()).collect();
+        assert_eq!(
+            urls,
+            [
+                "https://www.semanticscholar.org/paper/abc-1_Z",
+                "https://doi.org/10.1/xyz",
+                "https://example.org/p",
+            ]
+        );
+        assert_eq!(rows[1].doi.as_deref(), Some("10.1/xyz"));
+    }
+
+    #[test]
+    fn blank_titles_are_dropped_and_text_whitespace_is_collapsed() {
+        let body = br#"{"data":[
+            {"paperId":"a","title":"  \n "},
+            {"paperId":"b"},
+            {"paperId":"c","title":" Two \n words ","abstract":"  one\t two\n","venue":"V"},
+            {"paperId":"d","title":"T","abstract":"   ","venue":" Journal \n X "}]}"#;
+        let rows = parse_response(body).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].title, "Two words");
+        assert_eq!(rows[0].content, "one two");
+        assert_eq!(rows[1].content, "Journal X");
+    }
+
+    #[test]
+    fn published_prefers_the_date_then_a_positive_year() {
+        let body = br#"{"data":[
+            {"paperId":"a","title":"A","publicationDate":" 2020-01-02 ","year":1999},
+            {"paperId":"b","title":"B","publicationDate":"  ","year":2015},
+            {"paperId":"c","title":"C","year":0},
+            {"paperId":"d","title":"D","year":-5},
+            {"paperId":"e","title":"E"}]}"#;
+        let rows = parse_response(body).unwrap();
+        let got: Vec<_> = rows.iter().map(|r| r.published.as_deref()).collect();
+        assert_eq!(got, [Some("2020-01-02"), Some("2015"), None, None, None]);
+    }
+
+    #[test]
+    fn blank_author_names_are_skipped_and_no_authors_leaves_the_field_empty() {
+        let body = br#"{"data":[
+            {"paperId":"a","title":"A","authors":[{"name":" X \n Y "},{"name":""},{},{"name":"Z"}]},
+            {"paperId":"b","title":"B","authors":[{"name":"  "}]},
+            {"paperId":"c","title":"C"}]}"#;
+        let rows = parse_response(body).unwrap();
+        assert_eq!(rows[0].author.as_deref(), Some("X Y, Z"));
+        assert_eq!(rows[1].author, None);
+        assert_eq!(rows[2].author, None);
+    }
+
+    #[test]
+    fn error_envelopes_and_malformed_bodies_are_classified() {
+        for code in ["401", "403", "429"] {
+            let body = format!(r#"{{"code":"{code}","message":"Forbidden"}}"#);
+            assert_eq!(
+                parse_response(body.as_bytes()),
+                Err(EngineError::Refused { retry_after: None }),
+                "{code}"
+            );
+        }
+        assert!(matches!(parse_response(b"{}"), Err(EngineError::Parse(m)) if m.contains("data")));
+        assert!(matches!(parse_response(b"<html>"), Err(EngineError::Parse(_))));
+        // A message next to a data array is not an error.
+        let ok = parse_response(br#"{"message":"note","data":[]}"#).unwrap();
+        assert!(ok.is_empty());
+    }
 }
