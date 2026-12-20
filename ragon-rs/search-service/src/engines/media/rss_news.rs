@@ -442,6 +442,165 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod request_and_helper_tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn q(term: &str, lang: &str, range: Option<&str>, pageno: u32) -> Query {
+        Query {
+            q: term.to_string(),
+            categories: vec![Category::News],
+            language: lang.to_string(),
+            time_range: range.map(str::to_string),
+            pageno,
+        }
+    }
+
+    fn pairs(req: Option<RequestBuilder>) -> Vec<(String, String)> {
+        req.expect("request built")
+            .build()
+            .unwrap()
+            .url()
+            .query_pairs()
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect()
+    }
+
+    fn get<'a>(p: &'a [(String, String)], k: &str) -> Option<&'a str> {
+        p.iter().find(|(key, _)| key == k).map(|(_, v)| v.as_str())
+    }
+
+    #[test]
+    fn google_news_request_skips_empty_and_later_pages_and_maps_time_ranges() {
+        let ctx = EngineCtx::new(BTreeMap::new()).unwrap();
+        let g = GoogleNews::new();
+        assert!(g.request(&q("   ", "en", None, 1), &ctx).is_none());
+        assert!(g.request(&q("mars", "en", None, 2), &ctx).is_none());
+        for (range, suffix) in [("day", " when:1d"), ("week", " when:7d"), ("month", " when:30d"), ("year", " when:1y")] {
+            let p = pairs(g.request(&q(" mars ", "en", Some(range), 1), &ctx));
+            assert_eq!(get(&p, "q"), Some(format!("mars{suffix}").as_str()));
+        }
+        let p = pairs(g.request(&q("mars", "en", Some("decade"), 0), &ctx));
+        assert_eq!(get(&p, "q"), Some("mars"));
+    }
+
+    #[test]
+    fn google_news_request_derives_hl_gl_ceid_from_language() {
+        let ctx = EngineCtx::new(BTreeMap::new()).unwrap();
+        let g = GoogleNews::new();
+        let p = pairs(g.request(&q("x", "pt-br", None, 1), &ctx));
+        assert_eq!(get(&p, "hl"), Some("pt-BR"));
+        assert_eq!(get(&p, "gl"), Some("BR"));
+        assert_eq!(get(&p, "ceid"), Some("BR:pt"));
+        let p = pairs(g.request(&q("x", "all", None, 1), &ctx));
+        assert_eq!(get(&p, "hl"), Some("en-US"));
+        assert_eq!(get(&p, "ceid"), Some("US:en"));
+    }
+
+    #[test]
+    fn google_locale_falls_back_to_language_default_region() {
+        assert_eq!(google_locale("de"), ("de".into(), "DE".into()));
+        assert_eq!(google_locale("uk"), ("uk".into(), "UA".into()));
+        assert_eq!(google_locale("ja"), ("ja".into(), "JP".into()));
+        assert_eq!(google_locale("sw"), ("sw".into(), "US".into()));
+        assert_eq!(google_locale("en_gb"), ("en".into(), "GB".into()));
+        // A region that is not two letters is ignored.
+        assert_eq!(google_locale("fr-123"), ("fr".into(), "FR".into()));
+        assert_eq!(google_locale("fr-F1"), ("fr".into(), "FR".into()));
+        assert_eq!(google_locale(""), ("en".into(), "US".into()));
+    }
+
+    #[test]
+    fn bing_news_request_sets_setlang_and_interval_only_when_known() {
+        let ctx = EngineCtx::new(BTreeMap::new()).unwrap();
+        let b = BingNews::new();
+        assert!(b.request(&q("", "en", None, 1), &ctx).is_none());
+        assert!(b.request(&q("mars", "en", None, 3), &ctx).is_none());
+        for (range, interval) in [("day", "interval=\"7\""), ("week", "interval=\"8\""), ("month", "interval=\"9\"")] {
+            let p = pairs(b.request(&q("mars", "de-DE", Some(range), 1), &ctx));
+            assert_eq!(get(&p, "qft"), Some(interval));
+            assert_eq!(get(&p, "setlang"), Some("de"));
+            assert_eq!(get(&p, "format"), Some("rss"));
+        }
+        // Bing has no year window; "auto" language sends no setlang.
+        let p = pairs(b.request(&q("mars", "auto", Some("year"), 1), &ctx));
+        assert_eq!(get(&p, "qft"), None);
+        assert_eq!(get(&p, "setlang"), None);
+    }
+
+    #[test]
+    fn unwrap_bing_redirect_extracts_target_only_from_bing_apiclick() {
+        assert_eq!(
+            unwrap_bing_redirect("https://www.bing.com/news/apiclick.aspx?ref=x&url=https%3a%2f%2fexample.org%2fa%3fb%3d1"),
+            Some("https://example.org/a?b=1".to_string())
+        );
+        // Target that is not http(s) is not used; the redirect URL itself is then kept.
+        let r = unwrap_bing_redirect("https://bing.com/apiclick.aspx?url=javascript%3Aalert(1)").unwrap();
+        assert!(r.starts_with("https://bing.com/apiclick.aspx"));
+        // A look-alike host is never unwrapped.
+        let r = unwrap_bing_redirect("https://notbing.com/apiclick.aspx?url=https%3A%2F%2Fevil.example%2F").unwrap();
+        assert!(r.starts_with("https://notbing.com/"));
+        // Plain link passes through; garbage and non-http schemes are dropped.
+        assert_eq!(unwrap_bing_redirect(" https://example.org/x "), Some("https://example.org/x".into()));
+        assert_eq!(unwrap_bing_redirect("not a url"), None);
+        assert_eq!(unwrap_bing_redirect("ftp://example.org/x"), None);
+    }
+
+    #[test]
+    fn percent_decode_handles_utf8_invalid_and_truncated_escapes() {
+        assert_eq!(percent_decode("plain"), "plain");
+        assert_eq!(percent_decode("caf%C3%A9"), "café");
+        assert_eq!(percent_decode("a%2fb%2Fc"), "a/b/c");
+        assert_eq!(percent_decode("100%zz"), "100%zz");
+        assert_eq!(percent_decode("%4"), "%4");
+        // Invalid UTF-8 becomes the replacement character instead of panicking.
+        assert_eq!(percent_decode("x%FFy"), "x\u{FFFD}y");
+    }
+
+    #[test]
+    fn decode_rss_accepts_rss_channel_feed_and_rejects_other_documents() {
+        assert!(decode_rss(b"<RSS version=\"2.0\"></RSS>", "t").is_ok());
+        assert!(decode_rss(b"<channel></channel>", "t").is_ok());
+        assert!(decode_rss(b"<feed xmlns=\"http://www.w3.org/2005/Atom\"></feed>", "t").is_ok());
+        let err = decode_rss(b"{\"error\":\"rate limited\"}", "bing news").unwrap_err();
+        assert!(matches!(&err, EngineError::Parse(m) if m.contains("bing news")));
+        // The marker is only looked for in the first 4096 bytes.
+        let late = format!("{}<rss>", " ".repeat(5000));
+        assert!(decode_rss(late.as_bytes(), "t").is_err());
+    }
+
+    #[test]
+    fn rss_items_and_tags_ignore_lookalike_tags_and_handle_cdata_and_selfclosing() {
+        let xml = "<rss><itemx>no</itemx><item a=\"1\"><title><![CDATA[A & <b>]]></title><link>l1</link></item>\
+<item><title>B &amp; C</title><source /><x/></item><item><title>unterminated";
+        let items = rss_items(xml);
+        assert_eq!(items.len(), 2);
+        assert_eq!(rss_tag(items[0], "title").as_deref(), Some("A & <b>"));
+        assert_eq!(rss_tag(items[1], "title").as_deref(), Some("B & C"));
+        assert_eq!(rss_tag(items[1], "source").as_deref(), Some(""));
+        assert_eq!(rss_tag(items[1], "link"), None);
+        // Without the space the tag is not recognised as open (documents current behaviour).
+        assert_eq!(rss_tag(items[1], "x"), None);
+        // <linkage> must not match <link>.
+        assert_eq!(rss_tag("<linkage>z</linkage>", "link"), None);
+    }
+
+    #[test]
+    fn google_news_parse_keeps_title_when_stripping_source_suffix_would_empty_it() {
+        let xml = "<rss><channel><item><title>Reuters</title><link>https://example.org/1</link><source>Reuters</source></item>\
+<item><title>Story - Reuters</title><link>https://example.org/2</link><source>Reuters</source></item>\
+<item><title>No link</title></item>\
+<item><title>Bad scheme</title><link>javascript:alert(1)</link></item>\
+<item><title></title><link>https://example.org/3</link></item></channel></rss>";
+        let hits = GoogleNews::parse(xml.as_bytes()).unwrap();
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].title, "Reuters");
+        assert_eq!(hits[1].title, "Story");
+        assert_eq!(hits[1].author.as_deref(), Some("Reuters"));
+    }
+}
+
 #[allow(unexpected_cfgs)]
 #[cfg(all(test, engine_media))]
 mod integrated_rss_router_tests {
