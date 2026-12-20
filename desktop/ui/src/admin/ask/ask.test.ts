@@ -119,8 +119,22 @@ describe("Ask session limits (18.2)", () => {
     const turn = session.snapshot().turns[0];
     expect(turn.withheld).toBe(false);
     expect(turn.proposal).toBe("open");
-    expect(looksSecret(`Wipe node ${pairedNode.toUpperCase()}`)).toBe(false);
-    expect(screenText(pairedNode)).toEqual({ text: pairedNode, withheld: false, cut: false });
+    expect(looksSecret(`Wipe node ${pairedNode.toUpperCase()}`, [pairedNode])).toBe(false);
+  });
+
+  it("withholds a bare UUID-shaped word that is not the proposal's own target (a pasted password, a reply)", async () => {
+    const other = "11111111-2222-4333-8444-555555555555";
+    expect(looksSecret(pairedNode)).toBe(true);
+    expect(screenText(pairedNode).withheld).toBe(true);
+    expect(screenText(other, [pairedNode]).withheld).toBe(true);
+    expect(looksSecret(`Wipe ${pairedNode} ${other}`, [pairedNode])).toBe(true);
+    const reply: AskReply = { kind: "proposal", text: `Review the removal of ${other}.`,
+      proposal: { action: "node.remove", node: "primary", inputs: { name: pairedNode, wipe: true } } };
+    const session = new AskSession(port(reply).port);
+    expect(session.send(pairedNode, { ...context, area: "nodes" })).toBe("secret");
+    expect(session.send("Wipe this node.", { ...context, area: "nodes" })).toBe("sent");
+    await session.idle();
+    expect(session.snapshot().turns[0].withheld).toBe(true);
   });
 
   it.each([`token is ${pairedNode}`, `token=${pairedNode}`, `api key: ${pairedNode}`, "568a35453bf54324819f05730b081032",
