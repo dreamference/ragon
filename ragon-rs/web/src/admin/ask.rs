@@ -1975,6 +1975,8 @@ fn proposed(reference: &Reference, catalogue: &AdminCatalogue, propose: &Value) 
 /// before the first dot of its id ("forge" for forge.on). Only then can a bare "it" mean that subject.
 fn last_turn_speaks_of(history: &[(String, String)], action: &str) -> bool {
     let subject = action.split('.').next().unwrap_or(action).to_lowercase();
+    // A plural subject ("images") is also spoken of in the singular ("image generation").
+    let subject = subject.strip_suffix('s').filter(|stem| stem.len() > 2).unwrap_or(&subject).to_string();
     history.last().is_some_and(|(question, answer)| format!("{question} {answer}").to_lowercase().contains(&subject))
 }
 
@@ -3521,6 +3523,11 @@ mod tests {
         let (reply, kept) = answer(&Canned(Ok(guessed.to_string())), reference, &catalogue, &q, &unrelated).await;
         assert!(reply.proposal.is_none() && reply.body["clarify"].is_string(), "{}", reply.body);
         assert!(kept.is_some());
+        // The antecedent may use the singular of a plural subject: "image generation" is the subject of images.stop.
+        let stop = r#"{"answer":"I can propose stopping it.","propose":{"action":"images.stop","node":"node-1","inputs":{}}}"#;
+        let images = vec![("Is image generation running?".to_string(), "Yes, image generation is on.".to_string())];
+        let (reply, _) = answer(&Canned(Ok(stop.to_string())), reference, &catalogue, &question("dashboard", "Stop it."), &images).await;
+        assert!(reply.proposal.is_some(), "{}", reply.body);
         // On a page of one subject "it" is that subject: the model decides.
         let (reply, _) = answer(&Canned(Ok(guessed.to_string())), reference, &catalogue, &question("forge", "Turn it on."), &[]).await;
         assert!(reply.proposal.is_some(), "{}", reply.body);
