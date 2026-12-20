@@ -98,18 +98,19 @@ async fn a_bound_chats_message_becomes_a_turn_on_the_account_it_is_bound_to() {
     assert_eq!(frame["params"]["input"][0]["text"], "Clean the build folder");
 }
 
-/// Another account's binding key (minted by the real accounts service) must be told it is refused:
-/// `ragon chat` reads a 403 on the socket as "this `ragon web` serves another account", tells the hub
-/// once and stops retrying; its chat gets the one-a-day notice. The real web server answers such a
-/// key on `/ws` with the same 401 as no key (AUTH §14.6, auth_login.rs pins it), so the link never
-/// sees a 403 and retries every second.
+/// Another account's binding key (minted by the real accounts service) is refused by the real web
+/// server on `/ws` with the same 401 as no key (AUTH §14.6, auth_login.rs pins it: the answer must not
+/// tell a key of another account from a made-up one). So the link reports "refused the bridge", never
+/// success, and the app-server hears nothing from it.
 #[tokio::test(flavor = "multi_thread")]
-async fn another_accounts_binding_key_is_told_it_is_refused_not_retried_as_unreachable() {
+async fn another_accounts_binding_key_is_refused_like_a_made_up_one_and_reaches_nothing() {
     if !enabled() {
         return;
     }
-    let fx = fixture("other", "alice").await;
+    let mut fx = fixture("other", "alice").await;
     let bob = fx.link("bob");
     let refused = tokio::time::timeout(Duration::from_secs(20), bob.web_request("GET", "/api/chat/settings", None)).await.expect("bob's request never answered").unwrap_err();
-    assert!(refused.contains(FORBIDDEN_ERROR), "bob's key on alice's home: {refused}");
+    assert!(refused.contains("refused the bridge") && refused.contains("401"), "bob's key on alice's home: {refused}");
+    assert!(!refused.contains(FORBIDDEN_ERROR), "the server must not tell another account's key from a made-up one: {refused}");
+    assert!(tokio::time::timeout(Duration::from_secs(2), fx.frames.recv()).await.is_err(), "the app-server heard bob's link");
 }
