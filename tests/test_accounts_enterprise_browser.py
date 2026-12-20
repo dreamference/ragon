@@ -13,9 +13,12 @@ like tests/test_accounts_signin_browser.py (RAGON_E2E_RAGON, RAGON_E2E_PLAYWRIGH
 RAGON_E2E_REQUIRE=1). The release gate runs it as the `keycloak-browser` suite of
 scripts/release_check_suites.py.
 
-To see the test fail on a faulty page, set RAGON_E2E_PAGE_FAULT to `no-redirect` (the page does not
-send the browser to the provider) or `no-handoff` (the page does not fetch the waiting session): the
-served `/signin.js` is then changed in the browser, and the change must find its text in the page.
+To see the test fail on a faulty page, set RAGON_E2E_PAGE_FAULT to `no-redirect` (the shipped page
+does not send the browser to the provider) or `no-handoff` (it asks for the waiting session at a wrong
+address). The fault is made in the shipped `ragon-rs/web/static/login.js` itself: its flow line is
+replaced, byte for byte and at the same length, in a private copy of the `ragon` binary that embeds
+it, and the test serves that copy. A line that is not found exactly once in the source and in the
+binary fails the run, so a changed page cannot silently test nothing.
 """
 
 import json
@@ -47,13 +50,12 @@ pytestmark = [*browser_marks, pytest.mark.keycloak_container]
 
 DRIVER = Path(__file__).with_name("enterprise_signin_driver.js")
 SESSION_KEY = "ragon.session"
-# What the shipped page does at each of the two steps, and the change that removes it.
+# The flow lines of the shipped page (ragon-rs/web/static/login.js) and what replaces each, of the same length.
+LOGIN_JS = Path(__file__).resolve().parent.parent / "ragon-rs" / "web" / "static" / "login.js"
+REDIRECT = "location.href = r.body.authorization_url;"
 FAULTS = {
-    "no-redirect": ("location.href = r.body.authorization_url;", ""),
-    "no-handoff": (
-        'post("/auth/enterprise/session")',
-        'Promise.resolve({ ok: false, body: { error: "refused" } })',
-    ),
+    "no-redirect": (REDIRECT, "void r.body.authorization_url;".ljust(len(REDIRECT))),
+    "no-handoff": ('post("/auth/enterprise/session")', 'post("/auth/enterprise/sessiox")'),
 }
 
 
@@ -88,8 +90,9 @@ class Stack:
         home = tmp_path / "home"
         home.mkdir()
         env = dict(os.environ, HOME=str(home))
+        accounts_port = str(self.service.server_address[1])
         self.web = subprocess.Popen(
-            [RAGON, "web", "serve", "--port", str(self.port), "--accounts-port", str(self.service.server_address[1])],
+            [self.faulty_binary(tmp_path), "web", "serve", "--port", str(self.port), "--accounts-port", accounts_port],
             env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )  # fmt: skip
         deadline = time.time() + 30
@@ -101,19 +104,22 @@ class Stack:
                 break
             except OSError:
                 time.sleep(0.3)
-        self.signin_js = self.faulty_page()
 
-    def faulty_page(self):
+    @staticmethod
+    def faulty_binary(tmp_path):
+        """The binary to serve: the candidate itself, or a copy whose shipped page has the fault."""
         fault = os.environ.get("RAGON_E2E_PAGE_FAULT", "")
         if not fault:
-            return ""
-        old, new = FAULTS[fault]
-        with urllib.request.urlopen(self.base + "/signin.js", timeout=10) as served:
-            page = served.read().decode()
-        assert old in page, f"the fault {fault} does not find its text in the served page"
-        path = self.tmp / "signin-faulty.js"
-        path.write_text(page.replace(old, new, 1))
-        return str(path)
+            return RAGON
+        old, new = (text.encode() for text in FAULTS[fault])
+        assert len(old) == len(new)
+        assert LOGIN_JS.read_bytes().count(old) == 1, f"{fault}: its line is not once in login.js"
+        binary = Path(RAGON).read_bytes()
+        assert binary.count(old) == 1, f"{fault}: its line is not once in the binary's page"
+        copy = tmp_path / "ragon-faulty"
+        copy.write_bytes(binary.replace(old, new))
+        copy.chmod(0o755)
+        return str(copy)
 
     def close(self):
         self.web.terminate()
@@ -127,7 +133,6 @@ class Stack:
             KEYCLOAK_USER=user,
             KEYCLOAK_PASSWORD=self.node.passwords[user],
             NODE_PATH=str(Path(PLAYWRIGHT_DIR) / "node_modules"),
-            SIGNIN_JS=self.signin_js,
             **extra,
         )
         done = subprocess.run(

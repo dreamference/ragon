@@ -4,10 +4,8 @@
 //   action "company": NAME (first sign-in only: the username to choose)
 //   action "link": BEARER (an access token) and LOCAL_PASSWORD; the page's own origin starts the link,
 //     as the signed-in person's browser would, and the person signs in again at the provider
-//   SIGNIN_JS (optional): a file served instead of /signin.js, to try a faulty page.
 // Prints one JSON object on the last line.
 const { chromium } = require("playwright");
-const fs = require("fs");
 const env = process.env;
 const SECTIONS = ["signin", "first", "device", "authorize", "done"];
 const visible = (page) =>
@@ -22,9 +20,6 @@ const text = (page, sel) => page.evaluate((s) => (document.querySelector(s) || {
   page.on("response", (r) => {
     if (r.url().startsWith(env.BASE + "/auth/enterprise/")) out.net.push(r.request().method() + " " + r.url().replace(env.BASE, "").split("?")[0] + " " + r.status());
   });
-  if (env.SIGNIN_JS) {
-    await page.route("**/signin.js", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: fs.readFileSync(env.SIGNIN_JS, "utf8") }));
-  }
   const atProvider = async () => {
     // Keycloak sometimes drops the first submit of a freshly started container: the form comes back
     // empty with its error. One more try is made, and counted in `out.providerTries`.
