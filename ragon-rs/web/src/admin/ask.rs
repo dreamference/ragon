@@ -1566,6 +1566,18 @@ fn named_nodes<'a>(question: &'a Question) -> Vec<&'a str> {
     question.fleet.iter().filter(|node| mentions(&question.words, &node.id) || mentions(&question.words, &node.name)).map(|node| node.id.as_str()).collect()
 }
 
+/// Recognize a removal before resolving its target. An unresolved command is still a command.
+fn removal_operand(words: &str) -> Option<(&str, bool)> {
+    let words = words.strip_prefix("please ").unwrap_or(words);
+    let words = words.strip_prefix("remove this group, then ").unwrap_or(words);
+    let (verb, operand) = words.split_once(' ').unwrap_or((words, ""));
+    match verb {
+        "wipe" => Some((operand, true)),
+        "remove" => Some((operand, false)),
+        _ => None,
+    }
+}
+
 /// A removal needs an affirmative command with one complete target. "This node" is the view,
 /// and extra mentions in a sentence never identify the target or supply a wipe switch.
 fn removal_request(question: &Question) -> Option<(&FleetNode, bool)> {
@@ -1574,10 +1586,7 @@ fn removal_request(question: &Question) -> Option<(&FleetNode, bool)> {
         return None;
     }
     let words = normal_words(raw);
-    let words = words.strip_prefix("please ").unwrap_or(&words);
-    let words = words.strip_prefix("remove this group, then ").unwrap_or(words);
-    let (operand, wipe) = words.strip_prefix("wipe ").map(|operand| (operand, true))
-        .or_else(|| words.strip_prefix("remove ").map(|operand| (operand, false)))?;
+    let (operand, wipe) = removal_operand(&words)?;
     let explicit_wipe = (!wipe).then(|| operand.strip_suffix(" and wipe it")).flatten();
     let keep_data = (!wipe).then(|| operand.strip_suffix(" and keep its data").or_else(|| operand.strip_suffix(" without wiping"))).flatten();
     let operands = [(Some(operand), wipe), (explicit_wipe, true), (keep_data, false)];
@@ -2204,6 +2213,40 @@ fn node_removal_history_turn(question: &Question, reply: &Reply) -> String {
     kept
 }
 
+#[derive(PartialEq, Eq)]
+enum ClarificationReplyIntent {
+    Cancel,
+    AskAgain,
+    Label,
+}
+
+/// Classify conversational replies before consulting any offered labels.
+fn clarification_reply_intent(question: &Question, words: &str) -> ClarificationReplyIntent {
+    static CONVERSATIONAL: OnceLock<regex::Regex> = OnceLock::new();
+    let pattern = CONVERSATIONAL.get_or_init(|| {
+        regex::Regex::new(concat!(
+            r"^(?:please )?(?:",
+            r"(?P<cancel>(?:cancel|dismiss|abort|stop|forget|drop)(?: (?:it|this|that|(?:the |this |that |my )?(?:review|request|action|wipe|removal)))?|scratch that|never ?mind)$|",
+            r"(?:cancel|dismiss|abort|stop|forget|drop|scratch that|never ?mind)\b|",
+            r"(?:no|nope|nah|don't|don’t|do not|not now|not yet|decline)\b|",
+            r"(?:i|we|let's|let’s) |",
+            r"(?:leave|keep) (?:it|this|that|them|things)\b|",
+            r"(?:yes|yeah|yep|okay|ok)\b|",
+            r"(?:who|what|when|where|why|which|how|any|is|are|was|were|can|could|would|should|will|do|does|did|show|list|tell|explain|describe) )",
+        )).expect("pattern")
+    });
+    let matched = pattern.captures(words);
+    let question_mark = question.words.contains('?');
+    if !question_mark && matched.as_ref().is_some_and(|matched| matched.name("cancel").is_some()) {
+        ClarificationReplyIntent::Cancel
+    } else if question_mark || matched.is_some() || removal_operand(words).is_some()
+        || confirms_by_words(&question.words) || forced_refusal(&question.words, false, question.pending.is_some()).is_some() {
+        ClarificationReplyIntent::AskAgain
+    } else {
+        ClarificationReplyIntent::Label
+    }
+}
+
 /// The Nodes page supplies the target of an explicit "this node" request. An explicit request
 /// for the other node needs its name in the following turn (row 69).
 fn node_removal_reply(reference: &Reference, catalogue: &AdminCatalogue, question: &Question, history: &[(String, String)]) -> Option<Reply> {
@@ -2230,18 +2273,13 @@ fn node_removal_reply(reference: &Reference, catalogue: &AdminCatalogue, questio
         }
         (question, member, wipe)
     } else if let Some(offered) = offered {
-        static NON_SELECTION: OnceLock<regex::Regex> = OnceLock::new();
-        let non_selection = NON_SELECTION.get_or_init(|| {
-            regex::Regex::new(concat!(
-                r"(?i)^\s*(?:please\s+)?(?:",
-                r"(?:cancel|dismiss|abort|stop|forget|drop|scratch that|never mind|nevermind)\b|",
-                r"(?:no|nope|nah|don't|don’t|do not|not now|not yet|decline|i refuse|i disagree|i don't|i don’t|i do not)\b|",
-                r"(?:yes|yeah|yep|okay|ok)\b|",
-                r"(?:who|what|when|where|why|which|how|is|are|was|were|can|could|would|should|will|do|does|did|show|list|tell|explain|describe)\s+)",
-            )).expect("pattern")
-        });
-        if question.words.contains('?') || confirms_by_words(&question.words) || non_selection.is_match(&question.words) || forced_refusal(&question.words, false, question.pending.is_some()).is_some() {
+        let intent = clarification_reply_intent(question, &words);
+        if intent != ClarificationReplyIntent::Label {
             let mut reply = clarify(PICK_OTHER);
+            if intent == ClarificationReplyIntent::Cancel {
+                // A stale or omitted client card id must not leave the server's review confirmable.
+                reply.body["dismiss"] = json!(true);
+            }
             if reply.body["refused"] == true {
                 let summary = field(&reply.body, "summary");
                 reply.body["summary"] = json!(format!("{summary}\n{PICK_OTHER}"));
@@ -2494,6 +2532,7 @@ mod tests {
         let mut q = question("nodes", "Please remove this node.");
         q.node = "node-2".into();
         q.last_nodes_view = Some(q.node.clone());
+        q.fleet.push(FleetNode { id: "node-3".into(), name: q.words.clone(), primary: false });
         let mut original = q.clone();
         original.words = "Wipe the other node.".into();
         let reply = node_removal_reply(reference(), &catalogue(), &original, &[]).unwrap();
@@ -2504,16 +2543,33 @@ mod tests {
 
     #[test]
     fn other_node_clarification_asks_again_on_non_selection_replies() {
-        let mut q = question("nodes", "Wipe the other node.");
-        let reply = node_removal_reply(reference(), &catalogue(), &q, &[]).unwrap();
-        let history = [(q.words.clone(), node_removal_history_turn(&q, &reply))];
-        q.last_nodes_view = Some(q.node.clone());
-        for words in ["Cancel that review.", "What is running?", "How many nodes are paired", "No, thanks."] {
+        for words in ["Cancel that review.", "What is running?", "How many nodes are paired", "No, thanks.", "Leave it alone.", "Any nodes offline"] {
+            let mut q = question("nodes", "Wipe the other node.");
+            q.last_nodes_view = Some(q.node.clone());
+            q.fleet[1].name = words.into();
+            let reply = node_removal_reply(reference(), &catalogue(), &q, &[]).unwrap();
+            let history = [(q.words.clone(), node_removal_history_turn(&q, &reply))];
+
             q.words = words.into();
             let reply = node_removal_reply(reference(), &catalogue(), &q, &history).expect("a question back");
             assert!(reply.proposal.is_none(), "{words}");
             assert!(reply.body["clarify"].as_str().is_some_and(|text| text.contains("Nodes list")), "{words}");
         }
+    }
+
+    #[test]
+    fn other_node_clarification_asks_again_on_ambiguous_removal() {
+        let mut q = question("nodes", "Wipe the other node.");
+        q.last_nodes_view = Some(q.node.clone());
+        q.fleet[1].name = "Studio North".into();
+        q.fleet.push(FleetNode { id: "node-3".into(), name: "Studio North".into(), primary: false });
+        let reply = node_removal_reply(reference(), &catalogue(), &q, &[]).unwrap();
+        let history = [(q.words.clone(), node_removal_history_turn(&q, &reply))];
+
+        q.words = "Remove Studio North.".into();
+        let reply = node_removal_reply(reference(), &catalogue(), &q, &history).unwrap();
+        assert!(reply.proposal.is_none());
+        assert_eq!(reply.body["clarify"], PICK_OTHER);
     }
 
     #[test]
