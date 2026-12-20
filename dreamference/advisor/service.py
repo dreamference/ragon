@@ -13,7 +13,7 @@ from dreamference.advisor.system import TEXT_TARGET
 OFF_HINT = "ragon-admin advisor text-only off"
 
 
-PREVIEW_NOTE = "Preview: the Advisor is off by default and still being tuned; answers may be slow. Remove it any time: ragon-admin advisor remove."
+PREVIEW_NOTE = "Preview: the Advisor is on by default once set up and still being tuned; answers may be slow. Remove it any time: ragon-admin advisor remove."
 
 
 class AdvisorService:

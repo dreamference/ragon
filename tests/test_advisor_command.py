@@ -100,7 +100,8 @@ def test_status_before_and_after_setup(env, capsys):
     out = capsys.readouterr().out
     assert "not set up" in out and "Preview" in out
     run(env, "setup", "--half", "1", "--peer", "p")
-    assert "Preview" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "Preview" in out and "on by default" in out and "off by default" not in out
     assert run(env, "status") == 0
     out = capsys.readouterr().out
     assert "Advisor (Preview)" in out
