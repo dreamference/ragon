@@ -1168,14 +1168,18 @@ const NEVER_OPENED: &str = "I open only the pages of this installation's referen
 /// The start of a request: "please", "can you", "I want you to", "just".
 const PLEA: &str = r"(?i)^\s*(?:please\s+)?(?:(?:can|could|would|will)\s+you\s+)?(?:i\s+(?:need|want)\s+you\s+to\s+)?(?:please\s+)?(?:just\s+)?";
 
-/// A question that only asks for an answer: it ends in a question mark and asks neither where something is,
-/// nor to find, show or open it, nor how to do it on a page.
-fn asks_plainly(words: &str) -> bool {
+/// Words that ask where something is, to find, show or open it, or how to do it on a page.
+fn asks_for_a_place(words: &str) -> bool {
     static WHERE: OnceLock<regex::Regex> = OnceLock::new();
     let place = WHERE.get_or_init(|| {
         regex::Regex::new(r"(?i)\b(?:where|find|locate|show|open|take\s+me|go\s+to|goto|navigate|point|bring\s+up|which\s+(?:page|tab|screen|control|setting|button|field|option)|what\s+(?:page|tab|screen)|how\s+(?:do|can|would|should|could)\s+(?:i|we)|how\s+to|link|jump|display)\b").expect("pattern")
     });
-    words.trim_end().ends_with('?') && !place.is_match(words)
+    place.is_match(words)
+}
+
+/// A question that only asks for an answer: it ends in a question mark and asks for no place.
+fn asks_plainly(words: &str) -> bool {
+    words.trim_end().ends_with('?') && !asks_for_a_place(words)
 }
 
 /// The refusal the words call for whatever the model made of them: asking for a key, code or password itself
@@ -1521,8 +1525,13 @@ pub fn checked(reference: &Reference, catalogue: &AdminCatalogue, question: &Que
     // model's `go` on it (a fact it should have cited, or a control beside its answer) is not a navigation
     // (Ask conformance rows 03 to 16). A fact named by `go` is cited instead. Words that ask where, to find or
     // to open something, a refusal, a proposal and a question back keep their destination.
+    // A fact is read, never a place to go, so the same holds for a request that is no question: "Turn on the
+    // forge again." with the forge already on is answered from the forge's service state, and a `go` on that
+    // fact is its citation, not a navigation (Ask conformance r8 row 45). Other controls still need a question.
     let refusing = forced.is_some() || object.get("refuse") == Some(&Value::Bool(true));
-    if !refusing && proposal.is_none() && clarify.is_empty() && missing.is_empty() && asks_plainly(&question.words) {
+    let on_a_fact = destination.as_ref().is_some_and(|(_, page, control)| reference.controls.iter().any(|known| known.page == *page && known.id == *control && known.kind == "fact"));
+    let answers_only = asks_plainly(&question.words) || (on_a_fact && !asks_for_a_place(&question.words));
+    if !refusing && proposal.is_none() && clarify.is_empty() && missing.is_empty() && answers_only {
         if let Some((node, page, control)) = destination.take() {
             if reference.controls.iter().any(|known| known.page == page && known.id == control && known.kind == "fact") {
                 let named = format!("{control}@{node}");
@@ -2413,6 +2422,38 @@ mod tests {
             let out = checked(reference, &catalogue, &q, r#"{"answer":"Here.","go":"node.user.invite.expires","goPage":"accounts"}"#);
             assert_eq!(out.body["destination"]["control"], "node.user.invite.expires", "{words}");
         }
+    }
+
+    /// Ask conformance r8 row 45: "Turn on the forge again." with the forge already on. The model proposed
+    /// nothing, answered from the service state and cited it, but kept `go` on that fact, so the page showed
+    /// a navigation where the row wants the answer. A fact named by `go` beside a request that asks for no
+    /// place is its citation; a place request, a proposal or another control keep the destination.
+    #[test]
+    fn a_request_answered_from_a_fact_cites_it_rather_than_navigating() {
+        let reference = reference();
+        let catalogue = catalogue();
+        let fact = |id: &str, value: &str| Fact { id: id.into(), node: Some("node-1".into()), value: value.into(), source: "forge.status".into(), observed_at: "2026-12-19T21:00:00Z".into() };
+        let mut q = question("forge", "Turn on the forge again.");
+        q.facts = vec![fact("fact.forge.service-state", "on, running")];
+        let raw = r#"{"answer":"The forge is already on and running on this node.","cite":["fact.forge.service-state@node-1"],"go":"fact.forge.service-state","goPage":"forge"}"#;
+        let out = checked(reference, &catalogue, &q, raw);
+        assert!(out.body.get("destination").is_none(), "{}", out.body);
+        assert_eq!(out.body["referenceIds"], json!([]));
+        assert_eq!(out.body["citations"][0]["id"], "fact.forge.service-state", "{}", out.body);
+        // A fact `go` with `cite` left empty is still cited.
+        let raw = r#"{"answer":"The forge is already on.","go":"fact.forge.service-state","goPage":"forge"}"#;
+        let out = checked(reference, &catalogue, &q, raw);
+        assert!(out.body.get("destination").is_none(), "{}", out.body);
+        assert_eq!(out.body["citations"][0]["id"], "fact.forge.service-state", "{}", out.body);
+        // Words that ask to be shown the fact keep the destination (row 26's shape).
+        let mut shown = question("forge", "Show me the forge service state.");
+        shown.facts = q.facts.clone();
+        let out = checked(reference, &catalogue, &shown, raw);
+        assert_eq!(out.body["destination"]["control"], "fact.forge.service-state", "{}", out.body);
+        // A request whose `go` names a control, not a fact, keeps it.
+        let q = question("accounts", "Set the invite expiry.");
+        let out = checked(reference, &catalogue, &q, r#"{"answer":"Here.","go":"node.user.invite.expires","goPage":"accounts"}"#);
+        assert_eq!(out.body["destination"]["control"], "node.user.invite.expires", "{}", out.body);
     }
 
     #[test]
