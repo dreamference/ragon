@@ -31,7 +31,7 @@ def _check_script() -> str:
     raise AssertionError("the release has no asset check step")
 
 
-def _run_step(tmp_path: Path, names: list[str], prerelease: str) -> subprocess.CompletedProcess:
+def _run_step(tmp_path: Path, names: list[str], prerelease: str, windows: str = "true") -> subprocess.CompletedProcess:
     (tmp_path / "source").mkdir()
     (tmp_path / "source" / "scripts").symlink_to(ROOT / "scripts")
     artifacts = tmp_path / "artifacts"
@@ -54,7 +54,7 @@ def _run_step(tmp_path: Path, names: list[str], prerelease: str) -> subprocess.C
         "GITHUB_REPOSITORY": "x/y",
         "SKIP_RELEASE_NOTES": "false",
         "PRERELEASE": prerelease,
-        "BUILD_WINDOWS": "true",
+        "BUILD_WINDOWS": windows,
     }
     return subprocess.run(
         ["bash", "-e", "-c", _check_script()], cwd=tmp_path, env=env, capture_output=True, text=True
@@ -73,5 +73,5 @@ def test_a_release_carrying_the_archive_passes_the_check(tmp_path):
 
 
 def test_a_build_without_windows_does_not_expect_it(tmp_path):
-    done = _run_step(tmp_path, [MAC_ENGINE], prerelease="true")
+    done = _run_step(tmp_path, [MAC_ENGINE], prerelease="true", windows="false")
     assert SIDECARS not in done.stdout
