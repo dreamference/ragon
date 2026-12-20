@@ -335,9 +335,37 @@ def test_image_search_port_option_starts_the_8768_service(tmp_path, monkeypatch)
         def server_close(self):
             return None
 
+    monkeypatch.setattr(siglip_onnx_server.os, "_exit", lambda code: None)
     monkeypatch.setattr(siglip_onnx_server, "serve", lambda *a: _Stop())
     ports = []
     monkeypatch.setattr(image_search_service, "serve", lambda port=0, **kw: ports.append(port))
     argv = ["--model-dir", str(tmp_path), "--image-search-port", "8768"]
     assert siglip_onnx_server.main(argv) == 0
     assert ports == [8768]
+
+
+def test_the_daemon_exits_when_the_embedder_dies(tmp_path, monkeypatch) -> None:
+    """The 8768 service must not outlive a dead 9100 embedder (launchd restarts the daemon)."""
+    from dreamference.chat import image_search_service
+
+    for name in ("text_model.onnx", "vision_model.onnx", "tokenizer.json"):
+        (tmp_path / name).write_bytes(b"x")
+    monkeypatch.setattr(siglip_onnx_server.OnnxSiglipBackend, "load", lambda *a: object())
+    exits = []
+    died = threading.Event()
+
+    class _Dying:
+        def serve_forever(self):
+            return None
+
+        def server_close(self):
+            return None
+
+    monkeypatch.setattr(siglip_onnx_server, "serve", lambda *a: _Dying())
+    monkeypatch.setattr(
+        siglip_onnx_server.os, "_exit", lambda code: (exits.append(code), died.set())
+    )
+    monkeypatch.setattr(image_search_service, "serve", lambda port=0, **kw: died.wait(5))
+    argv = ["--model-dir", str(tmp_path), "--image-search-port", "8768"]
+    assert siglip_onnx_server.main(argv) == 0
+    assert exits == [1]

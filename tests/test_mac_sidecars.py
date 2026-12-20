@@ -360,7 +360,13 @@ def test_images_status_checks_that_8768_answers():
         return False
 
     down = MacSidecars.status_lines(run, PlatformCaps.parse(None), only=IMAGES, probe=silent)[0]
-    assert seen == [8768] and "running" in down and "port 8768 not answering" in down
+    assert seen == [9100, 8768] and "running" not in down and "not answering" in down
+    assert (
+        "running"
+        not in MacSidecars.status_lines(
+            run, PlatformCaps.parse(None), only=IMAGES, probe=lambda p: p != 9100
+        )[0]
+    )
     up = MacSidecars.status_lines(run, PlatformCaps.parse(None), only=IMAGES, probe=lambda p: True)[
         0
     ]
