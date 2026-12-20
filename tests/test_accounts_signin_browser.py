@@ -138,15 +138,27 @@ def _form(url, fields):
 # ----- row 80: the page's password form and the first-account form -------------------------------
 
 
+def _shown(result):
+    """What a failure may print: the visible panel and the page's message, never the session storage."""
+    return {"visible": result.get("visible"), "message": str(result.get("message", ""))[:200]}
+
+
 def test_the_signin_form_opens_a_session_the_service_honours_and_a_wrong_password_opens_none(stack):
     store = stack["store"]
     # The right password first: the service backs off a name after a wrong one.
     ok = drive(stack, "signin")
-    assert ok["visible"] == ["done"], ok
+    assert ok["visible"] == ["done"], _shown(ok)
     session = json.loads(ok["storage"]["ragon.session"])
     assert store.refresh_token_valid(session["refresh_token"])  # a real session at the service
+    # The browser's session is attached to the node through /signin: the page posted it, the node accepted
+    # it, and it carried the refresh token the page stored (an emptied grant or no attach fails here).
+    assert ok["attach"]["posted"], "the sign-in page did not hand its session to the node"
+    assert ok["attach"]["status"] == 200, _shown(ok["attach"])
+    assert ok["attach"]["carriesStoredRefresh"], (
+        "the hand-over did not carry the stored refresh token"
+    )
     refused = drive(stack, "signin", password="not-the-password-at-all")
-    assert refused["visible"] == ["signin"] and refused["message"]
+    assert refused["visible"] == ["signin"] and refused["message"], _shown(refused)
     assert not any("session" in key for key in refused["storage"])
     assert store.user_by_name("alice")["username"] == "alice"
 
@@ -161,7 +173,7 @@ def test_the_create_form_refuses_an_empty_node_with_its_own_command_and_then_add
     assert store.list_users() == []
     store.create_user("founder", PASSWORD)  # what that command does
     made = drive(empty_stack, "create", user="newcomer")
-    assert made["visible"] == ["done"], made
+    assert made["visible"] == ["done"], _shown(made)
     assert store.user_by_name("newcomer")["role"] != "admin"
     assert store.verify_password("newcomer", PASSWORD)
     assert store.refresh_token_valid(json.loads(made["storage"]["ragon.session"])["refresh_token"])
@@ -200,7 +212,7 @@ def test_a_device_code_is_pending_until_the_page_approves_it_and_then_the_client
     entry = _start_device(stack)
     assert _poll(stack, entry)[1].get("error") == "authorization_pending"
     done = drive(stack, "device-approve", USER_CODE=entry["user_code"])
-    assert done["afterSignin"] == ["device"], done
+    assert done["afterSignin"] == ["device"], _shown(done)
     assert done["requestInfo"], json.dumps(done["net"])  # the check step named the request
     status, tokens = _poll(stack, entry)
     assert status == 200 and tokens["access_token"], tokens
@@ -241,7 +253,7 @@ def test_the_authorize_page_sends_the_browser_back_with_a_code_that_signs_that_p
         AUTH_URL=f"{stack['base']}/oauth/authorize?{query}",
         REDIRECT_PREFIX="http://forge.test/",
     )
-    assert done["afterSignin"] == ["authorize"], done
+    assert done["afterSignin"] == ["authorize"], _shown(done)
     landed = urllib.parse.urlsplit(done["landed"])
     assert f"{landed.scheme}://{landed.netloc}{landed.path}" == CALLBACK
     params = urllib.parse.parse_qs(landed.query)
