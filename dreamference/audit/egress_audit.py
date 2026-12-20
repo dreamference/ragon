@@ -1045,7 +1045,13 @@ class EgressAudit:
         ]
 
     @staticmethod
-    def _telegram_line() -> str:
+    def _telegram_line(supervised: bool = False) -> str:
+        if supervised:
+            return (
+                "Telegram bridge enabled (supervised `bridge-telegram` sidecar): it connects to Telegram's Bot "
+                "API, outside this trace. "
+                "`ragon chat telegram off` turns it off."
+            )
         return (
             f"Telegram bridge enabled ({CHAT_UNIT}): `ragon chat serve` connects to Telegram's Bot "
             f"API, outside this trace. "
@@ -1073,10 +1079,10 @@ class EgressAudit:
                     f"outside this trace. "
                     f"`ragon signal remove --name {name}` turns it off."
                 )
-        if (
-            cls._unit_enabled(CHAT_UNIT, user=True) and cls.telegram_configured()
-        ) or cls.supervised_telegram_running():
+        if cls._unit_enabled(CHAT_UNIT, user=True) and cls.telegram_configured():
             lines.append(cls._telegram_line())
+        elif cls.supervised_telegram_running():
+            lines.append(cls._telegram_line(supervised=True))
         if cls._unit_enabled(CHAT_UNIT, user=True) and cls._chat_file("discord.json").get("token"):
             lines.append(
                 f"Discord bridge enabled ({CHAT_UNIT}): `ragon chat serve` connects to "
@@ -1154,7 +1160,7 @@ class EgressAudit:
         """
         if shutil.which("systemctl") is None:
             # No systemd (Windows, macOS): a supervised node's running Telegram bridge still counts.
-            return [cls._telegram_line()] if cls.supervised_telegram_running() else []
+            return [cls._telegram_line(supervised=True)] if cls.supervised_telegram_running() else []
         lines = cls._bridge_exceptions()
         if cls._unit_enabled(REMOTE_TUNNEL_UNIT, user=True):
             from dreamference.remote.remote_settings import RemoteSettings

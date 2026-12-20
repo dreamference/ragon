@@ -266,4 +266,8 @@ def test_supervised_telegram_bridge_is_seen_without_systemd(
         json.dumps([{"id": "bridge-telegram", "running": True, "state": "running"}])
     )
     assert AdminRunner._read_bridges()["telegram"] is True
-    assert any("Telegram bridge enabled" in line for line in EgressAudit.declared_exceptions())
+    lines = EgressAudit.declared_exceptions()
+    assert any("Telegram bridge enabled" in line for line in lines)
+    # The traffic is the supervisor's sidecar, not the systemd chat unit.
+    assert all("bridge-telegram" in line for line in lines)
+    assert not any("ragon-chat.service" in line or "ragon chat serve" in line for line in lines)
