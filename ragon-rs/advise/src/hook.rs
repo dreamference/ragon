@@ -42,7 +42,16 @@ pub struct Env {
     pub home: PathBuf,
     pub url: Option<String>,
     pub token: Option<String>,
+    /// The paired node's pinned CA (a PEM file the launcher exports); an `https` address is called
+    /// only with it, and trusts nothing else.
+    pub ca_file: Option<PathBuf>,
     pub level: Level,
+    /// Air-gap is `on` for this session (the launcher resolves it): the request goes to the paired
+    /// local node only, never to an address that is merely reachable (AD1 F3).
+    pub airgap: bool,
+    /// The address is a paired node's: the launcher took it from the paired list (the node channel's
+    /// pinned identity), not from an advertisement or a hand-set variable.
+    pub paired: bool,
     /// The wait limit: 3 minutes interactive, 20 minutes for a background task (rulings 76, 77).
     pub wait: Duration,
     /// How long to wait behind another consult before skipping.
@@ -59,7 +68,10 @@ impl Env {
             home: home.to_path_buf(),
             url: None,
             token: None,
+            ca_file: None,
             level: Level::Auto,
+            airgap: false,
+            paired: false,
             wait: Duration::from_secs(180),
             queue_wait: Duration::from_secs(60),
             probe_timeout: Duration::from_secs(2),
@@ -77,6 +89,8 @@ impl Env {
         let mut env = Env::new(&home);
         env.url = var("RAGON_ADVISOR_URL");
         env.token = var("RAGON_ADVISOR_TOKEN");
+        env.ca_file = var("RAGON_ADVISOR_CA").map(PathBuf::from);
+        env.paired = var("RAGON_ADVISOR_PAIRED").as_deref() == Some("1");
         env.level = match var("RAGON_ADVISOR_LEVEL").as_deref() {
             Some("off") => Level::Off,
             Some("verdict") => Level::Verdict,
@@ -114,9 +128,13 @@ fn ended(outcome: &'static str, reason: impl Into<String>) -> Ended {
 /// invalid answer); this thread watches the deadline and the skip file.
 fn consult(env: &Env, system: &str, user: &str) -> Result<Answer, Ended> {
     let url = env.url.as_deref().ok_or_else(|| ended("skipped", "no advisor node"))?;
-    let endpoint: Endpoint = client::parse_url(url, env.token.clone()).ok_or_else(|| ended("skipped", "advisor address is not an http node address"))?;
-    if !client::is_local(&endpoint.host) {
-        return Err(ended("skipped", "advisor is not on the local network"));
+    if env.airgap && !env.paired {
+        return Err(ended("skipped", "air-gap is on: only the paired local node is consulted"));
+    }
+    let mut endpoint: Endpoint = client::parse_url(url, env.token.clone()).ok_or_else(|| ended("skipped", "advisor address is not an http(s) node address"))?;
+    endpoint.ca_pem = env.ca_file.as_ref().and_then(|path| std::fs::read_to_string(path).ok());
+    if let Err(why) = client::check(&endpoint) {
+        return Err(ended("skipped", why));
     }
     let model = match client::probe(&endpoint, env.probe_timeout) {
         Probe::Ready(model) => model,

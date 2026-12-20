@@ -32,6 +32,12 @@ it can ask for your password; with `--yes` it never waits for one and stops at t
 so. Run it again at any time to update. It never touches anything on the box that is not the
 relay's.
 
+Three options change what `setup` does: `--ca-scope <domain>` names the domain the node's new certificate
+authority may sign under (by default the parent of the box's name); `--narrow-ca` remakes a wide authority
+from before 0.9.11, limited to the box's and the relay's names, and reissues the certificates, so every
+enrolled client must join again; `--box-only` deploys the box and stops, running nothing on this node (no
+container, tunnel or `sudo`).
+
 Check it:
 
 ```bash
@@ -44,7 +50,7 @@ longer reach the DGX Spark. `ragon-admin remote remove` takes the relay and the 
 enrolments; add `--purge` to delete everything.
 
 On a Mac or Windows primary, where `ragon-admin` is not installed, the same three steps are
-`ragon node remote setup <the relay box's DNS name> [--ssh <alias>] [--yes]`, `ragon node remote status`
+`ragon node remote setup <the relay box's DNS name> [--ssh <alias>] [--ca-scope <domain>] [--narrow-ca] [--yes]`, `ragon node remote status`
 and `ragon node remote remove [--purge] [--yes]`. They do what the `ragon-admin remote` commands do and
 can be run again at any time. The box's name must be a DNS name: an IP address is refused. `remove` without
 `--purge` keeps the control plane, the certificate authority and every enrolment; with `--purge` they go too,

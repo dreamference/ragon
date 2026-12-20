@@ -607,6 +607,14 @@ Remove a user's binding of a chat identity and revoke its key.
 | `kind` | The kind of identity to bind. |
 | `identity` | The identity to bind to the account. |
 
+#### `ragon-admin node user rekey-bridges`
+
+Give the bridges bound by 0.9.9.2 new binding keys (the release installer runs it).
+
+| Option | Description |
+|---|---|
+| `--dry-run` | Only list the bindings. |
+
 #### `ragon-admin node user reset`
 
 Print a one-time password; the next sign-in must set a new one.
@@ -1400,6 +1408,40 @@ Start SearXNG on 127.0.0.1:8888 (recreates one made on Docker's default bridge).
 #### `ragon-admin searxng status`
 
 Show each search engine's state (ok, failing, suspended).
+
+### `ragon-admin advisor`
+
+Set up, check or remove the Advisor (two-box larger model).
+
+#### `ragon-admin advisor setup`
+
+Measure the link, fetch this box's half of the model, switch to text-only.
+
+| Option | Description |
+|---|---|
+| `--half` | One of: `0`, `1`. |
+| `--peer` | The other advisor box. |
+| `--keep-desktop` | Do not switch the box to text-only. |
+
+#### `ragon-admin advisor status`
+
+Show the Advisor's state.
+
+#### `ragon-admin advisor remove`
+
+Remove the Advisor; the model stays on disk.
+
+| Option | Description |
+|---|---|
+| `--purge` | Also delete the model. |
+
+#### `ragon-admin advisor text-only`
+
+Switch this box to text-only (on) or back to the desktop (off).
+
+| Option | Description |
+|---|---|
+| `state` | One of: `on`, `off`. |
 
 ### `ragon-admin google`
 

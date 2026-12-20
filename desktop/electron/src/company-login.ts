@@ -62,6 +62,8 @@ export class CompanyLogin {
     if (!result || result.type !== "chatgptDeviceCode" || !loginId || !userCode || !url) {
       return { ok: false, message: "The server's answer was not understood." };
     }
+    // A press that answered meanwhile holds a code too: end it (and its timer) before this one replaces it.
+    if (this.loginId !== null) void this.cancel(server);
     this.loginId = loginId;
     this.timer = setTimeout(() => {
       void this.cancel(server).then(() => this.onTimeout());

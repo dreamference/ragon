@@ -1911,5 +1911,6 @@
   "admin.usage.usageText.scope": "प्राइमरी से बेड़े के योग। तिथियाँ UTC में हैं।",
   "admin.usage.usageText.period": "{from} से {to} (UTC) · {by}",
   "admin.palette.palette.search": "कमांड खोजें",
-  "admin.palette.palette.hint": "ऊपर और नीचे से चुनें, Enter चयन करता है, Escape बंद करता है।"
+  "admin.palette.palette.hint": "ऊपर और नीचे से चुनें, Enter चयन करता है, Escape बंद करता है।",
+  "admin.shell.en.refusal.insecureOrigin": "कुछ भी नहीं बदला: यह पृष्ठ सादे http पर खोला गया था, जहाँ ब्राउज़र पासवर्ड जाँच तैयार नहीं कर सकता। इस नोड को उसके https पते पर, या नोड पर ही खोलें, और फिर कोशिश करें।"
 }

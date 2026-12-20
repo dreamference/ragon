@@ -15,14 +15,14 @@ import { ASK_PROMPT, askThreads, askTitle, attachmentKind, attachmentName, baseN
 import * as bridge from "./bridge";
 import { needsNodeChoice, otherNodeChoices, pickable } from "./nodechoice";
 import { copyText } from "./clipboard";
-import { HomeSuggestions, StartRow, type StartNode } from "./StartRow";
+import { StartRow, type StartNode } from "./StartRow";
 import { Composer, PermissionPicker, type ComposerAttachment } from "./ComposerView";
 import { PromptHistory, collaborationMode, reviewTarget, composeInput, effortChoices, effortFor, isLongPaste, keyAnswer, mentionPath, parseShell, parseSlash, pasteLabel, rememberModel, userTexts, type SlashCommand } from "./composer";
 import { Icon, RagonMark } from "./icons";
 import { revertQuestion, underDirectory } from "./diff";
 import { draftKeyOf, withDraft } from "./drafts";
 import { DeskHeaderSwitch, DeskWorkspace, TaskFolderDialog } from "./DeskView";
-import { folderViewMode, withFolderView } from "./desk";
+import { deskViewField, folderViewMode, withFolderView } from "./desk";
 import type { FsReadDirectoryEntry } from "./protocol/v2/FsReadDirectoryEntry";
 import { ThreadLoader } from "./loader";
 import { inGitInternals, resolvedPath } from "./files";
@@ -121,7 +121,7 @@ import {
 } from "./repos";
 import { PathMenu, pathOf, type PathAction, type PathMenuState } from "./PathMenu";
 import { QuestionCard } from "./QuestionCard";
-import { gettingStartedSteps, GettingStarted, showsWelcome, WelcomeDialog, type WelcomeChoice } from "./WelcomeDialog";
+import { showsWelcome, WelcomeDialog, type WelcomeChoice } from "./WelcomeDialog";
 import { accountView, chipText, isGate, type AccountState } from "./account";
 import { AccountGate } from "./AccountGate";
 import { usePromptEstimate } from "./contextRing";
@@ -1198,7 +1198,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     try {
       if (newChoice.mode === "worktree" && HOST === "electron" && bridge.git.available()) return await startInWorktree(cwd);
       const chatRepoFields = HOST === "web" && isChatRepoCwd(cwd) ? { prompt: CHAT_WORK_PROMPT } : {};
-      const started = await client.request("thread/start", { cwd, model: servedModel, permissions: profile, ...chatRepoFields, ...projectFields(true), ...windowToolFields() } as ParamsOf<"thread/start">);
+      const started = await client.request("thread/start", { cwd, model: servedModel, permissions: profile, ...chatRepoFields, ...projectFields(true), ...windowToolFields(), ...deskViewField(cwd, prefsRef.current.folderViews) } as ParamsOf<"thread/start">);
       dispatch({ type: "opened", thread: started.thread });
       setDrawer(false);
       return started.thread;
@@ -3661,7 +3661,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             ) : <div className="empty ask-empty">
               <RagonMark size={56} />
               <h1>Ask Ragon</h1>
-              <p>A question with no project: Ragon answers in a folder of its own, searching the web when it needs to{airgap?.level === "on" ? ", except that airgapped is on, so web search is off" : ""}. Attach images or files with +, or paste a screenshot.</p>
+              <p>A question with no project: Ragon answers in a folder of its own, searching the web when it needs to{airgap?.level === "on" ? ", except that airgapped is on, so web search is off" : ""}.</p>
             </div>
           ) : (
             <div className="empty ask-empty work-empty">
@@ -3736,16 +3736,6 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         {selected ? (
           <GoalRow key={selected.thread.id} goal={state.goals[selected.thread.id] ?? null} editing={goalEditing} setEditing={setGoalEditing}
             onSet={(objective) => setGoal({ objective, status: "active" })} onStatus={(status) => setGoal({ status })} onClear={clearGoal} />
-        ) : null}
-        {!selected && !POPOUT ? (
-          <GettingStarted state={prefs.gettingStarted}
-            steps={gettingStartedSteps({ nodeReady: state.server === "ready", hasFolder: listedProjects.some((project) => primaryFolder(project) !== null), hasTask: Object.values(state.threads).some((entry) => !entry.thread.ephemeral) })}
-            onState={(next) => updatePrefs({ gettingStarted: next })}
-            onStep={(id) => {
-              if (id === "node") { setSettingsPage("connections"); setSettingsOpen(true); }
-              else if (id === "folder") setProjectDialog({ project: null, folder: null });
-              else document.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus();
-            }} />
         ) : null}
         {canCompose && !selected ? (
           <StartRow mode={view === "work" && !selected && newBranches && HOST === "electron" && bridge.git.available() ? newChoice.mode : null}
@@ -3825,7 +3815,6 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             plan={planAvailable ? planning.has(planKey) : null} onTogglePlan={togglePlan}
           />
         ) : null}
-        {canCompose && !selected ? <HomeSuggestions onPick={(prompt) => { setDraft(prompt); document.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus(); }} /> : null}
         {prefs.bottomPanel && (!plainWork || detailsOpen) && view === "work" && HOST === "electron" && bridge.git.available() ? (
           <BottomPanel tasks={tasks} environment={environment} problems={envs?.problems ?? []} project={envProject}
             terminals={terminals.filter((entry) => entry.threadId === (selected?.thread.id ?? null) && !tabbedTerminals(tabs).has(entry.processId))} hub={hub} front={front}

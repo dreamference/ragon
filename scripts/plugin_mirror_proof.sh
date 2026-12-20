@@ -18,7 +18,7 @@ if [ -z "$archive" ]; then
   archive="$out/dist/plugins-mirror.tar.zst"
 fi
 "$python" "$here/scripts/plugin_mirror.py" verify "$archive"
-exec bwrap --unshare-net --ro-bind / / --tmpfs /tmp --dev /dev --proc /proc \
+bwrap --unshare-net --ro-bind / / --tmpfs /tmp --dev /dev --proc /proc \
   --ro-bind "$(dirname "$(readlink -f "$codex")")" "$(dirname "$(readlink -f "$codex")")" \
   --ro-bind "$(dirname "$(readlink -f "$archive")")" "$(dirname "$(readlink -f "$archive")")" \
   "$python" -I "$here/scripts/plugin_mirror_proof.py" --codex "$(readlink -f "$codex")" --archive "$(readlink -f "$archive")"

@@ -1911,5 +1911,6 @@
   "admin.usage.usageText.scope": "Birincilden alınan filo toplamları. Tarihler UTC’dir.",
   "admin.usage.usageText.period": "{from} – {to} (UTC) · {by}",
   "admin.palette.palette.search": "Komutlarda ara",
-  "admin.palette.palette.hint": "Yukarı ve aşağı gezinir, Enter seçer, Escape kapatır."
+  "admin.palette.palette.hint": "Yukarı ve aşağı gezinir, Enter seçer, Escape kapatır.",
+  "admin.shell.en.refusal.insecureOrigin": "Hiçbir şey değiştirilmedi: bu sayfa düz http üzerinden açıldı ve tarayıcı parola denetimini hazırlayamıyor. Bu düğümü https adresinden veya düğümün kendisinde açıp tekrar deneyin."
 }

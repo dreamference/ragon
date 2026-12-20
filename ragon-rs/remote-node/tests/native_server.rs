@@ -386,7 +386,7 @@ mod box_proof {
         assert!(children.starts.is_empty(), "nothing starts unconfined");
 
         ragon_supervisor::firewall::apply_sidecars(SERVICE, &rules()).unwrap();
-        ca::ensure(&dirs, &ca::default_ca_scope(NAME)).unwrap();
+        ca::ensure(&dirs, &[NAME]).unwrap();
         let (crt, key) = ca::issue(&dirs, "control-plane", &[NAME]).unwrap();
         std::fs::copy(&crt, dirs.server_certificate()).unwrap();
         std::fs::copy(&key, dirs.server_key()).unwrap();

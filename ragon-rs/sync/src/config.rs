@@ -120,13 +120,24 @@ impl Settings {
 }
 
 fn home() -> Option<PathBuf> {
-    std::env::var_os("HOME").filter(|home| !home.is_empty()).map(PathBuf::from)
+    home_from(std::env::var_os("HOME"), std::env::var_os("USERPROFILE"))
 }
 
-/// `~/x` and absolute paths; anything relative names no folder.
+/// The home folder from given values: `HOME`, else `USERPROFILE` (a Windows account often has
+/// only the latter); the first that is set and not empty.
+fn home_from(home: Option<std::ffi::OsString>, userprofile: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    home.filter(|home| !home.is_empty()).or_else(|| userprofile.filter(|home| !home.is_empty())).map(PathBuf::from)
+}
+
+/// `~/x` (and `~\x` on Windows) and absolute paths; anything relative names no folder.
 fn expand(path: &str, home: Option<&Path>) -> Option<PathBuf> {
+    expand_for(path, home, cfg!(windows))
+}
+
+fn expand_for(path: &str, home: Option<&Path>, windows: bool) -> Option<PathBuf> {
     let path = path.trim();
-    if let Some(rest) = path.strip_prefix("~/") {
+    let rest = path.strip_prefix("~/").or_else(|| if windows { path.strip_prefix("~\\") } else { None });
+    if let Some(rest) = rest {
         return home.map(|home| home.join(rest));
     }
     if path == "~" {
@@ -198,34 +209,49 @@ mod tests {
         }
     }
 
-    // POSIX paths and sockets: `/srv/x` is not absolute on Windows and there are no Unix sockets.
-    #[cfg(unix)]
+    /// An absolute path on this platform: `/a/b` on Unix, `C:\a\b` on Windows.
+    fn abs(parts: &str) -> PathBuf {
+        let mut path = PathBuf::from(if cfg!(windows) { "C:\\" } else { "/" });
+        path.extend(parts.split('/').filter(|part| !part.is_empty()));
+        path
+    }
+
+    /// `path` as a TOML literal string, so Windows backslashes need no escaping.
+    fn literal(path: &Path) -> String {
+        format!("'{}'", path.display())
+    }
+
+    fn text_of(path: &Path) -> String {
+        path.to_string_lossy().into_owned()
+    }
+
     #[test]
     fn settings_are_off_by_default_and_read_from_the_sync_table() {
         assert_eq!(Settings::parse("", None), Settings::default());
         assert_eq!(Settings::parse("[chat]\nx = 1\n", None), Settings::default());
-        let home = Path::new("/home/u");
-        let settings = Settings::parse("[sync]\nexec = true\nexclude = [\"~/work/secret\", \"/srv/x\", \"relative\"]\n", Some(home));
+        let home = abs("home/u");
+        let (secret, srv) = (abs("home/u/work/secret"), abs("srv/x"));
+        let text = format!("[sync]\nexec = true\nexclude = [\"~/work/secret\", {}, \"relative\"]\n", literal(&srv));
+        let settings = Settings::parse(&text, Some(&home));
         assert!(settings.exec && !settings.replicate);
-        assert_eq!(settings.exclude, [PathBuf::from("/home/u/work/secret"), PathBuf::from("/srv/x")]);
-        assert!(settings.excluded("/home/u/work/secret/app"));
-        assert!(settings.excluded("/home/u/work/secret"));
-        assert!(!settings.excluded("/home/u/work/secretive"), "a folder, not a prefix of a name");
-        assert!(!settings.excluded("/home/u/work"));
+        assert_eq!(settings.exclude, [secret.clone(), srv]);
+        assert!(settings.excluded(&text_of(&secret.join("app"))));
+        assert!(settings.excluded(&text_of(&secret)));
+        assert!(!settings.excluded(&text_of(&abs("home/u/work/secretive"))), "a folder, not a prefix of a name");
+        assert!(!settings.excluded(&text_of(&abs("home/u/work"))));
     }
 
-    // POSIX paths and sockets: `/srv/x` is not absolute on Windows and there are no Unix sockets.
-    #[cfg(unix)]
     #[test]
     fn exclude_adds_a_folder_once_and_keeps_the_rest_of_the_file() {
         let dir = scratch("exclude");
         let config = dir.join("config.toml");
+        let folder = abs("w/secret");
         std::fs::write(&config, "# mine\nvllm_host = \"http://n:8000\"\n\n[chat]\nnight_repos = []\n").unwrap();
-        assert_eq!(add_exclude(&config, Path::new("/w/secret")), Ok(true));
-        assert_eq!(add_exclude(&config, Path::new("/w/secret")), Ok(false));
+        assert_eq!(add_exclude(&config, &folder), Ok(true));
+        assert_eq!(add_exclude(&config, &folder), Ok(false));
         let text = std::fs::read_to_string(&config).unwrap();
         assert!(text.starts_with("# mine\nvllm_host = \"http://n:8000\"\n"));
-        assert_eq!(Settings::parse(&text, None).exclude, [PathBuf::from("/w/secret")]);
+        assert_eq!(Settings::parse(&text, None).exclude, [folder]);
     }
 
     #[test]
@@ -238,15 +264,14 @@ mod tests {
         assert_eq!(device.port, 3100);
     }
 
-    // POSIX paths and sockets: `/srv/x` is not absolute on Windows and there are no Unix sockets.
-    #[cfg(unix)]
     #[test]
     fn exclude_takes_the_home_folder_and_paths_with_spaces_around() {
-        let home = Path::new("/home/u");
-        let settings = Settings::parse("[sync]\nexclude = [\"~\", \"  /srv/x  \"]\n", Some(home));
-        assert_eq!(settings.exclude, [PathBuf::from("/home/u"), PathBuf::from("/srv/x")]);
-        assert!(settings.excluded("/home/u/anything"));
-        assert!(settings.excluded("/srv/x/app"));
+        let home = abs("home/u");
+        let srv = abs("srv/x");
+        let settings = Settings::parse(&format!("[sync]\nexclude = [\"~\", '  {}  ']\n", srv.display()), Some(&home));
+        assert_eq!(settings.exclude, [home.clone(), srv.clone()]);
+        assert!(settings.excluded(&text_of(&home.join("anything"))));
+        assert!(settings.excluded(&text_of(&srv.join("app"))));
     }
 
     #[cfg(unix)]
@@ -275,5 +300,50 @@ mod tests {
         assert!(Settings::read(&config, None).is_err());
         assert!(add_exclude(&config, Path::new("/w/other")).is_err());
         assert_eq!(std::fs::read(&config).unwrap(), bytes);
+    }
+}
+
+#[cfg(test)]
+mod home_tests {
+    use super::*;
+    use std::ffi::OsString;
+
+    fn os(text: &str) -> Option<OsString> {
+        Some(OsString::from(text))
+    }
+
+    #[test]
+    fn home_falls_back_to_userprofile() {
+        assert_eq!(home_from(None, os("C:\\Users\\a")), Some(PathBuf::from("C:\\Users\\a")));
+        assert_eq!(home_from(os(""), os("/u")), Some(PathBuf::from("/u")));
+        assert_eq!(home_from(os("/h"), os("/u")), Some(PathBuf::from("/h")));
+        assert_eq!(home_from(None, None), None);
+        assert_eq!(home_from(os(""), os("")), None);
+    }
+
+    #[test]
+    fn tilde_forms_expand() {
+        let home = Path::new("/home/a");
+        assert_eq!(expand_for("~/x", Some(home), false), Some(home.join("x")));
+        assert_eq!(expand_for("~/x", Some(home), true), Some(home.join("x")));
+        assert_eq!(expand_for("~\\x", Some(home), true), Some(home.join("x")));
+        assert_eq!(expand_for("~\\x", Some(home), false), None);
+        assert_eq!(expand_for("~", Some(home), true), Some(home.to_path_buf()));
+        assert_eq!(expand_for("~/x", None, true), None);
+    }
+
+    #[test]
+    fn relative_path_names_no_folder() {
+        let home = Path::new("/home/a");
+        assert_eq!(expand_for("docs/x", Some(home), true), None);
+        assert_eq!(expand_for("docs/x", Some(home), false), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_backslash_exclude_parses() {
+        let home = Path::new("C:\\Users\\a");
+        let settings = Settings::parse("[sync]\nexclude = [\"~\\\\Documents\\\\x\", \"~/y\"]\n", Some(home));
+        assert_eq!(settings.exclude.len(), 2);
     }
 }

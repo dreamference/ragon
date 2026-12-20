@@ -157,3 +157,25 @@ def test_import_on_a_fresh_mocked_primary_rebuilds_the_setup():
     done = FleetFile.restore(blob, PASS, {k: put(k) for k in STATE})
     assert fresh == STATE
     assert done == order == ["settings", "nodes", "placement", "accounts"]
+
+
+def test_a_passphrase_typed_decomposed_opens_a_file_sealed_composed():
+    composed = "caf\u00e9 au lait nr1"
+    decomposed = "cafe\u0301 au lait nr1"
+    assert composed != decomposed
+    blob = FleetFile.seal({"settings": {"a": 1}}, composed)
+    assert FleetFile.open(blob, decomposed) == {"settings": {"a": 1}}
+
+
+def test_a_deeply_nested_file_is_refused_not_crashed():
+    blob = b"[" * 100000 + b"]" * 100000
+    with pytest.raises(ValueError):
+        FleetFile.open(blob, PASS)
+
+
+def test_restore_refuses_when_a_section_has_no_applier_and_changes_nothing():
+    blob = FleetFile.seal({"settings": {"a": 1}, "nodes": []}, PASS)
+    applied = []
+    with pytest.raises(ValueError, match=MESSAGES["fleet.file.cannot_apply"]):
+        FleetFile.restore(blob, PASS, {"settings": applied.append})
+    assert applied == []

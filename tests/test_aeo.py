@@ -20,6 +20,13 @@ DEFINITION: Final[str] = (
     "NVIDIA DGX Spark (or a compatible machine), with no cloud."
 )
 
+# The README names every node platform in its first sentence (sdc2-readme); the sentence above stays
+# the one of the site and the docs.
+README_DEFINITION: Final[str] = (
+    "Ragon is a coding agent that runs entirely on your own hardware "
+    "(an NVIDIA DGX Spark, an AMD Ryzen AI Max PC or an Apple silicon Mac), with no cloud."
+)
+
 # aeo-12: page, front matter title and h1, from the table of §5.1.
 ROADMAP_PAGE: Final[str] = "community/roadmap.md"
 ROADMAP_TITLE: Final[str] = "What is planned for Ragon?"
@@ -33,7 +40,7 @@ FIRST_ENTRY_STATE: Final[str] = "to check"
 
 
 def test_readme_definition():
-    """The README's first paragraph is the D3 definition sentence."""
+    """The README's first paragraph is its definition sentence, naming every node platform."""
     lines = README.read_text(encoding="utf-8").splitlines()
     # The first paragraph is the first non-blank, non-markup line.
     first_para = next(
@@ -41,8 +48,8 @@ def test_readme_definition():
         for line in lines
         if line.strip() and not line.strip().startswith(("<", "![", "|", "#"))
     )
-    assert first_para == DEFINITION, (
-        f"README first paragraph is:\n  {first_para!r}\nexpected:\n  {DEFINITION!r}"
+    assert first_para == README_DEFINITION, (
+        f"README first paragraph is:\n  {first_para!r}\nexpected:\n  {README_DEFINITION!r}"
     )
 
 

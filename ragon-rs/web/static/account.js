@@ -276,8 +276,9 @@
   function showBindings(data) {
     fill("bindings", list(data, "bindings").map(function (b) {
       var tr = document.createElement("tr");
-      cell(tr, b.kind || "");
-      cell(tr, b.label || b.chat || b.id || "");
+      // The accounts service lists `chat_kind` and `chat_identity` (accounts_bindings.py `list`).
+      cell(tr, b.chat_kind || b.kind || "");
+      cell(tr, b.label || b.chat_identity || b.chat || b.id || "");
       var td = document.createElement("td");
       td.appendChild(button(t("access.js.remove", "Remove"), function () {
         return api("DELETE", V1 + "/account/bindings/" + encodeURIComponent(b.id), undefined, {
@@ -456,7 +457,7 @@
   });
 
   $("pair-phone").addEventListener("click", function () {
-    api("POST", V1 + "/account/bindings", {}).then(function (r) {
+    api("POST", V1 + "/account/bindings", { kind: $("pair-kind").value }).then(function (r) {
       var code = (r && r.once && r.once.code) || (r && (r.code || r.pairing_code));
       $("pairing-code").textContent = code ? t("access.js.pairingCode", "Send this code to the bot from your phone: {code}", { code: code }) : TEXT.pairingStarted;
       return refresh();

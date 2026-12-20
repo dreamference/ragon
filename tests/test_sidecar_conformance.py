@@ -12,6 +12,7 @@ the available budget and status decisions.
 """
 
 import os
+import sys
 
 import pytest
 import sidecar_conformance as sc
@@ -328,6 +329,8 @@ def test_production_allowance_and_status_with_external_services_faked(monkeypatc
     from dreamference.forge import forge_service as forge
 
     adapter = sc.LivePlatform("linux")
+    # Status is the Linux container report; macOS reports launchd daemons (test_mac_sidecars.py).
+    monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(forge.ForgeSettings, "role", lambda: "primary")
     monkeypatch.setattr(forge.ForgeContainer, "running", lambda: running)
     monkeypatch.setattr(speech_sidecar.SpeechSidecar, "state", lambda: "running" if running else "")

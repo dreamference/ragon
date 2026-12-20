@@ -138,4 +138,18 @@ describe("Ask trusted resolution (resolve.ts)", () => {
     expect(resolveProposal(twice, { action: "account.invite", node: primaryNode.id, inputs: { account: "Beta", role: "admin" } }))
       .toMatchObject({ ok: false, reason: "inputs" });
   });
+  it("refuses a proposed value outside a one:a|b choice or past a text:N length, as the form would", () => {
+    const tune = makeAction({
+      id: "model.tune", area: "server", label: "Tune", risk: "change",
+      inputs: { mode: { label: "Mode", kind: "one:default|nonthinking" }, tag: { label: "Tag", kind: "text:8?" } },
+    });
+    const transport = makeTransport({ [primaryNode.id]: [tune] });
+    const ask = (inputs: Inputs): AskProposal => ({ action: "model.tune", node: primaryNode.id, inputs });
+    expect(resolveProposal(transport, ask({ mode: "default" })).ok).toBe(true);
+    expect(resolveProposal(transport, ask({ mode: "bogus" }))).toMatchObject({ ok: false, reason: "inputs" });
+    expect(resolveProposal(transport, ask({ mode: "default", tag: "x".repeat(9) }))).toMatchObject({ ok: false, reason: "inputs" });
+    expect(resolveProposal(transport, ask({ mode: "default", tag: "x".repeat(8) })).ok).toBe(true);
+    // The node refuses text that starts with "-" (policy.rs `text:` rule), so no card is offered for it.
+    expect(resolveProposal(transport, ask({ mode: "default", tag: "-rf" }))).toMatchObject({ ok: false, reason: "inputs" });
+  });
 });

@@ -29,6 +29,7 @@ pub mod keys;
 mod lock;
 pub mod openapi;
 mod operations;
+pub mod native_runner;
 pub mod placement;
 pub mod ratelimit;
 pub mod registry;
@@ -1402,7 +1403,7 @@ async fn dispatch_request(State(server): State<Arc<Server>>, request: Request) -
     }
     if let Some((op, _)) = &fixed {
         let discovery_read = matches!(op.id.as_str(), "nodes" | "session" | "capabilities" | "choices");
-        let key_reaches = discovery_read || surfaces::is_node_resource(&op.id) || op.id == "getOperation";
+        let key_reaches = discovery_read || surfaces::is_node_resource(&op.id) || op.id == "getOperation" || operations::handles(&op.id);
         if caller.key.is_none() || key_reaches {
             let write = !matches!(method, Method::GET | Method::HEAD) && !discovery_read;
             if let Some(refused) = rate_limited(&server, &caller, &headers, write, audit_action) {
