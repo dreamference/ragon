@@ -9,6 +9,7 @@ import threading
 import urllib.parse
 
 import pytest
+from test_accounts_store import empty_password_account
 
 from dreamference.accounts import AccountsJwt, AccountsOauth, AccountsService, AccountsStore
 from dreamference.accounts.accounts_jwt import ACCESS_LIFETIME_S
@@ -43,7 +44,7 @@ def oauth(store, tmp_path, lines):
 def users(store):
     store.create_user("t-alice", ALICE_PW)
     store.create_user("t-bob", BOB_PW)
-    store.create_user("t-empty", "")
+    empty_password_account(store, "t-empty")
 
 
 def post_form(oauth, path, fields):
@@ -112,19 +113,18 @@ def test_the_password_grant_answers_a_token_set_codex_can_read(oauth, users, sto
     )
 
 
-def test_the_password_grant_takes_json_and_an_empty_password(oauth, users):
-    status, _, body = post_json(
-        oauth,
-        "/oauth/token",
-        {"grant_type": "password", "username": "t-empty", "password": "", "client_id": "c"},
-    )
+def test_an_empty_password_account_must_set_a_new_one_at_its_next_password_grant(oauth, users):
+    grant = {"grant_type": "password", "username": "t-empty", "password": "", "client_id": "c"}
+    status, _, body = post_json(oauth, "/oauth/token", grant)
+    assert (status, body["error"]) == (400, "password_change_required")
+    assert "access_token" not in body
+    chosen = secrets.token_urlsafe(18)
+    status, _, body = post_json(oauth, "/oauth/token", {**grant, "new_password": ""})
+    assert (status, body["error"]) == (400, "invalid_request")
+    status, _, body = post_json(oauth, "/oauth/token", {**grant, "new_password": chosen})
     assert status == 200 and codex_claims(body["access_token"])["email"] == "t-empty"
-    assert sign_in(oauth, "t-empty", "")["refresh_token"]
-    status, _, body = post_form(
-        oauth,
-        "/oauth/token",
-        {"grant_type": "password", "username": "t-empty", "password": "x", "client_id": "c"},
-    )
+    assert sign_in(oauth, "t-empty", chosen)["refresh_token"]
+    status, _, body = post_json(oauth, "/oauth/token", grant)
     assert (status, body["error"]) == (400, "invalid_grant")
 
 
@@ -246,7 +246,7 @@ def test_the_create_flag_and_the_users_route_make_an_account(oauth, users, store
     )
     assert (status, body["error"]) == (400, "invalid_request")  # already exists
     status, _, body = post_json(
-        oauth, "/ragon/v1/users", {"username": "t-dave", "password": "", "machine": "desk"}
+        oauth, "/ragon/v1/users", {"username": "t-dave", "password": "d", "machine": "desk"}
     )
     assert status == 200 and codex_claims(body["id_token"])["email"] == "t-dave"
     assert codex_claims(body["id_token"])["aud"] == "ragon"
@@ -254,7 +254,7 @@ def test_the_create_flag_and_the_users_route_make_an_account(oauth, users, store
     assert (status, body["error"]["code"]) == (400, "invalid_request")
     status, _, body = post_json(oauth, "/ragon/v1/users", {"username": "x"})
     assert (status, body["error"]["type"]) == (400, "invalid_request_error")
-    assert store.verify_password("t-dave", "") is not None
+    assert store.verify_password("t-dave", "d") is not None
 
 
 def test_revoke_takes_codex_body_for_a_refresh_or_an_access_token(oauth, users):
@@ -363,8 +363,10 @@ def test_password_change(oauth, users, store):
     assert call(oauth, "POST", path, token, {"current": ALICE_PW})[0] == 400
     assert call(oauth, "GET", path, token)[0] == 405
     status, _, body = call(oauth, "POST", path, token, {"current": ALICE_PW, "new": ""})
+    assert (status, body["error"]["code"]) == (400, "invalid_request")
+    status, _, body = call(oauth, "POST", path, token, {"current": ALICE_PW, "new": "n"})
     assert (status, body) == (200, {"changed": True})
-    assert store.verify_password("t-alice", "") is not None
+    assert store.verify_password("t-alice", "n") is not None
     assert store.verify_password("t-alice", ALICE_PW) is None
 
 
@@ -723,7 +725,7 @@ def test_the_create_grant_from_the_node_makes_the_first_account(store, tmp_path,
     fields = {
         "grant_type": "password",
         "username": "t-alice",
-        "password": "",
+        "password": "a",
         "client_id": CODEX_CLIENT,
         "create": "true",
     }
@@ -789,7 +791,7 @@ def test_the_first_account_through_the_service_registers_the_node_as_primary(
     assert not NodeSettings.auth_primary()
     oauth = AccountsService.build(store, tmp_path / "state" / "signing-key.pem")
     assert (
-        post_json_from(oauth, "/ragon/v1/users", {"username": "t-alice", "password": ""}, LOCAL)[0]
+        post_json_from(oauth, "/ragon/v1/users", {"username": "t-alice", "password": "a"}, LOCAL)[0]
         == 200
     )
     assert NodeSettings.auth_primary()
@@ -805,7 +807,7 @@ def test_right_after_the_first_account_its_user_can_pair_a_phone(store, tmp_path
         accounts_service.NodeIdentity, "read", classmethod(lambda cls: "0123abcd-node")
     )
     oauth = AccountsService.build(store, tmp_path / "state" / "signing-key.pem")
-    made = post_json_from(oauth, "/ragon/v1/users", {"username": "t-alice", "password": ""}, LOCAL)
+    made = post_json_from(oauth, "/ragon/v1/users", {"username": "t-alice", "password": "a"}, LOCAL)
     assert made[0] == 200
     signed_in = made[2]["access_token"]
     assert call(oauth, "GET", "/ragon/v1/bindings", signed_in)[2] == {"bindings": []}
@@ -1259,8 +1261,8 @@ def test_browser_password_lock_is_per_account_and_address(oauth, store, lines, m
         "browser_home": user["user_id"],
     }
     source, neighbor = "192.168.1.2", "192.168.1.3"
-    assert oauth.password_grant(request, "unknown")[0] == 403
-    assert oauth.password_grant(request, "203.0.113.1")[0] == 403
+    assert oauth.password_grant(request, "unknown")[0] == 200
+    assert oauth.password_grant(request, "203.0.113.1")[0] == 200
     cookie = oauth.password_grant(request, source)[2]["browser_cookie"]
     for failure in range(1, 11):
         status, headers, _ = oauth.password_grant({**request, "password": wrong}, source)
