@@ -45,6 +45,17 @@ name = argv[argv.index("--name") + 1]
 assert f"--network=ns:/run/netns/{{name}}" in argv, argv
 for flag in ("--cap-drop=all", "--security-opt=no-new-privileges", "--read-only", "--userns=auto"):
     assert flag in argv, flag
+ALLOWED = {{"--rm", "--interactive", "--cap-drop=all", "--security-opt=no-new-privileges",
+           "--read-only", "--tmpfs=/tmp", "--pids-limit=512", "--userns=auto"}}
+WITH_VALUE = {{"--name", "--volume", "--workdir", "--env"}}
+position = 1
+while position < len(argv) and argv[position].startswith("-"):
+    flag = argv[position]
+    if flag in WITH_VALUE:
+        position += 2
+    else:
+        assert flag in ALLOWED or flag.startswith("--network=ns:/run/netns/"), "unknown flag " + flag
+        position += 1
 volumes = [argv[i + 1] for i, a in enumerate(argv) if a == "--volume"]
 work = next(v.split(":")[0] for v in volumes if v.endswith(":/work:rw"))
 image = next(a for a in argv[argv.index("--workdir") + 2:] if not a.startswith("-") and "=" not in a)
@@ -110,3 +121,12 @@ def test_a_job_runs_through_the_shipped_sandbox_command_and_a_broken_flag_fails_
     monkeypatch.setattr(cloud_task_sandbox.Sandbox, "wrap", broken)
     failed, _ = run()
     assert failed.error is not None and failed.error != "ragon exec failed.", failed
+
+    def extra(self, space, command):
+        argv = original(self, space, command)
+        at = argv.index("--read-only") + 1
+        return [*argv[:at], "--nonexistent-podman-flag-broken", *argv[at:]]
+
+    monkeypatch.setattr(cloud_task_sandbox.Sandbox, "wrap", extra)
+    extra_flag, _ = run()
+    assert extra_flag.error is not None and extra_flag.error != "ragon exec failed.", extra_flag
