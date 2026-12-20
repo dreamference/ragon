@@ -44,12 +44,12 @@ ragon ide install
 
 ### Offline from the release `.vsix`
 
-Download `ragon-<version>.vsix` from the GitHub
+Download `ragon-vscode-<version>.vsix` from the GitHub
 [release page](https://github.com/dreamference/ragon/releases) and install it in the editor with
 **Extensions: Install from VSIX...**, or at a terminal:
 
 ```bash
-code --install-extension ragon-<version>.vsix
+code --install-extension ragon-vscode-<version>.vsix
 ```
 
 The `.vsix` is one platform-neutral package for every operating system, shipped as an unsigned
