@@ -16,6 +16,7 @@ import argparse
 import os
 import plistlib
 import shutil
+import socket
 import subprocess
 import sys
 import tarfile
@@ -26,6 +27,13 @@ from pathlib import Path
 
 PORTS = {"searxng": (8888, "/healthz"), "images": (9100, "/health"), "speech": (8100, "/health")}
 WAIT_SECONDS = 90
+
+
+def port_in_use(port: int) -> bool:
+    """True when something already listens on the loopback port (a daemon of the node, say)."""
+    with socket.socket() as probe:
+        probe.settimeout(1)
+        return probe.connect_ex(("127.0.0.1", port)) == 0
 
 
 def serve(root: Path, run: Path, siglip: Path | None) -> int:
@@ -43,9 +51,15 @@ def serve(root: Path, run: Path, siglip: Path | None) -> int:
     if siglip is not None:
         shutil.copytree(siglip, run / "data" / "images", dirs_exist_ok=True)
     procs: dict[str, subprocess.Popen] = {}
+    busy = 0
     for name, raw in docs.items():
         if name == "images" and siglip is None:
             print("images: skipped (no --siglip-dir)")
+            continue
+        if port_in_use(PORTS[name][0]):
+            # a 200 from an already-running daemon would not prove the tarball's own
+            print(f"{name}: FAILED port {PORTS[name][0]} is already in use; stop that daemon first")
+            busy += 1
             continue
         plist = plistlib.loads(raw)
         env = dict(os.environ, **plist.get("EnvironmentVariables", {}))
@@ -53,7 +67,7 @@ def serve(root: Path, run: Path, siglip: Path | None) -> int:
         procs[name] = subprocess.Popen(
             plist["ProgramArguments"], env=env, stdout=log, stderr=log, cwd=plist.get("WorkingDirectory")
         )
-    failures = 0
+    failures = busy
     for name, process in procs.items():
         port, path = PORTS[name]
         answer, deadline = "no answer", time.time() + WAIT_SECONDS
@@ -65,7 +79,8 @@ def serve(root: Path, run: Path, siglip: Path | None) -> int:
             except OSError as exc:
                 answer = str(exc)[:80]
                 time.sleep(2)
-        ok = answer.startswith("200")
+        # the answer counts only while the child we started is still the one running
+        ok = answer.startswith("200") and process.poll() is None
         failures += not ok
         print(f"{name}: {'ok' if ok else 'FAILED'} port {port}{path} -> {answer}")
     for process in procs.values():

@@ -34,10 +34,21 @@ def test_the_ports_are_the_daemons():
     sys.platform != "darwin" or not os.environ.get("RAGON_MAC_ENGINE_TARBALL"),
     reason="needs a Mac and a produced engine tarball",
 )
-def test_the_produced_tarballs_daemons_answer_their_health_checks(capsys):
+def test_the_produced_tarballs_daemons_answer_their_health_checks(capfd):
     siglip = os.environ.get("RAGON_MAC_SIGLIP_DIR")
     args = [os.environ["RAGON_MAC_ENGINE_TARBALL"]] + (["--siglip-dir", siglip] if siglip else [])
     assert health.main(args) == 0
-    out = capsys.readouterr().out
+    out = capfd.readouterr().out
     assert "searxng: ok" in out and "speech: ok" in out
     assert ("images: ok" in out) if siglip else ("images: skipped" in out)
+
+
+def test_a_port_already_served_is_reported_not_accepted():
+    import socket
+
+    with socket.socket() as srv:
+        srv.bind(("127.0.0.1", 0))
+        srv.listen()
+        port = srv.getsockname()[1]
+        assert health.port_in_use(port)
+    assert not health.port_in_use(port)
