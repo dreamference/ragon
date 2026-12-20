@@ -9,7 +9,7 @@ all use the same file, so Ragon offers the model the skills it finds in any of t
 | `~/.ragon/skills/<name>` | Skills installed for Ragon |
 | `~/.agents/skills` | The folder several agents, Gemini CLI and OpenClaw among them, share |
 | `~/.claude/skills`, `~/.gemini/skills`, `~/.openclaw/skills`, `~/.hermes/skills` | Other agents' own folders. Ragon links to each skill there at every start; nothing is copied, and a session cannot change them through the link |
-| `.agents/skills` in the repository | Skills that travel with the project |
+| `.agents/skills` and `.codex/skills` in the repository | Skills that travel with the project |
 | A trusted project's `.codex/config.toml` | Once you trust a folder, Codex reads its `.codex/config.toml` above your own settings. Five keys in it can replace the system prompt the model is given: `model_catalog_json`, `model_instructions_file`, `instructions`, `developer_instructions` and `experimental_compact_prompt_file`. That changes what the model is told, not what is enforced: the air gap, the sandbox and the guards still apply. Only a folder you trusted can do this; trust only repositories whose authors you trust. |
 | `.claude/skills`, `.gemini/skills` in the repository | Linked like the other agents' folders, but only once you have trusted the repository in Ragon (its trust prompt), since whoever wrote the repository wrote them |
 
