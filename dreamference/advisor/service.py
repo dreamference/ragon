@@ -1,11 +1,13 @@
 """Advisor setup, status, remove and the text-only switch."""
 
+import os
 import subprocess
 from collections.abc import Callable
 
 from dreamference.advisor.env import AdvisorEnv
 from dreamference.advisor.link import LinkMeasure
 from dreamference.advisor.model_hash_error import ModelHashError
+from dreamference.advisor.process_engine import KEY_NAME, PEERS_NAME
 from dreamference.advisor.state import AdvisorState
 from dreamference.advisor.store import ModelStore
 from dreamference.advisor.system import TEXT_TARGET
@@ -39,6 +41,11 @@ class AdvisorService:
         except ModelHashError as error:
             self.say(f"❌ Model download refused: {error}. Nothing was kept.")
             return 1
+        try:
+            self._write_link_files(peer)
+        except RuntimeError as error:
+            self.say(f"❌ The pair link keys could not be set up: {error}. Nothing was switched.")
+            return 1
         what = f"fetched {len(fetched)} file(s)" if fetched else "already here, hashes match"
         self.say(f"Model half {half}: {what}.")
         state = AdvisorState.read(self.env.root)
@@ -53,6 +60,22 @@ class AdvisorService:
         state.write(self.env.root)
         self.say(f"✅ Advisor is set up (half {half}, link {link}).")
         return 0
+
+    def _write_link_files(self, peer: str) -> None:
+        """Writes `link.key` (this box's pairing key) and `link.peers` (the peer's public key).
+
+        Both are replaced on every setup, so a re-paired peer is pinned afresh. The private key
+        file is private to the owner.
+        """
+        own = self.env.keys.private_key()
+        peer_key = self.env.keys.peer_public(peer)
+        self.env.root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        key = self.env.root / KEY_NAME
+        key.unlink(missing_ok=True)
+        fd = os.open(key, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(own.read_bytes())
+        (self.env.root / PEERS_NAME).write_text(peer_key + "\n", encoding="utf-8")
 
     def _text_only(self, state: AdvisorState, on: bool) -> None:
         system = self.env.system
@@ -116,6 +139,8 @@ class AdvisorService:
         """Unloads the engine, undoes the switch it made, keeps the model unless `purge`."""
         state = AdvisorState.read(self.env.root)
         self.env.engine.unload()
+        for name in (KEY_NAME, PEERS_NAME):
+            (self.env.root / name).unlink(missing_ok=True)
         if state.previous_target:
             self._text_only(state, on=False)
         state.installed = False

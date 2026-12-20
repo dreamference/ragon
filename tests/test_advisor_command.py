@@ -66,6 +66,22 @@ class FakeProbe:
         return self.reading
 
 
+class FakeKeys:
+    def __init__(self, tmp_path: Path, peer_key: str = "ssh-ed25519 AAAApeer") -> None:
+        self.path = tmp_path / "own_key"
+        self.path.write_text("PRIVATE-OWN")
+        self.peer_key = peer_key
+        self.fail = False
+
+    def private_key(self) -> Path:
+        return self.path
+
+    def peer_public(self, peer: str) -> str:
+        if self.fail:
+            raise RuntimeError(f"{peer} has no ed25519 pairing key; pair it again")
+        return self.peer_key
+
+
 @pytest.fixture
 def env(tmp_path):
     return AdvisorEnv(
@@ -74,6 +90,7 @@ def env(tmp_path):
         source=FakeSource(),
         system=FakeSystem(),
         probe=FakeProbe(),
+        keys=FakeKeys(tmp_path),
     )
 
 
@@ -109,7 +126,12 @@ def test_status_before_and_after_setup(env, capsys):
 
 def test_a_bad_hash_stores_nothing_and_fails_setup(tmp_path, capsys):
     env = AdvisorEnv(
-        tmp_path / "a", StubAdvisorEngine(), FakeSource("half0/w.bin"), FakeSystem(), FakeProbe()
+        tmp_path / "a",
+        StubAdvisorEngine(),
+        FakeSource("half0/w.bin"),
+        FakeSystem(),
+        FakeProbe(),
+        FakeKeys(tmp_path),
     )
     assert run(env, "setup", "--half", "0", "--peer", "p") == 1
     assert "hash" in capsys.readouterr().out
@@ -147,7 +169,12 @@ def test_text_only_switch_is_told_and_reversible(env, capsys):
 
 def test_a_box_already_text_only_is_left_text_only_by_remove(tmp_path):
     env = AdvisorEnv(
-        tmp_path / "a", StubAdvisorEngine(), FakeSource(), FakeSystem(TEXT), FakeProbe()
+        tmp_path / "a",
+        StubAdvisorEngine(),
+        FakeSource(),
+        FakeSystem(TEXT),
+        FakeProbe(),
+        FakeKeys(tmp_path),
     )
     run(env, "setup", "--half", "0", "--peer", "p")
     assert env.system.sets == []
@@ -282,4 +309,33 @@ def test_an_unreadable_link_measurement_is_refused(env, reading, capsys):
     assert run(env, "setup", "--half", "0", "--peer", "p") == 1
     assert "not good enough" in capsys.readouterr().out
     assert env.source.served == [] and env.system.sets == []
+    assert not AdvisorState.read(env.root).installed
+
+
+def test_setup_writes_the_link_files_remove_deletes_them_and_setup_again_renews(env, capsys):
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 0
+    key, peers = env.root / "link.key", env.root / "link.peers"
+    assert key.read_text() == "PRIVATE-OWN" and key.stat().st_mode & 0o777 == 0o600
+    assert peers.read_text() == "ssh-ed25519 AAAApeer\n"
+    assert run(env, "remove") == 0
+    assert not key.exists() and not peers.exists()
+    env.keys.peer_key = "ssh-ed25519 AAAArepaired"
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 0
+    assert peers.read_text() == "ssh-ed25519 AAAArepaired\n"
+    assert key.stat().st_mode & 0o777 == 0o600
+
+
+def test_setup_again_over_existing_files_replaces_them(env):
+    run(env, "setup", "--half", "1", "--peer", "p")
+    env.keys.path.write_text("PRIVATE-NEW")
+    assert run(env, "setup", "--half", "1", "--peer", "p") == 0
+    assert (env.root / "link.key").read_text() == "PRIVATE-NEW"
+
+
+def test_a_peer_without_a_key_fails_setup_before_the_switch(env, capsys):
+    env.keys.fail = True
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
+    assert "pair it again" in capsys.readouterr().out
+    assert env.system.sets == [] and env.engine.loaded_half is None
+    assert not (env.root / "link.key").exists()
     assert not AdvisorState.read(env.root).installed

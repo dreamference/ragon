@@ -16,6 +16,7 @@ from dreamference.advisor import (
     HuggingFaceSource,
     LinkReading,
     ProcessAdvisorEngine,
+    SshLinkKeys,
     SshLinkProbe,
 )
 
@@ -110,6 +111,18 @@ def root(tmp_path: Path) -> Path:
     return tmp_path
 
 
+class Keys:
+    def __init__(self, tmp_path: Path) -> None:
+        self.path = tmp_path / "pairing_key"
+        self.path.write_text("PRIVATE")
+
+    def private_key(self) -> Path:
+        return self.path
+
+    def peer_public(self, peer: str) -> str:
+        return "ssh-ed25519 AAAApeer"
+
+
 def test_engine_builds_each_halfs_command(root: Path) -> None:
     engine = ProcessAdvisorEngine(root, lambda: "10.0.0.2", binary="stage")
     first = engine.argv(Path("/m"), 1)
@@ -147,7 +160,9 @@ def test_engine_reports_a_dead_start(root: Path) -> None:
         engine.load(Path("/m"), 1)
 
 
-def test_fresh_pair_remove_and_setup_again_keeps_the_model(root: Path) -> None:
+def test_fresh_pair_remove_and_setup_again_keeps_the_model(tmp_path: Path) -> None:
+    root = tmp_path / "fresh"  # no link files: setup must create them
+
     class Probe:
         def measure(self, peer: str) -> LinkReading:
             return LinkReading(1.0, 9000.0)
@@ -162,13 +177,18 @@ def test_fresh_pair_remove_and_setup_again_keeps_the_model(root: Path) -> None:
     spawn = Spawner()
     engine = ProcessAdvisorEngine(root, lambda: "h", spawn=spawn)
     lines: list[str] = []
-    service = AdvisorService(AdvisorEnv(root, engine, source, Host(), Probe()), lines.append)
+    service = AdvisorService(
+        AdvisorEnv(root, engine, source, Host(), Probe(), Keys(tmp_path)), lines.append
+    )
     try:
         assert service.setup(1, "peer") == 0
+        assert (root / "link.key").read_text() == "PRIVATE"
+        assert (root / "link.peers").read_text() == "ssh-ed25519 AAAApeer\n"
         assert service.status() == 0
         assert AdvisorState.read(root).peer == "peer"
         assert service.remove() == 0
         assert service.status() == 3
+        assert not (root / "link.key").exists() and not (root / "link.peers").exists()
         assert (root / "model" / "b.safetensors").exists()
         lines.clear()
         assert service.setup(1, "peer") == 0
@@ -197,3 +217,22 @@ def test_probe_measures_through_the_pair_link() -> None:
     assert ran[0][-1].startswith("head -c") and "advisor-pair" not in ran[0]
     assert reading.rtt_ms == pytest.approx(1.0)
     assert reading.mbit_s == pytest.approx(16.0)
+
+
+def test_ssh_link_keys_reads_the_peer_key_over_the_pair_link() -> None:
+    class Pair:
+        def link_argv(self, peer: str) -> list[str]:
+            return ["ssh", "u@h", "advisor-pair"]
+
+    def run(argv: list[str], **kw: object) -> subprocess.CompletedProcess[str]:
+        assert argv[:2] == ["ssh", "u@h"] and "ragon-node_ed25519.pub" in argv[-1]
+        return subprocess.CompletedProcess(argv, 0, stdout="ssh-ed25519 AAAAkey comment\n")
+
+    keys = SshLinkKeys(Pair(), run)  # type: ignore[arg-type]
+    assert keys.peer_public("p") == "ssh-ed25519 AAAAkey"
+    bad = SshLinkKeys(
+        Pair(),  # type: ignore[arg-type]
+        lambda argv, **kw: subprocess.CompletedProcess(argv, 0, stdout="ssh-rsa AAAA x\n"),
+    )
+    with pytest.raises(RuntimeError, match="ed25519"):
+        bad.peer_public("p")

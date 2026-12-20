@@ -15,6 +15,7 @@ from dreamference.advisor import (
     HuggingFaceSource,
     PairRefusedError,
     ProcessAdvisorEngine,
+    SshLinkKeys,
     SshLinkProbe,
     SystemdHost,
 )
@@ -53,6 +54,7 @@ class AdvisorCommand:
             source=HuggingFaceSource(),
             system=SystemdHost(),
             probe=SshLinkProbe(pair),
+            keys=SshLinkKeys(pair),
         )
 
     @staticmethod
