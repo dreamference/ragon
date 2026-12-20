@@ -7,7 +7,6 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-
 TARGET_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.@:\\-]{0,120}\.target")
 PEER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}")
 

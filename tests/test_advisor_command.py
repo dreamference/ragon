@@ -122,7 +122,12 @@ def test_status_before_and_after_setup(env, capsys):
 
 def test_a_bad_hash_stores_nothing_and_fails_setup(tmp_path, capsys):
     env = AdvisorEnv(
-        tmp_path / "a", StubAdvisorEngine(), FakeSource("half0/w.bin"), FakeSystem(), FakeProbe(), pinned()
+        tmp_path / "a",
+        StubAdvisorEngine(),
+        FakeSource("half0/w.bin"),
+        FakeSystem(),
+        FakeProbe(),
+        pinned(),
     )
     assert run(env, "setup", "--half", "0", "--peer", "p") == 1
     assert "hash" in capsys.readouterr().out
@@ -301,7 +306,9 @@ def test_an_unreadable_link_measurement_is_refused(env, reading, capsys):
 # ---- AD1 F5: the state file is user-writable; nothing from it reaches sudo unchecked -------------
 
 
-@pytest.mark.parametrize("bad", ["--root=/tmp/x", "-h", "graphical", "a b.target", "x.target\n--root=/", "", 7])
+@pytest.mark.parametrize(
+    "bad", ["--root=/tmp/x", "-h", "graphical", "a b.target", "x.target\n--root=/", "", 7]
+)
 def test_ad1_f5_a_bad_previous_target_is_dropped_and_never_reaches_the_host(tmp_path, bad):
     env = AdvisorEnv(
         tmp_path / "a", StubAdvisorEngine(), FakeSource(), FakeSystem(TEXT), FakeProbe(), pinned()
@@ -338,7 +345,9 @@ def test_ad1_f6_a_manifest_that_is_not_the_pinned_one_fetches_nothing(tmp_path, 
         assert "pinned" in capsys.readouterr().out
 
 
-def test_ad1_f6_the_partial_file_is_private_unpredictable_and_never_follows_a_planted_name(tmp_path):
+def test_ad1_f6_the_partial_file_is_private_unpredictable_and_never_follows_a_planted_name(
+    tmp_path,
+):
     store = ModelStore(tmp_path, pinned())
     (tmp_path / "model").mkdir()
     entry = FakeSource().manifest()[2]

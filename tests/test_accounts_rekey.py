@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from dreamference.accounts import AccountsAdmin, AccountsError, AccountsBindings, AccountsStore
+from dreamference.accounts import AccountsAdmin, AccountsBindings, AccountsError, AccountsStore
 from dreamference.accounts.accounts_rekey import AccountsRekey
 from dreamference.config.file_lock import FileLock
 from tests.test_accounts_bindings import _CreationBaseAccounts
@@ -30,7 +30,9 @@ def _legacy_node(tmp_path, kind="signal", identity=NUMBER):
 class _Host:
     """Scripts `sudo -n -u <account> ragon-signal …` and `sudo -n systemctl …`."""
 
-    def __init__(self, number=NUMBER, fail_bind=False, fail=(), active=True, enabled=True, timeout=()):
+    def __init__(
+        self, number=NUMBER, fail_bind=False, fail=(), active=True, enabled=True, timeout=()
+    ):
         self.number, self.fail_bind, self.fail = number, fail_bind, fail
         self.active, self.enabled = active, enabled
         self.timeout = timeout
@@ -308,7 +310,10 @@ def test_a_bind_that_times_out_still_starts_the_unit_and_keeps_the_old_key(tmp_p
     ("line", "wording"),
     [
         ("❌ signal 1 of a: the key was replaced but u did not start again", "new key"),
-        ("❌ signal 1 of a: ragon-signal account-bind failed (exit 1); the old key stays", "old key"),
+        (
+            "❌ signal 1 of a: ragon-signal account-bind failed (exit 1); the old key stays",
+            "old key",
+        ),
     ],
 )
 def test_the_exit_message_tells_a_restart_only_failure_from_a_kept_key(

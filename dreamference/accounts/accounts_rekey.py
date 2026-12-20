@@ -177,8 +177,10 @@ class AccountsRekey:
             except (AccountsError, subprocess.SubprocessError) as error:
                 # A timeout is a failed hand-over like a non-zero exit: the unit is still started
                 # again below, and the old key stays.
-                failure = error if isinstance(error, AccountsError) else AccountsError(
-                    "ragon-signal account-bind did not finish in time"
+                failure = (
+                    error
+                    if isinstance(error, AccountsError)
+                    else AccountsError("ragon-signal account-bind did not finish in time")
                 )
             try:
                 restarted = not wanted or self.systemctl("start", unit) == 0
