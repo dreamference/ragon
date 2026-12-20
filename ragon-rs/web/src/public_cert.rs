@@ -487,4 +487,107 @@ mod tests {
             assert_eq!(renew_due(before, after, now), case["renew"].as_bool().unwrap(), "{}", case["why"]);
         }
     }
+
+    fn state_dir(json: Option<&str>) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        if let Some(json) = json {
+            std::fs::write(dir.path().join(STATE), json).unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn level_changes_exactly_at_the_expiry_and_the_warning_window() {
+        let after = 100 * DAY;
+        assert_eq!(level(after, after - 1, false), Level::Ok);
+        assert_eq!(level(after, after, false), Level::Expired);
+        assert_eq!(level(after, after, true), Level::Expired);
+        assert_eq!(level(after, after + 1, false), Level::Expired);
+        // A failed renewal warns at 14 days left, not at 15; without a failure never.
+        assert_eq!(level(after, after - WARN_DAYS * DAY, true), Level::Warning);
+        assert_eq!(level(after, after - WARN_DAYS * DAY - 1, true), Level::Ok);
+        assert_eq!(level(after, after - 1, false), Level::Ok);
+    }
+
+    #[test]
+    fn renew_due_treats_a_nonsense_window_as_due_and_does_not_underflow() {
+        assert!(renew_due(10, 10, 0));
+        assert!(renew_due(20, 10, 0));
+        // 90-day lifetime: due at 30 days left, not at 31.
+        let (before, after) = (0, 90 * DAY);
+        assert!(renew_due(before, after, after - 30 * DAY));
+        assert!(!renew_due(before, after, after - 30 * DAY - 1));
+        // Past the expiry the remaining time saturates at zero.
+        assert!(renew_due(before, after, after + 5 * DAY));
+        assert!(renew_due(before, after, u64::MAX));
+    }
+
+    #[test]
+    fn banner_is_silent_when_fine_missing_or_unreadable() {
+        let now = 50 * DAY;
+        let fine = format!(r#"{{"not_after": {}}}"#, 100 * DAY);
+        assert_eq!(banner(state_dir(Some(&fine)).path(), "x.example", now), None);
+        assert_eq!(banner(state_dir(None).path(), "x.example", now), None);
+        for bad in ["", "not json", "[]", "{}", r#"{"not_after": "soon"}"#, r#"{"not_after": -1}"#] {
+            assert_eq!(banner(state_dir(Some(bad)).path(), "x.example", now), None, "{bad:?}");
+        }
+        assert_eq!(banner(Path::new("/nonexistent-state-dir"), "x.example", now), None);
+    }
+
+    #[test]
+    fn banner_names_the_host_and_the_level() {
+        let now = 50 * DAY;
+        let expired = format!(r#"{{"not_after": {}}}"#, now - 1);
+        let got = banner(state_dir(Some(&expired)).path(), "x.example", now).unwrap();
+        assert_eq!(got.level, Level::Expired);
+        assert!(got.text.contains("x.example") && got.text.contains("expired"), "{}", got.text);
+
+        let soon = format!(r#"{{"not_after": {}, "renewal_failed": true}}"#, now + DAY);
+        let got = banner(state_dir(Some(&soon)).path(), "x.example", now).unwrap();
+        assert_eq!(got.level, Level::Warning);
+        assert!(got.text.contains("x.example") && got.text.contains("failed"), "{}", got.text);
+
+        // A renewal flag that is not a boolean counts as no failure.
+        let odd = format!(r#"{{"not_after": {}, "renewal_failed": "yes"}}"#, now + DAY);
+        assert_eq!(banner(state_dir(Some(&odd)).path(), "x.example", now), None);
+    }
+
+    async fn body_of(response: Response) -> Vec<u8> {
+        axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap().to_vec()
+    }
+
+    #[tokio::test]
+    async fn the_challenge_answer_is_served_plain_and_hardened() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("tok-1"), "tok-1.thumb").unwrap();
+        let got = answer(dir.path(), "tok-1", false).await;
+        assert_eq!(got.status(), StatusCode::OK);
+        assert_eq!(got.headers()[header::CONTENT_TYPE], "text/plain");
+        assert_eq!(got.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(got.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        assert_eq!(body_of(got).await, b"tok-1.thumb");
+        // HEAD carries the headers and no body.
+        let head = answer(dir.path(), "tok-1", true).await;
+        assert_eq!(head.status(), StatusCode::OK);
+        assert!(body_of(head).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_challenge_answer_is_missing_when_absent_empty_oversized_or_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(answer(dir.path(), "none", false).await.status(), StatusCode::NOT_FOUND);
+        std::fs::write(dir.path().join("empty"), "").unwrap();
+        assert_eq!(answer(dir.path(), "empty", false).await.status(), StatusCode::NOT_FOUND);
+        std::fs::write(dir.path().join("exact"), "a".repeat(MAX_ANSWER as usize)).unwrap();
+        assert_eq!(answer(dir.path(), "exact", false).await.status(), StatusCode::OK);
+        std::fs::write(dir.path().join("big"), "a".repeat(MAX_ANSWER as usize + 1)).unwrap();
+        assert_eq!(answer(dir.path(), "big", false).await.status(), StatusCode::NOT_FOUND);
+        #[cfg(unix)]
+        {
+            let secret = tempfile::tempdir().unwrap();
+            std::fs::write(secret.path().join("s"), "secret").unwrap();
+            std::os::unix::fs::symlink(secret.path().join("s"), dir.path().join("link")).unwrap();
+            assert_eq!(answer(dir.path(), "link", false).await.status(), StatusCode::NOT_FOUND);
+        }
+    }
 }

@@ -607,6 +607,14 @@ Remove a user's binding of a chat identity and revoke its key.
 | `kind` | The kind of identity to bind. |
 | `identity` | The identity to bind to the account. |
 
+#### `ragon-admin node user rekey-bridges`
+
+Give the bridges bound by 0.9.9.2 new binding keys (the release installer runs it).
+
+| Option | Description |
+|---|---|
+| `--dry-run` | Only list the bindings. |
+
 #### `ragon-admin node user reset`
 
 Print a one-time password; the next sign-in must set a new one.

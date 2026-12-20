@@ -200,13 +200,20 @@ fn decode_single_entity(entity: &str) -> Option<String> {
 pub(super) fn clean_html_text(raw: &str, max_chars: usize) -> String {
     let mut stripped = String::with_capacity(raw.len());
     let mut in_tag = false;
-    for ch in raw.chars() {
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
         match ch {
-            '<' => {
+            // A `<` that cannot start a tag ("5 < 6") is text, not the start of a tag that
+            // swallows the rest of the string.
+            '<' if !in_tag
+                && chars
+                    .peek()
+                    .is_some_and(|c| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?')) =>
+            {
                 in_tag = true;
                 stripped.push(' ');
             }
-            '>' => {
+            '>' if in_tag => {
                 in_tag = false;
             }
             _ if !in_tag => stripped.push(ch),
@@ -384,6 +391,15 @@ mod tests {
             clean_html_text(raw, 200),
             "Saturn & Rings — \"Cassini's view\""
         );
+    }
+
+    #[test]
+    fn a_less_than_sign_that_starts_no_tag_stays_text() {
+        assert_eq!(
+            clean_html_text("Fed holds rates as yields fall < 4% and a > b", 200),
+            "Fed holds rates as yields fall < 4% and a > b"
+        );
+        assert_eq!(clean_html_text("x <b>y</b> < z", 200), "x y < z");
     }
 
     #[test]

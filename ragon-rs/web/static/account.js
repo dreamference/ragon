@@ -80,7 +80,8 @@
     return hex.slice(0, 8) + "-" + hex.slice(8, 12) + "-" + hex.slice(12, 16) + "-" + hex.slice(16, 20) + "-" + hex.slice(20);
   }
 
-  function api(method, path, body, extraHeaders) {
+  async function api(method, path, body, extraHeaders) {
+    if (window.ragonDeviceSession) await window.ragonDeviceSession.access();
     var headers = authHeaders();
     if (extraHeaders) {
       Object.keys(extraHeaders).forEach(function (k) { headers[k] = extraHeaders[k]; });
@@ -118,7 +119,8 @@
     });
   }
 
-  function probeMe() {
+  async function probeMe() {
+    if (window.ragonDeviceSession) await window.ragonDeviceSession.access();
     // No stored token means signed out: do not ask the server (a 401 would be logged as a failed request).
     if (!localStorage.getItem(TOKEN)) return Promise.resolve({ signedIn: false, profile: null });
     return fetch(V1 + "/account", { method: "GET", headers: authHeaders() }).then(function (r) {
@@ -276,8 +278,9 @@
   function showBindings(data) {
     fill("bindings", list(data, "bindings").map(function (b) {
       var tr = document.createElement("tr");
-      cell(tr, b.kind || "");
-      cell(tr, b.label || b.chat || b.id || "");
+      // The accounts service lists `chat_kind` and `chat_identity` (accounts_bindings.py `list`).
+      cell(tr, b.chat_kind || b.kind || "");
+      cell(tr, b.label || b.chat_identity || b.chat || b.id || "");
       var td = document.createElement("td");
       td.appendChild(button(t("access.js.remove", "Remove"), function () {
         return api("DELETE", V1 + "/account/bindings/" + encodeURIComponent(b.id), undefined, {
@@ -406,6 +409,14 @@
   });
 
   $("signout").addEventListener("click", function () {
+    if (window.ragonDeviceSession && window.ragonDeviceSession.active()) {
+      fetch(V1 + "/access/session", { method: "DELETE", headers: authHeaders() }).then(function (response) {
+        if (!response.ok) throw new Error(t("access.js.requestFailedPlain", "Request failed."));
+        window.ragonDeviceSession.clear();
+        location.replace("/");
+      }).catch(function (error) { say(error.message, true); });
+      return;
+    }
     var refresh_token = localStorage.getItem(REFRESH);
     var done = function () {
       localStorage.removeItem(TOKEN);
@@ -456,7 +467,7 @@
   });
 
   $("pair-phone").addEventListener("click", function () {
-    api("POST", V1 + "/account/bindings", {}).then(function (r) {
+    api("POST", V1 + "/account/bindings", { kind: $("pair-kind").value }).then(function (r) {
       var code = (r && r.once && r.once.code) || (r && (r.code || r.pairing_code));
       $("pairing-code").textContent = code ? t("access.js.pairingCode", "Send this code to the bot from your phone: {code}", { code: code }) : TEXT.pairingStarted;
       return refresh();
