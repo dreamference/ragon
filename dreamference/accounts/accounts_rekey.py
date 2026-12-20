@@ -10,6 +10,7 @@ could not be handed over keeps its old key and is tried again on the next run.
 
 import json
 import os
+import sqlite3
 import subprocess
 import tempfile
 from collections.abc import Callable
@@ -75,13 +76,18 @@ class AccountsRekey:
                 continue
             try:
                 done = self.bindings.rekey(kind, identity, self.deliverer(kind, identity))
-            except (AccountsError, OSError, subprocess.SubprocessError) as error:
+            except (AccountsError, OSError, sqlite3.Error, subprocess.SubprocessError) as error:
                 lines.append(
                     f"❌ {label}: {error}; the old key stays, run this again after fixing it"
                 )
                 continue
             if done is not None:
                 lines.append(f"✅ re-issued the key of {label}")
+        for item in self.bindings.legacy(live=False):
+            lines.append(
+                f"left alone: the bridge key of {item['chat_kind']} {item['chat_identity']} of"
+                f" {item['username']} was revoked; unbind it, or bind it again by hand"
+            )
         return lines
 
     def deliverer(self, kind: str, identity: str) -> Callable[[str, str], None]:

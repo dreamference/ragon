@@ -122,8 +122,10 @@ def test_a_personal_key_of_the_same_name_is_not_revoked(tmp_path):
     name = AccountsBindings.key_name("signal", NUMBER)
     store.revoke_key("test-owner", name)
     mine = store.mint_key("test-owner", name)
-    lines = AccountsRekey(store, root=_tree(tmp_path, "ragon-signal"), run=_Host()).rekey_all()
-    assert lines[0].startswith("❌") and store.verify_key(mine)["user_id"] == user["user_id"]
+    host = _Host()
+    lines = AccountsRekey(store, root=_tree(tmp_path, "ragon-signal"), run=host).rekey_all()
+    assert lines[0].startswith("left alone") and host.bound == []
+    assert store.verify_key(mine)["user_id"] == user["user_id"]
 
 
 def test_a_tracked_binding_is_left_alone(tmp_path):
@@ -188,3 +190,39 @@ def test_a_node_without_accounts_stays_without(tmp_path, monkeypatch, capsys, fl
     assert AccountsAdmin.run(args) == 0
     assert "No accounts on this node" in capsys.readouterr().out
     assert not (tmp_path / ".local/share/dreamference/accounts").exists()
+
+
+def test_a_key_an_admin_revoked_is_not_revived(tmp_path):
+    store, _, old = _legacy_node(tmp_path)
+    store.revoke_key("test-owner", AccountsBindings.key_name("signal", NUMBER))
+    host = _Host()
+    rekey = AccountsRekey(store, root=_tree(tmp_path, "ragon-signal"), run=host)
+    for dry in (True, False):
+        lines = rekey.rekey_all(dry_run=dry)
+        assert len(lines) == 1 and lines[0].startswith("left alone") and "was revoked" in lines[0]
+    assert host.calls == [] and host.bound == []
+    assert store.verify_key(old) is None
+    assert AccountsBindings(store).legacy() == []
+    assert len(AccountsBindings(store).legacy(live=False)) == 1
+
+
+def test_a_binding_revoked_between_the_listing_and_the_re_key_is_skipped(tmp_path):
+    store, _, _ = _legacy_node(tmp_path)
+    host = _Host()
+    bindings = AccountsBindings(store)
+    assert bindings.legacy() != []
+    store.revoke_key("test-owner", AccountsBindings.key_name("signal", NUMBER))
+    assert bindings.rekey("signal", NUMBER, lambda _u, _k: host.bound.append({})) is None
+    assert host.bound == []
+
+
+def test_a_chat_file_that_holds_the_identity_for_another_user_is_refused(tmp_path):
+    store, _, old = _legacy_node(tmp_path, "telegram", "42")
+    chat = tmp_path / "chat"
+    chat.mkdir()
+    entry = {"username": "test-other", "key": "sk-ragon-other", "chat": "telegram:42"}
+    (chat / "bindings.json").write_text(json.dumps({"bindings": {"telegram:42": entry}}))
+    lines = AccountsRekey(store, chat_dir=chat).rekey_all()
+    assert lines[0].startswith("❌") and "holds no binding" in lines[0]
+    assert json.loads((chat / "bindings.json").read_text())["bindings"]["telegram:42"] == entry
+    assert store.verify_key(old) is not None
