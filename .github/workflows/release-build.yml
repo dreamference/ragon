@@ -403,6 +403,19 @@ jobs:
           CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
           CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
             ~/.cargo/bin/cargo test --release -p ragon-signal -p ragon-chat -p ragon-sync -p ragon-loop-guard -p ragon-advise
+      # The shipped web pages in a real Chromium against the real router and accounts service
+      # (ragon-rs/web/tests/browser_real.rs). Gated by RAGON_BROWSER_TESTS, which is set here and
+      # nowhere else; the other jobs skip these tests.
+      - name: Test the web pages in a real browser
+        run: |
+          npm install --prefix "$RUNNER_TEMP/pw" playwright@1.63.0
+          "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium
+          cd "$HOME/.cache/dreamference/ragon-codex/src/codex-rs"
+          RAGON_BROWSER_TESTS=1 RAGON_PLAYWRIGHT_DIR="$RUNNER_TEMP/pw" RAGON_PYTHON="$(command -v python)" \
+          RAGON_REPO_ROOT="$GITHUB_WORKSPACE" \
+          CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
+          CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
+            ~/.cargo/bin/cargo test --release -p ragon-web-server --test browser_real -- --test-threads=1
       - name: Package
         run: |
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
