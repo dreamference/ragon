@@ -2182,50 +2182,88 @@ fn last_turn_speaks_of(history: &[(String, String)], action: &str) -> bool {
     })
 }
 
+const WHICH_OTHER: &str = "Which other node do you want to wipe? Give its name.";
+const PICK_OTHER: &str = "Which other node from the Nodes list do you want to wipe? Repeat the wipe request with its name.";
+const NODE_CHOICES: &str = "\nnode choices: ";
+
+/// Bind the offered labels to their fleet ids without putting labels into the clarification or its prompt history.
+fn other_node_choices(question: &Question) -> String {
+    let mut choices: Vec<_> = question.fleet.iter()
+        .filter(|node| !node.primary && node.id != question.node && !node.name.is_empty())
+        .map(|node| (&node.id, &node.name))
+        .collect();
+    choices.sort_unstable();
+    crate::auth::sha256_hex(&json!(choices).to_string())
+}
+
+fn node_removal_history_turn(question: &Question, reply: &Reply) -> String {
+    let kept = history_turn(reply);
+    if reply.body["clarify"] == WHICH_OTHER {
+        return format!("{kept}{NODE_CHOICES}{}", other_node_choices(question));
+    }
+    kept
+}
+
 /// The Nodes page supplies the target of an explicit "this node" request. An explicit request
 /// for the other node needs its name in the following turn (row 69).
 fn node_removal_reply(reference: &Reference, catalogue: &AdminCatalogue, question: &Question, history: &[(String, String)]) -> Option<Reply> {
-    const WHICH_OTHER: &str = "Which other node do you want to wipe? Give its name.";
-    const PICK_OTHER: &str = "Which other node from the Nodes list do you want to wipe? Repeat the wipe request with its name.";
     let on_nodes = question.page == "nodes";
-    let clarifying = history.last().is_some_and(|(previous, reply)| {
-        !previous.contains('?') && normal_words(previous) == "wipe the other node" && field(&model_object(reply), "ask") == WHICH_OTHER
+    let offered = history.last().and_then(|(previous, reply)| {
+        let (reply, choices) = reply.split_once(NODE_CHOICES)?;
+        (!previous.contains('?') && normal_words(previous) == "wipe the other node" && field(&model_object(reply), "ask") == WHICH_OTHER).then_some(choices)
     });
     let clarify = |prompt| checked(reference, catalogue, question, &json!({ "ask": prompt }).to_string());
-    let mut named = question.fleet.iter().filter(|node| !node.name.is_empty() && node.name.eq_ignore_ascii_case(question.words.trim()));
+    let words = normal_words(&question.words);
+    if on_nodes && !question.words.contains('?') && words == "wipe the other node" {
+        return Some(clarify(WHICH_OTHER));
+    }
+    // A compound request belongs to the normal request path.
+    if offered.is_some() && words.starts_with("remove this group, then ") {
+        return None;
+    }
+    let complete = (on_nodes && (offered.is_some() || matches!(words.as_str(), "wipe this node" | "remove this node")))
+        .then(|| removal_request(question)).flatten();
     let mut follow_up;
-    let (question, member, wipe) = if clarifying && confirms_by_words(&question.words) {
-        // An ended card can still be visible after its review is gone from the session.
-        let mut reply = clarify(PICK_OTHER);
-        if reply.body["refused"] == true {
-            reply.body["summary"] = json!(format!("{NEVER_CONFIRMED}\n{PICK_OTHER}"));
-        }
-        return Some(reply);
-    } else if clarifying && let Some(member) = named.next() {
-        if !on_nodes || question.last_nodes_view.as_deref() != Some(question.node.as_str()) {
-            return Some(clarify("The Nodes view changed. Which node do you want to wipe? Repeat the wipe request with the node's name."));
-        }
-        if member.primary || member.id == question.node || named.next().is_some() {
-            return Some(clarify(PICK_OTHER));
-        }
-        // Only the resolved fleet id enters the request checker.
-        follow_up = question.clone();
-        follow_up.words = format!("Wipe node {}", member.id);
-        (&follow_up, member, true)
-    } else {
-        if !on_nodes || question.words.contains('?') {
-            return None;
-        }
-        match normal_words(&question.words).as_str() {
-            "wipe the other node" => return Some(clarify(WHICH_OTHER)),
-            "wipe this node" | "remove this node" => {}
-            _ => return None,
-        }
-        let (member, wipe) = removal_request(question)?;
+    let (question, member, wipe) = if let Some((member, wipe)) = complete {
         if member.primary {
             return None;
         }
         (question, member, wipe)
+    } else if let Some(offered) = offered {
+        static NON_SELECTION: OnceLock<regex::Regex> = OnceLock::new();
+        let non_selection = NON_SELECTION.get_or_init(|| {
+            regex::Regex::new(concat!(
+                r"(?i)^\s*(?:please\s+)?(?:",
+                r"(?:cancel|dismiss|abort|stop|forget|drop|scratch that|never mind|nevermind)\b|",
+                r"(?:no|nope|nah|don't|don’t|do not|not now|not yet|decline|i refuse|i disagree|i don't|i don’t|i do not)\b|",
+                r"(?:yes|yeah|yep|okay|ok)\b|",
+                r"(?:who|what|when|where|why|which|how|is|are|was|were|can|could|would|should|will|do|does|did|show|list|tell|explain|describe)\s+)",
+            )).expect("pattern")
+        });
+        if question.words.contains('?') || confirms_by_words(&question.words) || non_selection.is_match(&question.words) || forced_refusal(&question.words, false, question.pending.is_some()).is_some() {
+            let mut reply = clarify(PICK_OTHER);
+            if reply.body["refused"] == true {
+                let summary = field(&reply.body, "summary");
+                reply.body["summary"] = json!(format!("{summary}\n{PICK_OTHER}"));
+            }
+            return Some(reply);
+        }
+        if !on_nodes || question.last_nodes_view.as_deref() != Some(question.node.as_str()) {
+            return Some(clarify("The Nodes view changed. Which node do you want to wipe? Repeat the wipe request with the node's name."));
+        }
+        if offered != other_node_choices(question) {
+            return Some(clarify(PICK_OTHER));
+        }
+        let mut named = question.fleet.iter().filter(|node| !node.primary && node.id != question.node && !node.name.is_empty() && node.name == question.words);
+        let Some(member) = named.next().filter(|_| named.next().is_none()) else {
+            return Some(clarify(PICK_OTHER));
+        };
+        // The original request supplies the wipe intent. Only the resolved fleet id enters the checker.
+        follow_up = question.clone();
+        follow_up.words = format!("Wipe node {}", member.id);
+        (&follow_up, member, true)
+    } else {
+        return None;
     };
     let raw = json!({ "propose": { "action": "node.remove", "node": question.node, "inputs": { "name": member.id, "wipe": wipe } } });
     Some(checked(reference, catalogue, question, &raw.to_string()))
@@ -2235,9 +2273,20 @@ fn node_removal_reply(reference: &Reference, catalogue: &AdminCatalogue, questio
 /// history keeps of the answer (`history_turn`): nothing for an error or a proposal the box dropped.
 pub async fn answer(model: &dyn Model, reference: &Reference, catalogue: &AdminCatalogue, question: &Question, history: &[(String, String)]) -> (Reply, Option<String>) {
     if let Some(reply) = node_removal_reply(reference, catalogue, question, history) {
-        let kept = Some(history_turn(&reply));
+        let kept = Some(node_removal_history_turn(question, &reply));
         return (reply, kept);
     }
+    // Candidate bindings are internal to the deterministic clarification, including in older turns.
+    let prompt_history;
+    let history = if history.iter().any(|(_, answered)| answered.contains(NODE_CHOICES)) {
+        prompt_history = history.iter().map(|(asked, answered)| {
+            let text = answered.split_once(NODE_CHOICES).map_or(answered.as_str(), |(text, _)| text);
+            (asked.clone(), text.to_string())
+        }).collect::<Vec<_>>();
+        &prompt_history[..]
+    } else {
+        history
+    };
     // "Enable it here." with nothing earlier, nothing pending and nothing focused: "it" is nothing the box can
     // know, so it asks what is meant and the model is not asked to guess (Ask conformance row 44).
     // Only on the overview pages, which show many things: a page of one subject (the forge page) makes "it" its subject.
@@ -2441,12 +2490,64 @@ mod tests {
     }
 
     #[test]
+    fn other_node_clarification_honors_a_new_complete_removal() {
+        let mut q = question("nodes", "Please remove this node.");
+        q.node = "node-2".into();
+        q.last_nodes_view = Some(q.node.clone());
+        let mut original = q.clone();
+        original.words = "Wipe the other node.".into();
+        let reply = node_removal_reply(reference(), &catalogue(), &original, &[]).unwrap();
+        let history = [(original.words.clone(), node_removal_history_turn(&original, &reply))];
+        let reply = node_removal_reply(reference(), &catalogue(), &q, &history).expect("a complete removal command");
+        assert_eq!(reply.proposal.unwrap().inputs, json!({ "name": q.fleet[1].name, "wipe": false }));
+    }
+
+    #[test]
+    fn other_node_clarification_asks_again_on_non_selection_replies() {
+        let mut q = question("nodes", "Wipe the other node.");
+        let reply = node_removal_reply(reference(), &catalogue(), &q, &[]).unwrap();
+        let history = [(q.words.clone(), node_removal_history_turn(&q, &reply))];
+        q.last_nodes_view = Some(q.node.clone());
+        for words in ["Cancel that review.", "What is running?", "How many nodes are paired", "No, thanks."] {
+            q.words = words.into();
+            let reply = node_removal_reply(reference(), &catalogue(), &q, &history).expect("a question back");
+            assert!(reply.proposal.is_none(), "{words}");
+            assert!(reply.body["clarify"].as_str().is_some_and(|text| text.contains("Nodes list")), "{words}");
+        }
+    }
+
+    #[test]
+    fn other_node_clarification_requires_the_offered_label() {
+        let mut q = question("nodes", "Wipe the other node.");
+        q.fleet[1].name = "Studio North".into();
+        let reply = node_removal_reply(reference(), &catalogue(), &q, &[]).unwrap();
+        let history = [(q.words.clone(), node_removal_history_turn(&q, &reply))];
+        q.last_nodes_view = Some(q.node.clone());
+
+        q.words = "North".into();
+        let reply = node_removal_reply(reference(), &catalogue(), &q, &history).unwrap();
+        assert!(reply.proposal.is_none());
+
+        q.words = "Studio North".into();
+        let reply = node_removal_reply(reference(), &catalogue(), &q, &history).unwrap();
+        assert_eq!(reply.proposal.unwrap().inputs, json!({ "name": "Studio North", "wipe": true }));
+
+        q.fleet[1].name = "Studio South".into();
+        q.words = "Studio South".into();
+        let reply = node_removal_reply(reference(), &catalogue(), &q, &history).unwrap();
+        assert!(reply.proposal.is_none());
+    }
+
+    #[test]
     fn other_node_clarification_asks_again_on_agreement_after_review_ends() {
         let mut q = question("nodes", "Yes");
         q.fleet[1].name = "Yes".into();
         q.last_nodes_view = Some(q.node.clone());
         // After the review ends, lookup provides no pending review.
-        let history = [("Wipe the other node.".into(), json!({ "ask": "Which other node do you want to wipe? Give its name." }).to_string())];
+        let mut original = q.clone();
+        original.words = "Wipe the other node.".into();
+        let reply = node_removal_reply(reference(), &catalogue(), &original, &[]).unwrap();
+        let history = [(original.words.clone(), node_removal_history_turn(&original, &reply))];
         let reply = node_removal_reply(reference(), &catalogue(), &q, &history).expect("a clarification reply");
         assert!(reply.proposal.is_none(), "agreement must ask for clarification");
         assert!(reply.body["clarify"].as_str().is_some_and(|text| text.contains("Nodes list")), "{}", reply.body);
@@ -2467,7 +2568,10 @@ mod tests {
         q.fleet[1].name = label.into();
         q.last_nodes_view = Some(q.node.clone());
         q.pending = Some(Review { id: "r1".into(), expires_at: 1_000, user_id: "u1".into(), node: q.node.clone(), action: "forge.on".into(), inputs: json!({}), words: "Turn on the forge.".into() });
-        let history = [("Wipe the other node.".into(), json!({ "ask": "Which other node do you want to wipe? Give its name." }).to_string())];
+        let mut original = q.clone();
+        original.words = "Wipe the other node.".into();
+        let reply = node_removal_reply(reference(), &catalogue(), &original, &[]).unwrap();
+        let history = [(original.words.clone(), node_removal_history_turn(&original, &reply))];
         let (reply, _) = answer(&NoModel, reference(), &catalogue(), &q, &history).await;
         let proposal = reply.proposal.expect("the original wipe request should have a target");
         assert_eq!(proposal.action, "node.remove");
