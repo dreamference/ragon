@@ -197,6 +197,10 @@ def free_port() -> int:
 def throwaway_forge(tmp_path, monkeypatch):
     """A Forgejo of the pinned image on free loopback ports, removed afterwards."""
     if os.environ.get("RAGON_FORGE_CONTAINER_TESTS") != "1":
+        # A release-gate run (RAGON_RELEASE_GATE=1, the forge-container workflow) must run the
+        # container: a skip there would report green without a Forgejo ever starting.
+        if os.environ.get("RAGON_RELEASE_GATE") == "1":
+            pytest.fail("RAGON_RELEASE_GATE=1 but RAGON_FORGE_CONTAINER_TESTS is not 1: no Forgejo would run")
         pytest.skip("set RAGON_FORGE_CONTAINER_TESTS=1 to run the throwaway Forgejo")
     name = f"ragon-forge-test-{os.getpid()}"
     monkeypatch.setattr(ForgeContainer, "name", name)
