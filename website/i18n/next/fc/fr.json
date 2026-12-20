@@ -40,5 +40,6 @@
   "fc.client_chip_generation": "Ragon n'a pas encore été vérifié sur cette génération de puce ({chip}) ; pour l'instant elle peut utiliser Ragon comme client d'un nœud.",
   "fc.next_node": "Installez le nœud via install.sh --role node (sous Windows, install.ps1 -Role node).",
   "fc.next_client": "Installez le client via install.sh (ou install.ps1 sous Windows) et connectez-vous à un nœud de votre réseau.",
-  "fc.next_free_disk": "Libérez environ {disk_short_gb} GB d'espace disque supplémentaire avant d'installer le nœud."
+  "fc.next_free_disk": "Libérez environ {disk_short_gb} GB d'espace disque supplémentaire avant d'installer le nœud.",
+  "fc.cmd.install_note": "Ces commandes ne font que vérifier votre machine et n'installent rien. Pour installer, utilisez la commande de la page d'installation :"
 }
