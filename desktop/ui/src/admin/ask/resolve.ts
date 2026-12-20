@@ -151,7 +151,9 @@ export function resolveProposal(transport: AdminTransport, proposal: AskProposal
   for (const [key, field] of Object.entries(action.inputs)) {
     const kind = Array.isArray(field.kind) ? "" : field.kind;
     if (kind.startsWith("secret") || kind.startsWith("upload:")) continue;
-    if (kind === "bool" && inputs[key] === undefined) inputs[key] = false;
+    // A required switch left out is never filled in here: the node's answer already carries the ones
+    // reviewed to mean "not asked for", and any other (a state the action writes, a benchmark safeguard)
+    // must be said, or there is no card (x2-secrev-1473 round 2).
     const required = !(typeof field.kind === "string" && field.kind.endsWith("?"));
     if (required && inputs[key] === undefined) return { ok: false, reason: "inputs", node, action };
   }

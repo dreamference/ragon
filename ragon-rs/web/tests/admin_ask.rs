@@ -750,6 +750,25 @@ async fn an_ask_review_of_switching_the_air_gap_off_asks_for_the_typed_node_name
     assert_eq!(runs(&env), 0);
 }
 
+// x2-secrev-1473 round 2, High: the review route never reads a left-out state switch or benchmark safeguard
+// as off; the reviewed flags it fills in are on the card it returns, which shows every value the hash binds.
+
+#[tokio::test]
+async fn a_review_refuses_a_left_out_state_switch_and_shows_the_flags_it_fills_in() {
+    let env = env("left-out", true).await;
+    let (status, body) = send(&env, &review("Turn the benchmark guards off.", N1, "swe-bench.run", json!({}))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let body = json_of(&body);
+    assert_eq!(body["refused"], "left_out", "{body}");
+    for guard in ["loopGuard", "testGuard", "finishCheck"] {
+        assert!(body["needs"].as_array().is_some_and(|needs| needs.contains(&json!(guard))), "{guard}: {body}");
+    }
+    assert!(last_audit(&env)["result"].as_str().is_some_and(|result| result.contains("left_out")), "{}", last_audit(&env));
+    let card = reviewed(&env, &review("Rebuild the agent.", N1, "codex.build", json!({}))).await;
+    assert_eq!(card["inputs"], json!({ "force": false, "noAudit": false }), "{card}");
+    assert_eq!(runs(&env), 0);
+}
+
 // Wrong target: any difference from the review burns it and runs nothing.
 
 #[tokio::test]
