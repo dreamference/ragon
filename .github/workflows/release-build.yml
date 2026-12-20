@@ -333,6 +333,8 @@ jobs:
         working-directory: desktop/electron
         env:
           RAGON_REAL_BIN: ${{ github.workspace }}/desktop/electron/resources/ragon
+          # A missing launcher fails the *.real.test.ts files here instead of skipping them (audit row 108).
+          RAGON_REQUIRE_REAL: "1"
         run: |
           npm ci
           # Electron 42's package has no install step: the binary is fetched the first time anything
