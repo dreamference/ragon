@@ -115,7 +115,11 @@ def test_jwt_public_is_empty_without_a_key_and_pem_with_one(tmp_path: Path) -> N
         )
     )
     out = MovePrimary.jwt_public(pem)
-    assert out.startswith("-----BEGIN PUBLIC KEY-----")
+    expected = key.public_key().public_bytes(
+        serialization.Encoding.PEM,
+        serialization.PublicFormat.SubjectPublicKeyInfo,
+    )
+    assert out.strip() == expected.decode().strip()
     assert "PRIVATE" not in out
 
 
