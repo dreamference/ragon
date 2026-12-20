@@ -60,6 +60,10 @@ jobs:
         run: scripts/macos/forge/reproduce.sh "$RUNNER_TEMP/forge-a-out" "$RUNNER_TEMP/forge-b-out"
       - name: Upstream tests
         run: scripts/macos/forge/test_upstream.sh "$RUNNER_TEMP/forge-a"
+      # The shipped binary, run: boots on an ephemeral port with a fresh app.ini, health, API
+      # version, token, a private repository and its clone (audit row 161).
+      - name: Smoke: boot the built forgejo
+        run: scripts/macos/forge/smoke.sh "$RUNNER_TEMP/forge-a-out/forgejo"
       - name: Daemon files
         run: |
           root="$RUNNER_TEMP/daemon-root"
