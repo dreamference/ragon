@@ -239,7 +239,8 @@ def test_without_windows_fails_on_a_windows_file_in_the_new_release(check, tmp_p
 
 
 @pytest.mark.parametrize(
-    "name", ["ragon-wsl-amd64.tar.gz", "ragon-wsl-arm64.tar.gz", "ragon-sidecars-0.9.2-windows-x86_64.zip"]
+    "name",
+    ["ragon-wsl-amd64.tar.gz", "ragon-wsl-arm64.tar.gz", "ragon-sidecars-0.9.2-windows-x86_64.zip"],
 )
 def test_without_windows_skips_the_wsl_and_sidecar_assets(check, tmp_path, capsys, name):
     """The 0.9.11 Windows node assets are Windows assets: the weekly Linux+Mac build neither has nor needs them."""
