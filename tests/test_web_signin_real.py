@@ -28,10 +28,9 @@ from dreamference.accounts.accounts_service import AccountsService
 from dreamference.accounts.accounts_store import AccountsStore
 
 NODE = os.environ.get("RAGON_WEB_SIGNIN_NODE", "")
-needs_node = pytest.mark.xfail(
+needs_node = pytest.mark.skipif(
     not NODE,
     reason="RAGON_WEB_SIGNIN_NODE (the built signin_node example) is not set",
-    strict=False,
 )
 PORT = 38211
 
@@ -287,6 +286,10 @@ def test_the_password_is_in_no_log_of_the_web_server(world):
     assert secret not in text and "wrong-" + secret not in text
 
 
+@pytest.mark.xfail(
+    strict=True,
+    reason="B2 (awaiting #1501): the accounts store still accepts an empty password",
+)
 def test_an_account_with_an_empty_password_cannot_be_made():
     """Owner ruling B2: empty passwords are no longer allowed anywhere; the store refuses one."""
     import tempfile
