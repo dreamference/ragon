@@ -53,6 +53,9 @@ use crate::server::header_str;
 
 /// How long a review stays valid, in seconds.
 pub const TICKET_LIFETIME: u64 = 300;
+/// Seconds after its review was prepared that a spent ticket still opens the undo it offered (once): a
+/// ticket is used within `TICKET_LIFETIME`, so the undo stays open at least that long after the run.
+pub const UNDO_LIFETIME: u64 = TICKET_LIFETIME * 2;
 /// Reviews, and separately box submissions, per administrator in a rolling minute.
 pub const PER_MINUTE: usize = 6;
 /// The longest request the box may record, in UTF-8 bytes.
@@ -709,6 +712,22 @@ impl Desk {
         }
     }
 
+    /// Takes the undo a spent ticket of this administrator offered, once: only after the action succeeded
+    /// (or started its job) on `node`, within `UNDO_LIFETIME`, and only when `shown` accepts it. A later
+    /// review from the same ticket finds no undo.
+    pub fn take_undo(&mut self, user_id: &str, session: &str, id: &str, node: &str, now: u64, shown: impl Fn(&Value) -> bool) -> Option<Value> {
+        let ticket = self.tickets.get_mut(id)?;
+        let succeeded = matches!(ticket.outcome, Some(TicketOutcome::Succeeded { .. } | TicketOutcome::Job { .. }));
+        let fresh = now.saturating_sub(ticket.created) < UNDO_LIFETIME;
+        if ticket.user_id != user_id || ticket.session != session || ticket.node != node || ticket.used.is_none() || !succeeded || !fresh {
+            return None;
+        }
+        if !ticket.undo.as_ref().is_some_and(&shown) {
+            return None;
+        }
+        ticket.undo.take()
+    }
+
     /// Ends an unused ticket (mismatched or stale). Never removes an already-spent ticket's replay guard.
     pub fn burn(&mut self, user_id: &str, id: &str) -> bool {
         if self.tickets.get(id).is_some_and(|ticket| ticket.user_id == user_id && ticket.used.is_none()) {
@@ -877,7 +896,8 @@ pub(super) fn review(server: &Server, caller: &Caller, headers: &HeaderMap, byte
     // A ticket is issued only for what the administrator was shown (x2-secrev-1473 round 3): the
     // conversation's open review with this id, for this action on this node with the same inputs (every
     // box-carried value, nested ones too), or the undo the page offered after this administrator's own
-    // successful box action in this session. A card without either, expired, replaced or changed is stale.
+    // successful box action in this session, once and within UNDO_LIFETIME. A card without either,
+    // expired, replaced, changed or already reviewed is stale.
     let session = session_of(headers);
     let stale = |detail: &str| {
         write(&unscreened, "-", None, &action, json!({}), "read", "refused: ask_stale");
@@ -896,13 +916,9 @@ pub(super) fn review(server: &Server, caller: &Caller, headers: &HeaderMap, byte
             }
         }
         (None, Some(id)) => {
-            let offer = match admin.ask().lookup(&caller.user_id, &session, id) {
-                Lookup::Found(done) if done.node == raw_node && done.used.is_some() && matches!(done.outcome, Some(TicketOutcome::Succeeded { .. } | TicketOutcome::Job { .. })) => done.undo,
-                _ => None,
-            };
-            let Some(offer) = offer else { return stale("no undo is offered") };
-            if offer.get("action").and_then(Value::as_str) != Some(action.as_str()) || !shown_as(offer.get("inputs").unwrap_or(&json!({}))) {
-                return stale("the card differs from the undo offered");
+            let offered = |offer: &Value| offer.get("action").and_then(Value::as_str) == Some(action.as_str()) && shown_as(offer.get("inputs").unwrap_or(&json!({})));
+            if admin.ask().take_undo(&caller.user_id, &session, id, raw_node, now, offered).is_none() {
+                return stale("no undo is offered for this card");
             }
         }
         _ => return stale("a card names the review it was shown"),
@@ -1263,5 +1279,37 @@ mod tests {
         assert!(matches!(desk.lookup("u1", "s", "b"), Lookup::Unknown));
         let id = new_ticket_id();
         assert!(id.len() == 36 && id.as_bytes()[14] == b'4' && id == id.to_ascii_lowercase());
+    }
+
+    #[test]
+    fn a_spent_ticket_opens_its_undo_once_for_its_card_and_only_for_a_while() {
+        let mut desk = Desk::default();
+        let offer = json!({ "action": "node.user.restore", "inputs": { "name": "ana" } });
+        let ticket = |created: u64| Ticket {
+            user_id: "u1".into(), session: "s".into(), node: "n".into(), target: "n".into(), target_name: "studio".into(), action: "node.user.remove".into(), hash: String::new(),
+            risk: "danger".into(), confirm: Some("ana".into()), selector: None, members: Vec::new(), snapshot: None, words: "w".into(), undo: Some(offer.clone()), created, used: None, outcome: None, wrong: 0,
+        };
+        let any = |_: &Value| true;
+        desk.open("a".into(), ticket(0));
+        assert_eq!(desk.take_undo("u1", "s", "a", "n", 1, any), None, "a ticket that never ran offers no undo");
+        assert!(desk.spend("u1", "a", "k1"));
+        assert_eq!(desk.take_undo("u1", "s", "a", "n", 1, any), None, "nor one still running");
+        desk.finish("u1", "a", "k1", TicketOutcome::Failed { summary: String::new() });
+        assert_eq!(desk.take_undo("u1", "s", "a", "n", 1, any), None, "nor one that failed");
+        desk.finish("u1", "a", "k1", TicketOutcome::Succeeded { summary: "done".into() });
+        assert_eq!(desk.take_undo("u2", "s", "a", "n", 1, any), None, "another administrator's");
+        assert_eq!(desk.take_undo("u1", "other", "a", "n", 1, any), None, "another session's");
+        assert_eq!(desk.take_undo("u1", "s", "a", "elsewhere", 1, any), None, "another node's");
+        assert_eq!(desk.take_undo("u1", "s", "a", "n", 1, |_: &Value| false), None, "a card other than the offer");
+        assert_eq!(desk.take_undo("u1", "s", "a", "n", 2, |shown: &Value| shown == &offer), Some(offer.clone()), "the offer, after the mismatches");
+        assert_eq!(desk.take_undo("u1", "s", "a", "n", 3, any), None, "once");
+        desk.open("b".into(), ticket(10));
+        assert!(desk.spend("u1", "b", "k2"));
+        desk.finish("u1", "b", "k2", TicketOutcome::Job { job: "j".into() });
+        assert_eq!(desk.take_undo("u1", "s", "b", "n", 10 + UNDO_LIFETIME, any), None, "aged out");
+        desk.open("c".into(), ticket(20));
+        assert!(desk.spend("u1", "c", "k3"));
+        desk.finish("u1", "c", "k3", TicketOutcome::Job { job: "j".into() });
+        assert_eq!(desk.take_undo("u1", "s", "c", "n", 20 + UNDO_LIFETIME - 1, any), Some(offer), "a started job offers it too, until the bound");
     }
 }

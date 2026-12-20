@@ -787,6 +787,10 @@ async fn a_destructive_action_needs_the_typed_object_and_step_up_and_offers_the_
     assert_eq!((status, refused(&body).as_str()), (StatusCode::CONFLICT, "ask_stale"), "only the undo offered: {body}");
     let back = reviewed(&env, &back_of(undo["inputs"].clone(), Some(id.as_str()))).await;
     assert_eq!((back["action"].as_str(), back["confirm"]["phrase"].as_str()), (Some("node.user.restore"), Some("ana")));
+    // The offer opens one review: the same undo again is stale.
+    env.server.admin.clock.advance(60); // the review rate (six a minute)
+    let (status, body) = send(&env, &back_of(undo["inputs"].clone(), Some(id.as_str()))).await;
+    assert_eq!((status, refused(&body).as_str()), (StatusCode::CONFLICT, "ask_stale"), "an undo is offered once: {body}");
     // A ticket that never ran offers no undo.
     let (status, body) = send(&env, &back_of(undo["inputs"].clone(), Some(ticket(&back).as_str()))).await;
     assert_eq!((status, refused(&body).as_str()), (StatusCode::CONFLICT, "ask_stale"), "{body}");
