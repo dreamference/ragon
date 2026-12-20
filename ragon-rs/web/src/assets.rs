@@ -10,17 +10,17 @@ use crate::access_i18n::translate_message;
 
 include!(concat!(env!("OUT_DIR"), "/ui_assets.rs"));
 
-pub const BRIDGE_JS: &str = include_str!("../static/bridge.js");
+pub const BRIDGE_JS: &str = concat!(include_str!("../static/device-session.js"), "\n", include_str!("../static/bridge.js"));
 pub const PAIR_CSS: &str = include_str!(concat!(env!("OUT_DIR"), "/pair.css"));
 pub const APP_ICON: &[u8] = include_bytes!("../static/ragon-app-icon.png");
 pub const PAIR_JS: &str = include_str!("../static/pair.js");
 pub const DEVICES_JS: &str = include_str!("../static/devices.js");
 pub const LOCKED_HTML: &str = include_str!("../static/locked.html");
 pub const ACCOUNT_HTML: &str = include_str!("../static/account.html");
-pub const ACCOUNT_JS: &str = include_str!("../static/account.js");
+pub const ACCOUNT_JS: &str = concat!(include_str!("../static/device-session.js"), "\n", include_str!("../static/account.js"));
 pub const LOGIN_FAILED_HTML: &str = include_str!("../static/login-failed.html");
 pub const LOGIN_HTML: &str = include_str!("../static/login.html");
-pub const LOGIN_JS: &str = include_str!("../static/login.js");
+pub const LOGIN_JS: &str = concat!(include_str!("../static/device-session.js"), "\n", include_str!("../static/login.js"));
 const PAIR_HTML: &str = include_str!("../static/pair.html");
 const PLACEHOLDER_HTML: &str = include_str!("../static/placeholder.html");
 
@@ -75,14 +75,9 @@ pub fn locked_page(front: bool, password: bool, headers: &HeaderMap) -> String {
     if !password {
         return localize(&locked_html(front), headers);
     }
-    let commands = LOCKED_HTML.split_once("</h1>").unwrap().1.split_once("</main>").unwrap().0;
-    let page = LOGIN_HTML.lines()
-        .filter(|line| !line.contains("id=\"do-create\"") && !line.contains("id=\"signin-lead\""))
-        .collect::<Vec<_>>().join("\n")
-        .replace("<html lang=\"en\">", "<html lang=\"en\" data-unpaired=\"1\" data-app-session=\"1\" data-browser-signin=\"1\">")
-        .replace("autocomplete=\"current-password\"", "autocomplete=\"current-password\" required")
-        .replace("</main>", &format!("{commands}</main>"));
-    let page = if front { with_bridge(&page) } else { page };
+    let page = locked_html(front)
+        .replace("data-unpaired=\"1\"", "data-unpaired=\"1\" data-app-session=\"1\" data-browser-signin=\"1\"")
+        .replace("<!-- password sign-in -->", include_str!("../static/locked-form.html"));
     localize(&page, headers)
 }
 

@@ -250,10 +250,11 @@ mod tests {
     use super::*;
     use axum::http::HeaderValue;
 
-    const PAGES: [(&str, &str); 6] = [
+    const PAGES: [(&str, &str); 7] = [
         ("login", include_str!("../static/login.html")),
         ("pair", include_str!("../static/pair.html")),
         ("account", include_str!("../static/account.html")),
+        ("locked-form", include_str!("../static/locked-form.html")),
         ("locked", include_str!("../static/locked.html")),
         ("login-failed", include_str!("../static/login-failed.html")),
         ("placeholder", include_str!("../static/placeholder.html")),

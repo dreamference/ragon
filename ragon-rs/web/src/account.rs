@@ -62,8 +62,15 @@ fn secured_html(body: &'static str, content_type: &'static str) -> Response {
 }
 
 /// `GET /account`.
-pub async fn page(headers: axum::http::HeaderMap) -> Response {
-    let body = crate::access_i18n::localize(assets::ACCOUNT_HTML, &headers);
+pub async fn page(State(server): State<Arc<Server>>, headers: axum::http::HeaderMap, extensions: axum::http::Extensions) -> Response {
+    let source = if server.password_network(&extensions, &headers) {
+        assets::ACCOUNT_HTML.to_string()
+    } else {
+        let (before, form) = assets::ACCOUNT_HTML.split_once("<!-- password form -->").unwrap_or(("", ""));
+        let (_, after) = form.split_once("<!-- end password form -->").unwrap_or(("", ""));
+        format!("{before}<form id=\"signin\" hidden></form>{after}")
+    };
+    let body = crate::access_i18n::localize(&source, &headers);
     let mut response = (StatusCode::OK, [(header::CONTENT_TYPE, "text/html; charset=utf-8")], body).into_response();
     crate::access_i18n::vary(&mut response);
     response
@@ -123,6 +130,9 @@ pub(crate) async fn forward(
     }
     let peer_str = peer.map_or_else(|| "unknown".to_string(), |addr| addr.ip().to_string());
     outgoing = outgoing.header(RELAY_HEADER, peer_str);
+    if target_path_and_query.split('?').next() == Some("/oauth/token") {
+        outgoing = outgoing.header("x-ragon-password-surface", if peer.is_some() { "web" } else { "unavailable" });
+    }
     let Ok(outgoing) = outgoing.header(header::CONTENT_LENGTH, bytes.len()).body(Body::from(bytes)) else {
         return Err(failure(StatusCode::BAD_REQUEST, "not_passed_on", "The request could not be passed on."));
     };
@@ -154,7 +164,11 @@ pub async fn proxy(State(server): State<Arc<Server>>, request: Request) -> Respo
     let target = parts.uri.path_and_query().map(|value| value.as_str().to_string()).unwrap_or_else(|| parts.uri.path().to_string());
     let peer = parts.extensions.get::<ConnectInfo<SocketAddr>>().map(|info| info.0);
     // Behind a proxy on this node the browser is the one it names, so its attempts are not the node's own.
-    let peer = server.relay_addr(peer, &parts.headers);
+    let peer = if parts.uri.path() == "/oauth/token" && !server.password_network(&parts.extensions, &parts.headers) {
+        None
+    } else {
+        server.relay_addr(peer, &parts.headers)
+    };
     match forward(
         &server,
         parts.method,

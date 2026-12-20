@@ -449,13 +449,14 @@ pub(super) async fn pre_admit(
     match op.id.as_str() {
         "signIn" => {
             if !server.password_network(&head.extensions, &head.headers) {
+                server::audit_password_network_refusal();
                 return err(StatusCode::FORBIDDEN, "forbidden", "Password sign-in is unavailable on this connection.");
             }
             let fields = match parse_json_only(
                 &head.headers,
                 &head.uri,
                 body,
-                &["username", "password", "create", "new_password"],
+                &["username", "password", "create", "new_password", "remember_device"],
             )
             .await
             {
@@ -497,8 +498,15 @@ pub(super) async fn pre_admit(
                 form.push(("new_password", new_password));
             }
             let home = server.served_account();
-            if let Some(home) = &home && !create && !password.is_empty() {
-                form.push(("browser_home", home));
+            match fields.get("remember_device") {
+                None | Some(Value::Bool(false)) => {}
+                Some(Value::Bool(true)) => {
+                    let Some(home) = home.as_deref().filter(|_| !create) else {
+                        return err(StatusCode::FORBIDDEN, "wrong_account", server::WRONG_ACCOUNT.trim_end());
+                    };
+                    form.push(("browser_home", home));
+                }
+                _ => return err(StatusCode::BAD_REQUEST, "invalid_request", "remember_device must be a boolean."),
             }
             let encoded = web_login::form_encode(&form);
             let ct = HeaderValue::from_static("application/x-www-form-urlencoded");
@@ -619,7 +627,7 @@ pub(super) async fn pre_admit(
                     }
                 },
             };
-            let told = server.login.set_session(token, refresh, identity.clone());
+            let told = server.attach_login(&head.headers, token, refresh, identity.clone());
             no_store(answer(
                 StatusCode::OK,
                 json!({
@@ -639,6 +647,9 @@ pub(super) async fn pre_admit(
                     "invalid_request",
                     "Unexpected query string.",
                 );
+            }
+            if let Some(response) = server::browser_logout(server, &head.headers).await {
+                return response;
             }
             let known = match web_login::bearer(header_str(&head.headers, header::AUTHORIZATION)) {
                 Some(token) => server.verify_served(token).await.is_some(),
@@ -1252,7 +1263,8 @@ async fn account_surface(
             let encoded = match grant_type {
                 "password" => {
                     if !server.password_network(&head.extensions, &head.headers) {
-                        return err(StatusCode::FORBIDDEN, "forbidden", "Password sign-in is unavailable on this connection.");
+                        server::audit_password_network_refusal();
+                return err(StatusCode::FORBIDDEN, "forbidden", "Password sign-in is unavailable on this connection.");
                     }
                     let (Some(u), Some(p)) = (
                         fields.get("username").and_then(Value::as_str),

@@ -138,8 +138,7 @@
         return { ok: false, session: null, body: r.body || {} };
       }
       if (browserSignIn) {
-        localStorage.setItem("ragon.account.token", session.access_token);
-        localStorage.setItem("ragon.account.refresh", session.refresh_token);
+        window.ragonDeviceSession.remember(set);
       }
       return { ok: true, session: session, body: r.body || {} };
     });
@@ -213,6 +212,7 @@
   }
   function signIn(create) {
     var request = { username: $("username").value, password: $("password").value, create: !!create };
+    if (browserSignIn) request.remember_device = true;
     if (!$("new-password-row").hidden) request.new_password = $("new-password").value;
     post(BASE + "/logins", request).then(function (r) {
       var code = r.body && r.body.error && (r.body.error.code || r.body.error);
@@ -234,6 +234,14 @@
 
   function signOut() {
     var s = saved();
+    if (s && s.device) {
+      post(BASE + "/session", null, s.access_token, "DELETE").then(function (r) {
+        if (!r.ok) { say(t("access.js.requestFailedPlain", "Request failed."), true); return; }
+        window.ragonDeviceSession.clear();
+        location.replace("/");
+      });
+      return;
+    }
     localStorage.removeItem(KEY);
     if (s && s.access_token) post(BASE + "/session", null, s.access_token, "DELETE");
     say(UI.signedOut, false);

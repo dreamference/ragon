@@ -219,6 +219,8 @@
 
 # Web & Ask
 /ragon-rs/web/                                   @dreamference/web
+/ragon-rs/web/static/locked-form.html            @dreamference/web
+/ragon-rs/web/static/device-session.js           @dreamference/web
 /ragon-rs/web/static/pair.js                     @dreamference/web
 /ragon-rs/web/static/devices.js                  @dreamference/web
 /ragon-rs/names/                                 @dreamference/web

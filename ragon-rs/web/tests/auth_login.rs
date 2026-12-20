@@ -1005,7 +1005,7 @@ async fn password_device_opens_only_its_home_until_the_account_revokes_it() {
             let live = live.clone();
             move |headers: HeaderMap| async move {
                 if headers[header::AUTHORIZATION] == authorization && live.load(Ordering::SeqCst) {
-                    (StatusCode::OK, json!({"user_id":"7"})).to_string()
+                    (StatusCode::OK, json!({"user_id":"7"}).to_string())
                 } else {
                     (StatusCode::UNAUTHORIZED, Value::Null.to_string())
                 }
@@ -1021,7 +1021,7 @@ async fn password_device_opens_only_its_home_until_the_account_revokes_it() {
     let peer = |ip| axum::extract::ConnectInfo(SocketAddr::from((ip, 12345)));
     let endpoint = "/api/admin/v1/access/logins";
     let login = |ip| req("POST", endpoint).extension(peer(ip)).header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(json!({"username": "member", "password": password}).to_string())).unwrap();
+        .body(Body::from(json!({"username": "member", "password": password, "remember_device": true}).to_string())).unwrap();
     let public = Ipv4Addr::new(203, 0, 113, 9);
     assert_eq!(app.clone().oneshot(login(public)).await.unwrap().status(), StatusCode::FORBIDDEN);
     for (ip, offered) in [(Ipv4Addr::LOCALHOST, true), (Ipv4Addr::new(192,168,1,2), true),
