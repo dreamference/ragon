@@ -585,3 +585,75 @@ def test_fresh_session_without_a_login_command_is_refused():
 def test_the_forge_wait_outlasts_the_first_image_pull(tmp_path, monkeypatch):
     run = make_run(tmp_path, monkeypatch)[0]
     assert type(run).forge_job_settled.__globals__["FORGE_WAIT_S"] >= 120
+
+
+# Round 3 (rel11-x2-rerev-1800-2): the node a forge job belongs to, the reader's idle lock, the budget.
+import urllib.error  # noqa: E402
+
+
+def _locked():
+    return urllib.error.HTTPError("http://x", 423, "Locked", {}, None)
+
+
+def test_a_member_forge_job_is_polled_on_the_member_not_the_primary(tmp_path, monkeypatch):
+    run = make_run(tmp_path, monkeypatch)[0]
+    paths = []
+    run.get = lambda path: paths.append(path) or {"state": "succeeded"}
+    sent = {"sends": [{"method": "POST", "path": "/api/admin/v1/nodes/node-b/forge/on"}]}
+    run.forge_job_settled(sent, LINES)
+    assert paths == ["/nodes/node-b/operations/j1"]
+
+
+def test_a_primary_forge_job_is_still_polled_on_the_primary(tmp_path, monkeypatch):
+    run = make_run(tmp_path, monkeypatch)[0]
+    paths = []
+    run.get = lambda path: paths.append(path) or {"state": "succeeded"}
+    run.forge_job_settled(SENT, [{"action": "forge.on", "job": "j1"}])
+    assert paths[0].startswith(f"/nodes/{run.values['$node_primary']}/operations/") or "/nodes/n/" in paths[0]
+
+
+def test_a_locked_reader_signs_in_again_and_the_poll_goes_on(tmp_path, monkeypatch):
+    run = make_run(tmp_path, monkeypatch)[0]
+    run.seeded = {**run.seeded, "$step_up_password": "pw"}
+    calls = {"n": 0}
+
+    def locked_once(path):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise _locked()
+        return {"state": "succeeded"}
+
+    run.get = locked_once
+    monkeypatch.setattr(run, "sign_in_again", lambda: setattr(run, "get", lambda path: {"state": "succeeded"}), raising=False)
+    assert run.forge_job_settled(SENT, LINES)["state"] == "succeeded"
+
+
+def test_an_error_other_than_a_locked_reader_still_propagates(tmp_path, monkeypatch):
+    run = make_run(tmp_path, monkeypatch)[0]
+
+    def broken(path):
+        raise urllib.error.HTTPError("http://x", 500, "no", {}, None)
+
+    run.get = broken
+    with pytest.raises(urllib.error.HTTPError):
+        run.forge_job_settled(SENT, LINES)
+
+
+@pytest.mark.parametrize("bad", ["nan", "inf", "-5", "0", "abc"])
+def test_a_forge_budget_that_is_not_finite_and_positive_is_refused(bad):
+    with pytest.raises(ValueError):
+        RUN["forge_budget"](bad)
+
+
+def test_a_forge_budget_in_seconds_is_accepted():
+    assert RUN["forge_budget"]("2100") == 2100.0 and RUN["forge_budget"](None) == 2100.0
+
+
+def test_the_forge_of_a_member_target_is_read_from_the_member(tmp_path, monkeypatch):
+    run = make_run(tmp_path, monkeypatch)[0]
+    run.get = lambda path: {"enabled": path == "/nodes/node-b/forge", "role": "member"}
+    state = {"forge": {"service": "off", "role": "primary"}, "users": {}}
+    got = run.with_target_forge(state, "node-b")
+    assert got["forge"]["service"] == "on" and got["users"] == {}
+    assert run.with_target_forge(state, run.values["$node_primary"]) == state
+    assert run.with_target_forge(state, None) == state
