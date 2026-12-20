@@ -792,6 +792,35 @@ async fn a_stale_review_is_refused() {
     assert_eq!(runs(&env), 0);
 }
 
+#[tokio::test]
+async fn renaming_the_picked_member_invalidates_its_review() {
+    let env = env("stale-picked-member", true).await;
+    let inputs = json!({ "name": "attic" });
+    let card = reviewed(&env, &review("Remove node attic without wiping.", N1, "node.remove", inputs.clone())).await;
+    env.server.admin.set_parts(|parts| parts.fleet = fleet("studio", "renamed", N1));
+    let attempt = |nonce| ask_run(N1, "node.remove", inputs.clone(), nonce, &ticket(&card), Some("attic"));
+    let (status, body) = send(&env, &attempt(1)).await;
+    assert_eq!((status, refused(&body).as_str()), (StatusCode::CONFLICT, "ask_stale"));
+    assert!(audit_text(&env).contains("refused: ask: stale review"));
+    let (_, body) = send(&env, &attempt(2)).await;
+    assert_eq!(refused(&body), "ask_unknown");
+    assert_eq!(runs(&env), 0);
+}
+
+#[tokio::test]
+async fn ambiguous_node_picks_require_a_new_review() {
+    let env = env("ambiguous-picked-member", true).await;
+    let inputs = json!({ "name": "attic" });
+    let spec = review("Remove node attic without wiping.", N1, "node.remove", inputs.clone());
+    let card = reviewed(&env, &spec).await;
+    env.server.admin.set_parts(|parts| parts.fleet = fleet("attic", "attic", N1));
+    let (status, body) = send(&env, &ask_run(N1, "node.remove", inputs, 1, &ticket(&card), Some("attic"))).await;
+    assert_eq!((status, refused(&body).as_str()), (StatusCode::CONFLICT, "ask_stale"));
+    let (status, body) = send(&env, &spec).await;
+    assert_eq!((status, refused(&body).as_str()), (StatusCode::CONFLICT, "ask_stale"));
+    assert_eq!(runs(&env), 0);
+}
+
 // Administrators only, live; the accounts-off owner at the node itself keeps the node-name rule.
 
 #[tokio::test]

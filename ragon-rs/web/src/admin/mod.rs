@@ -3190,7 +3190,8 @@ async fn run(
             match ticket {
                 None => None,
                 Some(ticket) => {
-                    let target_name = parts.fleet.nodes().into_iter().find(|known| known.id == target_node).map(|known| known.name).unwrap_or_default();
+                    let nodes = parts.fleet.nodes();
+                    let target_name = nodes.iter().find(|known| known.id == target_node).map(|known| known.name.as_str()).unwrap_or_default();
                     let node_ok = ticket.node == node || (is_accounts_action(&action) && ticket.target == node);
                     if node_ok && ticket.action == action && ticket.target == target_node && ticket.node != target_node {
                         selected_owned = Some(ticket.node.clone());
@@ -3219,7 +3220,8 @@ async fn run(
                             }
                         }
                         let expired = admin.clock.now().saturating_sub(ticket.created) >= ask_actions::TICKET_LIFETIME;
-                        if expired || ticket.risk != risk || ticket.target != target_node || ticket.target_name != target_name {
+                        let picks = ask_actions::picked_nodes(catalogue, &action, &inputs, &nodes);
+                        if expired || ticket.risk != risk || ticket.target != target_node || ticket.target_name != target_name || picks.as_ref() != Some(&ticket.picked_nodes) {
                             admin.ask().burn(&caller.user_id, id);
                             return refuse_with_selected(selected_owned.as_deref(), StatusCode::CONFLICT, text::ASK_STALE, "ask: stale review", json!({ "refused": "ask_stale" }));
                         }
