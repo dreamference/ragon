@@ -846,6 +846,64 @@ async fn a_ticket_is_issued_only_for_the_review_the_conversation_showed() {
     assert_eq!(runs(&env), 0);
 }
 
+// x2-secrev-1473 round 4, High: a ticket lives only while the conversation holds the review it was issued
+// from. A discard (with or without a ticket), a later answer or a confirm ends that review; an unused ticket
+// ends with it, and the review issues nothing more.
+
+#[tokio::test]
+async fn a_ticket_ends_with_its_review_and_a_discard_or_a_confirm_ends_the_review() {
+    let env = env("review-lifecycle", true).await;
+    let stop = || review("Stop the chat bridge here.", N1, "chat.stop", json!({}));
+    let with = |id: &str| {
+        let mut spec = stop().unseeded();
+        spec.body.as_mut().unwrap()["review"] = json!(id);
+        spec
+    };
+    let stale = |(status, body): (StatusCode, String)| {
+        assert_eq!((status, refused(&body).as_str()), (StatusCode::CONFLICT, "ask_stale"), "{body}");
+    };
+    let cancel_review = |id: &str| Spec::post("v1/assistant/reviews:cancel", json!({ "review": id }));
+    let state = |(status, body): (StatusCode, String)| {
+        assert_eq!(status, StatusCode::OK, "{body}");
+        json_of(&body)["state"].as_str().unwrap_or_default().to_string()
+    };
+    // Discarded after its ticket: the ticket is cancelled and its review issues nothing more.
+    let shown = seed_review(&env.server, &stop()).unwrap();
+    let card = reviewed(&env, &with(&shown)).await;
+    assert_eq!(state(send(&env, &ask_cancel(&ticket(&card))).await), "cancelled");
+    stale(send(&env, &with(&shown)).await);
+    // Discarded before any ticket: the same.
+    let shown = seed_review(&env.server, &stop()).unwrap();
+    assert_eq!(state(send(&env, &cancel_review(&shown)).await), "cancelled");
+    stale(send(&env, &with(&shown)).await);
+    assert_eq!(state(send(&env, &cancel_review(&shown)).await), "unknown", "a review already ended");
+    // One of ticket or review, never both or neither.
+    assert_eq!(send(&env, &Spec::post("v1/assistant/reviews:cancel", json!({}))).await.0, StatusCode::BAD_REQUEST);
+    let both = json!({ "ticket": ticket(&card), "review": shown });
+    assert_eq!(send(&env, &Spec::post("v1/assistant/reviews:cancel", both)).await.0, StatusCode::BAD_REQUEST);
+    env.server.admin.clock.advance(60); // the review rate (six a minute)
+    // A later answer ends the review, and the unused ticket with it: nothing runs.
+    let shown = seed_review(&env.server, &stop()).unwrap();
+    let card = reviewed(&env, &with(&shown)).await;
+    let _later = seed_review(&env.server, &review("Which version is installed here?", N1, "dashboard.summary", json!({}))).unwrap();
+    stale(send(&env, &ask_run(N1, "chat.stop", json!({}), 1, &ticket(&card), Some("studio"))).await);
+    assert_eq!(runs(&env), 0);
+    // Confirmed: it runs once, and its review issues no second ticket.
+    let shown = seed_review(&env.server, &stop()).unwrap();
+    let card = reviewed(&env, &with(&shown)).await;
+    assert_eq!(send(&env, &ask_run(N1, "chat.stop", json!({}), 2, &ticket(&card), Some("studio"))).await.0, StatusCode::OK);
+    stale(send(&env, &with(&shown)).await);
+    assert_eq!(runs(&env), 1);
+    // A review that merely expired keeps the ticket issued from it for the ticket's own lifetime.
+    env.server.admin.clock.advance(60);
+    let shown = seed_review(&env.server, &stop()).unwrap();
+    env.server.admin.clock.advance(ragon_web_server::admin::ask::REVIEW_LIFETIME_S - 10);
+    let card = reviewed(&env, &with(&shown)).await;
+    env.server.admin.clock.advance(20);
+    assert_eq!(send(&env, &ask_run(N1, "chat.stop", json!({}), 3, &ticket(&card), Some("studio"))).await.0, StatusCode::OK);
+    assert_eq!(runs(&env), 2);
+}
+
 // Every class: a read needs no typing, a risky action asks for step-up over the overlay.
 
 #[tokio::test]

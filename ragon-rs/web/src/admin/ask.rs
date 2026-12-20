@@ -459,7 +459,10 @@ impl Conversations {
         self.lock().get(session).map(|held| held.history.iter().cloned().collect()).unwrap_or_default()
     }
 
-    /// Keeps one answered pair. An accepted proposal replaces the open review independently of history eviction.
+    /// Keeps one answered pair. An accepted proposal replaces the open review independently of history
+    /// eviction, and with it any unused ticket issued from the earlier one (the spend checks
+    /// `holds_review`). A confirm or a discard ends the review here too (`drop_review_id`), so only the
+    /// question right after a proposal that is still open is told it is pending.
     pub fn remember(&self, session: &str, question: &str, answer: &str, review: Option<Review>) {
         let mut sessions = self.lock();
         let Some(held) = sessions.get_mut(session) else { return };
@@ -492,6 +495,26 @@ impl Conversations {
         let sessions = self.lock();
         let review = sessions.get(session)?.review.as_ref()?;
         (review.id == id && review.user_id == user_id && now < review.expires_at).then(|| review.clone())
+    }
+
+    /// Whether the session still holds this administrator's review `id`, expired or not: a ticket issued
+    /// from it lives by its own lifetime, but never past a later answer, a discard or a confirm that ended
+    /// the review (x2-secrev-1473 round 4).
+    pub fn holds_review(&self, session: &str, user_id: &str, id: &str) -> bool {
+        let sessions = self.lock();
+        sessions.get(session).and_then(|held| held.review.as_ref()).is_some_and(|review| review.id == id && review.user_id == user_id)
+    }
+
+    /// Ends the session's review `id` of this administrator (a discard, a cancelled ticket, a confirm).
+    /// False when the session holds another review or none.
+    pub fn drop_review_id(&self, session: &str, user_id: &str, id: &str) -> bool {
+        let mut sessions = self.lock();
+        let Some(held) = sessions.get_mut(session) else { return false };
+        if held.review.as_ref().is_some_and(|review| review.id == id && review.user_id == user_id) {
+            held.review = None;
+            return true;
+        }
+        false
     }
 
     /// Ends one session's conversation and review (sign-out).

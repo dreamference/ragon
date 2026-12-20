@@ -58,7 +58,8 @@
       "undo": "uuid?"
     },
     "admin/askCancel": {
-      "ticket": "uuid"
+      "ticket": "uuid?",
+      "review": "text:256?"
     },
     "admin/v1/askReview": {
       "node": "nodeId",
@@ -69,7 +70,8 @@
       "undo": "uuid?"
     },
     "admin/v1/askCancel": {
-      "ticket": "uuid"
+      "ticket": "uuid?",
+      "review": "text:256?"
     },
     "admin/v1/operation": {
       "node": "nodeId",
