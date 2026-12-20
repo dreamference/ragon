@@ -11,10 +11,10 @@ import json
 import os
 import plistlib
 import secrets
+import shutil
 import stat
 import sys
 import tempfile
-import urllib.error
 import urllib.request
 from collections.abc import Callable
 from pathlib import Path
@@ -53,6 +53,10 @@ __all__ = [
 
 IMAGES_LABEL: Final[str] = "ai.dreamference.ragon.images"
 IMAGES_PORT: Final[int] = 9100
+SECRET_NAME: Final[str] = "secret"
+LOOPBACK_HOST: Final[str] = "127.0.0.1"
+HTTP_OK: Final[int] = 200
+HTTP_REDIRECT: Final[int] = 300
 LAUNCH_DAEMONS: Final[Path] = Path("/Library/LaunchDaemons")
 DATA_ROOT: Final[Path] = Path("/Library/Application Support/Ragon")
 LOG_DIR: Final[Path] = Path("/Library/Logs/Ragon")
@@ -63,15 +67,40 @@ ENTRY_OPTION: Final[str] = "--entry"
 RUNNING_MARKER: Final[str] = "running"
 
 
+def images_store(model_dir: str) -> Path:
+    """The image-search daemon's own folder, a sibling of its model folder."""
+    return Path(model_dir).parent / "images-data"
+
+
+def _chown_role(path: Path) -> None:
+    """Hands `path` to the role account (the installer runs as root; a test is not root)."""
+    if os.geteuid() == 0:
+        shutil.chown(path, user=speech_native.ROLE_ACCOUNT)
+
+
+def _prepare_images(store: Path, client_secret: str | None, chown: Callable[[Path], None]) -> None:
+    """Creates the daemon's store and its secret file, owned by the role account, before launchd."""
+    if store.is_symlink():
+        raise ValueError("the image search store must not be a link")
+    store.mkdir(mode=0o700, parents=True, exist_ok=True)
+    (store / "data").mkdir(mode=0o700, exist_ok=True)
+    secret = store / SECRET_NAME
+    if not secret.is_file():
+        secret.touch(mode=0o600)
+    if client_secret or not secret.read_text().strip():
+        secret.write_text(client_secret or secrets.token_urlsafe(32))
+    for path in (store, store / "data", secret):
+        path.chmod(0o600 if path.is_file() else 0o700)
+        chown(path)
+
+
 def _answers(port: int) -> bool:
-    """True when the service on the loopback `port` answers an HTTP GET with any status."""
+    """True when the loopback `port` answers its health route with a 2xx status."""
     url = f"http://127.0.0.1:{port}{image_search_service.HEALTH_PATH}"
     try:
-        with urllib.request.urlopen(url, timeout=3):
-            return True
-    except urllib.error.HTTPError:
-        return True
-    except OSError:
+        with urllib.request.urlopen(url, timeout=3) as reply:
+            return HTTP_OK <= reply.status < HTTP_REDIRECT
+    except OSError:  # an HTTPError (a 403 or 503 health) is an OSError too: not healthy
         return False
 
 
@@ -122,7 +151,10 @@ def images_plist(python: str, model_dir: str, log_dir: str, memory_limit_bytes: 
             "EnvironmentVariables": {
                 image_search_service.SIGLIP_URL_ENV: f"http://127.0.0.1:{IMAGES_PORT}",
                 image_search_service.SEARXNG_URL_ENV: f"http://127.0.0.1:{searxng_macos.PORT}",
-                image_search_service.DATA_DIR_ENV: f"{Path(model_dir).parent}/images-data",
+                image_search_service.DATA_DIR_ENV: str(images_store(model_dir) / "data"),
+                # The secret stays in a file the role account owns, out of the plist.
+                image_search_service.SECRET_FILE_ENV: str(images_store(model_dir) / SECRET_NAME),
+                image_search_service.BIND_HOST_ENV: LOOPBACK_HOST,
             },
             "RunAtLoad": True,
             "KeepAlive": True,
@@ -234,6 +266,8 @@ class MacSidecars:
         data_root: Path = DATA_ROOT,
         log_dir: Path = LOG_DIR,
         names: tuple[str, ...] = SIDECAR_NAMES,
+        client_secret: str | None = None,
+        chown: Callable[[Path], None] = _chown_role,
     ) -> dict[str, bool]:
         """Writes and bootstraps the named daemons (needs root).
 
@@ -245,6 +279,8 @@ class MacSidecars:
         documents = cls.plists(layout, caps, data_root, log_dir)
         if SEARXNG in names:
             _prepare_search(data_root / "searxng")
+        if IMAGES in names:
+            _prepare_images(images_store(str(data_root / "images")), client_secret, chown)
         log_dir.mkdir(parents=True, exist_ok=True)
         launch_daemons.mkdir(parents=True, exist_ok=True)
         results: dict[str, bool] = {}
@@ -346,8 +382,16 @@ def _install(options: dict[str, str], caps: PlatformCaps, run: Runner) -> int:
         _err("--bundle must be an absolute path")
         return 2
     try:
+        from dreamference.chat.image_search_sidecar import ImageSearchSidecar
+
         results = MacSidecars.install(
-            Layout(Path(bundle)), caps, run, LAUNCH_DAEMONS, DATA_ROOT, LOG_DIR
+            Layout(Path(bundle)),
+            caps,
+            run,
+            LAUNCH_DAEMONS,
+            DATA_ROOT,
+            LOG_DIR,
+            client_secret=ImageSearchSidecar.secret(),
         )
     except (searxng_macos.LayoutError, ValueError, OSError) as exc:
         _err(f"refused: {exc}")
