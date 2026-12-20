@@ -13,6 +13,7 @@ into a failure so the release-check job cannot go green without running it.
 import json
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import time
@@ -28,11 +29,18 @@ RAGON = os.environ.get("RAGON_E2E_RAGON", "")
 PLAYWRIGHT_DIR = os.environ.get("RAGON_E2E_PLAYWRIGHT_DIR", "")
 REQUIRED = os.environ.get("RAGON_E2E_REQUIRE") == "1"
 NODE = shutil.which("node")
-GATE = bool(RAGON and PLAYWRIGHT_DIR and NODE and Path(PLAYWRIGHT_DIR, "node_modules", "playwright").is_dir())
+GATE = bool(
+    RAGON
+    and PLAYWRIGHT_DIR
+    and NODE
+    and Path(PLAYWRIGHT_DIR, "node_modules", "playwright").is_dir()
+)
 
 pytestmark = [
     pytest.mark.installed_binary,
-    pytest.mark.skipif(not GATE and not REQUIRED, reason="needs RAGON_E2E_RAGON, RAGON_E2E_PLAYWRIGHT_DIR and node"),
+    pytest.mark.skipif(
+        not GATE and not REQUIRED, reason="needs RAGON_E2E_RAGON, RAGON_E2E_PLAYWRIGHT_DIR and node"
+    ),
 ]
 
 
@@ -47,19 +55,43 @@ def _free_port() -> int:
 SEEDED = "[features]\nmemories = true\n[memories]\nuse_memories = true\ngenerate_memories = true\n"
 
 
-class KnownSessionOverride(Exception):
+class KnownSessionOverrideError(Exception):
     """The one expected failure: the switch snaps back because the launcher's session flag wins."""
 
 
 # fresh-config is a known product bug (row 72): the write lands in config.toml but the app-server
 # reports "Overridden by session flags", so the switch snaps back. strict xfail: it turns the release
 # check red the day the bug is fixed, as a prompt to drop the marker.
-FRESH = pytest.param("", id="fresh-config", marks=pytest.mark.xfail(strict=True, raises=KnownSessionOverride, reason="launcher session flags override the Settings write on a config without the keys"))
+FRESH = pytest.param(
+    "",
+    id="fresh-config",
+    marks=pytest.mark.xfail(
+        strict=True,
+        raises=KnownSessionOverrideError,
+        reason="launcher session flags override the Settings write on a config without the keys",
+    ),
+)
+
+
+def _stop(web: subprocess.Popen) -> None:
+    """Ends the launcher and everything it started, in bounded time, never raising over the test's own failure."""
+    for sig, wait in ((signal.SIGTERM, 10), (signal.SIGKILL, 10)):
+        try:
+            os.killpg(web.pid, sig)
+        except ProcessLookupError:
+            break
+        try:
+            web.wait(timeout=wait)
+            break
+        except subprocess.TimeoutExpired:
+            continue
 
 
 @pytest.mark.parametrize("seed", [pytest.param(SEEDED, id="config-holds-the-keys"), FRESH])
 def test_settings_switches_reach_config_toml_and_survive_a_reload(tmp_path, seed):
-    assert GATE, "RAGON_E2E_REQUIRE=1 but RAGON_E2E_RAGON / RAGON_E2E_PLAYWRIGHT_DIR / node are not usable"
+    assert GATE, (
+        "RAGON_E2E_REQUIRE=1 but RAGON_E2E_RAGON / RAGON_E2E_PLAYWRIGHT_DIR / node are not usable"
+    )
     home = tmp_path / "home"
     codex_home = tmp_path / "codex-home"
     home.mkdir()
@@ -68,7 +100,13 @@ def test_settings_switches_reach_config_toml_and_survive_a_reload(tmp_path, seed
         (codex_home / "config.toml").write_text(seed)
     env = dict(os.environ, HOME=str(home), CODEX_HOME=str(codex_home))
     port = _free_port()
-    web = subprocess.Popen([RAGON, "web", "serve", "--port", str(port)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    web = subprocess.Popen(
+        [RAGON, "web", "serve", "--port", str(port)],
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
     try:
         base = f"http://127.0.0.1:{port}"
         deadline = time.time() + 30
@@ -80,16 +118,37 @@ def test_settings_switches_reach_config_toml_and_survive_a_reload(tmp_path, seed
                 break
             except OSError:
                 time.sleep(0.3)
-        login_url = subprocess.run([RAGON, "web", "open", "--print-url"], env=env, capture_output=True, text=True, timeout=30).stdout.strip().splitlines()[-1]
-        run = subprocess.run([NODE, str(DRIVER), login_url], env=dict(env, RAGON_E2E_PLAYWRIGHT_DIR=PLAYWRIGHT_DIR), capture_output=True, text=True, timeout=180)
-        if run.returncode != 0 and not seed and "memories.generate_memories did not become false" in run.stderr:
-            raise KnownSessionOverride(run.stderr[-600:])
+        opened = subprocess.run(
+            [RAGON, "web", "open", "--print-url"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        login_url = opened.stdout.strip().splitlines()[-1]
+        run = subprocess.run(
+            [NODE, str(DRIVER), login_url],
+            env=dict(env, RAGON_E2E_PLAYWRIGHT_DIR=PLAYWRIGHT_DIR),
+            capture_output=True,
+            text=True,
+            timeout=180,
+        )
+        if (
+            run.returncode != 0
+            and not seed
+            and "memories.generate_memories did not become false" in run.stderr
+        ):
+            # The known bug only when the app-server itself said the value is overridden by session
+            # flags AND the write reached disk; a missing write or another message is a real failure.
+            written = tomllib.loads((codex_home / "config.toml").read_text())
+            reached_disk = written.get("memories", {}).get("generate_memories") is False
+            if "Overridden by session flags" in run.stderr and reached_disk:
+                raise KnownSessionOverrideError(run.stderr[-600:])
         assert run.returncode == 0, run.stderr[-2000:]
         seen = json.loads(run.stdout.strip().splitlines()[-1])
         config = tomllib.loads((codex_home / "config.toml").read_text())
     finally:
-        web.terminate()
-        web.wait(timeout=20)
+        _stop(web)
     # The page started from the defaults (both on) and, after a full reload, shows what it wrote.
     assert seen["initial"] == {"memories": True, "generate": True}
     assert seen["afterReloadGenerate"] is False

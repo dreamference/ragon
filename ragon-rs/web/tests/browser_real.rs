@@ -139,12 +139,12 @@ async fn account_page_revokes_exactly_the_session_it_names() {
     }
     let fx = fixture("sessions-one", &["alice:alice-pw-1:2"]).await;
     let tokens = refresh_tokens(&fx, "alice");
-    let seen = drive(&fx, "sessions", &["alice", "alice-pw-1", "2", "one"]).await;
-    // The row the page revoked stands for one seeded session (named by the id in its DELETE): that
-    // session's refresh token alone is refused, the other seeded session still works.
-    let revoked = seen["revokedId"].as_str().unwrap().to_string();
+    let seen = drive(&fx, "sessions", &["alice", "alice-pw-1", "2", "one", "alice-s1"]).await;
+    // The browser clicked the row labelled alice-s1 (the second seeded session). Its DELETE must name
+    // that session's independently known id, and its refresh token alone is refused afterwards.
     let ids: Vec<String> = fx.sessions["alice"].as_array().unwrap().iter().map(|i| i.to_string()).collect();
-    let index = ids.iter().position(|id| *id == revoked).unwrap_or_else(|| panic!("revoked id {revoked} is not one of the seeded sessions {ids:?}"));
+    let index = 1;
+    assert_eq!(seen["revokedId"].as_str().unwrap(), ids[index], "the DELETE named another session than the row clicked");
     for (i, token) in tokens.iter().enumerate() {
         let live = accepts(&fx, &["refresh", token]);
         assert_eq!(live, i != index, "seeded session {i} (id {}) live={live}; the page revoked session {index}", ids[i]);

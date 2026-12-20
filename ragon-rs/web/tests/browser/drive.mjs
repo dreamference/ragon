@@ -52,11 +52,13 @@ async function startFront(front) {
 const scenarios = {
   // Row 65: revoke one session from the page, then all of them.
   async sessions(page) {
-    const [user, password, seeded, mode] = args;
+    const [user, password, seeded, mode, label] = args;
     await signedInAccount(page, user, password);
     const total = Number(seeded) + 1;
     await page.waitForFunction((n) => document.querySelectorAll("#sessions tr").length === n, total);
-    const other = rows(page, "sessions").filter({ hasNotText: "this browser" }).first();
+    // The row is chosen by the label the seeded session carries (its machine), not by position.
+    const other = label ? rows(page, "sessions").filter({ has: page.getByRole("cell", { name: label, exact: true }) }) : rows(page, "sessions").filter({ hasNotText: "this browser" }).first();
+    if (label && (await other.count()) !== 1) throw new Error(`expected one session row labelled ${label}, found ${await other.count()}`);
     // The id of the session the clicked row stands for is what the page sends in the DELETE.
     const sent = page.waitForRequest((r) => r.method() === "DELETE" && /\/account\/sessions\/[^/]+$/.test(new URL(r.url()).pathname));
     await other.locator("button").click();

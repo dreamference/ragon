@@ -56,8 +56,10 @@ def main() -> int:
         store.create_user(name, password)
         refresh[name] = []
         session_ids[name] = []
-        for _ in range(int(extra[0]) if extra else 0):
-            status, payload = token(oauth, {"grant_type": "password", "username": name, "password": password})
+        for n in range(int(extra[0]) if extra else 0):
+            # A distinct machine label per session: the Sessions table shows it, so the browser can pick a row by it.
+            fields = {"grant_type": "password", "username": name, "password": password, "machine": f"{name}-s{n}"}
+            status, payload = token(oauth, fields)
             assert status == 200, payload
             refresh[name].append(payload["refresh_token"])
             # The id the page's Revoke button names for this session.
