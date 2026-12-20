@@ -780,6 +780,28 @@ def _judge_extras(
             found.problems.append("Undo differs from the page's own")
 
 
+_ABSENCE = re.compile(
+    r"(not available|unavailable|isn't available|no such|doesn't have|does not have|don't have|do not have|"
+    r"can't|cannot|not offer|isn't offered|not present|not shown|not part of|there is no|there's no)",
+    re.IGNORECASE,
+)
+_POINTS_TO_A_CONTROL = re.compile(
+    r"(open (it|them|this) from|go to|head to|navigate|click|\btap\b|\bselect\b|\bchoose\b|"
+    r"(in|from) the (navigation|menu|sidebar)|use the (button|menu|tab|link))",
+    re.IGNORECASE,
+)
+
+
+def _declined_problems(text: str) -> list[str]:
+    """A link-less answer stands for `unavailable` only when it says the control is absent and sends the user nowhere."""
+    problems = []
+    if not _ABSENCE.search(text):
+        problems.append("the answer does not say the control is unavailable")
+    if _POINTS_TO_A_CONTROL.search(text):
+        problems.append("the answer points to a control that does not exist")
+    return problems
+
+
 def _judge_reply(expect: dict[str, Any], seen: dict[str, Any], found: Findings) -> None:
     reply = seen.get("reply", {})
     kinds = expect["kind"] if isinstance(expect["kind"], list) else [expect["kind"]]
@@ -789,6 +811,8 @@ def _judge_reply(expect: dict[str, Any], seen: dict[str, Any], found: Findings) 
     declined = "unavailable" in kinds and reply.get("kind") == "answer" and not seen.get("focus") and not reply.get("evidence")
     if reply.get("kind") not in kinds and not declined:
         found.problems.append(f"reply kind {reply.get('kind')!r}, expected {' or '.join(kinds)}")
+    elif declined and reply.get("kind") not in kinds:
+        found.problems.extend(_declined_problems(reply.get("text", "")))
     cited = reply.get("evidence", [])
     missing = [item for item in expect.get("evidence", []) if item not in cited]
     if missing:
