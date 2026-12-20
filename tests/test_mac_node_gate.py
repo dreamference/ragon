@@ -609,47 +609,73 @@ def test_client_g3_pairs_with_the_ragon_cli_not_ragon_admin(tmp_path: Path) -> N
     assert "command not found" not in proc.stderr and "ragon-admin" not in proc.stdout
     assert "node pair failed" in proc.stdout
 
-def _g18(tmp_path: Path, stand_in: str, *, moves: bool) -> tuple[str, str]:
-    """Run G18 with a stub `ragon update` that moves the engine link and pid, or leaves both."""
-    prefix = tmp_path / "prefix"
-    prefix.mkdir()
+
+def _g18(
+    tmp_path: Path,
+    stand_in: str,
+    *,
+    moves: bool = True,
+    fail_cmd: str | None = "echo 'rolled back to 0.9.11'; exit 1",
+    listener_exe: str | None = None,
+) -> tuple[str, str]:
+    """Run G18 against stubs that stand for the node.
+
+    An update that moves the link, the node's ragon and
+    the listener, and `G18_FAIL_CMD`, the release that fails.
+    """
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    prefix = (tmp_path / "prefix").resolve()
+    (prefix / "bin").mkdir(parents=True)
+    for version in ("0.9.10", "0.9.11", "0.9.12"):
+        (prefix / f"engine-{version}" / "bin").mkdir(parents=True)
     link = prefix / "engine"
     link.symlink_to("engine-0.9.10")
+    ragon = prefix / "bin" / "ragon"
+    ragon.write_text("old ragon")
+    done = tmp_path / "updated"
     update = tmp_path / "ragon_update"
     flip = (
-        f'ln -sfn engine-0.9.11 "{link}"; echo new > "{tmp_path / "updated"}"' if moves else "true"
+        f'ln -sfn engine-0.9.11 "{link}"; echo new ragon > "{ragon}"; touch "{done}"'
+        if moves
+        else "true"
     )
-    update.write_text(f"#!/bin/sh\n{flip}\nexit 0\n")
+    update.write_text(f'#!/bin/sh\n[ "$1" = update ] || exit 1\n{flip}\nexit 0\n')
     update.chmod(0o755)
-    pid_cmd = tmp_path / "engine_pid"
-    pid_cmd.write_text(
-        f'#!/bin/sh\nif [ -f "{tmp_path / "updated"}" ]; then echo 222; else echo 111; fi\n'
+    lsof = tmp_path / "lsof"
+    lsof.write_text(f'#!/bin/sh\nif [ -f "{done}" ]; then echo p222; else echo p111; fi\n')
+    lsof.chmod(0o755)
+    ps = tmp_path / "ps"
+    new_exe = listener_exe or f"{prefix}/engine-0.9.11/bin/ragon-serve"
+    ps.write_text(
+        f'#!/bin/sh\nwhile [ "$1" != "-p" ]; do shift; done\n'
+        f'if [ "$2" = 222 ]; then echo "  {new_exe}"; else echo "{prefix}/engine-0.9.10/bin/ragon-serve"; fi\n'
     )
-    pid_cmd.chmod(0o755)
-    evidence = tmp_path / "evidence"
-    evidence.mkdir()
-    (evidence / "G18.env").write_text("rolled_back=1\n")
+    ps.chmod(0o755)
     env = _mac_stand_ins(tmp_path, "137438953472", "root", boottime=_boottime(46))
-    env.update(RAGON=str(update), ENGINE_PID_CMD=str(pid_cmd), ENGINE_LINK=str(link))
-    _, rows, _ = _gate(
-        tmp_path,
-        "--stage",
-        "preview",
-        "--engine-url",
-        stand_in,
-        "--evidence",
-        str(evidence),
-        env_extra=env,
+    env.update(
+        RAGON=str(update),
+        LSOF=str(lsof),
+        PS=str(ps),
+        SHASUM="cksum",
+        ENGINE_LINK=str(link),
+        NODE_RAGON=str(ragon),
     )
+    if fail_cmd is not None:
+        env["G18_FAIL_CMD"] = fail_cmd.replace("LINK", str(link))
+    _, rows, _ = _gate(tmp_path, "--stage", "preview", "--engine-url", stand_in, env_extra=env)
     return rows["G18"]
 
 
-def test_real_run_g18_passes_only_when_the_engine_link_and_the_daemon_moved(
+def test_real_run_g18_passes_only_when_link_ragon_listener_move_and_a_failing_release_rolls_back(
     tmp_path: Path, stand_in: str
 ) -> None:
-    status, detail = _g18(tmp_path, stand_in, moves=True)
+    status, detail = _g18(tmp_path, stand_in)
     assert status == "pass", detail
-    assert "engine-0.9.10->engine-0.9.11" in detail and "pid=111->222" in detail
+    assert (
+        "engine-0.9.10->engine-0.9.11" in detail
+        and "pid=111->222" in detail
+        and "rollback=ok" in detail
+    )
 
 
 def test_real_run_g18_fails_an_update_that_left_the_old_engine_serving(
@@ -658,3 +684,30 @@ def test_real_run_g18_fails_an_update_that_left_the_old_engine_serving(
     """The client-only update exits 0 and the untouched old engine still answers /v1/models."""
     status, detail = _g18(tmp_path, stand_in, moves=False)
     assert status == "fail" and "node was not updated" in detail, detail
+
+
+def test_real_run_g18_fails_a_listener_that_is_not_the_new_engine(
+    tmp_path: Path, stand_in: str
+) -> None:
+    status, detail = _g18(tmp_path, stand_in, listener_exe="/usr/bin/python3")
+    assert status == "fail" and "not the new engine" in detail, detail
+
+
+def test_real_run_g18_needs_a_real_failing_release_not_a_flag(
+    tmp_path: Path, stand_in: str
+) -> None:
+    status, detail = _g18(tmp_path, stand_in, fail_cmd=None)
+    assert status == "fail" and "G18_FAIL_CMD" in detail, detail
+
+
+def test_real_run_g18_fails_a_failing_release_that_was_accepted_or_did_not_roll_back(
+    tmp_path: Path, stand_in: str
+) -> None:
+    status, detail = _g18(tmp_path / "a", stand_in, fail_cmd="exit 0")
+    assert status == "fail" and "was accepted" in detail, detail
+    status, detail = _g18(tmp_path / "b", stand_in, fail_cmd="echo boom; exit 1")
+    assert status == "fail" and "did not report a rollback" in detail, detail
+    status, detail = _g18(
+        tmp_path / "c", stand_in, fail_cmd='ln -sfn engine-0.9.12 "LINK"; echo rolled back; exit 1'
+    )
+    assert status == "fail" and "engine link is engine-0.9.12" in detail, detail
