@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from test_accounts_store import empty_password_account
 
 from dreamference.accounts.accounts_bindings import AccountsBindings
 from dreamference.accounts.accounts_store import AccountsStore
@@ -125,7 +126,7 @@ def test_danger_actions_require_step_up_and_non_empty_admin_password(
 
     store = primary_env.open_store()
     try:
-        empty_admin = store.create_user("nopass", "")
+        empty_admin = empty_password_account(store, "nopass")
         store.set_role("nopass", "admin")
     finally:
         store.db.close()

@@ -16,6 +16,7 @@ import pytest
 
 from dreamference.admin import catalogue
 from dreamference.admin.runner import AdminRunner
+from dreamference.admin.update_power_actions import AdminUpdatePowerActions
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
 
 try:
@@ -180,11 +181,21 @@ def test_t17_every_net_action_is_refused_on_an_air_gapped_node(monkeypatch):
 
 
 def test_t17_the_level_of_the_node_decides_when_not_given(monkeypatch):
+    feeds = []
+
+    def release_check(repo):
+        feeds.append(repo)
+        return {"tag_name": "v1"}
+
+    monkeypatch.setattr(AdminUpdatePowerActions, "RELEASE_CHECK", release_check)
+    monkeypatch.setattr(AdminUpdatePowerActions, "_installed_version", staticmethod(lambda: "1"))
     monkeypatch.setattr(AdminRunner, "airgap_level", classmethod(lambda cls: "on"))
     out = run(monkeypatch, "update.check", {}, platform="linux")
     assert out["refused"] == "airgapped"
+    assert feeds == []
     monkeypatch.setattr(AdminRunner, "airgap_level", classmethod(lambda cls: "off"))
-    assert run(monkeypatch, "update.check", {}, platform="linux").get("refused") is None
+    assert run(monkeypatch, "update.check", {}, platform="linux")["ok"]
+    assert len(feeds) == 1
 
 
 def _sample(kind):

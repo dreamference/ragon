@@ -483,12 +483,12 @@ def test_the_old_primarys_open_accounts_store_keeps_its_writes_through_a_roll_ba
     path = group.homes[OLD] / ".local/share/dreamference/accounts/accounts.db"
     path.unlink()
     store = AccountsStore(path, primary_name="old", audit_sink=lambda _line: None)
-    store.create_user("admin", "")
+    store.create_user("admin", "fixture-password")
     real = group.execute
 
     def failing(signer: str, node: str, action: str, inputs: dict) -> dict:
         if action == mp.FOLLOW and node == OLD and inputs.get("primaryId") == NEW:
-            store.create_user("during", "")
+            store.create_user("during", "fixture-password")
         if action == mp.SEAL:
             raise ConnectionError(node)
         return real(signer, node, action, inputs)
@@ -500,7 +500,7 @@ def test_the_old_primarys_open_accounts_store_keeps_its_writes_through_a_roll_ba
     assert answer["primary"] == OLD
     assert "rolled back" in answer["summary"], answer["summary"]
     assert answer["manual"] == []
-    store.create_user("after", "")
+    store.create_user("after", "fixture-password")
     assert users_in(path) == ["admin", "after", "during"]
     assert all("accounts" not in p.name for p in group.homes[OLD].joinpath(mp.STATE_DIR).rglob("*"))
 
