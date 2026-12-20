@@ -71,7 +71,10 @@ fn a_sandboxed_shell_finds_the_desk_python_first_in_a_desk_folder_only() {
     assert!(shell_path::override_for_folder(&home, &code_folder, None, inherited.as_deref(), Platform::host()).is_none());
 
     let wanted = desk_python.to_string_lossy().into_owned();
-    for shell in [&["sh", "-c"][..], &["bash", "-lc"][..]] {
+    // A macOS login shell rebuilds PATH from /etc/paths (path_helper), which puts /usr/bin ahead of the
+    // desk bin: only `sh -c` is asserted there, `bash -lc` on Linux too.
+    let shells: &[&[&str]] = if cfg!(target_os = "macos") { &[&["sh", "-c"]] } else { &[&["sh", "-c"], &["bash", "-lc"]] };
+    for &shell in shells {
         let in_desk = run(&ragon, &home, &desk_folder, Some(&setting), shell, UNIX_SCRIPT);
         assert_eq!(in_desk, [wanted.clone(), wanted.clone()], "{shell:?}");
         // A code project: no override, the user's own python3 stays first.

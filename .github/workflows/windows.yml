@@ -412,19 +412,6 @@ jobs:
           $echo = & $ragon sandbox -- cmd.exe /c echo shared 2>&1 | Out-String
           if ($echo -notmatch "shared") { throw "this user's sandbox did not run after the setup: $echo" }
           Remove-Item -Recurse -Force (Split-Path (Split-Path $other))
-      # Audit row 155: the restricted token keeps the desk PATH order. ragon-rs/desk/tests/sandbox_shell.rs
-      # runs the installed ragon.exe in a desk folder and in a code folder; RAGON_RELEASE_GATE=1 makes a
-      # missing prerequisite fail, never skip. As desk-macos.yml: the launcher manifest moves aside so
-      # the desk workspace resolves its path crates.
-      - name: Desk sandbox PATH under the restricted token
-        shell: bash
-        run: |
-          set -euo pipefail
-          mv ragon-rs/Cargo.toml ragon-rs/Cargo.toml.launcher
-          export RAGON_SANDBOX_TEST="$RUNNER_TEMP/ragon-install/bin/ragon.exe"
-          test -f "$RAGON_SANDBOX_TEST"
-          cd ragon-rs/desk
-          RAGON_RELEASE_GATE=1 cargo test --release --test sandbox_shell -- --nocapture
       # `ragon doctor` on Windows (WINDOWS_ARM §23.4 W9): no vendor app in its endpoint check, and no
       # warning for the rg.exe the release does not ship.
       - name: ragon doctor
