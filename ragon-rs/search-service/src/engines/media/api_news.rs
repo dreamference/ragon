@@ -379,6 +379,119 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod request_edge_tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn q(term: &str, pageno: u32, lang: &str, range: Option<&str>) -> Query {
+        Query {
+            q: term.to_string(),
+            categories: vec![Category::News],
+            language: lang.to_string(),
+            time_range: range.map(Into::into),
+            pageno,
+        }
+    }
+
+    fn keyed() -> EngineCtx {
+        EngineCtx::new(BTreeMap::from([("brave.news".into(), "tok".into())])).unwrap()
+    }
+
+    fn query_of(req: RequestBuilder) -> String {
+        req.build().unwrap().url().query().unwrap_or_default().to_string()
+    }
+
+    #[test]
+    fn blank_terms_and_pages_past_ten_send_no_request() {
+        let ctx = keyed();
+        for (term, page) in [("  ", 1), ("", 1), ("x", 11)] {
+            assert!(BraveNews::new().request(&q(term, page, "en", None), &ctx).unwrap().is_none());
+            assert!(DuckDuckGoNews::new().request(&q(term, page, "en", None), &ctx).is_none());
+            assert!(ReutersNews::new().request(&q(term, page, "en", None), &ctx).is_none());
+        }
+        // page 10 is the last accepted one; page 0 is clamped to 1.
+        assert!(BraveNews::new().request(&q("x", 10, "en", None), &ctx).unwrap().is_some());
+        let first = query_of(BraveNews::new().request(&q("x", 0, "en", None), &ctx).unwrap().unwrap());
+        assert!(first.contains("offset=0"), "got: {first}");
+    }
+
+    #[test]
+    fn brave_news_maps_time_range_and_language_and_drops_unknown_ones() {
+        let ctx = keyed();
+        for (range, want) in [("day", "pd"), ("week", "pw"), ("month", "pm"), ("year", "py")] {
+            let qs = query_of(BraveNews::new().request(&q("x", 1, "en", Some(range)), &ctx).unwrap().unwrap());
+            assert!(qs.contains(&format!("freshness={want}")), "{range}: {qs}");
+        }
+        let qs = query_of(BraveNews::new().request(&q("x", 1, "de-AT", Some("decade")), &ctx).unwrap().unwrap());
+        assert!(!qs.contains("freshness"), "got: {qs}");
+        assert!(qs.contains("search_lang=de"), "got: {qs}");
+        let qs = query_of(BraveNews::new().request(&q("x", 1, "auto", None), &ctx).unwrap().unwrap());
+        assert!(!qs.contains("search_lang"), "got: {qs}");
+        assert!(qs.contains("safesearch=off") && qs.contains("count=20"), "got: {qs}");
+    }
+
+    #[test]
+    fn ddg_and_reuters_page_offsets_and_ddg_date_filter() {
+        let ctx = EngineCtx::new(BTreeMap::new()).unwrap();
+        for (range, want) in [("day", "d"), ("week", "w"), ("month", "m"), ("year", "y")] {
+            let qs = query_of(DuckDuckGoNews::new().request(&q("x", 3, "en", Some(range)), &ctx).unwrap());
+            assert!(qs.contains("s=60") && qs.contains(&format!("df={want}")), "{range}: {qs}");
+        }
+        let qs = query_of(DuckDuckGoNews::new().request(&q("x", 1, "en", Some("bogus")), &ctx).unwrap());
+        assert!(qs.contains("s=0") && !qs.contains("df="), "got: {qs}");
+        let qs = query_of(ReutersNews::new().request(&q("a b", 3, "en", None), &ctx).unwrap());
+        let decoded = form_urlencoded::parse(qs.as_bytes()).next().unwrap().1.to_string();
+        let json: serde_json::Value = serde_json::from_str(&decoded).unwrap();
+        assert_eq!(json["offset"], 40);
+        assert_eq!(json["keyword"], "a b");
+        assert_eq!(json["size"], 20);
+    }
+
+    #[test]
+    fn brave_news_error_envelope_classification() {
+        let refused = Err(EngineError::Refused { retry_after: None });
+        for body in [
+            r#"{"error":{"status":401}}"#,
+            r#"{"error":{"status":402}}"#,
+            r#"{"error":{"status":403}}"#,
+            r#"{"error":{"status":429}}"#,
+            r#"{"error":{"code":"token_invalid"}}"#,
+            r#"{"error":{"code":"Plan_Limit_Reached"}}"#,
+            r#"{"error":{"code":"MONTHLY_RATE_LIMIT_HIT"}}"#,
+            r#"{"error":{"code":"DAILY_QUOTA_EXCEEDED"}}"#,
+        ] {
+            assert_eq!(BraveNews::classify_or_defer(body.as_bytes()), refused, "{body}");
+        }
+        match BraveNews::classify_or_defer(br#"{"error":{"status":500}}"#) {
+            Err(EngineError::Parse(m)) => assert!(m.contains("(unknown)"), "got: {m}"),
+            other => panic!("expected Parse, got {other:?}"),
+        }
+        match BraveNews::classify_or_defer(br#"{"error":{"code":"  ","status":400}}"#) {
+            Err(EngineError::Parse(m)) => assert!(m.contains("(unknown)"), "got: {m}"),
+            other => panic!("expected Parse, got {other:?}"),
+        }
+        match BraveNews::classify_or_defer(br#"{"error":{"code":"VALIDATION","status":422}}"#) {
+            Err(EngineError::Parse(m)) => assert!(m.contains("(VALIDATION)"), "got: {m}"),
+            other => panic!("expected Parse, got {other:?}"),
+        }
+        // No error envelope: the positive parser is deferred, not a silent empty list.
+        assert!(matches!(BraveNews::classify_or_defer(br#"{"results":[]}"#), Err(EngineError::Parse(m)) if m.contains("deferred")));
+        assert!(matches!(BraveNews::classify_or_defer(b"not json"), Err(EngineError::Parse(_))));
+    }
+
+    #[test]
+    fn exact_brave_news_key_wins_over_shared_brave_key() {
+        let ctx = EngineCtx::new(BTreeMap::from([
+            ("brave".into(), "shared".into()),
+            ("brave.news".into(), "exact".into()),
+        ]))
+        .unwrap();
+        let req = BraveNews::new().request(&q("x", 1, "en", None), &ctx).unwrap().unwrap().build().unwrap();
+        assert_eq!(req.headers().get("X-Subscription-Token").and_then(|v| v.to_str().ok()), Some("exact"));
+    }
+}
+
 #[allow(unexpected_cfgs)]
 #[cfg(all(test, engine_media))]
 mod integrated_news_gate_tests {
