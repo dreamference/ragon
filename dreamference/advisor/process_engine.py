@@ -2,6 +2,7 @@
 
 import os
 import signal
+import socket
 import subprocess
 import time
 from collections.abc import Callable
@@ -12,6 +13,9 @@ ENGINE_BINARY: Final[str] = "ragon-glm53-pair"
 FIRST_LAYER_OF_HALF_1: Final[int] = 24
 LAST_LAYER: Final[int] = 44
 LINK_PORT: Final[int] = 7611
+SERVE_HOST: Final[str] = "127.0.0.1"
+SERVE_PORT: Final[int] = 8730
+PROBE_TIMEOUT_S: Final[float] = 2.0
 STOP_WAIT_S: Final[float] = 10.0
 ZOMBIE: Final[str] = "Z"
 PID_NAME: Final[str] = "engine.pid"
@@ -49,6 +53,16 @@ class ProcessAdvisorEngine:
         self.binary = binary
         self._spawn = spawn or self._spawn_detached
         self._alive = alive or self._pid_alive
+        self.port = SERVE_PORT  # the loopback port served on; replaceable
+        self.serving: Callable[[str, int], bool] = self._port_open  # seam: does (host, port) answer
+
+    @staticmethod
+    def _port_open(host: str, port: int) -> bool:
+        try:
+            with socket.create_connection((host, port), timeout=PROBE_TIMEOUT_S):
+                return True
+        except OSError:
+            return False
 
     @staticmethod
     def _spawn_detached(argv: list[str], log: Path) -> int:
@@ -127,7 +141,11 @@ class ProcessAdvisorEngine:
                 os.kill(pid, signal.SIGKILL)
         (self.root / PID_NAME).unlink(missing_ok=True)
 
+    def endpoint(self) -> tuple[str, str]:
+        """The local address the engine serves on and no CA (the stage listens on loopback)."""
+        return f"http://{SERVE_HOST}:{self.port}", ""
+
     def healthy(self) -> bool:
-        """True while the engine process runs."""
+        """True while the process runs AND its serving endpoint accepts a connection."""
         pid = self._pid()
-        return pid is not None and self._alive(pid)
+        return pid is not None and self._alive(pid) and self.serving(SERVE_HOST, self.port)

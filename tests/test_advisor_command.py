@@ -339,3 +339,82 @@ def test_a_peer_without_a_key_fails_setup_before_the_switch(env, capsys):
     assert env.system.sets == [] and env.engine.loaded_half is None
     assert not (env.root / "link.key").exists()
     assert not AdvisorState.read(env.root).installed
+
+
+class _EndpointEngine(StubAdvisorEngine):
+    def endpoint(self) -> tuple[str, str]:
+        return "https://10.0.0.2:8730", "/x/ca.pem"
+
+
+def _launcher_exports(root: Path) -> dict[str, str]:
+    """What the launcher exports from the state file (the same rule as ragon-rs/advise/src/setup.rs)."""
+    import json
+
+    try:
+        data = json.loads((root / "state.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if data.get("installed") is not True or not str(data.get("url", "")).strip():
+        return {}
+    out = {"RAGON_ADVISOR_URL": data["url"], "RAGON_ADVISOR_PAIRED": "1"}
+    if str(data.get("ca_file", "")).strip():
+        out["RAGON_ADVISOR_CA"] = data["ca_file"]
+    return out
+
+
+def test_setup_records_the_address_and_the_ca_the_launcher_exports(tmp_path: Path) -> None:
+    from dreamference.advisor import AdvisorService
+
+    env = AdvisorEnv(
+        root=tmp_path / "adv",
+        engine=_EndpointEngine(),
+        source=FakeSource(),
+        system=FakeSystem(),
+        probe=FakeProbe(),
+        keys=FakeKeys(tmp_path),
+    )
+    assert AdvisorService(env, say=lambda _m: None).setup(0, "b") == 0
+    state = AdvisorState.read(env.root)
+    assert (state.url, state.ca_file) == ("https://10.0.0.2:8730", "/x/ca.pem")
+    assert _launcher_exports(env.root) == {
+        "RAGON_ADVISOR_URL": "https://10.0.0.2:8730",
+        "RAGON_ADVISOR_PAIRED": "1",
+        "RAGON_ADVISOR_CA": "/x/ca.pem",
+    }
+
+
+def test_not_set_up_exports_nothing_and_status_says_so(tmp_path: Path) -> None:
+    from dreamference.advisor import AdvisorService
+
+    said: list[str] = []
+    env = AdvisorEnv(
+        root=tmp_path / "adv",
+        engine=_EndpointEngine(),
+        source=FakeSource(),
+        system=FakeSystem(),
+        probe=FakeProbe(),
+        keys=FakeKeys(tmp_path),
+    )
+    assert AdvisorService(env, say=said.append).status() == 3
+    assert "not set up" in said[0]
+    assert _launcher_exports(env.root) == {}
+
+
+def test_remove_clears_the_address_so_nothing_is_exported(tmp_path: Path) -> None:
+    from dreamference.advisor import AdvisorService
+
+    env = AdvisorEnv(
+        root=tmp_path / "adv",
+        engine=_EndpointEngine(),
+        source=FakeSource(),
+        system=FakeSystem(),
+        probe=FakeProbe(),
+        keys=FakeKeys(tmp_path),
+    )
+    service = AdvisorService(env, say=lambda _m: None)
+    service.setup(0, "b")
+    assert _launcher_exports(env.root)
+    service.remove()
+    state = AdvisorState.read(env.root)
+    assert (state.installed, state.url, state.ca_file) == (False, "", "")
+    assert _launcher_exports(env.root) == {}

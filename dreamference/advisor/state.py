@@ -9,12 +9,18 @@ from typing import Any
 
 @dataclass
 class AdvisorState:
-    """What is recorded on this box. `previous_target` is set only when setup changed it."""
+    """What is recorded on this box. `previous_target` is set only when setup changed it.
+
+    `url` and `ca_file` are the engine's address and pinned CA; the launcher exports them as
+    RAGON_ADVISOR_URL and RAGON_ADVISOR_CA only while `installed` is true.
+    """
 
     installed: bool = False
     half: int | None = None
     peer: str = ""
     link: str = ""
+    url: str = ""
+    ca_file: str = ""
     previous_target: str | None = None
 
     @staticmethod

@@ -56,6 +56,7 @@ class AdvisorService:
             self._text_only(state, on=True)
         state.write(self.env.root)  # the engine reads the peer from here
         self.env.engine.load(self.store.dir, half)
+        state.url, state.ca_file = self.env.engine.endpoint()
         state.installed = True
         state.write(self.env.root)
         self.say(f"✅ Advisor is set up (half {half}, link {link}).")
@@ -145,6 +146,7 @@ class AdvisorService:
             self._text_only(state, on=False)
         state.installed = False
         state.half = None
+        state.url = state.ca_file = ""
         state.write(self.env.root)
         if purge:
             self.store.purge()

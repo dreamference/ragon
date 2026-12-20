@@ -3,8 +3,10 @@
 import hashlib
 import io
 import json
+import socket
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -145,6 +147,7 @@ def test_engine_lifecycle_survives_a_new_object(root: Path) -> None:
     try:
         ProcessAdvisorEngine(root, lambda: "h", spawn=spawn).load(Path("/m"), 1)
         again = ProcessAdvisorEngine(root, lambda: "h")  # a later command: only the pid file
+        again.serving = lambda h, p: True
         assert again.healthy()
         again.unload()
         assert not again.healthy()
@@ -176,6 +179,7 @@ def test_fresh_pair_remove_and_setup_again_keeps_the_model(tmp_path: Path) -> No
     source = HuggingFaceSource("r/m", fake_get)
     spawn = Spawner()
     engine = ProcessAdvisorEngine(root, lambda: "h", spawn=spawn)
+    engine.serving = lambda h, p: True
     lines: list[str] = []
     service = AdvisorService(
         AdvisorEnv(root, engine, source, Host(), Probe(), Keys(tmp_path)), lines.append
@@ -236,3 +240,81 @@ def test_ssh_link_keys_reads_the_peer_key_over_the_pair_link() -> None:
     )
     with pytest.raises(RuntimeError, match="ed25519"):
         bad.peer_public("p")
+
+
+def test_a_running_process_without_a_serving_endpoint_is_not_healthy(root: Path) -> None:
+    spawn = Spawner()
+    try:
+        engine = ProcessAdvisorEngine(root, lambda: "h", spawn=spawn)
+        engine.serving = lambda h, p: False
+        engine.load(Path("/m"), 1)
+        assert not engine.healthy()
+        assert engine.endpoint() == ("http://127.0.0.1:8730", "")
+    finally:
+        engine.unload()
+        spawn.reap()
+
+
+FAKE_SERVER = (
+    "import socket, sys, time\n"
+    "s = socket.socket(); s.bind(('127.0.0.1', int(sys.argv[1]))); s.listen()\n"
+    "time.sleep(60)\n"
+)
+
+
+def test_combined_setup_runs_end_to_end_with_a_fake_engine_process(tmp_path: Path) -> None:
+    """#1832 engine + #1857 link files + #1834 endpoint wiring, one fresh box, a real listening process."""
+    with socket.socket() as probe_socket:
+        probe_socket.bind(("127.0.0.1", 0))
+        port = probe_socket.getsockname()[1]
+    root = tmp_path / "fresh"
+    procs: list[subprocess.Popen] = []
+
+    def spawn(argv: list[str], log: Path) -> int:
+        procs.append(subprocess.Popen([sys.executable, "-c", FAKE_SERVER, str(port)]))
+        spawn.argv = argv  # type: ignore[attr-defined]
+        return procs[-1].pid
+
+    class Probe:
+        def measure(self, peer: str) -> LinkReading:
+            return LinkReading(1.0, 9000.0)
+
+    class Host:
+        def default_target(self) -> str:
+            return "multi-user.target"
+
+        def set_default_target(self, target: str) -> None: ...
+
+    engine = ProcessAdvisorEngine(root, lambda: "h", spawn=spawn)
+    engine.port = port
+    lines: list[str] = []
+    service = AdvisorService(
+        AdvisorEnv(
+            root, engine, HuggingFaceSource("r/m", fake_get), Host(), Probe(), Keys(tmp_path)
+        ),
+        lines.append,
+    )
+    try:
+        assert service.setup(1, "peer") == 0
+        # the engine got the link files that setup itself wrote
+        assert spawn.argv[spawn.argv.index("--link-key") + 1] == str(root / "link.key")  # type: ignore[attr-defined]
+        assert (root / "link.key").is_file() and (root / "link.peers").is_file()
+        # the state records the endpoint the launcher exports
+        state = AdvisorState.read(root)
+        assert state.installed and state.url == f"http://127.0.0.1:{port}" and state.ca_file == ""
+        # the fake process listens (poll until it has bound), so status is healthy
+        deadline = time.monotonic() + 10
+        while not engine.healthy() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert service.status() == 0
+        # a live process whose endpoint is gone is NOT reported healthy
+        procs[0].kill()
+        procs[0].wait()
+        assert service.status() == 1
+        assert service.remove() == 0
+        assert AdvisorState.read(root).url == ""
+    finally:
+        engine.unload()
+        for proc in procs:
+            proc.kill()
+            proc.wait()
