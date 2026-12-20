@@ -85,7 +85,9 @@ const text = (page, sel) => page.evaluate((s) => (document.querySelector(s) || {
       });
       return { status: r.status, body: await r.json() };
     }, { BEARER: env.BEARER, LOCAL_PASSWORD: env.LOCAL_PASSWORD });
-    await page.goto(out.started.body.authorization_url);
+    const target = out.started.body.authorization_url;
+    out.started = { status: out.started.status }; // the address carries the transaction: not reported
+    await page.goto(target);
     await atProvider();
     out.heading = (await text(page, "h1")).trim();
     out.body = (await text(page, "p")).trim();

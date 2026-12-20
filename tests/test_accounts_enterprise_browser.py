@@ -57,6 +57,13 @@ FAULTS = {
 }
 
 
+class Secret(dict):
+    """The browser's stored session: usable by the test, never printed in a failure."""
+
+    def __repr__(self):
+        return "<the browser's stored values, not shown>"
+
+
 class Stack:
     """The accounts service and `ragon web serve` in front of a Keycloak-configured node."""
 
@@ -128,6 +135,7 @@ class Stack:
         )
         assert done.returncode == 0, done.stderr[-1500:]
         seen = json.loads(done.stdout.strip().splitlines()[-1])
+        seen["storage"] = Secret(seen.get("storage", {}))
         assert not seen.get("stayed"), f"the page did not send the browser to the provider: {seen}"
         return seen
 
@@ -192,3 +200,25 @@ def test_an_existing_account_is_linked_in_the_browser_and_then_signs_in_with_the
     assert claims["sub"] == bob["user_id"] and claims["preferred_username"] == "bob"
     assert store.refresh_token_valid(stored["refresh_token"])
     assert "POST /auth/enterprise/session 200" in seen["net"], seen["net"]
+    # Unlinking, by the person with their password (the real route, over the accounts service).
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{stack.service.server_address[1]}/ragon/v1/users/me/sign-in-methods",
+        data=json.dumps({"password": local}).encode(),
+        headers={
+            "Authorization": "Bearer " + stored["access_token"],
+            "Content-Type": "application/json",
+        },
+        method="DELETE",
+    )
+    with urllib.request.urlopen(request, timeout=10) as answer:
+        assert answer.status == 200 and json.loads(answer.read())["unlinked"] is True
+    assert AccountsEnterpriseLinks(node.state).link_for_user(bob["user_id"]) is None
+    assert not store.refresh_token_valid(stored["refresh_token"])  # the company session ended
+    users = len(store.list_users())
+    # The same provider sign-in no longer reaches bob: the page holds it as a new person and no
+    # session is stored.
+    after = stack.drive("company", "assigned")
+    assert after["afterProvider"] == ["first"], after
+    assert SESSION_KEY not in after["storage"], "a session was stored for an unlinked person"
+    assert len(store.list_users()) == users
+    assert store.user_by_name("bob")["user_id"] == bob["user_id"]
