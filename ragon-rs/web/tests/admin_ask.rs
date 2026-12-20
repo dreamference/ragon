@@ -266,6 +266,9 @@ async fn accounts(users: Arc<Mutex<HashMap<String, Value>>>) -> String {
                                 table.remove(&token);
                                 ("401 Unauthorized", "{}".to_string())
                             } else {
+                                if let Some(role) = profile.get("nextRole") {
+                                    table.get_mut(&token).unwrap()["role"] = role.clone();
+                                }
                                 ("200 OK", profile.to_string())
                             }
                         }
@@ -549,6 +552,7 @@ fn v1_operation(action: &str) -> (&'static str, &'static str, Option<&'static st
         "matrix.stop" => ("POST", "messengers/matrix:stop", None, false),
         "signal.pair-code" => ("POST", "messengers/signal:pair-code", None, false),
         "backup.destination" => ("POST", "backups:set-destination", Some("destination"), true),
+        "update.roll" => ("POST", "updates:roll", None, false),
         "fleet.run" => ("POST", "fleet:run", Some("nodes"), false),
         "fleet.import" => ("POST", "fleet:import", None, true),
         other => panic!("unmapped test operation: {other}"),
@@ -858,6 +862,77 @@ async fn incomplete_inventory_at_spend_refuses_and_burns_the_review() {
     assert_eq!(refused(&body), "ask_unknown");
     let (status, body) = send(&env, &spec).await;
     assert_eq!((status, refused(&body).as_str()), (StatusCode::CONFLICT, "ask_stale"));
+    assert_eq!(runs(&env), 0);
+}
+
+#[tokio::test]
+async fn implicit_roll_and_explicit_lists_bind_the_reviewed_nodes() {
+    let env = env("roll-members", true).await;
+    let card = reviewed(&env, &review("Roll the update.", N1, "update.roll", json!({}))).await;
+    assert_eq!(card["target"]["members"].as_array().unwrap().len(), 2);
+    let mut expanded = fleet("studio", "attic", N1).nodes();
+    expanded.push(NodeInfo { id: "00000000-0000-4000-8000-000000000003".into(), name: "extra".into() });
+    env.server.admin.set_parts(|parts| parts.fleet = Arc::new(Nodes(expanded, N1.into())));
+    let attempt = ask_run(N1, "update.roll", json!({}), 1, &ticket(&card), Some("studio")).with_step_up("good");
+    let (status, body) = send(&env, &attempt).await;
+    assert_eq!((status, refused(&body).as_str()), (StatusCode::CONFLICT, "ask_stale"));
+    let inputs = json!({ "nodes": ["attic"] });
+    let card = reviewed(&env, &review("Roll the update on attic.", N1, "update.roll", inputs.clone())).await;
+    assert_eq!(card["target"]["members"][0]["id"], N2);
+    env.server.admin.set_parts(|parts| parts.fleet = fleet("studio", "renamed", N1));
+    let attempt = ask_run(N1, "update.roll", inputs, 2, &ticket(&card), Some("studio")).with_step_up("good");
+    let (status, body) = send(&env, &attempt).await;
+    assert_eq!((status, refused(&body).as_str()), (StatusCode::CONFLICT, "ask_stale"));
+    assert_eq!(runs(&env), 0);
+
+    env.server.admin.set_parts(|parts| parts.fleet = fleet("studio", "attic", N1));
+    *env.answer.lock().unwrap() = RunAnswer::Started { job: "0123456789abcdef".into(), member: false };
+    let unchanged = reviewed(&env, &review("Roll the update.", N1, "update.roll", json!({}))).await;
+    let attempt = ask_run(N1, "update.roll", json!({}), 3, &ticket(&unchanged), Some("studio")).with_step_up("good");
+    assert_eq!(send(&env, &attempt).await.0, StatusCode::ACCEPTED);
+    assert_eq!(env.runs.lock().unwrap()[0].inputs["nodes"], json!([N1, N2]));
+}
+
+#[tokio::test]
+async fn spend_rechecks_admin_after_admission() {
+    let env = env("live-admin-spend", true).await;
+    let inputs = json!({});
+    let card = reviewed(&env, &review("Stop the chat bridge.", N1, "chat.stop", inputs.clone())).await;
+    // The stand-in returns the admitted profile once, then publishes its new role.
+    env.users.lock().unwrap().get_mut(ANA).unwrap()["nextRole"] = json!("user");
+    let attempt = ask_run(N1, "chat.stop", inputs, 1, &ticket(&card), Some("studio")).with_step_up("good");
+    let (status, body) = send(&env, &attempt).await;
+    assert_eq!((status, refused(&body).as_str()), (StatusCode::CONFLICT, "ask_stale"));
+    assert_eq!(runs(&env), 0);
+}
+
+#[tokio::test]
+async fn fleet_run_refuses_ambiguous_names_at_issue_and_spend() {
+    let env = env("fleet-ambiguity", true).await;
+    let inputs = json!({ "action": "night.pause", "inputs": { "for": "1h" }, "nodes": ["studio"] });
+    let spec = review("Pause night shift on studio.", N1, "fleet.run", inputs.clone());
+    let card = reviewed(&env, &spec).await;
+    env.server.admin.set_parts(|parts| parts.fleet = fleet("studio", "studio", N1));
+    let attempt = ask_run(N1, "fleet.run", inputs, 1, &ticket(&card), Some("studio"));
+    for request in [attempt, spec] {
+        let (status, body) = send(&env, &request).await;
+        assert_eq!((status, refused(&body).as_str()), (StatusCode::CONFLICT, "ask_stale"));
+    }
+    assert_eq!(runs(&env), 0);
+}
+
+#[tokio::test]
+async fn missing_accounts_primary_burns_the_review() {
+    let env = env("primary-burn", true).await;
+    let inputs = json!({ "role": "user", "expires": "1d" });
+    let card = reviewed(&env, &review("Invite a regular user.", N2, "node.user.invite", inputs.clone())).await;
+    env.server.admin.set_parts(|parts| parts.fleet = fleet("studio", "attic", ""));
+    let attempt = |nonce| ask_run(N1, "node.user.invite", inputs.clone(), nonce, &ticket(&card), Some("studio"));
+    let (status, body) = send(&env, &attempt(1)).await;
+    assert_eq!((status, refused(&body).as_str()), (StatusCode::CONFLICT, "ask_stale"));
+    env.server.admin.set_parts(|parts| parts.fleet = fleet("studio", "attic", N1));
+    let (_, body) = send(&env, &attempt(2)).await;
+    assert_eq!(refused(&body), "ask_unknown");
     assert_eq!(runs(&env), 0);
 }
 
