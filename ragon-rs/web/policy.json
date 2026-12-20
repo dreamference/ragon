@@ -419,7 +419,8 @@
         "node": "nodeId",
         "action": "action",
         "inputs": "inputs",
-        "words": "text:2048"
+        "words": "text:2048",
+        "reviewId": "id?"
       },
       "admin/askCancel": {
         "ticket": "uuid"
@@ -428,7 +429,8 @@
         "node": "nodeId",
         "action": "action",
         "inputs": "inputs",
-        "words": "text:2048"
+        "words": "text:2048",
+        "reviewId": "id?"
       },
       "admin/v1/askCancel": {
         "ticket": "uuid"
@@ -442,6 +444,7 @@
         "page": "name",
         "focus": "id?",
         "pendingReview": "id?",
+        "afterReview": "id?",
         "rowKind": "one:account|invitation|group|removedAccount|tag|userKey|adminKey?",
         "rowId": "text:256?",
         "question": "text:4000"
