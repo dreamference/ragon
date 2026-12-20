@@ -6,6 +6,7 @@ workflow's own "Check the assets" step (its bash, extracted from release.yml) wi
 `scripts/release_asset_check.py` over a folder of artifacts, once without the archive and once with it.
 """
 
+import hashlib
 import os
 import re
 import subprocess
@@ -18,6 +19,7 @@ VERSION = "0.9.11"
 SIDECARS = f"ragon-sidecars-{VERSION}-windows-x86_64.zip"
 ENGINE = f"ragon-engine-{VERSION}-windows-gfx1151.zip"
 MAC_ENGINE = f"ragon-engine-macos-arm64-{VERSION}.tar.gz"
+WSL = ["ragon-wsl-amd64.tar.gz", "ragon-wsl-arm64.tar.gz"]
 
 
 def _check_script() -> str:
@@ -39,8 +41,12 @@ def _run_step(
     artifacts.mkdir()
     for name in names:
         (artifacts / name).write_bytes(b"x")
-    for extra in ("SHA256SUMS", "SHA256SUMS.sig"):
-        (tmp_path / extra).write_text("")
+    sums = "".join(
+        f"{hashlib.sha256(f.read_bytes()).hexdigest()}  {f.name}\n"
+        for f in sorted(artifacts.iterdir())
+    )
+    (tmp_path / "SHA256SUMS").write_text(sums)
+    (tmp_path / "SHA256SUMS.sig").write_bytes(b"sig")
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     gh = (
@@ -65,16 +71,16 @@ def _run_step(
 
 
 def test_a_release_without_the_windows_sidecar_archive_is_refused(tmp_path):
-    done = _run_step(tmp_path, [ENGINE, MAC_ENGINE], prerelease="false")
+    done = _run_step(tmp_path, [ENGINE, MAC_ENGINE, *WSL], prerelease="false")
     assert done.returncode != 0, done.stdout
     assert SIDECARS in done.stdout
 
 
 def test_a_release_carrying_the_archive_passes_the_check(tmp_path):
-    done = _run_step(tmp_path, [ENGINE, MAC_ENGINE, SIDECARS], prerelease="false")
+    done = _run_step(tmp_path, [ENGINE, MAC_ENGINE, SIDECARS, *WSL], prerelease="false")
     assert done.returncode == 0, done.stdout + done.stderr
 
 
 def test_a_build_without_windows_does_not_expect_it(tmp_path):
-    done = _run_step(tmp_path, [MAC_ENGINE], prerelease="true", windows="false")
+    done = _run_step(tmp_path, [MAC_ENGINE, *WSL], prerelease="true", windows="false")
     assert SIDECARS not in done.stdout

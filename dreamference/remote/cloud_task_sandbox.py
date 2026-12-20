@@ -17,7 +17,7 @@ LINUX_TOOLS: Final[tuple[str, ...]] = ("podman", "ip")
 class Sandbox:
     """Builds the command line and the environment a task's process runs with."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913
         self,
         platform: str = sys.platform,
         model_env: dict[str, str] | None = None,

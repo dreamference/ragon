@@ -715,8 +715,10 @@ def test_mac_node_installer_propagates_packed_sidecar_install_failure(tmp_path, 
 
 
 def _release_packed_engine(tmp_path):
-    """The engine tarball the release packer writes (not a hand-made one): a stage with the serve,
-    and the sidecar runtime a Python venv has, symlinked `python3` included."""
+    """The engine tarball the release packer writes (not a hand-made one).
+
+    A stage with the serve, and the sidecar runtime a Python venv has, symlinked `python3` included.
+    """
     import importlib.util
 
     spec = importlib.util.spec_from_file_location(
@@ -743,8 +745,10 @@ def _release_packed_engine(tmp_path):
 
 
 def test_the_release_packed_engine_with_sidecars_installs_them(tmp_path, release_server):
-    """Row 11 of the fake-tests audit: the engine the real packer writes, sidecars and a symlinked
-    python3 in it, is accepted by install.sh and the packed runtime is the one that installs them."""
+    """Row 11 of the fake-tests audit: the real packer's engine is accepted by install.sh.
+
+    The engine has sidecars and a symlinked python3 in it, and the packed runtime is the one that installs them.
+    """
     (tmp_path / "home").mkdir()
     result = installed(
         tmp_path / "home",

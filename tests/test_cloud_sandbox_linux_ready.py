@@ -67,8 +67,11 @@ sys.exit(subprocess.run(rest, cwd=work, stdin=sys.stdin.buffer).returncode)
 def test_a_job_runs_through_the_shipped_sandbox_command_and_a_broken_flag_fails_it(
     tmp_path, monkeypatch
 ):
-    """Row 144: `NodeJob` + `subprocess_step` + the real `Sandbox.wrap` argv, a real local git
-    repository, and a podman on PATH that rejects a wrong flag. The real-podman proof is gated."""
+    """Row 144: the real `Sandbox.wrap` argv runs a task step.
+
+    `NodeJob` + `subprocess_step` + the real `Sandbox.wrap` argv, a real local git
+    repository, and a podman on PATH that rejects a wrong flag. The real-podman proof is gated.
+    """
     import subprocess
     import sys
 

@@ -86,18 +86,20 @@ def test_every_ragon_admin_command_of_the_plan_parses_with_the_real_cli():
     from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
 
     parser = DreamferenceCLIController.build_parser()
-    seen = 0
-    for step in check.plan("0.9.9.1", "0.9.8"):
-        for words in _words(step.command):
-            if words and words[0] == "ragon-admin":
-                seen += 1
-                try:
-                    parser.parse_args(words[1:])
-                except SystemExit as stop:  # argparse exits 2 on an unknown subcommand or flag
-                    raise AssertionError(
-                        f"{step.ident}: `{' '.join(words)}` is not a ragon-admin command"
-                    ) from stop
-    assert seen >= 2
+    admin = [
+        (step.ident, words)
+        for step in check.plan("0.9.9.1", "0.9.8")
+        for words in _words(step.command)
+        if words and words[0] == "ragon-admin"
+    ]
+    for ident, words in admin:
+        try:
+            parser.parse_args(words[1:])
+        except SystemExit as stop:  # argparse exits 2 on an unknown subcommand or flag
+            raise AssertionError(
+                f"{ident}: `{' '.join(words)}` is not a ragon-admin command"
+            ) from stop
+    assert len(admin) >= 2
 
 
 def test_no_step_uses_a_command_or_flag_the_cli_does_not_have():
