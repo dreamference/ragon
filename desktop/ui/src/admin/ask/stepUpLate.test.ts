@@ -125,7 +125,7 @@ describe("A card ended before its ticket", () => {
     })));
     act(() => byId("ask-review-cancel")!.click());
     await settle();
-    expect(discard.mock.calls).toEqual([[review.id]]);
+    expect(discard.mock.calls).toEqual([[review.id, true]]);
     expect(onState).not.toHaveBeenCalled();
     expect(byId("ask-review-cancelling")?.textContent).toContain(t("admin.ask.review.cancelFailed"));
     expect((byId("ask-review-cancel") as HTMLButtonElement).disabled).toBe(false);
@@ -145,12 +145,12 @@ describe("A card ended before its ticket", () => {
     expect(discard).toHaveBeenCalledTimes(1);
     act(() => byId("ask-review-retry-discard")!.click());
     await settle();
-    expect(discard).toHaveBeenCalledTimes(2);
+    expect(discard.mock.calls).toEqual([[review.id], [review.id]]);
     expect(byId("ask-review-retry-discard")).toBeNull();
     expect(byId("ask-review-cancelling")).toBeNull();
     mount(actions, "stale", review);
     await settle();
-    expect(discard).toHaveBeenCalledTimes(2);
+    expect(discard.mock.calls).toEqual([[review.id], [review.id]]);
   });
 
   it("cancels only the ticket once there is one, and an undo card names no review", async () => {
@@ -166,7 +166,7 @@ describe("A card ended before its ticket", () => {
     await settle();
     mount(actions, "stale", review);
     await settle();
-    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(cancel.mock.calls).toEqual([[ticket]]);
     expect(discard).not.toHaveBeenCalled();
     act(() => root?.unmount());
     host?.remove();
