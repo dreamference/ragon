@@ -744,6 +744,19 @@ async fn an_ask_review_of_switching_the_air_gap_off_asks_for_the_typed_node_name
     assert_eq!(on["risk"].as_str(), Some("change"), "{on}");
     assert_eq!(on["confirm"], json!({ "kind": "node", "phrase": "studio" }), "{on}");
     assert_eq!(runs(&env), 0);
+    // Executing the OFF card: the typed phrase is the node's name (the ticket's check), with the step-up.
+    let id = ticket(&off);
+    let card = |nonce: u32, phrase: &str| {
+        ask_run(N1, "airgap.set", json!({ "level": "off" }), nonce, &id, Some(phrase))
+            .with_confirm_target("airgap.set", N1, N1)
+            .with_step_up("good")
+    };
+    let (status, body) = send(&env, &card(1, "attic")).await;
+    assert_eq!((status, refused(&body).as_str()), (StatusCode::PRECONDITION_REQUIRED, "ask_confirm"), "{body}");
+    assert_eq!(runs(&env), 0);
+    let (status, body) = send(&env, &card(2, "studio")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(runs(&env), 1);
 }
 
 // Wrong target: any difference from the review burns it and runs nothing.
