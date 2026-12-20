@@ -143,6 +143,7 @@ export async function launchOverCdp(exe: string, extraEnv: Record<string, string
 export async function restartDriven(app: DrivenApp, exe: string, extraEnv: Record<string, string>): Promise<DrivenApp> {
   await app.browser.close().catch(() => undefined);
   await stopApp(app.child);
+  for (const file of activePortFiles(app.home)) fs.rmSync(file, { force: true });
   return launchInHome(exe, extraEnv, app.home, 60_000);
 }
 
