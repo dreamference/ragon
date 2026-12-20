@@ -36,6 +36,18 @@ page.setDefaultTimeout(T);
 const status = () => page.evaluate(() => document.getElementById("status")?.textContent || "");
 const cookie = async () => (await context.cookies(origin)).find(c => c.name === "__Host-ragon_session");
 const fetchStatus = path => page.evaluate(async p => (await fetch(p, { credentials: "same-origin" })).status, path);
+const sleep = ms => new Promise(done => setTimeout(done, ms));
+// A sign-in on the LAN, straight at the accounts service (the node's own source).
+const lanGrant = (name, password) => fetch(`${cfg.accounts}/oauth/token`, {
+  method: "POST",
+  headers: { "Content-Type": "application/x-www-form-urlencoded" },
+  body: new URLSearchParams({ grant_type: "password", username: name, password, client_id: "ragon-web" }),
+});
+const lanRevoke = token => fetch(`${cfg.accounts}/oauth/revoke`, {
+  method: "POST",
+  headers: { "Content-Type": "application/x-www-form-urlencoded" },
+  body: new URLSearchParams({ token, client_id: "ragon-web" }),
+});
 
 async function submit(who, password) {
   await page.fill("#username", who);
@@ -103,6 +115,23 @@ try {
     return { status: r.status, body: r.ok ? await r.json() : null };
   });
   check("app: the session is listed as current", sessions.status === 200 && sessions.body.sessions.some(s => s.current), JSON.stringify(sessions).slice(0, 200));
+
+  // A password change on the LAN ends the internet session (PW-31), within the check interval.
+  const fresh = cfg.ann.password + "-changed-on-the-lan";
+  const owner = await (await lanGrant(cfg.ann.name, cfg.ann.password)).json();
+  const changed = await fetch(`${cfg.accounts}/ragon/v1/users/me/password`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${owner.access_token}` },
+    body: JSON.stringify({ current: cfg.ann.password, new: fresh }),
+  });
+  await sleep(5500);
+  const ended = await fetchStatus("/api/airgapped");
+  check("a password change on the LAN ends the internet session", changed.ok && ended === 401, `change=${changed.status} api=${ended}`);
+  if (owner.refresh_token) await lanRevoke(owner.refresh_token);
+  await page.goto(origin + "/auth/signin");
+  await submit(cfg.ann.name, fresh);
+  await page.waitForURL(`${origin}/`);
+  check("signed in again with the new password", (await fetchStatus("/api/airgapped")) === 200);
 
   // Sign-out closes it.
   await page.goto(origin + "/auth/signout");
