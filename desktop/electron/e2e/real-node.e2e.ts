@@ -7,7 +7,7 @@ import { expect, test } from "@playwright/test";
 
 import { closeLeftovers } from "./apps";
 import { main } from "./backlog-session";
-import { enabled, expectSignedInAs, openApp, scratchNode } from "./real-node";
+import { enabled, expectSignedInAs, openApp, scratchNode, startWeb } from "./real-node";
 
 test.skip(!enabled || !fs.existsSync(main), "needs RAGON_E2E_REAL_NODE=1 and the Vite build (npm run package)");
 test.afterAll(closeLeftovers);
@@ -55,6 +55,37 @@ test("must_change: a one-time password from `ragon-admin node user reset` signs 
     await gate.locator("#account-confirm").fill("carol-new-secret-2");
     await gate.locator("button[type=submit]").click();
     await expectSignedInAs(app.page, "carol");
+  } finally {
+    await app.close();
+    await node.close();
+  }
+});
+
+test("Admin mode: a node admin's password sign-in is answered by the real ragon web's admin API", async () => {
+  test.skip(!process.env.RAGON_E2E_WEB_BIN, "needs RAGON_E2E_WEB_BIN (the web crate's `serve` example)");
+  test.setTimeout(240_000);
+  const node = await scratchNode();
+  node.admin(["node", "user", "add", "boss"], "boss-secret-1\nboss-secret-1\n");
+  await startWeb(node);
+  const app = await openApp(node);
+  try {
+    const gate = app.page.locator(".account-gate");
+    await expect(gate.locator("#account-username")).toBeVisible({ timeout: 90_000 });
+    await gate.locator("#account-username").fill("boss");
+    await gate.locator("#account-password").fill("boss-secret-1");
+    await gate.locator("button[type=submit]").click();
+    await expectSignedInAs(app.page, "boss");
+    // The desktop main process now holds the web grant: Admin's node list comes from the real web.
+    const answer = await app.page.evaluate(async () => {
+      try {
+        return { ok: await (window as unknown as { electronBridge: { sendMessageFromView: (m: unknown) => Promise<unknown> } })
+          .electronBridge.sendMessageFromView({ type: "admin/nodes" }) };
+      } catch (error) {
+        return { error: error instanceof Error ? error.message : String(error) };
+      }
+    });
+    expect(JSON.stringify(answer)).toMatch(/"nodes"/);
+    expect(JSON.stringify(answer)).not.toMatch(/"error"/);
   } finally {
     await app.close();
     await node.close();
