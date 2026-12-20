@@ -231,6 +231,18 @@ impl Fleet for LocalRuntime {
         nodes
     }
 
+    fn reviewed_node(&self, id: &str) -> Option<NodeInfo> {
+        let local = self.local_node()?;
+        if local.id == id {
+            self.role_settings().ok()?;
+            Some(local)
+        } else if self.primary()? == local.id {
+            self.member(id)
+        } else {
+            None
+        }
+    }
+
     fn complete_nodes(&self) -> Option<Vec<NodeInfo>> {
         let local = self.local_node()?;
         if self.primary()? != local.id {
@@ -272,23 +284,42 @@ impl Fleet for LocalRuntime {
             .then_some(local.id)
     }
 
-    fn tagged_nodes(&self, tag: &str) -> Option<Vec<String>> {
+    fn tagged_nodes(&self, tag: &str, _fallback: &Path) -> Option<Vec<String>> {
         super::ask_actions::read_tagged_nodes(
             &self.home.join(".local/state/dreamference/admin-fleet-tags.json"),
             tag,
         )
     }
 
-    fn node_revision(&self, node: &NodeInfo) -> String {
-        let member_raw = std::fs::read_to_string(
-            self.config().join("nodes").join(format!("{}.json", node.id)),
-        )
-        .unwrap_or_default();
+    fn rollback_nodes(&self, target: &str) -> Option<Vec<String>> {
+        if self.local_node()?.id != target {
+            return None;
+        }
+        let path = self.home.join(".local/share/dreamference/admin/update-roll.json");
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some(vec![target.into()]),
+            Err(_) => return None,
+        };
+        let record: Value = serde_json::from_slice(&bytes).ok()?;
+        let nodes = record.get("nodes")?.as_array()?;
+        if nodes.is_empty() {
+            return Some(vec![target.into()]);
+        }
+        nodes.iter().rev().map(|value| value.as_str().map(str::to_owned)).collect()
+    }
+
+    fn node_revision(&self, node: &NodeInfo) -> Option<String> {
+        let member_raw = if self.local_node()?.id == node.id {
+            String::new()
+        } else {
+            std::fs::read_to_string(self.config().join("nodes").join(format!("{}.json", node.id))).ok()?
+        };
         let tags = super::ask_actions::node_tags_in(
             &self.home.join(".local/state/dreamference/admin-fleet-tags.json"),
             &node.id,
-        );
-        crate::auth::sha256_hex(&json!([node.id, node.name, member_raw, tags]).to_string())
+        )?;
+        Some(crate::auth::sha256_hex(&json!([node.id, node.name, member_raw, tags]).to_string()))
     }
 }
 

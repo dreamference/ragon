@@ -160,6 +160,13 @@ pub struct NodeInfo {
 pub trait Fleet: Send + Sync {
     fn nodes(&self) -> Vec<NodeInfo>;
 
+    /// One exact execution or selected node. Missing and duplicate records both deny.
+    fn reviewed_node(&self, id: &str) -> Option<NodeInfo> {
+        let mut matches = self.nodes().into_iter().filter(|node| node.id == id);
+        let node = matches.next()?;
+        matches.next().is_none().then_some(node)
+    }
+
     /// Complete inventory for authorizing a node picker. Fallible providers must report read failures.
     fn complete_nodes(&self) -> Option<Vec<NodeInfo>> {
         Some(self.nodes())
@@ -169,15 +176,19 @@ pub trait Fleet: Send + Sync {
         None
     }
 
-    /// Sorted distinct node IDs currently carrying `tag` in the primary's fleet tag store;
-    /// `None` when the store is not backed by this seam or could not be read.
-    fn tagged_nodes(&self, _tag: &str) -> Option<Vec<String>> {
+    /// Sorted distinct IDs from the authoritative tag store. A failed read denies the selector.
+    fn tagged_nodes(&self, tag: &str, fallback: &std::path::Path) -> Option<Vec<String>> {
+        super::ask_actions::read_tagged_nodes(fallback, tag)
+    }
+
+    /// Exact execution order from the last local update; unavailable on a remote runner.
+    fn rollback_nodes(&self, _target: &str) -> Option<Vec<String>> {
         None
     }
 
     /// Opaque revision digest of a member's inventory identity and metadata, bound into fleet reviews.
-    fn node_revision(&self, node: &NodeInfo) -> String {
-        crate::auth::sha256_hex(&serde_json::json!([node.id, node.name]).to_string())
+    fn node_revision(&self, node: &NodeInfo) -> Option<String> {
+        Some(crate::auth::sha256_hex(&serde_json::json!([node.id, node.name]).to_string()))
     }
 }
 
