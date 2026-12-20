@@ -46,6 +46,10 @@ class AdvisorPair:
             raise PairRefusedError(f"{record['name']} has no pinned host key; pair it again")
         return Peer(record["node"], record["name"], NodePairing.key_path(), record)
 
+    def address(self, peer: str) -> str | None:
+        """The address the trusted `peer` answers at now, or None when it is not on the network."""
+        return self._resolve(self.trust(peer).record)
+
     def link_argv(self, peer: str) -> list[str]:
         """The ssh command that carries the pair link to `peer`.
 

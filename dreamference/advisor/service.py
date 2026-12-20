@@ -47,6 +47,7 @@ class AdvisorService:
             self.say("The desktop stays loaded; the Advisor has less memory to work with.")
         else:
             self._text_only(state, on=True)
+        state.write(self.env.root)  # the engine reads the peer from here
         self.env.engine.load(self.store.dir, half)
         state.installed = True
         state.write(self.env.root)
