@@ -1301,6 +1301,12 @@ class RemoteAccess:
         # Older nodes may not have issued one or both certificates yet.
         gate_ca = tls / CA_CERT
         web_ca = tls / "web-ca.pem"
+        # The per-node Matrix CA (spec section 8): the phone installs it by hand for Element X, so the
+        # bundle carries it with its fingerprint to compare. Absent until the homeserver is on the overlay.
+        from dreamference.chat.matrix_certificate_authority import MatrixCertificateAuthority
+
+        matrix_ca = MatrixCertificateAuthority.ca_certificate()
+        matrix_text = matrix_ca.read_text() if matrix_ca.is_file() else ""
         extra = {} if options.minutes is None else {"minutes": options.minutes}
         key = RemoteControlPlane.setup_key(
             record["dns_name"], token, f"client {client}", ephemeral=options.ephemeral, **extra
@@ -1311,6 +1317,8 @@ class RemoteAccess:
             "version": 1,
             "gate_ca": gate_ca.read_text() if gate_ca.is_file() else "",
             "web_ca": web_ca.read_text() if web_ca.is_file() else "",
+            "matrix_ca": matrix_text,
+            "matrix_ca_fingerprint": RemotePublicCertificate.fingerprint(matrix_text) or "",
             "node": node_id,
             "name": socket.gethostname(),
             "ca": RemoteCertificateAuthority.ca_certificate().read_text()

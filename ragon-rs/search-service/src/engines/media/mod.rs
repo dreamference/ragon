@@ -164,10 +164,17 @@ fn decode_single_entity(entity: &str) -> Option<String> {
         .strip_prefix("#x")
         .or_else(|| entity.strip_prefix("#X"))
     {
+        // `from_str_radix` and `parse` take a leading `+`, which is not a reference.
+        if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
         let code = u32::from_str_radix(hex, 16).ok()?;
         return char::from_u32(code).map(|c| c.to_string());
     }
     if let Some(dec) = entity.strip_prefix('#') {
+        if !dec.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
         let code = dec.parse::<u32>().ok()?;
         return char::from_u32(code).map(|c| c.to_string());
     }
@@ -193,13 +200,20 @@ fn decode_single_entity(entity: &str) -> Option<String> {
 pub(super) fn clean_html_text(raw: &str, max_chars: usize) -> String {
     let mut stripped = String::with_capacity(raw.len());
     let mut in_tag = false;
-    for ch in raw.chars() {
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
         match ch {
-            '<' => {
+            // A `<` that cannot start a tag ("5 < 6") is text, not the start of a tag that
+            // swallows the rest of the string.
+            '<' if !in_tag
+                && chars
+                    .peek()
+                    .is_some_and(|c| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?')) =>
+            {
                 in_tag = true;
                 stripped.push(' ');
             }
-            '>' => {
+            '>' if in_tag => {
                 in_tag = false;
             }
             _ if !in_tag => stripped.push(ch),
@@ -337,6 +351,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_entity_with_a_sign_is_not_a_reference() {
+        assert_eq!(decode_single_entity("#x41").as_deref(), Some("A"));
+        assert_eq!(decode_single_entity("#65").as_deref(), Some("A"));
+        for bad in ["#x+41", "#X+41", "#+65"] {
+            assert_eq!(decode_single_entity(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
     fn normalizes_iso_exif_rfc2822_and_unix_dates() {
         assert_eq!(
             normalize_date("2026-12-15T14:38:13Z").as_deref(),
@@ -368,6 +391,15 @@ mod tests {
             clean_html_text(raw, 200),
             "Saturn & Rings — \"Cassini's view\""
         );
+    }
+
+    #[test]
+    fn a_less_than_sign_that_starts_no_tag_stays_text() {
+        assert_eq!(
+            clean_html_text("Fed holds rates as yields fall < 4% and a > b", 200),
+            "Fed holds rates as yields fall < 4% and a > b"
+        );
+        assert_eq!(clean_html_text("x <b>y</b> < z", 200), "x y < z");
     }
 
     #[test]

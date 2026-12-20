@@ -63,6 +63,8 @@ pub mod compat_print;
 pub mod compat_tui;
 pub mod compaction;
 pub mod delegate;
+pub mod desk_path;
+pub mod desk_release;
 pub mod digest;
 pub mod docs_index;
 pub mod exec_tool;
@@ -70,6 +72,7 @@ pub mod guard;
 pub mod help;
 pub mod home;
 pub mod images;
+pub mod advise;
 pub mod ledger;
 pub mod log_vectors;
 pub mod loop_guard;
@@ -88,6 +91,8 @@ pub mod model_registry;
 pub mod host_safety_macos;
 pub mod node_advertise_macos;
 pub mod node_advertise_windows;
+#[cfg(target_os = "macos")]
+pub mod node_job_macos;
 pub mod node_command;
 mod node_model_transfer;
 pub mod node_pairing;
@@ -115,6 +120,7 @@ pub mod summary_cap;
 pub mod sync;
 
 pub mod uninstall;
+pub mod mac_node_update;
 pub mod node_update;
 pub mod update;
 
@@ -152,6 +158,10 @@ pub const OFFLINE_CHATGPT_BASE_URL: &str = "http://127.0.0.1:9/backend-api/";
 /// How long to wait for a model server that is still loading: the known cold load of the default
 /// model, with margin (several minutes).
 const MAX_WAIT: Duration = Duration::from_secs(600);
+/// How long a bare `--remote` waits for the node it would use: the primary's session goes to a node
+/// that is up or nowhere (REMOTE_SESSIONS §7.2), so a node that is down is a refusal, never the
+/// local server's cold-load wait.
+const REMOTE_WAIT: Duration = Duration::from_secs(20);
 
 /// Set by `ragon-admin codex test` for Codex's own test suite. Its integration tests start this
 /// binary against mock model providers they configure themselves; with the launcher in the way
@@ -165,14 +175,14 @@ pub const UPSTREAM_TESTS_ENV: &str = "RAGON_UPSTREAM_TESTS";
 const COMMANDS_WITHOUT_MODEL: &[&str] = &[
     "help", "completion", "apply", "a", "cloud", "cloud-tasks", "features", "doctor", "login", "logout", "sessions", "pair", "mcp", "plugin", "archive",
     "unarchive", "delete", "sandbox", "update", "node", "skill", "web", "chat", "signal", "sync", "desk", "automations", "monitor", "delegate", "threads",
-    "ide-bridge", "relay-forward",
+    "ide-bridge", "relay-forward", "admin-exec",
 ];
 
 /// The launcher's own subcommands, handled before Codex parses the command line.
 pub const LAUNCHER_SUBCOMMANDS: &[&str] = &[
     "app", "night", "airgapped", "node", "apps", "browser", "ledger", "notice", "skill", "audit", "docs", "prompt", "web", "chat", "threads",
     "ide-bridge", "signal", "refine", "compat", "loop-guard", "guard", "worktree", "sync", "desk", "automations", "monitor", "delegate",
-    "uninstall", "doctor", "login", "logout", "sessions", "pair", "server", "sidecars", "relay-forward",
+    "uninstall", "doctor", "login", "logout", "sessions", "pair", "server", "sidecars", "relay-forward", "advise", "admin-exec",
 ];
 
 /// Codex subcommands Ragon does not offer, each with the reason it gives. They are refused here,
@@ -485,11 +495,24 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     {
         std::process::exit(uninstall::run_cli(&user_args[index + 1..]));
     }
+    // `admin-exec` is the native Admin runner on Windows and macOS nodes (ADMIN_REST_API).
+    if let Some(index) = subcommand
+        && user_args[index] == "admin-exec"
+    {
+        std::process::exit(ragon_web_server::admin::native_runner::run_cli(
+            &user_args[index + 1..],
+        ));
+    }
     // `server` is the Windows or Mac node's model server under its supervisor
     // (supervisor_windows.rs, supervisor_macos.rs).
+    // `server job ...` is the Mac node's job commands (ragon-supervisor/src/job_cli.rs).
     if let Some(index) = subcommand
         && user_args[index] == "server"
     {
+        #[cfg(target_os = "macos")]
+        if user_args.get(index + 1).map(String::as_str) == Some("job") {
+            std::process::exit(ragon_supervisor::job_cli::run(&user_args[index + 2..]));
+        }
         #[cfg(target_os = "macos")]
         std::process::exit(supervisor_macos::run_cli(&user_args[index + 1..]));
         #[cfg(not(target_os = "macos"))]
@@ -519,6 +542,12 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     if let Some(index) = subcommand
         && user_args[index] == "node"
     {
+        // A Mac node's forced command: the job operations, handed to the node supervisor
+        // (node_job_macos.rs; specs/DREAMFERENCE_MAC_NODE.md §4.5).
+        #[cfg(target_os = "macos")]
+        if user_args.get(index + 1).map(String::as_str) == Some("serve-job") {
+            std::process::exit(node_job_macos::run_serve_job());
+        }
         std::process::exit(node::run_cli(&user_args[index + 1..]).await);
     }
     // `apps` serves one of Ragon's apps as an MCP server, or lists them (apps.rs;
@@ -655,9 +684,10 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     if let Some(index) = subcommand
         && user_args[index] == "desk"
     {
-        std::process::exit(ragon_desk::run(
+        std::process::exit(ragon_desk::run_with(
             &user_args[index + 1..],
             ragon_node_locator::codex_home().as_deref(),
+            Some(desk_release::verify_sums),
         ));
     }
     if let Some(index) = subcommand
@@ -715,6 +745,12 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         && user_args[index] == "remote-control"
     {
         relay_forward::no_group_write();
+    }
+    // `advise` is the advisor hook and the by-hand question (advise.rs).
+    if let Some(index) = subcommand
+        && user_args[index] == "advise"
+    {
+        std::process::exit(advise::run_cli(&user_args[index + 1..]));
     }
     // `loop-guard` shows the loop guard's settings and what it has stopped (loop_guard.rs).
     if let Some(index) = subcommand
@@ -868,7 +904,8 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     // An HTTPS gate is asked with the node's pinned CA, or this machine's own CA on a node, from
     // the first request on: the wait trusts nothing else (auth::trust_pinned_ca; AUTH §6).
     let _ = auth::trust_pinned_ca(&host, &codex_home).await;
-    let (model, adapters) = wait_for_model(&host).await?;
+    let (model, adapters) =
+        wait_for_model_within(&host, model_wait_limit(bare_remote.is_some()), Duration::from_secs(1)).await?;
     // The session's adapter (adapter.rs; specs/DREAMFERENCE_RAGON_ADAPTERS.md §10.3): one the
     // server does not list falls back to the base with a notice, never an error.
     let resumed = adapter::resumed_thread(command, &user_args, subcommand);
@@ -1064,12 +1101,13 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     let args = summary_cap::prepare(args, &codex_home);
     // The share scope header for the model server's prefix cache (share_scope.rs).
     let args = share_scope::prepare(args, &session_dir);
-    // `default` is `model_catalog.json`, already named in `config.toml`; another prompt's catalog
-    // is named for this process only, so a session it resumes keeps the prompt it recorded.
-    let args = match catalog {
-        Some(catalog) => prompt::with_catalog(args, &catalog),
-        None => args,
-    };
+    // The catalog is named on the command line for every prompt, `default` (`model_catalog.json`)
+    // included: a `.codex/config.toml` in a trusted folder (plain Codex's own, when the home is a
+    // trusted project and Ragon runs there) is a project layer that would otherwise replace the one
+    // in `config.toml`, and the agent would offer and send a model the server does not serve. Another
+    // prompt's catalog is named for this process only, so a session it resumes keeps its prompt.
+    let catalog = catalog.unwrap_or_else(|| codex_home.join("model_catalog.json"));
+    let args = prompt::with_catalog(args, &catalog);
     let args = with_local_model_args(args, &session_model);
     // Refine mode in `ragon exec`: the study step runs here, and Codex gets the doing step.
     let code_tools = code_index::named_in(&code_block) == Some(code_index::TOOLS_NAME);
@@ -1091,6 +1129,8 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     // Git over OpenSSL in a sandboxed Windows session: Schannel cannot reach https under the
     // sandbox's restricted token (windows_tls.rs; WINDOWS_ARM §23.4 W3).
     let args = windows_tls::with_git_openssl(args, &user_args, airgapped::full_access_selected(&user_args));
+    // A desk folder's commands find the desk environment first (desk_path.rs); a code project's do not.
+    let args = desk_path::with_desk_path(args, &user_args, &codex_home, &code_index::session_dir(&user_args), app_server);
     // The node this session picked as the least loaded of several, for the commands it runs
     // (node.rs, owner Q108): they would otherwise browse again and might land on another.
     let args = node::with_session_node(args);
@@ -1714,8 +1754,9 @@ fn parse_served_model(body: &serde_json::Value) -> Option<ServedModel> {
     })
 }
 
-async fn wait_for_model(host: &str) -> anyhow::Result<(ServedModel, Vec<adapter::Adapter>)> {
-    wait_for_model_within(host, MAX_WAIT, Duration::from_secs(1)).await
+/// The wait for the model server: the cold-load wait, or the short one of a bare `--remote`.
+fn model_wait_limit(bare_remote: bool) -> Duration {
+    if bare_remote { REMOTE_WAIT } else { MAX_WAIT }
 }
 
 /// How often the wait prints its progress line.
@@ -1727,6 +1768,15 @@ fn server_down_advice(host: &str, waited: Duration) -> String {
         "❌ The model server at {host} was not ready after {} seconds.\n\
          💡 Check it with `ragon-admin server status`; if it is not running, start it with \
          `ragon-admin server start` (a cold load takes several minutes), then run `ragon` again.",
+        waited.as_secs()
+    )
+}
+
+/// What a bare `--remote` prints when the node it tried did not answer in time.
+fn remote_down_advice(host: &str, waited: Duration) -> String {
+    format!(
+        "❌ The node at {host} did not answer within {} seconds, so `ragon --remote` cannot attach.\n\
+         💡 Check that the primary is up and on your network, or name another node with `--node <node>`, then run `ragon --remote` again.",
         waited.as_secs()
     )
 }
@@ -1790,7 +1840,12 @@ async fn wait_for_model_within(
         };
         let elapsed = started.elapsed();
         if elapsed >= limit {
-            eprintln!("{}", server_down_advice(host, limit));
+            let advice = if limit == REMOTE_WAIT {
+                remote_down_advice(host, limit)
+            } else {
+                server_down_advice(host, limit)
+            };
+            eprintln!("{advice}");
             bail!("model server at {host}: {reason:#}");
         }
         if elapsed >= next_report {
@@ -3634,12 +3689,22 @@ args = ["apps", "serve", "gmail"]
         let gate = format!("https://fixture.local:{port}");
         assert_eq!(auth::secure_gate(&address, &home, "fixture", "fixture").await.unwrap(),
                    auth::Secured::Https(gate.clone()));
-        let (model, _) = wait_for_model(&gate).await.unwrap();
+        let (model, _) = wait_for_model_within(&gate, MAX_WAIT, Duration::from_secs(1)).await.unwrap();
         assert_eq!(model.id, "stub");
         assert!(auth::start(&gate, &home, true).await.unwrap());
         assert_eq!(std::env::var_os(auth::CA_ENV).unwrap(), pin.into_os_string());
         let plain_port = std::env::var("RAGON_TEST_PLAIN_PORT").unwrap();
         assert!(auth::gate_has_accounts(&format!("http://fixture.local:{plain_port}")).await);
+    }
+
+    #[test]
+    async fn a_bare_remote_never_waits_the_cold_load_time_and_names_the_node() {
+        assert_eq!(model_wait_limit(false), MAX_WAIT);
+        assert_eq!(model_wait_limit(true), REMOTE_WAIT);
+        assert!(REMOTE_WAIT <= Duration::from_secs(30) && REMOTE_WAIT < MAX_WAIT);
+        let advice = remote_down_advice("https://primary.local:8000", REMOTE_WAIT);
+        assert!(advice.contains("primary.local:8000") && advice.contains("did not answer"), "{advice}");
+        assert!(!advice.contains("server start"), "{advice}");
     }
 
     #[test]

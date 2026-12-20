@@ -46,5 +46,9 @@ fn main() {
         eprintln!("cannot listen on {listen}: {e}");
         std::process::exit(1);
     });
+    if !listener.local_addr().is_ok_and(|a| a.ip().is_loopback()) {
+        eprintln!("{listen} is not a loopback address: the service is only offered on loopback, behind a TLS front");
+        std::process::exit(1);
+    }
     http::serve(listener, Arc::new(Mutex::new(svc)));
 }

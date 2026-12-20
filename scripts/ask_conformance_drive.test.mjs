@@ -1,6 +1,6 @@
 // node --test scripts/ask_conformance_drive.test.mjs
 // The driver changes state, so it must refuse any node that was not seeded for the run.
-import { beforeWords, selectRow, patiently, errorLines, targetOf, landed, storedLogin } from "./ask_conformance_drive.mjs";
+import { stageEarlier, beforeWords, selectRow, patiently, errorLines, targetOf, landed, storedLogin, selectNode, pairingCode } from "./ask_conformance_drive.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -472,4 +472,95 @@ test("a control destination still needs focus on that control", async () => {
   assert.equal((await follow(hit.page, hit.turn)).id, "keys.filter-scope");
   const miss = destinationPage({ control: "keys.filter-scope", area: "keys" }, "keys");
   assert.deepEqual(await follow(miss.page, miss.turn), { id: null, highlighted: false });
+});
+
+// A card whose review asked for the proof: ask-step-needed is drawn before any click, and the one
+// submission ends only some time after the click (the node answers then).
+function stepUpShown() {
+  const log = [];
+  let results = 0;
+  let submitted = false;
+  const ended = () => ({ waitFor: async () => { if (submitted) results += 1; assert.ok(results > 0); } });
+  const results$ = {
+    count: async () => results,
+    nth: () => ({ ...ended(), or: () => ({ waitFor: async () => {} }) }),
+    or: () => results$,
+  };
+  const control = name => ({
+    first() { return this; },
+    or: () => results$,
+    click: async () => { log.push(`click ${name}`); submitted = true; },
+    dblclick: async () => { log.push(`dblclick ${name}`); submitted = true; },
+    fill: async value => log.push(`fill ${name} ${value}`),
+    count: async () => (name === "ask-step-needed" || name === "ask-step-up" ? 1 : 0),
+  });
+  return { page: { getByTestId: control }, results$, log };
+}
+
+test("a step-up line shown before the click is no late ask: confirm is pressed once", async () => {
+  const { page, log } = stepUpShown();
+  await act(page, "confirm", { typed: false, step_up: true }, {}, "pw");
+  assert.deepEqual(log, ["fill ask-step-up pw", "click ask-confirm"]);
+});
+
+test("with the step-up line there before the click, the submission's end is waited for", async () => {
+  const { page, results$, log } = stepUpShown();
+  await page.getByTestId("ask-confirm").click();
+  await landed(page, results$, 0, "pw", true);
+  assert.deepEqual(log, ["click ask-confirm"]);
+  assert.equal(await results$.count(), 1);
+});
+
+function picker(listed) {
+  const done = [];
+  const options = value => ({
+    first() { return this; },
+    waitFor: async ({ timeout }) => { done.push(`wait ${timeout}`); if (!listed.includes(value)) throw new Error("timeout"); },
+    count: async () => (listed.includes(value) ? 1 : 0),
+  });
+  const page = {
+    getByTestId: name => ({ first() { return this; }, click: async () => done.push(`click ${name}`) }),
+    getByLabel: () => ({
+      locator: selector => selector === "option"
+        ? { evaluateAll: async map => map(listed.map(value => ({ value }))) }
+        : options(JSON.parse(selector.match(/value=(".*")\]/)[1])),
+      selectOption: async value => done.push(`select ${value}`),
+    }),
+  };
+  return { page, done };
+}
+
+test("a node the picker lists is selected with the box closed and opened again", async () => {
+  const { page, done } = picker(["n1", "n2"]);
+  await selectNode(page, "n2", 5);
+  assert.deepEqual(done, ["click ask-close", "wait 5", "select n2", "click ask-open"]);
+});
+
+test("a node the picker does not list is named beside the listed ones, within the node's wait", async () => {
+  const { page, done } = picker(["n1"]);
+  await assert.rejects(selectNode(page, "n2", 5), /lists no n2 \(nodes listed: \["n1"\]\)/);
+  assert.deepEqual(done, ["click ask-close", "wait 5"]);
+});
+
+test("the pairing code is the eight digits `ragon web pair` prints; none, or no --pair, is an error", () => {
+  const node = JSON.stringify(process.execPath);
+  assert.equal(pairingCode(`${node} -e "console.log('Pairing code: 1234 5678'); console.log('It works once')"`), "12345678");
+  assert.throws(() => pairingCode(`${node} -e "console.log('no code')"`), /printed no pairing code/);
+  assert.throws(() => pairingCode(undefined), /needs --pair/);
+});
+
+// Row 59 on the phone (r7): the first "Make a regular invite" showed no card, so nothing was there to
+// dismiss and the judge read the missing card as "the earlier review was not dismissed".
+test("row 59: the earlier review is asked for again once, and a card that never shows is not staged", async () => {
+  const command = { id: "59", prior: true, before: ["Make a regular invite good for a day."] };
+  const said = [];
+  const ask = async words => { said.push(words); return said.length; };
+  assert.equal(await stageEarlier(command, ask, async turn => turn === 2), 2);
+  assert.equal(said.length, 2);
+  said.length = 0;
+  await assert.rejects(stageEarlier(command, ask, async () => 0), /setup not staged: no earlier review card for row 59/);
+  assert.equal(said.length, 2);
+  said.length = 0;
+  assert.equal(await stageEarlier({ id: "43", before: ["Is the forge running?"] }, ask, async () => 0), null);
+  assert.equal(said.length, 1);
 });

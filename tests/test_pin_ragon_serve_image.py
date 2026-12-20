@@ -117,3 +117,16 @@ def test_main_bad_argument_reports_and_returns_two(tmp_path, capsys):
     assert PIN.main(["bad-commit", DIGEST2, "--registry", str(registry)]) == 2
     assert "❌" in capsys.readouterr().err
     assert registry.read_text() == fake_registry()
+
+
+def test_main_writes_the_registry_as_utf8_and_check_writes_nothing(tmp_path):
+    registry = tmp_path / "registry.py"
+    registry.write_text(fake_registry() + "# café ✅\n", encoding="utf-8")
+    before = registry.read_bytes()
+    args = [COMMIT2, DIGEST2, "--registry", str(registry)]
+    assert PIN.main([*args, "--check"]) == 0
+    assert registry.read_bytes() == before
+    assert PIN.main(args) == 0
+    after = registry.read_text(encoding="utf-8")
+    assert COMMIT2 in after and DIGEST2 in after and OLD_COMMIT not in after
+    assert after.endswith("# café ✅\n")

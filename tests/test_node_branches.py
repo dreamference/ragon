@@ -802,3 +802,56 @@ def test_model_sync_accounts_for_the_actual_tar_payload(monkeypatch, tmp_path, c
         if not old_node:
             assert head.linkname == "../../blobs/" + hashlib.sha256(b"head").hexdigest()
             assert "resuming: 2 of 3 files" in capsys.readouterr().out
+
+
+# -- askpass: the failing reads of `ask`
+
+
+@pytest.mark.skipif(
+    not hasattr(__import__("socket"), "AF_UNIX"),
+    reason="the fleet askpass talks over a Unix-domain socket, which this Python does not have",
+)
+def test_askpass_ask_fails_without_its_variables_or_a_socket(monkeypatch, capsys, tmp_path):
+    from dreamference.node import fleet_askpass as mod
+
+    monkeypatch.delenv(mod.SOCKET_VARIABLE, raising=False)
+    monkeypatch.delenv(mod.HOST_VARIABLE, raising=False)
+    assert FleetAskpass.ask() == 1
+    monkeypatch.setenv(mod.SOCKET_VARIABLE, str(tmp_path / "nothing.sock"))
+    assert FleetAskpass.ask() == 1  # host missing
+    monkeypatch.setenv(mod.HOST_VARIABLE, "spark-1")
+    assert FleetAskpass.ask() == 1  # nothing listens there
+    assert capsys.readouterr().out == ""
+
+
+@pytest.mark.skipif(
+    not hasattr(__import__("socket"), "AF_UNIX"),
+    reason="the fleet askpass talks over a Unix-domain socket, which this Python does not have",
+)
+def test_askpass_ask_fails_on_an_empty_reply(monkeypatch, capsys, tmp_path):
+    import socket
+    import threading
+
+    from dreamference.node import fleet_askpass as mod
+
+    path = str(tmp_path / "s.sock")
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server.bind(path)
+    server.listen(1)
+
+    def answer_nothing():
+        conn, _ = server.accept()
+        with conn:
+            while conn.recv(64):
+                pass
+
+    thread = threading.Thread(target=answer_nothing, daemon=True)
+    thread.start()
+    monkeypatch.setenv(mod.SOCKET_VARIABLE, path)
+    monkeypatch.setenv(mod.HOST_VARIABLE, "spark-1")
+    try:
+        assert FleetAskpass.ask() == 1
+    finally:
+        thread.join(5)
+        server.close()
+    assert capsys.readouterr().out == ""

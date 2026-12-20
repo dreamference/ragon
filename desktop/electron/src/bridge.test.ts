@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { BusyTracker, HeartbeatTurns, busyMarker, classify, clearSlowerMode, findRagon, servedModel, slowerMode } from "./bridge";
+import { BusyTracker, HeartbeatTurns, busyMarker, classify, clearSlowerMode, findAdminTool, findRagon, servedModel, slowerMode } from "./bridge";
 import { vetOutgoing as vet, type PromptSource } from "../../shared/policy";
 
 /** No prompt is named in these cases, and no thread is an Ask thread. */
@@ -163,5 +163,18 @@ describe("heartbeat turns", () => {
     const turns = new HeartbeatTurns();
     turns.observe("item/started", { threadId: "t1", item: { type: "userMessage", content: [{ type: "text", text: "hello" }] } });
     expect(turns.withholds(call("t1", { mode: "delete", id: "x" }))).toBe(false);
+  });
+});
+
+describe("findAdminTool", () => {
+  it("finds ragon-admin in ~/.local/bin when the launcher's PATH lacks it, and RAGON_ADMIN first", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-admin-"));
+    fs.mkdirSync(path.join(home, ".local", "bin"), { recursive: true });
+    const tool = path.join(home, ".local", "bin", "ragon-admin");
+    expect(findAdminTool({ HOME: home }, () => null)).toBeNull();
+    fs.writeFileSync(tool, "#!/bin/sh\n", { mode: 0o755 });
+    expect(findAdminTool({ HOME: home }, () => null)).toBe(tool);
+    expect(findAdminTool({ HOME: home }, () => "/usr/bin/ragon-admin")).toBe("/usr/bin/ragon-admin");
+    expect(findAdminTool({ HOME: home, RAGON_ADMIN: "/x/stand-in" }, () => "/usr/bin/ragon-admin")).toBe("/x/stand-in");
   });
 });

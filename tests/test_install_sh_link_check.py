@@ -1,6 +1,7 @@
 """install.sh's engine-tarball link check must not be a `tar | grep -q` pipeline."""
 
 import io
+import os
 import subprocess
 import tarfile
 from pathlib import Path
@@ -25,7 +26,10 @@ def test_the_file_form_finds_a_link_in_a_big_tarball(tmp_path):
             info = tarfile.TarInfo(f"e/{'x' * 60}-{i}")
             info.size = 1
             t.addfile(info, io.BytesIO(b"x"))
-    script = 'set -euo pipefail; tar -tvzf "$1" > "$2"; grep -Eq "^[lh]" "$2" && echo found'
+    # Git-for-Windows tar reads the "C:" of a drive path as a remote host. The product script only
+    # sees a mktemp path, so only this invocation needs --force-local there.
+    local = "--force-local " if os.name == "nt" else ""
+    script = f'set -euo pipefail; tar {local}-tvzf "$1" > "$2"; grep -Eq "^[lh]" "$2" && echo found'
     out = subprocess.run(
         ["bash", "-c", script, "x", str(tgz), str(tmp_path / "l")],
         capture_output=True,

@@ -21,11 +21,11 @@ APPROVAL = "item/commandExecution/requestApproval"
 def command_call(home):
     return {
         "type": "function_call",
-        "name": "shell_command",
+        "name": "exec_command",
         "call_id": "c1",
         "arguments": json.dumps(
             {
-                "command": "echo hi > out.txt",
+                "cmd": "echo hi > out.txt",
                 "workdir": str(home),
                 "sandbox_permissions": "require_escalated",
                 "justification": "test",

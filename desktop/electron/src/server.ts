@@ -17,6 +17,7 @@ import path from "node:path";
 
 import { airgapped, airgappedOn, countsAsOn } from "./airgapped";
 import { MessagePrompts, askRoot, canonicalRoot, composePrompt, forgetIncognito, isFolder, linkThread, markIncognito, sweepIncognito, writeUpload, type Upload } from "./ask";
+import { deskShellPath, openerFolder } from "./desk-path";
 import { BusyTracker, HeartbeatTurns, busyMarker, classify, codexHome, findRagon, servedModel, slowerMode, clearSlowerMode } from "./bridge";
 import { ChildProcess } from "../../shared/server";
 import { POLICY, airgapThread, levelMatters, namedPrompt, threadPlace, vetOutgoing } from "../../shared/policy";
@@ -51,6 +52,8 @@ export class AppServer {
   private observer: ServerObserver | null = null;
   /** Whether a window has finished the protocol's handshake (`initialized` sent) with this server. */
   private initialized = false;
+  /** How the last server process ended (its status, -1 for a signal); null while none has. The audit's session reads it. */
+  lastExit: number | null = null;
 
   constructor(private readonly resourcesPath: string | null, private readonly events: ServerEvents) {}
 
@@ -84,6 +87,7 @@ export class AppServer {
     this.openers.clear();
     this.places.clear();
     this.initialized = false;
+    this.lastExit = null;
     this.busy = new BusyTracker();
     // The launcher writes the label only after it has asked the node (later than this call returns): drop the last start's.
     if (home) clearSlowerMode(home);
@@ -203,6 +207,7 @@ export class AppServer {
   }
 
   private exited(code: number | null): void {
+    this.lastExit = code ?? -1;
     this.child = null;
     this.initialized = false;
     this.pending.clear();
@@ -247,7 +252,12 @@ export class AppServer {
     const on = thread !== null
       ? await airgappedOn(launch.ragon, thread, this.places.get(thread) ?? null)
       : level !== null && countsAsOn(level);
-    const prompts = new MessagePrompts(root, prompt, on);
+    // A thread opener that works in a desk folder gets the desk environment first on its PATH: the
+    // launcher decides (`ragon desk shell-path`), the policy sets it (shared/policy.ts).
+    const opener = openerFolder(message, POLICY.threadOpeners);
+    const desk = opener ? await deskShellPath(launch.ragon, opener.cwd, opener.view, launch.env) : null;
+    const deskPaths = new Map<string, string>(opener && desk ? [[opener.cwd, desk]] : []);
+    const prompts = new MessagePrompts(root, prompt, on, deskPaths);
     const vetted = vetOutgoing(message, this.pending, prompts);
     const child = this.child;
     if (!child || !child.running) throw new Error("the agent's server is not running");

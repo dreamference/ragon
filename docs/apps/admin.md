@@ -9,23 +9,35 @@
 - **Step-up confirmation.** Destructive actions (`danger`) — and `risky` actions sent over the remote overlay — ask for the account password again (`This action needs your password again.`), and node-wide destructive actions require typing the target node's name.
 - **Durable jobs.** Long-running operations (starting or restarting a model server, running a fleet action, cleaning storage, creating a backup or support bundle, updating a node) run as queued background **Jobs** with live output lines, status tracking and **Cancel job**, surviving browser refreshes or window closes.
 
+## What Ask will not do {#ask-refusals}
+
+Ask answers questions about the node and takes you to the right page, but it never handles secrets or confirms for you.
+
+- **No pasted secrets.** A question that contains a pasted token, key or password is refused before the model sees it, and so is a password given on the line after "my password is in the next line". Use the page's own field instead.
+- **No key values.** Asking Ask for the value of a key is refused, and the answer points you to the **Keys** page.
+- **No confirming by words.** Ask does not confirm a review or skip a confirmation because you told it to. When a review is open, "Yes, do it." points at its confirm button, and you press it yourself. "Cancel that" closes the open review.
+
+The refusal appears in the Ask box as a refusal, not as an answer.
+
 ## Areas in Admin mode
 
 | Area | What it shows and controls |
 | --- | --- |
 | **Dashboard** | Fleet summary cards, per-node health (`Online`, `Degraded`, `Offline`), stored history charts (CPU, memory, GPU, power and model server), node tags (**Add tag** / **Remove tag**) and **Run on fleet**. |
 | **Jobs** | Running, queued, finished and cancelled admin jobs per node, with live log output. |
-| **Server & Models** | **Model Server** health, sessions in use, active session holders, tokens per second, available memory, **KV page pool** (`free of total pages`), queue depth, recent errors, live server events, and **Start server** / **Stop server** / **Restart server** (gated by host memory safety). |
-| **Nodes & Remote access** | Paired nodes, primary and member roles, workload placement, and NetBird overlay status. |
-| **Accounts & Audit** | **Invite person** (one-time role-bound invite link and QR code, shown once), password resets, role changes, credential/session stops, and the `--admin` action audit log (`ragon-admin node user log --admin`). |
-| **Sidecars & Settings** | Status and start/stop controls for local sidecars (SearXNG web search, Google service, image search, speech-to-text voice) and the node/session **Air-gap** switch (`/airgapped off` or `on`). |
+| **Server** and **Models** | **Model Server** health, sessions in use, active session holders, tokens per second, available memory, **KV page pool** (`free of total pages`), queue depth, recent errors, live server events, and **Start server** / **Stop server** / **Restart server** (gated by host memory safety). |
+| **Nodes** and **Remote access** | Paired nodes, primary and member roles, workload placement, and NetBird overlay status. |
+| **Accounts** and **Audit** | **Invite person** (one-time role-bound invite link and QR code, shown once), password resets, role changes, credential/session stops, and the `--admin` action audit log (`ragon-admin node user log --admin`). |
+| **Sidecars** and **Settings** | Status and start/stop controls for local sidecars (SearXNG web search, Google service, image search, speech-to-text voice) and the node/session **Air-gap** switch (`/airgapped off` or `on`). |
 | **Keys and certificates** | Read-only TLS certificate inventory for the node's HTTPS authority, TLS listener and remote overlay (SHA-256 fingerprints, Subject Alternative Names, UTC expiry and expiring-soon alerts; certificate renewal and revocation are not offered), plus API key metadata and revocation (**Revoke key**, **Revoke admin key**). |
 | **Host** | **Check this node** (`ragon-admin host check` pre-flight findings) and **Make a support bundle**, which builds and downloads a scrubbed diagnostic archive with keys, tokens, passwords and prompt contents stripped. |
 | **Forge** | Per-node Forgejo service health (**Forge status**) and repository disk usage (**Forge storage**). |
 | **Night Shift** | Scheduled overnight queues, recent runs, and **Scheduled Automations** status. |
 | **Energy** | Sampled power draw (watts), temperature, estimated daily energy, and **Set background quiet hours** (UTC window during which indexing, Night Shift and benchmarks do not start). |
-| **Storage & Backups** | Disk breakdown, **Clean storage** (removes caches and stale build artefacts while leaving user data untouched), backup destinations, schedules and encrypted **Back up now**. |
-| **Labs & Developer** | Opt-in experimental switches (`Labs`) and protocol/policy diagnostics (`Developer`). |
+| **Storage** and **Backups** | Disk breakdown, **Clean storage** (removes caches and stale build artefacts while leaving user data untouched), backup destinations, schedules and encrypted **Back up now**. |
+| **Labs** and **Developer** | Opt-in experimental switches (`Labs`) and protocol/policy diagnostics (`Developer`). |
+
+The same menu also has **Usage**, **Monitor**, **Services**, **Updates**, **Messengers**, **Adapters** and **Mail and index**, grouped as Overview, Infrastructure, Access, Integrations and Operations.
 
 ## Sidecars and the air-gap switch
 

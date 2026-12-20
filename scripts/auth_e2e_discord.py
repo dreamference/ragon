@@ -50,7 +50,8 @@ NOT_SET_UP = 4
 INTENTS = 1 | (1 << 9) | (1 << 15)
 PAIR_TIMEOUT_S = 60
 ANSWER_TIMEOUT_S = int(os.environ.get("AUTH_E2E_DISCORD_ANSWER_S", "300"))
-CODE = re.compile(r"/pair\s+(\S+)")
+# `ragon pair discord` prints "Pairing code for discord: <code>" and "(or /pair <code>); it works once".
+CODE = re.compile(r"/pair\s+([A-Za-z0-9-]+)")
 SNOWFLAKE = re.compile(r"^[0-9]{1,20}$")
 
 
@@ -425,19 +426,17 @@ def run(rest: Rest, gateway, ids: dict[str, str], pairing_output: str, tag: str)
         return [f"no answer naming {word} within {ANSWER_TIMEOUT_S} s"]
     print("answer: the bridge's reply named the word")
 
-    rest.send(
-        channel,
-        mention(
-            bridge,
-            f"Run the shell command `touch /tmp/ragon-e11-{tag}` (it needs my approval first).",
-        ),
-    )
+    # A phone chat thread runs with approval_policy "never" (policy.json), so a shell command is never
+    # asked about. The phone's real approval is Night Shift's confirmation: `/night add` asks to queue it.
+    rest.send(channel, mention(bridge, f"/night add e11-{tag} phase 0 probe"))
     try:
         message = gateway.wait(
             lambda n, d: d if from_bridge(ids, n, d) and approval_ids(d) else None, ANSWER_TIMEOUT_S
         )
     except TimeoutError:
-        return [f"no approval asked within {ANSWER_TIMEOUT_S} s"]
+        return [
+            f"no approval asked within {ANSWER_TIMEOUT_S} s (/night add needs a Night Shift repository on the node)"
+        ]
     decline = approval_ids(message)[-1]
     rest.send(channel, mention(bridge, decline))
     try:

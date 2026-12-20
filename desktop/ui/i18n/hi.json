@@ -1140,6 +1140,7 @@
   "admin.ask.review.stale": "पेज या नोड बदल जाने से यह बदलाव छोड़ दिया गया। नया बदलाव तैयार करने के लिए फिर पूछें।",
   "admin.ask.review.discarded": "छोड़ दिया गया। कुछ नहीं बदला।",
   "admin.ask.review.blocked": "यह बदलाव यहाँ तैयार नहीं किया जा सकता। पेज के अपने नियंत्रणों का उपयोग करें।",
+  "admin.ask.review.noMatch": "इस नोड पर ऐसा कुछ नहीं है जो इस बदलाव में बताए नाम से मेल खाता हो। बताइए कि आपका मतलब कौन सा है, या पेज के अपने नियंत्रण इस्तेमाल करें।",
   "admin.ask.review.secretField": "इस बदलाव के लिए गोपनीय जानकारी या फ़ाइल चाहिए। उसे पेज पर दर्ज करें।",
   "admin.ask.review.typeNode": "पुष्टि के लिए {node} लिखें।",
   "admin.ask.review.noChatConfirm": "चैट के शब्द कभी किसी बदलाव की पुष्टि नहीं करते। समीक्षा करें और पुष्टि करें का उपयोग करें।",
@@ -1910,5 +1911,6 @@
   "admin.usage.usageText.scope": "प्राइमरी से बेड़े के योग। तिथियाँ UTC में हैं।",
   "admin.usage.usageText.period": "{from} से {to} (UTC) · {by}",
   "admin.palette.palette.search": "कमांड खोजें",
-  "admin.palette.palette.hint": "ऊपर और नीचे से चुनें, Enter चयन करता है, Escape बंद करता है।"
+  "admin.palette.palette.hint": "ऊपर और नीचे से चुनें, Enter चयन करता है, Escape बंद करता है।",
+  "admin.shell.en.refusal.insecureOrigin": "कुछ भी नहीं बदला: यह पृष्ठ सादे http पर खोला गया था, जहाँ ब्राउज़र पासवर्ड जाँच तैयार नहीं कर सकता। इस नोड को उसके https पते पर, या नोड पर ही खोलें, और फिर कोशिश करें।"
 }

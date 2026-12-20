@@ -153,11 +153,6 @@ pub fn parse(args: &[String]) -> Result<Options, String> {
             other => return Err(format!("unknown option {other:?}\n{USAGE}")),
         }
     }
-    // The job runner caps a job's memory and stops its process tree through /proc, which macOS has
-    // not: on a Mac a job would run uncapped, unsandboxed and leave its children behind.
-    if cfg!(target_os = "macos") && opts.jobs_dir.is_some() {
-        return Err("--jobs-dir: the Mac node runs no jobs yet (the job runner reads /proc, which macOS has not)".into());
-    }
     let needs_engine = matches!(opts.command.as_str(), "run" | "install");
     if needs_engine && opts.engine.is_empty() {
         return Err(format!("`server {}` needs the engine after `--`\n{USAGE}", opts.command));
@@ -377,6 +372,8 @@ pub fn supervise(opts: &Options, stop: &AtomicBool) -> i32 {
 /// [`supervise`] with the processes and the state hook of [`NodeHooks`].
 pub fn supervise_with(opts: &Options, stop: &AtomicBool, hooks: &mut dyn NodeHooks) -> i32 {
     let _panic_log = log_panics_to(opts.state_dir.join(SUPERVISOR_LOG));
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    append_log(&opts.state_dir.join(SUPERVISOR_LOG), &start_line(std::process::id(), now, host_boot_unix(now)));
     let Some(jobs_dir) = opts.jobs_dir.clone() else { return supervise_engine(opts, stop, hooks, None) };
     // The model adopter: not joined at exit, since a copy into `models` may take minutes; one cut
     // short leaves its staged copy ready, and the next start takes it in again.
@@ -412,6 +409,35 @@ pub fn supervise_with(opts: &Options, stop: &AtomicBool, hooks: &mut dyn NodeHoo
         }
         code
     })
+}
+
+/// The line `supervise_with` logs at its start, so a restart of the supervisor can be told from a
+/// host reboot: the pid, the start time and the host's boot time (omitted where unknown), UTC.
+fn start_line(pid: u32, start_unix: u64, boot_unix: Option<u64>) -> String {
+    let boot = boot_unix.map(|b| format!(" host_boot={}", crate::core::utc_timestamp(b))).unwrap_or_default();
+    format!("supervisor start: pid={pid} started={}{boot}", crate::core::utc_timestamp(start_unix))
+}
+
+/// When the host booted, in Unix seconds: `now` minus the tick count on Windows, `btime` of
+/// /proc/stat on Linux, unknown elsewhere.
+fn host_boot_unix(now_unix: u64) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        // SAFETY: GetTickCount64 takes no arguments and has no failure mode.
+        let ms = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() };
+        return now_unix.checked_sub(ms / 1000);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = now_unix;
+        let stat = std::fs::read_to_string("/proc/stat").ok()?;
+        return stat.lines().find_map(|l| l.strip_prefix("btime ")).and_then(|v| v.trim().parse().ok());
+    }
+    #[allow(unreachable_code)]
+    {
+        let _ = now_unix;
+        None
+    }
 }
 
 /// Where the engine's model folders are: `models` beside the state directory
@@ -1515,10 +1541,10 @@ mod tests {
 
     #[test]
     #[cfg(target_os = "macos")]
-    fn the_mac_node_refuses_a_jobs_dir() {
+    fn the_mac_node_accepts_a_jobs_dir() {
         let args: Vec<String> =
             ["run", "--jobs-dir", "/j", "--", "/e"].iter().map(|a| a.to_string()).collect();
-        assert!(parse(&args).unwrap_err().contains("runs no jobs yet"));
+        assert_eq!(parse(&args).unwrap().jobs_dir, Some(PathBuf::from("/j")));
     }
 
     #[test]
@@ -1538,12 +1564,9 @@ mod tests {
 
     #[test]
     fn run_args_round_trip_through_parse() {
-        // The Mac node refuses a jobs folder (it runs no jobs yet).
-        let jobs = (!cfg!(target_os = "macos")).then(|| PathBuf::from("/j d"));
+        let jobs = Some(PathBuf::from("/j d"));
         let mut words = vec!["start", "--state-dir", "/x y/s", "--port", "9", "--start-timeout", "20"];
-        if jobs.is_some() {
-            words.extend(["--jobs-dir", "/j d"]);
-        }
+        words.extend(["--jobs-dir", "/j d"]);
         words.extend(["--", "e", "a b"]);
         let o = parse(&args(&words)).unwrap();
         let again = parse(&run_args(&o, true)[1..]).unwrap();
@@ -1640,6 +1663,19 @@ mod tests {
              updated: 2026-11-25T09:59:58Z\n"
         );
         assert_eq!(code, 0);
+    }
+
+    #[test]
+    fn the_start_line_names_pid_start_and_boot() {
+        assert_eq!(
+            start_line(4242, 1_766_160_000, Some(1_766_100_000)),
+            format!(
+                "supervisor start: pid=4242 started={} host_boot={}",
+                crate::core::utc_timestamp(1_766_160_000),
+                crate::core::utc_timestamp(1_766_100_000)
+            )
+        );
+        assert!(!start_line(1, 1_766_160_000, None).contains("host_boot"));
     }
 
     #[test]

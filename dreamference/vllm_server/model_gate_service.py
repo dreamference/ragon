@@ -144,6 +144,7 @@ HTTP_BAD_REQUEST: Final[int] = 400
 # The longest a node's or a client's cloud body may take to arrive.
 CLOUD_READ_TIMEOUT_S: Final[float] = 60.0
 REFUSED_DRAIN_IDLE_S: Final[float] = 0.25
+REFUSED_BODY_DRAIN_BYTES: Final[int] = 32 * 1024
 HTTP_NOT_FOUND: Final[int] = 404
 IDS_TTL_S: Final[float] = 5.0
 
@@ -154,6 +155,7 @@ IDS_TTL_S: Final[float] = 5.0
 ACCOUNTS_UPSTREAM: Final[tuple[str, int]] = ("127.0.0.1", 18100)
 ACCOUNT_PATHS: Final[tuple[str, ...]] = (
     "/oauth/token",
+    "/oauth/browser/session",
     "/oauth/revoke",
     "/oauth/userinfo",
     "/.well-known/jwks.json",
@@ -2240,6 +2242,8 @@ class ModelGateService:
         method, path, peer_address, head = request
         if self.is_account_route(path):
             on_machine = self.on_this_machine(writer, peer_address)
+            socket_address = writer.get_extra_info("sockname")
+            interface = str(socket_address[0]) if socket_address else UNKNOWN_SOURCE
             await self.forward_account(
                 reader,
                 writer,
@@ -2250,6 +2254,7 @@ class ModelGateService:
                         on_machine and self.relayed_local(head),
                         peer_address if path.split("?", 1)[0] == NODES_PATH else None,
                         self.source_of(head, on_machine, peer_address),
+                        interface=interface,
                     ),
                 ),
                 framing,
@@ -2624,7 +2629,13 @@ class ModelGateService:
 
     @classmethod
     def mark_local(
-        cls, head: bytes, local: bool, site_peer: str | None = None, source: str | None = None
+        cls,
+        head: bytes,
+        local: bool,
+        site_peer: str | None = None,
+        source: str | None = None,
+        *,
+        interface: str | None = None,
     ) -> bytes:
         """Replaces the gate's own headers: any copy the client sent goes.
 
@@ -2632,9 +2643,17 @@ class ModelGateService:
         goes too: the gate has read it. The gate's marks come first, and only header lines are
         kept: a client can neither smuggle a mark nor hide the gate's.
         """
-        dropped = (LOCAL_HEADER, SOURCE_HEADER, RELAY_HEADER, b"x-ragon-site-peer")
+        dropped = (
+            LOCAL_HEADER,
+            SOURCE_HEADER,
+            RELAY_HEADER,
+            b"x-ragon-site-peer",
+            b"x-ragon-interface",
+        )
         kept = [line for name, line in cls.head_headers(head) if name not in dropped]
         stamps = []
+        if interface is not None:
+            stamps.append(b"X-Ragon-Interface: " + interface.encode("ascii", "replace"))
         if site_peer:
             stamps.append(b"X-Ragon-Site-Peer: " + site_peer.encode("ascii"))
         if local:
@@ -2751,6 +2770,9 @@ class ModelGateService:
         method, path, head = request
         if path in gate_adapters.REFUSED_PATHS:
             self.log(f"refused {method} {path}: only the gate loads adapters")
+            if framing[0] in (FRAMING_LENGTH, FRAMING_CHUNKED):
+                # Unread request bytes make Windows reset the socket and drop the 403 (WinError 10053).
+                await self.drain_refused_body(reader, REFUSED_BODY_DRAIN_BYTES)
             await self.respond(
                 writer,
                 FORBIDDEN,

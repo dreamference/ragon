@@ -1766,6 +1766,12 @@
   },
   {
    "page": "keys",
+   "id": "keys",
+   "kind": "control",
+   "perNode": false
+  },
+  {
+   "page": "keys",
    "id": "keys.filter-scope",
    "kind": "control",
    "perNode": false
@@ -2288,7 +2294,7 @@
   {
    "id": "status",
    "cli": "ragon-admin status",
-   "help": "Display local GB10 hardware & agent connection status",
+   "help": "Display local DGX Spark hardware & agent connection status",
    "route": {
     "operationId": "status",
     "method": "GET",
@@ -2386,7 +2392,7 @@
   {
    "id": "server.start",
    "cli": "ragon-admin server start",
-   "help": "Launch the local model server optimized for GB10 unified memory",
+   "help": "Launch the local model server optimized for DGX Spark unified memory",
    "route": {
     "operationId": "server.start",
     "method": "POST",
@@ -2513,7 +2519,7 @@
      "kind": "pick:server.moe-backend",
      "optional": true,
      "pageOnly": false,
-     "help": "Mixture-of-experts kernel backend (e.g. marlin, flashinfer-b12x); GB10 requires an SM121-safe choice",
+     "help": "Mixture-of-experts kernel backend (e.g. marlin, flashinfer-b12x); the DGX Spark requires an SM121-safe choice",
      "helpKey": "server.start.moeBackend"
     },
     "toolCallParser": {
@@ -2548,7 +2554,7 @@
      "kind": "int:256..1048576",
      "optional": true,
      "pageOnly": false,
-     "help": "Max tokens per batch for chunked prefill (GB10 optimization)",
+     "help": "Max tokens per batch for chunked prefill (DGX Spark optimization)",
      "helpKey": "server.start.maxNumBatchedTokens"
     },
     "enableAutoToolChoice": {
@@ -2870,7 +2876,7 @@
      "kind": "bool",
      "optional": false,
      "pageOnly": false,
-     "help": "Pre-download all qualified GB10 models",
+     "help": "Pre-download all qualified DGX Spark models",
      "helpKey": "model.download.all"
     },
     "tensorize": {
@@ -4265,7 +4271,7 @@
   {
    "id": "node.provision",
    "cli": "ragon-admin node provision",
-   "help": "Set up new GB10s from this one: install Ragon, the root half, the model, pairing, start (FLEET spec); re-run on paired nodes, it is the fleet update",
+   "help": "Set up new DGX Sparks from this one: install Ragon, the root half, the model, pairing, start (FLEET spec); re-run on paired nodes, it is the fleet update",
    "route": {
     "operationId": "node.provision",
     "method": "POST",
@@ -15313,7 +15319,7 @@
     {
      "name": "--model",
      "dest": "model",
-     "help": "Model name served on vLLM GB10 endpoint"
+     "help": "Model name served on vLLM DGX Spark endpoint"
     },
     {
      "name": "--vllm-host",
@@ -15356,7 +15362,7 @@
     {
      "name": "--model",
      "dest": "model",
-     "help": "Model name served on vLLM GB10 endpoint"
+     "help": "Model name served on vLLM DGX Spark endpoint"
     },
     {
      "name": "--draft-model",
@@ -15399,7 +15405,7 @@
   },
   {
    "path": "status",
-   "help": "Display local GB10 hardware & agent connection status",
+   "help": "Display local DGX Spark hardware & agent connection status",
    "options": [],
    "action": "status"
   },
@@ -15451,7 +15457,7 @@
     {
      "name": "--all",
      "dest": "all",
-     "help": "Pre-download all qualified GB10 models"
+     "help": "Pre-download all qualified DGX Spark models"
     },
     {
      "name": "--tensorize, --no-tensorize",
@@ -15530,7 +15536,7 @@
   },
   {
    "path": "server start",
-   "help": "Launch the local model server optimized for GB10 unified memory",
+   "help": "Launch the local model server optimized for DGX Spark unified memory",
    "options": [
     {
      "name": "--model",
@@ -15614,12 +15620,12 @@
     {
      "name": "--moe-backend",
      "dest": "moe_backend",
-     "help": "Mixture-of-experts kernel backend (e.g. marlin, flashinfer-b12x); GB10 requires an SM121-safe choice"
+     "help": "Mixture-of-experts kernel backend (e.g. marlin, flashinfer-b12x); the DGX Spark requires an SM121-safe choice"
     },
     {
      "name": "--max-num-batched-tokens",
      "dest": "max_num_batched_tokens",
-     "help": "Max tokens per batch for chunked prefill (GB10 optimization)"
+     "help": "Max tokens per batch for chunked prefill (DGX Spark optimization)"
     },
     {
      "name": "--guided-decoding-backend",
@@ -16691,6 +16697,18 @@
    "action": null
   },
   {
+   "path": "node user rekey-bridges",
+   "help": "Give the bridges bound by 0.9.9.2 new binding keys (the release installer runs it)",
+   "options": [
+    {
+     "name": "--dry-run",
+     "dest": "dry_run",
+     "help": "Only list the bindings"
+    }
+   ],
+   "action": null
+  },
+  {
    "path": "node user reset",
    "help": "Print a one-time password; the next sign-in must set a new one",
    "options": [
@@ -17746,12 +17764,12 @@
   },
   {
    "path": "node provision",
-   "help": "Set up new GB10s from this one: install Ragon, the root half, the model, pairing, start (FLEET spec); re-run on paired nodes, it is the fleet update",
+   "help": "Set up new DGX Sparks from this one: install Ragon, the root half, the model, pairing, start (FLEET spec); re-run on paired nodes, it is the fleet update",
    "options": [
     {
      "name": "hosts",
      "dest": "hosts",
-     "help": "Host names, addresses or paired nodes; none lists unprovisioned GB10s on the network"
+     "help": "Host names, addresses or paired nodes; none lists unprovisioned DGX Sparks on the network"
     },
     {
      "name": "--all",
@@ -18234,6 +18252,72 @@
    "help": "Show each search engine's state (ok, failing, suspended)",
    "options": [],
    "action": "searxng.status"
+  },
+  {
+   "path": "advisor",
+   "help": "Set up, check or remove the Advisor (two-box larger model)",
+   "options": [],
+   "action": null
+  },
+  {
+   "path": "advisor setup",
+   "help": "Measure the link, fetch this box's half of the model, switch to text-only",
+   "options": [
+    {
+     "name": "--half",
+     "dest": "half",
+     "help": "",
+     "choices": [
+      "0",
+      "1"
+     ]
+    },
+    {
+     "name": "--peer",
+     "dest": "peer",
+     "help": "The other advisor box"
+    },
+    {
+     "name": "--keep-desktop",
+     "dest": "keep_desktop",
+     "help": "Do not switch the box to text-only"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "advisor status",
+   "help": "Show the Advisor's state",
+   "options": [],
+   "action": null
+  },
+  {
+   "path": "advisor remove",
+   "help": "Remove the Advisor; the model stays on disk",
+   "options": [
+    {
+     "name": "--purge",
+     "dest": "purge",
+     "help": "Also delete the model"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "advisor text-only",
+   "help": "Switch this box to text-only (on) or back to the desktop (off)",
+   "options": [
+    {
+     "name": "state",
+     "dest": "state",
+     "help": "",
+     "choices": [
+      "on",
+      "off"
+     ]
+    }
+   ],
+   "action": null
   },
   {
    "path": "google",

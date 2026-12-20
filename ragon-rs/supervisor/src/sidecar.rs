@@ -54,6 +54,9 @@ pub const SETTINGS_FILE: &str = "sidecars.json";
 /// What a sidecar exits with to say "idle, stopped on purpose" while it is started on demand: not a
 /// failure, and not restarted until the next start request.
 pub const EXIT_IDLE: i32 = 0;
+/// What a sidecar exits with to say "installed but not configured" (EX_CONFIG, as the Matrix bridge does
+/// before enrollment): a configuration hold, not a failure; looked at again later or on a start request.
+pub const EXIT_CONFIG: i32 = 78;
 
 /// Where a port listens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

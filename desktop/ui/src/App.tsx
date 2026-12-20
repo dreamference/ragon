@@ -15,14 +15,14 @@ import { ASK_PROMPT, askThreads, askTitle, attachmentKind, attachmentName, baseN
 import * as bridge from "./bridge";
 import { needsNodeChoice, otherNodeChoices, pickable } from "./nodechoice";
 import { copyText } from "./clipboard";
-import { HomeSuggestions, StartRow, type StartNode } from "./StartRow";
+import { StartRow, type StartNode } from "./StartRow";
 import { Composer, PermissionPicker, type ComposerAttachment } from "./ComposerView";
-import { PromptHistory, collaborationMode, reviewTarget, composeInput, effortChoices, effortFor, isLongPaste, keyAnswer, mentionPath, parseShell, parseSlash, pasteLabel, rememberModel, userTexts, type SlashCommand } from "./composer";
+import { PromptHistory, collaborationMode, reviewTarget, composeInput, effortChoices, effortFor, hasEffortLevels, isLongPaste, isServed, keyAnswer, mentionPath, modelFallbackLine, parseShell, parseSlash, pasteLabel, rememberModel, servedModels, turnErrorText, turnModel, userTexts, type SlashCommand } from "./composer";
 import { Icon, RagonMark } from "./icons";
 import { revertQuestion, underDirectory } from "./diff";
 import { draftKeyOf, withDraft } from "./drafts";
 import { DeskHeaderSwitch, DeskWorkspace, TaskFolderDialog } from "./DeskView";
-import { folderViewMode, withFolderView } from "./desk";
+import { deskViewField, folderViewMode, withFolderView } from "./desk";
 import type { FsReadDirectoryEntry } from "./protocol/v2/FsReadDirectoryEntry";
 import { ThreadLoader } from "./loader";
 import { inGitInternals, resolvedPath } from "./files";
@@ -121,7 +121,7 @@ import {
 } from "./repos";
 import { PathMenu, pathOf, type PathAction, type PathMenuState } from "./PathMenu";
 import { QuestionCard } from "./QuestionCard";
-import { gettingStartedSteps, GettingStarted, showsWelcome, WelcomeDialog, type WelcomeChoice } from "./WelcomeDialog";
+import { showsWelcome, WelcomeDialog, type WelcomeChoice } from "./WelcomeDialog";
 import { accountView, chipText, isGate, type AccountState } from "./account";
 import { AccountGate } from "./AccountGate";
 import { usePromptEstimate } from "./contextRing";
@@ -363,6 +363,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [prefs, setPrefs] = useState<Prefs>(DEFAULT_PREFS);
   const [models, setModels] = useState<Model[]>([]);
   const [modelChoice, setModelChoice] = useState<string | null>(null);
+  // Only what the server serves is offered or sent (composer.ts `servedModels`, `turnModel`): a choice
+  // the server does not serve, from a stale catalog or a model switch, counts as none.
+  const pickerModels = servedModels(models, servedModel);
+  const chosenModel = modelChoice && isServed(modelChoice, models, servedModel) ? modelChoice : null;
+  const modelFor = (thread: { model?: string | null } | null | undefined) => turnModel(modelChoice, thread?.model ?? null, models, servedModel);
   const [picker, setPicker] = useState<"closed" | "open" | "recent">("closed");
   const [skills, setSkills] = useState<Record<string, SkillMetadata[]>>({});
   const [info, setInfo] = useState<Info | null>(null);
@@ -484,7 +489,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const request = last.items.filter((item) => item.type === "userMessage").map((item) => (item.type === "userMessage" ? item.content.map(describeInput).join(" ") : "")).join("\n");
     const answer = [...last.items].reverse().find((item) => item.type === "agentMessage");
     if (!request.trim() || !answer || answer.type !== "agentMessage") return;
-    predict(client, listen, { cwd: view.thread.cwd, model: modelChoice ?? servedModel, request, answer: answer.text })
+    predict(client, listen, { cwd: view.thread.cwd, model: chosenModel ?? servedModel, request, answer: answer.text })
       .then((found) => found && setSuggestions((known) => ({ ...known, [threadId]: [found] })))
       .catch(() => {});
   };
@@ -934,6 +939,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const selectedView: ThreadView | null = state.selected ? state.threads[state.selected] ?? null : null;
   // Each view shows only its own kind of thread.
   const selected = selectedView && isAskThread(selectedView.thread, askRoot) === (view === "ask") ? selectedView : null;
+  // A thread recorded with a model the server no longer serves runs on the served one: said once, quietly.
+  const fallbackLine = modelFallbackLine(selected?.thread.model ?? null, models, servedModel);
   // Several windows (§13): the main process is told what this window shows, and gives the thread's
   // composer to one window. A pop-out took its thread's when it opened, so it says nothing before
   // the thread is in front.
@@ -1201,7 +1208,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     try {
       if (newChoice.mode === "worktree" && HOST === "electron" && bridge.git.available()) return await startInWorktree(cwd);
       const chatRepoFields = HOST === "web" && isChatRepoCwd(cwd) ? { prompt: CHAT_WORK_PROMPT } : {};
-      const started = await client.request("thread/start", { cwd, model: servedModel, permissions: profile, ...chatRepoFields, ...projectFields(true), ...windowToolFields() } as ParamsOf<"thread/start">);
+      const started = await client.request("thread/start", { cwd, model: servedModel, permissions: profile, ...chatRepoFields, ...projectFields(true), ...windowToolFields(), ...deskViewField(cwd, prefsRef.current.folderViews) } as ParamsOf<"thread/start">);
       dispatch({ type: "opened", thread: started.thread });
       setDrawer(false);
       return started.thread;
@@ -1297,7 +1304,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const askNow = async (prompt: string) => {
     try {
       const thread = await startAsk();
-      await sendMessage(client, { threadId: thread.id, activeTurnId: null, input: turnInput(prompt, []), followUp: prefs.followUp, effort, model: modelChoice, collaborationMode: planFor(thread.id) });
+      await sendMessage(client, { threadId: thread.id, activeTurnId: null, input: turnInput(prompt, []), followUp: prefs.followUp, effort, model: modelFor(thread), collaborationMode: planFor(thread.id) });
       promptHistory.push(prompt);
     } catch (error) {
       dispatch({ type: "select", threadId: null });
@@ -1423,7 +1430,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   };
 
   const effort = (() => {
-    const model = models.find((entry) => entry.id === (modelChoice ?? servedModel)) ?? models[0] ?? null;
+    const model = pickerModels.find((entry) => entry.id === (chosenModel ?? servedModel)) ?? pickerModels[0] ?? null;
     return effortFor(model, prefs.effort);
   })();
 
@@ -1434,7 +1441,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const planFor = (threadId: string) => {
     const inPlan = planning.has(threadId) || (planning.has("") && !selected);
     if (inPlan && !planning.has(threadId)) setPlanning((set) => new Set([...[...set].filter((id) => id !== ""), threadId]));
-    return collaborationMode(inPlan ? "plan" : "default", modelChoice ?? servedModel ?? models[0]?.id ?? null, effort);
+    return collaborationMode(inPlan ? "plan" : "default", chosenModel ?? servedModel ?? pickerModels[0]?.id ?? null, effort);
   };
   const planKey = selected?.thread.id ?? "";
   const togglePlan = () => setPlanning((set) => {
@@ -1508,7 +1515,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         followUp: mode === "default" ? prefs.followUp : mode,
         permissions: profile,
         effort,
-        model: modelChoice,
+        model: modelFor(target),
         cwd,
         collaborationMode: planFor(target.id),
       });
@@ -1537,7 +1544,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       );
       const active = selected?.thread.id === thread.id ? selected.activeTurnId : null;
       const { input, stamp } = active ? { input: turnInput(message, attached), stamp: null } : await withProjectContext(thread, turnInput(message, attached), starting);
-      await sendMessage(client, { threadId: thread.id, activeTurnId: active, input, followUp: mode === "default" ? prefs.followUp : mode, effort, model: modelChoice, collaborationMode: planFor(thread.id) });
+      await sendMessage(client, { threadId: thread.id, activeTurnId: active, input, followUp: mode === "default" ? prefs.followUp : mode, effort, model: modelFor(thread), collaborationMode: planFor(thread.id) });
       contextSent(thread.id, stamp);
       promptHistory.push(message);
       files.forEach((item) => item.preview && URL.revokeObjectURL(item.preview));
@@ -1586,7 +1593,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       followUp: prefs.followUp,
       permissions: profile,
       effort,
-      model: modelChoice,
+      model: modelFor(target),
       cwd,
       collaborationMode: planFor(target.id),
     });
@@ -2565,7 +2572,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     if (!selected || selected.thread.ephemeral) return;
     try {
       const words = turn.items.flatMap((item) => (item.type === "userMessage" ? item.content.flatMap((input) => (input.type === "text" && !isContextText(input.text) ? [input.text] : [])) : [])).join("\n");
-      const thread = await forkAt(client, selected.thread.id, turn.id, where, modelChoice ?? servedModel);
+      const thread = await forkAt(client, selected.thread.id, turn.id, where, chosenModel ?? servedModel);
       // An edit keeps the message as it was sent: the fork is its next version (versions.ts, DESKTOP §16 B39).
       const index = selected.turns.findIndex((entry) => entry.id === turn.id);
       if (where === "before" && index >= 0) updatePrefs({ messageVersions: recordVersion(prefsRef.current.messageVersions, selected.thread.id, index, thread.id) });
@@ -2692,7 +2699,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         case "permissions":
           return setInfo({ title: "Permissions", body: <PermissionsInfo choices={choices} profile={profile} onChoose={(id) => { setProfile(id); setInfo(null); }} /> });
         case "status":
-          return setInfo({ title: "Status", body: <StatusInfo model={modelChoice ?? servedModel} effort={effort} profile={choices.find((choice) => choice.id === profile)?.label ?? profile} cwd={selected?.thread.cwd ?? composeRoot} airgap={airgap} usage={contextUse(selected?.usage ?? null)} threadId={threadId} followUp={prefs.followUp} /> });
+          return setInfo({ title: "Status", body: <StatusInfo model={chosenModel ?? servedModel} effort={effort} hasEffort={hasEffortLevels(models.find((entry) => entry.id === (chosenModel ?? servedModel)) ?? models[0] ?? null)} profile={choices.find((choice) => choice.id === profile)?.label ?? profile} cwd={selected?.thread.cwd ?? composeRoot} airgap={airgap} usage={contextUse(selected?.usage ?? null)} threadId={threadId} followUp={prefs.followUp} /> });
         case "skills":
           return setExtensions("skills");
         case "apps":
@@ -2764,11 +2771,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           return handOff(command.name === "worktree" ? "toWorktree" : "toLocal");
         }
         case "reasoning": {
-          const model = models.find((entry) => entry.id === (modelChoice ?? servedModel)) ?? models[0] ?? null;
+          const model = pickerModels.find((entry) => entry.id === (chosenModel ?? servedModel)) ?? pickerModels[0] ?? null;
           const { efforts, preferred } = effortChoices(model);
           const wanted = args.trim().toLowerCase();
           if (!wanted) return setPicker("open");
-          if (!efforts.includes(wanted)) return notice(efforts.length ? `The model takes one of: ${efforts.join(", ")}.` : "The served model offers no choice of effort.");
+          if (!hasEffortLevels(model) || !efforts.includes(wanted)) return notice(hasEffortLevels(model) ? `The model takes one of: ${efforts.join(", ")}.` : "The served model offers no choice of effort.");
           updatePrefs({ effort: wanted === preferred ? null : wanted });
           return setInfo({ title: "Reasoning", body: <p>The model thinks at <strong>{wanted}</strong> effort from the next message.</p> });
         }
@@ -3149,7 +3156,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const summaryShown = (thread: Thread) => (prefs.summarizeThreads ? summaryOf(prefs.threadSummaries, thread) : null);
   const queue: QueuedSubmission[] = selected ? state.queues[selected.thread.id] ?? [] : [];
   // The served model may read text only (`inputModalities`): an image chip says it will not be seen (B13).
-  const servedEntry = models.find((entry) => entry.id === (modelChoice ?? servedModel)) ?? models[0] ?? null;
+  const servedEntry = pickerModels.find((entry) => entry.id === (chosenModel ?? servedModel)) ?? pickerModels[0] ?? null;
   const textOnly = servedEntry !== null && !(servedEntry.inputModalities ?? []).includes("image");
   const attachments: ComposerAttachment[] = pending.map((item) => ({
     id: item.id, name: item.text !== undefined ? pasteLabel(item.text) : item.name, preview: item.preview, title: item.text?.slice(0, 600),
@@ -3664,7 +3671,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             ) : <div className="empty ask-empty">
               <RagonMark size={56} />
               <h1>Ask Ragon</h1>
-              <p>A question with no project: Ragon answers in a folder of its own, searching the web when it needs to{airgap?.level === "on" ? ", except that airgapped is on, so web search is off" : ""}. Attach images or files with +, or paste a screenshot.</p>
+              <p>A question with no project: Ragon answers in a folder of its own, searching the web when it needs to{airgap?.level === "on" ? ", except that airgapped is on, so web search is off" : ""}.</p>
             </div>
           ) : (
             <div className="empty ask-empty work-empty">
@@ -3740,16 +3747,6 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           <GoalRow key={selected.thread.id} goal={state.goals[selected.thread.id] ?? null} editing={goalEditing} setEditing={setGoalEditing}
             onSet={(objective) => setGoal({ objective, status: "active" })} onStatus={(status) => setGoal({ status })} onClear={clearGoal} />
         ) : null}
-        {!selected && !POPOUT ? (
-          <GettingStarted state={prefs.gettingStarted}
-            steps={gettingStartedSteps({ nodeReady: state.server === "ready", hasFolder: listedProjects.some((project) => primaryFolder(project) !== null), hasTask: Object.values(state.threads).some((entry) => !entry.thread.ephemeral) })}
-            onState={(next) => updatePrefs({ gettingStarted: next })}
-            onStep={(id) => {
-              if (id === "node") { setSettingsPage("connections"); setSettingsOpen(true); }
-              else if (id === "folder") setProjectDialog({ project: null, folder: null });
-              else document.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus();
-            }} />
-        ) : null}
         {canCompose && !selected ? (
           <StartRow mode={view === "work" && !selected && newBranches && HOST === "electron" && bridge.git.available() ? newChoice.mode : null}
             onMode={(mode) => setNewChoice({ ...newChoice, mode })} nodes={otherNodes}
@@ -3769,6 +3766,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             needsFiles={looksLikeFilesTask(draft)}
             onAddFolder={() => setProjectDialog({ project: startingProject, folder: null })} />
         ) : null}
+        {canCompose && fallbackLine ? <p className="turn-note model-fallback" role="status">{fallbackLine}</p> : null}
         {canCompose && !composerHere && selected ? (
           // Another window holds this thread's composer (several windows, §13): this one follows the thread read-only.
           <div className="composer-mirror" role="status">
@@ -3823,12 +3821,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
                 aria-label={dictation === "recording" ? "Stop dictation" : "Dictate"}>{dictation === "transcribing" ? "…" : <Icon name="mic" size={18} />}</button>
             ) : null}
             </>}
-            models={models} model={modelChoice ?? servedModel} effort={effort} recentModels={prefs.recentModels}
+            models={pickerModels} model={chosenModel ?? servedModel} effort={effort} recentModels={prefs.recentModels}
             picker={picker} setPicker={setPicker} onPick={pickModel}
             plan={planAvailable ? planning.has(planKey) : null} onTogglePlan={togglePlan}
           />
         ) : null}
-        {canCompose && !selected ? <HomeSuggestions onPick={(prompt) => { setDraft(prompt); document.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus(); }} /> : null}
         {prefs.bottomPanel && (!plainWork || detailsOpen) && view === "work" && HOST === "electron" && bridge.git.available() ? (
           <BottomPanel tasks={tasks} environment={environment} problems={envs?.problems ?? []} project={envProject}
             terminals={terminals.filter((entry) => entry.threadId === (selected?.thread.id ?? null) && !tabbedTerminals(tabs).has(entry.processId))} hub={hub} front={front}
@@ -3886,7 +3883,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             <TerminalView hub={hub} processId={tab.processId} visible={paneActive?.key === tab.key} focus={front?.id === tab.processId ? front.tick : 0} />
           ) : tab.kind === "prs" ? (
             <PullRequestsTab root={composeRoot} thread={selected?.thread.id ?? null} notice={notice} airgapOn={airgap?.level === "on"} draftDefault={prefs.draftPullRequests}
-              describe={(root, title, diff) => pullRequestDescription(client, listen, root, modelChoice ?? servedModel, diff, title, prefs.pullRequestPrompt ?? undefined)}
+              describe={(root, title, diff) => pullRequestDescription(client, listen, root, chosenModel ?? servedModel, diff, title, prefs.pullRequestPrompt ?? undefined)}
               onCompose={(text) => setDraft((draft) => (draft.trim() ? `${draft.trimEnd()}\n\n${text}` : text))} />
           ) : tab.kind === "preview" ? (
             <PreviewTab id={tab.id} url={tab.url} thread={selected?.thread.id ?? null} devTools={prefs.previewDevTools}
@@ -3909,7 +3906,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
               onRevertTurn={selected && selected.turns.length > 0 && !selected.activeTurnId ? () => {
                 void revertTurn(selected.turns[selected.turns.length - 1]).catch(notice);
               } : null}
-              generateMessage={(root, diff) => commitMessage(client, listen, root, modelChoice ?? servedModel, diff, prefs.commitPrompt ?? undefined)}
+              generateMessage={(root, diff) => commitMessage(client, listen, root, chosenModel ?? servedModel, diff, prefs.commitPrompt ?? undefined)}
               forcePushDefault={prefs.forcePush}
               notice={notice}
               onOpenFile={openFile}
@@ -4089,10 +4086,10 @@ function PermissionsInfo(props: { choices: ReturnType<typeof permissionChoices>;
   );
 }
 
-function StatusInfo(props: { model: string | null; effort: string | null; profile: string; cwd: string | null; airgap: bridge.Airgapped | null; usage: ReturnType<typeof contextUse>; threadId: string | null; followUp: string }) {
+function StatusInfo(props: { model: string | null; effort: string | null; hasEffort?: boolean; profile: string; cwd: string | null; airgap: bridge.Airgapped | null; usage: ReturnType<typeof contextUse>; threadId: string | null; followUp: string }) {
   const rows: [string, string][] = [
     ["Model", props.model ?? "unknown"],
-    ["Reasoning effort", props.effort ?? "the model's default"],
+    ...(props.hasEffort === false ? [] : [["Reasoning effort", props.effort ?? "the model's default"] as [string, string]]),
     ["Permissions", props.profile],
     ["Folder", props.cwd ?? "none yet"],
     ["Airgapped", props.airgap ? `${props.airgap.level} (${props.airgap.source})` : "unknown"],
@@ -4205,7 +4202,7 @@ function Turn(props: { turn: TurnView; plain?: boolean; last: boolean; onRevert:
       })}
       {turn.status === "inProgress" ? <span className="typing" aria-hidden="true"><i /><i /><i /></span> : null}
       {!props.plain && turn.checklist && turn.status !== "inProgress" ? <TurnChecklist checklist={turn.checklist} /> : null}
-      {turn.error ? <div className="turn-error">{turn.error.message}</div> : null}
+      {turn.error ? <div className="turn-error">{turnErrorText(turn.error.message)}</div> : null}
       {turn.status === "interrupted" ? <div className="turn-note">Stopped.</div> : null}
       {!props.plain && turn.diff ? (
         <details className="turn-diff">

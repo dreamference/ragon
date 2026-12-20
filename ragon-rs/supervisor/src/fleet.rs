@@ -39,13 +39,16 @@ use std::time::{Duration, Instant};
 
 use crate::core::{self, Engine, Probe, State, Supervisor};
 use crate::json::Value;
-use crate::sidecar::{self, Bind, EXIT_IDLE, Network, Plan, StartMode, Tier};
+use crate::sidecar::{self, Bind, EXIT_CONFIG, EXIT_IDLE, Network, Plan, StartMode, Tier};
 
 /// Failures within [`CRASH_LOOP_WINDOW`] that stop a sidecar (Q82: five in ten minutes).
 pub const CRASH_LOOP_FAILURES: usize = 5;
 pub const CRASH_LOOP_WINDOW: Duration = Duration::from_secs(600);
 /// How often a sidecar refused for a taken port looks at the port again.
 pub const PORT_RECHECK: Duration = Duration::from_secs(30);
+/// How often a sidecar that exited with [`EXIT_CONFIG`] (awaiting setup) is started again to see whether its
+/// configuration has appeared. A start request does so at once.
+pub const CONFIG_RECHECK: Duration = Duration::from_secs(60);
 /// How often each sidecar's memory is read.
 pub const MEMORY_SAMPLE: Duration = Duration::from_secs(5);
 /// Samples in a row over its share that restart a sidecar.
@@ -121,6 +124,9 @@ pub enum Hold {
     /// A port is taken, or the start waits for what it is handed (the forge's LAN browse,
     /// [`crate::sidecar_run::Browse`]); the refusal and when to look again.
     PortTaken(String, Instant),
+    /// Installed but not configured (it exited with [`EXIT_CONFIG`]): not a failure, no backoff restart;
+    /// the line and when to start it again.
+    Config(String, Instant),
     /// Shed for memory; the line.
     Shed(String),
 }
@@ -272,7 +278,7 @@ impl Member {
 
     /// Runs, or waits only for its port to free (a retry is pending).
     fn wants_to_run(&self) -> bool {
-        matches!(self.hold, Hold::None | Hold::PortTaken(..))
+        matches!(self.hold, Hold::None | Hold::PortTaken(..) | Hold::Config(..))
     }
 
     fn hold_with(&mut self, hold: Hold) {
@@ -615,7 +621,7 @@ impl Fleet {
             // The same admission as a request: an on-demand port retry does not start beside another
             // on-demand sidecar that runs; it waits for its next request instead.
             let m = &self.members[i];
-            let retry_due = matches!(&m.hold, Hold::PortTaken(_, at) if now >= *at);
+            let retry_due = matches!(&m.hold, Hold::PortTaken(_, at) | Hold::Config(_, at) if now >= *at);
             if retry_due
                 && m.plan.start == StartMode::OnDemand
                 && self.members.iter().enumerate().any(|(j, o)| j != i && o.plan.start == StartMode::OnDemand && o.hold == Hold::None)
@@ -656,7 +662,7 @@ impl Fleet {
     }
 
     fn tick_member(m: &mut Member, now: Instant) -> Duration {
-        if let Hold::PortTaken(_, at) = &m.hold {
+        if let Hold::PortTaken(_, at) | Hold::Config(_, at) = &m.hold {
             if now < *at {
                 return Duration::from_secs(2);
             }
@@ -676,6 +682,12 @@ impl Fleet {
         if m.plan.start == StartMode::OnDemand && snap.state == State::Waiting && snap.last_exit == Some(EXIT_IDLE) {
             // Idle, on purpose: back to waiting for a request, and not a failure.
             m.hold_with(Hold::Demand);
+            m.failures_seen = m.failures_total();
+            return wait;
+        }
+        if snap.state == State::Waiting && snap.last_exit == Some(EXIT_CONFIG) {
+            // Awaiting setup, on purpose: held and looked at again, and not a failure.
+            m.hold_with(Hold::Config("awaiting setup (exit 78: not configured)".into(), now + CONFIG_RECHECK));
             m.failures_seen = m.failures_total();
             return wait;
         }
@@ -805,6 +817,7 @@ fn state_text(m: &Member, now: Instant) -> String {
         Hold::Requested => return "stopped (stop request)".into(),
         Hold::CrashLoop(why) => return format!("{why}; `ragon server sidecar start {}` tries again", m.plan.id),
         Hold::PortTaken(why, _) => return format!("refused: {why}"),
+        Hold::Config(why, _) => return why.clone(),
         Hold::Shed(line) => return line.clone(),
         Hold::None => {}
     }
@@ -910,6 +923,8 @@ mod tests {
         healthy: bool,
         /// Each start waits for what it is handed (`WouldBlock`, with this reason).
         waits: Option<String>,
+        /// Each start fails (the program cannot be spawned).
+        start_fails: bool,
     }
 
     struct FakeEngine(Script);
@@ -920,6 +935,9 @@ mod tests {
             let mut s = self.0.0.lock().unwrap();
             if let Some(why) = s.waits.clone() {
                 return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, why));
+            }
+            if s.start_fails {
+                return Err(std::io::Error::other("cannot spawn"));
             }
             s.starts += 1;
             s.running = true;
@@ -1043,6 +1061,52 @@ mod tests {
     }
 
     #[test]
+    fn exit_78_is_a_configuration_hold_not_a_failure_and_other_codes_still_crash() {
+        let s = healthy_script();
+        let mut f = fleet(vec![plan("matrix", 8448, Tier::Large, "")], std::slice::from_ref(&s), Arc::default());
+        let mut now = Instant::now();
+        f.tick(now);
+        for _ in 0..8 {
+            s.0.lock().unwrap().exit_next = Some(EXIT_CONFIG);
+            now += Duration::from_secs(1);
+            f.tick(now);
+            assert!(matches!(f.member("matrix").unwrap().hold(), Hold::Config(..)));
+            assert!(f.status_lines(now)[0].contains("awaiting setup"));
+            assert!(f.member("matrix").unwrap().failures.is_empty());
+            // Not started again before the recheck; started again after it (or on a start request).
+            let starts = s.0.lock().unwrap().starts;
+            now += Duration::from_secs(5);
+            f.tick(now);
+            assert_eq!(s.0.lock().unwrap().starts, starts);
+            now += CONFIG_RECHECK;
+            f.tick(now);
+            assert!(f.member("matrix").unwrap().running());
+        }
+        assert_eq!(f.member("matrix").unwrap().hold(), &Hold::None);
+        s.0.lock().unwrap().exit_next = Some(EXIT_CONFIG);
+        now += Duration::from_secs(1);
+        f.tick(now);
+        assert_eq!(f.request_start("matrix"), Answer::Done);
+        f.tick(now);
+        assert!(f.member("matrix").unwrap().running());
+    }
+
+    #[test]
+    fn any_other_non_zero_exit_is_still_a_crash_and_stops_after_five() {
+        let s = healthy_script();
+        let mut f = fleet(vec![plan("matrix", 8448, Tier::Large, "")], std::slice::from_ref(&s), Arc::default());
+        let mut now = Instant::now();
+        for _ in 0..8 {
+            f.tick(now);
+            s.0.lock().unwrap().exit_next = Some(EXIT_CONFIG + 1);
+            now += Duration::from_secs(1);
+            f.tick(now);
+            now += Duration::from_secs(40);
+        }
+        assert!(matches!(f.member("matrix").unwrap().hold(), Hold::CrashLoop(_)));
+    }
+
+    #[test]
     fn failures_spread_over_more_than_ten_minutes_do_not_stop_it() {
         let bad = healthy_script();
         let mut f = fleet(vec![plan("images", 8768, Tier::Large, "")], std::slice::from_ref(&bad), Arc::default());
@@ -1126,6 +1190,49 @@ mod tests {
             f.request_start("images");
         }
         assert!(f.member("images").unwrap().failures.is_empty());
+    }
+
+    /// A start that fails is no exit: the exit code of the run before it must not be read again as
+    /// "awaiting setup" or "idle", which would hide the failed start and never count it.
+    #[test]
+    fn a_failed_start_after_exit_78_is_a_failure_not_awaiting_setup() {
+        let s = healthy_script();
+        let mut f = fleet(vec![plan("matrix", 8448, Tier::Large, "")], std::slice::from_ref(&s), Arc::default());
+        let mut now = Instant::now();
+        f.tick(now);
+        s.0.lock().unwrap().exit_next = Some(EXIT_CONFIG);
+        now += Duration::from_secs(1);
+        f.tick(now);
+        assert!(matches!(f.member("matrix").unwrap().hold(), Hold::Config(..)));
+        s.0.lock().unwrap().start_fails = true;
+        now += CONFIG_RECHECK;
+        f.tick(now);
+        let m = f.member("matrix").unwrap();
+        assert_eq!(m.hold(), &Hold::None, "a start that failed is not an exit 78");
+        assert_eq!(m.failures.len(), 1);
+        assert!(f.status_lines(now)[0].contains("restarting in"), "{}", f.status_lines(now)[0]);
+    }
+
+    #[test]
+    fn a_failed_start_after_an_idle_exit_is_a_failure_not_an_idle_stop() {
+        let s = healthy_script();
+        let mut f = fleet(vec![plan("images", 8768, Tier::Small, "")], std::slice::from_ref(&s), Arc::default());
+        let mut now = Instant::now();
+        f.tick(now);
+        assert_eq!(f.request_start("images"), Answer::Done);
+        f.tick(now);
+        s.0.lock().unwrap().exit_next = Some(EXIT_IDLE);
+        now += Duration::from_secs(1);
+        f.tick(now);
+        assert_eq!(f.member("images").unwrap().hold(), &Hold::Demand);
+        s.0.lock().unwrap().start_fails = true;
+        assert_eq!(f.request_start("images"), Answer::Done);
+        now += Duration::from_secs(1);
+        f.tick(now);
+        let m = f.member("images").unwrap();
+        assert_eq!(m.hold(), &Hold::None, "the request's start failed: it is not an idle stop");
+        assert_eq!(m.failures.len(), 1);
+        assert!(f.status_lines(now)[0].contains("restarting in"), "{}", f.status_lines(now)[0]);
     }
 
     #[test]

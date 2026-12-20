@@ -179,3 +179,16 @@ export function findRagon(resourcesPath: string | null, env: NodeJS.ProcessEnv =
     : env.HOME ? path.join(env.HOME, ".local", "bin") : null;
   return local && isFile(path.join(local, name)) ? path.join(local, name) : null;
 }
+
+/**
+ * `ragon-admin` for the Scheduled view: `$RAGON_ADMIN`, then `onPath` (PATH), then
+ * `~/.local/bin/ragon-admin`: an app opened from `ragon.desktop` or the Start Menu carries no shell
+ * PATH, so the installer's own directory is looked in as `findRagon` does.
+ */
+export function findAdminTool(env: NodeJS.ProcessEnv, onPath: (name: string) => string | null): string | null {
+  if (env.RAGON_ADMIN) return env.RAGON_ADMIN;
+  const found = onPath("ragon-admin");
+  if (found) return found;
+  const local = env.HOME ? path.join(env.HOME, ".local", "bin", "ragon-admin") : null;
+  return local && isFile(local) ? local : null;
+}

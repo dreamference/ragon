@@ -1245,6 +1245,8 @@ def test_through_the_gate_the_setup_route_sees_a_caller_on_the_node(accounts_liv
             "local": True,
             "node": "box",
             "company": False,
+            "accounts": True,
+            "password_login": True,
         }
 
 

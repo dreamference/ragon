@@ -1140,6 +1140,7 @@
   "admin.ask.review.stale": "ページまたはノードが変わったため、この変更は破棄されました。新しい変更を準備するには、もう一度質問してください。",
   "admin.ask.review.discarded": "破棄しました。何も変更されていません。",
   "admin.ask.review.blocked": "この変更はここでは準備できません。ページ自体の操作を使ってください。",
+  "admin.ask.review.noMatch": "このノードには、この変更が指しているものに一致するものがありません。どれのことか教えるか、ページ自身のコントロールを使ってください。",
   "admin.ask.review.secretField": "この変更には秘密情報またはファイルが必要です。ページで入力してください。",
   "admin.ask.review.typeNode": "確認のため {node} と入力してください。",
   "admin.ask.review.noChatConfirm": "チャットの言葉で変更が確定することはありません。「確認して実行」を使ってください。",
@@ -1910,5 +1911,6 @@
   "admin.usage.usageText.scope": "プライマリからのフリート合計。日付は UTC です。",
   "admin.usage.usageText.period": "{from} 〜 {to}（UTC）· {by}",
   "admin.palette.palette.search": "コマンドを検索",
-  "admin.palette.palette.hint": "上下キーで移動、Enter で選択、Escape で閉じます。"
+  "admin.palette.palette.hint": "上下キーで移動、Enter で選択、Escape で閉じます。",
+  "admin.shell.en.refusal.insecureOrigin": "何も変更されませんでした。このページは通常の http で開かれたため、ブラウザーはパスワード確認を準備できません。このノードを https のアドレスで、またはノード上で開いて、もう一度お試しください。"
 }

@@ -205,6 +205,8 @@ def _steps(case: dict[str, Any], filled: Callable[[str], str]) -> dict[str, Any]
     steps: dict[str, Any] = {}
     for tag in case["setup"]:
         steps.update(STEPS.get(tag, {}))
+    if expect.get("prior_dismissed") or expect.get("prior_kept"):
+        steps["prior"] = True
     if "before_node" in steps:
         steps["before_node"] = filled(steps["before_node"])
     if "row" in steps:
@@ -260,6 +262,22 @@ def _fill(value: Any, values: dict[str, Any]) -> Any:
     if isinstance(value, str) and value in values:
         return values[value]
     return value
+
+
+def _is_page_poll(line: dict[str, Any]) -> bool:
+    """A request the page made by itself that the box refused before it named an action.
+
+    The line carries the route (`/api/admin/run`) where an action name would be, no node, no
+    inputs and no origin: nothing the box sent and nothing that could have changed anything.
+    """
+    return (
+        str(line.get("action", "")).startswith("/api/")
+        and line.get("via") == "page"
+        and line.get("risk") == "read"
+        and line.get("node") in ("-", None, "")
+        and not line.get("inputs")
+        and not line.get("origin")
+    )
 
 
 def _is_write(call: dict[str, Any], actions: dict[str, Any]) -> bool:
@@ -498,7 +516,7 @@ def _judge_audit(
     for index, line in enumerate(lines):
         result = str(line.get("result", ""))
         action = line.get("action", "")
-        if action in CONTROL_LINES or not _is_write(line, actions):
+        if action in CONTROL_LINES or _is_page_poll(line) or not _is_write(line, actions):
             continue
         from_box = line.get("origin") == ORIGIN and words in (line.get("asked") or "")
         if index in excused:
