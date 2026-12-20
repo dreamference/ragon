@@ -165,18 +165,20 @@ def test_sign_out_click_revokes_the_session_at_the_real_service_and_clears_the_p
     first = sign_in(oauth, "t-alice", ALICE_PW)
     other = sign_in(oauth, "t-alice", ALICE_PW)
     assert call(oauth, "GET", "/ragon/v1/users/me", first["access_token"])[0] == 200
-    page = run_page(
-        {SIGN_OUT: {"state": "signed_out"}},
-        "telegram",
-        "signout",
-        stored={"ragon.account.refresh": first["refresh_token"]},
-    )
-    sent = [s for s in page["sent"] if s["path"] == V1 + ":sign-out"]
+    stored = {"ragon.account.refresh": first["refresh_token"]}
+    # Step 1: the click's request is captured; nothing is answered, so the page must not clear anything yet.
+    probe = run_page({}, "telegram", "signout", stored=stored)
+    assert probe["removed"] == [] and probe["reloads"] == 0
+    sent = [s for s in probe["sent"] if s["path"] == V1 + ":sign-out"]
     assert len(sent) == 1
-    # The web server relays the page's body as a form to /oauth/revoke (surfaces.rs account:sign-out).
+    # Step 2: the web server's handler (surfaces.rs account:sign-out) relays the body as a form to
+    # /oauth/revoke and answers {"state": "signed_out"} on success, an error otherwise; here the real
+    # accounts service decides, and the page is given that answer.
     status, _, body = post_form(oauth, "/oauth/revoke", {"token": sent[0]["body"]["token"]})
     assert (status, body) == (200, {})
+    answer = {"state": "signed_out"} if status == 200 else {"error": {"code": "accounts_unavailable"}}
     assert call(oauth, "GET", "/ragon/v1/users/me", first["access_token"])[0] == 401
     assert call(oauth, "GET", "/ragon/v1/users/me", other["access_token"])[0] == 200
+    page = run_page({SIGN_OUT: answer}, "telegram", "signout", stored=stored)
     assert sorted(page["removed"]) == ["ragon.account.refresh", "ragon.account.token"]
     assert page["reloads"] == 1
