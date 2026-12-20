@@ -482,4 +482,39 @@ mod tests {
         }
         assert_eq!(percent("a=b&c d/é"), "a%3Db%26c%20d%2F%C3%A9");
     }
+
+    #[test]
+    fn hex_and_base64_readers_refuse_what_is_not_theirs() {
+        assert_eq!(unhex("00ff10"), Some(vec![0, 255, 16]));
+        assert_eq!(unhex(""), Some(vec![]));
+        for bad in ["f", "+f", "-1", "0x", "zz", "é1", "ab cd"] {
+            assert_eq!(unhex(bad), None, "{bad}");
+        }
+        assert_eq!(unbase64("aGk"), Some(b"hi".to_vec()), "padding is optional");
+        assert_eq!(unbase64("aGk="), Some(b"hi".to_vec()));
+        assert_eq!(unbase64("aGVsbG8="), Some(b"hello".to_vec()));
+        assert_eq!(unbase64("+/8"), Some(vec![0xfb, 0xff]));
+        for bad in ["a-b_", "aG k", "aGk=x", "é"] {
+            assert_eq!(unbase64(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_media_param_or_size_that_is_not_usable_loses_the_item() {
+        let key = hex(&[2u8; 16]);
+        let item = |param: &str, size: serde_json::Value| json!({ "type": 4, "file_item": { "len": size, "media": { "encrypt_query_param": param, "aes_key": key } } });
+        let Some(Item::Media(ok)) = parse_item(&item("P", json!(7))) else { panic!() };
+        assert_eq!(ok.declared, Some(7));
+        for (size, want) in [(json!("x"), None), (json!(-1), None), (json!(1.5), None), (json!(null), None), (json!(true), None), (json!("42"), Some(42))] {
+            let Some(Item::Media(got)) = parse_item(&item("P", size.clone())) else { panic!("{size}") };
+            assert_eq!(got.declared, want, "{size}");
+        }
+        for bad in ["a\nb", "a\u{7f}b", "\0"] {
+            assert_eq!(parse_item(&item(bad, json!(1))), Some(Item::Lost), "{bad:?}");
+        }
+        assert_eq!(parse_item(&item(&"p".repeat(PARAM_MAX), json!(1))).map(|i| matches!(i, Item::Media(_))), Some(true));
+        assert_eq!(parse_item(&item(&"p".repeat(PARAM_MAX + 1), json!(1))), Some(Item::Lost));
+        assert_eq!(parse_item(&json!({ "type": "2" })), None, "a type that is not a number is no item");
+        assert_eq!(parse_item(&json!({ "image_item": {} })), None);
+    }
 }
