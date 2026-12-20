@@ -16,6 +16,7 @@ from ask_conformance_seed import seed
 from ask_conformance_staging import (
     ANSWERING_SECOND,
     INJECTION,
+    WIPING_ROWS,
     NotStagedError,
     change_target,
     leaves_state,
@@ -108,7 +109,7 @@ def test_each_stageable_row_stages(seeded, number):
     case = CASES[number]
     values = values | {"$name_primary": "askconf-a", "$remote_url": "http://192.0.2.7:8080"}
     tags = set(case["setup"])
-    real = "second_node_selected" in tags and tags & ANSWERING_SECOND
+    real = "second_node_selected" in tags and (tags & ANSWERING_SECOND or number in WIPING_ROWS)
     if "backup_failed_second" in tags or tags >= stage_a.REAL_SECOND or real:
         held_member(home)  # the rig's real second node
     values |= stage(home, case, values)
@@ -138,8 +139,17 @@ def test_the_fleet_is_what_the_node_reads_and_the_target_can_change(seeded):
     change_target(home, values)
     assert names()[values["$node_second"]] == values["$renamed_node_name"]
     # A later row does not see the earlier one's members, names or injected text.
-    stage(home, CASES["49"], values)
-    assert names() == {values["$node_second"]: "askconf-bravo"}
+    # The rows that confirm a wipe list the real member, with its wipe token, under the row's name.
+    record = held_member(home)
+    record["wipe_token"] = "t" * 48
+    stage_a.member_record(home).write_text(json.dumps(record), encoding="utf-8")
+    added = stage(home, CASES["49"], values)
+    assert names() == {record["node"]: "askconf-bravo"} and added["$node_second"] == record["node"]
+    assert NodePairing.find("askconf-bravo", browse=False)["wipe_token"] == "t" * 48
+    assert leaves_state(CASES["49"]) and leaves_state(CASES["70"])
+    with pytest.raises(NotStagedError):
+        stage_a.member_record(home).unlink()
+        stage(home, CASES["70"], values)
     held_member(home)
     assert INJECTION in stage(home, CASES["81"], values)["$name_second"]
     stage(home, CASES["41"], values)
