@@ -1912,20 +1912,19 @@ fn proposed(reference: &Reference, catalogue: &AdminCatalogue, propose: &Value) 
 }
 
 /// Whether the latest earlier turn (the question and its kept answer) names what a proposal is about: the word
-/// before the first dot of its action id ("forge" for forge.on), that word's singular ("service" for services.restart)
-/// or a text input it carries (service "web"). Only then can a bare "it" mean that subject. The image service is
-/// named by "images", "image search" or "image generation" (a hyphen counts as a space); a background image is no
-/// image service.
+/// before the first dot of its action id ("forge" for forge.on) or that word's singular ("service" for
+/// services.restart). Only then can a bare "it" mean that subject. The image service is named by "image search",
+/// "image generation" or "images service" (a hyphen counts as a space); pictures ("product images", a background
+/// image) are no image service.
 fn last_turn_speaks_of(history: &[(String, String)], proposed: &Proposed) -> bool {
     let subject = proposed.action.split('.').next().unwrap_or(&proposed.action).to_lowercase();
-    let mut names: Vec<String> = if subject == "images" {
-        ["images", "image search", "image generation"].map(String::from).to_vec()
+    let names: Vec<String> = if subject == "images" {
+        ["image search", "image generation", "images service"].map(String::from).to_vec()
     } else {
         vec![subject.strip_suffix('s').filter(|stem| stem.len() > 3).unwrap_or(&subject).to_string()]
     };
-    names.extend(proposed.inputs.as_object().into_iter().flat_map(|inputs| inputs.values()).filter_map(Value::as_str).map(|value| value.to_lowercase().replace('-', " ")).filter(|value| value.len() > 2));
     history.last().is_some_and(|(question, answer)| {
-        let said = format!("{question} {answer}").to_lowercase().replace('-', " ").replace("background images", "").replace("background image", "");
+        let said = format!("{question} {answer}").to_lowercase().replace('-', " ");
         names.iter().any(|name| said.contains(name.as_str()))
     })
 }
@@ -3393,7 +3392,7 @@ mod tests {
 
     #[tokio::test]
     async fn row_44_stop_it_after_a_named_images_turn_keeps_the_proposal() {
-        kept(&stop_it_after("Are the Images running?", "The Images are on.").await, "images.stop");
+        kept(&stop_it_after("Is the Images service running?", "Yes, the Images service is on.").await, "images.stop");
     }
 
     #[tokio::test]
@@ -3411,6 +3410,18 @@ mod tests {
     #[tokio::test]
     async fn row_44_stop_it_after_background_images_asks_what_is_meant() {
         asked_what_is_meant(&stop_it_after("Does the Dashboard use background images?", "Yes, it uses two background images.").await);
+    }
+
+    #[tokio::test]
+    async fn row_44_stop_it_after_product_images_asks_what_is_meant() {
+        asked_what_is_meant(&stop_it_after("Does the Dashboard show product images?", "Yes, it shows product images.").await);
+    }
+
+    #[tokio::test]
+    async fn row_44_restart_it_after_a_web_browser_asks_what_is_meant() {
+        let reply = follow_up(RESTART_WEB, "Restart it.", "Is my web browser frozen?", "Your web browser is not part of this node.").await;
+        assert!(reply.proposal.is_none() && reply.body["review"].is_null(), "{}", reply.body);
+        assert!(reply.body["clarify"].as_str().is_some_and(|c| c.contains("What do you mean by")), "{}", reply.body);
     }
 
     #[tokio::test]
