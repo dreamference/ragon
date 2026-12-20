@@ -3550,18 +3550,6 @@ async fn model_gate(status: &'static str, content: &'static str) -> (String, Arc
                 let first = text.lines().next().unwrap_or_default().to_string();
                 let auth = text.lines().find(|line| line.to_ascii_lowercase().starts_with("authorization:")).unwrap_or("no authorization").to_string();
                 let sent = text.split_once("\r\n\r\n").map(|(_, body)| body).unwrap_or_default();
-                // The box's sorting call (`ask_kind`) is answered from the scripted reply: a proposal of its
-                // action, else "other" (answered as before). It is not logged: the tests read the answering call.
-                if sent.contains(r#""enum":["propose","answer","clarify","other"]"#) {
-                    let scripted: Value = serde_json::from_str(content).unwrap_or(Value::Null);
-                    let action = scripted.pointer("/propose/action").and_then(Value::as_str).unwrap_or_default();
-                    let kind = if action.is_empty() { "other" } else { "propose" };
-                    let sorted = json!({ "kind": kind, "action": action, "then": "", "page": "" }).to_string();
-                    let body = json!({ "choices": [{ "message": { "content": sorted } }] }).to_string();
-                    let reply = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
-                    let _ = stream.write_all(reply.as_bytes()).await;
-                    return;
-                }
                 log.lock().unwrap().push(format!("{first} | {sent} | {auth}"));
                 let (status, body) = if first.starts_with("GET /v1/models") {
                     ("200 OK", json!({ "data": [{ "id": "installed" }] }))
@@ -3693,10 +3681,8 @@ async fn ask_keeps_no_earlier_turn_whose_proposal_the_box_dropped() {
     let sent: Value = serde_json::from_str(chat.split_once(" | ").unwrap().1.rsplit_once(" | ").unwrap().0).unwrap();
     let turns = sent["messages"].as_array().unwrap();
     // Kept, the first turn would read as an offer beside "propose": null, the reply that left later
-    // requests without a review card (conformance r6). (The box's note for the decided kind is a second
-    // system message.)
-    let roles = turns.iter().map(|turn| turn["role"].as_str().unwrap()).filter(|role| *role != "system").collect::<Vec<_>>();
-    assert_eq!(roles, ["user"]);
+    // requests without a review card (conformance r6).
+    assert_eq!(turns.iter().map(|turn| turn["role"].as_str().unwrap()).collect::<Vec<_>>(), ["system", "user"]);
 }
 
 /// `askAdmin` on the Accounts page with a selected row.
@@ -3977,9 +3963,9 @@ async fn ask_dismisses_the_session_s_pending_review_when_the_administrator_drops
         inputs: json!({ "role": "user", "expires": "24h" }),
         words: "Make a regular invite good for a day.".into(),
     };
-    conversations.remember(&session_key(ANA), "Make a regular invite good for a day.", "Review it.", Some(review), None);
+    conversations.remember(&session_key(ANA), "Make a regular invite good for a day.", "Review it.", Some(review));
     for n in 0..90 {
-        conversations.remember(&session_key(ANA), &format!("old question {n}"), "answer", None, None);
+        conversations.remember(&session_key(ANA), &format!("old question {n}"), "answer", None);
     }
     // A card already closed on the page is absent from that request, even while the server's copy is live.
     let (_, closed) = send(&env, &ask(json!({ "node": N1, "page": "accounts", "pendingReview": "none", "question": "Cancel that invite." }))).await;

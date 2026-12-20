@@ -262,58 +262,6 @@ describe("Ask session limits (18.2)", () => {
     expect(ask.mock.calls.at(-1)![1].pendingReview).toBe("none");
   });
 
-  it("shows the second of two changes as the turn's open card only once the first has ended (row 73)", async () => {
-    const review = (id: string) => ({ id, expiresAt: "2099-01-01T00:00:00Z" });
-    const group = { action: "node.group.remove", node: "primary", inputs: { group: "team" }, review: review("rv-1") };
-    const wipe = { action: "node.remove", node: "primary", inputs: { name: "Second", wipe: true }, review: review("rv-2") };
-    const two: AskReply = { kind: "proposal", text: "Two reviews.", proposal: group, then: wipe };
-    const { port: answer, ask } = port(words => words.startsWith("Remove") ? two : { kind: "answer", text: words });
-    for (const end of ["done", "discarded"] as const) {
-      const session = new AskSession(answer);
-      session.send("Remove this group, then wipe this node.", context); await session.idle();
-      const turn = session.snapshot().turns[0];
-      expect(session.openProposal(turn.id)).toEqual(group);
-      session.send("What does a wipe do?", context); await session.idle();
-      expect(ask.mock.calls.at(-1)![1].pendingReview).toBe("rv-1");
-      session.setProposal(turn.id, end, end === "done" ? "Result on Primary: removed." : undefined);
-      const after = session.snapshot().turns[0];
-      expect(session.openProposal(turn.id)).toEqual(wipe);
-      expect(after.ended).toEqual([{ proposal: group, state: end, outcome: end === "done" ? "Result on Primary: removed." : undefined }]);
-      expect(after.proposal).toBe("open");
-      session.send("And now?", context); await session.idle();
-      expect(ask.mock.calls.at(-1)![1].pendingReview).toBe("rv-2");
-      session.setProposal(turn.id, "discarded");
-      expect(session.openProposal(turn.id)).toBeUndefined();
-      // The last card stays the turn's own card, now ended; the first keeps its place above it.
-      expect(session.snapshot().turns[0].proposal).toBe("discarded");
-      expect(session.snapshot().turns[0].ended).toHaveLength(1);
-    }
-    // A newer proposal, a dismiss or a page change before the first card ends drops the second with it.
-    const session = new AskSession(answer);
-    session.send("Remove this group, then wipe this node.", context); await session.idle();
-    const first = session.snapshot().turns[0];
-    session.invalidate("dashboard", "primary");
-    session.setProposal(first.id, "discarded");
-    expect(session.openProposal(first.id)).toBeUndefined();
-    expect(session.snapshot().turns[0].ended).toBeUndefined();
-    session.send("Remove this group, then wipe this node.", context); await session.idle();
-    const again = session.snapshot().turns[1];
-    session.send("Remove this group, then wipe this node.", context); await session.idle();
-    session.setProposal(again.id, "discarded");
-    expect(session.openProposal(again.id)).toBeUndefined();
-  });
-
-  it("reads a second change only with the node's own review of it", () => {
-    const wire = (id?: string) => ({ action: "node.remove", node: "primary", inputs: { wipe: true }, ...(id ? { id, expiresAt: "2099-01-01T00:00:00Z" } : {}) });
-    const body = (then: unknown) => ({ summary: "Two reviews.", referenceIds: [], citations: [], review: { ...wire("rv-1"), action: "node.group.remove" }, then });
-    const reply = askReply({ status: 200, body: body(wire("rv-2")) }, { ...context, history: [] });
-    expect(reply.kind === "proposal" && reply.then?.review?.id).toBe("rv-2");
-    for (const then of [wire(), null, "node.remove", undefined]) {
-      const read = askReply({ status: 200, body: body(then) }, { ...context, history: [] });
-      expect(read.kind === "proposal" && read.then).toBeUndefined();
-    }
-  });
-
   it("aborts the request in flight when the session ends and drops its late answer", async () => {
     let signal: AbortSignal | undefined;
     const session = new AskSession({ ask: (_q, _c, s) => { signal = s; return new Promise(() => {}); } });

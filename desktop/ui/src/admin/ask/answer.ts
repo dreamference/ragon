@@ -138,10 +138,7 @@ export function askReply(response: AskResponse, context: AskContext, entries: re
     return { kind: "refusal", text: "" };
   if (fields.review !== null) {
     const proposed = proposal(fields.review, context.node);
-    // A second change comes only with its own review from the node; anything else is no second card.
-    const then = fields.then === undefined || fields.then === null ? undefined : proposal(fields.then, context.node);
-    const second = then?.review ? { then } : {};
-    return proposed ? { kind: "proposal", text: summary || undefined, proposal: proposed, ...second } : { kind: "refusal", text: summary };
+    return proposed ? { kind: "proposal", text: summary || undefined, proposal: proposed } : { kind: "refusal", text: summary };
   }
   // The node's answering route adds checked fields beside Proposal (rel11-ask-ref): a withheld reply, a question
   // back, a destination with its node and page, and fact citations. Each is read as ids and re-checked here.

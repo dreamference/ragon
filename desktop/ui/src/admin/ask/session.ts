@@ -158,10 +158,6 @@ export interface Turn {
   cut?: boolean;
   proposal?: ProposalState;
   outcome?: string;
-  /** The cards of this turn that have ended before the open one (the first of two changes, row 73). */
-  ended?: { proposal: AskProposal; state: ProposalState; outcome?: string }[];
-  /** The second change, waiting for the first card to end. */
-  then?: AskProposal;
   /** Where the question was asked: a proposal is valid only for this area and node. */
   area: string;
   node: string;
@@ -292,15 +288,9 @@ export class AskSession {
     const supersedes = turn.reply.kind === "proposal" && !turn.withheld;
     const dismisses = turn.reply.kind === "answer" && turn.reply.dismiss === true;
     if (supersedes || dismisses) {
-      for (const other of this.turns) {
-        if (other !== turn && other.proposal === "open") other.proposal = "discarded";
-        if (other !== turn) other.then = undefined;
-      }
+      for (const other of this.turns) if (other !== turn && other.proposal === "open") other.proposal = "discarded";
     }
-    if (turn.reply.kind === "proposal") {
-      turn.proposal = turn.withheld ? "discarded" : "open";
-      if (!turn.withheld && turn.reply.then) turn.then = turn.reply.then;
-    }
+    if (turn.reply.kind === "proposal") turn.proposal = turn.withheld ? "discarded" : "open";
   }
 
   /** Evict whole oldest pairs beyond eight pairs or 32 KiB. */
@@ -322,7 +312,6 @@ export class AskSession {
     for (const turn of this.turns) {
       if (turn.proposal === "open" && (turn.area !== area || turn.node !== node)) {
         turn.proposal = "stale";
-        turn.then = undefined;
         any = true;
       }
     }
@@ -337,16 +326,6 @@ export class AskSession {
     turn.proposal = state;
     // The page's result stays on the card; it is never part of the history the model reads.
     if (outcome !== undefined) turn.outcome = outcome;
-    // The first of two changes has ended, confirmed or cancelled: the second is the turn's open card now
-    // (one review confirmable at a time; it was reviewed by the node with the first).
-    const then = turn.then;
-    if (then && turn.reply?.kind === "proposal") {
-      turn.ended = [...turn.ended ?? [], { proposal: turn.reply.proposal, state, outcome: turn.outcome }];
-      turn.reply = { ...turn.reply, proposal: then, then: undefined };
-      turn.then = undefined;
-      turn.proposal = "open";
-      turn.outcome = undefined;
-    }
     this.changed();
   }
 
