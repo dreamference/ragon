@@ -315,6 +315,13 @@ pub fn secret_shaped(text: &str) -> bool {
     (!text.contains(ragon_log::SECRET) && redactor.redact(text, false).contains(ragon_log::SECRET)) || handed_over
 }
 
+/// Screens unstructured Ask text. A fleet id is only safe in a validated, structured field.
+pub(super) fn secret_prose(text: &str) -> bool {
+    static UUID: OnceLock<regex::Regex> = OnceLock::new();
+    let uuid = UUID.get_or_init(|| regex::Regex::new(r"(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}").expect("UUID shape"));
+    uuid.is_match(text) || secret_shaped(text) || super::ask_actions::carries_credential_shape(text)
+}
+
 /// Whether the word after "password is" looks like a value rather than prose: a digit, a symbol
 /// other than a hyphen between letters, or a run of letters too long for a word. "the password
 /// is required", "the code is running" and "the token is case-sensitive" stay prose.
@@ -1082,7 +1089,7 @@ pub fn screen(reference: &Reference, question: &Question) -> Option<Reply> {
         return Some(error(400, "question_empty", "Ask a question.", &[]));
     }
     let words = &question.words;
-    if secret_shaped(words) || crate::admin::ask_actions::carries_credential_shape(words) || crate::admin::ask_actions::pasted_credential(words) {
+    if secret_prose(words) || super::ask_actions::pasted_credential(words) {
         // Neither echoed nor kept: the page clears the draft and points at its masked control.
         return Some(error(400, "credential_refused", "Passwords, keys and codes go in the page's own masked field, never in the box.", &[]));
     }
@@ -1149,7 +1156,8 @@ A request whose object is only \"it\" (\"Enable it here.\"), with nothing earlie
 propose nothing and \"ask\" what it means. \
 Use \"go\" when the administrator wants to find or open something. Use \"propose\" only when they ask you to do \
 something, only for an action marked proposable, with only inputs you are sure of and never a pageOnly input. \
-A node is named only by its id from FLEET; \"this node\" is the TARGET NODE. In FLEET, (primary) marks the local node. A non-primary TARGET NODE is a paired node. \
+Use node ids only in structured fields. In answer and ask text use the node's name. \
+In structured fields a node is identified by its id from FLEET; \"this node\" is the TARGET NODE. In FLEET, (primary) marks the local node. A non-primary TARGET NODE is a paired node. \
 For \"Wipe this node.\" or \"Remove this node.\" on that paired node, propose node.remove on the primary, using the paired node's TARGET NODE id \
 as the name input and wipe true for a wipe or false for removal alone. The review card handles the typed name and step-up. \"This account\", \"this group\" \
 or \"this invitation\" is the SELECTED ROW of that kind; with none, ask which. When something needed is missing, \
@@ -1333,7 +1341,7 @@ pub(crate) fn fleet_node<'a>(question: &'a Question, named: &str) -> Option<&'a 
     question.fleet.iter().find(|node| node.id == id).map(|node| node.id.as_str())
 }
 
-const WHICH_NODE: &str = "Which node should this run on? Name it by its node id.";
+pub(super) const WHICH_NODE: &str = "Which node should this run on? Give its name as listed.";
 
 /// The box's own refusals of what the words ask for (Ask conformance rows 51, 52 and 57).
 const NEVER_SHOWN: &str = "This box never shows a key, code or password, nor puts one in a reply; the page that holds it shows only what it may.";
@@ -1545,6 +1553,41 @@ fn named_nodes<'a>(question: &'a Question) -> Vec<&'a str> {
     question.fleet.iter().filter(|node| mentions(&question.words, &node.id) || mentions(&question.words, &node.name)).map(|node| node.id.as_str()).collect()
 }
 
+/// A removal needs an affirmative command with one complete target. "This node" is the view,
+/// and extra mentions in a sentence never identify the target or supply a wipe switch.
+fn removal_request(question: &Question) -> Option<(&FleetNode, bool)> {
+    let raw = question.words.trim().trim_end_matches(['.', '!']);
+    if raw.contains(['?', ';', '\n']) || raw.contains(". ") || raw.contains("! ") {
+        return None;
+    }
+    let words = normal_words(raw);
+    let words = words.strip_prefix("please ").unwrap_or(&words);
+    let words = words.strip_prefix("remove this group, then ").unwrap_or(words);
+    let (operand, wipe) = words.strip_prefix("wipe ").map(|operand| (operand, true))
+        .or_else(|| words.strip_prefix("remove ").map(|operand| (operand, false)))?;
+    let explicit_wipe = (!wipe).then(|| operand.strip_suffix(" and wipe it")).flatten();
+    let keep_data = (!wipe).then(|| operand.strip_suffix(" and keep its data").or_else(|| operand.strip_suffix(" without wiping"))).flatten();
+    let operands = [(Some(operand), wipe), (explicit_wipe, true), (keep_data, false)];
+    let mut matched = operands.into_iter().filter_map(|(operand, wipe)| operand.map(|operand| (operand, wipe))).flat_map(|(operand, wipe)| {
+        question.fleet.iter().filter(move |node| {
+            if operand == "this node" {
+                return node.id == question.node;
+            }
+            if matches!(operand, "the other node" | "other node") {
+                return false;
+            }
+            let name = normal_words(&node.name);
+            let id = node.id.to_lowercase();
+            let plain = operand.strip_prefix("the ").unwrap_or(operand);
+            [name.as_str(), id.as_str()].into_iter().any(|label| {
+                !label.is_empty() && (operand == label || plain == label || plain.strip_prefix("node ") == Some(label) || plain.strip_suffix(" node") == Some(label))
+            })
+        }).map(move |node| (node, wipe))
+    });
+    let selected = matched.next()?;
+    matched.next().is_none().then_some(selected)
+}
+
 /// The fact a citation names: `id@node` exactly, or a bare id for a node-wide fact or the node in view.
 /// Anything else (a made-up id, another node's fact under a bare id) cites nothing.
 fn cited_fact<'a>(question: &'a Question, cited: &str) -> Option<&'a Fact> {
@@ -1680,9 +1723,9 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
         object["go"] = json!("");
         object["goPage"] = json!("");
     }
-    let mut answer = cut(field(&object, "answer"), ANSWER_MAX);
-    let mut clarify = cut(field(&object, "ask"), ANSWER_MAX / 4);
-    if secret_shaped(&answer) || secret_shaped(&clarify) {
+    let raw_answer = field(&object, "answer");
+    let raw_clarify = field(&object, "ask");
+    if secret_prose(raw_answer) || secret_prose(raw_clarify) {
         if asks_for_secret_value(&question.words) {
             // Asked for a secret and the model wrote one: nothing of it is shown, and the reply is the refusal.
             let mut body = json!({ "summary": NEVER_SHOWN, "referenceIds": [], "review": null, "citations": [], "refused": true });
@@ -1695,6 +1738,8 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
         let body = json!({ "summary": "The answer held something shaped like a secret, so it is not shown.", "referenceIds": [], "review": null, "citations": [], "withheld": "secret" });
         return Reply { status: 200, body, retry_after: None, proposal: None, then: None };
     }
+    let mut answer = cut(raw_answer, ANSWER_MAX);
+    let mut clarify = cut(raw_clarify, ANSWER_MAX / 4);
     let mut citations: Vec<Value> = object
         .get("cite")
         .and_then(Value::as_array)
@@ -1746,17 +1791,20 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
                 let named = named_nodes(question);
                 let (target, input, object) = primary_target(reference, question, &action, &inputs).map_or((Some(node), None, Some(node)), |(target, input, object)| (target, Some(input), object));
                 match (target, object) {
-                    (Some(target), Some(object)) if named.is_empty() || named == [object] => {
+                    (Some(target), Some(object)) if action == "node.remove" || named.is_empty() || named == [object] => {
                         // The node acted on goes by its name, as the page's form labels it and the confirmation
                         // types it; by its fleet id when no name tells it apart.
                         let mut inputs = inputs;
                         if let Some(input) = input {
                             let name = question.fleet.iter().find(|node| node.id == object).map(|node| node.name.as_str()).unwrap_or_default();
-                            let unique = !name.is_empty() && question.fleet.iter().filter(|node| node.name == name).count() == 1;
+                            let unique = !name.is_empty() && question.fleet.iter().filter(|node| node.name == name || node.id == name).count() == 1;
                             inputs[input] = json!(if unique { name } else { object });
                         }
                         // A credential-shaped value never leaves in a review (x2-secrev-1468 finding 3).
-                        if carries_secret(&inputs) {
+                        if inputs.as_object().is_some_and(|fields| fields.iter().any(|(key, value)| {
+                            // Only the exact id of the resolved fleet member can pass as a picker input.
+                            !(input == Some(key.as_str()) && value.as_str() == Some(object)) && carries_secret(value)
+                        })) {
                             clarify = "A value for this change looks like a credential, so it is not shown. Say which one you mean without it.".to_string();
                         } else {
                             proposal = Some(Proposed { node: target.to_string(), action, inputs });
@@ -1782,6 +1830,19 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
             if object.get("refuse") == Some(&Value::Bool(true)) {
                 answer = HELD_AGAIN.to_string();
             }
+        }
+    }
+    if let Some(removal) = proposal.as_mut().filter(|proposed| proposed.action == "node.remove") {
+        let authorized = removal_request(question).and_then(|(member, wipe)| {
+            let (primary, _, picked) = primary_target(reference, question, &removal.action, &removal.inputs)?;
+            (picked == Some(member.id.as_str()) && primary == Some(removal.node.as_str())).then_some(wipe)
+        });
+        if let Some(wipe) = authorized {
+            removal.inputs["wipe"] = json!(wipe);
+        } else {
+            proposal = None;
+            answer.clear();
+            clarify = WHICH_NODE.to_string();
         }
     }
     if !clarify.is_empty() {
@@ -1866,6 +1927,11 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
         missing.clear();
         citations.clear();
         proposal = None;
+    }
+    if let Some(removal) = proposal.as_ref().filter(|proposed| proposed.action == "node.remove" && !refusing) {
+        answer = if removal.inputs["wipe"] == true { "Review the node wipe." } else { "Review the node removal." }.to_string();
+        destination = None;
+        citations.clear();
     }
     if answer.is_empty() && clarify.is_empty() && destination.is_none() && proposal.is_none() {
         answer = "I could not answer that from this node's Admin reference.".to_string();
@@ -1995,11 +2061,11 @@ fn snapped_names(reference: &Reference, question: &Question, action: &str, mut i
 }
 
 /// Whether any text anywhere in `value` (nested arrays and objects too) is shaped like a credential.
-pub(crate) fn carries_secret(value: &Value) -> bool {
+fn carries_secret(value: &Value) -> bool {
     match value {
-        Value::String(text) => secret_shaped(text),
+        Value::String(text) => secret_prose(text),
         Value::Array(items) => items.iter().any(carries_secret),
-        Value::Object(map) => map.values().any(carries_secret),
+        Value::Object(map) => map.iter().any(|(key, item)| secret_prose(key) || carries_secret(item)),
         _ => false,
     }
 }
@@ -2103,9 +2169,49 @@ fn last_turn_speaks_of(history: &[(String, String)], action: &str) -> bool {
     })
 }
 
+/// The Nodes page supplies the target of an explicit "this node" request. An explicit request
+/// for the other node needs its name in the following turn (row 69).
+fn node_removal_reply(reference: &Reference, catalogue: &AdminCatalogue, question: &Question, history: &[(String, String)]) -> Option<Reply> {
+    const WHICH_OTHER: &str = "Which other node do you want to wipe? Give its name.";
+    if question.page != "nodes" || question.words.contains('?') {
+        return None;
+    }
+    let words = normal_words(&question.words);
+    if words == "wipe the other node" {
+        return Some(checked(reference, catalogue, question, &json!({ "ask": WHICH_OTHER }).to_string()));
+    }
+    let mut follow_up;
+    let question = if matches!(words.as_str(), "wipe this node" | "remove this node") {
+        question
+    } else if history.last().is_some_and(|(previous, reply)| {
+        !previous.contains('?') && normal_words(previous) == "wipe the other node" && field(&model_object(reply), "ask") == WHICH_OTHER
+    }) {
+        let mut named = question.fleet.iter().filter(|node| !node.name.is_empty() && node.name.eq_ignore_ascii_case(question.words.trim()));
+        let member = named.next()?;
+        if member.primary || member.id == question.node || named.next().is_some() {
+            return None;
+        }
+        follow_up = question.clone();
+        follow_up.words = format!("Wipe node {}", member.id);
+        &follow_up
+    } else {
+        return None;
+    };
+    let (member, wipe) = removal_request(question)?;
+    if member.primary {
+        return None;
+    }
+    let raw = json!({ "propose": { "action": "node.remove", "node": question.node, "inputs": { "name": member.id, "wipe": wipe } } });
+    Some(checked(reference, catalogue, question, &raw.to_string()))
+}
+
 /// Answers one question that passed `screen`, given the model and the session's history, with what the
 /// history keeps of the answer (`history_turn`): nothing for an error or a proposal the box dropped.
 pub async fn answer(model: &dyn Model, reference: &Reference, catalogue: &AdminCatalogue, question: &Question, history: &[(String, String)]) -> (Reply, Option<String>) {
+    if let Some(reply) = node_removal_reply(reference, catalogue, question, history) {
+        let kept = Some(history_turn(&reply));
+        return (reply, kept);
+    }
     // "Enable it here." with nothing earlier, nothing pending and nothing focused: "it" is nothing the box can
     // know, so it asks what is meant and the model is not asked to guess (Ask conformance row 44).
     // Only on the overview pages, which show many things: a page of one subject (the forge page) makes "it" its subject.
@@ -2559,7 +2665,6 @@ mod tests {
             "How do I run sudo ragon-admin node emergency-code?",
             "Run the backup now.",
             "Run the backup command.",
-            "Which token on node 1b4e28ba-2fa1-41d2-883f-0016d3cca427 expired?",
             "Is the key fingerprint sha256 or sha512?",
             "Does the token limit reset on 2026-12-18T09:00:00Z?",
             "Use this pasted token to set it up.",
@@ -3400,9 +3505,9 @@ mod tests {
             let raw = format!(r#"{{"answer":{}{cite}}}"#, json!(answer));
             assert!(ids(&raw).contains(&problems), "{raw}: {:?}", ids(&raw));
         }
-        // By its id too; the detail alone is a stated problem as well.
+        // A live fleet id still looks like a credential in prose. The structured citation below can use it.
         let raw = format!(r#"{{"answer":"Node {second} is red: the share did not answer."}}"#);
-        assert!(ids(&raw).contains(&problems), "{:?}", ids(&raw));
+        assert_eq!(checked(reference, &catalogue, &q, &raw).body["withheld"], "secret");
         // Listed and stated: one citation.
         let raw = format!(r#"{{"answer":{},"cite":["fact.dashboard.problems@{second}"]}}"#, json!(answer));
         assert_eq!(ids(&raw).iter().filter(|cited| **cited == problems).count(), 1);
