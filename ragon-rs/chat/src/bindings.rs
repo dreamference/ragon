@@ -22,7 +22,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 /// The chat kinds a pairing code can be for (the primary checks the same list).
-pub const KINDS: [&str; 4] = ["telegram", "discord", "matrix", "kakao"];
+pub const KINDS: [&str; 5] = ["telegram", "discord", "matrix", "kakao", "wechat"];
 
 /// How long an unbound chat is left alone after it was told how to pair.
 pub const HINT_EVERY_SECS: u64 = 24 * 60 * 60;
@@ -660,6 +660,15 @@ fn persist(dir: &Path, primary: &Primary, kind: &str, identity: &str, chat: &str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_adapter_that_redeems_a_code_can_be_paired() {
+        // The WeChat poller redeems `chat_kind: "wechat"` on an accounts node (wechat_ilink.rs), the
+        // others likewise; `ragon pair <kind>` and the primary accept only what KINDS lists.
+        for kind in ["telegram", "discord", "matrix", "kakao", "wechat"] {
+            assert!(KINDS.contains(&kind), "{kind}");
+        }
+    }
 
     fn dir() -> PathBuf {
         let dir = std::env::temp_dir().join(format!("ragon-bindings-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
