@@ -507,6 +507,49 @@ async fn a_binding_key_opens_the_bridges_own_calls_and_a_person_s_credential_doe
     assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
 }
 
+/// A phone's `/push` and `/merge` (hub.rs `repo_confirm`, `repo_confirmed`) reach the checkout
+/// routes with the binding key as a Bearer and no cookie: those four routes open to it, no other
+/// `/api/repos/` route does, a person's credential never does, and a client cannot set the guard's
+/// own marker header.
+#[tokio::test]
+async fn a_binding_key_opens_the_four_checkout_routes_of_push_and_merge_and_no_other() {
+    let (server, _dir) = server_for("binding-repos").await;
+    let send = |method: &str, path: &str, auth: &str, forged: bool| {
+        let mut builder = req(method, path).header(header::AUTHORIZATION, auth);
+        if method != "GET" {
+            builder = builder.header(header::ORIGIN, "http://127.0.0.1:3100");
+        }
+        if forged {
+            builder = builder.header("x-ragon-binding-caller", "guess");
+        }
+        builder.body(Body::empty()).unwrap()
+    };
+    for (method, path) in [("GET", "/api/repos/current"), ("GET", "/api/repos/state"), ("POST", "/api/repos/push"), ("POST", "/api/repos/merge")] {
+        let (status, _) = call(&server, send(method, path, "Bearer sk-ragon-bk1", false)).await;
+        assert_ne!(status, StatusCode::UNAUTHORIZED, "{method} {path} with the binding key");
+        assert_ne!(status, StatusCode::FORBIDDEN, "{method} {path} with the binding key");
+        for other in ["Bearer at1", "Bearer sk-ragon-own"] {
+            let (status, _) = call(&server, send(method, path, other, true)).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path} with {other}");
+        }
+    }
+    for (method, path) in [
+        ("GET", "/api/repos"),
+        ("POST", "/api/repos/open"),
+        ("POST", "/api/repos/off"),
+        ("GET", "/api/repos/diff"),
+        ("POST", "/api/repos/commit"),
+        ("POST", "/api/repos/update"),
+        ("POST", "/api/repos/pr"),
+        ("POST", "/api/repos/main"),
+        ("POST", "/api/repos/budget"),
+        ("POST", "/api/repos/access"),
+    ] {
+        let (status, _) = call(&server, send(method, path, "Bearer sk-ragon-bk1", false)).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path} stays closed to a binding key");
+    }
+}
+
 /// The 0.9.10 regression: the accounts service says `binding_verified: false` for every session JWT
 /// and every person's own key, and that is no refusal. A key in the binding namespace that no live
 /// binding holds (`sk-ragon-unbound`: false; `sk-ragon-reserved-name`: no attestation) still opens

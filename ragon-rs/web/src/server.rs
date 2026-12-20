@@ -417,6 +417,18 @@ impl Server {
         auth::device_for_cookie(&self.config.state_dir, header_str(headers, header::COOKIE)).is_some_and(|device| device.scope == auth::Scope::Watch)
     }
 
+    /// Whether `guard` verified this request's Bearer as a phone bridge's binding key (attested by
+    /// the accounts service, for the account this node serves) on one of the bridge's own paths.
+    pub fn binding_caller(&self, headers: &HeaderMap) -> bool {
+        header_str(headers, BINDING_CALLER_HEADER).is_some_and(|value| auth::same_secret(value, binding_caller_mark()))
+    }
+
+    /// A stable id of the binding key a [`binding_caller`](Self::binding_caller) request carries.
+    pub fn binding_caller_id(&self, headers: &HeaderMap) -> String {
+        let token = crate::web_login::bearer(header_str(headers, header::AUTHORIZATION)).unwrap_or("");
+        format!("binding:{}", auth::sha256_hex(token))
+    }
+
     /// Whether the request carries a session cookie issued with `bridge=1` (`ragon chat`).
     pub fn bridge_session(&self, headers: &HeaderMap) -> bool {
         self.session_token(headers).is_some_and(|token| {
@@ -681,7 +693,9 @@ pub fn router(server: Arc<Server>) -> Router {
 
 /// What every request passes first: the `Host` it names, its `Origin` when it changes something
 /// or opens the bridge, and a credential everywhere but the three pages that hand one out.
-async fn guard(State(server): State<Arc<Server>>, request: Request, next: Next) -> Response {
+async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Next) -> Response {
+    // Only this guard may say a request came with a verified phone-bridge binding key.
+    request.headers_mut().remove(BINDING_CALLER_HEADER);
     let headers = request.headers();
     if !server.addresses.host_ok(header_str(headers, header::HOST)) {
         return secured(page_refusal(StatusCode::MISDIRECTED_REQUEST, headers, request.uri().path(), "This server does not answer to that name.\n"));
@@ -731,6 +745,10 @@ async fn guard(State(server): State<Arc<Server>>, request: Request, next: Next) 
         && let Some(identity) = server.verify_served(token).await
         && (!bridge_call || identity.is_binding())
     {
+        let mut request = request;
+        if bridge_call && let Ok(value) = HeaderValue::from_str(binding_caller_mark()) {
+            request.headers_mut().insert(BINDING_CALLER_HEADER, value);
+        }
         return secured(next.run(request).await);
     }
     // Admin routes take a Bearer only, never a cookie: they judge the credential themselves. So do
@@ -784,7 +802,25 @@ pub const WRONG_ACCOUNT: &str = "This ragon web belongs to another account: its 
 /// Signal and chat bridges ask `ragon web` besides their turns (signal/src/agent.rs,
 /// signal/src/serve.rs, chat/src/hub.rs). Run actions (`/api/automations/runs/…`) stay closed.
 pub fn bridge_only_path(path: &str) -> bool {
-    matches!(path, "/api/airgapped" | "/api/chat/settings" | "/api/sync/notices" | BRIDGE_CONVERSATION) || path.starts_with("/api/night/")
+    matches!(path, "/api/airgapped" | "/api/chat/settings" | "/api/sync/notices" | BRIDGE_CONVERSATION | BRIDGE_REPO_PATHS_CURRENT | BRIDGE_REPO_PATHS_STATE | BRIDGE_REPO_PATHS_PUSH | BRIDGE_REPO_PATHS_MERGE)
+        || path.starts_with("/api/night/")
+}
+
+/// The checkout calls behind the chat's `/push` and `/merge` (hub.rs `repo_confirm`,
+/// `repo_confirmed`): a binding key opens these four and no other `/api/repos/` route.
+const BRIDGE_REPO_PATHS_CURRENT: &str = "/api/repos/current";
+const BRIDGE_REPO_PATHS_STATE: &str = "/api/repos/state";
+const BRIDGE_REPO_PATHS_PUSH: &str = "/api/repos/push";
+const BRIDGE_REPO_PATHS_MERGE: &str = "/api/repos/merge";
+
+/// The header only `guard` sets, to a per-process secret, on a request whose Bearer is a binding
+/// key the accounts service attested for the account this `ragon web` serves. A client's own copy
+/// is removed first.
+const BINDING_CALLER_HEADER: &str = "x-ragon-binding-caller";
+
+fn binding_caller_mark() -> &'static str {
+    static MARK: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    MARK.get_or_init(|| auth::random_hex(16))
 }
 
 fn valid_bridge_automation_id(id: &str) -> bool {
