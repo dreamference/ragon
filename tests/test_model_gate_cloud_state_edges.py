@@ -128,10 +128,14 @@ def test_expire_skips_paused_and_final_tasks_and_discounts_paused_time(tmp_path:
         "tasks": {
             "late": {"status": mgc.RUNNING, "created_at": now - limit - 1, "secret": "s"},
             "paused": {
-                "status": mgc.RUNNING, "created_at": now - 5 * limit, "paused_at": now - 10,
+                "status": mgc.RUNNING,
+                "created_at": now - 5 * limit,
+                "paused_at": now - 10,
             },
             "discounted": {
-                "status": mgc.RUNNING, "created_at": now - limit - 50, "paused_s": 100.0,
+                "status": mgc.RUNNING,
+                "created_at": now - limit - 50,
+                "paused_s": 100.0,
             },
             "done": {"status": mgc.COMPLETED, "created_at": now - 5 * limit},
         },
@@ -183,8 +187,13 @@ def test_load_notices_starts_fresh_on_every_bad_shape(tmp_path: Path) -> None:
     fresh = {"seq": 0, "items": []}
     assert tasks.load_notices() == fresh  # absent
     path = tmp_path / mgc.NOTICES_FILE
-    for bad in ("not json", "[]", '{"seq": true, "items": []}', '{"seq": -1, "items": []}',
-                '{"seq": 1, "items": {}}'):
+    for bad in (
+        "not json",
+        "[]",
+        '{"seq": true, "items": []}',
+        '{"seq": -1, "items": []}',
+        '{"seq": 1, "items": {}}',
+    ):
         path.write_text(bad)
         assert tasks.load_notices() == fresh
     path.write_text('{"seq": 3, "items": [{"a": 1}, 7, "x"]}')

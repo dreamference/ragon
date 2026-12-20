@@ -1278,6 +1278,10 @@ _WINDOWS_ONLY_TEST_GROUPS = (
         ),
     ),
     (
+        "directory file descriptors (os.O_DIRECTORY) do not exist on Windows",
+        re.compile(r"os\.O_DIRECTORY\b"),
+    ),
+    (
         "POSIX signals (SIGKILL/SIGHUP/SIGUSR1/SIGALRM...) do not exist on Windows",
         re.compile(
             r"signal\.(SIGKILL|SIGHUP|SIGUSR1|SIGUSR2|SIGALRM|SIGSTOP|SIGCONT|SIGPIPE|SIGQUIT|alarm|setitimer)\b"
