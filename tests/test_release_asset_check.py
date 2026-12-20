@@ -236,3 +236,24 @@ def test_without_windows_fails_on_a_windows_file_in_the_new_release(check, tmp_p
     args = [*_setup(tmp_path, ["a-0.9.2.whl"], ["a-0.9.3.whl", name]), "--without-windows"]
     assert check.main(args) == 1
     assert f"Windows files in a release built without Windows: {name}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "name", ["ragon-wsl-amd64.tar.gz", "ragon-wsl-arm64.tar.gz", "ragon-sidecars-0.9.2-windows-x86_64.zip"]
+)
+def test_without_windows_skips_the_wsl_and_sidecar_assets(check, tmp_path, capsys, name):
+    """The 0.9.11 Windows node assets are Windows assets: the weekly Linux+Mac build neither has nor needs them."""
+    assert check.is_windows_asset(name)
+    args = [*_setup(tmp_path, ["a-0.9.2.whl", name], ["a-0.9.3.whl"]), "--without-windows"]
+    assert check.main(args) == 0, capsys.readouterr().out
+    # With Windows built they are expected again.
+    assert check.main(args[:-1]) == 1
+
+
+def test_a_wsl_tarball_in_a_without_windows_release_fails(check, tmp_path, capsys):
+    args = [
+        *_setup(tmp_path, ["a-0.9.2.whl"], ["a-0.9.3.whl", "ragon-wsl-amd64.tar.gz"]),
+        "--without-windows",
+    ]
+    assert check.main(args) == 1
+    assert "ragon-wsl-amd64.tar.gz" in capsys.readouterr().out

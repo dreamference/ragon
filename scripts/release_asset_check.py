@@ -29,8 +29,8 @@ _PRE_RELEASE = re.compile(r"-(rc|beta)\.(\d+)$")
 _PEP440_LABEL = {"rc": "rc", "beta": "b"}
 
 # Windows files: the pc-windows-msvc binaries, the installers, the Windows node engine and the
-# PowerShell scripts (install.ps1, fit.ps1).
-_WINDOWS_ASSET = re.compile(r"pc-windows-msvc|-windows-|\.exe$|\.msi$|\.ps1$")
+# PowerShell scripts (install.ps1, fit.ps1) and the WSL2 distribution tarballs (ragon-wsl-<arch>.tar.gz).
+_WINDOWS_ASSET = re.compile(r"pc-windows-msvc|-windows-|^ragon-wsl-|\.exe$|\.msi$|\.ps1$")
 
 
 def _pep440(version: str) -> str:
