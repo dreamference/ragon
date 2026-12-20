@@ -1,6 +1,7 @@
 """The macOS image-search embedder (SC7): the Infinity-shaped interface, on stand-ins, no network."""
 
 import base64
+import contextlib
 import io
 import json
 import threading
@@ -368,4 +369,50 @@ def test_the_daemon_exits_when_the_embedder_dies(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(image_search_service, "serve", lambda port=0, **kw: died.wait(5))
     argv = ["--model-dir", str(tmp_path), "--image-search-port", "8768"]
     assert siglip_onnx_server.main(argv) == 0
-    assert exits == [1]
+    assert exits and set(exits) == {1}
+
+
+def _daemon(tmp_path, monkeypatch, embedder, service, exits):
+    """Runs main() with the given embedder/service behaviours; fills `exits` with os._exit codes."""
+    from dreamference.chat import image_search_service
+
+    for name in ("text_model.onnx", "vision_model.onnx", "tokenizer.json"):
+        (tmp_path / name).write_bytes(b"x")
+    monkeypatch.setattr(siglip_onnx_server.OnnxSiglipBackend, "load", lambda *a: object())
+    died = threading.Event()
+
+    class _Server:
+        def serve_forever(self):
+            embedder(died)
+
+        def server_close(self):
+            return None
+
+    monkeypatch.setattr(siglip_onnx_server, "serve", lambda *a: _Server())
+    monkeypatch.setattr(
+        siglip_onnx_server.os, "_exit", lambda code: (exits.append(code), died.set())
+    )
+    monkeypatch.setattr(image_search_service, "serve", lambda port=0, **kw: service(died))
+    argv = ["--model-dir", str(tmp_path), "--image-search-port", "8768"]
+    with contextlib.suppress(RuntimeError):  # a crashed service propagates; the exit is judged
+        siglip_onnx_server.main(argv)
+    died.wait(5)
+
+
+def _boom(_died):
+    raise RuntimeError("embedder crashed")
+
+
+def test_the_daemon_exits_when_the_embedder_raises(tmp_path, monkeypatch) -> None:
+    exits = []
+    _daemon(tmp_path, monkeypatch, _boom, lambda died: died.wait(5), exits)
+    assert exits and set(exits) == {1}
+
+
+def test_the_daemon_exits_when_the_8768_service_raises(tmp_path, monkeypatch) -> None:
+    def service(_died):
+        raise RuntimeError("service crashed")
+
+    exits = []
+    _daemon(tmp_path, monkeypatch, lambda died: died.wait(5), service, exits)
+    assert exits and set(exits) == {1}

@@ -234,16 +234,21 @@ def main(argv: list[str]) -> int:
         from dreamference.chat import image_search_service
 
         def embed() -> None:
-            server.serve_forever()
-            os._exit(1)  # the embedder died: exit so launchd restarts the whole daemon
+            try:
+                server.serve_forever()
+            finally:  # a return or a raise alike: exit so launchd restarts the whole daemon
+                os._exit(1)
 
         threading.Thread(target=embed, daemon=True).start()
+        interrupted = False
         try:
             image_search_service.serve(int(options[IMAGE_SEARCH_OPTION]))
         except KeyboardInterrupt:
-            pass
+            interrupted = True
         finally:
             server.server_close()
+            if not interrupted:  # the 8768 service ended or raised: take the embedder down too
+                os._exit(1)
         return 0
     try:
         server.serve_forever()
