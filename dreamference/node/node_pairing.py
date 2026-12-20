@@ -74,6 +74,7 @@ WINDOWS_SHELL_ANSWERS: Final = (NOT_A_COMMAND, NOT_A_STATEMENT_SEPARATOR, NOT_PA
 # `~/.local/bin/ragon` only, and a non-login ssh shell does not have that folder on its PATH), so its
 # pairing runs the launcher's own `node id` / `node authorize` by full path. Only a machine that
 # says it is Darwin is asked: a Linux node without `ragon-admin` is not a node to pair this way.
+DARWIN: Final[str] = "Darwin"
 MAC_ADMIN: Final[str] = "$HOME/.local/bin/ragon"
 # What a POSIX shell prints for the missing `ragon-admin` path (bash, zsh, dash).
 MISSING_COMMAND_ANSWERS: Final = ("no such file or directory", "command not found")
@@ -815,7 +816,37 @@ class NodePairing:
         Returns:
             bool: True for Darwin.
         """
-        return (uname_output or "").strip() == "Darwin"
+        return (uname_output or "").strip() == DARWIN
+
+    @classmethod
+    def other_platform_answer(
+        cls, session: "FleetSession", answer: subprocess.CompletedProcess, admin: str
+    ) -> tuple[subprocess.CompletedProcess, str]:
+        """Asks a Windows or a Mac node again after the Linux `node id` failed.
+
+        Args:
+            session: An open `FleetSession`.
+            answer: The failed answer of the Linux command.
+            admin: The Linux admin path.
+
+        Returns:
+            tuple[subprocess.CompletedProcess, str]: The answer and the admin path to use; the inputs when neither
+            platform answered.
+        """
+        if cls.windows_shell_answered(answer.stderr):
+            # A Windows node (its shell does not know the Linux path or `&&`): one command, its
+            # `node id` printing the id and the host name. A Linux node that failed is not asked again.
+            windows = session.run(f"{WINDOWS_ADMIN} node id")
+            if windows.returncode == 0:
+                return windows, WINDOWS_ADMIN
+        elif cls.admin_missing(answer.stderr):
+            # A Mac node: no ragon-admin, but the launcher answers `node id` and `node authorize`.
+            # Only a machine that says it is Darwin is asked; a Linux node that failed is not.
+            if cls.is_darwin(session.run("uname -s").stdout):
+                mac = session.run(f"{MAC_ADMIN} node id && hostname")
+                if mac.returncode == 0:
+                    return mac, MAC_ADMIN
+        return answer, admin
 
     @classmethod
     def pair_over_session(cls, session: "FleetSession") -> dict[str, Any] | None:
@@ -835,19 +866,8 @@ class NodePairing:
 
         answer = session.run(f"{REMOTE_ADMIN} node id && hostname")
         admin = REMOTE_ADMIN
-        if answer.returncode != 0 and cls.windows_shell_answered(answer.stderr):
-            # A Windows node (its shell does not know the Linux path or `&&`): one command, its
-            # `node id` printing the id and the host name. A Linux node that failed is not asked again.
-            windows = session.run(f"{WINDOWS_ADMIN} node id")
-            if windows.returncode == 0:
-                answer, admin = windows, WINDOWS_ADMIN
-        elif answer.returncode != 0 and cls.admin_missing(answer.stderr):
-            # A Mac node: no ragon-admin, but the launcher answers `node id` and `node authorize`.
-            # Only a machine that says it is Darwin is asked; a Linux node that failed is not.
-            if cls.is_darwin(session.run("uname -s").stdout):
-                mac = session.run(f"{MAC_ADMIN} node id && hostname")
-                if mac.returncode == 0:
-                    answer, admin = mac, MAC_ADMIN
+        if answer.returncode != 0:
+            answer, admin = cls.other_platform_answer(session, answer, admin)
         lines = answer.stdout.split()
         if (
             answer.returncode != 0
