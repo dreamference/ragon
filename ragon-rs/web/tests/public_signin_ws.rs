@@ -3,9 +3,10 @@
 //! with `public_front::SessionAuth`, as the startup wiring serves it) is held to its session. It
 //! closes when the session ends here (sign-out, an ended session in the list, the admin's end),
 //! when a periodic check finds it barred (`deny`), ended at the primary or unconfirmed, and when
-//! either lifetime passes, idle or not; a message after the end is never dispatched; an account
-//! holds five sockets (the sixth closes the oldest) and a message is at most 1 MiB. Stand-ins only:
-//! an accounts seam in memory, an app-server on a Unix socket; no network, no certificate.
+//! either lifetime passes, idle or not; a message after the end is never dispatched; a turn the tab
+//! started is interrupted when the session ends; an account holds five sockets (the sixth closes
+//! the oldest) and a message is at most 1 MiB. Stand-ins only: an accounts seam in memory, an
+//! app-server on a Unix socket; no network, no certificate.
 
 use std::net::IpAddr;
 use std::net::SocketAddr;
@@ -45,6 +46,8 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tower::ServiceExt;
 
 const NAME: &str = "node.example.org";
+/// The id of the stand-in app-server's `thread/start` that starts a turn.
+const TURN_OPENER: u64 = 70;
 
 struct Scratch(PathBuf);
 
@@ -123,7 +126,9 @@ async fn env(tag: &str, sessions: public_session::Config, check_ms: u64) -> Env 
         ..Config::for_test(&dir.0, dir.0.join("home"), 3100)
     };
     let server = Server::new(config).unwrap();
-    // A stand-in app-server: every frame it gets goes to the test.
+    // A stand-in app-server: every frame it gets goes to the test. A `thread/start` with id
+    // [`TURN_OPENER`] starts a turn at once (`turn/started`, thread `th-70`, turn `turn-70`), and a
+    // `turn/interrupt` is answered.
     let socket = server.config.socket.clone();
     std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
     let listener = ragon_web_server::app_server::TestListener::bind(&socket).unwrap();
@@ -132,9 +137,21 @@ async fn env(tag: &str, sessions: public_session::Config, check_ms: u64) -> Env 
         while let Ok(stream) = listener.accept().await {
             let frames = frames.clone();
             tokio::spawn(async move {
-                let mut websocket = tokio_tungstenite::accept_async(stream).await.unwrap();
-                while let Some(Ok(Message::Text(text))) = websocket.next().await {
-                    let _ = frames.send(serde_json::from_str(text.as_str()).unwrap());
+                let (mut to_tab, mut from_tab) = tokio_tungstenite::accept_async(stream).await.unwrap().split();
+                while let Some(Ok(Message::Text(text))) = from_tab.next().await {
+                    let frame: Value = serde_json::from_str(text.as_str()).unwrap();
+                    let reply = match frame["method"].as_str() {
+                        Some("thread/start") if frame["id"] == TURN_OPENER => Some(json!({
+                            "method": "turn/started",
+                            "params": { "threadId": format!("th-{TURN_OPENER}"), "turn": { "id": format!("turn-{TURN_OPENER}") } },
+                        })),
+                        Some("turn/interrupt") => Some(json!({ "id": frame["id"], "result": {} })),
+                        _ => None,
+                    };
+                    let _ = frames.send(frame);
+                    if let Some(reply) = reply {
+                        let _ = to_tab.send(Message::Text(reply.to_string().into())).await;
+                    }
                 }
             });
         }
@@ -390,4 +407,29 @@ async fn a_message_over_one_mebibyte_closes_the_socket() {
     // Over it: the socket closes, nothing answered.
     let pad = "x".repeat((1 << 20) + 1);
     assert!(tab.call(json!({ "type": "work/airgapped", "pad": pad })).await.is_none(), "a message over 1 MiB was taken");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_the_tab_started_is_interrupted_when_the_session_ends() {
+    // The app-server keeps a turn running when a connection closes: closing the socket alone would
+    // leave a denied session's turn at work. The tab interrupts what it heard start.
+    let mut env = env("interrupt", public_session::Config::default(), 100).await;
+    let (id, _, csrf) = env.session("ann");
+    let mut tab = env.tab(&id, &csrf).await.unwrap();
+    assert!(tab.call(json!({ "type": "work/start" })).await.unwrap().get("error").is_none());
+    let opener = json!({ "type": "work/send", "message": { "id": TURN_OPENER, "method": "thread/start", "params": { "cwd": "/work/repo" } } });
+    tab.call(opener).await.expect("answered while signed in");
+    let frame = tokio::time::timeout(Duration::from_secs(10), env.received.recv()).await.unwrap().unwrap();
+    assert_eq!(frame["id"], TURN_OPENER, "{frame}");
+    // The turn's start reaches the tab before the session ends.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    env.primary.set(|p| p.barred = true);
+    assert!(tab.closed_within(3).await, "the denied session's socket stayed open");
+    let frame = tokio::time::timeout(Duration::from_secs(5), env.received.recv())
+        .await
+        .expect("the running turn was not interrupted")
+        .unwrap();
+    assert_eq!(frame["method"], "turn/interrupt", "{frame}");
+    assert_eq!(frame["params"]["threadId"], format!("th-{TURN_OPENER}"), "{frame}");
+    assert_eq!(frame["params"]["turnId"], format!("turn-{TURN_OPENER}"), "{frame}");
 }

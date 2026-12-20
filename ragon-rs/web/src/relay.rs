@@ -101,6 +101,9 @@ pub struct Shared {
     pub places: Mutex<HashMap<String, PathBuf>>,
     /// Turn starters by request id, so failed turn/start responses can record a busy notice.
     pub turn_start_threads: Mutex<HashMap<String, String>>,
+    /// The turn running in each thread this tab's connection heard start (`turn/started` until
+    /// `turn/completed`): interrupted when an internet session's tab closes on the session's end.
+    pub running_turns: Mutex<HashMap<String, String>>,
     /// Whether this tab is a phone bridge's (a `signal-*` device). Only a bridge may hear a phone
     /// thread's `automation_update`: it asks the phone for YES before it answers.
     pub bridge: bool,
@@ -122,6 +125,7 @@ impl Shared {
             repo_openers: Mutex::new(HashMap::new()),
             places: Mutex::new(HashMap::new()),
             turn_start_threads: Mutex::new(HashMap::new()),
+            running_turns: Mutex::new(HashMap::new()),
             bridge: false,
         }
     }
@@ -326,6 +330,9 @@ pub async fn run_tab_held(
     }
     if session_ended {
         let _ = stop.send(());
+        // The session's access ends with it: a turn its tab started is not left running on the
+        // app-server (which keeps a turn going when a connection closes).
+        tab.interrupt_running_turns().await;
     }
     tab.close(false).await;
     stderr_task.abort();
@@ -530,6 +537,23 @@ impl Tab {
     }
 
     /// Closes this tab's connection; the server itself goes on for other tabs and other clients.
+    /// Asks the app-server to interrupt every turn this tab heard start and not complete, and waits
+    /// (at most 2 s) for its answers, so the requests are written before the connection closes.
+    async fn interrupt_running_turns(&self) {
+        let Some(tx) = &self.upstream_tx else { return };
+        let running: Vec<(String, String)> = self.shared.running_turns.lock().unwrap_or_else(|p| p.into_inner()).drain().collect();
+        if running.is_empty() {
+            return;
+        }
+        for (thread_id, turn_id) in &running {
+            send_interrupt(&self.shared, tx, thread_id, turn_id);
+        }
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while tokio::time::Instant::now() < deadline && !self.shared.internal_ids.lock().unwrap_or_else(|p| p.into_inner()).is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
     async fn close(&mut self, announce: bool) {
         if let Some(tx) = self.upstream_tx.take() {
             let _ = tx.send(UpstreamMessage::Close(None));
@@ -720,6 +744,16 @@ pub fn handle_notification_repo_limits(
     let Some(params) = params else { return };
     if let Some(thread_id) = params.get("threadId").and_then(Value::as_str) {
         server.chat_repos.note_tab_thread(shared.tab_id, thread_id);
+        let mut running = shared.running_turns.lock().unwrap_or_else(|p| p.into_inner());
+        match (method, params.pointer("/turn/id").and_then(Value::as_str)) {
+            ("turn/started", Some(turn_id)) => {
+                running.insert(thread_id.to_string(), turn_id.to_string());
+            }
+            ("turn/completed" | "thread/closed", _) => {
+                running.remove(thread_id);
+            }
+            _ => {}
+        }
     }
     match method {
         "turn/started" => {
