@@ -34,6 +34,7 @@ class PsiGuardUnit:
             "--collect",
             "--quiet",
             sys.executable,
+            "-u",
             "-m",
             "dreamference.vllm_server.psi_watchdog",
             container_name,

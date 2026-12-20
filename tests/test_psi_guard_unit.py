@@ -24,7 +24,7 @@ def test_start_replaces_a_stale_unit_then_runs_the_watchdog_module(monkeypatch):
     assert calls[0] == ["systemctl", "--user", "stop", PSI_GUARD_UNIT]
     assert calls[1][:2] == ["systemd-run", "--user"]
     assert f"--unit={PSI_GUARD_UNIT}" in calls[1]
-    assert calls[1][-1] == "c1"
+    assert calls[1][-4:] == ["-u", "-m", "dreamference.vllm_server.psi_watchdog", "c1"]
 
 
 def test_start_reports_a_failed_systemd_run(monkeypatch):
