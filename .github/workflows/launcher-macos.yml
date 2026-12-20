@@ -15,6 +15,7 @@ on:
     paths:
       - "ragon-rs/**"
       - "codex-patches/**"
+      - "contracts/ragon-rs-automations/v1/**"
       - "codex"
       - ".gitmodules"
       - "dreamference/runner/**"
