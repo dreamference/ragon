@@ -420,12 +420,29 @@ fn listing(adverts: &[Advert], in_use: Option<&Node>) -> String {
     text
 }
 
-/// §6.4's message for a browse that found nothing.
+/// §6.4's message for a browse that found nothing, for the role installed here: a node-capable
+/// install is told how to start a node, a client install (no ragon-admin) only how to name one.
 pub fn none_found_message() -> String {
-    "No Ragon node found on this network.\n\
-     - On a GB10: ragon-admin server start, then ragon-admin node enable\n\
-     - Or name one by its address: ragon node use <address>"
-        .to_string()
+    none_found_text(runner_here())
+}
+
+/// Whether ragon-admin is installed on this machine (a node, or the node half of an install).
+fn runner_here() -> bool {
+    crate::night::runner_present()
+}
+
+fn none_found_text(has_admin: bool) -> String {
+    if has_admin {
+        "No Ragon node found on this network.\n\
+         - On a GB10: ragon-admin server start, then ragon-admin node enable\n\
+         - Or name one by its address: ragon node use <address>"
+            .to_string()
+    } else {
+        "No Ragon node found on this network.\n\
+         - Ask the node's owner for its address, then: ragon node use <address>\n\
+         - To run a node here, install with --role node."
+            .to_string()
+    }
 }
 
 /// What a node's advertised state and its model port's answer mean together (§6.4). `Ok` carries
@@ -2163,9 +2180,17 @@ mod tests {
     #[test]
     fn none_found_and_none_remembered_is_its_own_case() {
         assert_eq!(resolve(&Inputs::default(), &Fixed::new(Vec::new())), Resolution::NoneFound);
-        let message = none_found_message();
+        let message = none_found_text(true);
         assert!(message.starts_with("No Ragon node found on this network."));
         assert!(message.contains("ragon-admin node enable") && message.contains("ragon node use <address>"));
+    }
+
+    #[test]
+    fn a_client_install_is_not_told_to_run_ragon_admin() {
+        let message = none_found_text(false);
+        assert!(message.starts_with("No Ragon node found on this network."));
+        assert!(!message.contains("ragon-admin"), "{message}");
+        assert!(message.contains("ragon node use <address>") && message.contains("--role node"));
     }
 
     #[test]
