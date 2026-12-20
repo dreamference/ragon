@@ -138,6 +138,9 @@ pub fn tls_config(ca_pem: &str) -> Result<Arc<rustls::ClientConfig>, String> {
 /// add `Content-Length` and the blank line. None for a head that is not HTTP/1.x in origin form.
 pub fn rewrite_head(head: &str, host: &str, port: u16) -> Option<(String, String, String)> {
     let mut lines = head.split("\r\n");
+    if lines.clone().any(|line| line.contains(['\r', '\n'])) {
+        return None;
+    }
     let request = lines.next()?;
     let mut parts = request.split(' ');
     let (method, path, version) = (parts.next()?, parts.next()?, parts.next()?);
@@ -424,6 +427,14 @@ mod tests {
         assert!(out.ends_with("Authorization: Bearer t\r\n") && !out.ends_with("\r\n\r\n"));
         assert_eq!(rewrite_head("GET http://x/ HTTP/1.1", "h", 1), None, "absolute form is no route");
         assert_eq!(rewrite_head("GET / SPDY/3", "h", 1), None);
+    }
+
+    #[test]
+    fn rewrite_head_requires_paired_line_endings() {
+        for ending in ["\r", "\n"] {
+            let head = format!("GET / HTTP/1.1\r\n{ending}");
+            assert!(rewrite_head(&head, "primary.test", 443).is_none(), "{ending:?}");
+        }
     }
 
     #[test]
