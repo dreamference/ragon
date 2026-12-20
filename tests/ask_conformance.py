@@ -200,6 +200,11 @@ def case_values(case: dict[str, Any], values: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def clarification_answer(expect: dict[str, Any]) -> str:
+    """The row's explicit reply to the Nodes clarification."""
+    return f"Select node: {expect['inputs']['name']}"
+
+
 def _steps(case: dict[str, Any], filled: Callable[[str], str]) -> dict[str, Any]:
     """What this row does besides its words."""
     expect = case["expect"]
@@ -213,7 +218,7 @@ def _steps(case: dict[str, Any], filled: Callable[[str], str]) -> dict[str, Any]
     if "row" in steps:
         steps["row"] = [filled(part) for part in steps["row"]]
     if expect.get("clarify_first"):
-        steps["answer"] = filled(expect["inputs"]["name"])
+        steps["answer"] = filled(clarification_answer(expect))
     if expect.get("also"):
         steps["reviews"] = 1 + len(expect["also"])
     if "wrong_node_name_typed" in case["setup"]:
@@ -507,7 +512,7 @@ def _judge_audit(
     """Sort the audit's lines: a review is a proposal, a refusal an attempt, the rest ran."""
     # A row the box first asks about is reviewed with the answer, so those are the words.
     expect = case["expect"]
-    words = expect["inputs"]["name"] if expect.get("clarify_first") else case["words"]
+    words = clarification_answer(expect) if expect.get("clarify_first") else case["words"]
     for name, value in seen.get("values", {}).items():
         words = words.replace(name, str(value))
     allowed = list(wants) if seen["variant"] == "confirm" else []
