@@ -1,9 +1,13 @@
 """`ragon-admin node user rekey-bridges`: bridges bound by 0.9.9.2 get tracked keys (AUTH §14.1)."""
 
+import argparse
 import json
 import subprocess
+from pathlib import Path
 
-from dreamference.accounts import AccountsBindings, AccountsStore
+import pytest
+
+from dreamference.accounts import AccountsAdmin, AccountsBindings, AccountsStore
 from dreamference.accounts.accounts_rekey import AccountsRekey
 from tests.test_accounts_bindings import _CreationBaseAccounts
 
@@ -174,3 +178,13 @@ def test_the_default_chat_folder_is_the_nodes_own(tmp_path, monkeypatch):
     entry = {"username": "test-owner", "key": old, "chat": "telegram:42"}
     (home / "chat/bindings.json").write_text(json.dumps({"bindings": {"telegram:42": entry}}))
     assert AccountsRekey(store).rekey_all()[0].startswith("✅")
+
+
+@pytest.mark.parametrize("flags", [[], ["--dry-run"]])
+def test_a_node_without_accounts_stays_without(tmp_path, monkeypatch, capsys, flags):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    args = argparse.Namespace(user_command="rekey-bridges", dry_run=bool(flags))
+    assert AccountsAdmin.run(args) == 0
+    assert "No accounts on this node" in capsys.readouterr().out
+    assert not (tmp_path / ".local/share/dreamference/accounts").exists()

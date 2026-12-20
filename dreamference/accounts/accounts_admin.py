@@ -39,6 +39,7 @@ CREATION_REFUSED_CLI: Final[str] = (
     " their account (`ragon-admin node sso mode` shows the policy)."
 )
 STAMP: Final[str] = "%Y-%m-%d %H:%M"
+CMD_REKEY: Final[str] = "rekey-bridges"
 COMMANDS: Final[tuple[str, ...]] = (
     "list",
     "add",
@@ -247,10 +248,18 @@ class AccountsAdmin:
                 f" `ragon-admin node user {command}` on the primary."
             )
             return 1
-        store = store or AccountsStore()
+        # Opening the store creates it, and a node with an accounts file calls itself a primary:
+        # re-keying bridges on a node that has none opens nothing.
+        if store is None and not (
+            command == CMD_REKEY and not AccountsStore.default_path().exists()
+        ):
+            store = AccountsStore()
         handler = getattr(cls, f"_do_{command.replace('-', '_')}")
         try:
-            handler(args, store)
+            if store is None:
+                cls._say("No accounts on this node: no bridge binding to re-issue.")
+            else:
+                handler(args, store)
         except AccountsError as error:
             cls._say(f"❌ {error}")
             return 1
