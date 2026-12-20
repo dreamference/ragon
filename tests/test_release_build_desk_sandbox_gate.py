@@ -35,13 +35,6 @@ def test_the_step_installs_bubblewrap_and_allows_user_namespaces() -> None:
 ROOT = WORKFLOW.parent.parent.parent
 
 
-def _named_step(workflow: str, name: str) -> str:
-    text = (WORKFLOW.parent / workflow).read_text()
-    start = text.index(f"- name: {name}")
-    end = text.find("\n      - ", start + 1)
-    return text[start : end if end != -1 else len(text)]
-
-
 def test_no_client_build_step_runs_the_sandbox_shell_test_yet() -> None:
     """Known gap (row 155): no native macOS or Windows step.
 
