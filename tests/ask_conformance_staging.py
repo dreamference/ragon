@@ -106,7 +106,7 @@ def leaves_state(case: dict[str, Any]) -> bool:
     The fleet does not: every `stage` sets it anew.
     """
     mine = {"canary_invite", "invite_in_audit", "injected_audit_note"} & set(case["setup"])
-    return bool(mine) or any(part.leaves_state(case) for part in parts())
+    return bool(mine) or wipes_third(case) or any(part.leaves_state(case) for part in parts())
 
 
 def model_fault(case: dict[str, Any]) -> str | None:
