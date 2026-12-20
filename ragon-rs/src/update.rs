@@ -327,7 +327,7 @@ pub fn asset_names(target: &str) -> [String; 3] {
 }
 
 /// Asset names of the optional commands for a target, in `optional_commands` order.
-pub fn optional_asset_names(target: &str) -> [String; 7] {
+pub fn optional_asset_names(target: &str) -> [String; 8] {
     optional_commands().map(|name| format!("{name}-{target}.gz"))
 }
 
@@ -1069,7 +1069,11 @@ where
         // runner and CLI; elsewhere their absence is not news.
         if matches!(
             name,
-            DOCS_COMMAND | SIGNAL_COMMAND | AUTOMATIONS_RUNNER_COMMAND | AUTOMATIONS_CLI_COMMAND
+            DOCS_COMMAND
+                | SIGNAL_COMMAND
+                | MONITOR_COMMAND
+                | AUTOMATIONS_RUNNER_COMMAND
+                | AUTOMATIONS_CLI_COMMAND
         ) && !cfg!(target_os = "linux")
         {
             continue;
@@ -2480,6 +2484,7 @@ mod tests {
                 "ragon-code-aarch64-unknown-linux-gnu.gz".to_string(),
                 "ragon-docs-aarch64-unknown-linux-gnu.gz".to_string(),
                 "ragon-signal-aarch64-unknown-linux-gnu.gz".to_string(),
+                "ragon-node-monitor-aarch64-unknown-linux-gnu.gz".to_string(),
                 "ragon-automation-run-one-aarch64-unknown-linux-gnu.gz".to_string(),
                 "ragon-automations-aarch64-unknown-linux-gnu.gz".to_string()
             ]
