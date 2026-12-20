@@ -585,5 +585,7 @@ def built_service():
 def test_the_built_service_answers_every_recorded_case(built_service, case):
     endpoint = sc.SearchEndpoint(built_service)
     pacer = sc.SearchPacer(live=False)
-    status, body, got = sc.paced_request(pacer, endpoint.base("search"), case, endpoint.headers(case))
+    status, body, got = sc.paced_request(
+        pacer, endpoint.base("search"), case, endpoint.headers(case)
+    )
     assert sc.case_errors(case, status, body, got) == []

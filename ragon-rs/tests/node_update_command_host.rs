@@ -8,6 +8,10 @@
 //! "running" marker in the state folder, and answering `server status` only when a loopback
 //! `/v1/models` and a canary completion both answer); called any other way it runs the tests.
 
+#[cfg(test)]
+#[macro_use]
+extern crate ragon_test_home_macros;
+
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};

@@ -15,8 +15,7 @@ from pathlib import Path
 from dreamference.admin.runner import AdminRunner
 
 FIXTURE = (
-    Path(__file__).resolve().parent.parent
-    / "desktop/ui/src/admin/pages/contract.fixture.json"
+    Path(__file__).resolve().parent.parent / "desktop/ui/src/admin/pages/contract.fixture.json"
 )
 
 
@@ -88,13 +87,22 @@ def _forge(monkeypatch) -> tuple[dict, dict]:
         "all",
         classmethod(
             lambda cls: [
-                {"full_name": "owner/alpha", "name": "alpha", "private": False,
-                 "archived": False, "mirror": False},
+                {
+                    "full_name": "owner/alpha",
+                    "name": "alpha",
+                    "private": False,
+                    "archived": False,
+                    "mirror": False,
+                },
             ]
         ),
     )
-    status = AdminRunner.run({"action": "forge.status", "inputs": {}}, platform="linux", airgapped=False)
-    storage = AdminRunner.run({"action": "forge.storage", "inputs": {}}, platform="linux", airgapped=False)
+    status = AdminRunner.run(
+        {"action": "forge.status", "inputs": {}}, platform="linux", airgapped=False
+    )
+    storage = AdminRunner.run(
+        {"action": "forge.storage", "inputs": {}}, platform="linux", airgapped=False
+    )
     return status, storage
 
 
