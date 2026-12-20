@@ -301,3 +301,48 @@ def test_rpath_dependencies_resolve_inside_the_bundle(tmp_path):
         met.check_dependency("x", "@rpath/outside.dylib", ext, ["@loader_path/../../../../../.."], root)
     with pytest.raises(SystemExit, match="still loads"):
         met.check_dependency("x", "/opt/homebrew/lib/libz.dylib", ext, rp, root)
+
+
+OTOOL_L_DYLIB = """libitcl.dylib:
+Load command 3
+          cmd LC_ID_DYLIB
+      cmdsize 48
+         name libitcl4.3.8.dylib (offset 24)
+Load command 12
+          cmd LC_LOAD_DYLIB
+      cmdsize 56
+         name /usr/lib/libSystem.B.dylib (offset 24)
+Load command 13
+          cmd LC_LOAD_WEAK_DYLIB
+      cmdsize 56
+         name @rpath/libtcl9.0.dylib (offset 24)
+libitcl.dylib (architecture x86_64):
+Load command 12
+          cmd LC_LOAD_DYLIB
+      cmdsize 56
+         name /usr/lib/libSystem.B.dylib (offset 24)
+"""
+
+
+def test_a_sidecar_dylibs_own_id_is_not_a_dependency():
+    assert met.parse_otool_load_commands(OTOOL_L_DYLIB) == [
+        "/usr/lib/libSystem.B.dylib",
+        "@rpath/libtcl9.0.dylib",
+    ]
+
+
+def test_every_sidecar_macho_is_signed_before_packing(tmp_path, monkeypatch):
+    stage = tmp_path / "stage"
+    lib = stage / "sidecars/python/lib"
+    lib.mkdir(parents=True)
+    (lib / "etree.so").write_bytes(b"\xcf\xfa\xed\xfe" + b"\0" * 12)
+    (lib / "link.so").symlink_to("etree.so")
+    (lib / "x.py").write_text("import os\n")
+    calls = []
+    monkeypatch.setattr(met, "run", lambda cmd, cwd=None: calls.append(cmd) or "")
+    signed = met.sign_sidecars(stage, "ID", "kc")
+    assert signed == [lib / "etree.so"]
+    assert calls == [met.codesign_cmd(lib / "etree.so", "ID", "kc")]
+    calls.clear()
+    met.sign_sidecars(stage)
+    assert calls == [["codesign", "--force", "--sign", "-", str(lib / "etree.so")]]

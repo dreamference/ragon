@@ -274,3 +274,20 @@ def test_the_packer_is_given_the_sidecar_runtime():
     # Row 11: without --sidecars the tarball had no sidecars/ and Mac nodes lost all three daemons.
     assert "--sidecars sidecars-bundle" in step("Build and pack the engine")["run"]
     assert "python/bin/python3" in step("Sidecar runtime")["run"]
+
+
+def test_the_sidecar_runtime_is_produced_before_the_packer_runs():
+    names = [s.get("name") for s in steps()]
+    produce = names.index("Sidecar runtime")
+    assert produce < names.index("Build and pack the engine")
+    run = step("Sidecar runtime")["run"]
+    assert "scripts/mac_sidecars_bundle.py build --out sidecars-bundle" in run
+    pack = step("Build and pack the engine")["run"]
+    assert "--sidecars sidecars-bundle" in pack and "mac_engine_tarball.py build" in pack
+
+
+def test_the_engine_build_comment_sits_beside_the_engine_build():
+    lines = (Path(__file__).resolve().parent.parent / ".github/workflows/mac-engine.yml").read_text().splitlines()
+    build = next(i for i, l in enumerate(lines) if "name: Build and pack the engine" in l)
+    assert lines[build - 1].lstrip().startswith("#")
+    assert "Builds the Metal ragon-serve" in "\n".join(lines[build - 3 : build])
