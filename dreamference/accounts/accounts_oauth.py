@@ -132,7 +132,8 @@ ADMIN_KEY_NAME: Final[re.Pattern[str]] = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 KEY_HASH: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{64}")
 KEY_PATH: Final[re.Pattern[str]] = re.compile(r"^/ragon/v1/users/me/keys/([^/]+)$")
 # A self-minted key's name: the characters `/apikey` sends (slash.rs `name_ok`), no escaping.
-KEY_NAME: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+# A name made only of dots is refused: browsers normalise `.` and `..` out of the revoke path.
+KEY_NAME: Final[re.Pattern[str]] = re.compile(r"^(?!\.+$)[A-Za-z0-9._-]{1,64}$")
 DEFAULT_KEY_NAME: Final[str] = "default"
 # Parameter names that carry a credential: never accepted in a URL (§10).
 SECRET_PARAMS: Final[frozenset[str]] = frozenset(

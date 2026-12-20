@@ -298,6 +298,9 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
+      # The window's protocol types against the ragon this build compiled, patches included.
+      - name: Desktop protocol types match the app-server
+        run: scripts/ci/desktop_protocol_drift.sh desktop/electron/resources/ragon
       # Work's UI (desktop/ui), bundled into the app by its Vite build; its tests need no Electron.
       - name: Work window frontend
         working-directory: desktop/ui
@@ -320,6 +323,11 @@ jobs:
           npm run make
           # Again, now that the bundles exist: no credential string in the preload or Work's page.
           npx vitest run src/credentials.test.ts
+      # The account and local-index calls against the ragon this build bundles, not a stand-in script
+      # (fake-tests audit rows 102, 104): a field renamed in `ragon login status --json` fails here.
+      - name: Desktop calls against the bundled ragon
+        working-directory: desktop/electron
+        run: RAGON_REAL_BIN="$PWD/resources/ragon" npx vitest run src/real-ragon.test.ts
       # The fresh-machine check of the app install: unpack the .deb the way install.sh does (per
       # user, `dpkg-deb -x`, nothing system-wide), put `ragon-app` on PATH as the installer's link
       # does, and have it answer `--version` with the version this build carries.
@@ -335,6 +343,20 @@ jobs:
           echo "ragon-app --version: $answer"
           # The first line is `<product> <version>` (desktop/electron/src/version.ts).
           case "$answer" in "Ragon "*) ;; *) echo "ragon-app did not answer with its version"; exit 1 ;; esac
+      # The installed .deb as a person has it: its postinst's AppArmor profile, the real Chromium
+      # sandbox (no --no-sandbox), a virtual display, the bundled ragon. `RAGON_APP_AUDIT` runs the
+      # app's hidden session and quits 0 only when the window's page mounted and shook hands with the
+      # bundled `ragon app-server` (desktop/electron/src/audit.ts): a crash at start, a refused sandbox,
+      # a broken app:// bundle or a missing binary fails here (fake-tests audit rows 96, 97).
+      - name: Installed app starts, mounts its window and reaches ragon
+        run: |
+          deb=$(ls "$PWD"/desktop/electron/out/make/deb/*/*.deb | head -1)
+          sudo apt-get install -y xvfb "$deb"
+          scratch=$(mktemp -d)
+          mkdir -p "$scratch/.ragon"
+          HOME="$scratch" CODEX_HOME="$scratch/.ragon" RAGON_APP_AUDIT=12 ELECTRON_ENABLE_LOGGING=1 \
+            timeout 120 xvfb-run -a ragon-app 2>&1 | tee "$scratch/out.log"
+          test "${PIPESTATUS[0]}" -eq 0
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: desktop-bundles
