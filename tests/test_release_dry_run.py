@@ -59,9 +59,9 @@ def granted(data: dict[Any, Any]) -> list[dict[str, str]]:
 
 def test_the_release_keeps_only_its_own_jobs_and_calls_the_shared_build() -> None:
     jobs = workflow("release.yml")["jobs"]
-    assert set(jobs) == {"validate", "mac-clients", "build", "release"}
+    assert set(jobs) == {"validate", "mac-clients", "build", "suites", "release"}
     assert jobs["build"]["uses"] == "./.github/workflows/release-build.yml"
-    assert jobs["release"]["needs"] == ["validate", "build", "mac-clients"]
+    assert jobs["release"]["needs"] == ["validate", "build", "mac-clients", "suites"]
     assert "needs.build.result == 'success'" in jobs["release"]["if"]
     # Every input the release dispatch takes for its builds reaches the shared workflow.
     inputs = trigger(workflow("release.yml"))["workflow_dispatch"]["inputs"]
@@ -161,7 +161,7 @@ def test_a_scheduled_run_is_skipped_when_main_has_not_moved() -> None:
 
 def test_the_report_opens_updates_and_closes_one_issue() -> None:
     report = workflow("release-dry-run.yml")["jobs"]["report"]
-    assert report["needs"] == ["gate", "build"]
+    assert report["needs"] == ["gate", "build", "suites"]
     assert report["if"].startswith("${{ !cancelled()")
     assert report["env"]["TITLE"] == "Release dry run failing"
     run = str(report["steps"][0]["run"])

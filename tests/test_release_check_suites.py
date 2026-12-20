@@ -67,3 +67,14 @@ def test_the_workflow_runs_the_script_on_a_node_and_never_for_a_pull_request() -
     assert any("release_check_suites.py" in s.get("run", "") for s in job["steps"])
     assert not any(s.get("continue-on-error") for s in job["steps"])
     assert data["jobs"]["not-armed"]["steps"][0]["run"].rstrip().endswith("exit 1")
+
+
+def test_the_release_and_the_dry_run_call_the_suites_and_need_them_to_pass() -> None:
+    release = yaml.safe_load((ROOT / ".github" / "workflows" / "release.yml").read_text())["jobs"]
+    dry = yaml.safe_load((ROOT / ".github" / "workflows" / "release-dry-run.yml").read_text())["jobs"]
+    for jobs in (release, dry):
+        assert jobs["suites"]["uses"] == "./.github/workflows/release-check-suites.yml"
+    assert "suites" in release["release"]["needs"]
+    assert "needs.suites.result == 'success'" in release["release"]["if"]
+    assert "suites" in dry["report"]["needs"]
+    assert "needs.suites.result == 'success'" in dry["report"]["env"]["PASSED"]

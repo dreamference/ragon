@@ -101,11 +101,19 @@ jobs:
       windows_x64_runner: ${{ inputs.windows_x64_runner || 'box' }}
       macos_runner: ${{ inputs.macos_runner || 'mac' }}
 
+  # The env-gated conformance suites on the release node; a skip or an unarmed node fails the dry run.
+  suites:
+    needs: [gate, build]
+    if: ${{ needs.gate.outputs.run == 'true' }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/release-check-suites.yml
+
   # One issue for a failing dry run, found by its exact title: opened on the first failure, its body
   # replaced (and a comment added, so watchers hear of it) on each failure after, closed by the
   # next success. A skipped or cancelled run leaves it as it is.
   report:
-    needs: [gate, build]
+    needs: [gate, build, suites]
     if: ${{ !cancelled() && (needs.gate.result != 'success' || needs.gate.outputs.run == 'true') }}
     runs-on: ubuntu-latest
     permissions:
@@ -114,7 +122,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      PASSED: ${{ needs.gate.result == 'success' && needs.build.result == 'success' }}
+      PASSED: ${{ needs.gate.result == 'success' && needs.build.result == 'success' && needs.suites.result == 'success' }}
       TITLE: Release dry run failing
     steps:
       - name: Open, update or close the issue
