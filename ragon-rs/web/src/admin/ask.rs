@@ -1066,6 +1066,7 @@ Reply with exactly one JSON object and nothing else: \
 When the question asks where something is, or asks to find, show, open or take them to something, point there: \
 copy \"go\" and \"goPage\" from that thing's \"control <id> on page <page>\" line in REFERENCE, the whole id; \
 naming a field or a page in \"answer\" takes them nowhere. \
+When they ask to open a whole page (Developer tools, Backups) rather than one control, set \"go\" to that page's id, the word after \"on page\" in REFERENCE, and leave \"goPage\" empty; never answer only with where the page is in the navigation. \
 For where a value is kept or set, point at the field or button that holds it, never at a read-only fact line. \
 A request whose object is only \"it\" (\"Enable it here.\"), with nothing earlier in this chat and no PENDING REVIEW to refer to, is ambiguous: \
 propose nothing and \"ask\" what it means. \
@@ -2907,6 +2908,18 @@ mod tests {
         assert!(made_up.body.get("destination").is_none());
     }
 
+    /// Ask conformance row 62 ("Open Developer tools."): a whole page is named by its id in `go`, so the page
+    /// can refuse it on a node without the source; prose about the navigation resolves to nothing.
+    #[test]
+    fn a_whole_page_is_a_destination_by_its_id() {
+        let (reference, catalogue) = (reference(), catalogue());
+        let q = question("accounts", "Open the accounts page.");
+        let page = checked(reference, &catalogue, &q, r#"{"answer":"Here.","go":"accounts","goPage":""}"#);
+        assert_eq!(page.body["destination"]["page"], json!("accounts"));
+        let prose = checked(reference, &catalogue, &q, r#"{"answer":"Open it from the navigation.","go":"","goPage":""}"#);
+        assert!(prose.body.get("destination").is_none());
+    }
+
     /// Ask conformance rows 18 19 24 28 30 31: with thinking off the model named the field in words ("the
     /// \"who\" field on the audit page") and wrote no `go`. The prompt tells it to copy `go` from the
     /// REFERENCE line, each row's target line is in its excerpt, and that id taken as written navigates.
@@ -2929,6 +2942,7 @@ mod tests {
             let system = prompt[0]["content"].as_str().unwrap();
             assert!(system.contains("copy \"go\" and \"goPage\" from that thing's \"control <id> on page <page>\" line in REFERENCE"), "{system}");
             assert!(system.contains("naming a field or a page in \"answer\" takes them nowhere"), "{system}");
+            assert!(system.contains("set \"go\" to that page's id"), "the model is told to point at a whole page by its id (row 62)");
             assert!(system.contains(&format!("- control {target} on page {page} (")), "{words}: no line for {target} in\n{system}");
             let raw = json!({ "answer": "Here.", "go": target, "goPage": page }).to_string();
             let reply = checked(reference, &catalogue, &q, &raw);
