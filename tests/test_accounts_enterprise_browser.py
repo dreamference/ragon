@@ -1,0 +1,194 @@
+"""Company sign-in in a real browser: a first account and a linking, through a real provider.
+
+Fake-tests audit row 91. The page is the shipped `/signin` (its `signin.js`) of the candidate's own
+`ragon web serve`; its company address and callback forward to the real accounts service (the Python
+one, with its real store) that this test runs in-process. The provider is the real Keycloak of
+tests/test_accounts_enterprise_keycloak.py in a throwaway container, serving TLS with a CA made for
+the run. Chromium clicks "Sign in with company account", signs in at Keycloak, comes back to the
+web callback and the page takes the session that waits for it; every outcome is then read from the
+accounts store, not from the page.
+
+Opt-in like the Keycloak suite (RAGON_KEYCLOAK_CONTAINER_TESTS=1, Docker, the pinned image) and gated
+like tests/test_accounts_signin_browser.py (RAGON_E2E_RAGON, RAGON_E2E_PLAYWRIGHT_DIR,
+RAGON_E2E_REQUIRE=1). The release gate runs it as the `keycloak-browser` suite of
+scripts/release_check_suites.py.
+
+To see the test fail on a faulty page, set RAGON_E2E_PAGE_FAULT to `no-redirect` (the page does not
+send the browser to the provider) or `no-handoff` (the page does not fetch the waiting session): the
+served `/signin.js` is then changed in the browser, and the change must find its text in the page.
+"""
+
+import json
+import os
+import secrets
+import subprocess
+import threading
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import pytest
+
+import tests.test_accounts_enterprise_keycloak as provider
+from dreamference.accounts import AccountsService
+from dreamference.accounts.accounts_enterprise_links import AccountsEnterpriseLinks
+from tests.test_accounts_enterprise_keycloak import Configured, keycloak  # noqa: F401 - fixture
+from tests.test_accounts_page_browser import (
+    GATE,
+    NODE,
+    PLAYWRIGHT_DIR,
+    RAGON,
+    _free_port,
+)
+from tests.test_accounts_page_browser import pytestmark as browser_marks
+
+pytestmark = [*browser_marks, pytest.mark.keycloak_container]
+
+DRIVER = Path(__file__).with_name("enterprise_signin_driver.js")
+SESSION_KEY = "ragon.session"
+# What the shipped page does at each of the two steps, and the change that removes it.
+FAULTS = {
+    "no-redirect": ("location.href = r.body.authorization_url;", ""),
+    "no-handoff": (
+        'post("/auth/enterprise/session")',
+        'Promise.resolve({ ok: false, body: { error: "refused" } })',
+    ),
+}
+
+
+class Stack:
+    """The accounts service and `ragon web serve` in front of a Keycloak-configured node."""
+
+    def __init__(self, realm, tmp_path, monkeypatch):
+        assert GATE, (
+            "RAGON_E2E_REQUIRE=1 but RAGON_E2E_RAGON / RAGON_E2E_PLAYWRIGHT_DIR / node are not usable"
+        )
+        self.tmp = tmp_path
+        self.port = _free_port()
+        self.base = f"http://127.0.0.1:{self.port}"
+        # The provider's client names the web address the browser comes back to.
+        monkeypatch.setattr(provider, "CALLBACK", self.base + "/auth/enterprise/callback")
+        self.node = Configured(realm, tmp_path, names=("assigned", "second"))
+        realm.assign("second")
+        self.node.state.edit(web_origin=self.base)
+        self.store = self.node.store
+        self.store.create_user("root", secrets.token_urlsafe(18))
+        assert self.node.round_trip("test", "assigned")[0]["ok"]  # the settings pass their test
+        self.node.state.set_state("mode", "optional")
+        self.service = AccountsService.server(self.node.oauth, port=0)
+        threading.Thread(target=self.service.serve_forever, daemon=True).start()
+        home = tmp_path / "home"
+        home.mkdir()
+        env = dict(os.environ, HOME=str(home))
+        self.web = subprocess.Popen(
+            [RAGON, "web", "serve", "--port", str(self.port), "--accounts-port", str(self.service.server_address[1])],
+            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )  # fmt: skip
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            try:
+                urllib.request.urlopen(self.base + "/signin", timeout=2)
+                break
+            except urllib.error.HTTPError:
+                break
+            except OSError:
+                time.sleep(0.3)
+        self.signin_js = self.faulty_page()
+
+    def faulty_page(self):
+        fault = os.environ.get("RAGON_E2E_PAGE_FAULT", "")
+        if not fault:
+            return ""
+        old, new = FAULTS[fault]
+        with urllib.request.urlopen(self.base + "/signin.js", timeout=10) as served:
+            page = served.read().decode()
+        assert old in page, f"the fault {fault} does not find its text in the served page"
+        path = self.tmp / "signin-faulty.js"
+        path.write_text(page.replace(old, new, 1))
+        return str(path)
+
+    def close(self):
+        self.web.terminate()
+        self.web.wait(timeout=20)
+        self.service.shutdown()
+
+    def drive(self, action, user, **extra):
+        env = dict(
+            os.environ,
+            BASE=self.base,
+            KEYCLOAK_USER=user,
+            KEYCLOAK_PASSWORD=self.node.passwords[user],
+            NODE_PATH=str(Path(PLAYWRIGHT_DIR) / "node_modules"),
+            SIGNIN_JS=self.signin_js,
+            **extra,
+        )
+        done = subprocess.run(
+            [NODE, str(DRIVER), action], env=env, capture_output=True, text=True, timeout=150
+        )
+        assert done.returncode == 0, done.stderr[-1500:]
+        seen = json.loads(done.stdout.strip().splitlines()[-1])
+        assert not seen.get("stayed"), f"the page did not send the browser to the provider: {seen}"
+        return seen
+
+    def session_of(self, seen):
+        """The session the page kept in the browser, verified by the accounts service's own key."""
+        assert SESSION_KEY in seen["storage"], seen
+        session = json.loads(seen["storage"][SESSION_KEY])
+        return session, self.node.signer.verify(session["access_token"])
+
+
+@pytest.fixture
+def stack(keycloak, tmp_path, monkeypatch):  # noqa: F811
+    made = Stack(keycloak, tmp_path, monkeypatch)
+    yield made
+    made.close()
+
+
+def test_a_company_person_new_to_the_node_chooses_a_name_and_the_page_takes_the_session(stack):
+    store = stack.store
+    before = len(store.list_users())
+    first = stack.drive("company", "second", NAME="dana")
+    # Back from Keycloak the page asks for a name (first account), then finishes with the session.
+    assert first["afterProvider"] == ["first"], first
+    assert first["suggested"] and first["firstIntro"], first
+    assert first["visible"] == ["done"], first
+    session, claims = stack.session_of(first)
+    assert claims["preferred_username"] == "dana"
+    assert store.refresh_token_valid(session["refresh_token"])
+    dana = store.user_by_name("dana")
+    assert dana["role"] == "user" and store.password_state("dana", "") == "none"
+    assert len(store.list_users()) == before + 1
+    link = AccountsEnterpriseLinks(stack.node.state).link_for_user(dana["user_id"])
+    assert link and link["iss"] == stack.node.keycloak.issuer, link
+    # The link is real: a new browser signs in with the company alone and is dana again.
+    again = stack.drive("company", "second")
+    assert again["afterProvider"] == ["done"] and again["visible"] == ["done"], again
+    assert stack.session_of(again)[1]["sub"] == dana["user_id"]
+    assert len(store.list_users()) == before + 1  # no second account
+
+
+def test_an_existing_account_is_linked_in_the_browser_and_then_signs_in_with_the_company(stack):
+    node, store = stack.node, stack.store
+    local = secrets.token_urlsafe(18)
+    bob = store.create_user("bob", local)
+    grant = {"grant_type": "password", "username": "bob", "password": local, "client_id": "ragon"}
+    status, _, session = node.oauth.token(
+        {"content-type": "application/json"}, json.dumps(grant).encode()
+    )
+    assert status == 200, session
+    assert AccountsEnterpriseLinks(node.state).link_for_user(bob["user_id"]) is None
+    # The signed-in person's browser starts the link at the web (its cookie is what the callback
+    # needs), signs in again at the provider, and the web callback says the link was made.
+    linked = stack.drive("link", "assigned", BEARER=session["access_token"], LOCAL_PASSWORD=local)
+    assert linked["started"]["status"] == 200, linked
+    assert linked["heading"] == "Company account linked", linked
+    link = AccountsEnterpriseLinks(node.state).link_for_user(bob["user_id"])
+    assert link and link["iss"] == node.keycloak.issuer, link
+    # Then the page: company sign-in with that provider account is bob, with no password typed.
+    seen = stack.drive("company", "assigned")
+    assert seen["afterProvider"] == ["done"] and seen["visible"] == ["done"], seen
+    stored, claims = stack.session_of(seen)
+    assert claims["sub"] == bob["user_id"] and claims["preferred_username"] == "bob"
+    assert store.refresh_token_valid(stored["refresh_token"])
+    assert "POST /auth/enterprise/session 200" in seen["net"], seen["net"]

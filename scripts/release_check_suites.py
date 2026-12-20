@@ -70,6 +70,12 @@ SUITES: tuple[Suite, ...] = (
         ("tests/test_accounts_enterprise_keycloak.py",),
         sets={"RAGON_KEYCLOAK_CONTAINER_TESTS": "1"},
     ),
+    Suite(
+        "keycloak-browser",
+        ("tests/test_accounts_enterprise_browser.py",),
+        needs=("RAGON_E2E_RAGON", "RAGON_E2E_PLAYWRIGHT_DIR"),
+        sets={"RAGON_KEYCLOAK_CONTAINER_TESTS": "1", "RAGON_E2E_REQUIRE": "1"},
+    ),
     Suite("forge-private", ("tests/test_forge_private.py",), sets={"RAGON_FORGE_CONTAINER_TESTS": "1"}),
     Suite("desktop-parity", ("tests/test_desktop_parity.py",), needs=("RAGON_T9_BINARY",)),
     Suite(
