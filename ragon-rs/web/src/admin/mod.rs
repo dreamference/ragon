@@ -3300,7 +3300,10 @@ async fn run(
                         }
                         let expired = admin.clock.now().saturating_sub(ticket.created) >= ask_actions::TICKET_LIFETIME;
                         let stale_picks = ask_actions::live_picks(catalogue, &action, &inputs, parts.fleet.as_ref(), &target_node).as_ref() != Some(&ticket.picked_nodes);
-                        if expired || ticket.risk != risk || ticket.target != target_node || ticket.target_name != target_name || stale_picks {
+                        // A later answer, a discard or another confirm ended the review this ticket was
+                        // issued from: the ticket ends with it (x2-secrev-1473 round 4).
+                        let superseded = ticket.review.as_deref().is_some_and(|from| !admin.conversations.holds_review(&session, &caller.user_id, from));
+                        if expired || superseded || ticket.risk != risk || ticket.target != target_node || ticket.target_name != target_name || stale_picks {
                             admin.ask().burn(&caller.user_id, id);
                             return refuse_with_selected(selected_owned.as_deref(), StatusCode::CONFLICT, text::ASK_STALE, "ask: stale review", json!({ "refused": "ask_stale" }));
                         }
@@ -3682,7 +3685,10 @@ async fn run(
             let mut desk = admin.ask();
             let target_current = fleet.reviewed_node(&ticket.target).is_some_and(|node| node.name == ticket.target_name)
                 && (ticket.node == ticket.target || fleet.reviewed_node(&ticket.node).is_some());
-            stale = !authorized || !target_current
+            // The review a spent ticket came from must still be the conversation's, and ends here: it never
+            // issues a second ticket.
+            let current = ticket.review.as_deref().is_none_or(|from| admin.conversations.holds_review(&session, &caller.user_id, from));
+            stale = !authorized || !target_current || !current
                 || (is_accounts_action(&action) && fleet.primary().as_ref() != Some(&ticket.target))
                 || (action == "fleet.run" && ask_actions::resolve_fleet_members(server, fleet, &inputs).as_ref().ok() != Some(&ticket.members))
                 || (action != "fleet.run" && ask_actions::list_members(server, fleet, &ticket.picked_nodes).as_ref().ok() != Some(&ticket.members))
@@ -3693,7 +3699,11 @@ async fn run(
                 desk.burn(&caller.user_id, id);
                 false
             } else {
-                desk.spend(&caller.user_id, id, &nonce)
+                let spent = desk.spend(&caller.user_id, id, &nonce);
+                if spent && let Some(from) = ticket.review.as_deref() {
+                    admin.conversations.drop_review_id(&session, &caller.user_id, from);
+                }
+                spent
             }
         }
         None => true,
