@@ -46,7 +46,9 @@ import ask_conformance_evidence as evidence  # noqa: E402
 import ask_conformance_staging as staging  # noqa: E402
 
 # Checked against the node unless staging sets it (ask_conformance_stage_a writes the switch).
-FORGE_WAIT_S = 30.0
+# The first forge.on in a fresh rig container pulls the pinned forge image (about a minute) before
+# the unit starts: a shorter wait judged row 41 on a forge that was still on its way.
+FORGE_WAIT_S = 240.0
 FORGE_POLL_S = 0.5
 FORGE_CLOCK = time.monotonic
 FORGE_SLEEP = time.sleep

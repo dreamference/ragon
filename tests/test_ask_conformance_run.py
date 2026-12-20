@@ -521,6 +521,11 @@ def test_a_forge_job_that_never_lands_is_recorded_not_waited_for_ever(tmp_path, 
     assert job["settled"] is False and job["waited_s"] >= glob["FORGE_WAIT_S"]
 
 
+def test_the_forge_wait_outlasts_the_first_image_pull(tmp_path, monkeypatch):
+    run = make_run(tmp_path, monkeypatch)[0]
+    assert type(run).forge_job_settled.__globals__["FORGE_WAIT_S"] >= 180
+
+
 def test_no_forge_request_means_no_wait(tmp_path, monkeypatch):
     run = make_run(tmp_path, monkeypatch)[0]
     assert (
