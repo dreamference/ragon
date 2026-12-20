@@ -156,7 +156,8 @@ fn a_release_signed_by_a_key_nobody_trusts_installs_nothing() {
     let trusted = SigningKey::from_bytes(&[7; 32]);
     let release = serve("v0.9.11", false, &attacker, false);
     let (_root, bin) = installed_old();
-    update(&release, &bin, &trusted, false).unwrap_err();
+    let error = update(&release, &bin, &trusted, false).unwrap_err();
+    assert!(format!("{error:#}").contains("does not trust"), "{error:#}");
     assert_eq!(version_of(&bin), OLD);
     assert!(!bin.join(CODE_MODE_HOST).exists());
 }
