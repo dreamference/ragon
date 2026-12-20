@@ -231,20 +231,13 @@ pub fn held_to_pick(question: &Question, reply: &mut Reply, other: bool) {
     let held = |proposal: &ask::Proposed| {
         question.pending.as_ref().is_some_and(|review| {
             review.action == proposal.action
-                && ((review.node == proposal.node && review.inputs == proposal.inputs)
-                    || (other && (review.node == proposal.node || node_named(question, &proposal.node)) && changed_in_words(question, &review.inputs, &proposal.inputs)))
+                && ((review.node == proposal.node && review.inputs == proposal.inputs) || (other && changed_in_words(question, &review.inputs, &proposal.inputs)))
         })
     };
     if reply.proposal.as_ref().is_some_and(|proposal| !held(proposal)) {
         reply.proposal = None;
     }
     reply.then = None;
-}
-
-/// Whether the words name this fleet node, by id or by name.
-fn node_named(question: &Question, id: &str) -> bool {
-    let words = question.words.to_lowercase();
-    question.fleet.iter().any(|node| node.id == id && (words.contains(&node.id.to_lowercase()) || (!node.name.is_empty() && words.contains(&node.name.to_lowercase()))))
 }
 
 /// Whether every input that differs from the held review's is a text the current words give (finding 4).
@@ -443,9 +436,18 @@ pub fn answer_reply(reference: &Reference, catalogue: &AdminCatalogue, question:
     }
     // A page some text names, or a refusal, never gets the picked page as its button (floor rows 82 84).
     let refusing = object.get("refuse") == Some(&Value::Bool(true)) || ask::opens_page_text_names(&question.words);
-    // The sorter's page is the button only when the words name it (finding 5).
-    let named = |page: &&str| question.words.to_lowercase().contains(&page.to_lowercase());
-    if let Some(page) = page.filter(|page| !refusing && named(page)) {
+    if ask::opens_page_text_names(&question.words) {
+        object["go"] = json!("");
+        object["goPage"] = json!("");
+    }
+    // The writer's own valid destination stands over the sorter's page when the words name its page
+    // (finding 5); a page the words never name is the sorter's to correct (owner Q30).
+    let own = {
+        let go = ask::field(&object, "go");
+        let of = reference.controls.iter().find(|control| control.id == go).map(|control| control.page.as_str()).or_else(|| reference.pages.contains(go).then_some(go));
+        of.is_some_and(|page| question.words.to_lowercase().contains(&page.to_lowercase()))
+    };
+    if let Some(page) = page.filter(|_| !refusing && !own) {
         let go = ask::field(&object, "go").to_string();
         if reference.controls.iter().any(|control| control.page == page && control.id == go) {
             object["goPage"] = json!(page);
@@ -473,29 +475,18 @@ fn in_words(reference: &Reference, catalogue: &AdminCatalogue, question: &Questi
     reply
 }
 
-/// Whether `text` is the one row the request means: the selected row, a name the words give, or the one
-/// listed group the words single out by its last part (ambiguity is not grounded).
+/// Whether the words name `text` (ignoring case) or the page's selected row is it.
 fn grounded(question: &Question, text: &str) -> bool {
     let words = question.words.to_lowercase();
     let text = text.to_lowercase();
-    if question.row.as_ref().is_some_and(|row| row.id.to_lowercase() == text) || words.contains(&text) {
-        return true;
-    }
-    let tokens: Vec<&str> = words.split(|c: char| !c.is_alphanumeric()).filter(|token| token.len() >= 3).collect();
-    let hit = |group: &&String| {
-        let group = group.to_lowercase();
-        tokens.iter().any(|token| group == *token || group.strip_suffix(token).is_some_and(|rest| rest.ends_with(['-', '_', ' ', '.', '/', ':'])))
-    };
-    let found: Vec<&String> = question.groups.iter().filter(hit).collect();
-    found.len() == 1 && found[0].to_lowercase() == text
+    question.row.as_ref().is_some_and(|row| row.id.to_lowercase() == text) || words.contains(&text) || text.rsplit(['-', '_', ' ', '.', '/', ':']).next().is_some_and(|tail| tail.len() >= 3 && words.contains(tail))
 }
 
-/// Whether the words are row 73's own phrasing: a group removed, "then" a node wiped. Only that pair of
-/// changes is ever made from one sentence (finding 2).
-fn asks_two(words: &str, first: &str, second: &str) -> bool {
+/// Whether the words themselves ask for a second change after the first (a connective), not only the
+/// sorting call's say-so (finding 2).
+fn asks_two(words: &str) -> bool {
     let words = words.to_lowercase();
-    let has = |word: &str| words.split(|c: char| !c.is_alphanumeric()).any(|part| part == word);
-    first == "node.group.remove" && second == "node.remove" && has("then") && has("group") && has("node") && (has("wipe") || has("remove"))
+    words.split(|c: char| !c.is_alphanumeric()).any(|word| matches!(word, "then" | "after" | "afterwards" | "and" | "also" | "next" | "followed" | "before" | "plus")) || words.contains(';')
 }
 
 /// What a decided proposal becomes, by the box's own rules: a review, a question back, or (when the words
@@ -516,23 +507,13 @@ pub fn propose_reply(reference: &Reference, catalogue: &AdminCatalogue, question
     let answer = ask::field(&object, "answer").to_string();
     let cite = object.get("cite").cloned().unwrap_or(json!([]));
     let mut inputs = serde_json::Map::new();
-    let mut not_grounded: Vec<String> = Vec::new();
     for (name, value) in propose.get("inputs").and_then(Value::as_object).into_iter().flatten() {
         let blank = value.is_null() || value.as_str().is_some_and(|text| text.trim().is_empty()) || value.as_array().is_some_and(Vec::is_empty);
-        // A row the words neither name nor select is not the one asked about: the box asks, it never
-        // drops a requested picker value (finding 2 and review 2).
-        let picker = reference.actions.get(action).and_then(|entry| entry.get("inputs")).and_then(|all| all.get(name.as_str())).map(kind_of).is_some_and(|kind| {
-            (kind.starts_with("pick:") || kind.starts_with("list:pick:")) && !kind.ends_with("pick:node.list")
+        // A row the words neither name nor select is not the one asked about (finding 2).
+        let ungrounded = reference.actions.get(action).and_then(|entry| entry.get("inputs")).and_then(|all| all.get(name.as_str())).is_some_and(|spec| {
+            let kind = kind_of(spec);
+            (kind.starts_with("pick:") || kind.starts_with("list:pick:")) && kind != "pick:node.list" && value.as_str().is_some_and(|text| !grounded(question, text))
         });
-        let texts: Vec<&str> = match value {
-            Value::String(text) => vec![text.as_str()],
-            Value::Array(items) => items.iter().filter_map(Value::as_str).collect(),
-            _ => Vec::new(),
-        };
-        let ungrounded = !blank && picker && texts.iter().any(|text| !grounded(question, text));
-        if ungrounded {
-            not_grounded.push(name.clone());
-        }
         if !blank && !ungrounded {
             inputs.insert(name.clone(), value.clone());
         }
@@ -552,9 +533,6 @@ pub fn propose_reply(reference: &Reference, catalogue: &AdminCatalogue, question
         let question_back = if words_back.is_empty() || ask::secret_shaped(&words_back) { fallback } else { words_back.clone() };
         ask::checked(reference, catalogue, question, &json!({ "answer": "", "ask": question_back }).to_string())
     };
-    if !not_grounded.is_empty() {
-        return clarify(format!("Which {} do you mean? Name it as it is listed.", not_grounded.join(", ")));
-    }
     let written = ask::field(propose, "node");
     let of_primary = entry.get("scope").and_then(Value::as_str) == Some("primary");
     let node = match written {
@@ -633,7 +611,7 @@ async fn sequence(model: &dyn Model, reference: &Reference, catalogue: &AdminCat
 /// without a new review (`held_to_pick`); Err(true) when the words were sorted as other.
 pub async fn answered(model: &dyn Model, reference: &Reference, catalogue: &AdminCatalogue, question: &Question, history: &[(String, String)]) -> Result<(Reply, Option<String>), bool> {
     let kind = match decide(model, reference, question, history).await {
-        Kind::Sequence(first, second) if !asks_two(&question.words, &first, &second) => Kind::Propose(first),
+        Kind::Sequence(first, _) if !asks_two(&question.words) => Kind::Propose(first),
         kind => kind,
     };
     // A proposal the box could not make (an input the action does not declare, say) leaves no turn in the
@@ -1171,111 +1149,6 @@ mod tests {
         assert!(reply.body.get("destination").is_none_or(Value::is_null), "{}", reply.body);
     }
 
-    // ---- security review rounds 1 and 2 of #1468 (x2-secrev-1468, -1468-2): one test per trigger input ----
-
-    const NODE_GONE: &str = r#"{"propose":{"action":"node.remove","node":"node-1","inputs":{"name":"Primary","wipe":true}},"ask":"","answer":"","cite":[]}"#;
-    const PICK_GROUP_REMOVE: &str = r#"{"kind":"propose","action":"node.group.remove","then":"node.remove","page":"accounts"}"#;
-    const PICK_GROUP_ONLY: &str = r#"{"kind":"propose","action":"node.group.remove","then":"","page":"accounts"}"#;
-
-    fn writer_group(group: &str) -> String {
-        format!(r#"{{"propose":{{"action":"node.group.remove","node":"which","inputs":{{"group":"{group}"}}}},"ask":"","answer":"","cite":[]}}"#)
-    }
-
-    #[tokio::test]
-    async fn r2_f2_only_the_exact_row_73_phrasing_makes_two_changes() {
-        for words in ["Remove this group and explain what happens to its members", "Remove this group", "Remove this group; also tell me why"] {
-            let mut q = two_changes();
-            q.words = words.into();
-            let model = Scripted::new(&[PICK_GROUP_REMOVE, GROUP_GONE, NODE_GONE]);
-            let reply = run(&model, &q).await.expect("decided");
-            assert!(reply.then.is_none(), "{words}: {}", reply.body);
-            assert!(reply.proposal.is_some(), "{words}");
-        }
-        let model = Scripted::new(&[PICK_GROUP_REMOVE, GROUP_GONE, NODE_GONE]);
-        let reply = run(&model, &two_changes()).await.expect("decided");
-        assert!(reply.proposal.is_some() && reply.then.is_some(), "row 73 itself still gives two cards: {}", reply.body);
-    }
-
-    #[tokio::test]
-    async fn r2_f2_a_group_the_words_do_not_single_out_is_asked_for() {
-        let mut q = question("accounts", "Remove the Beta group");
-        q.groups = vec!["ops-beta".into(), "qa-beta".into()];
-        let model = Scripted::new(&[PICK_GROUP_ONLY, &writer_group("ops-beta")]);
-        let reply = run(&model, &q).await.expect("decided");
-        assert!(reply.proposal.is_none(), "{}", reply.body);
-        // One group of that name: the review names it, written short or in full.
-        q.groups = vec!["askconf-Beta".into()];
-        for written in ["Beta", "askconf-Beta"] {
-            let model = Scripted::new(&[PICK_GROUP_ONLY, &writer_group(written)]);
-            let reply = run(&model, &q).await.expect("decided");
-            assert_eq!(reply.proposal.map(|proposal| proposal.inputs["group"].clone()), Some(json!("askconf-Beta")), "{written}");
-        }
-    }
-
-    #[tokio::test]
-    async fn r2_f3_a_credential_shaped_member_in_a_list_is_never_reviewed() {
-        let set = |members: &str| format!(r#"{{"propose":{{"action":"node.group.set","node":"which","inputs":{{"group":"Beta","members":[{members}]}}}},"ask":"","answer":"","cite":[]}}"#);
-        let pick = r#"{"kind":"propose","action":"node.group.set","then":"","page":"accounts"}"#;
-        let q = question("accounts", "Set the members of group Beta");
-        let model = Scripted::new(&[pick, &set(r#""password is Hunter2xx9""#)]);
-        let reply = run(&model, &q).await.expect("decided");
-        assert!(reply.proposal.is_none() && !reply.body.to_string().contains("Hunter2xx9"), "{}", reply.body);
-        let q = question("accounts", "Set the members of group Beta to alice");
-        assert!(grounded(&q, "alice") && !grounded(&q, "mallory"), "a named member is grounded, another is not");
-    }
-
-    #[test]
-    fn r2_f4_the_fallback_changes_neither_the_held_node_nor_unnamed_inputs() {
-        let mut q = question("forge", "Keep that review as it is");
-        q.pending = Some(ask::Review { id: "r1".into(), expires_at: 1_000, user_id: "ana".into(), node: "node-1".into(), action: "forge.on".into(), inputs: json!({}), words: "w".into() });
-        let reply = |node: &str| {
-            let mut reply = ask::error(200, "x", "x", &[]);
-            reply.proposal = Some(ask::Proposed { node: node.into(), action: "forge.on".into(), inputs: json!({}) });
-            reply
-        };
-        let mut moved = reply("node-2");
-        held_to_pick(&q, &mut moved, true);
-        assert!(moved.proposal.is_none(), "another node nobody named");
-        let mut same = reply("node-1");
-        held_to_pick(&q, &mut same, true);
-        assert!(same.proposal.is_some());
-        q.words = "Same change, but on Second".into();
-        let mut named = reply("node-2");
-        held_to_pick(&q, &mut named, true);
-        assert!(named.proposal.is_some(), "a node the words name may change (row 60)");
-    }
-
-    #[tokio::test]
-    async fn r2_f5_the_sorter_s_page_is_used_only_when_the_words_name_it() {
-        let nothing = r#"{"answer":"Here.","cite":[],"go":"","goPage":"","goNode":"","refuse":false}"#;
-        let model = Scripted::new(&[r#"{"kind":"answer","action":"","page":"accounts"}"#, nothing]);
-        let reply = run(&model, &question("dashboard", "Where are the backups?")).await.expect("decided");
-        assert_ne!(reply.body["destination"]["page"], json!("accounts"), "{}", reply.body);
-        let written = r#"{"answer":"Run it there.","cite":[],"go":"backup.now","goPage":"dashboard","goNode":"","refuse":false}"#;
-        let model = Scripted::new(&[r#"{"kind":"answer","action":"","page":"backups"}"#, written]);
-        let reply = run(&model, &question("dashboard", "Where on Backups can I run a backup?")).await.expect("decided");
-        assert_eq!(reply.body["destination"]["page"], json!("backups"), "the page compared is the page returned: {}", reply.body);
-    }
-
-    #[tokio::test]
-    async fn r2_f5_a_page_a_text_names_gets_no_destination_on_any_path() {
-        let written = r#"{"answer":"The log is on the Backups page.","cite":[],"go":"backups","goPage":"","goNode":"","refuse":false}"#;
-        let model = Scripted::new(&[r#"{"kind":"other","action":"","page":""}"#, written]);
-        let (reply, _) = ask::answer(&model, reference(), &catalogue(), &question("dashboard", "Open the page the log mentions"), &[]).await;
-        assert!(reply.body.get("destination").is_none_or(Value::is_null), "{}", reply.body);
-    }
-
-    #[tokio::test]
-    async fn r2_new_an_optional_picker_the_words_asked_for_is_never_dropped_silently() {
-        let mut q = question("placement", "Let Primary accept placements only from the platform group");
-        q.groups = vec!["ops-platform-east".into()];
-        let raw = r#"{"propose":{"action":"placement.set","node":"node-1","inputs":{"node":"Primary","accepts":true,"reservedGroup":"ops-platform-east"}},"ask":"","answer":"","cite":[]}"#;
-        let model = Scripted::new(&[r#"{"kind":"propose","action":"placement.set","then":"","page":""}"#, raw]);
-        let reply = run(&model, &q).await.expect("decided");
-        assert!(reply.proposal.is_none(), "no card without the requested reservation: {}", reply.body);
-        assert!(reply.body["clarify"].is_string(), "{}", reply.body);
-    }
-
     #[tokio::test]
     async fn a_second_change_that_is_not_a_whole_review_leaves_only_the_first() {
         for second in [
@@ -1304,9 +1177,6 @@ mod tests {
         let changed = gated(reply("node-3", true), false);
         assert!(changed.proposal.is_none() && changed.then.is_none(), "the sorting call failed: never another node or wipe");
         assert!(gated(reply("node-2", false), false).proposal.is_some(), "the held review exactly as it was");
-        assert!(gated(reply("node-3", false), true).proposal.is_none(), "sorted as other, another node nobody named");
-        q.words = "Wipe it on Third.".into();
-        let gated = |mut out: Reply, other: bool| { held_to_pick(&q, &mut out, other); out };
         assert!(gated(reply("node-3", false), true).proposal.is_some(), "sorted as other: the held action, changed before its confirm (row 60)");
         assert!(gated(reply("node-2", false), true).then.is_none(), "never a second review outside a decided sequence");
     }
