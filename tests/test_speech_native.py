@@ -85,21 +85,43 @@ def test_health(served):
 
 
 @pytest.mark.parametrize(
-    ("body", "content_type", "expected"),
+    ("body", "content_type", "status", "shape"),
     [
-        (b"{}", "application/json", "expected multipart"),
-        (multipart("b0", b"", "audio/webm"), "multipart/form-data; boundary=b0", "empty recording"),
+        (b"{}", "application/json", 422, [["body", "file"], ["body", "model"]]),
+        (multipart("b0", b"", "audio/webm"), "multipart/form-data; boundary=b0", 415, "decode"),
         (
             b'--b0\r\nContent-Disposition: form-data; name="model"\r\n\r\nx\r\n--b0--\r\n',
             "multipart/form-data; boundary=b0",
-            "no file part",
+            422,
+            [["body", "file"]],
         ),
     ],
 )
-def test_bad_requests_are_400(served, body, content_type, expected):
-    status, answer = post(served(StandInTranscriber()), body, content_type)
-    assert status == 400
-    assert expected in answer["error"]
+def test_bad_requests_answer_the_sc11_contract(served, body, content_type, status, shape):
+    """The Linux speech server's answers (`cases.json` SC11): 422 and 415, each with `detail`."""
+    got, answer = post(served(StandInTranscriber()), body, content_type)
+    assert got == status
+    if shape == "decode":
+        assert answer == {"detail": "Failed to decode audio. The provided file type is not supported."}
+    else:
+        assert [i["loc"] for i in answer["detail"]] == shape
+        assert all(i["type"] == "missing" for i in answer["detail"])
+
+
+def test_the_dictionary_prompt_reaches_the_model(served):
+    heard = []
+
+    class Listening:
+        def transcribe(self, audio, media, prompt=""):
+            heard.append(prompt)
+            return "ok"
+
+    body = multipart("b0", b"audio", "audio/wav")
+    body = (
+        b'--b0\r\nContent-Disposition: form-data; name="prompt"\r\n\r\nRagon, Qwen\r\n' + body
+    )
+    status, _ = post(served(Listening()), body, "multipart/form-data; boundary=b0")
+    assert (status, heard) == (200, ["Ragon, Qwen"])
 
 
 def test_unknown_path_is_404(served):
@@ -109,7 +131,7 @@ def test_unknown_path_is_404(served):
 
 def test_a_failing_model_answers_503_with_the_reason_and_the_server_lives(served):
     class Broken:
-        def transcribe(self, audio, media):
+        def transcribe(self, audio, media, prompt=""):
             raise SpeechUnavailable("the speech model could not be loaded: disk")
 
     base = served(Broken())
@@ -123,7 +145,7 @@ def test_a_failing_model_answers_503_with_the_reason_and_the_server_lives(served
 
 def test_an_unexpected_decoder_error_is_503_not_a_crash(served):
     class Crashes:
-        def transcribe(self, audio, media):
+        def transcribe(self, audio, media, prompt=""):
             raise ValueError("bad frame")
 
     status, answer = post(
@@ -257,7 +279,7 @@ def test_busy_speech_server_refuses_second_upload(served):
     calls = []
 
     class Blocking:
-        def transcribe(self, audio, media):
+        def transcribe(self, audio, media, prompt=""):
             calls.append(audio)
             if len(calls) == 1:
                 entered.set()
