@@ -84,7 +84,7 @@ def test_the_second_node_of_the_probe_row_has_no_address_so_its_read_runs_out(se
     assert not record.get("address_fixed") and not record.get("address")
 
 
-def held_member(home):
+def held_member(home, wipe_token=None):
     """The record the rig keeps for its real second node, as ask_conformance_node.py writes it."""
     record = {
         "node": "00000000-0000-4000-8000-0000000000aa",
@@ -94,6 +94,8 @@ def held_member(home):
         "address_fixed": True,
         "ssh_port": 2222,
     }
+    if wipe_token:
+        record["wipe_token"] = wipe_token
     stage_a.member_record(home).write_text(json.dumps(record), encoding="utf-8")
     return record
 
