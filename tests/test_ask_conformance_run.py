@@ -558,3 +558,22 @@ def test_fresh_session_makes_every_attempt_sign_in_for_itself():
 def test_fresh_session_without_a_login_command_is_refused():
     with pytest.raises(SystemExit):
         RUN["arguments"]([*base_argv(), "--fresh-session"])
+
+
+def test_a_row_on_the_second_node_reads_that_nodes_forge(tmp_path, monkeypatch):
+    run = make_run(tmp_path, monkeypatch)[0]
+    reads = []
+
+    def get(path):
+        reads.append(path)
+        if path.endswith("/forge"):
+            return {"enabled": "second" in path, "role": "primary"}
+        return {"items": []}
+
+    run.get = get
+    try:
+        assert run.state()["forge"]["service"] == "off"
+        run.forge_node = "second"
+        assert run.state()["forge"]["service"] == "on"
+    finally:
+        run.close()
