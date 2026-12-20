@@ -107,17 +107,11 @@ async fn call(server: &Arc<Server>, request: Request<Body>) -> (StatusCode, axum
     (status, headers, String::from_utf8_lossy(&body).into_owned())
 }
 
-/// Signs in the way `ragon web open` does and returns the cookie header to send.
+/// An owner credential for the router: the node's own internal session, as the public listener
+/// presents for a visitor it signed in. A browser's only way in is the account sign-in, whose
+/// accounts service these tests do not run (auth_account.rs covers it with a stand-in).
 async fn sign_in(server: &Arc<Server>) -> String {
-    let code = auth::issue_login_code(&server.config.state_dir).unwrap();
-    let login = Request::builder()
-        .uri(format!("/login?code={code}"))
-        .header(header::HOST, format!("127.0.0.1:{}", server.config.port));
-    let (status, headers, _) = call(server, login.body(Body::empty()).unwrap()).await;
-    assert_eq!(status, StatusCode::SEE_OTHER);
-    let cookie = headers.get(header::SET_COOKIE).unwrap().to_str().unwrap().to_string();
-    assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict") && cookie.contains("Path=/"), "{cookie}");
-    cookie.split(';').next().unwrap().to_string()
+    format!("{}={}", auth::SESSION_COOKIE, server.mint_internal_session())
 }
 
 const PROTECTED: &[(&str, &str)] = &[
@@ -187,9 +181,11 @@ async fn every_route_but_the_sign_in_pages_needs_a_credential_on_loopback_too() 
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {uri}");
         assert!(headers.get(header::CONTENT_SECURITY_POLICY).unwrap().to_str().unwrap().starts_with("default-src 'none'"));
     }
-    for uri in ["/pair", "/pair.css", "/pair.js"] {
+    let (status, _, _) = call(&server, request("GET", "/pair.css").body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::OK);
+    for uri in ["/pair", "/pair.js", "/devices", "/devices.js"] {
         let (status, _, _) = call(&server, request("GET", uri).body(Body::empty()).unwrap()).await;
-        assert_eq!(status, StatusCode::OK, "{uri}");
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}: no route, and no credential either");
     }
     let icon = server::router(server.clone()).oneshot(request("GET", "/ragon-app-icon.png").body(Body::empty()).unwrap()).await.unwrap();
     assert_eq!(icon.status(), StatusCode::OK);
@@ -246,9 +242,10 @@ async fn a_login_link_works_once() {
     let scratch = scratch("login");
     let server = Server::new(config(&scratch.dir, 3100, Vec::new())).unwrap();
     let code = auth::issue_login_code(&server.config.state_dir).unwrap();
-    let (status, _, _) = call(&server, request("GET", &format!("/login?code={code}")).body(Body::empty()).unwrap()).await;
+    let (status, headers, _) = call(&server, request("GET", &format!("/login?code={code}&bridge=1")).body(Body::empty()).unwrap()).await;
     assert_eq!(status, StatusCode::SEE_OTHER);
-    let (status, headers, _) = call(&server, request("GET", &format!("/login?code={code}")).body(Body::empty()).unwrap()).await;
+    assert!(headers.get(header::SET_COOKIE).is_some());
+    let (status, headers, _) = call(&server, request("GET", &format!("/login?code={code}&bridge=1")).body(Body::empty()).unwrap()).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert!(headers.get(header::SET_COOKIE).is_none());
 }
@@ -328,618 +325,6 @@ async fn an_advertised_node_answers_to_its_lan_address() {
     let lan = Request::builder().uri("/healthz").header(header::HOST, "192.168.50.105:3100");
     // Reached, and still refused without a credential: the LAN gets no more than loopback.
     assert_eq!(call(&server, lan.body(Body::empty()).unwrap()).await.0, StatusCode::UNAUTHORIZED);
-}
-
-fn pair_form(code: &str, name: &str) -> Request<Body> {
-    request("POST", "/pair")
-        .header(header::ORIGIN, ORIGIN)
-        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .body(Body::from(format!("code={code}&name={name}")))
-        .unwrap()
-}
-
-#[tokio::test]
-async fn a_pairing_code_pairs_one_device_once() {
-    let scratch = scratch("pair");
-    let server = Server::new(config(&scratch.dir, 3100, Vec::new())).unwrap();
-    let code = auth::issue_pairing_code(&server.config.state_dir).unwrap();
-    let (status, headers, _) = call(&server, pair_form(&code, "phone")).await;
-    assert_eq!(status, StatusCode::SEE_OTHER);
-    let cookie = headers[header::SET_COOKIE].to_str().unwrap().to_string();
-    assert!(cookie.starts_with("ragon_device=") && cookie.contains("Max-Age=") && cookie.contains("HttpOnly"));
-    let device = cookie.split(';').next().unwrap().to_string();
-    assert_eq!(call(&server, request("GET", "/healthz").header(header::COOKIE, &device).body(Body::empty()).unwrap()).await.0, StatusCode::OK);
-    // The code is spent.
-    assert_eq!(call(&server, pair_form(&code, "laptop")).await.0, StatusCode::UNAUTHORIZED);
-    assert_eq!(auth::load_devices(&server.config.state_dir).len(), 1);
-    // Revoked, the device's next request is refused.
-    let id = auth::load_devices(&server.config.state_dir)[0].id.clone();
-    auth::revoke_device(&server.config.state_dir, &id).unwrap();
-    assert_eq!(
-        call(&server, request("GET", "/healthz").header(header::COOKIE, &device).body(Body::empty()).unwrap()).await.0,
-        StatusCode::UNAUTHORIZED
-    );
-}
-
-#[tokio::test]
-async fn browser_pairing_submits_same_origin_fetch_while_origin_null_form_post_stays_refused() {
-    let scratch = scratch("pair-browser");
-    let server = Server::new(config(&scratch.dir, 3100, vec!["node.local".to_string()])).unwrap();
-    let code = auth::issue_pairing_code(&server.config.state_dir).unwrap();
-
-    // 1. Browser loads GET /pair?code=... and receives Referrer-Policy: no-referrer + external /pair.js.
-    let get_page = Request::builder()
-        .method("GET")
-        .uri(format!("/pair?code={code}"))
-        .header(header::HOST, "node.local:3100")
-        .body(Body::empty())
-        .unwrap();
-    let (status, headers, page_body) = call(&server, get_page).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(headers[header::REFERRER_POLICY], "no-referrer");
-    assert!(!headers[header::CONTENT_SECURITY_POLICY].to_str().unwrap().contains("script-src 'self' 'unsafe-inline'"));
-    assert!(page_body.contains(&format!("value=\"{code}\"")));
-    assert!(page_body.contains("<script src=\"/pair.js\"></script>"));
-
-    let get_script = Request::builder()
-        .method("GET")
-        .uri("/pair.js")
-        .header(header::HOST, "node.local:3100")
-        .body(Body::empty())
-        .unwrap();
-    let (js_status, js_headers, js_body) = call(&server, get_script).await;
-    assert_eq!(js_status, StatusCode::OK);
-    assert_eq!(js_headers[header::CONTENT_TYPE], "text/javascript; charset=utf-8");
-    assert_eq!(js_headers[header::REFERRER_POLICY], "no-referrer");
-    assert!(js_body.contains("fetch(\"/pair\""));
-
-    // 2. A raw HTML <form method="post" action="/pair"> navigation under Referrer-Policy: no-referrer
-    // sends `Origin: null` and omits `Referer`; `origin_ok` refuses it with 403 without spending the code.
-    let raw_form_post = Request::builder()
-        .method("POST")
-        .uri("/pair")
-        .header(header::HOST, "node.local:3100")
-        .header(header::ORIGIN, "null")
-        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .header("sec-fetch-mode", "navigate")
-        .header("sec-fetch-dest", "document")
-        .body(Body::from(format!("code={code}&name=My+phone")))
-        .unwrap();
-    let (form_status, _, form_body) = call(&server, raw_form_post).await;
-    assert_eq!(form_status, StatusCode::FORBIDDEN);
-    assert_eq!(form_body, "Requests from other sites are refused.\n");
-    assert!(auth::load_devices(&server.config.state_dir).is_empty());
-
-    // 3. The exact request `/pair.js` sends via same-origin `fetch("/pair", { method: "POST", ... })`
-    // under Referrer-Policy: no-referrer: concrete `Origin`, no `Referer`, URL-encoded form body.
-    let script_fetch_post = Request::builder()
-        .method("POST")
-        .uri("/pair")
-        .header(header::HOST, "node.local:3100")
-        .header(header::ORIGIN, "http://node.local:3100")
-        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .header("sec-fetch-mode", "cors")
-        .header("sec-fetch-site", "same-origin")
-        .header("sec-fetch-dest", "empty")
-        .body(Body::from(format!("code={code}&name=My+phone")))
-        .unwrap();
-    let (fetch_status, fetch_headers, _) = call(&server, script_fetch_post).await;
-    assert_eq!(fetch_status, StatusCode::SEE_OTHER);
-    assert_eq!(fetch_headers[header::LOCATION], "/");
-    let cookie = fetch_headers[header::SET_COOKIE].to_str().unwrap().to_string();
-    assert!(cookie.starts_with("ragon_device=") && cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"));
-    let device_cookie = cookie.split(';').next().unwrap();
-    let authed = Request::builder()
-        .method("GET")
-        .uri("/healthz")
-        .header(header::HOST, "node.local:3100")
-        .header(header::COOKIE, device_cookie)
-        .body(Body::empty())
-        .unwrap();
-    assert_eq!(call(&server, authed).await.0, StatusCode::OK);
-}
-
-#[tokio::test]
-async fn device_pairing_conformance_vectors_hold() {
-    let policy = ragon_web_server::policy::Policy::embedded();
-    assert_eq!(policy.device_pairing.path, "/pair");
-    assert_eq!(policy.device_pairing.script_path, "/pair.js");
-    assert_eq!(policy.device_pairing.referrer_policy, "no-referrer");
-
-    let scratch = scratch("pair-vectors");
-    let server = Server::new(config(&scratch.dir, 3100, vec!["node.local".to_string()])).unwrap();
-    let valid_code = auth::issue_pairing_code(&server.config.state_dir).unwrap();
-    let wrong_code = if valid_code == "00000000" { "11111111" } else { "00000000" };
-    let vectors: Value = serde_json::from_str(include_str!("../vectors/pair.json")).unwrap();
-    let mut spent = false;
-
-    for case in vectors["cases"].as_array().unwrap() {
-        let name = case["name"].as_str().unwrap();
-        let method = case["method"].as_str().unwrap();
-        let uri = case["uri"].as_str().unwrap().replace("code=valid", &format!("code={valid_code}"));
-        let host = case["host"].as_str().unwrap();
-        let mut builder = Request::builder().method(method).uri(uri).header(header::HOST, host);
-        if let Some(origin) = case.get("origin").and_then(Value::as_str) {
-            builder = builder.header(header::ORIGIN, origin);
-        }
-        let body = if method == "POST" {
-            builder = builder.header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
-            let code = match case["code"].as_str().unwrap() {
-                "valid" | "spent" => valid_code.as_str(),
-                "wrong" => wrong_code,
-                other => other,
-            };
-            Body::from(format!("code={code}&name=conformance-phone"))
-        } else {
-            Body::empty()
-        };
-        let devices_before = auth::load_devices(&server.config.state_dir).len();
-        let (status, headers, text) = call(&server, builder.body(body).unwrap()).await;
-        assert_eq!(status.as_u16(), case["status"].as_u64().unwrap() as u16, "{name}: {text}");
-        if let Some(rp) = case.get("referrerPolicy").and_then(Value::as_str) {
-            assert_eq!(headers[header::REFERRER_POLICY], rp, "{name}");
-        }
-        if let Some(ct) = case.get("contentType").and_then(Value::as_str) {
-            assert_eq!(headers[header::CONTENT_TYPE], ct, "{name}");
-        }
-        if let Some(snippet) = case.get("contains").and_then(Value::as_str) {
-            assert!(text.contains(snippet), "{name}: missing {snippet:?} in {text:?}");
-        }
-        if case.get("setsDeviceCookie").and_then(Value::as_bool) == Some(true) {
-            let cookie = headers[header::SET_COOKIE].to_str().unwrap();
-            assert!(cookie.starts_with("ragon_device=") && cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"), "{name}: {cookie}");
-            assert_eq!(headers[header::LOCATION], "/", "{name}");
-        }
-        match case.get("spendsCode").and_then(Value::as_bool) {
-            Some(false) => {
-                assert!(!spent, "{name}");
-                assert_eq!(auth::load_devices(&server.config.state_dir).len(), devices_before, "{name}");
-            }
-            Some(true) => {
-                spent = true;
-                assert_eq!(auth::load_devices(&server.config.state_dir).len(), devices_before + 1, "{name}");
-            }
-            None => {}
-        }
-    }
-    assert!(spent, "conformance suite must exercise the code-spending success case");
-}
-
-#[tokio::test]
-async fn ten_wrong_codes_withdraw_the_pending_one() {
-    let scratch = scratch("guess");
-    let server = Server::new(config(&scratch.dir, 3100, Vec::new())).unwrap();
-    let code = auth::issue_pairing_code(&server.config.state_dir).unwrap();
-    let wrong = if code == "00000000" { "11111111" } else { "00000000" };
-    for _ in 0..auth::PAIRING_ATTEMPTS {
-        assert_eq!(call(&server, pair_form(wrong, "x")).await.0, StatusCode::UNAUTHORIZED);
-    }
-    assert_eq!(call(&server, pair_form(&code, "x")).await.0, StatusCode::UNAUTHORIZED, "the right code no longer works");
-    assert!(auth::load_devices(&server.config.state_dir).is_empty());
-}
-
-#[tokio::test]
-async fn pair_page_labels_optional_device_name_serves_pair_script_and_titles_results() {
-    let scratch = scratch("pair-x3");
-    let server = Server::new(config(&scratch.dir, 3100, Vec::new())).unwrap();
-
-    let (status, _, form_html) = call(&server, request("GET", "/pair").body(Body::empty()).unwrap()).await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(form_html.contains("Name for this device (optional)"), "{form_html}");
-    assert!(form_html.contains("<script src=\"/pair.js\"></script>"), "{form_html}");
-
-    let (status, headers, script) = call(&server, request("GET", "/pair.js").body(Body::empty()).unwrap()).await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(headers[header::CONTENT_TYPE].to_str().unwrap().starts_with("text/javascript"));
-    assert!(script.contains("fetch(\"/pair\""), "{script}");
-
-    let (status, _, rejected_html) = call(&server, pair_form("00000000", "phone")).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert!(rejected_html.contains("<title>Pairing code not accepted - Ragon</title>"), "{rejected_html}");
-    assert!(rejected_html.contains("<h1>Pairing code not accepted</h1>"), "{rejected_html}");
-    assert!(!rejected_html.to_ascii_lowercase().contains("expired"), "{rejected_html}");
-
-    let code = auth::issue_pairing_code(&server.config.state_dir).unwrap();
-    let pairing_dir = server.config.state_dir.join("pairing");
-    for entry in std::fs::read_dir(&pairing_dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.is_file() {
-            std::fs::write(&path, r#"{"expires":1}"#).unwrap();
-        }
-    }
-    let (status, _, expired_html) = call(&server, pair_form(&code, "phone")).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert!(expired_html.contains("<title>Pairing code expired - Ragon</title>"), "{expired_html}");
-    assert!(expired_html.contains("<h1>Pairing code expired</h1>"), "{expired_html}");
-    assert!(expired_html.to_ascii_lowercase().contains("expired"), "{expired_html}");
-}
-
-/// The eight digits the Devices page shows, from its `class="code"` paragraph.
-fn shown_code(page: &str) -> String {
-    let start = page.find("class=\"code\">").expect("the page shows a code") + "class=\"code\">".len();
-    page[start..].chars().take_while(|c| *c != '<').filter(char::is_ascii_digit).collect()
-}
-
-fn devices_post(uri: &str, cookie: &str, body: &str) -> Request<Body> {
-    request("POST", uri)
-        .header(header::ORIGIN, ORIGIN)
-        .header(header::COOKIE, cookie)
-        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .body(Body::from(body.to_string()))
-        .unwrap()
-}
-
-#[tokio::test]
-async fn the_devices_page_pairs_a_phone_by_qr_code_and_only_this_machine_may_use_it() {
-    let scratch = scratch("devices");
-    let lan = vec!["172.17.0.1".to_string(), "192.168.50.105".to_string()];
-    let server = Server::new(config(&scratch.dir, 3100, lan)).unwrap();
-    let get = |cookie: Option<&str>| {
-        let builder = request("GET", "/devices");
-        let builder = match cookie {
-            Some(cookie) => builder.header(header::COOKIE, cookie),
-            None => builder,
-        };
-        builder.body(Body::empty()).unwrap()
-    };
-    assert_eq!(call(&server, get(None)).await.0, StatusCode::UNAUTHORIZED);
-    let owner = sign_in(&server).await;
-    let (status, _, page) = call(&server, get(Some(&owner))).await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(page.contains("action=\"/devices/pair\"") && !page.contains("class=\"code\""), "no code until asked for");
-
-    // Asked for, a code and its QR codes, the LAN address first; nothing longer-lived is in them.
-    let (status, _, page) = call(&server, devices_post("/devices/pair", &owner, "")).await;
-    assert_eq!(status, StatusCode::OK);
-    let code = shown_code(&page);
-    assert_eq!(code.len(), 8);
-    assert!(page.contains("<svg") && page.contains("This code is for 192.168.50.105."));
-    let token = std::fs::read_to_string(server.config.state_dir.join("token")).unwrap();
-    assert!(!page.contains(token.trim()) && !page.contains(owner.split('=').nth(1).unwrap()));
-    // Changing something still needs the server's own origin.
-    let foreign = request("POST", "/devices/pair").header(header::ORIGIN, "http://evil.example").header(header::COOKIE, &owner);
-    assert_eq!(call(&server, foreign.body(Body::empty()).unwrap()).await.0, StatusCode::FORBIDDEN);
-
-    // The QR code's link opens the pairing form with the code filled in, and pairs nothing by itself.
-    let link = request("GET", &format!("/pair?code={code}")).header(header::HOST, "192.168.50.105:3100");
-    let (status, _, form) = call(&server, link.body(Body::empty()).unwrap()).await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(form.contains(&format!("value=\"{code}\"")));
-    assert!(auth::load_devices(&server.config.state_dir).is_empty());
-    let (_, _, form) = call(&server, request("GET", "/pair?code=%22%3E%3Cb%3E").body(Body::empty()).unwrap()).await;
-    assert!(form.contains("value=\"\"") && !form.contains("<b>"), "only eight digits are shown back");
-    let (status, headers, _) = call(&server, pair_form(&code, "phone")).await;
-    assert_eq!(status, StatusCode::SEE_OTHER);
-    let device = headers[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap().to_string();
-
-    // A paired device may use Ragon, but neither pair another device nor revoke one.
-    assert_eq!(call(&server, get(Some(&device))).await.0, StatusCode::FORBIDDEN);
-    let (status, _, page) = call(&server, devices_post("/devices/pair", &device, "")).await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    assert!(!page.contains("class=\"code\""));
-    let id = auth::load_devices(&server.config.state_dir)[0].id.clone();
-    assert_eq!(call(&server, devices_post("/devices/revoke", &device, &format!("device={id}"))).await.0, StatusCode::FORBIDDEN);
-
-    // This machine lists it and revokes it; its next request is refused.
-    let (_, _, page) = call(&server, get(Some(&owner))).await;
-    assert!(page.contains("phone") && page.contains(&format!("value=\"{id}\"")));
-    let (status, headers, _) = call(&server, devices_post("/devices/revoke", &owner, &format!("device={id}"))).await;
-    assert_eq!(status, StatusCode::SEE_OTHER);
-    assert_eq!(headers[header::LOCATION], "/devices");
-    assert!(auth::load_devices(&server.config.state_dir).is_empty());
-    assert_eq!(call(&server, request("GET", "/healthz").header(header::COOKIE, &device).body(Body::empty()).unwrap()).await.0, StatusCode::UNAUTHORIZED);
-}
-
-#[tokio::test]
-async fn a_loopback_server_issues_no_pairing_code_from_the_devices_page() {
-    let scratch = scratch("devlo");
-    let server = Server::new(config(&scratch.dir, 3100, Vec::new())).unwrap();
-    let owner = sign_in(&server).await;
-    let (status, _, page) = call(&server, devices_post("/devices/pair", &owner, "")).await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(page.contains("loopback only") && !page.contains("class=\"code\""));
-    assert!(!server.config.state_dir.join("pairing").exists() || std::fs::read_dir(server.config.state_dir.join("pairing")).unwrap().next().is_none());
-}
-
-/// A stand-in `ragon-admin`: `remote code --bundle-file PATH` writes a bundle there; with the marker
-/// file `fail` beside it, it exits 1 instead.
-#[cfg(unix)]
-fn fake_admin(dir: &Path) -> PathBuf {
-    let path = dir.join("ragon-admin");
-    std::fs::write(
-        &path,
-        "#!/bin/sh\n[ \"$1 $2 $3\" = \"remote code --bundle-file\" ] || exit 2\n[ -e \"$(dirname \"$0\")/fail\" ] && exit 1\n\
-printf '{\"management_url\":\"https://ragon-ab12.example:443\",\"setup_key\":\"KEY-1234\",\"overlay_name\":\"ragon-ab12.example\",\"ca\":\"-----BEGIN CERTIFICATE-----\\\\nQUJD\\\\n-----END CERTIFICATE-----\\\\n\"}' > \"$4\"\n",
-    )
-    .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    path
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn the_devices_page_shows_the_phones_qr_code_and_the_matrix_steps_only_to_this_machine() {
-    let scratch = scratch("phone");
-    let mut cfg = config(&scratch.dir, 3100, Vec::new());
-    cfg.phone_admin = Some(fake_admin(&scratch.dir));
-    let server = Server::new(cfg).unwrap();
-    let owner = sign_in(&server).await;
-    let get = |cookie: &str| request("GET", "/devices").header(header::COOKIE, cookie).body(Body::empty()).unwrap();
-
-    // Offered with the steps, but no key until asked for.
-    let (_, _, page) = call(&server, get(&owner)).await;
-    assert!(page.contains("action=\"/devices/phone\"") && page.contains("Element X") && !page.contains("KEY-1234"));
-
-    // Asked for: the QR code, the values, the CA and the overlay name in the Matrix step; no file is left.
-    let (status, _, page) = call(&server, devices_post("/devices/phone", &owner, "")).await;
-    assert_eq!(status, StatusCode::OK, "{page}");
-    assert!(page.contains("<svg") && page.contains("KEY-1234") && page.contains("https://ragon-ab12.example:443"));
-    assert!(page.contains("BEGIN CERTIFICATE") && page.contains("<code>ragon-ab12.example</code>"));
-    let leftovers = std::fs::read_dir(&server.config.state_dir).unwrap().filter_map(Result::ok).any(|e| e.file_name().to_string_lossy().starts_with("phone-bundle"));
-    assert!(!leftovers, "the bundle file is removed");
-
-    // A failing ragon-admin says so and shows no key.
-    std::fs::write(scratch.dir.join("fail"), "").unwrap();
-    let (status, _, page) = call(&server, devices_post("/devices/phone", &owner, "")).await;
-    assert_eq!(status, StatusCode::BAD_GATEWAY);
-    assert!(page.contains("could not mint") && !page.contains("KEY-1234"));
-
-    // A paired device, and a request without a session, get nothing.
-    let (_, _, page) = call(&server, devices_post("/devices/phone", "ragon_web=nope", "")).await;
-    assert!(!page.contains("KEY-1234") && !page.contains("<svg"));
-}
-
-#[tokio::test]
-async fn a_node_without_remote_access_shows_no_phone_section() {
-    let scratch = scratch("phone-off");
-    let server = Server::new(config(&scratch.dir, 3100, Vec::new())).unwrap();
-    let owner = sign_in(&server).await;
-    let (_, _, page) = call(&server, request("GET", "/devices").header(header::COOKIE, &owner).body(Body::empty()).unwrap()).await;
-    assert!(!page.contains("/devices/phone"));
-    let (status, _, page) = call(&server, devices_post("/devices/phone", &owner, "")).await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(!page.contains("<svg"));
-}
-
-#[tokio::test]
-async fn browser_devices_forms_submit_same_origin_fetch_while_origin_null_form_posts_stay_refused() {
-    let scratch = scratch("devices-x9");
-    let mut cfg = config(&scratch.dir, 3100, vec!["node.local".to_string()]);
-    #[cfg(unix)]
-    {
-        cfg.phone_admin = Some(fake_admin(&scratch.dir));
-    }
-    let server = Server::new(cfg).unwrap();
-
-    // Pair one throwaway browser device first so scope and revoke forms appear on /devices.
-    let initial_code = auth::issue_pairing_code(&server.config.state_dir).unwrap();
-    let (pair_status, pair_headers, _) = call(&server, pair_form(&initial_code, "tablet")).await;
-    assert_eq!(pair_status, StatusCode::SEE_OTHER);
-    let device_cookie = pair_headers[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap().to_string();
-    let device_id = auth::load_devices(&server.config.state_dir)[0].id.clone();
-
-    let owner = sign_in(&server).await;
-
-    // 1. Owner loads GET /devices: Referrer-Policy stays no-referrer, external /devices.js is linked,
-    //    no inline <script> exists, and a <noscript> CLI fallback message is rendered.
-    let (status, headers, page_body) = call(
-        &server,
-        request("GET", "/devices").header(header::COOKIE, &owner).body(Body::empty()).unwrap(),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(headers[header::REFERRER_POLICY], "no-referrer");
-    assert!(!headers[header::CONTENT_SECURITY_POLICY].to_str().unwrap().contains("script-src 'self' 'unsafe-inline'"));
-    assert!(page_body.contains("<script src=\"/devices.js\"></script>"), "{page_body}");
-    assert!(!page_body.contains("<script>"), "{page_body}");
-    assert!(page_body.contains("<noscript>") && page_body.contains("ragon web pair") && page_body.contains("ragon web revoke"), "{page_body}");
-    assert!(page_body.contains("action=\"/devices/pair\""), "{page_body}");
-    assert!(page_body.contains("action=\"/devices/scope\""), "{page_body}");
-    assert!(page_body.contains("action=\"/devices/revoke\""), "{page_body}");
-    #[cfg(unix)]
-    assert!(page_body.contains("action=\"/devices/phone\""), "{page_body}");
-
-    // 2. /devices.js is NOT public (guard() not loosened) and requires the owner session.
-    let (anon_js_status, _, _) = call(&server, request("GET", "/devices.js").body(Body::empty()).unwrap()).await;
-    assert_eq!(anon_js_status, StatusCode::UNAUTHORIZED);
-    let (dev_page_status, _, dev_page_body) = call(
-        &server,
-        request("GET", "/devices").header(header::COOKIE, &device_cookie).body(Body::empty()).unwrap(),
-    )
-    .await;
-    assert_eq!(dev_page_status, StatusCode::FORBIDDEN);
-    assert!(!dev_page_body.contains("/devices.js"), "{dev_page_body}");
-    let (dev_js_status, _, _) = call(
-        &server,
-        request("GET", "/devices.js").header(header::COOKIE, &device_cookie).body(Body::empty()).unwrap(),
-    )
-    .await;
-    assert_eq!(dev_js_status, StatusCode::FORBIDDEN);
-
-    let (js_status, js_headers, js_body) = call(
-        &server,
-        request("GET", "/devices.js").header(header::COOKIE, &owner).body(Body::empty()).unwrap(),
-    )
-    .await;
-    assert_eq!(js_status, StatusCode::OK);
-    assert_eq!(js_headers[header::REFERRER_POLICY], "no-referrer");
-    assert_eq!(js_headers[header::CONTENT_TYPE], "text/javascript; charset=utf-8");
-    assert!(js_body.contains("fetch(") && js_body.contains("same-origin"), "{js_body}");
-    assert!(!js_body.contains("innerHTML"), "{js_body}");
-
-    // 3. Raw HTML form POSTs under Referrer-Policy: no-referrer send `Origin: null` (or omit/spoof Origin)
-    //    and MUST stay refused 403 across all 4 routes with zero state change.
-    let scope_body = format!("device={device_id}&scope=watch");
-    let revoke_body = format!("device={device_id}");
-    let forms: [(&str, &str); 4] = [
-        ("/devices/pair", ""),
-        ("/devices/phone", ""),
-        ("/devices/scope", &scope_body),
-        ("/devices/revoke", &revoke_body),
-    ];
-    for (uri, form_body) in forms {
-        for bad_origin in [Some("null"), None, Some("http://evil.example")] {
-            let mut builder = request("POST", uri)
-                .header(header::COOKIE, &owner)
-                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
-            if let Some(origin) = bad_origin {
-                builder = builder.header(header::ORIGIN, origin);
-            }
-            let (refused_status, refused_headers, refused_body) = call(&server, builder.body(Body::from(form_body.to_string())).unwrap()).await;
-            assert_eq!(refused_status, StatusCode::FORBIDDEN, "{uri} origin={bad_origin:?}: {refused_body}");
-            assert_eq!(refused_headers[header::REFERRER_POLICY], "no-referrer");
-        }
-    }
-    let pairing_dir = server.config.state_dir.join("pairing");
-    assert!(!pairing_dir.exists() || std::fs::read_dir(&pairing_dir).unwrap().next().is_none(), "no pairing code minted by 403 refusals");
-    let devices_after_refusals = auth::load_devices(&server.config.state_dir);
-    assert_eq!(devices_after_refusals.len(), 1);
-    assert_eq!(devices_after_refusals[0].scope, auth::Scope::Control);
-
-    // 4. Same-origin script fetch POSTs (concrete Origin, no Referer, Accept: text/html) succeed for all 4 routes.
-    let fetch_post = |uri: &str, form_body: &str| {
-        request("POST", uri)
-            .header(header::ORIGIN, ORIGIN)
-            .header(header::COOKIE, &owner)
-            .header(header::ACCEPT, "text/html")
-            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-            .body(Body::from(form_body.to_string()))
-            .unwrap()
-    };
-
-    let (pair_ok_status, _, pair_ok_html) = call(&server, fetch_post("/devices/pair", "")).await;
-    assert_eq!(pair_ok_status, StatusCode::OK);
-    assert_eq!(shown_code(&pair_ok_html).len(), 8);
-    assert!(pair_ok_html.contains("<svg") && pair_ok_html.contains("<script src=\"/devices.js\"></script>"), "{pair_ok_html}");
-
-    #[cfg(unix)]
-    {
-        let (phone_ok_status, _, phone_ok_html) = call(&server, fetch_post("/devices/phone", "")).await;
-        assert_eq!(phone_ok_status, StatusCode::OK);
-        assert!(phone_ok_html.contains("<svg") && phone_ok_html.contains("KEY-1234") && phone_ok_html.contains("<script src=\"/devices.js\"></script>"), "{phone_ok_html}");
-    }
-
-    let (scope_ok_status, scope_ok_headers, _) = call(&server, fetch_post("/devices/scope", &scope_body)).await;
-    assert_eq!(scope_ok_status, StatusCode::SEE_OTHER);
-    assert_eq!(scope_ok_headers[header::LOCATION], "/devices");
-    assert_eq!(auth::load_devices(&server.config.state_dir)[0].scope, auth::Scope::Watch);
-
-    let (revoke_ok_status, revoke_ok_headers, _) = call(&server, fetch_post("/devices/revoke", &revoke_body)).await;
-    assert_eq!(revoke_ok_status, StatusCode::SEE_OTHER);
-    assert_eq!(revoke_ok_headers[header::LOCATION], "/devices");
-    assert!(auth::load_devices(&server.config.state_dir).is_empty());
-}
-
-#[tokio::test]
-async fn owner_devices_conformance_vectors_hold() {
-    let policy = ragon_web_server::policy::Policy::embedded();
-    assert_eq!(policy.owner_devices.path, "/devices");
-    assert_eq!(policy.owner_devices.script_path, "/devices.js");
-    assert_eq!(
-        policy.owner_devices.post_paths,
-        vec!["/devices/pair", "/devices/phone", "/devices/scope", "/devices/revoke"]
-    );
-    assert_eq!(policy.owner_devices.referrer_policy, "no-referrer");
-
-    let scratch = scratch("devices-vectors");
-    let mut cfg = config(&scratch.dir, 3100, vec!["node.local".to_string()]);
-    #[cfg(unix)]
-    {
-        cfg.phone_admin = Some(fake_admin(&scratch.dir));
-    }
-    let server = Server::new(cfg).unwrap();
-
-    let pair_code = auth::issue_pairing_code(&server.config.state_dir).unwrap();
-    let (pair_status, pair_headers, _) = call(&server, pair_form(&pair_code, "tablet")).await;
-    assert_eq!(pair_status, StatusCode::SEE_OTHER);
-    let device_cookie = pair_headers[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap().to_string();
-    let device_id = auth::load_devices(&server.config.state_dir)[0].id.clone();
-    let owner_cookie = sign_in(&server).await;
-
-    let vectors: Value = serde_json::from_str(include_str!("../vectors/devices.json")).unwrap();
-    let mut minted_code = false;
-    let mut revoked_device = false;
-
-    for case in vectors["cases"].as_array().unwrap() {
-        let name = case["name"].as_str().unwrap();
-        let method = case["method"].as_str().unwrap();
-        let uri = case["uri"].as_str().unwrap();
-        let host = case["host"].as_str().unwrap();
-        let mut builder = Request::builder().method(method).uri(uri).header(header::HOST, host);
-        match case["auth"].as_str().unwrap() {
-            "owner" => {
-                builder = builder.header(header::COOKIE, &owner_cookie);
-            }
-            "device" => {
-                builder = builder.header(header::COOKIE, &device_cookie);
-            }
-            "none" => {}
-            other => panic!("{name}: unknown auth {other}"),
-        }
-        if let Some(origin) = case.get("origin").and_then(Value::as_str) {
-            builder = builder.header(header::ORIGIN, origin);
-        }
-        let body = if method == "POST" {
-            builder = builder
-                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                .header(header::ACCEPT, "text/html");
-            match case["form"].as_str().unwrap() {
-                "empty" => Body::empty(),
-                "scope_watch" => Body::from(format!("device={device_id}&scope=watch")),
-                "revoke" => Body::from(format!("device={device_id}")),
-                other => panic!("{name}: unknown form {other}"),
-            }
-        } else {
-            Body::empty()
-        };
-
-        let (status, headers, text) = call(&server, builder.body(body).unwrap()).await;
-        assert_eq!(status.as_u16(), case["status"].as_u64().unwrap() as u16, "{name}: {text}");
-        if let Some(rp) = case.get("referrerPolicy").and_then(Value::as_str) {
-            assert_eq!(headers[header::REFERRER_POLICY], rp, "{name}");
-        }
-        if let Some(ct) = case.get("contentType").and_then(Value::as_str) {
-            assert_eq!(headers[header::CONTENT_TYPE], ct, "{name}");
-        }
-        if let Some(loc) = case.get("location").and_then(Value::as_str) {
-            assert_eq!(headers[header::LOCATION], loc, "{name}");
-        }
-        if let Some(snippet) = case.get("contains").and_then(Value::as_str) {
-            assert!(text.contains(snippet), "{name}: missing {snippet:?} in {text:?}");
-        }
-        if let Some(snippet) = case.get("alsoContains").and_then(Value::as_str) {
-            assert!(text.contains(snippet), "{name}: missing {snippet:?} in {text:?}");
-        }
-        if let Some(forbidden) = case.get("notContains").and_then(Value::as_str) {
-            assert!(!text.contains(forbidden), "{name}: unexpected {forbidden:?} in {text:?}");
-        }
-        match case.get("mintsCode").and_then(Value::as_bool) {
-            Some(false) => {
-                let pairing_dir = server.config.state_dir.join("pairing");
-                assert!(
-                    !pairing_dir.exists() || std::fs::read_dir(&pairing_dir).unwrap().next().is_none(),
-                    "{name}: unexpected pairing code minted"
-                );
-            }
-            Some(true) => {
-                assert_eq!(shown_code(&text).len(), 8, "{name}");
-                minted_code = true;
-            }
-            None => {}
-        }
-        if let Some(scope_name) = case.get("expectedScope").and_then(Value::as_str) {
-            let expected = auth::Scope::parse(scope_name).unwrap();
-            assert_eq!(auth::load_devices(&server.config.state_dir)[0].scope, expected, "{name}");
-        }
-        if let Some(count) = case.get("expectedDevices").and_then(Value::as_u64) {
-            assert_eq!(auth::load_devices(&server.config.state_dir).len(), count as usize, "{name}");
-            if count == 0 {
-                revoked_device = true;
-            }
-        }
-    }
-    assert!(minted_code && revoked_device, "conformance suite must exercise code-mint and revoke success cases");
 }
 
 /// An attachment the disk took only part of is an error, not a saved file: run in a child process
@@ -1399,15 +784,15 @@ async fn a_watch_device_reads_and_follows_threads_and_changes_nothing() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let config = config(&scratch.dir, port, Vec::new());
-    let mut app_server = fake_app_server(&config.socket).await;
+    let _app_server = fake_app_server(&config.socket).await;
     let server = Server::new(config).unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let serving = tokio::spawn(server::serve(server.clone(), vec![listener], async move {
         let _ = stopped.await;
     }));
 
-    let (_, token) = auth::add_device(&server.config.state_dir, "phone").unwrap();
-    assert_eq!(auth::set_scope(&server.config.state_dir, "phone", auth::Scope::Watch).unwrap().len(), 1);
+    let (_, token) = auth::add_device(&server.config.state_dir, "signal-bridge").unwrap();
+    assert_eq!(auth::set_scope(&server.config.state_dir, "signal-bridge", auth::Scope::Watch).unwrap().len(), 1);
     let cookie = format!("{}={token}", auth::DEVICE_COOKIE);
 
     // The routes that start or feed work answer 403 (SYNC §5.1, O4).
@@ -1428,43 +813,9 @@ async fn a_watch_device_reads_and_follows_threads_and_changes_nothing() {
         assert_eq!(call(&server, post).await.0, StatusCode::FORBIDDEN, "{uri}");
     }
 
-    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-    let mut upgrade = format!("ws://127.0.0.1:{port}/ws").into_client_request_with_origin(port);
-    upgrade.headers_mut().insert(header::COOKIE, cookie.parse().unwrap());
-    let (websocket, _) = tokio_tungstenite::client_async(upgrade, tcp).await.unwrap();
-    let (sink, stream) = websocket.split();
-    let mut browser = Browser { sink, stream, next: 0 };
-    let started = browser.call(json!({ "type": "work/start" })).await;
-    assert!(started.get("error").is_none(), "{started}");
-
-    // Reading passes; following a thread keeps only the thread, not the page's model or sandbox.
-    let listed = browser.call(json!({ "type": "work/send", "message": { "id": 1, "method": "thread/list", "params": {} } })).await;
-    assert_eq!(listed["result"], Value::Null, "{listed}");
-    assert_eq!(next_frame(&mut app_server).await.0["method"], "thread/list");
-    let resume = json!({ "type": "work/send", "message": { "id": 2, "method": "thread/resume", "params": {
-        "threadId": "thr-1", "model": "other", "sandbox": "danger-full-access", "approvalPolicy": "never" } } });
-    let resumed = browser.call(resume).await;
-    assert_eq!(resumed["result"], Value::Null, "{resumed}");
-    let (frame, _) = next_frame(&mut app_server).await;
-    assert_eq!(frame["params"]["threadId"], "thr-1", "{frame}");
-    for field in ["model", "sandbox", "approvalPolicy"] {
-        assert!(frame["params"].get(field).is_none(), "{field}: {frame}");
-    }
-
-    // Everything that starts, steers or changes work is refused and never reaches the server,
-    // and so is an answer to the server's approval request.
-    for (id, method) in ["turn/start", "turn/steer", "thread/start", "thread/fork", "command/exec", "thread/shellCommand", "config/value/write", "fs/readFile"]
-        .into_iter()
-        .enumerate()
-    {
-        let message = json!({ "id": 10 + id, "method": method, "params": { "threadId": "thr-1" } });
-        let refused = browser.call(json!({ "type": "work/send", "message": message })).await;
-        assert!(refused["error"].as_str().is_some_and(|e| e.contains("watch")), "{method}: {refused}");
-    }
-    let approval = browser.call(json!({ "type": "work/send", "message": { "id": 0, "result": { "decision": "accept" } } })).await;
-    assert!(approval["error"].as_str().is_some_and(|e| e.contains("watch")), "{approval}");
-    assert!(tokio::time::timeout(Duration::from_millis(500), app_server.recv()).await.is_err());
-
+    // The open tab's reading and following (a paired browser's watch scope on the socket) went
+    // with the browser device: only a Signal bridge's cookie opens `/ws` now, and a bridge's tab
+    // is held to the bridge's limits, so that part is covered by `relay::watch_message`'s tests.
     let _ = stop.send(());
     serving.await.unwrap().unwrap();
 }
@@ -1503,11 +854,6 @@ const ROUTES_THAT_CHANGE: &[(&str, &str, &str)] = &[
     ("ANY", "/api/automations", "/api/automations"),
     ("ANY", "/api/automations/{*rest}", "/api/automations/daily/run"),
     ("ANY", "/api/monitor/notices", "/api/monitor/notices"),
-    ("POST", "/pair", "/pair"),
-    ("POST", "/devices/pair", "/devices/pair"),
-    ("POST", "/devices/phone", "/devices/phone"),
-    ("POST", "/devices/revoke", "/devices/revoke"),
-    ("POST", "/devices/scope", "/devices/scope"),
     ("POST", "/api/sync/pair", "/api/sync/pair"),
     ("PUT", "/api/sync/rollouts/{rollout}", "/api/sync/rollouts/01501d9e-35a4-7942-99ae-c3151dc137cc?offset=0"),
     ("POST", "/api/sync/threads/{thread}/meta", "/api/sync/threads/01501d9e-35a4-7942-99ae-c3151dc137cc/meta"),
@@ -1590,10 +936,10 @@ async fn a_watch_device_is_refused_everything_but_a_read_at_the_router() {
     std::fs::create_dir_all(&chat).unwrap();
     std::fs::write(chat.join("telegram.json"), r#"{"token":"7:tok","consented":1,"users":[42]}"#).unwrap();
     let server = Server::new(config).unwrap();
-    let (_, watch) = auth::add_device(&server.config.state_dir, "phone").unwrap();
-    auth::set_scope(&server.config.state_dir, "phone", auth::Scope::Watch).unwrap();
+    let (_, watch) = auth::add_device(&server.config.state_dir, "signal-bridge").unwrap();
+    auth::set_scope(&server.config.state_dir, "signal-bridge", auth::Scope::Watch).unwrap();
     let watch = format!("{}={watch}", auth::DEVICE_COOKIE);
-    let (_, control) = auth::add_device(&server.config.state_dir, "laptop").unwrap();
+    let (_, control) = auth::add_device(&server.config.state_dir, "signal-work").unwrap();
     let control = format!("{}={control}", auth::DEVICE_COOKIE);
     let refused = json!({ "error": "This device may watch threads only." });
     let send = |method: &str, uri: &str, cookie: &str| {
@@ -1668,7 +1014,7 @@ async fn a_closed_tab_lets_go_of_the_server() {
     tokio::time::sleep(Duration::from_millis(200)).await;
     let before = Arc::strong_count(&server);
 
-    let (_, token) = auth::add_device(&server.config.state_dir, "phone").unwrap();
+    let (_, token) = auth::add_device(&server.config.state_dir, "signal-bridge").unwrap();
     let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     let mut upgrade = format!("ws://127.0.0.1:{port}/ws").into_client_request_with_origin(port);
     upgrade.headers_mut().insert(header::COOKIE, format!("{}={token}", auth::DEVICE_COOKIE).parse().unwrap());
@@ -1706,7 +1052,7 @@ async fn a_device_narrowed_or_revoked_with_its_tab_open_is_held_to_it_on_the_nex
     }));
 
     let state = server.config.state_dir.clone();
-    let (_, token) = auth::add_device(&state, "phone").unwrap();
+    let (_, token) = auth::add_device(&state, "signal-bridge").unwrap();
     let cookie = format!("{}={token}", auth::DEVICE_COOKIE);
     let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     let mut upgrade = format!("ws://127.0.0.1:{port}/ws").into_client_request_with_origin(port);
@@ -1722,13 +1068,13 @@ async fn a_device_narrowed_or_revoked_with_its_tab_open_is_held_to_it_on_the_nex
     assert_eq!(next_frame(&mut app_server).await.0["method"], "turn/start");
 
     // Narrowed to watch: the open tab may no longer start work (SYNC §5.1, O4).
-    auth::set_scope(&state, "phone", auth::Scope::Watch).unwrap();
+    auth::set_scope(&state, "signal-bridge", auth::Scope::Watch).unwrap();
     let refused = browser.call(turn(2)).await;
     assert!(refused["error"].as_str().is_some_and(|e| e.contains("watch")), "{refused}");
 
     // Revoked: the open tab is refused and closed, as its next request over HTTP would be.
-    auth::set_scope(&state, "phone", auth::Scope::Control).unwrap();
-    auth::revoke_device(&state, "phone").unwrap();
+    auth::set_scope(&state, "signal-bridge", auth::Scope::Control).unwrap();
+    auth::revoke_device(&state, "signal-bridge").unwrap();
     let revoked = browser.call(turn(3)).await;
     assert!(revoked["error"].as_str().is_some_and(|e| e.contains("revoked")), "{revoked}");
     assert!(tokio::time::timeout(Duration::from_millis(500), app_server.recv()).await.is_err());
@@ -2089,7 +1435,9 @@ async fn git_through_the_front_is_not_passed_on_whatever_host_the_front_forwards
 }
 
 #[tokio::test]
-async fn a_mini_app_first_launch_pairs_only_on_the_front_and_only_after_the_bot_approves() {
+async fn a_mini_app_launch_no_longer_pairs_and_an_old_launch_device_opens_nothing() {
+    // Stale under web sign-in rulings A/B3: the Mini App's launch pairing (a pending request the bot
+    // approved into a `telegram-app` device cookie) is retired; the Mini App signs in like any browser.
     let scratch = scratch("tgpair");
     let mut config = config(&scratch.dir, 3100, vec!["192.168.50.105".to_string()]);
     config.public_names = vec!["node.example.ts.net".to_string()];
@@ -2100,82 +1448,41 @@ async fn a_mini_app_first_launch_pairs_only_on_the_front_and_only_after_the_bot_
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
     let front_host = "node.example.ts.net";
     let front_origin = "https://node.example.ts.net";
-
-    let post_pair = |init_data: &str, host: &str, origin: &str| {
-        Request::builder()
-            .method("POST")
-            .uri("/api/telegram/launch-pair")
-            .header(header::HOST, host)
-            .header(header::ORIGIN, origin)
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(json!({ "initData": init_data }).to_string()))
-            .unwrap()
-    };
-    let poll_pair = |pending: &str, init_data: &str, host: &str| {
-        Request::builder()
-            .method("GET")
-            .uri(format!("/api/telegram/launch-pair?pending={pending}"))
-            .header(header::HOST, host)
-            .header(ragon_web_server::telegram_app::INIT_DATA_HEADER, init_data)
-            .body(Body::empty())
-            .unwrap()
-    };
-
     let valid_init = telegram_launch("7:tok", 42, now);
+    let state = server.config.state_dir.clone();
+    let nothing_recorded = || {
+        assert!(auth::load_devices(&state).is_empty(), "no device minted");
+        assert!(ragon_web_server::telegram_app::list_pending_pairs(&state, now).is_empty(), "no pending request");
+    };
+    let gone = |status: StatusCode, headers: &axum::http::HeaderMap, body: &str, what: &str| {
+        assert_eq!(status, StatusCode::GONE, "{what}: {body}");
+        assert!(headers.get(header::SET_COOKIE).is_none(), "{what}: no cookie");
+        let answer: Value = serde_json::from_str(body).unwrap();
+        assert_eq!(answer["ok"], false, "{what}");
+        assert_eq!(answer["error"]["code"], "pairing_removed", "{what}");
+        assert_eq!(answer["reason"], server::PAIRING_REPLACED, "{what}");
+    };
 
-    // A host other than the configured front (loopback, LAN, or an unknown name) is refused with 421.
-    for (host, origin) in [
-        ("127.0.0.1:3100", "http://127.0.0.1:3100"),
-        ("192.168.50.105:3100", "http://192.168.50.105:3100"),
-        ("evil.example", "https://evil.example"),
-    ] {
-        let (status, _, _) = call(&server, post_pair(&valid_init, host, origin)).await;
-        assert_eq!(status, StatusCode::MISDIRECTED_REQUEST, "host {host} must be refused");
-    }
-    // A mismatched Origin on the front host is refused with 403.
-    let (status, _, _) = call(&server, post_pair(&valid_init, front_host, "http://127.0.0.1:3100")).await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-
-    // Refused for an unpaired Telegram user, a stale launch, or a forged signature.
-    for (bad_init, why) in [
-        (telegram_launch("7:tok", 43, now), "not paired"),
-        (telegram_launch("7:tok", 42, now - 2 * 24 * 3600), "too old"),
-        (telegram_launch("8:forged", 42, now), "this Ragon's bot"),
-        (String::new(), "this Ragon's bot"),
-    ] {
-        let (status, headers, body) = call(&server, post_pair(&bad_init, front_host, front_origin)).await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-        assert!(headers.get(header::SET_COOKIE).is_none());
-        let answer: Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(answer["ok"], false);
-        assert!(answer["reason"].as_str().unwrap().contains(why), "{answer}");
-    }
-
-    // Valid first launch on the front creates a pending request and sets no cookie yet.
-    let (status, headers, body) = call(&server, post_pair(&valid_init, front_host, front_origin)).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(headers.get(header::SET_COOKIE).is_none());
-    let created: Value = serde_json::from_str(&body).unwrap();
-    let pending_id = created["pending"].as_str().unwrap().to_string();
-    let code = created["code"].as_str().unwrap().to_string();
-    assert_eq!(code.len(), 7);
-
-    // Without the bot's Approve, polling answers pending and hands out no cookie.
-    let (status, headers, body) = call(&server, poll_pair(&pending_id, &valid_init, front_host)).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(headers.get(header::SET_COOKIE).is_none());
-    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["status"], "pending");
-
-    // Polling from loopback or with a different launch's initData is refused.
-    assert_eq!(
-        call(&server, poll_pair(&pending_id, &valid_init, "127.0.0.1:3100")).await.0,
-        StatusCode::MISDIRECTED_REQUEST
-    );
-    let other_init = telegram_launch("7:tok", 42, now.saturating_sub(5));
-    assert_eq!(
-        call(&server, poll_pair(&pending_id, &other_init, front_host)).await.0,
-        StatusCode::FORBIDDEN
-    );
+    // A valid first launch on the configured front, and its poll: 410, no cookie, nothing recorded.
+    let post_pair = Request::builder()
+        .method("POST")
+        .uri("/api/telegram/launch-pair")
+        .header(header::HOST, front_host)
+        .header(header::ORIGIN, front_origin)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(json!({ "initData": valid_init }).to_string()))
+        .unwrap();
+    let (status, headers, body) = call(&server, post_pair).await;
+    gone(status, &headers, &body, "launch-pair POST");
+    let poll = Request::builder()
+        .uri("/api/telegram/launch-pair?pending=0123456789abcdef")
+        .header(header::HOST, front_host)
+        .header(ragon_web_server::telegram_app::INIT_DATA_HEADER, &valid_init)
+        .body(Body::empty())
+        .unwrap();
+    let (status, headers, body) = call(&server, poll).await;
+    gone(status, &headers, &body, "launch-pair poll");
+    nothing_recorded();
 
     // Unauthenticated `/` includes `/bridge.js` only on the configured front host, never on loopback or LAN.
     let (status, _, locked_loopback) = call(&server, request("GET", "/").body(Body::empty()).unwrap()).await;
@@ -2196,35 +1503,10 @@ async fn a_mini_app_first_launch_pairs_only_on_the_front_and_only_after_the_bot_
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert!(locked_front.contains("/bridge.js"), "{locked_front}");
 
-    // Only the owner session or a `bridge=1` session (`ragon chat`) may list, approve or decline
-    // pending requests; a normal paired device or a Signal bridge device (`signal-bridge`) may not.
-    for forbidden_name in ["laptop", "signal-bridge", "signal-1"] {
-        let (dev_id, dev_token) = auth::add_device(&server.config.state_dir, forbidden_name).unwrap();
-        let dev_cookie = format!("{}={dev_token}", auth::DEVICE_COOKIE);
-        let list_req = request("GET", "/api/telegram/pending-pairs")
-            .header(header::COOKIE, &dev_cookie)
-            .body(Body::empty())
-            .unwrap();
-        assert_eq!(call(&server, list_req).await.0, StatusCode::FORBIDDEN, "{forbidden_name} list");
-        for uri in ["/api/telegram/pending-pairs/approve", "/api/telegram/pending-pairs/decline"] {
-            let post_req = request("POST", uri)
-                .header(header::ORIGIN, ORIGIN)
-                .header(header::COOKIE, &dev_cookie)
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(json!({ "id": pending_id }).to_string()))
-                .unwrap();
-            assert_eq!(call(&server, post_req).await.0, StatusCode::FORBIDDEN, "{forbidden_name} {uri}");
-        }
-        auth::revoke_device(&server.config.state_dir, &dev_id).unwrap();
-    }
-    let list_as = |cookie: &str| {
-        request("GET", "/api/telegram/pending-pairs")
-            .header(header::COOKIE, cookie)
-            .body(Body::empty())
-            .unwrap()
-    };
-
-    // Sign in as `ragon chat`'s bridge session (`bridge=1`).
+    // The pending-request routes `ragon chat` used: still behind a credential (401 without one),
+    // and with the owner's session or a `bridge=1` session they list, approve and decline nothing.
+    let (status, _, _) = call(&server, request("GET", "/api/telegram/pending-pairs").body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
     let login_code = auth::issue_login_code(&server.config.state_dir).unwrap();
     let (_, login_headers, _) = call(
         &server,
@@ -2232,97 +1514,42 @@ async fn a_mini_app_first_launch_pairs_only_on_the_front_and_only_after_the_bot_
     )
     .await;
     let bridge_cookie = login_headers[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap().to_string();
-
-    let (status, _, body) = call(&server, list_as(&bridge_cookie)).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let listed: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(listed["pending"].as_array().unwrap().len(), 1);
-    assert_eq!(listed["pending"][0]["id"], pending_id);
-    assert_eq!(listed["pending"][0]["code"], code);
-    assert_eq!(listed["pending"][0]["user"], 42);
-
-    // Approve via the bridge session: no device is minted on disk before the webview claims it.
-    let approve_req = request("POST", "/api/telegram/pending-pairs/approve")
-        .header(header::ORIGIN, ORIGIN)
-        .header(header::COOKIE, &bridge_cookie)
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(json!({ "id": pending_id }).to_string()))
-        .unwrap();
-    let (status, _, body) = call(&server, approve_req).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(auth::load_devices(&server.config.state_dir).is_empty(), "device minted only on claim");
-
-    // The launching webview collects the device cookie exactly once.
-    let (status, headers, body) = call(&server, poll_pair(&pending_id, &valid_init, front_host)).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["ok"], true);
-    let set_cookie = headers[header::SET_COOKIE].to_str().unwrap().to_string();
-    assert!(
-        set_cookie.starts_with("ragon_device=")
-            && set_cookie.contains("HttpOnly")
-            && set_cookie.contains("SameSite=Strict")
-            && set_cookie.contains("Max-Age="),
-        "{set_cookie}"
-    );
-    let device_cookie = set_cookie.split(';').next().unwrap().to_string();
-
-    // A second poll gets 404 and no Set-Cookie, and the same initData cannot pair a second device.
-    let (status, headers, _) = call(&server, poll_pair(&pending_id, &valid_init, front_host)).await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-    assert!(headers.get(header::SET_COOKIE).is_none());
-    let (status, _, _) = call(&server, post_pair(&valid_init, front_host, front_origin)).await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "claimed initData must not pair twice");
-
-    // Launch pairing is for a first launch: a request already carrying a credential (this device,
-    // or the owner's session) is refused, so a paired device never asks for a second one.
     let owner = sign_in(&server).await;
-    for cookie in [&device_cookie, &owner] {
-        let mut post = post_pair(&telegram_launch("7:tok", 42, now.saturating_sub(9)), front_host, front_origin);
-        post.headers_mut().insert(header::COOKIE, cookie.parse().unwrap());
-        let (status, headers, body) = call(&server, post).await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-        assert!(body.contains("already paired") && headers.get(header::SET_COOKIE).is_none(), "{body}");
-        let mut poll = poll_pair(&pending_id, &valid_init, front_host);
-        poll.headers_mut().insert(header::COOKIE, cookie.parse().unwrap());
-        let (status, _, body) = call(&server, poll).await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-        assert!(body.contains("already paired"), "{body}");
+    for cookie in [&owner, &bridge_cookie] {
+        let list = request("GET", "/api/telegram/pending-pairs").header(header::COOKIE, cookie).body(Body::empty()).unwrap();
+        let (status, headers, body) = call(&server, list).await;
+        gone(status, &headers, &body, "pending-pairs list");
+        for uri in ["/api/telegram/pending-pairs/approve", "/api/telegram/pending-pairs/decline"] {
+            let post = request("POST", uri)
+                .header(header::ORIGIN, ORIGIN)
+                .header(header::COOKIE, cookie)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "id": "0123456789abcdef" }).to_string()))
+                .unwrap();
+            let (status, headers, body) = call(&server, post).await;
+            gone(status, &headers, &body, uri);
+        }
     }
-    assert!(call(&server, poll_pair(&pending_id, &valid_init, front_host)).await.0 == StatusCode::NOT_FOUND);
+    nothing_recorded();
 
-    // The approved device is listed as `telegram-app` with Browser kind and Control scope.
-    let devices = auth::load_devices(&server.config.state_dir);
-    assert_eq!(devices.len(), 1);
-    assert_eq!(devices[0].name, "telegram-app");
-    assert_eq!(devices[0].kind, auth::DeviceKind::Browser);
-    assert_eq!(devices[0].scope, auth::Scope::Control);
-
-    // With the device cookie, the normal launch check passes.
-    let check_req = Request::builder()
+    // A `telegram-app` device a launch paired before the update opens nothing: not the launch
+    // check, not `/healthz`, not the page.
+    let (_, old_token) = auth::add_device(&server.config.state_dir, "telegram-app").unwrap();
+    let old_cookie = format!("{}={old_token}", auth::DEVICE_COOKIE);
+    let check = Request::builder()
         .method("POST")
         .uri("/api/telegram/check")
         .header(header::HOST, front_host)
         .header(header::ORIGIN, front_origin)
-        .header(header::COOKIE, &device_cookie)
+        .header(header::COOKIE, &old_cookie)
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(json!({ "initData": valid_init }).to_string()))
         .unwrap();
-    let (status, _, body) = call(&server, check_req).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["ok"], true);
-
-    // Revoking the device on `/devices` (or `ragon web revoke`) immediately locks it out.
-    let owner = sign_in(&server).await;
-    let (status, _, _) = call(&server, devices_post("/devices/revoke", &owner, &format!("device={}", devices[0].id))).await;
-    assert_eq!(status, StatusCode::SEE_OTHER);
-    assert!(auth::load_devices(&server.config.state_dir).is_empty());
-    let after_revoke = Request::builder()
-        .uri("/healthz")
-        .header(header::HOST, front_host)
-        .header(header::COOKIE, &device_cookie)
-        .body(Body::empty())
-        .unwrap();
-    assert_eq!(call(&server, after_revoke).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(call(&server, check).await.0, StatusCode::UNAUTHORIZED);
+    for uri in ["/healthz", "/"] {
+        let get = Request::builder().uri(uri).header(header::HOST, front_host).header(header::COOKIE, &old_cookie).body(Body::empty()).unwrap();
+        assert_eq!(call(&server, get).await.0, StatusCode::UNAUTHORIZED, "{uri}");
+    }
 }
 
 #[tokio::test]
@@ -2375,45 +1602,6 @@ fn wrong_code(code: &str) -> &'static str {
 }
 
 #[tokio::test]
-async fn the_count_of_wrong_codes_starts_again_after_ten_withdraw_the_pending_ones() {
-    let scratch = scratch("guess-again");
-    let server = Server::new(config(&scratch.dir, 3100, Vec::new())).unwrap();
-    for _ in 0..auth::PAIRING_ATTEMPTS {
-        assert_eq!(call(&server, pair_form("00000000", "x")).await.0, StatusCode::UNAUTHORIZED);
-    }
-    // A code issued afterwards outlives one more wrong guess.
-    let code = auth::issue_pairing_code(&server.config.state_dir).unwrap();
-    assert_eq!(call(&server, pair_form(wrong_code(&code), "x")).await.0, StatusCode::UNAUTHORIZED);
-    assert_eq!(call(&server, pair_form(&code, "phone")).await.0, StatusCode::SEE_OTHER);
-}
-
-#[tokio::test]
-async fn a_right_code_starts_the_count_of_wrong_ones_again() {
-    let scratch = scratch("guess-reset");
-    let server = Server::new(config(&scratch.dir, 3100, Vec::new())).unwrap();
-    let state = server.config.state_dir.clone();
-    hub_on(&server);
-    let code = auth::issue_pairing_code(&state).unwrap();
-    for _ in 0..auth::PAIRING_ATTEMPTS - 1 {
-        assert_eq!(call(&server, pair_form(wrong_code(&code), "x")).await.0, StatusCode::UNAUTHORIZED);
-    }
-    assert_eq!(call(&server, pair_form(&code, "phone")).await.0, StatusCode::SEE_OTHER);
-    let code = auth::issue_pairing_code(&state).unwrap();
-    assert_eq!(call(&server, pair_form(wrong_code(&code), "x")).await.0, StatusCode::UNAUTHORIZED);
-    assert_eq!(call(&server, pair_form(&code, "laptop")).await.0, StatusCode::SEE_OTHER, "the form's own success");
-
-    // The same for a sync agent paired with the hub.
-    for _ in 0..auth::PAIRING_ATTEMPTS - 1 {
-        assert_eq!(call(&server, pair_form("00000000", "x")).await.0, StatusCode::UNAUTHORIZED);
-    }
-    let code = auth::issue_pairing_code(&state).unwrap();
-    assert_eq!(call(&server, sync_pair(&code)).await.0, StatusCode::OK);
-    let code = auth::issue_pairing_code(&state).unwrap();
-    assert_eq!(call(&server, pair_form(wrong_code(&code), "x")).await.0, StatusCode::UNAUTHORIZED);
-    assert_eq!(call(&server, pair_form(&code, "tablet")).await.0, StatusCode::SEE_OTHER, "the hub's success");
-}
-
-#[tokio::test]
 async fn wrong_codes_sent_to_the_hub_count_toward_the_ten() {
     let scratch = scratch("guess-hub");
     let server = Server::new(config(&scratch.dir, 3100, Vec::new())).unwrap();
@@ -2440,11 +1628,11 @@ async fn a_device_cookie_beside_the_owners_session_is_the_owner() {
     let scratch = scratch("owner-and-device");
     let server = Server::new(config(&scratch.dir, 3100, Vec::new())).unwrap();
     let owner = sign_in(&server).await;
-    let (_, token) = auth::add_device(&server.config.state_dir, "phone").unwrap();
-    auth::set_scope(&server.config.state_dir, "phone", auth::Scope::Watch).unwrap();
+    let (_, token) = auth::add_device(&server.config.state_dir, "signal-bridge").unwrap();
+    auth::set_scope(&server.config.state_dir, "signal-bridge", auth::Scope::Watch).unwrap();
     let device = format!("{}={token}", auth::DEVICE_COOKIE);
     let alone = with_header(header::COOKIE, &device);
-    assert_eq!(server.paired_device_name(&alone).as_deref(), Some("phone"));
+    assert_eq!(server.paired_device_name(&alone).as_deref(), Some("signal-bridge"));
     assert!(server.watch_device(&alone));
     let both = with_header(header::COOKIE, &format!("{owner}; {device}"));
     assert_eq!(server.paired_device_name(&both), None);
@@ -2460,10 +1648,17 @@ async fn only_bridge_one_signs_in_a_bridge_session() {
         let login = request("GET", &format!("/login?code={code}&bridge={flag}")).body(Body::empty()).unwrap();
         let (status, headers, _) = call(&server, login).await;
         assert_eq!(status, StatusCode::SEE_OTHER);
+        if !bridge {
+            // A browser's old `ragon web open` link: the sign-in page, no session.
+            assert!(headers.get(header::SET_COOKIE).is_none(), "bridge={flag}");
+            assert_eq!(headers[header::LOCATION], "/", "bridge={flag}");
+            continue;
+        }
         let cookie = headers[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap().to_string();
         let cookie = with_header(header::COOKIE, &cookie);
         assert!(server.owner_session(&cookie), "bridge={flag}");
-        assert_eq!(server.bridge_session(&cookie), bridge, "bridge={flag}");
+        assert!(server.bridge_session(&cookie), "bridge={flag}");
+        assert!(server.machine_credential_only(&cookie), "bridge={flag}");
     }
 }
 
@@ -2483,25 +1678,6 @@ async fn the_configured_mini_app_host_alone_is_the_front_and_an_empty_host_never
     assert!(server.front_host_ok(&with_header(header::HOST, "TG.example.ts.net")));
     assert!(!server.front_host_ok(&with_header(header::HOST, "other.example.ts.net")), "another public name is not the mini app's");
     assert!(!server.front_host_ok(&with_header(header::HOST, HOST)));
-}
-
-#[tokio::test]
-async fn only_the_owner_changes_a_scope_and_an_unknown_device_is_named() {
-    let scratch = scratch("scope-owner");
-    let server = Server::new(config(&scratch.dir, 3100, Vec::new())).unwrap();
-    let state = server.config.state_dir.clone();
-    let (_, token) = auth::add_device(&state, "phone").unwrap();
-    let id = auth::load_devices(&state)[0].id.clone();
-    let device = format!("{}={token}", auth::DEVICE_COOKIE);
-    let (status, _, _) = call(&server, devices_post("/devices/scope", &device, &format!("device={id}&scope=watch"))).await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    assert_eq!(auth::load_devices(&state)[0].scope, auth::Scope::Control, "a device does not narrow itself or another");
-
-    let owner = sign_in(&server).await;
-    let (status, _, body) = call(&server, devices_post("/devices/revoke", &owner, "device=no-such-id")).await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(body.contains("No paired device has that id."), "{body}");
-    assert_eq!(auth::load_devices(&state).len(), 1);
 }
 
 #[tokio::test]
@@ -2696,16 +1872,18 @@ async fn browser_refusals_render_titled_html_with_way_back_while_api_callers_kee
     let server = Server::new(config(&scratch.dir, 3100, Vec::new())).unwrap();
     std::fs::write(server.config.state_dir.join("served-account.json"), r#"{"user_id":"7","username":"ann"}"#).unwrap();
 
-    // Screen 12 (/devices without owner sign-in) and other protected routes: browser gets titled HTML + Sign in / Pair links.
-    for (uri, heading) in [("/devices", "<h1>Devices</h1>"), ("/account", "<h1>Account</h1>")] {
+    // Protected pages without a sign-in: a browser gets titled HTML with the one way in, the sign-in page.
+    for (uri, heading) in [("/status", "<h1>Node status</h1>"), ("/account", "<h1>Account</h1>")] {
         let html_req = request("GET", uri).header(header::ACCEPT, "text/html,application/xhtml+xml").body(Body::empty()).unwrap();
         let (status, headers, body) = call(&server, html_req).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}");
         assert!(headers[header::CONTENT_TYPE].to_str().unwrap().starts_with("text/html"), "{uri}");
         assert_eq!(headers[header::VARY], "Accept", "{uri}");
-        assert!(body.contains("/pair.css") && body.contains(heading), "{uri}: {body}");
+        // Every protected page answers with the one sign-in page, not a page of its own.
+        let _ = heading;
+        assert!(body.contains("/pair.css") && body.contains("<h1>Sign in to Ragon</h1>"), "{uri}: {body}");
         assert!(body.contains("Sign in first"), "{uri}: {body}");
-        assert!(body.contains("href=\"/signin\"") && body.contains("href=\"/pair\""), "{uri}: {body}");
+        assert!(body.contains("href=\"/\"") && !body.contains("href=\"/pair\""), "{uri}: {body}");
 
         for accept in [Some("application/json"), None] {
             let mut api_req = request("GET", uri);
@@ -2715,43 +1893,9 @@ async fn browser_refusals_render_titled_html_with_way_back_while_api_callers_kee
             let (status, headers, body) = call(&server, api_req.body(Body::empty()).unwrap()).await;
             assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri} api");
             assert!(headers[header::CONTENT_TYPE].to_str().unwrap().starts_with("text/plain"), "{uri} api");
-            assert_eq!(body, "Sign in first: `ragon web open` on this machine, or pair this device.\n");
+            assert_eq!(body, server::SIGN_IN_FIRST);
         }
     }
-
-    // Screen 08 (POST /pair cross-site/null-origin refusal): titled HTML with Back to pairing, never claiming an expired code.
-    let bad_pair_html = request("POST", "/pair")
-        .header(header::ORIGIN, "https://other.example")
-        .header(header::ACCEPT, "text/html")
-        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .body(Body::from("code=00000000&name=phone"))
-        .unwrap();
-    let (status, headers, body) = call(&server, bad_pair_html).await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    assert!(headers[header::CONTENT_TYPE].to_str().unwrap().starts_with("text/html"));
-    assert!(body.contains("/pair.css") && body.contains("<h1>"), "{body}");
-    assert!(body.contains("Requests from other sites are refused."), "{body}");
-    assert!(body.contains("href=\"/pair\""), "{body}");
-    assert!(!body.to_ascii_lowercase().contains("expired"), "{body}");
-
-    // Signal bridge pair refusal on an account-bound home: HTML for browser, exact plain text for API/CLI.
-    let code = auth::issue_pairing_code(&server.config.state_dir).unwrap();
-    let bridge_html = request("POST", "/pair")
-        .header(header::ORIGIN, ORIGIN)
-        .header(header::ACCEPT, "text/html")
-        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .body(Body::from(format!("code={code}&name=signal-bridge")))
-        .unwrap();
-    let (status, headers, body) = call(&server, bridge_html).await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    assert!(headers[header::CONTENT_TYPE].to_str().unwrap().starts_with("text/html"));
-    assert!(body.contains("<h1>") && body.contains("ragon signal setup") && body.contains("href=\"/pair\""), "{body}");
-
-    let bridge_api = pair_form(&code, "signal-bridge");
-    let (status, headers, body) = call(&server, bridge_api).await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    assert!(headers[header::CONTENT_TYPE].to_str().unwrap().starts_with("text/plain"));
-    assert_eq!(body, ragon_web_server::server::BRIDGE_PAIRS_THROUGH_ITS_ACCOUNT);
 
     // Misdirected Host and signed-in 404 also render titled HTML for browsers and keep plain text for API callers.
     let bad_host = Request::builder()
@@ -2781,32 +1925,6 @@ async fn browser_refusals_render_titled_html_with_way_back_while_api_callers_kee
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(headers[header::CONTENT_TYPE].to_str().unwrap().starts_with("text/plain"));
     assert_eq!(body, "Not found.\n");
-}
-
-#[tokio::test]
-async fn pair_form_reports_expired_code_only_when_the_code_expired() {
-    let scratch = scratch("pair-expired-reason");
-    let server = Server::new(config(&scratch.dir, 3100, Vec::new())).unwrap();
-
-    // An unknown code was never issued: say it was not accepted, not that it expired.
-    let (status, _, body) = call(&server, pair_form("12345678", "phone")).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert!(!body.to_ascii_lowercase().contains("expired"), "{body}");
-    assert!(body.contains("action=\"/pair\""), "{body}");
-
-    // A code whose expiry timestamp is in the past reports the real expired-code reason.
-    let code = auth::issue_pairing_code(&server.config.state_dir).unwrap();
-    let pairing_dir = server.config.state_dir.join("pairing");
-    for entry in std::fs::read_dir(&pairing_dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.is_file() {
-            std::fs::write(&path, r#"{"expires":1}"#).unwrap();
-        }
-    }
-    let (status, _, body) = call(&server, pair_form(&code, "phone")).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert!(body.to_ascii_lowercase().contains("expired"), "{body}");
-    assert!(body.contains("ragon web pair") && body.contains("action=\"/pair\""), "{body}");
 }
 
 #[tokio::test]
@@ -2904,8 +2022,8 @@ async fn a_lan_server_accepts_bonjour_local_hosts_to_auth_and_refuses_foreign_ho
             let (status, _, _) = call(&server, req).await;
             assert_eq!(status, StatusCode::UNAUTHORIZED, "GET {uri} with Host: {host} must reach auth (401), never 421");
         }
-        let pair_req = Request::builder().method("GET").uri("/pair").header(header::HOST, host).body(Body::empty()).unwrap();
-        assert_eq!(call(&server, pair_req).await.0, StatusCode::OK, "GET /pair with Host: {host}");
+        let css_req = Request::builder().method("GET").uri("/pair.css").header(header::HOST, host).body(Body::empty()).unwrap();
+        assert_eq!(call(&server, css_req).await.0, StatusCode::OK, "GET /pair.css with Host: {host}");
 
         let origin = format!("http://{}", host.to_ascii_lowercase());
         let post_req = Request::builder()
@@ -2927,10 +2045,100 @@ async fn a_lan_server_accepts_bonjour_local_hosts_to_auth_and_refuses_foreign_ho
         "mac-node.local",
         "evil.example:3100",
     ] {
-        for uri in ["/", "/pair", "/healthz"] {
+        for uri in ["/", "/pair.css", "/healthz"] {
             let req = Request::builder().method("GET").uri(uri).header(header::HOST, foreign).body(Body::empty()).unwrap();
             let (status, _, _) = call(&server, req).await;
             assert_eq!(status, StatusCode::MISDIRECTED_REQUEST, "GET {uri} with foreign Host: {foreign}");
         }
     }
+}
+
+/// Runs `static/bridge.js` as the Telegram Mini App page against the server on `port` and returns
+/// what it did (tests/bridge_page_driver.js: real HTTP with the page's Host and Origin and a cookie
+/// jar). None when Node is not installed, unless CI or RAGON_REQUIRE_NODE is set: there a missing
+/// Node fails the test rather than skipping it.
+async fn run_bridge_page(port: u16, init_data: &str, cookie: &str, expected: &str) -> Option<Value> {
+    let found = tokio::process::Command::new("node").arg("--version").output().await;
+    if !found.as_ref().is_ok_and(|out| out.status.success()) {
+        assert!(
+            std::env::var_os("CI").is_none() && std::env::var_os("RAGON_REQUIRE_NODE").is_none(),
+            "node is required to run the Mini App page and was not found"
+        );
+        return None;
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let output = tokio::process::Command::new("node")
+        .arg(root.join("tests/bridge_page_driver.js"))
+        .arg(root.join("static/bridge.js"))
+        .arg(port.to_string())
+        .arg("node.example.ts.net")
+        .arg(init_data)
+        .arg("")
+        .arg(cookie)
+        .arg(expected)
+        .output()
+        .await
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    Some(serde_json::from_str(text.trim().lines().last().unwrap()).unwrap())
+}
+
+/// Audit row 124: the page's own script, run in Node, checks its Telegram launch over real HTTP
+/// against the real server (Host, Origin, the cookie jar and the status codes are the server's, not
+/// a stand-in's): a signed-in paired user connects, an unknown user is told why, a signed-out page
+/// gets the 401 and leaves the sign-in form alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mini_app_page_checks_its_launch_over_real_http() {
+    let scratch = scratch("tgpage");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let mut config = config(&scratch.dir, port, Vec::new());
+    config.public_names = vec!["node.example.ts.net".to_string()];
+    let chat = config.codex_home.join("chat");
+    std::fs::create_dir_all(&chat).unwrap();
+    std::fs::write(chat.join("telegram.json"), r#"{"token":"7:tok","consented":1,"users":[42]}"#).unwrap();
+    let server = Server::new(config).unwrap();
+    let cookie = sign_in(&server).await;
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let app = server::router(server.clone());
+    let serving = tokio::spawn(async move {
+        axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>())
+            .with_graceful_shutdown(async { let _ = stopped.await; })
+            .await
+    });
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let steps = |page: &Value| -> Vec<(String, String, u64, bool)> {
+        page["fetches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| (f["method"].as_str().unwrap().to_string(), f["url"].as_str().unwrap().to_string(), f["status"].as_u64().unwrap(), f["sentCookie"].as_bool().unwrap()))
+            .collect()
+    };
+
+    // A signed-in, paired user: one POST to the launch check, answered 200 with the cookie sent, then the socket.
+    let init = telegram_launch("7:tok", 42, now);
+    let Some(page) = run_bridge_page(port, &init, &cookie, "connected").await else {
+        eprintln!("node is not installed: the Mini App page was not run");
+        return;
+    };
+    assert_eq!(steps(&page), vec![("POST".into(), "/api/telegram/check".into(), 200, true)], "{page}");
+    assert_eq!(page["sockets"], 1, "{page}");
+
+    // A Telegram user the bot does not know is refused by the server, and the page says why.
+    let stranger = telegram_launch("7:tok", 43, now);
+    let refused = run_bridge_page(port, &stranger, &cookie, "refused").await.unwrap();
+    assert_eq!(steps(&refused), vec![("POST".into(), "/api/telegram/check".into(), 200, true)], "{refused}");
+    assert_eq!(refused["sockets"], 0, "{refused}");
+    assert!(refused["body"].as_str().unwrap().contains("not paired"), "{refused}");
+
+    // Signed out: the server answers 401 and the page neither connects nor covers the sign-in form.
+    let out = run_bridge_page(port, &init, "", "signedout").await.unwrap();
+    assert_eq!(steps(&out), vec![("POST".into(), "/api/telegram/check".into(), 401, false)], "{out}");
+    assert_eq!(out["sockets"], 0, "{out}");
+    assert!(out["body"].is_null(), "{out}");
+
+    let _ = stop.send(());
+    let _ = serving.await;
 }

@@ -16697,6 +16697,18 @@
    "action": null
   },
   {
+   "path": "node user rekey-bridges",
+   "help": "Give the bridges bound by 0.9.9.2 new binding keys (the release installer runs it)",
+   "options": [
+    {
+     "name": "--dry-run",
+     "dest": "dry_run",
+     "help": "Only list the bindings"
+    }
+   ],
+   "action": null
+  },
+  {
    "path": "node user reset",
    "help": "Print a one-time password; the next sign-in must set a new one",
    "options": [

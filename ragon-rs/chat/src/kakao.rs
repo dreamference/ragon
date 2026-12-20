@@ -1130,3 +1130,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[cfg(test)]
+mod nonce_gap_tests {
+    use super::*;
+
+    #[test]
+    fn a_nonce_is_short_and_made_of_letters_digits_dash_and_underscore() {
+        assert!(valid_nonce("aZ09-_"));
+        assert!(valid_nonce(&"a".repeat(64)));
+        assert!(!valid_nonce(&"a".repeat(65)));
+        for bad in ["", "a b", "a.b", "a=b", "a/b", "a\nb", "é", "a:b"] {
+            assert!(!valid_nonce(bad), "{bad:?}");
+        }
+    }
+}

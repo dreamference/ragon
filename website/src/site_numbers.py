@@ -27,7 +27,6 @@ STALE_ALLOWED: Final[frozenset[str]] = frozenset(
         "speed_one_stream_ratio",
         "swe_bench_verified_solved",
         "terminal_bench_solved",
-        "rbrb_share",
     }
 )
 

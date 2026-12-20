@@ -47,7 +47,8 @@ def test_host_target_falls_back_to_os_name_without_a_system_name(monkeypatch):
     assert Builder.host_target() == "x86_64-unknown-linux-gnu"
 
 
-def test_long_path_is_untouched_off_windows(tmp_path):
+def test_long_path_is_untouched_off_windows(monkeypatch, tmp_path):
+    monkeypatch.setattr(cbb, "os", SimpleNamespace(name="posix"))
     assert Builder._long_path(str(tmp_path)) == str(tmp_path)
 
 
@@ -76,6 +77,7 @@ def test_extract_member_skips_links_on_windows(monkeypatch, kind):
 @pytest.mark.parametrize("kind", ["file", "sym"])
 def test_extract_member_extracts_everything_else(monkeypatch, kind):
     monkeypatch.setattr(cbb, "IS_WINDOWS", kind == "file")
+    monkeypatch.setattr(cbb, "os", SimpleNamespace(name="posix"))
     archive = MagicMock()
     member = _member(kind)
     Builder._extract_member(archive, member, "/dest")
@@ -122,10 +124,11 @@ def test_source_listing_ignores_a_local_build_output(tmp_path):
     assert {"lib.rs", "Cargo.toml"} <= set(found)
 
 
-def _extras(monkeypatch, *, signal, delegate, windows, target):
+def _extras(monkeypatch, *, signal, delegate, windows, target, monitor=False):
     monkeypatch.setattr(cbb, "BUILDS_SIGNAL", signal)
     monkeypatch.setattr(cbb, "BUILDS_DELEGATE", delegate)
     monkeypatch.setattr(cbb, "IS_WINDOWS", windows)
+    monkeypatch.setattr(cbb, "BUILDS_MONITOR", monitor)
     monkeypatch.setattr(Builder, "host_target", classmethod(lambda cls: target))
     command: list[str] = []
     names: list[tuple[str, str]] = []
@@ -218,3 +221,11 @@ def test_posix_cwd_has_no_drive_so_any_colon_is_refused(monkeypatch, runner):
     monkeypatch.setattr(ohr.Path, "cwd", classmethod(lambda cls: Path("/a:b")))
     assert session.run_session() == 1
     sub.call.assert_not_called()
+
+
+def test_extra_binaries_node_monitor_on_linux_only(monkeypatch):
+    command, names, _ = _extras(
+        monkeypatch, signal=False, delegate=False, windows=False, target="x", monitor=True
+    )
+    assert command == ["-p", cbb.MONITOR_PACKAGE, "--bin", cbb.MONITOR_BIN_NAME]
+    assert names == [(cbb.MONITOR_BIN_NAME, cbb.MONITOR_BIN_NAME)]

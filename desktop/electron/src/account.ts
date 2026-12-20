@@ -23,6 +23,7 @@ export interface AccountState {
   reachable: boolean;
   /** The node runs accounts; without them the window shows nothing of this. */
   accounts: boolean;
+  passwordLogin?: boolean;
   /** The node still needs its first account, and `local`: this machine is the node itself. */
   setup: boolean;
   local: boolean;
@@ -58,6 +59,7 @@ export function parseState(stdout: string): AccountState {
     text,
     reachable: value.reachable === true,
     accounts: value.accounts === true,
+    passwordLogin: value.passwordLogin === true || (value.passwordLogin === undefined && value.local === true),
     setup: value.setup === true,
     local: value.local === true,
     node: str(value.node),

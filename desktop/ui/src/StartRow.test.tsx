@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { HOME_SUGGESTIONS, HomeSuggestions, StartRow, locationLabel, locationRows, matchProjects, projectChipName, type StartProject } from "./StartRow";
+import { StartRow, locationLabel, locationRows, matchProjects, projectChipName, type StartProject } from "./StartRow";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -47,15 +47,6 @@ describe("helpers", () => {
     expect(locationRows({ worktree: false, nodes: [] }).map((r) => r.label)).toEqual(["Local"]);
     expect(locationLabel("worktree")).toBe("Worktree");
     expect(locationLabel("local")).toBe("Local");
-  });
-});
-
-describe("HomeSuggestions", () => {
-  it("writes the picked prompt", () => {
-    const onPick = vi.fn();
-    act(() => root.render(<HomeSuggestions onPick={onPick} />));
-    click(item(HOME_SUGGESTIONS[1].label));
-    expect(onPick).toHaveBeenCalledWith(HOME_SUGGESTIONS[1].prompt);
   });
 });
 

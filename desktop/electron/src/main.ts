@@ -26,14 +26,14 @@ import { auditVerdict } from "./audit";
 import { webUrl } from "./links";
 import { AdminSession } from "./admin-connection";
 import { AdminForwarder } from "./admin-forward";
-import { codexHome, findRagon } from "./bridge";
+import { codexHome, findAdminTool, findRagon } from "./bridge";
 import { officePreview } from "./office";
 import { findEditors, openCommand, openOrReveal, terminalCommand, type Editor } from "./editors";
 import { environments, writeEnvironment } from "./environments";
 import * as git from "./git";
 import * as prs from "./prs";
 import { changedLines } from "./repolines";
-import { automationsRequest } from "./automations";
+import { automationsRequest, localWebSession } from "./automations";
 import { boardFile, readBoards } from "./board";
 import { Prefs } from "./prefs";
 import { AppServer } from "./server";
@@ -705,7 +705,7 @@ export async function main(options: MainOptions): Promise<void> {
         return addTask(ragon, message.repo, message.task, message.test, message.on ?? null, message.bestOf ?? null);
       }
       case "night/status":
-        return nightStatus(app.getPath("home"));
+        return nightStatus(app.getPath("home"), process.platform, codexHome() ?? undefined);
       case "night/drop": {
         const ragon = findRagon(resourcesPath());
         if (!ragon) throw new Error("ragon is not installed");
@@ -715,7 +715,7 @@ export async function main(options: MainOptions): Promise<void> {
       case "night/every-list":
       case "night/every-drop": {
         // RAGON_ADMIN names another ragon-admin (the e2e's stand-in), as RAGON_GH does for gh.
-        const admin = process.env.RAGON_ADMIN || whichOnPath("ragon-admin");
+        const admin = findAdmin();
         if (!admin) throw new Error("ragon-admin is not on PATH: repeating tasks live where Night Shift runs, on the node");
         if (message.type === "night/every-list") return listRepeating(admin);
         if (message.type === "night/every-drop") return dropRepeating(admin, message.id);
@@ -743,7 +743,7 @@ export async function main(options: MainOptions): Promise<void> {
         return home ? searchArchive(path.join(home, "night"), message.query) : { tasks: [], reports: [] };
       }
       case "night/run": {
-        const admin = whichOnPath("ragon-admin");
+        const admin = findAdmin();
         if (!admin) throw new Error("ragon-admin is not on PATH: Night Shift runs on the node");
         runNow(admin);
         return null;
@@ -798,7 +798,10 @@ export async function main(options: MainOptions): Promise<void> {
         return home ? pruneRecall(home, message.keep) : 0;
       }
       case "monitor/status":
-        return monitorChip(fetch);
+        return monitorChip(fetch, async (fresh) => {
+          const home = codexHome();
+          return home ? localWebSession(home, fresh) : null;
+        });
       case "voice/transcribe":
         return transcribe(message, fetch, prefs.read().dictationWords);
       case "work/stop":
@@ -1271,6 +1274,14 @@ export async function main(options: MainOptions): Promise<void> {
       app.exit(verdict.code);
     }, options.audit * 1000);
   }
+}
+
+/**
+ * `ragon-admin`: `$RAGON_ADMIN` (the e2e's stand-in, as `RAGON_GH` names gh), then PATH, then
+ * `~/.local/bin`, which is where the installer puts it and which a desktop launcher's PATH lacks.
+ */
+function findAdmin(): string | null {
+  return findAdminTool(process.env, whichOnPath);
 }
 
 /** An executable on PATH, or null. */

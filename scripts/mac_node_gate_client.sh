@@ -11,6 +11,8 @@
 #
 # Exit: 0 no check failed; 1 a check failed; 2 usage.
 set -u
+# shellcheck source=node_gate_evidence.sh
+. "$(cd "$(dirname "$0")" && pwd)/node_gate_evidence.sh"
 
 G7_TURN_LIMIT_S=600  # G7: the same limit as scripts/mac_node_gate.sh (spec §8, Limits set so far)
 
@@ -54,6 +56,7 @@ esac
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/mac-node-gate-client.XXXXXX")" || exit 2
 trap 'rm -rf "$work"' EXIT
+node_gate_prepare
 failed=0
 
 line() {
@@ -63,6 +66,7 @@ line() {
 
 ev() {
   [ -n "$evidence_dir" ] && [ -f "$evidence_dir/$1.env" ] || return 0
+  node_gate_prov_ok "$evidence_dir/$1.env" || return 0
   awk -v k="$2" 'index($0, k "=") == 1 { print substr($0, length(k) + 2); exit }' "$evidence_dir/$1.env"
 }
 
