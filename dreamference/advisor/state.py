@@ -56,7 +56,9 @@ class AdvisorState:
         root.mkdir(parents=True, exist_ok=True, mode=0o700)
         tmp = root / f".state.{os.getpid()}.tmp"
         tmp.unlink(missing_ok=True)
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        fd = os.open(
+            tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600
+        )
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(json.dumps(asdict(self)))
         tmp.replace(self._path(root))
