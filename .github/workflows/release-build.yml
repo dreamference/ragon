@@ -403,6 +403,15 @@ jobs:
           CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
           CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
             ~/.cargo/bin/cargo test --release -p ragon-signal -p ragon-chat -p ragon-sync -p ragon-loop-guard -p ragon-advise -p ragon-remote-node -p ragon-node-package -p ragon-model-transfer
+      # The web crate's page and emergency contract tests; the emergency one runs the checkout's
+      # own ragon-admin, so it needs this job's python and the checkout root.
+      - name: Test the web page and emergency contracts
+        run: |
+          cd "$HOME/.cache/dreamference/ragon-codex/src/codex-rs"
+          RAGON_ADMIN_PYTHON="$(command -v python)" RAGON_ADMIN_REPO="$GITHUB_WORKSPACE" \
+          CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
+          CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
+            ~/.cargo/bin/cargo test --release -p ragon-web-server --test page_script_contract --test admin_emergency_real_cli
       - name: Package
         run: |
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
