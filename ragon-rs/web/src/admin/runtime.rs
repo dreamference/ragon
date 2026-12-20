@@ -231,6 +231,27 @@ impl Fleet for LocalRuntime {
         nodes
     }
 
+    fn complete_nodes(&self) -> Option<Vec<NodeInfo>> {
+        let local = self.local_node()?;
+        if self.primary()? != local.id {
+            return None;
+        }
+        let mut nodes = Vec::new();
+        for entry in std::fs::read_dir(self.config().join("nodes")).ok()? {
+            let path = entry.ok()?.path();
+            if path.extension().is_none_or(|ext| ext != "json") {
+                continue;
+            }
+            let id = path.file_stem()?.to_str()?;
+            if id == local.id {
+                return None;
+            }
+            nodes.push(self.member(id)?);
+        }
+        nodes.push(local);
+        Some(nodes)
+    }
+
     fn primary(&self) -> Option<String> {
         let local = self.local_node()?;
         let settings = self.role_settings().ok()?;
@@ -1812,6 +1833,26 @@ mod tests {
         let mut with_record = hit.clone();
         with_record["record"] = json!({ "id": job, "node": node, "action": action });
         assert_eq!(receipt_job(&with_record, node, action), Err(()));
+    }
+
+    #[test]
+    fn complete_inventory_requires_readable_member_records() {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join(".config/dreamference");
+        let records = config.join("nodes");
+        std::fs::create_dir_all(&records).unwrap();
+        let id = "11111111-1111-4111-8111-111111111111";
+        let peer = "22222222-2222-4222-8222-222222222222";
+        std::fs::write(config.join("node-id"), id).unwrap();
+        std::fs::write(config.join("node-advertise.json"), r#"{"auth":"primary"}"#).unwrap();
+        let server = Server::new(Config::for_test(home.path(), home.path().join("ragon"), 3100)).unwrap();
+        install(&server, home.path());
+        let fleet = server.admin.parts().fleet.clone();
+        assert_eq!(fleet.complete_nodes().unwrap().len(), 1);
+        std::fs::write(records.join(format!("{peer}.json")), "{").unwrap();
+        assert!(fleet.complete_nodes().is_none());
+        std::fs::remove_dir_all(records).unwrap();
+        assert!(fleet.complete_nodes().is_none());
     }
 
     #[tokio::test]

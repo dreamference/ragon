@@ -408,6 +408,15 @@ def test_a_request_to_a_node_that_is_not_on_the_network_answers_255_with_the_rea
     assert result.returncode == 255 and "spark-1 is not on the network" in result.stderr
 
 
+def test_full_node_id_only_selects_its_own_pairing():
+    other = "22222222-2222-4222-8222-222222222222"
+    NodePairing._save({"node": other, "name": NODE})
+    assert NodePairing.find(NODE, browse=False) is None
+    reviewed = {"node": NODE, "name": "renamed"}
+    NodePairing._save(reviewed)
+    assert NodePairing.find(NODE, browse=False) == reviewed
+
+
 def test_a_corrupt_or_incomplete_node_record_is_skipped(tmp_path):
     folder = NodePairing.nodes_dir()
     folder.mkdir(parents=True)

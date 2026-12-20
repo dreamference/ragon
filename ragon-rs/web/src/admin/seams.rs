@@ -160,6 +160,11 @@ pub struct NodeInfo {
 pub trait Fleet: Send + Sync {
     fn nodes(&self) -> Vec<NodeInfo>;
 
+    /// Complete inventory for authorizing a node picker. Fallible providers must report read failures.
+    fn complete_nodes(&self) -> Option<Vec<NodeInfo>> {
+        Some(self.nodes())
+    }
+
     fn primary(&self) -> Option<String> {
         None
     }

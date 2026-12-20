@@ -266,6 +266,15 @@ fn kind_of<'a>(catalogue: &'a AdminCatalogue, action: &str, field: &str) -> Opti
     Some(kind.strip_suffix('?').unwrap_or(kind))
 }
 
+/// A submitted picker requires a complete fleet snapshot; picker-free actions do not.
+pub(super) fn live_picks(catalogue: &AdminCatalogue, action: &str, inputs: &Value, fleet: &dyn Fleet) -> Option<BTreeMap<String, String>> {
+    if inputs.as_object()?.keys().any(|field| kind_of(catalogue, action, field) == Some("pick:node.list")) {
+        picked_nodes(catalogue, action, inputs, &fleet.complete_nodes()?)
+    } else {
+        Some(BTreeMap::new())
+    }
+}
+
 /// Bind supplied node pickers to unique members in this inventory.
 pub(super) fn picked_nodes(catalogue: &AdminCatalogue, action: &str, inputs: &Value, nodes: &[super::NodeInfo]) -> Option<BTreeMap<String, String>> {
     let mut picked = BTreeMap::new();
@@ -874,7 +883,7 @@ pub(super) fn review(server: &Server, caller: &Caller, headers: &HeaderMap, byte
         selected.clone()
     };
     let selected_audit = (selected != target).then_some(selected.as_str());
-    let Some(picked_nodes) = picked_nodes(catalogue, &action, &inputs, &nodes) else {
+    let Some(picked_nodes) = live_picks(catalogue, &action, &inputs, parts.fleet.as_ref()) else {
         write(&asked, &target, selected_audit, &action, shown, &risk, "refused: stale review target");
         return failure(StatusCode::CONFLICT, text::ASK_STALE, json!({ "refused": "ask_stale" }));
     };
@@ -1021,6 +1030,9 @@ mod tests {
         let picks = |inputs: Value| picked_nodes(catalogue, "node.power-config.node", &inputs, &nodes).unwrap();
         assert_eq!(picks(json!({ "name": "member" })), BTreeMap::from([("name".into(), "n2".into())]));
         assert_eq!(picks(json!({ "name": "member", "via": "n1" })), BTreeMap::from([("name".into(), "n2".into()), ("via".into(), "n1".into())]));
+        let mut collision = nodes.clone();
+        collision[1].name = nodes[0].id.clone();
+        assert!(picked_nodes(catalogue, "node.remove", &json!({ "name": "n1" }), &collision).is_none());
     }
 
     #[test]
