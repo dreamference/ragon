@@ -93,7 +93,7 @@ curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/instal
 
 The order of the two does not matter, and each is safe to repeat. A client has no `ragon-admin`, so `ragon update` is all it needs.
 
-### Updated from 0.9.9.2: re-issue the bridge keys {#bridge-keys-from-0992}
+## Updated from 0.9.9.2: re-issue the bridge keys {#bridge-keys-from-0992}
 
 This applies only to a node updated from 0.9.9.2 that has a Signal or Telegram bridge bound to an account. The accounts service of 0.9.10.1 and later accepts a bridge's binding key only if it was minted by that version, so a key minted by 0.9.9.2 is refused: the bridge shows `webConnected` false or a 401 in its log, and your phone gets no answer. Nodes that were never on 0.9.9.2 are not affected.
 
