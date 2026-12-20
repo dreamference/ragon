@@ -439,6 +439,7 @@
 /tests/test_accounts_enterprise_member_flow.py          @dreamference/nodes @dreamference/security
 /tests/test_accounts_enterprise_clients.py         @dreamference/nodes @dreamference/security
 /tests/test_accounts_enterprise_modes.py          @dreamference/nodes @dreamference/security
+/tests/test_accounts_enterprise_home_edges.py       @dreamference/nodes @dreamference/security
 /tests/test_accounts_enterprise_upgrade.py        @dreamference/nodes @dreamference/security
 /tests/test_admin_enterprise.py                   @dreamference/nodes @dreamference/security
 /tests/data/accounts-0.9.10-schema.sql           @dreamference/nodes @dreamference/security
