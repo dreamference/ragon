@@ -215,6 +215,11 @@ class AdminChatActions:
             if isinstance(raw_users, list)
             else []
         )
+        if cls._accounts_mode(chat_dir):
+            # With accounts the pairings are the bindings; `users` of telegram.json is emptied.
+            users = [
+                int(i) for i in cls._bound_ids(chat_dir, "telegram") if i.lstrip("-").isdigit()
+            ]
         consented = data.get("consented")
         return {
             "token": token,
@@ -222,6 +227,57 @@ class AdminChatActions:
             "consented": consented if isinstance(consented, int) else 0,
             "users": users,
         }
+
+    @classmethod
+    def _accounts_mode(cls, chat_dir: Path) -> bool:
+        """Whether pairings live in `bindings.json` (the accounts marker is there or a chat is bound)."""
+        marker = chat_dir / "bindings.v2"
+        with contextlib.suppress(OSError):
+            if marker.read_text(encoding="utf-8").strip() == "accounts":
+                return True
+        return bool(cls._bindings(chat_dir))
+
+    @classmethod
+    def _bindings(cls, chat_dir: Path) -> dict[str, Any]:
+        raw = cls._read_json(chat_dir / "bindings.json").get("bindings")
+        return raw if isinstance(raw, dict) else {}
+
+    @classmethod
+    def _bound_ids(cls, chat_dir: Path, kind: str) -> list[str]:
+        """The identities bound for one chat kind, in `bindings.json` order."""
+        prefix = f"{kind}:"
+        return [key[len(prefix) :] for key in cls._bindings(chat_dir) if key.startswith(prefix)]
+
+    @classmethod
+    def _edit_bindings(cls, chat_dir: Path, drop: Callable[[str], bool]) -> int:
+        """Removes the bindings whose key `drop` accepts, under the bridge's own lock; returns how many."""
+        path = chat_dir / "bindings.json"
+        if not path.is_file():
+            return 0
+        lock_path = chat_dir / "bindings.lock"
+        with lock_path.open("a+") as lock:
+            with contextlib.suppress(ImportError, OSError):
+                import fcntl
+
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            data = cls._read_json(path)
+            bindings = data.get("bindings")
+            if not isinstance(bindings, dict):
+                return 0
+            kept = {key: value for key, value in bindings.items() if not drop(key)}
+            removed = len(bindings) - len(kept)
+            if removed:
+                data["bindings"] = kept
+                cls._write_private(path, json.dumps(data, indent=2) + "\n")
+            return removed
+
+    @classmethod
+    def _unbind(cls, chat_dir: Path, kind: str, identity: str) -> bool:
+        return cls._edit_bindings(chat_dir, lambda key: key == f"{kind}:{identity}") > 0
+
+    @classmethod
+    def _drop_kind(cls, chat_dir: Path, kind: str) -> int:
+        return cls._edit_bindings(chat_dir, lambda key: key.startswith(f"{kind}:"))
 
     @classmethod
     def telegram_user_ids(cls) -> list[str]:
@@ -264,6 +320,8 @@ class AdminChatActions:
             if isinstance(raw_users, dict)
             else {}
         )
+        if cls._accounts_mode(chat_dir):
+            users = {i: "" for i in cls._bound_ids(chat_dir, "discord")}
         consented = data.get("consented")
         gw = cls._read_json(chat_dir / "discord-gateway.json")
         gw_state = str(gw.get("state") or "idle")
@@ -446,6 +504,8 @@ class AdminChatActions:
         if pairing_dir.is_dir():
             shutil.rmtree(pairing_dir, ignore_errors=True)
             removed = True
+        if cls._drop_kind(cdir, "telegram"):
+            removed = True
         return {
             "ok": True,
             "summary": "Telegram is off: token and pairings removed.",
@@ -486,6 +546,14 @@ class AdminChatActions:
         if user_id not in users:
             return cls._refused("That Telegram user is not paired.")
         remaining = [uid for uid in users if uid != user_id]
+        if cls._accounts_mode(cdir):
+            if not cls._unbind(cdir, "telegram", str(user_id)):
+                return cls._refused("That Telegram user is not paired.")
+            return {
+                "ok": True,
+                "summary": f"Removed Telegram user {user_id}.",
+                "fields": {"removed": str(user_id), "remaining": len(remaining), "changed": True},
+            }
         payload: dict[str, Any] = {"consented": loaded["consented"], "users": remaining}
         if loaded["inline"]:
             payload["token"] = loaded["token"]
@@ -621,6 +689,8 @@ class AdminChatActions:
         pairing_dir = cdir / "discord" / "pairing"
         if pairing_dir.is_dir():
             shutil.rmtree(pairing_dir, ignore_errors=True)
+            removed = True
+        if cls._drop_kind(cdir, "discord"):
             removed = True
         return {
             "ok": True,
