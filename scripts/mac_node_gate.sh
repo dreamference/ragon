@@ -25,6 +25,8 @@
 #
 # Portable to macOS's /bin/bash 3.2: no associative arrays, mapfile, timeout, date -d, python, jq.
 set -u
+# shellcheck source=node_gate_evidence.sh
+. "$(cd "$(dirname "$0")" && pwd)/node_gate_evidence.sh"
 
 # --- Thresholds. Spec §8: "they may tighten, never silently loosen" (pinned by tests/test_mac_node_gate.py).
 GATE_MEMORY_GB=128                    # MN5: the 128 GB Mac Studio is the gate box
@@ -150,6 +152,7 @@ run() {
 # ev CHECK KEY: a value from the check's evidence file ("" when absent).
 ev() {
   [ -n "$evidence_dir" ] && [ -f "$evidence_dir/$1.env" ] || return 0
+  node_gate_prov_ok "$evidence_dir/$1.env" || return 0
   awk -v k="$2" 'index($0, k "=") == 1 { print substr($0, length(k) + 2); exit }' "$evidence_dir/$1.env"
 }
 

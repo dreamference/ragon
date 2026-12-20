@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Final
 
 import pytest
+from node_gate_provenance import install_proving_writer
 
 from dreamference.hardware.gpu_platform import (
     KFD_SVM_CAPABILITY,
@@ -137,6 +138,12 @@ class _StandIn(http.server.BaseHTTPRequestHandler):
 
     def log_message(self, *args: object) -> None:
         return
+
+
+@pytest.fixture(autouse=True)
+def _evidence_with_provenance(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Evidence files written by these tests stand for an honest probe's output."""
+    install_proving_writer(monkeypatch)
 
 
 @pytest.fixture
@@ -670,3 +677,50 @@ def test_usage_and_non_linux_refusal(tmp_path: Path) -> None:
 
     non_linux = _run_gate(tmp_path, stub_spec=_StubSpec(os_name="Darwin"))
     assert non_linux[0] == 2
+
+
+def _gate_with_evidence_file(tmp_path: Path, stand_in: str, rewrite) -> dict[str, tuple[str, str]]:
+    _StandIn.expected_token = "test-gate-token"
+    token_file = tmp_path / "token"
+    token_file.write_text("test-gate-token\n")
+    fs_root = _write_fake_strix_fs(tmp_path / "fs")
+    evidence = _write_full_evidence(tmp_path / "evidence")
+    rewrite(evidence / "G12.env")
+    _, rows, _, _ = _run_gate(
+        tmp_path, "--stage", "full", "--engine-url", stand_in, "--evidence", str(evidence),
+        "--candidate", CANDIDATE, "--auth-token-file", str(token_file),
+        env_overrides={"AMD_LINUX_FS": str(fs_root)},
+    )
+    return rows
+
+
+@pytest.mark.parametrize(
+    "rewrite",
+    [
+        # typed by hand: the keys, no run provenance
+        lambda p: Path.write_bytes(p, b"search_ok=1\nvoice_ok=1\nimages_ok=1\n"),
+        # the probe ran and failed
+        lambda p: Path.write_bytes(p, p.read_bytes().replace(b"probe_exit=0", b"probe_exit=1")),
+        # content edited after the probe recorded it
+        lambda p: Path.write_bytes(p, p.read_bytes().replace(b"voice_ok=1", b"voice_ok=2")),
+    ],
+    ids=["hand-written", "probe-failed", "edited-after"],
+)
+def test_evidence_without_run_provenance_fails_its_check(tmp_path: Path, stand_in: str, rewrite) -> None:
+    rows = _gate_with_evidence_file(tmp_path, stand_in, rewrite)
+    assert rows["G12"][0] == "fail", rows["G12"]
+
+
+def test_evidence_recorded_by_the_probe_wrapper_passes(tmp_path: Path, stand_in: str) -> None:
+    recorder = Path(GATE).parent / "node_gate_evidence.sh"
+
+    def record(path: Path) -> None:
+        path.unlink()
+        subprocess.run(
+            ["bash", str(recorder), "record", str(path.parent), "G12", "--", "printf",
+             "search_ok=1\\nvoice_ok=1\\nimages_ok=1\\n"],
+            check=True,
+        )
+
+    rows = _gate_with_evidence_file(tmp_path, stand_in, record)
+    assert rows["G12"][0] == "pass", rows["G12"]

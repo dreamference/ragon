@@ -9,6 +9,8 @@
 # C5 tool-call schema parse rate & structured-output server tests) read `<evidence dir>/G<n>.env`
 # KEY=VALUE files; live checks probe sysfs, KFD, kernel floor, carve-out & stuck GPU memory,
 # container health, sparse drafter head, Avahi TXT, API smoke, and the egress audit hook.
+# An evidence file counts only with run provenance (probe_cmd, probe_exit=0, probe_at, probe_digest):
+# record it with `scripts/node_gate_evidence.sh record DIR G<n> -- COMMAND...`; a hand-typed one fails.
 #
 # Stages:
 #   --stage full    (default): all 20 checks G1-G20 are required; any skip or miss exits 1.
@@ -21,6 +23,8 @@
 #
 # Portable shell: no bash-4 associative arrays, python, or jq.
 set -u
+# shellcheck source=node_gate_evidence.sh
+. "$(cd "$(dirname "$0")" && pwd)/node_gate_evidence.sh"
 
 # --- Named threshold constants (specs/DREAMFERENCE_PLATFORM_QUALITY.md & gpu_platform.py) ---
 STRIX_PCI_VENDOR=0x1002
@@ -143,6 +147,7 @@ run_cmd() {
 
 ev() {
   [ -n "$evidence_dir" ] && [ -f "$evidence_dir/$1.env" ] || return 0
+  node_gate_prov_ok "$evidence_dir/$1.env" || return 0
   awk -v k="$2" 'index($0, k "=") == 1 { sub(/\r$/, ""); print substr($0, length(k) + 2); exit }' "$evidence_dir/$1.env"
 }
 
