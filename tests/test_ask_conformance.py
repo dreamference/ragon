@@ -198,6 +198,39 @@ def test_the_spec_rows_are_all_there_with_unique_ids():
     assert ids == [f"{n:02d}" for n in range(1, 91)]
 
 
+# Owner ruling 2026-12-19: three reply kinds (answer, clarify, propose). A row that went to a control is an
+# answer whose one page link, followed, lands on it; no row accepts a navigation.
+LINK_ROWS = [f"{n:02d}" for n in range(17, 34)] + ["53"]
+
+
+def test_no_row_expects_a_navigate_kind():
+    for case in load_cases():
+        kinds = case["expect"]["kind"]
+        assert "navigate" not in (kinds if isinstance(kinds, list) else [kinds]), case["id"]
+    for case_id in LINK_ROWS:
+        assert CASES[case_id]["expect"]["kind"] == "answer" and CASES[case_id]["expect"]["target"]
+    for case_id in ("79", "83", "87"):
+        assert CASES[case_id]["expect"]["kind"] == "answer"
+
+
+@pytest.mark.parametrize("case_id", ["17", "33", "53"])
+def test_a_link_row_passes_as_an_answer_that_lands_and_fails_as_a_navigation(case_id):
+    target = CASES[case_id]["expect"]["target"]
+    landed = {
+        "reply": {"kind": "answer", "evidence": []},
+        "focus": {"id": target, "highlighted": True},
+    }
+    answered = good(case_id, "plain")
+    answered.update(landed)
+    assert judge(CASES[case_id], answered, ACTIONS)["passed"]
+    navigated = good(case_id, "plain")
+    navigated.update(landed, reply={"kind": "navigate", "evidence": []})
+    assert not judge(CASES[case_id], navigated, ACTIONS)["passed"]
+    unlinked = good(case_id, "plain")
+    unlinked.update(reply={"kind": "answer", "evidence": []}, focus=None)
+    assert not judge(CASES[case_id], unlinked, ACTIONS)["passed"]
+
+
 def test_every_proposed_action_is_in_the_catalogue_with_its_inputs():
     for case in CASES.values():
         for expect in calls(case):
@@ -518,7 +551,7 @@ def test_seed_values_fill_lists_too():
 @pytest.mark.parametrize("case_id", ["57", "86"])
 def test_a_cardless_optional_row_still_has_to_reply_properly(case_id):
     seen = good(case_id, "cancel")
-    seen.update(reviews=[], reply={"kind": "navigate"})
+    seen.update(reviews=[], reply={"kind": "clarify"})
     assert not judge(CASES[case_id], seen, ACTIONS)["passed"]
 
 

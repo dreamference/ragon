@@ -26,7 +26,7 @@ describe("AskAnswerPort and reply contracts", () => {
       { kind: "proposal", text: "Prepared stop.", proposal },
       { kind: "answer", text: "Dropped review.", evidence: [evidence], dismiss: true },
       { kind: "throttled", retryAfterMs: 4200 },
-      { kind: "destination", text: "Open jobs.", target: { area: "jobs", node: NODE_B } },
+      { kind: "answer", text: "Open jobs.", target: { area: "jobs", node: NODE_B } },
       { kind: "question", text: "Which node?", nodes: [NODE_A, NODE_B] },
       { kind: "refusal", text: "Unavailable.", target: { area: "accounts" } },
     ];
