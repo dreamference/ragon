@@ -13,22 +13,10 @@ const text = (page, sel) => page.evaluate((s) => (document.querySelector(s) || {
   if (action === "signin") {
     await page.goto(env.LOGIN_URL);
     await page.goto(env.BASE + "/account");
-    // Sign in through the web server's own account route (the sign-in form itself is not under test
-    // here), then let the page load as a signed-in person.
-    const set = await page.evaluate(async ([user, password]) => {
-      const r = await fetch("/ragon/v1/account/token", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ grant_type: "password", client_id: "ragon-web", username: user, password }),
-      });
-      return r.ok ? r.json() : { status: r.status };
-    }, [env.USER, env.PASSWORD]);
-    if (!set.access_token) throw new Error("sign-in refused: " + JSON.stringify(set));
-    await page.evaluate((s) => {
-      localStorage.setItem("ragon.account.token", s.access_token);
-      if (s.refresh_token) localStorage.setItem("ragon.account.refresh", s.refresh_token);
-    }, set);
-    await page.reload();
+    // Sign in through the page's own form, then let it load as a signed-in person.
+    await page.fill("#username", env.USER);
+    await page.fill("#password", env.PASSWORD);
+    await page.press("#password", "Enter");
     await page.waitForSelector("#signed-in:not([hidden])", { timeout: 8000 });
     await ctx.storageState({ path: env.STATE });
   } else {

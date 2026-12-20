@@ -90,12 +90,12 @@ def stack(tmp_path):
 
 
 def drive(stack, action, **extra):
+    extra.setdefault("USER", "alice")
     env = dict(
         os.environ,
         BASE=stack["base"],
         STATE=stack["state"],
         LOGIN_URL=stack["login_url"],
-        USER="alice",
         PASSWORD=PASSWORD,
         NODE_PATH=str(Path(PLAYWRIGHT_DIR) / "node_modules"),
         **extra,
@@ -121,7 +121,7 @@ def test_a_key_minted_in_the_page_is_the_key_shown_and_revoking_it_kills_that_ke
     drive(stack, "signin")
     minted = drive(stack, "mint-key", KEY_NAME="sdk-key")
     assert minted["key"] and minted["key"] in minted["snippet"]
-    assert store.verify_key(minted["key"])["name"] == "alice"  # the displayed key really authenticates
+    assert store.verify_key(minted["key"])["username"] == "alice"  # the displayed key really authenticates
     drive(stack, "revoke-key", KEY_NAME="sdk-key")
     assert store.verify_key(minted["key"]) is None
 
@@ -135,9 +135,11 @@ def test_password_change_through_the_form_replaces_the_credential(stack):
 
 
 def test_self_delete_removes_that_account_and_not_the_other(stack):
+    # The first account is the last admin and the service refuses to delete it, so the second account
+    # signs in through the form and deletes itself; the admin must stay.
     store = stack["store"]
-    drive(stack, "signin")
-    drive(stack, "delete-account")
+    drive(stack, "signin", USER="bystander")
+    drive(stack, "delete-account", USER="bystander")
     with pytest.raises(Exception):
-        store.user_by_name("alice")
-    assert store.user_by_name("bystander")
+        store.user_by_name("bystander")
+    assert store.user_by_name("alice")
