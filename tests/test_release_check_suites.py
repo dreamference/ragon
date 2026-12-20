@@ -118,10 +118,23 @@ def test_live_image_refusals_are_by_design_but_any_other_skip_fails(tmp_path: Pa
 
 
 def _fake_binary(tmp_path: Path, printed: str) -> str:
+    if sys.platform == "win32":  # CreateProcess runs a .cmd, not a shell script
+        binary = tmp_path / "ragon.cmd"
+        binary.write_text(f"@echo ragon {printed}\r\n")
+        return str(binary)
     binary = tmp_path / "ragon"
     binary.write_text(f"#!/bin/sh\necho 'ragon {printed}'\n")
     binary.chmod(0o755)
     return str(binary)
+
+
+def test_a_binary_that_cannot_run_is_not_the_candidate(tmp_path: Path) -> None:
+    suite = next(s for s in rcs.SUITES if s.name == "desktop-parity")
+    junk = tmp_path / "ragon"
+    junk.write_text("not an executable\n")
+    junk.chmod(0o644)
+    env = {"RAGON_T9_BINARY": str(junk), "RAGON_CANDIDATE_VERSION": "0.9.11"}
+    assert "not runnable" in rcs.identity_error(suite, env)
 
 
 def test_a_binary_that_is_not_the_candidate_fails_before_pytest(tmp_path: Path) -> None:
