@@ -66,3 +66,12 @@ The coding session finds the advisor node on its own, first match wins: `advisor
 - Speed: TODO(P-speed report): tokens per second as measured on our own pair. No figure is claimed before that
   report, and none is compared with a public result unless we ran the same test ourselves (D-claims).
 - Preview label: nothing ships until the first speed bar is met.
+
+## 0.9.11 security review
+
+AD1 remains open after #1318. The advisor accepts cleartext HTTP only on a
+literal loopback address and uses a pinned CA for HTTPS. The release gate still
+requires both manual and hook consultations to honor the parent session’s
+air-gap policy. Re-review also needs evidence that the launcher selects the
+paired endpoint and its pin together and that the staged engine runs in its
+intended sandbox.
