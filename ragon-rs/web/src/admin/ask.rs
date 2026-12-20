@@ -589,11 +589,25 @@ pub fn completion_body(model: &str, messages: Vec<Value>) -> Value {
     })
 }
 
+/// How long the served model's id is reused before the server is asked again (a short structured call must
+/// not pay a model-list exchange each time; a restarted server with another model is seen within this).
+const SERVED_REUSE: Duration = Duration::from_secs(60);
+
 impl LoopbackModel {
-    /// The model the server serves: asked of the server, never the configuration.
+    /// The model the server serves: asked of the server, never the configuration; reused for `SERVED_REUSE`.
     async fn served(&self) -> Result<String, ModelError> {
+        static SERVED: std::sync::Mutex<Option<(std::time::Instant, String)>> = std::sync::Mutex::new(None);
+        if let Some((at, id)) = SERVED.lock().ok().and_then(|held| held.clone())
+            && at.elapsed() < SERVED_REUSE
+        {
+            return Ok(id);
+        }
         let (_, models) = self.exchange("GET", "/v1/models", None, PROBE_TIMEOUT).await?;
-        models.pointer("/data/0/id").and_then(Value::as_str).map(str::to_string).ok_or(ModelError::Down)
+        let id = models.pointer("/data/0/id").and_then(Value::as_str).map(str::to_string).ok_or(ModelError::Down)?;
+        if let Ok(mut held) = SERVED.lock() {
+            *held = Some((std::time::Instant::now(), id.clone()));
+        }
+        Ok(id)
     }
 
     async fn chat(&self, body: Value, limit: Duration) -> Result<String, ModelError> {
@@ -1879,7 +1893,7 @@ pub fn history_turn(reply: &Reply) -> String {
 /// shows the offer ("I can propose removing the group ...") and no review card. Kept, that turn would
 /// read as an offer beside `"propose": null`, the reply later requests copy (conformance r6: rows 41 48 50
 /// 68 71 76 lost their card in sessions full of offers without one), so the session keeps no pair for it.
-fn dropped_proposal(raw: &str, reply: &Reply) -> bool {
+pub(crate) fn dropped_proposal(raw: &str, reply: &Reply) -> bool {
     let wrote = model_object(raw).get("propose").is_some_and(Value::is_object);
     let body = &reply.body;
     wrote && reply.proposal.is_none() && body.get("clarify").is_none() && body.get("refused").is_none()
@@ -2044,7 +2058,7 @@ pub async fn answer(model: &dyn Model, reference: &Reference, catalogue: &AdminC
     }
     // Code decides the reply's kind before the answer is written (owner ruling 12-19): a change one
     // proposable action makes is a proposal of that action, a question or a place to find is an answer;
-    // anything else is answered as before.
+    // anything else is answered as before, without a new review.
     if let Some(decided) = super::ask_kind::answered(model, reference, catalogue, question, history).await {
         return decided;
     }
@@ -2057,6 +2071,9 @@ pub async fn answer(model: &dyn Model, reference: &Reference, catalogue: &AdminC
                 reply = ask_what(question);
                 return (reply.clone(), Some(history_turn(&reply)));
             }
+            // Not decided as a proposal (the sorting call failed, came back late, or sorted the words as
+            // other): no new review leaves here, only the held one again (owner Q&A 12-19 Q29, ruling 1).
+            super::ask_kind::held_to_pick(question, &mut reply);
             let kept = (!dropped_proposal(&raw, &reply)).then(|| history_turn(&reply));
             (reply, kept)
         }
@@ -2203,6 +2220,23 @@ mod tests {
                 Err(ModelError::Busy) => Err(ModelError::Busy),
                 Err(ModelError::Down) => Err(ModelError::Down),
             };
+            Box::pin(async move { out })
+        }
+
+        /// The sorting call (`ask_kind`) decides what the canned object holds: a proposal of its action, else
+        /// an answer; the writing call gets the canned object itself. Only a decided proposal makes a review.
+        fn complete_shaped<'a>(&'a self, messages: Vec<Value>, schema: Value, _max_tokens: u64, _limit: Duration) -> BoxFuture<'a, Result<String, ModelError>> {
+            if schema.pointer("/properties/kind").is_none() {
+                return self.complete(messages);
+            }
+            let out = self.0.as_ref().map(|text| {
+                let object = model_object(text);
+                let action = object.pointer("/propose/action").and_then(Value::as_str).unwrap_or_default();
+                // Words the model refuses (confirm it for me) are sorted as other.
+                let kind = if object.get("refuse") == Some(&Value::Bool(true)) { "other" } else if action.is_empty() { "answer" } else { "propose" };
+                json!({ "kind": kind, "action": action, "page": "" }).to_string()
+            });
+            let out = out.map_err(|error| if matches!(error, ModelError::Busy) { ModelError::Busy } else { ModelError::Down });
             Box::pin(async move { out })
         }
     }
@@ -3131,8 +3165,8 @@ mod tests {
         let turns = [
             // An input the action does not declare: the box drops the proposal, the page shows the offer without a card.
             (question("dashboard", "Turn the forge on with a shell."), r#"{"answer":"I can propose turning the forge on.","propose":{"action":"forge.on","node":"node-1","inputs":{"shell":"yes"}}}"#, false),
-            // A required input left out: dropped as well (the reply `needs` it).
-            (group, r#"{"answer":"I can propose removing the group \"askconf-team\".","propose":{"action":"node.group.remove","node":"node-1","inputs":{}}}"#, false),
+            // A required object left out of a decided proposal: the box asks which (kept, the question back is the turn).
+            (group, r#"{"answer":"I can propose removing the group \"askconf-team\".","propose":{"action":"node.group.remove","node":"node-1","inputs":{}}}"#, true),
             // A review card: kept with its proposal.
             (question("dashboard", "Turn the forge on."), r#"{"answer":"I can propose turning it on.","propose":{"action":"forge.on","node":"node-1","inputs":{}}}"#, true),
             // Asked back: kept, the question back is what the turn did.
@@ -3155,10 +3189,11 @@ mod tests {
             .filter(|turn| turn["role"] == "assistant")
             .map(|turn| serde_json::from_str(turn["content"].as_str().unwrap()).expect("kept as the object"))
             .collect();
-        assert_eq!(said.len(), 4, "{said:?}");
-        assert_eq!(said[0]["propose"]["action"], "forge.on", "the card's turn carries its proposal");
-        assert_eq!((said[1]["ask"].as_str(), &said[1]["propose"]), (Some("Which node do you want to wipe?"), &Value::Null));
-        assert_eq!((&said[2]["refuse"], &said[2]["propose"]), (&json!(true), &Value::Null));
+        assert_eq!(said.len(), 5, "{said:?}");
+        assert_eq!((said[0]["ask"].as_str(), &said[0]["propose"]), (Some("Which group should this use?"), &Value::Null));
+        assert_eq!(said[1]["propose"]["action"], "forge.on", "the card's turn carries its proposal");
+        assert_eq!((said[2]["ask"].as_str(), &said[2]["propose"]), (Some("Which node do you want to wipe?"), &Value::Null));
+        assert_eq!((&said[3]["refuse"], &said[3]["propose"]), (&json!(true), &Value::Null));
         // The next request holds no offer of a change beside a null proposal that the model did not write.
         let offers_without_card = said.iter().filter(|turn| turn["answer"].as_str().unwrap().starts_with("I can propose") && turn["propose"].is_null() && turn["ask"] == "").count();
         assert_eq!(offers_without_card, 0, "{said:?}");
