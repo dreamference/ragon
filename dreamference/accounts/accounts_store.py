@@ -407,6 +407,11 @@ class AccountsStore:
             "SELECT * FROM users WHERE username_lower = ? AND removed IS NULL", (name.lower(),)
         ).fetchone()
         if row is None or row["service"]:
+            # The same hashing work as a human account, so the time does not name the usernames.
+            try:
+                self._hasher.verify(self._dummy_hash(), password)
+            except (VerificationError, InvalidHashError):
+                pass
             return None
         try:
             self._hasher.verify(row["password_hash"], password)
@@ -420,6 +425,12 @@ class AccountsStore:
         if self.policy.active() and self.policy.signed_in(row, password):
             row = self._row(name)
         return self._public(row)
+
+    def _dummy_hash(self) -> str:
+        """A fixed hash of a random secret, made once, for the missing-user timing path."""
+        if not hasattr(self, "_dummy"):
+            self._dummy = self._hasher.hash(secrets.token_urlsafe(24))
+        return self._dummy
 
     def password_state(self, name: str, password: str) -> str:
         """Checks a typed password for a step-up, without a sign-in audit line.
@@ -638,9 +649,11 @@ class AccountsStore:
             ).fetchone()
             if row and row["until"] > now:
                 return None, math.ceil(row["until"] - now)
-            if remote and (wait := self._global_wait(account, now)):
-                return None, wait
-            user = self._checked_password(username, password, may_set=True)
+            # A correct password is the owner's recovery path and signs in even while the account's
+            # shared lock holds; only a wrong one is told to wait. An empty password sets a first
+            # password only from this machine: remotely it proves nothing about who is typing.
+            locked = self._global_wait(account, now) if remote else 0
+            user = self._checked_password(username, password, may_set=not remote)
             if user:
                 self.db.execute(
                     "DELETE FROM browser_password_attempts WHERE account = ? AND source = ?",
@@ -653,11 +666,11 @@ class AccountsStore:
                 "INSERT OR REPLACE INTO browser_password_attempts VALUES (?, ?, ?, ?)",
                 (account, source, failures % PASSWORD_FAILURES, time.time() + delay),
             )
-            if remote:
+            if remote and not locked:
                 self.db.execute(
                     "INSERT INTO browser_password_failures VALUES (?, ?)", (account, now)
                 )
-            return None, delay
+            return None, max(delay, locked)
 
     def remember_browser(self, session_id: int, user_id: str) -> str:
         """Binds an opaque browser cookie to the account session that lists this device."""
