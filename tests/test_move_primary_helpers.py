@@ -153,23 +153,43 @@ def test_mode_holds_compares_the_mode_bits_on_posix(tmp_path: Path) -> None:
     path.write_bytes(b"x")
     path.chmod(0o600)
     if POSIX:
-        assert MovePrimary.mode_holds(path, 0o600)
-        assert not MovePrimary.mode_holds(path, 0o640)
+        assert MovePrimary.mode_holds(path, 0o600, private=True)
+        assert not MovePrimary.mode_holds(path, 0o640, private=True)
 
 
-@pytest.mark.skipif(POSIX, reason="NTFS ACLs: the private-file rule is Windows-only")
-def test_restore_file_leaves_a_private_acl_on_a_restored_secret(tmp_path: Path) -> None:
-    from dreamference.node.service_key import is_private_path, set_windows_acl
+def _open_up(path: Path) -> None:
+    """Makes `path` readable by others: a Users read ACL on Windows, 0644/0755 on POSIX."""
+    from dreamference.node.service_key import set_windows_acl
 
-    folder = tmp_path / "copy"
-    folder.mkdir()
-    (folder / "key").write_bytes(b"sk")
-    (folder / "key.mode").write_text("600")
-    path = tmp_path / "live" / "key"
-    MovePrimary.restore_file("key", path, folder)  # missing file: staged, then replaced
-    assert path.read_bytes() == b"sk"
-    assert is_private_path(path)
-    set_windows_acl(path, private=False)  # equal bytes but a readable ACL: must be repaired
-    assert not is_private_path(path)
-    MovePrimary.restore_file("key", path, folder)
-    assert is_private_path(path)
+    set_windows_acl(path, private=False)
+    if POSIX:
+        path.chmod(0o755 if path.is_dir() else 0o644)
+
+
+def test_a_restored_secret_is_private_after_replacement_and_after_an_equal_rollback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The real snapshot-to-restore flow into a readable parent folder (NTFS records 0666)."""
+    from dreamference.node.service_key import is_private_path
+
+    live = tmp_path / "live" / "signing-key"
+    live.parent.mkdir()
+    _open_up(live.parent)  # a staged replacement inherits this readable parent ACL
+    live.write_bytes(b"sk-ragon-secret")
+    _open_up(live)  # NTFS: readable ACL and a recorded 0666; POSIX records the real 0600 below
+    if POSIX:
+        live.chmod(0o600)
+    monkeypatch.setattr(MovePrimary, "paths", classmethod(lambda cls: {"signingKey": live}))
+    monkeypatch.setattr(MovePrimary, "copy_dir", classmethod(lambda cls, _i: tmp_path / "copy"))
+    inputs = {"move": "m1", "files": ["signingKey"]}
+    MovePrimary.node_snapshot(inputs)
+    if not POSIX:
+        assert (tmp_path / "copy" / "signingKey.mode").read_text() in {"666", "444"}
+    live.write_bytes(b"changed")
+    _open_up(live)
+    MovePrimary.node_restore(inputs)  # different bytes: a replacement
+    assert live.read_bytes() == b"sk-ragon-secret"
+    assert is_private_path(live)
+    _open_up(live)
+    MovePrimary.node_restore(inputs)  # equal bytes, readable file: must be repaired
+    assert is_private_path(live)
