@@ -1,8 +1,11 @@
 """Unit tests for the night run's code-index refresh."""
 
 import subprocess
+import sys
 from pathlib import Path
 from unittest import mock
+
+import pytest
 
 from dreamference.night_shift import night_shift_index as module
 from dreamference.night_shift.night_shift_index import NightShiftIndex
@@ -30,6 +33,9 @@ def test_executable_missing(tmp_path: Path) -> None:
         assert NightShiftIndex.executable() is None
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="the test builds a POSIX path with the os name patched"
+)
 def test_executable_found(tmp_path: Path) -> None:
     binary = tmp_path / "bin" / "ragon-code"
     binary.parent.mkdir()

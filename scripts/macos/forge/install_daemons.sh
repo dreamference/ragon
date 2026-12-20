@@ -24,9 +24,17 @@ done
 for v in bin data backups log; do
     [[ -n "${!v}" ]] || { echo "--$v is required" >&2; exit 2; }
     [[ "${!v}" == /* ]] || { echo "--$v must be an absolute path" >&2; exit 2; }
-    # The values go into XML and a sed program: only plain path characters.
+    # The values go into XML and a sed program: only plain path characters, no .. or symlink leaf.
     [[ "${!v}" =~ ^[A-Za-z0-9._/\ -]+$ ]] || { echo "--$v has a character a daemon path cannot carry" >&2; exit 2; }
+    [[ "/${!v}/" != */../* ]] || { echo "--$v must not contain .." >&2; exit 2; }
+    [[ ! -L "${!v}" ]] || { echo "--$v must not be a symlink" >&2; exit 2; }
 done
+if [[ -n "$root" ]]; then
+    [[ "$root" == /* && "/$root/" != */../* ]] || {
+        echo "--root must be an absolute path without .." >&2
+        exit 2
+    }
+fi
 target="${root%/}/Library/LaunchDaemons"
 render() {
     sed -e "s|@BIN@|$bin|g" -e "s|@DATA@|$data|g" -e "s|@BACKUPS@|$backups|g" \
@@ -39,6 +47,10 @@ for label in ai.dreamference.ragon-forge ai.dreamference.ragon-forge-backup; do
         echo "+ launchctl bootstrap system $out"
         continue
     fi
+    [[ ! -L "${root%/}/Library" && ! -L "$target" && ! -L "$out" ]] || {
+        echo "refusing symlink target at $out" >&2
+        exit 2
+    }
     mkdir -p "$target"
     render "$here/$label.plist" > "$out"
     if command -v plutil > /dev/null; then plutil -lint "$out" > /dev/null; fi

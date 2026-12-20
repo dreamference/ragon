@@ -38,6 +38,7 @@ LIST_COMMANDS: Final[tuple[str, str]] = ("shard", "merge")
 # Builds the images of a dataset nobody publishes arm64 images for.
 BUILD_COMMAND: Final[str] = "build-images"
 PIN_COMMAND: Final[str] = "pin-images"
+ERROR_STATE: Final[str] = "error"
 
 USAGE: Final[str] = (
     "usage: ragon-admin swe-bench {setup,build-images,smoke,run,eval,report,status,clean,pin-images,shard,merge}"
@@ -570,73 +571,94 @@ class SweBenchCommand:
             int: The exit code.
         """
         command = getattr(args, "swe_bench_command", None)
-        if command == "setup":
-            return cls.setup(
-                args.dataset, args.validate, cls._ids(args.instances), args.limit, args.force
-            )
-        if command == "smoke":
-            return cls.smoke(args.idle_minutes, args.ignore_open_sessions)
-        if command == "run":
-            if args.refine_version and not args.refine:
-                cls._say("❌ --refine-version chooses the texts of --refine: give both.")
-                return 2
-            return SweBenchRunner.run(
-                dataset=args.dataset,
-                instances=cls._ids(args.instances),
-                limit=args.limit,
-                subset=args.subset,
-                name=args.name,
-                evaluate=args.eval,
-                until=args.until,
-                idle_minutes=args.idle_minutes,
-                ignore_sessions=args.ignore_open_sessions,
-                keep_images=not args.remove_images,
-                code_index=args.code_index,
-                prompt=args.prompt,
-                mask=args.mask,
-                strip_names=args.strip_names,
-                refine=args.refine,
-                task_rules=cls._ids(args.task_rules),
-                label=args.label,
-                review_turn=args.review_turn,
-                refine_version=args.refine_version or "v1",
-                turn_end_compaction=args.turn_end_compaction,
-                hooks=cls._ids(args.hooks),
-                restart_after_compactions=args.restart_after_compactions,
-                apply_patch=args.apply_patch,
-                exec_tool=args.exec_tool,
-                compat=args.compat,
-                drop_old_outputs=args.drop_old_outputs,
-                digest_inside=args.digest_inside,
-                hide_old=args.hide_old,
-                loop_guard=args.loop_guard,
-                output_budget=args.output_budget,
-                sampling=args.sampling,
-                shard=args.shard,
-                image_chunk=args.image_chunk,
-                test_guard=args.test_guard,
-                finish_check=args.finish_check,
-                strategy_hint=args.strategy_hint,
-            )
-        if command == "eval":
-            return cls.evaluate(
-                args.run,
-                DROP_TEST_HUNKS if args.drop_test_hunks else None,
-                args.remove_images,
-                args.image_chunk,
-            )
-        if command in (*LIST_COMMANDS, BUILD_COMMAND, PIN_COMMAND):
-            return cls.dispatch_lists(args)
-        if command == "report":
-            return cls.report(
-                args.run, args.against, DROP_TEST_HUNKS if args.drop_test_hunks else None
-            )
-        if command == "status":
-            return cls.status()
-        if command == "clean":
-            return cls.clean(args.run, args.images)
-        cls._say(USAGE)
-        return 2
+        handler = cls._dispatch_table().get(str(command))
+        if handler is None:
+            cls._say(USAGE)
+            return 2
+        return handler(args)
+
+    @classmethod
+    def _dispatch_table(cls) -> dict[str, Callable[[argparse.Namespace], int]]:
+        """Maps each subcommand name to the method that runs it from the parsed arguments."""
+        table: dict[str, Callable[[argparse.Namespace], int]] = {
+            "setup": cls._dispatch_setup,
+            "smoke": lambda args: cls.smoke(args.idle_minutes, args.ignore_open_sessions),
+            "run": cls._dispatch_run,
+            "eval": cls._dispatch_eval,
+            "report": cls._dispatch_report,
+            "status": lambda _args: cls.status(),
+            "clean": lambda args: cls.clean(args.run, args.images),
+        }
+        for name in (*LIST_COMMANDS, BUILD_COMMAND, PIN_COMMAND):
+            table[name] = cls.dispatch_lists
+        return table
+
+    @classmethod
+    def _dispatch_setup(cls, args: argparse.Namespace) -> int:
+        """Runs `swe-bench setup` from the parsed arguments."""
+        return cls.setup(
+            args.dataset, args.validate, cls._ids(args.instances), args.limit, args.force
+        )
+
+    @classmethod
+    def _dispatch_eval(cls, args: argparse.Namespace) -> int:
+        """Runs `swe-bench eval` from the parsed arguments."""
+        return cls.evaluate(
+            args.run,
+            DROP_TEST_HUNKS if args.drop_test_hunks else None,
+            args.remove_images,
+            args.image_chunk,
+        )
+
+    @classmethod
+    def _dispatch_report(cls, args: argparse.Namespace) -> int:
+        """Runs `swe-bench report` from the parsed arguments."""
+        return cls.report(args.run, args.against, DROP_TEST_HUNKS if args.drop_test_hunks else None)
+
+    @classmethod
+    def _dispatch_run(cls, args: argparse.Namespace) -> int:
+        """Runs `swe-bench run` from the parsed arguments."""
+        if args.refine_version and not args.refine:
+            cls._say("❌ --refine-version chooses the texts of --refine: give both.")
+            return 2
+        return SweBenchRunner.run(
+            dataset=args.dataset,
+            instances=cls._ids(args.instances),
+            limit=args.limit,
+            subset=args.subset,
+            name=args.name,
+            evaluate=args.eval,
+            until=args.until,
+            idle_minutes=args.idle_minutes,
+            ignore_sessions=args.ignore_open_sessions,
+            keep_images=not args.remove_images,
+            code_index=args.code_index,
+            prompt=args.prompt,
+            mask=args.mask,
+            strip_names=args.strip_names,
+            refine=args.refine,
+            task_rules=cls._ids(args.task_rules),
+            label=args.label,
+            review_turn=args.review_turn,
+            refine_version=args.refine_version or "v1",
+            turn_end_compaction=args.turn_end_compaction,
+            hooks=cls._ids(args.hooks),
+            restart_after_compactions=args.restart_after_compactions,
+            apply_patch=args.apply_patch,
+            exec_tool=args.exec_tool,
+            compat=args.compat,
+            drop_old_outputs=args.drop_old_outputs,
+            digest_inside=args.digest_inside,
+            hide_old=args.hide_old,
+            loop_guard=args.loop_guard,
+            output_budget=args.output_budget,
+            sampling=args.sampling,
+            shard=args.shard,
+            image_chunk=args.image_chunk,
+            test_guard=args.test_guard,
+            finish_check=args.finish_check,
+            strategy_hint=args.strategy_hint,
+        )
 
     @classmethod
     def dispatch_lists(cls, args: argparse.Namespace) -> int:
@@ -875,7 +897,7 @@ class SweBenchCommand:
             problems.append("no prediction was written")
         if not store.log_path(ids[0]).exists() or store.log_path(ids[0]).stat().st_size == 0:
             problems.append("no agent log was written")
-        if state.get("status") == "error":
+        if state.get("status") == ERROR_STATE:
             problems.append(f"the agent run failed: {'; '.join(state.get('notes', []))[:300]}")
         if ids[0] not in results:
             problems.append("the prediction was not graded")

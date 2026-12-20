@@ -205,7 +205,7 @@ export function KeysInventoryTable({
     setPage(1);
   };
 
-  return <>
+  return <div {...askAnchor("keys", "keys")}>
     {snapshot.regularKeysUnavailable && <p role="alert">{text.regularKeysUnavailable}</p>}
     {!snapshot.regularKeysUnavailable && snapshot.regularKeys.length === 0 && <p>{text.noRegularKeys}</p>}
     {snapshot.adminKeysUnavailable && <p>{text.adminKeysUnavailable}</p>}
@@ -297,7 +297,7 @@ export function KeysInventoryTable({
         </tbody>
       </table>}
     </>}
-  </>;
+  </div>;
 }
 
 export function KeysPage({

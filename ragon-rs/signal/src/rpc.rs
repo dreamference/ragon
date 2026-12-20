@@ -501,26 +501,46 @@ mod tests {
 
     /// A fresh private (0700) directory made exclusively under a random name.
     fn exclusive_dir(tag: &str) -> std::path::PathBuf {
-        use std::os::unix::fs::DirBuilderExt;
         let dir = std::env::temp_dir().join(format!("ragon-signal-{tag}-{:032x}", rand::random::<u128>()));
-        std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        make_private_dir(&dir);
         dir
     }
 
+    /// Unix: mode 0700. Windows has no mode bits; the per-user temp directory it is created under is the privacy it gets.
+    #[cfg(unix)]
+    fn make_private_dir(dir: &std::path::Path) {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new().mode(0o700).create(dir).unwrap();
+    }
+
+    #[cfg(not(unix))]
+    fn make_private_dir(dir: &std::path::Path) {
+        std::fs::create_dir(dir).unwrap();
+    }
+
+    // The stand-in daemons below are `sh` scripts: POSIX only.
+    #[cfg(unix)]
     fn flood_script(lines: &str) -> Launch {
         Launch { program: "sh".into(), args: vec!["-c".to_string(), format!("{lines}\nsleep 5")], env: vec![] }
     }
 
+    #[cfg(unix)]
     const RECEIPT: &str = r#"echo '{"jsonrpc":"2.0","method":"receive","params":{"envelope":{"sourceUuid":"x","timestamp":1,"receiptMessage":{"type":"DELIVERY"}}}}'"#;
+    #[cfg(unix)]
     const TYPING: &str = r#"echo '{"jsonrpc":"2.0","method":"receive","params":{"envelope":{"sourceUuid":"x","timestamp":1,"typingMessage":{"action":"STARTED"}}}}'"#;
+    #[cfg(unix)]
     const STRANGER_GROUP: &str = r#"echo '{"jsonrpc":"2.0","method":"receive","params":{"envelope":{"sourceUuid":"x","timestamp":1,"dataMessage":{"message":"hi","groupInfo":{"groupId":"other"}}}}}'"#;
+    #[cfg(unix)]
     const ALLOWED_GROUP: &str = r#"echo '{"jsonrpc":"2.0","method":"receive","params":{"envelope":{"sourceUuid":"x","timestamp":2,"dataMessage":{"message":"hi","groupInfo":{"groupId":"mine"}}}}}'"#;
+    #[cfg(unix)]
     const OWNER_DM: &str = r#"echo '{"jsonrpc":"2.0","method":"receive","params":{"envelope":{"sourceUuid":"o","timestamp":3,"dataMessage":{"message":"owner"}}}}'"#;
 
+    #[cfg(unix)]
     fn repeated(line: &str, n: usize) -> String {
         std::iter::repeat_n(line, n).collect::<Vec<_>>().join("\n")
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn noise_cannot_push_the_owners_message_out_of_a_small_queue() {
         // 200 receipts, typing indications and messages of a group nobody allowed, then the owner's
@@ -535,6 +555,7 @@ mod tests {
         cli.kill().await;
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn an_allowed_groups_message_is_kept_and_other_groups_are_not() {
         let script = format!("{STRANGER_GROUP}\n{ALLOWED_GROUP}");
@@ -545,6 +566,7 @@ mod tests {
         cli.kill().await;
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn without_a_group_filter_group_messages_pass_for_the_daemon_to_count() {
         let (cli, mut incoming) = SignalCli::spawn_filtered(&flood_script(STRANGER_GROUP), None, 4, QUEUE_BYTES, None).unwrap();
@@ -552,6 +574,7 @@ mod tests {
         cli.kill().await;
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn an_overflowing_queue_drops_the_newest_and_counts_every_drop() {
         let script = repeated(OWNER_DM, 10);
@@ -564,6 +587,7 @@ mod tests {
         cli.kill().await;
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn the_byte_budget_bounds_the_queue_whatever_the_item_count() {
         // Ten at once, then (after the daemon has read) one more.
@@ -581,6 +605,7 @@ mod tests {
         cli.kill().await;
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn the_attachments_of_every_discarded_notification_are_deleted_at_once() {
         let dir = exclusive_dir("discard");
@@ -607,6 +632,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_notification_past_the_byte_budget_loses_its_files_too() {
         let dir = exclusive_dir("budget");

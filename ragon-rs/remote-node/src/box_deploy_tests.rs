@@ -340,3 +340,15 @@ fn a_destination_that_is_an_option_or_an_address_never_reaches_ssh() {
     assert_eq!(argv[argv.len() - 3..], ["--", "mybox", "true"]);
     assert!(valid_dns_name("box-1.example.org") && !valid_dns_name("-x.example.org") && !valid_dns_name(&"a".repeat(254)));
 }
+
+#[cfg(unix)]
+#[test]
+fn system_ssh_does_not_wait_for_a_process_left_holding_the_pipes() {
+    // An ssh master kept by ControlPersist outlives the client and holds its output pipes.
+    let argv = vec!["/bin/sh".to_string(), "-c".to_string(), "echo done; sleep 30 & exit 0".to_string()];
+    let started = std::time::Instant::now();
+    let output = SystemSsh.run(&argv, None, Duration::from_secs(60));
+    assert_eq!(output.code, 0);
+    assert_eq!(output.stdout, "done\n");
+    assert!(started.elapsed() < Duration::from_secs(15), "waited {:?}", started.elapsed());
+}

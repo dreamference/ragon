@@ -1521,6 +1521,25 @@ def test_node_package_upgrade_runs_guarded_migration_after_installing_the_wheel(
     )
 
 
+def test_node_package_upgrade_reissues_the_bridge_keys_and_a_failure_only_warns(
+    tmp_path, release_server
+):
+    options = ("--role", "node", "--no-advertise", "--no-host-setup", "--no-model", "--no-app")
+    initial = run_install(tmp_path, release_server(node_release(), tag="v9.9.8"), *options)
+    assert initial.returncode == 0, initial.stdout + initial.stderr
+    assert "rekey-bridges" not in logged(tmp_path, "admin.log")
+
+    upgraded = run_install(
+        tmp_path,
+        release_server(node_release()),
+        *options,
+        env_extra={"FAKE_ADMIN_FAIL": "node user"},
+    )
+    assert upgraded.returncode == 0, upgraded.stdout + upgraded.stderr
+    assert "node user rekey-bridges" in logged(tmp_path, "admin.log").splitlines()
+    assert "kept a binding key the accounts service refuses" in upgraded.stdout
+
+
 def test_a_bundle_with_a_wheelhouse_installs_the_node_without_a_package_index(
     tmp_path, release_server
 ):

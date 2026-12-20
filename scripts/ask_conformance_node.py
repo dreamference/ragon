@@ -249,6 +249,24 @@ def primary(url: str, token: str) -> dict[str, Any]:
     return next((node for node in nodes if node.get("role") == PRIMARY), nodes[0])
 
 
+def still_primary(home: Path) -> None:
+    """Refuse a node that is no longer the authentication primary the seed made it.
+
+    A --serve script that rewrote node-advertise.json without `auth` leaves a lone node whose
+    fleet lists no member, so every second-node row would fail on the page, not on the node.
+    """
+    path = home / ".config" / "dreamference" / "node-advertise.json"
+    try:
+        settings = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        settings = None
+    if not isinstance(settings, dict) or settings.get("auth") != PRIMARY:
+        raise RuntimeError(
+            "the node is not the authentication primary: node-advertise.json lost the seed's "
+            '"auth": "primary" (a --serve script that writes it must keep the seed\'s keys)'
+        )
+
+
 @contextlib.contextmanager
 def as_home(home: Path) -> Iterator[None]:
     """Run the node's own code against ``home``: it reads HOME (USERPROFILE) at call time."""
@@ -425,6 +443,7 @@ def rebuild(options: argparse.Namespace) -> dict[str, str]:
         token = sign_in(options.url, f"{evidence.PREFIX}{READER}", password)
         values |= {"token": token, "page_token": sign_in(options.url, admin, password)}
         node = primary(options.url, token)
+        still_primary(home)
     except BaseException:
         stop(home)
         stop(stage_a.member_home(home))
@@ -449,6 +468,9 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         help=f"the second node's ragon-admin, or {AUTO} for the rig's own",
     )
+    parser.add_argument(
+        "--teardown", action="store_true", help="with --stop: also remove the second node's home"
+    )
     parser.add_argument("--remote-reach", action="store_true", help="also print $remote_url")
     parser.add_argument("--member-name", default=MEMBER_NAME)
     parser.add_argument("--sshd", default=SSHD)
@@ -456,7 +478,9 @@ def main(argv: list[str] | None = None) -> int:
     options.home = options.home.resolve()
     if options.stop:
         stop(options.home)
-        stop(stage_a.member_home(options.home))
+        if options.teardown:
+            # The run's end: the second node is a throwaway, so its home goes (a marked one only).
+            remove_member(options.home)
         return 0
     if not (options.url and options.log and options.serve):
         parser.error("--url, --log and --serve are needed to rebuild")

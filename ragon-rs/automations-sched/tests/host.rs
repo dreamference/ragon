@@ -14,6 +14,12 @@ fn a_held_lock_is_seen_without_taking_it() {
     assert_eq!(unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0);
     assert_eq!(host::lock_held(&path), Some(true));
     drop(file);
+    // A sibling test thread may fork between our flock and drop; that child holds the shared lock
+    // until its exec closes the descriptor, so the release is awaited briefly.
+    let give_up = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while host::lock_held(&path) != Some(false) && std::time::Instant::now() < give_up {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
     assert_eq!(host::lock_held(&path), Some(false));
 }
 
@@ -127,17 +133,26 @@ mv "$run_file.tmp" "$run_file"
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     listener.set_nonblocking(true).unwrap();
     let address = listener.local_addr().unwrap();
+    // The copy above leaves a write descriptor open for a moment; a fork in a sibling test thread
+    // can carry it across exec, so a spawn of the fresh binary may see ETXTBSY. Retry briefly.
     let launch = || {
-        SchedulerProcess(
-            Command::new(&scheduler_binary)
+        let give_up = Instant::now() + Duration::from_secs(5);
+        loop {
+            match Command::new(&scheduler_binary)
                 .env_clear()
                 .env("HOME", dir.path())
                 .env("CODEX_HOME", &codex_home)
                 .env("DREAMFERENCE_VLLM_HOST", format!("http://{address}"))
                 .env("PATH", "/usr/bin:/bin")
                 .spawn()
-                .unwrap(),
-        )
+            {
+                Ok(child) => break SchedulerProcess(child),
+                Err(err) if err.kind() == std::io::ErrorKind::ExecutableFileBusy && Instant::now() < give_up => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(err) => panic!("scheduler did not start: {err}"),
+            }
+        }
     };
     let mut scheduler = launch();
     let deadline = Instant::now() + Duration::from_secs(5);

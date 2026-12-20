@@ -3,6 +3,7 @@
 import csv
 import json
 import stat
+import sys
 import urllib.parse
 
 import pytest
@@ -312,7 +313,8 @@ def test_a_restarted_service_keeps_open_watches_and_sweeps_the_stale_ones(
 ):
     _, body = started
     path = oauth.control_watch.path
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    if sys.platform != "win32":  # Windows has no POSIX mode bits.
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert body["watch"] not in path.read_text()
     audit = AdminAudit(path=tmp_path / "audit.jsonl", journal=journal.append)
     again = AccountsControlWatch(oauth, audit=audit, now=clock)

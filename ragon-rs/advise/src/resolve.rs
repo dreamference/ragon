@@ -1,0 +1,171 @@
+//! Which advisor a session uses, and what `ragon advise --status` says about it
+//! (specs/DREAMFERENCE_RAGON_ADVISOR_NODE.md sections 2, 3.6 and 5.4).
+//!
+//! The advisor is resolved apart from the coder, first match wins: `advisor.node` in the user's
+//! config, the node remembered from the last session, the paired nodes that advertise `advisor=1`;
+//! a browse only suggests an unpaired one (AD1 F1). No match means no advisor and the session runs as before (ADV-N2): nothing is
+//! registered, nothing is printed, and the only cost is the resolution itself.
+use crate::hook::Level;
+use serde_json::{Value, json};
+use std::path::Path;
+
+/// A node as the client sees it: its name, where its model server answers, and whether it
+/// advertises `advisor=1`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Peer {
+    pub name: String,
+    pub url: String,
+    pub advisor: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    Config,
+    Remembered,
+    Paired,
+}
+
+impl Source {
+    pub fn label(self) -> &'static str {
+        match self {
+            Source::Config => "advisor.node in the config",
+            Source::Remembered => "remembered from the last session",
+            Source::Paired => "a paired node that advertises advisor=1",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Resolved {
+    pub peer: Peer,
+    pub source: Source,
+}
+
+/// What the client knows when it resolves. `paired` is the nodes whose identity is pinned. `browse`
+/// is read only by [`suggest`]; the caller bounds it (2 seconds, ADV-N2).
+pub struct Inputs<'a> {
+    pub config_node: Option<&'a str>,
+    pub remembered: Option<&'a str>,
+    pub paired: &'a [Peer],
+    pub browse: &'a dyn Fn() -> Vec<Peer>,
+}
+
+fn named<'a>(peers: &'a [Peer], name: &str) -> Option<&'a Peer> {
+    let name = name.trim();
+    (!name.is_empty()).then(|| peers.iter().find(|p| p.name.eq_ignore_ascii_case(name))).flatten()
+}
+
+/// First match wins, among the PAIRED nodes only (the node channel's pinned identities). A
+/// configured or remembered name is looked for in the paired list alone, and a name that is not
+/// paired falls through; the browse never selects a node: an advertisement is unauthenticated, so
+/// any host on the LAN could claim `advisor=1` and receive every packet (AD1 F1). See [`suggest`].
+pub fn resolve(inputs: &Inputs) -> Option<Resolved> {
+    let by_name = [(inputs.config_node, Source::Config), (inputs.remembered, Source::Remembered)];
+    for (name, source) in by_name {
+        if let Some(peer) = name.and_then(|name| named(inputs.paired, name)) {
+            return Some(Resolved { peer: peer.clone(), source });
+        }
+    }
+    inputs.paired.iter().find(|p| p.advisor).map(|peer| Resolved { peer: peer.clone(), source: Source::Paired })
+}
+
+/// The one browse, bounded by the caller: an unpaired node that advertises `advisor=1`. It is only a
+/// suggestion to pair that node first; nothing is sent to it.
+pub fn suggest(inputs: &Inputs) -> Option<Peer> {
+    (inputs.browse)().into_iter().find(|p| p.advisor)
+}
+
+/// The file in the advisor's folder that remembers the node of the last session.
+const REMEMBERED: &str = "node";
+
+pub fn recall(home: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(home.join(REMEMBERED)).ok()?;
+    let name = text.trim();
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+pub fn remember(home: &Path, name: &str) {
+    if std::fs::create_dir_all(home).is_ok() {
+        let _ = std::fs::write(home.join(REMEMBERED), format!("{name}\n"));
+    }
+}
+
+pub fn level_name(level: Level) -> &'static str {
+    match level {
+        Level::Off => "off",
+        Level::Verdict => "verdict",
+        Level::Auto => "auto",
+    }
+}
+
+/// `advisor.level`: `off`, `verdict` or `auto`; anything else is `auto`, the default.
+pub fn parse_level(text: Option<&str>) -> Level {
+    match text.map(|t| t.trim().to_ascii_lowercase()).as_deref() {
+        Some("off") => Level::Off,
+        Some("verdict") => Level::Verdict,
+        _ => Level::Auto,
+    }
+}
+
+/// What `ragon advise --status` prints: the resolved node and the level, and what a session would do.
+pub fn status(resolved: Option<&Resolved>, level: Level) -> String {
+    status_with(resolved, level, None)
+}
+
+/// [`status`] with the unpaired advisor the browse found, if any (a suggestion to pair, never used).
+pub fn status_with(resolved: Option<&Resolved>, level: Level, suggestion: Option<&Peer>) -> String {
+    let mut lines = Vec::new();
+    match resolved {
+        Some(r) => {
+            lines.push(format!("advisor node: {} ({})", r.peer.name, r.source.label()));
+            lines.push(format!("level: {}", level_name(level)));
+            lines.push(
+                match level {
+                    Level::Auto => "a session consults it when stuck and before it stops (verdict)",
+                    Level::Verdict => "a session consults it before it stops only; no stuck consults",
+                    Level::Off => "a session does not consult it (advisor.level is off)",
+                }
+                .to_string(),
+            );
+        }
+        None => {
+            lines.push("advisor node: none".to_string());
+            lines.push(format!("level: {} (moot: no advisor node resolves)", level_name(level)));
+            lines.push("a session runs without advice; assign the advisor model to a paired node, or set advisor.node to a paired node".to_string());
+            if let Some(peer) = suggestion {
+                lines.push(format!("{} advertises an advisor but is not paired; pair it first, nothing is sent to an unpaired node", peer.name));
+            }
+        }
+    }
+    lines.join("\n")
+}
+
+/// The one-line status message of a consult (section 3.1).
+pub fn status_message(node: &str, limit_minutes: u64) -> String {
+    format!("Advisor on {node} is reviewing (up to {limit_minutes} min)")
+}
+
+/// The hook entries the launcher registers for the main session, each running the installed binary
+/// as `ragon advise --hook <event>` with an explicit `timeout_sec`. With no advisor resolved there
+/// are none, so a session without an advisor sees no hook at all (ADV-N2); `off` registers none either.
+pub fn hook_registration(resolved: Option<&Resolved>, level: Level, binary: &str, timeout_secs: u64) -> Vec<Value> {
+    let Some(resolved) = resolved.filter(|_| level != Level::Off) else { return Vec::new() };
+    let minutes = timeout_secs.saturating_sub(30).div_ceil(60).max(1);
+    let entry = |event: &str| {
+        json!({
+            "event": event,
+            "command": format!("{binary} advise --hook {event}"),
+            "timeout_sec": timeout_secs,
+            "statusMessage": status_message(&resolved.peer.name, minutes),
+        })
+    };
+    vec![entry("PostToolUse"), entry("Stop")]
+}
+
+/// ADV-N4: printed by `ragon node use` before a coding session starts on a node that advertises `advisor=1`.
+pub fn forced_use_warning(node: &str) -> String {
+    format!(
+        "Warning: {node} is the advisor node. A coding session there fights the advisor's page cache and slows every consult; \
+         the session will run, and the advisor's queue rule still applies. Use another node for coding."
+    )
+}

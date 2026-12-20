@@ -144,4 +144,148 @@ mod tests {
             .is_err()
         );
     }
+
+    fn ctx(keys: &[(&str, &str)]) -> EngineCtx {
+        EngineCtx::new(
+            keys.iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+        )
+        .unwrap()
+    }
+
+    fn query(pageno: u32, language: &str, range: Option<&str>) -> Query {
+        Query {
+            q: "a&b=c d".into(),
+            language: language.into(),
+            time_range: range.map(Into::into),
+            pageno,
+            categories: vec![Category::General],
+        }
+    }
+
+    fn pairs(request: RequestBuilder) -> BTreeMap<String, String> {
+        request
+            .build()
+            .unwrap()
+            .url()
+            .query_pairs()
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn pages_start_ten_results_apart_and_the_last_page_is_ten() {
+        let ctx = ctx(&[(ID, "k"), (CX, "c")]);
+        for (page, start) in [(0, "1"), (1, "1"), (2, "11"), (10, "91")] {
+            let p = pairs(request(&query(page, "auto", None), &ctx).unwrap().unwrap());
+            assert_eq!(
+                (p["start"].as_str(), p["num"].as_str()),
+                (start, "10"),
+                "page {page}"
+            );
+        }
+        assert!(
+            request(&query(11, "auto", None), &ctx).unwrap().is_none(),
+            "past the provider's 100-result window"
+        );
+    }
+
+    #[test]
+    fn the_query_is_sent_as_one_encoded_value_and_the_key_stays_in_the_header() {
+        let ctx = ctx(&[(ID, "the-key"), (CX, "the-cx")]);
+        let built = request(&query(1, "auto", None), &ctx)
+            .unwrap()
+            .unwrap()
+            .build()
+            .unwrap();
+        assert_eq!(
+            built.url().query_pairs().find(|(k, _)| k == "q").unwrap().1,
+            "a&b=c d"
+        );
+        assert!(!built.url().as_str().contains("the-key"));
+        assert_eq!(built.headers()["X-Goog-Api-Key"], "the-key");
+    }
+
+    #[test]
+    fn each_time_range_maps_to_its_date_restriction_and_auto_languages_send_no_hl() {
+        let ctx = ctx(&[(ID, "k"), (CX, "c")]);
+        for (word, code) in [
+            ("day", "d1"),
+            ("week", "w1"),
+            ("month", "m1"),
+            ("year", "y1"),
+        ] {
+            assert_eq!(
+                pairs(
+                    request(&query(1, "auto", Some(word)), &ctx)
+                        .unwrap()
+                        .unwrap()
+                )["dateRestrict"],
+                code
+            );
+        }
+        let none = pairs(
+            request(&query(1, "auto", Some("decade")), &ctx)
+                .unwrap()
+                .unwrap(),
+        );
+        assert!(!none.contains_key("dateRestrict") && !none.contains_key("hl"));
+        for language in ["", "all", "auto"] {
+            assert!(
+                !pairs(request(&query(1, language, None), &ctx).unwrap().unwrap())
+                    .contains_key("hl")
+            );
+        }
+        assert_eq!(
+            pairs(request(&query(1, "de-AT", None), &ctx).unwrap().unwrap())["hl"],
+            "de-AT"
+        );
+    }
+
+    #[test]
+    fn a_missing_key_or_engine_id_is_a_refusal_not_a_request() {
+        for keys in [&[][..], &[(ID, "k")][..], &[(CX, "c")][..]] {
+            assert!(matches!(
+                request(&query(1, "auto", None), &ctx(keys)),
+                Err(EngineError::Refused { retry_after: None })
+            ));
+        }
+    }
+
+    #[test]
+    fn results_with_unusable_links_or_blank_titles_are_dropped_and_the_rest_kept() {
+        let body = br#"{"kind":"customsearch#search","items":[
+            {"link":"javascript:x","title":"A"},
+            {"link":"https://u:p@example.org/","title":"B"},
+            {"link":"https://example.org/blank","title":"  "},
+            {"link":"https://example.org/ok","title":"C"}]}"#;
+        let rows = parse(body).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            (
+                rows[0].url.as_str(),
+                rows[0].content.as_str(),
+                rows[0].engine.as_str()
+            ),
+            ("https://example.org/ok", "", ID)
+        );
+    }
+
+    #[test]
+    fn a_response_of_another_kind_or_with_a_malformed_item_is_a_parse_error() {
+        assert!(matches!(
+            parse(br#"{"kind":"customsearch#other"}"#),
+            Err(EngineError::Parse(_))
+        ));
+        assert!(
+            matches!(parse(br#"{"items":[]}"#), Err(EngineError::Parse(_))),
+            "kind is required"
+        );
+        assert!(matches!(
+            parse(br#"{"kind":"customsearch#search","items":[{"link":"https://a.test/"}]}"#),
+            Err(EngineError::Parse(_))
+        ));
+        assert!(matches!(parse(b"not json"), Err(EngineError::Parse(_))));
+    }
 }

@@ -58,7 +58,7 @@ def test_inventory_row_that_may_hide_the_link_is_not_proof():
 
 def test_oversized_or_malformed_inventory_is_uncertain():
     res = EgressReservation("ns1", "veth1", "t", owned=["namespace"])
-    assert res.release(_runner(lambda a: (1, "") if "delete" in a else (0, "{" ), [])) is False
+    assert res.release(_runner(lambda a: (1, "") if "delete" in a else (0, "{"), [])) is False
     big = " " * (256 * 1024 + 1)
     assert res.release(_runner(lambda a: (1, "") if "delete" in a else (0, big), [])) is False
 

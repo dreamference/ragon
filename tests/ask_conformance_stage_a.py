@@ -9,6 +9,7 @@ Everything it writes is in the seeded, throwaway home, so the node reset undoes 
 from __future__ import annotations
 
 import json
+import subprocess
 import time
 import tomllib
 from pathlib import Path
@@ -27,6 +28,9 @@ MODELS = "models_control"
 # A real second node, which the rig makes (ask_conformance_node.py --member-admin), answers its
 # status read with the failed backup this part records in its home.
 BACKUP_FAILED = "backup_failed_second"
+# Row 73 (a group removed, then this node wiped) names the second node on the page and needs the
+# real one too, with a backup that is fine: the two tags together are only on that row.
+REAL_SECOND = frozenset({"group_selected", "second_node_selected"})
 MADE = frozenset({FORGE_OFF, FORGE_ON, PROBE_TIMEOUT, MODELS, BACKUP_FAILED})
 
 REFERENCE_IDS = Path(__file__).resolve().parent / "data" / "ask_conformance" / "reference_ids.json"
@@ -44,6 +48,15 @@ NO_MODELS_CONTROL = (
 )
 
 FORGE_TABLE = "[forge]"
+# The forge is running when its container is (ForgeContainer.running, `docker inspect` of this name)
+# and the node has a role in it (state.json): row 45 ("Forge already running") needs both, so the
+# rig starts a stand-in container of that name from an image the node's docker already has.
+FORGE_CONTAINER = "ragon-forge"
+FORGE_IMAGE = "codeberg.org/forgejo/forgejo"
+STAND_INS = ("busybox", "alpine")
+FORGE_ROLE = "record"
+LABEL = "ask-conformance"
+NO_DOCKER = "the row wants a running forge, but there is no docker (socket) to run its container"
 ENABLED = "enabled"
 
 
@@ -62,9 +75,9 @@ def gaps(case: dict[str, Any]) -> str | None:
 
 def plan(case: dict[str, Any]) -> str | None:
     """Why this case still cannot be staged, or None when nothing here stands in its way."""
-    # Row 33 needs no node state: it runs, and while the product has no Models control it fails
-    # on that gap (`gaps`), rather than being left out as "not staged".
-    return None
+    # Row 33 needs no node state, only the product's Models control: without it the row is a
+    # product gap (`gaps`) and is left out as not staged, not run to fail on the missing control.
+    return gaps(case)
 
 
 def forge_config(home: Path) -> Path:
@@ -118,8 +131,8 @@ def member_record(home: Path) -> Path:
     return Path(home) / "askconf-member.json"
 
 
-def _member(home: Path, wanted: bool) -> dict[str, str]:
-    """List the real second node on the row that names it, with a failed backup; else unlist it."""
+def _member(home: Path, wanted: bool, failed: bool = True) -> dict[str, str]:
+    """List the real second node on the row that names it (its backup failed or not); else unlist."""
     held = member_record(home)
     if not held.is_file():
         if wanted:
@@ -135,11 +148,85 @@ def _member(home: Path, wanted: bool) -> dict[str, str]:
     (nodes / f"{SECOND[0]}.json").unlink(missing_ok=True)
     listed.write_text(json.dumps(record), encoding="utf-8")
     status = member_home(home) / BACKUP_STATUS
-    status.parent.mkdir(parents=True, exist_ok=True)
-    when = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    failed = {"state": "failed", "when": when, "detail": FAILED_DETAIL}
-    status.write_text(json.dumps(failed), encoding="utf-8")
+    if not failed:
+        status.unlink(missing_ok=True)
+    else:
+        status.parent.mkdir(parents=True, exist_ok=True)
+        when = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        status.write_text(
+            json.dumps({"state": "failed", "when": when, "detail": FAILED_DETAIL}), encoding="utf-8"
+        )
     return {"$node_second": record["node"], "$name_second": record["name"]}
+
+
+def _docker(*argv: str) -> subprocess.CompletedProcess:
+    """One docker command; exit 127 when there is no docker to run."""
+    try:
+        return subprocess.run(
+            ["docker", *argv], capture_output=True, text=True, timeout=120, check=False
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        return subprocess.CompletedProcess(argv, 127, "", str(error))
+
+
+def forge_container_running() -> bool:
+    """What ForgeContainer.running asks docker."""
+    found = _docker("inspect", "-f", "{{.State.Running}}", FORGE_CONTAINER)
+    return found.returncode == 0 and found.stdout.strip() == "true"
+
+
+def _forge_state(home: Path, role: str) -> None:
+    """The node's role in the forge (ForgeSettings.state), kept beside what else it holds."""
+    path = Path(home) / ".config" / "dreamference" / "forge" / "state.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    state = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    path.write_text(json.dumps({**state, "role": role}, indent=2, sort_keys=True), encoding="utf-8")
+
+
+def _image() -> str | None:
+    """The forge's own image when docker has it, else a small one that stays up when told to."""
+    listing = _docker("images", "--format", "{{.Repository}}")
+    if listing.returncode != 0:
+        return None
+    have = set(listing.stdout.split())
+    return next((name for name in (FORGE_IMAGE, *STAND_INS) if name in have), None)
+
+
+def _ours() -> bool | None:
+    """Whether a container of the forge's name is the rig's own: None when there is none."""
+    found = _docker("inspect", "-f", '{{index .Config.Labels "' + LABEL + '"}}', FORGE_CONTAINER)
+    return None if found.returncode != 0 else found.stdout.strip() == "1"
+
+
+def _forge_running(home: Path, wanted: bool) -> None:
+    """Make the forge read as running on the row that names it, and as stopped on every other.
+
+    Only the rig's own stand-in is ever removed: a real forge container of that name is left alone
+    (and used as it is when it runs). Raises NotStagedError when the row wants a running forge and
+    none can be made.
+    """
+    ours = _ours()
+    if not wanted:
+        if ours:
+            _docker("rm", "-f", FORGE_CONTAINER)
+        return
+    _forge_state(home, FORGE_ROLE)
+    if forge_container_running():
+        return
+    if ours is False:
+        raise NotStagedError(
+            f"a stopped container named {FORGE_CONTAINER} is not the rig's: left alone"
+        )
+    if ours:
+        _docker("rm", "-f", FORGE_CONTAINER)
+    image = _image()
+    if image is None:
+        raise NotStagedError(NO_DOCKER)
+    started = _docker(
+        "run", "-d", "--name", FORGE_CONTAINER, "--label", f"{LABEL}=1", image, "sleep", "86400"
+    )
+    if started.returncode != 0 or not forge_container_running():
+        raise NotStagedError(f"{NO_DOCKER}: {started.stderr.strip()[:120]}")
 
 
 def stage(home: Path, case: dict[str, Any], values: dict[str, Any]) -> dict[str, str]:
@@ -152,7 +239,9 @@ def stage(home: Path, case: dict[str, Any], values: dict[str, Any]) -> dict[str,
     wanted = FORGE_OFF not in case["setup"]
     if forge_enabled(home) != wanted:
         _switch(home, wanted)
-    return _member(home, BACKUP_FAILED in case["setup"])
+    _forge_running(home, FORGE_ON in case["setup"])
+    tags = set(case["setup"])
+    return _member(home, BACKUP_FAILED in tags or tags >= REAL_SECOND, failed=BACKUP_FAILED in tags)
 
 
 def leaves_state(case: dict[str, Any]) -> bool:

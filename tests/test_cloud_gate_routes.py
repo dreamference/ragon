@@ -10,6 +10,7 @@ import asyncio
 import json
 import os
 import stat
+import sys
 import time
 
 import pytest
@@ -18,6 +19,10 @@ from test_model_gate_session_ws import body, status
 
 from dreamference.vllm_server import model_gate_cloud as mgc
 from dreamference.vllm_server.model_gate_cloud import CloudTasks
+
+SPOOL_POSIX = (
+    "a secondary keeps its spool with fcntl and directory descriptors, which Windows lacks"
+)
 
 REPO = "https://forge.example/acme/repo.git"
 DIFF = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1 +1,2 @@\n x\n+y\n"
@@ -91,6 +96,7 @@ def test_cloud_routes_need_a_signed_in_user_and_stay_404_without_the_file(tmp_pa
     assert status(signed) == 200 and json.loads(body(signed))["items"] == []
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason=SPOOL_POSIX)
 def test_a_task_is_placed_on_the_secondary_and_the_signed_report_finishes_it(tmp_path):
     async def go():
         async with cluster(tmp_path) as c:
@@ -126,6 +132,7 @@ def test_a_task_is_placed_on_the_secondary_and_the_signed_report_finishes_it(tmp
 @pytest.mark.parametrize(
     "case", ["unsigned", "wrong_key", "stale", "stranger", "wrong_secret", "wrong_task", "junk"]
 )
+@pytest.mark.skipif(sys.platform == "win32", reason=SPOOL_POSIX)
 def test_a_report_is_refused_unless_signed_by_the_placed_node_with_the_tasks_secret(tmp_path, case):
     async def go():
         async with cluster(tmp_path) as c:
@@ -185,6 +192,7 @@ def valid_job():
     }
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason=SPOOL_POSIX)
 def test_a_secondary_keeps_a_job_only_from_its_primary_and_only_a_good_one(tmp_path):
     job = valid_job()
 
@@ -245,6 +253,7 @@ def test_a_primary_with_no_secondary_fails_the_task_and_never_runs_it_itself(tmp
     assert spooled(c) == []
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason=SPOOL_POSIX)
 def test_a_chunked_or_oversize_create_is_refused_unread(tmp_path):
     async def go():
         async with cluster(tmp_path) as c:
@@ -283,6 +292,7 @@ JOB = {
 }
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason=SPOOL_POSIX)
 def test_a_job_call_replayed_after_the_runner_took_the_file_is_not_spooled_again(tmp_path):
     c = plain_cloud(tmp_path)
     job = {**JOB, "task_id": "t9"}
@@ -292,6 +302,7 @@ def test_a_job_call_replayed_after_the_runner_took_the_file_is_not_spooled_again
     assert c.spool({**JOB, "task_id": "t10"})
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason=SPOOL_POSIX)
 def test_a_spool_marker_is_dropped_once_the_task_cannot_be_alive(tmp_path):
     now = [1000.0]
     c = plain_cloud(tmp_path)
@@ -408,6 +419,7 @@ def test_the_regexes_themselves_refuse_a_trailing_newline():
     assert not rules.URL_RE.match("https://h.example/a/b.git\n")
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason=SPOOL_POSIX)
 def test_a_failed_spool_write_leaves_no_marker_so_the_retry_is_taken(tmp_path, monkeypatch):
     c = plain_cloud(tmp_path)
     real = os.link
@@ -422,6 +434,7 @@ def test_a_failed_spool_write_leaves_no_marker_so_the_retry_is_taken(tmp_path, m
     assert c.spool({**JOB, "task_id": "t1"}) is True
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason=SPOOL_POSIX)
 def test_a_cleanup_failure_after_the_final_link_keeps_the_marker_and_the_job(tmp_path, monkeypatch):
     c = plain_cloud(tmp_path)
     real = os.unlink
@@ -469,6 +482,7 @@ def test_spool_checks_capacity_under_an_exclusive_directory_lock(tmp_path):
         os.close(descriptor)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason=SPOOL_POSIX)
 def test_spool_publication_stays_in_the_checked_directory(tmp_path, monkeypatch):
     (tmp_path / mgc.CLOUD_FILE).write_text('{"enabled":true}')
     folder = tmp_path / mgc.SPOOL_DIR
@@ -536,6 +550,7 @@ def test_malformed_report_identity_is_refused_before_reading_state(tmp_path):
 
 
 @pytest.mark.parametrize("case", ["capacity", "foreign", "directory-link", "occupied-file"])
+@pytest.mark.skipif(sys.platform == "win32", reason=SPOOL_POSIX)
 def test_spool_refuses_an_unusable_destination_without_writing(tmp_path, monkeypatch, case):
     (tmp_path / mgc.CLOUD_FILE).write_text('{"enabled":true}')
     folder = tmp_path / mgc.SPOOL_DIR
@@ -572,6 +587,7 @@ def test_malformed_task_input_creates_no_task(tmp_path, case):
     assert store.load()["tasks"] == {}
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason=SPOOL_POSIX)
 def test_a_full_marker_table_refuses_the_spool_and_nothing_is_written(tmp_path, monkeypatch):
     c = plain_cloud(tmp_path)
     monkeypatch.setattr(mgc, "SEEN_MAX", 2)
@@ -581,6 +597,7 @@ def test_a_full_marker_table_refuses_the_spool_and_nothing_is_written(tmp_path, 
     assert not (tmp_path / mgc.SPOOL_DIR / "a3.json").exists()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason=SPOOL_POSIX)
 def test_a_planted_symlink_marker_is_never_followed(tmp_path):
     c = plain_cloud(tmp_path)
     assert c.spool({**JOB, "task_id": "a0"})  # makes the folder
@@ -622,6 +639,7 @@ def test_a_prompt_exactly_at_the_byte_bound_is_still_accepted(tmp_path):
 
 
 @pytest.mark.parametrize("case", sorted(HOSTILE_PROMPTS))
+@pytest.mark.skipif(sys.platform == "win32", reason=SPOOL_POSIX)
 def test_a_secondary_refuses_a_job_whose_prompt_is_over_the_byte_bound(tmp_path, case):
     job = {**valid_job(), "prompt": HOSTILE_PROMPTS[case]}
     (tmp_path / mgc.CLOUD_FILE).write_text('{"enabled": true}')

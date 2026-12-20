@@ -154,7 +154,12 @@ impl NodeNames<'_> {
             // Recover an ambiguous submission by demonstrating control of the stored key.
             let update = UpdateRequest { name: name.clone(), address: address.into(), ts: now,
                 signature: wire::sign(&key, "update", &name, address, now) };
-            self.call("/v1/update", serde_json::to_string(&update).map_err(|e| e.to_string())?)?
+            let (status, text) = self.transport.post("/v1/update", &serde_json::to_string(&update).map_err(|e| e.to_string())?)?;
+            if status == 403 {
+                // The name is held by another key: this pending claim can never complete.
+                std::fs::remove_file(&pending).map_err(|e| e.to_string())?;
+            }
+            Self::answer(status, &text)?
         } else {
             if (400..500).contains(&status) && previous.is_none() {
                 std::fs::remove_file(&pending).map_err(|e| e.to_string())?;

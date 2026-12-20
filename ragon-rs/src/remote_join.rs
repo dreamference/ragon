@@ -23,6 +23,8 @@
 //!
 //! HMAC-SHA256 keyed with the code's eight ASCII digits, lowercase hex.
 
+#[path = "remote_ca_entry.rs"]
+mod ca_entry;
 #[path = "remote_enrol.rs"]
 mod enrol_server;
 #[path = "remote_primary.rs"]
@@ -72,8 +74,10 @@ pub const WINTUN_SHA256: &str = "07c256185d6ee3652e09fa55c0b673e2624b565e02c4b90
 const USAGE: &str = "Usage: ragon node remote join --code <8 digits> [--node <name>]\n\
        ragon node remote watch --listen <loopback-address:port>\n\
        ragon node remote join --bundle-file <file>\n\
-       ragon node remote setup <box's DNS name> [--ssh <destination>] [--ca-scope <domain>] [--yes]   (Windows: an administrator terminal)\n\
+       ragon node remote reset-pin [--node <id>]   (forget a node's pins and remove its CA entry from the system store)\n\
+       ragon node remote setup <box's DNS name> [--ssh <destination>] [--ca-scope <domain>] [--narrow-ca] [--yes]   (Windows: an administrator terminal)\n\
        ragon node remote code | peers | status | revoke <peer>\n\
+       ragon node remote remove [--purge] [--yes]   (--purge: the control plane, the CA and every enrolment too)\n\
        ragon node remote tunnel\n\
     Windows node on this LAN: ragon node remote code\n\
     Linux node managed with ragon-admin:\n\
@@ -211,17 +215,41 @@ fn constraint_entry_is_a_domain(entry: &str) -> bool {
 /// Checks the bundle's CA before it goes in the system trust store, where it could vouch for any
 /// site: it must be one CA that signs no other CA (`basicConstraints` critical, `CA:TRUE,
 /// pathlen:0`), with critical `nameConstraints` that permit only DNS domains, none excluded, one of
-/// them the management host or a domain above it. The certificate's DER is read here, with no
+/// them the management host, and every one exactly the management host or the relay host (spec §4.1,
+/// row R17 M1: no overlay domain, no parent domain). The certificate's DER is read here, with no
 /// `openssl`, so the check runs everywhere `join` does; the node makes its CA this way in
 /// `dreamference/remote/remote_certificate_authority.py`.
-pub fn constrained_ca(pem: &str, management_host: &str) -> Result<(), String> {
+pub fn constrained_ca(pem: &str, management_host: &str, relay_host: Option<&str>) -> Result<(), String> {
     let entries = ca_permitted_names(pem)?;
-    let host = management_host.to_ascii_lowercase();
-    let host = host.trim_end_matches('.');
-    if !entries.iter().any(|entry| host == entry.trim_start_matches('.') || host.ends_with(&format!(".{}", entry.trim_start_matches('.')))) {
-        return Err(format!("the CA in the bundle is not constrained to {host} (it permits {})", entries.join(", ")));
+    let clean = |host: &str| host.to_ascii_lowercase().trim_end_matches('.').to_string();
+    let management = clean(management_host);
+    let relay = relay_host.map(clean);
+    let wide = || {
+        let relay = relay.as_deref().filter(|relay| *relay != management).map(|relay| format!(" and the relay host {relay}")).unwrap_or_default();
+        format!(
+            "the CA in the bundle permits {}, more than the management host {management}{relay}; this node still holds an older, wider CA. On the node run `ragon-admin remote setup <the box's name> --narrow-ca` (it remakes the CA and reissues the certificates), or, as the fallback, `ragon-admin remote remove --purge` and then `ragon-admin remote setup`; then join again. Nothing was installed",
+            entries.join(", ")
+        )
+    };
+    for entry in &entries {
+        let name = entry.as_str();
+        if name != management && relay.as_deref() != Some(name) {
+            return Err(wide());
+        }
+    }
+    if !entries.iter().any(|entry| *entry == management) {
+        return Err(format!("the CA in the bundle is not constrained to {management} (it permits {})", entries.join(", ")));
     }
     Ok(())
+}
+
+/// The host of a bundle's `rels://<host>:<port>` relay address, lower-case, without a trailing dot.
+/// None when the bundle names no relay or the address is not that shape.
+pub(crate) fn relay_host(address: &str) -> Option<String> {
+    let authority = address.strip_prefix("rels://")?;
+    let host = authority.rsplit_once(':').map_or(authority, |(host, _)| host);
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    (!host.is_empty() && host.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-'))).then_some(host)
 }
 
 fn ca_permitted_names(pem: &str) -> Result<Vec<String>, String> {
@@ -291,6 +319,83 @@ pub fn verify(code: &str, nonce: &str, answer: &serde_json::Value, node_id: &str
     parse_bundle(text, node_id, false)
 }
 
+/// The relay host a bundle names: None for no relay, an error for one that is not `rels://host:port`.
+fn relay_of(address: &str) -> Result<Option<String>, String> {
+    if address.is_empty() {
+        return Ok(None);
+    }
+    relay_host(address).map(Some).ok_or_else(|| "the bundle's relay address is not rels://<host>:<port>".to_string())
+}
+
+/// Which rule a management or relay host name breaks (spec §4.1 step 2, R17 F1), as a phrase for
+/// "<host> <rule>": an IP literal, a single label, a `ragon-`/`mightling-` start, or a name under,
+/// above or equal to an overlay domain. `host` is compared lower-case, without a trailing dot, in
+/// A-label form (the URL parser turns an IDN into punycode). The node applies the same rules in
+/// `RemoteSettings.unsafe_host_reason` before it issues anything.
+pub(crate) fn unsafe_host_reason(host: &str, overlay_domains: &[&str]) -> Option<String> {
+    let name = host.to_ascii_lowercase();
+    let name = name.trim_end_matches('.');
+    if name.starts_with('[') || name.contains(':') || name.parse::<std::net::IpAddr>().is_ok() {
+        return Some("is an IP address, not a DNS name".to_string());
+    }
+    if !name.contains('.') {
+        return Some("is a single label, not a fully qualified DNS name".to_string());
+    }
+    if name.starts_with(ragon_node_locator::OVERLAY_PREFIX) || ragon_node_locator::LEGACY_OVERLAY_PREFIXES.iter().any(|prefix| name.starts_with(prefix)) {
+        return Some("starts with ragon- or mightling-, a name only a node's overlay name may have".to_string());
+    }
+    for domain in std::iter::once("netbird.selfhosted").chain(overlay_domains.iter().copied()) {
+        let domain = domain.to_ascii_lowercase();
+        let domain = domain.trim_end_matches('.');
+        if domain.is_empty() {
+            continue;
+        }
+        if name == domain {
+            return Some(format!("is the overlay domain {domain}"));
+        }
+        if name.ends_with(&format!(".{domain}")) {
+            return Some(format!("lies under the overlay domain {domain}"));
+        }
+        if domain.ends_with(&format!(".{name}")) {
+            return Some(format!("lies above the overlay domain {domain}"));
+        }
+    }
+    None
+}
+
+/// The host of `https://host[:port]` or `rels://host[:port]`, as the URL parser reads it
+/// (lower-case, an IDN in A-label form, IPv6 in brackets). Fails closed: an address that does not
+/// parse, a port that is not a number, or no host at all is an error, never a pass.
+fn url_host_of(address: &str) -> Result<String, String> {
+    let rest = address.strip_prefix("https://").or_else(|| address.strip_prefix("rels://")).ok_or("it is not an https:// or rels:// address")?;
+    let rest = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    let url = reqwest::Url::parse(&format!("https://{rest}/")).map_err(|error| format!("its host or port does not parse ({error})"))?;
+    if let Some((_, port)) = rest.rsplit_once(':').filter(|(_, port)| !port.ends_with(']')) {
+        if port.is_empty() || !port.bytes().all(|c| c.is_ascii_digit()) {
+            return Err(format!("its port {port:?} is not a number"));
+        }
+    }
+    url.host_str().map(str::to_string).ok_or_else(|| "it names no host".to_string())
+}
+
+/// Both hosts of a bundle against `unsafe_host_reason`; the message names the host and the rule.
+/// Nothing has been installed when this refuses: every caller runs it before any change. A host
+/// or port that cannot be read refuses too (fail closed), so no CA is ever weighed against a
+/// host this check did not see.
+fn check_hosts(bundle: &Bundle) -> Result<(), String> {
+    let domains = [bundle.overlay_domain.as_str()];
+    for (role, address) in [("management", bundle.management_url.as_str()), ("relay", bundle.relay.as_str())] {
+        if address.is_empty() && role == "relay" {
+            continue;
+        }
+        let host = url_host_of(address).map_err(|why| format!("the {role} address {address:?} is refused: {why}; nothing was installed"))?;
+        if let Some(rule) = unsafe_host_reason(&host, &domains) {
+            return Err(format!("the {role} host {host} {rule}; nothing was installed. Ask the node's owner to run `ragon-admin remote setup` with a public name of its own"));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn management_host(url: &str) -> Option<String> {
     let authority = url.strip_prefix("https://")?;
     let authority = authority.strip_suffix('/').unwrap_or(authority);
@@ -327,10 +432,11 @@ fn parse_bundle(text: &str, node_id: &str, from_file: bool) -> Result<Bundle, St
     if !is_node_id(&bundle.node) {
         return Err("the bundle has an invalid node id".into());
     }
+    check_hosts(&bundle)?;
     let host = management_host(&bundle.management_url).ok_or("the management address is not an HTTPS URL with a DNS name")?;
     if !from_file || !bundle.ca.is_empty() {
         one_certificate(bundle.ca.as_bytes()).map_err(|_| "the CA in the bundle is not one certificate")?;
-        constrained_ca(&bundle.ca, &host)?;
+        constrained_ca(&bundle.ca, &host, relay_of(&bundle.relay)?.as_deref())?;
     }
     if !bundle.gate_ca.is_empty() {
         one_certificate(bundle.gate_ca.as_bytes())?;
@@ -457,7 +563,13 @@ pub fn file_from_tar_gz(data: &[u8], wanted: &str) -> Option<Vec<u8>> {
         };
         let name = text(0..100);
         let prefix = text(345..500);
-        let size = usize::from_str_radix(text(124..136).trim_matches(char::from(0)), 8).ok()?;
+        let size_field = text(124..136);
+        let size_field = size_field.trim_matches(char::from(0));
+        // `from_str_radix` takes a leading `+`: a tar size is octal digits only.
+        if !size_field.bytes().all(|b| (b'0'..=b'7').contains(&b)) {
+            return None;
+        }
+        let size = usize::from_str_radix(size_field, 8).ok()?;
         let kind = header[156];
         let full = if prefix.is_empty() { name } else { format!("{prefix}/{name}") };
         let start = offset + 512;
@@ -1499,6 +1611,72 @@ fn run_steps(purpose: &str, steps: &[Vec<String>]) -> Result<(), String> {
     Ok(())
 }
 
+/// Puts the node's remote-access CA in the system store as that id's one entry: the entry this
+/// client installed before (`staged` is the copy of it) is replaced, never joined by a second.
+/// `stage` writes the bundle's CA to `ca` first (the client's own join; setup's CA is already there).
+fn install_ca_entry(os: &str, ca: &Path, bundle: &Bundle, stage: bool) -> Result<(), String> {
+    install_ca_entry_with(os, ca, bundle, stage, &mut |purpose, steps| run_steps(purpose, steps))
+}
+
+/// `install_ca_entry` with the step runner injected. The staged copy is the record of which CA this
+/// client installed, so the bundle's CA goes to a temporary file next to it, the steps run against
+/// that file, and it replaces the staged copy only when they succeed: after a failed step the old
+/// copy still says what the store holds, and a retry installs again.
+fn install_ca_entry_with(os: &str, ca: &Path, bundle: &Bundle, stage: bool, run: &mut dyn FnMut(&str, &[Vec<String>]) -> Result<(), String>) -> Result<(), String> {
+    let old = std::fs::read_to_string(ca).ok().filter(|_| stage);
+    let mut pending = None;
+    if stage {
+        let mut name = ca.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+        name.push(".new");
+        let temp = ca.with_file_name(name);
+        std::fs::write(&temp, format!("{}\n", bundle.ca.trim_end())).map_err(|error| error.to_string())?;
+        pending = Some(temp);
+    }
+    let source = pending.as_deref().unwrap_or(ca);
+    let result = std::fs::read_to_string(source).map_err(|error| error.to_string()).and_then(|new| {
+        let steps = ca_entry::install_steps(os, source, &bundle.node, linux_tool(), old.as_deref(), new.trim_end())?;
+        run("🔐 The node's CA goes into this system's trust store as its one entry (name-constrained to the box and the overlay)", &steps)
+            .map_err(|error| format!("{error}; the pin was not stored. As an administrator run:\n{}", ca_entry::printable(&steps)))
+    });
+    match (result, pending) {
+        (Ok(()), Some(temp)) => std::fs::rename(&temp, ca).map_err(|error| error.to_string()),
+        (Err(error), Some(temp)) => {
+            let _ = std::fs::remove_file(&temp);
+            Err(error)
+        }
+        (result, None) => result,
+    }
+}
+
+/// `ragon node remote reset-pin [--node <id>]`: the shown root step takes the id's remote-access CA
+/// out of the system store, and only when it reports success are the id's pins forgotten (F3).
+/// `run` runs the steps; a failure prints the administrator commands and keeps the pin.
+fn reset_pin_with(home: &Path, id: &str, os: &str, tool: Option<&str>, run: &mut dyn FnMut(&[Vec<String>]) -> Result<(), String>) -> Result<Vec<String>, String> {
+    if !is_node_id(id) {
+        return Err(format!("`{id}` is not a node id"));
+    }
+    let _lock = crate::node::node_file_lock(home).map_err(|error| error.to_string())?;
+    let staged = ca_entry::staged_file(&home.join("remote"), id);
+    let old = std::fs::read_to_string(&staged).ok();
+    let steps = ca_entry::remove_steps(os, id, tool, old.as_deref())?;
+    // On Linux the entry is one named file; with none there is no root step to ask for.
+    let steps = if os == "linux" && !tool.and_then(|tool| SystemStore::for_tool(Path::new("/"), tool)).is_some_and(|store| store.dir.join(format!("{}.crt", ca_entry::entry_name(id))).exists()) {
+        Vec::new()
+    } else {
+        steps
+    };
+    if !steps.is_empty() {
+        run(&steps).map_err(|error| format!("{error}; the pin of {id} was kept. As an administrator run:\n{}\nthen run this again.", ca_entry::printable(&steps)))?;
+    }
+    let removed = crate::auth::pin::reset(home, id);
+    let _ = std::fs::remove_file(&staged);
+    Ok(vec![if removed {
+        format!("✅ Forgot the pins of {id} and removed its CA entry {} from the system store.", ca_entry::entry_name(id))
+    } else {
+        format!("No pin of {id} was held; its CA entry {} is not in the system store.", ca_entry::entry_name(id))
+    }])
+}
+
 // -- the command --------------------------------------------------------------------------------------
 
 /// What `ragon node remote …` asks for.
@@ -1508,6 +1686,8 @@ pub enum Request {
     Join { code: String, node: Option<String> },
     BundleFile(PathBuf),
     TrustCa { remove: bool },
+    /// `reset-pin [--node <id>]`: forget a node id's pins and its CA entry in the system store.
+    ResetPin { node: Option<String> },
     /// `attach-check <address>`: the RS8 checks and one session dial under the pin.
     AttachCheck { address: String },
     /// `place [<node> | --auto | --clear] [--address <wss://host:port/>]`: the account's placement (S22).
@@ -1542,6 +1722,13 @@ impl Request {
             }
             Some("place") => {
                 return crate::remote_place::Place::from_args(rest.as_slice()).map(Request::Place).unwrap_or(Request::Usage);
+            }
+            Some("reset-pin") => {
+                return match rest.as_slice() {
+                    [] => Request::ResetPin { node: None },
+                    [flag, id] if flag == "--node" && !id.is_empty() && !id.starts_with('-') => Request::ResetPin { node: Some(id.clone()) },
+                    _ => Request::Usage,
+                };
             }
             Some("trust-ca") => {
                 return match rest.as_slice() {
@@ -1598,9 +1785,26 @@ pub fn choose(adverts: &[Advert], named: Option<&str>, remembered: Option<&Node>
     }
 }
 
+/// M1 (c): a client whose system store still holds an older, wide remote-access CA for its node is told
+/// the exact administrator step. Best effort: nothing here stops a command.
+fn print_wide_ca_notice() {
+    let Some(home) = ragon_node_locator::codex_home() else { return };
+    let Some(record) = std::fs::read_to_string(home.join(ragon_node_locator::NODE_FILE)).ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok()) else { return };
+    let (Some(id), Some(remote)) = (record["node"].as_str(), record["remote"].as_str()) else { return };
+    let Ok(held) = std::fs::read_to_string(ca_entry::staged_file(&home.join("remote"), id)) else { return };
+    let domain = remote.split_once('.').map_or("", |(_, domain)| domain);
+    if let Some(notice) = ca_entry::wide_ca_notice(os_name(), id, linux_tool(), &held, domain) {
+        eprintln!("⚠️  {notice}");
+    }
+}
+
 /// Runs `ragon node remote …` and returns the exit code.
 pub async fn run_cli(args: &[String]) -> i32 {
     let request = Request::from_args(args);
+    if !matches!(request, Request::Join { .. } | Request::BundleFile(_) | Request::Usage | Request::Watch(_) | Request::ResetPin { .. }) {
+        print_wide_ca_notice();
+    }
     match &request {
         Request::Watch(listen) => {
             use ragon_remote_node::watch;
@@ -1652,6 +1856,29 @@ pub async fn run_cli(args: &[String]) -> i32 {
                 Ok((code, lines)) => {
                     lines.iter().for_each(|line| println!("{line}"));
                     code
+                }
+                Err(message) => {
+                    eprintln!("❌ {message}");
+                    1
+                }
+            };
+        }
+        Request::ResetPin { node } => {
+            let Some(home) = ragon_node_locator::codex_home() else {
+                eprintln!("❌ could not resolve CODEX_HOME");
+                return 1;
+            };
+            let id = node.clone().or_else(|| std::fs::read_to_string(home.join(ragon_node_locator::NODE_FILE)).ok()
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+                .and_then(|record| record["node"].as_str().map(str::to_string)));
+            let Some(id) = id else {
+                eprintln!("❌ name the node: ragon node remote reset-pin --node <id>");
+                return 1;
+            };
+            return match reset_pin_with(&home, &id, os_name(), linux_tool(), &mut |steps| run_steps("🔐 The node's CA entry is removed from this system's trust store", steps)) {
+                Ok(lines) => {
+                    lines.iter().for_each(|line| println!("{line}"));
+                    0
                 }
                 Err(message) => {
                     eprintln!("❌ {message}");
@@ -1737,11 +1964,24 @@ fn join_file(path: &Path) -> Result<Vec<String>, String> {
     let home = ragon_node_locator::codex_home().ok_or("could not resolve CODEX_HOME")?;
     let text = std::fs::read_to_string(path).map_err(|e| format!("could not read the bundle: {e}"))?;
     let bundle = parse_bundle(&text, "", true)?;
-    pin_only_rejoin(&home, &bundle)?;
+    pin_only_rejoin_with(&home, &bundle, &mut |bundle| {
+        // Only a code join enrols; a bundle file replaces an entry this client installed, and only
+        // when the bundle's CA is another one (nothing to ask of root otherwise).
+        let staged = ca_entry::staged_file(&home.join("remote"), &bundle.node);
+        match std::fs::read_to_string(&staged) {
+            Ok(held) if !bundle.ca.is_empty() && held.trim() != bundle.ca.trim() => install_ca_entry(os_name(), &staged, bundle, true),
+            _ => Ok(()),
+        }
+    })?;
     Ok(vec!["Updated this node's pins and management host.".into()])
 }
 
 fn pin_only_rejoin(home: &Path, bundle: &Bundle) -> Result<(), String> {
+    pin_only_rejoin_with(home, bundle, &mut |_| Ok(()))
+}
+
+/// `install` replaces the id's CA entry through the shown root step; the pins are stored only after it succeeds.
+fn pin_only_rejoin_with(home: &Path, bundle: &Bundle, install: &mut dyn FnMut(&Bundle) -> Result<(), String>) -> Result<(), String> {
     let unknown = || format!("This computer does not hold node {}. Join once on the node's home network with --code.", bundle.node);
     let _lock = crate::node::node_file_lock(home).map_err(|e| e.to_string())?;
     let path = home.join(ragon_node_locator::NODE_FILE);
@@ -1757,12 +1997,15 @@ fn pin_only_rejoin(home: &Path, bundle: &Bundle) -> Result<(), String> {
     if bundle.gate_ca.is_empty() {
         return Err("The bundle lacks the node's gate certificate. Ask the node's owner for a new bundle.".into());
     }
+    check_hosts(bundle)?;
     let host = management_host(&bundle.management_url).ok_or("invalid management URL")?;
     if let Some(known) = record["remote_management"].as_str().filter(|s| !s.is_empty()) {
         if !known.eq_ignore_ascii_case(&host) {
             return Err("The bundle names a different management network for this node. Ask the node's owner.".into());
         }
     }
+    crate::auth::pin::check_bundle_pins(home, &bundle.node, &bundle.gate_ca, &bundle.web_ca).map_err(|e| e.to_string())?;
+    install(bundle)?;
     crate::auth::pin::bundle_pins(home, &bundle.node, &bundle.gate_ca, &bundle.web_ca).map_err(|e| e.to_string())?;
     record["remote_management"] = host.into();
     let mut data = serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?;
@@ -1772,8 +2015,9 @@ fn pin_only_rejoin(home: &Path, bundle: &Bundle) -> Result<(), String> {
 }
 
 async fn enrol(home: &Path, mut node: Node, bundle: &Bundle, network: impl std::future::Future<Output = Result<(), String>>) -> Result<Vec<String>, String> {
-    crate::auth::pin::bundle_pins(home, &bundle.node, &bundle.gate_ca, &bundle.web_ca).map_err(|e| e.to_string())?;
+    crate::auth::pin::check_bundle_pins(home, &bundle.node, &bundle.gate_ca, &bundle.web_ca).map_err(|e| e.to_string())?;
     network.await?;
+    crate::auth::pin::bundle_pins(home, &bundle.node, &bundle.gate_ca, &bundle.web_ca).map_err(|e| e.to_string())?;
     node.remote_management = management_host(&bundle.management_url).ok_or("invalid management URL")?;
     node.remote = bundle.overlay_name.clone();
     node.last_seen = chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
@@ -1793,9 +2037,10 @@ async fn join_network(home: &Path, bundle: &Bundle, client: &reqwest::Client) ->
 /// and records the overlay name only after management confirms its assignment.
 async fn join_primary_peer(state: &Path, bundle: &Bundle, client: &reqwest::Client) -> Result<(), String> {
     let (label, _) = bundle.overlay_name.split_once('.').ok_or("Missing node overlay name.")?;
+    check_hosts(bundle)?;
     let host = management_host(&bundle.management_url).ok_or("Invalid management URL.")?;
     one_certificate(bundle.ca.as_bytes())?;
-    constrained_ca(&bundle.ca, &host)?;
+    constrained_ca(&bundle.ca, &host, relay_of(&bundle.relay)?.as_deref())?;
     if bundle.setup_key.is_empty() || !bundle.setup_key.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') {
         return Err("Invalid local setup key.".into());
     }
@@ -1814,14 +2059,9 @@ async fn join_network_as(home: &Path, bundle: &Bundle, client: &reqwest::Client,
             if local.trim() != bundle.ca.trim() { return Err("The remote CA changed during setup.".into()); }
             path
         } else {
-            let path = folder.join(format!("node-ca-{}.crt", bundle.node.chars().take(8).collect::<String>()));
-            std::fs::write(&path, format!("{}\n", bundle.ca.trim_end())).map_err(|error| error.to_string())?;
-            path
+            ca_entry::staged_file(&folder, &bundle.node)
         };
-        run_steps(
-            "🔐 The node's CA goes into this system's trust store (name-constrained to the box and the overlay)",
-            &trust_commands(os, &ca_path, &bundle.node, linux_tool())?,
-        )?;
+        install_ca_entry(os, &ca_path, bundle, peer_name.is_none())?;
     }
     let client_now = choose_client(os, &ClientFacts::here(os)?)?;
     let client_now = match client_now {
@@ -1909,6 +2149,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_tar_size_with_a_sign_is_refused() {
+        let build = |size: &str| {
+            let mut header = [0u8; 512];
+            header[..7].copy_from_slice(b"netbird");
+            header[124..124 + size.len()].copy_from_slice(size.as_bytes());
+            header[156] = b'0';
+            let mut tar = header.to_vec();
+            tar.extend_from_slice(b"abc");
+            tar.resize(1024 + 1024, 0);
+            let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            std::io::Write::write_all(&mut gz, &tar).unwrap();
+            gz.finish().unwrap()
+        };
+        assert_eq!(file_from_tar_gz(&build("00000000003\0"), "netbird"), Some(b"abc".to_vec()));
+        assert_eq!(file_from_tar_gz(&build("+0000000003\0"), "netbird"), None);
+    }
+
+    #[test]
     fn watch_only_accepts_a_loopback_listener() {
         use std::net::{Ipv4Addr, SocketAddr};
         for (ip, accepted) in [(Ipv4Addr::LOCALHOST, true), (Ipv4Addr::UNSPECIFIED, false)] {
@@ -1925,17 +2183,19 @@ mod tests {
 
     const NODE_ID: &str = "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001";
     // Made the way the node makes its CA (remote_certificate_authority.py), constrained to
-    // example.org and netbird.selfhosted, and the ways one could be made to vouch for more.
+    // relay.example.org (the narrowed CA of row R17 M1), and the ways one could be made to vouch for more.
     const GOOD_CA: &str = "-----BEGIN CERTIFICATE-----\n\
-        MIIBlDCCATqgAwIBAgIUQYiLH6Ase6KR+pYLH0M87QvBr50wCgYIKoZIzj0EAwIw\n\
-        DDEKMAgGA1UEAwwBdDAeFw0yNjEwMjkyMDM0NTBaFw0zNjEwMjYyMDM0NTBaMAwx\n\
-        CjAIBgNVBAMMAXQwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAQpdHNEPm7q7lgS\n\
-        TDXlc9rFvDOdWizQy37IUON2kjfteym4U2YYMsfuobYyZVmrX/S4MkPxFnZMETUz\n\
-        JjzVa/z4o3oweDASBgNVHRMBAf8ECDAGAQH/AgEAMA4GA1UdDwEB/wQEAwIBBjAz\n\
-        BgNVHR4BAf8EKTAnoCUwDYILZXhhbXBsZS5vcmcwFIISbmV0YmlyZC5zZWxmaG9z\n\
-        dGVkMB0GA1UdDgQWBBTq5bDiI7+cmIIoWBqH41ePLIuUVTAKBggqhkjOPQQDAgNI\n\
-        ADBFAiEArqIdW7P3TiYK5kkM9Lxs/HHw7waDZWUZKbAAKJFdTQwCIDU15ieYWRCY\n\
-        1sXiQhztvnGxbF0JMvaUGRRSUjmG43K6\n\
+        MIIB4DCCAYWgAwIBAgIUVSLz5UC+QYAYiNLe+fmfnm5BH9IwCgYIKoZIzj0EAwIw\n\
+        KDEOMAwGA1UECgwFUmFnb24xFjAUBgNVBAMMDVJhZ29uIG5vZGUgQ0EwHhcNMjYx\n\
+        MjE5MDYwNjE2WhcNMzYxMjE2MDYwNjE2WjAoMQ4wDAYDVQQKDAVSYWdvbjEWMBQG\n\
+        A1UEAwwNUmFnb24gbm9kZSBDQTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABMdU\n\
+        W13bAoAnRlNuFAUy7EBHNNXdNff9/s26bvSZe5B0mcpSic3DEu7mc3fmMo65JhQC\n\
+        YBka+cz7B+AedrIr4jGjgYwwgYkwHQYDVR0OBBYEFBm9oeThKeh8CFT5JVY3N2aS\n\
+        T3ezMB8GA1UdIwQYMBaAFBm9oeThKeh8CFT5JVY3N2aST3ezMBIGA1UdEwEB/wQI\n\
+        MAYBAf8CAQAwDgYDVR0PAQH/BAQDAgEGMCMGA1UdHgEB/wQZMBegFTATghFyZWxh\n\
+        eS5leGFtcGxlLm9yZzAKBggqhkjOPQQDAgNJADBGAiEAggSjOviGdDL2e++atyk9\n\
+        XJoOc0CbTX4ZFn+uYgulywQCIQDaNBKV7s/QE4tCZbl9gT5Xkdk7u+itT7PKIC+e\n\
+        SiI57Q==\n\
         -----END CERTIFICATE-----";
     const CA_WITHOUT_NAME_CONSTRAINTS: &str = "-----BEGIN CERTIFICATE-----\n\
         MIIBYDCCAQWgAwIBAgIUDh15IzVbQc/judCtvhaYx6F4z2cwCgYIKoZIzj0EAwIw\n\
@@ -2000,15 +2260,17 @@ mod tests {
         fLprtMe48ThiHe5MJjRHo8I1fg17Y7k=\n\
         -----END CERTIFICATE-----";
     const CA_WITH_A_COMMENT: &str = "-----BEGIN CERTIFICATE-----\n\
-        MIIBkjCCATegAwIBAgIUN+Z5C1QwVPJuwyMJxIn9/NjvDwwwCgYIKoZIzj0EAwIw\n\
-        DDEKMAgGA1UEAwwBdDAeFw0yNjEwMjkyMDM0NTBaFw0zNjEwMjYyMDM0NTBaMAwx\n\
-        CjAIBgNVBAMMAXQwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAQpdHNEPm7q7lgS\n\
-        TDXlc9rFvDOdWizQy37IUON2kjfteym4U2YYMsfuobYyZVmrX/S4MkPxFnZMETUz\n\
-        JjzVa/z4o3cwdTASBgNVHRMBAf8ECDAGAQH/AgEAMA4GA1UdDwEB/wQEAwIBBjAd\n\
-        BgNVHR4BAf8EEzARoA8wDYILZXhhbXBsZS5vcmcwEQYJYIZIAYb4QgENBAQWAmhp\n\
-        MB0GA1UdDgQWBBTq5bDiI7+cmIIoWBqH41ePLIuUVTAKBggqhkjOPQQDAgNJADBG\n\
-        AiEAlnX3FcBS4oQL5em6KMFHYKrxdUhzuXE0XdfbRtOpUUkCIQD9JhEfkSw93SD9\n\
-        2cULAb4Qixyr13eAGkTOe5dOZZCrrA==\n\
+        MIIB8jCCAZigAwIBAgIUdMiENDr62Sez9A4jkDK0PBFeJGswCgYIKoZIzj0EAwIw\n\
+        KDEOMAwGA1UECgwFUmFnb24xFjAUBgNVBAMMDVJhZ29uIG5vZGUgQ0EwHhcNMjYx\n\
+        MjE5MDYwNjE2WhcNMzYxMjE2MDYwNjE2WjAoMQ4wDAYDVQQKDAVSYWdvbjEWMBQG\n\
+        A1UEAwwNUmFnb24gbm9kZSBDQTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABFYI\n\
+        M+kwYEFm5IhiI7WNwgxXMtHc7uWzoGlwVk0cpmzUlG8FZJfjjf7Ee6xelhYXtbOG\n\
+        5olgi5DqvEC4k3Nq/5KjgZ8wgZwwHQYDVR0OBBYEFAOO4AAuS0jrSys/P/g6fcLq\n\
+        9I0EMB8GA1UdIwQYMBaAFAOO4AAuS0jrSys/P/g6fcLq9I0EMBIGA1UdEwEB/wQI\n\
+        MAYBAf8CAQAwDgYDVR0PAQH/BAQDAgEGMCMGA1UdHgEB/wQZMBegFTATghFyZWxh\n\
+        eS5leGFtcGxlLm9yZzARBglghkgBhvhCAQ0EBBYCaGkwCgYIKoZIzj0EAwIDSAAw\n\
+        RQIgVbZRfEjsjLlyMZ97+zQ2QD4Em4KcpSs8P+cQvvaKkpMCIQCWWxwr4HBXWczw\n\
+        mPW+kgtL3I6ThjxfCznB4zcFc/KzVQ==\n\
         -----END CERTIFICATE-----";
     const CA: &str = GOOD_CA;
 
@@ -2136,7 +2398,8 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&web).unwrap(), bundle.web_ca);
         let record = std::fs::read(&node_file).unwrap();
         bundle.gate_ca = "different".into();
-        assert!(enrol(home.path(), advert, &bundle, async { panic!("system setup ran on pin conflict") }).await.is_err());
+        let refused = enrol(home.path(), advert, &bundle, async { panic!("system setup ran on pin conflict") }).await.unwrap_err();
+        assert!(refused.contains("differs") && refused.contains(NODE_ID), "{refused}");
         assert_eq!(std::fs::read_to_string(&gate).unwrap().trim(), GOOD_CA.trim());
         assert_eq!(std::fs::read_to_string(&web).unwrap(), bundle.web_ca);
         assert_eq!(std::fs::read(node_file).unwrap(), record);
@@ -2203,15 +2466,48 @@ mod tests {
     }
 
     #[test]
-    fn the_ca_must_be_constrained_to_the_management_host() {
-        for host in ["relay.example.org", "example.org.", "Relay.Example.Org"] {
-            assert_eq!(constrained_ca(GOOD_CA, host), Ok(()), "{host}");
+    fn the_ca_must_cover_exactly_the_management_and_relay_hosts() {
+        for host in ["relay.example.org", "relay.example.org.", "Relay.Example.Org"] {
+            assert_eq!(constrained_ca(GOOD_CA, host, None), Ok(()), "{host}");
+            assert_eq!(constrained_ca(GOOD_CA, host, Some("relay.example.org")), Ok(()), "{host}");
         }
         // A comment is only text in the DER: it cannot pass for a constraint.
-        assert_eq!(constrained_ca(CA_WITH_A_COMMENT, "relay.example.org"), Ok(()));
-        for host in ["relay.example.net", "evilexample.org", "org", ""] {
-            assert!(constrained_ca(GOOD_CA, host).is_err(), "{host}");
+        assert_eq!(constrained_ca(CA_WITH_A_COMMENT, "relay.example.org", None), Ok(()));
+        for host in ["relay.example.net", "evilexample.org", "org", "example.org", "sub.relay.example.org", ""] {
+            assert!(constrained_ca(GOOD_CA, host, None).is_err(), "{host}");
         }
+        let two = certificate(0x30, &[constrained(&[dns("remote.example.org"), dns("relay.example.org")])]);
+        assert_eq!(constrained_ca(&two, "remote.example.org", Some("relay.example.org")), Ok(()));
+        assert!(constrained_ca(&two, "remote.example.org", None).is_err(), "the relay's name is not the bundle's");
+        assert!(constrained_ca(&two, "remote.example.org", Some("other.example.org")).is_err());
+        assert!(constrained_ca(&two, "relay.example.org", Some("remote.example.org")).is_ok(), "either order");
+    }
+
+    #[test]
+    fn the_old_wide_ca_is_refused_with_the_step_that_fixes_it() {
+        for (label, entries) in [
+            ("the scope", vec!["example.org"]),
+            ("the overlay domain", vec!["remote.example.org", "netbird.selfhosted"]),
+            ("a parent domain", vec!["remote.example.org", "example.org"]),
+            ("the old scope and overlay pair", vec!["example.org", "netbird.selfhosted"]),
+        ] {
+            let subtrees: Vec<Vec<u8>> = entries.iter().map(|name| dns(name)).collect();
+            let error = constrained_ca(&certificate(0x30, &[constrained(&subtrees)]), "remote.example.org", Some("remote.example.org")).unwrap_err();
+            assert!(error.contains("--narrow-ca") && error.contains("Nothing was installed"), "{label}: {error}");
+            let (first, fallback) = (error.find("--narrow-ca").unwrap(), error.find("remove --purge").expect("the fallback"));
+            assert!(first < fallback, "{label}: the narrowing step comes before the purge: {error}");
+        }
+    }
+
+    #[test]
+    fn the_relay_host_is_read_from_its_rels_address() {
+        assert_eq!(relay_host("rels://Relay.Example.org.:33080").as_deref(), Some("relay.example.org"));
+        assert_eq!(relay_host("rels://relay.example.org").as_deref(), Some("relay.example.org"));
+        for bad in ["", "https://relay.example.org:33080", "rels://", "rels://a b:1", "rels://x/y:1"] {
+            assert_eq!(relay_host(bad), None, "{bad:?}");
+        }
+        assert!(relay_of("").unwrap().is_none());
+        assert!(relay_of("relay.example.org:33080").is_err());
     }
 
     #[test]
@@ -2235,7 +2531,7 @@ mod tests {
         bytes.push(0);
         let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
         let trailing = format!("-----BEGIN CERTIFICATE-----\n{encoded}\n-----END CERTIFICATE-----");
-        assert!(constrained_ca(&trailing, "relay.example.org").is_err(), "a byte past the certificate");
+        assert!(constrained_ca(&trailing, "relay.example.org", None).is_err(), "a byte past the certificate");
     }
 
     #[test]
@@ -2295,10 +2591,13 @@ mod tests {
     }
 
     #[test]
-    fn a_dns_constraint_may_have_a_leading_dot_and_any_case() {
-        for name in ["example.org", ".example.org", "Example.ORG"] {
-            assert_eq!(constrained_ca(&certificate(0x30, &[constrained(&[dns(name)])]), "relay.example.org"), Ok(()), "{name}");
+    fn a_dns_constraint_is_the_host_itself_in_any_case_never_a_leading_dot() {
+        for name in ["relay.example.org", "Relay.Example.ORG"] {
+            assert_eq!(constrained_ca(&certificate(0x30, &[constrained(&[dns(name)])]), "relay.example.org", None), Ok(()), "{name}");
         }
+        // A leading dot permits only the names under the host, not the host (RFC 5280), and is not "exactly".
+        let dotted = certificate(0x30, &[constrained(&[dns(".relay.example.org")])]);
+        assert!(constrained_ca(&dotted, "relay.example.org", None).is_err());
     }
 
     #[test]
@@ -2306,25 +2605,25 @@ mod tests {
         let host = "relay.example.org";
         let names = |subtrees: &[Vec<u8>]| extension(NAME_CONSTRAINTS, Some(0xff), &name_constraints(0xa0, subtrees));
         let basic = extension(BASIC_CONSTRAINTS, Some(0xff), CA_PATHLEN_ZERO);
-        let good = constrained(&[dns("example.org")]);
-        let mut subtree_with_a_minimum = tlv(0x82, b"example.org");
+        let good = constrained(&[dns("relay.example.org")]);
+        let mut subtree_with_a_minimum = tlv(0x82, b"relay.example.org");
         subtree_with_a_minimum.extend(tlv(0x80, &[0]));
         for (label, ca) in [
             ("the to-be-signed part is not a SEQUENCE", certificate(0x31, std::slice::from_ref(&good))),
             ("two extension lists", certificate(0x30, &[good.clone(), good.clone()])),
             (
                 "name constraints marked FALSE in the flag",
-                certificate(0x30, &[vec![basic.clone(), extension(NAME_CONSTRAINTS, Some(0x00), &name_constraints(0xa0, &[dns("example.org")]))]]),
+                certificate(0x30, &[vec![basic.clone(), extension(NAME_CONSTRAINTS, Some(0x00), &name_constraints(0xa0, &[dns("relay.example.org")]))]]),
             ),
-            ("name constraints twice", certificate(0x30, &[vec![basic.clone(), names(&[dns("example.org")]), names(&[dns("example.org")])]])),
-            ("only an excluded subtree", certificate(0x30, &[vec![basic.clone(), extension(NAME_CONSTRAINTS, Some(0xff), &name_constraints(0xa1, &[dns("example.org")]))]])),
-            ("an email domain", certificate(0x30, &[constrained(&[tlv(0x30, &tlv(0x81, b"example.org"))])])),
-            ("a subtree that is a SET", certificate(0x30, &[constrained(&[tlv(0x31, &tlv(0x82, b"example.org"))])])),
+            ("name constraints twice", certificate(0x30, &[vec![basic.clone(), names(&[dns("relay.example.org")]), names(&[dns("relay.example.org")])]])),
+            ("only an excluded subtree", certificate(0x30, &[vec![basic.clone(), extension(NAME_CONSTRAINTS, Some(0xff), &name_constraints(0xa1, &[dns("relay.example.org")]))]])),
+            ("an email domain", certificate(0x30, &[constrained(&[tlv(0x30, &tlv(0x81, b"relay.example.org"))])])),
+            ("a subtree that is a SET", certificate(0x30, &[constrained(&[tlv(0x31, &tlv(0x82, b"relay.example.org"))])])),
             ("a subtree with a minimum", certificate(0x30, &[constrained(&[tlv(0x30, &subtree_with_a_minimum)])])),
         ] {
-            assert!(constrained_ca(&ca, host).is_err(), "{label}");
+            assert!(constrained_ca(&ca, host, None).is_err(), "{label}");
         }
-        assert_eq!(constrained_ca(&certificate(0x30, &[good]), host), Ok(()), "the same CA without the fault");
+        assert_eq!(constrained_ca(&certificate(0x30, &[good]), host, None), Ok(()), "the same CA without the fault");
     }
 
     #[test]
@@ -2347,6 +2646,100 @@ mod tests {
         json[key] = serde_json::Value::String(value.to_string());
         let text = json.to_string();
         verify("12345678", &nonce, &answer("12345678", &nonce, &text), node_id)
+    }
+
+    #[test]
+    fn an_unsafe_management_or_relay_host_is_refused_with_its_rule() {
+        let own = format!("ragon-{NODE_ID}.netbird.selfhosted");
+        let management = [
+            (own.as_str(), "starts with ragon-"),
+            ("mightling-abc.example.org", "starts with ragon- or mightling-"),
+            ("netbird.selfhosted", "is the overlay domain"),
+            ("vpn.netbird.selfhosted", "lies under the overlay domain"),
+            ("VPN.NetBird.Selfhosted.", "lies under the overlay domain"),
+            ("selfhosted", "single label"),
+            ("localhost", "single label"),
+            ("203.0.113.7", "IP address"),
+            ("b\u{fc}cher.NetBird.Selfhosted", "lies under the overlay domain"),
+            ("[2001:db8::1]", "IP address"),
+            ("ragon-x.example.org", "starts with ragon-"),
+        ];
+        for (host, rule) in management {
+            let url = format!("https://{host}:443");
+            let refused = verify_with("management_url", &url, NODE_ID).unwrap_err();
+            assert!(refused.contains("the management host") && refused.contains(rule) && refused.contains("nothing was installed"), "{host}: {refused}");
+        }
+        let relay = [
+            ("rels://relay.netbird.selfhosted:33080", "lies under the overlay domain"),
+            ("rels://selfhosted:33080", "single label"),
+            ("rels://mightling-1.example.org:33080", "starts with"),
+            ("rels://198.51.100.9:33080", "IP address"),
+            ("rels://[::1]:33080", "IP address"),
+            ("rels://relay:33080", "single label"),
+        ];
+        for (address, rule) in relay {
+            let refused = verify_with("relay", address, NODE_ID).unwrap_err();
+            assert!(refused.contains("the relay host") && refused.contains(rule), "{address}: {refused}");
+        }
+        // The bundle's own overlay domain counts, besides the default one.
+        let mut json: serde_json::Value = serde_json::from_str(&bundle_text()).unwrap();
+        json["overlay_domain"] = "mesh.example.org".into();
+        json["overlay_name"] = format!("ragon-{NODE_ID}.mesh.example.org").into();
+        json["management_url"] = "https://hub.mesh.example.org".into();
+        assert!(parse_bundle(&json.to_string(), "", true).unwrap_err().contains("lies under the overlay domain mesh.example.org"));
+        json["management_url"] = "https://example.org".into();
+        assert!(parse_bundle(&json.to_string(), "", true).unwrap_err().contains("lies above the overlay domain mesh.example.org"));
+        // A good FQDN, in capitals and with a trailing dot, is accepted.
+        assert!(verify_with("management_url", "https://Relay.Example.Org.:443", NODE_ID).is_ok());
+        assert!(verify_with("relay", "rels://RELAY.example.org.:33080", NODE_ID).is_ok());
+    }
+
+    #[test]
+    fn a_relay_or_management_address_that_does_not_parse_is_refused_not_skipped() {
+        // A CA permitting the whole overlay domain, and a relay whose port does not parse: the
+        // relay host must not slip past the host rule into the CA check.
+        let wide = certificate(0x30, &[constrained(&[dns("relay.example.org"), dns("netbird.selfhosted")])]);
+        let mut json: serde_json::Value = serde_json::from_str(&bundle_text()).unwrap();
+        json["ca"] = wide.clone().into();
+        for relay in ["rels://netbird.selfhosted:notaport", "rels://netbird.selfhosted:", "rels://netbird.selfhosted:33080x", "rels://netbird.selfhosted:99999999999", "rels://:33080", "rels://[::1", "https://netbird.selfhosted:33080", "netbird.selfhosted:33080"] {
+            json["relay"] = relay.into();
+            let refused = parse_bundle(&json.to_string(), "", false).unwrap_err();
+            assert!(refused.contains("the relay") && refused.contains("nothing was installed"), "{relay}: {refused}");
+        }
+        for management in ["https://relay.example.org:port", "https://relay.example.org:", "https://:443"] {
+            json["relay"] = "rels://relay.example.org:33080".into();
+            json["management_url"] = management.into();
+            let refused = parse_bundle(&json.to_string(), "", false).unwrap_err();
+            assert!(refused.contains("the management address"), "{management}: {refused}");
+        }
+        // With a relay that does parse, the overlay-domain CA is refused by the CA check (spec §4.1).
+        let refused = constrained_ca(&wide, "relay.example.org", Some("relay.example.org")).unwrap_err();
+        assert!(refused.contains("permits") && refused.contains("netbird.selfhosted"), "{refused}");
+        json["management_url"] = "https://relay.example.org:443".into();
+        // And an overlay-domain relay host with a good port is refused by the host rule.
+        json["relay"] = "rels://relay.netbird.selfhosted:33080".into();
+        assert!(parse_bundle(&json.to_string(), "", false).unwrap_err().contains("the relay host"));
+    }
+
+    #[test]
+    fn a_refused_host_installs_nothing_on_either_rejoin() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join(ragon_node_locator::NODE_FILE);
+        std::fs::write(&file, serde_json::json!({"node": NODE_ID}).to_string()).unwrap();
+        let before = std::fs::read_to_string(&file).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&bundle_text()).unwrap();
+        value["gate_ca"] = GOOD_CA.into();
+        let good = parse_bundle(&value.to_string(), "", true).unwrap();
+        for url in ["https://203.0.113.7", "https://hub.netbird.selfhosted", "https://localhost"] {
+            value["management_url"] = url.into();
+            assert!(parse_bundle(&value.to_string(), "", true).is_err(), "{url}");
+            let mut bad = good.clone();
+            bad.management_url = url.to_string();
+            let refused = pin_only_rejoin(home.path(), &bad).unwrap_err();
+            assert!(refused.contains("nothing was installed"), "{url}: {refused}");
+        }
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+        assert!(!crate::auth::pin::path(home.path(), NODE_ID).exists(), "no pin was written");
     }
 
     #[test]
@@ -2376,7 +2769,7 @@ mod tests {
             ("overlay_domain", "evil.example".to_string(), "not the node's own overlay name"),
             ("overlay_domain", "d.selfhosted".to_string(), "not the node's own overlay name"),
             ("overlay_name", format!("{own}.evil.example"), "not the node's own overlay name"),
-            ("management_url", "https://".to_string(), "is not an HTTPS URL"),
+            ("management_url", "https://".to_string(), "is refused"),
             ("management_url", "https://evil.example/.relay.example.org".to_string(), "is not an HTTPS URL"),
             ("ca", format!("-----END CERTIFICATE-----\n{GOOD_CA}"), "is not one certificate"),
             ("ca", format!("{GOOD_CA}\n-----"), "is not one certificate"),
@@ -2958,6 +3351,7 @@ mod tests {
             proto: 1,
             state: "ready".into(),
             main,
+            advisor: false,
         }
     }
 
@@ -3376,6 +3770,83 @@ mod tests {
         std::fs::write(&pem_path, pem("A")).unwrap();
         assert_eq!(pinned_primary(&home), Some((PRIMARY.to_string(), pem_path)));
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn reset_pin_parses_an_optional_node() {
+        let args = |words: &[&str]| words.iter().map(|word| word.to_string()).collect::<Vec<String>>();
+        assert_eq!(Request::from_args(&args(&["reset-pin"])), Request::ResetPin { node: None });
+        assert_eq!(Request::from_args(&args(&["reset-pin", "--node", NODE_ID])), Request::ResetPin { node: Some(NODE_ID.into()) });
+        assert_eq!(Request::from_args(&args(&["reset-pin", "x"])), Request::Usage);
+    }
+
+    fn held_home(name: &str) -> tempfile::TempDir {
+        let home = tempfile::tempdir().unwrap();
+        crate::auth::pin::bundle_pins(home.path(), NODE_ID, GOOD_CA, "").unwrap();
+        std::fs::write(home.path().join(ragon_node_locator::NODE_FILE), serde_json::json!({"node": NODE_ID, "name": name}).to_string()).unwrap();
+        let folder = home.path().join("remote");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(ca_entry::staged_file(&folder, NODE_ID), GOOD_CA).unwrap();
+        home
+    }
+
+    #[test]
+    fn a_reset_forgets_the_pin_only_after_the_root_step_succeeds() {
+        let home = held_home("gx10-1a2b");
+        let gate = crate::auth::pin::path(home.path(), NODE_ID);
+        let mut ran = Vec::new();
+        let refused = reset_pin_with(home.path(), NODE_ID, "darwin", None, &mut |steps| {
+            ran.extend(steps.to_vec());
+            Err("`sudo` failed (exit status: 1)".to_string())
+        }).unwrap_err();
+        assert!(gate.exists() && ca_entry::staged_file(&home.path().join("remote"), NODE_ID).exists(), "the old pin stays");
+        assert!(refused.contains("the pin of") && refused.contains("security delete-certificate -Z") && refused.contains("As an administrator run"), "{refused}");
+        assert!(ran[0].join(" ").contains(&ca_entry::thumbprint(GOOD_CA).unwrap()));
+        let said = reset_pin_with(home.path(), NODE_ID, "darwin", None, &mut |_| Ok(())).unwrap();
+        assert!(said[0].contains("Forgot the pins") && said[0].contains("ragon-node-7c1e0c7a"), "{said:?}");
+        assert!(!gate.exists() && !ca_entry::staged_file(&home.path().join("remote"), NODE_ID).exists());
+        assert!(reset_pin_with(home.path(), "not-an-id", "darwin", None, &mut |_| Ok(())).is_err());
+    }
+
+    #[test]
+    fn a_claim_of_a_held_id_names_the_holder_and_installs_nothing() {
+        let home = held_home("gx10-1a2b");
+        let mut other = parse_bundle(&bundle_text(), "", true).unwrap();
+        other.gate_ca = node_web_ca();
+        let refused = pin_only_rejoin_with(home.path(), &other, &mut |_| panic!("a root step ran for a claimed id")).unwrap_err();
+        assert!(refused.contains("held") || refused.contains("holds"), "{refused}");
+        assert!(refused.contains("gx10-1a2b"), "names the holder: {refused}");
+    }
+
+    #[test]
+    fn a_failed_root_step_in_a_pin_only_rejoin_keeps_the_old_pins() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(home.path().join(ragon_node_locator::NODE_FILE), serde_json::json!({"node": NODE_ID}).to_string()).unwrap();
+        let mut bundle = parse_bundle(&bundle_text(), "", true).unwrap();
+        bundle.gate_ca = GOOD_CA.into();
+        assert!(pin_only_rejoin_with(home.path(), &bundle, &mut |_| Err("sudo refused".into())).is_err());
+        assert!(!crate::auth::pin::path(home.path(), NODE_ID).exists());
+        pin_only_rejoin_with(home.path(), &bundle, &mut |_| Ok(())).unwrap();
+        assert!(crate::auth::pin::path(home.path(), NODE_ID).exists());
+    }
+
+    #[test]
+    fn a_failed_root_step_leaves_the_staged_ca_and_a_retry_installs() {
+        let folder = tempfile::tempdir().unwrap();
+        let staged = folder.path().join("node-ca.crt");
+        std::fs::write(&staged, format!("{}\n", GOOD_CA.trim_end())).unwrap();
+        let mut bundle = parse_bundle(&bundle_text(), "", true).unwrap();
+        bundle.ca = node_web_ca();
+        assert_ne!(ca_entry::thumbprint(&bundle.ca), ca_entry::thumbprint(GOOD_CA));
+        let mut failing = |_: &str, _: &[Vec<String>]| Err::<(), String>("sudo refused".into());
+        assert!(install_ca_entry_with("darwin", &staged, &bundle, true, &mut failing).is_err());
+        assert_eq!(std::fs::read_to_string(&staged).unwrap().trim(), GOOD_CA.trim(), "the old CA stays staged");
+        assert!(!folder.path().join("node-ca.crt.new").exists(), "no temporary file is left");
+        let mut ran = Vec::new();
+        install_ca_entry_with("darwin", &staged, &bundle, true, &mut |_, steps| { ran.extend(steps.to_vec()); Ok(()) }).unwrap();
+        let old_print = ca_entry::thumbprint(GOOD_CA).unwrap();
+        assert!(ran.iter().any(|step| step.join(" ").contains(&old_print)), "the retry still deletes the old entry: {ran:?}");
+        assert_eq!(std::fs::read_to_string(&staged).unwrap().trim(), bundle.ca.trim(), "the new CA is staged after success");
     }
 
     #[test]

@@ -918,3 +918,60 @@ async fn the_device_and_authorize_routes_say_why_when_the_accounts_service_is_do
         assert_eq!(error["reason"], "unreachable", "{uri}: {text}");
     }
 }
+
+async fn machine_cookie(server: &Arc<Server>) -> String {
+    let code = ragon_web_server::auth::issue_login_code(&server.config.state_dir).unwrap();
+    let response = server::router(server.clone())
+        .oneshot(Request::builder().uri(format!("/login?code={code}")).header(header::HOST, HOST).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    response.headers()[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap().to_string()
+}
+
+fn browser_session(cookie: Option<&str>, fetch_site: Option<&str>, origin: Option<&str>) -> Request<Body> {
+    let mut builder = Request::builder().method("GET").uri("/api/auth/browser-session").header(header::HOST, HOST);
+    if let Some(cookie) = cookie {
+        builder = builder.header(header::COOKIE, cookie);
+    }
+    if let Some(site) = fetch_site {
+        builder = builder.header("sec-fetch-site", site);
+    }
+    if let Some(origin) = origin {
+        builder = builder.header(header::ORIGIN, origin);
+    }
+    builder.body(Body::empty()).unwrap()
+}
+
+#[tokio::test]
+async fn a_machines_own_browser_gets_a_fresh_session_of_the_account_the_server_holds() {
+    let (server, _dir) = server_for("browser-session").await;
+    let cookie = machine_cookie(&server).await;
+    let same = Some("same-origin");
+    // No account session held yet: nothing to hand out.
+    let (status, _) = call(&server, browser_session(Some(&cookie), same, None)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = call(&server, post_json("/api/auth/session", Some("at1"), json!({ "refresh_token": "rt1" }))).await;
+    assert_eq!(status, StatusCode::OK);
+    // No cookie: refused, whatever the request says.
+    let (status, body) = call(&server, browser_session(None, same, None)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert!(!body.contains("at"), "{body}");
+    // The cookie from another site's page, or with no proof of origin: refused, no token.
+    for request in [
+        browser_session(Some(&cookie), Some("cross-site"), None),
+        browser_session(Some(&cookie), None, None),
+        browser_session(Some(&cookie), same, Some("http://evil.example")),
+    ] {
+        let (status, body) = call(&server, request).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert!(!body.contains("at2"), "{body}");
+    }
+    // Same origin with the cookie: a refreshed token set, and the server keeps the new one.
+    let (status, body) = call(&server, browser_session(Some(&cookie), same, None)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let set: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!((set["access_token"].as_str(), set["refresh_token"].as_str()), (Some("at2"), Some("rt2")));
+    let (_, body) = call(&server, browser_session(Some(&cookie), None, Some(&format!("http://{HOST}")))).await;
+    let set: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(set["access_token"], "at3", "a second call refreshes the session the first left");
+}

@@ -35,7 +35,7 @@ class EmergencyCommand:
             PAGE_COMMAND,
             help="The emergency page's actions (run by the node's own web server; secrets on standard input)",
         )
-        page.add_argument("emergency_verb", choices=VERBS)
+        page.add_argument("emergency_verb", choices=VERBS, help="The emergency action to run")
         page.add_argument("--json", action="store_true", help="Answer as JSON")
 
     @classmethod

@@ -21,6 +21,7 @@ import pathlib
 import secrets as secrets_module
 import shutil
 import subprocess
+import sys
 import time
 import urllib.request
 from typing import ClassVar, Final
@@ -30,9 +31,12 @@ from dreamference.chat.searxng_sidecar import SEARXNG_CONTAINER_NAME
 from dreamference.chat.sidecar_network import SIDECAR_NETWORK, SidecarNetwork
 from dreamference.config.container_log_options import ContainerLogOptions
 from dreamference.config.host_mount_sources import HostMountSources
+from dreamference.node.service_key import ServiceKey
 
 IMAGE_SEARCH_CONTAINER_NAME: Final[str] = "dreamference-image-search"
 IMAGE_SEARCH_HOST_PORT: Final[int] = 8768
+MACOS_PLATFORM: Final[str] = "darwin"
+GATE_CA_PATH: Final[str] = "/gate-ca.pem"
 # Python 3.14.7 slim, the multi-architecture index, pinned by digest: the Google service holds
 # the user's OAuth tokens. Bump it for a Python security release.
 IMAGE_SEARCH_SERVICE_IMAGE: Final[str] = (
@@ -223,9 +227,19 @@ class ImageSearchSidecar:
             "-e", f"RAGON_SIGLIP_URL={SIGLIP_CONTAINER_URL if siglip else ''}",
             "-e", f"RAGON_VISION_URL={vision_url}",
             "-e", f"RAGON_VISION_MODEL={vision_model}",
+            "-e", "RAGON_VISION_KEY",
+            *cls.gate_ca_args(),
             "-e", "RAGON_DATA_DIR=/config/data",
             IMAGE_SEARCH_SERVICE_IMAGE, "sh", "-c", BOOT_SCRIPT,
         ]  # fmt: skip
+
+    @classmethod
+    def gate_ca_args(cls) -> list[str]:
+        """The CA mount and variable that let the ranker trust the node's https gate (AUTH §6)."""
+        ca = pathlib.Path("~/.local/share/dreamference/tls/ca.pem").expanduser()
+        if not ca.is_file():
+            return []
+        return ["-v", f"{ca}:{GATE_CA_PATH}:ro", "-e", f"RAGON_VISION_CA={GATE_CA_PATH}"]
 
     @classmethod
     def siglip_command(cls) -> list[str]:
@@ -374,7 +388,11 @@ class ImageSearchSidecar:
             text=True,
             timeout=300,
             check=False,
-            env={**os.environ, "RAGON_IMAGE_SECRET": secret},
+            env={
+                **os.environ,
+                "RAGON_IMAGE_SECRET": secret,
+                "RAGON_VISION_KEY": ServiceKey.read() or "",
+            },
         )
         if result.returncode != 0:
             cls.problem = f"Could not start the image search service: {result.stderr.strip()[:200]}"
@@ -430,6 +448,11 @@ class ImageSearchSidecar:
         Returns:
             List[str]: One line per fact: each container, its network, the store and the setup.
         """
+        if sys.platform == MACOS_PLATFORM:
+            from dreamference.chat.mac_sidecars import IMAGES, MacSidecars
+            from dreamference.chat.searxng_macos import _run
+
+            return MacSidecars.status_lines(_run, only=IMAGES)
         lines = []
         for label, container in (
             ("Image search", IMAGE_SEARCH_CONTAINER_NAME),

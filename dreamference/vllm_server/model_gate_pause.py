@@ -28,7 +28,9 @@ import time
 from pathlib import Path
 from typing import Any, Final
 
+INIT_NAME: Final[str] = "init"
 FILE_NAME: Final[str] = "paused.json"
+RUNTIME_DIR: Final[str] = "runtime"
 VERSION: Final[int] = 1
 MAX_ROWS: Final[int] = 200
 MAX_QUERIES: Final[int] = 4096
@@ -41,7 +43,7 @@ class PauseRegistry:
 
     def __init__(self, state_dir: str | None) -> None:
         """Loads `paused.json` from the state directory; None keeps everything in memory."""
-        self.path = Path(state_dir) / FILE_NAME if state_dir else None
+        self.path = self.state_path(Path(state_dir)) if state_dir else None
         self.nodes: dict[str, dict[str, Any]] = {}
         self.rows: dict[tuple[str, str, str], list[Any]] = {}
         self.held: list[dict[str, Any]] = []
@@ -50,6 +52,12 @@ class PauseRegistry:
         self.problem: str | None = None
         self.numbers = itertools.count(1)
         self.load()
+
+    @staticmethod
+    def state_path(state_dir: Path) -> Path:
+        """`paused.json` in the writable `runtime` folder when the gate has one (its root is `:ro`)."""
+        sub = state_dir / RUNTIME_DIR
+        return (sub if sub.is_dir() and not sub.is_symlink() else state_dir) / FILE_NAME
 
     # -- paused nodes ------------------------------------------------------------------------
 
@@ -151,12 +159,19 @@ class PauseRegistry:
         entry = next((item for item in self.held if item["token"] == token), None)
         if entry is None:
             return None
+        init = self.clients.get(entry["conn"])
         self.held.remove(entry)
         self.save()
-        return entry
+        # The write above dropped the handshake of a connection with nothing else held; the copy
+        # carries it, so a failed delivery can restore it (`put_back`).
+        return {**entry, "init": init} if isinstance(init, dict) else entry
 
     def put_back(self, entry: dict[str, Any]) -> None:
         """Returns a request whose delivery failed before it was sent, ahead of its successors."""
+        init = entry.get("init")
+        entry = {name: value for name, value in entry.items() if name != INIT_NAME}
+        if isinstance(init, dict):
+            self.clients.setdefault(entry["conn"], init)
         self.held.insert(0, entry)
         self.save()
 
@@ -215,7 +230,10 @@ class PauseRegistry:
             body = json.dumps(self.snapshot(), separators=(",", ":")).encode()
             descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             with os.fdopen(descriptor, "wb") as handle:
-                os.fchmod(handle.fileno(), 0o600)
+                if hasattr(
+                    os, "fchmod"
+                ):  # Windows has none: the file's folder ACL keeps it private
+                    os.fchmod(handle.fileno(), 0o600)
                 handle.write(body)
                 handle.flush()
                 os.fsync(handle.fileno())

@@ -1140,6 +1140,7 @@
   "admin.ask.review.stale": "Perubahan ini dibuang karena halaman atau node berubah. Tanyakan lagi untuk menyiapkan yang baru.",
   "admin.ask.review.discarded": "Dibuang. Tidak ada yang berubah.",
   "admin.ask.review.blocked": "Perubahan ini tidak bisa disiapkan di sini. Gunakan kontrol milik halaman.",
+  "admin.ask.review.noMatch": "Tidak ada di node ini yang cocok dengan yang disebut perubahan ini. Sebutkan yang Anda maksud, atau gunakan kontrol milik halaman.",
   "admin.ask.review.secretField": "Perubahan ini memerlukan rahasia atau berkas. Masukkan di halaman.",
   "admin.ask.review.typeNode": "Ketik {node} untuk mengonfirmasi.",
   "admin.ask.review.noChatConfirm": "Kata-kata di obrolan tidak pernah mengonfirmasi perubahan. Gunakan Tinjau dan konfirmasi.",
@@ -1910,5 +1911,6 @@
   "admin.usage.usageText.scope": "Total armada dari primer. Tanggal dalam UTC.",
   "admin.usage.usageText.period": "{from} hingga {to} (UTC) · {by}",
   "admin.palette.palette.search": "Cari perintah",
-  "admin.palette.palette.hint": "Atas dan bawah memilih, Enter menetapkan, Escape menutup."
+  "admin.palette.palette.hint": "Atas dan bawah memilih, Enter menetapkan, Escape menutup.",
+  "admin.shell.en.refusal.insecureOrigin": "Tidak ada yang diubah: halaman ini dibuka lewat http biasa, tempat peramban tidak dapat menyiapkan pemeriksaan kata sandi. Buka node ini pada alamat https-nya, atau di node itu sendiri, lalu coba lagi."
 }

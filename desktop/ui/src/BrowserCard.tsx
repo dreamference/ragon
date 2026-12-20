@@ -1,7 +1,7 @@
 // Browser Use cards and approval prompts in Work
 // (specs/DREAMFERENCE_RAGON_BROWSER_USE.md §§5.1, 6.3, 7.1, 7.2, 8.1, 10.2, 10.3, 12.4 BU26).
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import {
   type BrowserModeState,
@@ -33,11 +33,15 @@ export function BrowserCard(props: BrowserCardProps) {
   const [loadedShot, setLoadedShot] = useState<{ path: string; dataUrl: string } | null>(null);
   const [expandedShot, setExpandedShot] = useState(false);
 
+  // The window hands a new reader on every render; the file is read once per path, not once per render.
+  const reader = useRef(readShot);
+  reader.current = readShot;
+  const canRead = Boolean(readShot);
   useEffect(() => {
-    if (inlineDataUrl || !shotPath || !readShot) return;
+    if (inlineDataUrl || !shotPath || !canRead) return;
     let cancelled = false;
-    readShot(shotPath)
-      .then((rawBase64) => {
+    reader.current?.(shotPath)
+      ?.then((rawBase64) => {
         if (cancelled || !rawBase64) return;
         const valid = cleanPngBase64(rawBase64);
         if (valid) setLoadedShot({ path: shotPath, dataUrl: `data:image/png;base64,${valid}` });
@@ -46,7 +50,7 @@ export function BrowserCard(props: BrowserCardProps) {
     return () => {
       cancelled = true;
     };
-  }, [inlineDataUrl, shotPath, readShot]);
+  }, [inlineDataUrl, shotPath, canRead]);
 
   const resolvedDataUrl = inlineDataUrl ?? (shotPath && loadedShot?.path === shotPath ? loadedShot.dataUrl : null);
   const safeSrc = resolvedDataUrl && resolvedDataUrl.startsWith("data:image/png;base64,") ? resolvedDataUrl : null;

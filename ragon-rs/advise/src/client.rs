@@ -1,0 +1,220 @@
+//! A small blocking HTTP/1.1 client for the advisor's OpenAI-style server: `GET /v1/models` (the
+//! probe) and `POST /v1/chat/completions`. The channel is `https` to a paired node: the connection
+//! trusts the node's pinned CA and nothing else (no system roots, no proxy, no redirect), so the node's
+//! identity, not its name or its address, says it is the paired node (AD1 F2). Plain `http` is for the
+//! same machine only (a loopback address), and the bearer token never goes over it to another.
+use serde_json::{Value, json};
+use std::io::{Read, Write};
+use std::net::{IpAddr, TcpStream, ToSocketAddrs};
+use std::time::Duration;
+
+#[derive(Debug, Clone)]
+pub struct Endpoint {
+    pub host: String,
+    pub port: u16,
+    pub token: Option<String>,
+    pub https: bool,
+    /// The paired node's pinned CA, PEM. Required for `https`; `None` refuses the connection.
+    pub ca_pem: Option<String>,
+}
+
+/// `http://host:port` or `https://host:port` (a path is ignored). `None` for anything else.
+pub fn parse_url(url: &str, token: Option<String>) -> Option<Endpoint> {
+    let (https, rest) = match (url.strip_prefix("https://"), url.strip_prefix("http://")) {
+        (Some(rest), _) => (true, rest),
+        (None, Some(rest)) => (false, rest),
+        _ => return None,
+    };
+    let authority = rest.split('/').next()?;
+    let default_port = if https { 443 } else { 80 };
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((h, p)) if !h.ends_with(']') || h.starts_with('[') => (h.trim_matches(['[', ']']), p.parse().ok()?),
+        _ => (authority, default_port),
+    };
+    (!host.is_empty()).then(|| Endpoint { host: host.to_string(), port, token, https, ca_pem: None })
+}
+
+/// A loopback address literal: the one place plain `http` and a bare token are allowed, because
+/// nothing leaves the machine. A name is not trusted to mean loopback (a hosts file or a resolver
+/// decides what it means); locality of anything else comes from the pinned identity, not the name.
+pub fn is_loopback(host: &str) -> bool {
+    host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+/// Whether the endpoint may be called at all: `https` with a pinned CA that parses, or plain `http`
+/// to a loopback address. The reason when it may not.
+pub fn check(ep: &Endpoint) -> Result<(), &'static str> {
+    if ep.https {
+        let pem = ep.ca_pem.as_deref().ok_or("advisor is not a paired node: no pinned CA for its address")?;
+        reqwest::Certificate::from_pem(pem.as_bytes()).map_err(|_| "the pinned CA of the advisor node is not a certificate")?;
+        Ok(())
+    } else if is_loopback(&ep.host) {
+        Ok(())
+    } else {
+        Err("plain http is only for this machine; a node is called over https with its pinned CA")
+    }
+}
+
+#[derive(Debug)]
+pub enum Probe {
+    Ready(String),
+    NotReady(String),
+    Down(String),
+}
+
+#[derive(Debug)]
+pub enum CallError {
+    Busy,
+    Failed(String),
+}
+
+struct Response {
+    status: u16,
+    body: String,
+}
+
+fn request_tls(ep: &Endpoint, method: &str, path: &str, body: Option<&str>, timeout: Option<Duration>) -> Result<Response, String> {
+    let pem = ep.ca_pem.as_deref().ok_or("no pinned CA")?;
+    let ca = reqwest::Certificate::from_pem(pem.as_bytes()).map_err(|e| e.to_string())?;
+    let host = if ep.host.contains(':') { format!("[{}]", ep.host) } else { ep.host.clone() };
+    let client = reqwest::blocking::Client::builder()
+        .use_rustls_tls()
+        .tls_built_in_root_certs(false)
+        .add_root_certificate(ca)
+        .no_proxy()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(timeout.unwrap_or(Duration::from_secs(10)))
+        .timeout(timeout)
+        .build()
+        .map_err(|e| e.to_string())?;
+    let url = format!("https://{host}:{}{path}", ep.port);
+    let mut call = if method == "GET" { client.get(url) } else { client.post(url).header("Content-Type", "application/json").body(body.unwrap_or("").to_string()) };
+    if let Some(token) = &ep.token {
+        call = call.bearer_auth(token);
+    }
+    let response = call.send().map_err(|e| e.to_string())?;
+    let status = response.status().as_u16();
+    Ok(Response { status, body: response.text().map_err(|e| e.to_string())? })
+}
+
+fn request(ep: &Endpoint, method: &str, path: &str, body: Option<&str>, timeout: Option<Duration>) -> Result<Response, String> {
+    check(ep).map_err(str::to_string)?;
+    if ep.https {
+        return request_tls(ep, method, path, body, timeout);
+    }
+    let addr = (ep.host.as_str(), ep.port).to_socket_addrs().map_err(|e| e.to_string())?.next().ok_or("no address")?;
+    let mut stream = match timeout {
+        Some(t) => TcpStream::connect_timeout(&addr, t),
+        None => TcpStream::connect(addr),
+    }
+    .map_err(|e| e.to_string())?;
+    if let Some(t) = timeout {
+        let _ = stream.set_read_timeout(Some(t));
+        let _ = stream.set_write_timeout(Some(t));
+    }
+    let auth = ep.token.as_ref().map(|t| format!("Authorization: Bearer {t}\r\n")).unwrap_or_default();
+    let payload = body.unwrap_or("");
+    let head = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {}:{}\r\n{auth}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        ep.host,
+        ep.port,
+        payload.len()
+    );
+    stream.write_all(head.as_bytes()).and_then(|_| stream.write_all(payload.as_bytes())).map_err(|e| e.to_string())?;
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).map_err(|e| e.to_string())?;
+    parse_response(&raw)
+}
+
+fn parse_response(raw: &[u8]) -> Result<Response, String> {
+    let split = raw.windows(4).position(|w| w == b"\r\n\r\n").ok_or("incomplete response")?;
+    let head = String::from_utf8_lossy(&raw[..split]).to_string();
+    let status: u16 = head.split_whitespace().nth(1).and_then(|s| s.parse().ok()).ok_or("bad status line")?;
+    let mut body = raw[split + 4..].to_vec();
+    if head.to_lowercase().contains("transfer-encoding: chunked") {
+        let mut out = Vec::new();
+        let mut rest = &body[..];
+        while let Some(eol) = rest.windows(2).position(|w| w == b"\r\n") {
+            let size_line = String::from_utf8_lossy(&rest[..eol]);
+            let size_text = size_line.trim().split(';').next().unwrap_or("0");
+            // `from_str_radix` takes a leading `+`: a size line must be hex digits only.
+            let size = if size_text.bytes().all(|b| b.is_ascii_hexdigit()) { usize::from_str_radix(size_text, 16).unwrap_or(0) } else { 0 };
+            if size == 0 || rest.len() < eol + 2 + size {
+                break;
+            }
+            out.extend_from_slice(&rest[eol + 2..eol + 2 + size]);
+            rest = &rest[(eol + 2 + size + 2).min(rest.len())..];
+        }
+        body = out;
+    }
+    Ok(Response { status, body: String::from_utf8_lossy(&body).to_string() })
+}
+
+pub fn probe(ep: &Endpoint, timeout: Duration) -> Probe {
+    match request(ep, "GET", "/v1/models", None, Some(timeout)) {
+        Err(e) => Probe::Down(e),
+        Ok(r) if r.status != 200 => Probe::Down(format!("status {}", r.status)),
+        Ok(r) => {
+            let value: Value = serde_json::from_str(&r.body).unwrap_or(Value::Null);
+            let model = &value["data"][0];
+            let Some(id) = model["id"].as_str() else { return Probe::Down("no model listed".into()) };
+            match model["state"].as_str() {
+                None | Some("ready") => Probe::Ready(id.to_string()),
+                Some(state) => Probe::NotReady(state.to_string()),
+            }
+        }
+    }
+}
+
+/// One completion; blocks until the server answers (the caller owns the deadline).
+pub fn complete(ep: &Endpoint, model: &str, system: &str, user: &str, max_tokens: u32) -> Result<String, CallError> {
+    let body = json!({"model": model, "max_tokens": max_tokens, "temperature": 0, "stream": false,
+        "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]});
+    let response = request(ep, "POST", "/v1/chat/completions", Some(&body.to_string()), None).map_err(CallError::Failed)?;
+    match response.status {
+        429 | 503 => Err(CallError::Busy),
+        200 => {
+            let value: Value = serde_json::from_str(&response.body).map_err(|e| CallError::Failed(e.to_string()))?;
+            value["choices"][0]["message"]["content"]
+                .as_str()
+                .map(str::to_string)
+                .ok_or_else(|| CallError::Failed("no content in the answer".into()))
+        }
+        other => Err(CallError::Failed(format!("status {other}"))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_chunk_size_with_a_sign_ends_the_body() {
+        let ok = parse_response(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n");
+        assert_eq!(ok.unwrap().body, "hello");
+        let signed = parse_response(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n+5\r\nhello\r\n0\r\n\r\n");
+        assert_eq!(signed.unwrap().body, "");
+    }
+
+    #[test]
+    fn plain_http_is_for_loopback_addresses_only() {
+        for host in ["127.0.0.1", "127.9.9.9", "::1"] {
+            assert!(is_loopback(host), "{host}");
+        }
+        for host in ["localhost", "192.168.1.5", "10.0.0.2", "169.254.169.254", "metadata", "evil.internal", "attacker.lan", "box.local", "100.64.0.1", "8.8.8.8"] {
+            assert!(!is_loopback(host), "{host}");
+            let ep = parse_url(&format!("http://{host}:8000"), Some("secret".into())).unwrap();
+            assert!(check(&ep).is_err(), "{host}");
+        }
+    }
+
+    #[test]
+    fn a_url_is_split_and_https_needs_a_pinned_ca() {
+        assert_eq!(parse_url("http://10.0.0.2:8080/x", None).map(|e| (e.host, e.port)), Some(("10.0.0.2".into(), 8080)));
+        let https = parse_url("https://spark.local", None).unwrap();
+        assert_eq!((https.https, https.port), (true, 443));
+        assert!(check(&https).is_err(), "https without a pinned CA is refused");
+        assert!(parse_url("ftp://10.0.0.2", None).is_none());
+    }
+}

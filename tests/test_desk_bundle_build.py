@@ -175,10 +175,14 @@ def test_stage_layout(tmp_path: Path, target: str) -> None:
     assert not (packages.parent / "ensurepip").exists()
     if posix:
         assert not (root / "python/bin/pip3").exists()
-        assert (root / "bin/python3").is_symlink() and (
-            root / "bin/python3"
-        ).readlink().name == "desk-tool"
-        assert (root / "bin/desk-tool").stat().st_mode & 0o111
+        if sys.platform == "win32":  # Without the symlink privilege the stage writes a copy.
+            assert (root / "bin/python3").is_file()
+        else:
+            assert (root / "bin/python3").is_symlink() and (
+                root / "bin/python3"
+            ).readlink().name == "desk-tool"
+        if sys.platform != "win32":  # Windows has no POSIX mode bits.
+            assert (root / "bin/desk-tool").stat().st_mode & 0o111
         assert not (root / "bin/desk-tool-win.c").exists()
     else:
         names = sorted(p.name for p in (root / "bin").glob("*.exe"))
@@ -244,7 +248,9 @@ def test_archive_members_cannot_escape(tmp_path: Path) -> None:
     with pytest.raises(B.GateError, match="leaves"):
         B.extract_archive(archive, tmp_path / "out")
     archive.write_bytes(_tar_gz({"top/a": b"x"}, {"top/link": "/etc/passwd"}))
-    with pytest.raises(B.GateError, match="unsafe link"):
+    # Windows reads the absolute link target as a member path that leaves the folder.
+    unsafe = "leaves" if sys.platform == "win32" else "unsafe link"
+    with pytest.raises(B.GateError, match=unsafe):
         B.extract_archive(archive, tmp_path / "out2")
 
 

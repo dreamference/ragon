@@ -1425,10 +1425,21 @@ mod tests {
     /// script written into it is run, so it is never a name another user could have made first.
     fn exclusive_dir() -> PathBuf {
         use rand::Rng;
-        use std::os::unix::fs::DirBuilderExt;
         let dir = std::env::temp_dir().join(format!("ragon-signal-{:032x}", rand::rng().random::<u128>()));
-        std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        make_private_dir(&dir);
         dir
+    }
+
+    /// Unix: mode 0700. Windows has no mode bits; the per-user temp directory it is created under is the privacy it gets.
+    #[cfg(unix)]
+    fn make_private_dir(dir: &std::path::Path) {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new().mode(0o700).create(dir).unwrap();
+    }
+
+    #[cfg(not(unix))]
+    fn make_private_dir(dir: &std::path::Path) {
+        std::fs::create_dir(dir).unwrap();
     }
 
     /// A daemon over a stand-in signal-cli that logs every request it gets (`sent.log` in `dir`), talking to a web stand-in on `port`.
@@ -1493,6 +1504,34 @@ mod tests {
             timing: None,
         };
         daemon
+    }
+
+    /// Budget: the stamps the journal's answer line needs are set by the call that sees the event
+    /// (first Delta or tool call, turn end), so a stage is never later than its event.
+    const STAMP_LAG_MS: u64 = 50;
+
+    #[tokio::test]
+    async fn the_timing_line_gets_first_output_and_turn_ended_from_the_events() {
+        let dir = exclusive_dir();
+        let mut daemon = fake_daemon(&dir, 1);
+        let thread = || "t1".to_string();
+        for first in [AgentEvent::Delta { thread: thread(), text: "hi".into() }, AgentEvent::ToolStarted { thread: thread(), item: "i".into(), command: None }] {
+            let before = now_ms();
+            daemon.timing = Some(Timing::new(5, before));
+            daemon.time_event(&first);
+            let first_at = daemon.timing.as_ref().unwrap().first_output_ms.expect("first output is stamped on the first event");
+            assert!(first_at >= before && first_at - before <= STAMP_LAG_MS);
+            daemon.time_event(&AgentEvent::Delta { thread: thread(), text: "more".into() });
+            assert_eq!(daemon.timing.as_ref().unwrap().first_output_ms, Some(first_at), "later output does not move it");
+            assert!(daemon.timing.as_ref().unwrap().answered_ms.is_none());
+            daemon.time_event(&AgentEvent::TurnCompleted { thread: thread(), error: None });
+            let t = daemon.timing.clone().unwrap();
+            assert!(t.answered_ms.unwrap() >= first_at);
+            let line = timing::answered_line(&t, now_ms());
+            assert!(line.contains("first output ") && line.contains("turn ended "), "{line}");
+            daemon.timed_send(Some(1));
+            assert!(daemon.timing.is_none(), "the line is written once the answer was acked");
+        }
     }
 
     #[tokio::test]

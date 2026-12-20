@@ -7,7 +7,8 @@ router is transport-neutral: a `Link` carries parsed messages (`WsLink` is the W
 tests use in-memory ones), so nothing reaches an upstream that the router did not parse and check.
 
 Stdlib only; it is staged beside the gate's service like `model_gate_placement.py`. The gate loads it
-only for a primary whose `placement.json` says `"router": true`; without that nothing here runs.
+for a primary with peers unless its `placement.json` says `"router": false` (the off-switch), and
+for a primary without peers only when the file says `"router": true`; otherwise nothing here runs.
 
 The rules (each one fails closed):
 
@@ -887,7 +888,7 @@ class Router:
             return
         self.pending[(node_id, key)] = (request_id, method)
         frame: dict[str, Any] = {"id": request_id, "method": method}
-        if params:
+        if params is not None:
             frame["params"] = params
         if not await self.send_to(held, frame):
             await self.fail_pending(node_id)
@@ -1465,7 +1466,7 @@ class Router:
             self.registry.take(token)  # off the disk before it is sent: never delivered twice
         self.pending[(node_id, key)] = (request_id, method)
         frame: dict[str, Any] = {"id": request_id, "method": method}
-        if params:
+        if params is not None:
             frame["params"] = params
         if not await self.send_to(held, frame):
             await self.fail_pending(node_id)

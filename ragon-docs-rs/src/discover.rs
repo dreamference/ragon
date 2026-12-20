@@ -442,6 +442,11 @@ pub fn walk_in(
             });
         }
     }
+    dedup_candidates(&mut out);
+    out
+}
+
+fn dedup_candidates(out: &mut Discovery) {
     // Names that are not UTF-8 can read alike once made text: one of them, the same each scan, is
     // kept, as the index knows a file by that text.
     out.candidates.sort_by(|a, b| {
@@ -454,7 +459,6 @@ pub fn walk_in(
     if out.candidates.len() < before {
         *out.skipped.entry("name not UTF-8").or_default() += (before - out.candidates.len()) as u64;
     }
-    out
 }
 
 /// Bytes read to sniff a file (§7.1).
@@ -801,19 +805,47 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn names_that_read_alike_once_made_text_keep_one_file() {
         use std::os::unix::ffi::OsStrExt;
         let home = tempfile::tempdir().unwrap();
         let home = home.path().canonicalize().unwrap();
         let root = home.join("docs");
         write(&root.join("in.md"), b"x");
-        for name in [&b"a\xff.md"[..], &b"a\xfe.md"[..]] {
-            write(&root.join(std::ffi::OsStr::from_bytes(name)), b"x");
+        let raw_names = [&b"a\xff.md"[..], &b"a\xfe.md"[..]];
+        let mut on_disk = true;
+        for name in raw_names {
+            match std::fs::write(root.join(std::ffi::OsStr::from_bytes(name)), b"x") {
+                Ok(()) => {}
+                // APFS rejects creating non-UTF-8 filenames with EILSEQ.
+                Err(err) if err.raw_os_error() == Some(libc::EILSEQ) => {
+                    on_disk = false;
+                    break;
+                }
+                Err(err) => panic!("writing non-UTF-8 test file: {err}"),
+            }
         }
         let collection = Collection::new("docs", root.clone());
-        for _ in 0..2 {
-            let found = walk(&collection, &home, true);
+        for pass in 0..2 {
+            let mut found = walk(&collection, &home, true);
+            if !on_disk {
+                let order = if pass == 0 {
+                    [raw_names[0], raw_names[1]]
+                } else {
+                    [raw_names[1], raw_names[0]]
+                };
+                for name in order {
+                    let os = std::ffi::OsStr::from_bytes(name);
+                    found.candidates.push(Candidate {
+                        rel: os.to_string_lossy().into_owned(),
+                        abs: root.join(os),
+                        size: 1,
+                        mtime_ns: 0,
+                        kind: Kind::Markdown,
+                    });
+                }
+                dedup_candidates(&mut found);
+            }
             let abs: Vec<_> = found.candidates.iter().map(|c| c.abs.clone()).collect();
             assert_eq!(
                 abs,

@@ -7,6 +7,7 @@ answer to the HTTP-01 fetch is read from the node's own challenge folder, the cl
 import json
 import re
 import stat
+import sys
 import time
 from pathlib import Path
 
@@ -97,15 +98,19 @@ def test_staging_certificate_is_issued_through_the_challenge_and_installed(rig: 
     assert not (rig.store.root / "production" / NAME).exists()
     assert rig.store.serving(NAME, staging=False) is None
     # Secrets are 0600 in 0700 folders.
-    assert mode(rig.store.root) == 0o700
-    assert mode(folder) == 0o700
-    assert mode(folder / "serving.pem") == 0o600
-    assert mode(rig.store.root / "staging" / "account.key") == 0o600
+    if sys.platform != "win32":  # Windows has no POSIX mode bits.
+        assert mode(rig.store.root) == 0o700
+        assert mode(folder) == 0o700
+        assert mode(folder / "serving.pem") == 0o600
+    if sys.platform != "win32":  # Windows has no POSIX mode bits.
+        assert mode(rig.store.root / "staging" / "account.key") == 0o600
     assert not [p for p in rig.store.root.rglob("*") if p.name.endswith(".new")]
 
 
 def test_a_long_valid_name_is_requested_by_san_only_and_issued(rig: Rig) -> None:
-    long_name = ".".join(["a" * 60] * 3) + ".example.org"
+    # Over 64 bytes (no common name) yet short enough that the name's own folder stays under
+    # Windows' 260-character path limit (LongPathsEnabled=0) beneath the temp directory.
+    long_name = ".".join(["a" * 60, "a" * 20]) + ".example.org"
     assert 64 < len(long_name) <= 253
     rig.name = long_name
     rig.certificate.obtain(long_name, staging=True)
@@ -402,6 +407,7 @@ def test_no_certificate_means_no_report(rig: Rig) -> None:
     assert rig.certificate.report(NAME) is None
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the refusal is a chmod, which Windows ignores")
 def test_a_store_that_refuses_is_a_failed_renewal_not_a_refusal(rig: Rig) -> None:
     rig.certificate.obtain(NAME)
     rig.now += 70 * DAY_S
@@ -414,6 +420,9 @@ def test_a_store_that_refuses_is_a_failed_renewal_not_a_refusal(rig: Rig) -> Non
     assert rig.store.serving(NAME, staging=False) == kept
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="the product refuses private restart permissions off POSIX"
+)
 def test_running_renewal_command_sends_daily_expiry_notices_and_stops_after_recovery(
     rig, tmp_path, capsys, monkeypatch
 ):

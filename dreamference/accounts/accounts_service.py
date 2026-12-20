@@ -324,9 +324,9 @@ class AccountsService:
             int: The exit status.
         """
         parser = argparse.ArgumentParser(prog="dreamference.accounts.accounts_service")
-        parser.add_argument("--port", type=int, default=ACCOUNTS_PORT)
+        parser.add_argument("--port", type=int, default=ACCOUNTS_PORT, help="The port to listen on")
         parser.add_argument("--store", type=Path, default=None, help="the accounts.db file")
-        parser.add_argument("--primary-name", default=None)
+        parser.add_argument("--primary-name", default=None, help="The name of the primary node")
         parser.add_argument(
             "--secondary", action="store_true", help="forward to the pinned primary"
         )

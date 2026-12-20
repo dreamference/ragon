@@ -1,6 +1,7 @@
 """Unit tests for dreamference.hardware.adapter_train_run."""
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,7 @@ from dreamference.hardware.adapter_train_run import AdapterTrainRun
 def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Point the home folder at tmp_path."""
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))  # where Windows looks for the home folder
     return tmp_path
 
 
@@ -63,7 +65,8 @@ def test_mark_done_is_idempotent_and_drives_next_stage() -> None:
     for stage in atr.STAGES:
         run.mark_done(stage)
     assert run.next_stage() is None
-    assert (run.directory.stat().st_mode & 0o777) == 0o700
+    if sys.platform != "win32":  # Windows has no POSIX mode bits.
+        assert (run.directory.stat().st_mode & 0o777) == 0o700
 
 
 def test_consent_and_upload_are_recorded() -> None:

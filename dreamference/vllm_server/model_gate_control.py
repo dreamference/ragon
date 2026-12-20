@@ -175,7 +175,7 @@ class ModelGateControl:
     ) -> bytes | None:
         """A request body of at most `MAX_BODY` bytes by Content-Length; None when too large."""
         raw = self.header(headers, b"content-length") or "0"
-        size = int(raw) if raw.isdigit() else -1
+        size = int(raw) if raw.isascii() and raw.isdigit() and len(raw) <= 12 else -1
         if size < 0 or size > MAX_BODY:
             return None
         return await reader.readexactly(size) if size else b""

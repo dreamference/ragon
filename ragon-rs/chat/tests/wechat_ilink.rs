@@ -119,6 +119,12 @@ async fn ilink(State(stand): State<Stand>, method: Method, uri: Uri, headers: He
             if param == "HUGE" {
                 return vec![0u8; wechat_media::padded_len(wechat_media::LIMIT) + 16].into_response();
             }
+            if param == "HUGE_CHUNKED" {
+                // No Content-Length: only the streamed cap can stop it.
+                let total = wechat_media::padded_len(wechat_media::LIMIT) + 16;
+                let chunks = (0..total / 65536 + 1).map(move |i| Ok::<_, std::io::Error>(Bytes::from(vec![0u8; 65536.min(total - i * 65536)])));
+                return axum::body::Body::from_stream(futures::stream::iter(chunks)).into_response();
+            }
             return match stand.cdn.lock().unwrap().get(&param) {
                 Some(bytes) => bytes.clone().into_response(),
                 None => StatusCode::NOT_FOUND.into_response(),
@@ -980,12 +986,16 @@ async fn nothing_over_20_mb_is_taken_or_sent_and_one_line_says_so() {
     rig.poll(batch("c2", vec![media_msg(2, "ctx-2", vec![file_item("HUGE", "y.bin")])])).await;
     until("the second line", || rig.stand.sent_texts().iter().filter(|t| t.contains("20 MB")).count() == 2).await;
     settle().await;
+    // The same without a declared length: the streamed cap cuts it off.
+    rig.poll(batch("c3", vec![media_msg(3, "ctx-3", vec![file_item("HUGE_CHUNKED", "z.bin")])])).await;
+    until("the chunked line", || rig.stand.sent_texts().iter().filter(|t| t.contains("20 MB")).count() == 3).await;
+    settle().await;
     assert!(rig.uploads.lock().unwrap().is_empty() && rig.turn_starts().is_empty());
     // Outbound: over the limit sends the line and asks iLink for nothing.
     let mut renderer = out_renderer(&rig);
     renderer.render(Outbound::File { chat: chat(), name: "z.bin".into(), bytes: vec![0; wechat_media::LIMIT + 1] }).await;
     assert!(rig.stand.calls_to("/ilink/bot/getuploadurl").is_empty());
-    assert_eq!(rig.stand.sent_texts().iter().filter(|t| t.contains("20 MB")).count(), 3);
+    assert_eq!(rig.stand.sent_texts().iter().filter(|t| t.contains("20 MB")).count(), 4);
 }
 
 #[tokio::test]
@@ -1194,4 +1204,77 @@ fn a_vendor_file_name_is_stripped_of_invisible_characters_and_fits_a_file_system
         assert!(name.len() <= 200 && !name.is_empty(), "a {}-byte name: {} chars", name.len(), name.chars().count());
     }
     assert_eq!(clean_name("\u{200b}\u{202e}", "fallback"), "fallback");
+}
+
+// -- latency: message in, first visible output, answer out ---------------------------------------
+//
+// The poller, hub and renderer run for real against the iLink stand-in; the agent is the fake in
+// `rig`, which answers `turn/start` at once and then says nothing until the test sends its events.
+// Each stage is timed from the step that causes it. Bounds are 500 ms or more and best of three.
+
+const BOUND: Duration = Duration::from_millis(500);
+
+/// Waits (2 ms grain) until `check` holds and returns how long that took; panics after five seconds.
+async fn took(what: &str, mut check: impl FnMut() -> bool) -> Duration {
+    let started = std::time::Instant::now();
+    while !check() {
+        assert!(started.elapsed() < Duration::from_secs(5), "never happened: {what}");
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    started.elapsed()
+}
+
+#[tokio::test]
+async fn latency_a_polled_message_becomes_a_turn_inside_the_bound() {
+    let mut best = Duration::MAX;
+    for n in 0..3u64 {
+        let mut rig = rig("lat-turn", false, false).await;
+        let started = std::time::Instant::now();
+        rig.poll(batch("c1", vec![msg(1 + n, USER, "hello", "ctx-1")])).await;
+        took("turn/start", || !rig.turn_starts().is_empty()).await;
+        best = best.min(started.elapsed());
+    }
+    assert!(best < BOUND, "poll -> turn/start took {best:?}, budget {BOUND:?}");
+}
+
+#[tokio::test]
+async fn latency_the_first_output_is_typing_and_the_working_line_soon_after_the_message() {
+    let mut typing_best = Duration::MAX;
+    let mut line_best = Duration::MAX;
+    for _ in 0..3 {
+        let mut rig = rig("lat-first", false, false).await;
+        let started = std::time::Instant::now();
+        rig.poll(batch("c1", vec![msg(1, USER, "hello", "ctx-1")])).await;
+        // The agent has said nothing; the hub's own draft is what shows the turn is alive.
+        took("typing", || !rig.stand.calls_to("/ilink/bot/sendtyping").is_empty()).await;
+        typing_best = typing_best.min(started.elapsed());
+        took("the working line", || rig.stand.sent_texts().first().is_some_and(|t| t == "working…")).await;
+        line_best = line_best.min(started.elapsed());
+        assert_eq!(rig.stand.sent_texts().len(), 1, "one progress line, not one per refresh");
+    }
+    assert!(typing_best < BOUND, "message -> typing took {typing_best:?}, budget {BOUND:?}");
+    assert!(line_best < BOUND, "message -> working line took {line_best:?}, budget {BOUND:?}");
+}
+
+#[tokio::test]
+async fn latency_the_answer_is_sent_soon_after_the_turn_completes_and_typing_stops_with_it() {
+    let mut best = Duration::MAX;
+    for _ in 0..3 {
+        let mut rig = rig("lat-answer", false, false).await;
+        rig.poll(batch("c1", vec![msg(1, USER, "hello", "ctx-1")])).await;
+        took("turn/start", || !rig.turn_starts().is_empty()).await;
+        rig.events.send(event("item/agentMessage/delta", json!({ "threadId": "th1", "turnId": "tu1", "itemId": "a", "delta": "Looking" }))).unwrap();
+        took("typing", || !rig.stand.calls_to("/ilink/bot/sendtyping").is_empty()).await;
+        let started = std::time::Instant::now();
+        rig.events.send(event("item/completed", json!({ "threadId": "th1", "turnId": "tu1", "item": { "type": "agentMessage", "id": "b", "text": "forty-two", "phase": "final_answer" } }))).unwrap();
+        rig.events.send(event("turn/completed", json!({ "threadId": "th1", "turn": { "id": "tu1", "status": "completed" } }))).unwrap();
+        took("the answer", || rig.stand.sent_texts().iter().any(|t| t.contains("forty-two"))).await;
+        best = best.min(started.elapsed());
+        // Typing ends with the answer: the count settles instead of growing every refresh.
+        settle().await;
+        let count = rig.stand.calls_to("/ilink/bot/sendtyping").len();
+        settle().await;
+        assert_eq!(rig.stand.calls_to("/ilink/bot/sendtyping").len(), count);
+    }
+    assert!(best < BOUND, "turn end -> answer sent took {best:?}, budget {BOUND:?}");
 }

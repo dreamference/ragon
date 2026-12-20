@@ -13,7 +13,7 @@ KEY = "sk-ragon-" + "A" * 43
 def write_key(mode: int, text: str = KEY + "\n") -> Path:
     path = ServiceKey.path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text)
+    path.write_text(text, encoding="utf-8")
     path.chmod(mode)
     set_windows_acl(path, private=(mode & 0o077) == 0)
     return path
@@ -60,7 +60,7 @@ def test_every_unattended_caller_applies_the_service_key():
         "cli/first_run.py",
         "audit/egress_audit.py",
     ):
-        assert "ServiceKey." in (root / name).read_text(), name
+        assert "ServiceKey." in (root / name).read_text(encoding="utf-8"), name
 
 
 def test_provision_writes_a_private_key_once_and_replaces_a_lost_one(tmp_path):

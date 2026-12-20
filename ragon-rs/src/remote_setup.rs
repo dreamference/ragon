@@ -1,4 +1,4 @@
-//! `ragon node remote setup <box's DNS name> [--ssh <destination>] [--ca-scope <domain>] [--yes]`
+//! `ragon node remote setup <box's DNS name> [--ssh <destination>] [--ca-scope <domain>] [--narrow-ca] [--yes]`
 //! (REMOTE_ACCESS §2) on a node without Python: the Linux `RemoteAccess.setup` with the supervisor's
 //! sidecars where Linux has a container and a systemd user unit. The stages run in the Linux order:
 //! the box's facts, the certificates, the control plane ([`ragon_remote_node::setup::control_plane`]),
@@ -29,17 +29,20 @@ pub struct SetupArgs {
     pub dns_name: String,
     pub ssh: Option<String>,
     pub ca_scope: Option<String>,
+    /// Remake a wide (pre-0.9.11) CA constrained to the control plane's and relay's names.
+    pub narrow_ca: bool,
     pub yes: bool,
 }
 
 impl SetupArgs {
-    /// `<dns-name> [--ssh <destination>] [--ca-scope <domain>] [--yes]`, in any order.
+    /// `<dns-name> [--ssh <destination>] [--ca-scope <domain>] [--narrow-ca] [--yes]`, in any order.
     pub fn parse(args: &[String]) -> Option<Self> {
         let mut out = SetupArgs::default();
         let mut it = args.iter();
         while let Some(arg) = it.next() {
             match arg.as_str() {
                 "--yes" | "-y" if !out.yes => out.yes = true,
+                "--narrow-ca" if !out.narrow_ca => out.narrow_ca = true,
                 "--ssh" if out.ssh.is_none() => out.ssh = Some(it.next().filter(|v| !v.starts_with('-'))?.clone()),
                 "--ca-scope" if out.ca_scope.is_none() => {
                     out.ca_scope = Some(it.next().filter(|v| !v.starts_with('-'))?.clone());
@@ -56,7 +59,7 @@ fn fail(code: i32, message: impl Into<String>) -> Failure {
     (code, format!("❌ {}", message.into()))
 }
 
-fn confirm(question: &str) -> bool {
+pub(super) fn confirm(question: &str) -> bool {
     print!("{question} [y/N] ");
     let _ = std::io::stdout().flush();
     let mut answer = String::new();
@@ -72,12 +75,12 @@ pub(super) fn existing_record(dirs: &RemoteDirs) -> Result<Option<Value>, Failur
     }
 }
 
-fn node_id() -> Option<String> {
+pub(super) fn node_id() -> Option<String> {
     let text = std::fs::read_to_string(ragon_node_locator::node_id_file()?).ok()?;
     Some(text.trim().to_string())
 }
 
-fn ssh_program() -> PathBuf {
+pub(super) fn ssh_program() -> PathBuf {
     let root = std::env::var_os("SystemRoot").map(PathBuf::from);
     tunnel::ssh_program(cfg!(windows), root.as_deref(), None)
 }
@@ -195,12 +198,12 @@ fn start_sidecar(state: &Path, id: &str) -> Result<(), String> {
 /// Why setup cannot finish on `os` (`std::env::consts::OS`), or `None` where it can. The control
 /// plane needs the `netbird-server` program, which only the Windows launcher build ships, and the
 /// shared supervisor proves its confinement only there; a Linux or macOS primary stops here, before
-/// anything is written. `status` and `remove` work on every platform.
+/// anything is written. A Linux or macOS primary is set up and removed by `ragon-admin remote`.
 pub(super) fn unsupported_platform(os: &str) -> Option<String> {
     match os {
         "windows" => None,
         other => Some(format!(
-            "`ragon node remote setup` is not available on {other} yet: it needs the control plane's server program and a confined network, which only a Windows primary has. Nothing was changed; `remote status` and `remote remove` still work here."
+            "`ragon node remote setup` is not available on {other} yet: it needs the control plane's server program and a confined network, which only a Windows primary has. Nothing was changed; `ragon-admin remote setup` sets a primary up here."
         )),
     }
 }
@@ -235,7 +238,17 @@ pub(super) fn run(args: &SetupArgs) -> Result<(), Failure> {
     }
 
     println!("🔐 Certificates…");
-    ca::ensure(&dirs, &run.scope).map_err(|e| fail(1, e.to_string()))?;
+    let relay_name = setup_run::relay_name(existing.as_ref(), &run.dns_name).to_string();
+    let hosts = [run.dns_name.as_str(), relay_name.as_str()];
+    if ca::is_wide(&dirs, &hosts) {
+        if args.narrow_ca {
+            println!("🔐 Remaking the CA for {}; every enrolled client must join again.", ca::permitted_for(&hosts).join(", "));
+            ca::rotate(&dirs, &hosts).map_err(|e| fail(1, e.to_string()))?;
+        } else {
+            println!("⚠️  {}", ca::wide_notice(&run.dns_name));
+        }
+    }
+    ca::ensure(&dirs, &hosts).map_err(|e| fail(1, e.to_string()))?;
     let control = ca::issue(&dirs, "control-plane", &[&run.dns_name]).map_err(|e| fail(1, e.to_string()))?;
     let relay = ca::issue(&dirs, "relay", &[&run.dns_name]).map_err(|e| fail(1, e.to_string()))?;
     let public = existing.as_ref().and_then(|r| r.get("public_certificate")).is_some_and(Value::truthy);
@@ -243,7 +256,6 @@ pub(super) fn run(args: &SetupArgs) -> Result<(), Failure> {
 
     println!("🧭 Control plane…");
     let state = ragon_supervisor::cli::default_state_dir();
-    let relay_name = setup_run::relay_name(existing.as_ref(), &run.dns_name).to_string();
     let today = chrono::Utc::now().format("%Y%m%d").to_string();
     let stage = Stage::new(&dirs, &install, cfg!(windows), &run.dns_name, &relay_name, &run.node_id, &today);
     let mut transport = LocalManagement::new(&run.dns_name, &ca::ca_certificate(&dirs)).map_err(|e| fail(1, e))?;

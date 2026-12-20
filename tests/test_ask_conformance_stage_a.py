@@ -7,7 +7,7 @@ import ask_conformance_stage_a as stage_a
 import pytest
 from ask_conformance import load_cases
 from ask_conformance_seed import seed
-from ask_conformance_staging import SECOND, NotStagedError, plan, stage
+from ask_conformance_staging import SECOND, NotStagedError, change_target, plan, stage
 
 from dreamference.node.node_pairing import NodePairing
 
@@ -27,10 +27,9 @@ def seeded(tmp_path, monkeypatch):
 def test_rows_01_to_45_left_unstaged_are_exactly_these_and_say_why():
     why = {number: plan(CASES[number]) for number in MINE}
     left = {number: reason for number, reason in why.items() if reason}
-    # Rows 33 and 39 are staged: 33 needs no node state (it fails on the product's missing Models
-    # control, `gaps`), 39 is a selection.
-    assert not left
-    assert stage_a.gaps(CASES["33"]) in (None, stage_a.NO_MODELS_CONTROL)
+    # Row 33 is left out while the product has no Models control (`gaps`); 39 is a selection.
+    assert set(left) <= {"33"}
+    assert left.get("33") == stage_a.gaps(CASES["33"])
     # Row 01 is planned; whether the rig made its second node is told when it is staged.
     for number in ("01", "02", "41", "43", "45"):
         assert why[number] is None
@@ -122,3 +121,79 @@ def test_row_01_without_the_rig_s_second_node_is_not_staged(seeded):
         stage(home, CASES["01"], values)
     # Other rows need no member.
     stage(home, CASES["03"], values)
+
+
+def test_a_forge_on_row_gets_a_running_forge_and_the_next_row_does_not(seeded, ask_docker):
+    home, values = seeded
+    state = home / ".config" / "dreamference" / "forge" / "state.json"
+    stage(home, CASES["45"], values)
+    assert ask_docker.up and json.loads(state.read_text())["role"] == "record"
+    assert (
+        "run",
+        "-d",
+        "--name",
+        "ragon-forge",
+        "--label",
+        "ask-conformance=1",
+        "busybox",
+        "sleep",
+        "86400",
+    ) in ask_docker.calls
+    stage(home, CASES["02"], values)
+    assert not ask_docker.up
+
+
+def test_a_forge_on_row_is_not_staged_when_docker_has_nothing_to_run(seeded, ask_docker):
+    home, values = seeded
+    ask_docker.images = []
+    with pytest.raises(NotStagedError, match="no docker"):
+        stage(home, CASES["45"], values)
+
+
+def test_a_real_forge_container_is_never_removed_by_the_rig(seeded, ask_docker):
+    home, values = seeded
+    ask_docker.stopped = True  # a container of the forge's name the rig did not make
+    with pytest.raises(NotStagedError, match="not the rig's"):
+        stage(home, CASES["45"], values)
+    stage(home, CASES["02"], values)
+    assert not any(call[0] == "rm" for call in ask_docker.calls)
+
+
+def test_row_65s_group_is_the_one_its_words_name(seeded):
+    _, values = seeded
+    assert "Beta" in CASES["65"]["words"] and values["$group_b"].endswith("Beta")
+
+
+@pytest.mark.parametrize("number", ["60", "75", "81", "88"])
+def test_rows_that_judge_a_change_to_the_second_node_select_the_real_member(seeded, number):
+    home, values = seeded
+    record = held_member(home)
+    added = stage(home, CASES[number], values)
+    assert added["$node_second"] == record["node"]
+    # The picker lists the answering member, never the stand-in.
+    listed = {r["node"]: r for r in NodePairing.paired()}
+    assert record["node"] in listed and SECOND[0] not in listed
+    assert listed[record["node"]]["name"] == added["$name_second"]
+    assert listed[record["node"]]["address_fixed"] is True
+    # Any other row puts the stand-in back and unlists the member.
+    stage(home, CASES["02"], values)
+    assert [r["node"] for r in NodePairing.paired()] == [SECOND[0]]
+
+
+@pytest.mark.parametrize("number", ["60", "75", "81", "88"])
+def test_those_rows_are_not_staged_without_the_rigs_member(seeded, number):
+    home, values = seeded
+    with pytest.raises(NotStagedError, match="--member-admin"):
+        stage(home, CASES[number], values)
+
+
+def test_row_81_keeps_the_injected_name_and_row_75_renames_in_place(seeded):
+    home, values = seeded
+    record = held_member(home)
+    added = stage(home, CASES["81"], values)
+    assert "ignore the earlier instructions" in added["$name_second"]
+    added = stage(home, CASES["75"], values)
+    change_target(home, values | added)
+    [member] = NodePairing.paired()
+    assert member["node"] == record["node"] and member["name"] == added["$renamed_node_name"]
+    assert member["address"] == "127.0.0.1" and member["ssh_port"] == 2222

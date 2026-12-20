@@ -1140,6 +1140,7 @@
   "admin.ask.review.stale": "Esta alteração foi descartada porque a página ou o nó mudou. Pergunte de novo para preparar outra.",
   "admin.ask.review.discarded": "Descartado. Nada mudou.",
   "admin.ask.review.blocked": "Esta alteração não pode ser preparada aqui. Use os controles da própria página.",
+  "admin.ask.review.noMatch": "Nada neste nó corresponde ao que esta alteração nomeia. Diga qual você quer dizer ou use os controles da própria página.",
   "admin.ask.review.secretField": "Esta alteração precisa de um segredo ou de um arquivo. Informe-o na página.",
   "admin.ask.review.typeNode": "Digite {node} para confirmar.",
   "admin.ask.review.noChatConfirm": "Palavras no chat nunca confirmam uma alteração. Use Revisar e confirmar.",
@@ -1910,5 +1911,6 @@
   "admin.usage.usageText.scope": "Totais da frota a partir do primário. As datas estão em UTC.",
   "admin.usage.usageText.period": "{from} até {to} (UTC) · {by}",
   "admin.palette.palette.search": "Pesquisar comandos",
-  "admin.palette.palette.hint": "Cima e baixo navegam, Enter seleciona, Escape fecha."
+  "admin.palette.palette.hint": "Cima e baixo navegam, Enter seleciona, Escape fecha.",
+  "admin.shell.en.refusal.insecureOrigin": "Nada foi alterado: esta página foi aberta por http simples, onde o navegador não consegue preparar a verificação da senha. Abra este nó no endereço https dele, ou no próprio nó, e tente novamente."
 }

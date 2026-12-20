@@ -87,3 +87,224 @@ fn retry_keeps_only_verified_files_and_rebuilds_an_adopted_snapshot() -> io::Res
     );
     repaired.adopted()
 }
+
+fn folder(repo: &str, revision: &str, snapshot: &str, files: &[(&str, &str, u64)]) -> Snapshot {
+    Snapshot {
+        repo: repo.to_owned(),
+        revision: revision.to_owned(),
+        snapshot: snapshot.to_owned(),
+        files: files
+            .iter()
+            .map(|(path, hash, size)| Member {
+                path: (*path).to_owned(),
+                hash: (*hash).to_owned(),
+                size: *size,
+            })
+            .collect(),
+    }
+}
+
+fn wanted() -> Vec<(String, String)> {
+    vec![("org/weights".to_owned(), "main".to_owned())]
+}
+
+fn one(files: &[(&str, &str, u64)]) -> Inventory {
+    Inventory {
+        folders: vec![folder("org/weights", "main", "main", files)],
+    }
+}
+
+const H1: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const H2: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+#[test]
+fn component_rejects_unsafe_and_windows_reserved_names() {
+    for good in [
+        "weights",
+        "a b",
+        "model.safetensors",
+        "COM",
+        "COMX",
+        "LPT10",
+        "x.NUL.y",
+    ] {
+        assert!(component(good), "{good}");
+    }
+    for bad in [
+        "",
+        ".",
+        "..",
+        "a.",
+        "a ",
+        "a/b",
+        "a\\b",
+        "c:",
+        "a*",
+        "a?",
+        "a\"",
+        "a<",
+        "a>",
+        "a|",
+        "NUL",
+        "nul.txt",
+        "Con",
+        "aux.tar.gz",
+        "PRN",
+        "COM1",
+        "lpt9.bin",
+        "CONOUT$",
+        "CONIN$",
+        "tab\there",
+        "caf\u{e9}",
+    ] {
+        assert!(!component(bad), "{bad:?}");
+    }
+    assert!(component(&"a".repeat(200)));
+    assert!(!component(&"a".repeat(201)));
+}
+
+#[test]
+fn hash_name_accepts_only_lowercase_hex_of_sha1_or_sha256_length() {
+    assert!(hash_name(H1));
+    assert!(hash_name(&"0f".repeat(32)));
+    assert!(!hash_name(&"a".repeat(39)));
+    assert!(!hash_name(&"A".repeat(40)));
+    assert!(!hash_name(&format!("{}g", "a".repeat(39))));
+    assert!(!hash_name(""));
+}
+
+#[test]
+fn validate_accepts_a_well_formed_inventory() {
+    one(&[("config.json", H1, 3), ("sub/dir/w.bin", H2, 9)])
+        .validate(&wanted())
+        .unwrap();
+}
+
+#[test]
+fn validate_rejects_a_wrong_set_of_folders() {
+    assert!(one(&[("a", H1, 1)]).validate(&[]).is_err());
+    assert!(Inventory { folders: vec![] }.validate(&[]).is_err());
+    let other = vec![("org/other".to_owned(), "main".to_owned())];
+    assert!(one(&[("a", H1, 1)]).validate(&other).is_err());
+    let mut twice = wanted();
+    twice.push(twice[0].clone());
+    let dup = Inventory {
+        folders: vec![
+            folder("org/weights", "main", "main", &[("a", H1, 1)]),
+            folder("org/weights", "main", "main", &[("a", H1, 1)]),
+        ],
+    };
+    assert!(dup.validate(&twice).is_err());
+    assert!(
+        Inventory {
+            folders: vec![folder("org/weights", "main", "main", &[])]
+        }
+        .validate(&wanted())
+        .is_err()
+    );
+}
+
+#[test]
+fn validate_checks_repo_and_snapshot_shape() {
+    let deep = vec![("a/b/c".to_owned(), "main".to_owned())];
+    let inv = Inventory {
+        folders: vec![folder("a/b/c", "main", "main", &[("a", H1, 1)])],
+    };
+    assert!(inv.validate(&deep).is_err());
+    // A commit-hash revision must be its own snapshot; a named revision resolves to a hash.
+    let pinned = vec![("org/weights".to_owned(), H1.to_owned())];
+    let same = Inventory {
+        folders: vec![folder("org/weights", H1, H1, &[("a", H2, 1)])],
+    };
+    same.validate(&pinned).unwrap();
+    let moved = Inventory {
+        folders: vec![folder("org/weights", H1, H2, &[("a", H2, 1)])],
+    };
+    assert!(moved.validate(&pinned).is_err());
+    let resolved = Inventory {
+        folders: vec![folder("org/weights", "main", H2, &[("a", H1, 1)])],
+    };
+    resolved.validate(&wanted()).unwrap();
+    let junk = Inventory {
+        folders: vec![folder("org/weights", "main", "dev", &[("a", H1, 1)])],
+    };
+    assert!(junk.validate(&wanted()).is_err());
+}
+
+#[test]
+fn validate_rejects_bad_member_files() {
+    let bad: [&[(&str, &str, u64)]; 7] = [
+        &[("../x", H1, 1)],
+        &[("a//b", H1, 1)],
+        &[("a", "XYZ", 1)],
+        &[("a", H1, 1), ("A", H2, 1)],
+        &[("a", H1, 1), ("b", H1, 2)],
+        &[("a", H1, 1), ("a/b", H2, 1)],
+        &[(".ragon-model-origin.tsv", H1, 1)],
+    ];
+    for files in bad {
+        assert!(one(files).validate(&wanted()).is_err(), "{files:?}");
+    }
+    assert!(one(&[(RECORD, H1, 1)]).validate(&wanted()).is_err());
+    // The same blob under two names with one size is a legitimate dedupe.
+    one(&[("a", H1, 4), ("b", H1, 4)])
+        .validate(&wanted())
+        .unwrap();
+}
+
+#[test]
+fn validate_bounds_total_size_without_overflow() {
+    one(&[("a", H1, MAX_BYTES)]).validate(&wanted()).unwrap();
+    assert!(
+        one(&[("a", H1, MAX_BYTES + 1)])
+            .validate(&wanted())
+            .is_err()
+    );
+    assert!(
+        one(&[("a", H1, MAX_BYTES), ("b", H2, 1)])
+            .validate(&wanted())
+            .is_err()
+    );
+    assert!(
+        one(&[("a", H1, u64::MAX), ("b", H2, u64::MAX)])
+            .validate(&wanted())
+            .is_err()
+    );
+}
+
+#[test]
+fn read_line_returns_a_header_and_rejects_short_or_oversized_ones() {
+    let mut ok = Cursor::new(b"hello\nrest".to_vec());
+    assert_eq!(read_line(&mut ok, 16).unwrap(), b"hello");
+    assert_eq!(
+        read_line(&mut ok, 16).unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+    let mut long = Cursor::new(b"0123456789\n".to_vec());
+    assert!(read_line(&mut long, 5).is_err());
+    assert!(read_line(&mut Cursor::new(Vec::new()), 5).is_err());
+    // A header exactly at the limit, newline included, is accepted.
+    assert_eq!(
+        read_line(&mut Cursor::new(b"abcd\n".to_vec()), 5).unwrap(),
+        b"abcd"
+    );
+}
+
+#[test]
+fn copy_verified_checks_both_hash_kinds_and_truncation() {
+    let sha1 = format!("{:x}", sha1::Sha1::digest(b"blob 3\0one"));
+    let sha256 = format!("{:x}", Sha256::digest(b"one"));
+    for hash in [&sha1, &sha256] {
+        let mut out = Vec::new();
+        copy_verified(&b"one"[..], &mut out, hash, 3).unwrap();
+        assert_eq!(out, b"one");
+        let err = copy_verified(&b"two"[..], Vec::new(), hash, 3).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        let err = copy_verified(&b"on"[..], Vec::new(), hash, 3).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+    }
+    // Bytes after `size` are never consumed.
+    let mut src = Cursor::new(b"onextra".to_vec());
+    copy_verified(&mut src, Vec::new(), &sha256, 3).unwrap();
+    assert_eq!(src.position(), 3);
+}

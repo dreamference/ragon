@@ -64,7 +64,7 @@ pub struct Manifest {
 }
 
 /// A path that stays inside its folder on every platform: relative, `/`-separated, no `..`, `.`,
-/// empty part, `\`, `:` or control character, and under `bin/`, `models/` or `notices/`.
+/// empty part, part ending in `.` or a space, `\`, `:` or control character, and under `bin/`, `models/` or `notices/`.
 pub fn kind_of(path: &str) -> Option<Kind> {
     if path.is_empty()
         || path.starts_with('/')
@@ -72,6 +72,11 @@ pub fn kind_of(path: &str) -> Option<Kind> {
         || path.contains(':')
         || path.chars().any(char::is_control)
         || path.split('/').any(|part| part.is_empty() || part == "." || part == "..")
+        // Windows drops a trailing dot or space, so `bin/a.` and `bin/a` would be one file.
+        || path.split('/').any(|part| part.ends_with(['.', ' ']))
+        // Windows refuses these characters in a name, and a device name (`NUL`, `COM1`, with or
+        // without an extension) opens the device, not a file: the archive would "install" nothing.
+        || path.split('/').any(|part| part.contains(['*', '?', '"', '<', '>', '|']) || windows_device(part))
     {
         return None;
     }
@@ -85,6 +90,13 @@ pub fn kind_of(path: &str) -> Option<Kind> {
         "notices" => Some(Kind::Notice),
         _ => None,
     }
+}
+
+/// A name Windows treats as a device whatever its extension (`nul.txt`, `COM1`, `conout$`).
+fn windows_device(part: &str) -> bool {
+    let stem = part.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+    matches!(stem.as_str(), "NUL" | "CON" | "PRN" | "AUX" | "CONOUT$" | "CONIN$")
+        || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.as_bytes()[3].is_ascii_digit())
 }
 
 /// A sidecar id as interface I1 allows it: lower-case letters, digits and hyphens.
@@ -226,6 +238,16 @@ mod tests {
     }
 
     #[test]
+    fn names_windows_cannot_create_are_refused() {
+        for bad in ["bin/a?b.dll", "models/m*.bin", "bin/a<b", "bin/a>b", "bin/a|b", "notices/a\"b", "bin/NUL", "bin/nul.txt", "models/whisper/Con.bin", "bin/com1", "bin/LPT9.dll", "bin/CONOUT$", "bin/aux .x"] {
+            assert_eq!(kind_of(bad), None, "{bad:?}");
+        }
+        for ok in ["bin/console.dll", "bin/com10.dll", "bin/comm.dll", "models/whisper/ggml-small.bin", "bin/.keep"] {
+            assert!(kind_of(ok).is_some(), "{ok:?}");
+        }
+    }
+
+    #[test]
     fn a_manifest_round_trips_and_refuses_what_it_cannot_place() {
         let m = Manifest {
             version: "0.9.11".into(),
@@ -261,5 +283,159 @@ mod tests {
     #[test]
     fn the_asset_name_drops_the_tag_prefix() {
         assert_eq!(archive_name("v0.9.11", "windows-x86_64"), "ragon-sidecars-0.9.11-windows-x86_64.zip");
+    }
+
+    fn listed(paths: &[&str]) -> Manifest {
+        Manifest {
+            version: "1".into(),
+            target: "t".into(),
+            sidecars: vec!["voice".into()],
+            files: paths
+                .iter()
+                .map(|p| Entry { path: (*p).into(), sha256: SUM.into(), size: 1 })
+                .collect(),
+        }
+    }
+
+    fn doc(extra: &str) -> String {
+        format!(r#"{{"schema":1,"version":"1","target":"t","sidecars":["voice"],"files":[{extra}]}}"#)
+    }
+
+    #[test]
+    fn a_path_part_that_windows_would_rewrite_is_refused() {
+        for bad in ["bin/a.", "bin/a ", "bin/dir./x", "bin/dir /x", "models/m.bin.", "bin/x. "] {
+            assert_eq!(kind_of(bad), None, "{bad:?}");
+        }
+        for good in ["bin/a.exe", "bin/.hidden", "bin/a b.dll", "bin/a..b", "notices/LICENSE"] {
+            assert!(kind_of(good).is_some(), "{good:?}");
+        }
+    }
+
+    #[test]
+    fn rel_drops_only_the_models_folder() {
+        let m = listed(&["bin/a.exe", "models/m/x.bin", "notices/n.txt", "models/models/y"]);
+        let rel: Vec<_> = m.files.iter().map(|f| (f.kind(), f.rel())).collect();
+        assert_eq!(
+            rel,
+            vec![
+                (Kind::Bin, "bin/a.exe"),
+                (Kind::Model, "m/x.bin"),
+                (Kind::Notice, "notices/n.txt"),
+                (Kind::Model, "models/y"),
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_refuses_a_malformed_list_entry_by_name() {
+        let entry = |path: &str, sha: &str, size: &str| format!(r#"{{"path":"{path}","sha256":"{sha}","size":{size}}}"#);
+        assert!(Manifest::parse(&doc(&entry("bin/a", SUM, "1"))).is_ok());
+        let bad = [
+            (entry("bin/a", &SUM[1..], "1"), "no SHA-256"),
+            (entry("bin/a", &SUM.replace('0', "A"), "1"), "no SHA-256"),
+            (entry("bin/a", &SUM.replace('0', "g"), "1"), "no SHA-256"),
+            (entry("bin/a", SUM, "-1"), "no size"),
+            (entry("bin/a", SUM, "1.5"), "no size"),
+            (entry("bin/a", SUM, "\"1\""), "no size"),
+            (entry("etc/passwd", SUM, "1"), "not a path"),
+            (r#"{"sha256":"x","size":1}"#.into(), "not a path"),
+            (r#"{"path":7}"#.into(), "not a path"),
+        ];
+        for (file, want) in bad {
+            let err = Manifest::parse(&doc(&file)).unwrap_err();
+            assert!(err.contains(want), "{file}: {err}");
+        }
+        let again = format!("{},{}", entry("bin/a", SUM, "1"), entry("BIN/A", SUM, "1"));
+        assert!(Manifest::parse(&doc(&again)).is_err());
+    }
+
+    #[test]
+    fn parse_refuses_a_malformed_header() {
+        for (text, want) in [
+            ("not json", "not JSON"),
+            ("[]", "schema"),
+            (r#"{"version":"1","target":"t","sidecars":[],"files":[]}"#, "schema"),
+            (r#"{"schema":1,"target":"t","sidecars":[],"files":[]}"#, "\"version\""),
+            (r#"{"schema":1,"version":"","target":"t","sidecars":[],"files":[]}"#, "\"version\""),
+            (r#"{"schema":1,"version":"1","target":2,"sidecars":[],"files":[]}"#, "\"target\""),
+            (r#"{"schema":1,"version":"1","target":"t","files":[]}"#, "sidecars"),
+            (r#"{"schema":1,"version":"1","target":"t","sidecars":["a/b"],"files":[]}"#, "not a sidecar id"),
+            (r#"{"schema":1,"version":"1","target":"t","sidecars":[7],"files":[]}"#, "not a sidecar id"),
+            (r#"{"schema":1,"version":"1","target":"t","sidecars":[""],"files":[]}"#, "not a sidecar id"),
+            (r#"{"schema":1,"version":"1","target":"t","sidecars":[]}"#, "files"),
+        ] {
+            let err = Manifest::parse(text).unwrap_err();
+            assert!(err.contains(want), "{text}: {err}");
+        }
+    }
+
+    #[test]
+    fn a_complete_archive_has_a_sidecar_and_the_node_policy() {
+        let full = listed(&["bin/sidecars/voice.json", "bin/sidecars/policy.json"]);
+        assert!(full.complete().is_ok());
+        assert!(listed(&["bin/sidecars/voice.json"]).complete().unwrap_err().contains("policy.json"));
+        // The policy must sit in the descriptors' folder, not anywhere in bin/.
+        assert!(listed(&["bin/policy.json"]).complete().is_err());
+        let mut none = listed(&["bin/sidecars/policy.json"]);
+        none.sidecars.clear();
+        assert!(none.complete().unwrap_err().contains("no sidecar"));
+    }
+
+    #[test]
+    fn descriptors_are_the_json_files_directly_in_the_sidecars_folder_but_the_policy() {
+        let m = listed(&[
+            "bin/sidecars/voice.json",
+            "bin/sidecars/policy.json",
+            "bin/sidecars/sub/deep.json",
+            "bin/sidecars/readme.txt",
+            "bin/other/x.json",
+            "bin/sidecars.json",
+            "bin/sidecars/image-search.json",
+        ]);
+        let names: Vec<_> = m.descriptors().map(|e| e.path.as_str()).collect();
+        assert_eq!(names, vec!["bin/sidecars/voice.json", "bin/sidecars/image-search.json"]);
+        assert!(m.entry("bin/sidecars/voice.json").is_some());
+        assert!(m.entry("bin/Sidecars/voice.json").is_none());
+    }
+
+    #[test]
+    fn id_ok_is_lower_case_letters_digits_and_hyphens() {
+        for good in ["voice", "image-search", "a1", "7", "-"] {
+            assert!(id_ok(good), "{good}");
+        }
+        for bad in ["", "Voice", "a_b", "a.b", "a b", "a/b", "é", "a\n"] {
+            assert!(!id_ok(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_descriptor_needs_exactly_one_program_and_resolves_absolute_ones_to_none() {
+        let parse = |text: &str| DescriptorRef::parse(text, "d.json");
+        for bad in [
+            "not json",
+            "{}",
+            r#"{"id":"a"}"#,
+            r#"{"id":"a","program":""}"#,
+            r#"{"id":"a","program":7}"#,
+            r#"{"id":"a","program":"x","binary":"y"}"#,
+            r#"{"id":"A","program":"x"}"#,
+            r#"{"program":"x"}"#,
+        ] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+        for (program, want) in [
+            ("ragon.exe", Some("bin/ragon.exe")),
+            ("sub\\x.exe", Some("bin/sub/x.exe")),
+            ("/usr/bin/x", None),
+            ("C:\\x.exe", None),
+            ("c:/x.exe", None),
+            ("\\\\host\\share\\x", None),
+            ("{ragon_home}/x", None),
+        ] {
+            let d = parse(&json!({"id": "a", "program": program}).to_string()).unwrap();
+            assert_eq!(d.program_path().as_deref(), want, "{program}");
+        }
+        // A wrongly typed timeout falls back to the supervisor's default.
+        assert_eq!(parse(r#"{"id":"a","program":"x","start_timeout_s":"90"}"#).unwrap().start_timeout_s, 60);
     }
 }

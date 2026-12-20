@@ -1490,3 +1490,104 @@ fn saturated_task_history_keeps_change_undo_without_granting_new_baselines() {
     store.undo_at(UndoTarget::Change(s.id), 3).unwrap();
     assert!(!fx.folder.join("notes").exists());
 }
+
+#[test]
+fn undo_restores_case_and_normalization_renamed_entries_and_protects_oversized_collisions() {
+    let fx = Fixture::new();
+    let store = fx.store();
+    fs::write(fx.folder.join("report.docx"), b"v1").unwrap();
+    fs::write(fx.folder.join("caf\u{00e9}.docx"), b"nfc-v1").unwrap();
+    fs::create_dir(fx.folder.join("Drafts")).unwrap();
+    let snap = store.snapshot_at(Some("t1"), None, 10).unwrap().snapshot.id;
+
+    fs::rename(fx.folder.join("report.docx"), fx.folder.join("Report.docx")).unwrap();
+    fs::write(fx.folder.join("Report.docx"), b"v2").unwrap();
+    fs::rename(
+        fx.folder.join("caf\u{00e9}.docx"),
+        fx.folder.join("cafe\u{0301}.docx"),
+    )
+    .unwrap();
+    fs::write(fx.folder.join("cafe\u{0301}.docx"), b"nfd-v2").unwrap();
+    fs::remove_dir(fx.folder.join("Drafts")).unwrap();
+    fs::create_dir(fx.folder.join("drafts")).unwrap();
+
+    store.undo_at(UndoTarget::Change(snap), 20).unwrap();
+    let mut names: Vec<String> = fs::read_dir(&fx.folder)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(names, vec!["Drafts", "caf\u{00e9}.docx", "report.docx"]);
+    assert_eq!(fs::read(fx.folder.join("report.docx")).unwrap(), b"v1");
+    assert_eq!(fs::read(fx.folder.join("caf\u{00e9}.docx")).unwrap(), b"nfc-v1");
+
+    // On a case-insensitive volume, an oversized replacement differing only in case must not be clobbered.
+    let fx_over = Fixture::new();
+    let limits = Limits {
+        max_file_bytes: 16,
+        ..Limits::default()
+    };
+    let store_over =
+        SnapshotStore::open_with_limits(&fx_over.ragon_home, &fx_over.folder, limits).unwrap();
+    let lower = fx_over.folder.join("notes.txt");
+    let upper = fx_over.folder.join("NOTES.TXT");
+    fs::write(&lower, b"small").unwrap();
+    let snap_over = store_over.snapshot_at(Some("t2"), None, 30).unwrap().snapshot.id;
+    fs::remove_file(&lower).unwrap();
+    let big = vec![b'X'; 64];
+    fs::write(&upper, &big).unwrap();
+    if !lower.exists() {
+        // Simulate case-insensitive resolution on a case-sensitive filesystem.
+        fs::hard_link(&upper, &lower).unwrap();
+    }
+    assert!(matches!(
+        store_over.undo_at(UndoTarget::Change(snap_over), 40),
+        Err(UndoError::UnsafeFolder(_))
+    ));
+    assert_eq!(fs::read(&upper).unwrap(), big);
+}
+
+#[test]
+fn snapshot_if_changed_reuses_the_last_snapshot_only_for_the_same_task_and_state() {
+    let fx = Fixture::new();
+    let store = fx.store();
+    fs::write(fx.folder.join("a.txt"), "one\n").unwrap();
+    fs::create_dir(fx.folder.join("empty")).unwrap();
+
+    let first = store.snapshot_if_changed_at(Some("t1"), None, 100).unwrap();
+    // The same folder state and task: the very same record comes back, nothing is added.
+    let again = store.snapshot_if_changed_at(Some("t1"), None, 101).unwrap();
+    assert_eq!(again.snapshot.id, first.snapshot.id);
+    assert_eq!(store.list().unwrap().len(), 1);
+
+    // Another task id never reuses it, even with identical bytes.
+    let other = store.snapshot_if_changed_at(Some("t2"), None, 102).unwrap();
+    assert_ne!(other.snapshot.id, first.snapshot.id);
+
+    // A changed file, a new empty directory: each takes a new snapshot.
+    fs::write(fx.folder.join("a.txt"), "two\n").unwrap();
+    let edited = store.snapshot_if_changed_at(Some("t2"), None, 103).unwrap();
+    assert_ne!(edited.snapshot.id, other.snapshot.id);
+    fs::create_dir(fx.folder.join("empty2")).unwrap();
+    let dirs = store.snapshot_if_changed_at(Some("t2"), None, 104).unwrap();
+    assert_ne!(dirs.snapshot.id, edited.snapshot.id);
+    assert_eq!(store.list().unwrap().len(), 4);
+
+    // The plain snapshot never deduplicates.
+    let plain = store.snapshot_at(Some("t2"), None, 105).unwrap();
+    assert_ne!(plain.snapshot.id, dirs.snapshot.id);
+}
+
+#[test]
+fn snapshot_if_changed_takes_a_new_snapshot_after_an_undo() {
+    let fx = Fixture::new();
+    let store = fx.store();
+    fs::write(fx.folder.join("a.txt"), "v0\n").unwrap();
+    let before = store.snapshot_if_changed_at(Some("t"), None, 100).unwrap();
+    fs::write(fx.folder.join("a.txt"), "v1\n").unwrap();
+    store.undo_at(UndoTarget::Latest, 110).unwrap();
+    assert_eq!(fs::read_to_string(fx.folder.join("a.txt")).unwrap(), "v0\n");
+    // The folder equals the first snapshot again, but the latest record is the undo's own.
+    let next = store.snapshot_if_changed_at(Some("t"), None, 120).unwrap();
+    assert_ne!(next.snapshot.id, before.snapshot.id);
+}

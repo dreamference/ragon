@@ -109,6 +109,8 @@ APP_SERVER_SETTINGS: Final[tuple[str, ...]] = (
 )
 # Owner-only, as Codex requires of its socket folders.
 PRIVATE_DIR_MODE: Final[int] = 0o700
+# Writable sub-folder of the gate root for state the gate writes while running.
+RUNTIME_DIR: Final[str] = "runtime"
 # Characters that make systemd read an `ExecStart=` word only when it is quoted.
 UNIT_QUOTED: Final[str] = "\"'\\"
 
@@ -187,6 +189,7 @@ class ModelGate:
             "-v",
             f"{GATE_DIR}:{CONTAINER_STATE_DIR}:ro",
             *AdapterServing.gate_mounts(),
+            *cls.runtime_mounts(),
             *cls.cloud_mounts(),
             "--entrypoint",
             "python3",
@@ -199,6 +202,25 @@ class ModelGate:
             "--state",
             CONTAINER_STATE_DIR,
         ]
+
+    @classmethod
+    def runtime_mounts(cls) -> list[str]:
+        """Writable sub-mount for the files the gate keeps while it runs (`paused.json`, last nodes).
+
+        The gate root stays `:ro`, so these files would otherwise fail to write and be lost.
+
+        Returns:
+            list[str]: Volume flags, or empty when the folder cannot be made private.
+        """
+        host_dir = GATE_DIR / RUNTIME_DIR
+        try:
+            host_dir.mkdir(parents=True, mode=PRIVATE_DIR_MODE, exist_ok=True)
+            if host_dir.is_symlink() or not host_dir.is_dir():
+                return []
+            host_dir.chmod(PRIVATE_DIR_MODE)
+        except OSError:
+            return []
+        return ["-v", f"{host_dir}:{CONTAINER_STATE_DIR}/{RUNTIME_DIR}:rw"]
 
     @classmethod
     def cloud_mounts(cls) -> list[str]:

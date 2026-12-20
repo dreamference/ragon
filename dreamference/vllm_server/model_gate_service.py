@@ -143,6 +143,8 @@ HTTP_OK_FLOOR: Final[int] = 200
 HTTP_BAD_REQUEST: Final[int] = 400
 # The longest a node's or a client's cloud body may take to arrive.
 CLOUD_READ_TIMEOUT_S: Final[float] = 60.0
+REFUSED_DRAIN_IDLE_S: Final[float] = 0.25
+REFUSED_BODY_DRAIN_BYTES: Final[int] = 32 * 1024
 HTTP_NOT_FOUND: Final[int] = 404
 IDS_TTL_S: Final[float] = 5.0
 
@@ -2366,6 +2368,7 @@ class ModelGateService:
             if taken is None:
                 status, document = GateCloud.bad("The body is missing, chunked or too large.")
                 await self.respond(writer, status, "Bad Request", document)
+                await self.drain_refused_body(reader, gate_cloud.CREATE_BODY_LIMIT)
                 return
             data = taken
         await self.sync_cloud_away()
@@ -2450,6 +2453,26 @@ class ModelGateService:
             and isinstance(document, dict)
             and document.get("accepted") is True
         )
+
+    @staticmethod
+    async def drain_refused_body(reader: asyncio.StreamReader, limit: int) -> None:
+        """Reads and drops the request bytes already on their way, a bounded amount.
+
+        A socket closed with unread bytes resets the connection on some systems (macOS), which
+        can discard the refusal the client has not yet read. Draining a bounded amount first lets
+        the client see its 400; a client that keeps sending is cut off at the bound.
+        """
+        remaining = 2 * limit
+        try:
+            while remaining > 0:
+                piece = await asyncio.wait_for(
+                    reader.read(min(BUFFER, remaining)), REFUSED_DRAIN_IDLE_S
+                )
+                if not piece:
+                    return
+                remaining -= len(piece)
+        except (TimeoutError, ConnectionError):
+            return
 
     async def read_capped_body(
         self, reader: asyncio.StreamReader, headers: list[tuple[bytes, bytes]], limit: int
@@ -2729,6 +2752,9 @@ class ModelGateService:
         method, path, head = request
         if path in gate_adapters.REFUSED_PATHS:
             self.log(f"refused {method} {path}: only the gate loads adapters")
+            if framing[0] in (FRAMING_LENGTH, FRAMING_CHUNKED):
+                # Unread request bytes make Windows reset the socket and drop the 403 (WinError 10053).
+                await self.drain_refused_body(reader, REFUSED_BODY_DRAIN_BYTES)
             await self.respond(
                 writer,
                 FORBIDDEN,
@@ -2954,11 +2980,11 @@ def _address(text: str) -> tuple[str, int]:
 def main(argv: list[str] | None = None) -> int:
     """Runs the gate: `--listen 0.0.0.0:8000 --upstream 127.0.0.1:18000 --state /ragon-gate`."""
     parser = argparse.ArgumentParser(description="Ragon's model gate")
-    parser.add_argument("--listen", required=True)
-    parser.add_argument("--upstream", required=True)
-    parser.add_argument("--state", required=True)
+    parser.add_argument("--listen", required=True, help="The address to listen on")
+    parser.add_argument("--upstream", required=True, help="The upstream model server address")
+    parser.add_argument("--state", required=True, help="The state file path")
     # The node's certificate; `<state>/tls`, staged there by `ModelGate.start`, unless named.
-    parser.add_argument("--tls")
+    parser.add_argument("--tls", help="The TLS certificate and key")
     args = parser.parse_args(argv)
     service = ModelGateService(
         _address(args.listen),

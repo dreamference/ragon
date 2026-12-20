@@ -375,14 +375,17 @@ function AskPanelBody({ store, text, phone, area, node, model, field, row, close
  * The reply's outcome in the conformance vocabulary (rel11-ask-conf): answer, navigate, propose, clarify,
  * refuse, unavailable (a place or action that does not resolve), busy, down (the model) or dismiss (a proposal a newer proposal superseded or the administrator dropped). `data-reply` keeps the raw kind.
  */
-function replyCase(turn: Turn, resolve: (target: AskTarget) => unknown, transport: AdminTransport): string {
+export function replyCase(turn: Turn, resolve: (target: AskTarget) => unknown, transport: AdminTransport): string {
   const reply = turn.reply as AskReply | { kind: "failed" } | undefined;
   switch (reply?.kind) {
     case "answer": return "answer";
     case "destination": return resolve(reply.target) ? "navigate" : "unavailable";
-    case "proposal":
+    case "proposal": {
       if (turn.proposal === "discarded") return "dismiss";
-      return resolveProposal(transport, reply.proposal).ok ? "propose" : "unavailable";
+      // A name or value the node's lists do not hold (a group that is not there) is a question back, not a place that is unavailable.
+      const resolved = resolveProposal(transport, reply.proposal);
+      return resolved.ok ? "propose" : resolved.reason === "inputs" ? "clarify" : "unavailable";
+    }
     case "question": return "clarify";
     case "busy": case "throttled": return "busy";
     case "down": return "down";
@@ -417,16 +420,16 @@ function Reply({ turn, t, resolve, go, send, transport, session, actions, openJo
     return Number.isNaN(date.getTime()) ? undefined
       : new Intl.DateTimeFormat(document.documentElement.lang || undefined, { dateStyle: "short", timeStyle: "short" }).format(date);
   };
+  const evidenceList = (evidence?: AskTarget[]) => evidence?.length ? <ul className="ask-evidence">{evidence.map((target, index) => <li key={index}>
+    {place(target, "ask-evidence", where => {
+      const time = when(target.observedAt);
+      return time ? t("admin.ask.evidence", { place: where, time }) : t("admin.ask.evidenceUndated", { place: where });
+    })}</li>)}</ul> : null;
   switch (reply.kind) {
     case "answer":
-      return <>{said}{notes}
-        {reply.evidence?.length ? <ul className="ask-evidence">{reply.evidence.map((target, index) => <li key={index}>
-          {place(target, "ask-evidence", where => {
-            const time = when(target.observedAt);
-            return time ? t("admin.ask.evidence", { place: where, time }) : t("admin.ask.evidenceUndated", { place: where });
-          })}</li>)}</ul> : null}</>;
+      return <>{said}{notes}{evidenceList(reply.evidence)}</>;
     case "destination":
-      return <>{said}{notes}{place(reply.target, "ask-destination", where => t("admin.ask.goTo", { place: where }))}</>;
+      return <>{said}{notes}{evidenceList(reply.evidence)}{place(reply.target, "ask-destination", where => t("admin.ask.goTo", { place: where }))}</>;
     case "refusal":
       return <>{said}{notes}{reply.target ? place(reply.target, "ask-destination", where => t("admin.ask.goTo", { place: where }))
         : null}</>;
@@ -435,7 +438,7 @@ function Reply({ turn, t, resolve, go, send, transport, session, actions, openJo
       return <>{said ?? <p>{t("admin.ask.chooseNode")}</p>}{notes}
         {choices.length > 0 && <div className="ask-choices" role="group" aria-label={t("admin.ask.chooseNode")}>
           {choices.map(choice => <button type="button" key={choice.id} onClick={() => send(choice.name)}><bdi>{choice.name}</bdi></button>)}
-        </div>}</>;
+        </div>}{evidenceList(reply.evidence)}</>;
     }
     case "proposal":
       return <>{said}{notes}
