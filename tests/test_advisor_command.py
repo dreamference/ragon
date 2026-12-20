@@ -283,3 +283,33 @@ def test_an_unreadable_link_measurement_is_refused(env, reading, capsys):
     assert "not good enough" in capsys.readouterr().out
     assert env.source.served == [] and env.system.sets == []
     assert not AdvisorState.read(env.root).installed
+
+
+def test_a_tampered_state_file_never_reaches_systemctl(tmp_path):
+    """F5: previous_target and peer from persisted JSON are validated before any host command."""
+    from dreamference.advisor.state import AdvisorState
+    from dreamference.advisor.system import valid_peer, valid_target
+
+    (tmp_path / "state.json").write_text(
+        '{"installed": true, "half": 7, "peer": "a b; rm", "previous_target": "--root=/x"}',
+        encoding="utf-8",
+    )
+    state = AdvisorState.read(tmp_path)
+    assert state.previous_target is None
+    assert state.peer == ""
+    assert state.half is None
+    (tmp_path / "state.json").write_text("[1]", encoding="utf-8")
+    assert AdvisorState.read(tmp_path) == AdvisorState()
+    assert valid_target("graphical.target") and not valid_target("-x.target")
+    assert valid_peer("puffin-2.lan") and not valid_peer("-x") and not valid_peer("a b")
+
+
+def test_the_systemd_host_refuses_a_name_that_is_not_a_target(monkeypatch):
+    from dreamference.advisor.systemd_host import SystemdHost
+
+    called = []
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: called.append(a))
+    with pytest.raises(ValueError):
+        SystemdHost().set_default_target("--force")
+    SystemdHost().set_default_target("graphical.target")
+    assert called and called[0][0][-2:] == ["--", "graphical.target"]
