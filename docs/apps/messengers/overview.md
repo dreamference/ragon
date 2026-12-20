@@ -32,7 +32,16 @@ is not a preview.
 
 This applies only to a node updated from 0.9.9.2 that has a Signal or Telegram bridge bound to an account. The accounts service of 0.9.10.1 and later accepts a bridge's binding key only if it was minted by that version, so a key minted by 0.9.9.2 is refused: the bridge shows `webConnected` false or a 401 in its log, and your phone gets no answer. Nodes that were never on 0.9.9.2 are not affected, and a later release re-issues the keys by itself.
 
-`ragon update` fixes this for you: the installer runs `ragon-admin node user rekey-bridges`, which mints a new key for each bridge bound by 0.9.9.2, hands it to the bridge and revokes the old one. The key travels on a pipe or into a private file and never on a command line or in the output. Its output has one `re-issued the key of ...` line per bridge; a line that starts with `❌` marks a bridge that could not be handed its key, which keeps its old key and is retried on the next run. Do not unbind and bind a bridge by hand: unbinding a binding made by 0.9.9.2 is refused until its key is revoked.
+`ragon update` fixes this for you: the installer runs `ragon-admin node user rekey-bridges`, which mints a new key for each bridge bound by 0.9.9.2, hands it to the bridge and revokes the old one. The key travels on a pipe or into a private file and never on a command line or in the output. Its output has one `re-issued the key of ...` line per bridge; a line that starts with `❌` marks a bridge that could not be handed its key, which keeps its old key and is retried on the next run. To do one Signal bridge by hand (for example when `ragon-admin` is still the old release), revoke the old key first, then bind again: a plain `unbind` or `bind` of a binding made by 0.9.9.2 is refused ("revoke key ... before unbinding or re-pairing") while its key is live. The key's name is `bridge-` and the first 16 characters of the SHA-256 of `signal`, a zero byte and the number:
+
+```bash
+sudo systemctl stop ragon-signal
+ragon-admin node user key <name> --revoke "bridge-$(printf 'signal\0<number>' | sha256sum | cut -c1-16)"
+ragon-admin node user bind <name> signal <number> | sudo -u ragon-signal /usr/local/lib/ragon/ragon-signal account-bind --state /var/lib/ragon-signal
+sudo systemctl start ragon-signal
+```
+
+A second Signal instance has its own unit, user and state folder (for example `ragon-signal@work`); repeat the four lines for it.
 
 To preview, or to repeat the step after a failure, run it on the node:
 
