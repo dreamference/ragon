@@ -300,6 +300,7 @@ exit 0
     # answers --version with the .deb's own bytes, beside a sandbox-profile script that logs
     # to $HOME/sandbox.log (FAKE_DPKG_FAIL: unpacking fails).
     "dpkg-deb": r"""
+[ -n "$REAL_DPKG_DEB" ] && exec "$REAL_DPKG_DEB" "$@"
 [ -n "$FAKE_DPKG_FAIL" ] && { echo "dpkg-deb: error: not a Debian format archive" >&2; exit 2; }
 [ "$1" = -x ] || exit 1
 mkdir -p "$3/usr/lib/ragon" "$3/usr/share/icons/hicolor/256x256/apps"
@@ -2712,6 +2713,50 @@ def test_a_screenless_node_gets_the_app_too_and_is_told(tmp_path, release_server
     assert result.returncode == 0, result.stdout + result.stderr
     assert (tmp_path / ".local/bin/ragon-app").is_symlink()
     assert "no screen" in result.stdout
+
+
+def _real_deb(tmp_path):
+    """A .deb made by the real dpkg-deb, laid out as the desktop job's Forge deb maker lays it out.
+
+    The executable's name and the package's folder under /usr/lib come from desktop/electron/app.json
+    (`executable`, `packageName`), the file the Forge config reads them from.
+    """
+    app = json.loads((INSTALL_SH.parent / "desktop" / "electron" / "app.json").read_text(encoding="utf-8"))
+    tree = tmp_path / "debtree"
+    folder = tree / "usr" / "lib" / app["packageName"]
+    folder.mkdir(parents=True)
+    (folder / app["executable"]).write_text('#!/bin/sh\n[ "$1" = --version ] && echo "Ragon 9.9.9"\n')
+    (folder / "install-sandbox-profile.sh").write_text('#!/bin/sh\necho "profile for $0" >> "$HOME/sandbox.log"\n')
+    for name in (app["executable"], "install-sandbox-profile.sh"):
+        (folder / name).chmod(0o755)
+    icons = tree / "usr/share/icons/hicolor/256x256/apps"
+    icons.mkdir(parents=True)
+    (icons / "ragon.png").write_bytes(b"png")
+    (tree / "DEBIAN").mkdir()
+    (tree / "DEBIAN" / "control").write_text(
+        "Package: ragon\nVersion: 9.9.9\nArchitecture: arm64\nMaintainer: Ragon <a@example.org>\n"
+        "Description: test\n"
+    )
+    deb = tmp_path / "ragon_9.9.9_arm64.deb"
+    subprocess.run(["dpkg-deb", "--build", "--root-owner-group", str(tree), str(deb)], check=True, capture_output=True)
+    return deb.read_bytes()
+
+
+@pytest.mark.skipif(shutil.which("dpkg-deb") is None, reason="needs the real dpkg-deb")
+def test_a_real_deb_is_unpacked_by_the_real_dpkg_deb_and_the_app_answers(tmp_path, release_server):
+    assets = binaries(signed=False, target=TARGET)
+    assets["ragon_9.9.9_arm64.deb"] = _real_deb(tmp_path)
+    result = run_install(
+        tmp_path,
+        release_server(sign(assets)),
+        env_extra={"REAL_DPKG_DEB": shutil.which("dpkg-deb"), "DISPLAY": ":0"},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    app = tmp_path / ".local/share/dreamference/ragon/app"
+    assert (tmp_path / ".local/bin/ragon-app").resolve() == (app / "Ragon").resolve()
+    assert (app / "install-sandbox-profile.sh").is_file()
+    assert "ragon-app --version: Ragon 9.9.9" in result.stdout
+    assert "Installed the desktop app" in result.stdout
 
 
 def test_the_sandbox_profile_is_written_when_sudo_needs_no_password(tmp_path, release_server):
