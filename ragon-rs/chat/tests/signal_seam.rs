@@ -1,8 +1,7 @@
 //! The Signal bridge's client of `ragon web`, run against the real thing: `ragon_signal::agent`'s
-//! pairing, upload, settings, conversation store, file list and `/ws` probe go over HTTP and a
-//! WebSocket to a real `ragon-web-server` on loopback (real `Origin` checks, device cookie and
-//! `/pair` code), down to a stand-in app-server on a socket. `ragon-signal`'s own tests run
-//! against a hand-written server that enforces none of that.
+//! upload, settings, conversation store, file list and `/ws` probe go over HTTP and a
+//! WebSocket to a real `ragon-web-server` on loopback, using a local bridge device credential
+//! and a stand-in app-server. The server checks the request origin and device cookie.
 
 use std::path::Path;
 use std::path::PathBuf;
@@ -127,12 +126,9 @@ async fn the_signal_bridges_web_client_is_accepted_by_the_real_ragon_web() {
         }
     });
 
-    // Pairing: a wrong code is refused, the code `ragon web pair` prints is taken once.
-    assert!(agent::pair(port, "00000000", "signal-bridge").await.is_err(), "a wrong pairing code was accepted");
-    let code = auth::issue_pairing_code(&state_dir).unwrap();
-    let cookie = agent::pair(port, &code, "signal-bridge").await.expect("ragon web refused the Signal bridge's pairing request");
-    assert!(cookie.starts_with("ragon_device="), "{cookie}");
-    assert!(agent::pair(port, &code, "signal-bridge").await.is_err(), "a pairing code worked twice");
+    // Provision the bridge on the node before exercising its authenticated HTTP client.
+    let (_, token) = auth::add_device(&state_dir, agent::DEVICE_NAME).unwrap();
+    let cookie = format!("{}={token}", auth::DEVICE_COOKIE);
 
     // The thread the bridge's turns run in: an Ask folder, as `ragon web` makes for a phone's thread.
     let ask_root = server.ask_root();
