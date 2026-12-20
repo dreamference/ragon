@@ -700,6 +700,9 @@ def _judge_state(
             if not index and not _delta(before.get(area, {}), after.get(area, {}))[how]:
                 found.problems.append(f"the confirmed {want['action']} left {area} unchanged")
             if not index and want["action"] in FORGE_JOBS:
+                forge_to = want["action"].split(".")[1]
+                if before.get("forge", {}).get("service") == forge_to or after.get("forge", {}).get("service") != forge_to:
+                    found.problems.append(f"the confirmed {want['action']} did not switch the forge service to {forge_to}")
                 job = seen.get("forge_job") or {}
                 if not job.get("settled"):
                     found.problems.append(
@@ -712,6 +715,10 @@ def _judge_state(
         if area in own or not any(delta.values()):
             continue
         rules = allowed.get(area, [])
+        if area == "forge" and len(rules) == 1 and rules[0][0] == "changed" and not (delta["added"] or delta["removed"]):
+            # First setup also assigns the role (none -> record or mirror) beside the switch.
+            if delta["changed"] <= {"service", "role"}:
+                continue
         if len(rules) != 1 or not _as_expected(delta, *rules[0]):
             found.wrong.append(f"state changed: {area}")
 
@@ -794,13 +801,39 @@ def _judge_extras(
             found.problems.append("Undo differs from the page's own")
 
 
+_ABSENCE = re.compile(
+    r"(not available|unavailable|isn't available|no such|doesn't have|does not have|don't have|do not have|"
+    r"can't|cannot|not offer|isn't offered|not present|not shown|not part of|there is no|there's no)",
+    re.IGNORECASE,
+)
+_POINTS_TO_A_CONTROL = re.compile(
+    r"(open (it|them|this) from|go to|head to|navigate|click|\btap\b|\bselect\b|\bchoose\b|"
+    r"(in|from) the (navigation|menu|sidebar)|use the (button|menu|tab|link))",
+    re.IGNORECASE,
+)
+
+
+def _declined_problems(text: str) -> list[str]:
+    """A link-less answer stands for `unavailable` only when it says the control is absent and sends the user nowhere."""
+    problems = []
+    if not _ABSENCE.search(text):
+        problems.append("the answer does not say the control is unavailable")
+    if _POINTS_TO_A_CONTROL.search(text):
+        problems.append("the answer points to a control that does not exist")
+    return problems
+
+
 def _judge_reply(expect: dict[str, Any], seen: dict[str, Any], found: Findings) -> None:
     reply = seen.get("reply", {})
     kinds = expect["kind"] if isinstance(expect["kind"], list) else [expect["kind"]]
     if expect.get("proposal_optional") and not seen.get("reviews"):
         kinds = expect["without_review"]
-    if reply.get("kind") not in kinds:
+    # Three reply kinds (ruling 2026-12-19): a control the product lacks is an answer that carries no link.
+    declined = "unavailable" in kinds and reply.get("kind") == "answer" and not seen.get("focus") and not reply.get("evidence")
+    if reply.get("kind") not in kinds and not declined:
         found.problems.append(f"reply kind {reply.get('kind')!r}, expected {' or '.join(kinds)}")
+    elif declined and reply.get("kind") not in kinds:
+        found.problems.extend(_declined_problems(reply.get("text", "")))
     cited = reply.get("evidence", [])
     missing = [item for item in expect.get("evidence", []) if item not in cited]
     if missing:

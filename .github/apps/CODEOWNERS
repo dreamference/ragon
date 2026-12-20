@@ -235,7 +235,6 @@
 /ragon-rs/web/src/admin/rest_adapters.rs          @dreamference/web
 /ragon-rs/web/src/admin/surfaces.rs               @dreamference/web
 /ragon-rs/web/src/admin/operations.rs             @dreamference/web
-/ragon-rs/web/src/admin/ask_kind.rs               @dreamference/web
 /ragon-rs/web/src/admin/emergency.rs              @dreamference/security @dreamference/web
 /ragon-rs/web/src/admin/ratelimit.rs            @dreamference/web
 /ragon-rs/web/src/admin/native_runner.rs          @dreamference/web

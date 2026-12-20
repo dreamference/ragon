@@ -20,7 +20,6 @@ pub mod alerts;
 pub mod ask;
 mod arrival;
 pub mod ask_actions;
-pub mod ask_kind;
 pub mod ask_pages;
 mod audit;
 pub mod emergency;
@@ -1816,23 +1815,10 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
         if let Some(review) = &review {
             reply.body["review"] = review.wire();
         }
-        // A second change the same words ask for (row 73): its own review, shown once the first has ended.
-        let next = review.as_ref().and(reply.then.clone()).map(|proposed| ask::Review {
-            id: format!("rv-{}", crate::auth::random_hex(16)),
-            expires_at: now + ask::REVIEW_LIFETIME_S,
-            user_id: caller.user_id.clone(),
-            node: proposed.node,
-            action: proposed.action,
-            inputs: proposed.inputs,
-            words: question.words.clone(),
-        });
-        if let Some(next) = &next {
-            reply.body["then"] = next.wire();
-        }
         // Kept as the object the model writes, so later answers keep its shape (citations, `go`, `propose`).
         if let Some(said) = kept {
             let nodes_view = (question.page == "nodes").then_some(question.node.as_str());
-            server.admin.conversations.remember_in_view(&session, &question.words, &said, review, next, nodes_view);
+            server.admin.conversations.remember_in_view(&session, &question.words, &said, review, nodes_view);
         }
     }
     reply

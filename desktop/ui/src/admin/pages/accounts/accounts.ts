@@ -253,25 +253,21 @@ const ACCOUNTS_PICK_LISTS = [
 
 /** Reads the authoritative primary's Accounts snapshot through `node` and refreshes host pick lists. */
 export async function loadAccounts(transport: AdminTransport, node: string): Promise<AccountsSnapshot | undefined> {
-  // The pick lists are read beside the page's own reads, not after them: on a node switch the rows are drawn
-  // once both are in, without one round of reads waiting for the other (Ask conformance row 73: the group row
-  // came after the driver's 15 s on three browser tries).
-  const fetchPicks = transport.fetchPicks?.bind(transport);
-  const picks = fetchPicks ? Promise.all(ACCOUNTS_PICK_LISTS.map(list => fetchPicks(node, list).catch(() => []))) : undefined;
-  const keys = fetchPicks ? fetchPicks(node, "node.user.keys").then(() => true, () => false) : undefined;
-  const [[userFields, inviteFields, groupFields]] = await Promise.all([
-    Promise.all([
-      transport.read(node, "node.user.list", { sessions: true }),
-      transport.read(node, "node.user.invites", {}),
-      transport.read(node, "node.group.list", {}),
-    ]),
-    picks,
+  const [userFields, inviteFields, groupFields] = await Promise.all([
+    transport.read(node, "node.user.list", { sessions: true }),
+    transport.read(node, "node.user.invites", {}),
+    transport.read(node, "node.group.list", {}),
   ]);
   const snapshot = parseAccountsSnapshot(userFields, inviteFields, groupFields);
   if (!snapshot) return undefined;
-  if (keys && !snapshot.keysUnavailable && !await keys) {
-    snapshot.keysUnavailable = true;
-    snapshot.keys = [];
+  if (transport.fetchPicks) {
+    await Promise.all(ACCOUNTS_PICK_LISTS.map(list => transport.fetchPicks!(node, list).catch(() => [])));
+    if (!snapshot.keysUnavailable) {
+      await transport.fetchPicks(node, "node.user.keys").catch(() => {
+        snapshot.keysUnavailable = true;
+        snapshot.keys = [];
+      });
+    }
   }
   return snapshot;
 }

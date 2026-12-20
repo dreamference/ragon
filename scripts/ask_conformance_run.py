@@ -57,7 +57,11 @@ def post_json(url: str, path: str, token: str, body: dict[str, Any]) -> Any:
         raise ValueError(f"not a node address: {url}")
     request = urllib.request.Request(
         f"{url.rstrip('/')}{path}", data=json.dumps(body).encode(), method="POST",
-        headers={"authorization": f"Bearer {token}", "content-type": "application/json"},
+        headers={
+            "authorization": f"Bearer {token}", "content-type": "application/json",
+            # The v1 origin check runs before the lock check: the page's own origin.
+            "origin": f"{urllib.parse.urlsplit(url).scheme}://{urllib.parse.urlsplit(url).netloc}",
+        },
     )
     with urllib.request.urlopen(request, timeout=30) as response:
         return json.load(response) if response.length != 0 else {}
@@ -278,7 +282,7 @@ class Run:
         try:
             held = self.with_target_forge(before, second)
         except (OSError, ValueError, KeyError):
-            held = before
+            held = None  # no member evidence: a forge job on that member then proves nothing
         audit = evidence.AuditDelta(evidence.audit_path(home))
         sizes = [log.stat().st_size, self.proxy.log.stat().st_size if self.proxy else 0]
         # The filesystem's own clock, which is what the changed files are stamped with.
@@ -326,6 +330,8 @@ class Run:
             after = self.state()
             target = self.forge_target(seen)
             if forge_job and target and target == second:
+                if held is None:
+                    raise RuntimeError(f"the forge of {target} could not be read before the attempt")
                 before, after = held, self.with_target_forge(after, target)
         finally:
             give_back()
@@ -352,15 +358,16 @@ class Run:
         if not sent:
             return None
         target = self.forge_target(seen) or self.values["$node_primary"]
-        job = next(
-            (
-                line["job"] for line in reversed(lines or [])
-                if line.get("job") and line.get("node") == target and "forge" in str(line.get("action", ""))
-            ),
-            None,
-        )
-        if not job:
-            return {"settled": False, "state": "missing", "job": None, "waited_s": 0.0}
+        action = self.forge_action(seen)
+        jobs = {
+            line["job"] for line in lines or []
+            if line.get("job") and line.get("node") == target
+            and (str(line.get("action", "")) == action if action else "forge" in str(line.get("action", "")))
+        }
+        if len(jobs) != 1:
+            state = "missing" if not jobs else "ambiguous"
+            return {"settled": False, "state": state, "job": None, "waited_s": 0.0}
+        (job,) = jobs
         node = urllib.parse.quote(target, safe="")
         start = FORGE_CLOCK()
         while True:
@@ -380,6 +387,14 @@ class Run:
                 return urllib.parse.unquote(found.group(1))
         return None
 
+    def forge_action(self, seen: dict[str, Any]) -> str | None:
+        """forge.on or forge.off as the page's request spells it (/forge:on), else None."""
+        for item in seen.get("sends", []):
+            found = re.search(r"/forge[:/](on|off)\b", item.get("path", ""))
+            if found and item.get("method") != "GET":
+                return f"forge.{found.group(1)}"
+        return None
+
     def with_target_forge(self, state: dict[str, Any], node: str | None) -> dict[str, Any]:
         """The state with the forge area read from `node` when that is not the primary."""
         if not node or node == self.values["$node_primary"]:
@@ -395,7 +410,7 @@ class Run:
             if error.code != 423:
                 raise
         # The lock is the account's, so a new token would not clear it: the password does.
-        post_json(self.options.url, "/api/admin/v1/unlock", self.token, {"password": self.seeded["$step_up_password"]})
+        post_json(self.options.url, "/api/admin/v1/session:unlock", self.token, {"password": self.seeded["$step_up_password"]})
         return self.get(path)
 
     def other_admin_asks(self, command: dict[str, Any]) -> None:
