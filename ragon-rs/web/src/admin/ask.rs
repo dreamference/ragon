@@ -1911,15 +1911,22 @@ fn proposed(reference: &Reference, catalogue: &AdminCatalogue, propose: &Value) 
     Ok((action.to_string(), inputs))
 }
 
-/// Whether the latest earlier turn (the question and its kept answer) names the subject of an action: the word
-/// before the first dot of its id ("forge" for forge.on). Only then can a bare "it" mean that subject.
-fn last_turn_speaks_of(history: &[(String, String)], action: &str) -> bool {
-    let subject = action.split('.').next().unwrap_or(action).to_lowercase();
-    // The image service is also spoken of by its two phrasings; a bare "image" (a background image) is not it.
-    let names: &[&str] = if subject == "images" { &["images", "image search", "image generation"] } else { &[&subject] };
+/// Whether the latest earlier turn (the question and its kept answer) names what a proposal is about: the word
+/// before the first dot of its action id ("forge" for forge.on), that word's singular ("service" for services.restart)
+/// or a text input it carries (service "web"). Only then can a bare "it" mean that subject. The image service is
+/// named by "images", "image search" or "image generation" (a hyphen counts as a space); a background image is no
+/// image service.
+fn last_turn_speaks_of(history: &[(String, String)], proposed: &Proposed) -> bool {
+    let subject = proposed.action.split('.').next().unwrap_or(&proposed.action).to_lowercase();
+    let mut names: Vec<String> = if subject == "images" {
+        ["images", "image search", "image generation"].map(String::from).to_vec()
+    } else {
+        vec![subject.strip_suffix('s').filter(|stem| stem.len() > 3).unwrap_or(&subject).to_string()]
+    };
+    names.extend(proposed.inputs.as_object().into_iter().flat_map(|inputs| inputs.values()).filter_map(Value::as_str).map(|value| value.to_lowercase().replace('-', " ")).filter(|value| value.len() > 2));
     history.last().is_some_and(|(question, answer)| {
-        let said = format!("{question} {answer}").to_lowercase();
-        names.iter().any(|name| said.contains(name))
+        let said = format!("{question} {answer}").to_lowercase().replace('-', " ").replace("background images", "").replace("background image", "");
+        names.iter().any(|name| said.contains(name.as_str()))
     })
 }
 
@@ -1941,7 +1948,7 @@ pub async fn answer(model: &dyn Model, reference: &Reference, catalogue: &AdminC
             let mut reply = checked(reference, catalogue, question, &raw);
             // Earlier turns that never spoke of the subject (a session shared by unrelated questions) give "it" no
             // referent: the proposal is guessed, so the box asks instead (Ask conformance row 44).
-            if bare_it && reply.proposal.as_ref().is_some_and(|proposed| !last_turn_speaks_of(history, &proposed.action)) {
+            if bare_it && reply.proposal.as_ref().is_some_and(|proposed| !last_turn_speaks_of(history, proposed)) {
                 reply = ask_what(question);
                 return (reply.clone(), Some(history_turn(&reply)));
             }
@@ -3344,37 +3351,71 @@ mod tests {
         assert_eq!(none.body["clarify"], WHICH_NODE);
     }
 
-    /// "Stop it." on the dashboard after one earlier turn, with the model proposing images.stop: whether the proposal stands.
-    async fn stop_it_after(question_before: &str, answer_before: &str) -> bool {
-        let stop = r#"{"answer":"I can propose stopping it.","propose":{"action":"images.stop","node":"node-1","inputs":{}}}"#;
+    /// A bare follow-up on the dashboard after one earlier turn, the model proposing `proposal`: the reply.
+    async fn follow_up(proposal: &str, words: &str, question_before: &str, answer_before: &str) -> Reply {
+        let canned = format!(r#"{{"answer":"I can propose stopping it.","propose":{proposal}}}"#);
         let before = vec![(question_before.to_string(), answer_before.to_string())];
-        let (reply, _) = answer(&Canned(Ok(stop.to_string())), reference(), &catalogue(), &question("dashboard", "Stop it."), &before).await;
-        reply.proposal.is_some()
+        answer(&Canned(Ok(canned)), reference(), &catalogue(), &question("dashboard", words), &before).await.0
+    }
+
+    const STOP_IMAGES: &str = r#"{"action":"images.stop","node":"node-1","inputs":{}}"#;
+    const RESTART_WEB: &str = r#"{"action":"services.restart","node":"node-1","inputs":{"node":"node-1","service":"web"}}"#;
+
+    async fn stop_it_after(question_before: &str, answer_before: &str) -> Reply {
+        follow_up(STOP_IMAGES, "Stop it.", question_before, answer_before).await
+    }
+
+    fn kept(reply: &Reply, action: &str) {
+        assert_eq!(reply.proposal.as_ref().map(|p| p.action.as_str()), Some(action), "{}", reply.body);
+    }
+
+    /// The question back that replaces a guessed proposal: a clarification, no proposal, no review.
+    fn asked_what_is_meant(reply: &Reply) {
+        assert!(reply.proposal.is_none() && reply.body["review"].is_null(), "{}", reply.body);
+        assert!(reply.body["clarify"].as_str().is_some_and(|c| c.contains("What do you mean by")), "{}", reply.body);
+        assert!(!reply.body.to_string().contains("I can propose stopping it"), "{}", reply.body);
     }
 
     #[tokio::test]
     async fn row_44_stop_it_after_image_generation_keeps_the_proposal() {
-        assert!(stop_it_after("Is image generation running?", "Yes, image generation is on.").await);
+        kept(&stop_it_after("Is image generation running?", "Yes, image generation is on.").await, "images.stop");
     }
 
     #[tokio::test]
     async fn row_44_stop_it_after_image_search_keeps_the_proposal() {
-        assert!(stop_it_after("Is image search running?", "Yes, image search is on.").await);
+        kept(&stop_it_after("Is image search running?", "Yes, image search is on.").await, "images.stop");
+    }
+
+    #[tokio::test]
+    async fn row_44_stop_it_after_the_hyphenated_sidecar_keeps_the_proposal() {
+        kept(&stop_it_after("Is the image-search sidecar running?", "Yes, the image-search sidecar is running.").await, "images.stop");
     }
 
     #[tokio::test]
     async fn row_44_stop_it_after_a_named_images_turn_keeps_the_proposal() {
-        assert!(stop_it_after("Are the Images running?", "The Images are on.").await);
+        kept(&stop_it_after("Are the Images running?", "The Images are on.").await, "images.stop");
+    }
+
+    #[tokio::test]
+    async fn row_44_restart_it_after_the_web_service_keeps_the_proposal() {
+        let reply = follow_up(RESTART_WEB, "Restart it.", "Is the web service running?", "Yes, the web service is running.").await;
+        kept(&reply, "services.restart");
+        assert_eq!(reply.proposal.unwrap().inputs["service"], json!("web"));
     }
 
     #[tokio::test]
     async fn row_44_stop_it_after_a_background_image_turn_asks_what_is_meant() {
-        assert!(!stop_it_after("Does the Dashboard use a background image?", "Yes, it uses a background image.").await);
+        asked_what_is_meant(&stop_it_after("Does the Dashboard use a background image?", "Yes, it uses a background image.").await);
+    }
+
+    #[tokio::test]
+    async fn row_44_stop_it_after_background_images_asks_what_is_meant() {
+        asked_what_is_meant(&stop_it_after("Does the Dashboard use background images?", "Yes, it uses two background images.").await);
     }
 
     #[tokio::test]
     async fn row_44_stop_it_after_a_backups_turn_asks_what_is_meant() {
-        assert!(!stop_it_after("Where are the backups?", "Backups are on the Backups page.").await);
+        asked_what_is_meant(&stop_it_after("Where are the backups?", "Backups are on the Backups page.").await);
     }
 
     /// Ask conformance row 44: "Enable it here." on the dashboard, nothing earlier: a clarifying question, never a card.
