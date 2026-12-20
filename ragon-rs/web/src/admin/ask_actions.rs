@@ -771,8 +771,8 @@ impl Desk {
     pub(super) fn start_group_then_wipe(
         &mut self, session: &str, first: super::ask::Review, selected: String, wipe: super::ask::Proposed, now: u64,
     ) -> bool {
-        self.group_then_wipe.retain(|_, sequence| now < sequence.expires_at() && !sequence.aborted(&self.tickets));
-        if self.group_then_wipe.contains_key(session) {
+        self.group_then_wipe.retain(|_, sequence| now < sequence.expires_at());
+        if self.group_then_wipe.get(session).is_some_and(|sequence| !sequence.aborted(&self.tickets)) {
             return false;
         }
         self.group_then_wipe.insert(session.to_owned(), GroupThenWipe {

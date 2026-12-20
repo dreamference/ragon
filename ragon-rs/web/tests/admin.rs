@@ -4002,6 +4002,9 @@ async fn row_73_burned_first_ticket_allows_discard_but_never_advances() {
     assert_eq!(json_of(&body)["refused"], "ask_stale");
     assert_eq!(runs(&env), before);
     env.server.admin.set_parts(|parts| parts.fleet = fleet);
+    // Opening a review in another session must leave this session's discard acknowledgment available.
+    let other = ask(group_then(ROW_73)).as_token(BO);
+    assert_eq!(send(&env, &other).await.0, StatusCode::OK);
     let (_, body) = send(&env, &Spec::post("v1/assistant/reviews:cancel", json!({ "ticket": id }))).await;
     assert_eq!(json_of(&body)["cancelled"], true);
     assert!(env.server.admin.conversations.open_review(&session_key(ANA), "u1", env.server.admin.clock.now()).is_none());
