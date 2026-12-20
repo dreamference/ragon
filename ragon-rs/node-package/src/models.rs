@@ -355,6 +355,19 @@ mod tests {
         assert!(s.join(".incoming/whisper/small.bin").is_file());
         std::fs::remove_dir_all(s).unwrap();
     }
+
+    #[test]
+    fn a_stale_rollback_folder_without_a_journal_is_replaced_by_the_next_apply() {
+        let s = store();
+        std::fs::create_dir_all(s.join(".rollback")).unwrap();
+        std::fs::write(s.join(".rollback/leftover"), b"x").unwrap();
+        assert!(!pending(&s));
+        apply(&s, &incoming()).unwrap();
+        assert!(!s.join(".rollback/leftover").exists());
+        assert!(pending(&s));
+        assert_eq!(rollback(&s).unwrap(), 1);
+        std::fs::remove_dir_all(s).unwrap();
+    }
 }
 
 #[cfg(test)]
