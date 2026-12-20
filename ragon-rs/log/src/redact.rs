@@ -325,8 +325,12 @@ impl Redactor {
             .collect()
     }
 
-    /// Runs every replacement of §7.4 rule 3, in order. `scrub_addrs` is true above `debug`.
-    pub fn redact(&self, text: &str, scrub_addrs: bool) -> String {
+    /// Whether credential masking changes the raw text, even if it already contains a marker.
+    pub fn masks_secret(&self, text: &str) -> bool {
+        self.mask_secrets(text) != text
+    }
+
+    fn mask_secrets(&self, text: &str) -> String {
         let mut s = self.key_block.replace_all(text, "[key]").into_owned();
         s = self.auth_header.replace_all(&s, SECRET).into_owned();
         s = self.bearer.replace_all(&s, SECRET).into_owned();
@@ -360,6 +364,12 @@ impl Redactor {
                 if secret_like(&c[1]) { format!("\"{}\"{}\"{SECRET}\"", &c[1], &c[2]) } else { c[0].to_string() }
             })
             .into_owned();
+        s
+    }
+
+    /// Runs every replacement of §7.4 rule 3, in order. `scrub_addrs` is true above `debug`.
+    pub fn redact(&self, text: &str, scrub_addrs: bool) -> String {
+        let mut s = self.mask_secrets(text);
         s = self.url.replace_all(&s, |c: &Captures| Self::url_kept(&c[0])).into_owned();
         s = self.email.replace_all(&s, "[email]").into_owned();
         s = self.names(&s);
