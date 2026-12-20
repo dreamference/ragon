@@ -427,6 +427,7 @@
 /tests/test_accounts_control_watch.py         @dreamference/nodes @dreamference/security
 /tests/test_accounts_browser_password.py        @dreamference/nodes @dreamference/security
 /tests/test_accounts_service_start.py          @dreamference/nodes
+/tests/test_accounts_gate_real.py             @dreamference/nodes @dreamference/security
 /tests/enterprise_certificates.py                  @dreamference/nodes @dreamference/security
 /tests/enterprise_fake_provider.py                 @dreamference/nodes @dreamference/security
 /tests/test_accounts_enterprise.py                 @dreamference/nodes @dreamference/security

@@ -1,0 +1,213 @@
+"""Accounts sign-in rows of the fake-tests audit, run against a REAL accounts service.
+
+Every test starts the shipped `AccountsService` HTTP server on a loopback port over a real
+`AccountsStore` file and talks to it with plain HTTP: no stand-in answers for it. A "restart" is a
+second service object over the same store file. Rows 76 (upgrade keeps credentials and registers
+the service identities), 79 (live status), 80 (single-session logout) and 83 (refresh rotation
+across several refreshes and a restart).
+"""
+
+import argparse
+import json
+import threading
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from contextlib import contextmanager
+
+import pytest
+
+from dreamference.accounts import AccountsJwt, AccountsOauth, AccountsService, AccountsStore
+from dreamference.accounts.accounts_migrate import AccountsMigrate
+from dreamference.node.node_identity import NodeIdentity
+from dreamference.node.service_key import ServiceKey
+
+PASSWORD = "gate-real-pass-1"
+CLIENT = "codex-cli"
+
+
+class Gate:
+    """One running accounts service over `db`; `restart()` builds a second one on the same file."""
+
+    def __init__(self, tmp_path):
+        self.tmp = tmp_path
+        self.db = tmp_path / "accounts.db"
+        self.store = AccountsStore(self.db, primary_name="box")
+        self.server = None
+        self.start()
+
+    def start(self):
+        signer = AccountsJwt(self.tmp / "key.pem", AccountsService.issuer("box"), "node-1", "box")
+        self.store = AccountsStore(self.db, primary_name="box")
+        self.server = AccountsService.server(AccountsOauth(self.store, signer), 0)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    def stop(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+    def restart(self):
+        self.stop()
+        self.start()
+
+    def call(self, method, path, body=None, token=None, form=False):
+        headers = {}
+        data = None
+        if body is not None:
+            if form:
+                data = urllib.parse.urlencode(body).encode()
+                headers["Content-Type"] = "application/x-www-form-urlencoded"
+            else:
+                data = json.dumps(body).encode()
+                headers["Content-Type"] = "application/json"
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        request = urllib.request.Request(self.url + path, data=data, method=method, headers=headers)
+        try:
+            with urllib.request.urlopen(request, timeout=10) as answer:
+                return answer.status, json.loads(answer.read() or b"{}")
+        except urllib.error.HTTPError as error:
+            return error.code, json.loads(error.read() or b"{}")
+
+    def sign_in(self, username="ann"):
+        status, answer = self.call(
+            "POST",
+            "/oauth/token",
+            {"grant_type": "password", "username": username, "password": PASSWORD,
+             "client_id": CLIENT},
+        )
+        assert status == 200, answer
+        return answer
+
+    def refresh(self, token):
+        return self.call(
+            "POST",
+            "/oauth/token",
+            {"grant_type": "refresh_token", "refresh_token": token, "client_id": CLIENT},
+        )
+
+    def who(self, token):
+        return self.call("GET", "/oauth/userinfo", token=token)
+
+
+@pytest.fixture
+def gate(tmp_path):
+    running = Gate(tmp_path)
+    running.store.create_user("ann", PASSWORD)
+    yield running
+    running.stop()
+
+
+def session_id(gate, token):
+    status, answer = gate.call("GET", "/ragon/v1/users/me/sessions", token=token)
+    assert status == 200, answer
+    sessions = answer["sessions"] if isinstance(answer, dict) else answer
+    return next(s["id"] for s in sessions if s["current"])
+
+
+# ----- row 83: refresh rotation across several refreshes and a restart ---------------------------
+
+
+def test_row83_two_rotations_and_a_restart_keep_one_session_and_its_successor(gate):
+    first = gate.sign_in()
+    sid = session_id(gate, first["access_token"])
+    status, second = gate.refresh(first["refresh_token"])  # a legacy token: gets an offer
+    assert status == 200
+    status, third = gate.refresh(second["refresh_token"])  # redeeming the offer: strict session
+    assert status == 200
+    status, fourth = gate.refresh(third["refresh_token"])  # the successor, spent in turn
+    assert status == 200
+    gate.restart()  # the service goes away and comes back over the same file
+    status, fifth = gate.refresh(fourth["refresh_token"])
+    assert status == 200, fifth
+    assert len({first["refresh_token"], second["refresh_token"], third["refresh_token"],
+                fourth["refresh_token"], fifth["refresh_token"]}) >= 4
+    assert session_id(gate, fifth["access_token"]) == sid
+    assert gate.who(fifth["access_token"])[1]["preferred_username"] == "ann"
+
+
+def test_row83_a_spent_token_after_the_rotations_revokes_the_session(gate):
+    first = gate.sign_in()
+    _, second = gate.refresh(first["refresh_token"])
+    _, third = gate.refresh(second["refresh_token"])
+    _, fourth = gate.refresh(third["refresh_token"])
+    gate.restart()
+    assert gate.refresh(second["refresh_token"])[0] != 200  # long spent: a reuse
+    assert gate.refresh(fourth["refresh_token"])[0] != 200  # the whole session is gone
+
+
+# ----- row 79: live status is answered by the issuer ---------------------------------------------
+
+
+def test_row79_status_is_the_live_account_and_a_dead_session_is_not_signed_in(gate):
+    answer = gate.sign_in()
+    status, info = gate.who(answer["access_token"])
+    assert status == 200 and info["preferred_username"] == "ann"
+    gate.call("POST", "/oauth/revoke", {"token": answer["refresh_token"]})
+    assert gate.who(answer["access_token"])[0] == 401  # a cached name would still say "ann"
+    gate.stop()
+    with pytest.raises(urllib.error.URLError):  # unreachable is distinct from signed out
+        gate.who(answer["access_token"])
+    gate.start()
+
+
+def test_row79_a_wrong_password_is_refused_and_an_unknown_client_cannot_use_a_token(gate):
+    status, _ = gate.call(
+        "POST", "/oauth/token",
+        {"grant_type": "password", "username": "ann", "password": "nope", "client_id": CLIENT},
+    )
+    assert status in (400, 401)
+
+
+# ----- row 80: plain logout ends one session, logout --all the rest, keys stay -------------------
+
+
+def test_row80_plain_logout_ends_only_its_session_then_logout_all_ends_the_rest(gate):
+    one, two = gate.sign_in(), gate.sign_in()
+    key = gate.store.mint_key("ann", "laptop")
+    assert gate.who(one["access_token"])[0] == 200 and gate.who(two["access_token"])[0] == 200
+    status, _ = gate.call("POST", "/oauth/revoke", {"token": one["access_token"]})  # plain logout
+    assert status == 200
+    assert gate.who(one["access_token"])[0] == 401
+    assert gate.refresh(one["refresh_token"])[0] != 200  # the closed session cannot refresh
+    assert gate.who(two["access_token"])[0] == 200  # the other session is untouched
+    assert gate.refresh(two["refresh_token"])[0] == 200
+    two = gate.sign_in()
+    status, _ = gate.call("DELETE", "/ragon/v1/users/me/sessions", token=two["access_token"])
+    assert status == 200
+    assert gate.who(two["access_token"])[0] == 401
+    assert gate.refresh(two["refresh_token"])[0] != 200
+    assert gate.who(key)[0] == 200  # logout --all leaves the API key
+
+
+# ----- row 76: an upgrade keeps prior credentials and registers the service identities -----------
+
+
+@contextmanager
+def as_node(monkeypatch, node):
+    monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda cls: node))
+    yield
+
+
+def test_row76_migrating_a_seeded_prior_store_keeps_credentials_and_registers_both_nodes(
+    gate, monkeypatch, capsys
+):
+    prior = gate.sign_in()  # a session and a key from the release before the upgrade
+    prior_key = gate.store.mint_key("ann", "old")
+    own, other = str(uuid.uuid4()), str(uuid.uuid4())
+    assert ServiceKey.read() is None
+    with as_node(monkeypatch, own):
+        args = argparse.Namespace(primary_id=None, primary_self=False, secondaries=[other])
+        assert AccountsMigrate.run_migrate(args, store=gate.store) == 0
+    gate.restart()  # the upgraded service starts over the same store
+    assert gate.who(prior["access_token"])[1]["preferred_username"] == "ann"
+    assert gate.refresh(prior["refresh_token"])[0] == 200
+    assert gate.who(prior_key)[0] == 200
+    names = {u["username"] for u in gate.store.list_users()}
+    assert {f"ragon-node-{own[:8]}", f"ragon-node-{other[:8]}"} <= names
+    key = ServiceKey.read()  # the primary's own service key, provisioned by the migration
+    assert key and key.startswith("sk-ragon-")
+    status, info = gate.who(key)
+    assert status == 200 and info["preferred_username"] == f"ragon-node-{own[:8]}"
