@@ -12,6 +12,7 @@ only on the node. The server binds loopback only and sends nothing out.
 """
 
 import json
+import os
 import socket
 import sys
 import threading
@@ -232,7 +233,11 @@ def main(argv: list[str]) -> int:
         # One LaunchDaemon, two ports: the embedder runs beside the 8768 service it feeds.
         from dreamference.chat import image_search_service
 
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+        def embed() -> None:
+            server.serve_forever()
+            os._exit(1)  # the embedder died: exit so launchd restarts the whole daemon
+
+        threading.Thread(target=embed, daemon=True).start()
         try:
             image_search_service.serve(int(options[IMAGE_SEARCH_OPTION]))
         except KeyboardInterrupt:

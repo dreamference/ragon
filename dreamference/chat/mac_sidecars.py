@@ -64,7 +64,7 @@ RUNNING_MARKER: Final[str] = "running"
 
 
 def _answers(port: int) -> bool:
-    """True when the service on the loopback `port` answers its health route with any status."""
+    """True when the service on the loopback `port` answers an HTTP GET with any status."""
     url = f"http://127.0.0.1:{port}{image_search_service.HEALTH_PATH}"
     try:
         with urllib.request.urlopen(url, timeout=3):
@@ -73,6 +73,13 @@ def _answers(port: int) -> bool:
         return True
     except OSError:
         return False
+
+
+def _images_health(text: str, probe: Callable[[int], bool] | None) -> str:
+    """`text`, or `degraded` when either port of the one Image-search daemon is silent."""
+    check = probe or _answers
+    dead = [p for p in (IMAGES_PORT, image_search_service.SERVICE_PORT) if not check(p)]
+    return f"degraded (port {', '.join(map(str, dead))} not answering)" if dead else text
 
 
 def _label(name: str) -> str:
@@ -305,8 +312,7 @@ class MacSidecars:
                 text = "absent"
             elif state.running:
                 text = f"running (pid {state.pid})" if state.pid else "running"
-                if name == IMAGES and not (probe or _answers)(image_search_service.SERVICE_PORT):
-                    text += f", port {image_search_service.SERVICE_PORT} not answering"
+                text = _images_health(text, probe) if name == IMAGES else text
             else:
                 text = "stopped"
             if state.loaded and state.last_exit not in (None, 0):
