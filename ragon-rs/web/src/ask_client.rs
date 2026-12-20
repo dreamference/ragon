@@ -108,7 +108,7 @@ pub async fn sign_in_with(state: &Path, port: u16, bridge: bool) -> Result<Strin
 /// Signs in as a messenger group's answers-only link (`profile=answers`): the websocket, held to
 /// the policy's `answersOnly` profile, and no other route.
 pub async fn sign_in_answers(state: &Path, port: u16) -> Result<String, String> {
-    sign_in_profile(state, port, "&profile=answers").await
+    sign_in_profile(state, port, "&bridge=1&profile=answers").await
 }
 
 async fn sign_in_profile(state: &Path, port: u16, suffix: &str) -> Result<String, String> {

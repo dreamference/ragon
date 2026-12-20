@@ -668,22 +668,6 @@ pub async fn run_cli_with_browse_supervised(
             eprintln!("{}", crate::groups::NO_GROUP_LINE);
             1
         }
-        Some("wechat") => match args.get(1).map(String::as_str) {
-            Some("setup") => wechat_setup(&dir, &environment.user_config()).await,
-            Some("users") => wechat_users(&dir),
-            Some("remove") => match args.get(2) {
-                Some(which) => wechat_remove(&dir, which),
-                None => {
-                    eprintln!("{USAGE}");
-                    2
-                }
-            },
-            Some("off") => wechat_off(&dir),
-            _ => {
-                eprintln!("{USAGE}");
-                2
-            }
-        },
         Some("wecom") => match (args.get(1).map(String::as_str), args.get(2).map(String::as_str), args.get(3)) {
             (Some("setup"), _, _) => wecom_setup(&dir, &environment.user_config()).await,
             (Some("users"), _, _) => wecom_users(&dir),
