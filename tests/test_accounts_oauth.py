@@ -4,6 +4,7 @@ import base64
 import hashlib
 import http.client
 import json
+import secrets
 import threading
 import urllib.parse
 
@@ -1236,3 +1237,51 @@ def test_users_list_is_admin_only_and_personal_usage_answers(oauth, users, store
 
     status, _, own_usage = call(oauth, "GET", "/ragon/v1/users/me/usage", bob)
     assert status == 200 and "usage" in own_usage
+
+
+def test_browser_password_lock_is_per_account_and_address(oauth, store, lines, monkeypatch):
+    now = [2_000_000_000]
+    monkeypatch.setattr("dreamference.accounts.accounts_store.time.time", lambda: now[0])
+    password, wrong = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
+    user = store.create_user("reader", password)
+    other = store.create_user("guest", password)
+    request = {"client_id": "ragon-web", "username": "reader", "password": password,
+               "browser_home": user["user_id"]}
+    source, neighbor = "192.168.1.2", "192.168.1.3"
+    assert oauth.password_grant(request, "unknown")[0] == 403
+    assert oauth.password_grant(request, "203.0.113.1")[0] == 403
+    cookie = oauth.password_grant(request, source)[2]["browser_cookie"]
+    for failure in range(1, 11):
+        status, headers, _ = oauth.password_grant({**request, "password": wrong}, source)
+        assert status == 400
+        wait = 900 if failure == 10 else 2 ** (failure - 1)
+        assert int(headers["Retry-After"]) == wait
+        assert oauth.password_grant(request, source)[0] == 400
+        if failure < 10:
+            now[0] += wait
+    assert oauth.password_grant(request, neighbor)[0] == 200
+    assert oauth.password_grant({**request, "username": "guest", "browser_home": other["user_id"]}, source)[0] == 200
+    assert store.browser_account(cookie) == user["user_id"]
+    now[0] += 899
+    assert oauth.password_grant(request, source)[1]["Retry-After"] == "1"
+    now[0] += 1
+    assert oauth.password_grant(request, source)[0] == 200
+    assert sum("event=signin" in line for line in lines) == 27
+    assert all(secret not in line for line in lines for secret in (password, wrong, cookie))
+
+
+def test_remembered_browser_uses_the_listed_revocable_password_session(oauth, store):
+    password = secrets.token_urlsafe(24)
+    user = store.create_user("reader", password)
+    grant = {"client_id": "ragon-web", "username": "reader", "password": password}
+    assert "browser_cookie" not in oauth.password_grant({**grant, "browser_home": "other"})[2]
+    status, _, body = oauth.password_grant({**grant, "browser_home": user["user_id"]})
+    cookie = body["browser_cookie"]
+    headers = {"authorization": f"Bearer {cookie}"}
+    assert status == 200 and oauth.handle("POST", "/oauth/browser/session", headers, b"")[2] == {"user_id": user["user_id"]}
+    sessions = call(oauth, "GET", "/ragon/v1/users/me/sessions", body["access_token"])[2]["sessions"]
+    device = next(session for session in sessions if session["current"])
+    assert device["machine"] == "Browser"
+    assert call(oauth, "DELETE", f"/ragon/v1/users/me/sessions/{device['id']}", body["access_token"])[0] == 200
+    assert oauth.handle("POST", "/oauth/browser/session", headers, b"")[0] == 401
+    assert len(store.sessions(user["user_id"])) == 1
