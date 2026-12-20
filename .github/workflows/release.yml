@@ -302,7 +302,10 @@ jobs:
     needs: [validate, build]
     permissions:
       contents: read
+      actions: read
     uses: ./.github/workflows/release-check-suites.yml
+    with:
+      version: ${{ inputs.version }}
 
   release:
     needs: [validate, build, mac-clients, suites]

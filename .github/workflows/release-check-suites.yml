@@ -12,10 +12,24 @@ name: Release check suites
 
 on:
   workflow_dispatch:
+    inputs:
+      version:
+        description: "The release under test; its build's artifacts are downloaded (run_id: that build's run)"
+        required: true
+        type: string
+      run_id:
+        description: "Run whose ragon-binaries artifact is tested (default: this run)"
+        required: false
+        type: string
   workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   suites:
@@ -24,6 +38,28 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # The candidate's own binaries, from this run's build, not whatever the node has installed.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ragon-binaries
+          path: ${{ runner.temp }}/candidate-dl
+          run-id: ${{ inputs.run_id || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: Unpack the candidate
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          target="$(uname -m)-unknown-linux-gnu"
+          mkdir -p "$RUNNER_TEMP/candidate"
+          gunzip -c "$RUNNER_TEMP/candidate-dl/ragon-$target.gz" > "$RUNNER_TEMP/candidate/ragon"
+          chmod +x "$RUNNER_TEMP/candidate/ragon"
+          {
+            echo "RAGON_CONFORM_RAGON=$RUNNER_TEMP/candidate/ragon"
+            echo "RAGON_T9_BINARY=$RUNNER_TEMP/candidate/ragon"
+            echo "RAGON_CANDIDATE_VERSION=$VERSION"
+          } >> "$GITHUB_ENV"
       - name: Env-gated suites, switched on
         run: python3 scripts/release_check_suites.py
   # A repository without the runner variable must not read as a pass: the gate says so and fails.
