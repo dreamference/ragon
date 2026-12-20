@@ -43,7 +43,7 @@ def test_every_step_passing_exits_zero_and_the_container_is_removed():
 
 
 def test_the_first_failing_step_stops_the_run_with_exit_one():
-    calls, run = recorder(fail_on="ragon logout")
+    calls, run = recorder(fail_on="user list")
     assert check.main(BASE, run, lambda line: None) == 1
     assert not any("ragon update" in c for c in calls)
     assert "docker rm -f" in calls[-1]
