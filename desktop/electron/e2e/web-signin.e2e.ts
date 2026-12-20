@@ -11,16 +11,21 @@
 // Environment:
 //   RAGON_WEB_SIGNIN_URL      the page (https://<node name>:3100/ or http://127.0.0.1:<port>/)
 //   RAGON_WEB_SIGNIN_DIR      folder with `admin-user`, `admin-pass`, `user-user`, `user-pass` (user-* optional)
+//   RAGON_WEB_SIGNIN_ENGINE   chromium (default), firefox or webkit: the release gate runs all three (ruling D4)
+//   RAGON_WEB_SIGNIN_VIEWPORT "phone" runs the same journeys at a phone-size viewport (390x844, touch)
 //   RAGON_WEB_SIGNIN_PENDING  while the feature has not landed: the row id; every test then must FAIL (strict,
 //                             `test.fail`), so the mark turns red the day the tests start passing and is removed
 //                             from the run command in the same change.
 // Not set: the file is skipped, as the release gate's E7 is; the unit suite never runs it.
 import fs from "node:fs";
 import path from "node:path";
-import { chromium, expect, test, type Browser, type BrowserContext, type Page } from "@playwright/test";
+import { chromium, firefox, webkit, expect, test, type Browser, type BrowserContext, type Page } from "@playwright/test";
 
 const url = process.env.RAGON_WEB_SIGNIN_URL ?? "";
 const dir = process.env.RAGON_WEB_SIGNIN_DIR ?? "";
+const engineName = process.env.RAGON_WEB_SIGNIN_ENGINE ?? "chromium";
+const phone = process.env.RAGON_WEB_SIGNIN_VIEWPORT === "phone";
+const engines = { chromium, firefox, webkit } as const;
 const pending = process.env.RAGON_WEB_SIGNIN_PENDING ?? "";
 test.skip(!url || !dir, "needs RAGON_WEB_SIGNIN_URL and RAGON_WEB_SIGNIN_DIR (the harness or the release check sets them)");
 test.beforeEach(() => {
@@ -40,7 +45,9 @@ function account(kind: "admin" | "user"): { name: string; password: string } | n
 
 let browser: Browser;
 test.beforeAll(async () => {
-  browser = await chromium.launch({ headless: true });
+  const engine = engines[engineName as keyof typeof engines];
+  if (!engine) throw new Error(`unknown RAGON_WEB_SIGNIN_ENGINE ${engineName}`);
+  browser = await engine.launch({ headless: true });
 });
 test.afterAll(async () => {
   await browser?.close();
@@ -50,7 +57,10 @@ const nameField = (page: Page) => page.getByLabel(/user ?name/i);
 const passwordField = (page: Page) => page.getByLabel(/^password/i);
 
 async function open(): Promise<{ context: BrowserContext; page: Page; seen: string[] }> {
-  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  const context = await browser.newContext({
+    ignoreHTTPSErrors: true,
+    ...(phone ? { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: engineName !== "firefox" } : {}),
+  });
   const page = await context.newPage();
   const seen: string[] = [];
   page.on("request", (request) => seen.push(request.url()));
@@ -145,7 +155,10 @@ test("8: signing out returns to the sign-in screen and the old session cookie is
   await page.getByText(who!.name).first().click();
   await page.getByRole("menuitem", { name: /sign out/i }).or(page.getByRole("button", { name: /sign out/i })).click();
   await expect(nameField(page)).toBeVisible({ timeout: 30_000 });
-  const replay = await browser.newContext({ ignoreHTTPSErrors: true });
+  const replay = await browser.newContext({
+    ignoreHTTPSErrors: true,
+    ...(phone ? { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: engineName !== "firefox" } : {}),
+  });
   await replay.addCookies(old);
   const answer = await replay.request.get(new URL("/api/auth/browser-session", url).toString());
   expect([401, 403, 404]).toContain(answer.status());
