@@ -5466,7 +5466,12 @@ class DreamferenceCLIController:
                     # On by default on every node (MONITORING O11); a failure does not fail the enable.
                     from dreamference.node.node_monitor_service import NodeMonitorService
 
-                    NodeMonitorService.setup()
+                    if not NodeMonitorService.setup():
+                        print(
+                            "⚠️ The node monitor is not running (ragon-node-monitor is not installed "
+                            "or systemd refused it); run `ragon update` or `ragon-admin codex build`, "
+                            "then `ragon-admin node enable` again."
+                        )
                 sys.exit(0 if enabled else 1)
             if args.node_command == _ARG_DISABLE:
                 disabled = NodeAdvertiser.disable()
