@@ -3,6 +3,8 @@
 import re
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 PAGES = ("sidecars", "windows-sidecars", "mac-sidecars")
 SPEC = (ROOT / "specs/DREAMFERENCE_RAGON_NODE_SIDECARS.md").read_text(encoding="utf-8")
@@ -55,7 +57,7 @@ def test_no_address_host_or_person_in_the_text() -> None:
 def test_planned_pages_render_links_to_the_shipped_node_instructions():
     from xml.etree import ElementTree
 
-    import markdown
+    markdown = pytest.importorskip("markdown")
 
     for page, target in (("mac-sidecars", "mac.md"), ("windows-sidecars", "windows.md")):
         paragraph = _text(page).split("\n\n")[1]
