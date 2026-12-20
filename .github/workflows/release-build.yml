@@ -465,13 +465,31 @@ jobs:
       # (ragon-rs/loop-guard), in the
       # export the build above left, with its profile, so nothing is compiled twice. Their
       # stand-ins for signal-cli, `ragon web`, the Bot API and the homeserver run on loopback.
-      - name: Test every ragon-rs crate
+      - name: Test every ragon-rs workspace member
         run: |
           cd "$HOME/.cache/dreamference/ragon-codex/src/codex-rs"
           CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
           CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
             ~/.cargo/bin/cargo test --release \
-            -p ragon-launcher -p ragon-test-home-macros -p ragon-web-server -p ragon-advise -p ragon-airgapped -p ragon-apps -p ragon-automations -p ragon-automations-cli -p ragon-automations-runner -p ragon-automations-sched -p ragon-browser -p ragon-chat -p ragon-delegate -p ragon-desk -p ragon-digest -p ragon-image-search -p ragon-log -p ragon-loop-guard -p ragon-masking -p ragon-model-transfer -p ragon-monitor -p ragon-names -p ragon-node-locator -p ragon-node-monitor -p ragon-node-package -p ragon-profile -p ragon-remote-node -p ragon-safegit -p ragon-search-service -p ragon-signal -p ragon-skills -p ragon-supervisor -p ragon-sync -p ragon-tools
+            -p ragon-launcher -p ragon-test-home-macros -p ragon-web-server -p ragon-advise -p ragon-airgapped -p ragon-apps -p ragon-browser -p ragon-chat -p ragon-delegate -p ragon-digest -p ragon-log -p ragon-loop-guard -p ragon-masking -p ragon-model-transfer -p ragon-monitor -p ragon-node-locator -p ragon-node-monitor -p ragon-node-package -p ragon-remote-node -p ragon-signal -p ragon-skills -p ragon-supervisor -p ragon-sync -p ragon-tools
+      # The ten ragon-rs crates that are not members of the exported Codex workspace (four with a
+      # workspace of their own, the two automations binaries, four standalone leaves) are tested from a
+      # scratch copy of the checkout in which ragon-rs/Cargo.toml (the launcher's package, not a
+      # workspace root) is gone, so each crate is its own root; the automations binaries run against the
+      # default stand-in of the agreed interface, as their test.sh does.
+      - name: Test the ragon-rs crates outside the Codex workspace
+        run: |
+          scratch="$RUNNER_TEMP/ragon-rs-solo"
+          rm -rf "$scratch"
+          mkdir -p "$scratch"
+          cp -r ragon-rs contracts "$scratch/"
+          rm "$scratch/ragon-rs/Cargo.toml"
+          export CARGO_TARGET_DIR="$scratch/target"
+          failed=""
+          for crate in automations automations-cli automations-runner automations-sched desk image-search names profile safegit search-service; do
+            ~/.cargo/bin/cargo test --release --no-fail-fast --manifest-path "$scratch/ragon-rs/$crate/Cargo.toml" || failed="$failed $crate"
+          done
+          test -z "$failed" || { echo "cargo test failed in:$failed"; exit 1; }
       - name: Package
         run: |
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"

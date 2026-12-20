@@ -190,24 +190,26 @@ def test_electron_is_fetched_once_before_any_desktop_test() -> None:
 
 
 def test_the_release_build_tests_every_ragon_rs_package() -> None:
-    """Audit row 45: a crate added under ragon-rs/ must join the release's `cargo test`, or this fails."""
+    """Audit row 45: every ragon-rs package is tested, a workspace member with `-p`, any other from its own manifest."""
     import tomllib
 
-    manifests = [
-        ROOT / "ragon-rs" / "Cargo.toml",
-        *sorted((ROOT / "ragon-rs").glob("*/Cargo.toml")),
-    ]
-    packages = {tomllib.loads(path.read_text())["package"]["name"] for path in manifests}
-    step = next(
-        step
-        for step in yaml.safe_load((WORKFLOWS / "release-build.yml").read_text())["jobs"]["ragon"][
-            "steps"
-        ]
-        if step.get("name") == "Test every ragon-rs crate"
-    )
-    selected = set(re.findall(r"-p (\S+)", step["run"]))
-    assert packages - selected == set(), "ragon-rs packages missing from the release's cargo test"
-    assert selected - packages == set(), "the release's cargo test names packages that do not exist"
+    manifests = [ROOT / "ragon-rs" / "Cargo.toml", *sorted((ROOT / "ragon-rs").glob("*/Cargo.toml"))]
+    packages = {tomllib.loads(path.read_text())["package"]["name"]: path for path in manifests}
+    steps = {
+        step["name"]: step["run"]
+        for step in yaml.safe_load((WORKFLOWS / "release-build.yml").read_text())["jobs"]["ragon"]["steps"]
+        if "run" in step
+    }
+    members = set(re.findall(r"-p (\S+)", steps["Test every ragon-rs workspace member"]))
+    loop = re.search(r"for crate in ([a-z0-9 -]+); do", steps["Test the ragon-rs crates outside the Codex workspace"])
+    assert loop is not None
+    solo = {f"ragon-{crate}" for crate in loop.group(1).split()}
+    assert members & solo == set(), "a package is in both the workspace run and the standalone run"
+    assert set(packages) - members - solo == set(), "ragon-rs packages missing from the release's cargo test"
+    assert (members | solo) - set(packages) == set(), "the release's cargo test names packages that do not exist"
+    # Cargo refuses `-p` for a package that declares a workspace of its own (it is excluded from the export's).
+    own_workspace = {name for name, path in packages.items() if "workspace" in tomllib.loads(path.read_text())}
+    assert own_workspace - {"ragon-launcher"} <= solo, "a crate with its own [workspace] cannot be selected with -p"
 
 
 def test_the_e2e_step_leaves_no_spec_a_reason_to_skip_but_the_gate_fixtures() -> None:
