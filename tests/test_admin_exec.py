@@ -3972,9 +3972,10 @@ def test_s06_swe_bench_status_succeeds_without_docker_binary_or_cli_probe(monkey
     ],
 )
 def test_the_messenger_pair_code_actions_are_greyed_on_a_real_node_not_run(action, inputs):
-    """The real `AdminRunner` has no handler for these: it greys them with the secret-output
-    reason and runs nothing. The Rust Admin tests answer 200 for `signal.pair-code` only to test
-    the step-up and confirm gates with a stand-in runner; this is the node's real answer."""
+    """The node greys pair-code actions because their output contains a secret.
+
+    The Rust Admin tests use a stand-in runner to exercise step-up and confirmation.
+    """
     from dreamference.admin.runner import SECRET_OUTPUT, AdminRunner
 
     assert action in SECRET_OUTPUT
