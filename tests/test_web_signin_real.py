@@ -79,7 +79,7 @@ class Client:
         status, data, cookies, headers = self.call(
             "POST",
             "/api/admin/v1/access/logins",
-            {"username": name, "password": password, "remember_device": True, **more},
+            {"username": name, "password": password, "create": False, **more},
         )
         if status != 200:
             return status, data, cookies, headers
@@ -163,6 +163,8 @@ def test_a_wrong_password_and_an_unknown_name_get_the_same_plain_message(world):
         error = json.loads(body)["error"]  # the request id differs per call: compare what a person reads
         return error["code"], error["message"]
 
+    # The credential refusal itself, not a validation error that any malformed request would get.
+    assert said(a[1])[0] == said(b[1])[0] == "invalid_grant", (a[1], b[1])
     assert said(a[1]) == said(b[1])
 
 
