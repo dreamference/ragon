@@ -281,7 +281,7 @@ def test_the_e2e_step_leaves_no_spec_a_reason_to_skip_but_the_gate_fixtures() ->
     assert run.index("RAGON_E2E_CHROME") < run.index("npm run e2e")
     exempt = re.search(r"grep -vE '([^']+)'", run)
     assert exempt is not None
-    fixture_specs = {"gate-signin", "node-pieces", "node-chat", "admin-entry"}
+    fixture_specs = {"gate-signin", "node-pieces", "node-chat", "admin-entry", "web-signin"}
     assert set(exempt.group(1).split("|")) == fixture_specs
     e2e = ROOT / "desktop" / "electron" / "e2e"
     admin = (e2e / "admin-entry.e2e.ts").read_text()
@@ -300,7 +300,13 @@ def test_the_e2e_step_leaves_no_spec_a_reason_to_skip_but_the_gate_fixtures() ->
 
 def test_desktop_release_runs_electron_tests_with_the_staged_launcher() -> None:
     steps = workflow("release-build.yml")["jobs"]["desktop"]["steps"]
-    step = next(s for s in steps if s.get("working-directory") == "desktop/electron" and "npm test" in s["run"])
-    assert step["env"]["RAGON_REAL_BIN"] == "${{ github.workspace }}/desktop/electron/resources/ragon"
+    step = next(
+        s
+        for s in steps
+        if s.get("working-directory") == "desktop/electron" and "npm test" in s["run"]
+    )
+    assert (
+        step["env"]["RAGON_REAL_BIN"] == "${{ github.workspace }}/desktop/electron/resources/ragon"
+    )
     lines = step["run"].splitlines()
     assert lines.index('test -x "$RAGON_REAL_BIN"') < lines.index("npm test")

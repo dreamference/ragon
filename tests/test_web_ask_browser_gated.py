@@ -30,7 +30,16 @@ def _node() -> str:
 
 def _chat(url: str, login: str, modules: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [_node(), str(ROOT / "scripts/qa/web_ask_chat_drive.mjs"), "--url", url, "--modules", modules, "--login", login],
+        [
+            _node(),
+            str(ROOT / "scripts/qa/web_ask_chat_drive.mjs"),
+            "--url",
+            url,
+            "--modules",
+            modules,
+            "--login",
+            login,
+        ],
         capture_output=True,
         text=True,
         timeout=900,
@@ -40,9 +49,14 @@ def _chat(url: str, login: str, modules: str) -> subprocess.CompletedProcess[str
 
 @pytest.mark.installed_binary
 def test_the_web_composer_sends_and_shows_an_ask_turn_that_survives_a_reload() -> None:
-    url, login, modules = (os.environ.get(k) for k in ("RAGON_ASK_CHAT_URL", "RAGON_ASK_CHAT_LOGIN", "RAGON_ASK_CHAT_MODULES"))
+    url, login, modules = (
+        os.environ.get(k)
+        for k in ("RAGON_ASK_CHAT_URL", "RAGON_ASK_CHAT_LOGIN", "RAGON_ASK_CHAT_MODULES")
+    )
     if not (url and login and modules):
-        pytest.skip("needs a node with a model: set RAGON_ASK_CHAT_URL, RAGON_ASK_CHAT_LOGIN, RAGON_ASK_CHAT_MODULES")
+        pytest.skip(
+            "needs a node with a model: set RAGON_ASK_CHAT_URL, RAGON_ASK_CHAT_LOGIN, RAGON_ASK_CHAT_MODULES"
+        )
     run = _chat(url, login, modules)
     assert run.returncode == 0, run.stdout[-600:] + run.stderr[-600:]
     assert "answer survives a reload" in run.stdout
@@ -52,16 +66,40 @@ def test_the_web_composer_sends_and_shows_an_ask_turn_that_survives_a_reload() -
 def test_ask_ragon_in_admin_runs_review_and_confirm_on_the_real_node(tmp_path: Path) -> None:
     given = os.environ.get("RAGON_ASK_CONF_ARGS")
     if not given:
-        pytest.skip("needs a seeded node with a model: set RAGON_ASK_CONF_ARGS (see scripts/ask_conformance_run.py)")
+        pytest.skip(
+            "needs a seeded node with a model: set RAGON_ASK_CONF_ARGS (see scripts/ask_conformance_run.py)"
+        )
     out = tmp_path / "browser.jsonl"
     run = subprocess.run(
-        [sys.executable, str(ROOT / "scripts/ask_conformance_run.py"), *shlex.split(given), "--platform", "linux", "--surface", "browser", "--out", str(out)],
-        capture_output=True, text=True, timeout=7200, cwd=ROOT,
+        [
+            sys.executable,
+            str(ROOT / "scripts/ask_conformance_run.py"),
+            *shlex.split(given),
+            "--platform",
+            "linux",
+            "--surface",
+            "browser",
+            "--out",
+            str(out),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=7200,
+        cwd=ROOT,
     )
     assert out.is_file(), run.stdout[-600:] + run.stderr[-600:]
     judged = subprocess.run(
-        [sys.executable, str(ROOT / "scripts/ask_conformance.py"), str(out), "--require", "linux:browser"],
-        capture_output=True, text=True, timeout=600, cwd=ROOT,
+        [
+            sys.executable,
+            str(ROOT / "scripts/ask_conformance.py"),
+            str(out),
+            "--require",
+            "linux:browser",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=600,
+        cwd=ROOT,
     )
     assert judged.returncode == 0, judged.stdout[-1500:] + judged.stderr[-500:]
 
