@@ -45,7 +45,8 @@ describe("production Ask ports (connect.ts)", () => {
     const ticket = await ports.actions!.review(reply.proposal, "Remove the user ana.");
     if ("refused" in ticket) throw new Error("expected a ticket");
     expect(seen.map(message => message.type)).toEqual(["admin/v1/askAdmin", "admin/v1/askReview"]);
-    expect(seen[1]).toEqual({ type: "admin/v1/askReview", node: NODE, action: "node.user.remove", inputs: { name: "ana" }, words: "Remove the user ana." });
+    // The review the conversation showed is named, so the primary tickets only that card (x2-secrev-1473 round 3).
+    expect(seen[1]).toEqual({ type: "admin/v1/askReview", node: NODE, action: "node.user.remove", inputs: { name: "ana" }, words: "Remove the user ana.", review: "rv-0123456789abcdef" });
     expect(await ports.actions!.execute({ node: NODE, action: "node.user.remove", inputs: { name: "ana" } }, ticket, "ana"))
       .toEqual({ summary: "User removed." });
     expect(seen.map(message => message.type)).toEqual(["admin/v1/askAdmin", "admin/v1/askReview", "admin/run"]);

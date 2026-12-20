@@ -151,6 +151,18 @@ describe("the forwarder checks in the main process", () => {
     expect(seen).toHaveLength(5);
   });
 
+  it("forwards the review id or the spent ticket an Ask card names, and refuses one that is not an id", async () => {
+    const { seen, forwarder } = recorder();
+    const proposal = { node: NODE, action: "node.user.restore", inputs: { name: "ana" }, words: "Undo that." };
+    const review = { ...proposal, review: "rv-0123456789abcdef" };
+    const undo = { ...proposal, undo: "7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d" };
+    await forwarder.forward({ type: "admin/v1/askReview", ...review });
+    await forwarder.forward({ type: "admin/v1/askReview", ...undo });
+    expect(seen.map(request => JSON.parse(request.body ?? ""))).toEqual([review, undo]);
+    await expect(forwarder.forward({ type: "admin/v1/askReview", ...proposal, undo: "not-a-ticket" })).rejects.toBeInstanceOf(AdminRefusal);
+    expect(seen).toHaveLength(2);
+  });
+
   it("forwards the Ask box's questions and reference reads on their v1 routes, with Retry-After in whole seconds", async () => {
     const { seen, forwarder } = recorder(503, '{"error":{"code":"model_busy"}}', { "retry-after": "7" });
     const question = { node: NODE, page: "accounts", focus: "node.user.invite", question: "What does this do?" };
