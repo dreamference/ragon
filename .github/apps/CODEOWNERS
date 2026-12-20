@@ -760,3 +760,5 @@
 /tests/test_build_wsl_distribution.py          @dreamference/release
 /tests/test_install_wsl_ps1.py                @dreamference/release
 /desktop/ui/src/admin/pages/energy/dailySort.test.tsx @dreamference/desktop
+/tests/test_admin_enterprise_settings.py       @dreamference/nodes
+/tests/test_node_api_command_report.py         @dreamference/nodes
