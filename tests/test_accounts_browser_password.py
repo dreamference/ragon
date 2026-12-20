@@ -78,8 +78,8 @@ def test_more_than_fifty_failures_from_many_addresses_lock_the_account_but_not_l
     assert store.browser_password("reader", "wrong", address(901))[0] is None
     user, wait = store.browser_password("reader", "wrong", address(902))
     assert user is None and 0 < wait <= PASSWORD_GLOBAL_WINDOW_S
-    # The owner's correct password still gets in remotely while the shared lock holds.
-    assert store.browser_password("reader", password, address(903))[0] is not None
+    # No remote password is checked while the shared lock holds, a correct one included.
+    assert store.browser_password("reader", password, address(903))[0] is None
     for source in ("local", "127.0.0.1", "127.8.9.10", "::1"):
         assert store.browser_password("reader", password, source)[0] is not None
     # Another account is not affected.
@@ -161,3 +161,33 @@ def test_an_older_browser_devices_table_gains_its_use_column(tmp_path, clock):
     assert row[0] == START
     again = AccountsStore(path, primary_name="box", audit_sink=[].append)
     assert again.db.execute("SELECT count(*) FROM browser_devices").fetchone()[0] == 1
+
+
+def test_the_shared_lock_verifies_no_remote_password(store, monkeypatch):
+    password = secrets.token_urlsafe(18)
+    store.create_user("reader", password)
+    for index in range(PASSWORD_GLOBAL_FAILURES + 1):
+        store.browser_password("reader", "wrong", address(index))
+    calls = []
+    real = store._hasher.verify
+    monkeypatch.setattr(
+        type(store._hasher), "verify", lambda self, h, p: calls.append(h) or real(h, p)
+    )
+    assert store.browser_password("reader", password, address(800))[0] is None
+    assert not calls
+    assert store.browser_password("reader", password, "127.0.0.1")[0] is not None
+
+
+def test_the_dummy_hash_exists_before_the_first_request(store, monkeypatch):
+    assert store._dummy_hash()
+    monkeypatch.setattr(
+        type(store._hasher), "hash", lambda *a: pytest.fail("hash generated on a request")
+    )
+    assert store.browser_password("nobody", "x", "192.0.2.5")[0] is None
+
+
+def test_a_remote_password_grant_never_claims_a_legacy_empty_password(store):
+    store.create_user("eve", secrets.token_urlsafe(12))
+    blank_password(store, "eve")
+    assert store.verify_password("eve", "", may_set=store.loopback_source("192.0.2.5")) is None
+    assert store.verify_password("eve", "", may_set=store.loopback_source("127.0.0.1"))

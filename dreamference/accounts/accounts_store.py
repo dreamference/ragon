@@ -230,6 +230,8 @@ class AccountsStore:
         self.db.executescript(SCHEMA)
         self._migrate_devices()
         self.db.commit()
+        # Made before the first request, so an unknown name never pays for the generation.
+        self._dummy = self._hasher.hash(secrets.token_urlsafe(24))
 
     def _migrate_devices(self) -> None:
         """Adds `browser_devices.last_use` to an older table; its rows count as used now."""
@@ -427,9 +429,7 @@ class AccountsStore:
         return self._public(row)
 
     def _dummy_hash(self) -> str:
-        """A fixed hash of a random secret, made once, for the missing-user timing path."""
-        if not hasattr(self, "_dummy"):
-            self._dummy = self._hasher.hash(secrets.token_urlsafe(24))
+        """The fixed hash of a random secret, made at start, for the missing-user timing path."""
         return self._dummy
 
     def password_state(self, name: str, password: str) -> str:
@@ -649,10 +649,13 @@ class AccountsStore:
             ).fetchone()
             if row and row["until"] > now:
                 return None, math.ceil(row["until"] - now)
-            # A correct password is the owner's recovery path and signs in even while the account's
-            # shared lock holds; only a wrong one is told to wait. An empty password sets a first
-            # password only from this machine: remotely it proves nothing about who is typing.
+            # While the account's shared lock holds, no remote password is checked at all, so the
+            # lock bounds the guesses across every address; the owner's recovery path is a local
+            # sign-in (loopback is never locked). An empty password sets a first password only
+            # from this machine: remotely it proves nothing about who is typing.
             locked = self._global_wait(account, now) if remote else 0
+            if locked:
+                return None, locked
             user = self._checked_password(username, password, may_set=not remote)
             if user:
                 self.db.execute(
@@ -666,7 +669,7 @@ class AccountsStore:
                 "INSERT OR REPLACE INTO browser_password_attempts VALUES (?, ?, ?, ?)",
                 (account, source, failures % PASSWORD_FAILURES, time.time() + delay),
             )
-            if remote and not locked:
+            if remote:
                 self.db.execute(
                     "INSERT INTO browser_password_failures VALUES (?, ?)", (account, now)
                 )
