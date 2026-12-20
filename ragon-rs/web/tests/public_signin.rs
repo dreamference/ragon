@@ -1159,8 +1159,10 @@ async fn the_grant_and_the_old_password_check_are_counted_against_the_internet_c
 }
 
 #[tokio::test]
-async fn a_session_the_primary_ended_ends_here_within_the_check_interval() {
-    // PW-31 (both reviews): a reset or a password change at the primary ends the internet session.
+async fn a_session_the_primary_ended_ends_here_at_its_very_next_request() {
+    // PW-31 (both reviews, round 3 Codex 2): a reset, a password change or a session removal at the
+    // primary ends the internet session "at once": the next request is refused, with no cached
+    // answer in between (the clock does not move).
     let r = rig();
     let app = r.app();
     let (id, _) = signed_in(&r, &app, "ann").await;
@@ -1168,7 +1170,6 @@ async fn a_session_the_primary_ended_ends_here_within_the_check_interval() {
     assert_eq!(send(&app, get_with("/thing", &id)).await.status, 200);
     let ann_refresh = "refresh-secret-0".to_string();
     r.accts.inner.lock().unwrap().ended.push(ann_refresh.clone());
-    r.advance(ragon_web_server::public_signin::UPSTREAM_CHECK_SECS);
     assert_eq!(send(&app, get_with("/thing", &id)).await.status, 401);
     assert_eq!(r.accts.revoked(), [ann_refresh]);
     // The other account's session is untouched, and the ended cookie does not come back.
@@ -1178,23 +1179,22 @@ async fn a_session_the_primary_ended_ends_here_within_the_check_interval() {
 }
 
 #[tokio::test]
-async fn the_upstream_check_runs_once_per_interval_renews_a_run_out_token_and_fails_closed() {
+async fn the_upstream_check_runs_for_every_request_renews_a_run_out_token_and_fails_closed() {
     let r = rig();
     let app = r.app();
     let (id, _) = signed_in(&r, &app, "ann").await;
+    let before = r.accts.inner.lock().unwrap().checks;
     for _ in 0..5 {
         assert_eq!(send(&app, get_with("/thing", &id)).await.status, 200);
     }
-    assert_eq!(r.accts.inner.lock().unwrap().checks, 0, "a fresh grant needs no check");
+    assert_eq!(r.accts.inner.lock().unwrap().checks - before, 5, "every request asks the primary");
     // The access token ran out: renewed, the session lives on, the renewed set is what is revoked.
     r.accts.inner.lock().unwrap().expired.push("access-secret-0".into());
-    r.advance(ragon_web_server::public_signin::UPSTREAM_CHECK_SECS);
     assert_eq!(send(&app, get_with("/thing", &id)).await.status, 200);
     assert_eq!(send(&app, get_with("/thing", &id)).await.status, 200);
-    assert_eq!(r.accts.inner.lock().unwrap().checks, 1);
+    assert_eq!(r.accts.inner.lock().unwrap().checks - before, 7);
     // The primary cannot be asked: refused, not ended; it answers again: the session is back.
     r.accts.inner.lock().unwrap().upstream_down = true;
-    r.advance(ragon_web_server::public_signin::UPSTREAM_CHECK_SECS);
     assert_eq!(send(&app, get_with("/thing", &id)).await.status, 401);
     assert!(r.accts.revoked().is_empty());
     r.accts.inner.lock().unwrap().upstream_down = false;

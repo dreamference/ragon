@@ -1405,7 +1405,24 @@ fn refuse_watch(server: &Server, headers: &HeaderMap) -> Option<Response> {
     })
 }
 
-async fn websocket(State(server): State<Arc<Server>>, browser: Option<axum::Extension<BrowserDevice>>, headers: HeaderMap, upgrade: WebSocketUpgrade) -> Response {
+async fn websocket(
+    State(server): State<Arc<Server>>,
+    browser: Option<axum::Extension<BrowserDevice>>,
+    from_public: Option<axum::Extension<crate::public::FromPublic>>,
+    public: Option<axum::Extension<crate::public::PublicSocketSlot>>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    // An internet session's socket is held to the session and to the public limits (PW-30, PW-31,
+    // §8: 1 MiB messages, five sockets per account); from the public listener without that hold,
+    // no socket (fail closed).
+    let public = match from_public {
+        Some(_) => match public.and_then(|slot| slot.take()) {
+            Some(hold) => Some(hold),
+            None => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        },
+        None => None,
+    };
     let device_token = server
         .paired_device_name(&headers)
         .and_then(|_| auth::device_cookie(&server.config.state_dir, header_str(&headers, header::COOKIE)).map(|(token, _)| token.to_string()));
@@ -1417,9 +1434,11 @@ async fn websocket(State(server): State<Arc<Server>>, browser: Option<axum::Exte
     };
     let bridge = server.is_bridge_caller(&headers) || binding;
     let watch = server.watch_device(&headers);
-    upgrade
-        .max_message_size(64 << 20)
-        .on_upgrade(move |socket| crate::relay::run_tab_with_bridge(socket, server, device_token, browser.map(|d| d.0.0), bridge, watch))
+    let upgrade = match &public {
+        Some(hold) => upgrade.max_message_size(hold.message_max).max_frame_size(hold.message_max),
+        None => upgrade.max_message_size(64 << 20),
+    };
+    upgrade.on_upgrade(move |socket| crate::relay::run_tab_held(socket, server, device_token, browser.map(|d| d.0.0), bridge, watch, public))
 }
 
 /// The air-gap level, for clients that cannot read the user's configuration: the Signal bridge runs

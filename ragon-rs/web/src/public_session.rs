@@ -254,20 +254,32 @@ impl Store {
         Some(e.view.clone())
     }
 
+    /// The live session with this store key, its idle time NOT restarted: what an open WebSocket's
+    /// check reads, so a socket alone never keeps a session past its idle timeout. A session past a
+    /// lifetime is ended (its tokens queued for revocation) and None returned.
+    pub fn live(&mut self, key: &str, now: u64) -> Option<View> {
+        let now = self.tick(now);
+        let dead = self.over(&self.sessions.get(key)?.view, now);
+        if dead {
+            self.drop_key(key);
+            return None;
+        }
+        self.sessions.get(key).map(|e| e.view.clone())
+    }
+
     /// The node-side access token of a live session, for the requests the node makes for it.
     pub fn access_token(&self, key: &str) -> Option<&str> {
         self.sessions.get(key).map(|e| e.tokens.access.as_str())
     }
 
+    /// The token set of the session with this store key.
+    pub fn tokens(&self, key: &str) -> Option<Tokens> {
+        self.sessions.get(key).map(|e| e.tokens.clone())
+    }
+
     /// Whether a session with this store key is live in the store.
     pub fn has(&self, key: &str) -> bool {
         self.sessions.contains_key(key)
-    }
-
-    /// The session's tokens when the primary was last asked about it `every` seconds or more ago.
-    pub fn upstream_due(&self, key: &str, now: u64, every: u64) -> Option<Tokens> {
-        let e = self.sessions.get(key)?;
-        (now.max(self.high) >= e.checked.saturating_add(every)).then(|| e.tokens.clone())
     }
 
     /// The primary confirmed the session now, with a renewed token set when it gave one. The

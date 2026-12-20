@@ -353,15 +353,45 @@ impl VerifiedSession {
     }
 }
 
+/// What an internet session's open `/ws` is held to (PW-30, PW-31, §8): the public message size,
+/// a check of the session before each message is dispatched, and the session's end. The relay
+/// (`relay::run_tab_held`) closes the socket when `ended` resolves or `check` answers false.
+pub struct PublicSocket {
+    /// The largest message and frame the socket takes (`public_limits::Config::ws_frame_max`).
+    pub message_max: usize,
+    /// Asked before each message from the browser is dispatched: false closes the socket.
+    pub check: Arc<dyn Fn() -> futures::future::BoxFuture<'static, bool> + Send + Sync>,
+    /// Resolves when the socket must close: the session ended, a periodic check found it ended,
+    /// barred or unconfirmed, or the account opened a socket over its limit (the oldest closes).
+    /// Holds the socket's place in the account's count until it is dropped.
+    pub ended: futures::future::BoxFuture<'static, ()>,
+}
+
+/// Carries the [`PublicSocket`] of an upgrade from `authorize` to the `/ws` handler, which takes it.
+#[derive(Clone)]
+pub struct PublicSocketSlot(Arc<std::sync::Mutex<Option<PublicSocket>>>);
+
+impl PublicSocketSlot {
+    pub fn take(&self) -> Option<PublicSocket> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
+    }
+}
+
 /// Resolves the public cookie to a verified session. The account bearer comes from the node.
 pub trait PublicAuth: Send + Sync {
     fn verified_session(&self, request: &Request) -> Option<VerifiedSession>;
+    /// The hold on a WebSocket upgrade of the request's verified session; None refuses the upgrade.
+    /// No default: every front decides how its sockets end with the session.
+    fn socket(&self, request: &Request) -> Option<PublicSocket>;
 }
 
 pub struct NoSignIn;
 
 impl PublicAuth for NoSignIn {
     fn verified_session(&self, _request: &Request) -> Option<VerifiedSession> {
+        None
+    }
+    fn socket(&self, _request: &Request) -> Option<PublicSocket> {
         None
     }
 }
@@ -428,6 +458,13 @@ fn authorize<'a>(
     }
     let session = auth.verified_session(request).ok_or(StatusCode::UNAUTHORIZED)?;
     let forwarded = sessions.begin(&session).ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    // A WebSocket outlives this request: it is held to the session (and its account's socket
+    // limit) for as long as it is open, or not opened at all. `/ws` refuses an upgrade from the
+    // public listener that carries no hold.
+    if request.headers().contains_key(header::UPGRADE) {
+        let socket = auth.socket(request).ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+        request.extensions_mut().insert(PublicSocketSlot(Arc::new(std::sync::Mutex::new(Some(socket)))));
+    }
     let mut cookie = HeaderValue::from_str(&format!("{}={}", crate::auth::SESSION_COOKIE, forwarded.token))
         .expect("generated session cookie is ASCII");
     cookie.set_sensitive(true);
@@ -572,6 +609,9 @@ mod tests {
                     VerifiedSession::new(&crate::auth::sha256_hex(cookie), "held-on-node"),
                 _ => None,
             }
+        }
+        fn socket(&self, _request: &Request) -> Option<PublicSocket> {
+            None
         }
     }
 

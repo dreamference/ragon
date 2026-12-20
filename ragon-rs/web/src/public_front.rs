@@ -14,12 +14,14 @@
 //!   password: the grant answers no tokens until the new password is set, which is done on the LAN.
 //! - The per-account internet bar (PW-6) is the node's list [`DENIED`] in the public page's store
 //!   (`ragon-admin web public deny|allow <user>`): no list bars nobody (the spec's default); a list
-//!   that cannot be read bars everyone (fail closed). It is read for every request, so `deny` ends
-//!   the account's internet sessions at their next request (PW-31).
-//! - A live session is asked of the primary at most every `public_signin::UPSTREAM_CHECK_SECS`
-//!   (`/oauth/userinfo`, and a refresh when the access token has run out): a reset, a password change,
-//!   a removal or a revoke at the primary ends it (PW-31); a primary that cannot be asked refuses the
-//!   request without ending the session.
+//!   that cannot be read bars everyone (fail closed). It is read for every request and for every
+//!   open socket's check, so `deny` ends the account's internet sessions at their next request and
+//!   closes their sockets within `public_signin::UPSTREAM_CHECK_SECS` (PW-31).
+//! - A live session is asked of the primary on every request (`/oauth/userinfo`, and a refresh when
+//!   the access token has run out), with no cached answer: a reset, a password change, a removal or
+//!   a revoke at the primary ends it (PW-31) before the request is dispatched; a primary that cannot
+//!   be asked refuses the request without ending the session. An open socket is asked the same way
+//!   before each message and every `UPSTREAM_CHECK_SECS` while idle, and closes when it fails.
 //! - `SessionAuth` hands the LAN router the session that `public_signin`'s layer verified, with the
 //!   node-held access token (PW-29); a request without one never reaches it.
 
@@ -211,6 +213,11 @@ impl PublicAuth for SessionAuth {
         let PublicSession(view) = request.extensions().get::<PublicSession>()?;
         let sessions = self.service.sessions();
         VerifiedSession::new(&view.key, sessions.access_token(&view.key)?)
+    }
+
+    fn socket(&self, request: &Request) -> Option<crate::public::PublicSocket> {
+        let PublicSession(view) = request.extensions().get::<PublicSession>()?;
+        self.service.open_socket(view)
     }
 }
 

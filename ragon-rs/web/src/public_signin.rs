@@ -5,8 +5,11 @@
 //! and the seams to everything outside this crate's pure code: the primary's accounts (`Accounts`),
 //! the clock (whole seconds) and the pause used to even out answer times (`Timing`). Nothing here
 //! opens a socket or starts a process; the tests drive it with stand-ins, and the live account store
-//! is `public_front::LiveAccounts`. A live session is also asked of the primary at most every
-//! [`UPSTREAM_CHECK_SECS`] (PW-31): a reset, a password change or a revoke there ends it here.
+//! is `public_front::LiveAccounts`. A live session is also asked of the primary on every request
+//! (PW-31, "at once"): a reset, a password change or a revoke there ends it here before the request
+//! is dispatched. An open WebSocket of a session (`open_socket`) is checked the same way before each
+//! message it dispatches and at least every [`UPSTREAM_CHECK_SECS`] while idle, and closes when the
+//! session ends here (sign-out, a lifetime, a password change, `deny`, a removal at the primary).
 //!
 //! One sign-in path, the same for every outcome (PW-44):
 //! 1. `Limiter::check_signin` (counts the request whatever the answer);
@@ -31,11 +34,15 @@
 //!
 //! Memory only: a restart ends every session and clears every lockout.
 
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
@@ -62,6 +69,7 @@ use serde_json::json;
 use crate::auth::cookies;
 use crate::auth::same_secret;
 use crate::public::ClientAddr;
+use crate::public::PublicSocket;
 use crate::public_limits::Decision;
 use crate::public_limits::Limiter;
 use crate::public_limits::NAME_CHARS;
@@ -155,13 +163,14 @@ pub trait Accounts: Send + Sync + 'static {
     /// Revokes a refresh token at the primary (PW-30). False when it could not be done: the token
     /// stays queued and is tried again (the primary being down must not leave it live unrecorded).
     fn revoke<'a>(&'a self, tokens: Tokens) -> BoxFuture<'a, bool>;
-    /// Whether the primary still holds the session of `tokens` (PW-31). Asked at most every
-    /// [`UPSTREAM_CHECK_SECS`] per session, one check at a time.
+    /// Whether the primary still holds the session of `tokens` (PW-31). Asked for every request of
+    /// the session and every [`UPSTREAM_CHECK_SECS`] for each of its idle sockets, one check at a time.
     fn check<'a>(&'a self, tokens: &'a Tokens) -> BoxFuture<'a, Upstream>;
 }
 
-/// How long a session's upstream check holds: a password change, a reset or a revoke at the
-/// primary ends the internet session within this many seconds.
+/// How often an idle WebSocket of an internet session is checked (standing, lifetimes, the
+/// primary): a password change, a reset, a removal or a revoke at the primary, or a `deny`, closes
+/// it within this many seconds. A request, and a message on the socket, is checked at once.
 pub const UPSTREAM_CHECK_SECS: u64 = 5;
 /// The longest a sign-in or password-change body may take to arrive (Codex review 5).
 pub const LOGIN_BODY_SECS: u64 = 10;
@@ -345,6 +354,41 @@ pub struct Service {
     revoke_not_before: Mutex<u64>,
     /// One upstream check at a time: a refresh rotates the token, so two at once would spend it.
     upstream: tokio::sync::Mutex<()>,
+    /// The open WebSockets of internet sessions, by socket id: told to close when their session
+    /// ends here or their account opens one too many.
+    sockets: Mutex<BTreeMap<u64, OpenSocket>>,
+    next_socket: AtomicU64,
+    /// How often an idle socket is checked, in milliseconds ([`UPSTREAM_CHECK_SECS`]).
+    socket_check_ms: AtomicU64,
+}
+
+struct OpenSocket {
+    key: String,
+    close: Arc<tokio::sync::Notify>,
+}
+
+/// One socket's place in its account's count and in the table of open sockets; freed when the
+/// socket's hold is dropped, however the socket ends.
+struct SocketLease {
+    svc: Arc<Service>,
+    id: u64,
+    account: String,
+}
+
+/// A socket's watch task, stopped with the socket.
+struct Watch(tokio::task::JoinHandle<()>);
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+impl Drop for SocketLease {
+    fn drop(&mut self) {
+        lock(&self.svc.limiter).ws_close(&self.account, self.id);
+        lock(&self.svc.sockets).remove(&self.id);
+    }
 }
 
 impl Service {
@@ -367,7 +411,96 @@ impl Service {
             in_flight: Arc::new(Mutex::new(BTreeSet::new())),
             revoke_not_before: Mutex::new(0),
             upstream: tokio::sync::Mutex::new(()),
+            sockets: Mutex::new(BTreeMap::new()),
+            next_socket: AtomicU64::new(1),
+            socket_check_ms: AtomicU64::new(UPSTREAM_CHECK_SECS * 1000),
         }))
+    }
+
+    /// Sets how often an idle socket is checked (the tests shorten it); at least 10 ms.
+    pub fn set_socket_check_ms(&self, ms: u64) {
+        self.socket_check_ms.store(ms.max(10), Ordering::Relaxed);
+    }
+
+    /// How many internet-session sockets are open.
+    pub fn open_sockets(&self) -> usize {
+        lock(&self.sockets).len()
+    }
+
+    /// The hold on a new WebSocket of `view`'s session (PW-30, PW-31, §8): the public message
+    /// limit, the check before each message, and the end. Counted against the account's sockets:
+    /// past `ws_per_account` the oldest is told to close. None when the table of accounts is full.
+    pub fn open_socket(self: &Arc<Self>, view: &View) -> Option<PublicSocket> {
+        let id = self.next_socket.fetch_add(1, Ordering::Relaxed);
+        let (evict, message_max) = {
+            let mut limiter = lock(&self.limiter);
+            (limiter.ws_open(&view.account, id).ok()?, usize::try_from(limiter.config().ws_frame_max).unwrap_or(usize::MAX))
+        };
+        let lease = SocketLease { svc: self.clone(), id, account: view.account.clone() };
+        let close = Arc::new(tokio::sync::Notify::new());
+        {
+            let mut open = lock(&self.sockets);
+            open.insert(id, OpenSocket { key: view.key.clone(), close: close.clone() });
+            if let Some(oldest) = evict.and_then(|oldest| open.remove(&oldest)) {
+                oldest.close.notify_one();
+            }
+        }
+        let check = {
+            let (svc, key) = (self.clone(), view.key.clone());
+            Arc::new(move || {
+                let (svc, key) = (svc.clone(), key.clone());
+                Box::pin(async move { lock(&svc.sockets).contains_key(&id) && svc.socket_alive(&key).await }) as BoxFuture<'static, bool>
+            })
+        };
+        // The watch runs as a task of its own: polled only by the relay, a check suspended while
+        // the relay awaits something else would hold the upstream lock that the relay's own check
+        // (and every request) waits for.
+        let (svc, key) = (self.clone(), view.key.clone());
+        let watch = Watch(tokio::spawn(async move {
+            loop {
+                // Checked at once too: the session may have ended between the upgrade and now.
+                if !svc.socket_alive(&key).await {
+                    return;
+                }
+                let every = Duration::from_millis(svc.socket_check_ms.load(Ordering::Relaxed));
+                tokio::select! {
+                    _ = close.notified() => return,
+                    _ = tokio::time::sleep(every) => {}
+                }
+            }
+        }));
+        let ended = Box::pin(async move {
+            let _lease = lease;
+            let mut watch = watch;
+            let _ = (&mut watch.0).await;
+        });
+        Some(PublicSocket { message_max, check, ended })
+    }
+
+    /// Whether a socket's session is still live: in the store within both lifetimes (its idle time
+    /// is not restarted by the socket), standing, and held by the primary. Fails closed: a primary
+    /// that cannot be asked closes the socket (the browser can open it again).
+    async fn socket_alive(&self, key: &str) -> bool {
+        let now = self.now();
+        let found = lock(&self.store).live(key, now);
+        let alive = match found {
+            Some(v) => self.checked(v).await.is_some(),
+            None => false,
+        };
+        self.flush_revocations().await;
+        alive
+    }
+
+    /// Tells every open socket whose session is no longer in the store to close.
+    fn close_ended_sockets(&self) {
+        let store = lock(&self.store);
+        lock(&self.sockets).retain(|_, s| {
+            let live = store.has(&s.key);
+            if !live {
+                s.close.notify_one();
+            }
+            live
+        });
     }
 
     /// The limiter, for the listener's other counters (connections, sockets, turns, uploads).
@@ -387,6 +520,8 @@ impl Service {
     /// revoke fails (or whose request is cancelled before it is confirmed) stays queued and is tried
     /// again after [`REVOKE_RETRY_SECS`]; none is dropped.
     pub async fn flush_revocations(&self) {
+        // Every way a session ends here is followed by this call: its sockets close with it.
+        self.close_ended_sockets();
         let now = self.now();
         if now < *lock(&self.revoke_not_before) {
             return;
@@ -536,32 +671,33 @@ impl Service {
             }
         }
         let view = match found {
-            Some(v) => match self.accounts.standing(&v.account) {
-                Some(s) if !s.barred && s.epoch == v.epoch => self.upstream_check(v).await,
-                _ => {
-                    lock(&self.store).end(&v.key);
-                    lock(&self.limiter).end_session(&v.key);
-                    None
-                }
-            },
+            Some(v) => self.checked(v).await,
             None => None,
         };
         self.flush_revocations().await;
         view
     }
 
-    /// The session if the primary still holds it (PW-31), asked at most every
-    /// [`UPSTREAM_CHECK_SECS`]; ended here when the primary ended it, refused (not ended) when the
-    /// primary cannot be asked.
-    async fn upstream_check(&self, v: View) -> Option<View> {
-        if lock(&self.store).upstream_due(&v.key, self.now(), UPSTREAM_CHECK_SECS).is_none() {
-            return Some(v);
+    /// The session after the standing checks and the primary's; ended here when it is barred,
+    /// re-keyed or gone.
+    async fn checked(&self, v: View) -> Option<View> {
+        match self.accounts.standing(&v.account) {
+            Some(s) if !s.barred && s.epoch == v.epoch => self.upstream_check(v).await,
+            _ => {
+                lock(&self.store).end(&v.key);
+                lock(&self.limiter).end_session(&v.key);
+                None
+            }
         }
+    }
+
+    /// The session if the primary still holds it (PW-31), asked every time with no cached answer,
+    /// so a password change, a reset or a removal there refuses the very next request; ended here
+    /// when the primary ended it, refused (not ended) when the primary cannot be asked.
+    async fn upstream_check(&self, v: View) -> Option<View> {
         let _one = self.upstream.lock().await;
-        // Checked again under the lock: another request may have done it (and rotated the tokens).
-        let Some(tokens) = lock(&self.store).upstream_due(&v.key, self.now(), UPSTREAM_CHECK_SECS) else {
-            return lock(&self.store).has(&v.key).then_some(v);
-        };
+        // Read under the lock: the check before this one may have rotated the tokens.
+        let tokens = lock(&self.store).tokens(&v.key)?;
         match self.accounts.check(&tokens).await {
             Upstream::Alive => {
                 lock(&self.store).upstream_seen(&v.key, self.now(), None);

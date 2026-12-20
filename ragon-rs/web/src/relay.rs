@@ -190,13 +190,54 @@ pub async fn run_tab_with_bridge(
     bridge: bool,
     watch: bool,
 ) {
+    run_tab_held(socket, server, device_token, browser_device, bridge, watch, None).await;
+}
+
+/// Waits for an internet session's end; never resolves for a tab without one.
+async fn session_end(ended: &mut Option<futures::future::BoxFuture<'static, ()>>) {
+    match ended {
+        Some(ended) => ended.await,
+        None => std::future::pending().await,
+    }
+}
+
+/// [`run_tab_with_bridge`], and for a tab of an internet session (`public`, PW-30, PW-31) held to
+/// that session: the session is checked before each message is dispatched, and the tab closes
+/// (with a policy close frame, nothing queued sent after it) when the session ends, while idle too.
+pub async fn run_tab_held(
+    socket: WebSocket,
+    server: Arc<Server>,
+    device_token: Option<String>,
+    browser_device: Option<String>,
+    bridge: bool,
+    watch: bool,
+    public: Option<crate::public::PublicSocket>,
+) {
+    let (public_check, mut public_ended) = match public {
+        Some(hold) => (Some(hold.check), Some(hold.ended)),
+        None => (None, None),
+    };
     let (mut to_browser, mut from_browser) = socket.split();
     let (out, mut outgoing) = mpsc::unbounded_channel::<Value>();
     let writer_device = browser_device.clone();
     let writer_server = server.clone();
     let (closed, mut writer_closed) = tokio::sync::oneshot::channel::<()>();
+    // Sent when the internet session ended: the writer sends the close frame and nothing more.
+    let (stop, mut stop_writer) = tokio::sync::oneshot::channel::<()>();
     let writer = tokio::spawn(async move {
-        while let Some(value) = outgoing.recv().await {
+        loop {
+            let value = tokio::select! {
+                biased;
+                Ok(()) = &mut stop_writer => {
+                    let close = Message::Close(Some(axum::extract::ws::CloseFrame { code: axum::extract::ws::close_code::POLICY, reason: "session ended".into() }));
+                    let _ = tokio::time::timeout(Duration::from_secs(2), to_browser.send(close)).await;
+                    break;
+                }
+                value = outgoing.recv() => match value {
+                    Some(value) => value,
+                    None => break,
+                },
+            };
             if let Some(cookie) = &writer_device
                 && !writer_server.browser_device_alive(cookie).await
             {
@@ -237,9 +278,14 @@ pub async fn run_tab_with_bridge(
     };
     let mut check_device = tokio::time::interval(Duration::from_secs(30));
     check_device.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut session_ended = false;
     loop {
         let frame = tokio::select! {
             _ = &mut writer_closed => break,
+            _ = session_end(&mut public_ended) => {
+                session_ended = true;
+                break;
+            }
             _ = check_device.tick(), if browser_device.is_some() => {
                 if let Some(cookie) = &browser_device && !tab.server.browser_device_alive(cookie).await { break; }
                 continue;
@@ -259,6 +305,12 @@ pub async fn run_tab_with_bridge(
         {
             break;
         }
+        if let Some(check) = &public_check
+            && !check().await
+        {
+            session_ended = true;
+            break;
+        }
         if let Some(token) = device_token.as_deref() {
             let Some(device) = crate::auth::device_for_token(&tab.server.config.state_dir, token) else {
                 let _ = out.send(json!({ "answer": id, "error": "This device's pairing was revoked." }));
@@ -272,12 +324,24 @@ pub async fn run_tab_with_bridge(
         };
         let _ = out.send(answer);
     }
+    if session_ended {
+        let _ = stop.send(());
+    }
     tab.close(false).await;
     stderr_task.abort();
     // The writer ends when the last sender is gone, and the tab holds one.
     drop(tab);
     drop(out);
-    let _ = writer.await;
+    let mut writer = writer;
+    if !session_ended {
+        let _ = writer.await;
+    } else if tokio::time::timeout(Duration::from_secs(5), &mut writer).await.is_err() {
+        // A browser that does not read: the close frame is not waited for.
+        writer.abort();
+        let _ = writer.await;
+    }
+    // The session's hold (and the socket's place in the account's count) goes last.
+    drop(public_ended);
 }
 
 impl Tab {
