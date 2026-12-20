@@ -238,7 +238,11 @@ impl Reference {
                 let here = usize::from(doc.control_page.is_some() && doc.control_page.as_deref() == page) + 3 * usize::from(control.is_some_and(|id| doc.id == id));
                 let prior_hits = history.iter().filter(|word| doc.text.contains(word.as_str())).count();
                 // A prior match beats an unrelated page control, but never a current word or selected control.
-                let score = hits * 4 + here.max(usize::from(prior_hits > 0));
+                // A control of this page that an earlier question named beats both: after four invite questions,
+                // matches of their words on other pages would otherwise fill the excerpt and leave out the page's
+                // invite list for "Show me outstanding invitations." (row 21).
+                let prior = usize::from(prior_hits > 0);
+                let score = hits * 4 + here.max(prior) + usize::from(here == 1 && prior == 1);
                 (score > 0).then_some(((score, prior_hits), order, doc))
             })
             .collect();
@@ -2124,6 +2128,15 @@ mod tests {
         let mut context = "x".repeat(EXCERPT_MAX / 2);
         reference().page_excerpt_into(&mut context, "bravo", &words("Remove a node"), "developer", None, EXCERPT_MAX);
         assert!(context.contains("action node.remove:"));
+    }
+
+    #[test]
+    fn earlier_questions_do_not_push_the_pages_own_controls_out() {
+        let prior = words("Show me the invite role setting. Where do I set the invite expiry? Where can I attach a group to an invite? Take me to the invite note.");
+        let mut context = "x".repeat(EXCERPT_MAX / 2);
+        reference().page_excerpt_into(&mut context, "Show me outstanding invitations.", &prior, "accounts", None, EXCERPT_MAX);
+        assert!(context.contains("- control node.user.invites on page accounts"));
+        assert!(context.len() <= EXCERPT_MAX);
     }
 
     #[test]
