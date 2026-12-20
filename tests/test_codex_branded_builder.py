@@ -795,10 +795,6 @@ def test_the_build_compiles_the_exported_copy_not_the_submodule(tmp_path):
     assert ("ragon-delegate" in bins) == builder_module.BUILDS_DELEGATE
     if builder_module.BUILDS_DELEGATE:
         assert command[command.index("ragon-delegate") - 1] == "-p"
-    # The node monitor rides the same run: every monitor flow runs the installed binary.
-    assert ("ragon-node-monitor" in bins) == builder_module.BUILDS_MONITOR
-    if builder_module.BUILDS_MONITOR:
-        assert command[command.index("ragon-node-monitor") - 1] == "-p"
 
 
 def test_on_linux_a_build_without_the_delegate_binary_is_not_current(tmp_path, monkeypatch):
@@ -806,7 +802,6 @@ def test_on_linux_a_build_without_the_delegate_binary_is_not_current(tmp_path, m
     monkeypatch.setattr(builder_module, "EXE_SUFFIX", "")
     monkeypatch.setattr(builder_module, "BUILDS_SIGNAL", False)
     monkeypatch.setattr(builder_module, "BUILDS_DELEGATE", True)
-    monkeypatch.setattr(builder_module, "BUILDS_MONITOR", False)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_RUNNER", False)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_CLI", False)
     monkeypatch.setattr(CodexBrandedBuilder, "build_key", classmethod(lambda cls: "k"))
@@ -823,34 +818,11 @@ def test_on_linux_a_build_without_the_delegate_binary_is_not_current(tmp_path, m
     assert CodexBrandedBuilder.is_current() is True
 
 
-def test_on_linux_a_build_without_the_monitor_binary_is_not_current(tmp_path, monkeypatch):
-    monkeypatch.setattr(builder_module, "INSTALL_DIR", str(tmp_path))
-    monkeypatch.setattr(builder_module, "EXE_SUFFIX", "")
-    monkeypatch.setattr(builder_module, "BUILDS_SIGNAL", False)
-    monkeypatch.setattr(builder_module, "BUILDS_DELEGATE", False)
-    monkeypatch.setattr(builder_module, "BUILDS_MONITOR", True)
-    monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_RUNNER", False)
-    monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_CLI", False)
-    monkeypatch.setattr(CodexBrandedBuilder, "build_key", classmethod(lambda cls: "k"))
-    (tmp_path / "build-key").write_text("k\n", encoding="utf-8")
-    for name in ("ragon", "codex-code-mode-host"):
-        path = tmp_path / "bin" / name
-        path.parent.mkdir(exist_ok=True)
-        path.write_text("#!/bin/sh\n", encoding="utf-8")
-        path.chmod(0o755)
-    assert CodexBrandedBuilder.is_current() is False
-    monitor = tmp_path / "bin" / "ragon-node-monitor"
-    monitor.write_text("#!/bin/sh\n", encoding="utf-8")
-    monitor.chmod(0o755)
-    assert CodexBrandedBuilder.is_current() is True
-
-
 def test_on_linux_a_build_without_the_automations_runner_is_not_current(tmp_path, monkeypatch):
     monkeypatch.setattr(builder_module, "INSTALL_DIR", str(tmp_path))
     monkeypatch.setattr(builder_module, "EXE_SUFFIX", "")
     monkeypatch.setattr(builder_module, "BUILDS_SIGNAL", False)
     monkeypatch.setattr(builder_module, "BUILDS_DELEGATE", False)
-    monkeypatch.setattr(builder_module, "BUILDS_MONITOR", False)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_RUNNER", True)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_CLI", False)
     monkeypatch.setattr(CodexBrandedBuilder, "build_key", classmethod(lambda cls: "k"))
@@ -872,7 +844,6 @@ def test_on_linux_a_build_without_the_automations_cli_is_not_current(tmp_path, m
     monkeypatch.setattr(builder_module, "EXE_SUFFIX", "")
     monkeypatch.setattr(builder_module, "BUILDS_SIGNAL", False)
     monkeypatch.setattr(builder_module, "BUILDS_DELEGATE", False)
-    monkeypatch.setattr(builder_module, "BUILDS_MONITOR", False)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_RUNNER", False)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_CLI", True)
     monkeypatch.setattr(CodexBrandedBuilder, "build_key", classmethod(lambda cls: "k"))
@@ -901,7 +872,6 @@ def test_on_linux_a_build_without_the_signal_bridge_is_not_current(tmp_path, mon
     monkeypatch.setattr(builder_module, "EXE_SUFFIX", "")
     monkeypatch.setattr(builder_module, "BUILDS_SIGNAL", True)
     monkeypatch.setattr(builder_module, "BUILDS_DELEGATE", False)
-    monkeypatch.setattr(builder_module, "BUILDS_MONITOR", False)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_RUNNER", False)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_CLI", False)
     monkeypatch.setattr(CodexBrandedBuilder, "build_key", classmethod(lambda cls: "k"))
@@ -975,7 +945,7 @@ def test_ragon_admin_and_the_web_commands_are_linked_onto_path_for_the_models_sh
     )
 
     installed = {}
-    for name in ("ragon-search", "ragon-fetch", "ragon-delegate", "ragon-node-monitor"):
+    for name in ("ragon-search", "ragon-fetch", "ragon-delegate"):
         path = tmp_path / "install" / "bin" / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("#!/bin/sh\n", encoding="utf-8")
@@ -994,11 +964,6 @@ def test_ragon_admin_and_the_web_commands_are_linked_onto_path_for_the_models_sh
     assert (
         str(Path(builder.DELEGATE_PATH_LINK).readlink()).removeprefix("\\\\?\\")
         == installed["ragon-delegate"]
-    )
-    # `~/.local/bin/ragon-node-monitor` is what the web status and the notices run.
-    assert (
-        str(Path(builder.MONITOR_PATH_LINK).readlink()).removeprefix("\\\\?\\")
-        == installed["ragon-node-monitor"]
     )
 
     # A real file of that name belongs to someone else and is left alone.
@@ -1846,7 +1811,6 @@ def _installed_ragon(tmp_path, monkeypatch, key="k"):
     monkeypatch.setattr(builder_module, "INSTALL_DIR", str(tmp_path))
     monkeypatch.setattr(builder_module, "BUILDS_SIGNAL", False)
     monkeypatch.setattr(builder_module, "BUILDS_DELEGATE", False)
-    monkeypatch.setattr(builder_module, "BUILDS_MONITOR", False)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_RUNNER", False)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_CLI", False)
     monkeypatch.setattr(CodexBrandedBuilder, "build_key", classmethod(lambda cls: key))
@@ -2091,7 +2055,6 @@ def _codex_build(tmp_path, monkeypatch, **steps):
     monkeypatch.setattr(builder_module, "INSTALL_DIR", str(tmp_path / "install"))
     monkeypatch.setattr(builder_module, "BUILDS_SIGNAL", True)
     monkeypatch.setattr(builder_module, "BUILDS_DELEGATE", True)
-    monkeypatch.setattr(builder_module, "BUILDS_MONITOR", True)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_RUNNER", True)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_CLI", True)
     monkeypatch.setattr(builder_module, "IS_WINDOWS", False)
@@ -2152,7 +2115,6 @@ def test_a_codex_build_installs_every_binary_under_its_name_and_stamps_the_key(
         "codex-code-mode-host",
         "ragon-signal",
         "ragon-delegate",
-        "ragon-node-monitor",
         "ragon-automation-run-one",
         "ragon-automations",
     ):

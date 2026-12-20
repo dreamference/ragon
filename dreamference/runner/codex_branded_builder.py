@@ -162,16 +162,6 @@ DELEGATE_PACKAGE: Final[str] = "ragon-delegate"
 DELEGATE_BIN_NAME: Final[str] = "ragon-delegate"
 BUILDS_DELEGATE: Final[bool] = sys.platform.startswith("linux")
 
-# The node monitor (`ragon-rs/node-monitor/`, specs/DREAMFERENCE_MONITORING.md): a workspace member
-# through the web crate's dependency, built in the same Cargo run as `ragon`, installed beside it and
-# linked onto PATH, since `ragon-admin monitor`, the web status page and the public-web notices run
-# `~/.local/bin/ragon-node-monitor`, and `ragon-node-monitor.service` runs the installed copy.
-# Linux only: the unit is a systemd user unit.
-MONITOR_PACKAGE: Final[str] = "ragon-node-monitor"
-MONITOR_BIN_NAME: Final[str] = "ragon-node-monitor"
-BUILDS_MONITOR: Final[bool] = sys.platform.startswith("linux")
-MONITOR_PATH_LINK: Final[str] = str(Path.home() / ".local" / "bin" / "ragon-node-monitor")
-
 # Scheduled automations' standalone runner (`ragon-rs/automations-runner/`,
 # specs/DREAMFERENCE_RAGON_AUTOMATIONS.md §4.1, §8 phase 3): invoked beside `ragon` by the
 # scheduler in `ragon web` and `ragon automations serve`, never linked onto PATH. Linux only until
@@ -469,8 +459,6 @@ class CodexBrandedBuilder:
             required.append(str(Path(INSTALL_DIR, "bin", SIGNAL_BIN_NAME)))
         if BUILDS_DELEGATE:
             required.append(str(Path(INSTALL_DIR) / "bin" / DELEGATE_BIN_NAME))
-        if BUILDS_MONITOR:
-            required.append(str(Path(INSTALL_DIR) / "bin" / MONITOR_BIN_NAME))
         if BUILDS_AUTOMATIONS_RUNNER:
             required.append(str(Path(INSTALL_DIR) / "bin" / AUTOMATIONS_RUNNER_BIN_NAME))
         if BUILDS_AUTOMATIONS_CLI:
@@ -1102,9 +1090,6 @@ class CodexBrandedBuilder:
         if BUILDS_DELEGATE:
             command += ["-p", DELEGATE_PACKAGE, "--bin", DELEGATE_BIN_NAME]
             installed_names.append((DELEGATE_BIN_NAME, DELEGATE_BIN_NAME))
-        if BUILDS_MONITOR:
-            command += ["-p", MONITOR_PACKAGE, "--bin", MONITOR_BIN_NAME]
-            installed_names.append((MONITOR_BIN_NAME, MONITOR_BIN_NAME))
         if IS_WINDOWS:
             command += ["-p", WINDOWS_SANDBOX_PACKAGE]
             for helper in WINDOWS_SANDBOX_HELPERS:
@@ -1562,7 +1547,6 @@ class CodexBrandedBuilder:
             ("ragon-code", CODE_PATH_LINK),
             ("ragon-docs", DOCS_PATH_LINK),
             (DELEGATE_BIN_NAME, DELEGATE_PATH_LINK),
-            (MONITOR_BIN_NAME, MONITOR_PATH_LINK),
         ):
             binary = str(Path(INSTALL_DIR, "bin", name))
             if os.access(binary, os.X_OK):

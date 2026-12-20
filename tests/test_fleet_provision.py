@@ -1469,14 +1469,6 @@ def test_bundle_from_release_downloads_with_gh_and_caches_tagged_release(
     (latest / f"ragon-automations-{target}.gz").write_bytes(b"gz")
     assert FleetBundle._release_cached(latest, target)
 
-    # The node monitor too: a manifest that lists it without the archive is not a complete cache.
-    (latest / f"ragon-{target}.sha256sums").write_text(
-        f"{'ef' * 32}  ragon-node-monitor-{target}.gz\n", encoding="utf-8"
-    )
-    assert not FleetBundle._release_cached(latest, target)
-    (latest / f"ragon-node-monitor-{target}.gz").write_bytes(b"gz")
-    assert FleetBundle._release_cached(latest, target)
-
 
 def test_bundle_rejects_empty_release_version_and_passes_valid_version(
     tmp_path, monkeypatch, capsys
