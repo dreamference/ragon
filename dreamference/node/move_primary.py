@@ -49,6 +49,7 @@ from typing import IO, Any, ClassVar, Final
 
 from dreamference.admin.fleet_busy_error import FleetBusyError
 from dreamference.admin.fleet_transport import FleetTransport
+from dreamference.node.service_key import is_private_path, set_windows_acl
 
 ACTION: Final[str] = "node.primary"
 PREFIX: Final[str] = "move-primary."
@@ -1136,10 +1137,17 @@ class MovePrimary:
             cls.sqlite_copy(copy, path, mode)
         elif not (
             path.exists()
-            and (os.name == "nt" or path.stat().st_mode & 0o777 == mode)  # NTFS has no mode bits
+            and cls.mode_holds(path, mode)
             and path.read_bytes() == copy.read_bytes()
         ):
             cls.write(path, copy.read_bytes(), mode)
+
+    @staticmethod
+    def mode_holds(path: Path, mode: int) -> bool:
+        """Whether `path` already has `mode`; on Windows a private mode means a private ACL."""
+        if os.name != "nt":
+            return path.stat().st_mode & 0o777 == mode
+        return mode & 0o077 != 0 or is_private_path(path)  # NTFS has no POSIX mode bits
 
     @staticmethod
     def sqlite_copy(source: Path, target: Path, mode: int) -> None:
@@ -1150,6 +1158,8 @@ class MovePrimary:
         target.parent.mkdir(parents=True, exist_ok=True)
         os.close(os.open(target, os.O_CREAT | os.O_RDWR, mode))
         target.chmod(mode)
+        if mode & 0o077 == 0:
+            set_windows_acl(target, private=True)
         with (
             contextlib.closing(sqlite3.connect(source)) as src,
             contextlib.closing(sqlite3.connect(target)) as dst,
@@ -1492,6 +1502,8 @@ class MovePrimary:
             with os.fdopen(fd, "wb") as handle:
                 if hasattr(os, "fchmod"):
                     os.fchmod(handle.fileno(), mode)
+                elif mode & 0o077 == 0:
+                    set_windows_acl(Path(staging), private=True)  # before any secret byte
                 handle.write(data)
             Path(staging).replace(path)
         except BaseException:
