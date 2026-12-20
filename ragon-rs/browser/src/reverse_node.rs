@@ -537,6 +537,15 @@ fn fits_json(value: &Value, limit: usize) -> bool {
     serde_json::to_writer(Budget(limit), value).is_ok()
 }
 
+/// True when `s` is canonical standard Base64 that decodes to bytes starting with the PNG signature.
+fn is_png_base64(s: &str) -> bool {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD
+        .decode(s)
+        .map(|bytes| bytes.starts_with(b"\x89PNG\r\n\x1a\n"))
+        .unwrap_or(false)
+}
+
 fn check_arguments(spec: &tools::Tool, arguments: &Value) -> Result<(), &'static str> {
     let Some(fields) = arguments.as_object() else {
         return Err("malformed browser call");
@@ -575,7 +584,7 @@ fn parse_reply(reply: &Value, call_id: &str) -> ToolOutput {
     }
     let image = match object.get("image_png") {
         None => None,
-        Some(Value::String(s)) if s.len() <= 4 * MAX_OUTPUT_BYTES && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=')) => Some(s.clone()),
+        Some(Value::String(s)) if s.len() <= 4 * MAX_OUTPUT_BYTES && is_png_base64(s) => Some(s.clone()),
         Some(_) => return ToolOutput::error(BAD),
     };
     // Everything the client sends is page-derived until proven otherwise, errors included: mark it
@@ -768,11 +777,24 @@ mod tests {
         attach(&r);
         *r.wire.mangle.lock().unwrap() = Some(Box::new(|mut v| {
             v["is_error"] = json!(true);
-            v["image_png"] = json!("AAAA");
+            v["image_png"] = json!("iVBORw0KGgo=");
             v
         }));
         let out = r.node.call("browser_read", &json!({}));
         assert!(out.is_error && out.image_png.is_none() && out.text.starts_with(UNTRUSTED_PREFIX));
+    }
+
+    #[test]
+    fn a_valid_png_screenshot_is_forwarded() {
+        let r = rig(Outcome::Approved(Grant::Once), false);
+        attach(&r);
+        *r.wire.mangle.lock().unwrap() = Some(Box::new(|mut v| {
+            v["is_error"] = json!(false);
+            v["image_png"] = json!("iVBORw0KGgo=");
+            v
+        }));
+        let out = r.node.call("browser_read", &json!({}));
+        assert!(!out.is_error && out.image_png.as_deref() == Some("iVBORw0KGgo="), "{}", out.text);
     }
 
     #[test]
@@ -797,6 +819,10 @@ mod tests {
             Box::new(|mut v| { v.as_object_mut().unwrap().remove("untrusted"); v }),
             Box::new(|mut v| { v["text"] = json!("x".repeat(MAX_OUTPUT_BYTES + 100)); v }),
             Box::new(|mut v| { v["image_png"] = json!("not base64 <script>"); v }),
+            Box::new(|mut v| { v["image_png"] = json!("A"); v }),
+            Box::new(|mut v| { v["image_png"] = json!("AAAA"); v }),
+            Box::new(|mut v| { v["image_png"] = json!("iVBORw0KGgo"); v }),
+            Box::new(|mut v| { v["image_png"] = json!("iVBO=Rw0KGgo="); v }),
             Box::new(|mut v| { v["image_png"] = json!("A".repeat(4 * MAX_OUTPUT_BYTES + 1)); v }),
             Box::new(|mut v| { v["text"] = json!(7); v }),
             Box::new(|_| json!("just a string")),
