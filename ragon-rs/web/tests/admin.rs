@@ -2682,6 +2682,22 @@ impl ragon_web_server::admin::jobs::JobBoard for OneRunning {
 }
 
 #[tokio::test]
+async fn a_signed_page_size_or_cursor_on_the_discovery_routes_is_refused() {
+    let env = env("rest-discovery-signed-page", true, &[]).await;
+    let (status, body) = send(&env, &Spec::get("v1/nodes?pageSize=%2B1")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, body) = send(&env, &Spec::get("v1/nodes?pageSize=1")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let token = json_of(&body)["nextPageToken"].as_str().expect("a second page").to_owned();
+    let (status, _) = send(&env, &Spec::get(&format!("v1/nodes?pageSize=1&pageToken={token}"))).await;
+    assert_eq!(status, StatusCode::OK);
+    // The same cursor with a sign in front of its offset is not the cursor that was given.
+    let signed = format!("%2B{token}");
+    let (status, _) = send(&env, &Spec::get(&format!("v1/nodes?pageSize=1&pageToken={signed}"))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
 async fn a_cancel_request_id_belongs_to_one_credential_and_one_command() {
     let env = env("rest-cancel-ids", true, &[]).await;
     let store = Arc::new(KeyStore::new(env.server.admin.clock.clone(), None));

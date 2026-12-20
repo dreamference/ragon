@@ -11,7 +11,7 @@ use std::sync::Arc;
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 struct Page {
-    page_size: Option<usize>,
+    page_size: Option<String>,
     page_token: Option<String>,
 }
 
@@ -48,7 +48,12 @@ pub(super) fn paginate(uri: &Uri, actor: &str, path: &str, rows: Vec<Value>, now
 fn page(uri: &Uri, actor: &str, path: &str, mut rows: Vec<Value>, now: u64) -> Option<Value> {
     let Query(page) = Query::<Page>::try_from_uri(uri).ok()?;
     rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
-    page_rows(page.page_size, page.page_token.as_ref(), actor, path, rows, now)
+    // External text: a sign (`+5`) is as malformed here as on the operations routes.
+    let size = match page.page_size.as_deref() {
+        None => None,
+        Some(text) => Some(crate::ascii_uint::<usize>(text)?),
+    };
+    page_rows(size, page.page_token.as_ref(), actor, path, rows, now)
 }
 
 /// One page of `rows`, in the order given, with a cursor bound to the caller, the path and the rows.
@@ -79,8 +84,8 @@ pub(super) fn page_rows(
     let sign = |offset, expiry| rest::intent_digest("cursor", &json!([snapshot, offset, expiry]));
     let start = if let Some(token) = page_token {
         let mut parts = token.split('.');
-        let offset: usize = parts.next()?.parse().ok()?;
-        let expiry: u64 = parts.next()?.parse().ok()?;
+        let offset: usize = crate::ascii_uint(parts.next()?)?;
+        let expiry: u64 = crate::ascii_uint(parts.next()?)?;
         let mac = parts.next()?;
         if parts.next().is_some()
             || expiry <= now
