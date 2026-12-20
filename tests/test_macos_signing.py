@@ -396,12 +396,19 @@ def _script_names(script: str, loop_start: str) -> list[str]:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="macOS signing scripts are POSIX bash")
-def test_sign_binaries_signs_and_verifies_each_binary_with_the_hardened_runtime(tmp_path: Path) -> None:
+def test_sign_binaries_signs_and_verifies_each_binary_with_the_hardened_runtime(
+    tmp_path: Path,
+) -> None:
     done = _sign(tmp_path, ["ragon", "codex-code-mode-host", "ragon-search"])
     assert done.returncode == 0, done.stderr
     calls = _calls(tmp_path)
     for name in ("ragon", "codex-code-mode-host", "ragon-search"):
-        assert any(c.startswith("codesign --force --sign") and "--options runtime" in c and c.endswith(f"/bin/{name}") for c in calls)
+        assert any(
+            c.startswith("codesign --force --sign")
+            and "--options runtime" in c
+            and c.endswith(f"/bin/{name}")
+            for c in calls
+        )
         assert any("codesign --verify --strict" in c and c.endswith(f"/bin/{name}") for c in calls)
     assert "Signed 3 binaries" in done.stdout
 
@@ -423,7 +430,9 @@ def test_sign_binaries_fails_when_ragon_or_the_code_mode_host_is_missing(tmp_pat
 @pytest.mark.skipif(sys.platform == "win32", reason="macOS signing scripts are POSIX bash")
 def test_only_the_code_mode_host_gets_the_jit_entitlement(tmp_path: Path) -> None:
     _sign(tmp_path, ["ragon", "codex-code-mode-host"])
-    entitled = [c for c in _calls(tmp_path) if "--entitlements" in c and c.startswith("codesign --force")]
+    entitled = [
+        c for c in _calls(tmp_path) if "--entitlements" in c and c.startswith("codesign --force")
+    ]
     assert len(entitled) == 1 and entitled[0].endswith("/codex-code-mode-host")
 
 
@@ -443,18 +452,30 @@ def _notarize(tmp_path: Path, **extra: str) -> subprocess.CompletedProcess:
 def test_notarize_exits_zero_only_for_an_accepted_submission(tmp_path: Path) -> None:
     done = _notarize(tmp_path)
     assert done.returncode == 0, done.stderr
-    assert any(c.startswith("xcrun notarytool submit") and "--wait" in c and "--key-id KEYID" in c for c in _calls(tmp_path))
+    assert any(
+        c.startswith("xcrun notarytool submit") and "--wait" in c and "--key-id KEYID" in c
+        for c in _calls(tmp_path)
+    )
     assert "Notarised: clients.zip (submission abc-123)" in done.stdout
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="macOS signing scripts are POSIX bash")
 @pytest.mark.skipif(shutil.which("jq") is None, reason="notarize.sh reads the verdict with jq")
-@pytest.mark.parametrize("extra", [{"STUB_NOTARY_STATUS": "Invalid"}, {"STUB_NOTARY_STATUS": "Rejected", "STUB_SUBMIT_FAILS": "1"}])
-def test_notarize_fails_and_fetches_the_log_when_apple_does_not_accept(tmp_path: Path, extra: dict[str, str]) -> None:
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"STUB_NOTARY_STATUS": "Invalid"},
+        {"STUB_NOTARY_STATUS": "Rejected", "STUB_SUBMIT_FAILS": "1"},
+    ],
+)
+def test_notarize_fails_and_fetches_the_log_when_apple_does_not_accept(
+    tmp_path: Path, extra: dict[str, str]
+) -> None:
     done = _notarize(tmp_path, **extra)
     assert done.returncode == 1
     assert "ended with status" in done.stdout
     assert any(c.startswith("xcrun notarytool log abc-123") for c in _calls(tmp_path))
+
 
 @pytest.mark.skipif(sys.platform == "win32", reason="macOS signing scripts are POSIX bash")
 def test_every_binary_the_release_notarises_or_packages_for_the_mac_is_signed_first() -> None:
