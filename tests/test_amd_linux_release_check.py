@@ -18,9 +18,13 @@ SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "amd_linux_release_ch
 EXPECTED = (SCRIPT.parent / "amd_linux_release_check.ids").read_text().strip()
 DIGEST = "sha256:" + "ab" * 32
 
-FAKE_INSTALL = '#!/bin/bash\n[ "$1 $2" = "--role node" ] || exit 2\n[ "$HOME" != "$REAL_HOME" ] || exit 3\nexit "${FAKE_INSTALL_RC:-0}"\n'
-FAKE_ADMIN = '#!/bin/bash\n[ "$1 $2" = "server start" ] && exit "${FAKE_START_RC:-0}"\nexit 0\n'
-FAKE_CURL = '#!/bin/bash\necho \'{"data":[{"id":"\'"${FAKE_MODEL:-m1}"\'"}]}\'\n'
+FAKE_INSTALL = (
+    '#!/bin/bash\n[ "$1 $2" = "--role node" ] || exit 2\n[ "$HOME" != "$REAL_HOME" ] || exit 3\n'
+    'if [ -z "$FAKE_NO_ADMIN" ]; then mkdir -p "$HOME/.local/bin"; cp "$FAKE_ADMIN_SRC" "$HOME/.local/bin/ragon-admin"; fi\n'
+    'exit "${FAKE_INSTALL_RC:-0}"\n'
+)
+FAKE_ADMIN = '#!/bin/bash\n[ "$1 $2" = "server stop" ] && echo stopped >> "$FAKE_IDS.stop"\n[ "$1 $2" = "server start" ] && exit "${FAKE_START_RC:-0}"\nexit 0\n'
+FAKE_CURL = '#!/bin/bash\n[ -n "$FAKE_MODEL_JSON" ] && { echo "$FAKE_MODEL_JSON"; exit 0; }\necho \'{"data":[{"id":"\'"${FAKE_MODEL:-m1}"\'"}]}\'\n'
 MODEL = "m1"
 
 FAKE_SSH = '#!/bin/bash\nshift\nexec bash -c "$1"\n'
@@ -55,7 +59,9 @@ def box(tmp_path):
     bin_dir.mkdir()
     _exe(bin_dir / "ssh", FAKE_SSH)
     _exe(bin_dir / "docker", FAKE_DOCKER)
-    _exe(bin_dir / "ragon-admin", FAKE_ADMIN)
+    # NOT on PATH: only the RC's install.sh may put a ragon-admin where the smoke looks.
+    _exe(tmp_path / "admin-src", FAKE_ADMIN)
+    _exe(bin_dir / "ragon-admin", '#!/bin/bash\necho "operator ragon-admin on PATH used" >&2\nexit 0\n')
     _exe(bin_dir / "curl", FAKE_CURL)
     (tmp_path / "rc").mkdir()
     _exe(tmp_path / "rc" / "install.sh", FAKE_INSTALL)
@@ -77,6 +83,7 @@ def box(tmp_path):
         "AMD_LINUX_FS": str(fs),
         "AMD_LINUX_GROUPS": "users video render docker",
         "FAKE_IDS": str(ids),
+        "FAKE_ADMIN_SRC": str(tmp_path / "admin-src"),
         "REAL_HOME": os.environ.get("HOME", ""),
     }
     return env, ids, tmp_path
@@ -229,7 +236,13 @@ def test_default_image_is_the_registry_pinned_digest(box):
 
 @pytest.mark.parametrize(
     "broken",
-    [{"FAKE_INSTALL_RC": "1"}, {"FAKE_START_RC": "1"}, {"FAKE_MODEL": "other"}],
+    [
+        {"FAKE_INSTALL_RC": "1"},
+        {"FAKE_START_RC": "1"},
+        {"FAKE_MODEL": "other"},
+        {"FAKE_NO_ADMIN": "1"},  # install "succeeds" but installs no ragon-admin: the PATH one must not be used
+        {"FAKE_MODEL_JSON": '{"data":[{"id":"other","owned_by":"m1"}]}'},
+    ],
 )
 def test_a_broken_install_server_start_or_model_list_fails_the_check(box, broken):
     env, _, tmp = box
@@ -244,3 +257,11 @@ def test_no_install_smoke_requested_fails_unless_explicitly_skipped(box):
     assert out.returncode != 0 and "install=FAIL(" in out.stdout
     out = _run(env, tmp, "--skip-install-smoke")
     assert out.returncode == 0 and "install=skipped" in out.stdout
+
+
+def test_server_stop_runs_only_after_this_smoke_started_one(box):
+    env, ids, tmp = box
+    assert _run({**env, "FAKE_NO_ADMIN": "1"}, tmp).returncode != 0
+    assert not Path(f"{ids}.stop").exists()
+    assert _run(env, tmp).returncode == 0
+    assert Path(f"{ids}.stop").exists()

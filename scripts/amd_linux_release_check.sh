@@ -194,13 +194,17 @@ elif [ -z "$install_from" ] || [ -z "$expect_model" ]; then
   res_install="FAIL(--install-from and --expect-model are required, or --skip-install-smoke)"; fails+=(install)
 else
   iso="$(mktemp -d)"
-  ( export HOME="$iso" PATH="$iso/.local/bin:$PATH"
+  admin="$iso/.local/bin/ragon-admin"   # only the RC-installed executable counts, never one on the operator's PATH
+  ( export HOME="$iso"
     bash "$install_from/install.sh" --role node --from "$install_from" --no-app --no-advertise > "$log/install" 2>&1 \
-      && ragon-admin server start >> "$log/install" 2>&1 \
+      && [ -x "$admin" ] || { echo "the RC install left no $admin" >> "$log/install"; exit 1; }
+    : > "$log/started"
+    "$admin" server start >> "$log/install" 2>&1 \
       && curl -fsS --max-time 10 "$engine_url/v1/models" > "$log/models" 2>> "$log/install" \
-      && grep -qF "\"$expect_model\"" "$log/models" )
+      && python3 -c 'import json,sys; sys.exit(0 if sys.argv[1] in [m.get("id") for m in json.load(open(sys.argv[2])).get("data", [])] else 1)' "$expect_model" "$log/models" )
   inst_rc=$?
-  ( export HOME="$iso" PATH="$iso/.local/bin:$PATH"; ragon-admin server stop > /dev/null 2>&1 )
+  # Stop only the instance this smoke started.
+  [ -e "$log/started" ] && ( export HOME="$iso"; "$admin" server stop > /dev/null 2>&1 )
   rm -rf "$iso"
   if [ $inst_rc -eq 0 ]; then res_install="ok($expect_model)"; else res_install="FAIL(rc $inst_rc)"; fails+=(install); fi
 fi
