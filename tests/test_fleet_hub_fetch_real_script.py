@@ -1,0 +1,130 @@
+"""Row 143: `DOWNLOAD_SCRIPT` runs for real, with real Python and `huggingface_hub`.
+
+`FleetHubFetch.download` builds the shell line the node runs; here a session executes that exact
+line in `sh` (the node's venv python is a symlink to this interpreter) against a local HTTP
+stand-in for the Hub, so a syntax error, a changed argv order or a wrong exit code fails.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import subprocess
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("huggingface_hub")
+
+from dreamference.node.fleet_hub_fetch import NOT_ON_HUB, FleetHubFetch  # noqa: E402
+
+REPO = "org/m"
+REVISION = "a" * 40
+BODY = b"weights" * 50
+ETAG = hashlib.sha256(BODY).hexdigest()
+
+
+class _Hub(BaseHTTPRequestHandler):
+    def log_message(self, *args):  # noqa: D102
+        pass
+
+    def _send(self, code, body=b"", headers=None):
+        self.send_response(code)
+        for key, value in (headers or {}).items():
+            self.send_header(key, value)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def do_HEAD(self):  # noqa: N802, D102
+        self.do_GET()
+
+    def do_GET(self):  # noqa: N802, D102
+        if not self.path.startswith(f"/api/models/{REPO}") and f"/{REPO}/resolve/" not in self.path:
+            self._send(404, b"{}", {"X-Error-Code": "RepoNotFound"})
+        elif "/tree/" in self.path:
+            tree = [{"type": "file", "path": "weights.bin", "size": len(BODY), "oid": ETAG}]
+            self._send(200, json.dumps(tree).encode(), {"Content-Type": "application/json"})
+        elif self.path.startswith("/api/models/"):
+            info = {
+                "id": REPO,
+                "sha": REVISION,
+                "siblings": [{"rfilename": "weights.bin"}],
+            }
+            self._send(200, json.dumps(info).encode(), {"Content-Type": "application/json"})
+        else:
+            self._send(
+                200,
+                BODY,
+                {
+                    "ETag": f'"{ETAG}"',
+                    "X-Repo-Commit": REVISION,
+                    "Content-Type": "application/octet-stream",
+                },
+            )
+
+
+@pytest.fixture
+def hub_endpoint(monkeypatch):
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Hub)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv("HF_ENDPOINT", f"http://127.0.0.1:{server.server_port}")
+    monkeypatch.setenv("HF_HUB_OFFLINE", "0")
+    yield
+    server.shutdown()
+
+
+class ShellSession:
+    """Runs the generated line in a real shell on a home whose venv python is a wrapper for this interpreter."""
+
+    host = "house-1"
+
+    def __init__(self, home: Path):
+        python = home / ".local/share/dreamference/venv/bin/python"
+        python.parent.mkdir(parents=True)
+        python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+        python.chmod(0o755)
+        self.home = home
+        self.lines: list[str] = []
+
+    def run(self, script, input_text=None, timeout=None, **kwargs):
+        self.lines.append(script)
+        return subprocess.run(
+            ["sh", "-c", script],
+            env={**__import__("os").environ, "HOME": str(self.home)},
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+
+
+def _fetch(tmp_path):
+    session = ShellSession(tmp_path / "home")
+    cache = tmp_path / "hub"
+    fetch = FleetHubFetch(session, str(cache), cache, sleep=lambda _s: None)
+    return fetch, cache, session
+
+
+def test_the_remote_script_downloads_a_snapshot_from_the_hub(tmp_path, hub_endpoint):
+    fetch, cache, _ = _fetch(tmp_path)
+    assert fetch.download(REPO, REVISION) == 0
+    snapshot = cache / "models--org--m" / "snapshots" / REVISION / "weights.bin"
+    assert snapshot.read_bytes() == BODY
+
+
+def test_the_remote_script_exits_not_on_hub_for_an_unknown_repository(tmp_path, hub_endpoint):
+    fetch, _, session = _fetch(tmp_path)
+    assert fetch.download("org/missing", REVISION) == NOT_ON_HUB
+    assert len(session.lines) == 1  # not retried
+
+
+def test_the_remote_script_exits_one_when_the_hub_is_unreachable(tmp_path, monkeypatch):
+    monkeypatch.setenv("HF_ENDPOINT", "http://127.0.0.1:9")
+    fetch, _, session = _fetch(tmp_path)
+    assert fetch.download(REPO, REVISION) == 1
+    assert len(session.lines) > 1  # retried until the attempts ran out
