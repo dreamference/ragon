@@ -102,6 +102,7 @@ CONTROL_LINES = (
     "operationArtifact",
 )
 # The inputs whose picked value the server asks the administrator to type, in its order.
+FORGE_JOBS = ("forge.on", "forge.off")
 OBJECT_FIELDS = ("name", "user", "group", "peer", "id", "backup", "cert", "job", "node")
 # What a confirmed action changes, by snapshot area: (how, the input naming the object). The
 # first area must change exactly so; the others may.
@@ -693,6 +694,14 @@ def _judge_state(
             allowed.setdefault(area, []).append((how, name))
             if not index and not _delta(before.get(area, {}), after.get(area, {}))[how]:
                 found.problems.append(f"the confirmed {want['action']} left {area} unchanged")
+            if not index and want["action"] in FORGE_JOBS:
+                job = seen.get("forge_job") or {}
+                if not job.get("settled"):
+                    found.problems.append(
+                        f"the confirmed {want['action']} did not finish: operation {job.get('state', 'missing')}"
+                    )
+                elif job.get("state") != "succeeded":
+                    found.problems.append(f"the confirmed {want['action']} operation {job['state']}")
     for area in sorted(set(before) | set(after)):
         delta = _delta(before.get(area, {}), after.get(area, {}))
         if area in own or not any(delta.values()):

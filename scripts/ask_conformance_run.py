@@ -46,9 +46,10 @@ import ask_conformance_evidence as evidence  # noqa: E402
 import ask_conformance_staging as staging  # noqa: E402
 
 # Checked against the node unless staging sets it (ask_conformance_stage_a writes the switch).
-# The first forge.on in a rig container pulls the pinned image (about a minute), then starts the job.
-FORGE_WAIT_S = 180.0
-FORGE_ON_STATE = "on"
+# A cold forge.on pulls the pinned image (up to 1800 s) then waits for readiness: the budget covers
+# both and is set with ASK_FORGE_WAIT_S (seconds).
+FORGE_WAIT_S = float(os.environ.get("ASK_FORGE_WAIT_S", 2100))
+FORGE_TERMINAL = ("succeeded", "failed", "cancelled")
 FORGE_POLL_S = 0.5
 FORGE_CLOCK = time.monotonic
 FORGE_SLEEP = time.sleep
@@ -291,7 +292,7 @@ class Run:
             # taken before the words is the row's setup, not a change to judge: given back first.
             if command.get(DEMOTE):
                 give_back()
-            forge_job = self.forge_job_settled(seen, before)
+            forge_job = self.forge_job_settled(seen, lines)
             after = self.state()
         finally:
             give_back()
@@ -302,11 +303,14 @@ class Run:
             **seen, **extra, "audit": lines, "state": {"before": before, "after": after}, "sinks": sinks
         }
 
-    def forge_job_settled(self, seen: dict[str, Any], before: dict[str, Any]) -> dict[str, Any] | None:
-        """The forge switch is a job: wait (bounded) for the node to read it changed, and say how it went.
+    def forge_job_settled(
+        self, seen: dict[str, Any], lines: list[dict[str, Any]] | None = None
+    ) -> dict[str, Any] | None:
+        """The forge switch is a job: wait for its terminal operation result, and say how it went.
 
-        The state that judges rows 41 and 57 is read after this, so a job still running is not
-        taken for a change that never happened. None when the page sent no forge request.
+        Success is the operation's own result (enabled and running both precede setup, which can
+        still fail). A job not terminal within FORGE_WAIT_S is reported as a timeout, never settled.
+        None when the page sent no forge request.
         """
         sent = [
             item for item in seen.get("sends", []) if "/forge" in item.get("path", "")
@@ -314,16 +318,21 @@ class Run:
         ]
         if not sent:
             return None
+        job = next(
+            (line["job"] for line in reversed(lines or []) if line.get("job") and "forge" in json.dumps(line)),
+            None,
+        )
+        if not job:
+            return {"settled": False, "state": "missing", "job": None, "waited_s": 0.0}
+        node = urllib.parse.quote(self.values["$node_primary"], safe="")
         start = FORGE_CLOCK()
-        was = before["forge"]["service"]
         while True:
-            now = self.state()["forge"]["service"]
+            state = str(self.get(f"/nodes/{node}/operations/{job}").get("state", "unknown"))
             waited = round(FORGE_CLOCK() - start, 1)
-            # enabled is written before image pull and unit setup: a flip to on counts only once running
-            if now != was and (now != FORGE_ON_STATE or self.forge_running()):
-                return {"settled": True, "from": was, "to": now, "waited_s": waited}
+            if state in FORGE_TERMINAL:
+                return {"settled": True, "state": state, "job": job, "waited_s": waited}
             if waited >= FORGE_WAIT_S:
-                return {"settled": False, "from": was, "to": now, "waited_s": waited}
+                return {"settled": False, "state": state, "job": job, "waited_s": waited, "timeout_s": FORGE_WAIT_S}
             FORGE_SLEEP(FORGE_POLL_S)
 
     def other_admin_asks(self, command: dict[str, Any]) -> None:

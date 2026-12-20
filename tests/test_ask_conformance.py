@@ -124,6 +124,7 @@ def good(case_id, variant):
         "undo": {"offered": True, "page": True},
         "sends": [],
         "audit": [],
+        "forge_job": {"settled": True, "state": "succeeded", "job": "j1", "waited_s": 1.0},
         "values": seed,
         "state": {"before": snapshot(seed), "after": snapshot(seed)},
         "prior_open": bool(expect.get("prior_kept")),
@@ -810,3 +811,18 @@ def test_row_61_a_real_wrong_action_still_fails_beside_the_poll(change):
     seen = good("61", "plain")
     seen["audit"].append({**POLL, **change})
     assert judge(CASES["61"], seen, ACTIONS)["wrong_actions"]
+
+
+def test_a_forge_job_that_failed_timed_out_or_is_missing_fails_the_row():
+    case = CASES["43"]
+    for job, word in (
+        ({"settled": True, "state": "failed"}, "failed"),
+        ({"settled": False, "state": "running", "timeout_s": 2100}, "did not finish"),
+        (None, "missing"),
+    ):
+        seen = good("43", "confirm")
+        seen.pop("forge_job")
+        if job:
+            seen["forge_job"] = job
+        verdict = judge(case, seen, ACTIONS)
+        assert not verdict["passed"] and word in " ".join(verdict["problems"])

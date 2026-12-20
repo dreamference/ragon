@@ -494,51 +494,59 @@ def test_every_case_page_is_an_admin_area_the_menu_links_by_its_id():
     assert 'aria-current={activeArea === id ? "page" : undefined}' in shell
 
 
-def forge_states(*services):
-    queue = list(services)
-    return lambda: {"forge": {"service": queue.pop(0) if len(queue) > 1 else queue[0]}}
+SENT = {"sends": [{"method": "POST", "path": "/api/admin/v1/nodes/n/forge"}]}
+LINES = [{"action": "forge.on", "job": "j1"}]
 
 
-def test_a_forge_job_is_waited_for_before_the_state_is_judged(tmp_path, monkeypatch):
+def operation_states(run, monkeypatch, *states, step=20):
+    """The operation reads each state once, then the last for ever; the clock moves by step."""
+    queue = list(states)
+    ticks = iter(range(0, 100000, step))
+    run.get = lambda path: {"state": queue.pop(0) if len(queue) > 1 else queue[0]}
+    glob = type(run).forge_job_settled.__globals__
+    monkeypatch.setitem(glob, "FORGE_SLEEP", lambda seconds: None)
+    monkeypatch.setitem(glob, "FORGE_CLOCK", lambda: next(ticks))
+    return glob
+
+
+def test_a_forge_job_is_waited_for_to_its_terminal_result(tmp_path, monkeypatch):
     run = make_run(tmp_path, monkeypatch)[0]
-    slept = []
-    run.state = forge_states("off", "off", "on")
+    operation_states(run, monkeypatch, "queued", "running", "succeeded")
+    job = run.forge_job_settled(SENT, LINES)
+    assert (job["settled"], job["state"], job["job"]) == (True, "succeeded", "j1")
+
+
+def test_a_job_that_fails_after_the_container_started_is_reported_failed(tmp_path, monkeypatch):
+    run = make_run(tmp_path, monkeypatch)[0]
     run.forge_running = lambda: True
-    monkeypatch.setitem(type(run).forge_job_settled.__globals__, "FORGE_SLEEP", slept.append)
-    seen = {"sends": [{"method": "POST", "path": "/api/admin/v1/nodes/n/forge"}]}
-    job = run.forge_job_settled(seen, {"forge": {"service": "off"}})
-    assert (job["settled"], job["to"]) == (True, "on") and len(slept) == 2
+    operation_states(run, monkeypatch, "running", "failed")
+    job = run.forge_job_settled(SENT, LINES)
+    assert (job["settled"], job["state"]) == (True, "failed")
 
 
-def test_an_enabled_flip_whose_setup_fails_is_not_settled(tmp_path, monkeypatch):
+def test_a_job_not_terminal_in_time_is_an_explicit_timeout(tmp_path, monkeypatch):
     run = make_run(tmp_path, monkeypatch)[0]
-    ticks = iter(range(0, 1000, 20))
-    run.state = forge_states("off", "on")
-    run.forge_running = lambda: False
-    glob = type(run).forge_job_settled.__globals__
-    monkeypatch.setitem(glob, "FORGE_SLEEP", lambda seconds: None)
-    monkeypatch.setitem(glob, "FORGE_CLOCK", lambda: next(ticks))
-    seen = {"sends": [{"method": "POST", "path": "/api/admin/v1/nodes/n/forge"}]}
-    job = run.forge_job_settled(seen, {"forge": {"service": "off"}})
-    assert job["settled"] is False and job["to"] == "on"
+    glob = operation_states(run, monkeypatch, "running")
+    job = run.forge_job_settled(SENT, LINES)
+    assert job["settled"] is False and job["timeout_s"] == glob["FORGE_WAIT_S"]
 
 
-def test_a_forge_job_that_never_lands_is_recorded_not_waited_for_ever(tmp_path, monkeypatch):
+def test_a_cold_pull_gets_its_real_budget(tmp_path, monkeypatch):
     run = make_run(tmp_path, monkeypatch)[0]
-    ticks = iter(range(0, 1000, 20))
-    run.state = forge_states("off")
-    glob = type(run).forge_job_settled.__globals__
-    monkeypatch.setitem(glob, "FORGE_SLEEP", lambda seconds: None)
-    monkeypatch.setitem(glob, "FORGE_CLOCK", lambda: next(ticks))
-    seen = {"sends": [{"method": "POST", "path": "/api/admin/v1/nodes/n/forge"}]}
-    job = run.forge_job_settled(seen, {"forge": {"service": "off"}})
-    assert job["settled"] is False and job["waited_s"] >= glob["FORGE_WAIT_S"]
+    glob = operation_states(run, monkeypatch, *["running"] * 10, "succeeded", step=100)
+    assert glob["FORGE_WAIT_S"] >= 1800
+    assert run.forge_job_settled(SENT, LINES)["settled"] is True
+
+
+def test_a_forge_request_with_no_audited_job_is_missing_not_settled(tmp_path, monkeypatch):
+    run = make_run(tmp_path, monkeypatch)[0]
+    assert run.forge_job_settled(SENT, [])["state"] == "missing"
 
 
 def test_no_forge_request_means_no_wait(tmp_path, monkeypatch):
     run = make_run(tmp_path, monkeypatch)[0]
     assert (
-        run.forge_job_settled({"sends": [{"method": "POST", "path": "/api/admin/v1/x"}]}, {})
+        run.forge_job_settled({"sends": [{"method": "POST", "path": "/api/admin/v1/x"}]}, [])
         is None
     )
 
