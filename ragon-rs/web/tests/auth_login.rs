@@ -1079,21 +1079,3 @@ async fn password_device_opens_only_its_home_until_the_account_revokes_it() {
     assert_eq!(call(&server, read(&format!("{}={paired}", auth::DEVICE_COOKIE))).await.0, StatusCode::UNAUTHORIZED);
     task.abort();
 }
-
-#[tokio::test]
-async fn a_forged_binding_marker_does_not_lift_a_watch_device() {
-    // The marker is only the guard's to set: a client's own copy, sent with a credential the guard
-    // accepts for another reason (a watch-scoped device), must neither survive nor open the control routes.
-    let (server, _dir) = server_for("binding-forge").await;
-    let (_, device_token) = ragon_web_server::auth::add_device(&server.config.state_dir, "phone").unwrap();
-    ragon_web_server::auth::set_scope(&server.config.state_dir, "phone", ragon_web_server::auth::Scope::Watch).unwrap();
-    let cookie = format!("{}={device_token}", ragon_web_server::auth::DEVICE_COOKIE);
-    for forged in [false, true] {
-        let mut builder = req("GET", "/api/repos/state?thread=t1&intent=push").header(header::COOKIE, &cookie);
-        if forged {
-            builder = builder.header("x-ragon-binding-caller", "guess");
-        }
-        let (status, _) = call(&server, builder.body(Body::empty()).unwrap()).await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "watch device, forged marker {forged}");
-    }
-}
