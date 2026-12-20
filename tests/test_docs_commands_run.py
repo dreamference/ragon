@@ -91,25 +91,32 @@ def _names(text: str, token: str) -> bool:
     return re.search(rf"(?<![\w-]){re.escape(token)}(?![\w-])", text) is not None
 
 
-def _answering_usage(binary: str, words: list[str]) -> tuple[list[str], str, list[str]] | None:
-    """(the longest known prefix, its usage text, the words stripped after it), or None."""
-    chain = list(words)
-    while chain:
-        text = usage(binary, chain)
-        if text is not None:
-            return chain, text, words[len(chain) :]
-        chain.pop()
-    return None
+def _synopsis(text: str) -> str:
+    """The usage lines only: from the first `usage:` line, with its indented or `ragon` continuations.
+
+    A diagnostic that precedes it ("`ragon web open` takes no `--help`") or prose that follows it
+    is not a synopsis and must not be read as an alternative.
+    """
+    lines: list[str] = []
+    for line in text.splitlines():
+        if not lines:
+            if re.match(r"\s*usage:", line, flags=re.I):
+                lines.append(line)
+        elif line[:1].isspace() or line.lstrip().startswith("ragon "):
+            lines.append(line)
+        else:
+            break
+    return "\n".join(lines)
 
 
-def _alternatives(text: str, family: str) -> dict[str, str]:
-    """The usage text split into its alternatives, keyed by the word each one starts with.
+def _alternatives(synopsis: str, prefix: list[str]) -> dict[str, str]:
+    """The synopsis split into its alternatives, keyed by the word each starts with, prefix cut.
 
     A family usage ("ragon web start [--lan] | stop | open [--no-browser | --print-url]") lists
     every subcommand on one line, separated by `|` outside brackets, or on its own line.
     """
     parts: list[str] = []
-    for line in text.splitlines():
+    for line in synopsis.splitlines():
         depth, current = 0, ""
         for ch in line:
             depth += ch in "[<"
@@ -122,30 +129,66 @@ def _alternatives(text: str, family: str) -> dict[str, str]:
         parts.append(current)
     found: dict[str, str] = {}
     for part in parts:
-        part = re.sub(
-            rf"^\W*(usage:)?\s*(ragon\s+)?({re.escape(family)}\s+)?", "", part, flags=re.I
-        )
-        word = re.match(r"[a-z][a-z-]*", part)
-        if word and word.group(0) not in found:
-            found[word.group(0)] = part
+        part = re.sub(r"^\W*(usage:)?\s*(ragon\s+)?", "", part.strip(), flags=re.I)
+        for word in prefix:
+            part = re.sub(rf"^{re.escape(word)}(?![\w-])\s*", "", part)
+        key = re.match(r"[a-z][a-z-]*", part)
+        if key and key.group(0) not in found:
+            found[key.group(0)] = part
     return found
 
 
-def _usage_gaps(chain: list[str], text: str, stripped: list[str], argv: list[str]) -> list[str]:
-    """What the answering usage does not name: each stripped word, subcommand and documented flag."""
-    shown = f"ragon {' '.join(chain)}"
-    gaps = [f"the usage for `{shown}` does not name `{w}`" for w in stripped if not _names(text, w)]
-    scope = text
-    if len(chain) > 1:
-        # A launcher answers an unknown subcommand, or a refused flag, with its family usage:
-        # the subcommand must head one alternative and the flags must stand in that alternative.
-        alternatives = _alternatives(text, chain[0])
-        if chain[1] in alternatives:
-            scope = alternatives[chain[1]]
-        elif len(alternatives) > 1:
-            gaps.append(f"the usage for `ragon {chain[0]}` has no `{chain[1]}` command")
-            return gaps
+def _extra_gaps(tail: str, words: list[str]) -> list[str]:
+    """Words after the subcommand against the alternative's positional tokens (optional groups cut)."""
+    while (cut := re.sub(r"\[[^\[\]]*\]", " ", tail)) != tail:
+        tail = cut
+    tokens = tail.split()
+    gaps = []
+    for index, word in enumerate(words):
+        token = tokens[index] if index < len(tokens) else None
+        if token is None:
+            gaps.append(f"takes no `{word}`")
+        elif token.startswith("<"):
+            choices = token.strip("<>.").split("|")
+            if len(choices) > 1 and word not in choices:
+                gaps.append(f"takes no `{word}` ({token})")
+        elif token != word:
+            gaps.append(f"takes no `{word}` (expected `{token}`)")
+    return gaps
+
+
+def _tail(alternative: str) -> str:
+    return re.sub(r"^[a-z][a-z-]*\s*", "", alternative)
+
+
+def _usage_gaps(binary: str, path: list[str], argv: list[str]) -> list[str]:
+    """What the launcher's usage does not name: the full command path, then each documented flag."""
+    gaps: list[str] = []
+    scope = _synopsis(usage(binary, path[:1]) or "")
+    syn, depth = scope, 1
+    while depth < len(path):
+        alternatives = _alternatives(syn, path[:depth])
+        word = path[depth]
+        shown = f"ragon {' '.join(path[:depth])}"
+        if word in alternatives:
+            scope = alternatives[word]
+            deeper = _synopsis(usage(binary, path[: depth + 1]) or "")
+            if deeper and deeper != syn:
+                syn, depth = deeper, depth + 1
+                scope = syn
+                continue
+            gaps += [
+                f"the usage for `{shown} {word}` {g}"
+                for g in _extra_gaps(_tail(scope), path[depth + 1 :])
+            ]
+            break
+        if len(alternatives) > 1:
+            return [f"the usage for `{shown}` has no `{word}` command"]
+        scope = next(iter(alternatives.values()), syn)
+        gaps += [f"the usage for `{shown}` {g}" for g in _extra_gaps(_tail(scope), path[depth:])]
+        break
     flags = {w.split("=")[0] for w in argv if re.fullmatch(r"--[a-z][a-z0-9-]*(=.*)?", w)}
+    shown = f"ragon {' '.join(path)}"
     gaps += [
         f"the launcher's usage for `{shown}` has no {f}"
         for f in sorted(flags)
@@ -155,7 +198,7 @@ def _usage_gaps(chain: list[str], text: str, stripped: list[str], argv: list[str
 
 
 def refusals(binary: str, commands: list[tuple[str, int, list[str]]]) -> list[str]:
-    """Documented commands whose subcommand chain or flags the real launcher does not know."""
+    """Documented commands whose subcommand path or flags the real launcher does not know."""
     bad = []
     for name, number, argv in commands:
         if (
@@ -164,17 +207,16 @@ def refusals(binary: str, commands: list[tuple[str, int, list[str]]]) -> list[st
             or argv[0] in NEEDS_SETUP
         ):
             continue
-        chain: list[str] = []
+        path: list[str] = []
         for word in argv:
             if not re.fullmatch(r"[a-z][a-z-]*", word):
                 break
-            chain.append(word)
-        found = _answering_usage(binary, chain)
+            path.append(word)
         where = f"{name}:{number}: ragon {' '.join(argv)}"
-        if found is None:
+        if usage(binary, path[:1]) is None:
             bad.append(f"{where}: the launcher does not know `ragon {argv[0]}`")
             continue
-        bad += [f"{where}: {why}" for why in _usage_gaps(*found, argv)]
+        bad += [f"{where}: {why}" for why in _usage_gaps(binary, path, argv)]
     return bad
 
 
@@ -207,7 +249,8 @@ def test_a_wrong_flag_or_command_in_any_docs_page_is_caught(
     page.parent.mkdir(parents=True)
     page.write_text(
         "```sh\nragon web open --no-such-flag\nragon frobnicate --now\nragon web open --no-browser\n"
-        "ragon web nonexistent\nragon web open --port 1\n```\n",
+        "ragon web nonexistent\nragon web open --port 1\nragon web owner-pairing nonexistent\n"
+        "ragon web open nonexistent\n```\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(sys.modules[__name__], "DOCS", tmp_path / "docs")
@@ -216,27 +259,46 @@ def test_a_wrong_flag_or_command_in_any_docs_page_is_caught(
     assert any("frobnicate" in b for b in bad), bad
     assert any("nonexistent" in b for b in bad), bad
     assert any("web open" in b and "--port" in b for b in bad), bad
+    assert any("owner-pairing" in b and "nonexistent" in b for b in bad), bad
+    assert any("web open nonexistent" in b for b in bad), bad
     assert not any("--no-browser" in b for b in bad), bad
 
 
-def test_parent_usage_alone_does_not_accept_an_unknown_nested_command_or_flag(
+def test_usage_must_name_the_whole_command_path_and_only_the_synopsis_counts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A launcher answering with the family usage (as `ragon web` does, exit 2) refuses what it omits."""
+    """As the launcher answers: a diagnostic before the synopsis, and a family usage for any unknown word."""
     family = (
-        "`ragon web nope` takes no `--help`\n"
         "Usage: ragon web start [--lan] [--port N] | stop | open [--no-browser | --print-url] | pair"
+        " | owner-pairing <issue|register|remove> | ask [--port N] <question>"
     )
-    monkeypatch.setattr(
-        sys.modules[__name__], "usage", lambda binary, words: family if words[0] == "web" else None
+    pairing = (
+        "Usage: ragon web owner-pairing issue <name> <device-cookie-file>\n"
+        "       ragon web owner-pairing register <owner> <node-id> <https-url> <cookie> <ca> [id]\n"
+        "       ragon web owner-pairing remove <owner>\n"
+        "The 0600 cookie file contains a dedicated member credential."
     )
+
+    def answer(binary: str, words: list[str]) -> str | None:
+        if words[:2] == ["web", "owner-pairing"]:
+            return pairing
+        if words[:2] == ["web", "open"]:
+            return "`ragon web open` takes no `--help`\n" + family
+        if words[0] == "web":
+            return "`ragon web` takes no `--help`\n" + family
+        return None
+
+    monkeypatch.setattr(sys.modules[__name__], "usage", answer)
     commands = [
         ("a.md", 1, ["web", "open", "--no-browser"]),
         ("a.md", 2, ["web", "nonexistent", "--port", "1"]),
         ("a.md", 3, ["web", "open", "--port", "1"]),
         ("a.md", 4, ["web", "start", "--port", "1"]),
+        ("a.md", 5, ["web", "owner-pairing", "nonexistent"]),
+        ("a.md", 6, ["web", "open", "nonexistent"]),
+        ("a.md", 7, ["web", "owner-pairing", "issue"]),
+        ("a.md", 8, ["web", "owner-pairing", "issue", "bob"]),
+        ("a.md", 9, ["web", "ask", "hello"]),
     ]
     bad = refusals("ragon", commands)
-    assert len(bad) == 2, bad
-    assert "a.md:2" in bad[0] and "nonexistent" in bad[0]
-    assert "a.md:3" in bad[1] and "--port" in bad[1]
+    assert sorted(b.split(":")[1] for b in bad) == ["2", "3", "5", "6"], bad
