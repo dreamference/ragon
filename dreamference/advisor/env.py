@@ -18,3 +18,4 @@ class AdvisorEnv:
     source: ModelSource
     system: HostSystem
     probe: LinkProbe
+    manifest_sha256: str | None = None  # pinned in the build; None refuses every fetch

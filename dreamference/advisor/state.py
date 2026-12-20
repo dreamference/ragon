@@ -2,9 +2,19 @@
 
 import json
 import os
+import re
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
+
+
+TARGET_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.@:\\-]{0,120}\.target")
+PEER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}")
+
+
+def valid_target(value: object) -> bool:
+    """True for a systemd target unit name: no leading dash (so never an option), `.target` suffix."""
+    return isinstance(value, str) and TARGET_RE.fullmatch(value) is not None
 
 
 @dataclass
@@ -28,12 +38,26 @@ class AdvisorState:
             data: dict[str, Any] = json.loads(cls._path(root).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return cls()
+        if not isinstance(data, dict):
+            return cls()
         known = {k: v for k, v in data.items() if k in cls.__dataclass_fields__}
-        return cls(**known)
+        # The file is user-writable; a value that reaches a privileged command is checked here.
+        if known.get("previous_target") is not None and not valid_target(known["previous_target"]):
+            known["previous_target"] = None
+        peer = known.get("peer", "")
+        if peer != "" and not (isinstance(peer, str) and PEER_RE.fullmatch(peer)):
+            known["peer"] = ""
+        try:
+            return cls(**known)
+        except TypeError:
+            return cls()
 
     def write(self, root: Path) -> None:
         """Writes the file atomically."""
         root.mkdir(parents=True, exist_ok=True, mode=0o700)
         tmp = root / f".state.{os.getpid()}.tmp"
-        tmp.write_text(json.dumps(asdict(self)), encoding="utf-8")
+        tmp.unlink(missing_ok=True)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(asdict(self)))
         tmp.replace(self._path(root))
