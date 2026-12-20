@@ -135,3 +135,39 @@ pub(crate) mod testing {
         format!("{}  {name}\n", fetch::sha256_hex(bytes))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::testing::env_without_network;
+    use super::*;
+
+    #[test]
+    fn names_and_root_follow_the_target_and_codex_home() {
+        let home = Path::new("codex-home");
+        let mut env = env_without_network(home, false);
+        assert_eq!(env.desk_root(), home.join("desk"));
+        assert_eq!(env.archive_name(), "ragon-desk-x86_64-unknown-linux-gnu.tar.zst");
+        assert_eq!(env.sums_name(), "ragon-x86_64-unknown-linux-gnu.sha256sums");
+        env.target = "aarch64-apple-darwin".to_string();
+        assert_eq!(env.archive_name(), "ragon-desk-aarch64-apple-darwin.tar.zst");
+        assert_eq!(env.sums_name(), "ragon-aarch64-apple-darwin.sha256sums");
+    }
+
+    #[test]
+    fn host_target_is_named_as_ragon_update_names_it() {
+        let target = host_target();
+        let supported = matches!(std::env::consts::OS, "linux" | "macos" | "windows")
+            && matches!(std::env::consts::ARCH, "aarch64" | "x86_64");
+        assert_eq!(target.is_some(), supported);
+        if let Some(target) = target {
+            let (arch, system) = target.split_once('-').unwrap();
+            assert_eq!(arch, std::env::consts::ARCH);
+            let expected = match std::env::consts::OS {
+                "linux" => "unknown-linux-gnu",
+                "macos" => "apple-darwin",
+                _ => "pc-windows-msvc",
+            };
+            assert_eq!(system, expected);
+        }
+    }
+}

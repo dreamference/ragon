@@ -756,6 +756,7 @@
 /tests/test_runner_builder_gaps_0911_d.py        @dreamference/quality
 /desktop/ui/src/admin/pages/dashboard/dashboardControls.test.ts  @dreamference/desktop
 /desktop/ui/src/admin/pages/placement/placementReserve.test.ts  @dreamference/desktop
+/desktop/ui/src/admin/pages/placement/placementBody.test.tsx  @dreamference/desktop
 /desktop/ui/src/admin/pages/audit/auditDownload.test.ts  @dreamference/desktop
 /ide/vscode/test/ide-link/                        @dreamference/desktop
 /tests/test_audit_runner_gaps_0911_b.py       @dreamference/quality

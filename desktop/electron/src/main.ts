@@ -22,6 +22,7 @@ import { CHANNEL_CHUNK_ACK, CHANNEL_FOR_VIEW, CHANNEL_FROM_VIEW, FAILED, Reassem
 import { airgapped, airgappedLevel, countsAsOn, setDefault } from "./airgapped";
 import { serve } from "./app-protocol";
 import { auditPreview, type WorkTarget } from "./args";
+import { auditVerdict } from "./audit";
 import { webUrl } from "./links";
 import { AdminSession } from "./admin-connection";
 import { AdminForwarder } from "./admin-forward";
@@ -40,9 +41,8 @@ import { insights, readPersonal, writePersonal } from "./insights";
 import { monitorChip } from "./monitor";
 import { addRepeating, addTask, dropRepeating, dropTask, listRepeating, nightStatus, readReport, readReports, readTasks, runNow, taskDetails } from "./night";
 import { applyTask, taskNote } from "./night";
-import { accountState, signOut } from "./account";
+import { accountMessage, type AccountMessage, type AccountIpc } from "./ipc-account";
 import { CompanyLogin } from "./company-login";
-import { POLICY, vetDesktopAccount } from "../../shared/policy";
 import { ARCHIVE, nightUnread, searchArchive } from "./nightinbox";
 import { writeWorkAttachment } from "./attachments";
 import { listMemoryFiles, writeMemoryFile } from "./memoryfiles";
@@ -206,6 +206,8 @@ export async function main(options: MainOptions): Promise<void> {
     })
     : null;
 
+  /** What went wrong with a window's page in the audit's session (audit.ts). */
+  const auditPageProblems: string[] = [];
   /** Opens a window of the app: a full one, or a thread popped out. */
   function openWindow(opening: Opening): BrowserWindow {
     const win = openWork({
@@ -222,6 +224,12 @@ export async function main(options: MainOptions): Promise<void> {
       session.add(key, { view: opening.view ?? "ask", ...(opening.bounds ? { bounds: opening.bounds } : {}), ...(opening.maximized ? { maximized: true } : {}) },
         () => ({ bounds: win.getNormalBounds(), maximized: win.isMaximized() }));
       follow(win, (state) => session.update(key, state));
+    }
+    if (options.audit !== null) {
+      win.webContents.on("render-process-gone", (_event, details) => auditPageProblems.push(`the renderer is gone: ${details.reason}`));
+      win.webContents.on("did-fail-load", (_event, code, description, url, isMainFrame) => {
+        if (isMainFrame) auditPageProblems.push(`the page ${url} failed to load: ${description} (${code})`);
+      });
     }
     win.on("focus", () => {
       hub.focus(key);
@@ -593,11 +601,12 @@ export async function main(options: MainOptions): Promise<void> {
 
   const adminSession = new AdminSession(codexHome, app.getPath("home"));
   const adminForwarder = new AdminForwarder(() => adminSession.target(), undefined, (nodeId) => adminSession.caFor(nodeId));
+  const accountIpc: AccountIpc = { server, ragon: () => findRagon(resourcesPath()), locale: () => app.getLocale(), session: adminSession, companyLogin };
   async function handle(message: FromView, own: BrowserWindow): Promise<unknown> {
     // Admin mode: checked against `adminActions` here, then forwarded over HTTPS under the pin (admin-forward.ts).
     if (typeof message.type === "string" && message.type.startsWith("admin/")) return adminForwarder.forward(message);
-    // The account messages carry a password: the shared policy names their every field (desktopAccount).
-    if (POLICY.desktopAccount.has(message.type)) vetDesktopAccount(message);
+    // Every account/ message goes to the router in ipc-account.ts, which names the ones it answers.
+    if (typeof message.type === "string" && message.type.startsWith("account/")) return accountMessage(message as AccountMessage, accountIpc);
     switch (message.type) {
       case "work/start": {
         const started = server.start();
@@ -792,22 +801,6 @@ export async function main(options: MainOptions): Promise<void> {
         return monitorChip(fetch);
       case "voice/transcribe":
         return transcribe(message, fetch, prefs.read().dictationWords);
-      case "account/state": {
-        const ragon = findRagon(resourcesPath());
-        if (!ragon) throw new Error("ragon is not installed");
-        return accountState(ragon, app.getLocale());
-      }
-      case "account/signIn":
-        return adminSession.signIn(server, message.mode, message.username, message.password);
-      case "account/companyStart":
-        return companyLogin.start(server);
-      case "account/companyCancel":
-        await companyLogin.cancel(server);
-        return { ok: true };
-      case "account/signOut":
-        adminSession.clear();
-        await companyLogin.cancel(server);
-        return signOut(server, findRagon(resourcesPath()));
       case "work/stop":
         server.stop();
         return null;
@@ -1256,9 +1249,11 @@ export async function main(options: MainOptions): Promise<void> {
   // Quick Entry's shortcut, when Settings › General has it on (never in the audit's session).
   if (options.audit === null) syncQuick();
   if (options.audit !== null) {
+    let serverStarted = true;
     try {
       server.start();
     } catch (error) {
+      serverStarted = false;
       console.error(`ragon-app: ${error instanceof Error ? error.message : String(error)}`);
     }
     // The preview tab under audit: the audit's page in a preview, laid over the (hidden) window as a tab would be.
@@ -1268,7 +1263,13 @@ export async function main(options: MainOptions): Promise<void> {
       void previews.open(host, "audit", page, null).then(() => previews.place("audit", { x: 0, y: 0, width: 800, height: 600 }, true))
         .catch((error) => console.error(`ragon-app: the audit's preview: ${error instanceof Error ? error.message : String(error)}`));
     }
-    setTimeout(() => app.quit(), options.audit * 1000);
+    setTimeout(() => {
+      // Quits 0 only when the window mounted and shook hands with the server (audit.ts).
+      const verdict = auditVerdict({ serverStarted, handshakeDone: server.ready, pageProblems: auditPageProblems, serverExit: server.running ? null : server.lastExit });
+      for (const problem of verdict.problems) console.error(`ragon-app: audit: ${problem}`);
+      server.stop();
+      app.exit(verdict.code);
+    }, options.audit * 1000);
   }
 }
 
