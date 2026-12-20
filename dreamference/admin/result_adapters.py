@@ -20,6 +20,7 @@ DEFAULT_PAGE_SIZE: Final[int] = 50
 MIN_PAGE_SIZE: Final[int] = 1
 MAX_PAGE_SIZE: Final[int] = 200
 CURSOR_PREFIX: Final[str] = "offset:"
+MAX_OFFSET_DIGITS: Final[int] = 9
 
 HEALTH_OK: Final[str] = "ok"
 HEALTH_DEGRADED: Final[str] = "degraded"
@@ -259,7 +260,7 @@ class AdminResultAdapters:
             if not page_token.startswith(CURSOR_PREFIX):
                 raise ValueError("invalid pageToken")
             tail = page_token[len(CURSOR_PREFIX) :]
-            if not tail.isdigit():
+            if not (tail.isascii() and tail.isdigit() and len(tail) <= MAX_OFFSET_DIGITS):
                 raise ValueError("invalid pageToken")
             offset = int(tail)
             if offset > len(items) and len(items) > 0:

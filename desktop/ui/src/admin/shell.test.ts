@@ -214,6 +214,15 @@ describe("A21 audit area wiring", () => {
     await source.search({ ...query, action: "server.stop" });
     expect(calls[1]).toEqual([node.id, "audit.search", { ...query, action: "server.stop" }]);
   });
+  it("reads the documented { items } and the run { events } answers, naming the operation from `action` (C10b, F11)", async () => {
+    const event = { id: "audit-0", when: "2026-12-17T21:14:06Z", who: "a", action: "server.start", node: "n1", result: "ok", via: "page" };
+    const query = { from: "2026-12-01", to: "2026-12-19", result: "any" as const };
+    const at = (answer: unknown) => transportAudit({ ...transport, read: async () => answer }, node.id);
+    const want = [{ when: event.when, who: "a", what: "server.start", node: "n1", result: "ok", via: "page" }];
+    expect(await at({ items: [event], nextPageToken: null }).search(query)).toEqual(want);
+    expect(await at({ events: [event] }).search(query)).toEqual(want);
+    expect(await at({ items: [event] }).exportLines(query.from, query.to)).toEqual(want);
+  });
   it("rejects a malformed answer and strips extra fields", async () => {
     const odd = (answer: unknown) => transportAudit({ ...transport, read: async () => answer }, node.id);
     await expect(odd({}).search({ from: "2026-12-01", to: "2026-12-01", result: "any" })).rejects.toThrow();
@@ -606,6 +615,19 @@ it("labels single and multiple node choices while preserving their catalogue IDs
   const view = render(h(AdminPage, { area: "nodes", node, transport, session: { ...admin, accounts: false }, openJob: noop }));
   expect(view).toContain(`<option value="${memberId}">East</option>`);
   expect(view).toContain(`value="${otherId}"/> West</label>`);
+it("shows the serving certificate warning across admin pages and drops an oversized value", async () => {
+  for (const warning of ["Certificate expired", "x".repeat(1025), null]) {
+    const transport = await connectAdmin(async ({ type }) => type === "admin/nodes"
+      ? { status: 200, body: { primary: "primary", nodes: [{ id: "primary", name: "Primary" }], publicCertificateWarning: warning } }
+      : { status: 200, body: { actions: {} } }, false);
+    for (const initialArea of ["jobs", "settings"] as const) {
+      const html = render(h(AdminLayout, { session: admin, modes: null, transport, phone: false, initialArea }));
+      expect(html.includes('class="public-cert-warning"')).toBe(warning === "Certificate expired");
+      if (warning === "Certificate expired") expect(html).toContain(warning);
+    }
+  }
+});
+
 it("shows the serving certificate warning across admin pages and drops an oversized value", async () => {
   for (const warning of ["Certificate expired", "x".repeat(1025), null]) {
     const transport = await connectAdmin(async ({ type }) => type === "admin/nodes"

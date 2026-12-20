@@ -1335,11 +1335,13 @@ def test_job_start_binds_non_empty_admin_and_holds_change_lock_until_terminal(me
 def test_member_inline_receipt_answers_past_the_lock_and_holds_its_request_id(
     member, units, monkeypatch
 ):
+    from dreamference.admin.job_units import NativeJobUnits
     from dreamference.admin.jobs import AdminJobs
     from dreamference.admin.runner import AdminRunner
 
     # `server.stop` is greyed on Windows; this test is about the request id, not the platform.
     monkeypatch.setattr(AdminRunner, "platform_name", classmethod(lambda cls: "linux"))
+    monkeypatch.setattr(NativeJobUnits, "platform", classmethod(lambda cls: "linux"))
 
     key, inputs = "d" * 64, {"switch": "diffusion_sidecar", "on": True}
     kept = {"ok": True, "summary": "switched", "fields": {}, "log": [], "once": {}}

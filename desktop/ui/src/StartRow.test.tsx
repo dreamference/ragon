@@ -1,0 +1,118 @@
+// @vitest-environment happy-dom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { HOME_SUGGESTIONS, HomeSuggestions, StartRow, locationLabel, locationRows, matchProjects, projectChipName, type StartProject } from "./StartRow";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+let host: HTMLDivElement;
+let root: Root;
+beforeEach(() => { host = document.body.appendChild(document.createElement("div")); root = createRoot(host); });
+afterEach(() => { act(() => root.unmount()); host.remove(); });
+
+const alpha: StartProject = { id: "p1", name: "Alpha Project", hasFolder: true };
+const beta: StartProject = { id: "p2", name: "Beta", hasFolder: false };
+
+type Props = Parameters<typeof StartRow>[0];
+function props(over: Partial<Props> = {}): Props {
+  return {
+    mode: "local", onMode: vi.fn(), nodes: [], onNode: vi.fn(), projects: [alpha, beta], project: null, folder: "",
+    onChoose: vi.fn(), onNewProject: vi.fn(), onAddFolder: vi.fn(), ...over,
+  };
+}
+function render(p: Props): void { act(() => root.render(<StartRow {...p} />)); }
+function click(el: Element | null): void { act(() => { (el as HTMLElement).click(); }); }
+function item(label: string): HTMLElement {
+  const found = Array.from(host.querySelectorAll("button")).find((b) => b.textContent?.includes(label));
+  if (!found) throw new Error(`no button ${label}`);
+  return found;
+}
+
+describe("helpers", () => {
+  it("matchProjects filters case-insensitively and keeps all on empty query", () => {
+    expect(matchProjects([alpha, beta], " ALPHA ")).toEqual([alpha]);
+    expect(matchProjects([alpha, beta], "  ")).toEqual([alpha, beta]);
+  });
+  it("projectChipName prefers project, then the folder's last part", () => {
+    expect(projectChipName(alpha, "/x/y")).toBe("Alpha Project");
+    expect(projectChipName(null, "/x/work/")).toBe("work");
+    expect(projectChipName(null, "C:\\a\\b")).toBe("b");
+    expect(projectChipName(null, "")).toBe("Choose project");
+  });
+  it("locationRows lists Local, Worktree only with git, then nodes", () => {
+    const nodes = [{ name: "Box", choice: "box-1" }];
+    expect(locationRows({ worktree: true, nodes }).map((r) => r.id)).toEqual(["local", "worktree", "node:box-1"]);
+    expect(locationRows({ worktree: false, nodes: [] }).map((r) => r.label)).toEqual(["Local"]);
+    expect(locationLabel("worktree")).toBe("Worktree");
+    expect(locationLabel("local")).toBe("Local");
+  });
+});
+
+describe("HomeSuggestions", () => {
+  it("writes the picked prompt", () => {
+    const onPick = vi.fn();
+    act(() => root.render(<HomeSuggestions onPick={onPick} />));
+    click(item(HOME_SUGGESTIONS[1].label));
+    expect(onPick).toHaveBeenCalledWith(HOME_SUGGESTIONS[1].prompt);
+  });
+});
+
+describe("StartRow", () => {
+  it("shows chip names and the menus are closed at first", () => {
+    render(props());
+    expect(host.querySelector(".project-chip")?.textContent).toContain("Choose project");
+    expect(host.querySelector(".location-chip")?.textContent).toContain("Local");
+    expect(host.querySelector("[role=menu]")).toBeNull();
+  });
+  it("chooses a project, filters, and reports the empty states", () => {
+    const p = props();
+    render(p);
+    click(host.querySelector(".project-chip"));
+    expect(host.querySelectorAll("[role=menuitemradio]").length).toBe(2);
+    click(item("Beta"));
+    expect(p.onChoose).toHaveBeenCalledWith("p2");
+    expect(host.querySelector("[role=menu]")).toBeNull();
+    render(props({ projects: [] }));
+    click(host.querySelector(".project-chip"));
+    expect(host.textContent).toContain("No projects yet.");
+  });
+  it("offers New task in a folder only when given, and calls New project", () => {
+    const onNewTaskInFolder = vi.fn();
+    const p = props({ onNewTaskInFolder });
+    render(p);
+    click(host.querySelector(".project-chip"));
+    click(item("New task in a folder"));
+    expect(onNewTaskInFolder).toHaveBeenCalled();
+    click(host.querySelector(".project-chip"));
+    click(item("New project"));
+    expect(p.onNewProject).toHaveBeenCalled();
+  });
+  it("location menu picks a mode or a node", () => {
+    const p = props({ nodes: [{ name: "Box", choice: "box-1" }] });
+    render(p);
+    click(host.querySelector(".location-chip"));
+    click(item("Worktree"));
+    expect(p.onMode).toHaveBeenCalledWith("worktree");
+    click(host.querySelector(".location-chip"));
+    click(item("Node: Box"));
+    expect(p.onNode).toHaveBeenCalledWith("box-1");
+  });
+  it("hides Worktree when mode is null", () => {
+    render(props({ mode: null }));
+    click(host.querySelector(".location-chip"));
+    expect(host.textContent).not.toContain("Worktree");
+  });
+  it("asks for a folder only when files are needed and none is set", () => {
+    const p = props({ needsFiles: true });
+    render(p);
+    expect(host.querySelector("[role=status]")).not.toBeNull();
+    click(item("Add folder"));
+    expect(p.onAddFolder).toHaveBeenCalled();
+    render(props({ needsFiles: true, project: alpha }));
+    expect(host.querySelector("[role=status]")).toBeNull();
+    render(props({ needsFiles: false }));
+    expect(host.querySelector("[role=status]")).toBeNull();
+  });
+});

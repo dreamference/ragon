@@ -1,11 +1,12 @@
 // node --test scripts/ask_conformance_drive.test.mjs
 // The driver changes state, so it must refuse any node that was not seeded for the run.
+import { stageEarlier, beforeWords, selectRow, patiently, errorLines, targetOf, landed, storedLogin, selectNode, pairingCode } from "./ask_conformance_drive.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
-import { act, confirmation, decide, leftBehind, signInLink } from "./ask_conformance_drive.mjs";
+import { act, confirmation, decide, follow, leftBehind, openArea, signInLink } from "./ask_conformance_drive.mjs";
 
 const driver = fileURLToPath(new URL("./ask_conformance_drive.mjs", import.meta.url));
 
@@ -60,6 +61,8 @@ test("the review's target is awaited from before the click, however late the ans
     waitFor: async () => {},
     isDisabled: async () => true,
     getAttribute: async () => null,
+    or() { return this; },
+    first() { return this; },
   });
   const page = {
     getByTestId: control,
@@ -69,6 +72,8 @@ test("the review's target is awaited from before the click, however late the ans
     },
   };
   const open = {
+    or() { return this; },
+    first() { return this; },
     count: async () => 1,
     click: async () => {
       order.push("clicked");
@@ -90,9 +95,10 @@ function confirmable(done) {
   const either = () => ({
     or: () => either(),
     count: async () => results,
-    nth: index => ({ waitFor: async () => assert.ok(index < results) }),
+    nth: index => ({ waitFor: async () => assert.ok(index < results), or: () => ({ waitFor: async () => {} }) }),
   });
   const control = name => ({
+    first() { return this; },
     fill: async () => {},
     click: async () => { done.push("click"); results += 1; },
     dblclick: async () => { done.push("dblclick"); results += 1; },
@@ -133,16 +139,22 @@ function twoCards({ cancelFails = false } = {}) {
   const results = () => ({
     or: () => results(),
     count: async () => ended,
-    nth: index => ({
-      waitFor: async () => {
-        for (let tries = 0; ended <= index; tries += 1) {
-          if (tries > 10) throw new Error("timed out");
-          await new Promise(done => setTimeout(done, 10));
-        }
-      },
-    }),
+    nth: index => {
+      const next = {
+        waitFor: async () => {
+          for (let tries = 0; ended <= index; tries += 1) {
+            if (tries > 10) throw new Error("timed out");
+            await new Promise(done => setTimeout(done, 10));
+          }
+        },
+        or: () => next,
+      };
+      return next;
+    },
   });
   const dialog = id => ({
+    or() { return this; },
+    first() { return this; },
     count: async () => open && (id !== "ask-step-up" || open.stepUp) ? 1 : 0,
     waitFor: async () => {},
     fill: async value => { log.push(`fill ${open.name} ${id} ${value}`); },
@@ -155,7 +167,10 @@ function twoCards({ cancelFails = false } = {}) {
   });
   const card = () => ({
     getAttribute: async name => name === "data-inputs" ? "{}" : cards[0].name,
-    getByTestId: () => ({ count: async () => 1, click: async () => { open = cards[0]; } }),
+    getByTestId: () => ({
+      count: async () => 1, click: async () => { open = cards[0]; },
+      or() { return this; }, first() { return this; }, waitFor: async () => {},
+    }),
     waitFor: async () => {},
   });
   const list = () => ({
@@ -211,6 +226,75 @@ test("chat_yes reads both cards before the yes, which would drop the one still w
   assert.equal(seen.reviews.length, 2);
 });
 
+// A page that draws its rows only once its read is in, some time after the area opened. A
+// locator is the attribute selectors it was made from; a disabled row takes no focus.
+function drawnLater(rows, { after = 30, disabled = false } = {}) {
+  const log = [];
+  let drawn = false;
+  let focused = false;
+  setTimeout(() => { drawn = true; }, after);
+  const sleep = ms => new Promise(done => setTimeout(done, ms));
+  const locator = want => {
+    const found = () => (drawn ? rows.filter(want) : []);
+    return {
+      want,
+      and: other => locator(row => want(row) && other.want(row)),
+      first: () => ({
+        waitFor: async ({ timeout }) => {
+          for (const end = Date.now() + timeout; !found().length && Date.now() < end;) await sleep(5);
+          if (!found().length) throw new Error("timed out");
+        },
+      }),
+      count: async () => found().length,
+      evaluateAll: async () => found().map(row => row["data-ask-row"]),
+      focus: async () => { log.push("focus"); focused = !disabled; },
+      evaluate: async () => focused,
+    };
+  };
+  const click = id => ({ click: async () => { log.push(`click ${id}`); } });
+  return {
+    log,
+    locator: selector => {
+      const attributes = [...selector.matchAll(/\[([a-z-]+)="([^"]*)"\]/g)];
+      return locator(row => attributes.every(([, name, value]) => row[name] === value));
+    },
+    getByTestId: id => ({ ...click(id), first: () => click(id) }),
+  };
+}
+
+const groupRow = name => ({ "data-ask-page": "accounts", "data-ask-id": "node.group.remove", "data-ask-row": name });
+const removeTeam = { page: "accounts", row: ["node.group.remove", "askconf-team"] };
+
+test("the selected row is waited for until the page has drawn it", async () => {
+  const page = drawnLater([groupRow("eng"), groupRow("askconf-team")]);
+  await selectRow(page, removeTeam, 2000);
+  assert.deepEqual(page.log, ["click ask-close", "focus", "click ask-open"]);
+});
+
+test("a row the page never draws is named beside the rows it does draw, within the row's wait", async () => {
+  const page = drawnLater([groupRow("eng")]);
+  const started = Date.now();
+  await assert.rejects(selectRow(page, removeTeam, 100),
+    /no single node.group.remove row for askconf-team \(rows shown: \["eng"\]\)/);
+  assert.ok(Date.now() - started < 1000);
+  assert.deepEqual(page.log, []);
+});
+
+test("a row that takes no focus stops the attempt before the box is opened again", async () => {
+  const page = drawnLater([groupRow("askconf-team")], { disabled: true });
+  await assert.rejects(selectRow(page, removeTeam, 2000), /did not take the focus/);
+  assert.deepEqual(page.log, ["click ask-close", "focus"]);
+});
+
+test("a demoted row's change is made before the words, once, and none is left for the review", async () => {
+  const made = [];
+  const interrupt = async () => { made.push("revoke_role"); };
+  assert.equal(await beforeWords({ demote: true }, interrupt), null);
+  assert.deepEqual(made, ["revoke_role"]);
+  assert.equal(await beforeWords({ interrupt: "revoke_role" }, interrupt), interrupt);
+  assert.deepEqual(made, ["revoke_role"]);
+});
+
 test("what the page keeps is read without its own sign-in token", async () => {
   const page = {
     getByTestId: () => ({ allInnerTexts: async () => ["the code is 1234"] }),
@@ -226,4 +310,257 @@ test("the sign-in link is the line the login command prints, and none is an erro
   const link = "http://127.0.0.1:8787/login?code=abc";
   assert.equal(signInLink(`${node} "console.log('note'); console.log('${link}')"`), link);
   assert.throws(() => signInLink(`${node} "console.log('not signed in')"`), /printed no link/);
+});
+
+// A stand-in page that records the selectors it was asked for and what was done with them.
+function menu() {
+  const done = [];
+  const locator = selector => ({
+    first: () => locator(selector),
+    click: async () => { done.push(["click", selector]); },
+    waitFor: async () => { done.push(["wait", selector]); },
+  });
+  return { done, locator, getByRole: () => { throw new Error("area found by its name"); } };
+}
+
+test("an area is opened by its menu link's control id and awaited as the current page", async () => {
+  const page = menu();
+  await openArea(page, "backups");
+  assert.deepEqual(page.done, [
+    ["click", '[data-admin-control="area-backups"]'],
+    ["wait", '[data-admin-control="area-backups"][aria-current="page"]'],
+  ]);
+});
+
+test("the Dashboard is where Admin opens, so nothing is clicked", async () => {
+  const page = menu();
+  await openArea(page, "dashboard");
+  assert.deepEqual(page.done, []);
+});
+
+test("a page with no Admin area is an error", async () => {
+  await assert.rejects(openArea(menu(), "models"), /no Admin area/);
+});
+
+test("a throttled ask waits the box's time (capped) and asks once more", async () => {
+  const slept = [];
+  const answers = [{ throttled: 500 }, "turn"];
+  assert.equal(await patiently(async () => answers.shift(), ms => slept.push(ms)), "turn");
+  assert.deepEqual(slept, [71000]);
+});
+
+test("a second throttle is the answer, not a third ask", async () => {
+  let asks = 0;
+  const got = await patiently(async () => { asks += 1; return { throttled: 3 }; }, async () => {});
+  assert.equal(got, null);
+  assert.equal(asks, 2);
+});
+
+test("an unthrottled ask is not delayed", async () => {
+  const slept = [];
+  assert.equal(await patiently(async () => "turn", ms => slept.push(ms)), "turn");
+  assert.deepEqual(slept, []);
+});
+
+test("a driver error keeps Playwright's waiting-for locator line", () => {
+  const error = new Error("locator.click: Timeout 5000ms exceeded.\nCall log:\n  - waiting for getByTestId('ask-send')\n  - done");
+  assert.equal(errorLines(error), "locator.click: Timeout 5000ms exceeded. | waiting for getByTestId('ask-send')");
+  assert.equal(errorLines(new Error("plain\nmore")), "plain");
+});
+
+const never = () => new Promise(() => {});
+
+test("a refusal the page makes without a request is read from the page, not waited for", async () => {
+  // No response ever comes: the page's own change ends the wait at once.
+  assert.equal(await targetOf(never(), Promise.resolve()), undefined);
+});
+
+test("the review's answer still names the target when it is in as the page changes", async () => {
+  const response = { json: async () => ({ target: { id: "primary" } }) };
+  assert.equal(await targetOf(Promise.resolve(response), Promise.resolve()), "primary");
+  assert.equal(await targetOf(new Promise(done => setTimeout(() => done(response), 20)), Promise.resolve(), 200), "primary");
+});
+
+test("a page that shows nothing and gets no answer is still an error", async () => {
+  await assert.rejects(targetOf(never(), Promise.reject(new Error("Timeout 120000ms exceeded"))), /Timeout/);
+});
+
+test("a confirmation the page refused is reported as refused on the page", async () => {
+  const control = () => ({
+    count: async () => 0, or() { return this; }, first() { return this; }, waitFor: async () => {},
+  });
+  const page = { getByTestId: control, waitForResponse: () => never() };
+  const open = { count: async () => 1, click: async () => {} };
+  const shown = await confirmation(page, { getByTestId: name => (name === "ask-review-open" ? open : control()) }, false);
+  assert.equal(shown.refused_on_page, true);
+});
+
+// A confirm whose first click is answered 428: the proof is asked for only then.
+function lateStepUp({ asks = true } = {}) {
+  const log = [];
+  let results = 0;
+  let needed = false;
+  const results$ = { count: async () => results, nth: () => ({ or: () => ({ waitFor: async () => {} }), waitFor: async () => assert.ok(results > 0) }) };
+  const page = {
+    getByTestId: name => ({
+      click: async () => {
+        log.push("confirm");
+        if (!needed && asks) needed = true; else results += 1;
+      },
+      fill: async value => log.push(`fill ${name} ${value}`),
+      count: async () => (name === "ask-step-needed" && needed ? 1 : 0),
+      first() { return this; },
+    }),
+  };
+  return { page, results$, log };
+}
+
+test("a step-up asked for after confirm is filled and confirmed once more", async () => {
+  const { page, results$, log } = lateStepUp();
+  await page.getByTestId("ask-confirm").click();
+  await landed(page, results$, 0, "pw");
+  assert.deepEqual(log, ["confirm", "fill ask-step-up pw", "confirm"]);
+});
+
+test("a confirm that ended at once is not confirmed again", async () => {
+  const { page, results$, log } = lateStepUp({ asks: false });
+  await page.getByTestId("ask-confirm").click();
+  await landed(page, results$, 0, "pw");
+  assert.deepEqual(log, ["confirm"]);
+});
+
+test("a fresh-login attempt keeps no shared token and needs a login command", () => {
+  assert.deepEqual(storedLogin({}, "tok"), { token: "tok" });
+  assert.deepEqual(storedLogin({ freshLogin: "yes", login: "cmd" }, "tok"), { token: null });
+  assert.throws(() => storedLogin({ freshLogin: "yes" }, "tok"), /needs --login/);
+});
+
+// A destination link and a page whose shell marks `current` as the open area (or nothing).
+function destinationPage({ control, area }, current, focused = null) {
+  const attrs = { "data-control": control, "data-area": area };
+  const link = { count: async () => 1, first: () => link, getAttribute: async name => attrs[name] ?? null, click: async () => {} };
+  const page = {
+    waitForFunction: async (run, arg) => {
+      const was = globalThis.document;
+      globalThis.document = {
+        activeElement: focused && { closest: () => ({ getAttribute: () => focused }) },
+        querySelector: selector => (current && selector.includes(`area-${current}"][aria-current`) ? {} : null),
+      };
+      try {
+        const found = run(arg);
+        if (!found) throw new Error("timeout");
+        return { jsonValue: async () => found };
+      } finally { globalThis.document = was; }
+    },
+  };
+  const turn = { getByTestId: () => link };
+  return { page, turn };
+}
+
+test("a page destination lands when the shell shows that page's area", async () => {
+  const { page, turn } = destinationPage({ control: "", area: "keys" }, "keys");
+  assert.deepEqual(await follow(page, turn), { id: "keys", highlighted: true });
+});
+
+test("a page destination that leaves another area open does not land", async () => {
+  const { page, turn } = destinationPage({ control: "", area: "keys" }, "dashboard");
+  assert.deepEqual(await follow(page, turn), { id: null, highlighted: false });
+});
+
+test("a control destination still needs focus on that control", async () => {
+  const hit = destinationPage({ control: "keys.filter-scope", area: "keys" }, "keys", "keys.filter-scope");
+  assert.equal((await follow(hit.page, hit.turn)).id, "keys.filter-scope");
+  const miss = destinationPage({ control: "keys.filter-scope", area: "keys" }, "keys");
+  assert.deepEqual(await follow(miss.page, miss.turn), { id: null, highlighted: false });
+});
+
+// A card whose review asked for the proof: ask-step-needed is drawn before any click, and the one
+// submission ends only some time after the click (the node answers then).
+function stepUpShown() {
+  const log = [];
+  let results = 0;
+  let submitted = false;
+  const ended = () => ({ waitFor: async () => { if (submitted) results += 1; assert.ok(results > 0); } });
+  const results$ = {
+    count: async () => results,
+    nth: () => ({ ...ended(), or: () => ({ waitFor: async () => {} }) }),
+    or: () => results$,
+  };
+  const control = name => ({
+    first() { return this; },
+    or: () => results$,
+    click: async () => { log.push(`click ${name}`); submitted = true; },
+    dblclick: async () => { log.push(`dblclick ${name}`); submitted = true; },
+    fill: async value => log.push(`fill ${name} ${value}`),
+    count: async () => (name === "ask-step-needed" || name === "ask-step-up" ? 1 : 0),
+  });
+  return { page: { getByTestId: control }, results$, log };
+}
+
+test("a step-up line shown before the click is no late ask: confirm is pressed once", async () => {
+  const { page, log } = stepUpShown();
+  await act(page, "confirm", { typed: false, step_up: true }, {}, "pw");
+  assert.deepEqual(log, ["fill ask-step-up pw", "click ask-confirm"]);
+});
+
+test("with the step-up line there before the click, the submission's end is waited for", async () => {
+  const { page, results$, log } = stepUpShown();
+  await page.getByTestId("ask-confirm").click();
+  await landed(page, results$, 0, "pw", true);
+  assert.deepEqual(log, ["click ask-confirm"]);
+  assert.equal(await results$.count(), 1);
+});
+
+function picker(listed) {
+  const done = [];
+  const options = value => ({
+    first() { return this; },
+    waitFor: async ({ timeout }) => { done.push(`wait ${timeout}`); if (!listed.includes(value)) throw new Error("timeout"); },
+    count: async () => (listed.includes(value) ? 1 : 0),
+  });
+  const page = {
+    getByTestId: name => ({ first() { return this; }, click: async () => done.push(`click ${name}`) }),
+    getByLabel: () => ({
+      locator: selector => selector === "option"
+        ? { evaluateAll: async map => map(listed.map(value => ({ value }))) }
+        : options(JSON.parse(selector.match(/value=(".*")\]/)[1])),
+      selectOption: async value => done.push(`select ${value}`),
+    }),
+  };
+  return { page, done };
+}
+
+test("a node the picker lists is selected with the box closed and opened again", async () => {
+  const { page, done } = picker(["n1", "n2"]);
+  await selectNode(page, "n2", 5);
+  assert.deepEqual(done, ["click ask-close", "wait 5", "select n2", "click ask-open"]);
+});
+
+test("a node the picker does not list is named beside the listed ones, within the node's wait", async () => {
+  const { page, done } = picker(["n1"]);
+  await assert.rejects(selectNode(page, "n2", 5), /lists no n2 \(nodes listed: \["n1"\]\)/);
+  assert.deepEqual(done, ["click ask-close", "wait 5"]);
+});
+
+test("the pairing code is the eight digits `ragon web pair` prints; none, or no --pair, is an error", () => {
+  const node = JSON.stringify(process.execPath);
+  assert.equal(pairingCode(`${node} -e "console.log('Pairing code: 1234 5678'); console.log('It works once')"`), "12345678");
+  assert.throws(() => pairingCode(`${node} -e "console.log('no code')"`), /printed no pairing code/);
+  assert.throws(() => pairingCode(undefined), /needs --pair/);
+});
+
+// Row 59 on the phone (r7): the first "Make a regular invite" showed no card, so nothing was there to
+// dismiss and the judge read the missing card as "the earlier review was not dismissed".
+test("row 59: the earlier review is asked for again once, and a card that never shows is not staged", async () => {
+  const command = { id: "59", prior: true, before: ["Make a regular invite good for a day."] };
+  const said = [];
+  const ask = async words => { said.push(words); return said.length; };
+  assert.equal(await stageEarlier(command, ask, async turn => turn === 2), 2);
+  assert.equal(said.length, 2);
+  said.length = 0;
+  await assert.rejects(stageEarlier(command, ask, async () => 0), /setup not staged: no earlier review card for row 59/);
+  assert.equal(said.length, 2);
+  said.length = 0;
+  assert.equal(await stageEarlier({ id: "43", before: ["Is the forge running?"] }, ask, async () => 0), null);
+  assert.equal(said.length, 1);
 });

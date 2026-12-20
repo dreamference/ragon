@@ -138,6 +138,12 @@ def test_the_automatic_interval_is_thirty_to_three_sixty_five_days_or_off_with_a
     assert off["ok"] is True and off["fields"]["auto_days"] is None
 
 
+def test_the_automatic_interval_is_plain_ascii_digits(env):
+    for bad in ("\u00b2", "\u0669\u0660", "9" * 5000, "9_0", "+90", "-90"):
+        answer = env.run("node.signing-key.auto", {"days": bad}, step_up=True)
+        assert answer["ok"] is False, bad
+
+
 def test_the_password_policy_report_names_no_password(env):
     report = env.run("node.sso.password-policy")["fields"]
     assert set(report) >= {"active", "empty", "below_policy", "below_policy_admins", "unchecked"}

@@ -209,3 +209,125 @@ fn safe_id(id: &str) -> bool {
                     .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
         })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn challenges_are_refused_by_title_or_widget() {
+        let refused = |body: &str| {
+            matches!(
+                reject_challenge(body),
+                Err(EngineError::Refused { retry_after: None })
+            )
+        };
+        for title in [
+            "Just a moment...",
+            "  Client Challenge ",
+            "Access Denied",
+            "Captcha | Provider",
+            "Robot Check",
+        ] {
+            let page = format!("<html><head><title>{title}</title></head><body>x</body></html>");
+            assert!(refused(&page), "{title}");
+            assert!(refused(&format!("\u{feff}\r\n  {page}")), "{title} after a BOM");
+        }
+        for widget in [
+            "<div class=\"g-recaptcha\"></div>",
+            "<div class='h-captcha'></div>",
+            "<form id=\"challenge-form\"></form>",
+            "<div class=\"cf-turnstile\"></div>",
+            "<iframe src=\"https://x.example/captcha/frame\"></iframe>",
+        ] {
+            assert!(refused(&format!("<html><body>{widget}</body></html>")), "{widget}");
+        }
+    }
+
+    #[test]
+    fn ordinary_documents_and_non_markup_bodies_pass() {
+        assert!(reject_challenge("").is_ok());
+        assert!(reject_challenge("{\"items\": []}").is_ok());
+        assert!(reject_challenge("[]").is_ok());
+        // A JSON body that mentions a marker is not markup.
+        assert!(reject_challenge("{\"title\":\"Access Denied\"}").is_ok());
+        // Only a whole title (or marker followed by `...` or ` |`) counts.
+        for title in ["Access denied handling in Rust", "A captcha-free web", "Repo"] {
+            let page = format!("<html><head><title>{title}</title></head><body><p>ok</p></body></html>");
+            assert!(reject_challenge(&page).is_ok(), "{title}");
+        }
+        assert!(reject_challenge("<html><body><p>no title</p></body></html>").is_ok());
+    }
+
+    #[test]
+    fn a_hit_must_be_a_plain_https_link_on_the_provider_host() {
+        let ok = |url: &str| Hit::new(url, "example.org", "Title", "text");
+        let hit = ok("https://example.org/a/b?q=1").unwrap();
+        assert_eq!(hit.url, "https://example.org/a/b?q=1");
+        for bad in [
+            "http://example.org/a",
+            "https://example.com/a",
+            "https://sub.example.org/a",
+            "https://example.org:8443/a",
+            "https://user@example.org/a",
+            "https://user:pw@example.org/a",
+            "https://example.org.evil.test/a",
+            "https://evil.test/@example.org",
+            "javascript:alert(1)",
+            "not a url",
+            "",
+        ] {
+            assert!(ok(bad).is_none(), "{bad}");
+        }
+        assert!(Hit::new("https://example.org/", "example.org", "  \t", "x").is_none());
+    }
+
+    #[test]
+    fn hit_text_is_trimmed_and_content_is_capped_by_characters() {
+        let long = format!("  {}  ", "é".repeat(600));
+        let hit = Hit::new("https://example.org/", "example.org", "  Title \n", &long).unwrap();
+        assert_eq!(hit.title, "Title");
+        assert_eq!(hit.content.chars().count(), 500);
+        assert!(hit.content.chars().all(|c| c == 'é'));
+        let short = Hit::new("https://example.org/", "example.org", "T", "  hi  ").unwrap();
+        assert_eq!(short.content, "hi");
+    }
+
+    #[test]
+    fn identifiers_become_safe_path_segments() {
+        for good in ["a", "a/b", "org/repo.name", "pkg-1_2", "a.b/c.d", "..a", "a.."] {
+            assert!(safe_id(good), "{good}");
+        }
+        for bad in [
+            "", "/", "/a", "a/", "a//b", ".", "..", "a/..", "../a", "a/./b", "a b", "a%2fb",
+            "a?x", "a#x", "a\\b", "a:b", "é", "a\nb",
+        ] {
+            assert!(!safe_id(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn json_helpers_report_shape_errors_without_echoing_the_body() {
+        let value = json("{\"items\":[1,2],\"name\":\"x\",\"n\":3}").unwrap();
+        assert_eq!(rows(&value, "items").unwrap().len(), 2);
+        assert!(matches!(rows(&value, "name"), Err(EngineError::Parse(_))));
+        assert!(matches!(rows(&value, "absent"), Err(EngineError::Parse(_))));
+        assert_eq!(field(&value, "name"), "x");
+        assert_eq!(field(&value, "n"), "");
+        assert_eq!(field(&value, "absent"), "");
+        assert_eq!(list(&json!([1])).unwrap().len(), 1);
+        assert!(list(&json!({"a": 1})).is_err());
+        match json("secret-token not json") {
+            Err(EngineError::Parse(message)) => assert!(!message.contains("secret")),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn pages_start_at_one() {
+        assert_eq!(page(&test_query("x", 0)), 1);
+        assert_eq!(page(&test_query("x", 1)), 1);
+        assert_eq!(page(&test_query("x", 7)), 7);
+    }
+}

@@ -1,0 +1,357 @@
+use super::*;
+use ragon_remote_node::setup::Processes;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+fn args(words: &[&str]) -> Vec<String> {
+    words.iter().map(|w| w.to_string()).collect()
+}
+
+#[test]
+fn setup_takes_the_box_name_and_its_options_in_any_order() {
+    assert_eq!(
+        SetupArgs::parse(&args(&["remote.example.org"])),
+        Some(SetupArgs { dns_name: "remote.example.org".into(), ..Default::default() })
+    );
+    assert_eq!(
+        SetupArgs::parse(&args(&["--yes", "--ssh", "box-alias", "remote.example.org", "--ca-scope", "example.org"])),
+        Some(SetupArgs {
+            dns_name: "remote.example.org".into(),
+            ssh: Some("box-alias".into()),
+            ca_scope: Some("example.org".into()),
+            narrow_ca: false,
+            yes: true
+        })
+    );
+    assert_eq!(
+        SetupArgs::parse(&args(&["remote.example.org", "--narrow-ca", "--yes"])),
+        Some(SetupArgs { dns_name: "remote.example.org".into(), narrow_ca: true, yes: true, ..Default::default() })
+    );
+    assert_eq!(SetupArgs::parse(&args(&["remote.example.org", "--narrow-ca", "--narrow-ca"])), None);
+    for bad in [
+        &[][..],
+        &["--yes"][..],
+        &["a.example.org", "b.example.org"][..],
+        &["a.example.org", "--ssh"][..],
+        &["a.example.org", "--ssh", "--yes"][..],
+        &["a.example.org", "--yes", "--yes"][..],
+        &["a.example.org", "--box-only"][..],
+    ] {
+        assert_eq!(SetupArgs::parse(&args(bad)), None, "{bad:?}");
+    }
+    let routed = super::super::super::Request::from_args(&args(&["setup", "remote.example.org", "--yes"]));
+    assert_eq!(
+        routed,
+        super::super::super::Request::Primary(super::super::Command::Setup(SetupArgs {
+            dns_name: "remote.example.org".into(),
+            yes: true,
+            ..Default::default()
+        }))
+    );
+}
+
+/// A sidecar's process in [`FakeSupervisor`], as `ragon_supervisor::fleet` moves it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    Down,
+    /// Live, its health check not answered yet (ticks left).
+    Starting(u8),
+    Healthy,
+    /// Down after a crash, restarting by itself after the ticks left unless held.
+    Waiting(u8),
+}
+
+#[derive(Clone, Copy, Debug)]
+struct FakeMember {
+    off: bool,
+    requested: bool,
+    phase: Phase,
+}
+
+type Members = Arc<std::sync::Mutex<std::collections::BTreeMap<String, FakeMember>>>;
+
+/// A supervisor on a state folder: takes request files (removing them), keeps
+/// `sidecars-state.json` with the cards the real one writes (`state` running only when healthy,
+/// `running` for a live process, `reason` whenever held or down), holds a stopped sidecar until its
+/// next start request, restarts a crashed one by itself unless held, and switches a sidecar on at a
+/// start request when the settings now say so. `events` records every start and stop it made.
+struct FakeSupervisor {
+    stop: Arc<AtomicBool>,
+    members: Members,
+    events: Arc<std::sync::Mutex<Vec<String>>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl FakeSupervisor {
+    fn start(root: &Path, ids: &[&'static str]) -> FakeSupervisor {
+        let state = root.join("node");
+        std::fs::create_dir_all(&state).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let settings_path = root.join(switch::SETTINGS_FILE);
+        let enabled = move |id: &str| {
+            let settings = std::fs::read_to_string(&settings_path).unwrap_or_default();
+            json::parse(&settings).ok().and_then(|v| v.get(id).and_then(|c| c.get("enabled")).cloned()) == Some(Value::Bool(true))
+        };
+        let members: Members = Arc::new(std::sync::Mutex::new(
+            ids.iter().map(|id| (id.to_string(), FakeMember { off: !enabled(id), requested: false, phase: Phase::Down })).collect(),
+        ));
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (flag, shared, log) = (stop.clone(), members.clone(), events.clone());
+        let thread = std::thread::spawn(move || {
+            while !flag.load(Ordering::SeqCst) {
+                let mut all = shared.lock().unwrap();
+                let mut requests: Vec<_> = std::fs::read_dir(&state).unwrap().flatten().collect();
+                requests.sort_by_key(|e| e.metadata().and_then(|m| m.modified()).ok());
+                for entry in requests {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    let Some(rest) = name.strip_prefix(switch::REQUEST_PREFIX) else { continue };
+                    let _ = std::fs::remove_file(entry.path());
+                    let Some((verb, id)) = rest.split_once('-') else { continue };
+                    let Some(m) = all.get_mut(id) else { continue };
+                    match verb {
+                        "start" => {
+                            if m.off && enabled(id) {
+                                m.off = false;
+                            }
+                            if !m.off {
+                                m.requested = false;
+                                if matches!(m.phase, Phase::Down | Phase::Waiting(_)) {
+                                    m.phase = Phase::Starting(2);
+                                    log.lock().unwrap().push(format!("start {id}"));
+                                }
+                            }
+                        }
+                        "stop" => {
+                            if !enabled(id) {
+                                m.off = true;
+                            }
+                            m.requested = true;
+                            if m.phase != Phase::Down {
+                                log.lock().unwrap().push(format!("stop {id}"));
+                            }
+                            m.phase = Phase::Down;
+                        }
+                        _ => {}
+                    }
+                }
+                for (id, m) in all.iter_mut() {
+                    m.phase = match m.phase {
+                        Phase::Starting(0) => Phase::Healthy,
+                        Phase::Starting(n) => Phase::Starting(n - 1),
+                        Phase::Waiting(0) if !m.off && !m.requested => {
+                            log.lock().unwrap().push(format!("respawn {id}"));
+                            Phase::Starting(2)
+                        }
+                        Phase::Waiting(0) => Phase::Down,
+                        Phase::Waiting(n) => Phase::Waiting(n - 1),
+                        other => other,
+                    };
+                }
+                let cards: Vec<String> = all
+                    .iter()
+                    .map(|(id, m)| {
+                        let running = matches!(m.phase, Phase::Starting(_) | Phase::Healthy);
+                        let held = m.off || m.requested;
+                        let reason = match (held, running, m.phase) {
+                            (false, true, _) => "null".to_string(),
+                            (true, _, _) if m.off => r#""off (switched off in the settings)""#.into(),
+                            (true, _, _) => r#""stopped (stop request)""#.into(),
+                            (false, false, Phase::Waiting(n)) => format!(r#""restarting in {n} s (exit 1)""#),
+                            _ => r#""stopped""#.into(),
+                        };
+                        format!(
+                            r#"{{"id": "{id}", "state": "{}", "running": {running}, "enabled": {}, "reason": {reason}, "line": ""}}"#,
+                            if m.phase == Phase::Healthy && !held { "running" } else { "stopped" },
+                            !m.off
+                        )
+                    })
+                    .collect();
+                drop(all);
+                let file = state.join(ragon_remote_node::status::STATE_FILE);
+                let temporary = state.join(".state.tmp");
+                std::fs::write(&temporary, format!("[{}]", cards.join(","))).unwrap();
+                std::fs::rename(&temporary, &file).unwrap();
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        FakeSupervisor { stop, members, events, thread: Some(thread) }
+    }
+
+    /// Puts `id`'s process in `phase` (a crash, a slow start), as if it got there by itself.
+    fn set(&self, id: &str, phase: Phase) {
+        self.members.lock().unwrap().get_mut(id).unwrap().phase = phase;
+    }
+
+    fn events(&self) -> Vec<String> {
+        self.events.lock().unwrap().clone()
+    }
+}
+
+impl Drop for FakeSupervisor {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+#[test]
+fn the_supervised_start_is_switched_on_and_asked_for_and_the_stop_waits_for_it() {
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path().join("node");
+    let supervisor = FakeSupervisor::start(root.path(), &[SERVER_SIDECAR, TUNNEL_SIDECAR]);
+    std::thread::sleep(Duration::from_millis(200));
+    let mut processes = Supervised { state: state.clone(), log: root.path().join("first.log"), first: None };
+    processes.stop_tunnel().unwrap();
+    assert_eq!(switch::state_of(&state, SERVER_SIDECAR), "switched off");
+    processes.start_supervised().unwrap();
+    assert!(switch::card_of(&state, SERVER_SIDECAR).unwrap().running);
+    let settings = std::fs::read_to_string(root.path().join(switch::SETTINGS_FILE)).unwrap();
+    let settings = json::parse(&settings).unwrap();
+    assert_eq!(settings.get(SERVER_SIDECAR).and_then(|c| c.get("enabled")), Some(&Value::Bool(true)));
+    assert_eq!(settings.get(TUNNEL_SIDECAR).and_then(|c| c.get("enabled")), Some(&Value::Bool(false)), "the stage switches only the control plane on");
+    processes.stop_server().unwrap();
+    assert_eq!(switch::state_of(&state, SERVER_SIDECAR), "stopped (stop request)");
+    start_sidecar(&state, TUNNEL_SIDECAR).unwrap();
+    assert!(switch::card_of(&state, TUNNEL_SIDECAR).unwrap().running);
+    processes.stop_tunnel().unwrap();
+    assert_eq!(switch::state_of(&state, TUNNEL_SIDECAR), "switched off");
+    assert_eq!(supervisor.events(), ["start netbird-server", "stop netbird-server", "start netbird-tunnel", "stop netbird-tunnel"]);
+}
+
+/// A tunnel that is starting, not answering or waiting to restart reads as not healthy in the
+/// state file; the stage still stops it, and one waiting to restart does not come back.
+#[test]
+fn a_tunnel_starting_or_waiting_to_restart_is_stopped_and_stays_stopped() {
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path().join("node");
+    let supervisor = FakeSupervisor::start(root.path(), &[SERVER_SIDECAR, TUNNEL_SIDECAR]);
+    std::thread::sleep(Duration::from_millis(200));
+    start_sidecar(&state, TUNNEL_SIDECAR).unwrap();
+    let mut processes = Supervised { state: state.clone(), log: root.path().join("first.log"), first: None };
+    for phase in [Phase::Starting(200), Phase::Waiting(20)] {
+        supervisor.set(TUNNEL_SIDECAR, phase);
+        std::thread::sleep(Duration::from_millis(150));
+        assert_ne!(switch::state_of(&state, TUNNEL_SIDECAR), "running", "{phase:?} is not healthy");
+        processes.stop_tunnel().unwrap();
+        // Longer than the restart's back-off: a sidecar left waiting would be back by now.
+        std::thread::sleep(Duration::from_millis(1500));
+        let card = switch::card_of(&state, TUNNEL_SIDECAR).unwrap();
+        assert!(!card.running && !card.enabled, "{phase:?}: {card:?}");
+        start_sidecar(&state, TUNNEL_SIDECAR).unwrap();
+    }
+    assert!(!supervisor.events().iter().any(|e| e.starts_with("respawn")), "{:?}", supervisor.events());
+}
+
+/// A rerun restarts a control plane that already runs, so it serves the certificate and the
+/// configuration the stage has just written.
+#[test]
+fn the_supervised_start_restarts_a_running_control_plane() {
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path().join("node");
+    let supervisor = FakeSupervisor::start(root.path(), &[SERVER_SIDECAR, TUNNEL_SIDECAR]);
+    std::thread::sleep(Duration::from_millis(200));
+    start_sidecar(&state, SERVER_SIDECAR).unwrap();
+    switch::wait_for(&state, SERVER_SIDECAR, |c| c.is_some_and(|c| c.healthy), Duration::from_secs(5)).unwrap();
+    let mut processes = Supervised { state: state.clone(), log: root.path().join("first.log"), first: None };
+    processes.start_supervised().unwrap();
+    assert_eq!(supervisor.events(), ["start netbird-server", "stop netbird-server", "start netbird-server"]);
+}
+
+#[test]
+fn the_first_start_is_this_processes_child_and_never_outlives_the_stage() {
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path().join("node");
+    let _supervisor = FakeSupervisor::start(root.path(), &[SERVER_SIDECAR, TUNNEL_SIDECAR]);
+    let log = root.path().join("first.log");
+    let mut processes = Supervised { state, log: log.clone(), first: None };
+    let command = control_plane::Command {
+        program: PathBuf::from("/bin/sh"),
+        args: vec!["-c".into(), "echo started:$RAGON_TEST_FIRST; exec sleep 60".into()],
+        env: vec![("RAGON_TEST_FIRST".into(), "yes".into())],
+    };
+    processes.start_first(&command).unwrap();
+    let pid = processes.first.as_ref().unwrap().id();
+    std::thread::sleep(Duration::from_millis(300));
+    processes.stop_server().unwrap();
+    assert!(processes.first.is_none());
+    assert!(std::fs::read_to_string(&log).unwrap().contains("started:yes"));
+    assert!(!Path::new(&format!("/proc/{pid}")).exists(), "stopped and reaped");
+    processes.start_first(&command).unwrap();
+    let pid = processes.first.as_ref().unwrap().id();
+    drop(processes);
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!Path::new(&format!("/proc/{pid}")).exists(), "dropped, the first start is gone");
+}
+
+#[test]
+fn a_supervisor_that_does_not_answer_is_named() {
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path().join("node");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join(ragon_remote_node::status::STATE_FILE), r#"[{"id": "netbird-server", "state": "stopped", "running": false, "enabled": false}]"#).unwrap();
+    let late = switch::wait_for(&state, SERVER_SIDECAR, |c| c.is_some_and(|c| c.running), Duration::from_millis(600)).unwrap_err();
+    assert!(late.contains("is the node running?"), "{late}");
+    let refused = start_sidecar(&state, SERVER_SIDECAR).unwrap_err();
+    assert!(refused.contains("did not take the start request"), "{refused}");
+    let mut processes = Supervised { state: state.clone(), log: root.path().join("first.log"), first: None };
+    let unheld = processes.stop_tunnel().unwrap_err();
+    assert!(unheld.contains("did not take the stop request for netbird-tunnel"), "setup never goes on unheld: {unheld}");
+    let unheld = processes.stop_server().unwrap_err();
+    assert!(unheld.contains("did not take the stop request for netbird-server"), "{unheld}");
+    assert_eq!(state.read_dir().unwrap().count(), 1, "no request left behind");
+}
+
+struct NoManagement;
+
+impl ragon_remote_node::management::Transport for NoManagement {
+    fn request(&mut self, _: &str, _: &str, _: Option<&str>, _: Option<&str>) -> (u16, String) {
+        (0, String::new())
+    }
+}
+
+/// A refused proof starts and stops nothing (the tunnel runs on as it was); a bootstrap that fails
+/// after the stage stopped the tunnel leaves it stopped: only `run` starts it, after the stage's Ok.
+#[test]
+fn a_failed_bootstrap_leaves_the_tunnel_off() {
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path().join("node");
+    let _supervisor = FakeSupervisor::start(root.path(), &[SERVER_SIDECAR, TUNNEL_SIDECAR]);
+    std::thread::sleep(Duration::from_millis(200));
+    start_sidecar(&state, TUNNEL_SIDECAR).unwrap();
+    let dirs = RemoteDirs::unix(root.path());
+    let install = root.path().join("install");
+    std::fs::create_dir_all(&install).unwrap();
+    let stage = Stage::new(&dirs, &install, false, "remote.example.org", "remote.example.org", "01234567-89ab-cdef-0123-456789abcdef", "20261218");
+    let mut processes = Supervised { state: state.clone(), log: root.path().join("first.log"), first: None };
+    let refused = stage::control_plane(&stage, &mut NoManagement, &mut processes, |_| Err("not confined".to_string())).unwrap_err();
+    assert!(refused.0.contains("not confined"), "{}", refused.0);
+    assert!(switch::card_of(&state, TUNNEL_SIDECAR).unwrap().running, "a refused proof stops nothing");
+    assert_eq!(switch::state_of(&state, SERVER_SIDECAR), "switched off", "and starts nothing");
+
+    // The stage's own order when management never answers: the tunnel stops, the server starts and stops.
+    processes.stop_tunnel().unwrap();
+    processes.start_supervised().unwrap();
+    processes.stop_server().unwrap();
+    assert_eq!(switch::state_of(&state, TUNNEL_SIDECAR), "switched off");
+    let settings = json::parse(&std::fs::read_to_string(root.path().join(switch::SETTINGS_FILE)).unwrap()).unwrap();
+    assert_eq!(settings.get(TUNNEL_SIDECAR).and_then(|c| c.get("enabled")), Some(&Value::Bool(false)), "and off at the node's next start too");
+}
+
+/// Setup's names for the node's own peer are the locator's overlay prefixes.
+#[test]
+fn the_node_peer_prefixes_are_the_locators() {
+    let mut locator = vec![ragon_node_locator::OVERLAY_PREFIX];
+    locator.extend(ragon_node_locator::LEGACY_OVERLAY_PREFIXES.iter().copied());
+    assert_eq!(setup_run::NODE_PEER_PREFIXES.to_vec(), locator);
+}
+
+#[test]
+fn setup_refuses_up_front_where_it_cannot_finish() {
+    assert_eq!(unsupported_platform("windows"), None);
+    for os in ["linux", "macos"] {
+        let why = unsupported_platform(os).unwrap();
+        assert!(why.contains(os) && why.contains("Nothing was changed"), "{why}");
+    }
+}

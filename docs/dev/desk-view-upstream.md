@@ -22,7 +22,7 @@ switched to Files opens in Files again after a restart.
 | A window view chosen by folder type | none found: `rg` for plain/work view in app-server, app-server-protocol and docs finds nothing; the only `work` is an analytics query `codex-rs/backend-client/src/client/analytics.rs:78-81` | `folderViewMode` in `desktop/ui/src/desk.ts` returns the normal view unless the user saved a choice | Same: no automatic switch |
 | What the project-root markers do | default `[".git"]` in `codex-rs/config/src/project_root_markers.rs:5`, documented `codex-rs/config/src/config_toml.rs:515`; used to find configuration | not used for the view | n/a |
 | Folder trust prompt keys on the git root, else the folder itself | `codex-rs/tui/src/onboarding/directory_trust.rs:72-81` | not part of the view | n/a |
-| Per-folder override | none | header switch, `folderViews` pref (`desktop/ui/src/prefs.ts:25`) | Ragon only, kept (DK-4 says it exists) |
+| Per-folder override | none | header switch, `folderViews` pref (`desktop/ui/src/prefs.ts:26`) | Ragon only, kept (DK-4 says it exists) |
 
 ## Resolved difference
 

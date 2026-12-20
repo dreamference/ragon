@@ -141,6 +141,8 @@ pub struct Server {
     /// Set by `serve` under a node's supervisor: its folder (`RAGON_NODE_DIR`), whose state file names
     /// the sidecars' ports and states at each request (node_sidecars.rs).
     node_dir: std::sync::OnceLock<PathBuf>,
+    /// Optional override for the primary gate's `cloud-notices.json` outbox.
+    cloud_notices_file: std::sync::OnceLock<PathBuf>,
 }
 
 impl Config {
@@ -202,6 +204,7 @@ impl Server {
             automations: crate::automations::Routes::default(),
             node_ca_dir: std::sync::OnceLock::new(),
             node_dir: std::sync::OnceLock::new(),
+            cloud_notices_file: std::sync::OnceLock::new(),
             config,
         }))
     }
@@ -235,6 +238,31 @@ impl Server {
         let _ = self.node_ca_dir.set(dir);
     }
 
+    /// Names the primary gate's `cloud-notices.json` outbox read by `/api/sync/notices`.
+    pub fn set_cloud_notices_file(&self, file: PathBuf) {
+        let _ = self.cloud_notices_file.set(file);
+    }
+
+    fn default_cloud_notices_file(&self) -> Option<PathBuf> {
+        if let Some(file) = self.cloud_notices_file.get() {
+            return Some(file.clone());
+        }
+        let home = self
+            .config
+            .user_config
+            .as_deref()
+            .and_then(|p| p.parent())
+            .and_then(|p| p.parent())
+            .and_then(|p| p.parent())
+            .or_else(|| self.config.codex_home.parent())?;
+        let gate_dir = home.join(".local/state/dreamference/model-gate");
+        let in_store = gate_dir.join("cloud-store/cloud-notices.json");
+        if gate_dir.join("cloud-store").is_dir() {
+            return Some(in_store);
+        }
+        Some(gate_dir.join("cloud-notices.json"))
+    }
+
     pub fn ask_root(&self) -> PathBuf {
         ask::root(&self.config.codex_home)
     }
@@ -262,7 +290,23 @@ impl Server {
             *cached = None;
             return None;
         }
-        Some(cached.get_or_insert_with(|| Arc::new(crate::sync_live::Live::new(crate::sync_store::hub_dir(&self.config.codex_home)))).clone())
+        let notices_file = self.default_cloud_notices_file();
+        let preview_cfg = self
+            .config
+            .user_config
+            .clone()
+            .or_else(|| Some(self.config.codex_home.join("config.toml")));
+        Some(
+            cached
+                .get_or_insert_with(|| {
+                    Arc::new(crate::sync_live::Live::with_cloud_notices(
+                        crate::sync_store::hub_dir(&self.config.codex_home),
+                        notices_file,
+                        preview_cfg,
+                    ))
+                })
+                .clone(),
+        )
     }
 
     /// A wrong pairing code; ten withdraw every pending one (shared by `/pair` and `/api/sync/pair`).
@@ -528,6 +572,14 @@ impl Server {
         first.get("slug").or_else(|| first.get("id")).and_then(|name| name.as_str()).map(str::to_string)
     }
 
+    /// The Slower mode label the launcher left for a node on an older Mac (`slower_mode.txt`,
+    /// ragon-rs `mac_engine.rs`); `None` when the file is missing or empty.
+    pub fn slower_mode(&self) -> Option<String> {
+        let text = std::fs::read_to_string(self.config.codex_home.join("slower_mode.txt")).ok()?;
+        let line = text.trim();
+        (!line.is_empty()).then(|| line.to_string())
+    }
+
     /// Whether the served model takes images: true only when the launcher wrote `image` into the
     /// catalog's `input_modalities`, which it does after asking the model server (ragon-rs
     /// `vision.rs`). A catalog that does not say is not taken as a yes.
@@ -599,6 +651,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/api/auth/login", post(auth_login))
         .route("/api/auth/refresh", post(auth_refresh))
         .route("/api/auth/session", post(auth_session).delete(auth_logout))
+        .route("/api/auth/browser-session", get(auth_browser_session))
         .route("/api/auth/device", post(auth_device))
         .route("/api/auth/authorize", post(auth_authorize))
         .route("/pair", get(pair_page).post(pair))
@@ -1145,7 +1198,7 @@ async fn transcribe(State(server): State<Arc<Server>>, request: Request) -> Resp
         return json_response(StatusCode::UNSUPPORTED_MEDIA_TYPE, json!({ "error": "send the recording as audio/*" }));
     };
     let too_large = || json_response(StatusCode::PAYLOAD_TOO_LARGE, json!({ "error": format!("The limit is {} MB.", sidecars::AUDIO_CAP >> 20) }));
-    let declared = header_str(request.headers(), header::CONTENT_LENGTH).and_then(|value| value.parse::<u64>().ok());
+    let declared = header_str(request.headers(), header::CONTENT_LENGTH).and_then(|value| crate::ascii_uint::<u64>(value));
     if declared.is_some_and(|length| length > sidecars::AUDIO_CAP) {
         return too_large();
     }
@@ -1520,7 +1573,7 @@ async fn ask_files(State(server): State<Arc<Server>>, Query(query): Query<HashMa
     let Some(folder) = ask::folder_of(&server.ask_root(), thread) else {
         return json_response(StatusCode::NOT_FOUND, json!({ "error": "not an Ask thread" }));
     };
-    let since = query.get("since").and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+    let since = query.get("since").and_then(|s| crate::ascii_uint::<u64>(s)).unwrap_or(0);
     json_response(StatusCode::OK, json!({ "files": crate::ask_files::changed_since(&folder, since) }))
 }
 
@@ -1671,7 +1724,7 @@ fn form_urlencoded_pairs(raw: &str) -> HashMap<String, String> {
         let mut index = 0;
         while index < bytes.len() {
             if bytes[index] == b'%'
-                && let Some(code) = bytes.get(index + 1..index + 3).and_then(|hex| std::str::from_utf8(hex).ok()).and_then(|hex| u8::from_str_radix(hex, 16).ok())
+                && let Some(code) = bytes.get(index + 1..index + 3).and_then(|hex| std::str::from_utf8(hex).ok()).filter(|hex| hex.bytes().all(|byte| byte.is_ascii_hexdigit())).and_then(|hex| u8::from_str_radix(hex, 16).ok())
             {
                 out.push(code);
                 index += 3;
@@ -1854,7 +1907,11 @@ async fn auth_refresh(State(server): State<Arc<Server>>, raw: axum::body::Bytes)
 fn forwarded(answer: Result<(u16, serde_json::Value), String>) -> Response {
     match answer {
         Ok((status, body)) => json_response(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), body),
-        Err(reason) => json_response(StatusCode::BAD_GATEWAY, json!({ "error": "server_error", "error_description": reason })),
+        // The relay's refusal shape (account.rs), so the page says it in the reader's language.
+        Err(reason) => json_response(
+            StatusCode::BAD_GATEWAY,
+            json!({ "error": { "code": "accounts_unavailable", "reason": "unreachable", "message": reason } }),
+        ),
     }
 }
 
@@ -1878,6 +1935,28 @@ async fn auth_session(State(server): State<Arc<Server>>, headers: HeaderMap, raw
     let refresh = field(&body, "refresh_token").unwrap_or_default();
     let told = server.login.set_session(token, refresh, identity.clone());
     json_response(StatusCode::OK, json!({ "username": identity.username, "role": identity.role, "app_servers": told }))
+}
+
+/// The account session the server holds, for the page of this machine's own sign-in (`ragon web
+/// open`), which holds no token of its own. Only this machine's session cookie opens it (a paired
+/// device's does not), and only a same-origin request: a cross-site page cannot read the answer.
+/// A GET carries no `Origin` in some browsers, so the fetch metadata `Sec-Fetch-Site` stands in.
+async fn auth_browser_session(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {
+    let same_origin = match header_str(&headers, header::ORIGIN) {
+        Some(origin) => server.addresses.origin_ok(Some(origin)),
+        None => headers.get("sec-fetch-site").and_then(|value| value.to_str().ok()) == Some("same-origin"),
+    };
+    let refuse = |status, error: &str| (status, [(header::CACHE_CONTROL, "no-store")], json!({ "error": error }).to_string()).into_response();
+    if !server.owner_session(&headers) {
+        return refuse(StatusCode::UNAUTHORIZED, "invalid_token");
+    }
+    if !same_origin {
+        return refuse(StatusCode::FORBIDDEN, "cross_origin");
+    }
+    match server.login.browser_session().await {
+        Some(set) => (StatusCode::OK, [(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "no-store")], set.to_string()).into_response(),
+        None => refuse(StatusCode::NOT_FOUND, "no_account_session"),
+    }
 }
 
 /// Logout: the app-server's session is forgotten (the page clears its local storage itself).
@@ -2181,7 +2260,7 @@ async fn upload(State(server): State<Arc<Server>>, Query(query): Query<HashMap<S
     let Some(folder) = ask::folder_of(&server.ask_root(), thread) else {
         return page_refusal(StatusCode::NOT_FOUND, &req_headers, "/api/upload", "Attachments go to an Ask thread, and that is not one.\n");
     };
-    let declared = header_str(&req_headers, header::CONTENT_LENGTH).and_then(|value| value.parse::<u64>().ok());
+    let declared = header_str(&req_headers, header::CONTENT_LENGTH).and_then(|value| crate::ascii_uint::<u64>(value));
     if declared.is_some_and(|length| length > cap) {
         return page_refusal(StatusCode::PAYLOAD_TOO_LARGE, &req_headers, "/api/upload", &format!("The limit is {} MB.\n", cap >> 20));
     }
@@ -2569,5 +2648,18 @@ mod tests {
         assert_eq!(r.status(), StatusCode::CREATED);
         assert_eq!(r.headers()[header::CONTENT_TYPE], "application/json");
         assert!(html(StatusCode::OK, "").headers()[header::CONTENT_TYPE].to_str().unwrap().starts_with("text/html"));
+    }
+}
+
+#[cfg(test)]
+mod radix_plus_tests {
+    use super::*;
+
+    #[test]
+    fn a_plus_or_non_ascii_percent_escape_is_left_as_text() {
+        assert_eq!(form_urlencoded_pairs("a=%41").get("a").map(String::as_str), Some("A"));
+        assert_eq!(form_urlencoded_pairs("a=%2BF").get("a").map(String::as_str), Some("+F"));
+        assert_eq!(form_urlencoded_pairs("a=%+F").get("a").map(String::as_str), Some("% F"));
+        assert_eq!(form_urlencoded_pairs("a=%\u{661}1").get("a").map(String::as_str), Some("%\u{661}1"));
     }
 }

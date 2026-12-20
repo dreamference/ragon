@@ -74,8 +74,10 @@ pub async fn script() -> Response {
     secured_html(assets::ACCOUNT_JS, "text/javascript; charset=utf-8")
 }
 
-fn failure(status: StatusCode, message: &str) -> Response {
-    let body = serde_json::json!({ "error": { "code": "accounts_unavailable", "message": message } });
+/// The relay's own refusal. The code is the one every client knows; `reason` says which refusal it is,
+/// so a page can say it in the reader's language (the message stays English).
+fn failure(status: StatusCode, reason: &str, message: &str) -> Response {
+    let body = serde_json::json!({ "error": { "code": "accounts_unavailable", "reason": reason, "message": message } });
     (status, [(header::CONTENT_TYPE, "application/json")], body.to_string()).into_response()
 }
 
@@ -101,10 +103,10 @@ pub(crate) async fn forward(
         }
     });
     if effective_url.as_deref() == Some(crate::web_login::ACCOUNTS_OFF) {
-        return Err(failure(StatusCode::SERVICE_UNAVAILABLE, "authentication server unreachable"));
+        return Err(failure(StatusCode::SERVICE_UNAVAILABLE, "unreachable", "authentication server unreachable"));
     }
     let Some(authority) = upstream(effective_url.as_deref()) else {
-        return Err(failure(StatusCode::SERVICE_UNAVAILABLE, "The accounts service address is not a plain http URL."));
+        return Err(failure(StatusCode::SERVICE_UNAVAILABLE, "bad_address", "The accounts service address is not a plain http URL."));
     };
     let mut outgoing = axum::http::Request::builder()
         .method(method)
@@ -122,19 +124,19 @@ pub(crate) async fn forward(
     let peer_str = peer.map_or_else(|| "unknown".to_string(), |addr| addr.ip().to_string());
     outgoing = outgoing.header(RELAY_HEADER, peer_str);
     let Ok(outgoing) = outgoing.header(header::CONTENT_LENGTH, bytes.len()).body(Body::from(bytes)) else {
-        return Err(failure(StatusCode::BAD_REQUEST, "The request could not be passed on."));
+        return Err(failure(StatusCode::BAD_REQUEST, "not_passed_on", "The request could not be passed on."));
     };
     let sent = tokio::time::timeout(ANSWER_TIMEOUT, send(&authority, outgoing)).await;
     match sent {
-        Err(_) => Err(failure(StatusCode::GATEWAY_TIMEOUT, "The accounts service did not answer in time.")),
-        Ok(Err(reason)) => Err(failure(StatusCode::BAD_GATEWAY, &reason)),
+        Err(_) => Err(failure(StatusCode::GATEWAY_TIMEOUT, "timeout", "The accounts service did not answer in time.")),
+        Ok(Err(reason)) => Err(failure(StatusCode::BAD_GATEWAY, "unreachable", &reason)),
         Ok(Ok(response)) => {
             let status = response.status();
             let resp_ct = response.headers().get(header::CONTENT_TYPE).cloned();
             let resp_cd = response.headers().get(header::CONTENT_DISPOSITION).cloned();
             let wait = response.headers().get(header::RETRY_AFTER).cloned();
             let Ok(collected) = axum::body::to_bytes(Body::new(response.into_body()), MAX_ANSWER).await else {
-                return Err(failure(StatusCode::BAD_GATEWAY, "The accounts service's answer could not be read."));
+                return Err(failure(StatusCode::BAD_GATEWAY, "unreadable", "The accounts service's answer could not be read."));
             };
             Ok((status, resp_ct, resp_cd, wait, collected))
         }
@@ -147,7 +149,7 @@ pub async fn proxy(State(server): State<Arc<Server>>, request: Request) -> Respo
     let uncached = is_uncached_path(parts.uri.path());
     let disposition = is_export_path(parts.uri.path());
     let Ok(bytes) = axum::body::to_bytes(body, MAX_REQUEST).await else {
-        return failure(StatusCode::PAYLOAD_TOO_LARGE, "The request is too large.");
+        return failure(StatusCode::PAYLOAD_TOO_LARGE, "too_large", "The request is too large.");
     };
     let target = parts.uri.path_and_query().map(|value| value.as_str().to_string()).unwrap_or_else(|| parts.uri.path().to_string());
     let peer = parts.extensions.get::<ConnectInfo<SocketAddr>>().map(|info| info.0);

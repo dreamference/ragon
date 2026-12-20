@@ -93,7 +93,7 @@ that count for the install.
 ## Capabilities, host-memory check and measured figures
 
 - **Structured output**: JSON schema and constrained output are built into `ragon-serve-hip` (live structured soak and full-stage gate in final testing).
-- **Image input**: refused in 0.9.10 with an HTTP 400 error (`"images are not supported on the HIP backend"`); text and structured requests are unaffected.
+- **Image input**: refused with an HTTP 400 error (`"images are not supported on the HIP backend"`); text and structured requests are unaffected.
 - **32 GiB hosts**: starting the model server on a 32 GiB machine is refused in plain words naming the installed memory, the host reserve and what the model needs.
 - **Host-memory check on carve-out machines**: because the GPU carve-out already sits outside Linux `MemTotal`, `ragon-admin host setup` sizes `vm.min_free_kbytes` to 1 % of Linux RAM (at least 64 MiB, capped at 2 GiB on unified-memory hosts) and `ragon-admin host check` verifies available Linux RAM against host-side buffers rather than counting carve-out model weights twice (final rebase onto the release head is in final testing).
 

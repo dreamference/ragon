@@ -70,10 +70,17 @@ TASK_STOPPED: Final[str] = "267014"
 # How long a start waits for the task to leave "not yet run", and a stop for the job to end.
 START_WAIT_SECONDS: Final[float] = 10.0
 STOP_WAIT_SECONDS: Final[float] = 10.0
+# How long a release waits for the process or task of a job whose record already says it ended: the
+# record turns final a moment before the interpreter has exited (11-18 win2-box: a job that ended
+# "done" was still running when its release looked, and the release said False).
+RELEASE_WAIT_SECONDS: Final[float] = 3.0
 POLL_SECONDS: Final[float] = 0.5
 # Service identities: SYSTEM, LOCAL SERVICE, NETWORK SERVICE and every `NT SERVICE\<name>`.
 SERVICE_SIDS: Final[tuple[str, ...]] = ("S-1-5-18", "S-1-5-19", "S-1-5-20")
 SERVICE_SID_PREFIX: Final[str] = "S-1-5-80-"
+# SYSTEM's task names its account by the well-known SID: schtasks cannot map the name it would
+# default to ("No mapping between account names and security IDs").
+SYSTEM_SID: Final[str] = "S-1-5-18"
 # Win32 numbers.
 KILL_ON_JOB_CLOSE: Final[int] = 0x2000
 EXTENDED_LIMIT_INFORMATION: Final[int] = 9
@@ -100,7 +107,7 @@ TASK_XML: Final[str] = """<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <Principals>
     <Principal id="Author">
-      <RunLevel>LeastPrivilege</RunLevel>
+{account}      <RunLevel>LeastPrivilege</RunLevel>
     </Principal>
   </Principals>
   <Settings>
@@ -228,12 +235,14 @@ class NativeJobUnits:
         return cls._ask(verb, job, jobs_dir)
 
     @classmethod
-    def release(cls, job: str, jobs_dir: Path) -> bool:
+    def release(cls, job: str, jobs_dir: Path, wait: float | None = None) -> bool:
         """Removes an ended job's service or task, before its folder (and definition) goes.
 
         Args:
             job: The job's id.
             jobs_dir: The job store.
+            wait: Seconds to wait for a job that still runs to end (None: RELEASE_WAIT_SECONDS;
+                a caller that does not know the job ended passes 0).
 
         Returns:
             bool: True when nothing of the job is left with the manager: its folder may go.
@@ -244,7 +253,12 @@ class NativeJobUnits:
         if not any(path.exists() for path in present):
             # The definition is written before the manager hears of the job: it never had one.
             return True
-        if cls._ask(IS_ACTIVE, job, jobs_dir).stdout not in ENDED or not cls._reap(job, jobs_dir):
+        if not cls._wait(
+            lambda: cls._ask(IS_ACTIVE, job, jobs_dir).stdout in ENDED,
+            RELEASE_WAIT_SECONDS if wait is None else wait,
+        ):
+            return False
+        if not cls._reap(job, jobs_dir):
             return False
         for path in present:
             path.unlink(missing_ok=True)
@@ -257,7 +271,7 @@ class NativeJobUnits:
             for path in jobs_dir.glob(f"*/{name}"):
                 job = path.parent.name
                 if job != starting and job.isalnum():
-                    cls.release(job, jobs_dir)
+                    cls.release(job, jobs_dir, wait=0.0)
 
     @classmethod
     def _windows_process(cls, job: str, jobs_dir: Path) -> bool:
@@ -286,7 +300,7 @@ class NativeJobUnits:
             bool: True when the manager holds nothing of the job any more.
         """
         if cls.platform() == MACOS:
-            service = f"user/{os.getuid()}/{LAUNCHD_PREFIX}{job}"
+            service = f"{cls._launchd_domain()}/{LAUNCHD_PREFIX}{job}"
             if cls.run(["launchctl", "bootout", service]).returncode == 0:
                 return True
             return cls.run(["launchctl", "print", service]).returncode == LAUNCHD_ABSENT
@@ -391,9 +405,22 @@ class NativeJobUnits:
     # -- launchd -----------------------------------------------------------------------------
 
     @classmethod
+    def _launchd_domain(cls) -> str:
+        """The launchd domain a non-root caller may bootstrap an agent into.
+
+        macOS refuses `bootstrap user/<uid>` to a non-root caller (rc 5 on macOS 12 to 27), but
+        accepts `gui/<uid>` from any session of that user, SSH included, while the user is logged
+        in at the console. Without a login there is no gui domain: `user/<uid>` is the fallback
+        (it works for root, and its failure is then reported as the job's own).
+        """
+        uid = os.getuid()
+        if cls.run(["launchctl", "print", f"gui/{uid}"]).returncode == 0:
+            return f"gui/{uid}"
+        return f"user/{uid}"
+
+    @classmethod
     def _launchd(cls, verb: str, job: str, definition: Path) -> subprocess.CompletedProcess:
-        # The user domain exists without a graphical login, so a node reached over SSH has it too.
-        domain = f"user/{os.getuid()}"
+        domain = cls._launchd_domain()
         label = LAUNCHD_PREFIX + job
         service = f"{domain}/{label}"
         if verb == START:
@@ -450,7 +477,7 @@ class NativeJobUnits:
 
     @classmethod
     def _task_start(cls, name: str, job: str, definition: Path) -> subprocess.CompletedProcess:
-        definition.write_text(cls.task_definition(job), encoding="utf-16")
+        definition.write_text(cls.task_definition(job, cls.account_sid()), encoding="utf-16")
         made = cls.run([SCHTASKS, "/Create", "/TN", name, "/XML", str(definition), "/F"])
         if made.returncode != 0:
             return made
@@ -462,18 +489,21 @@ class NativeJobUnits:
         return cls._answer(1, error=started.stderr or "the job's task did not start")
 
     @staticmethod
-    def task_definition(job: str) -> str:
+    def task_definition(job: str, sid: str = "") -> str:
         """Writes a job's task.
 
         Args:
             job: The job's id.
+            sid: The registering account's security id; SYSTEM's is named in the task.
 
         Returns:
             str: The task's XML: this interpreter runs the job with this process's home.
         """
         home = str(Path.home())
         arguments = subprocess.list2cmdline([*TASK_FLAGS, "-c", TASK_BOOT, home, job])
+        account = f"      <UserId>{SYSTEM_SID}</UserId>\n" if sid == SYSTEM_SID else ""
         return TASK_XML.format(
+            account=account,
             seconds=RUNTIME_MAX_SECONDS,
             command=escape(sys.executable),
             arguments=escape(arguments),

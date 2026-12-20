@@ -329,6 +329,16 @@ MAC_FIREWALL="${RAGON_MAC_FIREWALL:-/usr/libexec/ApplicationFirewall/socketfilte
 MAC_FULL_SPEED_CHIP=5   # Apple M5 or later runs at full speed; older Apple silicon runs the engine's slower fallback
 MAC_SLOWER_MIN_GB=48    # older Apple silicon needs this much for the full context (the fit table's min_memory_gb)
 MAC_SUPPORT_NOTE="M5: full speed; older Apple silicon with enough memory: supported, slower (proven on M2 Ultra; other chips expected, not proven)"
+# The node's mode on older Apple silicon (owner ruling S29; docs/nodes/mac.md "Slower mode"):
+# standard serves the memory's recipe; older caps the context at 64K tokens (RAGON_MAC_MODE=older: the
+# largest size whose whole timing-table row passes the bar on older chips; the M5 class keeps its
+# context); slower is older with one conversation at a time (RAGON_MAC_MODE=slower);
+# slower-fp8 is slower with the projections as shipped (RAGON_METAL_PROJ=fp8). This one line switches
+# it for every older chip; RAGON_MAC_MODE in the installer's environment overrides it on any chip.
+MAC_OLDER_MODE=older
+MAC_MODES="standard older slower slower-fp8"
+MAC_OLDER_LABEL="Older-Mac mode: this Mac is older Apple silicon, so conversations are limited to 64K tokens of context"
+MAC_SLOWER_LABEL="$MAC_OLDER_LABEL, and it serves one conversation at a time (a second one waits for the first)"
 MAC_MIN_MACOS=27.2      # the engine release's floor (the fit table's min_os)
 MAC_SMALL_BELOW_GB=36   # below this the Mac starts with the warning (recipes: small_memory_below_gb)
 MAC_SMALL_WARNING="This Mac has less memory than the model is sized for (36 GB). It starts, but expect one short conversation at a time and refused requests while other apps use memory."
@@ -352,6 +362,7 @@ probe() { "$@" 2>/dev/null || true; }
 MAC_REFUSALS=""
 MAC_MEM_GB=0
 MAC_SLOWER=0
+MAC_MODE=standard
 refuse_mac() { MAC_REFUSALS="$MAC_REFUSALS$1
 "; say "  ❌ $1"; }
 mac_node_checks() {
@@ -370,6 +381,12 @@ mac_node_checks() {
             *) refuse_mac "the chip is unknown ('$chip'); the Metal engine runs on Apple M-series chips ($MAC_SUPPORT_NOTE)" ;;
         esac
     fi
+    if [ "$MAC_SLOWER" = 1 ]; then MAC_MODE="$MAC_OLDER_MODE"; fi
+    MAC_MODE="${RAGON_MAC_MODE:-$MAC_MODE}"
+    case " $MAC_MODES " in
+        *" $MAC_MODE "*) mac_mode_label ;;
+        *) refuse_mac "RAGON_MAC_MODE=$MAC_MODE: the node takes one of: $MAC_MODES" ;;
+    esac
 
     value="$(probe sw_vers -productVersion)"
     major="${value%%.*}"
@@ -472,6 +489,7 @@ mac_plan() {
     fi
     say "  8. run \`ragon server install\`: the LaunchDaemon $MAC_LABEL, started at every boot as $MAC_ROLE_USER;"
     say "     the model listens on port 8000 on the local network"
+    [ "$MAC_MODE" = standard ] || say "     in the mode $MAC_MODE: $(mac_label_text)"
     say "  (no egress audit on a Mac yet: \`ragon audit egress\` is the Windows one, strace is Linux's)"
     say ""
     say "Nothing was changed."
@@ -524,6 +542,18 @@ mac_account() {
 
 # Every change outside the home folder goes through "$SUDO" (asked for once), logged.
 mac_root() { $SUDO "$@" >> "$LOG" 2>&1 < /dev/null; }
+# The label of the node's mode: the cap, and the one-conversation clause only in the slower modes.
+mac_label_text() { case "$MAC_MODE" in older) echo "$MAC_OLDER_LABEL" ;; *) echo "$MAC_SLOWER_LABEL" ;; esac; }
+mac_mode_label() { [ "$MAC_MODE" = standard ] || say "  ⚠️  $(mac_label_text) ($MAC_MODE)"; }
+# The mode's settings for `ragon server install` (sudo passes no environment, so they go on its line;
+# the service keeps them in its command line): nothing for standard.
+mac_mode_env() {
+    case "$MAC_MODE" in
+        older) echo "RAGON_MAC_MODE=older" ;;
+        slower) echo "RAGON_MAC_MODE=slower" ;;
+        slower-fp8) echo "RAGON_MAC_MODE=slower RAGON_METAL_PROJ=fp8" ;;
+    esac
+}
 # The state folder belongs to the role account (0750): this user reads its files through sudo.
 mac_size() { $SUDO sh -c '[ -f "$1" ] && wc -c < "$1" | tr -d " "' sh "$1" 2>/dev/null < /dev/null || true; }
 mac_sha() { $SUDO cat "$1" 2>/dev/null | sha256 /dev/stdin; }
@@ -1030,7 +1060,12 @@ if [ "$MAC_NODE" = 1 ]; then
     if grep -Eq '^/|(^|/)\.\.(/|$)' "$WORK/engine.list"; then
         fail "$engine has a member outside its own folder ($(grep -Em 1 '^/|(^|/)\.\.(/|$)' "$WORK/engine.list")). Nothing was installed."
     fi
-    if tar -tvzf "$WORK/$engine" 2>/dev/null | grep -Eq '^[lh]'; then
+    # The listing goes to a file first: under pipefail, `tar | grep -q` is a race, because grep -q
+    # leaves at the first link and tar's SIGPIPE then fails the pipeline, so a big tarball with a
+    # link in it would pass this check.
+    tar -tvzf "$WORK/$engine" > "$WORK/engine.verbose.list" 2>/dev/null \
+        || fail "$engine is not a readable tarball. Nothing was installed."
+    if grep -Eq '^[lh]' "$WORK/engine.verbose.list"; then
         fail "$engine has a link member, which an engine tarball never has. Nothing was installed."
     fi
     ENGINE="$engine"
@@ -1101,6 +1136,32 @@ if [ "$APP" = 1 ] && [ "$os" = "unknown-linux-gnu" ]; then
     fi
 fi
 
+# The pinned plugin mirror (S26, V18): plugins-mirror.tar.zst, checked against the signed
+# SHA256SUMS before anything is placed, and installed at $INSTALL_DIR/plugins-mirror.tar.zst so
+# the primary serves it offline. Earlier releases without one install normally.
+PLUGIN_MIRROR=""
+MIRROR_ASSET="plugins-mirror.tar.zst"
+mirror_listed=""
+if [ -f "$WORK/SHA256SUMS" ]; then
+    mirror_listed="$(manifest_digest "$MIRROR_ASSET")"
+fi
+if [ -n "$mirror_listed" ] && [ -z "$(asset_url "$MIRROR_ASSET")" ]; then
+    fail "SHA256SUMS lists $MIRROR_ASSET, but release $TAG does not carry it; nothing was installed."
+fi
+if [ -n "$(asset_url "$MIRROR_ASSET")" ]; then
+    if ! { [ -f "$WORK/SHA256SUMS" ] || fetch SHA256SUMS; }; then
+        say "⚠️  Release $TAG has no SHA256SUMS to check $MIRROR_ASSET against; the plugin mirror is left out."
+    else
+        wanted="$(manifest_digest "$MIRROR_ASSET")"
+        [ -n "$wanted" ] || fail "SHA256SUMS has no checksum for $MIRROR_ASSET; nothing was installed."
+        say "📦 Downloading the plugin mirror ($MIRROR_ASSET) ..."
+        fetch "$MIRROR_ASSET" || fail "${FETCH_ERR:+$FETCH_ERR: }could not download $MIRROR_ASSET; nothing was installed."
+        [ "$(sha256 "$WORK/$MIRROR_ASSET")" = "$wanted" ] \
+            || fail "$MIRROR_ASSET does not match its checksum in SHA256SUMS; nothing was installed."
+        PLUGIN_MIRROR="$MIRROR_ASSET"
+    fi
+fi
+
 # Everything is checked before anything is placed. Each file is renamed over the old one, so a
 # running session keeps its binary and a new one never sees a half-written file.
 mkdir -p "$INSTALL_DIR/bin" "$LINK_DIR"
@@ -1119,6 +1180,10 @@ for name in $INSTALLED; do
     # `ragon-delegate` is linked: the delegation plugin runs it, and must not depend on which `ragon` is installed.
     case "$name" in ragon-automation-run-one|ragon-automations|codex-code-mode-host|ragon-signal) ;; *) link "$INSTALL_DIR/bin/$name" "$name" ;; esac
 done
+if [ -n "$PLUGIN_MIRROR" ]; then
+    install -m 0644 "$WORK/$PLUGIN_MIRROR" "$INSTALL_DIR/.$PLUGIN_MIRROR.new"
+    mv -f "$INSTALL_DIR/.$PLUGIN_MIRROR.new" "$INSTALL_DIR/$PLUGIN_MIRROR"
+fi
 # What was installed, for `node provision`'s state probe and drift report.
 printf '%s\n' "$TAG" > "$INSTALL_DIR/VERSION"
 say "✅ Installed$INSTALLED in $INSTALL_DIR/bin"
@@ -1576,10 +1641,23 @@ if [ "$MAC_NODE" = 1 ]; then
     # The daemon: the release's own ragon writes and loads its LaunchDaemon, as the role account.
     if [ -n "$MAC_BROKEN" ]; then
         step failed "node daemon: not installed, a step before it failed ($MAC_BROKEN); run this again"
-    elif mac_root "$MAC_PREFIX/bin/ragon" server install; then
-        step done "node daemon $MAC_LABEL (ragon server install), started at every boot as $MAC_ROLE_USER"
+    elif mac_root env $(mac_mode_env) "$MAC_PREFIX/bin/ragon" server install; then
+        step done "node daemon $MAC_LABEL (ragon server install, mode $MAC_MODE), started at every boot as $MAC_ROLE_USER"
     else
         step failed "node daemon: \`ragon server install\` failed (this release's ragon may not have it), see $LOG"
+    fi
+
+    # Releases carrying the packed sidecars install them from the verified,
+    # root-owned engine payload. Older payloads contain only the engine.
+    sidecars="$MAC_PREFIX/engine/sidecars"
+    if [ -z "$MAC_BROKEN" ] && [ -d "$sidecars" ]; then
+        sidecar_args=(install --bundle "$sidecars")
+        if [ -f "$sidecars/platform.json" ]; then sidecar_args+=(--entry "$sidecars/platform.json"); fi
+        if mac_root "$sidecars/python/bin/python3" -I -m dreamference.chat.mac_sidecars "${sidecar_args[@]}"; then
+            step done "sidecar daemons installed"
+        else
+            step failed "sidecar daemons: the packed runtime could not install them"
+        fi
     fi
 
     # No egress audit on a Mac in 0.9.10: `ragon audit egress` is the Windows one (it answers "this

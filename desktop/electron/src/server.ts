@@ -17,7 +17,8 @@ import path from "node:path";
 
 import { airgapped, airgappedOn, countsAsOn } from "./airgapped";
 import { MessagePrompts, askRoot, canonicalRoot, composePrompt, forgetIncognito, isFolder, linkThread, markIncognito, sweepIncognito, writeUpload, type Upload } from "./ask";
-import { BusyTracker, busyMarker, classify, codexHome, findRagon, servedModel } from "./bridge";
+import { deskShellPath, openerFolder } from "./desk-path";
+import { BusyTracker, busyMarker, classify, codexHome, findRagon, servedModel, slowerMode, clearSlowerMode } from "./bridge";
 import { ChildProcess } from "../../shared/server";
 import { POLICY, airgapThread, levelMatters, namedPrompt, threadPlace, vetOutgoing } from "../../shared/policy";
 import type { ForView, Started } from "./api";
@@ -56,7 +57,7 @@ export class AppServer {
   /** Starts `ragon app-server` if it is not running. */
   start(): Started {
     const home = codexHome();
-    if (this.child) return { served_model: home ? servedModel(home) : null, started: false, ask_root: this.askRootFor(home) };
+    if (this.child) return { served_model: home ? servedModel(home) : null, slower_mode: home ? slowerMode(home) : null, started: false, ask_root: this.askRootFor(home) };
     const ragon = findRagon(this.resourcesPath);
     if (!ragon) throw new Error("ragon is not installed: build it with `ragon-admin codex build`, or install Ragon");
     const env: NodeJS.ProcessEnv = { ...process.env, LOG_FORMAT: "json", RUST_LOG: process.env.RUST_LOG ?? "warn" };
@@ -84,9 +85,11 @@ export class AppServer {
     this.places.clear();
     this.initialized = false;
     this.busy = new BusyTracker();
+    // The launcher writes the label only after it has asked the node (later than this call returns): drop the last start's.
+    if (home) clearSlowerMode(home);
     child.start();
     this.marker = home && child.pid ? busyMarker(home, child.pid) : null;
-    return { served_model: home ? servedModel(home) : null, started: true, ask_root: this.askRootFor(home) };
+    return { served_model: home ? servedModel(home) : null, slower_mode: home ? slowerMode(home) : null, started: true, ask_root: this.askRootFor(home) };
   }
 
   /** Where Ask threads' folders are, as the server will name their `cwd` (canonical), so the page can tell Ask threads from Work's projects. */
@@ -241,7 +244,12 @@ export class AppServer {
     const on = thread !== null
       ? await airgappedOn(launch.ragon, thread, this.places.get(thread) ?? null)
       : level !== null && countsAsOn(level);
-    const prompts = new MessagePrompts(root, prompt, on);
+    // A thread opener that works in a desk folder gets the desk environment first on its PATH: the
+    // launcher decides (`ragon desk shell-path`), the policy sets it (shared/policy.ts).
+    const opener = openerFolder(message, POLICY.threadOpeners);
+    const desk = opener ? await deskShellPath(launch.ragon, opener.cwd, opener.view, launch.env) : null;
+    const deskPaths = new Map<string, string>(opener && desk ? [[opener.cwd, desk]] : []);
+    const prompts = new MessagePrompts(root, prompt, on, deskPaths);
     const vetted = vetOutgoing(message, this.pending, prompts);
     const child = this.child;
     if (!child || !child.running) throw new Error("the agent's server is not running");

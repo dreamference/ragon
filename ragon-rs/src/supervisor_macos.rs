@@ -23,10 +23,12 @@ pub fn run_cli(args: &[String]) -> i32 {
             ragon_supervisor::macos_launchd::installed_kind(name, |p| p.exists(), None).is_some()
         };
         let proj = std::env::var(crate::mac_engine::PROJ_ENV).ok();
+        let mode = std::env::var(crate::mac_engine::MODE_ENV).ok();
         let args = match crate::mac_engine::with_engine(
             args,
             crate::mac_engine::memory_gb,
             proj.as_deref(),
+            mode.as_deref(),
             installed,
             |p| p.exists(),
         ) {

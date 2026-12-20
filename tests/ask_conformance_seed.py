@@ -53,7 +53,8 @@ def seed(home: Path) -> dict[str, str]:
     values |= {
         "$admin_user": f"{PREFIX}admin",
         "$selected_group": f"{PREFIX}team",
-        "$group_b": f"{PREFIX}other-team",
+        # Row 65 says "Remove the group Beta.": the seeded group is the one those words name.
+        "$group_b": f"{PREFIX}Beta",
         "$selected_removed_user": f"{PREFIX}leaver",
         "$step_up_password": password,
     }

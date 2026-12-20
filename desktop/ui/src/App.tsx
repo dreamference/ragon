@@ -22,7 +22,7 @@ import { Icon, RagonMark } from "./icons";
 import { revertQuestion, underDirectory } from "./diff";
 import { draftKeyOf, withDraft } from "./drafts";
 import { DeskHeaderSwitch, DeskWorkspace, TaskFolderDialog } from "./DeskView";
-import { folderViewMode, withFolderView } from "./desk";
+import { deskViewField, folderViewMode, withFolderView } from "./desk";
 import type { FsReadDirectoryEntry } from "./protocol/v2/FsReadDirectoryEntry";
 import { ThreadLoader } from "./loader";
 import { inGitInternals, resolvedPath } from "./files";
@@ -45,7 +45,7 @@ import type { ThreadItem } from "./protocol/v2/ThreadItem";
 import type { UserInput } from "./protocol/v2/UserInput";
 import type { Project } from "./protocol/v2/Project";
 import {
-  contextUse, initialState, isWorking, permissionChoices, projects, reduce, SERVER_EXITED, subagents, workingCount,
+  contextUse, initialState, isWorking, pauseLine, permissionChoices, projects, reduce, rowMark, SERVER_EXITED, subagents, workingCount,
   type PendingRequest, type ThreadView, type TurnView,
 } from "./store";
 import { BottomPanel, EnvironmentEditor, appendOutput, type TaskView } from "./BottomPanel";
@@ -127,6 +127,7 @@ import { AccountGate } from "./AccountGate";
 import { usePromptEstimate } from "./contextRing";
 import { StatusButton, statusLines } from "./StatusButton";
 import { DOCS_URL } from "./docslink";
+import { slowerModeLabel } from "./slowerMode";
 import { ActivitySidebar, AvatarMenu, ModeSwitch as AskWorkSwitch, SearchPalette, SidebarFoot, SpaceRail, TipButton, type Space } from "./SidebarParts";
 import { AdminConnecting, AdminShell, ModeSwitch } from "./admin/AdminShell";
 import { adminLocation, navigateAdmin, principalChanged, readAdminRoute, watchAdminRoute } from "./admin/navigation";
@@ -151,6 +152,9 @@ import { ACROSS_REPOS_KEY, carry, cleanupPool, cleanupVictims, defaultCheckout, 
 import { clicked, deleteQuestion, forgetThreads, NO_CHOICE, present, type Choice } from "./selection";
 import { SelectionBar } from "./SelectionBar";
 import { commitMessage, dropQueued, forkAt, forkThread, listQueue, movedQueue, reorderQueued, sendMessage, steerQueued, takeBack, updateQueued, type Listen } from "./turns";
+
+/** When a thread that came back from a pause is read again: the router answers once its held input is delivered. */
+const REREAD_DELAYS_MS = [1000, 3000, 8000, 20000];
 
 const CLIENT_INFO = { name: "ragon_desktop", title: "Ragon", version: "0.1.0" };
 
@@ -223,6 +227,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     return threads;
   }, [client]);
   const [askRoot, setAskRoot] = useState<string | null>(null);
+  const [slowerMode, setSlowerMode] = useState<string | null>(null);
   const [profiles, setProfiles] = useState<PermissionProfileSummary[]>([]);
   const [profile, setProfile] = useState(":workspace");
   const [airgap, setAirgap] = useState<bridge.Airgapped | null>(null);
@@ -619,8 +624,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       const started = await bridge.startServer();
       setServedModel(started.served_model);
       setAskRoot(started.ask_root ?? null);
+      setSlowerMode(started.slower_mode ?? null);
       await client.request("initialize", { clientInfo: CLIENT_INFO, capabilities: { experimentalApi: true, requestAttestation: false } });
       await client.initialized();
+      // The launcher has written (or removed) the node's label by now; the answer to `start` came before.
+      bridge.startServer().then((again) => setSlowerMode(again.slower_mode ?? null)).catch(() => {});
       dispatch({ type: "server", status: "ready" });
       const [list, permissions, level, target, stored] = await Promise.all([
         client.request("thread/list", { limit: 200 }),
@@ -1081,6 +1089,27 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     }
   };
 
+  // The open thread came back from systemError (its node returned, S25): what ran while it was
+  // paused never reached this window, so it is read again (store.ts `stale`). Others are read when
+  // opened. The router answers reads with the pause sentence until it has delivered the held input,
+  // so a failed read is tried again a few times, silently; the thread stays stale until one works.
+  const staleId = selectedView?.stale ? selectedView.thread.id : null;
+  useEffect(() => {
+    if (!staleId || state.server !== "ready") return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let stopped = false;
+    const attempt = (index: number) => {
+      if (stopped || index >= REREAD_DELAYS_MS.length) return;
+      timer = setTimeout(() => {
+        client.request("thread/read", { threadId: staleId, includeTurns: true })
+          .then((read) => { if (!stopped) dispatch({ type: "reread", thread: read.thread }); })
+          .catch(() => attempt(index + 1));
+      }, REREAD_DELAYS_MS[index]);
+    };
+    attempt(0);
+    return () => { stopped = true; clearTimeout(timer); };
+  }, [staleId, state.server, client]);
+
   /**
    * Revert: the turn's file changes undone (its diff applied in reverse, in the thread's repository),
    * then the turn and every later one removed from the thread (`thread/revert`, which changes the
@@ -1169,7 +1198,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     try {
       if (newChoice.mode === "worktree" && HOST === "electron" && bridge.git.available()) return await startInWorktree(cwd);
       const chatRepoFields = HOST === "web" && isChatRepoCwd(cwd) ? { prompt: CHAT_WORK_PROMPT } : {};
-      const started = await client.request("thread/start", { cwd, model: servedModel, permissions: profile, ...chatRepoFields, ...projectFields(true), ...windowToolFields() } as ParamsOf<"thread/start">);
+      const started = await client.request("thread/start", { cwd, model: servedModel, permissions: profile, ...chatRepoFields, ...projectFields(true), ...windowToolFields(), ...deskViewField(cwd, prefsRef.current.folderViews) } as ParamsOf<"thread/start">);
       dispatch({ type: "opened", thread: started.thread });
       setDrawer(false);
       return started.thread;
@@ -3181,7 +3210,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         {waiting.has(thread.id) ? <span className="attention" aria-label="waiting for you" title="An approval or a question is waiting">!</span> : null}
         {unread.has(thread.id) && !waiting.has(thread.id) ? <span className="unread-dot" aria-label="unread" /> : null}
         {subagents(state, thread.id).filter((agent) => isWorking(state, agent.id)).slice(0, 3).map((agent) => <AgentMark key={agent.id} id={agent.id} label={`Subagent ${agent.agentNickname || agent.name || ""} working`.replace("  ", " ")} />)}
-        {state.threads[thread.id]?.activeTurnId ? <span className="running" aria-label="running" /> : null}
+        <RowMark view={state.threads[thread.id]} listed={thread} />
         <span className="age" title={new Date(thread.updatedAt * 1000).toLocaleString()}>{age(thread.updatedAt)}</span>
         <span className="row-actions">
           <button className="icon" title={prefs.pinnedThreads.includes(thread.id) ? "Unpin" : "Pin"} aria-label={prefs.pinnedThreads.includes(thread.id) ? "Unpin" : "Pin"} onClick={() => pin(thread.id)}><Icon name="pin" size={14} /></button>
@@ -3255,9 +3284,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   ];
   const nodeLine = (() => {
     const load = workingCount(state);
-    const parts = [monitor && monitor.state !== "unknown" && monitor.state !== "off" ? `Node ${monitor.state}` : null, servedModel, load ? `${load} working` : monitor || servedModel ? "idle" : null].filter((part): part is string => Boolean(part));
+    const slower = slowerModeLabel(slowerMode);
+    const parts = [monitor && monitor.state !== "unknown" && monitor.state !== "off" ? `Node ${monitor.state}` : null, servedModel, slower?.text ?? null, load ? `${load} working` : monitor || servedModel ? "idle" : null].filter((part): part is string => Boolean(part));
     if (!parts.length) return null;
-    return { text: parts.join(" · "), tone: (!monitor || monitor.state === "ok" || monitor.state === "unknown" || monitor.state === "off" ? "ok" : "warn") as "ok" | "warn", detail: monitor?.lines.join("\n") || "The node this window works with" };
+    return { text: parts.join(" · "), tone: (!monitor || monitor.state === "ok" || monitor.state === "unknown" || monitor.state === "off" ? "ok" : "warn") as "ok" | "warn", detail: [monitor?.lines.join("\n") || "The node this window works with", slower?.detail].filter(Boolean).join("\n") };
   })();
 
   /** A dialog over the whole window: a preview's view (drawn above the page) hides under it. */
@@ -3644,6 +3674,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             <NightCards key={selected.thread.id} ids={tasksOf(prefs.nightThreads, selected.thread.id)} cwd={workFolder} notice={notice}
               onOpenResult={(id) => { setScheduledRun(id); setScheduledOpen(true); }} />
           ) : null}
+          <PauseLine view={selected ?? undefined} />
           {otherRequests > 0 ? <div className="notice">{otherRequests} other chat(s) are waiting for an answer.</div> : null}
         </div>
         {/* Approvals sit above the composer, outside the scrolling stream (spec R27), where the reader is looking. */}
@@ -4194,6 +4225,22 @@ function Turn(props: { turn: TurnView; plain?: boolean; last: boolean; onRevert:
 }
 
 /** A run of the agent's commands as one folded row; a click opens each command's own row (spec R24). */
+/** A thread list row's mark (store.ts `rowMark`): paused while its node is away, stopped, or running. */
+function RowMark({ view, listed }: { view: ThreadView | undefined; listed: Thread }) {
+  const mark = rowMark(view, listed);
+  if (mark === "running") return <span className="running" aria-label="running" />;
+  if (mark === "paused") return <span className="stop-mark paused" aria-label="paused" title={pauseLine(view)?.message} />;
+  if (mark === "stopped") return <span className="stop-mark" aria-label="stopped" title={pauseLine(view)?.message ?? "Stopped: open it to see why"} />;
+  return null;
+}
+
+/** Under the open thread's turns: why it stands still (a paused session's reason and since when, S25). */
+function PauseLine({ view }: { view: ThreadView | undefined }) {
+  const line = pauseLine(view);
+  if (!line) return null;
+  return <div className={line.retrying ? "thread-paused" : "turn-error"} role="status">{line.message}</div>;
+}
+
 function Steps(props: { items: Extract<ThreadItem, { type: "commandExecution" }>[]; folded: boolean; onOpenOutput?: (itemId: string) => void }) {
   const [open, setOpen] = useState(false);
   const label = stepsLabel(props.items);

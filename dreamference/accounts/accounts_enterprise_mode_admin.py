@@ -33,7 +33,7 @@ class AccountsEnterpriseModeAdmin:
         mode = sub.add_parser(
             "mode", help="Switch company sign-in off, to optional or to required (second step)"
         )
-        mode.add_argument("mode", choices=MODES)
+        mode.add_argument("mode", choices=MODES, help="The enterprise sign-in mode to set")
         mode.add_argument("--admin", required=True, help="Your admin account: second step")
         mode.add_argument(
             "--acknowledge",

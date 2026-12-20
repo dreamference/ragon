@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from dreamference.remote import cloud_task_platform as plat
 from dreamference.remote.cloud_node_job import NodeJob
 from dreamference.remote.cloud_task_isolation import Isolation
 from dreamference.remote.cloud_task_result import Result
@@ -73,10 +74,22 @@ def job(task_id="task_a", **over):
     return document
 
 
+@pytest.fixture(autouse=True)
+def proven_windows(monkeypatch):
+    """Stand-in for the recorded box proof; without it Windows stays refused."""
+    monkeypatch.setattr(plat, "WINDOWS_NETWORK_DENIAL_PROVEN", True)
+
+
 def node(tmp_path, platform="linux", runner=None, namespaces=None):
     spaces = namespaces or Namespaces()
     runner = runner or Runner()
-    sandbox = Sandbox(platform, {"RAGON_API_BASE": "https://primary:8000", "AWS_TOKEN": "x"})
+    sandbox = Sandbox(
+        platform,
+        {"RAGON_API_BASE": "https://primary:8000", "AWS_TOKEN": "x"},
+        ragon="C:/tools/ragon.exe" if platform == "win32" else "ragon",
+        exists=lambda path: True,
+        windows_verified=True,
+    )
     return (
         NodeJob(Isolation(str(tmp_path / "jobs"), spaces.create, spaces.remove), sandbox, runner),
         runner,
@@ -117,7 +130,10 @@ def test_a_task_id_is_used_once_and_bad_ids_are_refused(tmp_path):
     for bad in ("", "..", "../x", "a/b", "a b", "x" * 65, None, 7):
         assert jobs.isolation.create(bad) is None
     (jobs.isolation.root / "task_old").mkdir()  # left from a crashed run: never adopted
+    sentinel = jobs.isolation.root / "task_old" / "existing"
+    sentinel.write_bytes(b"keep")
     assert jobs.isolation.create("task_old") is None
+    assert sentinel.read_bytes() == b"keep"
 
 
 def test_a_failed_namespace_leaves_no_folder(tmp_path):
@@ -172,9 +188,11 @@ def test_the_environment_is_scrubbed_and_homes_differ(tmp_path, monkeypatch):
         assert "s3cret" not in json.dumps(call)  # the report secret never reaches a task process
 
 
-@pytest.mark.parametrize("platform", ["darwin", "win32"])
-def test_mac_and_windows_refuse_the_job_until_their_sandboxes_exist(tmp_path, platform):
-    jobs, runner, spaces = node(tmp_path, platform=platform)
+@pytest.mark.parametrize("platform", ["darwin", "win32", "aix"])
+def test_a_node_without_a_ready_sandbox_refuses_the_job_before_anything_runs(tmp_path, platform):
+    spaces, runner = Namespaces(), Runner()
+    sandbox = Sandbox(platform, {}, exists=lambda path: False)  # no sandbox-exec; Windows unproven
+    jobs = NodeJob(Isolation(str(tmp_path / "jobs"), spaces.create, spaces.remove), sandbox, runner)
     sent = []
     outcome = jobs.run(job(), lambda doc: sent.append(doc) or True)
     assert outcome.status == "failed" and sent[0]["status"] == "failed"
@@ -791,3 +809,12 @@ def test_overlong_command_output_never_yields_a_completed_report(tmp_path, monke
     jobs, runner, _ = node(tmp_path)
     assert jobs.run(job(), lambda doc: True).status == "failed"
     assert not any("diff" in call["argv"] for call in runner.calls)
+
+
+def test_the_node_runner_refuses_an_id_or_branch_with_a_trailing_newline(tmp_path):
+    jobs, runner, spaces = node(tmp_path)
+    assert jobs.isolation.create("task_a\n") is None
+    assert jobs.isolation.create("task_a\r\n") is None
+    for over in ({"task_id": "task_b\n"}, {"branch": "main\n"}):
+        assert jobs.run(job(**over), lambda doc: True).status == "failed"
+    assert runner.calls == [] and spaces.made == []

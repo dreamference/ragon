@@ -41,6 +41,8 @@ pub const DEFAULT_HOST: &str = "127.0.0.1";
 pub const DEFAULT_PORT: u16 = 8000;
 pub const STATUS_FILE: &str = "status.txt";
 pub const STOP_FILE: &str = "stop";
+/// The service's exit after a panic in its loop (the service manager restarts it).
+pub const EXIT_PANICKED: i32 = 70;
 pub const ENGINE_LOG: &str = "engine.log";
 pub const SUPERVISOR_LOG: &str = "supervisor.log";
 /// A status file older than this, from a supervisor that did not say it stopped, is stale.
@@ -150,11 +152,6 @@ pub fn parse(args: &[String]) -> Result<Options, String> {
             "-h" | "--help" => return Err(USAGE.to_string()),
             other => return Err(format!("unknown option {other:?}\n{USAGE}")),
         }
-    }
-    // The job runner caps a job's memory and stops its process tree through /proc, which macOS has
-    // not: on a Mac a job would run uncapped, unsandboxed and leave its children behind.
-    if cfg!(target_os = "macos") && opts.jobs_dir.is_some() {
-        return Err("--jobs-dir: the Mac node runs no jobs yet (the job runner reads /proc, which macOS has not)".into());
     }
     let needs_engine = matches!(opts.command.as_str(), "run" | "install");
     if needs_engine && opts.engine.is_empty() {
@@ -295,7 +292,19 @@ pub fn run_args(opts: &Options, service: bool) -> Vec<String> {
 #[cfg(windows)]
 fn run_service(opts: &Options, mut hooks: Box<dyn NodeHooks + Send>) -> i32 {
     let owned = opts.clone();
-    let body = Box::new(move |stop: Arc<AtomicBool>| supervise_with(&owned, &stop, hooks.as_mut()));
+    let log = opts.state_dir.join(SUPERVISOR_LOG);
+    let body = Box::new(move |stop: Arc<AtomicBool>| {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| supervise_with(&owned, &stop, hooks.as_mut()))) {
+            Ok(code) => code,
+            // The children are gone with the loop's unwind. Ending the process without reporting
+            // SERVICE_STOPPED is a failure to the service manager, whose failure actions (install)
+            // start a fresh supervisor in 5 s; a service left RUNNING with no loop never comes back.
+            Err(_) => {
+                append_log(&log, "the supervision loop panicked (the line above says where); exiting so the service manager restarts the node");
+                std::process::exit(EXIT_PANICKED)
+            }
+        }
+    });
     match crate::windows_service::run_as_service(&opts.name, body) {
         Ok(code) => code,
         Err(e) => {
@@ -362,6 +371,9 @@ pub fn supervise(opts: &Options, stop: &AtomicBool) -> i32 {
 
 /// [`supervise`] with the processes and the state hook of [`NodeHooks`].
 pub fn supervise_with(opts: &Options, stop: &AtomicBool, hooks: &mut dyn NodeHooks) -> i32 {
+    let _panic_log = log_panics_to(opts.state_dir.join(SUPERVISOR_LOG));
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    append_log(&opts.state_dir.join(SUPERVISOR_LOG), &start_line(std::process::id(), now, host_boot_unix(now)));
     let Some(jobs_dir) = opts.jobs_dir.clone() else { return supervise_engine(opts, stop, hooks, None) };
     // The model adopter: not joined at exit, since a copy into `models` may take minutes; one cut
     // short leaves its staged copy ready, and the next start takes it in again.
@@ -383,9 +395,11 @@ pub fn supervise_with(opts: &Options, stop: &AtomicBool, hooks: &mut dyn NodeHoo
     let runner_stop = AtomicBool::new(false);
     std::thread::scope(|scope| {
         let runner = crate::job_cli::spawn_runner_thread(scope, jobs_dir, &runner_stop);
+        // Set on every way out, a panic too: the scope joins the runner before it lets a panic go
+        // on, and a runner never told to stop kept a dead loop's process alive (W16, 12-18).
+        let threads_stop = StopOnDrop([&runner_stop, &*adopter_stop]);
         let code = supervise_engine(opts, stop, hooks, Some(&swap_rx));
-        runner_stop.store(true, Ordering::SeqCst);
-        adopter_stop.store(true, Ordering::SeqCst);
+        drop(threads_stop);
         // A swap asked for as the loop ended is answered, so the adopter does not wait for it.
         while let Ok(req) = swap_rx.try_recv() {
             let _ = req.done.send(Err("the supervisor stopped".to_string()));
@@ -397,10 +411,85 @@ pub fn supervise_with(opts: &Options, stop: &AtomicBool, hooks: &mut dyn NodeHoo
     })
 }
 
+/// The line `supervise_with` logs at its start, so a restart of the supervisor can be told from a
+/// host reboot: the pid, the start time and the host's boot time (omitted where unknown), UTC.
+fn start_line(pid: u32, start_unix: u64, boot_unix: Option<u64>) -> String {
+    let boot = boot_unix.map(|b| format!(" host_boot={}", crate::core::utc_timestamp(b))).unwrap_or_default();
+    format!("supervisor start: pid={pid} started={}{boot}", crate::core::utc_timestamp(start_unix))
+}
+
+/// When the host booted, in Unix seconds: `now` minus the tick count on Windows, `btime` of
+/// /proc/stat on Linux, unknown elsewhere.
+fn host_boot_unix(now_unix: u64) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        // SAFETY: GetTickCount64 takes no arguments and has no failure mode.
+        let ms = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() };
+        return now_unix.checked_sub(ms / 1000);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = now_unix;
+        let stat = std::fs::read_to_string("/proc/stat").ok()?;
+        return stat.lines().find_map(|l| l.strip_prefix("btime ")).and_then(|v| v.trim().parse().ok());
+    }
+    #[allow(unreachable_code)]
+    {
+        let _ = now_unix;
+        None
+    }
+}
+
 /// Where the engine's model folders are: `models` beside the state directory
 /// (`%ProgramData%\Ragon\models` on the Windows node).
 pub fn models_dir(opts: &Options) -> PathBuf {
     opts.state_dir.parent().map(|p| p.join("models")).unwrap_or_else(|| opts.state_dir.join("models"))
+}
+
+/// Sets its flags when dropped, on a return or a panic's unwind alike.
+struct StopOnDrop<'a, const N: usize>([&'a AtomicBool; N]);
+
+impl<const N: usize> Drop for StopOnDrop<'_, N> {
+    fn drop(&mut self) {
+        for flag in self.0 {
+            flag.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+/// The logs a panic in any thread is written to: those of the running `supervise_with` calls (one
+/// in a node; the drills run several in one process).
+static PANIC_LOGS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// While held, every panic is written to the log with its place in the code, as well as to stderr:
+/// a service's standard error goes nowhere, and a panic that ends the loop must say where it came from.
+pub struct PanicLog(PathBuf);
+
+impl Drop for PanicLog {
+    fn drop(&mut self) {
+        let mut logs = PANIC_LOGS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = logs.iter().position(|l| *l == self.0) {
+            logs.remove(i);
+        }
+    }
+}
+
+pub fn log_panics_to(log: PathBuf) -> PanicLog {
+    PANIC_LOGS.lock().unwrap_or_else(|e| e.into_inner()).push(log.clone());
+    static HOOK: std::sync::Once = std::sync::Once::new();
+    HOOK.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            previous(info);
+            let logs = PANIC_LOGS.lock().map(|l| l.clone()).unwrap_or_else(|e| e.into_inner().clone());
+            let thread = std::thread::current().name().unwrap_or("unnamed").to_string();
+            let what = info.to_string().replace(":\n", ": ").replace('\n', "; ");
+            for log in logs {
+                append_log(&log, &format!("panic in thread {thread}: {what}"));
+            }
+        }));
+    });
+    PanicLog(log)
 }
 
 /// Appends one line to a log in the state directory: a service's standard error goes nowhere.
@@ -490,7 +579,9 @@ fn supervise_engine(
     let log = opts.state_dir.join(SUPERVISOR_LOG);
     let say = move |line: &str| {
         use std::io::Write;
-        eprintln!("server run: {line}");
+        // Never `eprintln!` in the loop: it panics when stderr refuses the write (a service's stderr
+        // after a console it attached to is gone, a closed pipe), and the log line below is the record.
+        let _ = writeln!(std::io::stderr(), "server run: {line}");
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&log) {
             let _ = writeln!(f, "server run: {line}");
         }
@@ -561,10 +652,11 @@ fn supervise_engine(
         engine_was_healthy = healthy;
         if let Some(verdict) = canary.as_ref().and_then(|rx| rx.try_recv().ok()) {
             canary = None;
-            match verdict {
-                Ok(took) => eprintln!("server run: canary: ok ({} ms)", took.as_millis()),
-                Err(e) => eprintln!("server run: canary: failed: {e}"),
-            }
+            use std::io::Write;
+            let _ = match verdict {
+                Ok(took) => writeln!(std::io::stderr(), "server run: canary: ok ({} ms)", took.as_millis()),
+                Err(e) => writeln!(std::io::stderr(), "server run: canary: failed: {e}"),
+            };
         }
         let now_reported = (
             crate::macos_power::reported_state(snap.state.as_str(), battery.as_ref()).to_string(),
@@ -1449,10 +1541,10 @@ mod tests {
 
     #[test]
     #[cfg(target_os = "macos")]
-    fn the_mac_node_refuses_a_jobs_dir() {
+    fn the_mac_node_accepts_a_jobs_dir() {
         let args: Vec<String> =
             ["run", "--jobs-dir", "/j", "--", "/e"].iter().map(|a| a.to_string()).collect();
-        assert!(parse(&args).unwrap_err().contains("runs no jobs yet"));
+        assert_eq!(parse(&args).unwrap().jobs_dir, Some(PathBuf::from("/j")));
     }
 
     #[test]
@@ -1472,12 +1564,9 @@ mod tests {
 
     #[test]
     fn run_args_round_trip_through_parse() {
-        // The Mac node refuses a jobs folder (it runs no jobs yet).
-        let jobs = (!cfg!(target_os = "macos")).then(|| PathBuf::from("/j d"));
+        let jobs = Some(PathBuf::from("/j d"));
         let mut words = vec!["start", "--state-dir", "/x y/s", "--port", "9", "--start-timeout", "20"];
-        if jobs.is_some() {
-            words.extend(["--jobs-dir", "/j d"]);
-        }
+        words.extend(["--jobs-dir", "/j d"]);
         words.extend(["--", "e", "a b"]);
         let o = parse(&args(&words)).unwrap();
         let again = parse(&run_args(&o, true)[1..]).unwrap();
@@ -1574,6 +1663,19 @@ mod tests {
              updated: 2026-11-25T09:59:58Z\n"
         );
         assert_eq!(code, 0);
+    }
+
+    #[test]
+    fn the_start_line_names_pid_start_and_boot() {
+        assert_eq!(
+            start_line(4242, 1_766_160_000, Some(1_766_100_000)),
+            format!(
+                "supervisor start: pid=4242 started={} host_boot={}",
+                crate::core::utc_timestamp(1_766_160_000),
+                crate::core::utc_timestamp(1_766_100_000)
+            )
+        );
+        assert!(!start_line(1, 1_766_160_000, None).contains("host_boot"));
     }
 
     #[test]

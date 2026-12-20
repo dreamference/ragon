@@ -1657,6 +1657,12 @@
   },
   {
     "page": "keys",
+    "id": "keys",
+    "kind": "control",
+    "perNode": false
+  },
+  {
+    "page": "keys",
     "id": "keys.filter-scope",
     "kind": "control",
     "perNode": false
@@ -1869,6 +1875,29 @@
     "id": "node.primary",
     "kind": "action",
     "action": "node.primary",
+    "perNode": false
+  },
+  {
+    "page": "nodes",
+    "id": "node.remove",
+    "kind": "action",
+    "action": "node.remove",
+    "perNode": false
+  },
+  {
+    "page": "nodes",
+    "id": "node.remove.name",
+    "kind": "field",
+    "action": "node.remove",
+    "field": "name",
+    "perNode": false
+  },
+  {
+    "page": "nodes",
+    "id": "node.remove.wipe",
+    "kind": "field",
+    "action": "node.remove",
+    "field": "wipe",
     "perNode": false
   },
   {

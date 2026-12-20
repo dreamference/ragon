@@ -165,6 +165,13 @@ fn authoritative_primary(fleet: &dyn Fleet) -> Option<String> {
     fleet.nodes().into_iter().any(|known| known.id == primary).then_some(primary)
 }
 
+/// A value the node offered for a catalogue picker: a folder or repository may carry `/`, but
+/// never a control character, and it is bounded like every other pick value.
+fn picker_choice_ok(value: &str) -> bool {
+    (1..=256).contains(&value.chars().count())
+        && !value.chars().any(|ch| matches!(ch as u32, 0x00..=0x1f | 0x7f..=0x9f))
+}
+
 fn valid_pick_item(value: &str) -> bool {
     let chars = value.chars().count();
     (1..=256).contains(&chars)
@@ -730,6 +737,32 @@ fn answer_with_location(status: StatusCode, location: &str, body: Value) -> Resp
     response
 }
 
+/// The primary move's own answer (`MovePrimary.run`: ok, primary, steps, manual) as the Operation's
+/// `result.move`, or nothing when the record does not carry a whole one.
+fn move_answer(result: &Value) -> Option<Value> {
+    let ok = result.get("ok")?.as_bool()?;
+    let primary = result.get("primary")?.as_str()?;
+    let steps = result
+        .get("steps")?
+        .as_array()?
+        .iter()
+        .map(|line| {
+            Some(json!({
+                "step": line.get("step")?.as_str()?,
+                "ok": line.get("ok")?.as_bool()?,
+                "summary": line.get("summary").and_then(Value::as_str).unwrap_or_default(),
+            }))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let manual = result
+        .get("manual")?
+        .as_array()?
+        .iter()
+        .map(|line| line.as_str().map(|text| json!(text)))
+        .collect::<Option<Vec<_>>>()?;
+    Some(json!({ "ok": ok, "primary": primary, "steps": steps, "manual": manual }))
+}
+
 fn project_v1_operation(
     job_id: &str,
     target_node: &str,
@@ -805,7 +838,21 @@ fn project_v1_operation(
         if let Some(rr) = clean.get("restartRequired").and_then(Value::as_bool) {
             out["restartRequired"] = json!(rr);
         }
+        if effective_action == "node.primary"
+            && let Some(answer) = move_answer(&clean)
+        {
+            out["move"] = answer;
+        }
         out
+    } else if mapped_state == "failed"
+        && effective_action == "node.primary"
+        && let Some(raw) = record.get("result")
+        && let Some(answer) = move_answer(raw)
+    {
+        // A refused, rolled-back or half-done move finishes as failed (AdminJobs.execute) and still
+        // has its answer: the steps and the manual commands are what the admin needs next.
+        let summary = raw.get("summary").and_then(Value::as_str).unwrap_or("").to_owned();
+        json!({ "summary": summary, "changed": false, "move": answer })
     } else {
         Value::Null
     };
@@ -1355,7 +1402,7 @@ async fn dispatch_request(State(server): State<Arc<Server>>, request: Request) -
     }
     if let Some((op, _)) = &fixed {
         let discovery_read = matches!(op.id.as_str(), "nodes" | "session" | "capabilities" | "choices");
-        let key_reaches = discovery_read || surfaces::is_node_resource(&op.id) || op.id == "getOperation";
+        let key_reaches = discovery_read || surfaces::is_node_resource(&op.id) || op.id == "getOperation" || operations::handles(&op.id);
         if caller.key.is_none() || key_reaches {
             let write = !matches!(method, Method::GET | Method::HEAD) && !discovery_read;
             if let Some(refused) = rate_limited(&server, &caller, &headers, write, audit_action) {
@@ -1667,7 +1714,7 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
         .map(|info| ask::FleetNode { primary: primary.as_deref() == Some(info.id.as_str()), id: info.id, name: info.name })
         .collect();
     // The page's row stays out until the node finds it in its own list (below).
-    let mut question = ask::Question { node, page, control, row: None, words, fleet, facts: Vec::new() };
+    let mut question = ask::Question { node, page, control, row: None, words, fleet, facts: Vec::new(), groups: Vec::new(), pending: None };
     let reference = ask::Reference::installed();
     if let Some(refused) = ask::screen(reference, &question) {
         return refused;
@@ -1691,8 +1738,23 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
         let limit = deadline.min(tokio::time::Instant::now() + ask::READ_TIMEOUT);
         Some(tokio::time::timeout_at(limit, row_list(server, caller, headers, &question.node, row)).await.ok().flatten())
     };
-    let (facts, known) = tokio::join!(status_facts(server, caller, &question), checking);
+    let naming = async {
+        // A group named in the words is looked up in the primary's list, to give a short name its full one.
+        let limit = deadline.min(tokio::time::Instant::now() + ask::READ_TIMEOUT);
+        // A selected group row's list is read by `checking` and serves the names too; no second read of it.
+        if !question.words.to_lowercase().contains("group") || row.as_ref().is_some_and(|row| row.kind == "group") {
+            return None;
+        }
+        let listed = ask::Row { kind: "group".to_string(), id: String::new() };
+        tokio::time::timeout_at(limit, row_list(server, caller, headers, &question.node, &listed)).await.ok().flatten()
+    };
+    let (facts, known, groups) = tokio::join!(status_facts(server, caller, &question), checking, naming);
     question.facts = facts;
+    question.groups = match (&row, &known) {
+        (Some(row), Some(known)) if row.kind == "group" => known.clone().unwrap_or_default(),
+        _ => groups.unwrap_or_default(),
+    };
+    question.pending = server.admin.conversations.open_review(&session, &caller.user_id, now);
     if let (Some(row), Some(known)) = (row, known) {
         match ask::row_checked(known.as_deref(), &row.id) {
             ask::RowCheck::Found => question.row = Some(row),
@@ -1709,7 +1771,10 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
         bearer: if caller.owner { None } else { web_login::bearer(header_str(headers, header::AUTHORIZATION)).map(str::to_string) },
         deadline: Some(deadline),
     };
-    let mut reply = ask::answer(&model, reference, &server.policy.admin_actions, &question, &history).await;
+    let (mut reply, kept) = ask::answer(&model, reference, &server.policy.admin_actions, &question, &history).await;
+    if reply.body.get("dismiss") == Some(&Value::Bool(true)) {
+        server.admin.conversations.drop_review(&session);
+    }
     if reply.status == 200 {
         let review = reply.proposal.clone().map(|proposed| ask::Review {
             id: format!("rv-{}", crate::auth::random_hex(16)),
@@ -1723,8 +1788,12 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
         if let Some(review) = &review {
             reply.body["review"] = review.wire();
         }
-        let shown = reply.body.get("summary").and_then(Value::as_str).unwrap_or_default().to_string();
-        server.admin.conversations.remember(&session, &question.words, &shown, review);
+        // Kept as the object the model writes, so later answers keep its shape (citations, `go`, `propose`).
+        // A proposal the box dropped keeps no pair; like any new question it still ends the earlier review.
+        match kept {
+            Some(said) => server.admin.conversations.remember(&session, &question.words, &said, review),
+            None => server.admin.conversations.drop_review(&session),
+        }
     }
     reply
 }
@@ -2638,7 +2707,19 @@ async fn pick(server: &Server, caller: &Caller, headers: &HeaderMap, Picker { no
     }
     let (collection, key) = match list.as_str() {
         "labs.list" => ("switches", "name"),
-        _ => return failure(StatusCode::NOT_IMPLEMENTED, text::NOT_READY, json!({})),
+        // Every other catalogue picker: the node's own `choices` operation. A source this node
+        // does not hold (a member, or a list it has no values for) is a structured empty list.
+        _ => {
+            let items: Vec<String> = parts
+                .runner
+                .choices(node, list)
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|item| picker_choice_ok(item))
+                .collect();
+            return answer(StatusCode::OK, json!({ "items": items }));
+        }
     };
     let inputs = json!({});
     if catalogue.vet_inputs(&list, &inputs, &AdminLists::new()).is_err() {
@@ -2806,6 +2887,13 @@ fn is_destructive(action: &str, risk: &str) -> bool {
             .any(|op| op.binding == registry::Binding::Catalogue && op.destructive && op.id == action)
 }
 
+/// Whether the request needs the password again (step-up): every destructive action, and a risky
+/// one over the overlay. The run checks this and the Ask review card announces it, so the card never
+/// promises a confirmation that the node then refuses with `step-up required`.
+pub(crate) fn needs_step_up(action: &str, risk: &str, reach: Reach) -> bool {
+    is_destructive(action, risk) || (risk == "risky" && reach == Reach::Overlay)
+}
+
 /// `admin/run` and v1 named catalogue operations.
 async fn run(
     server: &Arc<Server>,
@@ -2962,7 +3050,7 @@ async fn run(
         }
     }
     let destructive = is_destructive(&action, &risk);
-    let needs_step_up = destructive || (risk == "risky" && caller.reach == Reach::Overlay);
+    let needs_step_up = needs_step_up(&action, &risk, caller.reach);
     let mut confirmed_key = false;
     if let Some(key) = caller.key.as_deref() {
         let scoped = submission.and_then(|_| parts.keys.scoped_grant(key, &caller.user_id, &caller.key_hash, &action));
@@ -3712,6 +3800,21 @@ async fn run(
                     }),
                 );
             }
+            // Any other read on a member that is off the network, unpaired or too old is an
+            // unavailable area, not a gateway fault: the page shows the reason in place.
+            if risk == "read"
+                && submission.is_none()
+                && known_unavailable_failure_code(&reason).is_some()
+            {
+                return answer(
+                    StatusCode::OK,
+                    json!({
+                        "ok": false,
+                        "risk": risk,
+                        "result": { "ok": false, "greyed": true, "reason": reason, "summary": reason },
+                    }),
+                );
+            }
             answer(StatusCode::BAD_GATEWAY, json!({ "ok": false, "error": reason }))
         }
         RunAnswer::Unavailable => {
@@ -3761,5 +3864,50 @@ mod tests {
             known_unavailable_failure_code(&hop::text("hop.garbled", "node-beta")),
             None
         );
+    }
+
+    fn move_record(answer: Value) -> Value {
+        json!({"id": "job1", "node": "n1", "action": "node.primary", "state": if answer["ok"] == true { "done" } else { "failed" }, "started": "2026-01-01T00:00:00Z", "result": answer})
+    }
+
+    fn move_result(answer: Value) -> Value {
+        let record = move_record(answer);
+        project_v1_operation("job1", "n1", "node.primary", 0, Some(&record)).ok().expect("projects")["result"].clone()
+    }
+
+    #[test]
+    fn a_finished_move_carries_its_answer_moved() {
+        let step = json!({"step": "seal", "ok": true, "summary": "sealed"});
+        let result = move_result(json!({"ok": true, "summary": "Moved.", "primary": "n2", "steps": [step], "manual": []}));
+        assert_eq!(result["summary"], "Moved.");
+        assert_eq!(result["move"], json!({"ok": true, "primary": "n2", "steps": [step], "manual": []}));
+    }
+
+    #[test]
+    fn a_rolled_back_move_carries_its_steps() {
+        let steps = json!([{"step": "seal", "ok": false, "summary": "refused"}]);
+        let result = move_result(json!({"ok": false, "summary": "Rolled back.", "primary": "n1", "steps": steps, "manual": []}));
+        assert_eq!(result["summary"], "Rolled back.");
+        assert_eq!(result["move"]["ok"], false);
+        assert_eq!(result["move"]["primary"], "n1");
+        assert_eq!(result["move"]["steps"], steps);
+        assert_eq!(result["move"]["manual"], json!([]));
+    }
+
+    #[test]
+    fn a_move_that_needs_hands_carries_its_manual_commands() {
+        let manual = json!(["On n3: ragon-admin node primary n1"]);
+        let result = move_result(json!({"ok": false, "summary": "Not rolled back.", "primary": "n2", "steps": [], "manual": manual}));
+        assert_eq!(result["move"]["manual"], manual);
+    }
+
+    #[test]
+    fn only_a_move_and_only_a_whole_answer_gets_the_move_field() {
+        let whole = json!({"ok": true, "summary": "x", "primary": "n2", "steps": [], "manual": []});
+        let record = json!({"id": "j", "node": "n1", "action": "update.roll", "state": "done", "started": "2026-01-01T00:00:00Z", "result": whole});
+        let other = project_v1_operation("j", "n1", "update.roll", 0, Some(&record)).ok().expect("projects");
+        assert!(other["result"].get("move").is_none());
+        let partial = move_result(json!({"ok": true, "summary": "x", "primary": "n2"}));
+        assert!(partial.get("move").is_none());
     }
 }

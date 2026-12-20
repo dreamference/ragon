@@ -294,7 +294,7 @@ impl Tab {
     async fn start(&mut self) -> Result<Value, String> {
         self.drop_finished();
         if self.upstream_tx.is_some() {
-            return Ok(json!({ "served_model": self.server.served_model(), "started": false, "ask_root": self.ask_root() }));
+            return Ok(json!({ "served_model": self.server.served_model(), "slower_mode": self.server.slower_mode(), "started": false, "ask_root": self.ask_root() }));
         }
         let (upstream, started) = self.server.app_server.connect().await?;
         let (mut sink, mut stream) = upstream.split();
@@ -335,7 +335,7 @@ impl Tab {
             server.forget_tab(tab);
             let _ = out.send(event("work://exit", Value::Null));
         }));
-        Ok(json!({ "served_model": self.server.served_model(), "started": started, "ask_root": self.ask_root() }))
+        Ok(json!({ "served_model": self.server.served_model(), "slower_mode": self.server.slower_mode(), "started": started, "ask_root": self.ask_root() }))
     }
 
     /// Where Ask threads' folders are, as the server will name their `cwd` (canonical), so the UI

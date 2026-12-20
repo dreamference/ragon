@@ -1,0 +1,126 @@
+// @vitest-environment happy-dom
+// Unit tests for ProjectPage: knowledgeReach, rendered states and interaction callbacks.
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import * as bridge from "./bridge";
+import { ProjectPage, knowledgeReach } from "./ProjectPage";
+import type { KnowledgeFile } from "./projects";
+import type { Project } from "./protocol/v2/Project";
+import type { Thread } from "./protocol/v2/Thread";
+
+vi.mock("./bridge", async (importOriginal) => {
+  const original = await importOriginal<typeof import("./bridge")>();
+  return {
+    ...original,
+    knowledge: { available: vi.fn(), list: vi.fn(), add: vi.fn(), remove: vi.fn() },
+    docs: { ...original.docs, status: vi.fn() },
+  };
+});
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const counts = (indexed: number, pending: number): Pick<bridge.DocsCollection, "counts"> => ({
+  counts: { documents: indexed + pending, indexed, pending, failed: 0, duplicates: 0, skipped: 0, chunks: 0, embedded: 0, needs_ocr_pages: 0, needs_ocr_documents: 0 },
+});
+const project = (metadata: Record<string, string> = {}): Project =>
+  ({ id: "p1", name: "Alpha", roots: [], metadata, position: 0, createdAt: 0, updatedAt: 0, recencyAt: null }) as Project;
+const file = (name: string, size: number): KnowledgeFile => ({ name, path: `/data/${name}`, size });
+const thread = (id: string): Thread => ({ id }) as Thread;
+
+let host: HTMLDivElement;
+let root: Root;
+const callbacks = { onOpen: vi.fn(), onEdit: vi.fn(), onLeave: vi.fn(), notice: vi.fn() };
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.clearAllMocks();
+  vi.mocked(bridge.knowledge.available).mockReturnValue(true);
+  vi.mocked(bridge.knowledge.list).mockResolvedValue([]);
+  vi.mocked(bridge.docs.status).mockResolvedValue({ collections: [], runtime_missing: null });
+  host = document.body.appendChild(document.createElement("div"));
+  root = createRoot(host);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+  vi.useRealTimers();
+});
+
+async function render(p: Project = project(), questions: Thread[] = []): Promise<void> {
+  await act(async () => {
+    root.render(<ProjectPage project={p} questions={questions} title={(t) => `Question ${t.id}`} {...callbacks} />);
+  });
+}
+const button = (label: string): HTMLButtonElement => {
+  const found = Array.from(host.querySelectorAll("button")).find((b) => b.textContent?.includes(label));
+  if (!found) throw new Error(`no button ${label}`);
+  return found;
+};
+
+describe("knowledgeReach", () => {
+  it("covers every state", () => {
+    expect(knowledgeReach(0, counts(1, 0))).toBe("none");
+    expect(knowledgeReach(2, null)).toBe("files");
+    expect(knowledgeReach(2, counts(3, 0))).toBe("searchable");
+    expect(knowledgeReach(2, counts(3, 1))).toBe("indexing");
+    expect(knowledgeReach(2, counts(0, 0))).toBe("indexing");
+  });
+});
+
+describe("ProjectPage", () => {
+  it("shows empty states", async () => {
+    await render();
+    expect(host.querySelector("h1")?.textContent).toBe("Alpha");
+    expect(host.textContent).toContain("None yet: Edit project");
+    expect(host.textContent).toContain("No files yet.");
+    expect(host.textContent).toContain("None yet: write the first below.");
+    expect(host.querySelector(".knowledge-reach")).toBeNull();
+  });
+
+  it("shows instructions, files with sizes, and the reach note", async () => {
+    vi.mocked(bridge.knowledge.list).mockResolvedValue([file("a.txt", 12), file("b.txt", 2048)]);
+    await render(project({ "ragon.instructions": "  Be brief.  " }));
+    expect(host.querySelector(".project-instructions-text")?.textContent).toBe("Be brief.");
+    const names = Array.from(host.querySelectorAll(".project-files li")).map((li) => li.textContent);
+    expect(names[0]).toContain("12 B");
+    expect(names[1]).toContain("2 KB");
+    expect(host.querySelector(".knowledge-reach")?.textContent).toContain("reads these files whole");
+  });
+
+  it("hides the add button outside the desktop app", async () => {
+    vi.mocked(bridge.knowledge.available).mockReturnValue(false);
+    await render();
+    expect(host.querySelector(".project-add-files")).toBeNull();
+    expect(bridge.knowledge.list).not.toHaveBeenCalled();
+  });
+
+  it("fires the callbacks and lists questions", async () => {
+    await render(project(), [thread("t1")]);
+    await act(async () => button("Edit project").click());
+    await act(async () => button("Ask outside it").click());
+    await act(async () => button("Question t1").click());
+    expect(callbacks.onEdit).toHaveBeenCalledOnce();
+    expect(callbacks.onLeave).toHaveBeenCalledOnce();
+    expect(callbacks.onOpen).toHaveBeenCalledWith("t1");
+  });
+
+  it("adds files, then re-reads the index status", async () => {
+    vi.mocked(bridge.knowledge.add).mockResolvedValue([file("c.txt", 5)]);
+    await render();
+    await act(async () => button("Add files").click());
+    expect(host.textContent).toContain("c.txt");
+    const before = vi.mocked(bridge.docs.status).mock.calls.length;
+    await act(async () => { vi.advanceTimersByTime(1500); });
+    expect(vi.mocked(bridge.docs.status).mock.calls.length).toBe(before + 1);
+  });
+
+  it("reports a failed add through notice", async () => {
+    const failure = new Error("denied");
+    vi.mocked(bridge.knowledge.add).mockRejectedValue(failure);
+    await render();
+    await act(async () => button("Add files").click());
+    expect(callbacks.notice).toHaveBeenCalledWith(failure);
+  });
+});

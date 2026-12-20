@@ -715,7 +715,18 @@ pub fn serve_receive(
             }
             Err(e) => return Err(e),
         };
-        let lock = WriterLock::try_acquire(&dir.join("lock"), true)?;
+        // The service's own maintenance pass takes this lock for an instant; a
+        // second sender holds it for the whole copy. Wait out the instant only.
+        let mut tries = 0;
+        let lock = loop {
+            match WriterLock::try_acquire(&dir.join("lock"), true) {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock && tries < 40 => {
+                    tries += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                other => break other?,
+            }
+        };
         Ok::<_, io::Error>((parent, directory, lock))
     })();
     let _writer = match lock {

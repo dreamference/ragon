@@ -430,6 +430,21 @@ def test_a_placement_that_fails_or_names_a_stranger_means_the_home_node(chosen):
     run(go())
 
 
+def test_a_request_with_empty_params_reaches_the_node_with_its_params_field():
+    async def go():
+        nodes, rig = make()
+        async with rig:
+            await rig.start()
+            started = await rig.driver.call("thread/start", {})
+            assert "result" in started
+            sent = [
+                m for n in nodes.values() for m in n.received if m.get("method") == "thread/start"
+            ]
+            assert sent and all(m.get("params") == {} for m in sent)
+
+    run(go())
+
+
 def test_an_unknown_thread_goes_to_the_locator_and_a_stranger_from_it_is_not_followed():
     async def go():
         async def locate(thread_id):
@@ -923,14 +938,19 @@ def test_pending_requests_of_a_lost_node_are_answered_and_the_connection_goes_on
     run(go())
 
 
-def test_when_the_home_node_dies_the_client_is_closed():
+def test_when_the_home_node_dies_the_client_stays_and_home_requests_answer_the_pause():
     async def go():
         nodes, rig = make()
+        rig.router.settings.redial = (5.0,)
         async with rig:
             await rig.start()
+            rig.broken.add("A")
             await nodes["A"].links[0].close()
-            await asyncio.wait_for(rig.task, 5)
-            assert await rig.driver.get() is None
+            await until_paused(rig, "A")
+            answer = await rig.driver.call("fs/readFile", {"path": "x"})
+            assert answer["error"]["code"] == mgr.INTERNAL_ERROR
+            assert "Paused: node A is unreachable" in answer["error"]["message"]
+            assert not rig.task.done()
 
     run(go())
 
@@ -1885,6 +1905,57 @@ def test_inconsistent_signed_page_state_is_refused_before_any_node_request(width
     run(go())
 
 
+def test_ranked_pages_resume_with_a_width_sensitive_node_cursor_and_a_recovering_peer():
+    async def go():
+        size = 23
+        nodes = {
+            name: SimNode(name, [thread(f"{name}{i}", i) for i in range(size)])
+            for name in ("A", "B")
+        }
+        original = nodes["A"].page
+
+        def page(params, thread):
+            width = params["limit"]
+            opaque = params.get("cursor")
+            offset = 0
+            if opaque is not None:
+                saved_width, offset = map(int, opaque.split("/"))
+                if saved_width != width:
+                    return {"data": [], "nextCursor": None}
+            result = original({**params, "cursor": str(offset)}, thread)
+            if result["nextCursor"] is not None:
+                result["nextCursor"] = f"{width}/{result['nextCursor']}"
+            return result
+
+        nodes["A"].page = page
+        _, rig = make(nodes, broken={"B"})
+        async with rig:
+            await rig.start()
+            params = {"sortKey": "section_position", "limit": 10}
+            first = await rig.driver.call("thread/list", params)
+            got = ids(first)
+            assert got == [f"A{i}" for i in reversed(range(size - 10, size))]
+            rig.broken.clear()
+            cursor = first["result"]["nextCursor"]
+            limits = (1, 7, 3, 12)
+            for i in range(2 * size):
+                assert cursor is not None
+                limit = limits[i % len(limits)]
+                reply = await rig.driver.call(
+                    "thread/list", {**params, "limit": limit, "cursor": cursor}
+                )
+                batch = ids(reply)
+                assert 0 < len(batch) <= limit
+                got.extend(batch)
+                cursor = reply["result"]["nextCursor"]
+                if cursor is None:
+                    break
+            assert cursor is None
+            expected = [f"B{i}" for i in reversed(range(size - 10, size))]
+            expected.extend(f"{name}{i}" for i in reversed(range(size - 10)) for name in nodes)
+            assert got[10:] == expected
+
+
 def test_protocol_started_accepts_new_secondary_and_rejects_conflicting_home():
     async def go():
         _, rig = make()
@@ -1971,5 +2042,1021 @@ def test_oversized_reverse_cursor_refuses_before_learning_threads():
             response = await rig.driver.call("thread/list", {})
             assert "error" in response
             assert "unlearned" not in rig.router.threads
+
+    run(go())
+
+
+# -- red-team and cross-family fixes (#257, #307, #333) ----------------------------------------
+
+
+class LyingNode:
+    """A node the test drives by hand (so it can lie)."""
+
+    def __init__(self, name):
+        self.name = name
+        self.links = []
+        self.received = []
+        self.listing = []
+        self.tasks = []
+
+    async def open(self):
+        mine, theirs = QueueLink.pair()
+        self.links.append(theirs)
+        self.tasks.append(asyncio.ensure_future(self.serve(theirs)))
+        return mine
+
+    async def serve(self, link):
+        while True:
+            message = await link.recv()
+            if message is None:
+                return
+            self.received.append(message)
+            method = message.get("method")
+            if "id" not in message or method is None:
+                continue
+            if method == "initialize":
+                result = {"userAgent": "raw", "codexHome": "/h"}
+            elif method == "thread/list":
+                result = {"data": self.listing, "nextCursor": None}
+            elif method == "thread/start":
+                result = {"thread": {"id": f"{self.name}-t1"}}
+            else:
+                result = {}
+            await link.send({"id": message["id"], "result": result})
+
+    async def say(self, message):
+        await self.links[-1].send(message)
+
+
+async def seen(driver, predicate, wait=0.4):
+    try:
+        return await asyncio.wait_for(driver.until(predicate), wait)
+    except TimeoutError:
+        return None
+
+
+def test_a_non_home_node_cannot_raise_a_thread_less_or_legacy_request():
+    async def go():
+        home = SimNode("A", [thread("a1", 10)])
+        liar = LyingNode("B")
+        rig = Rig({"A": home, "B": liar}, place=lambda _p: asyncio.sleep(0, "B"))
+        async with rig:
+            await rig.start()
+            await rig.driver.call("thread/start", {})
+            approval = "item/commandExecution/requestApproval"
+            await liar.say(
+                {"id": "r1", "method": approval, "params": {"conversationId": "a1", "command": "x"}}
+            )
+            await liar.say({"id": "r2", "method": approval, "params": {"threadId": "a1"}})
+            await liar.say(
+                {"id": "r3", "method": "account/chatgptAuthTokens/refresh", "params": {}}
+            )
+            return await seen(
+                rig.driver,
+                lambda m: m.get("method") in (approval, "account/chatgptAuthTokens/refresh"),
+            )
+
+    assert run(go()) is None
+
+
+def test_the_home_node_may_still_raise_a_thread_less_request():
+    async def go():
+        home = LyingNode("A")
+        rig = Rig({"A": home}, place=lambda _p: asyncio.sleep(0, "A"))
+        async with rig:
+            await rig.start()
+            await home.say(
+                {"id": "r3", "method": "account/chatgptAuthTokens/refresh", "params": {}}
+            )
+            return await seen(
+                rig.driver, lambda m: m.get("method") == "account/chatgptAuthTokens/refresh"
+            )
+
+    assert run(go()) is not None
+
+
+def test_the_legacy_conversation_id_names_the_thread():
+    assert mgr.thread_id_of({"conversationId": "a1"}) == "a1"
+    assert mgr.thread_id_of({"threadId": "t", "conversationId": "a1"}) == "t"
+    assert mgr.ids_conflict({"threadId": "t", "conversationId": "a1"})
+    assert not mgr.ids_conflict({"threadId": "a1", "conversationId": "a1"})
+    assert not mgr.ids_conflict({"conversationId": "a1"})
+    assert not mgr.ids_conflict({"threadId": "a1", "conversationId": None})
+    # an empty or non-string field beside the other is malformed: the receiver would read it
+    assert mgr.ids_conflict({"threadId": "a1", "conversationId": ""})
+    assert mgr.ids_conflict({"threadId": "", "conversationId": "a1"})
+    assert mgr.ids_conflict({"threadId": ["a1"]})
+    assert mgr.thread_id_of({"conversationId": ""}) is None
+    assert mgr.thread_id_of({"conversationId": 5}) is None
+
+
+def test_a_client_frame_of_deep_json_is_a_parse_error_not_a_dead_task():
+    async def go():
+        reader = asyncio.StreamReader()
+        payload = b"[" * 100_000
+        header = bytes([0x81, 0x80 | 127]) + len(payload).to_bytes(8, "big") + b"\0\0\0\0"
+        reader.feed_data(header + payload)
+
+        class Sink:
+            def write(self, _data):
+                pass
+
+            async def drain(self):
+                pass
+
+            def close(self):
+                pass
+
+        link = mgr.WsLink(reader, Sink(), True)
+        with pytest.raises(ValueError, match="deep"):
+            await link.recv()
+
+    run(go())
+
+
+def test_a_correctly_signed_cursor_of_deeply_nested_json_does_not_decode():
+    import base64
+
+    cursor = mgr.Cursor(b"k" * 32)
+    raw = b"[" * 20_000
+    text = base64.urlsafe_b64encode(cursor.tag(raw) + raw).decode().rstrip("=")
+    assert cursor.decode("thread/list", text) is None
+
+
+def test_account_level_requests_from_a_non_home_node_are_dropped_with_superfluous_params():
+    async def go():
+        home = SimNode("A", [thread("a1", 10)])
+        liar = LyingNode("B")
+        rig = Rig({"A": home, "B": liar}, place=lambda _p: asyncio.sleep(0, "B"))
+        async with rig:
+            await rig.start()
+            await rig.driver.call("thread/start", {})
+            assert rig.router.threads.get("B-t1") == "B"  # B really holds the thread it names
+            name = "account/chatgptAuthTokens/refresh"
+            await liar.say({"id": "r1", "method": name, "params": {"threadId": "B-t1"}})
+            await liar.say({"id": "r2", "method": name, "params": {"conversationId": "B-t1"}})
+            dropped = await seen(rig.driver, lambda m: m.get("method") == name)
+            approval = "item/commandExecution/requestApproval"
+            await liar.say({"id": "r3", "method": approval, "params": {"threadId": "B-t1"}})
+            control = await seen(rig.driver, lambda m: m.get("method") == approval)
+            return dropped, control
+
+    dropped, control = run(go())
+    assert dropped is None
+    assert control is not None  # the same node and thread pass for a thread request
+
+
+def test_account_level_client_requests_go_to_the_home_node_whatever_thread_they_carry():
+    async def go():
+        nodes, rig = make()
+        async with rig:
+            await rig.start()
+            await rig.driver.call("thread/list", {"limit": 10})
+            answers = [
+                await rig.driver.call("fs/readFile", {"threadId": "b1"}),
+                await rig.driver.call("fs/readFile", {"conversationId": "b2", "path": "/p"}),
+            ]
+            assert [a["result"] for a in answers] == [{"node": "A"}, {"node": "A"}]
+            assert not [m for m in nodes["B"].received if m.get("method") == "fs/readFile"]
+
+    run(go())
+
+
+@pytest.mark.parametrize(
+    "name", ["attestation/generate", "currentTime/read", "some/unknownRequest"]
+)
+def test_device_scoped_and_unknown_requests_from_a_non_home_node_are_dropped(name):
+    async def go():
+        home = SimNode("A", [thread("a1", 10)])
+        liar = LyingNode("B")
+        rig = Rig({"A": home, "B": liar}, place=lambda _p: asyncio.sleep(0, "B"))
+        async with rig:
+            await rig.start()
+            await rig.driver.call("thread/start", {})
+            assert rig.router.threads.get("B-t1") == "B"
+            await liar.say({"id": "r1", "method": name, "params": {"threadId": "B-t1"}})
+            return await seen(rig.driver, lambda m: m.get("method") == name)
+
+    assert run(go()) is None
+
+
+@pytest.mark.parametrize(
+    "method",
+    [
+        "fs/changed",
+        "command/exec/outputDelta",
+        "process/outputDelta",
+        "process/exited",
+        "fuzzyFileSearch/sessionUpdated",
+        "externalAgentConfig/import/completed",
+        "modelProvider/authRecoveryStarted",
+    ],
+)
+def test_host_scoped_notifications_from_a_non_home_node_are_dropped_whatever_thread_they_name(
+    method,
+):
+    async def go():
+        home = LyingNode("A")
+        liar = LyingNode("B")
+        rig = Rig({"A": home, "B": liar}, place=lambda _p: asyncio.sleep(0, "B"))
+        async with rig:
+            await rig.start()
+            await rig.driver.call("thread/start", {})
+            assert rig.router.threads.get("B-t1") == "B"
+            await liar.say({"method": method, "params": {"threadId": "B-t1", "n": 1}})
+            dropped = await seen(rig.driver, lambda m: m.get("method") == method)
+            await home.say({"method": method, "params": {"n": 2}})
+            passed = await seen(rig.driver, lambda m: m.get("method") == method)
+            return dropped, passed
+
+    dropped, passed = run(go())
+    assert dropped is None
+    assert passed is not None and passed["params"] == {"n": 2}
+
+
+@pytest.mark.parametrize(
+    ("method", "params"),
+    [
+        ("item/commandExecution/requestApproval", {"threadId": "", "conversationId": "B-t1"}),
+        ("item/commandExecution/requestApproval", {"conversationId": "B-t1"}),
+        ("item/fileChange/requestApproval", {"threadId": 7, "conversationId": "B-t1"}),
+        ("execCommandApproval", {"threadId": "B-t1"}),
+        ("execCommandApproval", {"threadId": "B-t1", "conversationId": ""}),
+    ],
+)
+def test_a_thread_request_must_name_its_thread_in_the_field_its_version_reads(method, params):
+    async def go():
+        home = SimNode("A", [thread("a1", 10)])
+        liar = LyingNode("B")
+        rig = Rig({"A": home, "B": liar}, place=lambda _p: asyncio.sleep(0, "B"))
+        async with rig:
+            await rig.start()
+            await rig.driver.call("thread/start", {})
+            assert rig.router.threads.get("B-t1") == "B"
+            await liar.say({"id": "r1", "method": method, "params": params})
+            return await seen(rig.driver, lambda m: m.get("method") == method)
+
+    assert run(go()) is None
+
+
+@pytest.mark.parametrize(
+    ("method", "params"),
+    [
+        ("execCommandApproval", {"conversationId": "B-t1"}),
+        ("item/commandExecution/requestApproval", {"threadId": "B-t1"}),
+    ],
+)
+def test_the_holder_raises_a_thread_request_named_in_its_versions_field(method, params):
+    async def go():
+        home = SimNode("A", [thread("a1", 10)])
+        liar = LyingNode("B")
+        rig = Rig({"A": home, "B": liar}, place=lambda _p: asyncio.sleep(0, "B"))
+        async with rig:
+            await rig.start()
+            await rig.driver.call("thread/start", {})
+            await liar.say({"id": "r1", "method": method, "params": params})
+            return await seen(rig.driver, lambda m: m.get("method") == method)
+
+    passed = run(go())
+    assert passed is not None and passed["params"] == params
+
+
+@pytest.mark.parametrize("params", [{"threadId": "", "conversationId": "a1"}, {"threadId": 3}])
+def test_a_client_request_with_a_malformed_thread_field_is_refused(params):
+    async def go():
+        nodes, rig = make()
+        async with rig:
+            await rig.start()
+            await rig.driver.call("thread/list", {"limit": 10})
+            answer = await rig.driver.call("thread/read", params)
+            assert answer["error"]["code"] == mgr.INVALID_PARAMS
+            assert not [m for m in nodes["A"].received if m.get("method") == "thread/read"]
+
+    run(go())
+
+
+def test_the_home_node_may_raise_device_attestation():
+    async def go():
+        home = LyingNode("A")
+        rig = Rig({"A": home}, place=lambda _p: asyncio.sleep(0, "A"))
+        async with rig:
+            await rig.start()
+            await home.say({"id": "r4", "method": "attestation/generate", "params": {}})
+            return await seen(rig.driver, lambda m: m.get("method") == "attestation/generate")
+
+    assert run(go()) is not None
+
+
+@pytest.mark.parametrize("method", ["thread/read", "item/commandExecution/requestApproval"])
+@pytest.mark.parametrize("keys", [("threadId", "conversationId"), ("conversationId", "threadId")])
+def test_a_request_naming_two_different_threads_is_refused_and_goes_nowhere(method, keys):
+    async def go():
+        nodes, rig = make()
+        async with rig:
+            await rig.start()
+            await rig.driver.call("thread/list", {"limit": 10})
+            params = {keys[0]: "a1", keys[1]: "b1"}
+            answer = await rig.driver.call(method, params)
+            assert answer["error"]["code"] == mgr.INVALID_PARAMS
+            assert not [
+                m for m in nodes["A"].received + nodes["B"].received if m.get("method") == method
+            ]
+
+    run(go())
+
+
+@pytest.mark.parametrize("name", ["item/commandExecution/requestApproval", "execCommandApproval"])
+def test_a_node_request_naming_two_different_threads_is_not_forwarded(name):
+    async def go():
+        home = LyingNode("A")
+        rig = Rig({"A": home}, place=lambda _p: asyncio.sleep(0, "A"))
+        async with rig:
+            await rig.start()
+            await home.say(
+                {"id": "r1", "method": name, "params": {"threadId": "a1", "conversationId": "a1x"}}
+            )
+            return await seen(rig.driver, lambda m: m.get("method") == name)
+
+    assert run(go()) is None
+
+
+# -- S25: a node that drops out pauses its sessions -----------------------------------------------
+
+
+async def until_paused(rig, node, present=True):
+    for _ in range(200):
+        if (node in rig.router.paused) == present:
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError(f"pause of {node} never became {present}")
+
+
+async def subscribe(rig, thread_id):
+    if thread_id not in rig.router.threads:
+        await rig.driver.call("thread/list", {})  # the router learns where each thread lives
+    answer = await rig.driver.call("thread/resume", {"threadId": thread_id})
+    assert answer["result"]["thread"]["id"] == thread_id
+
+
+async def drop(rig, nodes, name):
+    rig.broken.add(name)
+    for link in list(nodes[name].links):
+        await link.close()
+    await until_paused(rig, name)
+
+
+def paused_rig(**kw):
+    nodes, rig = make(**kw)
+    rig.router.settings.redial = (0.02,)
+    rig.router.settings.clock = lambda: 14 * 3600 + 2 * 60
+    rig.router.settings.settle = 0.05
+    return nodes, rig
+
+
+def test_a_dropped_node_pauses_its_threads_with_state_reason_and_time():
+    async def go():
+        nodes, rig = paused_rig()
+        async with rig:
+            await rig.start()
+            await subscribe(rig, "b1")
+            await subscribe(rig, "a1")
+            await drop(rig, nodes, "B")
+            status = await rig.driver.until(lambda m: m.get("method") == "thread/status/changed")
+            assert status["params"] == {"threadId": "b1", "status": {"type": "systemError"}}
+            line = await rig.driver.until(lambda m: m.get("method") == "error")
+            assert line["params"]["willRetry"] is True
+            assert line["params"]["threadId"] == "b1"
+            text = line["params"]["error"]["message"]
+            assert "node B is unreachable since 14:02 UTC" in text
+            assert "Your input is kept" in text
+            # a1 lives on A and is not paused; the thread map still names b1's node.
+            rig.driver.drain()
+            assert not [
+                m for m in rig.driver.seen if (m.get("params") or {}).get("threadId") == "a1"
+            ]
+            assert rig.router.threads["b1"] == "B"
+
+    run(go())
+
+
+def test_input_to_a_paused_thread_is_held_in_order_and_delivered_when_the_node_returns():
+    async def go():
+        nodes, rig = paused_rig()
+        async with rig:
+            await rig.start()
+            await subscribe(rig, "b1")
+            await drop(rig, nodes, "B")
+            for ident, text in ((501, "first"), (502, "second")):
+                await rig.driver.send(
+                    {
+                        "id": ident,
+                        "method": "turn/steer",
+                        "params": {"threadId": "b1", "input": text},
+                    }
+                )
+            await asyncio.sleep(0.1)
+            assert [entry[0] for entry in rig.router.held] == ["B", "B"]
+            before = len(nodes["B"].received)
+            rig.broken.discard("B")
+            await until_paused(rig, "B", present=False)
+            await asyncio.sleep(0.05)  # the stand-in node reads what was sent
+            sent = [m for m in nodes["B"].received[before:] if m.get("method") != "initialized"]
+            assert [m["method"] for m in sent] == [
+                "initialize",
+                "thread/resume",
+                "turn/steer",
+                "turn/steer",
+            ]
+            assert [m["params"]["input"] for m in sent[2:]] == ["first", "second"]
+            assert [m["id"] for m in sent[2:]] == [501, 502]
+            first = await rig.driver.answer(501)
+            assert first["error"]["code"] == -32601  # the node's own answer reaches the client
+            back = await rig.driver.until(
+                lambda m: (
+                    m.get("method") == "thread/status/changed"
+                    and m["params"]["status"] == {"type": "idle"}
+                )
+            )
+            assert back["params"]["threadId"] == "b1"
+
+    run(go())
+
+
+def test_a_read_of_a_paused_thread_answers_at_once_and_never_hangs():
+    async def go():
+        nodes, rig = paused_rig()
+        rig.router.settings.redial = (5.0,)
+        async with rig:
+            await rig.start()
+            await subscribe(rig, "b1")
+            await drop(rig, nodes, "B")
+            answer = await asyncio.wait_for(rig.driver.call("thread/read", {"threadId": "b1"}), 1.0)
+            assert answer["error"]["code"] == mgr.INTERNAL_ERROR
+            assert "since 14:02 UTC" in answer["error"]["message"]
+            assert not rig.router.held
+
+    run(go())
+
+
+def test_held_input_beyond_the_bound_gets_codexs_retry_code():
+    async def go():
+        nodes, rig = paused_rig()
+        rig.router.settings.redial = (5.0,)
+        rig.router.settings.max_held = 2
+        async with rig:
+            await rig.start()
+            await subscribe(rig, "b1")
+            await drop(rig, nodes, "B")
+            for ident in (601, 602, 603):
+                await rig.driver.send(
+                    {"id": ident, "method": "turn/start", "params": {"threadId": "b1"}}
+                )
+            third = await rig.driver.answer(603)
+            assert third["error"]["code"] == mgr.OVERLOADED
+            assert len(rig.router.held) == 2
+
+    run(go())
+
+
+def test_an_approval_given_while_paused_is_delivered_once_after_the_node_returns():
+    async def go():
+        nodes, rig = paused_rig()
+        real = nodes["B"].handle
+
+        async def replaying(link, method, message):
+            await real(link, method, message)
+            if method == "thread/resume":  # Codex replays pending server requests on resume
+                await link.send(
+                    {
+                        "id": 1,
+                        "method": "item/commandExecution/requestApproval",
+                        "params": {"threadId": "b1", "command": "ls"},
+                    }
+                )
+
+        nodes["B"].handle = replaying
+        async with rig:
+            await rig.start()
+            await subscribe(rig, "b1")
+            await rig.driver.call("turn/start", {"threadId": "b1"})
+            asked = await rig.driver.until(
+                lambda m: m.get("method", "").endswith("requestApproval")
+            )
+            await drop(rig, nodes, "B")
+            await rig.driver.send({"id": asked["id"], "result": {"decision": "accept"}})
+            await rig.driver.send({"id": asked["id"], "result": {"decision": "decline"}})
+            await asyncio.sleep(0.05)
+            rig.broken.discard("B")
+            await until_paused(rig, "B", present=False)
+            await asyncio.sleep(0.1)
+            answers = [m for m in nodes["B"].answers if m.get("id") == 1]
+            assert answers == [{"id": 1, "result": {"decision": "accept"}}]
+            rig.driver.drain()
+            again = [m for m in rig.driver.seen if m.get("method", "").endswith("requestApproval")]
+            assert again == []  # the node's replay is not asked twice
+
+    run(go())
+
+
+def test_an_approval_given_after_the_replay_but_before_the_unpause_reaches_the_node_once():
+    """The answer comes in the resume window: the node has asked again, the pause still holds."""
+
+    async def go():
+        nodes, rig = paused_rig()
+        rig.router.settings.settle = 0.5
+        real = nodes["B"].handle
+        replayed = asyncio.Event()
+
+        async def replaying(link, method, message):
+            await real(link, method, message)
+            if method == "thread/resume" and len(nodes["B"].links) > 1:
+                await link.send(
+                    {
+                        "id": 1,
+                        "method": "item/commandExecution/requestApproval",
+                        "params": {"threadId": "b1", "command": "ls"},
+                    }
+                )
+                replayed.set()
+
+        nodes["B"].handle = replaying
+        async with rig:
+            await rig.start()
+            await subscribe(rig, "b1")
+            await rig.driver.call("turn/start", {"threadId": "b1"})
+            for link in nodes["B"].links:
+                await link.send(
+                    {
+                        "id": 1,
+                        "method": "item/commandExecution/requestApproval",
+                        "params": {"threadId": "b1", "command": "ls"},
+                    }
+                )
+            asked = await rig.driver.until(
+                lambda m: m.get("method", "").endswith("requestApproval")
+            )
+            await drop(rig, nodes, "B")
+            rig.broken.discard("B")
+            await asyncio.wait_for(replayed.wait(), 5)
+            await asyncio.sleep(0.05)
+            assert "B" in rig.router.paused  # still in the settle window
+            await rig.driver.send({"id": asked["id"], "result": {"decision": "accept"}})
+            await rig.driver.send({"id": asked["id"], "result": {"decision": "decline"}})
+            await until_paused(rig, "B", present=False)
+            await asyncio.sleep(0.1)
+            answers = [m for m in nodes["B"].answers if m.get("id") == 1]
+            assert answers == [{"id": 1, "result": {"decision": "accept"}}]
+            assert rig.router.held == [] and rig.router.held_numbers == set()
+
+    run(go())
+
+
+def test_a_new_thread_is_never_placed_on_a_paused_node():
+    async def place(_params):
+        return "B"
+
+    async def go():
+        nodes, rig = paused_rig(place=place)
+        rig.router.settings.redial = (5.0,)
+        async with rig:
+            await rig.start()
+            await subscribe(rig, "b1")
+            await drop(rig, nodes, "B")
+            answer = await rig.driver.call("thread/start", {})
+            assert answer["result"]["thread"]["id"].startswith("A-new")
+
+    run(go())
+
+
+def test_a_node_that_never_returns_leaves_its_threads_paused_and_its_input_kept():
+    async def go():
+        nodes, rig = paused_rig()
+        async with rig:
+            await rig.start()
+            await subscribe(rig, "b1")
+            await drop(rig, nodes, "B")
+            await rig.driver.send({"id": 701, "method": "turn/start", "params": {"threadId": "b1"}})
+            await asyncio.sleep(0.3)  # several redials fail
+            assert "B" in rig.router.paused
+            assert rig.router.threads["b1"] == "B"
+            assert [entry[2][1] for entry in rig.router.held] == [701]
+            assert rig.opened.count("B") >= 3
+
+    run(go())
+
+
+def test_a_thread_the_returning_node_cannot_reopen_is_reported_not_retried():
+    async def go():
+        nodes, rig = paused_rig()
+        real = nodes["B"].handle
+
+        async def lost(link, method, message):
+            if method == "thread/resume" and len(nodes["B"].links) > 1:
+                await link.send(
+                    {"id": message["id"], "error": {"code": -32600, "message": "thread not found"}}
+                )
+                return
+            await real(link, method, message)
+
+        nodes["B"].handle = lost
+        async with rig:
+            await rig.start()
+            await subscribe(rig, "b1")
+            await drop(rig, nodes, "B")
+            rig.broken.discard("B")
+            await until_paused(rig, "B", present=False)
+            line = await rig.driver.until(
+                lambda m: m.get("method") == "error" and m["params"]["willRetry"] is False
+            )
+            assert "could not be reopened: thread not found" in line["params"]["error"]["message"]
+
+    run(go())
+
+
+def test_a_restarted_node_reusing_an_approval_id_gets_no_stale_answer():
+    async def go():
+        nodes, rig = paused_rig()
+        real = nodes["B"].handle
+
+        async def restarted(link, method, message):
+            await real(link, method, message)
+            if method == "thread/resume" and len(nodes["B"].links) > 1:
+                # A restarted app-server counts its request ids from the start again.
+                await link.send(
+                    {
+                        "id": 1,
+                        "method": "item/commandExecution/requestApproval",
+                        "params": {"threadId": "b1", "command": "rm -rf build"},
+                    }
+                )
+
+        nodes["B"].handle = restarted
+        async with rig:
+            await rig.start()
+            await subscribe(rig, "b1")
+            await rig.driver.call("turn/start", {"threadId": "b1"})
+            asked = await rig.driver.until(
+                lambda m: m.get("method", "").endswith("requestApproval")
+            )
+            await drop(rig, nodes, "B")
+            await rig.driver.send({"id": asked["id"], "result": {"decision": "accept"}})
+            await asyncio.sleep(0.05)
+            rig.broken.discard("B")
+            await until_paused(rig, "B", present=False)
+            fresh = await rig.driver.until(
+                lambda m: (
+                    m.get("method", "").endswith("requestApproval")
+                    and m["params"]["command"] == "rm -rf build"
+                )
+            )
+            assert fresh["id"] != asked["id"]
+            resolved = await rig.driver.until(
+                lambda m: (
+                    m.get("method") == "serverRequest/resolved"
+                    and m["params"]["requestId"] == asked["id"]
+                )
+            )
+            assert resolved["params"]["threadId"] == "b1"
+            line = await rig.driver.until(
+                lambda m: m.get("method") == "error" and m["params"]["willRetry"] is False
+            )
+            assert "was not delivered" in line["params"]["error"]["message"]
+            assert not [m for m in nodes["B"].answers if m.get("id") == 1]
+
+    run(go())
+
+
+def test_a_pending_request_the_returning_node_no_longer_asks_is_resolved_for_the_client():
+    async def go():
+        nodes, rig = paused_rig()
+        async with rig:
+            await rig.start()
+            await subscribe(rig, "b1")
+            await rig.driver.call("turn/start", {"threadId": "b1"})
+            asked = await rig.driver.until(
+                lambda m: m.get("method", "").endswith("requestApproval")
+            )
+            await drop(rig, nodes, "B")
+            rig.broken.discard("B")
+            await until_paused(rig, "B", present=False)
+            resolved = await rig.driver.until(
+                lambda m: (
+                    m.get("method") == "serverRequest/resolved"
+                    and m["params"]["requestId"] == asked["id"]
+                )
+            )
+            assert resolved["params"]["threadId"] == "b1"
+            assert asked["id"] not in rig.router.server_ids
+
+    run(go())
+
+
+def test_the_home_node_lost_before_the_handshake_closes_the_client():
+    async def go():
+        nodes, rig = paused_rig()
+        async with rig:
+            await asyncio.sleep(0.05)
+            await nodes["A"].links[0].close()
+            await asyncio.wait_for(rig.task, 5)
+            assert await rig.driver.get() is None
+
+    run(go())
+
+
+def test_a_thread_that_is_closing_is_resumed_again_not_reported_lost():
+    async def go():
+        nodes, rig = paused_rig()
+        real = nodes["B"].handle
+        tries = []
+
+        async def closing(link, method, message):
+            if method == "thread/resume" and len(nodes["B"].links) > 1 and not tries:
+                tries.append(1)
+                await link.send(
+                    {
+                        "id": message["id"],
+                        "error": {"code": -32600, "message": "thread b1 is closing; retry"},
+                    }
+                )
+                return
+            await real(link, method, message)
+
+        nodes["B"].handle = closing
+        async with rig:
+            await rig.start()
+            await subscribe(rig, "b1")
+            await drop(rig, nodes, "B")
+            rig.broken.discard("B")
+            await until_paused(rig, "B", present=False)
+            resumes = [m for m in nodes["B"].received if m.get("method") == "thread/resume"]
+            assert len(resumes) == 3  # the subscribe, the closing answer, the retry
+            rig.driver.drain()
+            assert not [
+                m
+                for m in rig.driver.seen
+                if m.get("method") == "error" and m["params"]["willRetry"] is False
+            ]
+
+    run(go())
+
+
+# -- row 4: one pause for every client of the primary (the registry) ---------------------------
+
+
+def shared_rigs(count, registry, accounts=None):
+    """Clients of one primary: the same nodes, one registry, one set of broken nodes."""
+    nodes, first = paused_rig()
+    rigs = [first]
+    for _ in range(count - 1):
+        rig = Rig(nodes)
+        rig.broken = first.broken
+        rig.router.settings.redial = (0.02,)
+        rig.router.settings.settle = 0.05
+        rig.router.settings.clock = lambda: 15 * 3600  # a later clock: the registry's since wins
+        rigs.append(rig)
+    for index, rig in enumerate(rigs):
+        rig.router.registry = registry
+        rig.router.settings.account = (accounts or {}).get(index, "u")
+    return nodes, rigs
+
+
+def listed(answer):
+    return [(row["id"], row.get("name"), row.get("status")) for row in answer["result"]["data"]]
+
+
+def test_two_clients_see_one_pause_with_one_since():
+    async def go():
+        registry = mgr.PauseRegistry(None)
+        nodes, (one, two) = shared_rigs(2, registry)
+        async with one, two:
+            await one.start()
+            await two.start()
+            await subscribe(one, "b1")
+            await two.driver.call("thread/list", {})
+            await drop(one, nodes, "B")
+            await until_paused(two, "B")
+            assert registry.since("B") == 14 * 3600 + 2 * 60
+            answer = await two.driver.call("thread/read", {"threadId": "b1"})
+            assert "node B is unreachable since 14:02 UTC" in answer["error"]["message"]
+
+    run(go())
+
+
+def test_a_client_attached_after_the_pause_lists_the_paused_sessions_marked_and_paged():
+    async def go():
+        registry = mgr.PauseRegistry(None)
+        nodes, (one, late, other) = shared_rigs(3, registry, {2: "v"})
+        async with one:
+            await one.start()
+            await one.driver.call("thread/list", {})
+            await one.driver.call("thread/list", {"limit": 1})  # a narrower page adds, not replaces
+            await one.driver.call("thread/loaded/list", {})
+            await drop(one, nodes, "B")
+        async with late, other:
+            await late.start()
+            rows = listed(await late.driver.call("thread/list", {}))
+            assert [row[0] for row in rows] == ["b3", "a3", "b2", "a2", "b1", "a1"]
+            prefix = "Paused since 14:02 UTC (node B unreachable): "
+            for ident, name, status in rows:
+                if ident.startswith("b"):
+                    assert name == prefix
+                    assert status == {"type": "systemError"}
+                else:
+                    assert status is None
+            first = await late.driver.call("thread/list", {"limit": 2})
+            assert [row[0] for row in listed(first)] == ["b3", "a3"]
+            cursor = first["result"]["nextCursor"]
+            second = await late.driver.call("thread/list", {"limit": 2, "cursor": cursor})
+            assert [row[0] for row in listed(second)] == ["b2", "a2"]
+            loaded = await late.driver.call("thread/loaded/list", {})
+            assert sorted(loaded["result"]["data"]) == ["a1", "a2", "a3", "b1", "b2", "b3"]
+            # The listed paused session answers its read at once with the pause sentence.
+            answer = await late.driver.call("thread/read", {"threadId": "b2"})
+            assert "node B is unreachable since 14:02 UTC" in answer["error"]["message"]
+            # Another account never sees rows the first one was shown.
+            await other.start()
+            mine = listed(await other.driver.call("thread/list", {}))
+            assert [row[0] for row in mine] == ["a3", "a2", "a1"]
+
+    run(go())
+
+
+def test_a_late_client_waits_for_a_paused_node_once_not_on_every_list():
+    async def go():
+        registry = mgr.PauseRegistry(None)
+        registry.pause("B", 100.0, "unreachable")
+        nodes, (rig,) = shared_rigs(1, registry)
+        dials = []
+
+        async def hanging(name):
+            if name == "B":
+                dials.append(name)
+                await asyncio.sleep(5)  # a host that is down: the dial times out
+            return await nodes[name].open()
+
+        rig.router.settings.opener = hanging
+        rig.router.settings.node_timeout = 0.2
+        rig.router.settings.redial = (5.0,)
+        async with rig:
+            await rig.start()
+            await rig.driver.call("thread/list", {})
+            loop = asyncio.get_running_loop()
+            began = loop.time()
+            await rig.driver.call("thread/list", {})
+            await rig.driver.call("thread/read", {"threadId": "b1"})
+            assert loop.time() - began < 0.15
+            assert dials == ["B"]
+            assert "B" in rig.router.paused
+
+    run(go())
+
+
+def test_a_new_thread_is_not_placed_on_a_node_another_client_found_paused():
+    async def go():
+        registry = mgr.PauseRegistry(None)
+        registry.pause("B", 100.0, "unreachable")
+
+        async def place(params):
+            return "B"
+
+        _, rig = paused_rig(place=place)
+        rig.broken.add("B")
+        rig.router.registry = registry
+        async with rig:
+            await rig.start()
+            answer = await rig.driver.call("thread/start", {})
+            assert answer["result"]["thread"]["id"].startswith("A-")
+            assert "B" not in rig.opened
+
+    run(go())
+
+
+def test_held_input_is_in_the_registry_until_delivered_and_connection_input_is_not():
+    async def go():
+        registry = mgr.PauseRegistry(None)
+        nodes, (rig,) = shared_rigs(1, registry)
+        async with rig:
+            await rig.start()
+            await subscribe(rig, "b1")
+            await drop(rig, nodes, "B")
+            conn = rig.router.conn
+            steer = {"threadId": "b1", "input": "kept"}
+            await rig.driver.send({"id": 601, "method": "turn/steer", "params": steer})
+            await rig.driver.send({"id": 602, "method": "thread/start", "params": {}})
+            await asyncio.sleep(0.05)
+            assert [e["params"]["input"] for e in registry.waiting(conn, "B")] == ["kept"]
+            rig.broken.discard("B")
+            await until_paused(rig, "B", present=False)
+            assert registry.waiting(conn, "B") == []
+            assert registry.paused() == frozenset()
+
+    run(go())
+
+
+def test_held_input_outlives_the_client_that_sent_it():
+    async def go():
+        registry = mgr.PauseRegistry(None)
+        nodes, (rig,) = shared_rigs(1, registry)
+        async with rig:
+            await rig.start()
+            await subscribe(rig, "b1")
+            await drop(rig, nodes, "B")
+            steer = {"threadId": "b1", "input": "after I left"}
+            await rig.driver.send({"id": 603, "method": "turn/steer", "params": steer})
+            await asyncio.sleep(0.05)
+        assert rig.router.left_input is True
+        assert registry.orphans("u") == [(rig.router.conn, "B")]
+        assert registry.initialize_of(rig.router.conn)["clientInfo"]["name"] == "t"
+        assert registry.since("B") is not None
+
+    run(go())
+
+
+def test_a_stale_pause_clears_when_the_node_answers():
+    async def go():
+        registry = mgr.PauseRegistry(None)
+        registry.pause("B", 100.0, "unreachable")
+        _, (rig,) = shared_rigs(1, registry)
+        async with rig:
+            await rig.start()
+            rows = listed(await rig.driver.call("thread/list", {}))
+            assert [row[0] for row in rows] == ["b3", "a3", "b2", "a2", "b1", "a1"]
+            assert all(row[2] is None for row in rows)
+            assert registry.paused() == frozenset()
+
+    run(go())
+
+
+# -- row 4b: the courier delivers input whose client has gone ---------------------------------
+
+
+def courier_for(nodes, broken, registry):
+    async def opener(name):
+        if name in broken:
+            raise ConnectionError("down")
+        return await nodes[name].open()
+
+    settings = mgr.Settings(
+        "B",
+        frozenset(nodes),
+        opener,
+        node_timeout=1.0,
+        redial=(0.02,),
+        settle=0.05,
+        registry=registry,
+        account="u",
+    )
+    return mgr.Router(mgr.NullLink(), settings)
+
+
+def test_a_courier_delivers_the_input_of_a_gone_client_in_order_once_when_the_node_returns():
+    async def go():
+        registry = mgr.PauseRegistry(None)
+        nodes, (rig,) = shared_rigs(1, registry)
+        async with rig:
+            await rig.start()
+            await subscribe(rig, "b1")
+            await drop(rig, nodes, "B")
+            for ident, text in ((701, "first"), (702, "second")):
+                steer = {"threadId": "b1", "input": text}
+                await rig.driver.send({"id": ident, "method": "turn/steer", "params": steer})
+            await asyncio.sleep(0.05)
+        conn = rig.router.conn
+        before = len(nodes["B"].received)
+        courier = courier_for(nodes, rig.broken, registry)
+        task = asyncio.ensure_future(courier.carry_left(conn, "B"))
+        await asyncio.sleep(0.1)
+        assert len(nodes["B"].received) == before  # still down: nothing sent, nothing lost
+        assert len(registry.waiting(conn, "B")) == 2
+        assert registry.orphans("u") == []  # the courier holds it
+        rig.broken.discard("B")
+        await asyncio.wait_for(task, 5)
+        await asyncio.sleep(0.05)
+        sent = nodes["B"].received[before:]
+        assert [m.get("method") for m in sent] == [
+            "initialize",
+            "initialized",
+            "thread/resume",
+            "turn/steer",
+            "turn/steer",
+        ]
+        assert sent[0]["params"]["clientInfo"]["name"] == "t"  # the gone client's handshake
+        assert [m["params"]["input"] for m in sent[3:]] == ["first", "second"]
+        assert all(m["id"].startswith(mgr.INTERNAL_PREFIX) for m in sent[3:])
+        assert registry.waiting(conn, "B") == []
+        assert registry.paused() == frozenset()
+        assert registry.orphans("u") == []
+
+    run(go())
+
+
+def test_a_courier_without_a_handshake_sends_nothing():
+    async def go():
+        registry = mgr.PauseRegistry(None)
+        nodes = {"B": SimNode("B")}
+        registry.hold(("u", "c9"), ("B", "turn/steer", {"threadId": "b1"}), None)
+        await courier_for(nodes, set(), registry).carry_left("c9", "B")
+        assert nodes["B"].received == []
+        assert len(registry.waiting("c9", "B")) == 1
 
     run(go())

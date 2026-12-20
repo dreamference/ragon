@@ -2,11 +2,12 @@
 //!
 //! Plugins are Codex's own extensions: marketplaces, `ragon plugin add`, `/plugins`, and a plugin's
 //! skills, MCP servers, hooks and apps. They are allowed while `/airgapped` is off (the owner's
-//! decision), from a local folder or a marketplace in a git repository. What stays
-//! closed at every level is the upstream vendor's: the curated catalogue's startup sync and the
-//! featured list (patch 0015), and the remote catalogue and plugin sharing, which talk to the
-//! vendor's backend and are switched off in `config.toml` here ([`VENDOR_FEATURES`]), with
-//! `chatgpt_base_url` pointed at a closed port behind them.
+//! decision), from a local folder, a marketplace in a git repository, or the primary's shipped
+//! plugin mirror (`chatgpt_base_url` points at the gate, which serves `/backend-api/ps/plugins/*`,
+//! `/backend-api/plugins/featured` and `/ragon/v1/plugins.git/*`, S26 / V18). What stays closed at
+//! every level is the upstream vendor's: the curated catalogue's startup sync from GitHub and any
+//! featured-list request still aimed at `chatgpt.com` (patch 0015), and plugin sharing, which has
+//! no target other than the vendor and is switched off in `config.toml` here ([`VENDOR_FEATURES`]).
 //!
 //! At a configured `on`:
 //! - a session (the TUI, `exec`, the app server behind the desktop app and `ragon web`) starts with
@@ -26,13 +27,15 @@ use std::ffi::OsString;
 
 use crate::airgapped::Level;
 
-/// The override a session started at `on` gets.
+/// The overrides a session started at `on` gets: neither installed plugins nor the remote plugin
+/// catalogue run.
 pub const OFF_AT_ON: &str = "features.plugins=false";
+pub const REMOTE_OFF_AT_ON: &str = "features.remote_plugin=false";
 
-/// Codex's plugin features that only talk to the upstream vendor's backend: its remote catalogue
-/// and sharing a plugin through its accounts. Always off, not only when absent, as
-/// `chatgpt_base_url` is: a privacy boundary, not a preference.
-pub const VENDOR_FEATURES: [&str; 2] = ["remote_plugin", "plugin_sharing"];
+/// Codex's plugin features that only talk to the upstream vendor's backend: sharing a plugin
+/// would publish to the vendor (`remote_plugin` is served by the primary's mirror, V18 / S26).
+/// Always off, not only when absent, as `chatgpt_base_url` is: a privacy boundary, not a preference.
+pub const VENDOR_FEATURES: [&str; 1] = ["plugin_sharing"];
 
 /// The `-c` settings every session gets. The launcher closes the vendor's channels in the user's
 /// `config.toml`, but Codex reads a trusted folder's `.codex/config.toml` above that file, and its
@@ -87,18 +90,21 @@ pub fn install_refusal(rest: &[String], level: Level, source: &str) -> Option<St
     ))
 }
 
-/// Whether the user turned plugins on for this run: `-c features.plugins=true` or `--enable plugins`.
+/// Whether the user turned plugins or remote plugins on for this run: `-c features.plugins=true`,
+/// `-c features.remote_plugin=true`, or `--enable plugins` / `--enable remote_plugin`.
 fn enabled_by_user(user_args: &[String]) -> bool {
     let configured = crate::option_values(user_args, &["-c", "--config"]).any(|value| {
-        value
-            .split_once('=')
-            .is_some_and(|(key, value)| key.trim() == "features.plugins" && value.trim() == "true")
+        value.split_once('=').is_some_and(|(key, value)| {
+            matches!(key.trim(), "features.plugins" | "features.remote_plugin") && value.trim() == "true"
+        })
     });
-    configured || crate::option_values(user_args, &["--enable"]).any(|feature| feature == "plugins")
+    configured
+        || crate::option_values(user_args, &["--enable"])
+            .any(|feature| matches!(feature, "plugins" | "remote_plugin"))
 }
 
-/// A session at `level`: at `on`, `features.plugins=false` in front of the user's arguments, and a
-/// refusal if they turned plugins on themselves.
+/// A session at `level`: at `on`, `features.plugins=false` and `features.remote_plugin=false` in
+/// front of the user's arguments, and a refusal if they turned either on themselves.
 pub fn with_level(args: Vec<OsString>, user_args: &[String], level: Level) -> Result<Vec<OsString>, String> {
     if level != Level::On {
         return Ok(args);
@@ -108,7 +114,7 @@ pub fn with_level(args: Vec<OsString>, user_args: &[String], level: Level) -> Re
     }
     let mut args = args.into_iter();
     let mut out: Vec<OsString> = args.next().into_iter().collect();
-    out.extend(["-c".into(), OFF_AT_ON.into()]);
+    out.extend(["-c".into(), OFF_AT_ON.into(), "-c".into(), REMOTE_OFF_AT_ON.into()]);
     out.extend(args);
     Ok(out)
 }
@@ -151,19 +157,32 @@ mod tests {
         let args: Vec<OsString> = ["ragon", "exec", "hi"].iter().map(OsString::from).collect();
         let user = strings(&["exec", "hi"]);
         let out = with_level(args.clone(), &user, Level::On).unwrap();
-        assert_eq!(out, ["ragon", "-c", OFF_AT_ON, "exec", "hi"].iter().map(OsString::from).collect::<Vec<_>>());
+        assert_eq!(
+            out,
+            ["ragon", "-c", OFF_AT_ON, "-c", REMOTE_OFF_AT_ON, "exec", "hi"]
+                .iter()
+                .map(OsString::from)
+                .collect::<Vec<_>>()
+        );
         assert_eq!(with_level(args, &user, Level::Off).unwrap().len(), 3, "nothing changes at off");
     }
 
     #[test]
     fn plugins_turned_on_by_the_user_are_refused_at_on_only() {
-        for user in [&["-c", "features.plugins=true", "app-server"][..], &["--config=features.plugins = true"], &["--enable", "plugins"], &["--enable=plugins", "exec", "x"]] {
+        for user in [
+            &["-c", "features.plugins=true", "app-server"][..],
+            &["--config=features.plugins = true"],
+            &["--enable", "plugins"],
+            &["--enable=plugins", "exec", "x"],
+            &["-c", "features.remote_plugin=true", "app-server"],
+            &["--enable", "remote_plugin"],
+        ] {
             let user = strings(user);
             let args: Vec<OsString> = std::iter::once("ragon".to_string()).chain(user.iter().cloned()).map(OsString::from).collect();
             assert!(with_level(args.clone(), &user, Level::On).is_err(), "{user:?}");
             assert_eq!(with_level(args.clone(), &user, Level::Off).unwrap(), args);
         }
-        let user = strings(&["-c", "features.plugins=false"]);
+        let user = strings(&["-c", "features.plugins=false", "-c", "features.remote_plugin=false"]);
         assert!(with_level(vec![OsString::from("ragon")], &user, Level::On).is_ok());
     }
 
@@ -215,15 +234,22 @@ mod tests {
 
     #[test]
     fn the_vendor_features_are_forced_off() {
-        let mut doc: toml_edit::DocumentMut = "[features]\nremote_plugin = true\ncode_mode = true\n".parse().unwrap();
+        let mut doc: toml_edit::DocumentMut =
+            "[features]\nremote_plugin = true\nplugin_sharing = true\ncode_mode = true\n"
+                .parse()
+                .unwrap();
         close_vendor_features(doc["features"].as_table_mut().unwrap());
         let parsed: toml::Value = toml::from_str(&doc.to_string()).unwrap();
-        assert_eq!(parsed["features"]["remote_plugin"].as_bool(), Some(false));
+        assert_eq!(
+            parsed["features"]["remote_plugin"].as_bool(),
+            Some(true),
+            "remote_plugin is served by the primary's plugin mirror and is no longer forced off"
+        );
         assert_eq!(parsed["features"]["plugin_sharing"].as_bool(), Some(false));
         assert_eq!(parsed["features"]["code_mode"].as_bool(), Some(true));
         // The keys exist in this Codex: a renamed one would be refused as unknown at start.
         let features = include_str!("../../features/src/lib.rs");
-        for key in VENDOR_FEATURES.iter().chain(["plugins"].iter()) {
+        for key in VENDOR_FEATURES.iter().chain(["plugins", "remote_plugin"].iter()) {
             assert!(features.contains(&format!("key: \"{key}\"")), "{key}");
         }
     }

@@ -20,7 +20,7 @@ def test_ragon_skill_is_not_an_open_session_to_night_shift():
 
 
 def test_the_launcher_dispatches_skill_before_it_looks_for_a_model():
-    launcher = (REPO / "ragon-rs" / "src" / "lib.rs").read_text()
+    launcher = (REPO / "ragon-rs" / "src" / "lib.rs").read_text(encoding="utf-8")
     without_model = re.search(
         r"const COMMANDS_WITHOUT_MODEL: &\[&str\] = &\[(.*?)\];", launcher, re.S
     ).group(1)
@@ -32,7 +32,9 @@ def test_the_launcher_dispatches_skill_before_it_looks_for_a_model():
 
 def test_the_user_guide_names_every_command_the_launcher_parses():
     usage = re.search(
-        r'pub const USAGE: &str = "\\\n(.*?)";', (CRATE / "src" / "lib.rs").read_text(), re.S
+        r'pub const USAGE: &str = "\\\n(.*?)";',
+        (CRATE / "src" / "lib.rs").read_text(encoding="utf-8"),
+        re.S,
     ).group(1)
     commands = re.findall(r"^  (\w+)", usage, re.M)
     assert commands == [
@@ -46,7 +48,7 @@ def test_the_user_guide_names_every_command_the_launcher_parses():
         "source",
         "adopt",
     ]
-    guide = (REPO / "docs" / "extend" / "skills.md").read_text()
+    guide = (REPO / "docs" / "extend" / "skills.md").read_text(encoding="utf-8")
     for command in commands:
         assert f"ragon skill {command}" in guide or f"/ `{command} <name>`" in guide, command
 
@@ -56,13 +58,17 @@ def test_the_crate_builds_inside_the_codex_workspace_without_a_second_copy_of_a_
     # building ragon compiles each of these twice. The launcher's manifest is how it gets in.
     # The Windows-only `junction` (directory junctions for the `from-*` links) is left out: the
     # workspace has no copy of it at all, so it adds one, not a second, and only on Windows.
-    manifest = (CRATE / "Cargo.toml").read_text().split("[target.'cfg(windows)'.dependencies]")[0]
+    manifest = (
+        (CRATE / "Cargo.toml")
+        .read_text(encoding="utf-8")
+        .split("[target.'cfg(windows)'.dependencies]")[0]
+    )
     workspace = REPO / "codex" / "codex-rs" / "Cargo.toml"
     if not workspace.exists():  # the submodule is not checked out
         return
     declared = re.findall(r'^([\w-]+) = (?:"([^"]+)"|\{ version = "([^"]+)")', manifest, re.M)
     wanted = {name: plain or in_table for name, plain, in_table in declared}
-    pinned = workspace.read_text()
+    pinned = workspace.read_text(encoding="utf-8")
     for name, version in wanted.items():
         if name in (
             "name",
@@ -75,11 +81,13 @@ def test_the_crate_builds_inside_the_codex_workspace_without_a_second_copy_of_a_
         found = re.search(rf'^{name} = (?:"([^"]+)"|\{{ version = "([^"]+)")', pinned, re.M)
         assert found, name
         assert (found.group(1) or found.group(2)).lstrip("=") == version.lstrip("="), name
-    assert 'ragon-skills = { path = "skills" }' in (REPO / "ragon-rs" / "Cargo.toml").read_text()
+    assert 'ragon-skills = { path = "skills" }' in (REPO / "ragon-rs" / "Cargo.toml").read_text(
+        encoding="utf-8"
+    )
 
 
 def test_the_glossary_is_off_by_default_and_the_spec_says_why():
-    glossary = (CRATE / "src" / "glossary.rs").read_text()
+    glossary = (CRATE / "src" / "glossary.rs").read_text(encoding="utf-8")
     assert "pub const DEFAULT_ON: bool = false;" in glossary
-    spec = (REPO / "specs" / "DREAMFERENCE_RAGON_SKILLS.md").read_text()
+    spec = (REPO / "specs" / "DREAMFERENCE_RAGON_SKILLS.md").read_text(encoding="utf-8")
     assert "## 15. As built" in spec and "off by default" in spec

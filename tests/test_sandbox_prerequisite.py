@@ -84,6 +84,7 @@ def test_a_sandbox_that_cannot_be_tried_asks_nothing(machine):
         ("host", "setup"),
         ("node", "serve-job"),
         ("node", "askpass"),
+        ("cloud", "tick"),
         ("node", "prepare"),
     ],
 )

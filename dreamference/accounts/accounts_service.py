@@ -33,6 +33,7 @@ MAX_BODY: Final[int] = 64 * 1024
 REQUEST_TIMEOUT_S: Final[float] = 10.0
 METHOD_HEAD: Final[str] = "HEAD"
 CHUNKED: Final[str] = "chunked"
+CONTENT_TYPE_LOWER: Final[str] = "content-type"
 # The user unit `server start` keeps running (specs/DREAMFERENCE_AUTH.md §9): nothing else starts
 # the service, and a gate whose info says `accounts` must have it behind its sign-in routes.
 UNIT: Final[str] = "ragon-accounts.service"
@@ -261,14 +262,20 @@ class AccountsService:
             def dispatch(self) -> None:
                 route = urllib.parse.urlsplit(self.path).path
                 status, headers, body = cls.answer(oauth, self)
-                data = json.dumps(body).encode("utf-8")
+                if isinstance(body, bytes):
+                    data = body
+                    content_type = headers.get("Content-Type", "application/octet-stream")
+                else:
+                    data = json.dumps(body).encode("utf-8")
+                    content_type = headers.get("Content-Type", "application/json")
                 self.send_response_only(status)
-                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(data)))
                 self.send_header("Cache-Control", "no-store")
                 self.send_header("Connection", "close")
                 for name, value in headers.items():
-                    self.send_header(name, value)
+                    if name.lower() != CONTENT_TYPE_LOWER:
+                        self.send_header(name, value)
                 self.end_headers()
                 if self.command != METHOD_HEAD:
                     self.wfile.write(data)
@@ -317,9 +324,9 @@ class AccountsService:
             int: The exit status.
         """
         parser = argparse.ArgumentParser(prog="dreamference.accounts.accounts_service")
-        parser.add_argument("--port", type=int, default=ACCOUNTS_PORT)
+        parser.add_argument("--port", type=int, default=ACCOUNTS_PORT, help="The port to listen on")
         parser.add_argument("--store", type=Path, default=None, help="the accounts.db file")
-        parser.add_argument("--primary-name", default=None)
+        parser.add_argument("--primary-name", default=None, help="The name of the primary node")
         parser.add_argument(
             "--secondary", action="store_true", help="forward to the pinned primary"
         )
@@ -338,6 +345,7 @@ class AccountsService:
                 cls.provision_service_key(store)
         if isinstance(oauth, AccountsOauth):
             AccountsEnterpriseRecheckRunner(oauth.store, cls.log).start()
+            oauth.control_watch.start_sweeper(cls.log)
         httpd = cls.server(oauth, args.port)
         cls.log(f"accounts service on {LISTEN_HOST}:{httpd.server_address[1]}")
         with contextlib.suppress(KeyboardInterrupt):

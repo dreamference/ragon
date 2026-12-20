@@ -145,16 +145,25 @@ export function askReply(response: AskResponse, context: AskContext, entries: re
   if (fields.withheld !== undefined) return { kind: "answer", text: "", withheld: true };
   // The administrator asked to drop the pending review (row 59); it never proposes anything itself.
   if (fields.dismiss === true) return { kind: "answer", text: summary, dismiss: true };
+  // The facts the answer rests on are shown whatever else the reply does (a question back, a destination):
+  // r7 rows 01 02 40 46 87 and 03-16 cited facts the page then dropped.
+  const cites = citations(fields.citations, entries, context.node);
+  const shown = (extra: readonly AskTarget[] = []) => { const all = [...cites, ...extra]; return all.length ? { evidence: all } : {}; };
   const clarify = text(fields.clarify);
-  if (clarify) return { kind: "question", text: summary || clarify };
+  if (clarify) return { kind: "question", text: summary || clarify, ...shown() };
+  // A refusal (spec rows 52, 58): said, never proposed; it may point at the page control that handles it.
+  if (fields.refused === true) {
+    const target = fields.destination === undefined ? undefined : destination(fields.destination, context.node);
+    return target ? { kind: "refusal", text: summary, target } : { kind: "refusal", text: summary };
+  }
   if (fields.destination !== undefined) {
     const target = destination(fields.destination, context.node);
-    return target ? { kind: "destination", text: summary || undefined, target } : { kind: "refusal", text: summary };
+    return target ? { kind: "destination", text: summary || undefined, target, ...shown() } : { kind: "refusal", text: summary };
   }
   const ids = fields.referenceIds.filter((id): id is string => typeof id === "string" && controlId.test(id)).slice(0, 8);
   const places = ids.map(id => place(id, entries, context.node)).filter(item => item !== undefined);
-  if (ids.length === 1 && places.length === 1) return { kind: "destination", text: summary || undefined, target: places[0] };
-  const evidence = [...citations(fields.citations, entries, context.node), ...places];
+  if (ids.length === 1 && places.length === 1) return { kind: "destination", text: summary || undefined, target: places[0], ...shown() };
+  const evidence = [...cites, ...places];
   return { kind: "answer", text: summary, evidence: evidence.length ? evidence : undefined };
 }
 

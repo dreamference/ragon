@@ -136,7 +136,9 @@ where
         return Err(EngineError::Refused { retry_after: None });
     }
     pacer.acquire("pubmed").await;
-    let esearch_bytes = transport(esearch_req).await?;
+    let esearch_result = transport(esearch_req).await;
+    pacer.note_completed("pubmed");
+    let esearch_bytes = esearch_result?;
     check_refusal_body(&esearch_bytes, ExpectedEnvelope::Json)?;
     let ids = parse_esearch_ids(&esearch_bytes)?;
     if ids.is_empty() {
@@ -439,6 +441,11 @@ fn parse_month(raw: &str) -> Option<u32> {
 
 fn extract_doi(article_xml: &str, article: &str) -> Option<String> {
     for pubmed_data in xml::blocks(article_xml, "PubmedData") {
+        // The reference list holds the DOIs of cited papers, not of this article.
+        let pubmed_data = pubmed_data
+            .split("<ReferenceList")
+            .next()
+            .unwrap_or(pubmed_data);
         for (attrs, inner) in xml::tags_with_attrs(pubmed_data, "ArticleId") {
             if xml::attr_value(attrs, "IdType")
                 .is_some_and(|t| t.eq_ignore_ascii_case("doi"))
@@ -464,6 +471,13 @@ fn extract_doi(article_xml: &str, article: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cited_papers_doi_in_the_reference_list_is_not_the_articles_doi() {
+        let xml = br#"<PubmedArticleSet><PubmedArticle><MedlineCitation><PMID>1</PMID><Article><ArticleTitle>T</ArticleTitle><ELocationID EIdType="doi">10.1/own</ELocationID></Article></MedlineCitation><PubmedData><ArticleIdList><ArticleId IdType="pubmed">1</ArticleId></ArticleIdList><ReferenceList><Reference><ArticleIdList><ArticleId IdType="doi">10.9/cited</ArticleId></ArticleIdList></Reference></ReferenceList></PubmedData></PubmedArticle></PubmedArticleSet>"#;
+        let rows = parse_efetch_xml(xml, &["1".to_string()]).unwrap();
+        assert_eq!(rows[0].doi.as_deref(), Some("10.1/own"));
+    }
     use std::{
         pin::pin,
         sync::{Arc, Mutex},
@@ -884,5 +898,174 @@ mod integrated_router_tests {
         }
 
         server.abort();
+    }
+
+    fn article(pmid: &str, body: &str) -> String {
+        format!(
+            "<PubmedArticle><MedlineCitation><PMID>{pmid}</PMID><Article>{body}</Article>\
+             </MedlineCitation></PubmedArticle>"
+        )
+    }
+
+    #[test]
+    fn parse_month_accepts_numbers_and_names_and_rejects_the_rest() {
+        assert_eq!(parse_month("3"), Some(3));
+        assert_eq!(parse_month(" 12 "), Some(12));
+        assert_eq!(parse_month("0"), None);
+        assert_eq!(parse_month("13"), None);
+        assert_eq!(parse_month("Sep"), Some(9));
+        assert_eq!(parse_month("DECEMBER"), Some(12));
+        assert_eq!(parse_month("Foo"), None);
+        assert_eq!(parse_month("Ja"), None);
+    }
+
+    #[test]
+    fn pub_date_degrades_from_full_to_year_and_reads_medline_date() {
+        let full = "<PubDate><Year>2021</Year><Month>Mar</Month><Day>5</Day></PubDate>";
+        assert_eq!(extract_pub_date(full).as_deref(), Some("2021-03-05"));
+        let no_day = "<PubDate><Year>2021</Year><Month>7</Month></PubDate>";
+        assert_eq!(extract_pub_date(no_day).as_deref(), Some("2021-07"));
+        let bad_day = "<PubDate><Year>2021</Year><Month>7</Month><Day>40</Day></PubDate>";
+        assert_eq!(extract_pub_date(bad_day).as_deref(), Some("2021-07"));
+        let day_no_month = "<PubDate><Year>2021</Year><Day>5</Day></PubDate>";
+        assert_eq!(extract_pub_date(day_no_month).as_deref(), Some("2021"));
+        let bad_month = "<PubDate><Year>2021</Year><Month>Zzz</Month><Day>5</Day></PubDate>";
+        assert_eq!(extract_pub_date(bad_month).as_deref(), Some("2021"));
+        let medline = "<PubDate><MedlineDate>1998 Dec-1999 Jan</MedlineDate></PubDate>";
+        assert_eq!(extract_pub_date(medline).as_deref(), Some("1998"));
+        let article_date = "<ArticleDate><Year>2019</Year><Month>01</Month></ArticleDate>";
+        assert_eq!(extract_pub_date(article_date).as_deref(), Some("2019-01"));
+        assert_eq!(extract_pub_date("<PubDate><Year>abc</Year></PubDate>"), None);
+        assert_eq!(extract_pub_date("<Article></Article>"), None);
+    }
+
+    #[test]
+    fn authors_fall_back_to_last_fore_or_collective_name() {
+        let xml = "<AuthorList>\
+            <Author><ForeName>Ada</ForeName><LastName>Lovelace</LastName></Author>\
+            <Author><LastName>Turing</LastName></Author>\
+            <Author><ForeName>Plato</ForeName></Author>\
+            <Author><CollectiveName>The Group</CollectiveName></Author>\
+            <Author></Author></AuthorList>";
+        assert_eq!(
+            extract_authors(xml).as_deref(),
+            Some("Ada Lovelace, Turing, Plato, The Group")
+        );
+        assert_eq!(extract_authors("<AuthorList></AuthorList>"), None);
+        assert_eq!(extract_authors("<Article></Article>"), None);
+    }
+
+    #[test]
+    fn abstract_joins_labelled_sections_and_skips_empty_ones() {
+        let xml = "<Abstract>\
+            <AbstractText Label=\"BACKGROUND\">Known &amp; unknown.</AbstractText>\
+            <AbstractText Label=\"  \">Plain.</AbstractText>\
+            <AbstractText></AbstractText>\
+            <AbstractText Label=\"RESULTS\">It <i>works</i>.</AbstractText></Abstract>";
+        assert_eq!(
+            extract_abstract(xml).as_deref(),
+            Some("BACKGROUND: Known & unknown. Plain. RESULTS: It works.")
+        );
+        assert_eq!(extract_abstract("<Abstract><AbstractText/></Abstract>"), None);
+        assert_eq!(extract_abstract("<Article></Article>"), None);
+    }
+
+    #[test]
+    fn doi_prefers_pubmed_data_then_elocation_and_rejects_invalid() {
+        let both = "<PubmedArticle><Article>\
+            <ELocationID EIdType=\"doi\">10.2/elocation</ELocationID></Article>\
+            <PubmedData><ArticleIdList>\
+            <ArticleId IdType=\"pubmed\">123</ArticleId>\
+            <ArticleId IdType=\"doi\">https://doi.org/10.1/pubmeddata</ArticleId>\
+            </ArticleIdList></PubmedData></PubmedArticle>";
+        let art = xml::blocks(both, "Article").into_iter().next().unwrap();
+        assert_eq!(extract_doi(both, art).as_deref(), Some("10.1/pubmeddata"));
+
+        let only_eloc = "<PubmedArticle><Article>\
+            <ELocationID EIdType=\"pii\">S123</ELocationID>\
+            <ELocationID EIdType=\"DOI\">doi:10.2/elocation</ELocationID></Article>\
+            </PubmedArticle>";
+        let art = xml::blocks(only_eloc, "Article").into_iter().next().unwrap();
+        assert_eq!(extract_doi(only_eloc, art).as_deref(), Some("10.2/elocation"));
+
+        let junk = "<PubmedArticle><Article>\
+            <ELocationID EIdType=\"doi\">not a doi</ELocationID></Article></PubmedArticle>";
+        let art = xml::blocks(junk, "Article").into_iter().next().unwrap();
+        assert_eq!(extract_doi(junk, art), None);
+    }
+
+    #[test]
+    fn efetch_orders_by_requested_ids_appends_extras_and_drops_bad_pmids() {
+        let body = format!(
+            "<PubmedArticleSet>{}{}{}{}{}</PubmedArticleSet>",
+            article("22", "<ArticleTitle>Second</ArticleTitle>"),
+            article("11", "<ArticleTitle>First</ArticleTitle>"),
+            article("99", "<ArticleTitle>Extra</ArticleTitle>"),
+            article("x1", "<ArticleTitle>Bad pmid</ArticleTitle>"),
+            article("33", "<Journal><Title>No title</Title></Journal>"),
+        );
+        let ids = vec!["11".to_string(), "22".to_string(), "33".to_string()];
+        let out = parse_efetch_xml(body.as_bytes(), &ids).unwrap();
+        let titles: Vec<&str> = out.iter().map(|r| r.title.as_str()).collect();
+        assert_eq!(titles, ["First", "Second", "Extra"]);
+        assert_eq!(out[0].url, "https://pubmed.ncbi.nlm.nih.gov/11/");
+    }
+
+    #[test]
+    fn efetch_content_falls_back_to_journal_title_without_abstract() {
+        let body = format!(
+            "<PubmedArticleSet>{}</PubmedArticleSet>",
+            article(
+                "5",
+                "<Journal><Title>Journal of Tests</Title></Journal>\
+                 <ArticleTitle>T</ArticleTitle>"
+            )
+        );
+        let out = parse_efetch_xml(body.as_bytes(), &["5".to_string()]).unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].content, "Journal of Tests");
+    }
+
+    #[test]
+    fn efetch_rejects_non_utf8_missing_set_and_error_bodies() {
+        assert!(matches!(
+            parse_efetch_xml(&[0xff, 0xfe], &[]),
+            Err(EngineError::Parse(_))
+        ));
+        assert!(matches!(
+            parse_efetch_xml(b"<html>nope</html>", &[]),
+            Err(EngineError::Parse(_))
+        ));
+        let rate = b"<eFetchResult><ERROR>API rate limit exceeded</ERROR></eFetchResult>";
+        assert!(!matches!(
+            parse_efetch_xml(rate, &[]),
+            Ok(_) | Err(EngineError::Parse(_))
+        ));
+        let listed = b"<PubmedArticleSet><ErrorList><PMID>1</PMID>\
+            <Reason>too many requests</Reason></ErrorList></PubmedArticleSet>";
+        assert!(!matches!(
+            parse_efetch_xml(listed, &[]),
+            Ok(_) | Err(EngineError::Parse(_))
+        ));
+        let empty = parse_efetch_xml(b"<PubmedArticleSet></PubmedArticleSet>", &[]).unwrap();
+        assert!(empty.is_empty());
+    }
+
+    #[test]
+    fn esearch_keeps_only_numeric_ids_and_surfaces_errors() {
+        let ok = br#"{"esearchresult":{"idlist":[" 12 ","","ab3","45","6.7"]}}"#;
+        assert_eq!(parse_esearch_ids(ok).unwrap(), ["12", "45"]);
+        assert!(parse_esearch_ids(br#"{}"#).unwrap().is_empty());
+        assert!(matches!(
+            parse_esearch_ids(b"not json"),
+            Err(EngineError::Parse(_))
+        ));
+        let top = br#"{"error":"rate limit exceeded"}"#;
+        assert!(!matches!(
+            parse_esearch_ids(top),
+            Ok(_) | Err(EngineError::Parse(_))
+        ));
+        let nested = br#"{"esearchresult":{"idlist":["1"],"ERROR":"too many requests"}}"#;
+        assert!(parse_esearch_ids(nested).is_err());
     }
 }

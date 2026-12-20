@@ -137,6 +137,9 @@ def test_dataclass_equality_and_field_schema() -> None:
         "is_diffusion",
         "swe_bench_max_parallel",
         "compatible_platforms",
+        "role",
+        "exclusive",
+        "mmap_weights_gb",
     ]
     assert [f.name for f in fields(ModelSpec)] == expected
     explicit_gb10 = _make_spec(

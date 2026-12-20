@@ -1140,6 +1140,7 @@
   "admin.ask.review.stale": "पान किंवा नोड बदलल्यामुळे हा बदल टाकून दिला. नवीन बदल तयार करण्यासाठी पुन्हा विचारा.",
   "admin.ask.review.discarded": "टाकून दिले. काहीही बदलले नाही.",
   "admin.ask.review.blocked": "हा बदल इथे तयार करता येत नाही. पानाची स्वतःची नियंत्रणे वापरा.",
+  "admin.ask.review.noMatch": "या नोडवर या बदलाने नाव दिलेल्या गोष्टीशी जुळणारे काहीही नाही. तुम्हाला कोणते म्हणायचे आहे ते सांगा, किंवा पृष्ठाची स्वतःची नियंत्रणे वापरा.",
   "admin.ask.review.secretField": "या बदलासाठी गोपनीय माहिती किंवा फाइल लागते. ती पानावर टाका.",
   "admin.ask.review.typeNode": "पुष्टीसाठी {node} टाइप करा.",
   "admin.ask.review.noChatConfirm": "चॅटमधील शब्द कधीही बदलाची पुष्टी करत नाहीत. तपासा आणि पुष्टी करा वापरा.",
@@ -1910,5 +1911,6 @@
   "admin.usage.usageText.scope": "प्रायमरीकडील ताफा एकूण आकडे. तारखा UTC मध्ये आहेत.",
   "admin.usage.usageText.period": "{from} ते {to} (UTC) · {by}",
   "admin.palette.palette.search": "कमांड्स शोधा",
-  "admin.palette.palette.hint": "वर आणि खाली निवडा, Enter निश्चित करते, Escape बंद करते."
+  "admin.palette.palette.hint": "वर आणि खाली निवडा, Enter निश्चित करते, Escape बंद करते.",
+  "admin.shell.en.refusal.insecureOrigin": "काहीही बदलले नाही: हे पृष्ठ साध्या http वर उघडले गेले, जिथे ब्राउझर पासवर्ड तपासणी तयार करू शकत नाही. हा नोड त्याच्या https पत्त्यावर, किंवा नोडवरच उघडा आणि पुन्हा प्रयत्न करा."
 }

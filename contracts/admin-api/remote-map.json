@@ -298,6 +298,7 @@
  "other_ssh": {
   "comment": "Code that runs ssh for something other than a paired node's operation: out of scope.",
   "files": {
+      "dreamference/advisor/pair.py": "the advisor pair link: one ssh channel to a paired node that carries the advisor protocol, not a node operation",
       "dreamference/node/node_api_route.py": "names SSH as the fallback transport; runs no ssh",
       "dreamference/node/node_api_fallback.py": "writes the audit line of an SSH fallback; runs no ssh",
    "dreamference/hardware/support_bundle.py": "names the .ssh folder; runs no ssh",

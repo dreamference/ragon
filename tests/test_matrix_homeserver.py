@@ -648,7 +648,7 @@ OVERLAY_NAME = "ragon-node-1.netbird.selfhosted"
 @pytest.fixture
 def overlay(machine, monkeypatch, tmp_path):
     """A node with remote access: the overlay name, an address on wt0, socat, and a certificate."""
-    from dreamference.remote.remote_certificate_authority import RemoteCertificateAuthority
+    from dreamference.chat.matrix_certificate_authority import MatrixCertificateAuthority
 
     real = machine.run
     state = {"socat": True, "address": "198.51.100.7"}
@@ -676,7 +676,7 @@ def overlay(machine, monkeypatch, tmp_path):
         return pathlib.PurePosixPath("/c/matrix.crt"), pathlib.PurePosixPath("/c/matrix.key")
 
     monkeypatch.setattr(
-        RemoteCertificateAuthority,
+        MatrixCertificateAuthority,
         "ensure_certificate",
         classmethod(lambda cls, label, names, renew_before_days=60: ensure(label, names)),
     )
@@ -724,10 +724,10 @@ def test_the_overlay_path_refuses_without_socat_or_an_overlay_address(overlay, c
 def test_matrix_homeserver_serve_on_overlay_refuses_when_the_ca_cannot_issue(
     overlay, monkeypatch, caplog
 ):
-    from dreamference.remote.remote_certificate_authority import RemoteCertificateAuthority
+    from dreamference.chat.matrix_certificate_authority import MatrixCertificateAuthority
 
     monkeypatch.setattr(
-        RemoteCertificateAuthority,
+        MatrixCertificateAuthority,
         "ensure_certificate",
         classmethod(lambda cls, label, names, renew_before_days=60: None),
     )

@@ -10,7 +10,10 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 SITE = ROOT / "website"
-LANGUAGES = [lang["code"] for lang in json.loads((SITE / "src" / "languages.json").read_text())]
+LANGUAGES = [
+    lang["code"]
+    for lang in json.loads((SITE / "src" / "languages.json").read_text(encoding="utf-8"))
+]
 
 
 def test_the_every_page_line_says_ragon_sends_nothing_and_never_no_cookies():

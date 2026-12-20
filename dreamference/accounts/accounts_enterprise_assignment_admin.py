@@ -27,8 +27,8 @@ class AccountsEnterpriseAssignmentAdmin:
         steps = assignment.add_subparsers(dest="assignment_command")
         steps.add_parser("status", help="The claim that is required, if any")
         make = steps.add_parser("set", help="Require CLAIM to carry VALUE (dotted for nested)")
-        make.add_argument("claim")
-        make.add_argument("value")
+        make.add_argument("claim", help="The identity-provider claim to match")
+        make.add_argument("value", help="The value the claim must have")
         off = steps.add_parser("off", help="Stop requiring a claim")
         for command in (make, off):
             command.add_argument("--admin", required=True, help="Your admin account: second step")

@@ -1011,7 +1011,7 @@ mod tests {
         let found: std::collections::BTreeSet<&str> = source
             .match_indices(marker)
             .filter_map(|(at, _)| source[at + marker.len()..].split('"').next())
-            .filter(|word| *word != "app-server")
+            .filter(|word| *word != "app-server" && *word != "remote-control")
             .collect();
         for word in &found {
             assert!(crate::LAUNCHER_SUBCOMMANDS.contains(word), "{word} is intercepted but not in LAUNCHER_SUBCOMMANDS");

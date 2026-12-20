@@ -28,6 +28,10 @@ on:
         description: "Gate the builds on the test suite"
         type: boolean
         default: true
+      build_desk:
+        description: "Build the desk environment archives, ragon-desk-<target>.tar.zst (desk-bundles.yml)"
+        type: boolean
+        default: true
       build_desktop:
         description: "Build the Linux desktop app (.deb; needs the ragon build, which it bundles)"
         type: boolean
@@ -299,6 +303,7 @@ jobs:
         working-directory: desktop/ui
         run: |
           npm ci
+          npm run typecheck
           npm test
       # The main process's unit tests, the typecheck, then Forge: Vite builds, `package` writes
       # out/Ragon-linux-<arch>/ and flips the fuses, `make` wraps it in the .deb (and a zip).
@@ -397,7 +402,7 @@ jobs:
           cd "$HOME/.cache/dreamference/ragon-codex/src/codex-rs"
           CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
           CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
-            ~/.cargo/bin/cargo test --release -p ragon-signal -p ragon-chat -p ragon-sync -p ragon-loop-guard
+            ~/.cargo/bin/cargo test --release -p ragon-signal -p ragon-chat -p ragon-sync -p ragon-loop-guard -p ragon-advise
       - name: Package
         run: |
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
@@ -434,23 +439,14 @@ jobs:
       - name: Build plugin mirror
         if: inputs.version != '0.9.10' && !startsWith(inputs.version, '0.9.10-')
         env:
-          PLUGIN_CATALOGUE_URL: ${{ vars.PLUGIN_CATALOGUE_URL }}
-          # The immutable snapshot: the catalogue's digest, its own date and the approved hosts.
-          PLUGIN_CATALOGUE_SHA256: ${{ vars.PLUGIN_CATALOGUE_SHA256 }}
-          PLUGIN_CATALOGUE_DATE: ${{ vars.PLUGIN_CATALOGUE_DATE }}
-          PLUGIN_ALLOWED_HOSTS: ${{ vars.PLUGIN_ALLOWED_HOSTS }}
+          PLUGIN_MIRROR_PINS: .github/release-plugins-mirror.json
         run: |
-          : "${PLUGIN_CATALOGUE_URL:?set PLUGIN_CATALOGUE_URL}" \
-            "${PLUGIN_CATALOGUE_SHA256:?set PLUGIN_CATALOGUE_SHA256}" \
-            "${PLUGIN_CATALOGUE_DATE:?set PLUGIN_CATALOGUE_DATE}" \
-            "${PLUGIN_ALLOWED_HOSTS:?set PLUGIN_ALLOWED_HOSTS}"
-          hosts=()
-          for h in ${PLUGIN_ALLOWED_HOSTS//,/ }; do hosts+=(--allowed-host "$h"); done
+          : "${PLUGIN_MIRROR_PINS:?set PLUGIN_MIRROR_PINS}"
+          test -s "$PLUGIN_MIRROR_PINS" || { echo "missing plugin mirror pins: $PLUGIN_MIRROR_PINS" >&2; exit 1; }
           # The egress notes stay on the build machine, outside the uploaded dist/.
           mkdir -p "$RUNNER_TEMP/plugin-egress"
-          python scripts/plugin_mirror.py build --catalogue-url "$PLUGIN_CATALOGUE_URL" \
-            --catalogue-sha256 "$PLUGIN_CATALOGUE_SHA256" --pinned-date "$PLUGIN_CATALOGUE_DATE" \
-            "${hosts[@]}" --out dist --notes-out "$RUNNER_TEMP/plugin-egress/plugins-mirror-egress.txt"
+          python scripts/plugin_mirror.py build --pins "$PLUGIN_MIRROR_PINS" \
+            --out dist --notes-out "$RUNNER_TEMP/plugin-egress/plugins-mirror-egress.txt"
           python scripts/plugin_mirror.py verify dist/plugins-mirror.tar.zst
       # Build-only egress notes (never part of the release assets).
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -503,6 +499,11 @@ jobs:
       macos_runner: ${{ inputs.macos_runner }}
       engine_ref: ${{ inputs.engine_ref }}
       sign: ${{ inputs.sign }}
+  # The desk environment of the five client targets (specs/DREAMFERENCE_RAGON_DESK_WORK.md §4.2);
+  # release.yml adds each archive's checksum to ragon-<target>.sha256sums.
+  desk-bundles:
+    if: ${{ inputs.build_desk && !failure() && !cancelled() }}
+    uses: ./.github/workflows/desk-bundles.yml
 
   # The Mac desktop app: the Electron app with the macOS ragon of `ragon-clients` inside, one dmg per
   # architecture, named Ragon-<version>-<arch>-preview.dmg. Signed with the Developer ID,

@@ -60,8 +60,15 @@ OAUTH_ROUNDS: Final[int] = 3
 IPV6_SEPARATOR: Final[str] = ":"
 
 
+# What `systemctl --user` says (lower case) when no user session answers.
+BUS_ERROR: Final[str] = "bus"
+
+
 class ForgeService:
     """Sets the forge up and keeps it running."""
+
+    # Why the last `setup` returned False, a fixed sentence (never command output, which can hold secrets).
+    last_failure: str = ""
 
     @classmethod
     def unit_dir(cls) -> Path:
@@ -136,6 +143,19 @@ class ForgeService:
         }
 
     @classmethod
+    def user_bus_environment(cls) -> dict[str, str]:
+        """The environment in which `systemctl --user` finds this user's service manager.
+
+        A process started outside a login session (the web service answering an Ask review, a
+        forced command) has no `XDG_RUNTIME_DIR`; the directory is the same for every session.
+        """
+        environment = dict(os.environ)
+        runtime = f"/run/user/{os.getuid()}" if hasattr(os, "getuid") else ""
+        if runtime and not environment.get("XDG_RUNTIME_DIR") and Path(runtime).is_dir():
+            environment["XDG_RUNTIME_DIR"] = runtime
+        return environment
+
+    @classmethod
     def systemctl(cls, *arguments: str) -> subprocess.CompletedProcess:
         """Run `systemctl --user`.
 
@@ -152,6 +172,7 @@ class ForgeService:
                 text=True,
                 timeout=120,
                 check=False,
+                env=cls.user_bus_environment(),
             )
         except (OSError, subprocess.SubprocessError) as error:
             return subprocess.CompletedProcess(arguments, 1, "", str(error))
@@ -325,6 +346,7 @@ class ForgeService:
         Returns:
             bool: Whether the forge runs.
         """
+        cls.last_failure = ""
         if not ForgeSettings.enabled():
             print(
                 "💡 The forge is off on this node ([forge] enabled = false or DREAMFERENCE_FORGE=0)."
@@ -334,6 +356,7 @@ class ForgeService:
             print(
                 "❌ The forge's image or network could not be prepared; the node works without the forge."
             )
+            cls.last_failure = "the forge's docker image or network could not be prepared"
             return False
         role = cls.decide_role()
         cls.install_units()
@@ -341,9 +364,18 @@ class ForgeService:
         started = cls.systemctl("restart", UNIT)
         if started.returncode != 0 or not ForgeContainer.wait_until_answering(180):
             print(f"❌ The forge did not start: `journalctl --user -u {UNIT}` says why.")
+            unreachable = started.returncode != 0 and BUS_ERROR in (started.stderr or "").lower()
+            cls.last_failure = (
+                "the user's systemd is not reachable (no user session or XDG_RUNTIME_DIR)"
+                if unreachable
+                else f"the user unit {UNIT} did not start"
+                if started.returncode != 0
+                else f"the forge's container did not answer; `journalctl --user -u {UNIT}` says why"
+            )
             return False
         ready, password = ForgeAccounts.ensure()
         if not ready:
+            cls.last_failure = "the forge's accounts could not be set up"
             return False
         if ForgeAccounts.owner_is_admin():
             print("⚠️  The forge's owner account is an administrator; it should not be.")

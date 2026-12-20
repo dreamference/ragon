@@ -9,7 +9,7 @@
 # supervisor) are the macOS parts. A crate of its own so
 # `cargo test` in a copy of this folder needs no Codex workspace; versions are the Codex
 # workspace's, so building inside it adds no second copy of any crate. The launcher runs it on
-# Windows and macOS (src/supervisor_windows.rs, src/supervisor_macos.rs, `ragon server ...`).
+# Windows and macOS (src/supervisor_windows.rs, src/supervisor_macos.rs, src/node_job_macos.rs, `ragon server ...`).
 [package]
 name = "ragon-supervisor"
 version = "0.1.0"
@@ -35,6 +35,11 @@ path = "src/bin/ragon-standin-engine.rs"
 [[bin]]
 name = "ragon-job-standin"
 path = "src/bin/ragon-job-standin.rs"
+
+[features]
+# The drill binary only, never a release: `run` panics in its loop once a `drill-panic` file is in
+# the state directory, so a drill on Windows sees the service end and come back (src/main.rs).
+drill-panic = []
 
 [dependencies]
 # The Windows node's model receive (src/model_inbox.rs): the sender's tar stream and the blobs' hashes.

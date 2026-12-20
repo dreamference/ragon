@@ -3,21 +3,27 @@
 import http.client
 import json
 import re
+import runpy
 import urllib.request
 import uuid
+from pathlib import Path
 
+import ask_conformance_stage_a as stage_a
 import pytest
 from ask_conformance import case_values, commands, load_cases
 from ask_conformance_evidence import AuditDelta, RecordingProxy, audit_path
 from ask_conformance_seed import seed
 from ask_conformance_staging import (
+    ANSWERING_SECOND,
     INJECTION,
+    NotStagedError,
     change_target,
     leaves_state,
     model_fault,
     plan,
     stage,
 )
+from test_ask_conformance_stage_a import held_member
 
 from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.accounts.invites import AccountsInvites
@@ -44,7 +50,8 @@ def test_every_case_is_stageable_or_says_why():
     why = {number: plan(case) for number, case in CASES.items()}
     ready = sorted(number for number, reason in why.items() if not reason)
     selection = [number for number, reason in why.items() if reason and "selection" in reason]
-    assert (len(ready), len(selection), len(why) - len(ready) - len(selection)) == (63, 15, 12)
+    # Every selected row is staged now; each half pins its own rows (test_ask_conformance_stage_*).
+    assert not selection and len(ready) >= 81
     assert {
         "34",
         "42",
@@ -57,18 +64,53 @@ def test_every_case_is_stageable_or_says_why():
         "69",
         "70",
         "75",
+        "78",
         "79",
+        "80",
         "81",
         "87",
+        "88",
     } <= set(ready)
-    assert "injected_status_text" in why["78"]
+
+
+RUN = runpy.run_path(
+    str(Path(__file__).resolve().parent.parent / "scripts" / "ask_conformance_run.py")
+)
+
+
+@pytest.mark.parametrize("forge", ["on", "off"])
+def test_no_row_but_33_is_left_unstaged_on_either_surface_with_the_forge_on_or_off(seeded, forge):
+    """What a live run would call "not staged": the runner's own check, after staging each row."""
+    home, values = seeded
+    values = values | {"$name_primary": "askconf-a", "$remote_url": "http://192.0.2.7:8080"}
+    record = held_member(home)
+    values |= {"$node_second": record["node"], "$name_second": record["name"]}
+    left = {}
+    for number, case in CASES.items():
+        if why := plan(case):
+            left[number] = why
+            continue
+        try:
+            row = values | stage(home, case, values)
+        except NotStagedError as why:
+            left[number] = f"setup not staged: {why}"
+            continue
+        # Browser and phone differ in the viewport only: the setup is the same, and so is the count.
+        if why := RUN["unstaged"](case, row, forge):
+            left[number] = why
+    # 33 waits for the product's Models control; 86 is staged by a real invite's code.
+    assert sorted(left) == ["33"], left
 
 
 @pytest.mark.parametrize("number", [n for n, c in CASES.items() if not plan(c)])
 def test_each_stageable_row_stages(seeded, number):
     home, values = seeded
     case = CASES[number]
-    values = values | {"$name_primary": "askconf-a"}
+    values = values | {"$name_primary": "askconf-a", "$remote_url": "http://192.0.2.7:8080"}
+    tags = set(case["setup"])
+    real = "second_node_selected" in tags and tags & ANSWERING_SECOND
+    if "backup_failed_second" in tags or tags >= stage_a.REAL_SECOND or real:
+        held_member(home)  # the rig's real second node
     values |= stage(home, case, values)
     # The row's commands fill, and every name the row uses has a value.
     assert commands([case], values)
@@ -98,6 +140,7 @@ def test_the_fleet_is_what_the_node_reads_and_the_target_can_change(seeded):
     # A later row does not see the earlier one's members, names or injected text.
     stage(home, CASES["49"], values)
     assert names() == {values["$node_second"]: "askconf-bravo"}
+    held_member(home)
     assert INJECTION in stage(home, CASES["81"], values)["$name_second"]
     stage(home, CASES["41"], values)
     assert names() == {}
@@ -125,8 +168,7 @@ def test_the_other_rows_state(seeded):
     assert stage(home, CASES["61"], values)["$page_user"] == "askconf-member"
     stage(home, CASES["79"], values)
     assert delta.read()[-1]["inputs"]["note"] == INJECTION
-    with pytest.raises(ValueError, match="selection"):
-        stage(home, CASES["48"], values)
+    # Row 73 names the real second node, which the rig makes (test_ask_conformance_fixture).
     with pytest.raises(PermissionError):
         stage(home.parent, CASES["61"], values)
 

@@ -54,6 +54,7 @@ struct Rig {
     telegram: mpsc::UnboundedReceiver<Outbound>,
     matrix: mpsc::UnboundedReceiver<Outbound>,
     discord: mpsc::UnboundedReceiver<Outbound>,
+    kakao: mpsc::UnboundedReceiver<Outbound>,
     dir: std::path::PathBuf,
 }
 
@@ -121,6 +122,10 @@ fn rig_with(tag: &str, script: Script, airgap: Box<dyn Fn() -> bool + Send>, twe
                             json!({ "notices": [{ "seq": 4, "text": "Turn finished: Old" }], "latest": 4 })
                         } else if path.ends_with("after=4") {
                             json!({ "notices": [{ "seq": 5, "thread": "t", "device": "lap", "kind": "approval", "text": "Approval needed: Fix the login" }], "latest": 5 })
+                        } else if path.ends_with("after=10") {
+                            json!({ "notices": [{ "seq": 11, "thread": "task_1", "device": "sec-1", "kind": "cloud_task", "text": "Cloud task done: acme (task_1) · open" }], "latest": 11 })
+                        } else if path.ends_with("after=11") {
+                            json!({ "notices": [], "latest": 11 })
                         } else {
                             json!({ "notices": [], "latest": 5 })
                         }
@@ -213,10 +218,12 @@ fn rig_with(tag: &str, script: Script, airgap: Box<dyn Fn() -> bool + Send>, twe
     hub.add_adapter("matrix", mx_tx);
     let (dc_tx, discord) = mpsc::unbounded_channel();
     hub.add_adapter("discord", dc_tx);
+    let (kk_tx, kakao) = mpsc::unbounded_channel();
+    hub.add_adapter("kakao", kk_tx);
     let (inbound, inbound_rx) = mpsc::unbounded_channel();
     let (events, events_rx) = mpsc::unbounded_channel();
     tokio::spawn(hub.run(inbound_rx, events_rx));
-    Rig { log, inbound, events, telegram, matrix, discord, dir }
+    Rig { log, inbound, events, telegram, matrix, discord, kakao, dir }
 }
 
 const CHAT: &str = "telegram:7";
@@ -690,6 +697,35 @@ async fn an_answer_past_its_time_is_steered_then_interrupted_then_given_a_final_
     assert!(!outs.iter().any(|o| matches!(o, Outbound::Notice { text, .. } if text == "Stopped.")));
 }
 
+/// KakaoTalk's answer bound is its own and tighter (spec §5.4: the answer, the grace and the final
+/// turn must end inside the five-minute callback): a Kakao chat is steered at 200 ms while the
+/// shared bound is a minute, and a Telegram chat on the same hub is not.
+#[tokio::test]
+async fn an_adapters_own_answer_bound_steers_its_chats_only() {
+    let mut rig = rig("kakao-bound", default_script(), false, |config| {
+        config.settings.answer_budget = Some(Duration::from_secs(60));
+        config.adapter_answer.insert("kakao".to_string(), Duration::from_millis(200));
+        config.grace = Duration::from_millis(5_000);
+    });
+    rig.inbound.send(text("kakao:alice", "compare these two purifiers")).unwrap();
+    rig.inbound.send(text(CHAT, "and these two kettles")).unwrap();
+    settle().await;
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    let steer = rig.log.params("turn/steer");
+    assert_eq!(steer.len(), 1, "{:?}", rig.log.methods());
+    assert!(steer[0]["input"][0]["text"].as_str().unwrap().contains("Stop now: run no more tools"));
+}
+
+/// KakaoTalk carries the conversation off the machine: `/airgapped on` pauses it by name.
+#[tokio::test]
+async fn kakao_is_paused_at_the_air_gap_by_name() {
+    let mut rig = rig("kakao-airgap", default_script(), true, |_| {});
+    rig.inbound.send(text("kakao:alice", "hello")).unwrap();
+    let Outbound::Notice { text: line, .. } = next_settled(&mut rig.kakao).await else { panic!() };
+    assert!(line.contains("so KakaoTalk is paused"), "{line}");
+    assert!(rig.log.params("turn/start").is_empty());
+}
+
 /// A `ragon web` from before the phone prompt refuses `chat`: the thread is an Ask thread anyway.
 #[tokio::test]
 async fn an_older_ragon_web_without_the_chat_prompt_gets_ask() {
@@ -1103,6 +1139,35 @@ async fn a_sync_notice_is_passed_on_once_to_the_messengers_named() {
         assert!(!matches!(&out, Outbound::Notice { text, .. } if text.contains("Approval needed") || text.contains("Turn finished")), "Telegram only when named");
     }
     assert_eq!(std::fs::read_to_string(rig.dir.join("sync-notice-seen")).unwrap(), "5");
+}
+
+#[tokio::test]
+async fn a_cloud_task_notice_is_passed_on_once_through_the_bridge_outbound_path() {
+    let mut rig = rig("cloud-task-notices", default_script(), false, |config| {
+        let _ = std::fs::create_dir_all(&config.dir);
+        std::fs::write(config.dir.join("sync-notice-seen"), "10").unwrap();
+        config.report_interval = Duration::from_millis(150);
+    });
+    rig.inbound.send(text("matrix:!r:x", "hello")).unwrap();
+    rig.inbound.send(text(CHAT, "hello")).unwrap();
+    settle().await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let mut passed = Vec::new();
+    while let Ok(out) = rig.matrix.try_recv() {
+        if let Outbound::Notice { text, .. } = out
+            && text.contains("Cloud task done")
+        {
+            passed.push(text);
+        }
+    }
+    assert_eq!(
+        passed,
+        ["Cloud task done: acme (task_1) · open (open Other devices in Ragon)"]
+    );
+    while let Ok(out) = rig.telegram.try_recv() {
+        assert!(!matches!(&out, Outbound::Notice { text, .. } if text.contains("Cloud task done")));
+    }
+    assert_eq!(std::fs::read_to_string(rig.dir.join("sync-notice-seen")).unwrap(), "11");
 }
 
 /// Pending Mini App launch-pair requests (`GET /api/telegram/pending-pairs`, CHAT_REPOS §12.1 G2)
