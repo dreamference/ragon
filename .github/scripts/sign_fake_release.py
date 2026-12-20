@@ -16,6 +16,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+TAMPER = "--tamper"
 ROOT = Path(__file__).resolve().parent.parent.parent
 RELEASE_KEYS = re.compile(r"^\$ReleaseKeys = @\(.*\)\s*$", re.MULTILINE)
 
@@ -25,17 +26,48 @@ def sign(assets: Path, work: Path, tamper: bool = False) -> Path:
     work.mkdir(parents=True, exist_ok=True)
     key = work / "release-key"
     if not key.exists():
-        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "ragon-release-ci", "-f", str(key)], check=True)
+        subprocess.run(
+            [
+                "ssh-keygen",
+                "-q",
+                "-t",
+                "ed25519",
+                "-N",
+                "",
+                "-C",
+                "ragon-release-ci",
+                "-f",
+                str(key),
+            ],
+            check=True,
+        )
     for stale in ("SHA256SUMS", "SHA256SUMS.sig"):
         (assets / stale).unlink(missing_ok=True)
     sums = "".join(
-        f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in sorted(assets.iterdir()) if p.is_file()
+        f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n"
+        for p in sorted(assets.iterdir())
+        if p.is_file()
     )
     (assets / "SHA256SUMS").write_bytes(sums.encode())
-    subprocess.run(["ssh-keygen", "-q", "-Y", "sign", "-f", str(key), "-n", "ragon-release", str(assets / "SHA256SUMS")], check=True)
+    subprocess.run(
+        [
+            "ssh-keygen",
+            "-q",
+            "-Y",
+            "sign",
+            "-f",
+            str(key),
+            "-n",
+            "ragon-release",
+            str(assets / "SHA256SUMS"),
+        ],
+        check=True,
+    )
     # ssh-keygen writes SHA256SUMS.sig next to the file it signed.
     if tamper:
-        (assets / "SHA256SUMS").write_bytes((sums + "0" * 64 + "  injected-after-signing.zip\n").encode())
+        (assets / "SHA256SUMS").write_bytes(
+            (sums + "0" * 64 + "  injected-after-signing.zip\n").encode()
+        )
     public = key.with_suffix(".pub").read_text().strip()
     script = (ROOT / "install.ps1").read_bytes().decode("utf-8")
     patched, count = RELEASE_KEYS.subn(lambda _m: f"$ReleaseKeys = @('{public}')", script, count=1)
@@ -47,5 +79,5 @@ def sign(assets: Path, work: Path, tamper: bool = False) -> Path:
 
 
 if __name__ == "__main__":
-    args = [a for a in sys.argv[1:] if a != "--tamper"]
-    sign(Path(args[0]), Path(args[1]), "--tamper" in sys.argv)
+    args = [a for a in sys.argv[1:] if a != TAMPER]
+    sign(Path(args[0]), Path(args[1]), TAMPER in sys.argv)
