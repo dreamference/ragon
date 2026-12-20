@@ -16,7 +16,7 @@ import sidecar_conformance as sc
 from dreamference.chat import speech_native
 from dreamference.chat.speech_stand_in import StandInTranscriber
 
-SPEECH = [c for c in sc.load()["sidecars"]["speech"]["cases"]]
+SPEECH = list(sc.load()["sidecars"]["speech"]["cases"])
 
 
 @pytest.fixture(scope="module")
