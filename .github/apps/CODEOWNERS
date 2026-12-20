@@ -769,3 +769,4 @@
 /tests/test_node_api_command_report.py         @dreamference/nodes
 /tests/account_page_harness.js               @dreamference/web
 /tests/test_account_page_seam.py              @dreamference/web
+/tests/test_hooks_rehearsal_helpers.py       @dreamference/quality
