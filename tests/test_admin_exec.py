@@ -3969,3 +3969,17 @@ def test_s06_swe_bench_status_succeeds_without_docker_binary_or_cli_probe(monkey
     assert degraded_out["ok"] is True
     assert "s06-run" in degraded_out["fields"]["runs"]
     assert "phone-slice.txt" in degraded_out["fields"]["lists"]
+
+
+def test_chat_pair_code_is_greyed_on_a_real_node_not_run():
+    """`chat.pair-code` prints a secret and has no AdminRunner handler: the node greys it."""
+    from dreamference.admin.runner import SECRET_OUTPUT, AdminRunner
+
+    assert "chat.pair-code" in SECRET_OUTPUT
+    out = AdminRunner.run(
+        {"action": "chat.pair-code", "inputs": {"user": "ana", "ttl": "1h"}}, platform="linux"
+    )
+    assert out["ok"] is False
+    assert out.get("greyed") is True
+    assert "prints a secret" in out["reason"]
+    assert out["once"] == {}
