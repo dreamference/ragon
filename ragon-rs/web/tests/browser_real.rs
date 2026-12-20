@@ -1,0 +1,190 @@
+//! The shipped web pages in a real browser, against the real server and the real accounts service.
+//!
+//! Each test binds the shipped router (`server::router`) on a TCP port, starts the shipped
+//! `AccountsService` (tests/browser/accounts_upstream.py) over a fresh store, drives the page with
+//! Chromium through `tests/browser/drive.mjs`, and then asks the accounts service itself whether the
+//! click had its effect (a session ended, a key stopped working, a password changed). Nothing here
+//! answers on the page's behalf.
+//!
+//! Gated: set `RAGON_BROWSER_TESTS=1` (the release check does). Needs `node` with Playwright's
+//! Chromium (`RAGON_PLAYWRIGHT_DIR` names a directory holding `node_modules/playwright`, default
+//! `desktop/electron`) and a Python with the repository's package (`RAGON_PYTHON`, default `python3`).
+
+use std::io::BufRead;
+use std::io::BufReader;
+use std::path::Path;
+use std::path::PathBuf;
+use std::process::Child;
+use std::process::Command;
+use std::process::Stdio;
+use std::sync::Arc;
+
+use ragon_web_server::auth;
+use ragon_web_server::server;
+use ragon_web_server::server::Config;
+use ragon_web_server::server::Server;
+use serde_json::Value;
+
+fn enabled() -> bool {
+    if std::env::var("RAGON_BROWSER_TESTS").is_ok_and(|v| v == "1") {
+        return true;
+    }
+    eprintln!("skipped: RAGON_BROWSER_TESTS=1 is not set");
+    false
+}
+
+/// The checkout holding the `dreamference` package: `RAGON_REPO_ROOT`, or two levels above this crate.
+fn repo() -> PathBuf {
+    std::env::var_os("RAGON_REPO_ROOT").map_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(".."), PathBuf::from)
+}
+
+fn browser_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("browser")
+}
+
+fn python() -> Command {
+    let mut command = Command::new(std::env::var("RAGON_PYTHON").unwrap_or_else(|_| "python3".into()));
+    command.env("PYTHONPATH", repo());
+    command
+}
+
+struct Fixture {
+    dir: PathBuf,
+    upstream: Child,
+    base: String,
+    server: Arc<Server>,
+    refresh: Value,
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = self.upstream.kill();
+        let _ = self.upstream.wait();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// The accounts service seeded with `users` (`name:password[:sessions[:usage rows]]`) behind the real
+/// web server on a real port.
+async fn fixture(tag: &str, users: &[&str]) -> Fixture {
+    let dir = std::env::temp_dir().join(format!("rg-browser-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut upstream = python()
+        .arg(browser_dir().join("accounts_upstream.py"))
+        .arg("serve")
+        .arg(dir.join("accounts"))
+        .args(users)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("start the accounts service");
+    let mut line = String::new();
+    BufReader::new(upstream.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    let ready: Value = serde_json::from_str(&line).unwrap_or_else(|_| panic!("accounts service said {line:?}"));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let config = Config {
+        accounts_url: Some(format!("http://127.0.0.1:{}", ready["port"])),
+        ..Config::for_test(&dir, dir.join("home"), port)
+    };
+    let server = Server::new(config).unwrap();
+    let app = server::router(server.clone());
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>()).await;
+    });
+    Fixture { dir, upstream, base: format!("http://127.0.0.1:{port}"), server, refresh: ready["refresh"].clone() }
+}
+
+/// Runs one browser scenario; the page's JSON answer, or a panic carrying the page's console.
+async fn drive(fx: &Fixture, scenario: &str, args: &[&str]) -> Value {
+    let code = auth::issue_login_code(&fx.server.config.state_dir).unwrap();
+    let (base, scenario, args) = (fx.base.clone(), scenario.to_string(), args.iter().map(|a| a.to_string()).collect::<Vec<_>>());
+    let output = tokio::task::spawn_blocking(move || {
+        Command::new("node").arg(browser_dir().join("drive.mjs")).arg(&scenario).arg(&base).arg(&code).args(&args).output().unwrap()
+    })
+    .await
+    .unwrap();
+    assert!(output.status.success(), "browser scenario failed: {}", String::from_utf8_lossy(&output.stderr));
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+/// Whether the accounts service still accepts the credential (`login USER PW`, `refresh T`, `key K`).
+fn accepts(fx: &Fixture, probe: &[&str]) -> bool {
+    let out = python()
+        .arg(browser_dir().join("accounts_upstream.py"))
+        .arg("probe")
+        .arg(fx.dir.join("accounts"))
+        .args(probe)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "probe failed: {}", String::from_utf8_lossy(&out.stderr));
+    serde_json::from_slice::<Value>(&out.stdout).unwrap()["ok"] == true
+}
+
+fn refresh_tokens(fx: &Fixture, user: &str) -> Vec<String> {
+    fx.refresh[user].as_array().unwrap().iter().map(|t| t.as_str().unwrap().to_string()).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn account_page_revokes_exactly_the_session_it_names() {
+    if !enabled() {
+        return;
+    }
+    let fx = fixture("sessions-one", &["alice:alice-pw-1:2"]).await;
+    let tokens = refresh_tokens(&fx, "alice");
+    drive(&fx, "sessions", &["alice", "alice-pw-1", "2", "one"]).await;
+    // The page revoked one of the two seeded sessions (the one that is not this browser's): the
+    // accounts service refuses exactly one of their refresh tokens.
+    let live = tokens.iter().filter(|t| accepts(&fx, &["refresh", t])).count();
+    assert_eq!(live, 1, "one revoke must end one session, {live} of 2 seeded sessions are live");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn account_page_revoke_all_ends_every_session() {
+    if !enabled() {
+        return;
+    }
+    let fx = fixture("sessions-all", &["alice:alice-pw-1:2"]).await;
+    let tokens = refresh_tokens(&fx, "alice");
+    drive(&fx, "sessions", &["alice", "alice-pw-1", "2", "all"]).await;
+    for token in &tokens {
+        assert!(!accepts(&fx, &["refresh", token]), "a session survived Revoke all");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn account_page_deletes_the_signed_in_account() {
+    if !enabled() {
+        return;
+    }
+    let fx = fixture("delete", &["alice:alice-pw-1", "bob:bob-pw-2"]).await;
+    assert!(accepts(&fx, &["login", "bob", "bob-pw-2"]));
+    drive(&fx, "delete_self", &["bob", "bob-pw-2"]).await;
+    assert!(!accepts(&fx, &["login", "bob", "bob-pw-2"]), "the deleted account can still sign in");
+    assert!(accepts(&fx, &["login", "alice", "alice-pw-1"]), "deleting one account removed another");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn account_page_creates_and_revokes_a_key() {
+    if !enabled() {
+        return;
+    }
+    let fx = fixture("keys", &["alice:alice-pw-1"]).await;
+    let made = drive(&fx, "key_create", &["alice", "alice-pw-1", "ci-key"]).await;
+    let key = made["key"].as_str().unwrap();
+    assert!(accepts(&fx, &["key", key]), "the key the page showed does not work: {key}");
+    drive(&fx, "key_revoke", &["alice", "alice-pw-1", "ci-key"]).await;
+    assert!(!accepts(&fx, &["key", key]), "the revoked key still works");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn account_page_changes_the_password_and_shows_usage() {
+    if !enabled() {
+        return;
+    }
+    let fx = fixture("password", &["alice:alice-pw-1:0:1"]).await;
+    drive(&fx, "password_and_usage", &["alice", "alice-pw-1", "alice-pw-NEW", "12"]).await;
+    assert!(!accepts(&fx, &["login", "alice", "alice-pw-1"]), "the old password still signs in");
+    assert!(accepts(&fx, &["login", "alice", "alice-pw-NEW"]), "the new password does not sign in");
+}
