@@ -113,6 +113,7 @@ def leaves_state(case: dict[str, Any]) -> bool:
     return (
         bool(mine)
         or str(case["id"]) in WIPING_ROWS
+        or wipes_third(case)
         or any(part.leaves_state(case) for part in parts())
     )
 

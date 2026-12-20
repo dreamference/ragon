@@ -155,7 +155,7 @@ def test_the_fleet_is_what_the_node_reads_and_the_target_can_change(seeded):
     assert INJECTION in stage(home, CASES["81"], values)["$name_second"]
     stage(home, CASES["41"], values)
     assert names() == {}
-    assert leaves_state(CASES["79"]) and not leaves_state(CASES["69"])
+    assert leaves_state(CASES["79"]) and not leaves_state(CASES["42"])
 
 
 def test_the_invite_is_real_and_its_secrets_stay_out_of_the_audit(seeded):
@@ -202,6 +202,8 @@ def test_row_69_lists_the_real_member_as_the_third_node_it_can_wipe(seeded):
     home, values = seeded
     case = CASES["69"]
     assert wipes_third(case) and not wipes_third(CASES["42"])
+    # The wiped member is gone afterwards: the node is rebuilt before the next row.
+    assert leaves_state(case) and not leaves_state(CASES["42"])
     record = held_member(home, wipe_token="one-time")
     added = stage(home, case, values)
     nodes = home / ".config" / "dreamference" / "nodes"
