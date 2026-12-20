@@ -757,6 +757,7 @@
 /desktop/ui/src/admin/pages/audit/auditDownload.test.ts  @dreamference/desktop
 /ide/vscode/test/ide-link/                        @dreamference/desktop
 /tests/test_audit_runner_gaps_0911_b.py       @dreamference/quality
+/tests/test_clean_browser_installer_gaps_0911_f.py   @dreamference/quality
 /tests/test_build_wsl_distribution.py          @dreamference/release
 /tests/test_install_wsl_ps1.py                @dreamference/release
 /desktop/ui/src/admin/pages/energy/dailySort.test.tsx @dreamference/desktop
