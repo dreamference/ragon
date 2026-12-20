@@ -228,6 +228,44 @@ mod tests {
         assert!(parse_download(signed).is_err());
         assert!(parse_download(plain).is_ok());
     }
+    #[test]
+    fn a_content_length_that_is_not_plain_digits_is_refused() {
+        for bad in ["", "abc", "3x", "-3", "1_0", " "] {
+            let raw = format!("HTTP/1.1 200 OK\r\nContent-Length: {bad}\r\n\r\nabcdef");
+            assert_eq!(parse_download(raw.as_bytes()).unwrap_err(), "bad content length", "length {bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_reply_without_a_length_or_shorter_than_promised_is_judged_on_the_body() {
+        let none = parse_download(b"HTTP/1.1 200 OK\r\nX-Ragon-File-Name: a%20b.txt\r\n\r\nabc").unwrap();
+        assert_eq!((none.status, none.name.as_str(), none.body.as_slice()), (200, "a b.txt", b"abc".as_slice()));
+        let cut = parse_download(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nabc").unwrap_err();
+        assert_eq!(cut, "the reply was cut short (3 of 9 bytes)");
+        let exact = parse_download(b"HTTP/1.1 200 OK\r\ncontent-length: 3\r\n\r\nabc").unwrap();
+        assert_eq!(exact.body, b"abc");
+    }
+
+    #[test]
+    fn a_chunk_size_takes_extensions_but_not_blanks_or_non_hex() {
+        assert_eq!(dechunk(b"3;ext=1\r\nabc\r\n0\r\n\r\n").unwrap(), b"abc");
+        assert_eq!(dechunk(b"A\r\n0123456789\r\n0\r\n\r\n").unwrap(), b"0123456789");
+        for bad in [&b"\r\nabc\r\n0\r\n\r\n"[..], b"g\r\nabc\r\n0\r\n\r\n", b"-1\r\nabc\r\n"] {
+            assert_eq!(dechunk(bad).unwrap_err(), "bad chunk size");
+        }
+        assert_eq!(dechunk(b"5\r\nabc").unwrap_err(), "truncated chunk");
+        assert_eq!(dechunk(b"3").unwrap_err(), "bad chunk");
+    }
+
+    #[test]
+    fn decode_keeps_a_broken_or_split_escape_as_it_came() {
+        assert_eq!(decode("100%"), "100%");
+        assert_eq!(decode("a%4"), "a%4");
+        assert_eq!(decode("%zz"), "%zz");
+        assert_eq!(decode("%C3%A9"), "é");
+        assert_eq!(decode("é%4é"), "é%4é");
+    }
+
     use std::net::TcpListener;
 
     #[test]
