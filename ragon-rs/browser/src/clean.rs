@@ -790,6 +790,32 @@ printf 'closed\n' >> "$profile/session"
         assert!(scratch.0.join("browser/other-data").exists());
     }
 
+    #[test]
+    fn launch_denies_permission_prompts_and_reports_its_mode() {
+        let scratch = Scratch::new();
+        let executable = scratch.executable(&format!(
+            "{BROWSER}{}",
+            r#"
+args=" $* "
+[[ "$args" = *" --deny-permission-prompts "* ]]
+printf '%s\n' "${headless:-false}" > "$profile/headless"
+IFS= read -r -d '' request <&3
+printf '%s\0' '{"id":1,"result":{"protocolVersion":"1.3"}}' >&4
+IFS= read -r -d '' request <&3
+"#
+        ));
+        for mode in [Mode::Headed, Mode::Headless] {
+            let browser = CleanBrowser::launch(&executable, &scratch.0, mode).unwrap();
+            assert_eq!(browser.mode(), mode);
+            let expected = if mode == Mode::Headless { "true\n" } else { "false\n" };
+            assert_eq!(
+                fs::read_to_string(scratch.0.join("browser/profile/headless")).unwrap(),
+                expected
+            );
+            browser.close().unwrap();
+        }
+    }
+
     fn launch_preferences(profile: &Path) -> Value {
         serde_json::from_slice(&fs::read(profile.join("launch-preferences")).unwrap()).unwrap()
     }
