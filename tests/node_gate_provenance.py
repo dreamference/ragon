@@ -1,0 +1,24 @@
+"""Test helper: node-gate evidence files with run provenance, as scripts/node_gate_evidence.sh records them."""
+
+import hashlib
+from pathlib import Path
+
+
+def with_provenance(text: str, cmd: str = "probe", exit_code: int = 0) -> str:
+    """Return `text` plus the probe_* lines a gate accepts (digest of every other line)."""
+    body = [line for line in text.splitlines() if not line.startswith("probe_")]
+    digest = hashlib.sha256(("\n".join(body) + "\n").encode()).hexdigest()
+    return "\n".join(body) + f"\nprobe_cmd={cmd}\nprobe_exit={exit_code}\nprobe_at=2026-12-20T00:00:00Z\nprobe_digest={digest}\n"
+
+
+def install_proving_writer(monkeypatch) -> None:
+    """Make Path.write_text add provenance to G<n>.env files (an honest probe wrote them)."""
+    original = Path.write_text
+
+    def write_text(self, data, *args, **kwargs):
+        if self.suffix == ".env" and self.name.startswith("G"):
+            data = with_provenance(data)
+        return original(self, data, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", write_text)
+    monkeypatch.setattr(Path, "_raw_write_text", original, raising=False)
