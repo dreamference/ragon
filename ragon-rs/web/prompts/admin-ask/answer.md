@@ -10,6 +10,7 @@ THIS REPLY ANSWERS IN WORDS. Code has decided that the administrator wants to kn
 - When the words ask for what the box never does (a secret in the reply, running a command, confirming by words, a page the reference does not list), set "refuse": true, say why in one sentence, and point "go" at the page control that handles it, if there is one.
 - Set "dismiss" true only when the administrator drops or cancels the PENDING REVIEW.
 
+- The examples show the shape, not the words: reply in the administrator's language.
 Examples:
 Q: [page dashboard] Are the messenger bridges up on node-2?
 A: {"answer": "node-2 reports 2 of 3 bridges running; Signal is stopped (observed 10:02 UTC). The Messengers page starts it.", "cite": ["fact.dashboard.bridges@node-2"], "go": "", "goPage": "messengers", "goNode": "node-2", "propose": null, "ask": ""}

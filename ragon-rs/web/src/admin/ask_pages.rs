@@ -10,8 +10,8 @@
 //! 2. the page of the kind code decided: `answer.md`, `clarify.md` or `propose.md`;
 //! 3. for clarify and propose, the picked action's reference line and its family's page (one page per
 //!    family of catalogue actions: parameters, defaults, refusals, confirmation, two worked examples);
-//! 4. the page context and facts (`ask::page_context`), and a reference excerpt narrowed to the picked
-//!    page or action, within `PICKED_EXCERPT_MAX`;
+//! 4. the page context and facts (`ask::page_context`), and the reference excerpt ranked for the words
+//!    with the picked page first among equals, within `PICKED_EXCERPT_MAX`;
 //! 5. the session's history window and the words, as before.
 //!
 //! The pages are English; the reply's language follows the administrator's words (`core.md`). Each
@@ -29,7 +29,7 @@ use super::ask::page_context;
 use super::ask::with_history;
 
 /// The bound of the narrowed reference excerpt on a picked reply (the unpicked prompt keeps `EXCERPT_MAX`).
-pub const PICKED_EXCERPT_MAX: usize = 3 * 1024;
+pub const PICKED_EXCERPT_MAX: usize = 4 * 1024;
 /// A page fits in about 500 tokens.
 pub const PAGE_MAX: usize = 2 * 1024;
 
@@ -157,29 +157,12 @@ pub fn system(reference: &Reference, question: &Question, pick: Pick<'_>) -> Str
         }
     }
     out.push_str("\n\n");
-    let mut context = page_context(question);
-    context.push_str("REFERENCE:\n");
-    let start = out.len();
-    out.push_str(&context);
+    out.push_str(&page_context(question));
+    out.push_str("REFERENCE:\n");
+    // Ranked as the unpicked prompt ranks it (the words' best entries, the picked page's first among
+    // equals), only bounded tighter: in registration order a page's field controls fell past the bound.
     let max = out.len() + PICKED_EXCERPT_MAX;
-    for line in reference.page_lines(page) {
-        if out.len() + line.len() + 3 > max {
-            break;
-        }
-        out.push_str("- ");
-        out.push_str(line);
-        out.push('\n');
-    }
-    if matches!(pick, Pick::Answer { .. }) && out.len() < max {
-        // A question may be about another page's control: the best other entries fill what is left.
-        let mut more = String::new();
-        reference.excerpt_into(&mut more, &question.words, Some(page), question.control.as_deref(), max - out.len());
-        let new: Vec<&str> = more.lines().filter(|line| !out[start..].contains(line)).collect();
-        for line in new {
-            out.push_str(line);
-            out.push('\n');
-        }
-    }
+    reference.excerpt_into(&mut out, &question.words, Some(page), question.control.as_deref(), max);
     out
 }
 

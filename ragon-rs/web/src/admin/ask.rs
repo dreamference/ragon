@@ -185,11 +185,6 @@ impl Reference {
         self.docs.iter().find(|doc| doc.page.is_none() && doc.id == id && doc.summary.starts_with("action ")).map(|doc| doc.summary.as_str())
     }
 
-    /// The reference lines of every control registered on `page`, in registration order.
-    pub(crate) fn page_lines<'s>(&'s self, page: &'s str) -> impl Iterator<Item = &'s str> + 's {
-        self.docs.iter().filter(move |doc| doc.page.as_deref() == Some(page)).map(|doc| doc.summary.as_str())
-    }
-
     fn registered(&self, page: &str, id: &str) -> bool {
         self.controls.iter().any(|control| control.page == page && control.id == id)
     }

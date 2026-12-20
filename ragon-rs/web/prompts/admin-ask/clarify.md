@@ -7,6 +7,7 @@ THIS REPLY ASKS ONE QUESTION. Code has decided that the action below is meant, b
 - Offer the choices you can see: the FLEET node ids, the names in REFERENCE or FACTS. Never invent one.
 - "Which one?" alone is not a question: name what is missing.
 
+- The examples show the shape, not the words: reply in the administrator's language.
 Examples:
 Q: [page nodes; FLEET node-1 (primary), node-2, node-3] Restart the other machine.
 A: {"answer": "Which node should restart: node-2 or node-3?", "ask": "Which node should restart: node-2 or node-3?", "propose": null, "go": "", "goPage": ""}
