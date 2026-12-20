@@ -265,11 +265,15 @@
       cell(tr, when(k.created || k.createdAt));
       cell(tr, when(k.last_use || k.lastUse));
       var td = document.createElement("td");
-      td.appendChild(button(t("access.js.revoke", "Revoke"), function () {
+      var revoke = button(t("access.js.revoke", "Revoke"), function () {
         return api("DELETE", V1 + "/account/keys/" + encodeURIComponent(k.name), undefined, {
           "Admin-Confirm-Target": String(k.name)
         });
-      }, "danger-button"));
+      }, "danger-button");
+      // A name of only dots is a dot segment in the URL path: browsers fold it away and the route refuses it,
+      // so the button would revoke nothing (or the wrong path). Such a legacy key is revoked with the CLI.
+      if (/^\.+$/.test(String(k.name))) revoke.disabled = true;
+      td.appendChild(revoke);
       tr.appendChild(td);
       return tr;
     }));

@@ -38,6 +38,10 @@ process.stdin.on("end", async () => {
     button.listeners.click();
     await new Promise((r) => setTimeout(r, 50));
   }
+  for (const [id, row] of input.clickRows || []) {
+    const b = byId(id).children[row].children.slice(-1)[0].children[0];
+    if (!b.disabled && b.listeners.click) { b.listeners.click(); await new Promise((r) => setTimeout(r, 50)); }
+  }
   const rows = (id) => byId(id).children.map((tr) => tr.children.map((td) => td.textContent));
-  console.log(JSON.stringify({ bindings: rows("bindings"), keys: rows("keys"), sent, code: byId("pairing-code").textContent }));
+  console.log(JSON.stringify({ bindings: rows("bindings"), keys: rows("keys"), disabled: byId("keys").children.map((tr) => !!tr.children.slice(-1)[0].children[0].disabled), sent, code: byId("pairing-code").textContent }));
 });

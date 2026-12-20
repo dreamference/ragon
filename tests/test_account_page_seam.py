@@ -33,7 +33,11 @@ NODE = shutil.which("node")
 
 
 def run_page(
-    answers: dict, kind: str, click: str | None = None, remove_row: int | None = None
+    answers: dict,
+    kind: str,
+    click: str | None = None,
+    remove_row: int | None = None,
+    click_rows: list | None = None,
 ) -> dict:
     payload = {
         "js": (PAGE / "account.js").read_text(),
@@ -41,6 +45,7 @@ def run_page(
         "kind": kind,
         "click": click,
         "removeRow": remove_row,
+        "clickRows": click_rows,
     }
     out = subprocess.run(
         [NODE, str(Path(__file__).parent / "account_page_harness.js")],
@@ -100,3 +105,16 @@ def test_pairing_and_the_bound_list_cross_the_page_and_the_real_service(oauth, s
 def test_a_name_that_cannot_be_revoked_from_the_page_is_not_minted():
     assert not KEY_NAME.match(".") and not KEY_NAME.match("..")
     assert KEY_NAME.match("a.b") and KEY_NAME.match(".hidden") and KEY_NAME.match("ci-1_x")
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+def test_legacy_dot_only_key_names_are_listed_but_never_sent_as_a_path_segment():
+    """Audit row 21: the Revoke button of a key named `.` or `..` must not build a dot-segment URL."""
+    keys = {"keys": [{"name": n, "created": 1, "last_use": 0} for n in (".", "..", "a.b")]}
+    answers = {"GET " + V1 + "/keys": keys, "GET " + V1: {"username": "t-alice", "role": "user"},
+               "DELETE " + V1 + "/keys/a.b": {"changed": True}}
+    page = run_page(answers, "signal", click_rows=[["keys", 0], ["keys", 1], ["keys", 2]])
+    assert [r[0] for r in page["keys"]] == [".", "..", "a.b"]
+    assert page["disabled"] == [True, True, False]
+    deletes = [s["path"] for s in page["sent"] if s["method"] == "DELETE"]
+    assert deletes == [V1 + "/keys/a.b"]
