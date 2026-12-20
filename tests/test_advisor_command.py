@@ -313,3 +313,26 @@ def test_the_systemd_host_refuses_a_name_that_is_not_a_target(monkeypatch):
         SystemdHost().set_default_target("--force")
     SystemdHost().set_default_target("graphical.target")
     assert called and called[0][0][-2:] == ["--", "graphical.target"]
+
+
+def test_a_manifest_that_is_not_the_trusted_one_is_refused_and_the_temp_file_is_private(tmp_path):
+    """F6: the trusted digest comes from outside the source; the part file is exclusive and 0600."""
+    from dreamference.advisor.manifest_entry import ManifestEntry
+    from dreamference.advisor.model_hash_error import ModelHashError
+    from dreamference.advisor.store import ModelStore
+
+    data = b"weights"
+    entry = ManifestEntry("w.bin", hashlib.sha256(data).hexdigest())
+
+    class Source:
+        def manifest(self):
+            return [entry]
+
+        def open(self, name):
+            assert next((tmp_path / "model").glob(".w.bin.*.part")).stat().st_mode & 0o077 == 0
+            yield data
+
+    with pytest.raises(ModelHashError):
+        ModelStore(tmp_path / "bad", trusted_manifest_digest="0" * 64).fetch(Source(), 0)
+    good = ModelStore.manifest_digest([entry])
+    assert ModelStore(tmp_path, trusted_manifest_digest=good).fetch(Source(), 0) == ["w.bin"]

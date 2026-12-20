@@ -3,6 +3,7 @@
 import hashlib
 import os
 import shutil
+import tempfile
 from pathlib import Path
 
 from dreamference.advisor.manifest_entry import ManifestEntry
@@ -13,9 +14,21 @@ from dreamference.advisor.model_source import ModelSource
 class ModelStore:
     """Holds only this box's half under `<root>/model`."""
 
-    def __init__(self, root: Path) -> None:
-        """Points at `<root>/model`."""
+    def __init__(self, root: Path, trusted_manifest_digest: str | None = None) -> None:
+        """Points at `<root>/model`.
+
+        `trusted_manifest_digest` is the manifest's [`manifest_digest`] taken from an authenticated
+        release record, never from the source that supplies the bytes (AD1 F6). A real source must
+        be wired with it; without one only the hashes the source itself states are checked.
+        """
         self.dir = root / "model"
+        self.trusted_manifest_digest = trusted_manifest_digest
+
+    @staticmethod
+    def manifest_digest(entries: list[ManifestEntry]) -> str:
+        """A canonical SHA-256 of a manifest: the sorted name, half and hash of every entry."""
+        lines = sorted(f"{e.name}\t{e.half}\t{e.sha256}" for e in entries)
+        return hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()
 
     def _path(self, entry: ManifestEntry) -> Path:
         path = (self.dir / entry.name).resolve()
@@ -32,8 +45,12 @@ class ModelStore:
         return digest.hexdigest()
 
     def wanted(self, source: ModelSource, half: int) -> list[ManifestEntry]:
-        """The manifest entries this half needs."""
-        return [e for e in source.manifest() if e.half in (None, half)]
+        """The manifest entries this half needs; a manifest that is not the trusted one is refused."""
+        entries = list(source.manifest())
+        trusted = self.trusted_manifest_digest
+        if trusted is not None and self.manifest_digest(entries) != trusted:
+            raise ModelHashError("the source's manifest is not the trusted release manifest")
+        return [e for e in entries if e.half in (None, half)]
 
     def is_complete(self, source: ModelSource, half: int) -> bool:
         """True when every file of this half is here with its hash."""
@@ -45,10 +62,12 @@ class ModelStore:
     def _download(self, source: ModelSource, entry: ManifestEntry, path: Path) -> None:
         """Writes one file through a temporary name; a wrong hash keeps nothing."""
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f".{path.name}.{os.getpid()}.part")
+        # An unpredictable, exclusively created, owner-only temporary file (AD1 F6).
+        fd, name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".part", dir=path.parent)
+        tmp = Path(name)
         digest = hashlib.sha256()
         try:
-            with tmp.open("wb") as out:
+            with os.fdopen(fd, "wb") as out:
                 for chunk in source.open(entry.name):
                     digest.update(chunk)
                     out.write(chunk)
