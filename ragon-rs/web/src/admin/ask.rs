@@ -1034,6 +1034,27 @@ pub fn no_such_row() -> Reply {
     }
 }
 
+/// A proposal with only the values the administrator gave: an invitation's length the words do not name
+/// is taken out, so the box asks for it (the input is required) instead of the model's default standing on
+/// the card as if it had been said (x2-secrev-1473 round 5, input provenance).
+fn backed_by_words(question: &Question, propose: &Value) -> Value {
+    let mut propose = propose.clone();
+    if field(&propose, "action") == "node.user.invite" && !names_a_length(&question.words) {
+        if let Some(inputs) = propose.get_mut("inputs").and_then(Value::as_object_mut) {
+            inputs.remove("expires");
+        }
+    }
+    propose
+}
+
+/// Whether the words name a length of time: "a day", "two weeks", "day-long", "48h", "30d".
+fn names_a_length(words: &str) -> bool {
+    const UNITS: [&str; 12] = ["minute", "minutes", "hour", "hours", "day", "days", "week", "weeks", "month", "months", "fortnight", "year"];
+    words.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|word| {
+        UNITS.contains(&word) || word.strip_suffix(['m', 'h', 'd', 'w']).is_some_and(|count| !count.is_empty() && count.chars().all(|c| c.is_ascii_digit()))
+    })
+}
+
 /// The answer to a question whose held review ended (a discard, a cancelled ticket, a confirm) while the
 /// model was offering it again: no card, nothing pending, nothing kept (x2-secrev-1473 round 5).
 pub fn review_ended() -> Reply {
@@ -1797,6 +1818,8 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
     let mut reissue = false;
     let mut missing: Vec<String> = Vec::new();
     if let Some(propose) = object.get("propose").filter(|value| value.is_object()) {
+        let backed = backed_by_words(question, propose);
+        let propose = &backed;
         match (fleet_node(question, field(propose, "node")), proposed(reference, catalogue, propose)) {
             (_, Err(fields)) => missing = fields,
             (None, Ok(_)) => {
@@ -3229,6 +3252,24 @@ mod tests {
         assert!(bad_value.proposal.is_none());
         let missing = checked(reference, &catalogue, &invite, r#"{"answer":"x","propose":{"action":"node.user.invite","inputs":{"role":"user"}}}"#);
         assert_eq!(missing.body["needs"], json!(["expires"]));
+    }
+
+    /// x2-secrev-1473 round 5 (input provenance): an invitation's length comes from the administrator's words;
+    /// a length the model filled in on its own is asked for, never put on the card.
+    #[test]
+    fn an_invitation_length_the_words_do_not_name_is_asked_for() {
+        let reference = reference();
+        let catalogue = catalogue();
+        let raw = r#"{"answer":"Review.","propose":{"action":"node.user.invite","inputs":{"role":"user","expires":"24h"}}}"#;
+        for words in ["Invite a new starter.", "Send an invitation to a regular user today."] {
+            let out = checked(reference, &catalogue, &question("accounts", words), raw);
+            assert!(out.proposal.is_none(), "{words}");
+            assert_eq!(out.body["needs"], json!(["expires"]), "{words}");
+        }
+        for words in ["Make a regular invite good for a day.", "Make a day-long user invite.", "Invite a user for 48h.", "Invite a user for two weeks."] {
+            let out = checked(reference, &catalogue, &question("accounts", words), raw);
+            assert_eq!(out.proposal.map(|proposed| proposed.inputs["expires"].clone()), Some(json!("24h")), "{words}");
+        }
     }
 
     /// x2-secrev-1473 High: a required true-or-false input the model left out is filled in with false only
