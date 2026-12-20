@@ -415,7 +415,7 @@ impl Server {
     /// account sign-in replaced pairing keeps its record in `devices.json` but is no credential.
     pub fn bridge_device(&self, headers: &HeaderMap) -> Option<auth::Device> {
         auth::device_for_cookie(&self.config.state_dir, header_str(headers, header::COOKIE))
-            .filter(|device| ask::is_bridge_device(&device.name))
+            .filter(auth::Device::is_bridge)
     }
 
     /// Whether the request carries a session minted for a phone bridge (`/login?code=…&bridge=1`)
@@ -469,7 +469,8 @@ impl Server {
     /// Whether the caller is a phone bridge: a `bridge=1` session (`ragon chat`) or a Signal bridge device.
     pub fn is_bridge_caller(&self, headers: &HeaderMap) -> bool {
         self.bridge_session(headers)
-            || self.paired_device_name(headers).as_deref().is_some_and(ask::is_bridge_device)
+            || (!self.owner_session(headers)
+                && auth::device_for_cookie(&self.config.state_dir, header_str(headers, header::COOKIE)).is_some_and(|device| device.is_bridge()))
     }
 
     /// Whether `Host` names the configured HTTPS front (`telegram_mini_app_url` / `public_names`)
@@ -1865,7 +1866,8 @@ async fn auth_browser_session(State(server): State<Arc<Server>>, headers: Header
         None => headers.get("sec-fetch-site").and_then(|value| value.to_str().ok()) == Some("same-origin"),
     };
     let refuse = |status, error: &str| (status, [(header::CACHE_CONTROL, "no-store")], json!({ "error": error }).to_string()).into_response();
-    if !server.owner_session(&headers) {
+    // A phone bridge's session is a program's: it never receives the account's credentials.
+    if !server.owner_session(&headers) || server.machine_credential_only(&headers) {
         return refuse(StatusCode::UNAUTHORIZED, "invalid_token");
     }
     if !same_origin {
@@ -2207,12 +2209,29 @@ mod tests {
         let bridge = with(format!("{session}=tossed; {session}={}", server.new_session_with(true)));
         assert!(server.bridge_session(&bridge));
         assert!(server.is_bridge_caller(&bridge));
+        // A phone bridge's session is not handed the account's credentials (rel11 sec 2).
+        let refused = auth_browser_session(State(server.clone()), bridge.clone()).await;
+        assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
 
         let (_, token) = auth::add_device(&state_dir, "signal-bridge").unwrap();
         let phone = with(format!("{device}=tossed; {device}={token}"));
         assert!(server.authenticated("/", &phone));
         assert_eq!(server.paired_device_name(&phone).as_deref(), Some("signal-bridge"));
         assert!(crate::forge::may_sign_in(&state_dir, false, &phone));
+        // A record from before bridges were issued by kind, named like a bridge, is no bridge
+        // (rel11 sec 3): the browser device keeps no machine authority.
+        let legacy = auth::load_devices(&state_dir);
+        let mut kept: Vec<serde_json::Value> = legacy
+            .iter()
+            .map(|d| serde_json::json!({"id": d.id, "name": d.name, "token_sha256": d.token_sha256, "created": d.created, "last_used": d.last_used, "kind": "browser", "scope": "control"}))
+            .collect();
+        kept.truncate(1);
+        std::fs::write(state_dir.join("devices.json"), serde_json::to_string(&kept).unwrap()).unwrap();
+        assert!(!server.authenticated("/", &phone));
+        assert!(server.bridge_device(&phone).is_none());
+        assert!(!server.is_bridge_caller(&phone));
+        let (_, token) = auth::add_device(&state_dir, "signal-bridge").unwrap();
+        let phone = with(format!("{device}=tossed; {device}={token}"));
         // The token an open tab looks up again on every call (relay.rs) is the real one.
         let tab_token = auth::device_cookie(&state_dir, header_str(&phone, header::COOKIE)).map(|(token, _)| token);
         assert_eq!(tab_token, Some(token.as_str()));
