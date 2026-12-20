@@ -280,13 +280,18 @@ def test_the_e2e_step_leaves_no_spec_a_reason_to_skip_but_the_gate_fixtures() ->
     assert run.index("RAGON_E2E_CHROME") < run.index("npm run e2e")
     exempt = re.search(r"grep -vE '([^']+)'", run)
     assert exempt is not None
-    assert set(exempt.group(1).split("|")) == {"gate-signin", "node-pieces", "node-chat"}
+    fixture_specs = {"gate-signin", "node-pieces", "node-chat", "admin-entry"}
+    assert set(exempt.group(1).split("|")) == fixture_specs
+    e2e = ROOT / "desktop" / "electron" / "e2e"
+    admin = (e2e / "admin-entry.e2e.ts").read_text()
+    fixture = re.search(r"const (\w+) = process\.env\.RAGON_GATE_ADMIN_CASE;", admin)
+    assert fixture and f"test.skip(!{fixture[1]}," in admin
     # Every spec that skips on an env var is either fed here or exempt above.
     skipping = {
         path.stem.removesuffix(".e2e")
-        for path in (ROOT / "desktop" / "electron" / "e2e").glob("*.e2e.ts")
+        for path in e2e.glob("*.e2e.ts")
         if re.search(
             r"test\.skip\([^)]*(RAGON_GATE_E7_DIR|RAGON_E2E_NODE|\bout\b|dir\b)", path.read_text()
         )
     }
-    assert skipping - {"gate-signin", "node-pieces", "node-chat", "look", "theme"} == set()
+    assert skipping - (fixture_specs | {"look", "theme"}) == set()
