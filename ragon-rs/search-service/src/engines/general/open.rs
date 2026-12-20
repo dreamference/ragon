@@ -272,4 +272,91 @@ mod tests {
         );
         assert!(Provider::Mwmbl.parse(b"{}", "en").is_err());
     }
+
+    fn pair(url: &Url, key: &str) -> Option<String> {
+        url.query_pairs()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.into_owned())
+    }
+
+    #[test]
+    fn first_page_and_zero_page_start_at_offset_zero() {
+        let mut q = query();
+        for page in [0, 1] {
+            q.pageno = page;
+            let wiki = Provider::Wikipedia.url(&q).unwrap().unwrap();
+            assert_eq!(pair(&wiki, "sroffset").as_deref(), Some("0"));
+            let data = Provider::Wikidata.url(&q).unwrap().unwrap();
+            assert_eq!(pair(&data, "continue").as_deref(), Some("0"));
+            let mwmbl = Provider::Mwmbl.url(&q).unwrap().unwrap();
+            assert_eq!(mwmbl.host_str(), Some("api.mwmbl.org"));
+            assert_eq!(pair(&mwmbl, "q").as_deref(), Some("basalt & #1"));
+        }
+    }
+
+    #[test]
+    fn an_unusable_language_falls_back_to_english_hosts() {
+        let mut q = query();
+        for lang in ["all", "EN-us", "", "x"] {
+            q.language = lang.into();
+            let url = Provider::Wikipedia.url(&q).unwrap().unwrap();
+            assert_eq!(url.host_str(), Some("en.wikipedia.org"), "{lang:?}");
+            let data = Provider::Wikidata.url(&q).unwrap().unwrap();
+            assert_eq!(pair(&data, "language").as_deref(), Some("en"));
+            assert_eq!(pair(&data, "uselang").as_deref(), Some("en"));
+        }
+        q.language = "pt_BR".into();
+        let url = Provider::Wikipedia.url(&q).unwrap().unwrap();
+        assert_eq!(url.host_str(), Some("pt.wikipedia.org"));
+    }
+
+    #[test]
+    fn wikipedia_rows_drop_blank_titles_and_encode_the_path() {
+        let body = br#"{"query":{"search":[
+            {"title":"  ","snippet":"x"},
+            {"title":"AC/DC tour","snippet":"a <span class=\"searchmatch\">b</span> c"},
+            {"title":"Plain"}]}}"#;
+        let rows = Provider::Wikipedia.parse(body, "fr").unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].url, "https://fr.wikipedia.org/wiki/AC%2FDC_tour");
+        assert_eq!(rows[0].content, "a b c");
+        assert_eq!(rows[1].url, "https://fr.wikipedia.org/wiki/Plain");
+        assert_eq!(rows[1].content, "");
+        assert!(Provider::Wikipedia.parse(br#"{"batchcomplete":true}"#, "en").is_err());
+        assert!(Provider::Wikipedia.parse(b"not json", "en").is_err());
+    }
+
+    #[test]
+    fn wikidata_rows_keep_only_item_ids_and_fall_back_to_the_id_as_label() {
+        let body = br#"{"search":[
+            {"id":"P31","label":"instance of"},
+            {"id":"Q","label":"empty"},
+            {"id":"q5","label":"lowercase"},
+            {"id":"Q12x","label":"suffix"},
+            {"id":"Q42"},
+            {"id":"Q7","label":"seven","description":"a number"}]}"#;
+        let rows = Provider::Wikidata.parse(body, "en").unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].url, "https://www.wikidata.org/wiki/Q42");
+        assert_eq!(rows[0].title, "Q42");
+        assert_eq!(rows[0].content, "");
+        assert_eq!(rows[1].title, "seven");
+        assert_eq!(rows[1].content, "a number");
+        assert!(Provider::Wikidata.parse(b"{}", "en").is_err());
+    }
+
+    #[test]
+    fn mwmbl_rows_drop_unsafe_urls_and_blank_titles() {
+        let body = br#"{"results":[
+            {"url":"javascript:alert(1)","title":"js"},
+            {"url":"ftp://example.org/a","title":"ftp"},
+            {"url":"https://user:pw@example.org/a","title":"creds"},
+            {"url":"not a url","title":"junk"},
+            {"url":"https://example.org/blank","title":"   "},
+            {"url":"http://example.org/ok","title":"ok"}]}"#;
+        let rows = Provider::Mwmbl.parse(body, "en").unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].url, "http://example.org/ok");
+        assert_eq!(rows[0].content, "");
+    }
 }
