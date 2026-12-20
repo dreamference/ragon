@@ -70,6 +70,8 @@ setup(
             "pypdf>=7.2.0",
             "pypdfium2==5.15.2; sys_platform != 'win32' or platform_machine != 'ARM64'",
             "reportlab==5.1.2",
+            # tests/test_sidecar_docs.py renders the planned pages' Markdown.
+            "markdown>=3.5",
         ],
         # The vendor's Python SDK, unmodified: tests/test_gate_sdk_compat.py (AUTH §18). Never in the node venv.
         "sdk": ["openai>=2.0"],
