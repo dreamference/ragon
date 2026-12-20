@@ -1853,6 +1853,11 @@ pub fn valid_worktree_rel_path(rel: &str) -> bool {
 
 /// Resolves `(device_label, nonce_caller_id)` and refuses any `watch`-scoped device with 403.
 fn require_control_caller_with_session(server: &Server, headers: &HeaderMap) -> Result<(String, String), Response> {
+    // A phone's `/push` and `/merge`: the chat bridge's binding key, verified by the guard, acts for
+    // the account this node serves, as its owner would at the keyboard.
+    if server.binding_caller(headers) {
+        return Ok(("phone-bridge".to_string(), server.binding_caller_id(headers)));
+    }
     if server.owner_session(headers) {
         let session_tok = server.session_token(headers).unwrap_or("");
         let session_id = format!("session:{}", auth::sha256_hex(session_tok));
@@ -3044,7 +3049,7 @@ async fn repo_current(
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
-    if !server.bridge_session(&headers) {
+    if !server.bridge_session(&headers) && !server.binding_caller(&headers) {
         return json_response(
             StatusCode::FORBIDDEN,
             json!({ "error": "only ragon chat may query the current repository" }),
