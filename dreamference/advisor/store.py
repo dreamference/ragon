@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+import re
 import shutil
 import tempfile
 from pathlib import Path
@@ -14,13 +15,18 @@ from dreamference.advisor.model_source import ModelSource
 class ModelStore:
     """Holds only this box's half under `<root>/model`."""
 
-    def __init__(self, root: Path, trusted_manifest_digest: str | None = None) -> None:
+    def __init__(self, root: Path, trusted_manifest_digest: str) -> None:
         """Points at `<root>/model`.
 
         `trusted_manifest_digest` is the manifest's [`manifest_digest`] taken from an authenticated
-        release record, never from the source that supplies the bytes (AD1 F6). A real source must
-        be wired with it; without one only the hashes the source itself states are checked.
+        release record (`release_manifest.py`, bound to an immutable checkpoint commit), never from
+        the source that supplies the bytes (AD1 F6). It is required: there is no unchecked mode.
+
+        Raises:
+            ValueError: The digest is not 64 lowercase hex digits (None and "" included).
         """
+        if not isinstance(trusted_manifest_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", trusted_manifest_digest):
+            raise ValueError("a model store needs the release's manifest digest (64 hex digits)")
         self.dir = root / "model"
         self.trusted_manifest_digest = trusted_manifest_digest
 
@@ -48,7 +54,7 @@ class ModelStore:
         """The manifest entries this half needs; a manifest that is not the trusted one is refused."""
         entries = list(source.manifest())
         trusted = self.trusted_manifest_digest
-        if trusted is not None and self.manifest_digest(entries) != trusted:
+        if self.manifest_digest(entries) != trusted:
             raise ModelHashError("the source's manifest is not the trusted release manifest")
         return [e for e in entries if e.half in (None, half)]
 

@@ -33,6 +33,12 @@ class Response(io.BytesIO):
         return False
 
 
+def _digest(source) -> str:
+    from dreamference.advisor.store import ModelStore
+
+    return ModelStore.manifest_digest(source.manifest())
+
+
 def blob(name: str) -> bytes:
     return f"data:{name}".encode()
 
@@ -183,7 +189,7 @@ def test_fresh_pair_remove_and_setup_again_keeps_the_model(tmp_path: Path) -> No
     engine.serving = lambda h, p: True
     lines: list[str] = []
     service = AdvisorService(
-        AdvisorEnv(root, engine, source, Host(), Probe(), Keys(tmp_path)), lines.append
+        AdvisorEnv(root, engine, source, Host(), Probe(), Keys(tmp_path), _digest(source)), lines.append
     )
     try:
         assert service.setup(1, "peer") == 0
@@ -333,7 +339,8 @@ def test_combined_setup_serves_http_end_to_end(tmp_path: Path) -> None:
     engine.port, engine.link_port = _free_port(), peer.getsockname()[1]
     service = AdvisorService(
         AdvisorEnv(
-            root, engine, HuggingFaceSource("r/m", fake_get), Host(), Probe(), Keys(tmp_path)
+            root, engine, HuggingFaceSource("r/m", fake_get), Host(), Probe(), Keys(tmp_path),
+            _digest(HuggingFaceSource("r/m", fake_get)),
         ),
         lambda line: None,
     )

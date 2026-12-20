@@ -9,8 +9,8 @@ from typing import Any, Final
 from dreamference.advisor.manifest_entry import ManifestEntry
 
 REPO: Final[str] = "nvidia/GLM-5.3-Flash-NVFP4"
-API: Final[str] = "https://huggingface.co/api/models/{repo}/tree/main?recursive=1"
-FILE: Final[str] = "https://huggingface.co/{repo}/resolve/main/{name}"
+API: Final[str] = "https://huggingface.co/api/models/{repo}/tree/{revision}?recursive=1"
+FILE: Final[str] = "https://huggingface.co/{repo}/resolve/{revision}/{name}"
 INDEX: Final[str] = "model.safetensors.index.json"
 CHUNK: Final[int] = 1 << 20
 LAYER_RE: Final[re.Pattern[str]] = re.compile(r"\.layers\.(\d+)\.")
@@ -35,9 +35,15 @@ class HuggingFaceSource:
         self,
         repo: str = REPO,
         get: Callable[[str], Any] | None = None,
+        revision: str = "main",
     ) -> None:
-        """Args: repo: The checkpoint. get: url -> readable response (urllib by default)."""
+        """Args: repo: The checkpoint. get: url -> readable response (urllib by default).
+
+        revision: The commit the listing and every file are read at (AD1 F6: a release passes the
+        immutable commit its manifest digest was computed from, never the moving `main`).
+        """
         self.repo = repo
+        self.revision = revision
         self._get = get or (lambda url: urllib.request.urlopen(url, timeout=TIMEOUT_S))
 
     def _json(self, url: str) -> object:
@@ -45,7 +51,7 @@ class HuggingFaceSource:
             return json.load(response)
 
     def _shard_halves(self) -> dict[str, set[int]]:
-        index = self._json(FILE.format(repo=self.repo, name=INDEX))
+        index = self._json(FILE.format(repo=self.repo, revision=self.revision, name=INDEX))
         weights = index.get("weight_map", {}) if isinstance(index, dict) else {}
         halves: dict[str, set[int]] = {}
         for tensor, shard in weights.items():
@@ -69,7 +75,7 @@ class HuggingFaceSource:
         """
         halves = self._shard_halves()
         entries: list[ManifestEntry] = []
-        tree = self._json(API.format(repo=self.repo))
+        tree = self._json(API.format(repo=self.repo, revision=self.revision))
         for item in tree if isinstance(tree, list) else []:
             if item.get("type") != KIND_FILE:
                 continue
@@ -88,11 +94,11 @@ class HuggingFaceSource:
     def _text_hash(self, name: str) -> str:
         import hashlib
 
-        with self._get(FILE.format(repo=self.repo, name=name)) as response:
+        with self._get(FILE.format(repo=self.repo, revision=self.revision, name=name)) as response:
             return hashlib.sha256(response.read()).hexdigest()
 
     def open(self, name: str) -> Iterable[bytes]:
         """The file's bytes in chunks."""
-        with self._get(FILE.format(repo=self.repo, name=name)) as response:
+        with self._get(FILE.format(repo=self.repo, revision=self.revision, name=name)) as response:
             while chunk := response.read(CHUNK):
                 yield chunk

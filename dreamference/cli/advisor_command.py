@@ -6,7 +6,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Final
 
-from dreamference.advisor.release_manifest import RELEASE_MANIFEST_DIGEST
+from dreamference.advisor.release_manifest import CHECKPOINT_REPO, RELEASE_MANIFEST_DIGEST, RELEASE_REVISION
 from dreamference.advisor import (
     AdvisorEngine,
     AdvisorEnv,
@@ -60,7 +60,7 @@ class AdvisorCommand:
         return AdvisorEnv(
             root=root,
             engine=engine,
-            source=HuggingFaceSource(),
+            source=HuggingFaceSource(CHECKPOINT_REPO, revision=RELEASE_REVISION),
             system=SystemdHost(),
             probe=SshLinkProbe(pair),
             keys=SshLinkKeys(pair),
