@@ -540,7 +540,7 @@ def test_the_path_hint_names_the_shell_profile_and_the_line_to_add(tmp_path, rel
         env_extra={"SHELL": "/bin/zsh"},
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    line = f"export PATH=\"{tmp_path / '.local/bin'}:$PATH\""
+    line = f'export PATH="{tmp_path / ".local/bin"}:$PATH"'
     assert f"echo '{line}' >> ~/.zprofile" in result.stdout
 
 
